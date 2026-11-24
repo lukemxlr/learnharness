@@ -16,6 +16,7 @@ export interface GenerateExamInput {
 	goal?: LearningGoal | null;
 	sourcePrompt?: string;
 	materialExcerpts?: Array<{ filename: string; text: string }>;
+	materialImages?: Array<{ label: string; data: string; mimeType: string }>;
 	permittedAids?: string[];
 	focusCompetencies?: Array<{ id: string; title: string; status: string }>;
 	engine?: PiEngine;
@@ -120,6 +121,9 @@ export async function generateMockExamPaper(input: GenerateExamInput): Promise<G
 		for (const cid of n.competencyIds) validCompIds.add(cid);
 	}
 
+	const supportsVision = input.engine?.model.input?.includes("image") ?? false;
+	const usableImages = supportsVision ? (input.materialImages ?? []).slice(0, 8) : [];
+
 	return runSubmitAgent<GeneratedExamPaper>({
 		role: "examGenerator",
 		toolName: "submit_exam_paper",
@@ -127,6 +131,7 @@ export async function generateMockExamPaper(input: GenerateExamInput): Promise<G
 		parameters: GeneratedExamSchema,
 		systemPrompt: SYSTEM_PROMPT,
 		prompt,
+		images: usableImages,
 		engine: input.engine,
 		signal: input.signal,
 		maxTurns: 4,
@@ -134,8 +139,10 @@ export async function generateMockExamPaper(input: GenerateExamInput): Promise<G
 		onStep: () => {},
 		fill: (raw) => {
 			const tasks: ExamTask[] = (raw.tasks ?? []).map((t: any, idx: number) => {
-				const rubric: ExamRubricCriterion[] = (t.hiddenRubric ?? []).map((c: any) => ({
-					id: randomUuid(),
+				const taskNum = idx + 1;
+				// Use short deterministic criterion IDs (`t1_c1`, `t1_c2`, ...) so exam graders never mistype 36-char UUIDs.
+				const rubric: ExamRubricCriterion[] = (t.hiddenRubric ?? []).map((c: any, cIdx: number) => ({
+					id: `t${taskNum}_c${cIdx + 1}`,
 					description: String(c.description ?? "").trim(),
 					maxPoints: Math.max(0.5, Math.round(Number(c.maxPoints ?? 1) * 2) / 2),
 					...(c.requiredConcept ? { requiredConcept: String(c.requiredConcept).trim() } : {}),
@@ -151,9 +158,9 @@ export async function generateMockExamPaper(input: GenerateExamInput): Promise<G
 					: [];
 
 				return {
-					id: randomUuid(),
-					number: idx + 1,
-					title: String(t.title ?? `Task ${idx + 1}`).trim(),
+					id: `t${taskNum}_${randomUuid().slice(0, 6)}`,
+					number: taskNum,
+					title: String(t.title ?? `Task ${taskNum}`).trim(),
 					prompt: String(t.prompt ?? "").trim(),
 					maxPoints,
 					estimatedMinutes: Math.max(2, Math.round(Number(t.estimatedMinutes ?? 10))),
@@ -214,38 +221,41 @@ export function buildTemplateMockExamPaper(input: {
 					}),
 				);
 
-	const tasks: ExamTask[] = sourceTopics.map((item, idx) => ({
-		id: randomUuid(),
-		number: idx + 1,
-		title: item.title,
-		prompt: `${item.description}\n\nState your assumptions clearly, show every key step, and justify your final conclusion.`,
-		maxPoints: 6,
-		estimatedMinutes: 12,
-		operators: ["explain", "apply"],
-		competencyIds: item.competencyIds,
-		...(item.nodeId ? { roadmapNodeId: item.nodeId } : {}),
-		allowDrawing: true,
-		hiddenRubric: [
-			{
-				id: randomUuid(),
-				description: `Sets up the core principles and definitions for ${item.title} accurately.`,
-				maxPoints: 2,
-				requiredConcept: item.title,
-			},
-			{
-				id: randomUuid(),
-				description: "Executes the intermediate reasoning or calculation without major conceptual errors.",
-				maxPoints: 2,
-				alternativeValidApproaches: ["Equivalent graphical, algebraic, or verbal derivation"],
-			},
-			{
-				id: randomUuid(),
-				description: "Reaches a justified, clearly stated final conclusion.",
-				maxPoints: 2,
-			},
-		],
-		modelSolution: `A full-credit response clearly defines the key concepts in ${item.title}, carries out valid step-by-step reasoning, and verifies the final result.`,
-	}));
+	const tasks: ExamTask[] = sourceTopics.map((item, idx) => {
+		const taskNum = idx + 1;
+		return {
+			id: `t${taskNum}_${randomUuid().slice(0, 6)}`,
+			number: taskNum,
+			title: item.title,
+			prompt: `${item.description}\n\nState your assumptions clearly, show every key step, and justify your final conclusion.`,
+			maxPoints: 6,
+			estimatedMinutes: 12,
+			operators: ["explain", "apply"],
+			competencyIds: item.competencyIds,
+			...(item.nodeId ? { roadmapNodeId: item.nodeId } : {}),
+			allowDrawing: true,
+			hiddenRubric: [
+				{
+					id: `t${taskNum}_c1`,
+					description: `Sets up the core principles and definitions for ${item.title} accurately.`,
+					maxPoints: 2,
+					requiredConcept: item.title,
+				},
+				{
+					id: `t${taskNum}_c2`,
+					description: "Executes the intermediate reasoning or calculation without major conceptual errors.",
+					maxPoints: 2,
+					alternativeValidApproaches: ["Equivalent graphical, algebraic, or verbal derivation"],
+				},
+				{
+					id: `t${taskNum}_c3`,
+					description: "Reaches a justified, clearly stated final conclusion.",
+					maxPoints: 2,
+				},
+			],
+			modelSolution: `A full-credit response clearly defines the key concepts in ${item.title}, carries out valid step-by-step reasoning, and verifies the final result.`,
+		};
+	});
 
 	return {
 		title: input.title?.trim() || (input.goal ? `${input.goal.title} — Practice Exam` : `${input.subject} Practice Exam`),

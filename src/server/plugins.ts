@@ -72,19 +72,35 @@ function runtime(): Runtime {
 				engineFor: inference.engineFor, onUsage: inference.onUsage, signal,
 				onChange: workerActivity,
 			});
+			const requireLive = () => {
+				if (signal.aborted) {
+					throw new Error(`Plugin "${manifest.id}" is no longer active.`);
+				}
+			};
 			return { learning, inference: inference.inference, agents, workers,
 				sessions: {
 					create(input) {
+						requireLive();
 						const created = stores.chatStore.createChat(
 							input.title,
 							input.kind === "practice" ? "practice" : undefined,
 							input.learningContext,
 						);
+						const strong = stores.settingsStore.readSettings()?.models?.strong;
+						if (strong?.model) {
+							stores.chatStore.saveSettings(created.id, {
+								model: { provider: strong.model.provider, id: strong.model.id },
+								thinkingLevel: strong.thinkingLevel,
+							});
+						}
 						return { id: created.id, title: created.title };
 					},
 				},
 				learnerMemory: {
-					snapshot: () => getLearnerMemorySnapshot(),
+					snapshot: () => {
+						requireLive();
+						return getLearnerMemorySnapshot();
+					},
 				},
 				createBackgroundTool(context, definition) {
 					return createPluginBackgroundTool({

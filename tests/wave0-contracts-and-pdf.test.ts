@@ -236,9 +236,13 @@ describe("Wave 0 — Shared Contracts, Settings & Roles", () => {
 		assert.equal(duringExam.tasks[0]?.hiddenRubric, undefined);
 		assert.equal(duringExam.tasks[0]?.modelSolution, undefined);
 
-		const afterSubmit = sanitizeExamSimulationForClient({ ...baseSim, status: "submitted" });
-		assert.equal(afterSubmit.tasks[0]?.hiddenRubric?.length, 1);
-		assert.equal(afterSubmit.tasks[0]?.modelSolution, "$x e^x - e^x + C$");
+		const whileSubmitted = sanitizeExamSimulationForClient({ ...baseSim, status: "submitted" });
+		assert.equal(whileSubmitted.tasks[0]?.hiddenRubric, undefined);
+		assert.equal(whileSubmitted.tasks[0]?.modelSolution, undefined);
+
+		const afterGraded = sanitizeExamSimulationForClient({ ...baseSim, status: "graded" });
+		assert.equal(afterGraded.tasks[0]?.hiddenRubric?.length, 1);
+		assert.equal(afterGraded.tasks[0]?.modelSolution, "$x e^x - e^x + C$");
 	});
 });
 

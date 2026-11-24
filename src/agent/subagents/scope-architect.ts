@@ -93,10 +93,17 @@ const roadmapPlanSchema = Type.Object({
 	),
 });
 
+export interface ArchitectMaterialImage {
+	label: string;
+	data: string;
+	mimeType: string;
+}
+
 export async function proposeArchitectQuestions(params: {
 	engine: PiEngine;
 	goal: LearningGoal;
 	materialsText: string;
+	materialImages?: ArchitectMaterialImage[];
 	existingCompetencies: readonly CompetencyRecord[];
 	signal?: AbortSignal;
 }): Promise<ArchitectQuestionStepResult> {
@@ -109,6 +116,9 @@ export async function proposeArchitectQuestions(params: {
 		};
 	}
 
+	const supportsVision = params.engine.model.input?.includes("image") ?? false;
+	const usableImages = supportsVision ? (params.materialImages ?? []).slice(0, 10) : [];
+
 	const prompt = JSON.stringify(
 		{
 			goal: {
@@ -120,10 +130,15 @@ export async function proposeArchitectQuestions(params: {
 			},
 			previousRounds: params.goal.architectRounds,
 			knownTopicsFromMemory: params.existingCompetencies
-				.filter((c) => c.subject.toLowerCase() === params.goal.subject.toLowerCase())
+				.filter((c) => !c.archived && !c.mergedIntoId && c.subject.toLowerCase() === params.goal.subject.toLowerCase())
 				.slice(0, 20)
 				.map((c) => c.title),
 			materialsExcerpt: params.materialsText.slice(0, 12000),
+			...(usableImages.length > 0
+				? { attachedMaterialImagesCount: usableImages.length }
+				: params.materialImages && params.materialImages.length > 0
+					? { visualMaterialsNote: "Scanned syllabus pages/images were uploaded, but the selected model does not accept image inputs." }
+					: {}),
 		},
 		null,
 		2,
@@ -149,7 +164,8 @@ export async function proposeArchitectQuestions(params: {
 		}),
 		systemPrompt:
 			"You help students set up a clear, practical study plan for an exam or learning goal. Ask at most 3–4 short, high-value questions ONLY about genuinely unclear scope items (e.g. excluded chapters, allowed aids like formula sheets/calculators, or priority topics). Use plain, friendly English. If everything is already clear, set readyToGenerate=true with empty questions.",
-		prompt: `Inspect the student's goal and materials and call submit_clarifying_questions:\n\n${prompt}`,
+		prompt: `Inspect the student's goal and materials (including any attached scanned pages or images) and call submit_clarifying_questions:\n\n${prompt}`,
+		images: usableImages,
 		engine: params.engine,
 		signal: params.signal,
 		maxTurns: 3,
@@ -162,9 +178,13 @@ export async function generateStudyPlan(params: {
 	engine: PiEngine;
 	goal: LearningGoal;
 	materialsText: string;
+	materialImages?: ArchitectMaterialImage[];
 	existingCompetencies: readonly CompetencyRecord[];
 	signal?: AbortSignal;
 }): Promise<GeneratedStudyPlan> {
+	const supportsVision = params.engine.model.input?.includes("image") ?? false;
+	const usableImages = supportsVision ? (params.materialImages ?? []).slice(0, 10) : [];
+
 	const prompt = JSON.stringify(
 		{
 			goal: {
@@ -177,10 +197,15 @@ export async function generateStudyPlan(params: {
 			clarifyingAnswers: params.goal.architectRounds,
 			existingScope: params.goal.scopeContract,
 			knownTopicsFromMemory: params.existingCompetencies
-				.filter((c) => c.subject.toLowerCase() === params.goal.subject.toLowerCase())
+				.filter((c) => !c.archived && !c.mergedIntoId && c.subject.toLowerCase() === params.goal.subject.toLowerCase())
 				.slice(0, 30)
 				.map((c) => ({ id: c.id, topic: c.topic, title: c.title })),
 			materialsExcerpt: params.materialsText.slice(0, 18000),
+			...(usableImages.length > 0
+				? { attachedMaterialImagesCount: usableImages.length }
+				: params.materialImages && params.materialImages.length > 0
+					? { visualMaterialsNote: "Scanned syllabus pages/images were uploaded, but the selected model does not accept image inputs." }
+					: {}),
 		},
 		null,
 		2,
@@ -245,7 +270,8 @@ export async function generateStudyPlan(params: {
 			"Mark stretch/bonus topics with optional=true, and include an integrativeCheckpoint=true capstone node when appropriate.",
 			"Respect any excludedTopics or permittedAids mentioned in the student's clarifying answers.",
 		].join("\n"),
-		prompt: `Generate the complete editable scope contract and study roadmap, then call submit_study_plan:\n\n${prompt}`,
+		prompt: `Generate the complete editable scope contract and study roadmap (incorporating any attached scanned syllabus pages or images), then call submit_study_plan:\n\n${prompt}`,
+		images: usableImages,
 		engine: params.engine,
 		signal: params.signal,
 		maxTurns: 3,

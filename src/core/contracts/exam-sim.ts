@@ -151,11 +151,11 @@ export interface MockExamSimulationSummary {
 }
 
 /**
- * Strict server-side spoiler/leak guard: strips hiddenRubric and modelSolution
- * from all tasks whenever the exam has not yet been submitted or graded.
+ * Strict server-side spoiler/leak guard: strips hiddenRubric, modelSolution,
+ * and grading from all tasks until the exam is fully graded.
  */
 export function sanitizeExamSimulationForClient(sim: MockExamSimulation): MockExamSimulation {
-	if (sim.status === "submitted" || sim.status === "graded") {
+	if (sim.status === "graded") {
 		return sim;
 	}
 	return {

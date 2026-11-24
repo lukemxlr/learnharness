@@ -23,7 +23,9 @@ import {
 	buildManualStudyPlan,
 	generateStudyPlan,
 	proposeArchitectQuestions,
+	type ArchitectMaterialImage,
 } from "../agent/subagents/scope-architect.ts";
+import { enqueueGoalWork } from "../store/goals.ts";
 import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
@@ -263,18 +265,57 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 	return { goal: updated, coverage };
 }
 
-async function gatherGoalMaterialsText(goal: LearningGoal): Promise<string> {
+async function gatherGoalMaterials(
+	goal: LearningGoal,
+	allowVision: boolean,
+): Promise<{ text: string; images: ArchitectMaterialImage[]; warnings: string[] }> {
 	const chunks: string[] = [];
+	const images: ArchitectMaterialImage[] = [];
+	const warnings: string[] = [];
+	const MAX_TOTAL_IMAGES = 10;
+
 	for (const mat of goal.materials) {
 		const resolved = resolveAttachmentFile(mat.attachmentId);
 		const loaded = resolved ? readAttachmentBytes(mat.attachmentId) : null;
 		if (!loaded) continue;
 		if (loaded.meta.mimeType === "application/pdf") {
-			const inspected = await inspectPdfBytes(new Uint8Array(loaded.bytes), { renderVision: false });
-			chunks.push(`### File: ${mat.filename} (${inspected.pageCount} pages)\n${inspected.combinedMarkdown}`);
+			const needsVision = mat.scannedPages > 0 || mat.annotatedPages > 0;
+			const remainingSlots = Math.max(0, MAX_TOTAL_IMAGES - images.length);
+			const inspected = await inspectPdfBytes(new Uint8Array(loaded.bytes), {
+				renderVision: allowVision && needsVision && remainingSlots > 0,
+				maxRenderPages: Math.min(6, remainingSlots || 1),
+			});
+			if (inspected.combinedMarkdown.trim()) {
+				chunks.push(`### File: ${mat.filename} (${inspected.pageCount} pages)\n${inspected.combinedMarkdown}`);
+			}
+			for (const img of inspected.renderedPages) {
+				if (images.length >= MAX_TOTAL_IMAGES) break;
+				images.push({
+					label: `${mat.filename} — Page ${img.page}`,
+					data: img.data,
+					mimeType: img.mimeType,
+				});
+			}
+			if (needsVision && !allowVision) {
+				warnings.push(
+					`"${mat.filename}" has scanned or handwritten pages, but your Study Plan model does not support images — switch to a Vision-capable model in Settings to include them.`,
+				);
+			}
+		} else if (loaded.meta.mimeType.startsWith("image/")) {
+			if (allowVision && images.length < MAX_TOTAL_IMAGES) {
+				images.push({
+					label: mat.filename,
+					data: loaded.bytes.toString("base64"),
+					mimeType: loaded.meta.mimeType,
+				});
+			} else if (!allowVision) {
+				warnings.push(
+					`"${mat.filename}" is an image, but your Study Plan model does not support images — switch to a Vision-capable model in Settings to read it.`,
+				);
+			}
 		}
 	}
-	return chunks.join("\n\n");
+	return { text: chunks.join("\n\n"), images, warnings };
 }
 
 export async function runGoalArchitect(
@@ -288,46 +329,123 @@ export async function runGoalArchitect(
 	goal: LearningGoal;
 	readyToGenerate?: boolean;
 	rationale?: string;
+	warnings?: string[];
 }> {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) throw new Error("Goal not found.");
 	const nowIso = new Date().toISOString();
 
 	if (action.type === "submit_answers") {
-		const rounds = goal.architectRounds.map((r) => {
-			if (r.round !== action.round) return r;
-			return {
-				...r,
-				answeredAt: nowIso,
-				questions: r.questions.map((q) => {
-					const ans = action.answers[q.id];
-					return ans
-						? {
-								...q,
-								...(ans.text !== undefined ? { answerText: ans.text } : {}),
-								...(ans.selectedOptions !== undefined ? { selectedOptions: ans.selectedOptions } : {}),
-							}
-						: q;
-				}),
-			};
+		return enqueueGoalWork(() => {
+			const fresh = stores.goalsStore.getGoal(goalId);
+			if (!fresh) throw new Error("Goal not found.");
+			const rounds = fresh.architectRounds.map((r) => {
+				if (r.round !== action.round) return r;
+				return {
+					...r,
+					answeredAt: nowIso,
+					questions: r.questions.map((q) => {
+						const ans = action.answers[q.id];
+						return ans
+							? {
+									...q,
+									...(ans.text !== undefined ? { answerText: ans.text } : {}),
+									...(ans.selectedOptions !== undefined ? { selectedOptions: ans.selectedOptions } : {}),
+								}
+							: q;
+					}),
+				};
+			});
+			const updated: LearningGoal = { ...fresh, architectRounds: rounds, updatedAt: nowIso };
+			stores.goalsStore.saveGoal(updated);
+			emit("goals-changed", { goalId });
+			return { goal: updated };
 		});
-		const updated: LearningGoal = { ...goal, architectRounds: rounds, updatedAt: nowIso };
-		stores.goalsStore.saveGoal(updated);
-		emit("goals-changed", { goalId });
-		return { goal: updated };
 	}
 
 	if (action.type === "generate_manual") {
-		const plan = buildManualStudyPlan({
-			title: goal.title,
-			topics: action.topics,
-			excludedTopics: action.excludedTopics,
-			permittedAids: action.permittedAids,
+		return enqueueGoalWork(() => {
+			const fresh = stores.goalsStore.getGoal(goalId);
+			if (!fresh) throw new Error("Goal not found.");
+			const plan = buildManualStudyPlan({
+				title: fresh.title,
+				topics: action.topics,
+				excludedTopics: action.excludedTopics,
+				permittedAids: action.permittedAids,
+			});
+			const linkedNodes = linkCompetenciesForNodes(fresh, plan.nodes);
+			const updated: LearningGoal = {
+				...fresh,
+				scopeContract: { ...plan.scopeContract, confirmedAt: nowIso },
+				modules: plan.modules,
+				nodes: linkedNodes,
+				updatedAt: nowIso,
+			};
+			stores.goalsStore.saveGoal(updated);
+			emit("goals-changed", { goalId });
+			emit("learner-memory-changed", {});
+			return { goal: updated, readyToGenerate: true, rationale: "Study plan created from your topics." };
 		});
-		const linkedNodes = linkCompetenciesForNodes(goal, plan.nodes);
+	}
+
+	const engine = action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", { background: false });
+	const supportsVision = engine.model.input?.includes("image") ?? false;
+	const gathered = await gatherGoalMaterials(goal, supportsVision);
+	const materialsText = [gathered.text, action.extraContext?.trim() ?? ""].filter(Boolean).join("\n\n");
+	const existingCompetencies = stores.learnerStore.listCompetencies();
+
+	if (action.type === "ask_questions") {
+		const res = await proposeArchitectQuestions({
+			engine,
+			goal,
+			materialsText,
+			materialImages: gathered.images,
+			existingCompetencies,
+		});
+		if (!res.readyToGenerate && res.questions.length > 0) {
+			return enqueueGoalWork(() => {
+				const fresh = stores.goalsStore.getGoal(goalId) ?? goal;
+				const nextRound = fresh.architectRounds.length + 1;
+				const updated: LearningGoal = {
+					...fresh,
+					architectRounds: [
+						...fresh.architectRounds,
+						{ round: nextRound, questions: res.questions, createdAt: nowIso },
+					],
+					updatedAt: nowIso,
+				};
+				stores.goalsStore.saveGoal(updated);
+				emit("goals-changed", { goalId });
+				return {
+					goal: updated,
+					readyToGenerate: false,
+					rationale: res.rationale,
+					...(gathered.warnings.length > 0 ? { warnings: gathered.warnings } : {}),
+				};
+			});
+		}
+		return {
+			goal,
+			readyToGenerate: true,
+			rationale: res.rationale,
+			...(gathered.warnings.length > 0 ? { warnings: gathered.warnings } : {}),
+		};
+	}
+
+	// action.type === "generate_plan" — LLM runs outside serial queue, save runs atomically inside.
+	const plan = await generateStudyPlan({
+		engine,
+		goal,
+		materialsText,
+		materialImages: gathered.images,
+		existingCompetencies,
+	});
+	return enqueueGoalWork(() => {
+		const fresh = stores.goalsStore.getGoal(goalId) ?? goal;
+		const linkedNodes = linkCompetenciesForNodes(fresh, plan.nodes);
 		const updated: LearningGoal = {
-			...goal,
-			scopeContract: { ...plan.scopeContract, confirmedAt: nowIso },
+			...fresh,
+			scopeContract: plan.scopeContract,
 			modules: plan.modules,
 			nodes: linkedNodes,
 			updatedAt: nowIso,
@@ -335,59 +453,12 @@ export async function runGoalArchitect(
 		stores.goalsStore.saveGoal(updated);
 		emit("goals-changed", { goalId });
 		emit("learner-memory-changed", {});
-		return { goal: updated, readyToGenerate: true, rationale: "Study plan created from your topics." };
-	}
-
-	const materialsText = [await gatherGoalMaterialsText(goal), action.extraContext?.trim() ?? ""]
-		.filter(Boolean)
-		.join("\n\n");
-	const existingCompetencies = stores.learnerStore.listCompetencies();
-
-	if (action.type === "ask_questions") {
-		const engine = action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", { background: false });
-		const res = await proposeArchitectQuestions({
-			engine,
-			goal,
-			materialsText,
-			existingCompetencies,
-		});
-		if (!res.readyToGenerate && res.questions.length > 0) {
-			const nextRound = goal.architectRounds.length + 1;
-			const updated: LearningGoal = {
-				...goal,
-				architectRounds: [
-					...goal.architectRounds,
-					{ round: nextRound, questions: res.questions, createdAt: nowIso },
-				],
-				updatedAt: nowIso,
-			};
-			stores.goalsStore.saveGoal(updated);
-			emit("goals-changed", { goalId });
-			return { goal: updated, readyToGenerate: false, rationale: res.rationale };
-		}
-		return { goal, readyToGenerate: true, rationale: res.rationale };
-	}
-
-	// action.type === "generate_plan"
-	const engine = action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", { background: false });
-	const plan = await generateStudyPlan({
-		engine,
-		goal,
-		materialsText,
-		existingCompetencies,
+		return {
+			goal: updated,
+			readyToGenerate: true,
+			...(gathered.warnings.length > 0 ? { warnings: gathered.warnings } : {}),
+		};
 	});
-	const linkedNodes = linkCompetenciesForNodes(goal, plan.nodes);
-	const updated: LearningGoal = {
-		...goal,
-		scopeContract: plan.scopeContract,
-		modules: plan.modules,
-		nodes: linkedNodes,
-		updatedAt: nowIso,
-	};
-	stores.goalsStore.saveGoal(updated);
-	emit("goals-changed", { goalId });
-	emit("learner-memory-changed", {});
-	return { goal: updated, readyToGenerate: true };
 }
 
 /** Direct core session launch for a goal / roadmap node (replaces private sessionStorage hacks). */

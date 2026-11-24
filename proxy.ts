@@ -70,6 +70,12 @@ export const config = {
 	// also cover all app page routes for Host and single-account auth gating.
 	matcher: [
 		"/",
+		"/dashboard",
+		"/graph",
+		"/memory",
+		"/activity",
+		"/exams",
+		"/exams/:path*",
 		"/login",
 		"/chat/:path*",
 		"/settings",

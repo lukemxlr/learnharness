@@ -3,6 +3,15 @@ import { exportExamPaper, getExamSimulationForClient } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
+function sanitizeAsciiHeader(value: string): string {
+	return value
+		.replace(/[\r\n\t]+/g, " ")
+		.replace(/[^\x20-\x7E]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, 200);
+}
+
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
 	// Always use sanitized exam paper (never leaks hiddenRubric or modelSolution)
@@ -36,7 +45,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 			"Content-Type": "text/html; charset=utf-8",
 			"Cache-Control": "no-store",
 			"X-LH-PDF-Fallback": "html",
-			...(exported.fallbackReason ? { "X-LH-PDF-Fallback-Reason": exported.fallbackReason } : {}),
+			...(exported.fallbackReason
+				? { "X-LH-PDF-Fallback-Reason": sanitizeAsciiHeader(exported.fallbackReason) }
+				: {}),
 		},
 	});
 }

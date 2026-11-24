@@ -29,6 +29,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 				...getGoalWithReadiness(id),
 				readyToGenerate: res.readyToGenerate,
 				rationale: res.rationale,
+				...(res.warnings?.length ? { warnings: res.warnings } : {}),
 			});
 		}
 
@@ -43,11 +44,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		}
 
 		if (body.action === "generate_plan") {
-			await runGoalArchitect(id, {
+			const res = await runGoalArchitect(id, {
 				type: "generate_plan",
 				...(typeof body.extraContext === "string" ? { extraContext: body.extraContext } : {}),
 			});
-			return Response.json(getGoalWithReadiness(id));
+			return Response.json({
+				...getGoalWithReadiness(id),
+				...(res.warnings?.length ? { warnings: res.warnings } : {}),
+			});
 		}
 
 		if (body.action === "generate_manual") {

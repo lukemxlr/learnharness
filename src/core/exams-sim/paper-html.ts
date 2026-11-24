@@ -9,26 +9,14 @@
  */
 
 import type { ExamPaperGridStyle, MockExamSimulation } from "../contracts/exam-sim.ts";
+import { escapeHtmlText, renderInlineMarkdownMathHtml, renderMarkdownMathHtml } from "./markdown-math.ts";
 
 function escapeHtml(text: string): string {
-	return text
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&#39;");
+	return escapeHtmlText(text);
 }
 
 function formatParagraphs(text: string): string {
-	const blocks = text
-		.trim()
-		.split(/\n{2,}/)
-		.map((b) => b.trim())
-		.filter(Boolean);
-	if (blocks.length === 0) return "";
-	return blocks
-		.map((block) => `<p>${escapeHtml(block).replace(/\n/g, "<br/>")}</p>`)
-		.join("\n");
+	return renderMarkdownMathHtml(text);
 }
 
 function gridCssForStyle(style: ExamPaperGridStyle): string {
@@ -53,6 +41,8 @@ export interface ExamPaperHtmlOptions {
 	gridStyle?: ExamPaperGridStyle;
 	compact?: boolean;
 	showPrintToolbar?: boolean;
+	/** Optional inlined KaTeX stylesheet injected by server-side export for crisp offline PDF/Print math rendering. */
+	extraHeadCss?: string;
 }
 
 export function renderExamPaperHtml(
@@ -80,7 +70,7 @@ export function renderExamPaperHtml(
 			<div class="task-header">
 				<div>
 					<span class="task-num">Task ${task.number}</span>
-					<h2 class="task-title">${escapeHtml(task.title)}</h2>
+					<h2 class="task-title">${renderInlineMarkdownMathHtml(task.title)}</h2>
 				</div>
 				<div class="task-meta">
 					<span class="points-pill">${task.maxPoints} pts</span>
@@ -249,6 +239,17 @@ export function renderExamPaperHtml(
 		}
 		.time-hint { color: #6b7280; font-size: 9pt; }
 		.task-prompt p { margin: 0 0 8px 0; }
+		.task-prompt .lh-math-block { margin: 8px 0; text-align: center; overflow-x: auto; }
+		.task-prompt .lh-md-h { font-size: 11pt; font-weight: 700; margin: 10px 0 4px 0; }
+		.task-prompt .lh-md-list { margin: 4px 0 8px 20px; padding: 0; }
+		.task-prompt .lh-md-list li { margin: 2px 0; }
+		.task-prompt .lh-md-quote { margin: 6px 0; padding: 4px 10px; border-left: 2pt solid #9ca3af; color: #374151; }
+		.task-prompt .lh-inline-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5pt; background: #f3f4f6; padding: 1px 4px; border-radius: 3px; }
+		.task-prompt .lh-code-block { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9pt; background: #f8fafc; border: 0.75pt solid #d1d5db; border-radius: 4px; padding: 8px 10px; overflow-x: auto; white-space: pre-wrap; margin: 8px 0; }
+		.task-prompt .lh-md-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 9.5pt; }
+		.task-prompt .lh-md-table th, .task-prompt .lh-md-table td { border: 0.75pt solid #cbd5e1; padding: 4px 8px; text-align: left; }
+		.task-prompt .lh-md-table th { background: #f3f4f6; font-weight: 600; }
+		.katex-mathml { position: absolute; clip: rect(1px, 1px, 1px, 1px); padding: 0; border: 0; height: 1px; width: 1px; overflow: hidden; }
 		.answer-box {
 			position: relative;
 			margin-top: 8px;
@@ -282,6 +283,7 @@ export function renderExamPaperHtml(
 			.no-print { display: none !important; }
 		}
 	</style>
+	${options.extraHeadCss ? `<style>${options.extraHeadCss}</style>` : ""}
 </head>
 <body>
 	${toolbar}

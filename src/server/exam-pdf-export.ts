@@ -6,8 +6,48 @@
  * to printable A4 HTML (`renderExamPaperHtml(..., { showPrintToolbar: true })`).
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { PATHS } from "../../config.ts";
 import { renderExamPaperHtml, type ExamPaperGridStyle, type MockExamSimulation } from "../core/index.ts";
 import { resolveChromeExecutablePath } from "../agent/subagents/headless.ts";
+
+let cachedKatexCss: string | null | undefined;
+
+/**
+ * Load KaTeX CSS with `.woff2` fonts embedded as self-contained data URIs so
+ * both Chromium PDF export and Safari Print → Save as PDF render formulas offline.
+ */
+function loadInlineKatexCss(): string | undefined {
+	if (cachedKatexCss !== undefined) return cachedKatexCss ?? undefined;
+	try {
+		const katexDist = path.join(/* turbopackIgnore: true */ PATHS.root, "node_modules", "katex", "dist");
+		const cssPath = path.join(/* turbopackIgnore: true */ katexDist, "katex.min.css");
+		if (!fs.existsSync(/* turbopackIgnore: true */ cssPath)) {
+			cachedKatexCss = null;
+			return undefined;
+		}
+		const rawCss = fs.readFileSync(/* turbopackIgnore: true */ cssPath, "utf8");
+		// Inline only modern woff2 fonts (supported by Chrome & Safari/WebKit) and strip legacy woff/ttf URLs
+		const inlined = rawCss.replace(
+			/src:\s*url\(fonts\/([^)]+?\.woff2)\)\s*format\("woff2"\)[^;}]*/g,
+			(_match, filename: string) => {
+				const fontPath = path.join(/* turbopackIgnore: true */ katexDist, "fonts", filename);
+				try {
+					const b64 = fs.readFileSync(/* turbopackIgnore: true */ fontPath).toString("base64");
+					return `src:url(data:font/woff2;base64,${b64}) format("woff2")`;
+				} catch {
+					return "";
+				}
+			},
+		);
+		cachedKatexCss = inlined;
+		return inlined;
+	} catch {
+		cachedKatexCss = null;
+		return undefined;
+	}
+}
 
 export interface ExamPaperExportResult {
 	mode: "pdf" | "html_fallback";
@@ -52,10 +92,12 @@ export async function exportExamPaper(
 	sim: MockExamSimulation,
 	options: { gridStyle?: ExamPaperGridStyle; compact?: boolean; forceHtml?: boolean } = {},
 ): Promise<ExamPaperExportResult> {
+	const extraHeadCss = loadInlineKatexCss();
 	const printableHtml = renderExamPaperHtml(sim, {
 		gridStyle: options.gridStyle ?? "squared",
 		compact: options.compact === true,
 		showPrintToolbar: true,
+		extraHeadCss,
 	});
 	if (options.forceHtml) {
 		return {
@@ -69,6 +111,7 @@ export async function exportExamPaper(
 		gridStyle: options.gridStyle ?? "squared",
 		compact: options.compact === true,
 		showPrintToolbar: false,
+		extraHeadCss,
 	});
 
 	try {

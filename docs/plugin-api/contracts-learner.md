@@ -693,7 +693,7 @@ export type EvidenceGradingMethod = "deterministic" | "ai_assessment" | "exam_ru
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
 ```ts
-export type EvidenceOutcome = "solved" | "solved_with_hints" | "partial" | "incorrect" | "surrendered" | "moved_on" | "dismissed";
+export type EvidenceOutcome = "solved" | "solved_with_hints" | "partial" | "incorrect" | "surrendered" | "moved_on" | "dismissed" | "ungraded";
 ```
 
 ## EvidenceQuestionMode

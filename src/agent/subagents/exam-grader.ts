@@ -97,8 +97,12 @@ Grading Principles:
    - If handwriting is illegible, cut off, ambiguous, or page mapping is uncertain, set "needsReview": true and explain clearly in "uncertaintyReason" — NEVER guess silently or penalize unfairly without flagging!
 5. Call submit_exam_grading once with complete results for every task.`;
 
-function formatTaskPromptBlock(sim: MockExamSimulation, pagesByTask: Map<string, GraderPageAttachment[]>): string {
-	return sim.tasks
+function formatTaskPromptBlock(
+	sim: MockExamSimulation,
+	tasksSubset: readonly ExamTask[],
+	pagesByTask: Map<string, GraderPageAttachment[]>,
+): string {
+	return tasksSubset
 		.map((task) => {
 			const ans = sim.answers[task.id];
 			const mappedPages = pagesByTask.get(task.id) ?? [];
@@ -125,6 +129,29 @@ function formatTaskPromptBlock(sim: MockExamSimulation, pagesByTask: Map<string,
 			].join("\n");
 		})
 		.join("\n\n");
+}
+
+function validateTaskCriteriaSubmission(task: ExamTask, rawTaskResult: any): string[] {
+	const expectedIds = (task.hiddenRubric ?? []).map((c) => c.id);
+	if (expectedIds.length === 0) return [];
+	const submittedCriteria: any[] = Array.isArray(rawTaskResult?.criteria) ? rawTaskResult.criteria : [];
+	const submittedIds = new Set(submittedCriteria.map((c) => String(c?.criterionId ?? "")));
+	const expectedSet = new Set(expectedIds);
+	const errors: string[] = [];
+
+	const missingIds = expectedIds.filter((id) => !submittedIds.has(id));
+	if (missingIds.length > 0) {
+		errors.push(
+			`Task "${task.id}" is missing criterionId(s): ${missingIds.join(", ")}. Expected exact criterionIds: ${expectedIds.join(", ")}.`,
+		);
+	}
+	const unknownIds = [...submittedIds].filter((id) => id && !expectedSet.has(id));
+	if (unknownIds.length > 0) {
+		errors.push(
+			`Task "${task.id}" has unrecognized criterionId(s): ${unknownIds.join(", ")}. Use ONLY exact criterionIds: ${expectedIds.join(", ")}.`,
+		);
+	}
+	return errors;
 }
 
 function normalizeTaskGrade(task: ExamTask, raw: any, existingClarifications: ExamTaskGradeResult["clarifications"] = []): ExamTaskGradeResult {
@@ -188,32 +215,25 @@ function normalizeTaskGrade(task: ExamTask, raw: any, existingClarifications: Ex
 	};
 }
 
-export async function gradeMockExamSubmission(opts: {
+const MAX_VISION_PAGES_PER_BATCH = 8;
+
+async function gradeTaskBatch(opts: {
 	sim: MockExamSimulation;
-	pages?: GraderPageAttachment[];
+	tasksSubset: readonly ExamTask[];
+	batchPages: readonly GraderPageAttachment[];
+	pagesByTask: Map<string, GraderPageAttachment[]>;
 	engine: PiEngine;
 	signal?: AbortSignal;
-}): Promise<ExamGradingResult> {
-	const pages = opts.pages ?? [];
-	const pagesByTask = new Map<string, GraderPageAttachment[]>();
-	for (const p of pages) {
-		const targetTasks = p.taskIds.length > 0 ? p.taskIds : opts.sim.tasks.map((t) => t.id);
-		for (const tid of targetTasks) {
-			const list = pagesByTask.get(tid) ?? [];
-			list.push(p);
-			pagesByTask.set(tid, list);
-		}
-	}
-
+}): Promise<{ overallFeedback: string; taskResults: ExamTaskGradeResult[]; modelStamp: string }> {
 	const headerText = [
 		`Grade this submitted practice exam: "${opts.sim.title}" (Subject: ${opts.sim.subject}).`,
 		`Permitted aids: ${opts.sim.permittedAids.join(", ") || "none specified"}.`,
 		"",
-		formatTaskPromptBlock(opts.sim, pagesByTask),
+		formatTaskPromptBlock(opts.sim, opts.tasksSubset, opts.pagesByTask),
 	].join("\n");
 
 	const contentBlocks: Array<TextContent | ImageContent> = [{ type: "text", text: headerText }];
-	for (const p of pages) {
+	for (const p of opts.batchPages) {
 		contentBlocks.push({
 			type: "text",
 			text: `\n--- GoodNotes / Uploaded Page ${p.page} (mapped to tasks: ${p.taskIds.join(", ") || "all"}) ---${
@@ -236,23 +256,36 @@ export async function gradeMockExamSubmission(opts: {
 	};
 
 	let submitted: { overallFeedback: string; taskResults: ExamTaskGradeResult[] } | undefined;
-	const taskById = new Map(opts.sim.tasks.map((t) => [t.id, t]));
+	const taskById = new Map(opts.tasksSubset.map((t) => [t.id, t]));
 	const toolName = "submit_exam_grading";
 
 	const submitTool: AgentTool<any> = {
 		name: toolName,
 		label: toolName,
-		description: "Submit rubric-based grading results for every task in the practice exam.",
+		description: "Submit rubric-based grading results for every task in this grading batch.",
 		parameters: ExamGradingSubmitSchema,
 		prepareArguments: (args) => healEncodedArguments(args, ExamGradingSubmitSchema) as never,
 		execute: async (_id, input) => {
 			const rawResults: any[] = Array.isArray(input?.taskResults) ? input.taskResults : [];
-			const missing = opts.sim.tasks.filter((t) => !rawResults.some((r) => String(r.taskId) === t.id));
+			const missing = opts.tasksSubset.filter((t) => !rawResults.some((r) => String(r.taskId) === t.id));
 			if (missing.length > 0) {
 				return invalidInputResult(toolName, [
 					`Missing taskResults for taskId(s): ${missing.map((m) => m.id).join(", ")}. Include every task.`,
 				]);
 			}
+
+			// Strictly validate every criterionId so typos trigger a clean retry instead of silent 0-point grading.
+			const criterionErrors: string[] = [];
+			for (const r of rawResults) {
+				const task = taskById.get(String(r.taskId));
+				if (task) {
+					criterionErrors.push(...validateTaskCriteriaSubmission(task, r));
+				}
+			}
+			if (criterionErrors.length > 0) {
+				return invalidInputResult(toolName, criterionErrors);
+			}
+
 			const normalized: ExamTaskGradeResult[] = rawResults
 				.map((r) => {
 					const task = taskById.get(String(r.taskId));
@@ -286,10 +319,128 @@ export async function gradeMockExamSubmission(opts: {
 		throw new Error("Practice exam grader did not return a valid structured grading submission.");
 	}
 
-	return recalculateExamGrading(opts.sim.tasks, submitted.taskResults, {
+	return { ...submitted, modelStamp };
+}
+
+export async function gradeMockExamSubmission(opts: {
+	sim: MockExamSimulation;
+	pages?: GraderPageAttachment[];
+	engine: PiEngine;
+	signal?: AbortSignal;
+}): Promise<ExamGradingResult> {
+	const pages = opts.pages ?? [];
+	const pagesByTask = new Map<string, GraderPageAttachment[]>();
+	for (const p of pages) {
+		const targetTasks = p.taskIds.length > 0 ? p.taskIds : opts.sim.tasks.map((t) => t.id);
+		for (const tid of targetTasks) {
+			const list = pagesByTask.get(tid) ?? [];
+			list.push(p);
+			pagesByTask.set(tid, list);
+		}
+	}
+
+	const totalVisionPages = pages.filter((p) => Boolean(p.pngBase64)).length;
+
+	// Fast path: <= 8 vision pages -> grade entire exam in a single coherent LLM pass.
+	if (totalVisionPages <= MAX_VISION_PAGES_PER_BATCH || opts.sim.tasks.length <= 1) {
+		const cappedPages = pages.slice(0, MAX_VISION_PAGES_PER_BATCH);
+		const overflowed = totalVisionPages > MAX_VISION_PAGES_PER_BATCH;
+		const single = await gradeTaskBatch({
+			sim: opts.sim,
+			tasksSubset: opts.sim.tasks,
+			batchPages: cappedPages,
+			pagesByTask,
+			engine: opts.engine,
+			signal: opts.signal,
+		});
+		const taskResults = overflowed
+			? single.taskResults.map((r) => ({
+					...r,
+					needsReview: true,
+					uncertaintyReason:
+						r.uncertaintyReason ??
+						`More than ${MAX_VISION_PAGES_PER_BATCH} handwritten pages were mapped to a single task — please verify the final score.`,
+				}))
+			: single.taskResults;
+		return recalculateExamGrading(opts.sim.tasks, taskResults, {
+			gradedAt: new Date().toISOString(),
+			model: single.modelStamp,
+			overallFeedback: single.overallFeedback,
+		});
+	}
+
+	// Multi-page GoodNotes PDF chunking: partition tasks into batches so each LLM request carries <= 8 Vision PNGs.
+	const batches: Array<{ tasks: ExamTask[]; pages: GraderPageAttachment[]; truncated: boolean }> = [];
+	let curTasks: ExamTask[] = [];
+	let curPageMap = new Map<number, GraderPageAttachment>();
+
+	const countImages = (map: Map<number, GraderPageAttachment>) =>
+		[...map.values()].filter((p) => Boolean(p.pngBase64)).length;
+
+	for (const task of opts.sim.tasks) {
+		const taskPages = pagesByTask.get(task.id) ?? [];
+		const nextMap = new Map(curPageMap);
+		for (const p of taskPages) nextMap.set(p.page, p);
+
+		if (curTasks.length > 0 && countImages(nextMap) > MAX_VISION_PAGES_PER_BATCH) {
+			batches.push({ tasks: curTasks, pages: [...curPageMap.values()], truncated: false });
+			curTasks = [];
+			curPageMap = new Map();
+		}
+
+		curTasks.push(task);
+		let truncated = false;
+		for (const p of taskPages) {
+			if (p.pngBase64 && countImages(curPageMap) >= MAX_VISION_PAGES_PER_BATCH && !curPageMap.has(p.page)) {
+				truncated = true;
+				continue;
+			}
+			curPageMap.set(p.page, p);
+		}
+		if (truncated) {
+			batches.push({ tasks: curTasks, pages: [...curPageMap.values()], truncated: true });
+			curTasks = [];
+			curPageMap = new Map();
+		}
+	}
+	if (curTasks.length > 0) {
+		batches.push({ tasks: curTasks, pages: [...curPageMap.values()], truncated: false });
+	}
+
+	const allTaskResults: ExamTaskGradeResult[] = [];
+	const feedbackParts: string[] = [];
+	let lastModelStamp = `${opts.engine.model.provider}:${opts.engine.model.id}`;
+
+	for (const batch of batches) {
+		const res = await gradeTaskBatch({
+			sim: opts.sim,
+			tasksSubset: batch.tasks,
+			batchPages: batch.pages,
+			pagesByTask,
+			engine: opts.engine,
+			signal: opts.signal,
+		});
+		lastModelStamp = res.modelStamp;
+		if (res.overallFeedback) feedbackParts.push(res.overallFeedback);
+		for (const tr of res.taskResults) {
+			allTaskResults.push(
+				batch.truncated
+					? {
+							...tr,
+							needsReview: true,
+							uncertaintyReason:
+								tr.uncertaintyReason ??
+								`This task had more than ${MAX_VISION_PAGES_PER_BATCH} attached image pages — please verify the grading.`,
+						}
+					: tr,
+			);
+		}
+	}
+
+	return recalculateExamGrading(opts.sim.tasks, allTaskResults, {
 		gradedAt: new Date().toISOString(),
-		model: modelStamp,
-		overallFeedback: submitted.overallFeedback,
+		model: lastModelStamp,
+		overallFeedback: feedbackParts.join(" ").trim() || "Practice exam graded across uploaded pages.",
 	});
 }
 
@@ -340,6 +491,10 @@ export async function clarifyAndRegradeExamTask(opts: {
 		prepareArguments: (args) => healEncodedArguments(args, ClarifyTaskSubmitSchema) as never,
 		execute: async (_id, input) => {
 			if (!input?.taskResult) return invalidInputResult(toolName, ["taskResult is required"]);
+			const criterionErrors = validateTaskCriteriaSubmission(opts.task, input.taskResult);
+			if (criterionErrors.length > 0) {
+				return invalidInputResult(toolName, criterionErrors);
+			}
 			updated = normalizeTaskGrade(opts.task, { ...input.taskResult, taskId: opts.task.id }, opts.previousResult.clarifications);
 			return toToolResult({ accepted: true });
 		},

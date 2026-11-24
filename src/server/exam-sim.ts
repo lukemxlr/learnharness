@@ -5,15 +5,20 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+	buildCanonicalCompetencyMap,
 	buildEvidenceEntriesFromExamSim,
 	effectiveTaskPoints,
 	emit,
 	randomUuid,
 	recalculateExamGrading,
+	resolveCanonicalCompetencyId,
 	sanitizeExamSimulationForClient,
+	type EvidenceAdjustment,
+	type EvidenceOutcome,
 	type ExamSimSourceMode,
 	type ExamTaskDraftAnswer,
 	type GoodNotesPageMapping,
+	type MissClass,
 	type MockExamSimulation,
 	type MockExamSimulationSummary,
 	type Watchpoint,
@@ -26,11 +31,16 @@ import {
 } from "../agent/subagents/exam-grader.ts";
 import { getHeadless } from "../agent/subagents/headless.ts";
 import type { PiEngine } from "../agent/models.ts";
+import { enqueueExamSimWork } from "../store/exam-sim.ts";
+import { enqueueLearnerWork } from "../store/learner.ts";
+import { removeExamSimFromActivityIndexNow, updateActivityIndexForExamSim } from "./activity-index.ts";
 import { resolveAttachmentFile } from "./attachments.ts";
-import { getLearnerMemorySnapshot } from "./learner-memory.ts";
+import { getLearnerMemorySnapshot, reconcileWatchpointsSync } from "./learner-memory.ts";
 import { inspectPdfFile } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { stores } from "./stores.ts";
+
+const gradingInFlightIds = new Set<string>();
 
 export function listExamSimulations(goalId?: string): MockExamSimulationSummary[] {
 	const all = stores.examSimStore.listSimulations();
@@ -78,12 +88,20 @@ export async function createMockExamSimulation(
 		.slice(0, 12)
 		.map((c) => ({ id: c.id, title: c.title, status: c.state.masteryStatus }));
 
-	// Extract readable text from any uploaded source PDFs
+	// Resolve generator engine up front (only when AI generation requested) so we know whether it supports Vision
+	const generatorEngine = input.templateOnly
+		? undefined
+		: opts?.engine ?? resolveConfiguredRoleEngine("examGenerator", { background: false });
+	const generatorSupportsVision = generatorEngine?.model.input?.includes("image") ?? false;
+
+	// Extract readable text AND vision pages/images from any uploaded source PDFs or images
 	const materialExcerpts: Array<{ filename: string; text: string }> = [];
+	const materialImages: Array<{ label: string; data: string; mimeType: string }> = [];
+	const MAX_MATERIAL_IMAGES = 8;
 	const allAttachmentIds = [
 		...(input.sourceAttachmentIds ?? []),
 		...(goal?.materials.map((m) => m.attachmentId) ?? []),
-	].slice(0, 4);
+	].slice(0, 6);
 
 	for (const aid of new Set(allAttachmentIds)) {
 		const resolved = resolveAttachmentFile(aid);
@@ -91,7 +109,11 @@ export async function createMockExamSimulation(
 		const { meta, filePath } = resolved;
 		if (meta.mimeType === "application/pdf" || meta.filename.toLowerCase().endsWith(".pdf")) {
 			try {
-				const inspected = await inspectPdfFile(filePath, { maxRenderPages: 4, renderVision: false });
+				const remaining = Math.max(0, MAX_MATERIAL_IMAGES - materialImages.length);
+				const inspected = await inspectPdfFile(filePath, {
+					maxRenderPages: Math.min(4, remaining || 1),
+					renderVision: generatorSupportsVision && remaining > 0,
+				});
 				const joined = inspected.pages
 					.map((p) => {
 						const txt = inspected.pageMarkdown[p.page];
@@ -100,8 +122,28 @@ export async function createMockExamSimulation(
 					.filter(Boolean)
 					.join("\n");
 				if (joined) materialExcerpts.push({ filename: meta.filename, text: joined.slice(0, 6000) });
+				for (const img of inspected.renderedPages) {
+					if (materialImages.length >= MAX_MATERIAL_IMAGES) break;
+					materialImages.push({
+						label: `${meta.filename} — Page ${img.page}`,
+						data: img.data,
+						mimeType: img.mimeType,
+					});
+				}
 			} catch {
 				/* skip unreadable attachment */
+			}
+		} else if (meta.mimeType.startsWith("image/")) {
+			if (generatorSupportsVision && materialImages.length < MAX_MATERIAL_IMAGES) {
+				try {
+					materialImages.push({
+						label: meta.filename,
+						data: fs.readFileSync(filePath).toString("base64"),
+						mimeType: meta.mimeType,
+					});
+				} catch {
+					/* skip unreadable image */
+				}
 			}
 		} else if (meta.mimeType.startsWith("text/") || /\.(md|txt)$/i.test(meta.filename)) {
 			try {
@@ -131,9 +173,10 @@ export async function createMockExamSimulation(
 				goal,
 				sourcePrompt: input.sourcePrompt,
 				materialExcerpts,
+				materialImages,
 				permittedAids: input.permittedAids ?? goal?.scopeContract.permittedAids,
 				focusCompetencies,
-				engine: opts?.engine ?? resolveConfiguredRoleEngine("examGenerator"),
+				engine: generatorEngine,
 				signal: opts?.signal,
 			});
 
@@ -169,8 +212,21 @@ export async function createMockExamSimulation(
 		updatedAt: now,
 	};
 
-	stores.examSimStore.saveSimulation(sim);
+	await enqueueExamSimWork(() => {
+		stores.examSimStore.saveSimulation(sim);
+		if (goal) {
+			const freshGoal = stores.goalsStore.getGoal(goal.id);
+			if (freshGoal && !freshGoal.linkedExamSimIds.includes(sim.id)) {
+				stores.goalsStore.saveGoal({
+					...freshGoal,
+					linkedExamSimIds: [sim.id, ...freshGoal.linkedExamSimIds],
+					updatedAt: now,
+				});
+			}
+		}
+	});
 	emit("exam-sim-changed", { simId: sim.id, ...(sim.goalId ? { goalId: sim.goalId } : {}) });
+	if (sim.goalId) emit("goals-changed", { goalId: sim.goalId });
 	return sanitizeExamSimulationForClient(sim);
 }
 
@@ -243,6 +299,9 @@ export async function attachGoodNotesPdfToSimulation(
 ): Promise<MockExamSimulation | null> {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
+	if (sim.status === "submitted" || sim.status === "graded") {
+		throw new Error("Cannot replace or attach a GoodNotes PDF after submission.");
+	}
 	const resolved = resolveAttachmentFile(attachmentId);
 	if (!resolved) throw new Error(`Uploaded file "${attachmentId}" not found.`);
 
@@ -266,30 +325,41 @@ export async function attachGoodNotesPdfToSimulation(
 		};
 	});
 
-	const now = new Date().toISOString();
-	const updated: MockExamSimulation = {
-		...sim,
-		goodNotesUpload: {
-			attachmentId,
-			filename: resolved.meta.filename,
-			uploadedAt: now,
-			pageCount: inspected.pageCount,
-			pages,
-			warnings: inspected.warnings,
-		},
-		updatedAt: now,
-	};
-	stores.examSimStore.saveSimulation(updated);
-	emit("exam-sim-changed", { simId: sim.id, ...(sim.goalId ? { goalId: sim.goalId } : {}) });
+	const updated = await enqueueExamSimWork(() => {
+		const fresh = stores.examSimStore.getSimulation(id);
+		if (!fresh) return null;
+		if (fresh.status === "submitted" || fresh.status === "graded") {
+			throw new Error("Cannot replace or attach a GoodNotes PDF after submission.");
+		}
+		const now = new Date().toISOString();
+		const next: MockExamSimulation = {
+			...fresh,
+			goodNotesUpload: {
+				attachmentId,
+				filename: resolved.meta.filename,
+				uploadedAt: now,
+				pageCount: inspected.pageCount,
+				pages,
+				warnings: inspected.warnings,
+			},
+			updatedAt: now,
+		};
+		stores.examSimStore.saveSimulation(next);
+		return next;
+	});
+	if (!updated) return null;
+	emit("exam-sim-changed", { simId: updated.id, ...(updated.goalId ? { goalId: updated.goalId } : {}) });
 	return sanitizeExamSimulationForClient(updated);
 }
 
 async function collectGraderAttachments(sim: MockExamSimulation): Promise<{
 	pages: GraderPageAttachment[];
 	hasImages: boolean;
+	rasterFailedTaskIds: Set<string>;
 }> {
 	const pages: GraderPageAttachment[] = [];
 	let hasImages = false;
+	const rasterFailedTaskIds = new Set<string>();
 
 	// 1. GoodNotes uploaded PDF pages
 	if (sim.goodNotesUpload) {
@@ -311,11 +381,19 @@ async function collectGraderAttachments(sim: MockExamSimulation): Promise<{
 								pngBase64: png.toString("base64"),
 								mimeType: "image/png",
 							});
+						} else {
+							for (const tid of mapping.taskIds) rasterFailedTaskIds.add(tid);
+							pages.push({
+								page: mapping.page,
+								taskIds: mapping.taskIds,
+								textExcerpt: "(Could not rasterize PDF page — flag needsReview.)",
+							});
 						}
 					}
 				} catch {
-					// If PDF rendering fails for a malformed/test file, still record metadata so grader flags needsReview
+					// If PDF rendering fails for a malformed/test file, mark every mapped task for mandatory needsReview
 					for (const mapping of nonEmptyPages) {
+						for (const tid of mapping.taskIds) rasterFailedTaskIds.add(tid);
 						pages.push({
 							page: mapping.page,
 							taskIds: mapping.taskIds,
@@ -346,6 +424,7 @@ async function collectGraderAttachments(sim: MockExamSimulation): Promise<{
 			} else if (path.extname(resolved.meta.filename).toLowerCase() === ".pdf") {
 				try {
 					const rendered = await getHeadless().renderPdfPages(resolved.filePath, [1, 2, 3], { dpi: 150, fitLongSide: 1600 });
+					if (rendered.length === 0) rasterFailedTaskIds.add(task.id);
 					for (const r of rendered) {
 						hasImages = true;
 						pages.push({
@@ -356,13 +435,72 @@ async function collectGraderAttachments(sim: MockExamSimulation): Promise<{
 						});
 					}
 				} catch {
-					/* skip unreadable attachment */
+					rasterFailedTaskIds.add(task.id);
 				}
 			}
 		}
 	}
 
-	return { pages, hasImages };
+	return { pages, hasImages, rasterFailedTaskIds };
+}
+
+/** Sync a post-commit Clarify & Re-grade or Manual Override update back to M1 Learner Memory so both stay aligned. */
+async function syncCommittedExamTaskToMemory(
+	sim: MockExamSimulation,
+	taskId: string,
+	actor: "ai_reevaluator" | "learner_override",
+	learnerNote: string,
+): Promise<void> {
+	if (!sim.grading?.committedToMemoryAt) return;
+	const task = sim.tasks.find((t) => t.id === taskId);
+	const res = sim.grading.taskResults.find((r) => r.taskId === taskId);
+	if (!task || !res) return;
+
+	const dedupeKey = `exam-sim:${sim.id}:${task.id}`;
+	await enqueueLearnerWork(() => {
+		const existing = stores.learnerStore.readEvidence().find((e) => e.dedupeKey === dedupeKey);
+		if (!existing) return;
+
+		const pts = effectiveTaskPoints(res);
+		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;
+		const outcome: EvidenceOutcome = ratio >= 0.85 ? "solved" : ratio >= 0.4 ? "partial" : "incorrect";
+		const missClass: MissClass | null =
+			outcome === "solved"
+				? null
+				: res.missClass ??
+					(res.errorSplit.conceptual >= res.errorSplit.execution &&
+					res.errorSplit.conceptual >= res.errorSplit.careless
+						? "structural"
+						: res.errorSplit.careless > res.errorSplit.execution
+							? "careless"
+							: "execution");
+
+		const adjustment: EvidenceAdjustment = {
+			id: randomUuid(),
+			at: new Date().toISOString(),
+			action: actor === "ai_reevaluator" ? "re_evaluate" : "override",
+			reasonCategory: actor === "ai_reevaluator" ? "misinterpreted" : "unfair_grading",
+			...(learnerNote.trim() ? { note: learnerNote.trim() } : {}),
+			actor: actor === "ai_reevaluator" ? "ai_reevaluator" : "learner",
+			isManualOverride: actor === "learner_override",
+			newAssessment: {
+				outcome,
+				rung: "R0",
+				missClass,
+				score: Math.round(ratio * 1000) / 1000,
+				verdict:
+					actor === "learner_override"
+						? `${res.summaryFeedback} (Adjusted to ${pts}/${task.maxPoints} pts)`
+						: res.summaryFeedback,
+				gradingMethod: actor === "learner_override" ? "manual" : "exam_rubric",
+			},
+			...(actor === "ai_reevaluator" ? { model: sim.grading!.model } : {}),
+		};
+		stores.learnerStore.appendEvidenceAdjustment(existing.id, adjustment);
+		reconcileWatchpointsSync();
+		emit("learner-memory-changed", {});
+		if (sim.goalId) emit("goals-changed", { goalId: sim.goalId });
+	});
 }
 
 export async function submitAndGradeExamSimulation(
@@ -371,78 +509,75 @@ export async function submitAndGradeExamSimulation(
 ): Promise<MockExamSimulation | null> {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
-
-	const submittedAt = sim.submittedAt ?? new Date().toISOString();
-	const locked: MockExamSimulation = {
-		...sim,
-		status: "submitted",
-		submittedAt,
-		updatedAt: submittedAt,
-	};
-	stores.examSimStore.saveSimulation(locked);
-
-	const { pages, hasImages } = await collectGraderAttachments(locked);
-	const engine =
-		opts?.engine ??
-		resolveConfiguredRoleEngine("examGrader", {
-			requireVision: hasImages,
-		});
-
-	const grading = await gradeMockExamSubmission({
-		sim: locked,
-		pages,
-		engine,
-		signal: opts?.signal,
-	});
-
-	const finished: MockExamSimulation = {
-		...locked,
-		status: "graded",
-		grading,
-		updatedAt: new Date().toISOString(),
-	};
-	stores.examSimStore.saveSimulation(finished);
-
-	// Record focused study minutes in Activity Index for Track A
-	const minutes = Math.max(5, Math.round((finished.elapsedSeconds || (finished.durationMinutes ?? 20) * 60) / 60));
-	const date = submittedAt.slice(0, 10);
-	const currentIdx = stores.activityIndexStore.readIndex();
-	if (currentIdx) {
-		const prevDay = currentIdx.days[date] ?? {
-			date,
-			focusedMinutes: 0,
-			turns: 0,
-			practiceSolved: 0,
-			practiceAttempts: 0,
-			flashcardReviews: 0,
-			examSimMinutes: 0,
-			bySubjectMinutes: {},
-			sessionIds: [],
-		};
-		const prevMark = currentIdx.examSimWatermarks[finished.id];
-		const diffMin = minutes - (prevMark?.minutes ?? 0);
-		if (diffMin !== 0) {
-			prevDay.examSimMinutes = Math.max(0, prevDay.examSimMinutes + diffMin);
-			prevDay.focusedMinutes = Math.max(0, prevDay.focusedMinutes + diffMin);
-			prevDay.bySubjectMinutes[finished.subject] = Math.max(
-				0,
-				(prevDay.bySubjectMinutes[finished.subject] ?? 0) + diffMin,
-			);
-			currentIdx.days[date] = prevDay;
-			currentIdx.examSimWatermarks[finished.id] = {
-				updatedAt: finished.updatedAt,
-				date,
-				minutes,
-				subject: finished.subject,
-			};
-			currentIdx.updatedAt = finished.updatedAt;
-			stores.activityIndexStore.writeIndex(currentIdx);
-			emit("activity-index-changed", {});
-		}
+	if (gradingInFlightIds.has(id)) {
+		throw new Error("Grading is already in progress for this practice exam.");
 	}
 
-	emit("exam-sim-changed", { simId: finished.id, ...(finished.goalId ? { goalId: finished.goalId } : {}) });
-	return finished;
+	// Keep on-disk status at `in_progress` while grading executes so any provider/model/network error
+	// NEVER permanently locks the exam or leaks hiddenRubric/modelSolution.
+	gradingInFlightIds.add(id);
+	try {
+		const submittedAt = sim.submittedAt ?? new Date().toISOString();
+		const snapshotForGrading: MockExamSimulation = {
+			...sim,
+			submittedAt,
+		};
+
+		const { pages, hasImages, rasterFailedTaskIds } = await collectGraderAttachments(snapshotForGrading);
+		const engine =
+			opts?.engine ??
+			resolveConfiguredRoleEngine("examGrader", {
+				requireVision: hasImages,
+				background: false,
+			});
+
+		let grading = await gradeMockExamSubmission({
+			sim: snapshotForGrading,
+			pages,
+			engine,
+			signal: opts?.signal,
+		});
+
+		// Programmatically enforce needsReview on any task whose uploaded PDF page failed rasterization.
+		if (rasterFailedTaskIds.size > 0) {
+			const patchedResults = grading.taskResults.map((tr) =>
+				rasterFailedTaskIds.has(tr.taskId)
+					? {
+							...tr,
+							needsReview: true,
+							uncertaintyReason:
+								tr.uncertaintyReason ??
+								"One or more uploaded PDF pages could not be rendered as images — please review this task or clarify your steps.",
+						}
+					: tr,
+			);
+			grading = recalculateExamGrading(snapshotForGrading.tasks, patchedResults, {
+				gradedAt: grading.gradedAt,
+				model: grading.model,
+				overallFeedback: grading.overallFeedback,
+			});
+		}
+
+		const finished: MockExamSimulation = {
+			...snapshotForGrading,
+			status: "graded",
+			submittedAt,
+			grading,
+			updatedAt: new Date().toISOString(),
+		};
+		await enqueueExamSimWork(() => {
+			stores.examSimStore.saveSimulation(finished);
+		});
+
+		// Record focused study minutes in Activity Index using canonical helper (matches full rebuild 1:1)
+		updateActivityIndexForExamSim(finished);
+
+		emit("exam-sim-changed", { simId: finished.id, ...(finished.goalId ? { goalId: finished.goalId } : {}) });
+		if (finished.goalId) emit("goals-changed", { goalId: finished.goalId });
+		return finished;
+	} finally {
+		gradingInFlightIds.delete(id);
+	}
 }
 
 export async function clarifyExamSimulationTask(
@@ -463,6 +598,7 @@ export async function clarifyExamSimulationTask(
 		opts?.engine ??
 		resolveConfiguredRoleEngine("examGrader", {
 			requireVision: hasImages && taskPages.length > 0,
+			background: false,
 		});
 
 	const regraded = await clarifyAndRegradeExamTask({
@@ -475,33 +611,43 @@ export async function clarifyExamSimulationTask(
 		signal: opts?.signal,
 	});
 
-	const prevPoints = effectiveTaskPoints(prev);
-	const withClarification = {
-		...regraded,
-		clarifications: [
-			...prev.clarifications,
-			{
-				id: randomUuid(),
-				at: new Date().toISOString(),
-				learnerNote: learnerNote.trim(),
-				previousPoints: prevPoints,
-				newPoints: regraded.awardedPoints,
-				actor: "ai_reevaluator" as const,
-			},
-		],
-	};
+	const updated = await enqueueExamSimWork(() => {
+		const fresh = stores.examSimStore.getSimulation(id);
+		if (!fresh || !fresh.grading) return null;
+		const freshPrev = fresh.grading.taskResults.find((r) => r.taskId === taskId) ?? prev;
+		const prevPoints = effectiveTaskPoints(freshPrev);
+		const withClarification = {
+			...regraded,
+			clarifications: [
+				...freshPrev.clarifications,
+				{
+					id: randomUuid(),
+					at: new Date().toISOString(),
+					learnerNote: learnerNote.trim(),
+					previousPoints: prevPoints,
+					newPoints: regraded.awardedPoints,
+					actor: "ai_reevaluator" as const,
+				},
+			],
+		};
 
-	const nextResults = sim.grading.taskResults.map((r) => (r.taskId === taskId ? withClarification : r));
-	const recalculated = recalculateExamGrading(sim.tasks, nextResults, {
-		gradedAt: new Date().toISOString(),
-		model: sim.grading.model,
-		overallFeedback: sim.grading.overallFeedback,
-		committedToMemoryAt: sim.grading.committedToMemoryAt,
-		committedEvidenceIds: sim.grading.committedEvidenceIds,
+		const nextResults = fresh.grading.taskResults.map((r) => (r.taskId === taskId ? withClarification : r));
+		const recalculated = recalculateExamGrading(fresh.tasks, nextResults, {
+			gradedAt: new Date().toISOString(),
+			model: fresh.grading.model,
+			overallFeedback: fresh.grading.overallFeedback,
+			committedToMemoryAt: fresh.grading.committedToMemoryAt,
+			committedEvidenceIds: fresh.grading.committedEvidenceIds,
+		});
+
+		const next: MockExamSimulation = { ...fresh, grading: recalculated, updatedAt: new Date().toISOString() };
+		stores.examSimStore.saveSimulation(next);
+		return next;
 	});
+	if (!updated) return null;
 
-	const updated: MockExamSimulation = { ...sim, grading: recalculated, updatedAt: new Date().toISOString() };
-	stores.examSimStore.saveSimulation(updated);
+	// Keep already-committed Learning Profile evidence & watchpoints in sync!
+	await syncCommittedExamTaskToMemory(updated, taskId, "ai_reevaluator", learnerNote);
 	emit("exam-sim-changed", { simId: updated.id, ...(updated.goalId ? { goalId: updated.goalId } : {}) });
 	return updated;
 }
@@ -550,6 +696,9 @@ export function overrideExamSimulationTaskScore(
 
 	const updated: MockExamSimulation = { ...sim, grading: recalculated, updatedAt: new Date().toISOString() };
 	stores.examSimStore.saveSimulation(updated);
+	if (updated.grading?.committedToMemoryAt) {
+		void syncCommittedExamTaskToMemory(updated, taskId, "learner_override", learnerNote);
+	}
 	emit("exam-sim-changed", { simId: updated.id, ...(updated.goalId ? { goalId: updated.goalId } : {}) });
 	return updated;
 }
@@ -557,122 +706,154 @@ export function overrideExamSimulationTaskScore(
 /**
  * Explicit learner-confirmed commit of graded Practice Exam results into M1 Learner Memory.
  * Idempotent via `dedupeKey: exam-sim:<simId>:<taskId>`.
+ * Runs inside `enqueueLearnerWork`, skips archived/merged competencies, and reconciles watchpoints
+ * (including auto-resolving open watchpoints proved by unassisted R0 exam tasks).
  */
 export async function commitExamSimulationToMemory(id: string): Promise<{
 	sim: MockExamSimulation;
 	evidenceIds: string[];
 	watchpointsCreated: number;
 } | null> {
-	const sim = stores.examSimStore.getSimulation(id);
-	if (!sim || !sim.grading) return null;
+	return enqueueLearnerWork(async () => {
+		const sim = stores.examSimStore.getSimulation(id);
+		if (!sim || !sim.grading) return null;
 
-	const nowIso = new Date().toISOString();
-	const competencies = stores.learnerStore.listCompetencies();
-	const titleMap = new Map<string, string>(competencies.map((c) => [c.id, c.title]));
-	const entries = buildEvidenceEntriesFromExamSim(sim, titleMap, nowIso);
+		const nowIso = new Date().toISOString();
+		const competencies = stores.learnerStore.listCompetencies();
+		const canonicalMap = buildCanonicalCompetencyMap(competencies);
+		const activeCompIds = new Set(competencies.filter((c) => !c.archived && !c.mergedIntoId).map((c) => c.id));
+		const titleMap = new Map<string, string>(competencies.map((c) => [c.id, c.title]));
+		const entries = buildEvidenceEntriesFromExamSim(sim, titleMap, nowIso);
 
-	const committedIds: string[] = [];
-	const newlyCreatedWatchpoints: Watchpoint[] = [];
-	const existingWatchpoints = stores.learnerStore.listWatchpoints();
+		const committedIds: string[] = [];
+		const newlyCreatedWatchpoints: Watchpoint[] = [];
+		const existingWatchpoints = stores.learnerStore.listWatchpoints();
 
-	for (const entry of entries) {
-		// Ensure a competency exists for each exam task so Learning Profile reflects it cleanly
-		let compIds = [...entry.competencyIds];
-		if (compIds.length === 0) {
-			const existing = competencies.find(
-				(c) =>
-					c.subject.toLowerCase() === sim.subject.toLowerCase() &&
-					c.title.toLowerCase() === entry.topic.toLowerCase(),
-			);
-			if (existing) {
-				compIds = [existing.id];
-			} else {
-				const newCompId = randomUuid();
-				competencies.push({
-					id: newCompId,
-					subject: sim.subject,
-					topic: entry.topic,
-					title: entry.topic,
-					aliases: [],
-					goalIds: sim.goalId ? [sim.goalId] : [],
-					roadmapNodeIds: entry.roadmapNodeId ? [entry.roadmapNodeId] : [],
-					createdAt: nowIso,
-					updatedAt: nowIso,
-				});
-				compIds = [newCompId];
+		for (const entry of entries) {
+			// Resolve any merged competency IDs to active canonical IDs
+			let compIds = [
+				...new Set(
+					entry.competencyIds
+						.map((cid) => resolveCanonicalCompetencyId(cid, canonicalMap))
+						.filter((cid) => activeCompIds.has(cid)),
+				),
+			];
+			if (compIds.length === 0) {
+				const existing = competencies.find(
+					(c) =>
+						!c.archived &&
+						!c.mergedIntoId &&
+						c.subject.toLowerCase() === sim.subject.toLowerCase() &&
+						(c.title.toLowerCase() === entry.topic.toLowerCase() ||
+							c.aliases.some((a) => a.toLowerCase() === entry.topic.toLowerCase())),
+				);
+				if (existing) {
+					compIds = [existing.id];
+				} else {
+					const newCompId = randomUuid();
+					competencies.push({
+						id: newCompId,
+						subject: sim.subject,
+						topic: entry.topic,
+						title: entry.topic,
+						aliases: [],
+						goalIds: sim.goalId ? [sim.goalId] : [],
+						roadmapNodeIds: entry.roadmapNodeId ? [entry.roadmapNodeId] : [],
+						createdAt: nowIso,
+						updatedAt: nowIso,
+					});
+					activeCompIds.add(newCompId);
+					compIds = [newCompId];
+				}
 			}
 			entry.competencyIds = compIds;
-		}
 
-		const stored = stores.learnerStore.appendEvidence(entry);
-		committedIds.push(stored.entry.id);
+			const stored = stores.learnerStore.appendEvidence(entry);
+			committedIds.push(stored.entry.id);
 
-		// Create a topic-to-improve watchpoint if the task had conceptual/structural/discrimination/execution errors
-		const effOutcome = entry.adjustments.at(-1)?.newAssessment?.outcome ?? entry.original.outcome;
-		const effMiss = entry.adjustments.at(-1)?.newAssessment?.missClass ?? entry.original.missClass;
-		const effVerdict = entry.adjustments.at(-1)?.newAssessment?.verdict ?? entry.original.verdict;
-		if (
-			effOutcome !== "solved" &&
-			(effMiss === "structural" || effMiss === "discrimination" || effMiss === "execution" || effMiss === "cue")
-		) {
-			const alreadyTracked = existingWatchpoints.some(
-				(w) =>
-					w.status === "active" &&
-					w.competencyIds.some((cid) => compIds.includes(cid)) &&
-					w.title.toLowerCase().includes(entry.topic.toLowerCase()),
-			);
-			if (!alreadyTracked) {
-				const wp: Watchpoint = {
-					id: randomUuid(),
-					subject: sim.subject,
-					topic: entry.topic,
-					competencyIds: compIds,
-					title: `Practice exam gap: ${entry.topic}`,
-					pattern: effVerdict.slice(0, 260),
-					missClass: effMiss,
-					status: "active",
-					evidenceIds: [stored.entry.id],
-					source: "exam_sim",
-					createdAt: nowIso,
-					updatedAt: nowIso,
-				};
-				existingWatchpoints.push(wp);
-				newlyCreatedWatchpoints.push(wp);
+			// Create a topic-to-improve watchpoint if the task had conceptual/structural/discrimination/execution errors
+			const effOutcome = entry.adjustments.at(-1)?.newAssessment?.outcome ?? entry.original.outcome;
+			const effMiss = entry.adjustments.at(-1)?.newAssessment?.missClass ?? entry.original.missClass;
+			const effVerdict = entry.adjustments.at(-1)?.newAssessment?.verdict ?? entry.original.verdict;
+			if (
+				effOutcome !== "solved" &&
+				(effMiss === "structural" || effMiss === "discrimination" || effMiss === "execution" || effMiss === "cue")
+			) {
+				const alreadyTracked = existingWatchpoints.some(
+					(w) =>
+						w.status === "active" &&
+						w.competencyIds.some((cid) => compIds.includes(resolveCanonicalCompetencyId(cid, canonicalMap))) &&
+						w.title.toLowerCase().includes(entry.topic.toLowerCase()),
+				);
+				if (!alreadyTracked) {
+					const wp: Watchpoint = {
+						id: randomUuid(),
+						subject: sim.subject,
+						topic: entry.topic,
+						competencyIds: compIds,
+						title: `Practice exam gap: ${entry.topic}`,
+						pattern: effVerdict.slice(0, 260),
+						missClass: effMiss,
+						status: "active",
+						evidenceIds: [stored.entry.id],
+						source: "exam_sim",
+						createdAt: nowIso,
+						updatedAt: nowIso,
+					};
+					existingWatchpoints.push(wp);
+					newlyCreatedWatchpoints.push(wp);
+				}
 			}
 		}
-	}
 
-	stores.learnerStore.saveCompetencies(competencies);
-	if (newlyCreatedWatchpoints.length > 0) {
-		stores.learnerStore.saveWatchpoints(existingWatchpoints);
-	}
+		stores.learnerStore.saveCompetencies(competencies);
+		if (newlyCreatedWatchpoints.length > 0) {
+			stores.learnerStore.saveWatchpoints(existingWatchpoints);
+		}
+		// Auto-resolve open watchpoints proved by unassisted R0 exam tasks (>= 85%, non-manual-override)
+		reconcileWatchpointsSync();
 
-	const updatedSim: MockExamSimulation = {
-		...sim,
-		grading: {
-			...sim.grading,
-			committedToMemoryAt: nowIso,
-			committedEvidenceIds: committedIds,
-		},
-		updatedAt: nowIso,
-	};
-	stores.examSimStore.saveSimulation(updatedSim);
+		const updatedSim: MockExamSimulation = {
+			...sim,
+			grading: {
+				...sim.grading,
+				committedToMemoryAt: nowIso,
+				committedEvidenceIds: committedIds,
+			},
+			updatedAt: nowIso,
+		};
+		await enqueueExamSimWork(() => {
+			stores.examSimStore.saveSimulation(updatedSim);
+		});
 
-	emit("learner-memory-changed", {});
-	emit("goals-changed", { ...(sim.goalId ? { goalId: sim.goalId } : {}) });
-	emit("exam-sim-changed", { simId: sim.id, ...(sim.goalId ? { goalId: sim.goalId } : {}) });
+		emit("learner-memory-changed", {});
+		emit("goals-changed", { ...(sim.goalId ? { goalId: sim.goalId } : {}) });
+		emit("exam-sim-changed", { simId: sim.id, ...(sim.goalId ? { goalId: sim.goalId } : {}) });
 
-	return {
-		sim: updatedSim,
-		evidenceIds: committedIds,
-		watchpointsCreated: newlyCreatedWatchpoints.length,
-	};
+		return {
+			sim: updatedSim,
+			evidenceIds: committedIds,
+			watchpointsCreated: newlyCreatedWatchpoints.length,
+		};
+	});
 }
 
 export function deleteExamSimulation(id: string): boolean {
 	const existing = stores.examSimStore.getSimulation(id);
 	const deleted = stores.examSimStore.deleteSimulation(id);
 	if (deleted) {
+		removeExamSimFromActivityIndexNow(id);
+		if (existing?.goalId) {
+			const goal = stores.goalsStore.getGoal(existing.goalId);
+			if (goal && goal.linkedExamSimIds.includes(id)) {
+				stores.goalsStore.saveGoal({
+					...goal,
+					linkedExamSimIds: goal.linkedExamSimIds.filter((sid) => sid !== id),
+					updatedAt: new Date().toISOString(),
+				});
+				emit("goals-changed", { goalId: existing.goalId });
+			}
+		}
 		emit("exam-sim-changed", { simId: id, ...(existing?.goalId ? { goalId: existing.goalId } : {}) });
 	}
 	return deleted;
