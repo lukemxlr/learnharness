@@ -1,6 +1,6 @@
 # LearnHarness Exam-Preparation Platform — Implementation Progress
 
-> **Branch:** `feat/exam-platform-m1-m5` (branched from `main` at `6139977d`)  
+> **Branch:** `feat/exam-platform-m1-m5` (branched from `main` at `6139977d`; pre-fix safety tag `checkpoint/pre-review-fixes` at `8a33c438`)  
 > **Masterplan:** [`docs/exam-platform/MASTERPLAN.md`](./MASTERPLAN.md)  
 > **Last Updated:** 2026-11-24
 
@@ -8,54 +8,54 @@
 
 ## Current Status Snapshot
 
-- **Active Phase:** **Beta Ready — All Waves (Wave 0–5 / M1–M5) Implemented & Locally Verified**
-- **Completed Waves:** Step 0, Wave 0, Wave 1, Wave 2, Wave 3, Wave 4, Wave 5
-- **Safety Boundaries Respected:** Local branch only (zero remote pushes), zero LXC deployment, zero modification of productive Windows user data (`%APPDATA%\LearnHarness` untouched), all tests isolated in temporary `LH_DATA_DIR`.
+- **Active Phase:** **Beta Ready (Post-Review Fix & Integration Pass Complete — M1–M5 Locally Verified incl. Real WebKit E2E)**
+- **Completed Waves:** Step 0, Wave 0–5, plus **Independent Review Fix & Integration Pass** (all 4 P0 bugs, all 11 P1 bugs, all 8 P2 items, and 3/4 P3 items fixed & regression-tested).
+- **Safety Boundaries Respected:** Local branch only (zero remote pushes), zero Proxmox LXC deployment, zero modification of productive Windows user data (`%APPDATA%\LearnHarness` untouched), zero paid live LLM calls, all tests isolated in temporary `LH_DATA_DIR`, `repo/data` verified clean.
 
 ---
 
-## Wave Checklist
+## Wave & Fix-Pass Checklist
 
-| Wave | Scope | Status | Commit | Verification |
+| Wave / Pass | Scope | Status | Commit | Verification |
 |---|---|---|---|---|
 | **Step 0** | Branch setup, `MASTERPLAN.md`, `PROGRESS.md`, `THIRD-PARTY-NOTICES.md`, `npm ci`, plugin setup | Completed | `4cb1a1b5` | `npm ci` + `plugins:setup` + `plugins:build-core` passed |
-| **Wave 0** | Shared contracts (`learner`, `goals`, `activity`, `exam-sim`), `config.ts`, `settings` + 5 AI roles, `ports.ts`, `events.ts`, `backups.ts`, `question-core.ts` (`confidenceTouched`), `pdf-page-inspector.ts` | Completed | `0c8a159e` | `tsc --noEmit` + `eslint .` + `wave0-contracts-and-pdf.test.ts` (8/8 pass) |
-| **Wave 1** | M1 + M2 + M3 Core Backends (stores, domain logic, subagents, 11 API routes, chat-handler hooks, teacher-agent memory brief, Plugin API v1.x additive extensions) | Completed | `0c8a159e` | `tsc --noEmit` + `eslint .` + `wave1-m1-m2-m3-backend.test.ts` (7/7 pass, incl. 500-session benchmark) |
-| **Wave 2** | Student-Friendly M1 + M2 + M3 UIs (`/memory`, Session Side Panel with spoiler guard, `/activity` 7-row Heatmap & Two-Track Insights, `/exams` + `/exams/[id]` Hybrid Visual/Structured Roadmap & Study Plan Setup, Settings role/interval pickers & Start Page toggle, Sidebar nav, `confidenceTouched`) | Completed | _(final checkpoint commit)_ | `tsc --noEmit` + `eslint .` + `next build` + Live Chrome Desktop/iPad Dark/Light E2E |
-| **Wave 3** | M4 Dashboard (`/`) + always-reachable `/graph` route + Read-Only Flashcards FSRS-6 Bridge + `Settings → General → Start page` + Cold-Start UX | Completed | _(final checkpoint commit)_ | `wave3-dashboard-and-flashcards.test.ts` (4/4 pass) + Live Chrome E2E |
-| **Wave 4** | M5 Exam Mode, Practice Exam Generator/Grader, Strict Server Rubric-Leak Guard, GoodNotes A4 PDF Export + Printable HTML Fallback + Vision Grading (`recognizedWork`, `needsReview`, `Clarify & Re-grade`, `Adjust Score`, explicit learner-confirmed Memory Commit) | Completed | _(final checkpoint commit)_ | `wave4-exam-sim-and-goodnotes.test.ts` (2/2 pass) + real 112 KB server-side Chrome A4 PDF + browser reload autosave survival |
-| **Wave 5** | Golden Grading & Curator Eval Suite (Mock CI + opt-in `npm run test:eval:live`), Full M1–M5 Backup/Restore Roundtrip (Replace & Dedupe Merge), Full Regression (`typecheck`, `lint`, `build`, `npm test`), Plugin API Reference Sync, Live Headless Chrome Responsive E2E, `graphify update .` | Completed | _(final checkpoint commit)_ | 24/24 M1–M5 + Golden tests pass; 5,635/5,681 full repo tests pass (37 pre-existing Windows-only upstream fixture failures; `plugin-api-reference.test.ts` regenerated & verified green) |
+| **Wave 0–1** | Shared contracts, settings + 5 AI roles, PDF page inspector, M1–M3 core backends, Plugin API v1.x | Completed | `0c8a159e` | `tsc --noEmit` + `eslint .` + `wave0` (8/8) + `wave1` (7/7) |
+| **Wave 2–5** | Student-friendly M1–M5 UIs, Dashboard + `/graph`, Exam Runner & GoodNotes PDF, Golden Eval, Backup Roundtrip | Completed | `8a33c438` | `wave3` (4/4) + `wave4` (2/2) + `wave5` (1/1) + `golden-grading-eval` (2/2) |
+| **Fix Pass 1 (P0 + M1/M2 Data)** | P0-1 (`explain` → neutral `"ungraded"`), P0-2 (transitive canonical competency merge), P0-3 (full backup merge + `activity-index.json` invalidation), P0-4 (Profile Migration for `learner/`, `goals/`, `exams-sim/` & Goal/GoodNotes PDFs), P1-4 (watchpoint reconciliation), P1-7 (lazy curator hook), P2-1 (Activity double-count, Track B watchpoints, local TZ, subject filters), P2-2 (Flashcards FSRS-6 `state !== 0 && !archived`), P2-6 (per-store serial queues), P2-7 (pre-problem spoiler guard), P3 (German psychologizing filter & R0 proof check) | Completed | `cccdcd84` | `tsc --noEmit` + `eslint .` + M1–M5 & backup/migration tests |
+| **Fix Pass 2 (P1 Exams + API + Security)** | P1-1 (KaTeX + Markdown renderer + offline embedded `.woff2` PDF/HTML fonts), P1-2 (`background: false` for OAuth/subscription exam generator & grader), P1-4 (Exam commit R0 auto-resolve + post-commit clarify/override sync), P1-5 (failed grading stays `in_progress`, never leaks `hiddenRubric`/`modelSolution`), P1-6 (multimodal Vision syllabus/exam materials + warnings), P1-9 (deterministic `t1_c1` IDs, strict criterion validation retry, 8-page Vision batching, raster-failure `needsReview`), P1-11 (`proxy.ts` matcher for all M1–M5 routes), P2-6 (ASCII fallback header & API runtime validation), P3 (Plugin `requireLive()` + `strong` stamp + `docs/plugin-api/` sync) | Completed | `0505d850` | `tsc --noEmit` + `eslint .` + `wave0/1/3/4/5` + `golden-grading-eval` + `plugin-api-reference` |
+| **Fix Pass 3 (P1/P2 UI + Safari/WebKit)** | P1-1 (`<MarkdownMathView />` in Exam Runner prompt/live preview & Results), P1-3 (dedicated `/dashboard` route always reachable even when `startPage = "graph"`), P1-6 (client-side `.txt`/`.md` reading + Scope Architect form sync + warnings), P1-8 (race-free autosave, `pagehide`/`visibilitychange` keepalive flush, hideable timer + calm time-up banner, attachment thumbnails + remove, HiDPI Sketchpad with Pen/Eraser/Undo/Apple Pencil palm rejection), P1-10 (Safari popup-blocker fallback link + deferred `URL.revokeObjectURL`), P2-1 (stacked weekly subject bars), P2-3 (5-segment status bar, Skip refetch, `?tab=practice-exams` deep-link, standalone Quick Practice Exam creator, Goal/Sim delete & archive, `detectPrerequisiteGaps`, NodeInspector recent evidence), P2-4 (Settings role outside-click), P2-5 (distinct `Getting There` color, ReactFlow `fitView` + edge highlight + Dark/Light controls) | Completed | `ca310049` | `tsc --noEmit` + `eslint .` (0 errors) |
+| **Fix Pass 4 (Tests, Build & WebKit E2E)** | `next.config.ts` standalone tracing includes for offline KaTeX CSS & `.woff2` fonts; `tests/review-fixes-regression.test.ts` (7 comprehensive tests covering all 8 E2E/regression scenarios); `tests/e2e/specs/tier2-exam-platform-m1-m5.spec.mjs` (Playwright WebKit spec); real Playwright WebKit 2370 (`Safari/605.1.15`) run against built Next.js production server; `graphify update .` | Completed | _(final commit)_ | 39/39 M1–M5/regression/backup/plugin-api tests PASS; `next build` PASS; real WebKit 2370 E2E PASS (0 page errors, 0 5xx, 0 overflows) |
 
 ---
 
-## Architectural Decisions Log
+## Verification Matrix (Strictly Separated)
 
-1. **Storage Layer (Wave 0):** Atomic JSON + append-only JSONL under `LH_DATA_DIR` (`learner/`, `goals/`, `exams-sim/`, `activity-index.json`) with per-store serial in-memory write queues behind hexagonal ports in `src/core/ports.ts`.
-2. **Independent BYOK Model Roles (Wave 0–2):** Extended `RoleModelOverride` with optional `slot?: ModelSlotName` in addition to explicit `model?: { provider, id }` and `thinkingLevel`. All 5 new roles (`memoryCurator`, `memoryReevaluator`, `scopeArchitect`, `examGenerator`, `examGrader`) are independently configurable in `Settings → Agent`.
-3. **Student-Friendly UI Terminology (Addendum v1.2):** Precise engineering identifiers retained internally (`evidence.jsonl`, `Watchpoint`, `masteryStatus: "consolidated"`, `R0..R5`, `dueState`), while visible English UI uses natural student-friendly wording (`Learning Profile`, `Learning History`, `Topics to Improve`, `Confident`, `Getting There`, `Not Started`, `With Hints`, `Check My Knowledge`, `Practice Weak Spots`, `Create Study Plan`, `Exam Preparation`, `Corrected Assessments`, `Without Help / With Hints`, `Study Notes`) with progressive disclosure (`Show details`).
-4. **Knowledge Graph Preservation (Wave 3):** Dedicated `/graph` route always reachable via TopBar, Sidebar, and `⌘G`, while `/` defaults to `Dashboard` and switches cleanly to `Knowledge Graph` via `Settings → General → Start page`.
-5. **GoodNotes PDF Export Strategy (Wave 4):** Server-side clean A4 PDF via `puppeteer-core` / detected Chrome (verified generating real 112 KB PDFs locally) with automatic Printable A4 HTML fallback (`?format=html`, header `X-LH-PDF-Fallback: html`) when Chromium is absent (e.g. minimal Proxmox LXC).
-6. **Plugin API v1.x Backwards Compatibility (Wave 1 & 5):** Additive `sessions.create` and read-only `learnerMemory.snapshot` added on `PluginBackendContext` and synced into `docs/plugin-api/` (`contracts-learner.md`, `plugins.md`).
-
----
-
-## Test & Verification Log
-
+### 1. Automated & Locally Executed Checks (PASS)
 - **`npm run typecheck` (`tsc --noEmit`):** PASS (0 errors)
-- **`npm run lint` (`eslint .`):** PASS (0 errors, 1 pre-existing warning in `tests/source-name-ui.test.tsx`)
-- **`npm run build` (`plugins:build-core` + `plugins:build-authoring` + `next build`):** PASS (all routes and 4 core plugins built cleanly)
-- **M1–M5 & Golden Test Suites (`wave0`, `wave1`, `wave3`, `wave4`, `golden-grading-eval`, `wave5-backup-and-e2e`):** **24/24 PASS** (0 failures, `repo/data` verified completely clean)
-- **Plugin API Reference Sync (`tests/plugin-api-reference.test.ts`):** Regenerated `docs/plugin-api/` and verified PASS
-- **Full Repository Regression (`tests/*.test.ts tests/*.test.tsx`):** **5,635 PASS**, 8 skipped, 38 fail — 1 was stale `docs/plugin-api/` (now fixed & verified green); remaining 37 are pre-existing Windows-only upstream test fixture incompatibilities (`ERR_UNSUPPORTED_ESM_URL_SCHEME` on `C:` drive paths, POSIX `SIGKILL`/chmod, Unix `claude` binary lookup without `.cmd`, `test must run under npm`). Zero regressions introduced by M1–M5!
-- **Live Production Server + Headless Chrome E2E (isolated temp `LH_DATA_DIR`):**
-  - Routes checked across **Desktop 1440×900 (Dark & Light)**, **iPad Landscape 1024×768**, **iPad Portrait 768×1024**, and **iPad Split View 512×1024**: `/`, `/graph`, `/exams`, `/exams/[id]`, `/memory`, `/activity`, `/exams/sim/[simId]`
-  - Verified: 0 uncaught page errors, 0 console errors on all new M1–M5 routes (caught and fixed Flashcards `/plugins/flashcards/library` prefetch 404 and 512px `AI Hints Locked` pill), 0 horizontal overflows, Cold-Start + Populated Dashboard API, strict server-side rubric stripping, real Chrome A4 PDF export (112,095 bytes), and full browser-reload autosave survival.
-- **Graphify Update:** `graphify update .` completed cleanly (rebuilt `repo/graphify-out/`).
+- **`npm run lint` (`eslint .`):** PASS (0 errors, 1 pre-existing upstream warning in `tests/source-name-ui.test.tsx`)
+- **`npm run build` (`plugins:build-core` + `plugins:build-authoring` + `next build`):** PASS (all routes incl. `/dashboard`, `/graph`, `/memory`, `/activity`, `/exams`, `/exams/[id]`, `/exams/sim/[simId]`, and `proxy.ts`)
+- **Automated Unit / Integration / Regression Tests (`39 / 39 PASS`, isolated temp `LH_DATA_DIR`):**
+  - `tests/review-fixes-regression.test.ts`: **7/7 PASS** (neutral `explain` vs `quiz`, chained competency merge `A→B→C`, overlapping backup merge + `activity-index.json` invalidation, Profile Migration preserving `learner/`/`goals/`/`exams-sim/` + Goal & GoodNotes PDFs, KaTeX PDF/HTML, failed grading safe recovery without lock/rubric leak, criterion typo retry, >8-page Vision batching, watchpoint auto-resolve & post-commit sync, exclude/reopen reconciliation, `proxy.ts` matcher, Flashcards FSRS-6 new/archived filtering, Activity double-count fix, pre-problem `blind_retest` spoiler guard)
+  - `tests/wave0-contracts-and-pdf.test.ts`: **8/8 PASS**
+  - `tests/wave1-m1-m2-m3-backend.test.ts`: **7/7 PASS**
+  - `tests/wave3-dashboard-and-flashcards.test.ts`: **4/4 PASS**
+  - `tests/wave4-exam-sim-and-goodnotes.test.ts`: **2/2 PASS**
+  - `tests/wave5-backup-and-e2e.test.ts`: **1/1 PASS**
+  - `tests/golden-grading-eval.test.ts`: **2/2 PASS**
+  - `tests/plugin-api-reference.test.ts`: **4/4 PASS**
+  - `tests/backups-and-opening.test.ts`: **4/4 PASS**
+- **Real Playwright WebKit 2370 (`Safari/605.1.15`) E2E against built production server (`next start`, isolated `LH_DATA_DIR` & `LH_AUTH_FILE`):**
+  - **PASS 1:** `proxy.ts` auth gate redirects unauthenticated requests (`302 → /login`) on `/`, `/dashboard`, `/graph`, `/memory`, `/activity`, `/exams`.
+  - **PASS 2:** Desktop (`1440×900`) Dashboard ↔ Knowledge Graph navigation, plus `Start page = "graph"` → `/` renders Graph and `Dashboard` pill reaches `/dashboard`.
+  - **PASS 3:** Exam creation, Study Plan, 6-Dimension Exam Preparation, and `?tab=practice-exams` deep link.
+  - **PASS 4a:** `/api/exams/simulations/[id]/paper.pdf?format=html` renders KaTeX (`class="katex"`) with offline embedded `data:font/woff2;base64,...` fonts and zero rubric leak; `/paper.pdf` generates a real 78.3 KB `application/pdf`.
+  - **PASS 4b:** iPad Portrait (`820×1180`, touch) Practice Exam renders KaTeX in prompt AND live Write/Preview tab, survives full WebKit reload via server autosave, toggles Hide/Show timer, opens GoodNotes panel & Roadmap NodeInspector drawer cleanly, and meets touch-target sizes.
+  - **PASS 5:** iPad Split View (`507×1180`, touch) has zero horizontal overflow across `/`, `/dashboard`, `/exams`, `/exams/[id]`, `/exams/sim/[simId]`, `/memory`, `/activity`.
+  - **Result:** 0 uncaught page errors, 0 unexpected 5xx responses, 0 horizontal overflows.
 
----
-
-## Remaining Real-Device / Live-Model Checks (for User Beta Testing)
-
-- Real iPadOS Safari + Apple Pencil + GoodNotes PDF export → annotate → re-upload roundtrip
-- Real Proxmox LXC deployment (including verifying Print-HTML fallback if Chromium is not installed in the container)
-- Real paid/BYOK Live-Model evaluation via opt-in `npm run test:eval:live` (with `LH_ALLOW_LIVE_EVAL=1`)
+### 2. Deferred / Not Yet Verified on Real Target Hardware
+- **Real iPadOS Safari + Apple Pencil + GoodNotes App:** Automated WebKit 2370 (`Safari/605.1.15`) verifies WebKit layout, KaTeX, reload autosave, and touch viewports, but real iPadOS share-sheet → GoodNotes export → Apple Pencil handwriting → PDF re-upload must be checked on physical iPad hardware.
+- **Real Proxmox LXC Deployment & Profile Cutover:** Profile migration (`exportProfile`/`importProfile`) and Print-HTML fallback without Chromium are verified automatically; real LXC cutover and reverse-proxy HTTPS deployment remain for the user's staging/deployment step.
+- **Paid Live LLM Calls (`npm run test:eval:live`):** Deliberately not executed (zero paid API tokens spent); remains opt-in via `LH_ALLOW_LIVE_EVAL=1`.
+- **Docker WebKit Harness (`tests/e2e/run-docker-e2e.ps1`):** Docker Desktop daemon was not running locally during this pass; `tests/e2e/specs/tier2-exam-platform-m1-m5.spec.mjs` is checked in for Docker/CI runs and was verified equivalently via local Playwright WebKit 2370.
+- **Optional P3 Item Deferred:** Usage/cost accounting (`onStep`) for M1–M5 background subagents was deferred to keep scope clean and risk-free.

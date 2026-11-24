@@ -109,6 +109,9 @@ const nextConfig: NextConfig = {
 			"node_modules/gcp-metadata/**/*",
 			"node_modules/json-bigint/**/*",
 			"node_modules/bignumber.js/**/*",
+			// M5 Practice Exam PDF / Printable A4 HTML export embeds KaTeX CSS & .woff2 fonts offline
+			"node_modules/katex/dist/katex.min.css",
+			"node_modules/katex/dist/fonts/*.woff2",
 		],
 	},
 	// Framework-free core lives in src/ (plain TS, imported by routes and CLI alike).
