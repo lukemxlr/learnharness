@@ -71,6 +71,9 @@ const MANAGED_TOP_DIRS = new Set([
 	"themes",
 	"attachments",
 	"core-plugin-data",
+	"learner",
+	"goals",
+	"exams-sim",
 ]);
 const MANAGED_TOP_FILES = new Set(["settings.json", "plugins-state.json"]);
 
@@ -117,6 +120,10 @@ function emptyCounts(): BackupCounts {
 		prompts: 0,
 		themes: 0,
 		flashcards: 0,
+		competencies: 0,
+		evidenceEntries: 0,
+		goals: 0,
+		examSims: 0,
 	};
 }
 
@@ -169,6 +176,15 @@ function computeCountsFromEntries(entries: readonly TarEntry[]): BackupCounts {
 		else if (p === "graph/nodes.jsonl") counts.graphNodes = countJsonlLines(entry.bytes);
 		else if (p === "graph/chains.jsonl") counts.graphChains = countJsonlLines(entry.bytes);
 		else if (p === "core-plugin-data/flashcards/flashcards.json") counts.flashcards = countFlashcardsJson(entry.bytes);
+		else if (p === "learner/evidence.jsonl") counts.evidenceEntries = countJsonlLines(entry.bytes);
+		else if (p === "learner/competencies.json") {
+			try {
+				const parsed = JSON.parse(entry.bytes.toString("utf8")) as unknown;
+				counts.competencies = Array.isArray(parsed) ? parsed.length : 0;
+			} catch { /* ignore */ }
+		}
+		else if (p.startsWith("goals/") && p.endsWith(".json")) counts.goals = (counts.goals ?? 0) + 1;
+		else if (p.startsWith("exams-sim/") && p.endsWith(".json")) counts.examSims = (counts.examSims ?? 0) + 1;
 		else if (p.startsWith("attachments/")) {
 			const parts = p.split("/");
 			if (parts.length === 3 && isAttachmentSha256(parts[1]!)) {
@@ -608,8 +624,14 @@ function writeTempMigrationBundle(dataEntries: readonly TarEntry[], nowIso: stri
 	for (const entry of dataEntries) byPath.set(entry.path, entry);
 
 	for (const entry of dataEntries) {
-		// core-plugin-data & plugins-state are handled separately alongside importProfile
-		if (entry.path.startsWith("core-plugin-data/") || entry.path === "plugins-state.json") continue;
+		// core-plugin-data, plugins-state, and M1–M5 dirs are merged separately alongside importProfile
+		if (
+			entry.path.startsWith("core-plugin-data/") ||
+			entry.path === "plugins-state.json" ||
+			entry.path.startsWith("learner/") ||
+			entry.path.startsWith("goals/") ||
+			entry.path.startsWith("exams-sim/")
+		) continue;
 		const dest = path.join(/* turbopackIgnore: true */ tmpDir, ...entry.path.split("/"));
 		fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
 		fs.writeFileSync(/* turbopackIgnore: true */ dest, entry.bytes);
@@ -754,6 +776,40 @@ export function restoreFromEntries(options: {
 					if (addedOrUpdated > 0 || !existingBytes) {
 						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
 						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					}
+				} else if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+					writeBytesAtomicSync(dest, entry.bytes);
+					extraBytes += entry.bytes.byteLength;
+				}
+			}
+
+			// Merge M1–M5 directories (learner/, goals/, exams-sim/) preserving existing entries and unioning evidence.jsonl by dedupeKey
+			const platformEntries = dataEntries.filter(
+				(e) => e.path.startsWith("learner/") || e.path.startsWith("goals/") || e.path.startsWith("exams-sim/"),
+			);
+			for (const entry of platformEntries) {
+				const dest = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
+				fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+				if (entry.path === "learner/evidence.jsonl" && fs.existsSync(/* turbopackIgnore: true */ dest)) {
+					try {
+						const parseLines = (raw: string) =>
+							raw.split(/\r?\n/).filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as { id?: string; dedupeKey?: string; adjustments?: unknown[] });
+						const existing = parseLines(fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8"));
+						const incoming = parseLines(entry.bytes.toString("utf8"));
+						const byKey = new Map<string, { id?: string; dedupeKey?: string; adjustments?: unknown[] }>();
+						for (const item of existing) byKey.set(item.dedupeKey ?? item.id ?? JSON.stringify(item), item);
+						for (const item of incoming) {
+							const k = item.dedupeKey ?? item.id ?? JSON.stringify(item);
+							const prev = byKey.get(k);
+							if (!prev || ((item.adjustments?.length ?? 0) > (prev.adjustments?.length ?? 0))) {
+								byKey.set(k, item);
+							}
+						}
+						const mergedText = [...byKey.values()].map((item) => JSON.stringify(item)).join("\n") + "\n";
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					} catch {
+						/* ignore malformed evidence merge */
 					}
 				} else if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
 					writeBytesAtomicSync(dest, entry.bytes);

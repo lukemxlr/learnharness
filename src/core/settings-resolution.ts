@@ -25,6 +25,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
+import type { LearnerMemorySettings } from "./contracts/learner.ts";
 import type { SearchEngineId } from "./search.ts";
 import {
 	BACKGROUND_MODEL_ROLES,
@@ -99,6 +100,8 @@ export interface EffectiveSettings {
 	/** Compaction (owner round 14): resolved concrete — absent record
 	 *  section resolves to the factory 150k. */
 	compaction: Required<CompactionSettings>;
+	/** M1–M2 Learner Memory concrete spacing/decay/curator settings. */
+	learner: Required<LearnerMemorySettings>;
 	/** Custom endpoint, resolved concrete: baseUrl defaults "", models and
 	 *  user pins default to empty. */
 	customProvider: { baseUrl: string; models: CustomModel[]; overrides: Record<string, CustomModelOverride>; manualModels: string[] };
@@ -167,7 +170,7 @@ export function resolveModelSpec(
 	override: RoleModelOverride | undefined,
 	slots?: Partial<Record<ModelSlotName, ModelSlot>>,
 ): EffectiveModelSpec | undefined {
-	const slotName = ROLE_SLOT[role] as ModelSlotName | undefined;
+	const slotName = override?.slot ?? (ROLE_SLOT[role] as ModelSlotName | undefined);
 	const slot = slotName ? slots?.[slotName] : undefined;
 	const model = override?.model ?? slot?.model;
 	if (!model) return undefined;
@@ -197,6 +200,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 	return {
 		general: {
 			autoUpdate: record?.general?.autoUpdate ?? FACTORY_SETTINGS.general.autoUpdate,
+			startPage: record?.general?.startPage ?? FACTORY_SETTINGS.general.startPage,
 		},
 		dictation: {
 			language: record?.dictation?.language ?? FACTORY_SETTINGS.dictation.language,
@@ -247,6 +251,15 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 		compaction: {
 			thresholdTokens: record?.compaction?.thresholdTokens ?? FACTORY_SETTINGS.compaction.thresholdTokens,
 			includeReasoning: record?.compaction?.includeReasoning ?? FACTORY_SETTINGS.compaction.includeReasoning,
+		},
+		learner: {
+			curatorEnabled: record?.learner?.curatorEnabled ?? FACTORY_SETTINGS.learner.curatorEnabled,
+			curatorCooldownMinutes: record?.learner?.curatorCooldownMinutes ?? FACTORY_SETTINGS.learner.curatorCooldownMinutes,
+			consolidationMinGapHours: record?.learner?.consolidationMinGapHours ?? FACTORY_SETTINGS.learner.consolidationMinGapHours,
+			provisionalRefreshDays: record?.learner?.provisionalRefreshDays ?? FACTORY_SETTINGS.learner.provisionalRefreshDays,
+			consolidatedRefreshDays: record?.learner?.consolidatedRefreshDays ?? FACTORY_SETTINGS.learner.consolidatedRefreshDays,
+			examSprintDays: record?.learner?.examSprintDays ?? FACTORY_SETTINGS.learner.examSprintDays,
+			examSprintRefreshDays: record?.learner?.examSprintRefreshDays ?? FACTORY_SETTINGS.learner.examSprintRefreshDays,
 		},
 		customProvider: {
 			baseUrl: record?.customProvider?.baseUrl ?? "",

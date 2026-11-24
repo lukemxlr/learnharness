@@ -14,6 +14,11 @@ export interface BackupCounts {
 	prompts: number;
 	themes: number;
 	flashcards: number;
+	/** M1–M5 durable counts (optional for backwards compatibility with older backup manifests). */
+	competencies?: number;
+	evidenceEntries?: number;
+	goals?: number;
+	examSims?: number;
 }
 
 export interface BackupSnapshotMeta {

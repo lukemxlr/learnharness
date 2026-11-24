@@ -5,6 +5,7 @@ import type { AssistantMessage, AssistantMessageEvent, Context, SimpleStreamOpti
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { TSchema } from "typebox";
 import type { ChatRecord, ChatListItem } from "./contracts/chat.ts";
+import type { LearnerMemorySnapshot, SessionLearningContext } from "./contracts/learner.ts";
 import type { ModelCatalogResponse } from "./contracts/models.ts";
 import type { GraphSnapshot, GraphNode, GraphChain, SessionCheckpoint, CoverageEntry, NotesSource, Position } from "./contracts.ts";
 export type { ChatRecord, ChatListItem } from "./contracts/chat.ts";
@@ -147,6 +148,17 @@ export interface PluginBackendContext {
 	cleanup(dispose: PluginCleanup): void;
 	/** Read-only native learning records; not a programmable core-data write API. */
 	learning: PluginLearningData;
+	/** Additive Plugin API v1.x: clean host-owned session launch without private UI hacks. */
+	sessions?: {
+		create(input: { title: string; kind?: "teach" | "practice"; learningContext?: SessionLearningContext }): {
+			id: string;
+			title: string;
+		};
+	};
+	/** Additive Plugin API v1.x: fresh read-only view of M1 Learner Memory. */
+	learnerMemory?: {
+		snapshot(): LearnerMemorySnapshot;
+	};
 	/** Host-authenticated raw model requests, scoped to activation; can incur cost. */
 	inference: PluginInference;
 	/** Persistent plugin conversations, not native data/chats sessions. */

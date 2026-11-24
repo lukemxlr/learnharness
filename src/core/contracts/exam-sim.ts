@@ -1,0 +1,166 @@
+/**
+ * M5 Exam Mode, Mock Exam Simulation & GoodNotes PDF Workflow Contracts (Zone-3 pure, browser-safe).
+ */
+
+import type { PdfPageClassification } from "./goals.ts";
+import type { MissClass } from "./learner.ts";
+
+export type ExamSimStatus = "draft" | "in_progress" | "submitted" | "graded";
+export type ExamSimSourceMode = "goal_scope" | "uploaded_docs" | "prompt";
+export type ExamPaperGridStyle = "squared" | "lined" | "blank";
+
+export interface ExamRubricCriterion {
+	id: string;
+	description: string;
+	maxPoints: number;
+	requiredConcept?: string;
+	alternativeValidApproaches?: string[];
+}
+
+export interface ExamTask {
+	id: string;
+	number: number;
+	title: string;
+	prompt: string;
+	maxPoints: number;
+	estimatedMinutes: number;
+	operators: string[];
+	competencyIds: string[];
+	roadmapNodeId?: string;
+	allowDrawing?: boolean;
+	/** Server-only until submission/grading — ALWAYS stripped by sanitizeExamSimulationForClient before submission. */
+	hiddenRubric?: ExamRubricCriterion[];
+	/** Server-only until submission/grading — ALWAYS stripped by sanitizeExamSimulationForClient before submission. */
+	modelSolution?: string;
+}
+
+export interface ExamTaskDraftAnswer {
+	taskId: string;
+	text: string;
+	attachmentIds: string[];
+	flagged: boolean;
+	updatedAt: string;
+}
+
+export interface GoodNotesPageMapping {
+	page: number;
+	taskIds: string[];
+	classification: PdfPageClassification;
+}
+
+export interface GoodNotesUploadRecord {
+	attachmentId: string;
+	filename: string;
+	uploadedAt: string;
+	pageCount: number;
+	pages: GoodNotesPageMapping[];
+	warnings: string[];
+}
+
+export interface CriterionGradeResult {
+	criterionId: string;
+	description: string;
+	maxPoints: number;
+	awardedPoints: number;
+	status: "full" | "partial" | "missing" | "alternative_accepted";
+	feedback: string;
+}
+
+export interface ExamTaskClarification {
+	id: string;
+	at: string;
+	learnerNote: string;
+	previousPoints: number;
+	newPoints: number;
+	actor: "ai_reevaluator" | "learner_override";
+}
+
+export interface ExamTaskGradeResult {
+	taskId: string;
+	maxPoints: number;
+	awardedPoints: number;
+	errorSplit: {
+		conceptual: number;
+		execution: number;
+		careless: number;
+		omitted: number;
+	};
+	/** Transcribed excerpt of handwritten/GoodNotes work shown beside the rubric. */
+	recognizedWork?: string;
+	needsReview: boolean;
+	uncertaintyReason?: string;
+	criteria: CriterionGradeResult[];
+	summaryFeedback: string;
+	missClass?: MissClass | null;
+	clarifications: ExamTaskClarification[];
+	overridePoints?: number;
+}
+
+export interface ExamGradingResult {
+	gradedAt: string;
+	model: string;
+	totalMaxPoints: number;
+	totalAwardedPoints: number;
+	provisionalRatio: number;
+	needsReviewCount: number;
+	taskResults: ExamTaskGradeResult[];
+	overallFeedback: string;
+	committedToMemoryAt?: string;
+	committedEvidenceIds?: string[];
+}
+
+export interface MockExamSimulation {
+	id: string;
+	title: string;
+	subject: string;
+	goalId?: string;
+	sourceMode: ExamSimSourceMode;
+	sourcePrompt?: string;
+	sourceAttachmentIds?: string[];
+	status: ExamSimStatus;
+	/** Optional exam timer in minutes; null means untimed practice simulation. */
+	durationMinutes: number | null;
+	permittedAids: string[];
+	instructions: string;
+	tasks: ExamTask[];
+	answers: Record<string, ExamTaskDraftAnswer>;
+	goodNotesUpload?: GoodNotesUploadRecord;
+	startedAt?: string;
+	submittedAt?: string;
+	elapsedSeconds: number;
+	grading?: ExamGradingResult;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface MockExamSimulationSummary {
+	id: string;
+	title: string;
+	subject: string;
+	goalId?: string;
+	status: ExamSimStatus;
+	taskCount: number;
+	totalPoints: number;
+	durationMinutes: number | null;
+	scoreRatio: number | null;
+	needsReviewCount: number;
+	committedToMemory: boolean;
+	createdAt: string;
+	updatedAt: string;
+	submittedAt?: string;
+}
+
+/**
+ * Strict server-side spoiler/leak guard: strips hiddenRubric and modelSolution
+ * from all tasks whenever the exam has not yet been submitted or graded.
+ */
+export function sanitizeExamSimulationForClient(sim: MockExamSimulation): MockExamSimulation {
+	if (sim.status === "submitted" || sim.status === "graded") {
+		return sim;
+	}
+	return {
+		...sim,
+		grading: undefined,
+		tasks: sim.tasks.map(({ hiddenRubric: _rubric, modelSolution: _solution, ...publicTask }) => publicTask),
+	};
+}

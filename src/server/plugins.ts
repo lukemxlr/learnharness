@@ -20,6 +20,7 @@ import { createPluginTransport } from "./plugin-transport.ts";
 import { createPluginDocumentConverter } from "./plugin-documents.ts";
 import type { AgentBuildOptions } from "../agent/teacher-agent.ts";
 import { stores } from "./stores.ts";
+import { getLearnerMemorySnapshot } from "./learner-memory.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 import { compactionInFlight } from "./compaction.ts";
 
@@ -72,6 +73,19 @@ function runtime(): Runtime {
 				onChange: workerActivity,
 			});
 			return { learning, inference: inference.inference, agents, workers,
+				sessions: {
+					create(input) {
+						const created = stores.chatStore.createChat(
+							input.title,
+							input.kind === "practice" ? "practice" : undefined,
+							input.learningContext,
+						);
+						return { id: created.id, title: created.title };
+					},
+				},
+				learnerMemory: {
+					snapshot: () => getLearnerMemorySnapshot(),
+				},
 				createBackgroundTool(context, definition) {
 					return createPluginBackgroundTool({
 						pluginId: manifest.id, context, definition, workers, signal, jobStore: stores.jobStore,

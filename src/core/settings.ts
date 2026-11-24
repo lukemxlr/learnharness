@@ -34,6 +34,7 @@ import { AUTH_PROVIDER_KEYS } from "./auth-keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
 import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
+import type { LearnerMemorySettings } from "./contracts/learner.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
 import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
@@ -46,7 +47,7 @@ export const CURRENT_SETTINGS_VERSION = 1;
 /** The background-agent roles whose models the Agent settings expose.
  *  The conversation pair (prober/teacher) stays out — chat-controlled via
  *  the strong slot (one controller, the model picker). Tests pin the set. */
-export const BACKGROUND_MODEL_ROLES = [
+export const CORE_BACKGROUND_MODEL_ROLES = [
 	"researcher",
 	"demoBuilder",
 	"visualMaker",
@@ -58,11 +59,30 @@ export const BACKGROUND_MODEL_ROLES = [
 	"sideQuestion",
 ] as const;
 
+export const EXAM_PLATFORM_MODEL_ROLES = [
+	// Exam-preparation platform roles (M1–M5): each independently configurable
+	// with either a capability slot (`slot`) or an explicit model + thinkingLevel.
+	"memoryCurator",
+	"memoryReevaluator",
+	"scopeArchitect",
+	"examGenerator",
+	"examGrader",
+] as const;
+
+export const BACKGROUND_MODEL_ROLES = [
+	...CORE_BACKGROUND_MODEL_ROLES,
+	...EXAM_PLATFORM_MODEL_ROLES,
+] as const;
+
+export type CoreBackgroundModelRole = (typeof CORE_BACKGROUND_MODEL_ROLES)[number];
+export type ExamPlatformModelRole = (typeof EXAM_PLATFORM_MODEL_ROLES)[number];
 export type BackgroundModelRole = (typeof BACKGROUND_MODEL_ROLES)[number];
 
 /** A per-role model/thinking override — every field independent (absent
- *  field = that aspect falls back to config.ts's pin for the role). */
+ *  field = that aspect falls back to the role's slot pin). */
 export interface RoleModelOverride {
+	/** Optional tier slot override ("strong" | "cheap" | "vision") when no explicit model is pinned. */
+	slot?: ModelSlotName;
 	/** The model swap: both coordinates or neither (mirrors ChatSettings.model). */
 	model?: { provider: string; id: string };
 	/** The thinking budget swap. */
@@ -333,13 +353,22 @@ export const ROLE_SLOT: Readonly<Record<ModelRole, ModelSlotName>> = {
 	visualMaker: "vision",
 	pdfReader: "vision",
 	sideQuestion: "strong", // the conversation chain, like prober/teacher (resolveSideQuestionSpec)
+	memoryCurator: "cheap",
+	memoryReevaluator: "strong",
+	scopeArchitect: "strong",
+	examGenerator: "strong",
+	examGrader: "strong",
 };
+
+export type StartPagePreference = "dashboard" | "graph";
 
 /** General settings — app-level behavior. Version DISPLAY and plans login
  *  live outside the record (package.json / auth.json) by owner decision. */
 export interface GeneralSettings {
 	/** Automatic startup/24h update checks (default ON). Manual checks bypass this. */
 	autoUpdate?: boolean;
+	/** Home route ("/") landing view: Dashboard (new default) or Knowledge Graph. */
+	startPage?: StartPagePreference;
 }
 
 /** One app-wide dictation preference, shared by every composer. */
@@ -531,6 +560,8 @@ export interface UserSettings {
 	appearance?: AppearanceSettings;
 	graph?: GraphSettings;
 	compaction?: CompactionSettings;
+	/** M1–M2 Learner Memory spacing, refresh decay, and curator settings. */
+	learner?: LearnerMemorySettings;
 	[key: string]: unknown;
 }
 
@@ -564,12 +595,13 @@ export interface FactorySettings {
 	};
 	graph: Required<GraphSettings>;
 	compaction: Required<CompactionSettings>;
+	learner: Required<LearnerMemorySettings>;
 }
 
 export const FACTORY_SETTINGS: FactorySettings = {
 	version: CURRENT_SETTINGS_VERSION,
 	agent: { workerRequestConcurrency: 8 },
-	general: { autoUpdate: true },
+	general: { autoUpdate: true, startPage: "dashboard" },
 	dictation: { language: "en" },
 	appearance: {
 		theme: "default",
@@ -586,6 +618,15 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	},
 	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096 },
 	compaction: { thresholdTokens: 150_000, includeReasoning: false },
+	learner: {
+		curatorEnabled: true,
+		curatorCooldownMinutes: 15,
+		consolidationMinGapHours: 24,
+		provisionalRefreshDays: 4,
+		consolidatedRefreshDays: 12,
+		examSprintDays: 3,
+		examSprintRefreshDays: 5,
+	},
 };
 
 /** The chunk budget's validated floor (GraphSettings.extractionChunkTokens
@@ -620,6 +661,9 @@ function sanitizeGeneral(raw: Record<string, unknown>): GeneralSettings {
 	const out: GeneralSettings = {};
 	const autoUpdate = boolOrDrop(raw.autoUpdate);
 	if (autoUpdate !== undefined) out.autoUpdate = autoUpdate;
+	if (raw.startPage === "dashboard" || raw.startPage === "graph") {
+		out.startPage = raw.startPage;
+	}
 	return out;
 }
 
@@ -637,6 +681,9 @@ function sanitizeRoleOverride(raw: unknown): RoleModelOverride | undefined {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const r = raw as Record<string, unknown>;
 	const out: RoleModelOverride = {};
+	if (typeof r.slot === "string" && (MODEL_SLOTS as readonly string[]).includes(r.slot)) {
+		out.slot = r.slot as ModelSlotName;
+	}
 	if (
 		typeof r.model === "object" &&
 		r.model !== null &&
@@ -661,7 +708,10 @@ function sanitizeRoleOverride(raw: unknown): RoleModelOverride | undefined {
 function sanitizeModels(raw: Record<string, unknown>): ModelsSettings {
 	const out: ModelsSettings = {};
 	for (const slot of MODEL_SLOTS) {
-		const cleaned: ModelSlot = sanitizeRoleOverride(raw[slot]) ?? {};
+		const roleCleaned = sanitizeRoleOverride(raw[slot]);
+		const cleaned: ModelSlot = {};
+		if (roleCleaned?.model) cleaned.model = roleCleaned.model;
+		if (roleCleaned?.thinkingLevel) cleaned.thinkingLevel = roleCleaned.thinkingLevel;
 		const value = raw[slot];
 		if (value && typeof value === "object" && !Array.isArray(value)) {
 			const retention = (value as Record<string, unknown>).cacheRetention;
@@ -890,6 +940,31 @@ function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	return out;
 }
 
+function sanitizeLearner(raw: Record<string, unknown>): LearnerMemorySettings {
+	const out: LearnerMemorySettings = {};
+	const enabled = boolOrDrop(raw.curatorEnabled);
+	if (enabled !== undefined) out.curatorEnabled = enabled;
+	if (typeof raw.curatorCooldownMinutes === "number" && Number.isFinite(raw.curatorCooldownMinutes)) {
+		out.curatorCooldownMinutes = clamp(Math.round(raw.curatorCooldownMinutes), 1, 1440);
+	}
+	if (typeof raw.consolidationMinGapHours === "number" && Number.isFinite(raw.consolidationMinGapHours)) {
+		out.consolidationMinGapHours = clamp(Math.round(raw.consolidationMinGapHours), 1, 720);
+	}
+	if (typeof raw.provisionalRefreshDays === "number" && Number.isFinite(raw.provisionalRefreshDays)) {
+		out.provisionalRefreshDays = clamp(Math.round(raw.provisionalRefreshDays), 1, 90);
+	}
+	if (typeof raw.consolidatedRefreshDays === "number" && Number.isFinite(raw.consolidatedRefreshDays)) {
+		out.consolidatedRefreshDays = clamp(Math.round(raw.consolidatedRefreshDays), 1, 180);
+	}
+	if (typeof raw.examSprintDays === "number" && Number.isFinite(raw.examSprintDays)) {
+		out.examSprintDays = clamp(Math.round(raw.examSprintDays), 1, 30);
+	}
+	if (typeof raw.examSprintRefreshDays === "number" && Number.isFinite(raw.examSprintRefreshDays)) {
+		out.examSprintRefreshDays = clamp(Math.round(raw.examSprintRefreshDays), 1, 30);
+	}
+	return out;
+}
+
 /**
  * Coerce arbitrary JSON (disk file, network body) into a valid delta record:
  * known fields validated strictly (invalid ones drop/clamp per module doc),
@@ -936,6 +1011,9 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 	}
 	if (r.compaction !== undefined && r.compaction !== null && typeof r.compaction === "object") {
 		out.compaction = sanitizeCompaction(r.compaction as Record<string, unknown>);
+	}
+	if (r.learner !== undefined && r.learner !== null && typeof r.learner === "object" && !Array.isArray(r.learner)) {
+		out.learner = sanitizeLearner(r.learner as Record<string, unknown>);
 	}
 	// Unknown top-level keys ride along untouched (forward-compat). One
 	// known-DEAD key is stripped instead of riding: `chat` (the old

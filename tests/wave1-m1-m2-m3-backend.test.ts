@@ -1,0 +1,538 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import { createAssistantMessageEventStream, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
+import type { PiEngine } from "../src/agent/models.ts";
+import {
+	applyChatToActivityIndex,
+	buildRecommendationsByBudget,
+	buildSessionPanelView,
+	buildTutorMemoryBrief,
+	computeExamReadiness,
+	computeUserAdjustmentStats,
+	deriveCompetencyState,
+	rebuildActivityIndex,
+	sanitizeRoadmapNodes,
+	validateRoadmapDag,
+	type ChatRecord,
+	type CompetencyRecord,
+	type EvidenceEntry,
+	type LearningGoal,
+	type Watchpoint,
+} from "../src/core/index.ts";
+import { hasForbiddenPsychologizing, runEvidenceReevaluator, runMemoryCurator } from "../src/agent/subagents/memory-curator.ts";
+import { generateStudyPlan, proposeArchitectQuestions } from "../src/agent/subagents/scope-architect.ts";
+
+// Isolate LH_DATA_DIR BEFORE loading server/store modules so repo/data is never touched.
+const isolatedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-wave1-test-"));
+process.env.LH_DATA_DIR = isolatedDataDir;
+
+after(() => {
+	fs.rmSync(isolatedDataDir, { recursive: true, force: true });
+});
+
+function fakeModel(id = "mock-strong"): Model<any> {
+	return {
+		id,
+		name: id,
+		api: "openai-responses",
+		provider: "mock",
+		baseUrl: "http://mock.invalid",
+		reasoning: false,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128_000,
+		maxTokens: 4096,
+	};
+}
+
+function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<string, unknown> }>): PiEngine {
+	let idx = 0;
+	const model = fakeModel();
+	return {
+		model,
+		level: "off",
+		streamFn: () => {
+			const stream = createAssistantMessageEventStream();
+			const call = calls[Math.min(idx++, calls.length - 1)]!;
+			const message: AssistantMessage = {
+				role: "assistant",
+				content: [{ type: "toolCall", id: `tc_${idx}`, name: call.name, arguments: call.arguments as any }],
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "toolUse",
+				timestamp: Date.now(),
+			};
+			queueMicrotask(() => {
+				stream.push({ type: "done", reason: "toolUse", message });
+				stream.end(message);
+			});
+			return stream;
+		},
+	};
+}
+
+function makeComp(id: string, title = "Integration by Parts", subject = "Calculus"): CompetencyRecord {
+	return {
+		id,
+		subject,
+		topic: title,
+		title,
+		aliases: [],
+		goalIds: [],
+		roadmapNodeIds: [],
+		createdAt: "2026-11-01T10:00:00Z",
+		updatedAt: "2026-11-01T10:00:00Z",
+	};
+}
+
+function makeEvidence(overrides: Partial<EvidenceEntry> & { id: string; at: string; competencyIds: string[] }): EvidenceEntry {
+	return {
+		dedupeKey: `k:${overrides.id}`,
+		sourceKind: "practice",
+		subject: "Calculus",
+		topic: "Integration by Parts",
+		promptSummary: "Integrate x e^x",
+		original: {
+			outcome: "solved",
+			rung: "R0",
+			missClass: null,
+			verdict: "Clean independent solution.",
+			gradingMethod: "ai_assessment",
+		},
+		adjustments: [],
+		...overrides,
+	};
+}
+
+describe("Wave 1 — M1 Competency State Derivation & Orthogonal Due Rules (Masterplan v1.1)", () => {
+	it("enforces R3 + 1 R0 blind retest = provisional_independent (1/2), NEVER consolidated", () => {
+		const comp = makeComp("c1");
+		const ev1 = makeEvidence({
+			id: "e1",
+			at: "2026-11-10T10:00:00Z",
+			competencyIds: ["c1"],
+			original: { outcome: "solved_with_hints", rung: "R3", missClass: "cue", verdict: "Needed hints", gradingMethod: "ai_assessment" },
+		});
+		const ev2 = makeEvidence({
+			id: "e2",
+			at: "2026-11-12T10:00:00Z",
+			competencyIds: ["c1"],
+			isBlindRetest: true,
+			original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Solved alone", gradingMethod: "ai_assessment" },
+		});
+
+		const st = deriveCompetencyState(comp, [ev1, ev2], [], undefined, { now: new Date("2026-11-12T12:00:00Z") });
+		assert.equal(st.masteryStatus, "provisional_independent");
+		assert.equal(st.independentProofCount, 1);
+		assert.equal(st.dueState, "none");
+
+		// A second R0 proof only 2 hours later does NOT reach Consolidated (default gap = 24h)
+		const ev3TooSoon = makeEvidence({ id: "e3", at: "2026-11-12T12:00:00Z", competencyIds: ["c1"] });
+		const stTooSoon = deriveCompetencyState(comp, [ev1, ev2, ev3TooSoon], [], undefined, { now: new Date("2026-11-12T13:00:00Z") });
+		assert.equal(stTooSoon.masteryStatus, "provisional_independent");
+		assert.equal(stTooSoon.independentProofCount, 1);
+
+		// A second R0 proof >= 24h later DOES reach Consolidated
+		const ev3Spaced = makeEvidence({ id: "e4", at: "2026-11-13T11:00:00Z", competencyIds: ["c1"] });
+		const stConsolidated = deriveCompetencyState(comp, [ev1, ev2, ev3Spaced], [], undefined, { now: new Date("2026-11-14T10:00:00Z") });
+		assert.equal(stConsolidated.masteryStatus, "consolidated");
+		assert.equal(stConsolidated.independentProofCount, 2);
+		assert.equal(stConsolidated.dueState, "none");
+
+		// Orthogonal dueState: after 15 days, it stays Consolidated AND becomes refresh_due!
+		const stRefresh = deriveCompetencyState(comp, [ev1, ev2, ev3Spaced], [], undefined, { now: new Date("2026-11-28T12:00:00Z") });
+		assert.equal(stRefresh.masteryStatus, "consolidated");
+		assert.equal(stRefresh.dueState, "refresh_due");
+
+		// Exam sprint tightening: 6 days after proof with exam in 2 days -> refresh_due (5d sprint cap)
+		const stSprint = deriveCompetencyState(comp, [ev1, ev2, ev3Spaced], [], undefined, {
+			now: new Date("2026-11-19T12:00:00Z"),
+			nearestExamDays: 2,
+		});
+		assert.equal(stSprint.masteryStatus, "consolidated");
+		assert.equal(stSprint.dueState, "refresh_due");
+	});
+
+	it("never lets multiple-choice-only or manual learner overrides count as independent spaced R0 proofs", () => {
+		const comp = makeComp("c2");
+		const mc1 = makeEvidence({ id: "mc1", at: "2026-11-01T10:00:00Z", competencyIds: ["c2"], sourceKind: "quiz", questionMode: "multiple_choice" });
+		const mc2 = makeEvidence({ id: "mc2", at: "2026-11-05T10:00:00Z", competencyIds: ["c2"], sourceKind: "quiz", questionMode: "multiple_choice" });
+		const stMc = deriveCompetencyState(comp, [mc1, mc2], [], undefined, { now: new Date("2026-11-06T10:00:00Z") });
+		assert.equal(stMc.masteryStatus, "with_hints");
+		assert.equal(stMc.independentProofCount, 0);
+
+		const manualOverride = makeEvidence({
+			id: "ov1",
+			at: "2026-11-08T10:00:00Z",
+			competencyIds: ["c2"],
+			original: { outcome: "incorrect", rung: "R3", missClass: "execution", verdict: "Missed sign", gradingMethod: "ai_assessment" },
+			adjustments: [
+				{
+					id: "a1",
+					at: "2026-11-08T10:05:00Z",
+					action: "override",
+					reasonCategory: "unfair_grading",
+					actor: "learner",
+					isManualOverride: true,
+					newAssessment: { outcome: "solved", rung: "R0", missClass: null, verdict: "Actually correct", gradingMethod: "manual" },
+				},
+			],
+		});
+		const stOverride = deriveCompetencyState(comp, [manualOverride], [], undefined, { now: new Date("2026-11-09T10:00:00Z") });
+		assert.equal(stOverride.independentProofCount, 0);
+		assert.notEqual(stOverride.masteryStatus, "consolidated");
+		assert.notEqual(stOverride.masteryStatus, "provisional_independent");
+	});
+
+	it("enforces spoiler protection in Session Side Panel while a problem is active", () => {
+		const comp = makeComp("c3");
+		const state = deriveCompetencyState(comp, [], []);
+		const wp: Watchpoint = {
+			id: "wp1",
+			subject: "Calculus",
+			topic: "Integration by Parts",
+			competencyIds: ["c3"],
+			title: "Forgets sign flip in uv - integral v du",
+			pattern: "Drops minus sign on second term.",
+			missClass: "execution",
+			status: "active",
+			evidenceIds: ["e1"],
+			createdAt: "2026-11-10T10:00:00Z",
+			updatedAt: "2026-11-10T10:00:00Z",
+			source: "deterministic",
+		};
+
+		const duringActive = buildSessionPanelView({
+			chatId: "chat1",
+			learningContext: { subject: "Calculus", competencyIds: ["c3"], hiddenWatchpointIds: ["wp1"], sessionIntent: "blind_retest" },
+			activeProblem: true,
+			competencies: [{ ...comp, state }],
+			watchpoints: [wp],
+			evidence: [],
+		});
+		assert.equal(duringActive.spoilerProtected, true);
+		assert.equal(duringActive.topicsToImprove.length, 0);
+		assert.equal(duringActive.hiddenImproveCount, 1);
+
+		const afterConclude = buildSessionPanelView({
+			chatId: "chat1",
+			learningContext: { subject: "Calculus", competencyIds: ["c3"], hiddenWatchpointIds: ["wp1"], sessionIntent: "blind_retest" },
+			activeProblem: false,
+			competencies: [{ ...comp, state }],
+			watchpoints: [wp],
+			evidence: [],
+		});
+		assert.equal(afterConclude.spoilerProtected, false);
+		assert.equal(afterConclude.topicsToImprove.length, 1);
+
+		// Fresh Practice mode suppresses tutor memory brief completely
+		const suppressed = buildTutorMemoryBrief({
+			competencies: [{ ...comp, state }],
+			watchpoints: [wp],
+			observations: [],
+			learningContext: { subject: "Calculus", memoryDisabled: true },
+		});
+		assert.equal(suppressed, null);
+	});
+
+	it("blocks psychologizing observations and retries cleanly via Memory Curator mock provider", async () => {
+		assert.equal(hasForbiddenPsychologizing("Student is a visual learner"), true);
+		assert.equal(hasForbiddenPsychologizing("Showing a worked counterexample clarifies the sign flip"), false);
+
+		const comp = makeComp("c4");
+		const ev = makeEvidence({ id: "ev_cur_1", at: "2026-11-20T10:00:00Z", competencyIds: ["c4"] });
+		// First call proposes forbidden psychologizing label -> validator rejects -> second call fixes it!
+		const engine = scriptedToolEngine([
+			{
+				name: "submit_memory_diff",
+				arguments: {
+					summary: "Draft",
+					watchpointUpserts: [],
+					watchpointResolutions: [],
+					observationUpserts: [
+						{
+							kind: "observed_pattern",
+							scope: "subject",
+							subject: "Calculus",
+							competencyIds: ["c4"],
+							statement: "Student is a visual learner who gets anxious",
+							falsificationCondition: "None",
+							evidenceIds: ["ev_cur_1"],
+						},
+					],
+				},
+			},
+			{
+				name: "submit_memory_diff",
+				arguments: {
+					summary: "Noted effective scaffold for Integration by Parts.",
+					watchpointUpserts: [],
+					watchpointResolutions: [],
+					observationUpserts: [
+						{
+							kind: "effective_scaffold",
+							scope: "topic",
+							subject: "Calculus",
+							topic: "Integration by Parts",
+							competencyIds: ["c4"],
+							statement: "Writing u and dv explicitly in a two-column table prevents sign mistakes.",
+							falsificationCondition: "Sign errors still occur even when the two-column table is written out.",
+							evidenceIds: ["ev_cur_1"],
+						},
+					],
+				},
+			},
+		]);
+
+		const diff = await runMemoryCurator({
+			engine,
+			competencies: [comp],
+			evidence: [ev],
+			watchpoints: [],
+			observations: [],
+		});
+		assert.equal(diff.observationUpserts.length, 1);
+		assert.equal(diff.observationUpserts[0]!.kind, "effective_scaffold");
+
+		// Re-evaluator mock provider
+		const reevalEngine = scriptedToolEngine([
+			{
+				name: "submit_reevaluation",
+				arguments: {
+					outcome: "solved",
+					rung: "R0",
+					missClass: null,
+					verdict: "Equivalent algebraic form is fully correct.",
+				},
+			},
+		]);
+		const reeval = await runEvidenceReevaluator({
+			engine: reevalEngine,
+			entry: ev,
+			learnerNote: "I factored e^x differently",
+			reasonCategory: "unfair_grading",
+		});
+		assert.equal(reeval.outcome, "solved");
+		assert.equal(reeval.gradingMethod, "ai_assessment");
+	});
+});
+
+describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 Scope Architect", () => {
+	it("captures practice evidence idempotently without duplicates and computes User Adjustment Rate", async () => {
+		const { recordTurnEvidence, adjustEvidenceEntry, getLearnerMemorySnapshot } = await import("../src/server/learner-memory.ts");
+		const { stores } = await import("../src/server/stores.ts");
+
+		const chat = stores.chatStore.createChat("Integrals Practice", "practice", {
+			subject: "Calculus",
+			topic: "Integration by Parts",
+			sessionIntent: "practice",
+		});
+		stores.chatStore.saveMessages(chat.id, [
+			{
+				id: "m1",
+				role: "assistant",
+				api: "openai-responses",
+				provider: "mock",
+				model: "mock",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "toolUse",
+				timestamp: Date.parse("2026-11-22T10:00:00Z"),
+				content: [
+					{
+						type: "toolCall",
+						id: "pose_1",
+						name: "problem",
+						arguments: { statement: "Compute integral of x ln(x) dx", mode: "recall", modelSolution: "..." },
+					},
+				],
+			},
+			{
+				id: "m2",
+				role: "assistant",
+				api: "openai-responses",
+				provider: "mock",
+				model: "mock",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "stop",
+				timestamp: Date.parse("2026-11-22T10:05:00Z"),
+				content: [
+					{
+						type: "toolCall",
+						id: "conc_1",
+						name: "conclude",
+						arguments: { outcome: "solvedWithHints", verdict: "Forgot u = ln(x) choice", rung: "R3", missClass: "discrimination", retest: true },
+					},
+				],
+			},
+		] as any);
+
+		const saved = stores.chatStore.getChat(chat.id)!;
+		const first = recordTurnEvidence(saved);
+		const second = recordTurnEvidence(saved);
+		assert.equal(first.recordedCount, 1);
+		assert.equal(second.recordedCount, 0, "replay must be strictly idempotent");
+
+		const snap = getLearnerMemorySnapshot();
+		assert.equal(snap.evidence.length, 1);
+		assert.equal(snap.watchpoints.filter((w) => w.status === "active").length, 1);
+
+		const evId = snap.evidence[0]!.id;
+		await adjustEvidenceEntry(evId, { action: "exclude", reasonCategory: "typo", note: "Accidentally submitted early" });
+		const stats = computeUserAdjustmentStats(getLearnerMemorySnapshot().evidence);
+		assert.equal(stats.excludedCount, 1);
+		assert.equal(stats.userAdjustmentRate, 1);
+	});
+
+	it("maintains exact incremental vs. full-rebuild Activity Index parity and passes 500-session benchmark", () => {
+		const chats: ChatRecord[] = [];
+		const baseTs = Date.parse("2026-10-01T09:00:00Z");
+		for (let i = 0; i < 500; i++) {
+			const dayOffset = (i % 60) * 86_400_000;
+			const t0 = baseTs + dayOffset;
+			const t1 = t0 + 8 * 60_000; // within 15m idle gap -> same burst (~10m)
+			const t2 = t1 + 40 * 60_000; // > 15m idle gap -> separate burst (~2m)
+			chats.push({
+				id: `bench_chat_${i}`,
+				title: `Session ${i}`,
+				createdAt: new Date(t0).toISOString(),
+				updatedAt: new Date(t2).toISOString(),
+				learningContext: { subject: i % 2 === 0 ? "Calculus" : "Linear Algebra" },
+				messages: [
+					{ id: `u1_${i}`, role: "user", content: "hi", timestamp: t0 } as any,
+					{ id: `u2_${i}`, role: "user", content: "next", timestamp: t1 } as any,
+					{ id: `u3_${i}`, role: "user", content: "later", timestamp: t2 } as any,
+				],
+			});
+		}
+
+		const tStartRebuild = performance.now();
+		const fullIndex = rebuildActivityIndex({ chats, nowIso: "2026-11-24T12:00:00Z" });
+		const rebuildMs = performance.now() - tStartRebuild;
+
+		// Incremental update of 1 new session must match full rebuild byte-for-byte on day totals
+		const extraChat: ChatRecord = {
+			id: "bench_chat_500",
+			title: "Extra Session",
+			createdAt: "2026-11-23T14:00:00Z",
+			updatedAt: "2026-11-23T14:10:00Z",
+			learningContext: { subject: "Physics" },
+			messages: [
+				{ id: "ex1", role: "user", content: "q1", timestamp: Date.parse("2026-11-23T14:00:00Z") } as any,
+				{ id: "ex2", role: "user", content: "q2", timestamp: Date.parse("2026-11-23T14:10:00Z") } as any,
+			],
+		};
+
+		const tStartInc = performance.now();
+		const incremental = applyChatToActivityIndex(fullIndex, extraChat, "2026-11-24T12:00:00Z");
+		const incrementalMs = performance.now() - tStartInc;
+		const fullWithExtra = rebuildActivityIndex({ chats: [...chats, extraChat], nowIso: "2026-11-24T12:00:00Z" });
+
+		assert.deepEqual(incremental.days, fullWithExtra.days);
+		assert.deepEqual(incremental.weekdayMinutes, fullWithExtra.weekdayMinutes);
+		assert.ok(rebuildMs < 1500, `500-session full rebuild too slow: ${rebuildMs.toFixed(1)}ms`);
+		assert.ok(incrementalMs < 100, `incremental update too slow: ${incrementalMs.toFixed(1)}ms`);
+	});
+
+	it("validates & sanitizes cyclic roadmaps, computes 6-dimension readiness, and runs Scope Architect mock", async () => {
+		const cyclicNodes = [
+			{ id: "n1", moduleId: "m1", title: "Limits", description: "", operators: [], prerequisites: ["n2"], competencyIds: ["c1"], estimatedMinutes: 20 },
+			{ id: "n2", moduleId: "m1", title: "Derivatives", description: "", operators: [], prerequisites: ["n1"], competencyIds: ["c2"], estimatedMinutes: 25 },
+		];
+		assert.equal(validateRoadmapDag(cyclicNodes).valid, false);
+		const sanitized = sanitizeRoadmapNodes(cyclicNodes);
+		assert.equal(validateRoadmapDag(sanitized).valid, true);
+
+		const goal: LearningGoal = {
+			id: "g_calc",
+			kind: "exam",
+			title: "Calculus I Midterm",
+			subject: "Calculus",
+			examDate: "2026-12-01",
+			status: "active",
+			materials: [],
+			scopeContract: { summary: "", includedTopics: ["Limits", "Derivatives"], excludedTopics: [], permittedAids: [], sourceAnchors: [] },
+			modules: [{ id: "m1", title: "Foundations", order: 1 }],
+			nodes: sanitized,
+			architectRounds: [],
+			advisoryPivots: [],
+			linkedSessionIds: [],
+			linkedExamSimIds: [],
+			createdAt: "2026-11-20T10:00:00Z",
+			updatedAt: "2026-11-20T10:00:00Z",
+		};
+
+		const readiness = computeExamReadiness({
+			goal,
+			stateByCompetencyId: new Map(),
+			watchpoints: [],
+			evidence: [],
+			examSims: [],
+			now: new Date("2026-11-24T12:00:00Z"),
+		});
+		assert.equal(readiness.dimensions.evidenceConfidence.level, "low");
+		assert.equal(readiness.dimensions.scopeCoverage.tested, 0);
+		assert.equal(readiness.dimensions.scopeCoverage.total, 2);
+		assert.ok(readiness.nextRecommendedNodeId !== null);
+
+		const recs = buildRecommendationsByBudget({
+			competencies: [],
+			watchpoints: [],
+			goals: [{ goal, readiness }],
+			flashcards: { available: true, enabled: true, totalCards: 20, dueNow: 12, overdueCount: 3, decks: [] },
+		});
+		assert.ok(recs["10"].some((r) => r.kind === "flashcards"));
+		assert.ok(recs["25"].some((r) => r.kind === "roadmap_node"));
+
+		// Scope Architect mock provider Q&A + Study Plan generation
+		const qaEngine = scriptedToolEngine([
+			{
+				name: "submit_clarifying_questions",
+				arguments: {
+					readyToGenerate: false,
+					rationale: "Need to know if series are excluded.",
+					questions: [{ id: "q1", prompt: "Are infinite series included?", options: ["Yes", "No"] }],
+				},
+			},
+		]);
+		const qaRes = await proposeArchitectQuestions({
+			engine: qaEngine,
+			goal,
+			materialsText: "Syllabus: Limits, Derivatives, Integrals",
+			existingCompetencies: [],
+		});
+		assert.equal(qaRes.readyToGenerate, false);
+		assert.equal(qaRes.questions.length, 1);
+
+		const planEngine = scriptedToolEngine([
+			{
+				name: "submit_study_plan",
+				arguments: {
+					scopeContract: {
+						summary: "Core Calculus I midterm topics",
+						includedTopics: ["Limits", "Derivatives"],
+						excludedTopics: ["Infinite Series"],
+						permittedAids: ["Non-programmable calculator"],
+					},
+					modules: [{ id: "m1", title: "Differential Calculus", order: 1 }],
+					nodes: [
+						{ id: "n1", moduleId: "m1", title: "Limit Laws & Continuity", description: "Evaluate limits", operators: ["calculate"], prerequisites: [], estimatedMinutes: 20 },
+						{ id: "n2", moduleId: "m1", title: "Chain & Product Rule", description: "Differentiate composite functions", operators: ["derive"], prerequisites: ["n1"], estimatedMinutes: 25 },
+					],
+				},
+			},
+		]);
+		const generated = await generateStudyPlan({
+			engine: planEngine,
+			goal,
+			materialsText: "Syllabus: Limits, Derivatives",
+			existingCompetencies: [],
+		});
+		assert.equal(generated.nodes.length, 2);
+		assert.equal(validateRoadmapDag(generated.nodes).valid, true);
+	});
+});

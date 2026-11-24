@@ -6,7 +6,7 @@
  * components never import from the server band).
  */
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { BackgroundModelRole, ModelSlotName, ModelSlot } from "../settings.ts";
+import type { CoreBackgroundModelRole, ExamPlatformModelRole, ModelSlotName, ModelSlot } from "../settings.ts";
 
 /** One picker row: everything the UI shows about a model, projected from
  *  pi-ai's catalog. Costs are USD per 1M tokens (the same catalog, the same
@@ -37,10 +37,10 @@ export interface CatalogDefaults {
 /** Resolved model choice per background role: role override, then its assigned
  * tier slot. Null means no model is configured and work requiring that role
  * is unavailable; there is no implicit factory model fallback. */
-export type RolePins = Record<
-	BackgroundModelRole,
-	{ model: { provider: string; id: string }; thinkingLevel?: ThinkingLevel } | null
->;
+export type RolePinValue = { model: { provider: string; id: string }; thinkingLevel?: ThinkingLevel } | null;
+
+export type RolePins = Record<CoreBackgroundModelRole, RolePinValue> &
+	Partial<Record<ExamPlatformModelRole, RolePinValue>>;
 
 /** Resolved model choice for each slot tier. Null means that tier has no model;
  * configured entries include optional thinking and cache-retention preferences. */

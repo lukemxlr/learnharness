@@ -1,0 +1,284 @@
+/**
+ * M2 + M4 Deterministic Adaptive Recommendation & Time-Budget Scheduler (Zone-3 pure, browser-safe).
+ *
+ * Ranks concrete next study actions for 10m, 25m, and 45m budgets using student-friendly copy
+ * and spoiler-free SessionLearningContext launch payloads.
+ */
+
+import type {
+	FlashcardsDueSummary,
+	RecommendedAction,
+	TimeBudgetMinutes,
+} from "../contracts/activity.ts";
+import type { GoalWithReadiness } from "../contracts/goals.ts";
+import type {
+	CompetencyDerivedState,
+	CompetencyRecord,
+	Watchpoint,
+} from "../contracts/learner.ts";
+
+export interface RecommendationInput {
+	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
+	watchpoints: readonly Watchpoint[];
+	goals: readonly GoalWithReadiness[];
+	flashcards: FlashcardsDueSummary;
+	skippedIds?: ReadonlySet<string>;
+}
+
+function examUrgencyBonus(daysRemaining: number | null | undefined): number {
+	if (daysRemaining === null || daysRemaining === undefined) return 0;
+	if (daysRemaining <= 3) return 45;
+	if (daysRemaining <= 7) return 30;
+	if (daysRemaining <= 14) return 18;
+	if (daysRemaining <= 30) return 8;
+	return 2;
+}
+
+export function buildRecommendationsByBudget(
+	input: RecommendationInput,
+): Record<"10" | "25" | "45", RecommendedAction[]> {
+	const skipped = input.skippedIds ?? new Set<string>();
+	const candidates: RecommendedAction[] = [];
+
+	// Index nearest exam days per competency
+	const examByComp = new Map<string, { goalId: string; title: string; daysRemaining: number | null }>();
+	for (const { goal, readiness } of input.goals) {
+		if (goal.status !== "active") continue;
+		for (const node of goal.nodes) {
+			for (const cid of node.competencyIds) {
+				const existing = examByComp.get(cid);
+				const days = readiness.daysRemaining;
+				if (
+					!existing ||
+					(days !== null && (existing.daysRemaining === null || days < existing.daysRemaining))
+				) {
+					examByComp.set(cid, { goalId: goal.id, title: goal.title, daysRemaining: days });
+				}
+			}
+		}
+	}
+
+	// 1. Check My Knowledge (Blind Retests) for competencies with dueState === "blind_retest_due"
+	for (const comp of input.competencies) {
+		if (comp.archived || comp.mergedIntoId) continue;
+		if (comp.state.dueState !== "blind_retest_due") continue;
+		const linkedExam = examByComp.get(comp.id);
+		const linkedWatchpoints = input.watchpoints
+			.filter((w) => w.status === "active" && w.competencyIds.includes(comp.id))
+			.map((w) => w.id);
+		const id = `blind_retest:${comp.id}`;
+		if (skipped.has(id)) continue;
+
+		candidates.push({
+			id,
+			kind: "blind_retest",
+			title: `Check your knowledge: ${comp.title}`,
+			reason: linkedExam?.daysRemaining != null
+				? `Try solving this without hints ahead of ${linkedExam.title} (${linkedExam.daysRemaining}d left).`
+				: comp.state.dueReason ?? "Solve a fresh problem without hints to lock in your understanding.",
+			estimatedMinutes: 10,
+			subject: comp.subject,
+			goalId: linkedExam?.goalId ?? comp.goalIds[0],
+			roadmapNodeId: comp.roadmapNodeIds[0],
+			competencyIds: [comp.id],
+			priorityScore: 100 + examUrgencyBonus(linkedExam?.daysRemaining),
+			launch: {
+				type: "create_session",
+				kind: "practice",
+				title: `Check: ${comp.title}`,
+				openingPrompt: `Let's do a quick knowledge check on ${comp.title} (${comp.subject}). Give me one fresh problem to solve on my own without hints first.`,
+				learningContext: {
+					goalId: linkedExam?.goalId ?? comp.goalIds[0],
+					roadmapNodeId: comp.roadmapNodeIds[0],
+					subject: comp.subject,
+					topic: comp.topic,
+					competencyIds: [comp.id],
+					sessionIntent: "blind_retest",
+					hiddenWatchpointIds: linkedWatchpoints,
+				},
+			},
+		});
+	}
+
+	// 2. Practice Weak Spots (Contrast Drills) when discrimination watchpoints or >=2 active watchpoints in a subject exist
+	const activeWpsBySubject = new Map<string, Watchpoint[]>();
+	for (const wp of input.watchpoints) {
+		if (wp.status !== "active") continue;
+		const list = activeWpsBySubject.get(wp.subject) ?? [];
+		list.push(wp);
+		activeWpsBySubject.set(wp.subject, list);
+	}
+	for (const [subject, wps] of activeWpsBySubject) {
+		const hasDiscrimination = wps.some((w) => w.missClass === "discrimination");
+		if (!hasDiscrimination && wps.length < 2) continue;
+		const compIds = [...new Set(wps.flatMap((w) => w.competencyIds))];
+		const id = `contrast_drill:${subject.toLowerCase()}`;
+		if (skipped.has(id)) continue;
+		const nearestDays = compIds
+			.map((cid) => examByComp.get(cid)?.daysRemaining)
+			.filter((d): d is number => d !== null && d !== undefined)
+			.sort((a, b) => a - b)[0] ?? null;
+
+		candidates.push({
+			id,
+			kind: "contrast_drill",
+			title: `Practice weak spots in ${subject}`,
+			reason: `Mix ${wps.length} tricky areas so you can tell which approach fits each problem.`,
+			estimatedMinutes: 18,
+			subject,
+			competencyIds: compIds,
+			priorityScore: 92 + examUrgencyBonus(nearestDays),
+			launch: {
+				type: "create_session",
+				kind: "practice",
+				title: `Practice Weak Spots: ${subject}`,
+				openingPrompt: `Give me mixed practice problems in ${subject} where I have to decide which method to use on my own.`,
+				learningContext: {
+					subject,
+					topic: wps[0]?.topic ?? subject,
+					competencyIds: compIds,
+					sessionIntent: "contrast_drill",
+					hiddenWatchpointIds: wps.map((w) => w.id),
+				},
+			},
+		});
+	}
+
+	// 3. Due for Review (Refresh Checks)
+	for (const comp of input.competencies) {
+		if (comp.archived || comp.mergedIntoId) continue;
+		if (comp.state.dueState !== "refresh_due") continue;
+		const linkedExam = examByComp.get(comp.id);
+		const id = `refresh_check:${comp.id}`;
+		if (skipped.has(id)) continue;
+
+		candidates.push({
+			id,
+			kind: "refresh_check",
+			title: `Quick review: ${comp.title}`,
+			reason: comp.state.dueReason ?? "A quick review keeps this topic fresh before it fades.",
+			estimatedMinutes: 10,
+			subject: comp.subject,
+			goalId: linkedExam?.goalId ?? comp.goalIds[0],
+			roadmapNodeId: comp.roadmapNodeIds[0],
+			competencyIds: [comp.id],
+			priorityScore: 84 + examUrgencyBonus(linkedExam?.daysRemaining),
+			launch: {
+				type: "create_session",
+				kind: "practice",
+				title: `Review: ${comp.title}`,
+				openingPrompt: `Let's do a quick review check on ${comp.title} (${comp.subject}). Pose one unassisted problem to make sure it's still fresh.`,
+				learningContext: {
+					goalId: linkedExam?.goalId ?? comp.goalIds[0],
+					roadmapNodeId: comp.roadmapNodeIds[0],
+					subject: comp.subject,
+					topic: comp.topic,
+					competencyIds: [comp.id],
+					sessionIntent: "refresh_check",
+				},
+			},
+		});
+	}
+
+	// 4. Flashcards due
+	if (input.flashcards.enabled && input.flashcards.dueNow > 0 && !skipped.has("flashcards:due")) {
+		candidates.push({
+			id: "flashcards:due",
+			kind: "flashcards",
+			title: `Review ${input.flashcards.dueNow} due flashcard${input.flashcards.dueNow === 1 ? "" : "s"}`,
+			reason:
+				input.flashcards.overdueCount > 0
+					? `${input.flashcards.overdueCount} cards are waiting for a quick recall pass.`
+					: "Short spaced-repetition review to keep key facts sharp.",
+			estimatedMinutes: Math.min(20, Math.max(5, Math.ceil(input.flashcards.dueNow * 0.6))),
+			priorityScore: input.flashcards.dueNow >= 15 ? 88 : 74,
+			launch: {
+				type: "navigate",
+				href: "/plugins/flashcards",
+			},
+		});
+	}
+
+	// 5. Next Study Plan Topic (Roadmap Node) & Mock Exam per active Goal/Exam
+	for (const { goal, readiness } of input.goals) {
+		if (goal.status !== "active") continue;
+		const bonus = examUrgencyBonus(readiness.daysRemaining);
+
+		if (readiness.nextRecommendedNodeId) {
+			const node = goal.nodes.find((n) => n.id === readiness.nextRecommendedNodeId);
+			const id = `roadmap_node:${goal.id}:${readiness.nextRecommendedNodeId}`;
+			if (node && !skipped.has(id)) {
+				candidates.push({
+					id,
+					kind: "roadmap_node",
+					title: `Study next: ${node.title}`,
+					reason: readiness.nextRecommendedReason || `Next step in ${goal.title}.`,
+					estimatedMinutes: Math.max(15, Math.min(45, node.estimatedMinutes || 25)),
+					subject: goal.subject,
+					goalId: goal.id,
+					roadmapNodeId: node.id,
+					competencyIds: node.competencyIds,
+					priorityScore: 76 + bonus,
+					launch: {
+						type: "create_session",
+						kind: "teach",
+						title: `${goal.subject}: ${node.title}`,
+						openingPrompt: `Help me learn "${node.title}" for ${goal.title} (${goal.subject}).${node.description ? ` Focus: ${node.description}` : ""}`,
+						learningContext: {
+							goalId: goal.id,
+							roadmapNodeId: node.id,
+							subject: goal.subject,
+							topic: node.title,
+							competencyIds: node.competencyIds,
+							sessionIntent: "teach",
+						},
+					},
+				});
+			}
+		}
+
+		// Suggest a timed mock exam when an exam is within 14 days and enough topics are tested
+		const coverageRatio =
+			readiness.dimensions.scopeCoverage.total > 0
+				? readiness.dimensions.scopeCoverage.tested / readiness.dimensions.scopeCoverage.total
+				: 0;
+		const mockId = `mock_exam:${goal.id}`;
+		if (
+			goal.kind === "exam" &&
+			readiness.daysRemaining !== null &&
+			readiness.daysRemaining <= 14 &&
+			coverageRatio >= 0.4 &&
+			readiness.dimensions.examSimulationProof.completedCount === 0 &&
+			!skipped.has(mockId)
+		) {
+			candidates.push({
+				id: mockId,
+				kind: "mock_exam",
+				title: `Take a practice exam for ${goal.title}`,
+				reason: `${readiness.daysRemaining} days left — test yourself under real exam conditions without AI hints.`,
+				estimatedMinutes: 45,
+				subject: goal.subject,
+				goalId: goal.id,
+				priorityScore: 86 + bonus,
+				launch: {
+					type: "navigate",
+					href: `/exams/${goal.id}?tab=mock-exams`,
+				},
+			});
+		}
+	}
+
+	candidates.sort((a, b) => b.priorityScore - a.priorityScore || a.id.localeCompare(b.id));
+
+	const pickForBudget = (budget: TimeBudgetMinutes): RecommendedAction[] => {
+		const fitting = candidates.filter((c) => c.estimatedMinutes <= budget + 5);
+		const fallback = fitting.length > 0 ? fitting : candidates;
+		return fallback.slice(0, 3);
+	};
+
+	return {
+		"10": pickForBudget(10),
+		"25": pickForBudget(25),
+		"45": pickForBudget(45),
+	};
+}

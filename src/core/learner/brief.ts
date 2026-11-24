@@ -1,0 +1,250 @@
+/**
+ * M1 Silent-Diagnostic Tutor Context Builder & Spoiler-Safe Session Panel Projection (Zone-3 pure).
+ *
+ * Enforces strict spoiler protection:
+ * - While a practice problem, blind retest, or contrast drill is active (before `conclude`),
+ *   NEITHER the tutor prompt's visible leak NOR the Session Side Panel may reveal the targeted
+ *   watchpoint, error class, or solution strategy.
+ */
+
+import type {
+	CompetencyDerivedState,
+	CompetencyRecord,
+	EvidenceEntry,
+	LearnerObservation,
+	SessionLearningContext,
+	Watchpoint,
+} from "../contracts/learner.ts";
+import { MASTERY_STATUS_LABELS, DUE_STATE_LABELS, formatRungLabel, effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
+
+export interface TutorMemoryBriefInput {
+	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
+	watchpoints: readonly Watchpoint[];
+	observations: readonly LearnerObservation[];
+	learningContext?: SessionLearningContext;
+	sessionTitle?: string;
+}
+
+/**
+ * Build a concise, silent-diagnostic system-prompt addendum for the tutor / practice agent.
+ * Returns null when `learningContext.memoryDisabled` ("Fresh Practice") is enabled or no relevant memory exists.
+ */
+export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | null {
+	if (input.learningContext?.memoryDisabled) return null;
+
+	const ctx = input.learningContext;
+	const targetCompIds = new Set(ctx?.competencyIds ?? []);
+	const hiddenWpIds = new Set(ctx?.hiddenWatchpointIds ?? []);
+	const subjectLower = ctx?.subject?.trim().toLowerCase();
+	const topicLower = ctx?.topic?.trim().toLowerCase();
+
+	const relevantCompetencies = input.competencies.filter((c) => {
+		if (c.archived || c.mergedIntoId) return false;
+		if (targetCompIds.size > 0 && targetCompIds.has(c.id)) return true;
+		if (subjectLower && c.subject.toLowerCase() === subjectLower) {
+			if (!topicLower) return true;
+			return c.topic.toLowerCase().includes(topicLower) || c.title.toLowerCase().includes(topicLower);
+		}
+		return false;
+	}).slice(0, 12);
+
+	const relevantCompIdSet = new Set(relevantCompetencies.map((c) => c.id));
+
+	const activeWatchpoints = input.watchpoints.filter((w) => {
+		if (w.status !== "active") return false;
+		if (hiddenWpIds.has(w.id)) return true;
+		if (w.competencyIds.some((id) => relevantCompIdSet.has(id) || targetCompIds.has(id))) return true;
+		if (subjectLower && w.subject.toLowerCase() === subjectLower) return true;
+		return false;
+	}).slice(0, 8);
+
+	const confirmedObs = input.observations.filter((o) => {
+		if (o.status !== "confirmed") return false;
+		if (o.scope === "general") return true;
+		if (subjectLower && o.subject?.toLowerCase() === subjectLower) return true;
+		if (o.competencyIds.some((id) => relevantCompIdSet.has(id) || targetCompIds.has(id))) return true;
+		return false;
+	}).slice(0, 6);
+
+	if (
+		relevantCompetencies.length === 0 &&
+		activeWatchpoints.length === 0 &&
+		confirmedObs.length === 0 &&
+		!ctx?.sessionIntent
+	) {
+		return null;
+	}
+
+	const lines: string[] = [
+		"## Learner Memory Context (Silent Diagnostic — Do Not Leak During Active Tasks)",
+		"Use this verified learning history silently to calibrate difficulty, problem selection, and scaffolding.",
+		"CRITICAL SPOILER RULE: While posing or running any problem, Check My Knowledge (blind retest), or Practice Weak Spots (contrast drill), NEVER name the hidden target error pattern, error class, or method before the learner finishes and you conclude the problem. Only explain the diagnostic connection AFTER concluding.",
+	];
+
+	if (ctx?.subject || ctx?.topic || ctx?.sessionIntent) {
+		lines.push(
+			`Session focus: ${[ctx.subject, ctx.topic].filter(Boolean).join(" — ") || input.sessionTitle || "General"}${ctx.sessionIntent ? ` (mode: ${ctx.sessionIntent})` : ""}.`,
+		);
+	}
+
+	if (ctx?.sessionIntent === "blind_retest") {
+		lines.push(
+			"BLIND RETEST DIRECTIVE: Pose a fresh, unassisted problem that tests independent recall/execution without giving away which method or mistake is being checked. Start at R0 (no hints). Only reveal the prior pattern after calling conclude.",
+		);
+	} else if (ctx?.sessionIntent === "contrast_drill") {
+		lines.push(
+			"CONTRAST DRILL DIRECTIVE: Pose problems that require choosing between commonly confused methods/concepts without labeling which method applies up front. Only explain the discrimination rule after calling conclude.",
+		);
+	}
+
+	if (relevantCompetencies.length > 0) {
+		lines.push("\nRelevant topic status:");
+		for (const c of relevantCompetencies) {
+			const due = c.state.dueState !== "none" ? `, ${DUE_STATE_LABELS[c.state.dueState]}` : "";
+			lines.push(
+				`- ${c.title} (${c.subject} / ${c.topic}): ${MASTERY_STATUS_LABELS[c.state.masteryStatus]}${due} [unassisted checks: ${c.state.independentProofCount}]`,
+			);
+		}
+	}
+
+	if (activeWatchpoints.length > 0) {
+		lines.push("\nOpen areas to check silently (DO NOT announce before conclusion):");
+		for (const w of activeWatchpoints) {
+			lines.push(`- ${w.title} (${w.missClass}): ${w.pattern}`);
+		}
+	}
+
+	if (confirmedObs.length > 0) {
+		lines.push("\nConfirmed learning notes:");
+		for (const o of confirmedObs) {
+			lines.push(`- [${o.kind}] ${o.statement}`);
+		}
+	}
+
+	return lines.join("\n");
+}
+
+export interface SessionPanelItem {
+	id: string;
+	title: string;
+	statusLabel: string;
+	dueLabel?: string;
+	independentProofCount: number;
+}
+
+export interface SessionPanelWatchpoint {
+	id: string;
+	title: string;
+	pattern: string;
+}
+
+export interface SessionPanelEvidence {
+	id: string;
+	at: string;
+	topic: string;
+	outcome: string;
+	helpLabel: string;
+	verdict: string;
+	excluded: boolean;
+}
+
+export interface SessionMemoryPanelView {
+	spoilerProtected: boolean;
+	memoryDisabled: boolean;
+	subject: string;
+	topic: string;
+	competencies: SessionPanelItem[];
+	/** Hidden while spoilerProtected is true so active tasks never leak targeted mistakes. */
+	topicsToImprove: SessionPanelWatchpoint[];
+	hiddenImproveCount: number;
+	recentSessionEvidence: SessionPanelEvidence[];
+	activeTutorContextSummary: string[];
+}
+
+export function buildSessionPanelView(params: {
+	chatId: string;
+	learningContext?: SessionLearningContext;
+	activeProblem: boolean;
+	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
+	watchpoints: readonly Watchpoint[];
+	evidence: readonly EvidenceEntry[];
+}): SessionMemoryPanelView {
+	const ctx = params.learningContext;
+	const spoilerProtected = params.activeProblem;
+	const targetCompIds = new Set(ctx?.competencyIds ?? []);
+	const hiddenWpIds = new Set(ctx?.hiddenWatchpointIds ?? []);
+	const subjectLower = ctx?.subject?.trim().toLowerCase();
+
+	const relatedComps = params.competencies.filter((c) => {
+		if (c.archived || c.mergedIntoId) return false;
+		if (targetCompIds.has(c.id)) return true;
+		if (subjectLower && c.subject.toLowerCase() === subjectLower) return true;
+		return false;
+	});
+
+	const compIdSet = new Set(relatedComps.map((c) => c.id));
+	const allActiveWps = params.watchpoints.filter(
+		(w) =>
+			w.status === "active" &&
+			(hiddenWpIds.has(w.id) ||
+				w.competencyIds.some((id) => compIdSet.has(id)) ||
+				(subjectLower ? w.subject.toLowerCase() === subjectLower : false)),
+	);
+
+	const sessionEvidence = params.evidence
+		.filter((e) => e.chatId === params.chatId)
+		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+		.map((e) => {
+			const eff = effectiveAssessmentOf(e);
+			return {
+				id: e.id,
+				at: e.at,
+				topic: e.topic,
+				outcome: eff.assessment.outcome,
+				helpLabel: formatRungLabel(eff.assessment.rung),
+				verdict: eff.assessment.verdict,
+				excluded: isEvidenceExcluded(e),
+			};
+		});
+
+	const activeTutorContextSummary: string[] = [];
+	if (ctx?.memoryDisabled) {
+		activeTutorContextSummary.push("Fresh Practice is on — saved learning history is paused for this session.");
+	} else if (spoilerProtected) {
+		activeTutorContextSummary.push("Hidden while you solve the current problem to avoid spoilers.");
+	} else {
+		if (relatedComps.length > 0) {
+			activeTutorContextSummary.push(`Sharing progress for ${relatedComps.length} related topic${relatedComps.length === 1 ? "" : "s"}.`);
+		}
+		if (allActiveWps.length > 0) {
+			activeTutorContextSummary.push(`Watching ${allActiveWps.length} area${allActiveWps.length === 1 ? "" : "s"} to improve.`);
+		}
+		if (activeTutorContextSummary.length === 0) {
+			activeTutorContextSummary.push("No prior learning history attached to this topic yet.");
+		}
+	}
+
+	return {
+		spoilerProtected,
+		memoryDisabled: ctx?.memoryDisabled === true,
+		subject: ctx?.subject ?? "",
+		topic: ctx?.topic ?? "",
+		competencies: relatedComps.slice(0, 8).map((c) => ({
+			id: c.id,
+			title: c.title,
+			statusLabel: MASTERY_STATUS_LABELS[c.state.masteryStatus],
+			dueLabel: c.state.dueState !== "none" ? DUE_STATE_LABELS[c.state.dueState] : undefined,
+			independentProofCount: c.state.independentProofCount,
+		})),
+		topicsToImprove: spoilerProtected
+			? []
+			: allActiveWps.slice(0, 6).map((w) => ({
+					id: w.id,
+					title: w.title,
+					pattern: w.pattern,
+				})),
+		hiddenImproveCount: spoilerProtected ? allActiveWps.length : 0,
+		recentSessionEvidence: sessionEvidence,
+		activeTutorContextSummary,
+	};
+}

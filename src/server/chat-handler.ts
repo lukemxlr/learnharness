@@ -66,6 +66,8 @@ import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
 import { clearLiveTurnAttachments, hydrateMessagesSync, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
+import { buildTutorMemoryBriefForChat, recordTurnEvidence } from "./learner-memory.ts";
+import { updateActivityIndexForChat } from "./activity-index.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
@@ -752,6 +754,15 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
+		// M1 Silent-diagnostic Learner Memory context (suppressed when Fresh Practice is on).
+		...(record.learningContext?.memoryDisabled ? {} : (() => {
+			try {
+				const brief = buildTutorMemoryBriefForChat(record);
+				return brief ? { memoryBrief: brief } : {};
+			} catch {
+				return {};
+			}
+		})()),
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -894,6 +905,16 @@ export async function handleChatInput(
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
+				// M1 + M2 deterministic post-turn settlement (runs for BOTH teach and practice, idempotent).
+				try {
+					const settledChat = stores.chatStore.getChat(chatId);
+					if (settledChat) {
+						recordTurnEvidence(settledChat);
+						updateActivityIndexForChat(settledChat);
+					}
+				} catch (err) {
+					console.error(`[chat ${chatId}] learner/activity post-turn update failed:`, err);
+				}
 				// usage log append (idempotent per turn id) — the stats bar
 				// refolds this on the client after the turn settles. The
 				// provenance message is the turn's FIRST new assistant message.

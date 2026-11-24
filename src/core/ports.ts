@@ -30,6 +30,17 @@ import type {
 	SideChatThread,
 	TurnUsage,
 	NotesSource,
+	SessionLearningContext,
+	CompetencyRecord,
+	EvidenceEntry,
+	EvidenceAdjustment,
+	Watchpoint,
+	LearnerObservation,
+	CuratorRunState,
+	LearningGoal,
+	ActivityIndex,
+	MockExamSimulation,
+	MockExamSimulationSummary,
 } from "./contracts.ts";
 import type { UserSettings } from "./settings.ts";
 import type { Theme, ThemeFile } from "./themes.ts";
@@ -53,10 +64,11 @@ export interface PluginTaskRecordStore {
 // ─── ChatStore — the session record's home (data/chats) ─────────────────────
 
 export interface ChatStore {
-	/** Create a session record (persisted immediately). */
 	/** Create a session record; kind "practice" marks a practice session
-	 *  (absent = teach, the default). */
-	createChat(title: string, kind?: "practice"): ChatRecord;
+	 *  (absent = teach, the default). Optional learningContext attaches exam/goal/memory metadata. */
+	createChat(title: string, kind?: "practice", learningContext?: SessionLearningContext): ChatRecord;
+	/** Persist updated session learningContext (topic, goal link, Test Fresh toggle) without churning updatedAt. */
+	saveLearningContext?(id: string, learningContext: SessionLearningContext): void;
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): ChatRecord | null;
 	/** All sessions, newest activity first (the sidebar's list view). */
@@ -281,5 +293,57 @@ export interface AuthStore {
 	setAuthVar(name: string, value: string): void;
 	/** Remove one VAR if present (absent = no-op, still a silent success). */
 	deleteAuthVar(name: string): void;
+}
+
+// ─── LearnerStore — M1 Evidence-Based Learner Memory (data/learner) ──────────
+
+export interface LearnerStore {
+	listCompetencies(): CompetencyRecord[];
+	getCompetency(id: string): CompetencyRecord | null;
+	upsertCompetency(record: CompetencyRecord): CompetencyRecord;
+	saveCompetencies(records: CompetencyRecord[]): void;
+
+	readEvidence(): EvidenceEntry[];
+	getEvidence(id: string): EvidenceEntry | null;
+	/** Idempotent by dedupeKey: returns existing entry if dedupeKey already recorded. */
+	appendEvidence(entry: EvidenceEntry): { entry: EvidenceEntry; created: boolean };
+	/** Append an immutable audit adjustment to an existing evidence entry without modifying `original`. */
+	appendEvidenceAdjustment(evidenceId: string, adjustment: EvidenceAdjustment): EvidenceEntry | null;
+
+	listWatchpoints(): Watchpoint[];
+	saveWatchpoints(watchpoints: Watchpoint[]): void;
+
+	listObservations(): LearnerObservation[];
+	saveObservations(observations: LearnerObservation[]): void;
+
+	readCuratorState(): CuratorRunState;
+	writeCuratorState(state: CuratorRunState): void;
+}
+
+// ─── GoalsStore — M3 Exams & Free Learning Goals (data/goals) ────────────────
+
+export interface GoalsStore {
+	listGoals(): LearningGoal[];
+	getGoal(id: string): LearningGoal | null;
+	saveGoal(goal: LearningGoal): LearningGoal;
+	deleteGoal(id: string): boolean;
+}
+
+// ─── ActivityIndexStore — M2 Incremental Activity Index (data/activity-index.json) ──
+
+export interface ActivityIndexStore {
+	readIndex(): ActivityIndex | null;
+	writeIndex(index: ActivityIndex): void;
+	clearIndex(): void;
+}
+
+// ─── ExamSimStore — M5 Mock Exam Simulations (data/exams-sim) ────────────────
+
+export interface ExamSimStore {
+	listSimulations(): MockExamSimulationSummary[];
+	listFullSimulations(): MockExamSimulation[];
+	getSimulation(id: string): MockExamSimulation | null;
+	saveSimulation(sim: MockExamSimulation): MockExamSimulation;
+	deleteSimulation(id: string): boolean;
 }
 

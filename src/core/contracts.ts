@@ -18,3 +18,7 @@ export * from "./contracts/probe.ts";
 export * from "./contracts/models.ts";
 export * from "./contracts/attachments.ts";
 export * from "./contracts/auth.ts";
+export * from "./contracts/learner.ts";
+export * from "./contracts/goals.ts";
+export * from "./contracts/activity.ts";
+export * from "./contracts/exam-sim.ts";
