@@ -119,3 +119,5 @@ export * from "./learner/recommendations.ts";
 export * from "./activity/index-model.ts";
 export * from "./goals/dag.ts";
 export * from "./goals/readiness.ts";
+export * from "./exams-sim/scoring.ts";
+export * from "./exams-sim/paper-html.ts";

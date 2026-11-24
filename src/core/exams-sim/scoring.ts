@@ -1,0 +1,199 @@
+/**
+ * M5 Exam Mode Pure Scoring & Evidence Projection (Zone-3 pure, browser-safe).
+ */
+
+import type {
+	CriterionGradeResult,
+	ExamGradingResult,
+	ExamTask,
+	ExamTaskGradeResult,
+	MockExamSimulation,
+} from "../contracts/exam-sim.ts";
+import type { EvidenceEntry, EvidenceOutcome, MissClass } from "../contracts/learner.ts";
+import { randomUuid } from "../uuid.ts";
+
+export function clampPoints(value: number, maxPoints: number): number {
+	if (!Number.isFinite(value)) return 0;
+	const rounded = Math.round(value * 2) / 2; // half-point granularity
+	return Math.max(0, Math.min(maxPoints, rounded));
+}
+
+export function effectiveTaskPoints(taskResult: ExamTaskGradeResult): number {
+	const raw = typeof taskResult.overridePoints === "number" ? taskResult.overridePoints : taskResult.awardedPoints;
+	return clampPoints(raw, taskResult.maxPoints);
+}
+
+/** Recomputes totals & provisional ratio after grading, clarification, or score adjustment. */
+export function recalculateExamGrading(
+	tasks: readonly ExamTask[],
+	taskResults: readonly ExamTaskGradeResult[],
+	meta: {
+		gradedAt: string;
+		model: string;
+		overallFeedback: string;
+		committedToMemoryAt?: string;
+		committedEvidenceIds?: string[];
+	},
+): ExamGradingResult {
+	const byTask = new Map(taskResults.map((r) => [r.taskId, r]));
+	const normalized: ExamTaskGradeResult[] = tasks.map((task) => {
+		const existing = byTask.get(task.id);
+		if (!existing) {
+			return {
+				taskId: task.id,
+				maxPoints: task.maxPoints,
+				awardedPoints: 0,
+				errorSplit: { conceptual: 0, execution: 0, careless: 0, omitted: task.maxPoints },
+				needsReview: true,
+				uncertaintyReason: "No grading output returned for this task.",
+				criteria: (task.hiddenRubric ?? []).map((c): CriterionGradeResult => ({
+					criterionId: c.id,
+					description: c.description,
+					maxPoints: c.maxPoints,
+					awardedPoints: 0,
+					status: "missing",
+					feedback: "Not graded yet.",
+				})),
+				summaryFeedback: "This task needs manual review.",
+				missClass: "structural",
+				clarifications: [],
+			};
+		}
+		const criteria = existing.criteria.map((c) => ({
+			...c,
+			awardedPoints: clampPoints(c.awardedPoints, c.maxPoints),
+		}));
+		const criteriaSum = criteria.reduce((sum, c) => sum + c.awardedPoints, 0);
+		const awarded =
+			criteria.length > 0
+				? clampPoints(criteriaSum, task.maxPoints)
+				: clampPoints(existing.awardedPoints, task.maxPoints);
+		return {
+			...existing,
+			maxPoints: task.maxPoints,
+			awardedPoints: awarded,
+			criteria,
+			overridePoints:
+				typeof existing.overridePoints === "number"
+					? clampPoints(existing.overridePoints, task.maxPoints)
+					: undefined,
+		};
+	});
+
+	const totalMaxPoints = normalized.reduce((sum, r) => sum + r.maxPoints, 0);
+	const totalAwardedPoints = normalized.reduce((sum, r) => sum + effectiveTaskPoints(r), 0);
+	const provisionalRatio = totalMaxPoints > 0 ? Math.round((totalAwardedPoints / totalMaxPoints) * 1000) / 1000 : 0;
+	const needsReviewCount = normalized.filter((r) => r.needsReview).length;
+
+	return {
+		gradedAt: meta.gradedAt,
+		model: meta.model,
+		totalMaxPoints,
+		totalAwardedPoints,
+		provisionalRatio,
+		needsReviewCount,
+		taskResults: normalized,
+		overallFeedback: meta.overallFeedback,
+		...(meta.committedToMemoryAt ? { committedToMemoryAt: meta.committedToMemoryAt } : {}),
+		...(meta.committedEvidenceIds ? { committedEvidenceIds: meta.committedEvidenceIds } : {}),
+	};
+}
+
+/**
+ * Converts a graded exam simulation into immutable M1 EvidenceEntry records
+ * ONLY when explicitly confirmed by the learner.
+ * Every exam task is unassisted (R0); manual learner overrides are stamped with
+ * `isManualOverride: true` so they NEVER count toward spaced R0 consolidation proofs.
+ */
+export function buildEvidenceEntriesFromExamSim(
+	sim: MockExamSimulation,
+	competencyTitleMap: ReadonlyMap<string, string>,
+	nowIso = new Date().toISOString(),
+): EvidenceEntry[] {
+	if (!sim.grading) return [];
+	const entries: EvidenceEntry[] = [];
+
+	for (const task of sim.tasks) {
+		const res = sim.grading.taskResults.find((r) => r.taskId === task.id);
+		if (!res) continue;
+
+		const pts = effectiveTaskPoints(res);
+		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;
+		const outcome: EvidenceOutcome =
+			ratio >= 0.85 ? "solved" : ratio >= 0.4 ? "partial" : "incorrect";
+
+		const competencyIds = task.competencyIds.length > 0 ? [...task.competencyIds] : [];
+		const hasManualOverride = typeof res.overridePoints === "number";
+		const missClass: MissClass | null =
+			outcome === "solved"
+				? null
+				: res.missClass ??
+					(res.errorSplit.conceptual >= res.errorSplit.execution &&
+					res.errorSplit.conceptual >= res.errorSplit.careless
+						? "structural"
+						: res.errorSplit.careless > res.errorSplit.execution
+							? "careless"
+							: "execution");
+
+		const topicLabel =
+			competencyIds.length > 0
+				? competencyTitleMap.get(competencyIds[0]!) ?? task.title
+				: task.title;
+
+		const originalAssessment = {
+			outcome:
+				(task.maxPoints > 0 ? res.awardedPoints / task.maxPoints : 0) >= 0.85
+					? ("solved" as const)
+					: (task.maxPoints > 0 ? res.awardedPoints / task.maxPoints : 0) >= 0.4
+						? ("partial" as const)
+						: ("incorrect" as const),
+			rung: "R0" as const,
+			missClass,
+			score: task.maxPoints > 0 ? Math.round((res.awardedPoints / task.maxPoints) * 1000) / 1000 : 0,
+			verdict: res.summaryFeedback,
+			gradingMethod: "exam_rubric" as const,
+		};
+
+		const entry: EvidenceEntry = {
+			id: randomUuid(),
+			dedupeKey: `exam-sim:${sim.id}:${task.id}`,
+			at: sim.submittedAt ?? nowIso,
+			sourceKind: "exam_sim",
+			examSimId: sim.id,
+			examTaskId: task.id,
+			goalId: sim.goalId,
+			roadmapNodeId: task.roadmapNodeId,
+			subject: sim.subject,
+			topic: topicLabel,
+			competencyIds,
+			questionMode: "exam_task",
+			promptSummary: `${task.title}: ${task.prompt.slice(0, 180)}`,
+			learnerAnswerSummary: (res.recognizedWork ?? sim.answers[task.id]?.text ?? "").slice(0, 240) || undefined,
+			original: originalAssessment,
+			adjustments: hasManualOverride
+				? [
+						{
+							id: randomUuid(),
+							at: nowIso,
+							action: "override",
+							reasonCategory: "unfair_grading",
+							note: "Score adjusted by learner during Practice Exam review before saving.",
+							actor: "learner",
+							isManualOverride: true,
+							newAssessment: {
+								outcome,
+								rung: "R0",
+								missClass,
+								score: Math.round(ratio * 1000) / 1000,
+								verdict: `${res.summaryFeedback} (Adjusted to ${pts}/${task.maxPoints} pts)`,
+								gradingMethod: "manual",
+							},
+						},
+					]
+				: [],
+		};
+		entries.push(entry);
+	}
+
+	return entries;
+}

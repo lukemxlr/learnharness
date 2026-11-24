@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, EllipsisIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon } from "lucide-react";
+import { BookOpenCheckIcon, CalendarDaysIcon, DumbbellIcon, EllipsisIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -1052,12 +1052,12 @@ function SessionsSidebar() {
 					</Hint>
 				</div>
 
-				{/* Always-visible link back to the Knowledge Graph (also accessible via logo & Mod+G). */}
-				<div className="px-3 pb-1">
+				{/* Core learning navigation: Dashboard, Knowledge Graph, Exams & Goals, Learning Profile, Activity. */}
+				<nav aria-label="Learning workspace" className="flex flex-col gap-0.5 px-3 pb-1.5">
 					<Link
 						href="/"
-						data-testid="nav-knowledge-graph"
-						title="Knowledge Graph"
+						data-testid="nav-dashboard"
+						title="Dashboard"
 						onClick={() => closeDrawer()}
 						className={cn(
 							"flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider transition-colors",
@@ -1066,10 +1066,70 @@ function SessionsSidebar() {
 								: "text-muted-foreground hover:bg-accent hover:text-foreground",
 						)}
 					>
+						<LayoutDashboardIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Dashboard</span>
+					</Link>
+					<Link
+						href="/graph"
+						data-testid="nav-knowledge-graph"
+						title="Knowledge Graph"
+						onClick={() => closeDrawer()}
+						className={cn(
+							"flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider transition-colors",
+							pathname === "/graph"
+								? "bg-accent text-foreground"
+								: "text-muted-foreground hover:bg-accent hover:text-foreground",
+						)}
+					>
 						<Share2Icon className="size-3 shrink-0" />
 						<span className="min-w-0 truncate">Knowledge Graph</span>
 					</Link>
-				</div>
+					<Link
+						href="/exams"
+						data-testid="nav-exams"
+						title="Exams & Goals"
+						onClick={() => closeDrawer()}
+						className={cn(
+							"flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider transition-colors",
+							pathname?.startsWith("/exams")
+								? "bg-accent text-foreground"
+								: "text-muted-foreground hover:bg-accent hover:text-foreground",
+						)}
+					>
+						<GraduationCapIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Exams & Goals</span>
+					</Link>
+					<Link
+						href="/memory"
+						data-testid="nav-learning-profile"
+						title="Learning Profile"
+						onClick={() => closeDrawer()}
+						className={cn(
+							"flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider transition-colors",
+							pathname === "/memory"
+								? "bg-accent text-foreground"
+								: "text-muted-foreground hover:bg-accent hover:text-foreground",
+						)}
+					>
+						<BookOpenCheckIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Learning Profile</span>
+					</Link>
+					<Link
+						href="/activity"
+						data-testid="nav-activity"
+						title="Activity"
+						onClick={() => closeDrawer()}
+						className={cn(
+							"flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider transition-colors",
+							pathname === "/activity"
+								? "bg-accent text-foreground"
+								: "text-muted-foreground hover:bg-accent hover:text-foreground",
+						)}
+					>
+						<CalendarDaysIcon className="size-3 shrink-0" />
+						<span className="min-w-0 truncate">Activity</span>
+					</Link>
+				</nav>
 
 				{/* Core doors always lead explicit plugin sidebar placements. */}
 				<PluginSidebarActions>

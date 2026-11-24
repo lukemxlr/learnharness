@@ -69,9 +69,13 @@ function isFlashcardsPluginEnabled(dataDir: string): boolean {
 		if (!fs.existsSync(/* turbopackIgnore: true */ stateFile)) return true; // core plugin enabled by default
 		const parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ stateFile, "utf8")) as {
 			enabled?: Record<string, boolean>;
+			plugins?: Record<string, { enabled?: boolean }>;
 		};
 		if (parsed?.enabled && typeof parsed.enabled.flashcards === "boolean") {
 			return parsed.enabled.flashcards;
+		}
+		if (parsed?.plugins?.flashcards && typeof parsed.plugins.flashcards.enabled === "boolean") {
+			return parsed.plugins.flashcards.enabled;
 		}
 		return true;
 	} catch {

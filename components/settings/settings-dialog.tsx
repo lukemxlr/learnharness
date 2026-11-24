@@ -41,10 +41,11 @@ import {
 	type AppearanceSettings,
 	type CompactionSettings,
 	type GraphSettings,
+	type LearnerMemorySettings,
 	type UserSettings,
 } from "@/src/core";
 import { useAppearance } from "./appearance.tsx";
-import { SettingsRow, SettingsSection } from "./controls.tsx";
+import { SettingsRow, SettingsSection, SettingsSegmentedControl } from "./controls.tsx";
 import { Button } from "@/components/ui/button";
 import type { SessionStatusResponse } from "@/src/core";
 import { UpdateSettings } from "./update-settings.tsx";
@@ -311,7 +312,7 @@ export function SettingsDialogBody({
 	 *  schema mistake caught by the validation surface). */
 	const write = useCallback(
 		async (
-			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction",
+			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction" | "learner",
 			body: object,
 			confirms?: (stored: UserSettings) => boolean,
 		): Promise<boolean> => {
@@ -494,6 +495,24 @@ export function SettingsDialogBody({
 									title="General"
 									testid="section-general"
 								>
+									<SettingsRow
+										label="Start page"
+										hint="Choose what opens when you visit Home. The Knowledge Graph is always available in the sidebar."
+										testid="row-start-page"
+									>
+										<SettingsSegmentedControl<"dashboard" | "graph">
+											label="Start page"
+											testidPrefix="start-page"
+											value={record.general?.startPage ?? "dashboard"}
+											options={[
+												{ value: "dashboard", label: "Dashboard" },
+												{ value: "graph", label: "Knowledge Graph" },
+											]}
+											onChange={(startPage) =>
+												void write("general", { ...record.general, startPage })
+											}
+										/>
+									</SettingsRow>
 									<UpdateSettings
 										autoUpdate={record.general?.autoUpdate ?? true}
 										onAutoUpdateChange={(on) =>
@@ -521,6 +540,7 @@ export function SettingsDialogBody({
 										models={record.models}
 										graph={record.graph}
 										compaction={record.compaction}
+										learner={record.learner}
 										onModelsChange={(next: ModelsSettings) =>
 											void write("models", next)
 										}
@@ -530,6 +550,9 @@ export function SettingsDialogBody({
 										onDeletePromptOverride={deletePromptOverride}
 										onCompactionChange={(next: CompactionSettings) =>
 											write("compaction", next)
+										}
+										onLearnerChange={(next: LearnerMemorySettings) =>
+											write("learner", next)
 										}
 									/>
 								</SettingsSection>

@@ -27,6 +27,7 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 - [contracts-chat](contracts-chat.md)
 - [contracts-graph](contracts-graph.md)
 - [contracts-jobs](contracts-jobs.md)
+- [contracts-learner](contracts-learner.md)
 - [contracts-models](contracts-models.md)
 - [contracts-plan](contracts-plan.md)
 - [events](events.md)
@@ -216,10 +217,36 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [GraphEdge](contracts-graph.md#graphedge) — `contracts-graph`
 - [ProvenancePoint](contracts-graph.md#provenancepoint) — `contracts-graph`
 - [JobUsage](contracts-jobs.md#jobusage) — `contracts-jobs`
+- [AdjustmentAction](contracts-learner.md#adjustmentaction) — `contracts-learner`
+- [AdjustmentReasonCategory](contracts-learner.md#adjustmentreasoncategory) — `contracts-learner`
+- [CompetencyDerivedState](contracts-learner.md#competencyderivedstate) — `contracts-learner`
+- [CompetencyRecord](contracts-learner.md#competencyrecord) — `contracts-learner`
+- [CuratorRunState](contracts-learner.md#curatorrunstate) — `contracts-learner`
+- [DueState](contracts-learner.md#duestate) — `contracts-learner`
+- [EvidenceAdjustment](contracts-learner.md#evidenceadjustment) — `contracts-learner`
+- [EvidenceAssessment](contracts-learner.md#evidenceassessment) — `contracts-learner`
+- [EvidenceEntry](contracts-learner.md#evidenceentry) — `contracts-learner`
+- [EvidenceGradingMethod](contracts-learner.md#evidencegradingmethod) — `contracts-learner`
+- [EvidenceOutcome](contracts-learner.md#evidenceoutcome) — `contracts-learner`
+- [EvidenceQuestionMode](contracts-learner.md#evidencequestionmode) — `contracts-learner`
+- [EvidenceSourceKind](contracts-learner.md#evidencesourcekind) — `contracts-learner`
+- [LearnerMemorySnapshot](contracts-learner.md#learnermemorysnapshot) — `contracts-learner`
+- [LearnerObservation](contracts-learner.md#learnerobservation) — `contracts-learner`
+- [MasteryStatus](contracts-learner.md#masterystatus) — `contracts-learner`
+- [MissClass](contracts-learner.md#missclass) — `contracts-learner`
+- [ObservationKind](contracts-learner.md#observationkind) — `contracts-learner`
+- [ObservationStatus](contracts-learner.md#observationstatus) — `contracts-learner`
+- [PracticeRung](contracts-learner.md#practicerung) — `contracts-learner`
+- [SessionIntent](contracts-learner.md#sessionintent) — `contracts-learner`
+- [SessionLearningContext](contracts-learner.md#sessionlearningcontext) — `contracts-learner`
+- [UserAdjustmentStats](contracts-learner.md#useradjustmentstats) — `contracts-learner`
+- [Watchpoint](contracts-learner.md#watchpoint) — `contracts-learner`
+- [WatchpointStatus](contracts-learner.md#watchpointstatus) — `contracts-learner`
 - [CatalogDefaults](contracts-models.md#catalogdefaults) — `contracts-models`
 - [CatalogProvider](contracts-models.md#catalogprovider) — `contracts-models`
 - [ModelCatalogEntry](contracts-models.md#modelcatalogentry) — `contracts-models`
 - [RolePins](contracts-models.md#rolepins) — `contracts-models`
+- [RolePinValue](contracts-models.md#rolepinvalue) — `contracts-models`
 - [SlotPins](contracts-models.md#slotpins) — `contracts-models`
 - [PlanEdge](contracts-plan.md#planedge) — `contracts-plan`
 - [PlanNode](contracts-plan.md#plannode) — `contracts-plan`
@@ -250,8 +277,10 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [QuizOption](question-core.md#quizoption) — `question-core`
 - [QuizQuestionType](question-core.md#quizquestiontype) — `question-core`
 - [SelectMode](question-core.md#selectmode) — `question-core`
-- [BACKGROUND_MODEL_ROLES](settings.md#background_model_roles) — `settings`
-- [BackgroundModelRole](settings.md#backgroundmodelrole) — `settings`
+- [CORE_BACKGROUND_MODEL_ROLES](settings.md#core_background_model_roles) — `settings`
+- [CoreBackgroundModelRole](settings.md#corebackgroundmodelrole) — `settings`
+- [EXAM_PLATFORM_MODEL_ROLES](settings.md#exam_platform_model_roles) — `settings`
+- [ExamPlatformModelRole](settings.md#examplatformmodelrole) — `settings`
 - [MODEL_SLOTS](settings.md#model_slots) — `settings`
 - [ModelSlot](settings.md#modelslot) — `settings`
 - [ModelSlotName](settings.md#modelslotname) — `settings`
@@ -262,4 +291,4 @@ These are reachable through public data, event, inheritance or helper-type relat
 
 Standard JavaScript/DOM types (`Promise`, `AbortSignal`, `File`, `HTMLElement`, and utility types) use their standard contracts. Pi model/messages/tools and TypeBox schemas use the exact peer versions declared by the bundled SDK's `package.json`. Supply those peers when typechecking; they are development types, not permission to import private LearnHarness runtime modules.
 
-Coverage: **141 public types**, **61 supporting declarations**, **906 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
+Coverage: **141 public types**, **89 supporting declarations**, **1045 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.

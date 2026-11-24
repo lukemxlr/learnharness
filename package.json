@@ -17,6 +17,7 @@
 		"build": "npm run plugins:build-core && npm run plugins:build-authoring && next build",
 		"start": "next start -H localhost",
 		"test": "NODE_ENV=test tsx --test --test-concurrency=4 tests/*.test.ts tests/*.test.tsx",
+		"test:eval:live": "node scripts/eval-live-models.mjs",
 		"lint": "eslint .",
 		"typecheck": "tsc --noEmit",
 		"plugins:setup": "node scripts/setup-plugins.mjs",

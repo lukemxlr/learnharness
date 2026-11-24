@@ -22,12 +22,13 @@ import {
 	type LearningGoal,
 	type Watchpoint,
 } from "../src/core/index.ts";
-import { hasForbiddenPsychologizing, runEvidenceReevaluator, runMemoryCurator } from "../src/agent/subagents/memory-curator.ts";
-import { generateStudyPlan, proposeArchitectQuestions } from "../src/agent/subagents/scope-architect.ts";
 
-// Isolate LH_DATA_DIR BEFORE loading server/store modules so repo/data is never touched.
+// Isolate LH_DATA_DIR BEFORE loading any config/agent/server/store modules so repo/data is never touched.
 const isolatedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-wave1-test-"));
 process.env.LH_DATA_DIR = isolatedDataDir;
+
+const { hasForbiddenPsychologizing, runEvidenceReevaluator, runMemoryCurator } = await import("../src/agent/subagents/memory-curator.ts");
+const { generateStudyPlan, proposeArchitectQuestions } = await import("../src/agent/subagents/scope-architect.ts");
 
 after(() => {
 	fs.rmSync(isolatedDataDir, { recursive: true, force: true });

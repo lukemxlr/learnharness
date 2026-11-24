@@ -68,6 +68,17 @@ export interface ServerEvents {
         topic: string;
         data?: unknown;
     };
+    "learner-memory-changed": {
+        chatId?: string;
+        competencyId?: string;
+    };
+    "goals-changed": {
+        goalId?: string;
+    };
+    "activity-index-changed": Record<string, never>;
+    "exam-sim-changed": {
+        simId?: string;
+    };
 }
 ```
 
@@ -95,6 +106,14 @@ export interface ServerEvents {
 - ["plugin-message".pluginId](#serverevents-plugin-messagepluginid)
 - ["plugin-message".topic](#serverevents-plugin-messagetopic)
 - ["plugin-message".data](#serverevents-plugin-messagedata)
+- ["learner-memory-changed"](#serverevents-learner-memory-changed)
+- ["learner-memory-changed".chatId](#serverevents-learner-memory-changedchatid)
+- ["learner-memory-changed".competencyId](#serverevents-learner-memory-changedcompetencyid)
+- ["goals-changed"](#serverevents-goals-changed)
+- ["goals-changed".goalId](#serverevents-goals-changedgoalid)
+- ["activity-index-changed"](#serverevents-activity-index-changed)
+- ["exam-sim-changed"](#serverevents-exam-sim-changed)
+- ["exam-sim-changed".simId](#serverevents-exam-sim-changedsimid)
 
 ### ServerEvents "turn-started"
 
@@ -275,6 +294,69 @@ topic: string;
 
 ```ts
 data?: unknown;
+```
+
+### ServerEvents "learner-memory-changed"
+
+M1 Learner Memory changed (evidence recorded/adjusted, watchpoints/observations updated).
+
+```ts
+"learner-memory-changed": {
+    chatId?: string;
+    competencyId?: string;
+};
+```
+
+### ServerEvents "learner-memory-changed".chatId
+
+```ts
+chatId?: string;
+```
+
+### ServerEvents "learner-memory-changed".competencyId
+
+```ts
+competencyId?: string;
+```
+
+### ServerEvents "goals-changed"
+
+M3 Exams or Learning Goals changed (created, edited, roadmap updated).
+
+```ts
+"goals-changed": {
+    goalId?: string;
+};
+```
+
+### ServerEvents "goals-changed".goalId
+
+```ts
+goalId?: string;
+```
+
+### ServerEvents "activity-index-changed"
+
+M2 Activity Index updated or rebuilt.
+
+```ts
+"activity-index-changed": Record<string, never>;
+```
+
+### ServerEvents "exam-sim-changed"
+
+M5 Mock Exam Simulation created, autosaved, submitted, graded, or committed.
+
+```ts
+"exam-sim-changed": {
+    simId?: string;
+};
+```
+
+### ServerEvents "exam-sim-changed".simId
+
+```ts
+simId?: string;
 ```
 
 ## ServerEventType

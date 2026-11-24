@@ -4,18 +4,20 @@
 
 [API index](README.md) · [Data access and host boundaries](../plugin-authoring.md#backend-and-data)
 
-- [BACKGROUND_MODEL_ROLES](#background_model_roles) — supporting declaration
-- [BackgroundModelRole](#backgroundmodelrole) — supporting declaration
+- [CORE_BACKGROUND_MODEL_ROLES](#core_background_model_roles) — supporting declaration
+- [CoreBackgroundModelRole](#corebackgroundmodelrole) — supporting declaration
+- [EXAM_PLATFORM_MODEL_ROLES](#exam_platform_model_roles) — supporting declaration
+- [ExamPlatformModelRole](#examplatformmodelrole) — supporting declaration
 - [MODEL_SLOTS](#model_slots) — supporting declaration
 - [ModelSlot](#modelslot) — supporting declaration
 - [ModelSlotName](#modelslotname) — supporting declaration
 
-## BACKGROUND_MODEL_ROLES
+## CORE_BACKGROUND_MODEL_ROLES
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
 ```ts
-declare const BACKGROUND_MODEL_ROLES: readonly [
+declare const CORE_BACKGROUND_MODEL_ROLES: readonly [
     "researcher",
     "demoBuilder",
     "visualMaker",
@@ -25,15 +27,39 @@ declare const BACKGROUND_MODEL_ROLES: readonly [
 ];
 ```
 
-## BackgroundModelRole
+## CoreBackgroundModelRole
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
 ```ts
-export type BackgroundModelRole = (typeof BACKGROUND_MODEL_ROLES)[number];
+export type CoreBackgroundModelRole = (typeof CORE_BACKGROUND_MODEL_ROLES)[number];
 ```
 
-**Related types:** [BACKGROUND_MODEL_ROLES](settings.md#background_model_roles).
+**Related types:** [CORE_BACKGROUND_MODEL_ROLES](settings.md#core_background_model_roles).
+
+## EXAM_PLATFORM_MODEL_ROLES
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+declare const EXAM_PLATFORM_MODEL_ROLES: readonly [
+    "memoryCurator",
+    "memoryReevaluator",
+    "scopeArchitect",
+    "examGenerator",
+    "examGrader"
+];
+```
+
+## ExamPlatformModelRole
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export type ExamPlatformModelRole = (typeof EXAM_PLATFORM_MODEL_ROLES)[number];
+```
+
+**Related types:** [EXAM_PLATFORM_MODEL_ROLES](settings.md#exam_platform_model_roles).
 
 ## MODEL_SLOTS
 

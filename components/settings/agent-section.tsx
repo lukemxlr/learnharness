@@ -64,15 +64,20 @@ import { PromptSegmentRow, promptSegmentName } from "./prompt-segment-row";
 import type React from "react";
 import {
 	COMPACTION_THRESHOLD_FLOOR,
+	EXAM_PLATFORM_MODEL_ROLES,
 	MODEL_SLOTS,
+	ROLE_SLOT,
 	SEARCH_ENGINES,
 	resolveSettings,
 	isFileAccessFolder,
 	type AgentSettings,
 	type CompactionSettings,
+	type ExamPlatformModelRole,
 	type GraphSettings,
+	type LearnerMemorySettings,
 	type ModelSlotName,
 	type ModelsSettings,
+	type RoleModelOverride,
 	type SearchEngineId,
 } from "@/src/core";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -90,6 +95,28 @@ const SLOT_META: Record<ModelSlotName, { label: string; roster: string }> = {
 	cheap: { label: "Cheap", roster: "The assistants that research, build demos, and grade your work" },
 	vision: { label: "Vision", roster: "The assistants that draw and read PDFs" },
 };
+
+const EXAM_ROLE_META: Record<ExamPlatformModelRole, { label: string; hint: string }> = {
+	memoryCurator: { label: "Learning Profile Curator", hint: "Summarizes study patterns and topics to improve" },
+	memoryReevaluator: { label: "Assessment Re-checker", hint: "Re-evaluates learning history entries when you ask" },
+	scopeArchitect: { label: "Study Plan Setup", hint: "Builds study plans and clarifying questions from your syllabus" },
+	examGenerator: { label: "Practice Exam Generator", hint: "Creates realistic practice exams and grading rubrics" },
+	examGrader: { label: "Practice Exam Grader", hint: "Grades typed answers and handwritten GoodNotes PDFs" },
+};
+
+export function composeRoleOverride(
+	agent: AgentSettings | undefined,
+	role: ExamPlatformModelRole,
+	override: RoleModelOverride | null,
+): AgentSettings {
+	const models = { ...(agent?.models ?? {}) };
+	if (!override || (!override.slot && !override.model && !override.thinkingLevel)) {
+		delete models[role];
+	} else {
+		models[role] = override;
+	}
+	return { ...agent, models };
+}
 
 /** The owner's final toggleable-tool list (confirm with the user before
  *  changing — the Teacher stream settled this 2026-09-19). */
@@ -367,10 +394,12 @@ export function AgentSection({
 	models,
 	graph,
 	compaction,
+	learner,
 	onSectionChange,
 	onDeletePromptOverride,
 	onModelsChange,
 	onCompactionChange,
+	onLearnerChange,
 }: {
 	agent: AgentSettings | undefined;
 	fileAccessError?: string | null;
@@ -383,6 +412,8 @@ export function AgentSection({
 	/** The `compaction` section — its own PUT (the threshold is engine
 	 *  behavior, not an agent-section key; owner round 14, Agent tab). */
 	compaction: CompactionSettings | undefined;
+	/** Optional `learner` section (review cadence and spacing intervals). */
+	learner?: LearnerMemorySettings | undefined;
 	/** Writes the composed WHOLE agent section (replace-PUT discipline). */
 	onSectionChange: (next: AgentSettings, confirms?: (stored: AgentSettings) => boolean) => boolean | Promise<boolean>;
 	/** Order the override DELETE against Settings' full-record acknowledgements. */
@@ -391,6 +422,8 @@ export function AgentSection({
 	onModelsChange: (next: ModelsSettings) => void;
 	/** Writes the whole compaction section (replace-PUT discipline). */
 	onCompactionChange: (next: CompactionSettings) => boolean | Promise<boolean>;
+	/** Writes the whole learner settings section (replace-PUT discipline). */
+	onLearnerChange?: (next: LearnerMemorySettings) => boolean | Promise<boolean>;
 }) {
 	const { catalog: body, failed: catalogFailed, refresh: refreshCatalog, forceRefresh: forceRefreshCatalog } = useModelCatalog();
 	const catalog = body?.models;
@@ -414,8 +447,12 @@ export function AgentSection({
 	const [switchError, setSwitchError] = useState<string | null>(null);
 	/** One open dropdown for the whole section: which slot (or the search
 	 *  row), which kind. */
-	const [openMenu, setOpenMenu] = useState<{ target: ModelSlotName | "search"; kind: "model" | "thinking" | "engine" | "cache" } | null>(null);
+	const [openMenu, setOpenMenu] = useState<{
+		target: ModelSlotName | ExamPlatformModelRole | "search";
+		kind: "model" | "thinking" | "engine" | "cache" | "slot";
+	} | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
+	const [roleModelsOpen, setRoleModelsOpen] = useState(false);
 	const [workerConcurrencyError, setWorkerConcurrencyError] = useState<string | null>(null);
 	const menuAnchorRef = useRef<HTMLSpanElement>(null);
 	const interactions = useInteractionLayers();
@@ -599,6 +636,9 @@ export function AgentSection({
 	const resolvedCompaction = resolveSettings(
 		compaction === undefined ? null : { version: 1, compaction },
 	).compaction;
+	const resolvedLearner = resolveSettings(
+		learner === undefined ? null : { version: 1, learner },
+	).learner;
 
 	return (
 		<>
@@ -746,6 +786,179 @@ export function AgentSection({
 					);
 				})}
 				<ModelCatalogRefreshRow />
+				<div className="pt-1">
+					<button
+						type="button"
+						data-testid="role-models-toggle"
+						aria-expanded={roleModelsOpen}
+						onClick={() => { setRoleModelsOpen((v) => !v); setOpenMenu(null); }}
+						className="text-xs text-muted-foreground hover:text-foreground"
+					>
+						{roleModelsOpen ? "Hide study & exam assistant models" : "Customize study & exam assistant models"}
+					</button>
+					{roleModelsOpen && (
+						<div data-testid="exam-role-models" className="mt-2 flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-3">
+							<p className="text-xs text-muted-foreground">
+								Each study and exam assistant defaults to Strong or Cheap above. Override any role with a slot or a specific model.
+							</p>
+							{EXAM_PLATFORM_MODEL_ROLES.map((role) => {
+								const override = agent?.models?.[role];
+								const defaultSlot = ROLE_SLOT[role];
+								const activeSlot = override?.slot ?? defaultSlot;
+								const explicitModel = override?.model;
+								const coord = explicitModel ?? slots?.[activeSlot]?.model;
+								const chosen = coord ? catalog?.find((m) => m.id === coord.id && m.provider === coord.provider) : undefined;
+								const levels = chosen ? chosen.supportedLevels : THINKING_LEVELS;
+								const roleMenu = openMenu?.target === role ? openMenu.kind : null;
+								const modeLabel = explicitModel
+									? prettyModel(explicitModel.id)
+									: override?.slot
+										? `${SLOT_META[override.slot].label} slot`
+										: `Default (${SLOT_META[defaultSlot].label})`;
+								return (
+									<SettingsRow
+										key={role}
+										label={EXAM_ROLE_META[role].label}
+										hint={EXAM_ROLE_META[role].hint}
+										testid={`role-row-${role}`}
+									>
+										<span
+											ref={roleMenu ? menuAnchorRef : undefined}
+											className="relative flex flex-wrap items-center justify-end gap-1.5"
+										>
+											<MenuTrigger
+												value={override?.slot ? `${SLOT_META[override.slot].label} slot` : ""}
+												emptyLabel={explicitModel ? "Custom" : `Default (${SLOT_META[defaultSlot].label})`}
+												ariaLabel={`${EXAM_ROLE_META[role].label} slot`}
+												testid={`role-slot-${role}`}
+												open={roleMenu === "slot"}
+												onClick={() => setOpenMenu(roleMenu === "slot" ? null : { target: role, kind: "slot" })}
+												widthClass="min-w-28"
+											/>
+											<MenuTrigger
+												value={explicitModel ? prettyModel(explicitModel.id) : ""}
+												hint={explicitModel ? `${explicitModel.provider}:${explicitModel.id}` : modeLabel}
+												emptyLabel="Specific model…"
+												ariaLabel={`${EXAM_ROLE_META[role].label} model`}
+												testid={`role-model-${role}`}
+												open={roleMenu === "model"}
+												onClick={() => setOpenMenu(roleMenu === "model" ? null : { target: role, kind: "model" })}
+												widthClass="min-w-28"
+											/>
+											<MenuTrigger
+												value={override?.thinkingLevel ?? ""}
+												emptyLabel="Auto"
+												ariaLabel={`${EXAM_ROLE_META[role].label} thinking`}
+												testid={`role-thinking-${role}`}
+												open={roleMenu === "thinking"}
+												onClick={() => setOpenMenu(roleMenu === "thinking" ? null : { target: role, kind: "thinking" })}
+												widthClass="w-20"
+											/>
+											{override && (
+												<button
+													type="button"
+													data-testid={`role-reset-${role}`}
+													onClick={() => {
+														void onSectionChange(composeRoleOverride(agent, role, null));
+														setOpenMenu(null);
+													}}
+													className="rounded-sm px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+												>
+													Reset
+												</button>
+											)}
+											{roleMenu === "slot" && (
+												<MenuShell
+													preferredSide="down"
+													anchorTestid={`role-slot-${role}`}
+													testid={`role-slot-menu-${role}`}
+													onClose={() => { setOpenMenu(null); return "closed"; }}
+													menuClass="flex w-[min(14rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+												>
+													<button
+														type="button"
+														onClick={() => {
+															void onSectionChange(composeRoleOverride(agent, role, override?.thinkingLevel ? { thinkingLevel: override.thinkingLevel } : null));
+															setOpenMenu(null);
+														}}
+														className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-muted"
+													>
+														<span>Default ({SLOT_META[defaultSlot].label})</span>
+														{!override?.slot && !explicitModel && <span aria-hidden>✓</span>}
+													</button>
+													{MODEL_SLOTS.map((slotName) => (
+														<button
+															key={slotName}
+															type="button"
+															onClick={() => {
+																void onSectionChange(composeRoleOverride(agent, role, {
+																	slot: slotName,
+																	...(override?.thinkingLevel ? { thinkingLevel: override.thinkingLevel } : {}),
+																}));
+																setOpenMenu(null);
+															}}
+															className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-muted"
+														>
+															<span>{SLOT_META[slotName].label} slot</span>
+															{override?.slot === slotName && !explicitModel && <span aria-hidden>✓</span>}
+														</button>
+													))}
+												</MenuShell>
+											)}
+											{roleMenu === "model" && (
+												<MenuShell
+													preferredSide="down"
+													anchorTestid={`role-model-${role}`}
+													testid={`role-model-menu-${role}`}
+													onClose={() => { setOpenMenu(null); return "closed"; }}
+													menuClass="flex w-[min(22rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+												>
+													<ModelMenuList
+														models={catalog ?? undefined}
+														effectiveId={explicitModel?.id ?? ""}
+														effectiveProvider={explicitModel?.provider ?? ""}
+														vision={role === "examGrader" ? false : false}
+														onPick={(entry) => {
+															const nextLevel = populateLevel(override?.thinkingLevel, entry.supportedLevels);
+															void onSectionChange(composeRoleOverride(agent, role, {
+																model: { provider: entry.provider, id: entry.id },
+																...(nextLevel ? { thinkingLevel: nextLevel as ThinkingLevel } : {}),
+															}));
+															setOpenMenu(null);
+														}}
+														footer={role === "examGrader" ? "Choose a vision-capable model for handwritten GoodNotes PDFs" : "Overrides the slot for this role only"}
+													/>
+												</MenuShell>
+											)}
+											{roleMenu === "thinking" && (
+												<MenuShell
+													preferredSide="down"
+													anchorTestid={`role-thinking-${role}`}
+													testid={`role-thinking-menu-${role}`}
+													onClose={() => { setOpenMenu(null); return "closed"; }}
+													menuClass="flex w-[min(11rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+												>
+													<ThinkingMenuList
+														levels={levels.map(String)}
+														effectiveLevel={override?.thinkingLevel}
+														onPick={(level) => {
+															void onSectionChange(composeRoleOverride(agent, role, {
+																...(override?.slot ? { slot: override.slot } : {}),
+																...(override?.model ? { model: override.model } : {}),
+																thinkingLevel: level as ThinkingLevel,
+															}));
+															setOpenMenu(null);
+														}}
+													/>
+												</MenuShell>
+											)}
+										</span>
+									</SettingsRow>
+								);
+							})}
+						</div>
+					)}
+				</div>
 				<SettingsRow
 					label="Concurrent worker requests"
 					hint="Maximum simultaneous background-worker model requests. Direct conversations are not limited."
@@ -971,6 +1184,77 @@ export function AgentSection({
 					/>
 				</SettingsRow>
 			</SettingsGroup>
+
+			{onLearnerChange && (
+				<SettingsGroup label="Learning Profile & Review Schedule" testid="group-learner">
+					<SettingsRow
+						label="Spacing between independent checks (hours)"
+						hint="Minimum time between two unassisted checks before a topic is marked Confident."
+						testid="learner-row-gap-hours"
+					>
+						<CommitInput
+							type="number"
+							min={1}
+							max={168}
+							step={1}
+							value={String(learner?.consolidationMinGapHours ?? "")}
+							placeholder={String(resolvedLearner.consolidationMinGapHours)}
+							ariaLabel="Minimum hours between independent checks"
+							testid="input-learner-gap-hours"
+							onCommit={(v) => {
+								if (v === "") return onLearnerChange({ ...learner, consolidationMinGapHours: undefined });
+								const n = Number(v);
+								if (!Number.isFinite(n) || n < 1 || n > 168) return false;
+								return onLearnerChange({ ...learner, consolidationMinGapHours: Math.round(n) });
+							}}
+						/>
+					</SettingsRow>
+					<SettingsRow
+						label="Standard review interval (days)"
+						hint="How often confident topics appear for a quick refresh when no exam is close."
+						testid="learner-row-refresh-normal"
+					>
+						<CommitInput
+							type="number"
+							min={1}
+							max={90}
+							step={1}
+							value={String(learner?.consolidatedRefreshDays ?? "")}
+							placeholder={String(resolvedLearner.consolidatedRefreshDays)}
+							ariaLabel="Standard review interval in days"
+							testid="input-learner-refresh-normal"
+							onCommit={(v) => {
+								if (v === "") return onLearnerChange({ ...learner, consolidatedRefreshDays: undefined });
+								const n = Number(v);
+								if (!Number.isFinite(n) || n < 1 || n > 90) return false;
+								return onLearnerChange({ ...learner, consolidatedRefreshDays: Math.round(n) });
+							}}
+						/>
+					</SettingsRow>
+					<SettingsRow
+						label="Pre-exam sprint review interval (days)"
+						hint="Shorter review cadence when an upcoming exam is within the sprint window."
+						testid="learner-row-refresh-sprint"
+					>
+						<CommitInput
+							type="number"
+							min={1}
+							max={30}
+							step={1}
+							value={String(learner?.examSprintRefreshDays ?? "")}
+							placeholder={String(resolvedLearner.examSprintRefreshDays)}
+							ariaLabel="Pre-exam review interval in days"
+							testid="input-learner-refresh-sprint"
+							onCommit={(v) => {
+								if (v === "") return onLearnerChange({ ...learner, examSprintRefreshDays: undefined });
+								const n = Number(v);
+								if (!Number.isFinite(n) || n < 1 || n > 30) return false;
+								return onLearnerChange({ ...learner, examSprintRefreshDays: Math.round(n) });
+							}}
+						/>
+					</SettingsRow>
+				</SettingsGroup>
+			)}
 
 			<SettingsGroup label="System prompts" testid="group-prompts">
 				<p className="text-xs text-muted-foreground">Use the switch to choose between the default and your saved override.</p>

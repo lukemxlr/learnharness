@@ -162,12 +162,13 @@ export interface ChatRecord {
     turns?: TurnUsage[];
     extractions?: ExtractionRunUsage[];
     settings?: ChatSettings;
+    learningContext?: SessionLearningContext;
     sideChats?: SideChatThread[];
     version?: number;
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SessionLearningContext](contracts-learner.md#sessionlearningcontext), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -182,6 +183,7 @@ export interface ChatRecord {
 - [turns](#chatrecord-turns)
 - [extractions](#chatrecord-extractions)
 - [settings](#chatrecord-settings)
+- [learningContext](#chatrecord-learningcontext)
 - [sideChats](#chatrecord-sidechats)
 - [version](#chatrecord-version)
 
@@ -265,6 +267,14 @@ Per-chat model/thinking overrides for the conversation agents.
 
 ```ts
 settings?: ChatSettings;
+```
+
+### ChatRecord learningContext
+
+Optional exam/goal/memory launch metadata (M1–M4).
+
+```ts
+learningContext?: SessionLearningContext;
 ```
 
 ### ChatRecord sideChats
@@ -367,10 +377,11 @@ export interface ChatSummary {
     pendingQuestion: boolean;
     pendingProblem: boolean;
     settings?: ChatSettings;
+    learningContext?: SessionLearningContext;
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [Phase3](phases.md#phase3).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [Phase3](phases.md#phase3), [SessionLearningContext](contracts-learner.md#sessionlearningcontext).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -384,6 +395,7 @@ export interface ChatSummary {
 - [pendingQuestion](#chatsummary-pendingquestion)
 - [pendingProblem](#chatsummary-pendingproblem)
 - [settings](#chatsummary-settings)
+- [learningContext](#chatsummary-learningcontext)
 
 ### ChatSummary id
 
@@ -454,6 +466,14 @@ Saved per-session model/thinking choices included in the list payload.
 
 ```ts
 settings?: ChatSettings;
+```
+
+### ChatSummary learningContext
+
+Optional exam/goal/memory launch metadata.
+
+```ts
+learningContext?: SessionLearningContext;
 ```
 
 ## ExtractionRunUsage

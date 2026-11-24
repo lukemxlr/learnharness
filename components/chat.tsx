@@ -71,7 +71,8 @@ import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookOpenCheckIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { SessionMemoryPanel } from "@/components/memory/session-memory-panel";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -1170,6 +1171,7 @@ export function Chat({
 		if (activeProblem?.pluginProblem) return pluginProblemDraft(activeProblem.pluginProblem).thinking;
 		return workingRef.current;
 	});
+	const [memoryPanelOpen, setMemoryPanelOpen] = useState(false);
 	const sideNavigation = useRef(0);
 	const closeSideThread = useCallback(() => {
 		const id = sideThread.state?.threadId;
@@ -1180,6 +1182,9 @@ export function Chat({
 		});
 	}, [recording.finishFor, sideThread.state?.threadId, sideThread.close]);
 	const openSideThread = useCallback((args: SideThreadOpenArgs) => {
+		if (typeof window !== "undefined" && window.innerWidth < 1280) {
+			setMemoryPanelOpen(false);
+		}
 		const navigation = ++sideNavigation.current;
 		const current = sideThread.state;
 		const source = args.sourceMessageId ?? args.passage?.sourceMessageId ?? (args.questionCallId ? nativeMessages.find((message) => message.role === "assistant" &&
@@ -2040,6 +2045,32 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
+					<Hint label="Learning Profile" side="bottom">
+						<button
+							type="button"
+							data-testid="session-memory-toggle"
+							aria-pressed={memoryPanelOpen}
+							onClick={(e) => {
+								blurAfterPointerClick(e);
+								setMemoryPanelOpen((open) => {
+									const next = !open;
+									if (next && typeof window !== "undefined" && window.innerWidth < 1280) {
+										closeSideThread();
+									}
+									return next;
+								});
+							}}
+							className={cn(
+								"lh-no-drag flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide transition-colors",
+								memoryPanelOpen
+									? "border-foreground/40 bg-accent text-foreground"
+									: "border-border/80 text-muted-foreground hover:border-border hover:text-foreground",
+							)}
+						>
+							<BookOpenCheckIcon className="size-3.5" aria-hidden />
+							<span className="max-[480px]:sr-only">Profile</span>
+						</button>
+					</Hint>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 
@@ -2502,6 +2533,13 @@ export function Chat({
 						/>
 					</SideThreadPanel>
 				)}
+
+				<SessionMemoryPanel
+					chatId={chatId}
+					open={memoryPanelOpen}
+					onClose={() => setMemoryPanelOpen(false)}
+					activeProblem={Boolean(activeProblem)}
+				/>
 
 				{sideThread.state?.mode === "popover" && (
 					<SideThreadPopover

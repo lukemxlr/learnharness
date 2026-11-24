@@ -194,7 +194,7 @@ export function buildRecommendationsByBudget(
 			priorityScore: input.flashcards.dueNow >= 15 ? 88 : 74,
 			launch: {
 				type: "navigate",
-				href: "/plugins/flashcards",
+				href: "/plugins/flashcards/library",
 			},
 		});
 	}
@@ -266,6 +266,38 @@ export function buildRecommendationsByBudget(
 				},
 			});
 		}
+	}
+
+	if (candidates.length === 0) {
+		candidates.push(
+			{
+				id: "starter:practice",
+				kind: "start_session",
+				title: "Quick 10-minute practice warm-up",
+				reason: "Start practicing a topic to begin tracking what you can solve independently.",
+				estimatedMinutes: 10,
+				priorityScore: 50,
+				launch: { type: "navigate", href: "/chat/new?mode=practice" },
+			},
+			{
+				id: "starter:exam",
+				kind: "roadmap_node",
+				title: "Create your first Exam or Learning Goal",
+				reason: "Upload slides or list topics to get a structured study plan and practice exams.",
+				estimatedMinutes: 15,
+				priorityScore: 45,
+				launch: { type: "navigate", href: "/exams" },
+			},
+			{
+				id: "starter:teach",
+				kind: "start_session",
+				title: "Start a guided Teaching session",
+				reason: "Explore a new topic interactively with explanations and check-in questions.",
+				estimatedMinutes: 25,
+				priorityScore: 40,
+				launch: { type: "navigate", href: "/chat/new" },
+			},
+		);
 	}
 
 	candidates.sort((a, b) => b.priorityScore - a.priorityScore || a.id.localeCompare(b.id));
