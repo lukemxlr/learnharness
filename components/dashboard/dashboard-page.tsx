@@ -28,6 +28,7 @@ import {
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { ActivityHeatmapGrid } from "@/components/activity/heatmap-grid";
+import { StatusSegmentBar } from "@/components/exams/status-segment-bar";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import type { DashboardSnapshot, RecommendedAction, TimeBudgetMinutes } from "@/src/core";
@@ -65,6 +66,33 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 		const list = snapshot.recommendationsByBudget[String(budget) as "10" | "25" | "45"] ?? [];
 		return list.filter((item) => !skippedIds.has(item.id)).slice(0, 3);
 	}, [snapshot.recommendationsByBudget, budget, skippedIds]);
+
+	const fetchRecommendationsWithSkips = useCallback(async (nextSkipped: Set<string>) => {
+		const skipParam = [...nextSkipped].join(",");
+		const url = skipParam
+			? `/api/learner/recommendations?skip=${encodeURIComponent(skipParam)}`
+			: "/api/learner/recommendations";
+		const res = await fetch(url, { cache: "no-store" });
+		if (!res.ok) return;
+		const data = (await res.json()) as {
+			recommendations?: DashboardSnapshot["recommendationsByBudget"];
+		};
+		if (data.recommendations) {
+			setSnapshot((prev) => ({ ...prev, recommendationsByBudget: data.recommendations! }));
+		}
+	}, []);
+
+	function handleSkipAction(actionId: string) {
+		const nextSkipped = new Set([...skippedIds, actionId]);
+		setSkippedIds(nextSkipped);
+		void fetchRecommendationsWithSkips(nextSkipped);
+	}
+
+	function handleResetSkips() {
+		const empty = new Set<string>();
+		setSkippedIds(empty);
+		void fetchRecommendationsWithSkips(empty);
+	}
 
 	async function startAction(action: RecommendedAction) {
 		setLaunchingId(action.id);
@@ -230,8 +258,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											{topGoals.map(({ goal, readiness }) => {
 												const total = Math.max(goal.nodes.length, readiness.dimensions.independentMastery.total);
 												const confident = readiness.dimensions.independentMastery.consolidated;
-												const getting = readiness.dimensions.independentMastery.provisional;
-												const pct = total > 0 ? Math.round(((confident + getting * 0.5) / total) * 100) : 0;
+												const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
 												return (
 													<Link
 														key={goal.id}
@@ -244,18 +271,14 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																<p className="text-xs text-muted-foreground">
 																	{goal.subject}
 																	{total > 0 ? ` · ${confident}/${total} confident` : ""}
+																	{dueTotal > 0 ? ` · ${dueTotal} due` : ""}
 																</p>
 															</div>
 															<span className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
 																{daysBadge(readiness.daysRemaining)}
 															</span>
 														</div>
-														<div className="h-1.5 overflow-hidden rounded-full bg-card">
-															<div
-																style={{ width: `${pct}%`, backgroundColor: "var(--lh-success)" }}
-																className="h-full rounded-full"
-															/>
-														</div>
+														<StatusSegmentBar statusCounts={readiness.statusCounts} />
 													</Link>
 												);
 											})}
@@ -362,7 +385,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										{skippedIds.size > 0 && (
 											<button
 												type="button"
-												onClick={() => setSkippedIds(new Set())}
+												onClick={handleResetSkips}
 												className="underline hover:text-foreground"
 											>
 												Show skipped suggestions again
@@ -405,9 +428,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 														variant="outline"
 														title="Skip for now"
 														aria-label={`Skip ${action.title}`}
-														onClick={() =>
-															setSkippedIds((prev) => new Set([...prev, action.id]))
-														}
+														onClick={() => handleSkipAction(action.id)}
 														className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 px-2.5"
 													>
 														<SkipForwardIcon className="size-3.5" />

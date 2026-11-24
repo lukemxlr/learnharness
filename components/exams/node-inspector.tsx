@@ -10,9 +10,13 @@ import { BookOpenIcon, DumbbellIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
 	DUE_STATE_LABELS,
+	effectiveAssessmentOf,
+	isEvidenceExcluded,
 	MASTERY_STATUS_LABELS,
 	type CompetencyDerivedState,
 	type CompetencyRecord,
+	type EvidenceEntry,
+	type EvidenceOutcome,
 	type RoadmapModule,
 	type RoadmapNode,
 	type Watchpoint,
@@ -22,6 +26,17 @@ import { cn } from "@/lib/utils";
 
 type InspectorTab = "overview" | "improve" | "edit";
 
+const OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
+	solved: "Solved",
+	solved_with_hints: "Solved with Hints",
+	partial: "Partially Correct",
+	incorrect: "Incorrect",
+	surrendered: "Needed Solution",
+	moved_on: "Moved On",
+	dismissed: "Skipped",
+	ungraded: "Submitted (Ungraded)",
+};
+
 export function NodeInspector({
 	node,
 	allNodes,
@@ -29,6 +44,7 @@ export function NodeInspector({
 	meta,
 	competencies,
 	watchpoints,
+	evidence = [],
 	launching,
 	saving,
 	onClose,
@@ -42,6 +58,7 @@ export function NodeInspector({
 	meta: RoadmapNodeDisplayMeta | undefined;
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	watchpoints: readonly Watchpoint[];
+	evidence?: readonly EvidenceEntry[];
 	launching: boolean;
 	saving: boolean;
 	onClose: () => void;
@@ -72,6 +89,10 @@ export function NodeInspector({
 	const linkedWatchpoints = watchpoints.filter(
 		(w) => w.status === "active" && w.competencyIds.some((cid) => node.competencyIds.includes(cid)),
 	);
+	const recentEvidence = evidence
+		.filter((e) => !isEvidenceExcluded(e) && e.competencyIds.some((cid) => node.competencyIds.includes(cid)))
+		.slice(-5)
+		.reverse();
 	const prereqTitles = node.prerequisites
 		.map((pid) => allNodes.find((n) => n.id === pid)?.title)
 		.filter((t): t is string => Boolean(t));
@@ -215,6 +236,26 @@ export function NodeInspector({
 													{c.state.independentProofCount === 1 ? "" : "s"}
 												</p>
 											))}
+										</div>
+									)}
+									{recentEvidence.length > 0 && (
+										<div>
+											<p className="font-medium text-foreground">Recent checks:</p>
+											<ul className="mt-1 space-y-1">
+												{recentEvidence.map((e) => {
+													const { assessment } = effectiveAssessmentOf(e);
+													const hintLabel =
+														assessment.rung === "R0" || assessment.rung === null
+															? "Without Help"
+															: "With Hints";
+													return (
+														<li key={e.id}>
+															• {OUTCOME_LABELS[assessment.outcome]} ({hintLabel}) ·{" "}
+															{new Date(e.at).toLocaleDateString()}
+														</li>
+													);
+												})}
+											</ul>
 										</div>
 									)}
 									{node.sourceRef && (

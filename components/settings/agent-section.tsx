@@ -528,8 +528,13 @@ export function AgentSection({
 	useEffect(() => {
 		if (openMenu === null) return;
 		const onPointerDown = (e: PointerEvent) => {
-			const testid = openMenu.target === "search" ? "search-engine-menu" : `slot-${openMenu.kind}-menu-${openMenu.target}`;
-			if (!interactions.isElementEligible(document.querySelector<HTMLElement>(`[data-testid="${testid}"]`))) return;
+			const menuEl =
+				openMenu.target === "search"
+					? document.querySelector<HTMLElement>('[data-testid="search-engine-menu"]')
+					: document.querySelector<HTMLElement>(
+							`[data-testid="slot-${openMenu.kind}-menu-${openMenu.target}"], [data-testid="role-${openMenu.kind}-menu-${openMenu.target}"]`,
+						);
+			if (!interactions.isElementEligible(menuEl)) return;
 			const target = e.target as Node;
 			if (menuAnchorRef.current?.contains(target)) return;
 			if (target instanceof Element && target.closest("[data-lh-menu]")) return;

@@ -40,6 +40,7 @@ export function GoodNotesPanel({
 	const [uploading, setUploading] = useState(false);
 	const [savingMapping, setSavingMapping] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
+	const [showFallbackLink, setShowFallbackLink] = useState(false);
 
 	const pdfBaseUrl = `/api/exams/simulations/${encodeURIComponent(simulation.id)}/paper.pdf?grid=${gridStyle}${compact ? "&compact=1" : ""}`;
 	const htmlFallbackUrl = `${pdfBaseUrl}&format=html`;
@@ -47,19 +48,29 @@ export function GoodNotesPanel({
 	async function downloadPdf() {
 		setDownloading(true);
 		setNotice(null);
+		setShowFallbackLink(false);
 		try {
 			const res = await fetch(pdfBaseUrl);
 			if (!res.ok) {
-				setNotice("Could not generate exam paper. Try opening the printable sheet instead.");
+				setShowFallbackLink(true);
+				setNotice("Could not generate exam paper. Open the printable A4 sheet below instead.");
 				return;
 			}
 			const fallback = res.headers.get("X-LH-PDF-Fallback");
 			if (fallback === "html" || res.headers.get("Content-Type")?.includes("text/html")) {
-				setNotice(
-					res.headers.get("X-LH-PDF-Fallback-Reason") ??
-						"Opened the printable A4 sheet — use Print → Save as PDF to import into GoodNotes.",
-				);
-				window.open(htmlFallbackUrl, "_blank", "noopener,noreferrer");
+				setShowFallbackLink(true);
+				const win = window.open(htmlFallbackUrl, "_blank", "noopener,noreferrer");
+				const reason = res.headers.get("X-LH-PDF-Fallback-Reason");
+				if (win) {
+					setNotice(
+						reason ??
+							"Opened the printable A4 sheet — use Print → Save as PDF to import into GoodNotes.",
+					);
+				} else {
+					setNotice(
+						`${reason ? `${reason} ` : ""}Your browser blocked the automatic tab — tap "Open Printable A4 Sheet" below.`,
+					);
+				}
 				return;
 			}
 			const blob = await res.blob();
@@ -67,8 +78,11 @@ export function GoodNotesPanel({
 			const a = document.createElement("a");
 			a.href = url;
 			a.download = `${simulation.title.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 50) || "practice-exam"}.pdf`;
+			document.body.appendChild(a);
 			a.click();
-			URL.revokeObjectURL(url);
+			a.remove();
+			// WebKit / iPadOS Safari requires deferring revokeObjectURL so the download stream is not aborted.
+			setTimeout(() => URL.revokeObjectURL(url), 10_000);
 			setNotice("Exam PDF downloaded. Import it into GoodNotes, solve it, and re-upload your annotated PDF below.");
 		} finally {
 			setDownloading(false);
@@ -130,9 +144,21 @@ export function GoodNotesPanel({
 	return (
 		<div className="space-y-5" data-testid="goodnotes-workflow-panel">
 			{notice && (
-				<p role="status" className="rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-foreground">
-					{notice}
-				</p>
+				<div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-foreground">
+					<span>{notice}</span>
+					{showFallbackLink && (
+						<a
+							href={htmlFallbackUrl}
+							target="_blank"
+							rel="noopener noreferrer"
+							data-testid="goodnotes-open-printable-fallback"
+							className="inline-flex min-h-9 items-center gap-1 rounded-md border border-foreground/40 bg-accent px-2.5 py-1 font-medium text-foreground"
+						>
+							<span>Open Printable A4 Sheet</span>
+							<ExternalLinkIcon className="size-3" />
+						</a>
+					)}
+				</div>
 			)}
 
 			{/* Step 1: Export A4 Exam Paper */}

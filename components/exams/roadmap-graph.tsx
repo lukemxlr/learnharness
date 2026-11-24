@@ -6,7 +6,7 @@
  * theme-safe colors for Dark & Light modes, and quiet status indicators.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	Background,
 	Controls,
@@ -16,6 +16,7 @@ import {
 	type Edge,
 	type Node,
 	type NodeProps,
+	type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -49,7 +50,7 @@ function statusColor(status: MasteryStatus): string {
 		case "consolidated":
 			return "var(--lh-success)";
 		case "provisional_independent":
-			return "var(--lh-accent)";
+			return "color-mix(in srgb, var(--lh-success) 52%, var(--foreground))";
 		case "with_hints":
 			return "var(--lh-warning)";
 		case "watchpoint":
@@ -180,6 +181,14 @@ export function RoadmapGraph({
 	onSelectNode: (nodeId: string) => void;
 }) {
 	const [direction, setDirection] = useState<"TB" | "LR">("TB");
+	const rfInstanceRef = useRef<ReactFlowInstance<Node<TopicNodeData>, Edge> | null>(null);
+
+	useEffect(() => {
+		const id = requestAnimationFrame(() => {
+			void rfInstanceRef.current?.fitView({ padding: 0.2, duration: 220 });
+		});
+		return () => cancelAnimationFrame(id);
+	}, [direction, nodes.length]);
 
 	const { flowNodes, flowEdges } = useMemo(() => {
 		const positions = computeLayeredPositions(nodes, modules, direction);
@@ -207,11 +216,19 @@ export function RoadmapGraph({
 		for (const n of nodes) {
 			for (const pre of n.prerequisites) {
 				if (!validIds.has(pre)) continue;
+				const connectedToSelected = selectedNodeId !== null && (pre === selectedNodeId || n.id === selectedNodeId);
 				fEdges.push({
 					id: `${pre}->${n.id}`,
 					source: pre,
 					target: n.id,
-					style: { stroke: "var(--border)", strokeWidth: 1.5 },
+					animated: connectedToSelected,
+					style: connectedToSelected
+						? { stroke: "var(--foreground)", strokeWidth: 2.25 }
+						: {
+								stroke: "var(--border)",
+								strokeWidth: 1.5,
+								opacity: selectedNodeId !== null ? 0.35 : 0.9,
+							},
 				});
 			}
 		}
@@ -219,7 +236,7 @@ export function RoadmapGraph({
 	}, [nodes, modules, metaByNodeId, selectedNodeId, direction]);
 
 	return (
-		<div className="relative h-[540px] w-full overflow-hidden rounded-xl border border-border/70 bg-background">
+		<div className="relative h-[540px] w-full overflow-hidden rounded-xl border border-border/70 bg-background [&_.react-flow__controls]:border [&_.react-flow__controls]:border-border [&_.react-flow__controls]:bg-card [&_.react-flow__controls]:shadow-sm [&_.react-flow__controls-button]:bg-card [&_.react-flow__controls-button]:text-foreground [&_.react-flow__controls-button]:border-border [&_.react-flow__controls-button]:fill-current [&_.react-flow__controls-button:hover]:bg-accent">
 			<div className="absolute left-3 top-3 z-10 inline-flex rounded-lg border border-border bg-card p-0.5 shadow-sm">
 				<button
 					type="button"
@@ -247,6 +264,9 @@ export function RoadmapGraph({
 				nodes={flowNodes}
 				edges={flowEdges}
 				nodeTypes={NODE_TYPES}
+				onInit={(instance) => {
+					rfInstanceRef.current = instance;
+				}}
 				fitView
 				fitViewOptions={{ padding: 0.2 }}
 				minZoom={0.35}

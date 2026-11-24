@@ -11,23 +11,28 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+	ArchiveIcon,
 	ArrowLeftIcon,
 	FileTextIcon,
 	ListIcon,
 	MapIcon,
 	PlusIcon,
 	SparklesIcon,
+	Trash2Icon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import {
+	buildCanonicalCompetencyMap,
 	randomUuid,
+	resolveCanonicalCompetencyId,
 	type ChatListItem,
 	type CompetencyDerivedState,
 	type CompetencyRecord,
 	type DueState,
+	type EvidenceEntry,
 	type GoalWithReadiness,
 	type MasteryStatus,
 	type MockExamSimulationSummary,
@@ -55,12 +60,14 @@ export function ExamWorkspace({
 	initialData,
 	initialCompetencies,
 	initialWatchpoints,
+	initialEvidence = [],
 	initialSimulations,
 	initialSessions,
 }: {
 	initialData: GoalWithReadiness;
 	initialCompetencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
 	initialWatchpoints: Watchpoint[];
+	initialEvidence?: EvidenceEntry[];
 	initialSimulations: MockExamSimulationSummary[];
 	initialSessions: ChatListItem[];
 }) {
@@ -68,6 +75,7 @@ export function ExamWorkspace({
 	const [data, setData] = useState<GoalWithReadiness>(initialData);
 	const [competencies, setCompetencies] = useState(initialCompetencies);
 	const [watchpoints, setWatchpoints] = useState(initialWatchpoints);
+	const [evidence, setEvidence] = useState(initialEvidence);
 	const [simulations, setSimulations] = useState(initialSimulations);
 	const [tab, setTab] = useState<WorkspaceTab>(initialData.goal.nodes.length === 0 ? "setup" : "plan");
 	const [roadmapMode, setRoadmapMode] = useState<"graph" | "structure">("structure");
@@ -79,10 +87,20 @@ export function ExamWorkspace({
 	const [simTaskCount, setSimTaskCount] = useState<number>(4);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [newTopicTitle, setNewTopicTitle] = useState("");
+	const [confirmGoalAction, setConfirmGoalAction] = useState<"archive" | "delete" | null>(null);
+	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
+	const [mutatingGoal, setMutatingGoal] = useState(false);
 
-	// Hybrid default: Desktop >=1024px defaults to Visual Map, iPad <1024px defaults to Structured List
+	// Honor deep links (?tab=practice-exams | ?tab=preparation | ?tab=setup | ?tab=sessions | legacy ?tab=mock-exams)
 	useEffect(() => {
-		if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+		if (typeof window === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		const rawTab = params.get("tab");
+		if (rawTab === "mock-exams" || rawTab === "practice-exams") setTab("practice-exams");
+		else if (rawTab === "plan" || rawTab === "preparation" || rawTab === "setup" || rawTab === "sessions") {
+			setTab(rawTab);
+		}
+		if (window.innerWidth >= 1024) {
 			setRoadmapMode("graph");
 		}
 	}, []);
@@ -98,9 +116,11 @@ export function ExamWorkspace({
 			const mem = (await mRes.json()) as {
 				competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
 				watchpoints: Watchpoint[];
+				evidence?: EvidenceEntry[];
 			};
 			setCompetencies(mem.competencies);
 			setWatchpoints(mem.watchpoints);
+			if (Array.isArray(mem.evidence)) setEvidence(mem.evidence);
 		}
 		if (sRes.ok) {
 			const sims = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
@@ -113,6 +133,8 @@ export function ExamWorkspace({
 	useServerEvent("exam-sim-changed", () => void refresh());
 	useServerResync(() => void refresh());
 
+	const canonicalIdMap = useMemo(() => buildCanonicalCompetencyMap(competencies), [competencies]);
+
 	const metaByNodeId = useMemo(() => {
 		const compMap = new Map(competencies.map((c) => [c.id, c]));
 		const modMap = new Map(data.goal.modules.map((m) => [m.id, m.title]));
@@ -121,7 +143,7 @@ export function ExamWorkspace({
 			let worstStatus: MasteryStatus = "untested";
 			let dueState: DueState = "none";
 			const linked = node.competencyIds
-				.map((id) => compMap.get(id))
+				.map((id) => compMap.get(resolveCanonicalCompetencyId(id, canonicalIdMap)))
 				.filter((c): c is CompetencyRecord & { state: CompetencyDerivedState } => Boolean(c));
 			if (linked.length > 0) {
 				worstStatus = linked[0]!.state.masteryStatus;
@@ -140,7 +162,7 @@ export function ExamWorkspace({
 			});
 		}
 		return out;
-	}, [data.goal.nodes, data.goal.modules, competencies]);
+	}, [data.goal.nodes, data.goal.modules, competencies, canonicalIdMap]);
 
 	const selectedNode = useMemo(
 		() => data.goal.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -262,6 +284,40 @@ export function ExamWorkspace({
 		}
 	}
 
+	async function handleGoalArchiveOrDelete(action: "archive" | "delete") {
+		setMutatingGoal(true);
+		setBanner(null);
+		try {
+			const res =
+				action === "archive"
+					? await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
+							method: "PUT",
+							headers: { "content-type": "application/json" },
+							body: JSON.stringify({ status: "archived" }),
+						})
+					: await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { method: "DELETE" });
+			if (!res.ok) {
+				setBanner(action === "archive" ? "Could not archive this goal." : "Could not delete this goal.");
+				return;
+			}
+			router.push("/exams");
+		} finally {
+			setMutatingGoal(false);
+			setConfirmGoalAction(null);
+		}
+	}
+
+	async function handleDeleteSimulation(simId: string) {
+		setBanner(null);
+		const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simId)}`, { method: "DELETE" });
+		if (!res.ok) {
+			setBanner("Could not delete practice exam.");
+			return;
+		}
+		setSimulations((prev) => prev.filter((s) => s.id !== simId));
+		setConfirmDeleteSimId(null);
+	}
+
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground">
 			<TopBar>
@@ -283,17 +339,42 @@ export function ExamWorkspace({
 					</span>
 				)}
 				<div className="flex-1" aria-hidden="true" />
-				{data.goal.nodes.length > 0 && (
+				<div className="flex items-center gap-1.5">
 					<Button
 						type="button"
-						size="sm"
-						disabled={launchingNodeId !== null}
-						onClick={() => void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, "teach")}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
+						size="xs"
+						variant="outline"
+						title="Archive goal"
+						aria-label="Archive goal"
+						onClick={() => setConfirmGoalAction("archive")}
+						className="min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
 					>
-						{launchingNodeId ? "Starting…" : "Study Next Topic"}
+						<ArchiveIcon className="size-3.5" />
+						<span className="max-md:hidden">Archive</span>
 					</Button>
-				)}
+					<Button
+						type="button"
+						size="xs"
+						variant="outline"
+						title="Delete goal"
+						aria-label="Delete goal"
+						onClick={() => setConfirmGoalAction("delete")}
+						className="min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 text-destructive"
+					>
+						<Trash2Icon className="size-3.5" />
+					</Button>
+					{data.goal.nodes.length > 0 && (
+						<Button
+							type="button"
+							size="sm"
+							disabled={launchingNodeId !== null}
+							onClick={() => void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, "teach")}
+							className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
+						>
+							{launchingNodeId ? "Starting…" : "Study Next Topic"}
+						</Button>
+					)}
+				</div>
 			</TopBar>
 
 			{/* Clean Workspace Sub-Tabs */}
@@ -332,6 +413,34 @@ export function ExamWorkspace({
 								<button type="button" onClick={() => setBanner(null)} className="text-xs text-muted-foreground hover:text-foreground">
 									Dismiss
 								</button>
+							</div>
+						)}
+
+						{confirmGoalAction && (
+							<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+								<p className="text-foreground">
+									{confirmGoalAction === "archive"
+										? "Archive this exam/goal? Your study history stays safely saved in your Learning Profile."
+										: "Delete this exam/goal permanently? Your recorded learning history stays in your Learning Profile."}
+								</p>
+								<div className="flex items-center gap-2">
+									<Button
+										type="button"
+										size="xs"
+										variant={confirmGoalAction === "delete" ? "destructive" : "default"}
+										disabled={mutatingGoal}
+										onClick={() => void handleGoalArchiveOrDelete(confirmGoalAction)}
+									>
+										{mutatingGoal
+											? "Working…"
+											: confirmGoalAction === "archive"
+												? "Yes, Archive"
+												: "Yes, Delete"}
+									</Button>
+									<Button type="button" size="xs" variant="outline" onClick={() => setConfirmGoalAction(null)}>
+										Cancel
+									</Button>
+								</div>
 							</div>
 						)}
 
@@ -423,8 +532,10 @@ export function ExamWorkspace({
 						{/* TAB 2: EXAM PREPARATION */}
 						{tab === "preparation" && (
 							<ReadinessPanel
+								goal={data.goal}
 								readiness={data.readiness}
 								nodes={data.goal.nodes}
+								competencies={competencies}
 								onJumpToNode={(id) => {
 									setSelectedNodeId(id);
 									setTab("plan");
@@ -541,18 +652,17 @@ export function ExamWorkspace({
 								{simulations.length > 0 && (
 									<div className="space-y-2.5">
 										{simulations.map((sim) => (
-											<Link
+											<div
 												key={sim.id}
-												href={`/exams/sim/${sim.id}`}
 												className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-card px-4 py-3 hover:border-border"
 											>
-												<div>
-													<p className="font-medium text-sm text-foreground">{sim.title}</p>
+												<Link href={`/exams/sim/${sim.id}`} className="min-w-0 flex-1">
+													<p className="font-medium text-sm text-foreground hover:underline">{sim.title}</p>
 													<p className="text-xs text-muted-foreground">
 														{sim.taskCount} tasks · {sim.totalPoints} pts ·{" "}
 														{new Date(sim.createdAt).toLocaleDateString()}
 													</p>
-												</div>
+												</Link>
 												<div className="flex items-center gap-2 text-xs">
 													<span className="rounded-full border border-border px-2.5 py-0.5 text-muted-foreground">
 														{sim.status === "graded" && sim.scoreRatio !== null
@@ -564,8 +674,37 @@ export function ExamWorkspace({
 													{sim.committedToMemory && (
 														<span className="text-xs text-muted-foreground">Saved to Profile</span>
 													)}
+													{confirmDeleteSimId === sim.id ? (
+														<span className="inline-flex items-center gap-1">
+															<Button
+																type="button"
+																size="xs"
+																variant="destructive"
+																onClick={() => void handleDeleteSimulation(sim.id)}
+															>
+																Delete
+															</Button>
+															<Button
+																type="button"
+																size="xs"
+																variant="outline"
+																onClick={() => setConfirmDeleteSimId(null)}
+															>
+																Cancel
+															</Button>
+														</span>
+													) : (
+														<button
+															type="button"
+															aria-label={`Delete ${sim.title}`}
+															onClick={() => setConfirmDeleteSimId(sim.id)}
+															className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
+														>
+															<Trash2Icon className="size-3.5" />
+														</button>
+													)}
 												</div>
-											</Link>
+											</div>
 										))}
 									</div>
 								)}
@@ -582,6 +721,7 @@ export function ExamWorkspace({
 						meta={metaByNodeId.get(selectedNode.id)}
 						competencies={competencies}
 						watchpoints={watchpoints}
+						evidence={evidence}
 						launching={launchingNodeId !== null}
 						saving={savingNode}
 						onClose={() => setSelectedNodeId(null)}

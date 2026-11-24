@@ -25,7 +25,7 @@ function statusColor(status: MasteryStatus): string {
 		case "consolidated":
 			return "var(--lh-success)";
 		case "provisional_independent":
-			return "var(--lh-accent)";
+			return "color-mix(in srgb, var(--lh-success) 52%, var(--foreground))";
 		case "with_hints":
 			return "var(--lh-warning)";
 		case "watchpoint":

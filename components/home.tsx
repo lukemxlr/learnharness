@@ -407,7 +407,7 @@ export function Home({
 					<SidebarToggle />
 				</div>
 				<Link
-					href="/"
+					href="/dashboard"
 					data-testid="graph-open-dashboard"
 					className="pointer-events-auto lh-no-drag inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:border-border hover:text-foreground"
 				>

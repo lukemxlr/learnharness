@@ -4,6 +4,7 @@
 
 import type { LearningGoal, RoadmapNode } from "../contracts/goals.ts";
 import type { CompetencyDerivedState, MasteryStatus } from "../contracts/learner.ts";
+import { resolveCanonicalCompetencyId } from "../learner/status.ts";
 
 export interface DagValidationResult {
 	valid: boolean;
@@ -89,12 +90,13 @@ export function sanitizeRoadmapNodes(nodes: readonly RoadmapNode[]): RoadmapNode
 export function nodeMasteryStatus(
 	node: RoadmapNode,
 	stateByCompetencyId: ReadonlyMap<string, CompetencyDerivedState>,
+	canonicalIdMap?: ReadonlyMap<string, string>,
 ): { status: MasteryStatus; dueBlindRetest: boolean; dueRefresh: boolean } {
 	if (node.competencyIds.length === 0) {
 		return { status: "untested", dueBlindRetest: false, dueRefresh: false };
 	}
 	const states = node.competencyIds
-		.map((id) => stateByCompetencyId.get(id))
+		.map((id) => stateByCompetencyId.get(resolveCanonicalCompetencyId(id, canonicalIdMap)))
 		.filter((s): s is CompetencyDerivedState => s !== undefined);
 
 	if (states.length === 0) {
@@ -132,17 +134,18 @@ export interface PrerequisiteGap {
 export function detectPrerequisiteGaps(
 	goal: LearningGoal,
 	stateByCompetencyId: ReadonlyMap<string, CompetencyDerivedState>,
+	canonicalIdMap?: ReadonlyMap<string, string>,
 ): PrerequisiteGap[] {
 	const nodeById = new Map(goal.nodes.map((n) => [n.id, n]));
 	const gaps: PrerequisiteGap[] = [];
 
 	for (const node of goal.nodes) {
-		const selfState = nodeMasteryStatus(node, stateByCompetencyId);
+		const selfState = nodeMasteryStatus(node, stateByCompetencyId, canonicalIdMap);
 		if (selfState.status !== "watchpoint" && selfState.status !== "with_hints") continue;
 		for (const prereqId of node.prerequisites) {
 			const prereq = nodeById.get(prereqId);
 			if (!prereq) continue;
-			const prereqState = nodeMasteryStatus(prereq, stateByCompetencyId);
+			const prereqState = nodeMasteryStatus(prereq, stateByCompetencyId, canonicalIdMap);
 			if (prereqState.status === "watchpoint" || prereqState.status === "untested") {
 				gaps.push({
 					nodeId: node.id,
@@ -161,6 +164,7 @@ export function detectPrerequisiteGaps(
 export function pickNextRoadmapNode(
 	goal: LearningGoal,
 	stateByCompetencyId: ReadonlyMap<string, CompetencyDerivedState>,
+	canonicalIdMap?: ReadonlyMap<string, string>,
 ): { nodeId: string | null; reason: string } {
 	if (goal.nodes.length === 0) {
 		return { nodeId: null, reason: "Add topics to your study plan to get step-by-step recommendations." };
@@ -173,7 +177,7 @@ export function pickNextRoadmapNode(
 		.filter((n): n is RoadmapNode => n !== undefined);
 
 	const statusById = new Map(
-		orderedNodes.map((n) => [n.id, nodeMasteryStatus(n, stateByCompetencyId)]),
+		orderedNodes.map((n) => [n.id, nodeMasteryStatus(n, stateByCompetencyId, canonicalIdMap)]),
 	);
 
 	const prereqsSatisfied = (node: RoadmapNode): boolean =>

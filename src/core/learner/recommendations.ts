@@ -262,7 +262,7 @@ export function buildRecommendationsByBudget(
 				priorityScore: 86 + bonus,
 				launch: {
 					type: "navigate",
-					href: `/exams/${goal.id}?tab=mock-exams`,
+					href: `/exams/${goal.id}?tab=practice-exams`,
 				},
 			});
 		}

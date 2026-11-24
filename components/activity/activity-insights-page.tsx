@@ -81,9 +81,28 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		const a = document.createElement("a");
 		a.href = url;
 		a.download = `learnharness-activity-${rangeDays}d.json`;
+		document.body.appendChild(a);
 		a.click();
-		URL.revokeObjectURL(url);
+		a.remove();
+		// Defer revokeObjectURL for WebKit / iPadOS Safari compatibility
+		setTimeout(() => URL.revokeObjectURL(url), 10_000);
 	}
+
+	const subjectColorMap = useMemo(() => {
+		const palette = [
+			"var(--lh-success)",
+			"color-mix(in srgb, var(--lh-success) 55%, var(--foreground))",
+			"var(--lh-warning)",
+			"color-mix(in srgb, var(--lh-warning) 55%, var(--foreground))",
+			"color-mix(in srgb, var(--lh-error) 65%, var(--foreground))",
+			"var(--muted-foreground)",
+		];
+		const map = new Map<string, string>();
+		insights.subjects.forEach((subj, i) => {
+			map.set(subj, palette[i % palette.length]!);
+		});
+		return map;
+	}, [insights.subjects]);
 
 	const maxWeeklyMinutes = useMemo(
 		() => Math.max(30, ...insights.weeklyEffort.map((w) => w.totalMinutes)),
@@ -303,26 +322,44 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							</div>
 
 							{insights.weeklyEffort.some((w) => w.totalMinutes > 0) ? (
-								<div className="space-y-2">
+								<div className="space-y-2.5">
 									<div className="flex h-36 items-end gap-1.5 pt-2">
 										{insights.weeklyEffort.slice(-12).map((week) => {
 											const heightPct = Math.max(4, Math.round((week.totalMinutes / maxWeeklyMinutes) * 100));
+											const subjectSegments = Object.entries(week.bySubject)
+												.filter(([, mins]) => mins > 0)
+												.sort((a, b) => b[1] - a[1]);
+											const tooltip =
+												subjectSegments.length > 0
+													? `Week of ${week.weekStart}: ${formatMinutes(week.totalMinutes)} (${subjectSegments.map(([s, m]) => `${s} ${formatMinutes(m)}`).join(", ")})`
+													: `Week of ${week.weekStart}: ${formatMinutes(week.totalMinutes)}`;
 											return (
 												<div
 													key={week.weekStart}
-													title={`Week of ${week.weekStart}: ${formatMinutes(week.totalMinutes)}`}
+													title={tooltip}
 													className="flex flex-1 flex-col items-center gap-1 h-full justify-end"
 												>
 													<div
-														style={{
-															height: `${heightPct}%`,
-															backgroundColor:
-																week.totalMinutes > 0
-																	? "color-mix(in srgb, var(--lh-success) 75%, var(--card))"
-																	: "var(--border)",
-														}}
-														className="w-full max-w-8 rounded-t-sm transition-all"
-													/>
+														style={{ height: `${heightPct}%` }}
+														className="flex w-full max-w-8 flex-col-reverse overflow-hidden rounded-t-sm bg-border transition-all"
+													>
+														{subjectSegments.length > 0 ? (
+															subjectSegments.map(([subj, mins]) => {
+																const segPct = week.totalMinutes > 0 ? (mins / week.totalMinutes) * 100 : 0;
+																return (
+																	<div
+																		key={subj}
+																		style={{
+																			height: `${segPct}%`,
+																			backgroundColor: subjectColorMap.get(subj) ?? "var(--lh-success)",
+																		}}
+																	/>
+																);
+															})
+														) : (
+															<div className="h-full w-full bg-border" />
+														)}
+													</div>
 													<span className="text-[10px] text-muted-foreground truncate max-w-full">
 														{week.weekStart.slice(5)}
 													</span>
@@ -330,6 +367,19 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											);
 										})}
 									</div>
+									{insights.subjects.length > 1 && !subjectFilter && (
+										<div className="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+											{insights.subjects.slice(0, 6).map((subj) => (
+												<span key={subj} className="inline-flex items-center gap-1">
+													<span
+														className="size-2 rounded-full"
+														style={{ backgroundColor: subjectColorMap.get(subj) ?? "var(--lh-success)" }}
+													/>
+													{subj}
+												</span>
+											))}
+										</div>
+									)}
 								</div>
 							) : (
 								<div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">

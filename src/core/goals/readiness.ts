@@ -52,7 +52,7 @@ export function computeExamReadiness(params: {
 	const goalCompIds = new Set<string>();
 	for (const node of scopeNodes) {
 		for (const cid of node.competencyIds) goalCompIds.add(resolveCanonicalCompetencyId(cid, canonicalIdMap));
-		const st = nodeMasteryStatus(node, stateByCompetencyId);
+		const st = nodeMasteryStatus(node, stateByCompetencyId, canonicalIdMap);
 		statusCounts[st.status]++;
 		if (st.status === "untested") untestedTitles.push(node.title);
 		if (st.dueBlindRetest) dueBlindRetests++;
@@ -105,7 +105,7 @@ export function computeExamReadiness(params: {
 		confidenceReason = `Based on ${activeGoalEvidence.length} learning checks across ${tested} of ${scopeNodes.length} topics.`;
 	}
 
-	const nextPick = pickNextRoadmapNode(goal, stateByCompetencyId);
+	const nextPick = pickNextRoadmapNode(goal, stateByCompetencyId, canonicalIdMap);
 
 	return {
 		goalId: goal.id,

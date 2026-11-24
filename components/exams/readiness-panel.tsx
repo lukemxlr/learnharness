@@ -4,18 +4,33 @@
  * M3 6-Dimension Exam Preparation View (NO fake single overall percentage!).
  */
 
-import type { ExamReadinessBreakdown, RoadmapNode } from "@/src/core";
+import {
+	buildCanonicalCompetencyMap,
+	detectPrerequisiteGaps,
+	type CompetencyDerivedState,
+	type CompetencyRecord,
+	type ExamReadinessBreakdown,
+	type LearningGoal,
+	type RoadmapNode,
+} from "@/src/core";
 
 export function ReadinessPanel({
+	goal,
 	readiness,
 	nodes,
+	competencies = [],
 	onJumpToNode,
 }: {
+	goal: LearningGoal;
 	readiness: ExamReadinessBreakdown;
 	nodes: readonly RoadmapNode[];
+	competencies?: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	onJumpToNode: (nodeId: string) => void;
 }) {
 	const { dimensions } = readiness;
+	const stateMap = new Map(competencies.map((c) => [c.id, c.state]));
+	const canonicalIdMap = buildCanonicalCompetencyMap(competencies);
+	const prerequisiteGaps = detectPrerequisiteGaps(goal, stateMap, canonicalIdMap);
 	const coveragePct =
 		dimensions.scopeCoverage.total > 0
 			? Math.round((dimensions.scopeCoverage.tested / dimensions.scopeCoverage.total) * 100)
@@ -34,6 +49,28 @@ export function ReadinessPanel({
 				<p className="text-xs uppercase tracking-wider text-muted-foreground">Recommended Focus</p>
 				<p className="mt-1 text-sm text-foreground">{readiness.nextRecommendedReason}</p>
 			</div>
+
+			{prerequisiteGaps.length > 0 && (
+				<div className="rounded-xl border border-border/70 bg-card p-4 space-y-2">
+					<p className="text-xs uppercase tracking-wider text-muted-foreground">
+						Foundation Topics to Review First ({prerequisiteGaps.length})
+					</p>
+					<ul className="space-y-1.5 text-xs text-muted-foreground">
+						{prerequisiteGaps.slice(0, 5).map((gap) => (
+							<li key={`${gap.nodeId}-${gap.blockingPrerequisiteId}`} className="flex flex-wrap items-center justify-between gap-2">
+								<span>{gap.reason}</span>
+								<button
+									type="button"
+									onClick={() => onJumpToNode(gap.blockingPrerequisiteId)}
+									className="shrink-0 font-medium text-foreground underline hover:opacity-80"
+								>
+									Open {gap.blockingPrerequisiteTitle}
+								</button>
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
 
 			<div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
 				{/* 1. Scope Coverage */}

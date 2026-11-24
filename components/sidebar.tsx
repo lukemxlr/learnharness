@@ -1055,13 +1055,13 @@ function SessionsSidebar() {
 				{/* Core learning navigation: Dashboard, Knowledge Graph, Exams & Goals, Learning Profile, Activity. */}
 				<nav aria-label="Learning workspace" className="flex flex-col gap-0.5 px-3 pb-1.5">
 					<Link
-						href="/"
+						href="/dashboard"
 						data-testid="nav-dashboard"
 						title="Dashboard"
 						onClick={() => closeDrawer()}
 						className={cn(
 							"flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider transition-colors",
-							pathname === "/"
+							pathname === "/dashboard" || pathname === "/"
 								? "bg-accent text-foreground"
 								: "text-muted-foreground hover:bg-accent hover:text-foreground",
 						)}

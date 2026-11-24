@@ -13,6 +13,7 @@ import Link from "next/link";
 import { AlertCircleIcon, CheckCircle2Icon, SparklesIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { effectiveTaskPoints, type CriterionGradeResult, type MockExamSimulation } from "@/src/core";
+import { MarkdownMathView } from "./markdown-math-view";
 
 const CRITERION_STATUS_LABELS: Record<CriterionGradeResult["status"], string> = {
 	full: "Full credit",
@@ -60,7 +61,11 @@ export function ExamResultsView({
 			onUpdated(data.simulation);
 			setClarifyTaskId(null);
 			setClarifyNote("");
-			setBanner("Task re-checked based on your clarification.");
+			setBanner(
+				committed
+					? "Task re-checked and synced to your Learning Profile."
+					: "Task re-checked based on your clarification.",
+			);
 		} finally {
 			setBusy(null);
 		}
@@ -91,7 +96,7 @@ export function ExamResultsView({
 			setOverrideTaskId(null);
 			setOverridePoints("");
 			setOverrideNote("");
-			setBanner("Score updated.");
+			setBanner(committed ? "Score updated and synced to your Learning Profile." : "Score updated.");
 		} finally {
 			setBusy(null);
 		}
@@ -143,7 +148,7 @@ export function ExamResultsView({
 						</div>
 					)}
 				</div>
-				<p className="text-sm text-muted-foreground leading-relaxed">{grading.overallFeedback}</p>
+				<MarkdownMathView content={grading.overallFeedback} className="text-sm text-muted-foreground" />
 			</section>
 
 			{/* Per-Task Rubric Breakdown */}
@@ -187,7 +192,7 @@ export function ExamResultsView({
 								</div>
 							)}
 
-							<p className="text-sm text-muted-foreground">{result.summaryFeedback}</p>
+							<MarkdownMathView content={result.summaryFeedback} className="text-sm text-muted-foreground" />
 
 							{/* Handwritten Recognized Work Snippet */}
 							{result.recognizedWork && (
@@ -196,7 +201,7 @@ export function ExamResultsView({
 									className="rounded-lg border border-border/60 bg-background/60 p-3 text-xs space-y-1"
 								>
 									<p className="font-medium text-foreground">Recognized Work (from your handwriting / upload)</p>
-									<p className="whitespace-pre-wrap font-mono text-muted-foreground">{result.recognizedWork}</p>
+									<MarkdownMathView content={result.recognizedWork} className="text-muted-foreground" />
 								</div>
 							)}
 
@@ -304,14 +309,14 @@ export function ExamResultsView({
 								<div className="mt-3 space-y-3">
 									<div className="space-y-2">
 										{result.criteria.map((c) => (
-											<div key={c.criterionId} className="rounded border border-border/50 bg-card px-3 py-2 space-y-0.5">
-												<div className="flex items-center justify-between gap-2">
-													<span className="font-medium text-foreground">{c.description}</span>
+											<div key={c.criterionId} className="rounded border border-border/50 bg-card px-3 py-2 space-y-1">
+												<div className="flex items-start justify-between gap-2">
+													<MarkdownMathView content={c.description} className="font-medium text-foreground" />
 													<span className="shrink-0 tabular-nums">
 														{c.awardedPoints}/{c.maxPoints} · {CRITERION_STATUS_LABELS[c.status]}
 													</span>
 												</div>
-												<p>{c.feedback}</p>
+												<MarkdownMathView content={c.feedback} />
 											</div>
 										))}
 									</div>
@@ -326,7 +331,7 @@ export function ExamResultsView({
 									{task.modelSolution && (
 										<div className="space-y-1 border-t border-border/50 pt-2">
 											<p className="font-medium text-foreground">Model Solution</p>
-											<p className="whitespace-pre-wrap">{task.modelSolution}</p>
+											<MarkdownMathView content={task.modelSolution} className="text-foreground/90" />
 										</div>
 									)}
 								</div>

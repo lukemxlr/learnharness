@@ -10,7 +10,7 @@ LearnHarness (`AGPL-3.0-only`) builds upon its own upstream architecture (`amosb
 
 2. **Doshhhh/roadmap-learnharness** & **808arc/roadmap-learnharness**
    - License: `AGPL-3.0-only`
-   - Influence: Visual DAG roadmap presentation concepts (vertical/horizontal orientation toggle, visual node inspector panel, session launch affordances). Implemented natively with `@xyflow/react` and `dagre-d3-es` backed by M1 Learner Memory instead of Knowledge-Graph-only mastery.
+   - Influence: Visual DAG roadmap presentation concepts (vertical/horizontal orientation toggle, visual node inspector panel, session launch affordances). Implemented natively with `@xyflow/react` and a deterministic topological layered DAG layout backed by M1 Learner Memory instead of Knowledge-Graph-only mastery.
 
 3. **Huskhd/learnharness-activity-heatmap**
    - License: `MIT`

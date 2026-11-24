@@ -9,7 +9,7 @@
  * 4. Editable Scope Summary (included/excluded topics, allowed aids, exam date)
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileUpIcon, SparklesIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
@@ -26,11 +26,20 @@ export function ScopeArchitectPanel({
 	const [uploading, setUploading] = useState(false);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [message, setMessage] = useState<string | null>(null);
+	const [warnings, setWarnings] = useState<string[]>([]);
 	const [extraContext, setExtraContext] = useState("");
 	const [manualTopics, setManualTopics] = useState(goal.scopeContract.includedTopics.join("\n"));
 	const [excludedText, setExcludedText] = useState(goal.scopeContract.excludedTopics.join("\n"));
 	const [aidsText, setAidsText] = useState(goal.scopeContract.permittedAids.join(", "));
 	const [examDateDraft, setExamDateDraft] = useState(goal.examDate ?? "");
+
+	// Keep local draft editors synchronized whenever AI plan generation or server refresh updates the goal
+	useEffect(() => {
+		setManualTopics(goal.scopeContract.includedTopics.join("\n"));
+		setExcludedText(goal.scopeContract.excludedTopics.join("\n"));
+		setAidsText(goal.scopeContract.permittedAids.join(", "));
+		setExamDateDraft(goal.examDate ?? "");
+	}, [goal.id, goal.updatedAt, goal.scopeContract, goal.examDate]);
 
 	// Draft answers for latest unanswered architect round
 	const latestRound = goal.architectRounds.at(-1);
@@ -40,19 +49,43 @@ export function ScopeArchitectPanel({
 		if (!files || files.length === 0) return;
 		setUploading(true);
 		setMessage(null);
+		setWarnings([]);
 		try {
+			const addedNotes: string[] = [];
+			const uploadedNames: string[] = [];
 			for (const file of Array.from(files)) {
+				const lower = file.name.toLowerCase();
+				if (lower.endsWith(".txt") || lower.endsWith(".md") || file.type === "text/plain" || file.type === "text/markdown") {
+					const text = (await file.text()).trim();
+					if (text) {
+						addedNotes.push(`--- ${file.name} ---\n${text.slice(0, 12_000)}`);
+						uploadedNames.push(file.name);
+					}
+					continue;
+				}
 				const uploaded = await uploadAttachmentFile(file);
 				const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
 					method: "POST",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ action: "attach_material", attachmentId: uploaded.id }),
 				});
-				if (res.ok) {
-					const data = (await res.json()) as GoalWithReadiness;
-					onUpdated(data);
-					setMessage(`Added "${file.name}" and inspected its pages.`);
+				if (!res.ok) {
+					const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+					throw new Error(errPayload.error ?? `Could not attach "${file.name}".`);
 				}
+				const data = (await res.json()) as GoalWithReadiness;
+				onUpdated(data);
+				uploadedNames.push(file.name);
+			}
+			if (addedNotes.length > 0) {
+				setExtraContext((prev) => [prev.trim(), ...addedNotes].filter(Boolean).join("\n\n"));
+			}
+			if (uploadedNames.length > 0) {
+				setMessage(
+					addedNotes.length > 0
+						? `Added ${uploadedNames.join(", ")} (text notes pasted into your study plan context below).`
+						: `Added ${uploadedNames.join(", ")} and inspected its pages.`,
+				);
 			}
 		} catch (err) {
 			setMessage(err instanceof Error ? err.message : "Could not upload material.");
@@ -65,13 +98,18 @@ export function ScopeArchitectPanel({
 	async function callArchitect(action: string, payload: Record<string, unknown> = {}) {
 		setBusy(action);
 		setMessage(null);
+		setWarnings([]);
 		try {
 			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ action, ...payload }),
 			});
-			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & { error?: string; rationale?: string };
+			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & {
+				error?: string;
+				rationale?: string;
+				warnings?: string[];
+			};
 			if (!res.ok) {
 				setMessage(
 					data.error ?? "Configure a provider and model in Settings to use AI Study Plan Setup — or use the manual list below.",
@@ -79,6 +117,9 @@ export function ScopeArchitectPanel({
 				return;
 			}
 			onUpdated({ goal: data.goal, readiness: data.readiness });
+			if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+				setWarnings(data.warnings);
+			}
 			if (action === "generate_plan") setMessage("Study plan created! Switch to the Study Plan tab to view it.");
 			else if (action === "generate_manual") setMessage("Study plan updated from your topic list.");
 			else if (action === "ask_questions" && data.rationale) setMessage(data.rationale);
@@ -132,6 +173,17 @@ export function ScopeArchitectPanel({
 			{message && (
 				<div role="status" className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-foreground">
 					{message}
+				</div>
+			)}
+
+			{warnings.length > 0 && (
+				<div role="status" className="rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground space-y-1">
+					<p className="font-medium text-foreground">Heads-up about uploaded materials:</p>
+					<ul className="space-y-0.5">
+						{warnings.map((w, i) => (
+							<li key={i}>• {w}</li>
+						))}
+					</ul>
 				</div>
 			)}
 
