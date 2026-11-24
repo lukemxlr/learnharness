@@ -23,6 +23,7 @@ interface FlashcardCue {
 
 interface FlashcardProposition {
 	id?: string;
+	archived?: boolean;
 	cues?: FlashcardCue[];
 	schedule?: FlashcardSchedule;
 }
@@ -53,6 +54,8 @@ function studyDay(nowMs: number, startHour = 4): string {
 
 function isScheduleDue(schedule: FlashcardSchedule | undefined, nowMs: number, dayStart = 4): { due: boolean; overdue: boolean } {
 	if (!schedule) return { due: false, overdue: false };
+	// Align with plugins/flashcards/src/backend.cjs: state === 0 are unlearned New cards, never due reviews.
+	if (schedule.state === 0) return { due: false, overdue: false };
 	const today = studyDay(nowMs, dayStart);
 	if (schedule.state === 2 && typeof schedule.dueDay === "string") {
 		return { due: today >= schedule.dueDay, overdue: today > schedule.dueDay };
@@ -111,7 +114,7 @@ export function readFlashcardsDueSummary(
 
 		const propDue = new Map<string, boolean>();
 		for (const [id, prop] of Object.entries(raw.propositions)) {
-			if (!prop || typeof prop !== "object") continue;
+			if (!prop || typeof prop !== "object" || prop.archived === true) continue;
 			const activeCues = Array.isArray(prop.cues) ? prop.cues.filter((c) => c && !c.deleted) : [];
 			if (activeCues.length === 0) continue;
 			totalCards++;

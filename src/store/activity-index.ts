@@ -37,4 +37,13 @@ export function createActivityIndexStore(file: string = ACTIVITY_INDEX_FILE): Ac
 	return { readIndex, writeIndex, clearIndex };
 }
 
+let activitySerialQueue: Promise<unknown> = Promise.resolve();
+
+/** Serialize async read-modify-write pipelines against ActivityIndexStore. */
+export function enqueueActivityWork<T>(fn: () => Promise<T> | T): Promise<T> {
+	const next = activitySerialQueue.then(fn, fn);
+	activitySerialQueue = next.catch(() => {});
+	return next;
+}
+
 export const activityIndexStore: ActivityIndexStore = createActivityIndexStore();

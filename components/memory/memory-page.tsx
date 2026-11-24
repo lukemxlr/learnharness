@@ -61,6 +61,22 @@ const OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 	surrendered: "Needed Walkthrough",
 	moved_on: "Moved On",
 	dismissed: "Skipped",
+	ungraded: "Submitted (Ungraded)",
+};
+
+const ACTION_LABELS: Record<"exclude" | "override" | "re_evaluate", string> = {
+	exclude: "Excluded",
+	override: "Corrected by you",
+	re_evaluate: "AI re-checked",
+};
+
+const REASON_LABEL_MAP: Record<AdjustmentReasonCategory, string> = {
+	typo: "Typo or misclick",
+	ui_issue: "App or input issue",
+	misinterpreted: "Answer was misunderstood",
+	off_topic: "Off-topic / testing",
+	unfair_grading: "Grading felt unfair",
+	other: "Other reason",
 };
 
 function statusDotColor(status: MasteryStatus): string {
@@ -68,7 +84,7 @@ function statusDotColor(status: MasteryStatus): string {
 		case "consolidated":
 			return "var(--lh-success)";
 		case "provisional_independent":
-			return "var(--lh-accent)";
+			return "color-mix(in srgb, var(--lh-success) 52%, var(--foreground))";
 		case "with_hints":
 			return "var(--lh-warning)";
 		case "watchpoint":
@@ -700,7 +716,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 									<details className="rounded-lg border border-border/70 bg-card/70 px-4 py-3 text-xs text-muted-foreground">
 										<summary className="cursor-pointer font-medium text-foreground">
 											Corrected Assessments ({snapshot.adjustmentStats.totalAdjustedEvidence} of{" "}
-											{snapshot.adjustmentStats.totalActiveEvidence} items)
+											{snapshot.evidence.length} items)
 										</summary>
 										<div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 pt-2 border-t border-border/50">
 											<div>
@@ -790,7 +806,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		<p className="font-medium text-foreground">Correction history</p>
 																		{entry.adjustments.map((adj) => (
 																			<p key={adj.id}>
-																				• {new Date(adj.at).toLocaleDateString()} ({adj.action}, {adj.reasonCategory})
+																				• {new Date(adj.at).toLocaleDateString()} — {ACTION_LABELS[adj.action] ?? adj.action} ({REASON_LABEL_MAP[adj.reasonCategory] ?? adj.reasonCategory})
 																				{adj.note ? `: ${adj.note}` : ""}
 																			</p>
 																		))}

@@ -31,7 +31,13 @@ import { emit } from "../core/events.ts";
 import { daysUntilDate } from "../core/goals/readiness.ts";
 import { computeUserAdjustmentStats } from "../core/learner/accuracy.ts";
 import { buildSessionPanelView, buildTutorMemoryBrief, type SessionMemoryPanelView } from "../core/learner/brief.ts";
-import { deriveAllCompetencyStates, shouldAutoResolveWatchpoint } from "../core/learner/status.ts";
+import {
+	buildCanonicalCompetencyMap,
+	deriveAllCompetencyStates,
+	isIndependentUnassistedProof,
+	resolveCanonicalCompetencyId,
+	shouldAutoResolveWatchpoint,
+} from "../core/learner/status.ts";
 import { activeProblemOf } from "../core/native-messages.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import type { PiEngine } from "../agent/models.ts";
@@ -154,10 +160,18 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 	const topic = ctx?.topic?.trim() || chat.title || "General";
 	const nowIso = new Date().toISOString();
 
+	const allCompsAtStart = stores.learnerStore.listCompetencies();
+	const canonicalIdMap = buildCanonicalCompetencyMap(allCompsAtStart);
+	const activeCompIds = new Set(allCompsAtStart.filter((c) => !c.archived && !c.mergedIntoId).map((c) => c.id));
 	let targetCompIds: string[] = [];
 	if (ctx?.competencyIds?.length) {
-		const valid = new Set(stores.learnerStore.listCompetencies().map((c) => c.id));
-		targetCompIds = ctx.competencyIds.filter((id) => valid.has(id));
+		targetCompIds = [
+			...new Set(
+				ctx.competencyIds
+					.map((id) => resolveCanonicalCompetencyId(id, canonicalIdMap))
+					.filter((id) => activeCompIds.has(id)),
+			),
+		];
 	}
 
 	const ensureTargetCompIds = (fallbackTopic: string): string[] => {
@@ -286,7 +300,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 						: "incorrect"
 				: details.dontKnow
 					? "surrendered"
-					: "partial";
+					: "ungraded";
 
 			const verdict = isQuiz
 				? details.dontKnow
@@ -294,7 +308,9 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					: details.correct
 						? "Answered multiple-choice check correctly."
 						: "Selected an incorrect option on multiple-choice check."
-				: "Submitted free-recall explanation.";
+				: details.dontKnow
+					? "Marked 'I don't know'."
+					: "Submitted free-recall explanation (not graded yet).";
 
 			const answerSummary =
 				details.text?.trim() ||
@@ -342,10 +358,11 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		const watchpoints = stores.learnerStore.listWatchpoints();
 		let wpDirty = false;
 
+		const latestCanonicalMap = buildCanonicalCompetencyMap(stores.learnerStore.listCompetencies());
 		for (const entry of newlyCreatedEntries) {
 			// Check auto-resolution first
 			for (const wp of watchpoints) {
-				if (shouldAutoResolveWatchpoint(wp, entry)) {
+				if (shouldAutoResolveWatchpoint(wp, entry, latestCanonicalMap)) {
 					wp.status = "resolved";
 					wp.resolvedByEvidenceId = entry.id;
 					wp.resolvedAt = entry.at;
@@ -409,18 +426,134 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 /** Compute nearest upcoming exam day count per competency for sprint refresh tightening. */
 export function buildExamDaysByCompetency(now = new Date()): Map<string, number> {
 	const map = new Map<string, number>();
+	const canonicalMap = buildCanonicalCompetencyMap(stores.learnerStore.listCompetencies());
 	for (const goal of stores.goalsStore.listGoals()) {
 		if (goal.status !== "active" || goal.kind !== "exam" || !goal.examDate) continue;
 		const days = daysUntilDate(goal.examDate, now);
 		if (days === null || days < 0) continue;
 		for (const node of goal.nodes) {
-			for (const cid of node.competencyIds) {
+			for (const rawCid of node.competencyIds) {
+				const cid = resolveCanonicalCompetencyId(rawCid, canonicalMap);
 				const prev = map.get(cid);
 				if (prev === undefined || days < prev) map.set(cid, days);
 			}
 		}
 	}
 	return map;
+}
+
+function isWatchpointStruggleEvidence(entry: EvidenceEntry): boolean {
+	if (isEvidenceExcluded(entry)) return false;
+	const { assessment } = effectiveAssessmentOf(entry);
+	if (
+		assessment.outcome === "incorrect" ||
+		assessment.outcome === "surrendered" ||
+		assessment.outcome === "moved_on"
+	) {
+		return true;
+	}
+	if (assessment.outcome === "solved_with_hints" && assessment.missClass !== null) {
+		return true;
+	}
+	if (assessment.outcome === "partial" && (assessment.score ?? 0) < 0.6) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Reconcile watchpoints against the current effective evidence ledger:
+ * - Resolves deterministic watchpoints whose supporting struggle entries were all excluded or overridden/re-evaluated to solved.
+ * - Auto-resolves active watchpoints when a subsequent valid unassisted R0 proof exists (e.g. after AI re-evaluation or exam commit).
+ * - Reopens a watchpoint if its `resolvedByEvidenceId` was excluded or downgraded and no other valid R0 proof supersedes it.
+ */
+export function reconcileWatchpointsSync(now = new Date()): { resolved: number; reopened: number } {
+	const nowIso = now.toISOString();
+	const competencies = stores.learnerStore.listCompetencies();
+	const canonicalMap = buildCanonicalCompetencyMap(competencies);
+	const allEvidence = stores.learnerStore.readEvidence();
+	const evidenceById = new Map(allEvidence.map((e) => [e.id, e]));
+	const sortedEvidence = [...allEvidence].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+	const watchpoints = stores.learnerStore.listWatchpoints();
+
+	let resolved = 0;
+	let reopened = 0;
+	let dirty = false;
+
+	const findResolvingProof = (wp: Watchpoint): EvidenceEntry | undefined => {
+		const probeWp: Watchpoint = { ...wp, status: "active" };
+		for (const ev of sortedEvidence) {
+			if (shouldAutoResolveWatchpoint(probeWp, ev, canonicalMap)) {
+				return ev;
+			}
+		}
+		return undefined;
+	};
+
+	for (const wp of watchpoints) {
+		if (wp.status === "active") {
+			const proof = findResolvingProof(wp);
+			if (proof) {
+				wp.status = "resolved";
+				wp.resolvedByEvidenceId = proof.id;
+				wp.resolvedAt = proof.at;
+				wp.updatedAt = nowIso;
+				resolved++;
+				dirty = true;
+				continue;
+			}
+			if (wp.source === "deterministic" && wp.evidenceIds.length > 0) {
+				const stillSupported = wp.evidenceIds.some((id) => {
+					const ev = evidenceById.get(id);
+					return ev ? isWatchpointStruggleEvidence(ev) : false;
+				});
+				if (!stillSupported) {
+					wp.status = "resolved";
+					wp.resolvedAt = nowIso;
+					wp.updatedAt = nowIso;
+					resolved++;
+					dirty = true;
+				}
+			}
+		} else if (wp.status === "resolved" && wp.resolvedByEvidenceId) {
+			const resolver = evidenceById.get(wp.resolvedByEvidenceId);
+			const resolverStillValid =
+				Boolean(resolver) &&
+				!isEvidenceExcluded(resolver!) &&
+				isIndependentUnassistedProof(resolver!) &&
+				Date.parse(resolver!.at) >= Date.parse(wp.createdAt);
+			if (!resolverStillValid) {
+				const altProof = findResolvingProof(wp);
+				if (altProof) {
+					wp.resolvedByEvidenceId = altProof.id;
+					wp.resolvedAt = altProof.at;
+					wp.updatedAt = nowIso;
+					dirty = true;
+				} else {
+					const stillSupported =
+						wp.source !== "deterministic" ||
+						wp.evidenceIds.length === 0 ||
+						wp.evidenceIds.some((id) => {
+							const ev = evidenceById.get(id);
+							return ev ? isWatchpointStruggleEvidence(ev) : false;
+						});
+					if (stillSupported) {
+						wp.status = "active";
+						delete wp.resolvedByEvidenceId;
+						delete wp.resolvedAt;
+						wp.updatedAt = nowIso;
+						reopened++;
+						dirty = true;
+					}
+				}
+			}
+		}
+	}
+
+	if (dirty) {
+		stores.learnerStore.saveWatchpoints(watchpoints);
+	}
+	return { resolved, reopened };
 }
 
 /** Auto-archive expired 21-day unconfirmed observations on read. */
@@ -461,6 +594,7 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 	const stateMap = deriveAllCompetencyStates(activeComps, evidence, watchpoints, settings, {
 		now,
 		examDaysByCompetencyId: examDaysMap,
+		allCompetencies: competenciesRaw,
 	});
 
 	const competencies = activeComps
@@ -507,7 +641,26 @@ export async function adjustEvidenceEntry(
 		engine?: PiEngine;
 	},
 ): Promise<EvidenceEntry | null> {
-	return enqueueLearnerWork(async () => {
+	const initialEntry = stores.learnerStore.getEvidence(evidenceId);
+	if (!initialEntry) return null;
+
+	// Run any slow LLM re-evaluation OUTSIDE the serial store lock so concurrent turns never block.
+	let precomputedReeval: { assessment: EvidenceAssessment; model: string } | null = null;
+	if (input.action === "re_evaluate") {
+		const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
+		const assessment = await runEvidenceReevaluator({
+			engine,
+			entry: initialEntry,
+			learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
+			reasonCategory: input.reasonCategory,
+		});
+		precomputedReeval = {
+			assessment,
+			model: `${engine.model.provider}:${engine.model.id}`,
+		};
+	}
+
+	return enqueueLearnerWork(() => {
 		const entry = stores.learnerStore.getEvidence(evidenceId);
 		if (!entry) return null;
 
@@ -546,13 +699,6 @@ export async function adjustEvidenceEntry(
 				newAssessment: nextAssessment,
 			};
 		} else {
-			const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
-			const reevalAssessment = await runEvidenceReevaluator({
-				engine,
-				entry,
-				learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
-				reasonCategory: input.reasonCategory,
-			});
 			adjustment = {
 				id: `adj_${randomUUID().slice(0, 10)}`,
 				at: nowIso,
@@ -561,13 +707,14 @@ export async function adjustEvidenceEntry(
 				...(input.note?.trim() ? { note: input.note.trim() } : {}),
 				actor: "ai_reevaluator",
 				isManualOverride: false,
-				newAssessment: reevalAssessment,
-				model: `${engine.model.provider}:${engine.model.id}`,
+				newAssessment: precomputedReeval!.assessment,
+				model: precomputedReeval!.model,
 			};
 		}
 
 		const updated = stores.learnerStore.appendEvidenceAdjustment(evidenceId, adjustment);
 		if (updated) {
+			reconcileWatchpointsSync();
 			emit("learner-memory-changed", { chatId: updated.chatId });
 		}
 		return updated;
@@ -634,6 +781,7 @@ export async function mergeCompetencies(sourceIds: readonly string[], targetId: 
 			}
 		}
 
+		reconcileWatchpointsSync();
 		emit("learner-memory-changed", { competencyId: targetId });
 		return nextTarget;
 	});
@@ -655,14 +803,17 @@ function applyCuratorDiff(diff: CuratorDiffProposal, now = new Date()): { watchp
 	const expiresIso = new Date(now.getTime() + UNCONFIRMED_OBSERVATION_TTL_DAYS * DAY_MS).toISOString();
 
 	const watchpoints = stores.learnerStore.listWatchpoints();
+	const evidenceById = new Map(stores.learnerStore.readEvidence().map((e) => [e.id, e]));
+	const canonicalMap = buildCanonicalCompetencyMap(stores.learnerStore.listCompetencies());
 	let watchpointsChanged = 0;
 
 	for (const res of diff.watchpointResolutions) {
 		const target = watchpoints.find((w) => w.id === res.watchpointId && w.status === "active");
-		if (target) {
+		const proof = evidenceById.get(res.resolvedByEvidenceId);
+		if (target && proof && shouldAutoResolveWatchpoint(target, proof, canonicalMap)) {
 			target.status = "resolved";
-			target.resolvedByEvidenceId = res.resolvedByEvidenceId;
-			target.resolvedAt = nowIso;
+			target.resolvedByEvidenceId = proof.id;
+			target.resolvedAt = proof.at;
 			target.updatedAt = nowIso;
 			watchpointsChanged++;
 		}
@@ -759,49 +910,58 @@ function applyCuratorDiff(diff: CuratorDiffProposal, now = new Date()): { watchp
 	return { watchpointsChanged, observationsChanged };
 }
 
+let curatorInFlight = false;
+
 export async function runMemoryCuratorNow(options: {
 	force?: boolean;
 	engine?: PiEngine;
 	signal?: AbortSignal;
 } = {}): Promise<{ status: "ok" | "skipped" | "error"; summary: string; watchpointsChanged?: number; observationsChanged?: number }> {
-	return enqueueLearnerWork(async () => {
-		const settings = effectiveSettings().learner;
-		if (!options.force && !settings.curatorEnabled) {
-			return { status: "skipped", summary: "Automatic memory updates are paused in Settings." };
+	if (curatorInFlight) {
+		return { status: "skipped", summary: "Memory update already in progress." };
+	}
+
+	const settings = effectiveSettings().learner;
+	if (!options.force && !settings.curatorEnabled) {
+		return { status: "skipped", summary: "Automatic memory updates are paused in Settings." };
+	}
+
+	const evidence = stores.learnerStore.readEvidence();
+	const watchpoints = stores.learnerStore.listWatchpoints();
+	const state = stores.learnerStore.readCuratorState();
+	const fingerprint = computeCuratorFingerprint(evidence, watchpoints);
+
+	if (evidence.filter((e) => !isEvidenceExcluded(e)).length === 0) {
+		return { status: "skipped", summary: "No learning history to review yet." };
+	}
+
+	if (!options.force) {
+		if (state.lastContentFingerprint === fingerprint) {
+			return { status: "skipped", summary: "Already up to date with your latest learning history." };
 		}
-
-		const evidence = stores.learnerStore.readEvidence();
-		const watchpoints = stores.learnerStore.listWatchpoints();
-		const state = stores.learnerStore.readCuratorState();
-		const fingerprint = computeCuratorFingerprint(evidence, watchpoints);
-
-		if (evidence.filter((e) => !isEvidenceExcluded(e)).length === 0) {
-			return { status: "skipped", summary: "No learning history to review yet." };
-		}
-
-		if (!options.force) {
-			if (state.lastContentFingerprint === fingerprint) {
-				return { status: "skipped", summary: "Already up to date with your latest learning history." };
+		if (state.lastRunAt) {
+			const elapsedMinutes = (Date.now() - Date.parse(state.lastRunAt)) / 60_000;
+			if (elapsedMinutes < settings.curatorCooldownMinutes) {
+				return { status: "skipped", summary: "Recently refreshed — waiting for cooldown." };
 			}
-			if (state.lastRunAt) {
-				const elapsedMinutes = (Date.now() - Date.parse(state.lastRunAt)) / 60_000;
-				if (elapsedMinutes < settings.curatorCooldownMinutes) {
-					return { status: "skipped", summary: "Recently refreshed — waiting for cooldown." };
-				}
-			}
 		}
+	}
 
-		try {
-			const engine = options.engine ?? resolveConfiguredRoleEngine("memoryCurator", { background: !options.force });
-			const diff = await runMemoryCurator({
-				engine,
-				competencies: stores.learnerStore.listCompetencies(),
-				evidence,
-				watchpoints,
-				observations: stores.learnerStore.listObservations(),
-				signal: options.signal,
-			});
+	curatorInFlight = true;
+	try {
+		// Execute LLM call OUTSIDE the serial store queue so concurrent chat turns & adjustments never stall.
+		const engine = options.engine ?? resolveConfiguredRoleEngine("memoryCurator", { background: !options.force });
+		const diff = await runMemoryCurator({
+			engine,
+			competencies: stores.learnerStore.listCompetencies(),
+			evidence,
+			watchpoints,
+			observations: stores.learnerStore.listObservations(),
+			signal: options.signal,
+		});
+		return await enqueueLearnerWork(() => {
 			const applied = applyCuratorDiff(diff);
+			reconcileWatchpointsSync();
 			const nextFingerprint = computeCuratorFingerprint(
 				stores.learnerStore.readEvidence(),
 				stores.learnerStore.listWatchpoints(),
@@ -813,18 +973,56 @@ export async function runMemoryCuratorNow(options: {
 				lastSummary: diff.summary,
 			});
 			emit("learner-memory-changed", {});
-			return { status: "ok", summary: diff.summary, ...applied };
-		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
+			return { status: "ok" as const, summary: diff.summary, ...applied };
+		});
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		await enqueueLearnerWork(() => {
+			const latestState = stores.learnerStore.readCuratorState();
 			stores.learnerStore.writeCuratorState({
-				...state,
+				...latestState,
 				lastRunAt: new Date().toISOString(),
 				lastStatus: "error",
 				lastError: msg,
 			});
-			return { status: "error", summary: msg };
+		});
+		return { status: "error", summary: msg };
+	} finally {
+		curatorInFlight = false;
+	}
+}
+
+/**
+ * Non-blocking lazy curator trigger wired at chat turn settlement.
+ * Respects `curatorEnabled`, `curatorCooldownMinutes`, and content fingerprint;
+ * silently skips when background model execution isn't configured or permitted.
+ */
+export function scheduleLazyMemoryCurator(): boolean {
+	try {
+		if (curatorInFlight) return false;
+		const settings = effectiveSettings().learner;
+		if (!settings.curatorEnabled) return false;
+		const evidence = stores.learnerStore.readEvidence();
+		if (evidence.filter((e) => !isEvidenceExcluded(e)).length === 0) return false;
+		const watchpoints = stores.learnerStore.listWatchpoints();
+		const state = stores.learnerStore.readCuratorState();
+		const fingerprint = computeCuratorFingerprint(evidence, watchpoints);
+		if (state.lastContentFingerprint === fingerprint) return false;
+		if (state.lastRunAt) {
+			const elapsedMinutes = (Date.now() - Date.parse(state.lastRunAt)) / 60_000;
+			if (elapsedMinutes < settings.curatorCooldownMinutes) return false;
 		}
-	});
+		// Ensure a background-capable engine is configured before launching an async task
+		try {
+			resolveConfiguredRoleEngine("memoryCurator", { background: true });
+		} catch {
+			return false;
+		}
+		void runMemoryCuratorNow({ force: false }).catch(() => {});
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** Build the silent-diagnostic system-prompt addendum for a chat session (null if Fresh Practice or no memory). */
@@ -845,10 +1043,23 @@ export function getSessionMemoryPanel(chatId: string): SessionMemoryPanelView | 
 	const chat = stores.chatStore.getChat(chatId);
 	if (!chat) return null;
 	const snapshot = getLearnerMemorySnapshot();
+	const hasConcludedProblem = chat.messages.some(
+		(m) =>
+			m.role === "assistant" &&
+			Array.isArray(m.content) &&
+			m.content.some(
+				(p) =>
+					p &&
+					typeof p === "object" &&
+					(p as { type?: string }).type === "toolCall" &&
+					(p as { name?: string }).name === "conclude",
+			),
+	);
 	return buildSessionPanelView({
 		chatId,
 		learningContext: chat.learningContext,
 		activeProblem: activeProblemOf(chat.messages) !== null,
+		hasConcludedProblem,
 		competencies: snapshot.competencies,
 		watchpoints: snapshot.watchpoints,
 		evidence: snapshot.evidence,

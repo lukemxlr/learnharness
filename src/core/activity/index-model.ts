@@ -18,19 +18,33 @@ import type {
 } from "../contracts/activity.ts";
 import type { ChatRecord } from "../contracts/chat.ts";
 import type { MockExamSimulation } from "../contracts/exam-sim.ts";
-import type { CompetencyRecord, EvidenceEntry, LearnerMemorySettings } from "../contracts/learner.ts";
+import type { CompetencyRecord, EvidenceEntry, LearnerMemorySettings, Watchpoint } from "../contracts/learner.ts";
 import { deriveAllCompetencyStates } from "../learner/status.ts";
 
 const IDLE_GAP_MS = 15 * 60 * 1000;
 const DAY_MS = 86_400_000;
 
+/** Format a local calendar date key `YYYY-MM-DD` so heatmap & time-of-day match the learner's timezone. */
 export function toDateKey(input: Date | number | string): string {
 	const d = input instanceof Date ? input : new Date(input);
 	if (!Number.isFinite(d.getTime())) return "1970-01-01";
+	const year = d.getFullYear();
+	const month = String(d.getMonth() + 1).padStart(2, "0");
+	const day = String(d.getDate()).padStart(2, "0");
+	return `${year}-${month}-${day}`;
+}
+
+function formatUtcDateKey(d: Date): string {
 	const year = d.getUTCFullYear();
 	const month = String(d.getUTCMonth() + 1).padStart(2, "0");
 	const day = String(d.getUTCDate()).padStart(2, "0");
 	return `${year}-${month}-${day}`;
+}
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+	const d = new Date(`${dateKey}T12:00:00Z`);
+	d.setUTCDate(d.getUTCDate() + deltaDays);
+	return formatUtcDateKey(d);
 }
 
 /** Mon = 0 .. Sun = 6 */
@@ -41,10 +55,8 @@ export function weekdayIndexMon0(dateKey: string): number {
 }
 
 export function weekStartMon(dateKey: string): string {
-	const d = new Date(`${dateKey}T12:00:00Z`);
 	const offset = weekdayIndexMon0(dateKey);
-	d.setUTCDate(d.getUTCDate() - offset);
-	return toDateKey(d);
+	return shiftDateKey(dateKey, -offset);
 }
 
 export function createEmptyActivityIndex(nowIso = new Date().toISOString()): ActivityIndex {
@@ -79,12 +91,14 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 	const subject = chat.learningContext?.subject?.trim() || "General";
 	const events: Array<{ ts: number; kind: "turn" | "practice_attempt" | "practice_solved" }> = [];
 
+	let userMessageTurns = 0;
 	for (const msg of chat.messages) {
 		const rawTs = (msg as { timestamp?: unknown }).timestamp;
 		const ts = typeof rawTs === "number" && Number.isFinite(rawTs) ? rawTs : Date.parse(chat.updatedAt);
 		if (!Number.isFinite(ts)) continue;
 		if (msg.role === "user") {
 			events.push({ ts, kind: "turn" });
+			userMessageTurns++;
 		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
 			for (const part of msg.content) {
 				if (part && typeof part === "object" && (part as { type?: string }).type === "toolCall") {
@@ -100,12 +114,15 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 		}
 	}
 
-	for (const turn of chat.turns ?? []) {
-		const ts = Date.parse(turn.at);
-		if (Number.isFinite(ts)) events.push({ ts, kind: "turn" });
+	// Only fall back to chat.turns when no user messages carried timestamps (prevents double-counting turns).
+	if (userMessageTurns === 0) {
+		for (const turn of chat.turns ?? []) {
+			const ts = Date.parse(turn.at);
+			if (Number.isFinite(ts)) events.push({ ts, kind: "turn" });
+		}
 	}
 
-	// Sort chronologically and segment into 15-minute bursts per UTC day
+	// Sort chronologically and segment into 15-minute bursts per local day
 	events.sort((a, b) => a.ts - b.ts);
 	const dayContributions: ActivitySessionWatermark["dayContributions"] = {};
 
@@ -141,7 +158,7 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 			// Each active burst gets a realistic 2-minute reading/thinking pad
 			const minutes = Math.max(2, Math.round(spanMinutes + 2));
 			const dateKey = toDateKey(start);
-			const hourKey = String(new Date(start).getUTCHours());
+			const hourKey = String(new Date(start).getHours());
 			const day = ensureDay(dateKey);
 			day.focusedMinutes += minutes;
 			day.hours[hourKey] = (day.hours[hourKey] ?? 0) + minutes;
@@ -250,6 +267,48 @@ export function removeChatFromActivityIndex(
 	return recomputeAggregatesFromWatermarks({ ...current, sessionWatermarks: rest }, nowIso);
 }
 
+/** Canonical practice-exam focused minutes used identically by incremental updates and full rebuilds. */
+export function computeExamSimActivityMinutes(sim: MockExamSimulation): number {
+	const elapsedMins = Math.round((sim.elapsedSeconds ?? 0) / 60);
+	if (elapsedMins > 0) return elapsedMins;
+	if (sim.status === "submitted" || sim.status === "graded") {
+		return Math.max(1, Math.min(sim.durationMinutes ?? 15, 20));
+	}
+	return 0;
+}
+
+/** O(1) incremental update for a mock exam simulation (matches rebuildActivityIndex identically). */
+export function applyExamSimToActivityIndex(
+	current: ActivityIndex,
+	sim: MockExamSimulation,
+	nowIso = new Date().toISOString(),
+): ActivityIndex {
+	const mins = computeExamSimActivityMinutes(sim);
+	const nextWatermarks = { ...current.examSimWatermarks };
+	if (mins > 0) {
+		nextWatermarks[sim.id] = {
+			updatedAt: sim.updatedAt,
+			date: toDateKey(sim.submittedAt ?? sim.updatedAt),
+			minutes: mins,
+			subject: sim.subject || "Exam Practice",
+		};
+	} else {
+		delete nextWatermarks[sim.id];
+	}
+	return recomputeAggregatesFromWatermarks({ ...current, examSimWatermarks: nextWatermarks }, nowIso);
+}
+
+/** Incremental removal when a practice exam simulation is deleted. */
+export function removeExamSimFromActivityIndex(
+	current: ActivityIndex,
+	simId: string,
+	nowIso = new Date().toISOString(),
+): ActivityIndex {
+	if (!(simId in current.examSimWatermarks)) return current;
+	const { [simId]: _drop, ...rest } = current.examSimWatermarks;
+	return recomputeAggregatesFromWatermarks({ ...current, examSimWatermarks: rest }, nowIso);
+}
+
 /** Full rebuild over all chats, mock exams, and optional flashcards review counts by day. */
 export function rebuildActivityIndex(params: {
 	chats: readonly ChatRecord[];
@@ -263,7 +322,7 @@ export function rebuildActivityIndex(params: {
 		base.sessionWatermarks[chat.id] = extractChatActivityWatermark(chat);
 	}
 	for (const sim of params.examSims ?? []) {
-		const mins = Math.round((sim.elapsedSeconds ?? 0) / 60);
+		const mins = computeExamSimActivityMinutes(sim);
 		if (mins > 0) {
 			base.examSimWatermarks[sim.id] = {
 				updatedAt: sim.updatedAt,
@@ -279,11 +338,33 @@ export function rebuildActivityIndex(params: {
 	return recomputeAggregatesFromWatermarks(base, nowIso);
 }
 
+/** Project historical watchpoints as of a checkpoint timestamp for accurate Track B trends. */
+function projectWatchpointsAt(watchpoints: readonly Watchpoint[], pointMs: number): Watchpoint[] {
+	const out: Watchpoint[] = [];
+	for (const wp of watchpoints) {
+		const createdMs = Date.parse(wp.createdAt);
+		if (Number.isFinite(createdMs) && createdMs > pointMs) continue;
+		if (wp.status === "dismissed") continue;
+		if (wp.status === "resolved") {
+			const resolvedMs = wp.resolvedAt ? Date.parse(wp.resolvedAt) : NaN;
+			if (Number.isFinite(resolvedMs) && resolvedMs > pointMs) {
+				out.push({ ...wp, status: "active" });
+			} else {
+				out.push(wp);
+			}
+		} else {
+			out.push(wp);
+		}
+	}
+	return out;
+}
+
 /** Project the full Activity Insights payload (7-weekday heatmap + Track A Effort + Track B Mastery). */
 export function projectActivityInsights(params: {
 	index: ActivityIndex;
 	evidence: readonly EvidenceEntry[];
 	competencies: readonly CompetencyRecord[];
+	watchpoints?: readonly Watchpoint[];
 	settings?: LearnerMemorySettings;
 	rangeDays?: number;
 	subjectFilter?: string | null;
@@ -292,6 +373,7 @@ export function projectActivityInsights(params: {
 	const now = params.now ?? new Date();
 	const rangeDays = Math.max(7, Math.min(365, params.rangeDays ?? 84));
 	const subjectFilter = params.subjectFilter?.trim() || null;
+	const allWatchpoints = params.watchpoints ?? [];
 
 	const subjectsSet = new Set<string>();
 	for (const bucket of Object.values(params.index.days)) {
@@ -309,11 +391,13 @@ export function projectActivityInsights(params: {
 	let practiceSolved = 0;
 	let flashcardReviews = 0;
 
-	const endUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-	const startUtc = endUtc - (rangeDays - 1) * DAY_MS;
+	const todayKey = toDateKey(now);
+	const startKey = shiftDateKey(todayKey, -(rangeDays - 1));
+	const rangeDateKeys = new Set<string>();
 
-	for (let t = startUtc; t <= endUtc; t += DAY_MS) {
-		const dateKey = toDateKey(t);
+	for (let offset = 0; offset < rangeDays; offset++) {
+		const dateKey = shiftDateKey(startKey, offset);
+		rangeDateKeys.add(dateKey);
 		const raw = params.index.days[dateKey] ?? emptyDayBucket(dateKey);
 		const focusedMinutes = subjectFilter ? (raw.bySubjectMinutes[subjectFilter] ?? 0) : raw.focusedMinutes;
 		const filteredBySubject: Record<string, number> = subjectFilter
@@ -331,11 +415,9 @@ export function projectActivityInsights(params: {
 
 		totalMinutes += focusedMinutes;
 		if (focusedMinutes > 0 || (!subjectFilter && raw.flashcardReviews > 0)) activeDays++;
-		if (!subjectFilter) {
-			practiceSolved += raw.practiceSolved;
+		if (!subjectFilter || subjectFilter === "Flashcards") {
 			flashcardReviews += raw.flashcardReviews;
 		}
-		for (const sid of raw.sessionIds) sessionsTouched.add(sid);
 
 		const wk = weekStartMon(dateKey);
 		const weekBucket = weeklyMap.get(wk) ?? { weekStart: wk, totalMinutes: 0, bySubject: {} };
@@ -346,19 +428,58 @@ export function projectActivityInsights(params: {
 		weeklyMap.set(wk, weekBucket);
 	}
 
+	// Compute range- & subject-filtered weekdayMinutes, hourMinutes, sessionsTouched, and practiceSolved from watermarks
+	const weekdayMinutes: [number, number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0, 0];
+	const hourMinutes = Array.from({ length: 24 }, () => 0);
+
+	for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
+		if (subjectFilter && wm.subject !== subjectFilter) continue;
+		for (const [dateKey, contrib] of Object.entries(wm.dayContributions)) {
+			if (!rangeDateKeys.has(dateKey)) continue;
+			sessionsTouched.add(chatId);
+			practiceSolved += contrib.practiceSolved;
+			weekdayMinutes[weekdayIndexMon0(dateKey)]! += contrib.focusedMinutes;
+			for (const [h, mins] of Object.entries(contrib.hours)) {
+				const idx = Number(h);
+				if (idx >= 0 && idx < 24) hourMinutes[idx]! += mins;
+			}
+		}
+	}
+
+	for (const simWm of Object.values(params.index.examSimWatermarks)) {
+		if (simWm.minutes <= 0 || !rangeDateKeys.has(simWm.date)) continue;
+		if (subjectFilter && simWm.subject !== subjectFilter) continue;
+		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
+	}
+
+	if ((!subjectFilter || subjectFilter === "Flashcards") && params.index.flashcardsWatermark?.byDay) {
+		for (const [dateKey, count] of Object.entries(params.index.flashcardsWatermark.byDay)) {
+			if (count <= 0 || !rangeDateKeys.has(dateKey)) continue;
+			const estMinutes = Math.max(1, Math.round(count * 0.4));
+			weekdayMinutes[weekdayIndexMon0(dateKey)]! += estMinutes;
+		}
+	}
+
 	const weeklyEffort = [...weeklyMap.values()].sort((a, b) => a.weekStart.localeCompare(b.weekStart));
 
 	// Track B: Verified Mastery Progress sampled across ~12 checkpoints over the range
+	// Pass full `params.competencies` as `allCompetencies` so merged competency evidence resolves cleanly!
 	const filteredComps = params.competencies.filter(
 		(c) => !c.archived && !c.mergedIntoId && (!subjectFilter || c.subject === subjectFilter),
 	);
 	const sampleStepDays = Math.max(1, Math.floor(rangeDays / 12));
 	const masterySeries: ActivityMasteryPoint[] = [];
+	const startDateMs = Date.parse(`${startKey}T00:00:00Z`);
 	for (let offset = 0; offset < rangeDays; offset += sampleStepDays) {
-		const pointMs = startUtc + offset * DAY_MS + (DAY_MS - 1);
-		const pointDate = new Date(Math.min(pointMs, now.getTime()));
+		const pointDateKey = shiftDateKey(startKey, offset);
+		const pointMs = Math.min(startDateMs + (offset + 1) * DAY_MS - 1, now.getTime());
+		const pointDate = new Date(pointMs);
 		const pointEvidence = params.evidence.filter((e) => Date.parse(e.at) <= pointDate.getTime());
-		const states = deriveAllCompetencyStates(filteredComps, pointEvidence, [], params.settings, { now: pointDate });
+		const pointWatchpoints = projectWatchpointsAt(allWatchpoints, pointDate.getTime());
+		const states = deriveAllCompetencyStates(filteredComps, pointEvidence, pointWatchpoints, params.settings, {
+			now: pointDate,
+			allCompetencies: params.competencies,
+		});
 		let provisionalCount = 0;
 		let consolidatedCount = 0;
 		let activeWatchpoints = 0;
@@ -368,15 +489,17 @@ export function projectActivityInsights(params: {
 			else if (st.masteryStatus === "watchpoint") activeWatchpoints++;
 		}
 		masterySeries.push({
-			date: toDateKey(pointDate),
+			date: pointDateKey,
 			provisionalCount,
 			consolidatedCount,
 			activeWatchpoints,
 		});
 	}
-	// Ensure the final point reflects today
-	const todayKey = toDateKey(now);
-	const currentStates = deriveAllCompetencyStates(filteredComps, params.evidence, [], params.settings, { now });
+	// Ensure the final point reflects today (with real active watchpoints!)
+	const currentStates = deriveAllCompetencyStates(filteredComps, params.evidence, allWatchpoints, params.settings, {
+		now,
+		allCompetencies: params.competencies,
+	});
 	let consolidatedNow = 0;
 	let provisionalNow = 0;
 	let watchpointsNow = 0;
@@ -392,6 +515,13 @@ export function projectActivityInsights(params: {
 			consolidatedCount: consolidatedNow,
 			activeWatchpoints: watchpointsNow,
 		});
+	} else if (masterySeries.length > 0) {
+		masterySeries[masterySeries.length - 1] = {
+			date: todayKey,
+			provisionalCount: provisionalNow,
+			consolidatedCount: consolidatedNow,
+			activeWatchpoints: watchpointsNow,
+		};
 	}
 
 	return {
@@ -401,8 +531,8 @@ export function projectActivityInsights(params: {
 		heatmapDays,
 		weeklyEffort,
 		masterySeries,
-		weekdayMinutes: [...params.index.weekdayMinutes],
-		hourMinutes: [...params.index.hourMinutes],
+		weekdayMinutes,
+		hourMinutes,
 		summary: {
 			totalMinutes,
 			activeDays,

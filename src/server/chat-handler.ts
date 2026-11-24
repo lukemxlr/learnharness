@@ -66,7 +66,7 @@ import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
 import { clearLiveTurnAttachments, hydrateMessagesSync, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
-import { buildTutorMemoryBriefForChat, recordTurnEvidence } from "./learner-memory.ts";
+import { buildTutorMemoryBriefForChat, recordTurnEvidence, scheduleLazyMemoryCurator } from "./learner-memory.ts";
 import { updateActivityIndexForChat } from "./activity-index.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
@@ -905,19 +905,8 @@ export async function handleChatInput(
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
-				// M1 + M2 deterministic post-turn settlement (runs for BOTH teach and practice, idempotent).
-				try {
-					const settledChat = stores.chatStore.getChat(chatId);
-					if (settledChat) {
-						recordTurnEvidence(settledChat);
-						updateActivityIndexForChat(settledChat);
-					}
-				} catch (err) {
-					console.error(`[chat ${chatId}] learner/activity post-turn update failed:`, err);
-				}
-				// usage log append (idempotent per turn id) — the stats bar
-				// refolds this on the client after the turn settles. The
-				// provenance message is the turn's FIRST new assistant message.
+				// usage log append (idempotent per turn id) — runs BEFORE activity/memory settlement
+				// so the persisted record read below already includes this turn's usage entry.
 				const response = stamped.find((m) => (m as { role?: string }).role === "assistant");
 				if (response && steps.length > 0) {
 					stores.chatStore.appendTurnUsage(chatId, {
@@ -927,6 +916,19 @@ export async function handleChatInput(
 						model: modelId,
 						steps,
 					});
+				}
+				// M1 + M2 deterministic post-turn settlement (runs for BOTH teach and practice, idempotent).
+				try {
+					const settledChat = stores.chatStore.getChat(chatId);
+					if (settledChat) {
+						const evResult = recordTurnEvidence(settledChat);
+						updateActivityIndexForChat(settledChat);
+						if (evResult.recordedCount > 0) {
+							scheduleLazyMemoryCurator();
+						}
+					}
+				} catch (err) {
+					console.error(`[chat ${chatId}] learner/activity post-turn update failed:`, err);
 				}
 				// GRAPH GATE (settings-storage wave, 2026-09-19): the write channel —
 				// extraction, its auditor — dies with the master switch.

@@ -86,4 +86,13 @@ export function createExamSimStore(dir: string = PATHS.examsSim): ExamSimStore {
 	return { listSimulations, listFullSimulations, getSimulation, saveSimulation, deleteSimulation };
 }
 
+let examSimSerialQueue: Promise<unknown> = Promise.resolve();
+
+/** Serialize async read-modify-write pipelines against ExamSimStore. */
+export function enqueueExamSimWork<T>(fn: () => Promise<T> | T): Promise<T> {
+	const next = examSimSerialQueue.then(fn, fn);
+	examSimSerialQueue = next.catch(() => {});
+	return next;
+}
+
 export const examSimStore: ExamSimStore = createExamSimStore();

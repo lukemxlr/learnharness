@@ -165,12 +165,17 @@ export function buildSessionPanelView(params: {
 	chatId: string;
 	learningContext?: SessionLearningContext;
 	activeProblem: boolean;
+	/** Explicitly `false` when a blind retest / contrast drill has not concluded its first problem yet (pre-problem spoiler protection). */
+	hasConcludedProblem?: boolean;
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	watchpoints: readonly Watchpoint[];
 	evidence: readonly EvidenceEntry[];
 }): SessionMemoryPanelView {
 	const ctx = params.learningContext;
-	const spoilerProtected = params.activeProblem;
+	const isHiddenIntent =
+		ctx?.sessionIntent === "blind_retest" || ctx?.sessionIntent === "contrast_drill";
+	const preProblemHidden = isHiddenIntent && params.hasConcludedProblem === false;
+	const spoilerProtected = params.activeProblem || preProblemHidden;
 	const targetCompIds = new Set(ctx?.competencyIds ?? []);
 	const hiddenWpIds = new Set(ctx?.hiddenWatchpointIds ?? []);
 	const subjectLower = ctx?.subject?.trim().toLowerCase();

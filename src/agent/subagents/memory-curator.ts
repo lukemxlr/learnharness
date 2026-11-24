@@ -22,9 +22,9 @@ import { effectiveAssessmentOf, isEvidenceExcluded } from "../../core/contracts/
 import type { PiEngine } from "../models.ts";
 import { runSubmitAgent } from "./submit-agent.ts";
 
-/** Patterns strictly forbidden in qualitative observations (anti-psychologizing policy). */
+/** Patterns strictly forbidden in qualitative observations (anti-psychologizing policy, EN + DE). */
 const FORBIDDEN_PSYCHOLOGIZING_RE =
-	/\b(visual learner|auditory learner|kinesthetic learner|reading\/writing learner|learning style|introvert|extrovert|extravert|perfectionist|lazy|procrastinat|smart person|gifted|bad at math|not a math person|anxious personality|adhd|dyslex|iq|intelligence level|personality type|right[- ]brained|left[- ]brained|fixed mindset|growth mindset)\b/i;
+	/\b(visual learner|auditory learner|kinesthetic learner|reading\/writing learner|learning style|introvert|extrovert|extravert|perfectionist|lazy|procrastinat|smart person|gifted|bad at math|not a math person|anxious personality|adhd|dyslex|iq|intelligence level|personality type|right[- ]brained|left[- ]brained|fixed mindset|growth mindset|lerntyp|visueller lerntyp|auditiver lerntyp|kinästhetischer lerntyp|adhs|legasthen|prüfungsangst|persönlichkeitstyp|persönlichkeit|begabung|unbegabt|faulheit|perfektionist|intelligenzquotient)\b/i;
 
 export function hasForbiddenPsychologizing(text: string): boolean {
 	return FORBIDDEN_PSYCHOLOGIZING_RE.test(text);
@@ -127,8 +127,9 @@ export async function runMemoryCurator(params: {
 	signal?: AbortSignal;
 }): Promise<CuratorDiffProposal> {
 	const activeEvidence = params.evidence.filter((e) => !isEvidenceExcluded(e)).slice(-60);
+	const activeCompetencies = params.competencies.filter((c) => !c.archived && !c.mergedIntoId);
 	const validEvidenceIds = new Set(activeEvidence.map((e) => e.id));
-	const validCompIds = new Set(params.competencies.map((c) => c.id));
+	const validCompIds = new Set(activeCompetencies.map((c) => c.id));
 
 	const evidenceDigest = activeEvidence.map((e) => {
 		const eff = effectiveAssessmentOf(e);
@@ -161,7 +162,7 @@ export async function runMemoryCurator(params: {
 
 	const prompt = JSON.stringify(
 		{
-			competencies: params.competencies.slice(0, 60).map((c) => ({
+			competencies: activeCompetencies.slice(0, 60).map((c) => ({
 				id: c.id,
 				subject: c.subject,
 				topic: c.topic,
@@ -221,8 +222,8 @@ export async function runMemoryCurator(params: {
 				if (!wp.evidenceIds.some((id) => validEvidenceIds.has(id))) {
 					return `Watchpoint "${wp.title}" must cite at least one valid evidenceId.`;
 				}
-				if (wp.competencyIds.length > 0 && !wp.competencyIds.some((id) => validCompIds.has(id))) {
-					return `Watchpoint "${wp.title}" references unknown competencyIds.`;
+				if (validCompIds.size > 0 && (wp.competencyIds.length === 0 || !wp.competencyIds.some((id) => validCompIds.has(id)))) {
+					return `Watchpoint "${wp.title}" must link to at least one valid active competencyId.`;
 				}
 			}
 			return null;

@@ -136,6 +136,94 @@ function countJsonlLines(bytes: Buffer | undefined): number {
 	return count;
 }
 
+function parseUpdatedAtMs(value: unknown): number {
+	if (typeof value !== "string" || !value) return -Infinity;
+	const ms = Date.parse(value);
+	return Number.isFinite(ms) ? ms : -Infinity;
+}
+
+function mergeJsonArrayById(
+	existingBytes: Buffer | null,
+	incomingBytes: Buffer,
+	unionArrayFields: readonly string[] = [],
+): string | null {
+	try {
+		const existingRaw = existingBytes ? (JSON.parse(existingBytes.toString("utf8")) as unknown) : [];
+		const incomingRaw = JSON.parse(incomingBytes.toString("utf8")) as unknown;
+		if (!Array.isArray(incomingRaw)) return null;
+		const byId = new Map<string, Record<string, unknown>>();
+		for (const item of Array.isArray(existingRaw) ? existingRaw : []) {
+			if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
+				byId.set((item as { id: string }).id, item as Record<string, unknown>);
+			}
+		}
+		for (const item of incomingRaw) {
+			if (!item || typeof item !== "object" || typeof (item as { id?: unknown }).id !== "string") continue;
+			const rec = item as Record<string, unknown>;
+			const id = rec.id as string;
+			const prev = byId.get(id);
+			if (!prev) {
+				byId.set(id, rec);
+				continue;
+			}
+			const incomingNewer = parseUpdatedAtMs(rec.updatedAt) > parseUpdatedAtMs(prev.updatedAt);
+			const base: Record<string, unknown> = incomingNewer ? { ...prev, ...rec } : { ...rec, ...prev };
+			for (const field of unionArrayFields) {
+				const a = Array.isArray(prev[field]) ? (prev[field] as unknown[]) : [];
+				const b = Array.isArray(rec[field]) ? (rec[field] as unknown[]) : [];
+				const merged: unknown[] = [];
+				const seen = new Set<string>();
+				for (const v of [...a, ...b]) {
+					const k = typeof v === "string" ? v : JSON.stringify(v);
+					if (!seen.has(k)) {
+						seen.add(k);
+						merged.push(v);
+					}
+				}
+				base[field] = merged;
+			}
+			byId.set(id, base);
+		}
+		return `${JSON.stringify([...byId.values()], null, "\t")}\n`;
+	} catch {
+		return null;
+	}
+}
+
+const EXAM_STATUS_RANK: Record<string, number> = {
+	draft: 0,
+	in_progress: 1,
+	submitted: 2,
+	graded: 3,
+};
+
+function shouldIncomingRecordReplace(
+	existingBytes: Buffer,
+	incomingBytes: Buffer,
+	preferHigherExamStatus = false,
+): boolean {
+	try {
+		const existing = JSON.parse(existingBytes.toString("utf8")) as Record<string, unknown>;
+		const incoming = JSON.parse(incomingBytes.toString("utf8")) as Record<string, unknown>;
+		if (preferHigherExamStatus) {
+			const exRank = EXAM_STATUS_RANK[String(existing.status ?? "")] ?? -1;
+			const inRank = EXAM_STATUS_RANK[String(incoming.status ?? "")] ?? -1;
+			if (inRank !== exRank) return inRank > exRank;
+		}
+		return parseUpdatedAtMs(incoming.updatedAt) > parseUpdatedAtMs(existing.updatedAt);
+	} catch {
+		return false;
+	}
+}
+
+function invalidateActivityIndexFile(targetDir: string): void {
+	try {
+		fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
+	} catch {
+		/* ignore */
+	}
+}
+
 function countFlashcardsJson(bytes: Buffer | undefined): number {
 	if (!bytes) return 0;
 	try {
@@ -783,14 +871,15 @@ export function restoreFromEntries(options: {
 				}
 			}
 
-			// Merge M1–M5 directories (learner/, goals/, exams-sim/) preserving existing entries and unioning evidence.jsonl by dedupeKey
+			// Merge M1–M5 directories (learner/, goals/, exams-sim/) preserving existing entries and unioning all stores cleanly
 			const platformEntries = dataEntries.filter(
 				(e) => e.path.startsWith("learner/") || e.path.startsWith("goals/") || e.path.startsWith("exams-sim/"),
 			);
 			for (const entry of platformEntries) {
 				const dest = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
 				fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-				if (entry.path === "learner/evidence.jsonl" && fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				const exists = fs.existsSync(/* turbopackIgnore: true */ dest);
+				if (entry.path === "learner/evidence.jsonl" && exists) {
 					try {
 						const parseLines = (raw: string) =>
 							raw.split(/\r?\n/).filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as { id?: string; dedupeKey?: string; adjustments?: unknown[] });
@@ -811,11 +900,61 @@ export function restoreFromEntries(options: {
 					} catch {
 						/* ignore malformed evidence merge */
 					}
-				} else if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				} else if (entry.path === "learner/competencies.json" && exists) {
+					const mergedText = mergeJsonArrayById(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, [
+						"aliases",
+						"goalIds",
+						"roadmapNodeIds",
+					]);
+					if (mergedText) {
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					}
+				} else if (entry.path === "learner/watchpoints.json" && exists) {
+					const mergedText = mergeJsonArrayById(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, [
+						"competencyIds",
+						"evidenceIds",
+					]);
+					if (mergedText) {
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					}
+				} else if (entry.path === "learner/observations.json" && exists) {
+					const mergedText = mergeJsonArrayById(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, [
+						"competencyIds",
+						"evidenceIds",
+					]);
+					if (mergedText) {
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					}
+				} else if (entry.path === "learner/curator-state.json" && exists) {
+					try {
+						const cur = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8")) as { lastRunAt?: string };
+						const inc = JSON.parse(entry.bytes.toString("utf8")) as { lastRunAt?: string };
+						if (parseUpdatedAtMs(inc.lastRunAt) > parseUpdatedAtMs(cur.lastRunAt)) {
+							writeBytesAtomicSync(dest, entry.bytes);
+							extraBytes += entry.bytes.byteLength;
+						}
+					} catch {
+						/* ignore malformed curator state */
+					}
+				} else if (entry.path.startsWith("goals/") && entry.path.endsWith(".json") && exists) {
+					if (shouldIncomingRecordReplace(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, false)) {
+						writeBytesAtomicSync(dest, entry.bytes);
+						extraBytes += entry.bytes.byteLength;
+					}
+				} else if (entry.path.startsWith("exams-sim/") && entry.path.endsWith(".json") && exists) {
+					if (shouldIncomingRecordReplace(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, true)) {
+						writeBytesAtomicSync(dest, entry.bytes);
+						extraBytes += entry.bytes.byteLength;
+					}
+				} else if (!exists) {
 					writeBytesAtomicSync(dest, entry.bytes);
 					extraBytes += entry.bytes.byteLength;
 				}
 			}
+			invalidateActivityIndexFile(targetDir);
 
 			// Merge plugins-state.json (preserve server-enabled plugins, enable incoming enabled plugins)
 			const pluginStateEntry = dataEntries.find((e) => e.path === "plugins-state.json");
@@ -889,6 +1028,8 @@ export function restoreFromEntries(options: {
 	for (const topFile of MANAGED_TOP_FILES) {
 		fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, topFile), { force: true });
 	}
+	// Always clear rebuildable activity-index.json so /activity reflects restored state immediately.
+	fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
 
 	let bytesWritten = 0;
 	for (const entry of dataEntries) {

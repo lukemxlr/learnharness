@@ -9,6 +9,7 @@ import type { MockExamSimulation } from "../contracts/exam-sim.ts";
 import type { ExamReadinessBreakdown, LearningGoal, ReadinessConfidence } from "../contracts/goals.ts";
 import type { CompetencyDerivedState, EvidenceEntry, MasteryStatus, Watchpoint } from "../contracts/learner.ts";
 import { isEvidenceExcluded } from "../contracts/learner.ts";
+import { resolveCanonicalCompetencyId } from "../learner/status.ts";
 import { nodeMasteryStatus, pickNextRoadmapNode } from "./dag.ts";
 
 const DAY_MS = 86_400_000;
@@ -27,9 +28,10 @@ export function computeExamReadiness(params: {
 	watchpoints: readonly Watchpoint[];
 	evidence: readonly EvidenceEntry[];
 	examSims: readonly MockExamSimulation[];
+	canonicalIdMap?: ReadonlyMap<string, string>;
 	now?: Date;
 }): ExamReadinessBreakdown {
-	const { goal, stateByCompetencyId, watchpoints, evidence, examSims } = params;
+	const { goal, stateByCompetencyId, watchpoints, evidence, examSims, canonicalIdMap } = params;
 	const now = params.now ?? new Date();
 	const requiredNodes = goal.nodes.filter((n) => !n.optional);
 	const scopeNodes = requiredNodes.length > 0 ? requiredNodes : goal.nodes;
@@ -49,7 +51,7 @@ export function computeExamReadiness(params: {
 
 	const goalCompIds = new Set<string>();
 	for (const node of scopeNodes) {
-		for (const cid of node.competencyIds) goalCompIds.add(cid);
+		for (const cid of node.competencyIds) goalCompIds.add(resolveCanonicalCompetencyId(cid, canonicalIdMap));
 		const st = nodeMasteryStatus(node, stateByCompetencyId);
 		statusCounts[st.status]++;
 		if (st.status === "untested") untestedTitles.push(node.title);
@@ -64,7 +66,7 @@ export function computeExamReadiness(params: {
 	const activeWps = watchpoints.filter(
 		(w) =>
 			w.status === "active" &&
-			(w.competencyIds.some((id) => goalCompIds.has(id)) ||
+			(w.competencyIds.some((id) => goalCompIds.has(resolveCanonicalCompetencyId(id, canonicalIdMap))) ||
 				w.subject.toLowerCase() === goal.subject.toLowerCase()),
 	);
 
@@ -78,7 +80,8 @@ export function computeExamReadiness(params: {
 	const activeGoalEvidence = evidence.filter(
 		(e) =>
 			!isEvidenceExcluded(e) &&
-			(e.goalId === goal.id || e.competencyIds.some((id) => goalCompIds.has(id))),
+			(e.goalId === goal.id ||
+				e.competencyIds.some((id) => goalCompIds.has(resolveCanonicalCompetencyId(id, canonicalIdMap)))),
 	);
 	let independentProofs = 0;
 	for (const cid of goalCompIds) {

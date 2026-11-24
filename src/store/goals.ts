@@ -71,4 +71,13 @@ export function createGoalsStore(dir: string = PATHS.goals): GoalsStore {
 	return { listGoals, getGoal, saveGoal, deleteGoal };
 }
 
+let goalsSerialQueue: Promise<unknown> = Promise.resolve();
+
+/** Serialize async read-modify-write pipelines against GoalsStore. */
+export function enqueueGoalWork<T>(fn: () => Promise<T> | T): Promise<T> {
+	const next = goalsSerialQueue.then(fn, fn);
+	goalsSerialQueue = next.catch(() => {});
+	return next;
+}
+
 export const goalsStore: GoalsStore = createGoalsStore();

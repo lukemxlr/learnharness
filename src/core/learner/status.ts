@@ -28,6 +28,46 @@ export interface DeriveStateOptions {
 	now?: Date;
 	/** Days until the nearest upcoming exam covering this competency, if any. */
 	nearestExamDays?: number | null;
+	/** Optional map resolving merged source competency IDs to their canonical target ID. */
+	canonicalIdMap?: ReadonlyMap<string, string>;
+}
+
+/**
+ * Build a transitive mapping from every competency ID (including merged sources)
+ * to its canonical active target ID, guarded against cycles.
+ */
+export function buildCanonicalCompetencyMap(competencies: readonly CompetencyRecord[]): Map<string, string> {
+	const mergedParent = new Map<string, string>();
+	for (const c of competencies) {
+		if (c.mergedIntoId && c.mergedIntoId !== c.id) {
+			mergedParent.set(c.id, c.mergedIntoId);
+		}
+	}
+	const resolved = new Map<string, string>();
+	for (const c of competencies) {
+		let cur = c.id;
+		const seen = new Set<string>([cur]);
+		while (mergedParent.has(cur)) {
+			const next = mergedParent.get(cur)!;
+			if (seen.has(next)) break;
+			seen.add(next);
+			cur = next;
+		}
+		resolved.set(c.id, cur);
+	}
+	return resolved;
+}
+
+export function resolveCanonicalCompetencyId(
+	id: string,
+	canonicalIdMap?: ReadonlyMap<string, string>,
+): string {
+	return canonicalIdMap?.get(id) ?? id;
+}
+
+export function isUngradedEvidence(entry: EvidenceEntry): boolean {
+	if (isEvidenceExcluded(entry)) return false;
+	return effectiveAssessmentOf(entry).assessment.outcome === "ungraded";
 }
 
 export function resolveLearnerSettings(settings?: LearnerMemorySettings): Required<LearnerMemorySettings> {
@@ -81,11 +121,20 @@ function isHintedOrAssistedEvidence(entry: EvidenceEntry): boolean {
 }
 
 /** Whether a newly captured evidence entry automatically resolves an active watchpoint. */
-export function shouldAutoResolveWatchpoint(watchpoint: Watchpoint, entry: EvidenceEntry): boolean {
+export function shouldAutoResolveWatchpoint(
+	watchpoint: Watchpoint,
+	entry: EvidenceEntry,
+	canonicalIdMap?: ReadonlyMap<string, string>,
+): boolean {
 	if (watchpoint.status !== "active") return false;
 	if (!isIndependentUnassistedProof(entry)) return false;
 	if (Date.parse(entry.at) < Date.parse(watchpoint.createdAt)) return false;
-	return watchpoint.competencyIds.some((cid) => entry.competencyIds.includes(cid));
+	const entryCanonicalIds = new Set(
+		entry.competencyIds.map((id) => resolveCanonicalCompetencyId(id, canonicalIdMap)),
+	);
+	return watchpoint.competencyIds.some((cid) =>
+		entryCanonicalIds.has(resolveCanonicalCompetencyId(cid, canonicalIdMap)),
+	);
 }
 
 /** Count spaced independent proofs where consecutive counted proofs are separated by >= minGapHours. */
@@ -125,41 +174,51 @@ export function deriveCompetencyState(
 	const settings = resolveLearnerSettings(settingsInput);
 	const nowMs = (options.now ?? new Date()).getTime();
 
+	const canonicalTargetId = resolveCanonicalCompetencyId(competency.id, options.canonicalIdMap);
+	const matchesCompetency = (ids: readonly string[]) =>
+		ids.some((id) => resolveCanonicalCompetencyId(id, options.canonicalIdMap) === canonicalTargetId);
+
 	const relatedEvidence = allEvidence
-		.filter((e) => e.competencyIds.includes(competency.id))
+		.filter((e) => matchesCompetency(e.competencyIds))
 		.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 	const activeEvidence = relatedEvidence.filter((e) => !isEvidenceExcluded(e));
+	const assessedEvidence = activeEvidence.filter((e) => !isUngradedEvidence(e));
 	const excludedEvidenceCount = relatedEvidence.length - activeEvidence.length;
 	const activeWatchpoints = allWatchpoints.filter(
-		(w) => w.status === "active" && w.competencyIds.includes(competency.id),
+		(w) => w.status === "active" && matchesCompetency(w.competencyIds),
 	);
 
 	const lastEvidence = activeEvidence.at(-1);
 	const lastEvidenceAt = lastEvidence?.at;
+	const lastAssessedEvidence = assessedEvidence.at(-1);
 
-	if (activeEvidence.length === 0 && activeWatchpoints.length === 0) {
+	if (assessedEvidence.length === 0 && activeWatchpoints.length === 0) {
 		return {
 			competencyId: competency.id,
 			masteryStatus: "untested",
 			dueState: "none",
 			independentProofCount: 0,
-			totalEvidenceCount: 0,
+			totalEvidenceCount: activeEvidence.length,
 			excludedEvidenceCount,
 			activeWatchpointCount: 0,
-			explanation: "Not practiced yet.",
+			...(lastEvidenceAt ? { lastEvidenceAt } : {}),
+			explanation:
+				activeEvidence.length > 0
+					? "Submitted an ungraded explanation — complete a graded check to measure mastery."
+					: "Not practiced yet.",
 		};
 	}
 
 	// Find latest setback timestamp so spaced consolidation proofs must come AFTER any regression.
 	let lastSetbackMs = -Infinity;
-	for (const entry of activeEvidence) {
+	for (const entry of assessedEvidence) {
 		if (isSetbackEvidence(entry)) {
 			const ts = Date.parse(entry.at);
 			if (Number.isFinite(ts) && ts > lastSetbackMs) lastSetbackMs = ts;
 		}
 	}
 
-	const independentProofsAfterSetback = activeEvidence.filter((entry) => {
+	const independentProofsAfterSetback = assessedEvidence.filter((entry) => {
 		if (!isIndependentUnassistedProof(entry)) return false;
 		const ts = Date.parse(entry.at);
 		return Number.isFinite(ts) && ts > lastSetbackMs;
@@ -170,9 +229,9 @@ export function deriveCompetencyState(
 		settings.consolidationMinGapHours,
 	);
 
-	const lastEffective = lastEvidence ? effectiveAssessmentOf(lastEvidence) : null;
-	const latestWasSetback = lastEvidence ? isSetbackEvidence(lastEvidence) : false;
-	const latestWasHinted = lastEvidence ? isHintedOrAssistedEvidence(lastEvidence) : false;
+	const lastEffective = lastAssessedEvidence ? effectiveAssessmentOf(lastAssessedEvidence) : null;
+	const latestWasSetback = lastAssessedEvidence ? isSetbackEvidence(lastAssessedEvidence) : false;
+	const latestWasHinted = lastAssessedEvidence ? isHintedOrAssistedEvidence(lastAssessedEvidence) : false;
 
 	// ─── 1. Derive masteryStatus (orthogonal to dueState) ────────────────────
 	let masteryStatus: MasteryStatus;
@@ -194,7 +253,7 @@ export function deriveCompetencyState(
 		masteryStatus = "with_hints";
 		if (lastEffective?.isManualOverride) {
 			explanation = "Marked with a learner correction — complete an unassisted check to build verified confidence.";
-		} else if (activeEvidence.every((e) => e.sourceKind === "quiz" || e.questionMode === "multiple_choice")) {
+		} else if (assessedEvidence.every((e) => e.sourceKind === "quiz" || e.questionMode === "multiple_choice")) {
 			explanation = "Practiced via multiple-choice checks — try solving an open problem without hints next.";
 		} else {
 			explanation = "Solved with hints or partial support — try a fresh problem without help next.";
@@ -264,8 +323,13 @@ export function deriveAllCompetencyStates(
 	allEvidence: readonly EvidenceEntry[],
 	allWatchpoints: readonly Watchpoint[],
 	settings?: LearnerMemorySettings,
-	options: { now?: Date; examDaysByCompetencyId?: ReadonlyMap<string, number> } = {},
+	options: {
+		now?: Date;
+		examDaysByCompetencyId?: ReadonlyMap<string, number>;
+		allCompetencies?: readonly CompetencyRecord[];
+	} = {},
 ): Map<string, CompetencyDerivedState> {
+	const canonicalIdMap = buildCanonicalCompetencyMap(options.allCompetencies ?? competencies);
 	const result = new Map<string, CompetencyDerivedState>();
 	for (const comp of competencies) {
 		if (comp.archived || comp.mergedIntoId) continue;
@@ -275,6 +339,7 @@ export function deriveAllCompetencyStates(
 			deriveCompetencyState(comp, allEvidence, allWatchpoints, settings, {
 				now: options.now,
 				nearestExamDays,
+				canonicalIdMap,
 			}),
 		);
 	}

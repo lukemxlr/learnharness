@@ -17,7 +17,7 @@ import type { SessionIntent, SessionLearningContext } from "../core/contracts/le
 import { emit } from "../core/events.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
-import { deriveAllCompetencyStates } from "../core/learner/status.ts";
+import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/learner/status.ts";
 import type { PiEngine } from "../agent/models.ts";
 import {
 	buildManualStudyPlan,
@@ -38,18 +38,20 @@ function deriveStateMap(now = new Date()) {
 	const examDays = buildExamDaysByCompetency(now);
 	return {
 		competencies,
+		canonicalIdMap: buildCanonicalCompetencyMap(competencies),
 		evidence,
 		watchpoints,
 		stateMap: deriveAllCompetencyStates(competencies, evidence, watchpoints, settings, {
 			now,
 			examDaysByCompetencyId: examDays,
+			allCompetencies: competencies,
 		}),
 	};
 }
 
 export function listGoalsWithReadiness(now = new Date()): GoalWithReadiness[] {
 	const goals = stores.goalsStore.listGoals();
-	const { stateMap, watchpoints, evidence } = deriveStateMap(now);
+	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return goals.map((goal) => ({
 		goal,
@@ -59,6 +61,7 @@ export function listGoalsWithReadiness(now = new Date()): GoalWithReadiness[] {
 			watchpoints,
 			evidence,
 			examSims,
+			canonicalIdMap,
 			now,
 		}),
 	}));
@@ -67,7 +70,7 @@ export function listGoalsWithReadiness(now = new Date()): GoalWithReadiness[] {
 export function getGoalWithReadiness(id: string, now = new Date()): GoalWithReadiness | null {
 	const goal = stores.goalsStore.getGoal(id);
 	if (!goal) return null;
-	const { stateMap, watchpoints, evidence } = deriveStateMap(now);
+	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return {
 		goal,
@@ -77,6 +80,7 @@ export function getGoalWithReadiness(id: string, now = new Date()): GoalWithRead
 			watchpoints,
 			evidence,
 			examSims,
+			canonicalIdMap,
 			now,
 		}),
 	};

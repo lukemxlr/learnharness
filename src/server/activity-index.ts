@@ -10,13 +10,16 @@ import * as path from "node:path";
 import { PATHS } from "../../config.ts";
 import type { ActivityIndex, ActivityInsightsPayload } from "../core/contracts/activity.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
+import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
 import { emit } from "../core/events.ts";
 import {
 	applyChatToActivityIndex,
+	applyExamSimToActivityIndex,
 	projectActivityInsights,
 	rebuildActivityIndex,
 	recomputeAggregatesFromWatermarks,
 	removeChatFromActivityIndex,
+	removeExamSimFromActivityIndex,
 	toDateKey,
 } from "../core/activity/index-model.ts";
 import { effectiveSettings, stores } from "./stores.ts";
@@ -97,6 +100,25 @@ export function removeChatFromActivityIndexNow(chatId: string): void {
 	emit("activity-index-changed", {});
 }
 
+/** Incremental update when a mock exam simulation is saved, submitted, or graded. */
+export function updateActivityIndexForExamSim(sim: MockExamSimulation): ActivityIndex {
+	const current = stores.activityIndexStore.readIndex();
+	if (!current) return rebuildActivityIndexNow();
+	const next = applyExamSimToActivityIndex(current, sim);
+	stores.activityIndexStore.writeIndex(next);
+	emit("activity-index-changed", {});
+	return next;
+}
+
+/** Incremental removal when a practice exam simulation is deleted. */
+export function removeExamSimFromActivityIndexNow(simId: string): void {
+	const current = stores.activityIndexStore.readIndex();
+	if (!current) return;
+	const next = removeExamSimFromActivityIndex(current, simId);
+	stores.activityIndexStore.writeIndex(next);
+	emit("activity-index-changed", {});
+}
+
 export function getActivityInsights(options: {
 	rangeDays?: number;
 	subjectFilter?: string | null;
@@ -105,11 +127,13 @@ export function getActivityInsights(options: {
 	const index = getOrBuildActivityIndex();
 	const evidence = stores.learnerStore.readEvidence();
 	const competencies = stores.learnerStore.listCompetencies();
+	const watchpoints = stores.learnerStore.listWatchpoints();
 	const settings = effectiveSettings().learner;
 	return projectActivityInsights({
 		index,
 		evidence,
 		competencies,
+		watchpoints,
 		settings,
 		rangeDays: options.rangeDays ?? 84,
 		subjectFilter: options.subjectFilter ?? null,

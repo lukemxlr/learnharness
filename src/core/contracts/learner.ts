@@ -27,7 +27,8 @@ export type EvidenceOutcome =
 	| "incorrect"
 	| "surrendered"
 	| "moved_on"
-	| "dismissed";
+	| "dismissed"
+	| "ungraded";
 
 export type PracticeRung = "R0" | "R1" | "R2" | "R3" | "R4" | "R5";
 
