@@ -366,6 +366,32 @@ export function SettingsDialogBody({
 		[onAppearanceChange, writeOrder],
 	);
 
+	// Serialized field-level patch queue for learner settings so rapid clicks
+	// across Review Preset, Paper Style, and Exam Timer never overwrite one another.
+	const learnerQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+	const latestLearnerDraftRef = useRef<LearnerMemorySettings>({});
+	useEffect(() => {
+		if (record && record.learner) {
+			latestLearnerDraftRef.current = { ...record.learner };
+		}
+	}, [record]);
+	const patchLearner = useCallback(
+		(patch: Partial<LearnerMemorySettings>): Promise<boolean> => {
+			const run = async (): Promise<boolean> => {
+				const base = {
+					...(writeOrder.current.record?.learner ?? latestLearnerDraftRef.current),
+				};
+				const merged: LearnerMemorySettings = { ...base, ...patch };
+				latestLearnerDraftRef.current = merged;
+				return write("learner", merged);
+			};
+			const chained = learnerQueueRef.current.then(run, run);
+			learnerQueueRef.current = chained;
+			return chained;
+		},
+		[write, writeOrder],
+	);
+
 	async function deletePromptOverride(path: string, remove: () => Promise<boolean>) {
 		const authority = writeOrder.current;
 		// DELETE only acknowledges a key removal. Don't patch a mirror that
@@ -526,6 +552,7 @@ export function SettingsDialogBody({
 										onLearnerChange={(next: LearnerMemorySettings) =>
 											write("learner", next)
 										}
+										onLearnerPatch={patchLearner}
 									/>
 								</SettingsSection>
 							)}

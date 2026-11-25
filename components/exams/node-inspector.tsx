@@ -6,7 +6,7 @@
  * (eliminating the 4-button wall and matching the topic's actual recommendation!).
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookOpenIcon, ChevronDownIcon, DumbbellIcon, PlayIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -81,6 +81,67 @@ export function NodeInspector({
 	const [optional, setOptional] = useState(false);
 	const [estimatedMinutes, setEstimatedMinutes] = useState(25);
 	const [confirmDelete, setConfirmDelete] = useState(false);
+	const [isOverlay, setIsOverlay] = useState(false);
+	const asideRef = useRef<HTMLElement>(null);
+	const previousFocusRef = useRef<HTMLElement | null>(null);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const mq = window.matchMedia("(max-width: 1279px)");
+		const sync = () => setIsOverlay(mq.matches);
+		sync();
+		mq.addEventListener("change", sync);
+		return () => mq.removeEventListener("change", sync);
+	}, []);
+
+	// Accessible modal sheet on iPad / narrow viewports (<1280px): capture return focus,
+	// set inert on underlying main workspace, trap Tab, and close on Escape.
+	useEffect(() => {
+		if (!node || !isOverlay) return;
+		previousFocusRef.current = document.activeElement as HTMLElement | null;
+		const asideEl = asideRef.current;
+		const bgSibling = asideEl?.parentElement?.querySelector("main") ?? null;
+		bgSibling?.setAttribute("inert", "");
+		asideEl?.focus({ preventScroll: true });
+
+		const focusableSelector =
+			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				onClose();
+				return;
+			}
+			if (e.key === "Tab" && asideEl) {
+				const items = Array.from(asideEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+					(el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
+				);
+				if (items.length === 0) return;
+				const first = items[0]!;
+				const last = items[items.length - 1]!;
+				const active = document.activeElement as HTMLElement | null;
+				if (e.shiftKey) {
+					if (!active || active === first || !asideEl.contains(active)) {
+						e.preventDefault();
+						last.focus();
+					}
+				} else if (!active || active === last || !asideEl.contains(active)) {
+					e.preventDefault();
+					first.focus();
+				}
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			bgSibling?.removeAttribute("inert");
+			window.removeEventListener("keydown", onKeyDown);
+			const prev = previousFocusRef.current;
+			if (prev && prev.isConnected) {
+				requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+			}
+		};
+	}, [node, isOverlay, onClose]);
 
 	useEffect(() => {
 		if (!node) return;
@@ -145,9 +206,13 @@ export function NodeInspector({
 		<>
 			<div aria-hidden="true" onClick={onClose} className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] xl:hidden" />
 			<aside
+				ref={asideRef}
+				tabIndex={isOverlay ? -1 : undefined}
+				role={isOverlay ? "dialog" : undefined}
+				aria-modal={isOverlay ? true : undefined}
 				aria-label="Topic details"
 				data-testid="roadmap-node-inspector"
-				className="flex w-[22rem] max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-50 max-xl:w-[min(23rem,calc(100vw-1rem))] max-xl:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans"
+				className="flex w-[22rem] max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-50 max-xl:w-[min(23rem,calc(100vw-1rem))] max-xl:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans focus:outline-none"
 			>
 				<div className="flex items-start justify-between gap-2 border-b border-border/70 px-4 py-3.5">
 					<div className="min-w-0 space-y-0.5">

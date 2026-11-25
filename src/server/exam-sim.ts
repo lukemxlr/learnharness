@@ -240,8 +240,8 @@ export function saveExamSimulationDraft(
 ): MockExamSimulation | null {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
-	if (sim.status === "submitted" || sim.status === "graded") {
-		throw new Error("Submitted practice exams cannot edit draft answers.");
+	if (sim.status === "submitted" || sim.status === "graded" || gradingInFlightIds.has(id)) {
+		throw new Error("Submitted or grading practice exams cannot edit draft answers.");
 	}
 
 	const now = new Date().toISOString();
@@ -299,23 +299,47 @@ export async function attachGoodNotesPdfToSimulation(
 ): Promise<MockExamSimulation | null> {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
-	if (sim.status === "submitted" || sim.status === "graded") {
-		throw new Error("Cannot replace or attach a GoodNotes PDF after submission.");
+	if (sim.status === "submitted" || sim.status === "graded" || gradingInFlightIds.has(id)) {
+		throw new Error("Cannot replace or attach a GoodNotes PDF after submission or while grading is in progress.");
 	}
 	const resolved = resolveAttachmentFile(attachmentId);
 	if (!resolved) throw new Error(`Uploaded file "${attachmentId}" not found.`);
 
 	const inspected = await inspectPdfFile(resolved.filePath, { maxRenderPages: 24, renderVision: false });
+	if (inspected.pageCount <= 0 || inspected.pages.length === 0) {
+		throw new Error(
+			inspected.warnings[0] ??
+				"Could not read any pages from this PDF. Your previous upload was kept — please export a valid PDF and try again.",
+		);
+	}
 	const pages: GoodNotesPageMapping[] = inspected.pages.map((p, idx) => {
 		// Smart initial mapping: try matching "Task N" in text layer, else distribute proportionally
 		const matchedIds: string[] = [];
 		const text = inspected.pageMarkdown[p.page] ?? "";
+		let matchedPromptLen = 0;
 		for (const task of sim.tasks) {
 			const rx = new RegExp(`\\b(Task|Aufgabe|Question)\\s*${task.number}\\b`, "i");
-			if (rx.test(text)) matchedIds.push(task.id);
+			if (rx.test(text)) {
+				matchedIds.push(task.id);
+				matchedPromptLen += task.title.length + task.prompt.length;
+			}
 		}
+		// Prevent unmodified exported exam-paper sheets (printed prompt text only, zero handwriting/images)
+		// from being falsely reported as answered handwritten work.
+		let effectiveClassification = p.classification;
+		const looksLikeExportedExamTemplate =
+			p.classification === "text" &&
+			p.annotationCount === 0 &&
+			p.imageCount === 0 &&
+			matchedIds.length > 0 &&
+			(/practice exam|learnharness|points|write your/i.test(text) ||
+				text.trim().length <= matchedPromptLen + 140);
+		if (looksLikeExportedExamTemplate) {
+			effectiveClassification = "empty";
+		}
+
 		let matchSource: GoodNotesPageMapping["matchSource"] = matchedIds.length > 0 ? "text_match" : undefined;
-		if (matchedIds.length === 0 && sim.tasks.length > 0 && p.classification !== "empty") {
+		if (matchedIds.length === 0 && sim.tasks.length > 0 && effectiveClassification !== "empty") {
 			const fallbackIdx = Math.min(sim.tasks.length - 1, Math.floor((idx * sim.tasks.length) / Math.max(1, inspected.pageCount)));
 			matchedIds.push(sim.tasks[fallbackIdx]!.id);
 			matchSource = "auto_order";
@@ -323,7 +347,7 @@ export async function attachGoodNotesPdfToSimulation(
 		return {
 			page: p.page,
 			taskIds: matchedIds,
-			classification: p.classification,
+			classification: effectiveClassification,
 			...(matchSource ? { matchSource } : {}),
 		};
 	});
@@ -369,6 +393,10 @@ async function collectGraderAttachments(sim: MockExamSimulation): Promise<{
 		const resolved = resolveAttachmentFile(sim.goodNotesUpload.attachmentId);
 		if (resolved && fs.existsSync(resolved.filePath)) {
 			const nonEmptyPages = sim.goodNotesUpload.pages.filter((p) => p.classification !== "empty" && p.taskIds.length > 0);
+			const truncatedPages = nonEmptyPages.slice(24);
+			for (const overflowPage of truncatedPages) {
+				for (const tid of overflowPage.taskIds) rasterFailedTaskIds.add(tid);
+			}
 			const pageNumbers = nonEmptyPages.map((p) => p.page).slice(0, 24);
 			if (pageNumbers.length > 0) {
 				try {
@@ -462,7 +490,21 @@ async function syncCommittedExamTaskToMemory(
 	const dedupeKey = `exam-sim:${sim.id}:${task.id}`;
 	await enqueueLearnerWork(() => {
 		const existing = stores.learnerStore.readEvidence().find((e) => e.dedupeKey === dedupeKey);
-		if (!existing) return;
+		if (!existing) {
+			// If this task was previously held back because needsReview was true, record it now that it is resolved!
+			if (res.needsReview) return;
+			const competencies = stores.learnerStore.listCompetencies();
+			const titleMap = new Map<string, string>(competencies.map((c) => [c.id, c.title]));
+			const generated = buildEvidenceEntriesFromExamSim(sim, titleMap, new Date().toISOString()).find(
+				(e) => e.examTaskId === task.id,
+			);
+			if (!generated) return;
+			stores.learnerStore.appendEvidence(generated);
+			reconcileWatchpointsSync();
+			emit("learner-memory-changed", {});
+			if (sim.goalId) emit("goals-changed", { goalId: sim.goalId });
+			return;
+		}
 
 		const pts = effectiveTaskPoints(res);
 		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;
@@ -693,7 +735,16 @@ export async function overrideExamSimulationTaskScore(
 		if (!prev) throw new Error("Task not found in this practice exam.");
 
 		const prevPoints = effectiveTaskPoints(prev);
-		const clamped = Math.max(0, Math.min(prev.maxPoints, Math.round(newPoints * 2) / 2));
+		if (
+			typeof newPoints !== "number" ||
+			!Number.isFinite(newPoints) ||
+			newPoints < 0 ||
+			newPoints > prev.maxPoints ||
+			Math.abs(newPoints * 2 - Math.round(newPoints * 2)) > 1e-6
+		) {
+			throw new Error(`Points must be between 0 and ${prev.maxPoints} in 0.5-point increments.`);
+		}
+		const clamped = Math.round(newPoints * 2) / 2;
 		const nextResults = sim.grading.taskResults.map((r) =>
 			r.taskId === taskId
 				? {

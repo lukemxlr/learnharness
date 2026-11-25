@@ -183,6 +183,8 @@ export interface ExamReadinessBreakdown {
 			completedCount: number;
 			latestScoreRatio: number | null;
 			lastSimAt: string | null;
+			/** Number of tasks still needing student clarification on the latest graded practice exam. */
+			latestNeedsReviewCount?: number;
 		};
 		evidenceConfidence: {
 			level: ReadinessConfidence;

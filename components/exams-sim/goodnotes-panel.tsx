@@ -87,6 +87,9 @@ export function GoodNotesPanel({
 }) {
 	const fileRef = useRef<HTMLInputElement>(null);
 	const userPickedGridRef = useRef(false);
+	const latestPagesRef = useRef<GoodNotesPageMapping[]>(simulation.goodNotesUpload?.pages ?? []);
+	const mappingQueueRef = useRef<Promise<void>>(Promise.resolve());
+	const [pendingMappingCount, setPendingMappingCount] = useState(0);
 	const [gridStyle, setGridStyle] = useState<ExamPaperGridStyle>(defaultPaperStyle);
 	const [compact, setCompact] = useState(false);
 	const [exportStepOpen, setExportStepOpen] = useState(!simulation.goodNotesUpload);
@@ -98,9 +101,16 @@ export function GoodNotesPanel({
 	const [dragActive, setDragActive] = useState(false);
 	const [downloading, setDownloading] = useState(false);
 	const [uploading, setUploading] = useState(false);
-	const [savingMapping, setSavingMapping] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [showFallbackLink, setShowFallbackLink] = useState(false);
+
+	const savingMapping = pendingMappingCount > 0;
+
+	useEffect(() => {
+		if (pendingMappingCount === 0 && simulation.goodNotesUpload?.pages) {
+			latestPagesRef.current = simulation.goodNotesUpload.pages;
+		}
+	}, [simulation.goodNotesUpload?.pages, pendingMappingCount]);
 
 	useEffect(() => {
 		if (!userPickedGridRef.current) {
@@ -200,76 +210,98 @@ export function GoodNotesPanel({
 
 	async function togglePageTask(pageNo: number, taskId: string) {
 		if (!simulation.goodNotesUpload) return;
-		const nextPages: GoodNotesPageMapping[] = simulation.goodNotesUpload.pages.map((p) => {
-			if (p.page !== pageNo) return p;
-			const has = p.taskIds.includes(taskId);
-			return {
-				...p,
-				taskIds: has ? p.taskIds.filter((id) => id !== taskId) : [...p.taskIds, taskId],
-				matchSource: "manual",
-			};
-		});
-		setSavingMapping(true);
+		setPendingMappingCount((c) => c + 1);
 		setPageErrors((prev) => {
 			const next = { ...prev };
 			delete next[pageNo];
 			return next;
 		});
-		try {
-			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/draft`, {
-				method: "PUT",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ goodNotesPages: nextPages }),
+		const run = async () => {
+			const basePages = latestPagesRef.current.length > 0
+				? latestPagesRef.current
+				: (simulation.goodNotesUpload?.pages ?? []);
+			const nextPages: GoodNotesPageMapping[] = basePages.map((p) => {
+				if (p.page !== pageNo) return p;
+				const has = p.taskIds.includes(taskId);
+				return {
+					...p,
+					taskIds: has ? p.taskIds.filter((id) => id !== taskId) : [...p.taskIds, taskId],
+					matchSource: "manual",
+				};
 			});
-			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
-			if (!res.ok || !data.simulation) {
+			try {
+				const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/draft`, {
+					method: "PUT",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ goodNotesPages: nextPages }),
+				});
+				const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
+				if (!res.ok || !data.simulation) {
+					setPageErrors((prev) => ({
+						...prev,
+						[pageNo]: {
+							message: data.error ?? `Could not save task link for Page ${pageNo}.`,
+							taskId,
+						},
+					}));
+					return;
+				}
+				latestPagesRef.current = data.simulation.goodNotesUpload?.pages ?? nextPages;
+				onUpdated(data.simulation);
+			} catch {
 				setPageErrors((prev) => ({
 					...prev,
 					[pageNo]: {
-						message: data.error ?? `Could not save task link for Page ${pageNo}.`,
+						message: `Network error saving task link for Page ${pageNo}.`,
 						taskId,
 					},
 				}));
-				return;
+			} finally {
+				setPendingMappingCount((c) => Math.max(0, c - 1));
 			}
-			onUpdated(data.simulation);
-		} catch {
-			setPageErrors((prev) => ({
-				...prev,
-				[pageNo]: {
-					message: `Network error saving task link for Page ${pageNo}.`,
-					taskId,
-				},
-			}));
-		} finally {
-			setSavingMapping(false);
-		}
+		};
+		mappingQueueRef.current = mappingQueueRef.current.then(run, run);
+		await mappingQueueRef.current;
 	}
 
 	const upload = simulation.goodNotesUpload;
 	const taskNumberById = new Map(simulation.tasks.map((t) => [t.id, t.number]));
-	const tasksWithHandwritingIds = new Set<string>();
+	const tasksWithAnswerEvidenceIds = new Set<string>();
+	const blankPages: GoodNotesPageMapping[] = [];
+	const unreadablePages: GoodNotesPageMapping[] = [];
 	const warningPages: GoodNotesPageMapping[] = [];
+	let linkedNonEmptyPageCount = 0;
 	if (upload) {
 		for (const p of upload.pages) {
-			const isIssue = p.classification === "empty" || p.classification === "unreadable";
-			if (isIssue) {
+			if (p.classification === "empty") {
+				blankPages.push(p);
+				warningPages.push(p);
+			} else if (p.classification === "unreadable") {
+				unreadablePages.push(p);
 				warningPages.push(p);
 			} else {
-				for (const tid of p.taskIds) tasksWithHandwritingIds.add(tid);
+				if (p.taskIds.length > 0) linkedNonEmptyPageCount++;
+				for (const tid of p.taskIds) tasksWithAnswerEvidenceIds.add(tid);
 			}
 		}
 	}
 
+	const exceedsPageLimit = linkedNonEmptyPageCount > 24;
 	const coveredTaskNums = simulation.tasks
-		.filter((t) => tasksWithHandwritingIds.has(t.id))
+		.filter((t) => tasksWithAnswerEvidenceIds.has(t.id))
 		.map((t) => t.number);
-	const missingTasks = simulation.tasks.filter((t) => !tasksWithHandwritingIds.has(t.id));
+	const missingTasks = simulation.tasks.filter((t) => !tasksWithAnswerEvidenceIds.has(t.id));
 
 	function inspectPage(pageNo: number) {
 		setPreviewPages((prev) => ({ ...prev, [pageNo]: true }));
 		requestAnimationFrame(() => {
-			document.getElementById(`goodnotes-page-${pageNo}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+			const card = document.getElementById(`goodnotes-page-${pageNo}`);
+			card?.scrollIntoView({ behavior: "smooth", block: "center" });
+			const focusTarget = card?.querySelector<HTMLElement>("[data-page-heading]") ?? card;
+			if (focusTarget) {
+				if (!focusTarget.hasAttribute("tabindex")) focusTarget.setAttribute("tabindex", "-1");
+				focusTarget.focus({ preventScroll: true });
+			}
 		});
 	}
 
@@ -420,7 +452,6 @@ export function GoodNotesPanel({
 								href={htmlFallbackUrl}
 								target="_blank"
 								rel="noopener noreferrer"
-								onClick={() => onStartTimer?.()}
 								className="inline-flex min-h-10 items-center gap-1 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
 							>
 								<span>Open printable A4 view</span>
@@ -538,19 +569,42 @@ export function GoodNotesPanel({
 							<div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
 								<div className="min-w-0 flex-1 space-y-0.5 text-xs">
 									<p className="font-semibold text-foreground">
-										{tasksWithHandwritingIds.size} of {simulation.tasks.length} tasks have linked pages with detected writing
+										{tasksWithAnswerEvidenceIds.size} of {simulation.tasks.length} tasks have linked pages ready to grade
 										{coveredTaskNums.length > 0 ? ` (Tasks ${coveredTaskNums.join(", ")})` : ""}
 									</p>
-									{missingTasks.length > 0 ? (
-										<p className="text-[#f59e0b] font-medium">
-											{missingTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
-											{missingTasks.length === 1 ? "has" : "have"} no linked writing yet
-											{warningPages.length > 0
-												? ` — Page ${warningPages.map((p) => p.page).join(", ")} appears blank`
-												: " — select a task below to link its page"}
-										</p>
+									{missingTasks.length > 0 || warningPages.length > 0 ? (
+										<div className="space-y-0.5 text-[#f59e0b] font-medium">
+											{missingTasks.length > 0 && (
+												<p>
+													{missingTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
+													{missingTasks.length === 1 ? "has" : "have"} no linked answer page yet
+													{blankPages.length === 0 && unreadablePages.length === 0
+														? " — select a task below to link its page"
+														: ""}
+												</p>
+											)}
+											{blankPages.length > 0 && (
+												<p>
+													Page{blankPages.length === 1 ? "" : "s"} {blankPages.map((p) => p.page).join(", ")}{" "}
+													{blankPages.length === 1 ? "appears" : "appear"} blank (no added handwriting detected) — check if your answer is on another page.
+												</p>
+											)}
+											{unreadablePages.length > 0 && (
+												<p>
+													Page{unreadablePages.length === 1 ? "" : "s"} {unreadablePages.map((p) => p.page).join(", ")}{" "}
+													{unreadablePages.length === 1 ? "is" : "are"} hard to read — re-export or upload a clearer scan.
+												</p>
+											)}
+										</div>
 									) : (
-										<p className="text-muted-foreground">All exam tasks are linked to pages with detected writing. Verify suggested matches below.</p>
+										<p className="text-muted-foreground">
+											All exam tasks are linked to non-blank pages. Preview any suggested matches below before submitting.
+										</p>
+									)}
+									{exceedsPageLimit && (
+										<p className="text-[#f59e0b] font-medium">
+											{linkedNonEmptyPageCount} linked pages detected — only the first 24 pages are rendered visually; later pages will be flagged for review.
+										</p>
 									)}
 								</div>
 								<div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -580,10 +634,10 @@ export function GoodNotesPanel({
 										<Button
 											type="button"
 											size="sm"
-											variant={warningPages.length > 0 || missingTasks.length > 0 ? "outline" : "default"}
-											disabled={submitting}
+											variant={warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit ? "outline" : "default"}
+											disabled={submitting || uploading || savingMapping}
 											onClick={() => {
-												if (warningPages.length > 0 || missingTasks.length > 0) {
+												if (warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit) {
 													setConfirmSubmitWithIssues(true);
 												} else {
 													onRequestSubmit();
@@ -595,9 +649,13 @@ export function GoodNotesPanel({
 											<span>
 												{submitting
 													? "Grading PDF…"
-													: warningPages.length > 0 || missingTasks.length > 0
-														? "Submit Anyway…"
-														: "Submit GoodNotes PDF for Grading"}
+													: uploading
+														? "Uploading PDF…"
+														: savingMapping
+															? "Saving links…"
+															: warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit
+																? "Submit Anyway…"
+																: "Submit GoodNotes PDF for Grading"}
 											</span>
 										</Button>
 									)}
@@ -702,7 +760,7 @@ export function GoodNotesPanel({
 										<Button
 											type="button"
 											size="xs"
-											disabled={submitting}
+											disabled={submitting || uploading || savingMapping}
 											onClick={() => {
 												setConfirmSubmitWithIssues(false);
 												if (onSubmitDirect) {
@@ -738,7 +796,11 @@ export function GoodNotesPanel({
 									>
 										<div className="flex flex-wrap items-center justify-between gap-2">
 											<div className="flex flex-wrap items-center gap-2 min-w-0">
-												<span className="font-mono text-xs font-semibold text-foreground">
+												<span
+													data-page-heading
+													tabIndex={-1}
+													className="font-mono text-xs font-semibold text-foreground focus:outline-none"
+												>
 													Page {page.page}
 												</span>
 												<span
@@ -799,23 +861,30 @@ export function GoodNotesPanel({
 										)}
 
 										{isPreviewing && (
-											<div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">
-												<span>
-													{page.classification === "empty"
-														? "No handwriting or text strokes were detected on this page. Re-export from GoodNotes if you wrote your solution here."
-														: page.classification === "unreadable"
-															? "Low contrast or blurred scan detected on this page. Consider re-exporting at higher clarity."
-															: `Readable ${meta.label.toLowerCase()} detected (${describePageLinks(page)}).`}
-												</span>
-												<a
-													href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
-													target="_blank"
-													rel="noopener noreferrer"
-													className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
-												>
-													<span>Open Page {page.page}</span>
-													<ExternalLinkIcon className="size-3" />
-												</a>
+											<div className="mt-2 space-y-2.5 rounded-lg border border-border/50 bg-background/70 p-3 text-xs text-muted-foreground">
+												<div className="flex flex-wrap items-center justify-between gap-2">
+													<span>
+														{page.classification === "empty"
+															? "No added handwriting detected on this page. Check the page below or re-export from GoodNotes if you wrote your solution here."
+															: page.classification === "unreadable"
+																? "Low contrast or blurred scan detected on this page. Check the preview below or re-export at higher clarity."
+																: `${meta.label} detected (${describePageLinks(page)}).`}
+													</span>
+													<a
+														href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
+														target="_blank"
+														rel="noopener noreferrer"
+														className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
+													>
+														<span>Open Page {page.page} in new tab</span>
+														<ExternalLinkIcon className="size-3" />
+													</a>
+												</div>
+												<iframe
+													title={`GoodNotes PDF Page ${page.page} preview`}
+													src={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
+													className="h-64 w-full rounded-md border border-border bg-white"
+												/>
 											</div>
 										)}
 
@@ -824,13 +893,14 @@ export function GoodNotesPanel({
 												<p className="text-[11px] text-muted-foreground">
 													Choose which exam task is solved on Page {page.page} so the grader reads the right work:
 												</p>
-												<div className="flex flex-wrap gap-1.5">
+												<div className="flex flex-wrap gap-1.5" role="group" aria-label={`Match Page ${page.page} to tasks`}>
 													{simulation.tasks.map((task) => {
 														const active = page.taskIds.includes(task.id);
 														return (
 															<button
 																key={task.id}
 																type="button"
+																aria-pressed={active}
 																onClick={() => void togglePageTask(page.page, task.id)}
 																className={cn(
 																	"min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",

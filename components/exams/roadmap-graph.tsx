@@ -194,10 +194,10 @@ export function RoadmapGraph({
 
 	useEffect(() => {
 		const id = requestAnimationFrame(() => {
-			void rfInstanceRef.current?.fitView({ padding: 0.1, minZoom: 0.72, maxZoom: 1.15, duration: 220 });
+			void rfInstanceRef.current?.fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15, duration: 220 });
 		});
 		return () => cancelAnimationFrame(id);
-	}, [direction, nodes.length, expanded]);
+	}, [direction, nodes.length, expanded, selectedNodeId !== null]);
 
 	const { flowNodes, flowEdges } = useMemo(() => {
 		const positions = computeLayeredPositions(nodes, modules, direction);
@@ -308,12 +308,12 @@ export function RoadmapGraph({
 					onInit={(instance) => {
 						rfInstanceRef.current = instance;
 						requestAnimationFrame(() => {
-							void instance.fitView({ padding: 0.1, minZoom: 0.72, maxZoom: 1.15 });
+							void instance.fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15 });
 						});
 					}}
 					fitView
-					fitViewOptions={{ padding: 0.1, minZoom: 0.72, maxZoom: 1.15 }}
-					minZoom={0.6}
+					fitViewOptions={{ padding: 0.14, minZoom: 0.45, maxZoom: 1.15 }}
+					minZoom={0.4}
 					maxZoom={1.25}
 					onNodeClick={(_evt, node) => onSelectNode(node.id)}
 					proOptions={{ hideAttribution: true }}

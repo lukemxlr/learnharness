@@ -184,21 +184,43 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		setAnswerPreview(false);
 	}, [activeTaskIndex]);
 
-	// Countdown / elapsed timer — stops cleanly at 0 without discarding user work
+	// Wall-clock elapsed timer anchored to real timestamps so iPad background throttling
+	// (e.g. switching to GoodNotes) never stretches timed practice exams.
+	const timerAnchorRef = useRef<{ startedAtMs: number; baseElapsed: number } | null>(null);
 	useEffect(() => {
-		if (!timerRunning || isGraded) return;
-		const id = setInterval(() => {
-			setElapsedSeconds((prev) => {
-				const next = prev + 1;
-				if (durationSeconds !== null && next >= durationSeconds) {
-					setTimerRunning(false);
-					return durationSeconds;
-				}
-				return next;
-			});
-		}, 1000);
-		return () => clearInterval(id);
-	}, [timerRunning, isGraded, durationSeconds]);
+		if (!timerRunning || isGraded || submitting) {
+			timerAnchorRef.current = null;
+			return;
+		}
+		timerAnchorRef.current = {
+			startedAtMs: Date.now(),
+			baseElapsed: latestElapsedRef.current,
+		};
+		const syncClock = () => {
+			const anchor = timerAnchorRef.current;
+			if (!anchor) return;
+			const computed = anchor.baseElapsed + Math.max(0, Math.floor((Date.now() - anchor.startedAtMs) / 1000));
+			if (durationSeconds !== null && computed >= durationSeconds) {
+				setElapsedSeconds(durationSeconds);
+				setTimerRunning(false);
+				timerAnchorRef.current = null;
+				return;
+			}
+			setElapsedSeconds(computed);
+		};
+		const id = setInterval(syncClock, 500);
+		const onVis = () => {
+			if (document.visibilityState === "visible") syncClock();
+		};
+		document.addEventListener("visibilitychange", onVis);
+		window.addEventListener("focus", syncClock);
+		return () => {
+			clearInterval(id);
+			document.removeEventListener("visibilitychange", onVis);
+			window.removeEventListener("focus", syncClock);
+			timerAnchorRef.current = null;
+		};
+	}, [timerRunning, isGraded, submitting, durationSeconds]);
 
 	const flushAutosave = useCallback(
 		async (answersOverride?: Record<string, ExamTaskDraftAnswer>, keepalive = false): Promise<boolean> => {
@@ -306,8 +328,14 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		};
 	}, [flushAutosave]);
 
+	const submittingRef = useRef(false);
+	submittingRef.current = submitting;
+
 	const mutateTaskAnswer = useCallback(
 		(taskId: string, updater: (prev: ExamTaskDraftAnswer) => ExamTaskDraftAnswer) => {
+			if (submittingRef.current || latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") {
+				return;
+			}
 			setSim((cur) => {
 				const prev: ExamTaskDraftAnswer = cur.answers[taskId] ?? {
 					taskId,
@@ -417,10 +445,25 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}
 	}, []);
 
+	// Per-task sketch draft store so switching tasks or input tabs NEVER discards an unattached sketch!
+	const sketchDraftsByTaskRef = useRef<Map<string, SketchStroke[]>>(new Map());
+	const [unsavedSketchTaskIds, setUnsavedSketchTaskIds] = useState<string[]>([]);
+
+	const syncTaskSketchDraft = useCallback((taskId: string, strokes: SketchStroke[]) => {
+		const copied = strokes.map((s) => ({ tool: s.tool, points: s.points.map((p) => ({ ...p })) }));
+		if (copied.length > 0) {
+			sketchDraftsByTaskRef.current.set(taskId, copied);
+		} else {
+			sketchDraftsByTaskRef.current.delete(taskId);
+		}
+		setUnsavedSketchTaskIds([...sketchDraftsByTaskRef.current.keys()]);
+	}, []);
+
 	function clearCanvas() {
 		strokesRef.current = [];
 		activeStrokeRef.current = null;
 		setStrokeCount(0);
+		if (activeTask) syncTaskSketchDraft(activeTask.id, []);
 		redrawCanvas();
 	}
 
@@ -428,11 +471,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		if (strokesRef.current.length === 0) return;
 		strokesRef.current.pop();
 		setStrokeCount(strokesRef.current.length);
+		if (activeTask) syncTaskSketchDraft(activeTask.id, strokesRef.current);
 		redrawCanvas();
 	}
 
 	useEffect(() => {
-		if (inputTab !== "draw") return;
+		if (inputTab !== "draw" || !activeTask) return;
 		const canvas = canvasRef.current;
 		if (!canvas) return;
 		const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -440,10 +484,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		const cssH = 300;
 		canvas.width = Math.round(cssW * dpr);
 		canvas.height = Math.round(cssH * dpr);
-		strokesRef.current = [];
-		setStrokeCount(0);
+		const saved = sketchDraftsByTaskRef.current.get(activeTask.id) ?? [];
+		strokesRef.current = saved.map((s) => ({ tool: s.tool, points: s.points.map((p) => ({ ...p })) }));
+		setStrokeCount(strokesRef.current.length);
 		redrawCanvas();
-	}, [inputTab, activeTaskIndex, redrawCanvas]);
+	}, [inputTab, activeTask?.id, redrawCanvas]);
 
 	function pointerPos(e: React.PointerEvent<HTMLCanvasElement>) {
 		const rect = e.currentTarget.getBoundingClientRect();
@@ -525,14 +570,18 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const getTaskWorkState = (taskId: string) => {
 		const a = sim.answers[taskId];
 		const hasDigital = Boolean(a?.text.trim()) || (a?.attachmentIds.length ?? 0) > 0;
+		const hasUnattachedSketch = unsavedSketchTaskIds.includes(taskId);
 		const linkedPages = sim.goodNotesUpload?.pages.filter((p) => p.taskIds.includes(taskId)) ?? [];
 		const hasGoodNotesContent = linkedPages.some(
 			(p) => p.classification !== "empty" && p.classification !== "unreadable",
 		);
-		const hasGoodNotesIssue = !hasGoodNotesContent && linkedPages.length > 0;
+		const hasGoodNotesIssue = linkedPages.some(
+			(p) => p.classification === "empty" || p.classification === "unreadable",
+		);
 		return {
 			answered: hasDigital || hasGoodNotesContent,
 			hasDigital,
+			hasUnattachedSketch,
 			hasGoodNotesContent,
 			hasGoodNotesIssue,
 			flagged: Boolean(a?.flagged),
@@ -932,33 +981,37 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 											{sim.tasks.map((task, idx) => {
 												const state = getTaskWorkState(task.id);
 												const selected = idx === activeTaskIndex;
+												const stateLabels: string[] = [];
+												if (state.answered) stateLabels.push("Answered");
+												else stateLabels.push("Not answered");
+												if (state.hasUnattachedSketch) stateLabels.push("Unsaved sketch");
+												if (state.hasGoodNotesIssue) stateLabels.push("Check PDF");
+												if (state.flagged) stateLabels.push("Marked for review");
+												const fullAriaLabel = `Task ${task.number}: ${task.title} — ${stateLabels.join(", ")}`;
 												return (
 													<button
 														key={task.id}
 														type="button"
 														onClick={() => setActiveTaskIndex(idx)}
 														aria-current={selected ? "step" : undefined}
-														title={
-															state.hasGoodNotesIssue
-																? "Linked GoodNotes page appears blank or unclear"
-																: state.answered
-																	? "Answered"
-																	: "Not answered yet"
-														}
+														aria-label={fullAriaLabel}
+														title={stateLabels.join(" · ")}
 														className={cn(
-															"inline-flex min-h-11 items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors",
+															"inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors",
 															selected
 																? "border-foreground bg-accent text-foreground"
 																: "border-border/70 bg-card text-muted-foreground hover:text-foreground",
 														)}
 													>
 														<span>Task {task.number}</span>
-														{state.flagged && <FlagIcon className="size-3 text-[#f59e0b]" />}
-														{state.answered ? (
-															<span className="size-2 rounded-full bg-[#22c55e]" />
-														) : state.hasGoodNotesIssue ? (
-															<span className="size-2 rounded-full bg-[#f59e0b]" />
-														) : null}
+														{state.flagged && <FlagIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />}
+														{state.answered && <span aria-hidden="true" className="size-2 rounded-full bg-[#22c55e]" />}
+														{state.hasGoodNotesIssue && (
+															<span
+																aria-hidden="true"
+																className="size-2 rounded-full bg-[#f59e0b]"
+															/>
+														)}
 													</button>
 												);
 											})}
@@ -969,19 +1022,20 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 											{sim.tasks.map((task, idx) => {
 												const state = getTaskWorkState(task.id);
 												const selected = idx === activeTaskIndex;
+												const statusParts: string[] = [];
+												if (state.answered) {
+													statusParts.push(state.hasGoodNotesContent && !state.hasDigital ? "Answered (PDF)" : "Answered");
+												}
+												if (state.hasUnattachedSketch) statusParts.push("Sketch not attached");
+												if (state.hasGoodNotesIssue) statusParts.push("Check PDF");
+												if (state.flagged) statusParts.push("Review later");
 												return (
 													<button
 														key={task.id}
 														type="button"
 														onClick={() => setActiveTaskIndex(idx)}
 														aria-current={selected ? "step" : undefined}
-														title={
-															state.hasGoodNotesIssue
-																? "Linked GoodNotes page appears blank or unclear"
-																: state.answered
-																	? "Answered"
-																	: "Not answered yet"
-														}
+														aria-label={`Task ${task.number}: ${task.title}${statusParts.length ? ` — ${statusParts.join(", ")}` : " — Not answered"}`}
 														className={cn(
 															"flex items-start justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors",
 															selected
@@ -995,22 +1049,15 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															</p>
 															<p className="font-mono text-[11px] text-muted-foreground">
 																{task.maxPoints} pts · ~{task.estimatedMinutes}m
-																{state.hasGoodNotesIssue
-																	? " · Check PDF"
-																	: state.answered
-																		? state.hasGoodNotesContent && !state.hasDigital
-																			? " · Answered (PDF)"
-																			: " · Answered"
-																		: ""}
+																{statusParts.length > 0 ? ` · ${statusParts.join(" · ")}` : ""}
 															</p>
 														</div>
 														<span className="mt-1 flex items-center gap-1 shrink-0">
-															{state.flagged && <FlagIcon className="size-3 text-[#f59e0b]" />}
-															{state.answered ? (
-																<span className="size-2 rounded-full bg-[#22c55e]" />
-															) : state.hasGoodNotesIssue ? (
-																<span className="size-2 rounded-full bg-[#f59e0b]" />
-															) : null}
+															{state.flagged && <FlagIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />}
+															{state.answered && <span aria-hidden="true" className="size-2 rounded-full bg-[#22c55e]" />}
+															{state.hasGoodNotesIssue && (
+																<span aria-hidden="true" className="size-2 rounded-full bg-[#f59e0b]" />
+															)}
 														</span>
 													</button>
 												);
@@ -1029,6 +1076,20 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													<h2 className="text-lg font-semibold text-foreground leading-snug">
 														{activeTask.title}
 													</h2>
+													{(() => {
+														const st = getTaskWorkState(activeTask.id);
+														const pills: string[] = [];
+														if (st.answered) pills.push(st.hasGoodNotesContent && !st.hasDigital ? "Answered (PDF)" : "Answered");
+														if (st.hasUnattachedSketch) pills.push("Unsaved sketch");
+														if (st.hasGoodNotesIssue) pills.push("Check PDF page");
+														if (st.flagged) pills.push("Marked for review");
+														if (pills.length === 0) return null;
+														return (
+															<p className="lg:hidden pt-1 text-[11px] font-medium text-muted-foreground">
+																Status: {pills.join(" · ")}
+															</p>
+														);
+													})()}
 												</div>
 												<div className="flex flex-wrap items-center gap-2 shrink-0">
 													<span className="rounded-full border border-border bg-background px-2.5 py-1 font-mono text-xs font-medium">
@@ -1157,15 +1218,29 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													<div className="space-y-2.5">
 														{!answerPreview ? (
 															<>
+																<div className="space-y-1">
+																	<label
+																		htmlFor="exam-answer-textarea"
+																		className="block text-xs font-medium text-foreground"
+																	>
+																		Your solution
+																	</label>
+																	<p className="text-xs text-muted-foreground">
+																		Plain text works great (e.g.{" "}
+																		<code className="font-mono text-foreground/85">x^2 / 2</code> or{" "}
+																		<code className="font-mono text-foreground/85">integral from 0 to 1</code>) — or tap the Math keypad below.
+																	</p>
+																</div>
 																<textarea
 																	ref={textareaRef}
 																	id="exam-answer-textarea"
 																	data-testid="exam-answer-textarea"
+																	disabled={submitting}
 																	rows={5}
 																	value={sim.answers[activeTask.id]?.text ?? ""}
 																	onChange={(e) => updateTaskAnswer(activeTask.id, { text: e.target.value })}
-																	placeholder="Write your solution steps clearly… Use the Math keypad below anytime for fractions, exponents, or integrals."
-																	className="w-full rounded-xl border border-border bg-background p-3.5 text-[15px] leading-relaxed text-foreground font-sans placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring"
+																	placeholder="Write your solution steps clearly…"
+																	className="w-full rounded-xl border border-border bg-background p-3.5 text-[15px] leading-relaxed text-foreground font-sans placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
 																/>
 
 																{/* Compact Helper Row: Math Keypad + Preview Toggle (keeps typing above the fold on iPad Split View!) */}
@@ -1420,19 +1495,27 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															onPointerUp={() => {
 																drawingRef.current = false;
 																activeStrokeRef.current = null;
+																if (activeTask) syncTaskSketchDraft(activeTask.id, strokesRef.current);
 															}}
 															onPointerCancel={() => {
 																drawingRef.current = false;
 																activeStrokeRef.current = null;
+																if (activeTask) syncTaskSketchDraft(activeTask.id, strokesRef.current);
 															}}
 															className="w-full h-52 touch-none rounded-lg border border-border bg-white cursor-crosshair"
 														/>
+
+														{unsavedSketchTaskIds.includes(activeTask.id) && (
+															<p role="status" className="text-xs font-medium text-[#f59e0b]">
+																Your sketch draft is kept while you switch tasks — tap &ldquo;Attach Sketch to Answer&rdquo; before submitting so the grader sees it.
+															</p>
+														)}
 
 														<div className="flex flex-wrap items-center gap-2">
 															<Button
 																type="button"
 																size="sm"
-																disabled={savingSketch || strokeCount === 0}
+																disabled={submitting || savingSketch || strokeCount === 0}
 																onClick={() => void saveSketchToTask()}
 																className="min-h-10 lg:min-h-8 gap-1.5"
 															>

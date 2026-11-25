@@ -46,6 +46,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	const [skippedIds, setSkippedIds] = useState<Set<string>>(() => new Set());
 	const [launchingId, setLaunchingId] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [failedAction, setFailedAction] = useState<RecommendedAction | null>(null);
 
 	const refresh = useCallback(async () => {
 		const res = await fetch("/api/dashboard", { cache: "no-store" });
@@ -93,6 +94,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	async function startAction(action: RecommendedAction) {
 		setLaunchingId(action.id);
 		setError(null);
+		setFailedAction(null);
 		try {
 			if (action.launch.type === "navigate") {
 				router.push(action.launch.href);
@@ -108,12 +110,22 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				}),
 			});
 			if (!res.ok) {
-				setError("Could not start session yet. Connect an AI provider in Settings to begin.");
+				const payload = (await res.json().catch(() => ({}))) as { error?: string };
+				setFailedAction(action);
+				setError(
+					payload.error ??
+						(res.status === 400 || res.status === 503
+							? "Could not start this session — check your AI provider in Settings or try again."
+							: `Could not start "${action.title}" (HTTP ${res.status}). Please try again.`),
+				);
 				return;
 			}
 			const created = (await res.json()) as { id: string };
 			stashOpeningPrompt(created.id, action.launch.openingPrompt);
 			router.push(`/chat/${created.id}`);
+		} catch {
+			setFailedAction(action);
+			setError("Could not reach the server. Check your connection and try again.");
 		} finally {
 			setLaunchingId(null);
 		}
@@ -137,9 +149,36 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
 				<div className="mx-auto max-w-5xl space-y-6">
 					{error && (
-						<p role="alert" className="rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive">
-							{error}
-						</p>
+						<div
+							role="alert"
+							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive"
+						>
+							<span>{error}</span>
+							<div className="flex items-center gap-2">
+								{failedAction && (
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										disabled={launchingId !== null}
+										onClick={() => void startAction(failedAction)}
+									>
+										Retry
+									</Button>
+								)}
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => {
+										setError(null);
+										setFailedAction(null);
+									}}
+								>
+									Dismiss
+								</Button>
+							</div>
+						</div>
 					)}
 
 					{snapshot.isColdStart ? (
@@ -254,12 +293,21 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 
 								{!heroRecommendation ? (
 									<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5 text-sm text-muted-foreground">
-										<p>You&apos;ve skipped all suggestions for {budget} minutes.</p>
-										{skippedIds.size > 0 && (
-											<Button type="button" size="sm" variant="outline" onClick={handleResetSkips} className="gap-1.5">
-												<RotateCcwIcon className="size-3.5" />
-												<span>Show skipped suggestions</span>
-											</Button>
+										{skippedIds.size > 0 ? (
+											<>
+												<p>You&apos;ve skipped all suggestions for {budget} minutes.</p>
+												<Button type="button" size="sm" variant="outline" onClick={handleResetSkips} className="gap-1.5">
+													<RotateCcwIcon className="size-3.5" />
+													<span>Show skipped suggestions</span>
+												</Button>
+											</>
+										) : (
+											<>
+												<p>No study recommendations are available right now.</p>
+												<Button asChild size="sm" variant="outline">
+													<Link href="/chat/new?mode=practice">Start Practice Problems</Link>
+												</Button>
+											</>
 										)}
 									</div>
 								) : (
@@ -274,9 +322,15 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													{heroRecommendation.subject && (
 														<span className="text-foreground/75">{heroRecommendation.subject}</span>
 													)}
-													<span className="text-muted-foreground">
-														(fits your {budget} min slot)
-													</span>
+													{heroRecommendation.estimatedMinutes <= budget ? (
+														<span className="text-muted-foreground">
+															(fits your {budget} min slot)
+														</span>
+													) : (
+														<span className="text-amber-600 dark:text-amber-400">
+															(shortest option · over your {budget} min slot)
+														</span>
+													)}
 												</div>
 												<h3 className="text-base sm:text-lg font-semibold leading-snug text-foreground">
 													{heroRecommendation.title}
@@ -320,10 +374,15 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 														className="flex items-center justify-between gap-3 rounded-xl border border-border/40 bg-background/45 px-4 py-3 transition-colors hover:border-border/80"
 													>
 														<div className="min-w-0 flex-1 space-y-0.5">
-															<div className="flex items-center gap-2 text-xs text-muted-foreground">
+															<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 																<span>{action.subject ?? "Alternative"}</span>
 																<span>·</span>
 																<span className="font-mono">~{action.estimatedMinutes} min</span>
+																{action.estimatedMinutes > budget && (
+																	<span className="text-amber-600 dark:text-amber-400">
+																		· over {budget} min
+																	</span>
+																)}
 															</div>
 															<p className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
 																{action.title}
@@ -428,7 +487,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																</p>
 															</div>
 															<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-																{formatDaysCountdown(readiness.daysRemaining)}
+																{formatDaysCountdown(readiness.daysRemaining, goal.kind)}
 															</span>
 														</div>
 														<StatusSegmentBar statusCounts={readiness.statusCounts} />

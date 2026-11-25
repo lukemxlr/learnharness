@@ -303,9 +303,13 @@ export function buildRecommendationsByBudget(
 	candidates.sort((a, b) => b.priorityScore - a.priorityScore || a.id.localeCompare(b.id));
 
 	const pickForBudget = (budget: TimeBudgetMinutes): RecommendedAction[] => {
-		const fitting = candidates.filter((c) => c.estimatedMinutes <= budget + 5);
-		const fallback = fitting.length > 0 ? fitting : candidates;
-		return fallback.slice(0, 3);
+		const fitting = candidates.filter((c) => c.estimatedMinutes <= budget);
+		if (fitting.length > 0) return fitting.slice(0, 3);
+		// If nothing fits strictly within the requested budget, surface the shortest options cleanly
+		// so the UI can explicitly disclose that they exceed the selected slot.
+		return [...candidates]
+			.sort((a, b) => a.estimatedMinutes - b.estimatedMinutes || b.priorityScore - a.priorityScore || a.id.localeCompare(b.id))
+			.slice(0, 3);
 	};
 
 	return {

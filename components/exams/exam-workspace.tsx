@@ -101,6 +101,8 @@ export function ExamWorkspace({
 	const [defaultTimerIsUntimed, setDefaultTimerIsUntimed] = useState(false);
 	const [simTaskCount, setSimTaskCount] = useState<number>(4);
 	const [banner, setBanner] = useState<string | null>(null);
+	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
+	const [addingTopic, setAddingTopic] = useState(false);
 	const [newTopicTitle, setNewTopicTitle] = useState("");
 	const [newTopicModuleId, setNewTopicModuleId] = useState<string>(initialData.goal.modules[0]?.id ?? "");
 	const [goalMenuOpen, setGoalMenuOpen] = useState(false);
@@ -271,6 +273,8 @@ export function ExamWorkspace({
 
 	async function saveNode(updated: RoadmapNode) {
 		setSavingNode(true);
+		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const nextNodes = data.goal.nodes.map((n) => (n.id === updated.id ? updated : n));
 			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
@@ -278,14 +282,27 @@ export function ExamWorkspace({
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ nodes: nextNodes }),
 			});
-			if (res.ok) setData((await res.json()) as GoalWithReadiness);
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(err.error ?? `Could not save "${updated.title}". Your edits are still here.`);
+				setBannerRetry(() => () => void saveNode(updated));
+				return;
+			}
+			setData((await res.json()) as GoalWithReadiness);
+			setBanner(`Saved changes to "${updated.title}".`);
+		} catch {
+			setBanner(`Network error while saving "${updated.title}". Please try again.`);
+			setBannerRetry(() => () => void saveNode(updated));
 		} finally {
 			setSavingNode(false);
 		}
 	}
 
 	async function deleteNode(nodeId: string) {
+		const target = data.goal.nodes.find((n) => n.id === nodeId);
 		setSavingNode(true);
+		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const nextNodes = data.goal.nodes
 				.filter((n) => n.id !== nodeId)
@@ -295,45 +312,70 @@ export function ExamWorkspace({
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ nodes: nextNodes }),
 			});
-			if (res.ok) {
-				setData((await res.json()) as GoalWithReadiness);
-				setSelectedNodeId(null);
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(err.error ?? `Could not remove "${target?.title ?? "topic"}".`);
+				setBannerRetry(() => () => void deleteNode(nodeId));
+				return;
 			}
+			setData((await res.json()) as GoalWithReadiness);
+			setSelectedNodeId(null);
+			setBanner(`Removed "${target?.title ?? "topic"}" from this study plan.`);
+		} catch {
+			setBanner(`Network error while removing "${target?.title ?? "topic"}". Please try again.`);
+			setBannerRetry(() => () => void deleteNode(nodeId));
 		} finally {
 			setSavingNode(false);
 		}
 	}
 
-	async function quickAddTopic(e: React.FormEvent) {
-		e.preventDefault();
-		if (!newTopicTitle.trim()) return;
-		const moduleId =
-			(newTopicModuleId && data.goal.modules.some((m) => m.id === newTopicModuleId)
-				? newTopicModuleId
-				: data.goal.modules[0]?.id) ?? "core";
-		const modules =
-			data.goal.modules.length > 0
-				? data.goal.modules
-				: [{ id: "core", title: "Core Topics", order: 0 }];
-		const added: RoadmapNode = {
-			id: randomUuid(),
-			moduleId,
-			title: newTopicTitle.trim(),
-			description: `Study and practice ${newTopicTitle.trim()}.`,
-			operators: ["explain", "apply"],
-			prerequisites: [],
-			competencyIds: [],
-			estimatedMinutes: 25,
-		};
-		const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
-			method: "PUT",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ modules, nodes: [...data.goal.nodes, added] }),
-		});
-		if (res.ok) {
+	async function quickAddTopic(e?: React.FormEvent, explicitTitle?: string, explicitModuleId?: string) {
+		e?.preventDefault();
+		const titleToAdd = (explicitTitle ?? newTopicTitle).trim();
+		if (!titleToAdd) return;
+		const chosenMod = explicitModuleId ?? newTopicModuleId;
+		setAddingTopic(true);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const moduleId =
+				(chosenMod && data.goal.modules.some((m) => m.id === chosenMod)
+					? chosenMod
+					: data.goal.modules[0]?.id) ?? "core";
+			const modules =
+				data.goal.modules.length > 0
+					? data.goal.modules
+					: [{ id: "core", title: "Core Topics", order: 0 }];
+			const added: RoadmapNode = {
+				id: randomUuid(),
+				moduleId,
+				title: titleToAdd,
+				description: `Study and practice ${titleToAdd}.`,
+				operators: ["explain", "apply"],
+				prerequisites: [],
+				competencyIds: [],
+				estimatedMinutes: 25,
+			};
+			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ modules, nodes: [...data.goal.nodes, added] }),
+			});
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(err.error ?? `Could not add "${titleToAdd}". Your input is still here.`);
+				setBannerRetry(() => () => void quickAddTopic(undefined, titleToAdd, chosenMod));
+				return;
+			}
 			setData((await res.json()) as GoalWithReadiness);
 			setNewTopicTitle("");
+			setAddTopicOpen(false);
 			setSelectedNodeId(added.id);
+		} catch {
+			setBanner(`Network error while adding "${titleToAdd}". Please try again.`);
+			setBannerRetry(() => () => void quickAddTopic(undefined, titleToAdd, chosenMod));
+		} finally {
+			setAddingTopic(false);
 		}
 	}
 
@@ -522,11 +564,31 @@ export function ExamWorkspace({
 				<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 					<div className="mx-auto max-w-5xl space-y-5">
 						{banner && (
-							<div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 text-sm">
+							<div
+								role={bannerRetry ? "alert" : "status"}
+								className={cn(
+									"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5 text-sm",
+									bannerRetry ? "border-destructive/40 text-destructive" : "border-border text-foreground",
+								)}
+							>
 								<span>{banner}</span>
-								<button type="button" onClick={() => setBanner(null)} className="text-xs text-muted-foreground hover:text-foreground">
-									Dismiss
-								</button>
+								<div className="flex items-center gap-2">
+									{bannerRetry && (
+										<Button type="button" size="xs" variant="outline" onClick={bannerRetry}>
+											Retry
+										</Button>
+									)}
+									<button
+										type="button"
+										onClick={() => {
+											setBanner(null);
+											setBannerRetry(null);
+										}}
+										className="text-xs text-muted-foreground hover:text-foreground"
+									>
+										Dismiss
+									</button>
+								</div>
 							</div>
 						)}
 
@@ -620,7 +682,6 @@ export function ExamWorkspace({
 													<form
 														onSubmit={(e) => {
 															void quickAddTopic(e);
-															setAddTopicOpen(false);
 														}}
 														className="flex flex-wrap items-center gap-1.5"
 													>
@@ -647,9 +708,9 @@ export function ExamWorkspace({
 																))}
 															</select>
 														)}
-														<Button type="submit" size="xs" disabled={!newTopicTitle.trim()} className="min-h-10 lg:min-h-8 gap-1">
+														<Button type="submit" size="xs" disabled={!newTopicTitle.trim() || addingTopic} className="min-h-10 lg:min-h-8 gap-1">
 															<PlusIcon className="size-3.5" />
-															<span>Add</span>
+															<span>{addingTopic ? "Adding…" : "Add"}</span>
 														</Button>
 														<Button
 															type="button"

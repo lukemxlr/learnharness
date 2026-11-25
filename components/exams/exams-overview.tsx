@@ -300,6 +300,8 @@ export function ExamsOverview({
 		setOpenMenuSimId(null);
 	}
 
+	const [failedStudyItem, setFailedStudyItem] = useState<GoalWithReadiness | null>(null);
+
 	function resolveNextAction(item: GoalWithReadiness): { mode: "blind_retest" | "practice" | "teach"; verb: string } {
 		const mode = item.readiness.nextRecommendedMode ?? (item.readiness.dueCounts.blindRetest > 0 ? "blind_retest" : "teach");
 		if (mode === "blind_retest") return { mode, verb: "Check Without Hints" };
@@ -310,6 +312,7 @@ export function ExamsOverview({
 	async function studyNext(item: GoalWithReadiness) {
 		setLaunchingId(item.goal.id);
 		setError(null);
+		setFailedStudyItem(null);
 		const action = resolveNextAction(item);
 		try {
 			const res = await fetch(`/api/goals/${encodeURIComponent(item.goal.id)}/sessions`, {
@@ -321,12 +324,22 @@ export function ExamsOverview({
 				}),
 			});
 			if (!res.ok) {
-				router.push(`/exams/${item.goal.id}`);
+				const payload = (await res.json().catch(() => ({}))) as { error?: string };
+				setFailedStudyItem(item);
+				setError(
+					payload.error ??
+						(res.status === 400 || res.status === 503
+							? `Could not start "${item.goal.title}" — check your AI provider in Settings or retry.`
+							: `Could not start "${item.goal.title}" (HTTP ${res.status}). Please try again.`),
+				);
 				return;
 			}
 			const launched = (await res.json()) as { chatId: string; openingPrompt: string };
 			stashOpeningPrompt(launched.chatId, launched.openingPrompt);
 			router.push(`/chat/${launched.chatId}`);
+		} catch {
+			setFailedStudyItem(item);
+			setError(`Could not reach the server to start "${item.goal.title}". Check your connection and try again.`);
 		} finally {
 			setLaunchingId(null);
 		}
@@ -338,6 +351,7 @@ export function ExamsOverview({
 		const optionalCount = goal.nodes.filter((n) => n.optional).length;
 		const confident = readiness.dimensions.independentMastery.consolidated;
 		const gettingThere = readiness.dimensions.independentMastery.provisional;
+		const withHints = readiness.statusCounts.with_hints ?? 0;
 		const needsPractice = readiness.dimensions.independentMastery.watchpoint;
 		const notStarted = readiness.dimensions.independentMastery.untested;
 		const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
@@ -349,6 +363,7 @@ export function ExamsOverview({
 		const summaryParts: string[] = [];
 		if (confident > 0) summaryParts.push(`${confident} confident`);
 		if (gettingThere > 0) summaryParts.push(`${gettingThere} getting there`);
+		if (withHints > 0) summaryParts.push(`${withHints} with hints`);
 		if (needsPractice > 0) summaryParts.push(`${needsPractice} needs practice`);
 		if (notStarted > 0) summaryParts.push(`${notStarted} not started`);
 		const statusSummary =
@@ -368,7 +383,7 @@ export function ExamsOverview({
 				key={goal.id}
 				className="relative flex flex-col justify-between gap-4 rounded-2xl border border-border/60 bg-card/85 p-5 transition-colors hover:border-border"
 			>
-				{/* Clickable card top opens Study Plan directly */}
+				{/* Single clear Study Plan destination via the card header link */}
 				<div className="space-y-3">
 					<div className="flex items-start justify-between gap-2">
 						<Link href={`/exams/${goal.id}`} className="group min-w-0 flex-1 space-y-0.5">
@@ -379,7 +394,7 @@ export function ExamsOverview({
 						</Link>
 						<div className="flex shrink-0 items-center gap-1.5">
 							<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-								{formatDaysCountdown(readiness.daysRemaining)}
+								{formatDaysCountdown(readiness.daysRemaining, goal.kind)}
 							</span>
 							<div className="relative" data-exams-popover>
 								<button
@@ -390,37 +405,19 @@ export function ExamsOverview({
 										setOpenMenuGoalId(menuOpen ? null : goal.id);
 										setConfirmGoalDeleteId(null);
 									}}
-									className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+									className="flex size-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 								>
 									<MoreHorizontalIcon className="size-4" />
 								</button>
 								{menuOpen && (
 									<div className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
-										<Link
-											href={`/exams/${goal.id}`}
-											onClick={() => setOpenMenuGoalId(null)}
-											className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-accent"
-										>
-											<ArrowRightIcon className="size-3.5" />
-											<span>Open Study Plan</span>
-										</Link>
-										{goal.nodes.length > 0 && (
-											<Link
-												href={`/exams/${goal.id}?tab=practice-exams`}
-												onClick={() => setOpenMenuGoalId(null)}
-												className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-accent"
-											>
-												<FileTextIcon className="size-3.5" />
-												<span>Practice Exams</span>
-											</Link>
-										)}
 										<button
 											type="button"
 											onClick={() => void handleArchiveGoal(goal.id)}
 											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
 										>
 											<ArchiveIcon className="size-3.5" />
-											<span>Archive</span>
+											<span>Archive plan</span>
 										</button>
 										<button
 											type="button"
@@ -431,7 +428,7 @@ export function ExamsOverview({
 											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
 										>
 											<Trash2Icon className="size-3.5" />
-											<span>Delete…</span>
+											<span>Delete plan…</span>
 										</button>
 									</div>
 								)}
@@ -441,7 +438,7 @@ export function ExamsOverview({
 
 					{goal.nodes.length > 0 ? (
 						<>
-							<Link href={`/exams/${goal.id}`} className="block space-y-2">
+							<div className="space-y-2">
 								<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
 									<span>{statusSummary}</span>
 									{dueTotal > 0 && (
@@ -455,7 +452,7 @@ export function ExamsOverview({
 									{coreTotal} core topic{coreTotal === 1 ? "" : "s"}
 									{optionalCount > 0 ? ` + ${optionalCount} optional` : ""}
 								</p>
-							</Link>
+							</div>
 							<p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
 								{cleanReason}
 							</p>
@@ -503,10 +500,10 @@ export function ExamsOverview({
 									</span>
 								</Button>
 								<Link
-									href={`/exams/${goal.id}`}
+									href={`/exams/${goal.id}?tab=practice-exams`}
 									className="inline-flex min-h-10 lg:min-h-8 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 								>
-									<span>View Study Plan</span>
+									<span>Practice Exams</span>
 									<ArrowRightIcon className="size-3.5" />
 								</Link>
 							</>
@@ -517,7 +514,13 @@ export function ExamsOverview({
 								variant="outline"
 								className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 							>
-								<Link href={`/exams/${goal.id}?tab=setup`}>
+								<Link
+									href={
+										goal.draftPlan && goal.draftPlan.nodes.length > 0
+											? `/exams/${goal.id}?tab=setup&view=draft`
+											: `/exams/${goal.id}?tab=setup`
+									}
+								>
 									<SparklesIcon className="size-3.5" />
 									<span>
 										{goal.draftPlan && goal.draftPlan.nodes.length > 0
@@ -573,9 +576,36 @@ export function ExamsOverview({
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
 				<div className="mx-auto max-w-5xl space-y-6">
 					{error && (
-						<p role="alert" className="rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive">
-							{error}
-						</p>
+						<div
+							role="alert"
+							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive"
+						>
+							<span>{error}</span>
+							<div className="flex items-center gap-2">
+								{failedStudyItem && (
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										disabled={launchingId !== null}
+										onClick={() => void studyNext(failedStudyItem)}
+									>
+										Retry
+									</Button>
+								)}
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => {
+										setError(null);
+										setFailedStudyItem(null);
+									}}
+								>
+									Dismiss
+								</Button>
+							</div>
+						</div>
 					)}
 
 					{/* Active Practice Exam Resume Strip — surfaced right at the top when mid-attempt */}
@@ -692,7 +722,7 @@ export function ExamsOverview({
 									onClick={() => void handleCreateQuickExam(true)}
 									className="min-h-11 lg:min-h-9"
 								>
-									Instant Starter Exam (No AI)
+									Instant Starter Exam (No AI Setup)
 								</Button>
 								<Button
 									type="button"
@@ -704,6 +734,9 @@ export function ExamsOverview({
 									Cancel
 								</Button>
 							</div>
+							<p className="text-xs text-muted-foreground">
+								Instant Starter Exam launches sample questions right away without calling AI; an AI model in Settings is still needed later to grade your submitted answers.
+							</p>
 						</section>
 					)}
 
@@ -784,23 +817,34 @@ export function ExamsOverview({
 								)}
 							</div>
 
-							<div className="rounded-xl border border-border/50 bg-background/50 p-3.5 space-y-3">
+							<div className="rounded-xl border border-border/50 bg-background/50 overflow-hidden">
 								<button
 									type="button"
+									aria-expanded={useManualTopics}
+									aria-controls="manual-topic-list-panel"
 									onClick={() => setUseManualTopics((v) => !v)}
-									className="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
+									className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
 								>
 									<span>Already have an exact topic list? Skip the AI Coach and paste it here</span>
-									<ChevronDownIcon className={cn("size-4 transition-transform", useManualTopics && "rotate-180")} />
+									<ChevronDownIcon className={cn("size-4 shrink-0 transition-transform", useManualTopics && "rotate-180")} />
 								</button>
 								{useManualTopics && (
-									<textarea
-										rows={3}
-										value={topicsText}
-										onChange={(e) => setTopicsText(e.target.value)}
-										placeholder={placeholders.topics}
-										className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
-									/>
+									<div id="manual-topic-list-panel" className="border-t border-border/40 px-3.5 pb-3.5 pt-3 space-y-1.5">
+										<label
+											htmlFor="manual-topic-list-input"
+											className="block text-xs font-medium text-muted-foreground"
+										>
+											Topics, one per line
+										</label>
+										<textarea
+											id="manual-topic-list-input"
+											rows={3}
+											value={topicsText}
+											onChange={(e) => setTopicsText(e.target.value)}
+											placeholder={placeholders.topics}
+											className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+										/>
+									</div>
 								)}
 							</div>
 
@@ -828,11 +872,11 @@ export function ExamsOverview({
 						</form>
 					)}
 
-					{/* Top-Level Section Switcher — independent access to Plans & Goals and Practice Exams regardless of Upcoming Exams */}
+					{/* Top-Level Section Filter — semantic pressed filter buttons for one unified overview */}
 					{!createOpen && !quickExamOpen && (activeGoals.length > 0 || simulations.length > 0) && (
 						<div className="flex flex-wrap items-center justify-between gap-3">
 							<div
-								role="tablist"
+								role="group"
 								aria-label="Filter Exams & Goals view"
 								className="inline-flex flex-wrap rounded-xl border border-border/70 bg-card p-1"
 							>
@@ -846,8 +890,7 @@ export function ExamsOverview({
 									<button
 										key={tabOption.id}
 										type="button"
-										role="tab"
-										aria-selected={sectionFilter === tabOption.id}
+										aria-pressed={sectionFilter === tabOption.id}
 										onClick={() => setSectionFilter(tabOption.id)}
 										className={cn(
 											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
@@ -936,7 +979,7 @@ export function ExamsOverview({
 							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
 								{simulations.slice(0, simVisibleCount).map((sim) => {
 									const isGraded = sim.status === "graded" && sim.scoreRatio !== null;
-									const isProvisional = isGraded && (!sim.committedToMemory || sim.needsReviewCount > 0);
+									const needsReview = isGraded && sim.needsReviewCount > 0;
 									const isInProgress = sim.status === "in_progress";
 									const featuredInBanner = !createOpen && !quickExamOpen && inProgressSims[0]?.id === sim.id;
 									const simMenuOpen = openMenuSimId === sim.id;
@@ -952,7 +995,7 @@ export function ExamsOverview({
 														<span
 															className="rounded-full border px-2 py-0.5 text-[11px] font-medium"
 															style={
-																isGraded && !isProvisional
+																isGraded && !needsReview
 																	? {
 																			borderColor: "color-mix(in srgb, #22c55e 40%, transparent)",
 																			backgroundColor: "color-mix(in srgb, #22c55e 12%, transparent)",
@@ -966,9 +1009,9 @@ export function ExamsOverview({
 															}
 														>
 															{isGraded
-																? isProvisional
-																	? `Provisional · ${Math.round(sim.scoreRatio! * 100)}%`
-																	: `Verified · ${Math.round(sim.scoreRatio! * 100)}%`
+																? needsReview
+																	? `Needs review · ${Math.round(sim.scoreRatio! * 100)}%`
+																	: `Graded · ${Math.round(sim.scoreRatio! * 100)}%`
 																: isInProgress
 																	? "In progress"
 																	: sim.status}
@@ -981,7 +1024,7 @@ export function ExamsOverview({
 																setOpenMenuSimId(simMenuOpen ? null : sim.id);
 																setConfirmSimDeleteId(null);
 															}}
-															className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+															className="flex size-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
 														>
 															<MoreHorizontalIcon className="size-3.5" />
 														</button>
@@ -1012,9 +1055,11 @@ export function ExamsOverview({
 													<p className="text-xs text-muted-foreground">
 														{sim.taskCount} tasks · {sim.totalPoints} pts
 														{sim.durationMinutes ? ` · ${sim.durationMinutes} min` : " · Untimed"}
-														{isProvisional && sim.needsReviewCount > 0
+														{needsReview
 															? ` · ${sim.needsReviewCount} to check`
-															: ""}
+															: isGraded && sim.committedToMemory
+																? " · Saved to Profile"
+																: ""}
 													</p>
 												</Link>
 											</div>
@@ -1059,8 +1104,8 @@ export function ExamsOverview({
 													<Link href={`/exams/sim/${sim.id}`}>
 														<span>
 															{isGraded
-																? isProvisional
-																	? "Review Provisional Result"
+																? needsReview
+																	? "Review Flagged Result"
 																	: "View Results"
 																: "Resume Practice Exam"}
 														</span>

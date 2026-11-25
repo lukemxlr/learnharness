@@ -62,12 +62,13 @@ export function computeExamReadiness(params: {
 
 	const tested = scopeNodes.length - statusCounts.untested;
 
-	// Dimension 3: Active Watchpoints (Topics to Improve)
+	// Dimension 3: Active Watchpoints (Topics to Improve) — scoped strictly to THIS goal's competencies when linked
 	const activeWps = watchpoints.filter(
 		(w) =>
 			w.status === "active" &&
-			(w.competencyIds.some((id) => goalCompIds.has(resolveCanonicalCompetencyId(id, canonicalIdMap))) ||
-				w.subject.toLowerCase() === goal.subject.toLowerCase()),
+			(goalCompIds.size > 0
+				? w.competencyIds.some((id) => goalCompIds.has(resolveCanonicalCompetencyId(id, canonicalIdMap)))
+				: goal.nodes.length === 0 && w.subject.toLowerCase() === goal.subject.toLowerCase()),
 	);
 
 	// Dimension 5: Exam Simulation Proof
@@ -75,6 +76,7 @@ export function computeExamReadiness(params: {
 		.filter((s) => s.goalId === goal.id && s.status === "graded" && s.grading)
 		.sort((a, b) => Date.parse(b.grading!.gradedAt) - Date.parse(a.grading!.gradedAt));
 	const latestSim = completedSims[0];
+	const latestNeedsReviewCount = latestSim?.grading?.needsReviewCount ?? 0;
 
 	// Dimension 6: Evidence Confidence
 	const activeGoalEvidence = evidence.filter(
@@ -146,6 +148,7 @@ export function computeExamReadiness(params: {
 				completedCount: completedSims.length,
 				latestScoreRatio: latestSim?.grading ? latestSim.grading.provisionalRatio : null,
 				lastSimAt: latestSim?.grading ? latestSim.grading.gradedAt : null,
+				latestNeedsReviewCount,
 			},
 			evidenceConfidence: {
 				level: confidenceLevel,

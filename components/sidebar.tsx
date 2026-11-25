@@ -871,10 +871,19 @@ function SessionsSidebar() {
 		});
 	}, [closeDrawer]);
 
-	const dismissDrawerForNav = useCallback(() => {
-		drawerNavigatedRef.current = true;
-		closeDrawer();
-	}, [closeDrawer]);
+	const dismissDrawerForNav = useCallback(
+		(targetHref?: string) => {
+			if (!isDrawer) return;
+			const targetPath = targetHref?.split("?")[0];
+			if (targetPath && (targetPath === pathname || (targetPath === "/dashboard" && pathname === "/"))) {
+				dismissDrawerToTrigger();
+				return;
+			}
+			drawerNavigatedRef.current = true;
+			closeDrawer();
+		},
+		[isDrawer, pathname, closeDrawer, dismissDrawerToTrigger],
+	);
 
 	// After navigating via the mobile/iPad drawer, move focus cleanly to the destination heading
 	useEffect(() => {
@@ -1020,7 +1029,7 @@ function SessionsSidebar() {
 							kbdSelected={kbdId === c.id}
 							onOpen={() => {
 								setKbdIndex(null);
-								closeDrawer();
+								dismissDrawerForNav(`/chat/${c.id}`);
 								router.push(`/chat/${c.id}`);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
@@ -1095,7 +1104,7 @@ function SessionsSidebar() {
 						<Link
 							href="/"
 							aria-label="Home"
-							onClick={dismissDrawerForNav}
+							onClick={() => dismissDrawerForNav("/")}
 							className="lh-no-drag flex min-h-11 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
 						>
 							<LhMark className="size-6 shrink-0" />
@@ -1180,8 +1189,9 @@ function SessionsSidebar() {
 							key={item.href}
 							href={item.href}
 							data-testid={item.testid}
+							aria-current={item.active ? "page" : undefined}
 							title={item.tooltip}
-							onClick={dismissDrawerForNav}
+							onClick={() => dismissDrawerForNav(item.href)}
 							className={cn(
 								"flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
 								item.active
@@ -1284,7 +1294,7 @@ function SessionsSidebar() {
 										const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
 										if (!target) return;
 										e.preventDefault();
-										closeDrawer();
+										dismissDrawerForNav(`/chat/${target.id}`);
 										router.push(`/chat/${target.id}`);
 										setKbdIndex(null);
 										e.currentTarget.blur();

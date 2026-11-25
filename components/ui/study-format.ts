@@ -34,8 +34,13 @@ export function formatDateKey(dateKey: string | undefined | null): string {
 }
 
 /** Unified exam countdown format across Dashboard, Exams Overview, and Exam Workspace. */
-export function formatDaysCountdown(days: number | null | undefined): string {
-	if (days === null || days === undefined) return "Self-paced";
+export function formatDaysCountdown(
+	days: number | null | undefined,
+	kind?: "exam" | "learning_goal",
+): string {
+	if (days === null || days === undefined) {
+		return kind === "exam" ? "Date to be set" : "Self-paced";
+	}
 	if (days < 0) {
 		const past = Math.abs(days);
 		return past === 1 ? "1 day ago" : `${past} days ago`;

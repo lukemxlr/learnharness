@@ -122,9 +122,14 @@ export function ExamResultsView({
 		return null;
 	}
 
+	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
+	const [overrideError, setOverrideError] = useState<string | null>(null);
+
 	function jumpToTask(taskId: string) {
 		requestAnimationFrame(() => {
 			document.getElementById(`result-task-${taskId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+			const heading = document.getElementById(`result-task-heading-${taskId}`);
+			if (heading) heading.focus({ preventScroll: true });
 		});
 	}
 
@@ -143,6 +148,7 @@ export function ExamResultsView({
 		if (!file) return;
 		setUploadingClarifyPhoto(true);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const uploaded = await uploadAttachmentFile(file);
 			setClarifyUpload({ id: uploaded.id, name: file.name });
@@ -158,6 +164,7 @@ export function ExamResultsView({
 		if (!clarifyNote.trim()) return;
 		setBusy(`clarify:${taskId}`);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/submit`, {
 				method: "POST",
@@ -171,7 +178,8 @@ export function ExamResultsView({
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
 			if (!res.ok || !data.simulation) {
-				setBanner(data.error ?? "Could not re-check this task.");
+				setBanner(data.error ?? "Could not re-check this task. Your note and photo are still here.");
+				setBannerRetry(() => () => void submitClarify(taskId));
 				return;
 			}
 			onUpdated(data.simulation);
@@ -183,16 +191,29 @@ export function ExamResultsView({
 					? "Task re-checked and synced to your Learning Profile."
 					: "Task re-checked based on your clarification.",
 			);
+		} catch {
+			setBanner("Network error while re-checking this task. Your note and photo are still here.");
+			setBannerRetry(() => () => void submitClarify(taskId));
 		} finally {
 			setBusy(null);
 		}
 	}
 
-	async function submitOverride(taskId: string) {
-		const pts = Number(overridePoints);
-		if (!Number.isFinite(pts)) return;
+	async function submitOverride(taskId: string, maxPoints: number) {
+		setOverrideError(null);
+		const trimmed = overridePoints.trim();
+		if (trimmed === "") {
+			setOverrideError(`Enter a score between 0 and ${maxPoints} (in 0.5-point steps).`);
+			return;
+		}
+		const pts = Number(trimmed);
+		if (!Number.isFinite(pts) || pts < 0 || pts > maxPoints || Math.abs(pts * 2 - Math.round(pts * 2)) > 1e-6) {
+			setOverrideError(`Enter a valid score between 0 and ${maxPoints} in 0.5-point increments (e.g., 4 or 4.5).`);
+			return;
+		}
 		setBusy(`override:${taskId}`);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/submit`, {
 				method: "POST",
@@ -200,20 +221,25 @@ export function ExamResultsView({
 				body: JSON.stringify({
 					action: "override",
 					taskId,
-					points: pts,
+					points: Math.round(pts * 2) / 2,
 					note: overrideNote.trim(),
 				}),
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
 			if (!res.ok || !data.simulation) {
-				setBanner(data.error ?? "Could not adjust score.");
+				setBanner(data.error ?? "Could not adjust score. Your entry is still here.");
+				setBannerRetry(() => () => void submitOverride(taskId, maxPoints));
 				return;
 			}
 			onUpdated(data.simulation);
 			setOverrideTaskId(null);
 			setOverridePoints("");
 			setOverrideNote("");
+			setOverrideError(null);
 			setBanner(committed ? "Points updated and synced to your Learning Profile." : "Points updated.");
+		} catch {
+			setBanner("Network error while updating points. Your entry is still here.");
+			setBannerRetry(() => () => void submitOverride(taskId, maxPoints));
 		} finally {
 			setBusy(null);
 		}
@@ -222,70 +248,109 @@ export function ExamResultsView({
 	async function commitToMemory() {
 		setBusy("commit");
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/commit-memory`, {
 				method: "POST",
 			});
 			const data = (await res.json().catch(() => ({}))) as { sim?: MockExamSimulation; error?: string };
 			if (!res.ok || !data.sim) {
-				setBanner(data.error ?? "Could not save results to Learning Profile.");
+				setBanner(data.error ?? "Could not save results to Learning Profile. Please try again.");
+				setBannerRetry(() => () => void commitToMemory());
 				return;
 			}
 			onUpdated(data.sim);
 			setConfirmCommitWithFlagged(false);
 			setBanner(
 				(data.sim.grading?.needsReviewCount ?? 0) > 0
-					? "Exam results saved to your Learning Profile. You can still clarify flagged tasks anytime."
-					: "Verified exam results saved to your Learning Profile!",
+					? "Resolved tasks saved to your Learning Profile. Flagged tasks remain pending until you clarify or adjust them."
+					: "Exam results saved to your Learning Profile!",
 			);
+		} catch {
+			setBanner("Network error while saving to Learning Profile. Please try again.");
+			setBannerRetry(() => () => void commitToMemory());
 		} finally {
 			setBusy(null);
 		}
 	}
 
 	async function practiceMissedTopics() {
+		if (missedTasks.length === 0) return;
 		setBusy("practice");
 		setBanner(null);
+		setBannerRetry(null);
 		try {
-			const firstWeak = missedTasks[0];
-			if (simulation.goalId) {
-				const res = await fetch(`/api/goals/${encodeURIComponent(simulation.goalId)}/sessions`, {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({
-						...(firstWeak?.task.roadmapNodeId ? { nodeId: firstWeak.task.roadmapNodeId } : {}),
-						mode: "practice",
-					}),
-				});
-				const payload = (await res.json().catch(() => ({}))) as {
-					chatId?: string;
-					openingPrompt?: string;
-					error?: string;
-				};
-				if (res.ok && payload.chatId) {
-					const topicList = missedTasks.map((m) => `${m.task.title} (${m.pts}/${m.task.maxPoints} pts)`).join(", ");
-					stashOpeningPrompt(
-						payload.chatId,
-						payload.openingPrompt ||
-							`Help me practice the topics I lost points on in "${simulation.title}": ${topicList}. Give me focused problems one at a time.`,
-					);
-					router.push(`/chat/${payload.chatId}`);
-					return;
-				}
+			const topicList = missedTasks.map((m) => `${m.task.title} (${m.pts}/${m.task.maxPoints} pts)`).join(", ");
+			const missedCompIds = [...new Set(missedTasks.flatMap((m) => m.task.competencyIds))];
+			const primaryTopic =
+				missedTasks.length === 1 ? missedTasks[0]!.task.title : `${missedTasks.length} Missed Topics`;
+			const openingPrompt = `Help me practice the topics I lost points on in "${simulation.title}" (${simulation.subject}): ${topicList}. Walk through them one focused problem at a time without giving away the method first.`;
+			const res = await fetch("/api/chats", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					title: `Practice: ${primaryTopic}`,
+					kind: "practice",
+					learningContext: {
+						...(simulation.goalId ? { goalId: simulation.goalId } : {}),
+						...(missedTasks[0]?.task.roadmapNodeId ? { roadmapNodeId: missedTasks[0]!.task.roadmapNodeId } : {}),
+						subject: simulation.subject,
+						topic: primaryTopic,
+						competencyIds: missedCompIds,
+						sessionIntent: "practice",
+					},
+				}),
+			});
+			const created = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+			if (!res.ok || !created.id) {
+				setBanner(
+					created.error ?? "Could not start a practice session for these topics. Check your AI provider in Settings or retry.",
+				);
+				setBannerRetry(() => () => void practiceMissedTopics());
+				return;
 			}
-			router.push(simulation.goalId ? `/exams/${simulation.goalId}` : "/memory");
+			stashOpeningPrompt(created.id, openingPrompt);
+			router.push(`/chat/${created.id}`);
+		} catch {
+			setBanner("Network error while starting a practice session. Please try again.");
+			setBannerRetry(() => () => void practiceMissedTopics());
 		} finally {
 			setBusy(null);
 		}
 	}
+
+	const resolvedTasksCount = taskSummaries.filter((t) => !t.result.needsReview).length;
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col font-sans" data-testid="exam-results-view">
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
 			{banner && (
-				<div role="status" className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-foreground">
-					{banner}
+				<div
+					role={bannerRetry ? "alert" : "status"}
+					className={cn(
+						"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm",
+						bannerRetry ? "border-destructive/40 text-destructive" : "border-border text-foreground",
+					)}
+				>
+					<span>{banner}</span>
+					<div className="flex items-center gap-2">
+						{bannerRetry && (
+							<Button type="button" size="xs" variant="outline" onClick={bannerRetry}>
+								Retry
+							</Button>
+						)}
+						<button
+							type="button"
+							onClick={() => {
+								setBanner(null);
+								setBannerRetry(null);
+							}}
+							className="text-xs text-muted-foreground hover:text-foreground"
+						>
+							Dismiss
+						</button>
+					</div>
 				</div>
 			)}
 
@@ -295,15 +360,15 @@ export function ExamResultsView({
 					<div className="space-y-1">
 						<div className="flex flex-wrap items-center gap-2">
 							<p className="text-xs font-medium text-muted-foreground">
-								{isFullyVerified
-									? "Verified Exam Result"
-									: committed
-										? "Saved Exam Result"
-										: "Provisional Exam Result"}
+								{grading.needsReviewCount > 0 ? "Needs Review" : "Graded Exam Result"}
 							</p>
-							{committed && grading.needsReviewCount > 0 && (
-								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-2 py-0.5 text-[11px] font-medium text-[#f59e0b]">
-									{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} still needs review
+							{committed ? (
+								<span className="rounded-full border border-[#22c55e]/35 bg-[#22c55e]/10 px-2 py-0.5 text-[11px] font-medium text-[#22c55e]">
+									Saved to Learning Profile
+								</span>
+							) : (
+								<span className="rounded-full border border-border/70 bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
+									Not yet saved to Learning Profile
 								</span>
 							)}
 						</div>
@@ -373,33 +438,22 @@ export function ExamResultsView({
 				</div>
 			</section>
 
-			{/* Actionable Flagged-Task Callout Right Below Overall Score (surfaces review priority BEFORE full-credit Task 1!) */}
+			{/* Flagged-Task Context Banner Right Below Overall Score (reason only — jump strip above & Review CTA in footer handle navigation without duplication!) */}
 			{firstFlagged && !committed && (
 				<section
 					data-testid="results-priority-check-callout"
-					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-xs"
+					className="rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-xs space-y-0.5"
 				>
-					<div className="min-w-0 flex-1 space-y-0.5">
-						<p className="font-semibold text-foreground flex items-center gap-1.5">
-							<AlertCircleIcon className="size-4 shrink-0 text-[#f59e0b]" />
-							<span>
-								Check Task {firstFlagged.task.number} first: {firstFlagged.task.title}
-							</span>
-						</p>
-						<p className="text-foreground/85 leading-relaxed">
-							{firstFlagged.result.uncertaintyReason ??
-								"Part of your answer or scan was unclear — review and clarify before saving to your Learning Profile."}
-						</p>
-					</div>
-					<Button
-						type="button"
-						size="xs"
-						variant="outline"
-						onClick={() => reviewFlaggedTask(firstFlagged.task.id)}
-						className="min-h-10 lg:min-h-8 shrink-0 border-foreground/40 bg-background/80 text-foreground hover:bg-accent"
-					>
-						Jump to Task {firstFlagged.task.number} ↓
-					</Button>
+					<p className="font-semibold text-foreground flex items-center gap-1.5">
+						<AlertCircleIcon className="size-4 shrink-0 text-[#f59e0b]" />
+						<span>
+							Check Task {firstFlagged.task.number} first: {firstFlagged.task.title}
+						</span>
+					</p>
+					<p className="text-foreground/85 leading-relaxed">
+						{firstFlagged.result.uncertaintyReason ??
+							"Part of your answer or scan was unclear — review and clarify before saving to your Learning Profile."}
+					</p>
 				</section>
 			)}
 
@@ -435,7 +489,13 @@ export function ExamResultsView({
 												</span>
 											)}
 										</div>
-										<h3 className="text-base font-semibold text-foreground">{task.title}</h3>
+										<h3
+											id={`result-task-heading-${task.id}`}
+											tabIndex={-1}
+											className="text-base font-semibold text-foreground focus:outline-none"
+										>
+											{task.title}
+										</h3>
 									</div>
 									<div className="flex items-center gap-2 shrink-0">
 										<span className="rounded-full border border-border bg-background px-3 py-0.5 font-mono text-sm font-semibold tabular-nums">
@@ -616,6 +676,11 @@ export function ExamResultsView({
 
 									{isOverriding && (
 										<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
+											{overrideError && (
+												<p role="alert" className="text-xs font-medium text-destructive">
+													{overrideError}
+												</p>
+											)}
 											<div className="flex flex-wrap items-center gap-2.5">
 												<label className="flex items-center gap-2">
 													<span className="font-medium text-foreground">Points (0–{task.maxPoints}):</span>
@@ -625,7 +690,10 @@ export function ExamResultsView({
 														min={0}
 														max={task.maxPoints}
 														value={overridePoints}
-														onChange={(e) => setOverridePoints(e.target.value)}
+														onChange={(e) => {
+															setOverridePoints(e.target.value);
+															setOverrideError(null);
+														}}
 														className="w-20 rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
 													/>
 												</label>
@@ -642,16 +710,19 @@ export function ExamResultsView({
 													type="button"
 													size="sm"
 													disabled={busy !== null}
-													onClick={() => void submitOverride(task.id)}
+													onClick={() => void submitOverride(task.id, task.maxPoints)}
 													className="min-h-9 lg:min-h-8"
 												>
-													Save Points
+													{busy === `override:${task.id}` ? "Saving…" : "Save Points"}
 												</Button>
 												<Button
 													type="button"
 													size="sm"
 													variant="outline"
-													onClick={() => setOverrideTaskId(null)}
+													onClick={() => {
+														setOverrideTaskId(null);
+														setOverrideError(null);
+													}}
 													className="min-h-9 lg:min-h-8"
 												>
 													Cancel
@@ -731,8 +802,9 @@ export function ExamResultsView({
 							className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
 						>
 							<p className="text-foreground">
-								{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} still{" "}
-								{grading.needsReviewCount === 1 ? "has" : "have"} a grader question. Save provisional result anyway?
+								Saves your {resolvedTasksCount} resolved task{resolvedTasksCount === 1 ? "" : "s"} to Learning Profile now.{" "}
+								{grading.needsReviewCount} flagged task{grading.needsReviewCount === 1 ? "" : "s"} will stay pending until you clarify or adjust{" "}
+								{grading.needsReviewCount === 1 ? "it" : "them"}.
 							</p>
 							<div className="flex items-center gap-2">
 								<Button
@@ -741,7 +813,7 @@ export function ExamResultsView({
 									disabled={busy !== null}
 									onClick={() => void commitToMemory()}
 								>
-									{busy === "commit" ? "Saving…" : "Yes, Save Anyway"}
+									{busy === "commit" ? "Saving…" : "Save Resolved Tasks"}
 								</Button>
 								<Button
 									type="button"
@@ -768,7 +840,7 @@ export function ExamResultsView({
 								{committed
 									? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
 									: firstFlagged
-										? `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile (Task ${firstFlagged.task.number}'s score is still provisional — clarify or adjust first if needed).`
+										? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
 										: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 							</p>
 						</div>
@@ -803,8 +875,8 @@ export function ExamResultsView({
 										onClick={() => setConfirmCommitWithFlagged(true)}
 										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 									>
-										<span className="max-sm:hidden">Save Provisional Results to Learning Profile</span>
-										<span className="sm:hidden">Save Provisional Results</span>
+										<span className="max-sm:hidden">Save Resolved Tasks to Profile</span>
+										<span className="sm:hidden">Save Resolved Tasks</span>
 									</Button>
 									<Button
 										type="button"

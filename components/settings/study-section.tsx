@@ -79,13 +79,22 @@ function detectPreset(resolved: Required<LearnerMemorySettings>): ReviewPresetId
 export function StudySection({
 	learner,
 	onLearnerChange,
+	onLearnerPatch,
 }: {
 	learner: LearnerMemorySettings | undefined;
 	onLearnerChange: (next: LearnerMemorySettings) => boolean | Promise<boolean>;
+	onLearnerPatch?: (patch: Partial<LearnerMemorySettings>) => boolean | Promise<boolean>;
 }) {
 	const resolved = resolveSettings(learner === undefined ? null : { version: 1, learner }).learner;
 	const activePreset = detectPreset(resolved);
 	const [customOpen, setCustomOpen] = useState(activePreset === "custom");
+	const [intervalError, setIntervalError] = useState<string | null>(null);
+	const [intervalSaved, setIntervalSaved] = useState<string | null>(null);
+
+	const commitPatch = async (patch: Partial<LearnerMemorySettings>): Promise<boolean> => {
+		if (onLearnerPatch) return onLearnerPatch(patch);
+		return onLearnerChange({ ...learner, ...patch });
+	};
 
 	return (
 		<div className="space-y-6 font-sans" data-testid="study-settings-section">
@@ -103,7 +112,11 @@ export function StudySection({
 								type="button"
 								data-testid={`review-preset-${preset.id}`}
 								aria-pressed={selected}
-								onClick={() => void onLearnerChange({ ...learner, ...preset.values })}
+								onClick={() => {
+									setIntervalError(null);
+									setIntervalSaved(null);
+									void commitPatch({ ...preset.values });
+								}}
 								className={cn(
 									"flex flex-col justify-between gap-2 rounded-xl px-3.5 py-2.5 md:p-3.5 text-left transition-all min-h-11",
 									selected
@@ -125,24 +138,15 @@ export function StudySection({
 											<span className="rounded-full bg-background/80 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
 												{preset.badge}
 											</span>
-										) : (
-											<span className="md:hidden text-[11px] text-muted-foreground">
-												{preset.values.consolidationMinGapHours}h · {preset.values.consolidatedRefreshDays}d
-											</span>
-										)}
+										) : null}
 									</div>
 									<p className="text-xs text-muted-foreground leading-snug">{preset.summary}</p>
 								</div>
-								<div
-									className={cn(
-										"border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5",
-										!selected && "hidden md:block",
-									)}
-								>
-									<p>First re-check after {preset.values.consolidationMinGapHours}h</p>
+								<div className="border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5">
+									<p>First check: {preset.values.consolidationMinGapHours}h</p>
 									<p className="text-muted-foreground">
-										Refresh every {preset.values.consolidatedRefreshDays}d · {preset.values.examSprintRefreshDays}d within{" "}
-										{resolved.examSprintDays}d of exam
+										Normal review: {preset.values.consolidatedRefreshDays}d · Pre-exam:{" "}
+										{preset.values.examSprintRefreshDays}d (within {resolved.examSprintDays}d)
 									</p>
 								</div>
 							</button>
@@ -152,7 +156,7 @@ export function StudySection({
 
 				<p className="text-xs text-muted-foreground">
 					{activePreset === "custom"
-						? `Custom intervals active (${resolved.consolidationMinGapHours}h re-check · ${resolved.consolidatedRefreshDays}d normal · ${resolved.examSprintRefreshDays}d near exam). `
+						? `Custom intervals active (${resolved.consolidationMinGapHours}h first check · ${resolved.consolidatedRefreshDays}d normal · ${resolved.examSprintRefreshDays}d near exam). `
 						: ""}
 					Changing review speed updates upcoming reviews without resetting your learning progress.
 				</p>
@@ -170,9 +174,19 @@ export function StudySection({
 					</button>
 					{customOpen && (
 						<div className="border-t border-border/50 px-3.5 py-3 space-y-3">
+							{intervalError && (
+								<p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+									{intervalError}
+								</p>
+							)}
+							{intervalSaved && !intervalError && (
+								<p role="status" className="rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-muted-foreground">
+									{intervalSaved}
+								</p>
+							)}
 							<SettingsRow
 								label="Wait between unassisted checks (hours)"
-								hint="Minimum gap before a second unassisted check upgrades a topic to Confident."
+								hint="Minimum gap before a second unassisted check upgrades a topic to Confident (allowed: 1–168 hours)."
 								testid="learner-row-gap-hours"
 							>
 								<CommitInput
@@ -184,17 +198,29 @@ export function StudySection({
 									placeholder={String(resolved.consolidationMinGapHours)}
 									ariaLabel="Minimum hours between independent checks"
 									testid="input-learner-gap-hours"
-									onCommit={(v) => {
-										if (v === "") return onLearnerChange({ ...learner, consolidationMinGapHours: undefined });
+									onCommit={async (v) => {
+										if (v === "") {
+											setIntervalError(null);
+											const ok = await commitPatch({ consolidationMinGapHours: undefined });
+											if (ok) setIntervalSaved("First-check wait reset to default.");
+											return ok;
+										}
 										const n = Number(v);
-										if (!Number.isFinite(n) || n < 1 || n > 168) return false;
-										return onLearnerChange({ ...learner, consolidationMinGapHours: Math.round(n) });
+										if (!Number.isFinite(n) || n < 1 || n > 168) {
+											setIntervalError("Not saved: enter a whole number between 1 and 168 hours.");
+											setIntervalSaved(null);
+											return false;
+										}
+										setIntervalError(null);
+										const ok = await commitPatch({ consolidationMinGapHours: Math.round(n) });
+										if (ok) setIntervalSaved(`Saved: first re-check after ${Math.round(n)} hours.`);
+										return ok;
 									}}
 								/>
 							</SettingsRow>
 							<SettingsRow
 								label="Normal review interval (days)"
-								hint="How often confident topics reappear when no exam is close."
+								hint="How often confident topics reappear when no exam is close (allowed: 1–90 days)."
 								testid="learner-row-refresh-normal"
 							>
 								<CommitInput
@@ -206,17 +232,29 @@ export function StudySection({
 									placeholder={String(resolved.consolidatedRefreshDays)}
 									ariaLabel="Standard review interval in days"
 									testid="input-learner-refresh-normal"
-									onCommit={(v) => {
-										if (v === "") return onLearnerChange({ ...learner, consolidatedRefreshDays: undefined });
+									onCommit={async (v) => {
+										if (v === "") {
+											setIntervalError(null);
+											const ok = await commitPatch({ consolidatedRefreshDays: undefined });
+											if (ok) setIntervalSaved("Normal review interval reset to default.");
+											return ok;
+										}
 										const n = Number(v);
-										if (!Number.isFinite(n) || n < 1 || n > 90) return false;
-										return onLearnerChange({ ...learner, consolidatedRefreshDays: Math.round(n) });
+										if (!Number.isFinite(n) || n < 1 || n > 90) {
+											setIntervalError("Not saved: enter a whole number between 1 and 90 days.");
+											setIntervalSaved(null);
+											return false;
+										}
+										setIntervalError(null);
+										const ok = await commitPatch({ consolidatedRefreshDays: Math.round(n) });
+										if (ok) setIntervalSaved(`Saved: normal review every ${Math.round(n)} days.`);
+										return ok;
 									}}
 								/>
 							</SettingsRow>
 							<SettingsRow
 								label="Pre-exam sprint interval (days)"
-								hint="Tighter refresh rhythm right before an upcoming exam date."
+								hint="Tighter refresh rhythm right before an upcoming exam date (allowed: 1–30 days)."
 								testid="learner-row-refresh-sprint"
 							>
 								<CommitInput
@@ -228,11 +266,23 @@ export function StudySection({
 									placeholder={String(resolved.examSprintRefreshDays)}
 									ariaLabel="Pre-exam review interval in days"
 									testid="input-learner-refresh-sprint"
-									onCommit={(v) => {
-										if (v === "") return onLearnerChange({ ...learner, examSprintRefreshDays: undefined });
+									onCommit={async (v) => {
+										if (v === "") {
+											setIntervalError(null);
+											const ok = await commitPatch({ examSprintRefreshDays: undefined });
+											if (ok) setIntervalSaved("Pre-exam interval reset to default.");
+											return ok;
+										}
 										const n = Number(v);
-										if (!Number.isFinite(n) || n < 1 || n > 30) return false;
-										return onLearnerChange({ ...learner, examSprintRefreshDays: Math.round(n) });
+										if (!Number.isFinite(n) || n < 1 || n > 30) {
+											setIntervalError("Not saved: enter a whole number between 1 and 30 days.");
+											setIntervalSaved(null);
+											return false;
+										}
+										setIntervalError(null);
+										const ok = await commitPatch({ examSprintRefreshDays: Math.round(n) });
+										if (ok) setIntervalSaved(`Saved: pre-exam review every ${Math.round(n)} days.`);
+										return ok;
 									}}
 								/>
 							</SettingsRow>
@@ -256,7 +306,7 @@ export function StudySection({
 							{ value: "lined", label: "Lined" },
 							{ value: "blank", label: "Blank" },
 						]}
-						onChange={(defaultPaperStyle) => void onLearnerChange({ ...learner, defaultPaperStyle })}
+						onChange={(defaultPaperStyle) => void commitPatch({ defaultPaperStyle })}
 					/>
 				</SettingsRow>
 
@@ -274,9 +324,7 @@ export function StudySection({
 							{ value: "hidden", label: "Hide timer" },
 							{ value: "untimed", label: "Untimed" },
 						]}
-						onChange={(defaultExamTimerVisibility) =>
-							void onLearnerChange({ ...learner, defaultExamTimerVisibility })
-						}
+						onChange={(defaultExamTimerVisibility) => void commitPatch({ defaultExamTimerVisibility })}
 					/>
 				</SettingsRow>
 			</SettingsGroup>

@@ -216,12 +216,30 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		[subjectCompetencies],
 	);
 
+	const firstDue = dueCompetencies[0] ?? null;
+	const showTopDueHero = Boolean(firstDue && tab === "topics" && statusFilter === "all");
+
 	const groupedCompetencies = useMemo(() => {
 		const groups: Array<{ key: string; title: string; items: typeof filteredCompetencies }> = [];
-		const dueItems = statusFilter === "all" ? filteredCompetencies.filter((c) => c.state.dueState !== "none") : [];
-		const dueIds = new Set(dueItems.map((c) => c.id));
+		const dueItems =
+			statusFilter === "all"
+				? filteredCompetencies.filter(
+						(c) => c.state.dueState !== "none" && (!showTopDueHero || c.id !== firstDue?.id),
+					)
+				: [];
+		const dueIds = new Set(
+			statusFilter === "all"
+				? filteredCompetencies.filter((c) => c.state.dueState !== "none").map((c) => c.id)
+				: [],
+		);
 		if (dueItems.length > 0) {
-			groups.push({ key: "__due__", title: `Due for Review (${dueItems.length})`, items: dueItems });
+			groups.push({
+				key: "__due__",
+				title: showTopDueHero
+					? `More Due for Review (${dueItems.length})`
+					: `Due for Review (${dueItems.length})`,
+				items: dueItems,
+			});
 		}
 		const map = new Map<string, typeof filteredCompetencies>();
 		for (const c of filteredCompetencies) {
@@ -234,7 +252,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			groups.push({ key: subject, title: subject, items });
 		}
 		return groups;
-	}, [filteredCompetencies, statusFilter]);
+	}, [filteredCompetencies, statusFilter, showTopDueHero, firstDue?.id]);
 
 	const filteredWatchpoints = useMemo(
 		() =>
@@ -281,6 +299,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		};
 	}, [subjectCompetencies, snapshot.watchpoints, subjectFilter, dueCompetencies.length]);
 
+	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
+	const [busyMutationId, setBusyMutationId] = useState<string | null>(null);
+
 	async function launchTargetedPractice(opts: {
 		key: string;
 		title: string;
@@ -293,6 +314,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	}) {
 		setLaunchingId(opts.key);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch("/api/chats", {
 				method: "POST",
@@ -310,12 +332,16 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				}),
 			});
 			if (!res.ok) {
-				setBanner("Could not start a practice session. Check your AI provider setup in Settings.");
+				setBanner("Could not start a practice session. Check your AI provider setup in Settings or retry.");
+				setBannerRetry(() => () => void launchTargetedPractice(opts));
 				return;
 			}
 			const created = (await res.json()) as { id: string };
 			stashOpeningPrompt(created.id, opts.openingPrompt);
 			router.push(`/chat/${created.id}`);
+		} catch {
+			setBanner("Could not reach the server to start practice. Please try again.");
+			setBannerRetry(() => () => void launchTargetedPractice(opts));
 		} finally {
 			setLaunchingId(null);
 		}
@@ -325,6 +351,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		setCuratorBusy(true);
 		setMenuOpen(false);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch("/api/learner/curator/run", {
 				method: "POST",
@@ -334,10 +361,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			const data = (await res.json().catch(() => ({}))) as { summary?: string; error?: string };
 			if (!res.ok) {
 				setBanner(data.error ?? "Connect an AI provider in Settings to generate updated study notes.");
+				setBannerRetry(() => () => void runCurator());
 			} else {
 				setBanner(data.summary ?? "Study notes updated.");
 				await refresh();
 			}
+		} catch {
+			setBanner("Network error while updating study notes. Please try again.");
+			setBannerRetry(() => () => void runCurator());
 		} finally {
 			setCuratorBusy(false);
 		}
@@ -346,6 +377,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	async function submitEvidenceAdjustment(entryId: string) {
 		setAdjustBusy(true);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
 				method: "POST",
@@ -367,52 +399,104 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			});
 			const data = (await res.json().catch(() => ({}))) as { error?: string };
 			if (!res.ok) {
-				setBanner(data.error ?? "Could not update this item.");
+				setBanner(data.error ?? "Could not update this item. Your note is still here.");
+				setBannerRetry(() => () => void submitEvidenceAdjustment(entryId));
 				return;
 			}
 			setEditingEvidenceId(null);
 			setAdjustNote("");
+			setBanner("Learning history updated.");
 			await refresh();
+		} catch {
+			setBanner("Network error while saving this adjustment. Your note is still here.");
+			setBannerRetry(() => () => void submitEvidenceAdjustment(entryId));
 		} finally {
 			setAdjustBusy(false);
 		}
 	}
 
 	async function updateWatchpoint(id: string, status: "active" | "resolved" | "dismissed") {
-		const res = await fetch("/api/learner/memory", {
-			method: "PATCH",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ kind: "watchpoint", id, status }),
-		});
-		if (res.ok) await refresh();
+		setBusyMutationId(id);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch("/api/learner/memory", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ kind: "watchpoint", id, status }),
+			});
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(data.error ?? "Could not update weak spot status. Please try again.");
+				setBannerRetry(() => () => void updateWatchpoint(id, status));
+				return;
+			}
+			setBanner(status === "resolved" ? "Weak spot marked resolved." : "Weak spot reopened.");
+			await refresh();
+		} catch {
+			setBanner("Network error updating weak spot. Please try again.");
+			setBannerRetry(() => () => void updateWatchpoint(id, status));
+		} finally {
+			setBusyMutationId(null);
+		}
 	}
 
 	async function updateStudyNote(id: string, action: "confirm" | "archive") {
-		const res = await fetch("/api/learner/memory", {
-			method: "PATCH",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ kind: "observation", id, [action]: true }),
-		});
-		if (res.ok) await refresh();
+		setBusyMutationId(id);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch("/api/learner/memory", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ kind: "observation", id, [action]: true }),
+			});
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(data.error ?? "Could not update study note. Please try again.");
+				setBannerRetry(() => () => void updateStudyNote(id, action));
+				return;
+			}
+			setBanner(action === "confirm" ? "Study note confirmed." : "Study note dismissed.");
+			await refresh();
+		} catch {
+			setBanner("Network error updating study note. Please try again.");
+			setBannerRetry(() => () => void updateStudyNote(id, action));
+		} finally {
+			setBusyMutationId(null);
+		}
 	}
 
 	async function confirmMerge(sourceId: string) {
 		if (!mergeTargetId || mergeTargetId === sourceId) return;
-		const res = await fetch("/api/learner/competencies/merge", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ sourceIds: [sourceId], targetId: mergeTargetId }),
-		});
-		if (res.ok) {
+		setBusyMutationId(sourceId);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch("/api/learner/competencies/merge", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ sourceIds: [sourceId], targetId: mergeTargetId }),
+			});
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(data.error ?? "Could not merge these topics. Please try again.");
+				setBannerRetry(() => () => void confirmMerge(sourceId));
+				return;
+			}
 			setMergeSourceId(null);
 			setMergeTargetId("");
 			setBanner("Topics merged cleanly.");
 			await refresh();
+		} catch {
+			setBanner("Network error merging topics. Please try again.");
+			setBannerRetry(() => () => void confirmMerge(sourceId));
+		} finally {
+			setBusyMutationId(null);
 		}
 	}
 
 	const isEmpty = snapshot.competencies.length === 0 && snapshot.evidence.length === 0;
-	const firstDue = dueCompetencies[0] ?? null;
 
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
@@ -468,17 +552,30 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				<div className="mx-auto max-w-5xl space-y-5">
 					{banner && (
 						<div
-							role="status"
-							className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground"
+							role={bannerRetry ? "alert" : "status"}
+							className={cn(
+								"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5 text-sm",
+								bannerRetry ? "border-destructive/40 text-destructive" : "border-border text-foreground",
+							)}
 						>
 							<span>{banner}</span>
-							<button
-								type="button"
-								onClick={() => setBanner(null)}
-								className="text-xs text-muted-foreground hover:text-foreground"
-							>
-								Dismiss
-							</button>
+							<div className="flex items-center gap-2">
+								{bannerRetry && (
+									<Button type="button" size="xs" variant="outline" onClick={bannerRetry}>
+										Retry
+									</Button>
+								)}
+								<button
+									type="button"
+									onClick={() => {
+										setBanner(null);
+										setBannerRetry(null);
+									}}
+									className="text-xs text-muted-foreground hover:text-foreground"
+								>
+									Dismiss
+								</button>
+							</div>
 						</div>
 					)}
 
@@ -581,13 +678,30 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											{ id: "history", label: "History" },
 											{ id: "notes", label: `Study Notes (${visibleObservations.length})` },
 										] as const
-									).map((t) => (
+									).map((t, idx, allTabs) => (
 										<button
 											key={t.id}
+											id={`memory-tab-${t.id}`}
 											type="button"
 											role="tab"
 											aria-selected={tab === t.id}
+											aria-controls={`memory-panel-${t.id}`}
+											tabIndex={tab === t.id ? 0 : -1}
 											onClick={() => setTab(t.id)}
+											onKeyDown={(e) => {
+												let nextIdx: number | null = null;
+												if (e.key === "ArrowRight") nextIdx = (idx + 1) % allTabs.length;
+												else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + allTabs.length) % allTabs.length;
+												else if (e.key === "Home") nextIdx = 0;
+												else if (e.key === "End") nextIdx = allTabs.length - 1;
+												if (nextIdx === null) return;
+												e.preventDefault();
+												const nextTab = allTabs[nextIdx]!;
+												setTab(nextTab.id);
+												requestAnimationFrame(() =>
+													document.getElementById(`memory-tab-${nextTab.id}`)?.focus(),
+												);
+											}}
 											className={cn(
 												"min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3.5 py-2 text-sm font-medium transition-colors",
 												tab === t.id
@@ -706,7 +820,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													type="button"
 													onClick={() => setSubjectFilter("all")}
 													className={cn(
-														"rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+														"rounded-full border px-3 py-1 text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-10",
 														subjectFilter === "all"
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/70 text-muted-foreground hover:text-foreground",
@@ -720,7 +834,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														type="button"
 														onClick={() => setSubjectFilter(subject)}
 														className={cn(
-															"rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+															"rounded-full border px-3 py-1 text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-10",
 															subjectFilter === subject
 																? "border-foreground/50 bg-accent text-foreground"
 																: "border-border/70 text-muted-foreground hover:text-foreground",
@@ -737,7 +851,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 							{/* TAB 1: TOPICS & PROGRESS */}
 							{tab === "topics" && (
-								<div className="space-y-5">
+								<div id="memory-panel-topics" role="tabpanel" aria-labelledby="memory-tab-topics" className="space-y-5">
 									{groupedCompetencies.length === 0 ? (
 										<p className="rounded-xl border border-border/60 bg-card/80 p-5 text-center text-sm text-muted-foreground">
 											No topics match this filter yet.
@@ -927,7 +1041,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 							{/* TAB 2: WEAK SPOTS (Watchpoints) */}
 							{tab === "improve" && (
-								<div className="space-y-4">
+								<div id="memory-panel-improve" role="tabpanel" aria-labelledby="memory-tab-improve" className="space-y-4">
 									<div className="flex flex-wrap items-center justify-between gap-2">
 										<p className="text-sm text-muted-foreground">
 											Recurring slip-ups worth a short focused practice round.
@@ -992,10 +1106,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		type="button"
 																		size="sm"
 																		variant="outline"
+																		disabled={busyMutationId === wp.id}
 																		onClick={() => void updateWatchpoint(wp.id, "resolved")}
 																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 																	>
-																		Mark Resolved
+																		{busyMutationId === wp.id ? "Saving…" : "Mark Resolved"}
 																	</Button>
 																</>
 															) : (
@@ -1003,9 +1118,10 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																	type="button"
 																	size="xs"
 																	variant="outline"
+																	disabled={busyMutationId === wp.id}
 																	onClick={() => void updateWatchpoint(wp.id, "active")}
 																>
-																	Reopen
+																	{busyMutationId === wp.id ? "Saving…" : "Reopen"}
 																</Button>
 															)}
 														</div>
@@ -1029,7 +1145,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 							{/* TAB 3: LEARNING HISTORY (Evidence Ledger) */}
 							{tab === "history" && (
-								<div className="space-y-4">
+								<div id="memory-panel-history" role="tabpanel" aria-labelledby="memory-tab-history" className="space-y-4">
 									<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
 										<span>
 											Every practice check and exam question recorded for your profile. You can ask AI to re-check, adjust, or exclude any item.
@@ -1281,7 +1397,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 							{/* TAB 4: STUDY NOTES */}
 							{tab === "notes" && (
-								<div className="space-y-3">
+								<div id="memory-panel-notes" role="tabpanel" aria-labelledby="memory-tab-notes" className="space-y-3">
 									<p className="text-sm text-muted-foreground">
 										Helpful learning patterns noticed across your sessions. Confirm notes you want your tutor to keep remembering.
 									</p>
@@ -1308,17 +1424,19 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 															<Button
 																type="button"
 																size="xs"
+																disabled={busyMutationId === obs.id}
 																onClick={() => void updateStudyNote(obs.id, "confirm")}
 																className="gap-1"
 															>
 																<CheckCircle2Icon className="size-3.5" />
-																<span>Keep</span>
+																<span>{busyMutationId === obs.id ? "Saving…" : "Keep"}</span>
 															</Button>
 														)}
 														<Button
 															type="button"
 															size="xs"
 															variant="outline"
+															disabled={busyMutationId === obs.id}
 															onClick={() => void updateStudyNote(obs.id, "archive")}
 														>
 															Dismiss

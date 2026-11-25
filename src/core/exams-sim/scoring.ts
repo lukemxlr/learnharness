@@ -116,6 +116,9 @@ export function buildEvidenceEntriesFromExamSim(
 	for (const task of sim.tasks) {
 		const res = sim.grading.taskResults.find((r) => r.taskId === task.id);
 		if (!res) continue;
+		// Keep flagged / unresolved tasks OUT of mastery evidence & watchpoints until the student
+		// clarifies or manually adjusts them so cropped scans never pollute Learning Profile.
+		if (res.needsReview) continue;
 
 		const pts = effectiveTaskPoints(res);
 		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;

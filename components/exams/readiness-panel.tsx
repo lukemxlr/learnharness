@@ -243,7 +243,11 @@ export function ReadinessPanel({
 						{dimensions.examSimulationProof.completedCount} completed
 						{dimensions.examSimulationProof.latestScoreRatio !== null && (
 							<span className="ml-2 text-sm font-normal text-muted-foreground">
-								(latest: {Math.round(dimensions.examSimulationProof.latestScoreRatio * 100)}%)
+								(latest: {Math.round(dimensions.examSimulationProof.latestScoreRatio * 100)}%
+								{(dimensions.examSimulationProof.latestNeedsReviewCount ?? 0) > 0
+									? " · needs review"
+									: ""}
+								)
 							</span>
 						)}
 					</p>

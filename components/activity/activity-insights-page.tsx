@@ -11,7 +11,7 @@
  *   with explicit Y-axis labels, visible legends, and interactive value tooltips
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	ArrowRightIcon,
@@ -90,7 +90,13 @@ function describeDayTotals(day: ActivityDayBucket): string {
 export function ActivityInsightsPage({ initialInsights }: { initialInsights: ActivityInsightsPayload }) {
 	const [insights, setInsights] = useState<ActivityInsightsPayload>(initialInsights);
 	const [rangeDays, setRangeDays] = useState<number>(initialInsights.rangeDays || 84);
+	const [loadedRangeDays, setLoadedRangeDays] = useState<number>(initialInsights.rangeDays || 84);
 	const [subjectFilter, setSubjectFilter] = useState<string>("");
+	const [loadedSubject, setLoadedSubject] = useState<string>("");
+	const [loadingFilter, setLoadingFilter] = useState(false);
+	const [filterError, setFilterError] = useState<string | null>(null);
+	const fetchSeqRef = useRef(0);
+	const abortRef = useRef<AbortController | null>(null);
 	const [selectedDay, setSelectedDay] = useState<ActivityDayBucket | null>(() => {
 		const active = [...initialInsights.heatmapDays].reverse().find((d) => d.focusedMinutes > 0);
 		return active ?? initialInsights.heatmapDays.at(-1) ?? null;
@@ -100,20 +106,47 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const [rebuilding, setRebuilding] = useState(false);
 
 	const fetchInsights = useCallback(async (days: number, subject: string) => {
-		const params = new URLSearchParams({ days: String(days) });
-		if (subject) params.set("subject", subject);
-		const res = await fetch(`/api/activity/insights?${params.toString()}`, { cache: "no-store" });
-		if (!res.ok) return;
-		const next = (await res.json()) as ActivityInsightsPayload;
-		setInsights(next);
-		setSelectedDay((prev) => {
-			if (prev) {
-				const found = next.heatmapDays.find((d) => d.date === prev.date);
-				if (found) return found;
+		abortRef.current?.abort();
+		const controller = new AbortController();
+		abortRef.current = controller;
+		const seq = ++fetchSeqRef.current;
+		setLoadingFilter(true);
+		setFilterError(null);
+		try {
+			const params = new URLSearchParams({ days: String(days) });
+			if (subject) params.set("subject", subject);
+			const res = await fetch(`/api/activity/insights?${params.toString()}`, {
+				cache: "no-store",
+				signal: controller.signal,
+			});
+			if (seq !== fetchSeqRef.current) return;
+			if (!res.ok) {
+				setFilterError("Could not load activity for that filter. Showing your last loaded view.");
+				return;
 			}
-			return [...next.heatmapDays].reverse().find((d) => d.focusedMinutes > 0) ?? next.heatmapDays.at(-1) ?? null;
-		});
+			const next = (await res.json()) as ActivityInsightsPayload;
+			if (seq !== fetchSeqRef.current) return;
+			setInsights(next);
+			setLoadedRangeDays(days);
+			setLoadedSubject(subject);
+			setSelectedWeekStart(null);
+			setSelectedDay((prev) => {
+				if (prev) {
+					const found = next.heatmapDays.find((d) => d.date === prev.date);
+					if (found) return found;
+				}
+				return [...next.heatmapDays].reverse().find((d) => d.focusedMinutes > 0) ?? next.heatmapDays.at(-1) ?? null;
+			});
+		} catch (err) {
+			if (err instanceof DOMException && err.name === "AbortError") return;
+			if (seq !== fetchSeqRef.current) return;
+			setFilterError("Could not reach the server to update activity. Showing your last loaded view.");
+		} finally {
+			if (seq === fetchSeqRef.current) setLoadingFilter(false);
+		}
 	}, []);
+
+	useEffect(() => () => abortRef.current?.abort(), []);
 
 	useServerEvent("activity-index-changed", () => void fetchInsights(rangeDays, subjectFilter));
 	useServerEvent("learner-memory-changed", () => void fetchInsights(rangeDays, subjectFilter));
@@ -167,13 +200,17 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		() => Math.max(30, ...visibleWeeks.map((w) => w.totalMinutes)),
 		[visibleWeeks],
 	);
+	const latestCalendarWeek = useMemo(
+		() => [...visibleWeeks].reverse().find((w) => w.totalMinutes > 0) ?? visibleWeeks.at(-1) ?? null,
+		[visibleWeeks],
+	);
 	const activeWeek = useMemo(() => {
 		if (selectedWeekStart) {
 			const found = visibleWeeks.find((w) => w.weekStart === selectedWeekStart);
 			if (found) return found;
 		}
-		return [...visibleWeeks].reverse().find((w) => w.totalMinutes > 0) ?? visibleWeeks.at(-1) ?? null;
-	}, [visibleWeeks, selectedWeekStart]);
+		return latestCalendarWeek;
+	}, [visibleWeeks, selectedWeekStart, latestCalendarWeek]);
 
 	const maxWeekdayMinutes = useMemo(
 		() => Math.max(10, ...insights.weekdayMinutes),
@@ -365,10 +402,11 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									: "No recorded study sessions in the last 7 days yet"}
 							</p>
 							<p className="text-xs text-muted-foreground">
-								{activeRangeCaption}: {formatMinutes(insights.summary.totalMinutes)} total ·{" "}
+								{RANGE_OPTIONS.find((r) => r.days === loadedRangeDays)?.caption ?? `Last ${Math.round(loadedRangeDays / 7)} weeks`}
+								{loadedSubject ? ` (${loadedSubject})` : ""}: {formatMinutes(insights.summary.totalMinutes)} total ·{" "}
 								{insights.summary.activeDays} active day{insights.summary.activeDays === 1 ? "" : "s"}
-								{activeWeek && activeWeek.totalMinutes > 0
-									? ` · Latest week: ${formatMinutes(activeWeek.totalMinutes)}`
+								{latestCalendarWeek && latestCalendarWeek.totalMinutes > 0
+									? ` · Latest week: ${formatMinutes(latestCalendarWeek.totalMinutes)}`
 									: ""}
 								{(insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) && (
 									<>
@@ -386,40 +424,79 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 gap-1.5">
 							<Link
 								href={
-									subjectFilter
-										? `/memory?due=1&subject=${encodeURIComponent(subjectFilter)}`
+									loadedSubject
+										? `/memory?due=1&subject=${encodeURIComponent(loadedSubject)}`
 										: "/memory?due=1"
 								}
 							>
 								<span>
-									{subjectFilter ? `Review Due in ${subjectFilter}` : "Review Due Topics"}
+									{loadedSubject ? `Review Due in ${loadedSubject}` : "Review Due Topics"}
 								</span>
 								<ArrowRightIcon className="size-3.5" />
 							</Link>
 						</Button>
 					</section>
 
+					{filterError && (
+						<div
+							role="alert"
+							className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-card px-4 py-2.5 text-xs text-destructive"
+						>
+							<span>{filterError}</span>
+							<div className="flex items-center gap-2">
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									onClick={() => void fetchInsights(rangeDays, subjectFilter)}
+								>
+									Retry
+								</Button>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => {
+										setRangeDays(loadedRangeDays);
+										setSubjectFilter(loadedSubject);
+										setFilterError(null);
+									}}
+								>
+									Reset filter
+								</Button>
+							</div>
+						</div>
+					)}
+
 					{/* Filter Row */}
 					<div className="flex flex-wrap items-center justify-between gap-3">
-						<div className="inline-flex rounded-xl border border-border/70 bg-card p-1">
-							{RANGE_OPTIONS.map((opt) => (
-								<button
-									key={opt.days}
-									type="button"
-									onClick={() => {
-										setRangeDays(opt.days);
-										void fetchInsights(opt.days, subjectFilter);
-									}}
-									className={cn(
-										"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3.5 py-1 text-xs font-medium transition-colors",
-										rangeDays === opt.days
-											? "bg-accent text-foreground"
-											: "text-muted-foreground hover:text-foreground",
-									)}
-								>
-									{opt.label}
-								</button>
-							))}
+						<div className="flex items-center gap-2">
+							<div className="inline-flex rounded-xl border border-border/70 bg-card p-1">
+								{RANGE_OPTIONS.map((opt) => (
+									<button
+										key={opt.days}
+										type="button"
+										aria-pressed={rangeDays === opt.days}
+										onClick={() => {
+											setRangeDays(opt.days);
+											void fetchInsights(opt.days, subjectFilter);
+										}}
+										className={cn(
+											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3.5 py-1 text-xs font-medium transition-colors",
+											rangeDays === opt.days
+												? "bg-accent text-foreground"
+												: "text-muted-foreground hover:text-foreground",
+										)}
+									>
+										{opt.label}
+									</button>
+								))}
+							</div>
+							{loadingFilter && (
+								<span role="status" className="text-xs text-muted-foreground">
+									Updating…
+								</span>
+							)}
 						</div>
 
 						{insights.subjects.length > 0 && (
@@ -510,37 +587,59 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												<span className="text-[11px] font-medium text-muted-foreground">
 													{selectedMonthKey === "recent" ? "Recent study days" : "Study days in month"}
 												</span>
-												{activeMonths.length > 1 && (
-													<div className="flex flex-wrap items-center gap-1">
-														<button
-															type="button"
-															onClick={() => setSelectedMonthKey("recent")}
-															className={cn(
-																"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
-																selectedMonthKey === "recent"
-																	? "bg-accent text-foreground"
-																	: "text-muted-foreground hover:text-foreground",
-															)}
+												<div className="flex flex-wrap items-center gap-1.5">
+													{activeDays.length > 6 && (
+														<select
+															aria-label="Jump to any study day"
+															value={activeDays.some((d) => d.date === selectedDay.date) ? selectedDay.date : ""}
+															onChange={(e) => {
+																const match = activeDays.find((d) => d.date === e.target.value);
+																if (match) setSelectedDay(match);
+															}}
+															className="min-h-9 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground"
 														>
-															Recent
-														</button>
-														{activeMonths.slice(0, 6).map((m) => (
+															<option value="" disabled>
+																Jump to study day…
+															</option>
+															{[...activeDays].reverse().map((d) => (
+																<option key={d.date} value={d.date}>
+																	{formatDateKey(d.date)} ({formatMinutes(d.focusedMinutes)})
+																</option>
+															))}
+														</select>
+													)}
+													{activeMonths.length > 1 && (
+														<div className="flex flex-wrap items-center gap-1">
 															<button
-																key={m.key}
 																type="button"
-																onClick={() => setSelectedMonthKey(m.key)}
+																onClick={() => setSelectedMonthKey("recent")}
 																className={cn(
 																	"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
-																	selectedMonthKey === m.key
+																	selectedMonthKey === "recent"
 																		? "bg-accent text-foreground"
 																		: "text-muted-foreground hover:text-foreground",
 																)}
 															>
-																{m.label.split(" ")[0]}
+																Recent
 															</button>
-														))}
-													</div>
-												)}
+															{activeMonths.slice(0, 6).map((m) => (
+																<button
+																	key={m.key}
+																	type="button"
+																	onClick={() => setSelectedMonthKey(m.key)}
+																	className={cn(
+																		"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+																		selectedMonthKey === m.key
+																			? "bg-accent text-foreground"
+																			: "text-muted-foreground hover:text-foreground",
+																	)}
+																>
+																	{m.label.split(" ")[0]}
+																</button>
+															))}
+														</div>
+													)}
+												</div>
 											</div>
 											<div className="flex flex-wrap gap-1.5">
 												{pickerDays.map((day) => {
@@ -802,7 +901,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										viewBox={`0 0 ${masteryChart.width} ${masteryChart.height}`}
 										className="w-full h-44 rounded-xl border border-border/50 bg-background/60"
 										role="img"
-										aria-label="Topics mastered without help over time"
+										aria-label={`Topics mastered without help from ${masteryChart.firstDate} to ${masteryChart.lastDate}: ${masteryChart.lastPt.consolidatedCount} Confident and ${masteryChart.lastPt.consolidatedCount + masteryChart.lastPt.provisionalCount} including first-time solves`}
 									>
 										{/* Horizontal gridlines + Y-axis labels */}
 										{masteryChart.yTicks.map((tick) => {
@@ -924,6 +1023,31 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											{masteryChart.lastDate}
 										</text>
 									</svg>
+									<details className="rounded-lg border border-border/50 bg-background/40 px-3 py-2 text-xs text-muted-foreground">
+										<summary className="cursor-pointer font-medium text-foreground/85 hover:text-foreground">
+											View mastery timeline table ({masteryChart.pts.length} checkpoints)
+										</summary>
+										<div className="mt-2 max-h-40 overflow-y-auto">
+											<table className="w-full text-left text-[11px]">
+												<thead className="border-b border-border/50 text-muted-foreground">
+													<tr>
+														<th className="py-1 pr-3 font-medium">Date</th>
+														<th className="py-1 pr-3 font-medium">Confident</th>
+														<th className="py-1 font-medium">Including 1st-time solves</th>
+													</tr>
+												</thead>
+												<tbody>
+													{masteryChart.pts.map((pt) => (
+														<tr key={pt.date} className="border-b border-border/30 last:border-0">
+															<td className="py-1 pr-3 text-foreground">{formatDateKey(pt.date)}</td>
+															<td className="py-1 pr-3 font-mono">{pt.consolidatedCount}</td>
+															<td className="py-1 font-mono">{pt.consolidatedCount + pt.provisionalCount}</td>
+														</tr>
+													))}
+												</tbody>
+											</table>
+										</div>
+									</details>
 								</div>
 							) : (
 								<div className="rounded-xl border border-dashed border-border p-6 text-center space-y-2 text-xs text-muted-foreground">

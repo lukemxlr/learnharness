@@ -59,6 +59,8 @@ export function SessionMemoryPanel({
 }) {
 	const [panel, setPanel] = useState<SessionMemoryPanelView | null>(null);
 	const [loading, setLoading] = useState(false);
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [isOverlay, setIsOverlay] = useState(false);
 	const [editingFocus, setEditingFocus] = useState(false);
 	const [subjectDraft, setSubjectDraft] = useState("");
 	const [topicDraft, setTopicDraft] = useState("");
@@ -71,12 +73,32 @@ export function SessionMemoryPanel({
 	const [actionError, setActionError] = useState<{ message: string; retry: () => void } | null>(null);
 	const panelRef = useRef<HTMLElement>(null);
 
-	// Accessible modal drawer behavior on narrow/iPad screens (<1024px): focus panel, trap Tab, Escape to close
 	useEffect(() => {
-		if (!open || typeof window === "undefined") return;
-		const isOverlay = window.innerWidth < 1024;
-		if (!isOverlay) return;
+		if (typeof window === "undefined") return;
+		const mq = window.matchMedia("(max-width: 1023px)");
+		const sync = () => setIsOverlay(mq.matches);
+		sync();
+		mq.addEventListener("change", sync);
+		return () => mq.removeEventListener("change", sync);
+	}, []);
+
+	// Accessible modal drawer behavior ONLY on narrow/iPad screens (<1024px):
+	// mark underlying sibling content inert, focus panel, trap Tab, and close on Escape.
+	useEffect(() => {
+		if (!open || !isOverlay) return;
 		const panelEl = panelRef.current;
+		const parent = panelEl?.parentElement;
+		const inertSiblings: HTMLElement[] = [];
+		if (parent) {
+			for (const child of Array.from(parent.children)) {
+				if (!(child instanceof HTMLElement)) continue;
+				if (child === panelEl || child.getAttribute("aria-hidden") === "true") continue;
+				if (!child.hasAttribute("inert")) {
+					child.setAttribute("inert", "");
+					inertSiblings.push(child);
+				}
+			}
+		}
 		panelEl?.focus({ preventScroll: true });
 		const focusableSelector =
 			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
@@ -106,20 +128,29 @@ export function SessionMemoryPanel({
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [open, onClose]);
+		return () => {
+			for (const el of inertSiblings) el.removeAttribute("inert");
+			window.removeEventListener("keydown", onKeyDown);
+		};
+	}, [open, isOverlay, onClose]);
 
 	const load = useCallback(async () => {
 		setLoading(true);
+		setLoadError(null);
 		try {
 			const res = await fetch(`/api/learner/memory?chatId=${encodeURIComponent(chatId)}`, {
 				cache: "no-store",
 			});
-			if (!res.ok) return;
+			if (!res.ok) {
+				setLoadError("Could not load study progress for this session.");
+				return;
+			}
 			const data = (await res.json()) as SessionMemoryPanelView;
 			setPanel(data);
 			setSubjectDraft(data.subject ?? "");
 			setTopicDraft(data.topic ?? "");
+		} catch {
+			setLoadError("Could not reach the server to load study progress.");
 		} finally {
 			setLoading(false);
 		}
@@ -346,9 +377,9 @@ export function SessionMemoryPanel({
 			/>
 			<aside
 				ref={panelRef}
-				tabIndex={-1}
-				role="dialog"
-				aria-modal="true"
+				tabIndex={isOverlay ? -1 : undefined}
+				role={isOverlay ? "dialog" : undefined}
+				aria-modal={isOverlay ? true : undefined}
 				aria-label="Study Progress in this session"
 				data-testid="session-memory-panel"
 				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(23rem,calc(100vw-1.5rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans focus:outline-none"
@@ -369,6 +400,21 @@ export function SessionMemoryPanel({
 				</div>
 
 				<div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 text-sm">
+					{loadError && (
+						<div
+							role="alert"
+							className="flex items-center justify-between gap-2 rounded-xl border border-[#f43f5e]/45 bg-[#f43f5e]/10 px-3 py-2.5 text-xs text-foreground"
+						>
+							<span>{loadError}</span>
+							<button
+								type="button"
+								onClick={() => void load()}
+								className="min-h-8 shrink-0 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+							>
+								Retry
+							</button>
+						</div>
+					)}
 					{actionError && (
 						<div
 							role="alert"
@@ -404,6 +450,8 @@ export function SessionMemoryPanel({
 									</p>
 								) : loading ? (
 									<p className="text-xs text-muted-foreground">Loading…</p>
+								) : loadError && !panel ? (
+									<p className="text-xs text-muted-foreground">Unable to load topic right now</p>
 								) : (
 									<p className="text-xs text-muted-foreground">Not set yet</p>
 								)}

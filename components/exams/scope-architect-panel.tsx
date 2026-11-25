@@ -11,7 +11,7 @@
  * - Single collapsible manual topic/rules editor (works offline with zero AI required)
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	CheckCircle2Icon,
 	ChevronDownIcon,
@@ -78,6 +78,9 @@ export function ScopeArchitectPanel({
 	const { open: openSettings } = useSettingsDialog();
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const chatEndRef = useRef<HTMLDivElement>(null);
+	const draftHeadingRef = useRef<HTMLHeadingElement>(null);
+
+	const draftStorageKey = `lh:draft-plan:${goal.id}`;
 
 	const [uploading, setUploading] = useState(false);
 	const [dragOver, setDragOver] = useState(false);
@@ -85,27 +88,92 @@ export function ScopeArchitectPanel({
 	const [composerText, setComposerText] = useState("");
 	const [pendingNotes, setPendingNotes] = useState<string[]>([]);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
+	const [saveRetryAction, setSaveRetryAction] = useState<(() => void) | null>(null);
 	const [needsAiSetup, setNeedsAiSetup] = useState(false);
 	const [warnings, setWarnings] = useState<string[]>([]);
 
-	// Editable draft plan (mirrors goal.draftPlan when coach proposes one)
-	const [draft, setDraft] = useState<ScopeCoachDraftPlan | null>(goal.draftPlan ?? null);
-	const [mobilePane, setMobilePane] = useState<"chat" | "draft">("chat");
+	// Editable draft plan (persisted in sessionStorage while dirty so tab changes never discard edits)
+	const [draft, setDraftState] = useState<ScopeCoachDraftPlan | null>(() => {
+		if (typeof window !== "undefined") {
+			try {
+				const cached = window.sessionStorage.getItem(draftStorageKey);
+				if (cached) {
+					const parsed = JSON.parse(cached) as { draft?: ScopeCoachDraftPlan };
+					if (parsed?.draft && Array.isArray(parsed.draft.nodes)) return parsed.draft;
+				}
+			} catch {
+				// ignore malformed sessionStorage
+			}
+		}
+		return goal.draftPlan ?? null;
+	});
+	const [draftDirty, setDraftDirty] = useState<boolean>(() => {
+		if (typeof window !== "undefined") {
+			try {
+				return Boolean(window.sessionStorage.getItem(draftStorageKey));
+			} catch {
+				return false;
+			}
+		}
+		return false;
+	});
+	const [incomingCoachDraft, setIncomingCoachDraft] = useState<ScopeCoachDraftPlan | null>(null);
+	const [mobilePane, setMobilePane] = useState<"chat" | "draft">(() => {
+		if (typeof window !== "undefined") {
+			const params = new URLSearchParams(window.location.search);
+			if (params.get("view") === "draft" && (goal.draftPlan || window.sessionStorage.getItem(draftStorageKey))) {
+				return "draft";
+			}
+		}
+		return "chat";
+	});
 	const [lastRemovedNode, setLastRemovedNode] = useState<{
 		title: string;
 		previousNodes: ScopeCoachDraftPlan["nodes"];
 	} | null>(null);
-	const [closedBookDraft, setClosedBookDraft] = useState<boolean>(() => {
-		const initialAids = goal.draftPlan?.scopeContract.permittedAids ?? [];
-		const fmt = goal.draftPlan?.scopeContract.examFormat ?? "";
+
+	const deriveClosedBook = (plan: ScopeCoachDraftPlan | null): boolean => {
+		const initialAids = plan?.scopeContract.permittedAids ?? [];
+		const fmt = plan?.scopeContract.examFormat ?? "";
 		return (
 			(initialAids.length === 0 && /closed[- ]book/i.test(fmt)) ||
-			(initialAids.length > 0 && initialAids.every((a) => /closed[- ]book/i.test(a)))
+			initialAids.some((a) => /closed[- ]book/i.test(a))
 		);
-	});
+	};
+
+	const [closedBookDraft, setClosedBookDraft] = useState<boolean>(() => deriveClosedBook(draft));
 	const [newDraftTopicTitle, setNewDraftTopicTitle] = useState("");
 	const [newAidInput, setNewAidInput] = useState("");
 	const [newExcludedInput, setNewExcludedInput] = useState("");
+
+	const updateDraft = useCallback(
+		(next: ScopeCoachDraftPlan | null, markDirty = true) => {
+			setDraftState(next);
+			if (typeof window !== "undefined") {
+				try {
+					if (next && markDirty) {
+						window.sessionStorage.setItem(draftStorageKey, JSON.stringify({ draft: next }));
+					} else if (!markDirty) {
+						window.sessionStorage.removeItem(draftStorageKey);
+					}
+				} catch {
+					// ignore storage quota
+				}
+			}
+			setDraftDirty(Boolean(next && markDirty));
+		},
+		[draftStorageKey],
+	);
+
+	// Focus the Draft heading when arriving via ?view=draft (e.g. "Review Draft Plan" on iPad)
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		if (params.get("view") === "draft" && draft) {
+			setMobilePane("draft");
+			requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: true }));
+		}
+	}, [goal.id]);
 
 	// Single collapsible manual editor (works offline / without AI key)
 	const [manualOpen, setManualOpen] = useState(false);
@@ -129,14 +197,15 @@ export function ScopeArchitectPanel({
 
 	useEffect(() => {
 		const nextDraft = goal.draftPlan ?? null;
-		setDraft(nextDraft);
-		setLastRemovedNode(null);
+		// Preserve unsaved manual edits when goal refreshes; offer opt-in replacement if coach proposes a newer draft
+		if (!draftDirty) {
+			setDraftState(nextDraft);
+			setLastRemovedNode(null);
+			setClosedBookDraft(deriveClosedBook(nextDraft));
+		} else if (nextDraft && JSON.stringify(nextDraft) !== JSON.stringify(draft)) {
+			setIncomingCoachDraft(nextDraft);
+		}
 		const draftAids = nextDraft?.scopeContract.permittedAids ?? [];
-		const draftFmt = nextDraft?.scopeContract.examFormat ?? "";
-		setClosedBookDraft(
-			(draftAids.length === 0 && /closed[- ]book/i.test(draftFmt)) ||
-				(draftAids.length > 0 && draftAids.every((a) => /closed[- ]book/i.test(a))),
-		);
 		const topicsSrc =
 			goal.scopeContract.includedTopics.length > 0
 				? goal.scopeContract.includedTopics
@@ -250,33 +319,77 @@ export function ScopeArchitectPanel({
 			setComposerText("");
 			setPendingNotes([]);
 			onUpdated({ goal: data.goal, readiness: data.readiness });
-			if (data.goal.draftPlan) setDraft(data.goal.draftPlan);
+			if (data.goal.draftPlan) {
+				if (draftDirty) {
+					setIncomingCoachDraft(data.goal.draftPlan);
+				} else {
+					updateDraft(data.goal.draftPlan, false);
+					setClosedBookDraft(deriveClosedBook(data.goal.draftPlan));
+				}
+			}
 			if (Array.isArray(data.warnings) && data.warnings.length > 0) setWarnings(data.warnings);
 			requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+		} catch {
+			setStatusMessage("Network error reaching the Study Plan Coach. Your message is still in the box.");
 		} finally {
 			setBusy(null);
 		}
 	}
 
+	function normalizeDraftForClosedBook(plan: ScopeCoachDraftPlan, isClosedBook: boolean): ScopeCoachDraftPlan {
+		const nonClosedAids = plan.scopeContract.permittedAids.filter((a) => !/closed[- ]book/i.test(a));
+		const nextAids = isClosedBook ? ["Closed book", ...nonClosedAids] : nonClosedAids;
+		const cleanedFormat = (plan.scopeContract.examFormat ?? "")
+			.replace(/\bclosed[- ]book\b/gi, "")
+			.replace(/\s{2,}/g, " ")
+			.replace(/^[\s,;·-]+|[\s,;·-]+$/g, "");
+		const nextFormat = isClosedBook
+			? cleanedFormat
+				? `Closed book · ${cleanedFormat}`
+				: "Closed book"
+			: cleanedFormat || undefined;
+		return {
+			...plan,
+			scopeContract: {
+				...plan.scopeContract,
+				permittedAids: nextAids,
+				examFormat: nextFormat,
+			},
+		};
+	}
+
+	function toggleClosedBook(checked: boolean) {
+		setClosedBookDraft(checked);
+		if (!draft) return;
+		updateDraft(normalizeDraftForClosedBook(draft, checked), true);
+	}
+
 	async function saveDraftPlan() {
 		if (!draft || draft.nodes.length === 0) return;
+		const normalizedDraft = normalizeDraftForClosedBook(draft, closedBookDraft);
 		setBusy("apply_draft");
 		setStatusMessage(null);
+		setSaveRetryAction(null);
 		try {
 			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ action: "apply_draft", draft }),
+				body: JSON.stringify({ action: "apply_draft", draft: normalizedDraft }),
 			});
 			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & { error?: string };
 			if (!res.ok) {
-				setStatusMessage(data.error ?? "Could not save study plan.");
+				setStatusMessage(data.error ?? "Could not save study plan. Your edits are still safely preserved.");
+				setSaveRetryAction(() => () => void saveDraftPlan());
 				return;
 			}
+			updateDraft(null, false);
+			setIncomingCoachDraft(null);
 			onUpdated({ goal: data.goal, readiness: data.readiness });
-			setDraft(null);
 			setStatusMessage("Study plan saved! Opening your roadmap…");
 			onPlanSaved?.();
+		} catch {
+			setStatusMessage("Network error while saving your study plan. Your edits are still here.");
+			setSaveRetryAction(() => () => void saveDraftPlan());
 		} finally {
 			setBusy(null);
 		}
@@ -293,13 +406,20 @@ export function ScopeArchitectPanel({
 			.filter(Boolean);
 		setBusy("generate_manual");
 		setStatusMessage(null);
+		setSaveRetryAction(null);
 		try {
 			if (goal.kind === "exam" && examDateDraft !== (goal.examDate ?? "")) {
-				await fetch(`/api/goals/${encodeURIComponent(goal.id)}`, {
+				const dateRes = await fetch(`/api/goals/${encodeURIComponent(goal.id)}`, {
 					method: "PUT",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ examDate: examDateDraft || null }),
 				});
+				if (!dateRes.ok) {
+					const errPayload = (await dateRes.json().catch(() => ({}))) as { error?: string };
+					setStatusMessage(errPayload.error ?? "Could not save exam date. Please check the date and try again.");
+					setSaveRetryAction(() => () => void saveManualPlan());
+					return;
+				}
 			}
 			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
 				method: "POST",
@@ -314,11 +434,16 @@ export function ScopeArchitectPanel({
 			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & { error?: string };
 			if (!res.ok) {
 				setStatusMessage(data.error ?? "Could not save topic list.");
+				setSaveRetryAction(() => () => void saveManualPlan());
 				return;
 			}
+			updateDraft(null, false);
 			onUpdated({ goal: data.goal, readiness: data.readiness });
 			setStatusMessage("Study plan saved from your topic list!");
 			onPlanSaved?.();
+		} catch {
+			setStatusMessage("Network error while saving your topic list. Your edits are still here.");
+			setSaveRetryAction(() => () => void saveManualPlan());
 		} finally {
 			setBusy(null);
 		}
@@ -332,7 +457,7 @@ export function ScopeArchitectPanel({
 			.filter((n) => n.id !== nodeId)
 			.map((n) => ({ ...n, prerequisites: n.prerequisites.filter((p) => p !== nodeId) }));
 		if (removed) setLastRemovedNode({ title: removed.title, previousNodes });
-		setDraft({
+		updateDraft({
 			...draft,
 			nodes: nextNodes,
 			scopeContract: {
@@ -345,7 +470,7 @@ export function ScopeArchitectPanel({
 	function undoRemoveDraftNode() {
 		if (!draft || !lastRemovedNode) return;
 		// Restore complete pre-removal graph including all incoming prerequisite references
-		setDraft({
+		updateDraft({
 			...draft,
 			nodes: lastRemovedNode.previousNodes,
 			scopeContract: {
@@ -358,7 +483,7 @@ export function ScopeArchitectPanel({
 
 	function toggleDraftOptional(nodeId: string, nextOptional?: boolean) {
 		if (!draft) return;
-		setDraft({
+		updateDraft({
 			...draft,
 			nodes: draft.nodes.map((n) =>
 				n.id === nodeId ? { ...n, optional: typeof nextOptional === "boolean" ? nextOptional : !n.optional } : n,
@@ -387,7 +512,7 @@ export function ScopeArchitectPanel({
 				estimatedMinutes: 25,
 			},
 		];
-		setDraft({
+		updateDraft({
 			...draft,
 			modules,
 			nodes: nextNodes,
@@ -406,7 +531,7 @@ export function ScopeArchitectPanel({
 			setNewExcludedInput("");
 			return;
 		}
-		setDraft({
+		updateDraft({
 			...draft,
 			scopeContract: {
 				...draft.scopeContract,
@@ -423,7 +548,7 @@ export function ScopeArchitectPanel({
 			setNewAidInput("");
 			return;
 		}
-		setDraft({
+		updateDraft({
 			...draft,
 			scopeContract: {
 				...draft.scopeContract,
@@ -511,11 +636,19 @@ export function ScopeArchitectPanel({
 			{/* Status / AI Setup Banner */}
 			{statusMessage && (
 				<div
-					role="status"
-					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card px-4 py-3 text-sm text-foreground"
+					role={saveRetryAction ? "alert" : "status"}
+					className={cn(
+						"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm",
+						saveRetryAction ? "border-destructive/40 text-destructive" : "border-border/70 text-foreground",
+					)}
 				>
 					<span>{statusMessage}</span>
 					<div className="flex items-center gap-2">
+						{saveRetryAction && (
+							<Button type="button" size="xs" variant="outline" onClick={saveRetryAction}>
+								Retry
+							</Button>
+						)}
 						{needsAiSetup && (
 							<Button
 								type="button"
@@ -790,9 +923,13 @@ export function ScopeArchitectPanel({
 						<div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
 							<div className="space-y-1.5">
 								<div className="flex items-center justify-between gap-2">
-									<span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-foreground">
+									<h2
+										ref={draftHeadingRef}
+										tabIndex={-1}
+										className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-foreground focus:outline-none"
+									>
 										Draft Study Plan
-									</span>
+									</h2>
 									<span className="text-xs text-muted-foreground">
 										{draft.nodes.length} topics · {draft.modules.length} sections
 									</span>
@@ -801,6 +938,37 @@ export function ScopeArchitectPanel({
 									{draft.scopeContract.summary}
 								</p>
 							</div>
+
+							{/* Opt-in prompt when Coach proposes a newer draft while the student has unsaved manual edits */}
+							{incomingCoachDraft && (
+								<div
+									role="status"
+									className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+								>
+									<span>Your Coach proposed an updated draft ({incomingCoachDraft.nodes.length} topics).</span>
+									<div className="flex items-center gap-1.5">
+										<Button
+											type="button"
+											size="xs"
+											onClick={() => {
+												updateDraft(incomingCoachDraft, false);
+												setClosedBookDraft(deriveClosedBook(incomingCoachDraft));
+												setIncomingCoachDraft(null);
+											}}
+										>
+											Replace my edits
+										</Button>
+										<Button
+											type="button"
+											size="xs"
+											variant="outline"
+											onClick={() => setIncomingCoachDraft(null)}
+										>
+											Keep mine
+										</Button>
+									</div>
+								</div>
+							)}
 
 							{/* Undo Banner after accidental topic removal */}
 							{lastRemovedNode && (
@@ -945,7 +1113,7 @@ export function ScopeArchitectPanel({
 													type="button"
 													aria-label={`Remove excluded topic ${ex}`}
 													onClick={() =>
-														setDraft({
+														updateDraft({
 															...draft,
 															scopeContract: {
 																...draft.scopeContract,
@@ -992,7 +1160,7 @@ export function ScopeArchitectPanel({
 											<input
 												type="checkbox"
 												checked={closedBookDraft}
-												onChange={(e) => setClosedBookDraft(e.target.checked)}
+												onChange={(e) => toggleClosedBook(e.target.checked)}
 												className="size-4 accent-foreground"
 											/>
 											<span>Closed book</span>
@@ -1014,7 +1182,7 @@ export function ScopeArchitectPanel({
 													type="button"
 													aria-label={`Remove aid ${aid}`}
 													onClick={() =>
-														setDraft({
+														updateDraft({
 															...draft,
 															scopeContract: {
 																...draft.scopeContract,
