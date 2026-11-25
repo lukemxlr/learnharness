@@ -260,14 +260,18 @@ export function RoadmapGraph({
 				expanded ? "h-[calc(100dvh-13rem)] min-h-[540px]" : "h-[580px]",
 			)}
 		>
-			<div className="relative min-h-0 flex-1">
-				<div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
-					<div className="inline-flex rounded-lg border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur-xs">
+			{/* Dedicated non-overlapping top toolbar above canvas */}
+			<div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-card/85 px-3.5 py-2">
+				<span className="text-xs text-muted-foreground">
+					{nodes.length} {nodes.length === 1 ? "topic" : "topics"} · Select a topic to inspect
+				</span>
+				<div className="flex items-center gap-1.5">
+					<div className="inline-flex rounded-lg border border-border/70 bg-background/80 p-0.5">
 						<button
 							type="button"
 							onClick={() => setDirection("TB")}
 							className={cn(
-								"min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+								"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
 								direction === "TB" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 							)}
 						>
@@ -277,7 +281,7 @@ export function RoadmapGraph({
 							type="button"
 							onClick={() => setDirection("LR")}
 							className={cn(
-								"min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+								"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
 								direction === "LR" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 							)}
 						>
@@ -288,13 +292,15 @@ export function RoadmapGraph({
 						<button
 							type="button"
 							onClick={onToggleExpand}
-							className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-card/90 px-3 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-xs hover:bg-accent"
+							className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							{expanded ? "Exit Full Width" : "Full Width"}
 						</button>
 					)}
 				</div>
+			</div>
 
+			<div className="relative min-h-0 flex-1">
 				<ReactFlow
 					nodes={flowNodes}
 					edges={flowEdges}

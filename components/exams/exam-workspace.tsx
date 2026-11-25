@@ -665,23 +665,24 @@ export function ExamWorkspace({
 											</div>
 										</div>
 
-										{/* Compact Up Next Strip directly above Visual Map (so recommended action stands out without hunting inside the canvas) */}
-										{roadmapMode === "graph" && nextRecommendedNode && (
-											<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-foreground/20 bg-card/85 px-4 py-2.5">
-												<div className="min-w-0 flex items-center gap-2.5 text-xs">
+										{/* Compact Up Next Strip directly above Visual Map (hidden when that topic is already open in the Inspector so there is only one primary CTA) */}
+										{roadmapMode === "graph" && nextRecommendedNode && selectedNodeId !== nextRecommendedNode.id && (
+											<div className="flex items-center justify-between gap-3 rounded-xl border border-foreground/20 bg-card/85 px-4 py-2.5">
+												<div className="min-w-0 flex-1 flex items-center gap-2.5 text-xs">
 													<span className="shrink-0 rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-semibold text-background">
 														Up next
 													</span>
-													<span className="truncate text-sm font-semibold text-foreground">
+													<span className="shrink-0 text-sm font-semibold text-foreground">
 														{nextRecommendedNode.title}
 													</span>
-													<span className="hidden md:inline text-muted-foreground truncate">
+													<span className="hidden md:inline min-w-0 truncate text-muted-foreground">
 														· {data.readiness.nextRecommendedReason}
 													</span>
 												</div>
 												<Button
 													type="button"
 													size="xs"
+													variant={selectedNodeId ? "outline" : "default"}
 													disabled={launchingNodeId !== null}
 													onClick={() => void launchSession(nextRecommendedNode.id, nextRecommendedMode)}
 													className="min-h-10 lg:min-h-8 shrink-0 gap-1.5 px-3"
