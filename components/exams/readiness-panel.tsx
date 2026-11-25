@@ -63,20 +63,30 @@ export function ReadinessPanel({
 	const plural = (n: number, singular: string, pluralWord: string) =>
 		`${n} ${n === 1 ? singular : pluralWord}`;
 
+	const confidenceBadgeLabel =
+		dimensions.evidenceConfidence.level === "strong"
+			? "Good coverage"
+			: dimensions.evidenceConfidence.level === "moderate"
+				? "Building up"
+				: "Early data";
+
 	return (
 		<div className="space-y-5 font-sans" data-testid="exam-readiness-panel">
-			{/* Clear Top Action Banner */}
+			{/* Unified Top Focus Banner (combines "Up next" + foundation prerequisite context in ONE calm block) */}
 			<section className="rounded-2xl border border-foreground/20 bg-card p-5 space-y-4">
 				<div className="flex flex-wrap items-center justify-between gap-4">
 					<div className="min-w-0 flex-1 space-y-1">
-						<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-							Recommended next focus
-						</p>
+						<span className="inline-block rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-foreground">
+							Up next
+						</span>
 						<h2 className="text-base sm:text-lg font-semibold text-foreground">
 							{nextNode ? nextNode.title : "Keep building steady coverage"}
 						</h2>
 						<p className="text-sm text-muted-foreground leading-relaxed">
-							{readiness.nextRecommendedReason}
+							{readiness.nextRecommendedReason.replace(
+								/solve a fresh check without hints/i,
+								"try a fresh question without hints",
+							)}
 						</p>
 					</div>
 					{onStartRecommended && (
@@ -88,40 +98,36 @@ export function ReadinessPanel({
 							className="min-h-11 shrink-0 gap-1.5 px-4"
 						>
 							<PlayIcon className="size-3.5" />
-							<span>{launching ? "Starting…" : "Start Recommended Focus"}</span>
+							<span>{launching ? "Starting…" : nextNode ? `Study: ${nextNode.title}` : "Start Studying"}</span>
 						</Button>
 					)}
 				</div>
-				<StatusSegmentBar statusCounts={readiness.statusCounts} showLegend />
-			</section>
 
-			{/* Foundation Prerequisite Alerts */}
-			{prerequisiteGaps.length > 0 && (
-				<section className="rounded-2xl border border-border/60 bg-card/85 p-4 space-y-2.5">
-					<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Foundation topics to strengthen first ({prerequisiteGaps.length})
-					</p>
-					<ul className="space-y-2 text-sm text-muted-foreground">
-						{prerequisiteGaps.slice(0, 5).map((gap) => (
-							<li
+				{prerequisiteGaps.length > 0 && (
+					<div className="rounded-xl border border-border/60 bg-background/60 px-3.5 py-2.5 space-y-1.5 text-xs">
+						<p className="font-medium text-foreground">Why start here:</p>
+						{prerequisiteGaps.slice(0, 3).map((gap) => (
+							<div
 								key={`${gap.nodeId}-${gap.blockingPrerequisiteId}`}
-								className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background/60 px-3 py-2"
+								className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground"
 							>
 								<span>{gap.reason}</span>
 								<button
 									type="button"
 									onClick={() => onJumpToNode(gap.blockingPrerequisiteId)}
-									className="shrink-0 text-xs font-semibold text-foreground underline hover:opacity-80"
+									className="shrink-0 font-medium text-foreground underline underline-offset-4 hover:opacity-80"
 								>
-									Open {gap.blockingPrerequisiteTitle}
+									View {gap.blockingPrerequisiteTitle}
 								</button>
-							</li>
+							</div>
 						))}
-					</ul>
-				</section>
-			)}
+					</div>
+				)}
 
-			{/* 4 Clear, Plain-English Readiness Cards (preserving all multi-dimensional honesty) */}
+				<StatusSegmentBar statusCounts={readiness.statusCounts} showLegend />
+			</section>
+
+			{/* 4 Clear, Plain-English Readiness Cards */}
 			<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 				{/* 1. Core Topics Covered */}
 				<div className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3">
@@ -196,12 +202,12 @@ export function ReadinessPanel({
 					<p className="text-2xl font-semibold tabular-nums text-foreground">
 						{dueTotal === 0 && dimensions.activeWatchpoints.count === 0
 							? "All caught up"
-							: `${dueTotal} due · ${dimensions.activeWatchpoints.count} weak spot${dimensions.activeWatchpoints.count === 1 ? "" : "s"}`}
+							: `${dueTotal} to review · ${dimensions.activeWatchpoints.count} weak spot${dimensions.activeWatchpoints.count === 1 ? "" : "s"}`}
 					</p>
 					<p className="text-xs text-muted-foreground">
-						{plural(dimensions.retentionHealth.dueBlindRetests, "knowledge check", "knowledge checks")} ·{" "}
+						{plural(dimensions.retentionHealth.dueBlindRetests, "check without hints", "checks without hints")} ·{" "}
 						{plural(dimensions.retentionHealth.dueRefreshChecks, "quick review", "quick reviews")} ·{" "}
-						{dimensions.retentionHealth.upToDate} fresh
+						{dimensions.retentionHealth.upToDate} up to date
 					</p>
 					{dimensions.activeWatchpoints.criticalTitles.length > 0 && (
 						<div className="space-y-1 pt-1 text-xs">
@@ -215,14 +221,14 @@ export function ReadinessPanel({
 					)}
 				</div>
 
-				{/* 4. Practice Exams & Picture Reliability */}
+				{/* 4. Practice Exams & Mastery Evidence */}
 				<div className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3">
 					<div className="flex items-center justify-between gap-2">
 						<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-							Practice exams &amp; check depth
+							Practice exams &amp; check history
 						</p>
-						<span className="rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-[11px] font-medium capitalize text-foreground">
-							{dimensions.evidenceConfidence.level} picture
+						<span className="rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+							{confidenceBadgeLabel}
 						</span>
 					</div>
 					<p className="text-2xl font-semibold tabular-nums text-foreground">

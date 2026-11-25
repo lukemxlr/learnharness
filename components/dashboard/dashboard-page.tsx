@@ -34,7 +34,7 @@ import { ActivityHeatmapGrid } from "@/components/activity/heatmap-grid";
 import { StatusSegmentBar, StatusSegmentLegend } from "@/components/exams/status-segment-bar";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { formatDaysCountdown, MASTERY_VISUALS } from "@/components/ui/study-format";
+import { formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import type { DashboardSnapshot, RecommendedAction, TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
 
@@ -135,17 +135,20 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Dashboard</h1>
 				<div className="flex-1" aria-hidden="true" />
 				{!snapshot.isColdStart && (
-					<Button
-						asChild
-						size="sm"
-						variant="outline"
-						className="min-h-11 lg:hidden gap-1.5"
-					>
-						<Link href="/chat/new">
-							<PlusIcon className="size-3.5" />
-							<span>New Session</span>
-						</Link>
-					</Button>
+					<div className="flex items-center gap-1.5 lg:hidden">
+						<Button asChild size="sm" variant="outline" className="min-h-11 gap-1.5">
+							<Link href="/chat/new">
+								<PlusIcon className="size-3.5" />
+								<span>New Lesson</span>
+							</Link>
+						</Button>
+						<Button asChild size="sm" variant="ghost" className="min-h-11 gap-1.5 text-muted-foreground">
+							<Link href="/chat/new?mode=practice">
+								<DumbbellIcon className="size-3.5" />
+								<span className="max-sm:hidden">Practice</span>
+							</Link>
+						</Button>
+					</div>
 				)}
 			</TopBar>
 
@@ -284,19 +287,19 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											<div className="min-w-0 flex-1 space-y-1.5">
 												<div className="flex flex-wrap items-center gap-2 text-xs">
 													<span className="rounded-full bg-accent px-2.5 py-0.5 font-medium text-foreground">
-														Recommended for {budget} min
+														Up next · ~{heroRecommendation.estimatedMinutes} min
 													</span>
 													{heroRecommendation.subject && (
-														<span className="text-muted-foreground">{heroRecommendation.subject}</span>
+														<span className="text-foreground/75">{heroRecommendation.subject}</span>
 													)}
-													<span className="font-mono text-muted-foreground">
-														~{heroRecommendation.estimatedMinutes} min
+													<span className="text-muted-foreground">
+														(fits your {budget} min slot)
 													</span>
 												</div>
 												<h3 className="text-base sm:text-lg font-semibold leading-snug text-foreground">
 													{heroRecommendation.title}
 												</h3>
-												<p className="text-sm text-muted-foreground leading-relaxed">
+												<p className="text-sm text-foreground/75 leading-relaxed">
 													{heroRecommendation.reason}
 												</p>
 											</div>
@@ -321,18 +324,18 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													onClick={() => handleSkipAction(heroRecommendation.id)}
 													className="min-h-11 lg:min-h-9 text-xs text-muted-foreground hover:text-foreground"
 												>
-													Skip for now
+													Show another
 												</Button>
 											</div>
 										</div>
 
-										{/* Quiet Secondary Alternatives (up to 2) */}
+										{/* Quiet Secondary Alternatives (up to 2) — stacked 1-col on <lg so iPad Portrait never truncates titles */}
 										{alternativeRecommendations.length > 0 && (
-											<div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+											<div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
 												{alternativeRecommendations.map((action) => (
 													<div
 														key={action.id}
-														className="flex items-center justify-between gap-3 rounded-xl border border-border/50 bg-background/45 px-4 py-3 transition-colors hover:border-border"
+														className="flex items-center justify-between gap-3 rounded-xl border border-border/40 bg-background/45 px-4 py-3 transition-colors hover:border-border/80"
 													>
 														<div className="min-w-0 flex-1 space-y-0.5">
 															<div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -340,30 +343,20 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																<span>·</span>
 																<span className="font-mono">~{action.estimatedMinutes} min</span>
 															</div>
-															<p className="truncate text-sm font-medium text-foreground">
+															<p className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
 																{action.title}
 															</p>
 														</div>
-														<div className="flex shrink-0 items-center gap-1">
-															<Button
-																type="button"
-																size="sm"
-																variant="outline"
-																disabled={launchingId === action.id}
-																onClick={() => void startAction(action)}
-																className="min-h-10 lg:min-h-8 px-3 text-xs"
-															>
-																{launchingId === action.id ? "Starting…" : "Start"}
-															</Button>
-															<button
-																type="button"
-																onClick={() => handleSkipAction(action.id)}
-																aria-label={`Skip ${action.title}`}
-																className="rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-															>
-																Skip
-															</button>
-														</div>
+														<Button
+															type="button"
+															size="sm"
+															variant="outline"
+															disabled={launchingId === action.id}
+															onClick={() => void startAction(action)}
+															className="min-h-10 lg:min-h-8 shrink-0 px-3.5 text-xs"
+														>
+															{launchingId === action.id ? "Starting…" : "Start"}
+														</Button>
 													</div>
 												))}
 											</div>
@@ -371,14 +364,19 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									</div>
 								)}
 
-								{/* Compact "Continue where you left off" bar — great on iPad & Desktop alike without duplicating the full sidebar */}
+								{/* Compact "Continue where you left off" bar with session date */}
 								{latestSession && (
 									<div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3 text-sm">
-										<div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+										<div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
 											<span className="shrink-0 text-xs font-medium uppercase tracking-wide">
 												Continue last session:
 											</span>
 											<span className="truncate font-medium text-foreground">{latestSession.title}</span>
+											{latestSession.updatedAt && (
+												<span className="text-xs text-muted-foreground">
+													· {formatShortDate(latestSession.updatedAt)}
+												</span>
+											)}
 										</div>
 										<Link
 											href={`/chat/${latestSession.id}`}
@@ -551,7 +549,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												}}
 											>
 												<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.watchpoint.color }} />
-												{snapshot.memorySummary.activeWatchpoints} To Improve
+												{snapshot.memorySummary.activeWatchpoints} Needs Practice
 											</span>
 										</div>
 									</Link>

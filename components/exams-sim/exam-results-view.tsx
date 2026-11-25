@@ -57,6 +57,7 @@ export function ExamResultsView({
 	const [overridePoints, setOverridePoints] = useState<string>("");
 	const [overrideNote, setOverrideNote] = useState("");
 	const [expandedFullCredit, setExpandedFullCredit] = useState<Record<string, boolean>>({});
+	const [confirmCommitWithFlagged, setConfirmCommitWithFlagged] = useState(false);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
 
@@ -64,6 +65,7 @@ export function ExamResultsView({
 
 	const pct = Math.round(grading.provisionalRatio * 100);
 	const committed = Boolean(grading.committedToMemoryAt);
+	const isFullyVerified = committed && grading.needsReviewCount === 0;
 
 	const taskSummaries = simulation.tasks
 		.map((task) => {
@@ -82,6 +84,18 @@ export function ExamResultsView({
 		setExpandedFullCredit((prev) => ({ ...prev, [taskId]: true }));
 		requestAnimationFrame(() => {
 			document.getElementById(`result-task-${taskId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+		});
+	}
+
+	function reviewFlaggedTask(taskId: string) {
+		setExpandedFullCredit((prev) => ({ ...prev, [taskId]: true }));
+		setClarifyTaskId(taskId);
+		setOverrideTaskId(null);
+		requestAnimationFrame(() => {
+			document.getElementById(`result-task-${taskId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+			setTimeout(() => {
+				document.getElementById(`clarify-textarea-${taskId}`)?.focus();
+			}, 120);
 		});
 	}
 
@@ -157,7 +171,12 @@ export function ExamResultsView({
 				return;
 			}
 			onUpdated(data.sim);
-			setBanner("Verified exam results saved to your Learning Profile!");
+			setConfirmCommitWithFlagged(false);
+			setBanner(
+				(data.sim.grading?.needsReviewCount ?? 0) > 0
+					? "Exam results saved to your Learning Profile. You can still clarify flagged tasks anytime."
+					: "Verified exam results saved to your Learning Profile!",
+			);
 		} finally {
 			setBusy(null);
 		}
@@ -200,7 +219,9 @@ export function ExamResultsView({
 	}
 
 	return (
-		<div className="space-y-5 pb-24 font-sans" data-testid="exam-results-view">
+		<div className="flex min-h-0 flex-1 flex-col font-sans" data-testid="exam-results-view">
+			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+				<div className="mx-auto max-w-5xl space-y-5">
 			{banner && (
 				<div role="status" className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-foreground">
 					{banner}
@@ -211,10 +232,24 @@ export function ExamResultsView({
 			<section className="rounded-xl border border-border bg-card p-5 space-y-4">
 				<div className="flex flex-wrap items-start justify-between gap-4">
 					<div className="space-y-1">
-						<p className="text-xs font-medium text-muted-foreground">
-							{committed ? "Verified Exam Result" : "Provisional Exam Result"}
-						</p>
-						<div className="flex items-baseline gap-2.5">
+						<div className="flex flex-wrap items-center gap-2">
+							<p className="text-xs font-medium text-muted-foreground">
+								{isFullyVerified
+									? "Verified Exam Result"
+									: committed
+										? "Saved Exam Result"
+										: "Provisional Exam Result"}
+							</p>
+							{committed && grading.needsReviewCount > 0 && (
+								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-2 py-0.5 text-[11px] font-medium text-[#f59e0b]">
+									{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} still needs review
+								</span>
+							)}
+						</div>
+						<div
+							aria-label={`Score: ${grading.totalAwardedPoints} out of ${grading.totalMaxPoints} points, ${pct} percent`}
+							className="flex items-baseline gap-2.5"
+						>
 							<h2 className="font-mono text-3xl font-semibold tabular-nums text-foreground">
 								{grading.totalAwardedPoints} / {grading.totalMaxPoints} pts
 							</h2>
@@ -225,7 +260,7 @@ export function ExamResultsView({
 					{firstFlagged && (
 						<button
 							type="button"
-							onClick={() => jumpToTask(firstFlagged.task.id)}
+							onClick={() => reviewFlaggedTask(firstFlagged.task.id)}
 							className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-[#f59e0b]/20"
 						>
 							<AlertCircleIcon className="size-4 shrink-0 text-[#f59e0b]" />
@@ -415,6 +450,7 @@ export function ExamResultsView({
 													Clarify unclear handwriting or explain your alternative method:
 												</p>
 												<textarea
+													id={`clarify-textarea-${task.id}`}
 													rows={2}
 													value={clarifyNote}
 													onChange={(e) => setClarifyNote(e.target.value)}
@@ -490,10 +526,11 @@ export function ExamResultsView({
 											</div>
 										)}
 
-										{/* Collapsible Step-by-Step Rubric & Model Solution */}
-										<details className="rounded-lg border border-border/50 bg-background/40 p-3 text-xs text-muted-foreground">
-											<summary className="cursor-pointer font-medium text-foreground">
-												Show rubric breakdown &amp; model solution
+										{/* Collapsible Step-by-Step Rubric & Model Solution (unified chevron disclosure!) */}
+										<details className="group rounded-lg border border-border/50 bg-background/40 p-3 text-xs text-muted-foreground">
+											<summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground [&::-webkit-details-marker]:hidden">
+												<span>Show rubric breakdown &amp; model solution</span>
+												<ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
 											</summary>
 											<div className="mt-3 space-y-3">
 												<div className="space-y-2">
@@ -513,12 +550,26 @@ export function ExamResultsView({
 													))}
 												</div>
 
-												<div className="flex flex-wrap gap-3 text-[11px] font-mono">
-													<span>Conceptual: -{result.errorSplit.conceptual}</span>
-													<span>Execution: -{result.errorSplit.execution}</span>
-													<span>Careless: -{result.errorSplit.careless}</span>
-													<span>Omitted: -{result.errorSplit.omitted}</span>
-												</div>
+												{(() => {
+													const nonZeroErrors = (
+														[
+															["Conceptual", result.errorSplit.conceptual],
+															["Execution", result.errorSplit.execution],
+															["Careless", result.errorSplit.careless],
+															["Omitted", result.errorSplit.omitted],
+														] as const
+													).filter(([, v]) => v > 0);
+													if (nonZeroErrors.length === 0) return null;
+													return (
+														<div className="flex flex-wrap gap-3 text-[11px] font-mono">
+															{nonZeroErrors.map(([label, val]) => (
+																<span key={label}>
+																	{label}: -{val}
+																</span>
+															))}
+														</div>
+													);
+												})()}
 
 												{task.modelSolution && (
 													<div className="space-y-1 border-t border-border/50 pt-2.5">
@@ -535,53 +586,116 @@ export function ExamResultsView({
 					);
 				})}
 			</div>
+				</div>
+			</main>
 
-			{/* Sticky Bottom Action Bar: Save to Learning Profile + Practice Missed Topics */}
-			<section className="sticky bottom-3 z-10 rounded-xl border border-border bg-card/95 backdrop-blur-md p-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
-				<div className="space-y-0.5 min-w-0">
-					<h3 className="text-sm font-semibold text-foreground">
-						{committed ? "Saved to your Learning Profile" : "Save Results to Learning Profile"}
-					</h3>
-					<p className="text-xs text-muted-foreground">
-						{committed
-							? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
-							: `Updates ${simulation.tasks.length} topic${simulation.tasks.length === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
-					</p>
-				</div>
-				<div className="flex flex-wrap items-center gap-2">
-					{missedTasks.length > 0 && (
-						<Button
-							type="button"
-							size="sm"
-							variant="outline"
-							disabled={busy !== null}
-							onClick={() => void practiceMissedTopics()}
-							className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+			{/* Non-Overlapping Docked Footer: Review Flagged Task first, then Save to Learning Profile */}
+			<footer className="shrink-0 border-t border-border bg-card px-5 py-3.5 sm:px-6">
+				<div className="mx-auto max-w-5xl space-y-2.5">
+					{confirmCommitWithFlagged && !committed && grading.needsReviewCount > 0 && (
+						<div
+							role="alert"
+							className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
 						>
-							<DumbbellIcon className="size-3.5" />
-							<span>{busy === "practice" ? "Starting…" : "Practice Missed Topics"}</span>
-						</Button>
+							<p className="text-foreground">
+								{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} still{" "}
+								{grading.needsReviewCount === 1 ? "has" : "have"} a grader question. Save provisional result anyway?
+							</p>
+							<div className="flex items-center gap-2">
+								<Button
+									type="button"
+									size="xs"
+									disabled={busy !== null}
+									onClick={() => void commitToMemory()}
+								>
+									{busy === "commit" ? "Saving…" : "Yes, Save Anyway"}
+								</Button>
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									onClick={() => setConfirmCommitWithFlagged(false)}
+								>
+									Cancel
+								</Button>
+							</div>
+						</div>
 					)}
-					{committed ? (
-						<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
-							<Link href="/memory">
-								<CheckCircle2Icon className="size-4 text-[#22c55e]" />
-								<span>View Learning Profile</span>
-							</Link>
-						</Button>
-					) : (
-						<Button
-							type="button"
-							size="sm"
-							disabled={busy !== null}
-							onClick={() => void commitToMemory()}
-							className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
-						>
-							{busy === "commit" ? "Saving…" : "Save Results to Learning Profile"}
-						</Button>
-					)}
+
+					<div className="flex flex-wrap items-center justify-between gap-3">
+						<div className="space-y-0.5 min-w-0">
+							<h3 className="text-sm font-semibold text-foreground">
+								{committed
+									? "Saved to your Learning Profile"
+									: firstFlagged
+										? `Check Task ${firstFlagged.task.number} before saving`
+										: "Ready to update your Learning Profile?"}
+							</h3>
+							<p className="text-xs text-muted-foreground">
+								{committed
+									? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
+									: `Updates ${simulation.tasks.length} topic${simulation.tasks.length === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
+							</p>
+						</div>
+						<div className="flex flex-wrap items-center gap-2">
+							{missedTasks.length > 0 && (
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									disabled={busy !== null}
+									onClick={() => void practiceMissedTopics()}
+									className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+								>
+									<DumbbellIcon className="size-3.5" />
+									<span>{busy === "practice" ? "Starting…" : "Practice Missed Topics"}</span>
+								</Button>
+							)}
+							{committed ? (
+								<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
+									<Link href="/memory">
+										<CheckCircle2Icon className="size-4 text-[#22c55e]" />
+										<span>View Learning Profile</span>
+									</Link>
+								</Button>
+							) : firstFlagged ? (
+								<>
+									<Button
+										type="button"
+										size="sm"
+										variant="outline"
+										disabled={busy !== null}
+										onClick={() => setConfirmCommitWithFlagged(true)}
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+									>
+										Save Anyway
+									</Button>
+									<Button
+										type="button"
+										size="sm"
+										disabled={busy !== null}
+										onClick={() => reviewFlaggedTask(firstFlagged.task.id)}
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+									>
+										<SparklesIcon className="size-3.5" />
+										<span>Review Task {firstFlagged.task.number}</span>
+									</Button>
+								</>
+							) : (
+								<Button
+									type="button"
+									size="sm"
+									disabled={busy !== null}
+									onClick={() => void commitToMemory()}
+									className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+								>
+									{busy === "commit" ? "Saving…" : "Save to Learning Profile"}
+								</Button>
+							)}
+						</div>
+					</div>
 				</div>
-			</section>
+			</footer>
 		</div>
 	);
 }

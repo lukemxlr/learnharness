@@ -28,11 +28,11 @@ export function recommendedActionForTopic(
 	status: MasteryStatus,
 	dueState: DueState,
 ): { mode: TopicLaunchMode; label: string } {
-	if (dueState === "blind_retest_due") return { mode: "blind_retest", label: "Check Knowledge" };
+	if (dueState === "blind_retest_due") return { mode: "blind_retest", label: "Check Without Hints" };
 	if (status === "watchpoint") return { mode: "contrast_drill", label: "Practice Weak Spots" };
 	if (status === "untested") return { mode: "teach", label: "Learn Topic" };
 	if (dueState === "refresh_due") return { mode: "blind_retest", label: "Quick Review" };
-	if (status === "consolidated") return { mode: "practice", label: "Review" };
+	if (status === "consolidated") return { mode: "practice", label: "Refresh Topic" };
 	return { mode: "practice", label: "Practice" };
 }
 
@@ -189,10 +189,10 @@ export function RoadmapStructure({
 												<p className="pl-4.5 text-xs text-muted-foreground">
 													<span>{MASTERY_STATUS_LABELS[status]}</span>
 													{dueState === "blind_retest_due" && (
-														<span className="font-medium text-foreground"> · Knowledge check due</span>
+														<span className="font-medium text-foreground"> · Check due</span>
 													)}
 													{dueState === "refresh_due" && (
-														<span className="font-medium text-foreground"> · Quick review due</span>
+														<span className="font-medium text-foreground"> · Review due</span>
 													)}
 													<span> · ~{node.estimatedMinutes} min</span>
 													{prereqs.length > 0 && <span> · Builds on {prereqs.join(", ")}</span>}

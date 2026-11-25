@@ -45,7 +45,7 @@ import {
 	type Watchpoint,
 } from "@/src/core";
 import { RoadmapGraph, type RoadmapNodeDisplayMeta } from "./roadmap-graph";
-import { RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
+import { recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
@@ -97,6 +97,7 @@ export function ExamWorkspace({
 	const [simTaskCount, setSimTaskCount] = useState<number>(4);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [newTopicTitle, setNewTopicTitle] = useState("");
+	const [newTopicModuleId, setNewTopicModuleId] = useState<string>(initialData.goal.modules[0]?.id ?? "");
 	const [goalMenuOpen, setGoalMenuOpen] = useState(false);
 	const [confirmGoalAction, setConfirmGoalAction] = useState<"archive" | "delete" | null>(null);
 	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
@@ -247,7 +248,10 @@ export function ExamWorkspace({
 	async function quickAddTopic(e: React.FormEvent) {
 		e.preventDefault();
 		if (!newTopicTitle.trim()) return;
-		const moduleId = data.goal.modules[0]?.id ?? "core";
+		const moduleId =
+			(newTopicModuleId && data.goal.modules.some((m) => m.id === newTopicModuleId)
+				? newTopicModuleId
+				: data.goal.modules[0]?.id) ?? "core";
 		const modules =
 			data.goal.modules.length > 0
 				? data.goal.modules
@@ -337,6 +341,13 @@ export function ExamWorkspace({
 		setConfirmDeleteSimId(null);
 	}
 
+	const nextRecommendedMeta = data.readiness.nextRecommendedNodeId
+		? metaByNodeId.get(data.readiness.nextRecommendedNodeId)
+		: undefined;
+	const nextRecommendedMode: TopicLaunchMode = nextRecommendedMeta
+		? recommendedActionForTopic(nextRecommendedMeta.status, nextRecommendedMeta.dueState).mode
+		: "teach";
+
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
@@ -357,12 +368,13 @@ export function ExamWorkspace({
 				)}
 				<div className="flex-1" aria-hidden="true" />
 				<div className="relative flex shrink-0 items-center gap-1.5">
-					{data.goal.nodes.length > 0 && (
+					{data.goal.nodes.length > 0 && tab !== "preparation" && (
 						<Button
 							type="button"
 							size="sm"
+							variant="outline"
 							disabled={launchingNodeId !== null}
-							onClick={() => void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, "teach")}
+							onClick={() => void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, nextRecommendedMode)}
 							className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 						>
 							<PlayIcon className="size-3.5 shrink-0" />
@@ -521,7 +533,7 @@ export function ExamWorkspace({
 												</button>
 											</div>
 
-											<form onSubmit={(e) => void quickAddTopic(e)} className="flex items-center gap-1.5">
+											<form onSubmit={(e) => void quickAddTopic(e)} className="flex flex-wrap items-center gap-1.5">
 												<input
 													type="text"
 													value={newTopicTitle}
@@ -530,6 +542,20 @@ export function ExamWorkspace({
 													aria-label="Add a topic"
 													className="min-h-10 lg:min-h-8 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-foreground"
 												/>
+												{data.goal.modules.length > 1 && (
+													<select
+														value={newTopicModuleId || data.goal.modules[0]?.id || ""}
+														onChange={(e) => setNewTopicModuleId(e.target.value)}
+														aria-label="Section for new topic"
+														className="min-h-10 lg:min-h-8 max-w-[11rem] rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs text-foreground"
+													>
+														{data.goal.modules.map((m) => (
+															<option key={m.id} value={m.id}>
+																{m.title}
+															</option>
+														))}
+													</select>
+												)}
 												<Button type="submit" size="xs" variant="outline" disabled={!newTopicTitle.trim()} className="min-h-10 lg:min-h-8 gap-1">
 													<PlusIcon className="size-3.5" />
 													<span>Add</span>
@@ -577,7 +603,7 @@ export function ExamWorkspace({
 									setTab("plan");
 								}}
 								onStartRecommended={() =>
-									void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, "teach")
+									void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, nextRecommendedMode)
 								}
 								onOpenPracticeExams={() => setTab("practice-exams")}
 							/>
@@ -764,6 +790,7 @@ export function ExamWorkspace({
 						allNodes={data.goal.nodes}
 						modules={data.goal.modules}
 						meta={metaByNodeId.get(selectedNode.id)}
+						isRecommended={data.readiness.nextRecommendedNodeId === selectedNode.id}
 						competencies={competencies}
 						canonicalIdMap={canonicalIdMap}
 						watchpoints={watchpoints}

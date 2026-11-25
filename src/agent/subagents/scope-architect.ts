@@ -433,6 +433,7 @@ export async function coachStudyPlanTurn(params: {
 			"- If the scope is still vague and forceDraft is false, ask 1–2 concise, high-value questions (e.g. which chapters/lectures are on the exam, what is excluded, whether formulas/calculators are allowed, or what feels toughest).",
 			"- Offer 2–3 short suggestedReplies the student can tap quickly (especially helpful on iPad).",
 			"- As soon as the student shares enough topics/materials (or asks to build/update the plan, or forceDraft is true), include `proposedPlan` with 2–5 logical modules, 4–14 clear full-title topics, realistic estimatedMinutes (15–45), acyclic prerequisites, optional bonus topics marked optional=true, and explicit excludedTopics/permittedAids.",
+			"- Refer to the generated plan direction-neutrally as 'your Draft Study Plan' — never say 'on the right' or 'below', since the layout adapts between desktop and iPad.",
 			"- If the student asks to tweak an existing draft (add/remove/reorder topics, change exclusions or allowed aids), update `proposedPlan` directly and confirm the change briefly.",
 		].join("\n"),
 		prompt: `Respond to the student's latest message as their Study Plan Coach and call submit_coach_reply:\n\n${prompt}`,

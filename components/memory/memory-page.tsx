@@ -19,6 +19,7 @@ import {
 	BookOpenCheckIcon,
 	CheckCircle2Icon,
 	ChevronDownIcon,
+	ClockIcon,
 	DumbbellIcon,
 	MergeIcon,
 	MoreHorizontalIcon,
@@ -62,14 +63,41 @@ const REASON_OPTIONS: ReadonlyArray<{ value: AdjustmentReasonCategory; label: st
 
 const OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 	solved: "Solved",
-	solved_with_hints: "Solved with Hints",
-	partial: "Partially Solved",
-	incorrect: "Needs Review",
-	surrendered: "Needed Walkthrough",
-	moved_on: "Moved On",
+	solved_with_hints: "Solved with hints",
+	partial: "Partially solved",
+	incorrect: "Needs review",
+	surrendered: "Needed walkthrough",
+	moved_on: "Moved on",
 	dismissed: "Skipped",
 	ungraded: "Submitted",
 };
+
+const FRIENDLY_GRADING_LABELS: Record<string, string> = {
+	ai_assessment: "AI graded",
+	deterministic: "Auto-graded",
+	manual: "Adjusted by you",
+	self_report: "Self-checked",
+};
+
+function formatAttemptSummary(outcome: EvidenceOutcome, rung: PracticeRung | null): string {
+	if (outcome === "solved") {
+		if (rung === null || rung === "R0") return "Solved without help";
+		if (rung === "R1") return "Solved with a small nudge";
+		return "Solved with hints";
+	}
+	if (outcome === "solved_with_hints") {
+		if (rung === "R2") return "Solved with a hint";
+		if (rung === "R1") return "Solved with a small nudge";
+		return "Solved with hints";
+	}
+	const rungText =
+		rung === null || rung === "R0"
+			? "without help"
+			: rung === "R1"
+				? "with a small nudge"
+				: formatRungLabel(rung).toLowerCase();
+	return `${OUTCOME_LABELS[outcome]} · ${rungText}`;
+}
 
 const ACTION_LABELS: Record<"exclude" | "override" | "re_evaluate", string> = {
 	exclude: "Excluded",
@@ -147,14 +175,24 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	);
 
 	const groupedCompetencies = useMemo(() => {
+		const groups: Array<{ key: string; title: string; items: typeof filteredCompetencies }> = [];
+		const dueItems = statusFilter === "all" ? filteredCompetencies.filter((c) => c.state.dueState !== "none") : [];
+		const dueIds = new Set(dueItems.map((c) => c.id));
+		if (dueItems.length > 0) {
+			groups.push({ key: "__due__", title: `Due for Review (${dueItems.length})`, items: dueItems });
+		}
 		const map = new Map<string, typeof filteredCompetencies>();
 		for (const c of filteredCompetencies) {
+			if (dueIds.has(c.id)) continue;
 			const list = map.get(c.subject) ?? [];
 			list.push(c);
 			map.set(c.subject, list);
 		}
-		return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-	}, [filteredCompetencies]);
+		for (const [subject, items] of [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+			groups.push({ key: subject, title: subject, items });
+		}
+		return groups;
+	}, [filteredCompetencies, statusFilter]);
 
 	const filteredWatchpoints = useMemo(
 		() =>
@@ -346,8 +384,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 					>
 						<SlidersHorizontalIcon className="size-3.5" />
-						<span className="max-sm:hidden">Review Pace</span>
-						<span className="sm:hidden">Pace</span>
+						<span>Review Speed</span>
 					</Button>
 					<button
 						type="button"
@@ -447,71 +484,63 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								</section>
 							)}
 
-							{/* Compact Single-Row Clickable Summary Strip (never eats half of iPad Split View!) */}
+							{/* Compact Single-Row Clickable Topic Filter Strip (neutral clock for Due — amber stays exclusive to With Hints; Weak Spots lives unambiguously in its own tab!) */}
 							<div className="flex flex-wrap items-center gap-2">
+								<button
+									type="button"
+									onClick={() => {
+										setTab("topics");
+										setStatusFilter((prev) => (prev === "due" ? "all" : "due"));
+									}}
+									className={cn(
+										"inline-flex min-h-10 lg:min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
+										tab === "topics" && statusFilter === "due"
+											? "border-foreground/50 bg-accent text-foreground"
+											: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
+									)}
+								>
+									<ClockIcon className="size-3.5 shrink-0 text-foreground/80" />
+									<span>Due for Review</span>
+									<span className="font-mono font-semibold text-foreground tabular-nums">{counts.dueForReview}</span>
+								</button>
 								{(
 									[
-										{
-											id: "due" as const,
-											label: "Due for Review",
-											count: counts.dueForReview,
-											color: "#f59e0b",
-											action: () => {
-												setTab("topics");
-												setStatusFilter((prev) => (prev === "due" ? "all" : "due"));
-											},
-											active: tab === "topics" && statusFilter === "due",
-										},
 										{
 											id: "consolidated" as const,
 											label: "Confident",
 											count: counts.confident,
 											color: MASTERY_VISUALS.consolidated.color,
-											action: () => {
-												setTab("topics");
-												setStatusFilter((prev) => (prev === "consolidated" ? "all" : "consolidated"));
-											},
-											active: tab === "topics" && statusFilter === "consolidated",
 										},
 										{
 											id: "provisional_independent" as const,
 											label: "Getting There",
 											count: counts.gettingThere,
 											color: MASTERY_VISUALS.provisional_independent.color,
-											action: () => {
-												setTab("topics");
-												setStatusFilter((prev) =>
-													prev === "provisional_independent" ? "all" : "provisional_independent",
-												);
-											},
-											active: tab === "topics" && statusFilter === "provisional_independent",
-										},
-										{
-											id: "improve" as const,
-											label: "Weak Spots",
-											count: counts.needsPractice,
-											color: MASTERY_VISUALS.watchpoint.color,
-											action: () => setTab("improve"),
-											active: tab === "improve",
 										},
 									] as const
-								).map((stat) => (
-									<button
-										key={stat.id}
-										type="button"
-										onClick={stat.action}
-										className={cn(
-											"inline-flex min-h-10 lg:min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
-											stat.active
-												? "border-foreground/50 bg-accent text-foreground"
-												: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
-										)}
-									>
-										<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: stat.color }} />
-										<span>{stat.label}</span>
-										<span className="font-mono font-semibold text-foreground tabular-nums">{stat.count}</span>
-									</button>
-								))}
+								).map((stat) => {
+									const active = tab === "topics" && statusFilter === stat.id;
+									return (
+										<button
+											key={stat.id}
+											type="button"
+											onClick={() => {
+												setTab("topics");
+												setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id));
+											}}
+											className={cn(
+												"inline-flex min-h-10 lg:min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
+												active
+													? "border-foreground/50 bg-accent text-foreground"
+													: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
+											)}
+										>
+											<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: stat.color }} />
+											<span>{stat.label}</span>
+											<span className="font-mono font-semibold text-foreground tabular-nums">{stat.count}</span>
+										</button>
+									);
+								})}
 								{statusFilter !== "all" && tab === "topics" && (
 									<button
 										type="button"
@@ -563,7 +592,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											value={subjectFilter}
 											aria-label="Filter by subject"
 											onChange={(e) => setSubjectFilter(e.target.value)}
-											className="sm:hidden min-h-10 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground"
+											className="sm:hidden min-h-10 rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground"
 										>
 											<option value="all">All Subjects</option>
 											{snapshot.subjects.map((subj) => (
@@ -613,18 +642,18 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											No topics match this filter yet.
 										</p>
 									) : (
-										groupedCompetencies.map(([subject, items]) => (
-											<section key={subject} className="space-y-2.5">
+										groupedCompetencies.map((group) => (
+											<section key={group.key} className="space-y-2.5">
 												<h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-													{subject}
+													{group.title}
 												</h2>
 												<div className="space-y-2">
-													{items.map((comp) => {
+													{group.items.map((comp) => {
 														const visual = MASTERY_VISUALS[comp.state.masteryStatus];
 														const isDue = comp.state.dueState !== "none";
 														const actionLabel =
 															comp.state.dueState === "blind_retest_due"
-																? "Check Knowledge (No Hints)"
+																? "Check Without Hints"
 																: comp.state.masteryStatus === "watchpoint"
 																	? "Practice Weak Spots"
 																	: comp.state.dueState === "refresh_due"
@@ -643,7 +672,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																key={comp.id}
 																className="rounded-xl border border-border/60 bg-card/85 px-4 py-3.5 space-y-2"
 															>
-																<div className="flex flex-wrap items-center justify-between gap-3">
+																<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
 																	<div className="min-w-0 flex-1 space-y-1">
 																		<div className="flex flex-wrap items-center gap-2">
 																			<span
@@ -654,6 +683,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																			<h3 className="text-[15px] font-semibold text-foreground">
 																				{comp.title}
 																			</h3>
+																			{group.key === "__due__" && (
+																				<span className="text-xs text-muted-foreground">· {comp.subject}</span>
+																			)}
 																			<span
 																				className="rounded-full border px-2 py-0.5 text-[11px] font-medium text-foreground"
 																				style={{
@@ -698,17 +730,17 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																						: `Let's practice "${comp.title}" in ${comp.subject}.`,
 																			})
 																		}
-																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 max-sm:self-start shrink-0 gap-1.5"
 																	>
 																		<DumbbellIcon className="size-3.5" />
 																		<span>{launchingId === comp.id ? "Starting…" : actionLabel}</span>
 																	</Button>
 																</div>
 
-																<details className="pl-4.5 text-xs text-muted-foreground">
-																	<summary className="cursor-pointer select-none hover:text-foreground inline-flex items-center gap-1">
-																		<ChevronDownIcon className="size-3" />
-																		<span>Details &amp; topic management</span>
+																<details className="group pl-4.5 text-xs text-muted-foreground">
+																	<summary className="cursor-pointer list-none select-none hover:text-foreground inline-flex items-center gap-1 [&::-webkit-details-marker]:hidden">
+																		<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
+																		<span>Topic details &amp; options</span>
 																	</summary>
 																	<div className="mt-2 space-y-2 border-t border-border/50 pt-2">
 																		<p>{comp.state.explanation}</p>
@@ -866,8 +898,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 															)}
 														</div>
 													</div>
-													<details className="text-xs text-muted-foreground">
-														<summary className="cursor-pointer hover:text-foreground">Details</summary>
+													<details className="group text-xs text-muted-foreground">
+														<summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+															<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
+															<span>Details</span>
+														</summary>
 														<p className="mt-1.5">
 															Status: {wp.status} · Based on {wp.evidenceIds.length} attempt
 															{wp.evidenceIds.length === 1 ? "" : "s"} · Added {formatShortDate(wp.createdAt)}
@@ -936,20 +971,21 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																	)}
 																</div>
 																<p className="mt-0.5 text-xs text-muted-foreground">
-																	{OUTCOME_LABELS[eff.assessment.outcome]} · {formatRungLabel(eff.assessment.rung)} ·{" "}
+																	{formatAttemptSummary(eff.assessment.outcome, eff.assessment.rung)} ·{" "}
 																	{formatShortDate(entry.at)}
 																</p>
 															</div>
 															<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs text-muted-foreground">
-																{GRADING_METHOD_LABELS[eff.assessment.gradingMethod]}
+																{FRIENDLY_GRADING_LABELS[eff.assessment.gradingMethod] ?? GRADING_METHOD_LABELS[eff.assessment.gradingMethod]}
 															</span>
 														</div>
 
 														<p className="text-sm text-muted-foreground leading-relaxed">{eff.assessment.verdict}</p>
 
-														<details className="text-xs text-muted-foreground">
-															<summary className="cursor-pointer hover:text-foreground">
-																Details &amp; correction options
+														<details className="group text-xs text-muted-foreground">
+															<summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+																<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
+																<span>Details &amp; correction options</span>
 															</summary>
 															<div className="mt-2.5 space-y-3 border-t border-border/50 pt-2.5">
 																<div className="space-y-1">
@@ -1098,10 +1134,13 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 									)}
 
 									{snapshot.adjustmentStats.totalAdjustedEvidence > 0 && (
-										<details className="rounded-xl border border-border/50 bg-card/50 px-4 py-3 text-xs text-muted-foreground">
-											<summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
-												Correction summary ({snapshot.adjustmentStats.totalAdjustedEvidence} of{" "}
-												{snapshot.evidence.length} adjusted)
+										<details className="group rounded-xl border border-border/50 bg-card/50 px-4 py-3 text-xs text-muted-foreground">
+											<summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+												<span>
+													Correction summary ({snapshot.adjustmentStats.totalAdjustedEvidence} of{" "}
+													{snapshot.evidence.length} adjusted)
+												</span>
+												<ChevronDownIcon className="size-3.5 shrink-0 transition-transform group-open:rotate-180" />
 											</summary>
 											<div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 border-t border-border/50 pt-2">
 												<div>
@@ -1174,8 +1213,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														</Button>
 													</div>
 												</div>
-												<details className="text-xs text-muted-foreground">
-													<summary className="cursor-pointer hover:text-foreground">Details</summary>
+												<details className="group text-xs text-muted-foreground">
+													<summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+														<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
+														<span>Details</span>
+													</summary>
 													<p className="mt-1.5">
 														<strong className="text-foreground">When to revisit:</strong> {obs.falsificationCondition}
 													</p>

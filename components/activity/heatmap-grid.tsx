@@ -83,9 +83,13 @@ export function ActivityHeatmapGrid({
 		for (let c = 0; c < padded.length; c += 7) {
 			const week = padded.slice(c, c + 7);
 			cols.push(week);
-			const firstReal = week.find((d) => d !== null);
-			if (firstReal) {
-				const m = Number(firstReal.date.slice(5, 7)) - 1;
+			const realDays = week.filter((d): d is ActivityDayBucket => d !== null);
+			// Stamp a month header on the column containing the 1st of a new month,
+			// or on the first full column when starting mid-month (avoiding leading padding columns).
+			const firstOfMonth = realDays.find((d) => d.date.endsWith("-01"));
+			const anchor = firstOfMonth ?? (c === 0 && realDays.length >= 4 ? realDays[0] : c === 7 && lastMonth === -1 ? realDays[0] : null);
+			if (anchor) {
+				const m = Number(anchor.date.slice(5, 7)) - 1;
 				if (m !== lastMonth) {
 					months.push(MONTHS[m] ?? "");
 					lastMonth = m;

@@ -653,7 +653,105 @@ export function AgentSection({
 
 	return (
 		<>
+			<SettingsGroup label="Study Tools" testid="group-tools">
+				{(() => {
+					const graphOn = graph?.enabled ?? true;
+					return (
+						<SettingsRow
+							label="Knowledge Graph memory"
+							hint={graphOn ? "Lets the tutor consult your Knowledge Graph between sessions" : "Graph is disabled"}
+							testid="graph-tools-row"
+							dimmed={!graphOn}
+						>
+							<Toggle
+								checked={agent?.graphTools?.enabled ?? true}
+								disabled={!graphOn}
+								label="graph tools"
+								onChange={(on) => onSectionChange(composeGraphTools(agent, on))}
+							/>
+						</SettingsRow>
+					);
+				})()}
+				{(() => {
+					const free = agent?.tools?.explain === true;
+					return (
+						<SettingsRow
+							label="Quizzing style"
+							hint="How your tutor checks understanding during lessons"
+							testid="quiz-mechanics-row"
+						>
+							<SettingsSegmentedControl label="Quizzing mechanics" testidPrefix="quiz-mechanics"
+								options={[{ value: "choice", label: "Multiple choice" }, { value: "free", label: "Explain in your own words" }]}
+								value={free ? "free" : "choice"} onChange={(next) => onSectionChange(composeQuizMechanics(agent, next))} />
+						</SettingsRow>
+					);
+				})()}
+				{TOGGLE_TOOLS.map((id) => (
+					<SettingsRow
+						key={id}
+						label={TOOL_META[id].label}
+						hint={TOOL_META[id].hint}
+						testid={`tool-row-${id}`}
+					>
+						<Toggle
+							checked={agent?.tools?.[id] ?? true}
+							label={`tool ${id}`}
+							onChange={(on) => onSectionChange(composeTool(agent, id, on))}
+						/>
+					</SettingsRow>
+				))}
+				{(() => {
+					const engine = agent?.search?.engine ?? null;
+					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
+					const open = openMenu?.target === "search";
+					return (
+						<SettingsRow
+							label="Search engine"
+							hint={search?.reason ?? undefined}
+							testid="search-engine-row"
+							dimmed={!anyKey}
+						>
+							<span ref={open ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
+								<MenuTrigger
+									value={SEARCH_ENGINES.find(({ id }) => id === engine)?.label ?? ""}
+									emptyLabel="Automatic"
+									ariaLabel="Search engine"
+									testid="search-engine-trigger"
+									open={open}
+									onClick={() => setOpenMenu(open ? null : { target: "search", kind: "engine" })}
+									widthClass="min-w-24"
+									disabled={!anyKey}
+								/>
+								{open && (
+									<MenuShell
+										preferredSide="down"
+											anchorTestid="search-engine-trigger"
+										testid="search-engine-menu"
+										onClose={() => { setOpenMenu(null); return "closed"; }}
+										menuClass="flex w-[min(11rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+									>
+										{engineOption("auto", "Automatic", engine === null, null, () => {
+											onSectionChange(composeSearchEngine(agent, null));
+											setOpenMenu(null);
+										})}
+										{SEARCH_ENGINES.map(({ id, label }) =>
+											engineOption(id, label, engine === id, engineKeys[id] ?? false, () => {
+												onSectionChange(composeSearchEngine(agent, id));
+												setOpenMenu(null);
+											}),
+										)}
+									</MenuShell>
+								)}
+							</span>
+						</SettingsRow>
+					);
+				})()}
+			</SettingsGroup>
+
 			<SettingsGroup label="AI Models" testid="group-models">
+				<p className="text-xs text-muted-foreground leading-relaxed">
+					Choose which AI models power your tutor, fast assistants, and PDF reader, and adjust reasoning depth.
+				</p>
 				<div className="hidden sm:flex items-center justify-end gap-2 pr-0.5 text-[11px] font-medium text-muted-foreground">
 					<span className="min-w-28 text-left">Model</span>
 					<span className="w-20 text-left">Thinking</span>
@@ -954,10 +1052,10 @@ export function AgentSection({
 				</div>
 
 				{/* Collapsed Advanced Model Settings (keeps catalog refresh, cache retention & worker concurrency tidy) */}
-				<details className="rounded-xl border border-border/60 bg-background/40 overflow-hidden">
-					<summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground">
-						<span>Advanced model &amp; concurrency settings</span>
-						<ChevronDownIcon className="size-4 shrink-0" />
+				<details className="group rounded-xl border border-border/60 bg-background/40 overflow-hidden">
+					<summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground [&::-webkit-details-marker]:hidden">
+						<span>Advanced model settings</span>
+						<ChevronDownIcon className="size-4 shrink-0 transition-transform group-open:rotate-180" />
 					</summary>
 					<div className="border-t border-border/50 px-3.5 py-3 flex flex-col gap-2.5">
 						<div className="flex items-center justify-between gap-2">
@@ -1009,106 +1107,11 @@ export function AgentSection({
 				</details>
 			</SettingsGroup>
 
-			<SettingsGroup label="Study Tools" testid="group-tools">
-				{(() => {
-					const graphOn = graph?.enabled ?? true;
-					return (
-						<SettingsRow
-							label="Knowledge map memory"
-							hint={graphOn ? "Lets the tutor consult your knowledge map between sessions" : "Graph is disabled"}
-							testid="graph-tools-row"
-							dimmed={!graphOn}
-						>
-							<Toggle
-								checked={agent?.graphTools?.enabled ?? true}
-								disabled={!graphOn}
-								label="graph tools"
-								onChange={(on) => onSectionChange(composeGraphTools(agent, on))}
-							/>
-						</SettingsRow>
-					);
-				})()}
-				{(() => {
-					const free = agent?.tools?.explain === true;
-					return (
-						<SettingsRow
-							label="Quizzing style"
-							hint="How your tutor checks understanding during lessons"
-							testid="quiz-mechanics-row"
-						>
-							<SettingsSegmentedControl label="Quizzing mechanics" testidPrefix="quiz-mechanics"
-								options={[{ value: "choice", label: "Multiple choice" }, { value: "free", label: "Free recall" }]}
-								value={free ? "free" : "choice"} onChange={(next) => onSectionChange(composeQuizMechanics(agent, next))} />
-						</SettingsRow>
-					);
-				})()}
-				{TOGGLE_TOOLS.map((id) => (
-					<SettingsRow
-						key={id}
-						label={TOOL_META[id].label}
-						hint={TOOL_META[id].hint}
-						testid={`tool-row-${id}`}
-					>
-						<Toggle
-							checked={agent?.tools?.[id] ?? true}
-							label={`tool ${id}`}
-							onChange={(on) => onSectionChange(composeTool(agent, id, on))}
-						/>
-					</SettingsRow>
-				))}
-				{(() => {
-					const engine = agent?.search?.engine ?? null;
-					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
-					const open = openMenu?.target === "search";
-					return (
-						<SettingsRow
-							label="Search engine"
-							hint={search?.reason ?? undefined}
-							testid="search-engine-row"
-							dimmed={!anyKey}
-						>
-							<span ref={open ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
-								<MenuTrigger
-									value={SEARCH_ENGINES.find(({ id }) => id === engine)?.label ?? ""}
-									emptyLabel="Automatic"
-									ariaLabel="Search engine"
-									testid="search-engine-trigger"
-									open={open}
-									onClick={() => setOpenMenu(open ? null : { target: "search", kind: "engine" })}
-									widthClass="min-w-24"
-									disabled={!anyKey}
-								/>
-								{open && (
-									<MenuShell
-										preferredSide="down"
-											anchorTestid="search-engine-trigger"
-										testid="search-engine-menu"
-										onClose={() => { setOpenMenu(null); return "closed"; }}
-										menuClass="flex w-[min(11rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
-									>
-										{engineOption("auto", "Automatic", engine === null, null, () => {
-											onSectionChange(composeSearchEngine(agent, null));
-											setOpenMenu(null);
-										})}
-										{SEARCH_ENGINES.map(({ id, label }) =>
-											engineOption(id, label, engine === id, engineKeys[id] ?? false, () => {
-												onSectionChange(composeSearchEngine(agent, id));
-												setOpenMenu(null);
-											}),
-										)}
-									</MenuShell>
-								)}
-							</span>
-						</SettingsRow>
-					);
-				})()}
-			</SettingsGroup>
-
 			{/* Collapsed Developer & Power-User Controls (File Access, Token Compaction & System Prompts) */}
-			<details className="mt-5 rounded-xl border border-border/60 bg-background/40 overflow-hidden">
-				<summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground">
+			<details className="group mt-5 rounded-xl border border-border/60 bg-background/40 overflow-hidden">
+				<summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground [&::-webkit-details-marker]:hidden">
 					<span>Advanced: Local Folders, Context &amp; System Prompts</span>
-					<ChevronDownIcon className="size-4 shrink-0" />
+					<ChevronDownIcon className="size-4 shrink-0 transition-transform group-open:rotate-180" />
 				</summary>
 				<div className="border-t border-border/50 px-4 py-4 space-y-5">
 					{(() => {

@@ -1172,6 +1172,7 @@ export function Chat({
 		return workingRef.current;
 	});
 	const [memoryPanelOpen, setMemoryPanelOpen] = useState(false);
+	const memoryToggleRef = useRef<HTMLButtonElement>(null);
 	const sideNavigation = useRef(0);
 	const closeSideThread = useCallback(() => {
 		const id = sideThread.state?.threadId;
@@ -2037,16 +2038,17 @@ export function Chat({
 							data-testid="phase-chip"
 							data-phase="practice"
 							aria-hidden="true"
-							className="pointer-events-none flex max-[420px]:hidden shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+							className="pointer-events-none flex max-[420px]:hidden shrink-0 select-none items-center gap-1.5 rounded-full border border-border/60 bg-card/60 px-2.5 py-0.5 font-sans text-xs font-medium text-muted-foreground"
 						>
 							<DumbbellIcon className="size-3" />
-							Practice
+							<span>Practice</span>
 						</span>
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
 					<Hint label="Study Progress for this session" side="bottom">
 						<button
+							ref={memoryToggleRef}
 							type="button"
 							data-testid="session-memory-toggle"
 							aria-label="Toggle Study Progress panel"
@@ -2447,12 +2449,12 @@ export function Chat({
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
 						) : (
 							!configured && (
-								<div className="pointer-events-auto mb-2 flex justify-center">
+								<div className="pointer-events-auto mb-3 flex justify-center">
 									<button
 										type="button"
 										data-testid="setup-cta"
 										onClick={() => setSetupOpen(true)}
-										className="min-h-11 rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+										className="min-h-10 rounded-lg border border-border bg-card/95 px-3.5 py-1.5 font-sans text-xs font-medium text-foreground shadow-sm transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
 									>
 										Set up your models
 									</button>
@@ -2538,7 +2540,10 @@ export function Chat({
 				<SessionMemoryPanel
 					chatId={chatId}
 					open={memoryPanelOpen}
-					onClose={() => setMemoryPanelOpen(false)}
+					onClose={() => {
+						setMemoryPanelOpen(false);
+						requestAnimationFrame(() => memoryToggleRef.current?.focus());
+					}}
 					activeProblem={Boolean(activeProblem)}
 				/>
 

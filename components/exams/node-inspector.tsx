@@ -46,6 +46,7 @@ export function NodeInspector({
 	allNodes,
 	modules,
 	meta,
+	isRecommended = false,
 	competencies,
 	canonicalIdMap,
 	watchpoints,
@@ -61,6 +62,7 @@ export function NodeInspector({
 	allNodes: readonly RoadmapNode[];
 	modules: readonly RoadmapModule[];
 	meta: RoadmapNodeDisplayMeta | undefined;
+	isRecommended?: boolean;
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	canonicalIdMap?: ReadonlyMap<string, string>;
 	watchpoints: readonly Watchpoint[];
@@ -123,14 +125,14 @@ export function NodeInspector({
 	const primary = recommendedActionForTopic(status, dueState);
 	const secondary: { mode: TopicLaunchMode; label: string } =
 		primary.mode === "teach"
-			? { mode: "practice", label: "Practice Problems" }
-			: { mode: "teach", label: "Learn / Review Concept" };
+			? { mode: "practice", label: "Practice" }
+			: { mode: "teach", label: "Learn Topic" };
 
 	const extraModes: Array<{ mode: TopicLaunchMode; label: string; hint: string }> = (
 		[
-			{ mode: "teach", label: "Learn Concept", hint: "Guided explanation with check-ins" },
-			{ mode: "practice", label: "Practice Problems", hint: "Step-by-step problems with hints if needed" },
-			{ mode: "blind_retest", label: "Check Knowledge (No Hints)", hint: "Solve a fresh problem independently" },
+			{ mode: "teach", label: "Learn Topic", hint: "Guided explanation with check-ins" },
+			{ mode: "practice", label: "Practice", hint: "Step-by-step problems with hints if needed" },
+			{ mode: "blind_retest", label: "Check Without Hints", hint: "Solve a fresh problem independently" },
 			...(linkedWatchpoints.length > 0
 				? [{ mode: "contrast_drill" as const, label: "Practice Weak Spots", hint: "Target your tricky patterns" }]
 				: []),
@@ -139,15 +141,22 @@ export function NodeInspector({
 
 	return (
 		<>
-			<div aria-hidden="true" onClick={onClose} className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] lg:hidden" />
+			<div aria-hidden="true" onClick={onClose} className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] xl:hidden" />
 			<aside
 				aria-label="Topic details"
 				data-testid="roadmap-node-inspector"
-				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(23rem,calc(100vw-1rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans"
+				className="flex w-[22rem] max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-50 max-xl:w-[min(23rem,calc(100vw-1rem))] max-xl:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans"
 			>
 				<div className="flex items-start justify-between gap-2 border-b border-border/70 px-4 py-3.5">
-					<div className="min-w-0">
-						<p className="text-xs font-medium text-muted-foreground">{meta?.moduleTitle ?? "Topic"}</p>
+					<div className="min-w-0 space-y-0.5">
+						<div className="flex items-center gap-2">
+							<p className="text-xs font-medium text-muted-foreground">{meta?.moduleTitle ?? "Topic"}</p>
+							{isRecommended && (
+								<span className="rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-foreground">
+									Up next
+								</span>
+							)}
+						</div>
 						<h3 className="text-base font-semibold leading-snug text-foreground">{node.title}</h3>
 					</div>
 					<button

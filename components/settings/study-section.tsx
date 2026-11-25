@@ -11,7 +11,7 @@
  */
 
 import { useState } from "react";
-import { ChevronDownIcon } from "lucide-react";
+import { CheckCircle2Icon, ChevronDownIcon } from "lucide-react";
 import {
 	resolveSettings,
 	type DefaultExamTimerVisibility,
@@ -28,12 +28,14 @@ const REVIEW_PRESETS: ReadonlyArray<{
 	label: string;
 	badge?: string;
 	summary: string;
+	cadence: string;
 	values: Pick<LearnerMemorySettings, "consolidationMinGapHours" | "consolidatedRefreshDays" | "examSprintRefreshDays">;
 }> = [
 	{
 		id: "relaxed",
 		label: "Relaxed",
 		summary: "Lighter review cadence for long-term self-paced study.",
+		cadence: "36h re-check · 18d normal · 7d near exam",
 		values: {
 			consolidationMinGapHours: 36,
 			consolidatedRefreshDays: 18,
@@ -44,7 +46,8 @@ const REVIEW_PRESETS: ReadonlyArray<{
 		id: "balanced",
 		label: "Balanced",
 		badge: "Recommended",
-		summary: "Wait 1 day between checks; refresh mastered topics every 12 days (every 5 days before exams).",
+		summary: "Steady spaced checks that keep exam topics fresh without overload.",
+		cadence: "24h re-check · 12d normal · 5d near exam",
 		values: {
 			consolidationMinGapHours: 24,
 			consolidatedRefreshDays: 12,
@@ -54,7 +57,8 @@ const REVIEW_PRESETS: ReadonlyArray<{
 	{
 		id: "sprint",
 		label: "Exam Sprint",
-		summary: "Faster check-ins and tighter refresh intervals when exams are right around the corner.",
+		summary: "Tighter refresh intervals when an exam is right around the corner.",
+		cadence: "12h re-check · 7d normal · 3d near exam",
 		values: {
 			consolidationMinGapHours: 12,
 			consolidatedRefreshDays: 7,
@@ -105,35 +109,44 @@ export function StudySection({
 								aria-pressed={selected}
 								onClick={() => void onLearnerChange({ ...learner, ...preset.values })}
 								className={cn(
-									"flex flex-col justify-between gap-2 rounded-xl border p-3.5 text-left transition-colors",
+									"flex flex-col justify-between gap-2.5 rounded-xl p-3.5 text-left transition-all",
 									selected
-										? "border-foreground bg-accent/70 text-foreground"
-										: "border-border/70 bg-background/50 text-foreground hover:border-border hover:bg-background/80",
+										? "border-2 border-foreground bg-accent/85 text-foreground shadow-xs"
+										: "border border-border/70 bg-background/50 text-foreground hover:border-border hover:bg-background/80",
 								)}
 							>
-								<div className="space-y-1">
+								<div className="space-y-1.5">
 									<div className="flex items-center justify-between gap-2">
-										<span className="text-sm font-semibold">{preset.label}</span>
-										{preset.badge && (
+										<span className="inline-flex items-center gap-1.5 text-sm font-semibold">
+											{selected && <CheckCircle2Icon className="size-4 shrink-0 text-[#22c55e]" />}
+											<span>{preset.label}</span>
+										</span>
+										{selected ? (
+											<span className="rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
+												Active
+											</span>
+										) : preset.badge ? (
 											<span className="rounded-full bg-background/80 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
 												{preset.badge}
 											</span>
-										)}
+										) : null}
 									</div>
 									<p className="text-xs text-muted-foreground leading-relaxed">{preset.summary}</p>
 								</div>
+								<p className="border-t border-border/50 pt-2 text-[11px] font-medium text-foreground/80">
+									{preset.cadence}
+								</p>
 							</button>
 						);
 					})}
 				</div>
 
-				{/* Live Plain-English Preview */}
-				<div className="rounded-xl border border-border/50 bg-background/50 px-3.5 py-2.5 text-xs text-muted-foreground">
-					<strong className="text-foreground">Current schedule:</strong> Second unassisted check after{" "}
-					<span className="font-mono text-foreground">{resolved.consolidationMinGapHours}h</span> · Confident topics reappear every{" "}
-					<span className="font-mono text-foreground">{resolved.consolidatedRefreshDays} days</span> (every{" "}
-					<span className="font-mono text-foreground">{resolved.examSprintRefreshDays} days</span> near an exam).
-				</div>
+				<p className="text-xs text-muted-foreground">
+					{activePreset === "custom"
+						? `Custom intervals active (${resolved.consolidationMinGapHours}h re-check · ${resolved.consolidatedRefreshDays}d normal · ${resolved.examSprintRefreshDays}d near exam). `
+						: ""}
+					Changing review speed updates upcoming reviews without resetting your learning progress.
+				</p>
 
 				{/* Collapsible Custom Interval Fine-Tuning */}
 				<div className="rounded-xl border border-border/60 bg-background/40 overflow-hidden">

@@ -16,6 +16,8 @@ import Link from "next/link";
 import {
 	ArrowRightIcon,
 	CalendarDaysIcon,
+	ChevronLeftIcon,
+	ChevronRightIcon,
 	DownloadIcon,
 	MoreHorizontalIcon,
 	RefreshCwIcon,
@@ -42,6 +44,42 @@ function formatMinutes(total: number): string {
 	const h = Math.floor(mins / 60);
 	const m = mins % 60;
 	return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function formatWeekTick(dateKey: string): string {
+	const parts = dateKey.split("-");
+	const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+	const mIdx = Number(parts[1]) - 1;
+	const day = Number(parts[2]);
+	if (mIdx >= 0 && mIdx < 12 && Number.isFinite(day)) {
+		return `${months[mIdx]} ${day}`;
+	}
+	return dateKey.slice(5);
+}
+
+function describeDayTotals(day: ActivityDayBucket): string {
+	const hasSessions = day.sessionIds.length > 0;
+	const hasExam = day.examSimMinutes > 0;
+	const examOnly = hasExam && !hasSessions && day.examSimMinutes >= day.focusedMinutes;
+	const parts: string[] = [];
+	if (examOnly) {
+		parts.push(`${Math.round(day.examSimMinutes)} min in a practice exam`);
+	} else {
+		parts.push(formatMinutes(day.focusedMinutes));
+		if (hasSessions) {
+			parts.push(`${day.sessionIds.length} study session${day.sessionIds.length === 1 ? "" : "s"}`);
+		}
+		if (hasExam) {
+			parts.push(`${formatMinutes(day.examSimMinutes)} in practice exams`);
+		}
+	}
+	if (day.practiceSolved > 0) {
+		parts.push(`${day.practiceSolved} problem${day.practiceSolved === 1 ? "" : "s"} solved`);
+	}
+	if (day.flashcardReviews > 0) {
+		parts.push(`${day.flashcardReviews} flashcards`);
+	}
+	return parts.join(" · ");
 }
 
 export function ActivityInsightsPage({ initialInsights }: { initialInsights: ActivityInsightsPayload }) {
@@ -199,6 +237,25 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 
 	const activeRangeCaption = RANGE_OPTIONS.find((o) => o.days === rangeDays)?.caption ?? `Last ${rangeDays} days`;
 
+	const activeDays = useMemo(
+		() => insights.heatmapDays.filter((d) => d.focusedMinutes > 0),
+		[insights.heatmapDays],
+	);
+	const activeDayPos = useMemo(() => {
+		if (!selectedDay || activeDays.length === 0) return -1;
+		return activeDays.findIndex((d) => d.date === selectedDay.date);
+	}, [activeDays, selectedDay]);
+
+	function stepActiveDay(delta: -1 | 1) {
+		if (activeDays.length === 0) return;
+		if (activeDayPos === -1) {
+			setSelectedDay(delta < 0 ? activeDays[0]! : activeDays[activeDays.length - 1]!);
+			return;
+		}
+		const nextIdx = Math.max(0, Math.min(activeDays.length - 1, activeDayPos + delta));
+		setSelectedDay(activeDays[nextIdx]!);
+	}
+
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
@@ -312,87 +369,102 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						)}
 					</div>
 
-					{/* Study Calendar + Adjacent Selected Day Detail */}
+					{/* Study Calendar + Side-by-Side Selected Day Detail on Desktop (zero dead black space!) */}
 					<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
 						<div>
 							<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
 							<p className="text-xs text-muted-foreground">
-								Focused study minutes per day. Tap any square to inspect that day&apos;s activity.
+								Active minutes spent in lessons, practice, and practice exams. Tap any day to inspect details.
 							</p>
 						</div>
 
-						<ActivityHeatmapGrid
-							days={insights.heatmapDays}
-							rangeLabel={activeRangeCaption}
-							selectedDate={selectedDay?.date ?? null}
-							onSelectDate={(bucket) => setSelectedDay(bucket)}
-						/>
+						<div className="grid grid-cols-1 gap-4 lg:grid-cols-[auto_1fr] lg:items-start">
+							<ActivityHeatmapGrid
+								days={insights.heatmapDays}
+								rangeLabel={activeRangeCaption}
+								selectedDate={selectedDay?.date ?? null}
+								onSelectDate={(bucket) => setSelectedDay(bucket)}
+							/>
 
-						{selectedDay && (
-							<div
-								data-testid="activity-day-detail"
-								className="rounded-xl border border-border/60 bg-background/70 px-4 py-3 text-xs space-y-2"
-							>
-								<div className="flex flex-wrap items-center justify-between gap-2">
-									<span className="text-sm font-semibold text-foreground">
-										{formatDateKey(selectedDay.date)}
-									</span>
-									<span className="text-muted-foreground">
-										{formatMinutes(selectedDay.focusedMinutes)}
-										{selectedDay.sessionIds.length > 0
-											? ` · ${selectedDay.sessionIds.length} chat session${selectedDay.sessionIds.length === 1 ? "" : "s"}`
-											: ""}
-										{selectedDay.examSimMinutes > 0
-											? ` · ${formatMinutes(selectedDay.examSimMinutes)} practice exam`
-											: ""}
-										{selectedDay.practiceSolved > 0
-											? ` · ${selectedDay.practiceSolved} solved`
-											: ""}
-										{selectedDay.flashcardReviews > 0
-											? ` · ${selectedDay.flashcardReviews} flashcards`
-											: ""}
-									</span>
-								</div>
-								{Object.keys(selectedDay.bySubjectMinutes).length > 0 ? (
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<div className="flex flex-wrap gap-1.5">
-											{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
-												<span
-													key={subj}
-													className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-[11px] text-foreground"
-												>
-													<span
-														className="size-2 rounded-full"
-														style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
-													/>
-													{subj}: {formatMinutes(mins)}
-												</span>
-											))}
+							{selectedDay && (
+								<div
+									data-testid="activity-day-detail"
+									className="rounded-xl border border-border/60 bg-background/70 p-4 text-xs space-y-3"
+								>
+									<div className="flex items-start justify-between gap-2">
+										<div className="space-y-0.5 min-w-0">
+											<span className="block text-sm font-semibold text-foreground">
+												{formatDateKey(selectedDay.date)}
+											</span>
+											<p className="text-muted-foreground leading-relaxed">
+												{selectedDay.focusedMinutes > 0
+													? describeDayTotals(selectedDay)
+													: "No recorded study activity on this day."}
+											</p>
 										</div>
-										<div className="flex items-center gap-2">
-											{selectedDay.sessionIds[0] && (
-												<Link
-													href={`/chat/${selectedDay.sessionIds[0]}`}
-													className="font-medium text-foreground underline hover:opacity-80"
+										{activeDays.length > 1 && (
+											<div className="flex shrink-0 items-center gap-1">
+												<button
+													type="button"
+													aria-label="Previous active day"
+													disabled={activeDayPos === 0}
+													onClick={() => stepActiveDay(-1)}
+													className="flex min-h-9 min-w-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg border border-border/70 bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 												>
-													Open session →
-												</Link>
-											)}
-											{selectedDay.examSimMinutes > 0 && (
-												<Link
-													href="/exams"
-													className="font-medium text-foreground underline hover:opacity-80"
+													<ChevronLeftIcon className="size-4" />
+												</button>
+												<button
+													type="button"
+													aria-label="Next active day"
+													disabled={activeDayPos === activeDays.length - 1}
+													onClick={() => stepActiveDay(1)}
+													className="flex min-h-9 min-w-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg border border-border/70 bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 												>
-													View practice exams →
-												</Link>
-											)}
-										</div>
+													<ChevronRightIcon className="size-4" />
+												</button>
+											</div>
+										)}
 									</div>
-								) : (
-									<p className="text-muted-foreground">No recorded study activity on this day.</p>
-								)}
-							</div>
-						)}
+
+									{Object.keys(selectedDay.bySubjectMinutes).length > 0 && (
+										<div className="space-y-2.5 border-t border-border/50 pt-2.5">
+											<div className="flex flex-wrap gap-1.5">
+												{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
+													<span
+														key={subj}
+														className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-[11px] text-foreground"
+													>
+														<span
+															className="size-2 rounded-full"
+															style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
+														/>
+														{subj}: {formatMinutes(mins)}
+													</span>
+												))}
+											</div>
+											<div className="flex flex-wrap items-center gap-3">
+												{selectedDay.sessionIds[0] && (
+													<Link
+														href={`/chat/${selectedDay.sessionIds[0]}`}
+														className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+													>
+														Open session →
+													</Link>
+												)}
+												{selectedDay.examSimMinutes > 0 && (
+													<Link
+														href="/exams"
+														className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+													>
+														View practice exams →
+													</Link>
+												)}
+											</div>
+										</div>
+									)}
+								</div>
+							)}
+						</div>
 					</section>
 
 					{/* Two-Track Trend Charts: Study Time & Rhythm vs. Topics Mastered Without Help */}
@@ -402,7 +474,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							<div>
 								<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
 								<p className="text-xs text-muted-foreground">
-									Weekly minutes studied by subject and your most comfortable study times.
+									Weekly study minutes by subject and when you usually study.
 								</p>
 							</div>
 
@@ -454,8 +526,8 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 																);
 															})}
 														</div>
-														<span className="font-mono text-[10px] text-muted-foreground truncate max-w-full">
-															{week.weekStart.slice(5)}
+														<span className="text-[10px] text-muted-foreground truncate max-w-full">
+															{formatWeekTick(week.weekStart)}
 														</span>
 													</button>
 												);
@@ -507,8 +579,8 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												<span className="w-8 text-muted-foreground">{day}</span>
 												<div className="h-2 flex-1 overflow-hidden rounded-full bg-background">
 													<div
-														style={{ width: `${pct}%`, backgroundColor: "#38bdf8" }}
-														className="h-full rounded-full"
+														style={{ width: `${pct}%` }}
+														className="h-full rounded-full bg-foreground/65"
 													/>
 												</div>
 												<span className="w-10 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
@@ -520,7 +592,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								</div>
 
 								<div className="space-y-2">
-									<p className="text-xs font-semibold text-foreground">Time of Day</p>
+									<p className="text-xs font-semibold text-foreground">When you usually study</p>
 									{timeOfDayBuckets.map((b) => (
 										<div key={b.label} className="space-y-1 text-xs">
 											<div className="flex justify-between text-muted-foreground">
@@ -529,8 +601,8 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											</div>
 											<div className="h-2 overflow-hidden rounded-full bg-background">
 												<div
-													style={{ width: `${b.pct}%`, backgroundColor: "#22c55e" }}
-													className="h-full rounded-full"
+													style={{ width: `${b.pct}%` }}
+													className="h-full rounded-full bg-foreground/50"
 												/>
 											</div>
 										</div>

@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BookOpenCheckIcon, CalendarDaysIcon, DumbbellIcon, EllipsisIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon } from "lucide-react";
+import { BookOpenCheckIcon, CalendarDaysIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -497,7 +497,7 @@ export function SessionRow({
 					e.stopPropagation();
 					onOpenMenu(e.currentTarget);
 				}}
-				className="mr-1 flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-background/60 hover:text-foreground lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover/row:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100"
+				className="mr-1 flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-background/60 hover:text-foreground lg:opacity-45 lg:focus-visible:opacity-100 lg:group-hover/row:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100"
 			>
 				<EllipsisIcon className="size-4" aria-hidden="true" />
 			</button>
@@ -572,6 +572,7 @@ function SessionsSidebar() {
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
+	const [sessionsExpanded, setSessionsExpanded] = useState(true);
 	useEffect(() => {
 		const stored = window.localStorage?.getItem(KIND_FILTER_KEY);
 		if (stored === "teach" || stored === "all" || stored === "practice") setKindFilter(stored);
@@ -1034,18 +1035,32 @@ function SessionsSidebar() {
 							<span className="font-title text-lg tracking-tight text-foreground">LearnHarness</span>
 						</Link>
 					</Hint>
-					<Hint label={isDrawer ? "Close menu" : "Close sidebar"} action="toggle-sidebar">
+					{isDrawer ? (
 						<Button
 							ref={closeBtnRef}
 							variant="ghost"
-							size="icon"
-							aria-label={isDrawer ? "Close menu" : "Close sidebar"}
-							onClick={toggle}
-							className="lh-no-drag size-11 min-h-11 min-w-11"
+							size="sm"
+							aria-label="Close menu"
+							onClick={closeDrawer}
+							className="lh-no-drag min-h-11 gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
 						>
-							<PanelLeftCloseIcon className="size-4" />
+							<XIcon className="size-4" />
+							<span>Close</span>
 						</Button>
-					</Hint>
+					) : (
+						<Hint label="Close sidebar" action="toggle-sidebar">
+							<Button
+								ref={closeBtnRef}
+								variant="ghost"
+								size="icon"
+								aria-label="Close sidebar"
+								onClick={toggle}
+								className="lh-no-drag size-11 min-h-11 min-w-11"
+							>
+								<PanelLeftCloseIcon className="size-4" />
+							</Button>
+						</Hint>
+					)}
 				</div>
 
 				{/* Group 1: Learning Workspace (clean mixed-case Sans-Serif with generous touch height) */}
@@ -1055,6 +1070,7 @@ function SessionsSidebar() {
 							href: "/dashboard",
 							testid: "nav-dashboard",
 							label: "Dashboard",
+							tooltip: "Today's study recommendations and active goals",
 							icon: LayoutDashboardIcon,
 							active: pathname === "/dashboard" || pathname === "/",
 						},
@@ -1062,6 +1078,7 @@ function SessionsSidebar() {
 							href: "/exams",
 							testid: "nav-exams",
 							label: "Exams & Goals",
+							tooltip: "Study plans, roadmaps, and practice exams",
 							icon: GraduationCapIcon,
 							active: Boolean(pathname?.startsWith("/exams")),
 						},
@@ -1069,6 +1086,7 @@ function SessionsSidebar() {
 							href: "/memory",
 							testid: "nav-learning-profile",
 							label: "Learning Profile",
+							tooltip: "Track mastered topics, reviews due, and weak spots",
 							icon: BookOpenCheckIcon,
 							active: pathname === "/memory",
 						},
@@ -1076,6 +1094,7 @@ function SessionsSidebar() {
 							href: "/activity",
 							testid: "nav-activity",
 							label: "Activity",
+							tooltip: "Study calendar, weekly hours, and progress over time",
 							icon: CalendarDaysIcon,
 							active: pathname === "/activity",
 						},
@@ -1083,6 +1102,7 @@ function SessionsSidebar() {
 							href: "/graph",
 							testid: "nav-knowledge-graph",
 							label: "Knowledge Graph",
+							tooltip: "Visual concept map built from your notes and lessons",
 							icon: Share2Icon,
 							active: pathname === "/graph",
 						},
@@ -1091,7 +1111,7 @@ function SessionsSidebar() {
 							key={item.href}
 							href={item.href}
 							data-testid={item.testid}
-							title={item.label}
+							title={item.tooltip}
 							onClick={() => closeDrawer()}
 							className={cn(
 								"flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
@@ -1109,24 +1129,24 @@ function SessionsSidebar() {
 				{/* Group 2: Start a New Session (visually distinct creation actions, clearly separate from filters below) */}
 				<div className="border-t border-border/50 pt-3">
 					<p className="mx-3 mb-1.5 px-1 text-[11px] font-medium text-muted-foreground/80">
-						Start a session
+						Start something new
 					</p>
 					<PluginSidebarActions>
 						<button
 							type="button"
 							data-testid="new-session"
-							title="Learn a new topic interactively"
+							title="Start a guided AI lesson on a new topic"
 							onClick={() => void newSession()}
 							className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							<PlusIcon className="size-3.5 shrink-0" />
-							<span className="truncate">Learn</span>
+							<span className="truncate">New Lesson</span>
 							<span className="sr-only">create a new teaching session</span>
 						</button>
 						<button
 							type="button"
 							data-testid="new-session-practice"
-							title="Practice problems step-by-step"
+							title="Solve practice problems step-by-step"
 							onClick={() => {
 								closeDrawer();
 								router.push("/chat/new?mode=practice");
@@ -1134,70 +1154,83 @@ function SessionsSidebar() {
 							className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							<DumbbellIcon className="size-3.5 shrink-0" />
-							<span className="truncate">Practice</span>
+							<span className="truncate">Start Practice</span>
 							<span className="sr-only">create a new practice session</span>
 						</button>
 					</PluginSidebarActions>
 				</div>
 
-				{/* Group 3: Recent & Saved Sessions */}
+				{/* Group 3: Recent & Saved Sessions (collapsible so workspace nav stays calm) */}
 				<div className="mx-3 mb-2 mt-2 flex items-center gap-1.5 border-t border-border/50 pt-3">
-					<span className="shrink-0 text-xs font-medium text-muted-foreground">Sessions</span>
-					<Hint label="Search sessions" action="sessions-search" side="bottom">
-					<span className="relative min-w-0 flex-1">
-						<Input
-							ref={searchRef}
-							data-testid="session-search"
-							value={query}
-							onChange={(e) => {
-								setQuery(e.target.value);
-								setKbdIndex(null);
-							}}
-							onKeyDown={(e) => {
-								if (e.key === "Escape") {
-									if (!interactions.isElementEligible(e.currentTarget)) return;
-									interactions.claimEscape(e);
-									e.stopPropagation();
-									e.currentTarget.blur();
-									return;
-								}
-								if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-								const n = shown?.length ?? 0;
-								if (n === 0) return;
-								if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-									e.preventDefault();
-									const dir = e.key === "ArrowDown" ? 1 : -1;
-									setKbdIndex((i) =>
-										i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
-										);
-									return;
-								}
-								if (e.key === "Enter") {
-									const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
-									if (!target) return;
-									e.preventDefault();
-									closeDrawer();
-									router.push(`/chat/${target.id}`);
-									setKbdIndex(null);
-									e.currentTarget.blur();
-								}
-							}}
-							aria-placeholder="Search…"
-							aria-label="Search sessions"
-							className="h-7 max-lg:h-10 [@media(pointer:coarse)]:h-10 rounded-md border-border/70 bg-card/70 pl-6 text-xs max-lg:text-[16px]"
-						/>
-						{query === "" && (
-							<span
-								aria-hidden="true"
-								className="pointer-events-none absolute inset-y-0 left-6 right-2 flex items-center truncate text-xs max-lg:text-[16px] text-muted-foreground/60"
-							>
-								Search…
-							</span>
+					<button
+						type="button"
+						onClick={() => setSessionsExpanded((v) => !v)}
+						aria-expanded={sessionsExpanded}
+						className="inline-flex shrink-0 items-center gap-1 rounded-md py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+					>
+						<ChevronDownIcon className={cn("size-3.5 transition-transform", !sessionsExpanded && "-rotate-90")} />
+						<span>Sessions</span>
+						{chats && chats.length > 0 && (
+							<span className="font-mono text-[10px] text-muted-foreground/75">({chats.length})</span>
 						)}
-						<SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
-					</span>
-					</Hint>
-					{organization && (
+					</button>
+					{sessionsExpanded && (
+						<Hint label="Search sessions" action="sessions-search" side="bottom">
+						<span className="relative min-w-0 flex-1">
+							<Input
+								ref={searchRef}
+								data-testid="session-search"
+								value={query}
+								onChange={(e) => {
+									setQuery(e.target.value);
+									setKbdIndex(null);
+								}}
+								onKeyDown={(e) => {
+									if (e.key === "Escape") {
+										if (!interactions.isElementEligible(e.currentTarget)) return;
+										interactions.claimEscape(e);
+										e.stopPropagation();
+										e.currentTarget.blur();
+										return;
+									}
+									if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+									const n = shown?.length ?? 0;
+									if (n === 0) return;
+									if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+										e.preventDefault();
+										const dir = e.key === "ArrowDown" ? 1 : -1;
+										setKbdIndex((i) =>
+											i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
+											);
+										return;
+									}
+									if (e.key === "Enter") {
+										const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
+										if (!target) return;
+										e.preventDefault();
+										closeDrawer();
+										router.push(`/chat/${target.id}`);
+										setKbdIndex(null);
+										e.currentTarget.blur();
+									}
+								}}
+								aria-placeholder="Search…"
+								aria-label="Search sessions"
+								className="h-7 max-lg:h-10 [@media(pointer:coarse)]:h-10 rounded-md border-border/70 bg-card/70 pl-6 text-xs max-lg:text-[16px]"
+							/>
+							{query === "" && (
+								<span
+									aria-hidden="true"
+									className="pointer-events-none absolute inset-y-0 left-6 right-2 flex items-center truncate text-xs max-lg:text-[16px] text-muted-foreground/60"
+								>
+									Search…
+								</span>
+							)}
+							<SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
+						</span>
+						</Hint>
+					)}
+					{sessionsExpanded && organization && (
 						<Hint label="New folder" side="bottom">
 							<button
 								type="button"
@@ -1213,6 +1246,7 @@ function SessionsSidebar() {
 				</div>
 
 				{/* Session list filter — clearly scoped to filtering the list below */}
+				{sessionsExpanded && (
 				<div data-testid="session-kind-filter-band" className="pb-2">
 				<div
 					role="group"
@@ -1238,6 +1272,7 @@ function SessionsSidebar() {
 					))}
 				</div>
 				</div>
+				)}
 
 				{folderFailure && (
 					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-2 flex items-start gap-2 text-xs text-error">
@@ -1248,6 +1283,7 @@ function SessionsSidebar() {
 
 				{/* The bar overlays the rows (owner polish round): rules and
 				    highlights run to the edge; it shows while scrolling/hovering. */}
+				{sessionsExpanded ? (
 				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
 					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
 						<div data-testid="session-rows">
@@ -1272,6 +1308,9 @@ function SessionsSidebar() {
 							{...folderDrop.dropProps(null)} />
 					)}
 				</OverlayScrollArea>
+				) : (
+					<div className="flex-1" />
+				)}
 
 					{/* Background agents (owner, sidebar round): the section is
 					    ALWAYS here — empty means empty (the header sits alone); it
@@ -1280,8 +1319,8 @@ function SessionsSidebar() {
 					    learner opted out (no ambient signal, user decision). */}
 					<ActivitySection />
 
-					{/* Settings entry — clean, anchored footer button */}
-					<div className="border-t border-border/50 px-3 py-2.5">
+					{/* Settings entry — clean, anchored footer button with comfortable bottom breathing room */}
+					<div className="border-t border-border/60 px-3 pt-2.5 pb-3.5">
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"

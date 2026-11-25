@@ -280,7 +280,7 @@ export function ExamsOverview({
 		}
 	}
 
-	function renderGoalCard(item: GoalWithReadiness) {
+	function renderGoalCard(item: GoalWithReadiness, isPrimaryCard: boolean) {
 		const { goal, readiness } = item;
 		const coreTotal = readiness.dimensions.independentMastery.total;
 		const optionalCount = goal.nodes.filter((n) => n.optional).length;
@@ -293,6 +293,23 @@ export function ExamsOverview({
 			? goal.nodes.find((n) => n.id === readiness.nextRecommendedNodeId)
 			: null;
 		const menuOpen = openMenuGoalId === goal.id;
+
+		const summaryParts: string[] = [];
+		if (confident > 0) summaryParts.push(`${confident} confident`);
+		if (gettingThere > 0) summaryParts.push(`${gettingThere} getting there`);
+		if (needsPractice > 0) summaryParts.push(`${needsPractice} needs practice`);
+		if (notStarted > 0) summaryParts.push(`${notStarted} not started`);
+		const statusSummary =
+			goal.nodes.length === 0
+				? "Ready to plan with your AI Study Plan Coach"
+				: summaryParts.length > 0
+					? summaryParts.join(" · ")
+					: `${coreTotal} core topics ready`;
+
+		const cleanReason = readiness.nextRecommendedReason.replace(
+			/solve a fresh check without hints/i,
+			"try a fresh question without hints",
+		);
 
 		return (
 			<div
@@ -372,28 +389,23 @@ export function ExamsOverview({
 
 					<Link href={`/exams/${goal.id}`} className="block space-y-2">
 						<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-							<span>
-								{goal.nodes.length > 0
-									? `${confident} confident · ${gettingThere} getting there · ${needsPractice} to practice · ${notStarted} new`
-									: "Ready to plan with your AI Study Plan Coach"}
-							</span>
+							<span>{statusSummary}</span>
 							{dueTotal > 0 && (
 								<span className="font-medium text-foreground">
-									{dueTotal} due now
+									{dueTotal} topic{dueTotal === 1 ? "" : "s"} to review
 								</span>
 							)}
 						</div>
 						<StatusSegmentBar statusCounts={readiness.statusCounts} />
-						{goal.nodes.length > 0 && (
-							<p className="text-[11px] text-muted-foreground">
-								{coreTotal} core topic{coreTotal === 1 ? "" : "s"}
-								{optionalCount > 0 ? ` + ${optionalCount} optional` : ""}
-							</p>
-						)}
+						<p className="text-[11px] text-muted-foreground">
+							{goal.nodes.length > 0
+								? `${coreTotal} core topic${coreTotal === 1 ? "" : "s"}${optionalCount > 0 ? ` + ${optionalCount} optional` : ""}`
+								: "No topics added yet — build a study plan in 2 minutes"}
+						</p>
 					</Link>
 
 					<p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
-						{readiness.nextRecommendedReason}
+						{cleanReason}
 					</p>
 				</div>
 
@@ -410,12 +422,13 @@ export function ExamsOverview({
 						</div>
 					</div>
 				) : (
-					<div className="flex flex-wrap items-center gap-2 pt-1">
+					<div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3">
 						{goal.nodes.length > 0 ? (
 							<>
 								<Button
 									type="button"
 									size="sm"
+									variant={isPrimaryCard ? "default" : "outline"}
 									disabled={launchingId === goal.id}
 									onClick={() => void studyNext(item)}
 									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 max-w-full"
@@ -429,17 +442,21 @@ export function ExamsOverview({
 												: "Study Next Topic"}
 									</span>
 								</Button>
-								<Button
-									asChild
-									size="sm"
-									variant="ghost"
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 text-xs text-muted-foreground hover:text-foreground"
+								<Link
+									href={`/exams/${goal.id}`}
+									className="inline-flex min-h-10 lg:min-h-8 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 								>
-									<Link href={`/exams/${goal.id}`}>View Study Plan</Link>
-								</Button>
+									<span>View Study Plan</span>
+									<ArrowRightIcon className="size-3.5" />
+								</Link>
 							</>
 						) : (
-							<Button asChild size="sm" className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
+							<Button
+								asChild
+								size="sm"
+								variant="outline"
+								className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+							>
 								<Link href={`/exams/${goal.id}?tab=setup`}>
 									<SparklesIcon className="size-3.5" />
 									<span>Plan with AI Coach</span>
@@ -475,6 +492,7 @@ export function ExamsOverview({
 					<Button
 						type="button"
 						size="sm"
+						variant={createOpen ? "outline" : "default"}
 						onClick={() => {
 							setCreateOpen((v) => !v);
 							setQuickExamOpen(false);
@@ -767,14 +785,26 @@ export function ExamsOverview({
 							{exams.length > 0 && (
 								<section className="space-y-3">
 									<div className="flex flex-wrap items-center justify-between gap-2">
-										<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-											<CalendarIcon className="size-3.5" />
-											<h2>Upcoming Exams</h2>
+										<div className="flex items-center gap-3">
+											<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+												<CalendarIcon className="size-3.5" />
+												<h2>Upcoming Exams</h2>
+											</div>
+											{simulations.length > 0 && (
+												<a
+													href="#practice-exams-section"
+													className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+												>
+													Practice Exams ({simulations.length}) ↓
+												</a>
+											)}
 										</div>
 										<StatusSegmentLegend />
 									</div>
 									<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-										{exams.map(renderGoalCard)}
+										{exams.map((item, idx) =>
+											renderGoalCard(item, idx === 0 && inProgressSims.length === 0),
+										)}
 									</div>
 								</section>
 							)}
@@ -786,8 +816,15 @@ export function ExamsOverview({
 										<TargetIcon className="size-3.5" />
 										<h2>Learning Goals</h2>
 									</div>
-									<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-										{learningGoals.map(renderGoalCard)}
+									<div
+										className={cn(
+											"grid grid-cols-1 gap-4",
+											learningGoals.length > 1 && "md:grid-cols-2",
+										)}
+									>
+										{learningGoals.map((item, idx) =>
+											renderGoalCard(item, exams.length === 0 && idx === 0 && inProgressSims.length === 0),
+										)}
 									</div>
 								</section>
 							)}
@@ -796,15 +833,21 @@ export function ExamsOverview({
 
 					{/* Recent Practice Exams */}
 					{simulations.length > 0 && (
-						<section className="space-y-3 border-t border-border/50 pt-5">
-							<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-								<FileTextIcon className="size-3.5" />
-								<h2>Practice Exams</h2>
+						<section id="practice-exams-section" className="space-y-3 border-t border-border/50 pt-5">
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+									<FileTextIcon className="size-3.5" />
+									<h2>Practice Exams</h2>
+								</div>
+								<span className="text-xs text-muted-foreground">
+									Review past scores or start a new timed exam above.
+								</span>
 							</div>
 							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
 								{simulations.slice(0, 9).map((sim) => {
 									const isGraded = sim.status === "graded" && sim.scoreRatio !== null;
 									const isInProgress = sim.status === "in_progress";
+									const featuredInBanner = !createOpen && !quickExamOpen && inProgressSims[0]?.id === sim.id;
 									const simMenuOpen = openMenuSimId === sim.id;
 									return (
 										<div
@@ -898,11 +941,15 @@ export function ExamsOverview({
 														</Button>
 													</div>
 												</div>
+											) : featuredInBanner ? (
+												<p className="text-xs text-muted-foreground">
+													Active attempt — resume using the banner at the top.
+												</p>
 											) : (
 												<Button
 													asChild
 													size="sm"
-													variant={isInProgress ? "default" : "outline"}
+													variant="outline"
 													className="min-h-10 lg:min-h-8 w-full justify-center gap-1.5 text-xs"
 												>
 													<Link href={`/exams/sim/${sim.id}`}>

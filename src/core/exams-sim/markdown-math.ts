@@ -109,16 +109,27 @@ export function normalizeBareMathText(input: string): string {
 			// Wrap bracketed evaluation bounds like `[1/2 x e^{2x} - 1/4 e^{2x}]_0^1`
 			s = s.replace(
 				/\[([^\[\]\n]{2,80})\]_([0-9a-zA-Z{}-]+)\^([0-9a-zA-Z{}-]+)/g,
-				(_m, inner: string, lo: string, hi: string) => `$\\left[${inner}\\right]_{${lo.replace(/^\{|\}$/g, "")}}^{${hi.replace(/^\{|\}$/g, "")}}$`,
+				(_m, inner: string, lo: string, hi: string) =>
+					`$\\left[${inner}\\right]_{${lo.replace(/^\{|\}$/g, "")}}^{${hi.replace(/^\{|\}$/g, "")}}$`,
+			);
+			// Wrap absolute-value ratio/math expressions containing subscripts/superscripts like `|a_{n+1}/a_n|`
+			s = s.replace(
+				/(?<!\$)\|([a-zA-Z0-9_^{}+\-*/() ]{2,40}(?:_|\^)[a-zA-Z0-9_^{}+\-*/() ]{1,40})\|/g,
+				(_m, inner: string) => `$\\left|${inner}\\right|$`,
 			);
 			// Wrap standalone bare LaTeX commands (\frac{...}{...}, \int..., \sum..., \sqrt{...}, \lim...)
 			s = s.replace(
 				/(?<!\$)(\\(?:frac\{[^{}]+\}\{[^{}]+\}|sqrt\{[^{}]+\}|int(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|sum(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|lim(?:_\{?[^{}\s]+\}?)?))/g,
 				(_m, expr: string) => `$${expr}$`,
 			);
-			// Wrap bare braced exponents/subscripts like `e^{2x}` or `x^{n+1}` outside $...$
+			// Wrap parenthesized powers like `(-1)^n` or `(x+1)^{2}` outside $...$
 			s = s.replace(
-				/(?<!\$)\b([a-zA-Z][a-zA-Z0-9]*(?:\^\{[^{}]+\}|_\{[^{}]+\})+)/g,
+				/(?<!\$)(\([^()\n]{1,20}\)\^(?:\{[^{}]+\}|[a-zA-Z0-9]))/g,
+				(_m, expr: string) => `$${expr}$`,
+			);
+			// Wrap bare braced OR single-char exponents/subscripts like `e^{2x}`, `a_{n+1}`, `a_n`, `x^2` outside $...$
+			s = s.replace(
+				/(?<!\$)(?<![a-zA-Z0-9_])([a-zA-Z](?:(?:\^\{[^{}]+\}|_\{[^{}]+\}|\^[a-zA-Z0-9]|_[a-zA-Z0-9])+))(?![a-zA-Z0-9_])/g,
 				(_m, expr: string) => `$${expr}$`,
 			);
 			return s;

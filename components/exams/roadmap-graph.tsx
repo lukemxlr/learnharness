@@ -63,9 +63,9 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 		<div
 			title={data.title}
 			className={cn(
-				"w-[264px] rounded-xl border bg-card px-4 py-3 text-left font-sans shadow-sm transition-all",
+				"w-[276px] rounded-xl border bg-card px-4 py-3.5 text-left font-sans shadow-sm transition-all",
 				data.optional ? "border-dashed border-border/80" : "border-border/80",
-				data.recommended && !data.selected && "border-foreground/45",
+				data.recommended && !data.selected && "border-foreground/50",
 				data.selected && "ring-2 ring-foreground border-foreground",
 			)}
 		>
@@ -74,10 +74,10 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 				<div className="min-w-0 flex-1 space-y-1">
 					{data.recommended && (
 						<span className="inline-block rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-foreground">
-							Recommended next
+							Up next
 						</span>
 					)}
-					<p className="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
+					<p className="line-clamp-2 text-[15.5px] font-semibold leading-snug text-foreground">
 						{data.title}
 					</p>
 				</div>
@@ -87,7 +87,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+			<div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
 				<span className="font-medium text-muted-foreground">
 					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
 				</span>
@@ -99,7 +99,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 						{dueBadge}
 					</span>
 				) : data.optional ? (
-					<span className="text-[11px] text-muted-foreground">Optional</span>
+					<span className="text-xs text-muted-foreground">Optional</span>
 				) : null}
 			</div>
 			<Handle type="source" position={sourcePos} className="!size-2.5 !bg-muted-foreground !border-0" />
@@ -147,8 +147,8 @@ function computeLayeredPositions(
 
 	const positions = new Map<string, { x: number; y: number }>();
 	const sortedLayers = [...layers.keys()].sort((a, b) => a - b);
-	const colGap = 304;
-	const rowGap = 152;
+	const colGap = 312;
+	const rowGap = 148;
 
 	for (const layerIdx of sortedLayers) {
 		const row = (layers.get(layerIdx) ?? []).sort((a, b) => {
@@ -189,7 +189,7 @@ export function RoadmapGraph({
 
 	useEffect(() => {
 		const id = requestAnimationFrame(() => {
-			void rfInstanceRef.current?.fitView({ padding: 0.16, duration: 220 });
+			void rfInstanceRef.current?.fitView({ padding: 0.12, maxZoom: 1.2, duration: 220 });
 		});
 		return () => cancelAnimationFrame(id);
 	}, [direction, nodes.length]);
@@ -274,15 +274,37 @@ export function RoadmapGraph({
 					rfInstanceRef.current = instance;
 				}}
 				fitView
-				fitViewOptions={{ padding: 0.16 }}
-				minZoom={0.45}
-				maxZoom={1.5}
+				fitViewOptions={{ padding: 0.12, maxZoom: 1.2 }}
+				minZoom={0.5}
+				maxZoom={1.2}
 				onNodeClick={(_evt, node) => onSelectNode(node.id)}
 				proOptions={{ hideAttribution: true }}
 			>
 				<Background gap={24} size={1} color="color-mix(in srgb, var(--border) 55%, transparent)" />
 				<Controls showInteractive={false} />
 			</ReactFlow>
+
+			{/* Subtle status legend so students immediately decode node dots */}
+			<div className="pointer-events-none absolute bottom-3 right-3 z-10 hidden sm:flex flex-wrap items-center gap-3 rounded-lg border border-border/60 bg-card/85 px-3 py-1.5 text-[11px] text-muted-foreground backdrop-blur-xs">
+				{(
+					[
+						"consolidated",
+						"provisional_independent",
+						"with_hints",
+						"watchpoint",
+						"untested",
+					] as const
+				).map((statusKey) => (
+					<span key={statusKey} className="inline-flex items-center gap-1.5">
+						<span
+							aria-hidden="true"
+							className="size-2 rounded-full"
+							style={{ backgroundColor: MASTERY_VISUALS[statusKey].color }}
+						/>
+						<span>{MASTERY_STATUS_LABELS[statusKey]}</span>
+					</span>
+				))}
+			</div>
 		</div>
 	);
 }

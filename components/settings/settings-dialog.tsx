@@ -396,7 +396,7 @@ export function SettingsDialogBody({
 			aria-modal="true"
 			aria-label="Settings"
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[640px] max-h-[calc(100dvh-1.5rem)] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border bg-card font-sans shadow-xl"
+			className="settings-dialog-pop flex h-[640px] max-md:h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border bg-card font-sans shadow-xl"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language. */}
@@ -429,22 +429,46 @@ export function SettingsDialogBody({
 			</header>
 
 			<div className="flex min-h-0 flex-1 flex-col md:flex-row">
-				{/* Left nav — mono labels and theme-inherited decorative icons,
-					    active = bg-accent. Stacks horizontally on <md so Split-View
-					    viewports give full width to settings-content while retaining w-48. */}
+				{/* Narrow Split-View Category Picker (zero clipped horizontal scrollbars on 540px!) */}
+				<div className="md:hidden shrink-0 border-b border-border bg-background/40 px-4 py-2.5">
+					<label className="flex items-center justify-between gap-3 text-xs font-medium text-muted-foreground">
+						<span className="shrink-0">Section</span>
+						<select
+							aria-label="Settings section"
+							value={selected}
+							onChange={(e) => setActive(e.target.value as SectionId)}
+							className="min-h-10 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground"
+						>
+							{navSections.map((s) => (
+								<option key={s.id} value={s.id}>
+									{s.label}
+								</option>
+							))}
+						</select>
+					</label>
+				</div>
+
+				{/* Desktop & iPad Landscape Left Sidebar Nav */}
 				<nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="flex min-h-0 w-48 max-md:w-full shrink-0 flex-row md:flex-col gap-1 overflow-x-auto md:overflow-y-auto border-b md:border-b-0 md:border-r border-border p-2"
+					className="hidden md:flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2"
 				>
 					{navSections.map((s, index) => (
 						<div key={s.id} className="shrink-0">
-							{index === SECTIONS.length && <hr className="my-2 hidden md:block border-border" />}
+							{index === SECTIONS.length && (
+								<>
+									<hr className="my-2 border-border/70" />
+									<p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/75">
+										Extensions
+									</p>
+								</>
+							)}
 							<button
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
 								aria-current={selected === s.id}
-								className={`flex min-h-11 md:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 whitespace-nowrap md:whitespace-normal break-words rounded-lg px-3 py-1.5 text-left font-sans text-sm font-medium transition-colors ${
+								className={`flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 whitespace-normal break-words rounded-lg px-3 py-1.5 text-left font-sans text-sm font-medium transition-colors ${
 									selected === s.id
 										? "bg-accent text-foreground"
 										: "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -454,7 +478,7 @@ export function SettingsDialogBody({
 								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
 								<span className="min-w-0">{s.label}</span>
 							</button>
-							{s.id === "plugins" && <hr className="my-2 hidden md:block border-border" />}
+							{s.id === "plugins" && <hr className="my-2 border-border/70" />}
 						</div>
 					))}
 				</nav>

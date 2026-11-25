@@ -820,3 +820,13 @@ body {
 	max-width: 14px;
 	max-height: 14px;
 }
+@media (pointer: coarse), (hover: none), (max-width: 1279px) {
+	.lh-roadmap-flow .react-flow__controls-button {
+		width: 44px !important;
+		height: 44px !important;
+	}
+	.lh-roadmap-flow .react-flow__controls-button svg {
+		max-width: 16px;
+		max-height: 16px;
+	}
+}
