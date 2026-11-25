@@ -735,6 +735,7 @@ function SessionsSidebar() {
 	const [kbdIndex, setKbdIndex] = useState<number | null>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
+	const drawerRef = useRef<HTMLElement>(null);
 	const closeBtnRef = useRef<HTMLButtonElement>(null);
 
 	/* ── Wave 6 chunk A: context menu + inline rename + deletion ──
@@ -858,7 +859,7 @@ function SessionsSidebar() {
 		if (!isDrawer || !open) return;
 		const prevOverflow = document.body.style.overflow;
 		document.body.style.overflow = "hidden";
-		closeBtnRef.current?.focus({ preventScroll: true });
+		drawerRef.current?.focus({ preventScroll: true });
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key !== "Escape" || e.defaultPrevented) return;
 			if (interactions.getActiveModal() || interactions.getTopLayer()) return;
@@ -1005,6 +1006,8 @@ function SessionsSidebar() {
 	return (
 		<>
 		<aside
+			ref={drawerRef}
+			tabIndex={isDrawer && open ? -1 : undefined}
 			data-drawer={isDrawer ? "true" : undefined}
 			role={isDrawer && open ? "dialog" : undefined}
 			aria-label={isDrawer && open ? "Navigation menu" : undefined}

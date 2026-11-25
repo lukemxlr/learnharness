@@ -105,34 +105,38 @@ export function normalizeBareMathText(input: string): string {
 	return parts
 		.map((part, idx) => {
 			if (idx % 2 === 1) return part; // already delimited math
+			const store = createTokenStore();
 			let s = part;
-			// Wrap bracketed evaluation bounds like `[1/2 x e^{2x} - 1/4 e^{2x}]_0^1`
+			// 1. Wrap bracketed evaluation bounds like `[1/2 x e^{2x} - 1/4 e^{2x}]_0^1`
 			s = s.replace(
 				/\[([^\[\]\n]{2,80})\]_([0-9a-zA-Z{}-]+)\^([0-9a-zA-Z{}-]+)/g,
 				(_m, inner: string, lo: string, hi: string) =>
-					`$\\left[${inner}\\right]_{${lo.replace(/^\{|\}$/g, "")}}^{${hi.replace(/^\{|\}$/g, "")}}$`,
+					store.put(`$\\left[${inner}\\right]_{${lo.replace(/^\{|\}$/g, "")}}^{${hi.replace(/^\{|\}$/g, "")}}$`),
 			);
-			// Wrap absolute-value ratio/math expressions containing subscripts/superscripts like `|a_{n+1}/a_n|`
+			// 2. Wrap absolute-value ratio/math expressions containing subscripts/superscripts like `|a_{n+1}/a_n|`
 			s = s.replace(
-				/(?<!\$)\|([a-zA-Z0-9_^{}+\-*/() ]{2,40}(?:_|\^)[a-zA-Z0-9_^{}+\-*/() ]{1,40})\|/g,
-				(_m, inner: string) => `$\\left|${inner}\\right|$`,
+				/\|([a-zA-Z0-9_^{}+\-*/() ]{2,40}(?:_|\^)[a-zA-Z0-9_^{}+\-*/() ]{1,40})\|/g,
+				(_m, inner: string) => store.put(`$\\left|${inner}\\right|$`),
 			);
-			// Wrap standalone bare LaTeX commands (\frac{...}{...}, \int..., \sum..., \sqrt{...}, \lim...)
+			// 3. Wrap standalone bare LaTeX commands (\frac{...}{...}, \int..., \sum..., \sqrt{...}, \lim...)
 			s = s.replace(
-				/(?<!\$)(\\(?:frac\{[^{}]+\}\{[^{}]+\}|sqrt\{[^{}]+\}|int(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|sum(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|lim(?:_\{?[^{}\s]+\}?)?))/g,
-				(_m, expr: string) => `$${expr}$`,
+				/(\\(?:frac\{[^{}]+\}\{[^{}]+\}|sqrt\{[^{}]+\}|int(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|sum(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|lim(?:_\{?[^{}\s]+\}?)?))/g,
+				(_m, expr: string) => store.put(`$${expr}$`),
 			);
-			// Wrap parenthesized powers like `(-1)^n` or `(x+1)^{2}` outside $...$
+			// 4. Wrap parenthesized powers with optional `/ sqrt(...)` like `(-1)^n / sqrt(n)` or `(-1)^n`
 			s = s.replace(
-				/(?<!\$)(\([^()\n]{1,20}\)\^(?:\{[^{}]+\}|[a-zA-Z0-9]))/g,
-				(_m, expr: string) => `$${expr}$`,
+				/(\([^()\n]{1,20}\)\^(?:\{[^{}]+\}|[a-zA-Z0-9]))(?:\s*\/\s*sqrt\(([a-zA-Z0-9+\- ]{1,12})\))?/g,
+				(_m, expr: string, rad?: string) =>
+					rad ? store.put(`$\\frac{${expr}}{\\sqrt{${rad}}}$`) : store.put(`$${expr}$`),
 			);
-			// Wrap bare braced OR single-char exponents/subscripts like `e^{2x}`, `a_{n+1}`, `a_n`, `x^2` outside $...$
+			// 5. Wrap standalone `sqrt(x)` outside already-tokenized math
+			s = s.replace(/\bsqrt\(([a-zA-Z0-9+\- ]{1,12})\)/g, (_m, rad: string) => store.put(`$\\sqrt{${rad}}$`));
+			// 6. Wrap bare braced OR single-char exponents/subscripts like `e^{2x}`, `a_{n+1}`, `a_n`, `x^2`
 			s = s.replace(
-				/(?<!\$)(?<![a-zA-Z0-9_])([a-zA-Z](?:(?:\^\{[^{}]+\}|_\{[^{}]+\}|\^[a-zA-Z0-9]|_[a-zA-Z0-9])+))(?![a-zA-Z0-9_])/g,
-				(_m, expr: string) => `$${expr}$`,
+				/(?<![a-zA-Z0-9_])([a-zA-Z](?:(?:\^\{[^{}]+\}|_\{[^{}]+\}|\^[a-zA-Z0-9]|_[a-zA-Z0-9])+))(?![a-zA-Z0-9_])/g,
+				(_m, expr: string) => store.put(`$${expr}$`),
 			);
-			return s;
+			return store.restore(s);
 		})
 		.join("");
 }

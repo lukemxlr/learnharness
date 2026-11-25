@@ -1008,7 +1008,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														{!answerPreview && (
 															<div
 																aria-label="Quick math symbols"
-																className="flex flex-nowrap items-center gap-1 overflow-x-auto rounded-lg border border-border/60 bg-background/60 px-2 py-1.5"
+																className="flex flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-lg border border-border/60 bg-background/60 px-2 py-1.5"
 															>
 																<span className="shrink-0 px-1.5 text-[11px] text-muted-foreground">Insert math:</span>
 																{MATH_SNIPPETS.map((s) => (
