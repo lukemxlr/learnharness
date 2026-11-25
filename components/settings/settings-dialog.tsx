@@ -580,6 +580,7 @@ export function SettingsDialogBody({
 										graph={record.graph}
 										compaction={record.compaction}
 										learner={record.learner}
+										onOpenProviders={() => setActive("keys")}
 										onModelsChange={(next: ModelsSettings) =>
 											void write("models", next)
 										}

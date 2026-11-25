@@ -80,6 +80,7 @@ export function NodeInspector({
 	const [moduleId, setModuleId] = useState("");
 	const [optional, setOptional] = useState(false);
 	const [estimatedMinutes, setEstimatedMinutes] = useState(25);
+	const [confirmDelete, setConfirmDelete] = useState(false);
 
 	useEffect(() => {
 		if (!node) return;
@@ -88,6 +89,7 @@ export function NodeInspector({
 		setModuleId(node.moduleId);
 		setOptional(Boolean(node.optional));
 		setEstimatedMinutes(node.estimatedMinutes || 25);
+		setConfirmDelete(false);
 		setTab("overview");
 	}, [node]);
 
@@ -426,22 +428,47 @@ export function NodeInspector({
 								/>
 								<span>Optional / bonus topic</span>
 							</label>
-							<div className="flex items-center justify-between gap-2 pt-2">
-								<Button type="submit" size="sm" disabled={saving}>
-									{saving ? "Saving…" : "Save Changes"}
-								</Button>
-								<Button
-									type="button"
-									size="sm"
-									variant="outline"
-									disabled={saving}
-									onClick={() => void onDeleteNode(node.id)}
-									className="gap-1 text-destructive"
-								>
-									<Trash2Icon className="size-3.5" />
-									<span>Remove</span>
-								</Button>
-							</div>
+							{confirmDelete ? (
+								<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-background/80 p-2.5 text-xs">
+									<span className="text-foreground">Remove this topic from the plan?</span>
+									<div className="flex items-center gap-1.5">
+										<Button
+											type="button"
+											size="xs"
+											variant="destructive"
+											disabled={saving}
+											onClick={() => void onDeleteNode(node.id)}
+										>
+											Yes, Remove
+										</Button>
+										<Button
+											type="button"
+											size="xs"
+											variant="outline"
+											onClick={() => setConfirmDelete(false)}
+										>
+											Cancel
+										</Button>
+									</div>
+								</div>
+							) : (
+								<div className="flex items-center justify-between gap-2 pt-2">
+									<Button type="submit" size="sm" disabled={saving}>
+										{saving ? "Saving…" : "Save Changes"}
+									</Button>
+									<Button
+										type="button"
+										size="sm"
+										variant="outline"
+										disabled={saving}
+										onClick={() => setConfirmDelete(true)}
+										className="gap-1 text-destructive"
+									>
+										<Trash2Icon className="size-3.5" />
+										<span>Remove</span>
+									</Button>
+								</div>
+							)}
 						</form>
 					)}
 				</div>

@@ -113,21 +113,59 @@ export function SettingsSegmentedControl<T extends string>({ label, options, val
 	testidPrefix?: string;
 	onChange: (value: T) => void;
 }) {
-	return <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-border/60 bg-muted/30 p-0.5">
-		{options.map(option => <button key={option.value} type="button" role="radio" aria-checked={option.value === value}
-			data-testid={testidPrefix ? `${testidPrefix}-${option.value}` : undefined}
-			disabled={disabled} onClick={() => onChange(option.value)}
-			className={cn("h-8 rounded-md px-3 text-sm font-medium transition-colors",
-				option.value === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
-			{option.label}
-		</button>)}
+	const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+	const selectedIndex = Math.max(0, options.findIndex((o) => o.value === value));
+
+	function moveSelection(nextIndex: number) {
+		const wrapped = ((nextIndex % options.length) + options.length) % options.length;
+		const next = options[wrapped];
+		if (!next || disabled) return;
+		onChange(next.value);
+		requestAnimationFrame(() => btnRefs.current[wrapped]?.focus());
+	}
+
+	return <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap rounded-lg border border-border/60 bg-muted/30 p-0.5">
+		{options.map((option, idx) => {
+			const isSelected = option.value === value;
+			return <button
+				key={option.value}
+				ref={(el) => { btnRefs.current[idx] = el; }}
+				type="button"
+				role="radio"
+				aria-checked={isSelected}
+				tabIndex={idx === selectedIndex ? 0 : -1}
+				data-testid={testidPrefix ? `${testidPrefix}-${option.value}` : undefined}
+				disabled={disabled}
+				onClick={() => onChange(option.value)}
+				onKeyDown={(e) => {
+					if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+						e.preventDefault();
+						moveSelection(idx + 1);
+					} else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+						e.preventDefault();
+						moveSelection(idx - 1);
+					} else if (e.key === "Home") {
+						e.preventDefault();
+						moveSelection(0);
+					} else if (e.key === "End") {
+						e.preventDefault();
+						moveSelection(options.length - 1);
+					}
+				}}
+				className={cn("h-8 [@media(pointer:coarse)]:min-h-11 max-md:min-h-10 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+					isSelected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+			>
+				{option.label}
+			</button>;
+		})}
 	</div>;
 }
 
-/** The on/off switch — a plain button in the switch role. */
+/** The on/off switch — a 44×44 touch-target button in the switch role wrapping a crisp pill track. */
 export function Toggle({
 	checked,
 	disabled,
+	muted,
 	onChange,
 	label,
 	discIcon,
@@ -135,6 +173,8 @@ export function Toggle({
 }: {
 	checked: boolean;
 	disabled?: boolean;
+	/** Mutes the ON color (e.g. when a feature is toggled on in config but still needs an API key). */
+	muted?: boolean;
 	onChange: (next: boolean) => void;
 	/** Accessible name for the switch role. */
 	label: string;
@@ -156,32 +196,39 @@ export function Toggle({
 			data-testid={`toggle-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
 			onClick={() => onChange(!checked)}
 			className={cn(
-				"relative h-5 w-9 shrink-0 rounded-full border transition-colors",
-				checked
-					? "border-[#22c55e]/70 bg-[#22c55e]/85"
-					: "border-border bg-muted",
+				"inline-flex min-h-11 min-w-11 -my-2 -mr-1 shrink-0 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
 				disabled && "cursor-not-allowed opacity-60",
 			)}
 		>
-			{discIcon ? (
-				// The icon IS the disc: same size, same slide, same state colors —
-				// only the knob's face changes (the invert affordance).
-				<span
-					className={cn(
-						"absolute left-0 top-0.5 flex size-3.5 items-center justify-center rounded-full transition-transform",
-						checked ? "translate-x-4.5 text-white" : "translate-x-0.5 text-muted-foreground",
-					)}
-				>
-					{discIcon}
-				</span>
-			) : (
-				<span
-					className={cn(
-						"absolute left-0 top-0.5 size-3.5 rounded-full shadow-xs transition-transform",
-						checked ? "translate-x-4.5 bg-white" : "translate-x-0.5 bg-muted-foreground",
-					)}
-				/>
-			)}
+			<span
+				aria-hidden="true"
+				className={cn(
+					"relative block h-5 w-9 rounded-full border transition-colors",
+					checked
+						? muted
+							? "border-border bg-muted-foreground/35"
+							: "border-[#22c55e]/70 bg-[#22c55e]/85"
+						: "border-border bg-muted",
+				)}
+			>
+				{discIcon ? (
+					<span
+						className={cn(
+							"absolute left-0 top-0.5 flex size-3.5 items-center justify-center rounded-full transition-transform",
+							checked ? "translate-x-4.5 text-white" : "translate-x-0.5 text-muted-foreground",
+						)}
+					>
+						{discIcon}
+					</span>
+				) : (
+					<span
+						className={cn(
+							"absolute left-0 top-0.5 size-3.5 rounded-full shadow-xs transition-transform",
+							checked ? "translate-x-4.5 bg-white" : "translate-x-0.5 bg-muted-foreground",
+						)}
+					/>
+				)}
+			</span>
 		</button>
 	);
 }

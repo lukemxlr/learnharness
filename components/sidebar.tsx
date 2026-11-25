@@ -327,6 +327,7 @@ export function SidebarToggle() {
 			<Button
 				variant="ghost"
 				size={isDrawer ? "sm" : "icon"}
+				data-testid="sidebar-menu-trigger"
 				aria-label={isDrawer ? "Open menu" : "Open sidebar"}
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
@@ -859,26 +860,83 @@ function SessionsSidebar() {
 		});
 	}, [open, pathname, chats]);
 
-	// Overlay drawer accessibility & scroll lock: lock background scroll,
-	// focus the close button without scrolling, and allow Escape to dismiss.
+	const contentRoot = useContext(HostContentRootContext);
+	const drawerNavigatedRef = useRef(false);
+
+	const dismissDrawerToTrigger = useCallback(() => {
+		drawerNavigatedRef.current = false;
+		closeDrawer();
+		requestAnimationFrame(() => {
+			document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]')?.focus({ preventScroll: true });
+		});
+	}, [closeDrawer]);
+
+	const dismissDrawerForNav = useCallback(() => {
+		drawerNavigatedRef.current = true;
+		closeDrawer();
+	}, [closeDrawer]);
+
+	// After navigating via the mobile/iPad drawer, move focus cleanly to the destination heading
+	useEffect(() => {
+		if (!drawerNavigatedRef.current) return;
+		drawerNavigatedRef.current = false;
+		requestAnimationFrame(() => {
+			const target = contentRoot?.querySelector<HTMLElement>("h1, main") ?? document.querySelector<HTMLElement>("h1, main");
+			if (!target) return;
+			if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+			target.focus({ preventScroll: true });
+		});
+	}, [pathname, contentRoot]);
+
+	// Overlay drawer modal accessibility: inert background content, lock scroll, trap Tab focus,
+	// and reliably return focus to the Menu trigger on Escape or dismiss.
 	useEffect(() => {
 		if (!isDrawer || !open) return;
 		const prevOverflow = document.body.style.overflow;
 		document.body.style.overflow = "hidden";
-		drawerRef.current?.focus({ preventScroll: true });
+		contentRoot?.setAttribute("inert", "");
+		const drawerEl = drawerRef.current;
+		drawerEl?.focus({ preventScroll: true });
+
+		const focusableSelector =
+			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || e.defaultPrevented) return;
+			if (e.defaultPrevented) return;
 			if (interactions.getActiveModal() || interactions.getTopLayer()) return;
+
+			if (e.key === "Tab" && drawerEl) {
+				const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+					(el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
+				);
+				if (items.length === 0) return;
+				const first = items[0]!;
+				const last = items[items.length - 1]!;
+				const active = document.activeElement as HTMLElement | null;
+				if (e.shiftKey) {
+					if (!active || active === first || !drawerEl.contains(active)) {
+						e.preventDefault();
+						last.focus();
+					}
+				} else if (!active || active === last || !drawerEl.contains(active)) {
+					e.preventDefault();
+					first.focus();
+				}
+				return;
+			}
+
+			if (e.key !== "Escape") return;
 			if (renamingId !== null || ctxChatId !== null || ctxFolderId !== null || renamingFolderId !== null || creatingFolder !== null) return;
 			e.preventDefault();
-			closeDrawer();
+			dismissDrawerToTrigger();
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => {
 			document.body.style.overflow = prevOverflow;
+			contentRoot?.removeAttribute("inert");
 			window.removeEventListener("keydown", onKeyDown);
 		};
-	}, [isDrawer, open, interactions, renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder, closeDrawer]);
+	}, [isDrawer, open, contentRoot, interactions, renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder, dismissDrawerToTrigger]);
 	const openFolderContext = (e: React.MouseEvent<HTMLButtonElement>, id: string) => {
 		e.preventDefault();
 		folderAnchorRef.current = e.currentTarget;
@@ -1037,7 +1095,7 @@ function SessionsSidebar() {
 						<Link
 							href="/"
 							aria-label="Home"
-							onClick={() => closeDrawer()}
+							onClick={dismissDrawerForNav}
 							className="lh-no-drag flex min-h-11 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
 						>
 							<LhMark className="size-6 shrink-0" />
@@ -1050,7 +1108,7 @@ function SessionsSidebar() {
 							variant="ghost"
 							size="sm"
 							aria-label="Close menu"
-							onClick={closeDrawer}
+							onClick={dismissDrawerToTrigger}
 							className="lh-no-drag min-h-11 gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
 						>
 							<XIcon className="size-4" />
@@ -1123,7 +1181,7 @@ function SessionsSidebar() {
 							href={item.href}
 							data-testid={item.testid}
 							title={item.tooltip}
-							onClick={() => closeDrawer()}
+							onClick={dismissDrawerForNav}
 							className={cn(
 								"flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
 								item.active
@@ -1164,16 +1222,16 @@ function SessionsSidebar() {
 						<button
 							type="button"
 							data-testid="new-session-practice"
-							title="Solve practice problems step-by-step"
+							title="Solve guided practice problems step-by-step with your AI tutor"
 							onClick={() => {
-								closeDrawer();
+								dismissDrawerForNav();
 								router.push("/chat/new?mode=practice");
 							}}
 							className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							<DumbbellIcon className="size-3.5 shrink-0" />
-							<span className="truncate">Start Practice</span>
-							<span className="sr-only">create a new practice session</span>
+							<span className="truncate">Practice Problems</span>
+							<span className="sr-only">create a new practice problem session</span>
 						</button>
 					</PluginSidebarActions>
 				</div>
@@ -1487,7 +1545,7 @@ function SessionsSidebar() {
 				<div
 					data-testid="sidebar-backdrop"
 					aria-hidden="true"
-					onClick={closeDrawer}
+					onClick={dismissDrawerToTrigger}
 					className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px]"
 				/>
 			)}

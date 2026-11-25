@@ -92,6 +92,8 @@ export function GoodNotesPanel({
 	const [exportStepOpen, setExportStepOpen] = useState(!simulation.goodNotesUpload);
 	const [editingPages, setEditingPages] = useState<Record<number, boolean>>({});
 	const [previewPages, setPreviewPages] = useState<Record<number, boolean>>({});
+	const [pageErrors, setPageErrors] = useState<Record<number, { message: string; taskId: string }>>({});
+	const [linkingMissingTaskId, setLinkingMissingTaskId] = useState<string | null>(null);
 	const [confirmSubmitWithIssues, setConfirmSubmitWithIssues] = useState(false);
 	const [dragActive, setDragActive] = useState(false);
 	const [downloading, setDownloading] = useState(false);
@@ -132,10 +134,9 @@ export function GoodNotesPanel({
 				const win = window.open(htmlFallbackUrl, "_blank", "noopener,noreferrer");
 				const reason = res.headers.get("X-LH-PDF-Fallback-Reason");
 				if (win) {
-					onStartTimer?.();
 					setNotice(
 						reason ??
-							"Opened the printable A4 view — choose Share or Print → Save as PDF to open in GoodNotes.",
+							"Opened the printable A4 view — choose Share or Print → Save as PDF to open in GoodNotes. Your exam timer stays unchanged until you start it.",
 					);
 				} else {
 					setNotice(
@@ -152,10 +153,13 @@ export function GoodNotesPanel({
 			document.body.appendChild(a);
 			a.click();
 			a.remove();
-			onStartTimer?.();
 			// WebKit / iPadOS Safari requires deferring revokeObjectURL so the download stream is not aborted.
 			setTimeout(() => URL.revokeObjectURL(url), 10_000);
-			setNotice("Exam paper downloaded! Import it into GoodNotes, solve it, then drop your finished PDF below.");
+			setNotice(
+				timerRunning
+					? "Exam paper re-exported (timer unchanged). Import into GoodNotes and upload your completed PDF below."
+					: "Exam paper downloaded! Open it in GoodNotes, then tap 'Start Timed Exam' when you're ready to start the clock.",
+			);
 		} finally {
 			setDownloading(false);
 		}
@@ -202,19 +206,41 @@ export function GoodNotesPanel({
 			return {
 				...p,
 				taskIds: has ? p.taskIds.filter((id) => id !== taskId) : [...p.taskIds, taskId],
+				matchSource: "manual",
 			};
 		});
 		setSavingMapping(true);
+		setPageErrors((prev) => {
+			const next = { ...prev };
+			delete next[pageNo];
+			return next;
+		});
 		try {
 			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/draft`, {
 				method: "PUT",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ goodNotesPages: nextPages }),
 			});
-			if (res.ok) {
-				const data = (await res.json()) as { simulation: MockExamSimulation };
-				onUpdated(data.simulation);
+			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
+			if (!res.ok || !data.simulation) {
+				setPageErrors((prev) => ({
+					...prev,
+					[pageNo]: {
+						message: data.error ?? `Could not save task link for Page ${pageNo}.`,
+						taskId,
+					},
+				}));
+				return;
 			}
+			onUpdated(data.simulation);
+		} catch {
+			setPageErrors((prev) => ({
+				...prev,
+				[pageNo]: {
+					message: `Network error saving task link for Page ${pageNo}.`,
+					taskId,
+				},
+			}));
 		} finally {
 			setSavingMapping(false);
 		}
@@ -272,11 +298,11 @@ export function GoodNotesPanel({
 				>
 					<div className="flex items-center gap-2.5 text-muted-foreground">
 						<ClockIcon className="size-4 shrink-0 text-foreground" />
-						<span>Timer is paused while you export to GoodNotes — it starts when you export.</span>
+						<span>Timer is paused while you prepare your GoodNotes sheet — start it whenever you are ready.</span>
 					</div>
 					{onStartTimer && (
-						<Button type="button" size="sm" variant="outline" onClick={onStartTimer} className="min-h-10 lg:min-h-8">
-							Start Timer Now
+						<Button type="button" size="sm" onClick={onStartTimer} className="min-h-11 lg:min-h-9">
+							Start Timed Exam
 						</Button>
 					)}
 				</div>
@@ -330,7 +356,7 @@ export function GoodNotesPanel({
 									Open in GoodNotes → Export your completed PDF → Upload here.{" "}
 									{simulation.durationMinutes !== null && (
 										<span className="font-medium text-foreground">
-											({timerRunning ? "Exam timer running" : "Timer stays paused until you export"})
+											({timerRunning ? "Exam timer running" : "Exporting does not start the timer"})
 										</span>
 									)}
 								</p>
@@ -507,41 +533,54 @@ export function GoodNotesPanel({
 							</span>
 						</div>
 
-						{/* Above-the-Fold Coverage Summary + Single Primary Submit CTA (visible immediately in 540px Split View!) */}
+						{/* Above-the-Fold Coverage Summary + Priority Action (review missing work first when issues exist!) */}
 						<div className="rounded-lg border border-border/70 bg-card p-3.5 space-y-2.5">
 							<div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
 								<div className="min-w-0 flex-1 space-y-0.5 text-xs">
 									<p className="font-semibold text-foreground">
-										{tasksWithHandwritingIds.size} of {simulation.tasks.length} tasks have readable handwriting
+										{tasksWithHandwritingIds.size} of {simulation.tasks.length} tasks have linked pages with detected writing
 										{coveredTaskNums.length > 0 ? ` (Tasks ${coveredTaskNums.join(", ")})` : ""}
 									</p>
 									{missingTasks.length > 0 ? (
 										<p className="text-[#f59e0b] font-medium">
 											{missingTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
-											{missingTasks.length === 1 ? "has" : "have"} no readable work yet
+											{missingTasks.length === 1 ? "has" : "have"} no linked writing yet
 											{warningPages.length > 0
 												? ` — Page ${warningPages.map((p) => p.page).join(", ")} appears blank`
-												: ""}
+												: " — select a task below to link its page"}
 										</p>
 									) : (
-										<p className="text-muted-foreground">All exam tasks are covered by readable pages.</p>
+										<p className="text-muted-foreground">All exam tasks are linked to pages with detected writing. Verify suggested matches below.</p>
 									)}
 								</div>
 								<div className="flex flex-wrap items-center gap-2 shrink-0">
-									{warningPages.map((wp) => (
-										<button
-											key={wp.page}
+									{warningPages.length > 0 ? (
+										warningPages.map((wp) => (
+											<Button
+												key={wp.page}
+												type="button"
+												size="sm"
+												onClick={() => inspectPage(wp.page)}
+												className="min-h-11 lg:min-h-9 gap-1.5 px-3.5"
+											>
+												<span>Review Page {wp.page} ↓</span>
+											</Button>
+										))
+									) : missingTasks.length > 0 ? (
+										<Button
 											type="button"
-											onClick={() => inspectPage(wp.page)}
-											className="min-h-10 lg:min-h-9 rounded-lg border border-[#f59e0b]/50 bg-[#f59e0b]/10 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-[#f59e0b]/20"
+											size="sm"
+											onClick={() => setLinkingMissingTaskId((cur) => (cur === missingTasks[0]!.id ? null : missingTasks[0]!.id))}
+											className="min-h-11 lg:min-h-9 gap-1.5 px-3.5"
 										>
-											Inspect Page {wp.page} ↓
-										</button>
-									))}
+											<span>Link Task {missingTasks[0]!.number} ↓</span>
+										</Button>
+									) : null}
 									{onRequestSubmit && (
 										<Button
 											type="button"
 											size="sm"
+											variant={warningPages.length > 0 || missingTasks.length > 0 ? "outline" : "default"}
 											disabled={submitting}
 											onClick={() => {
 												if (warningPages.length > 0 || missingTasks.length > 0) {
@@ -553,11 +592,87 @@ export function GoodNotesPanel({
 											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-2 px-4"
 										>
 											<SendIcon className="size-3.5" />
-											<span>{submitting ? "Grading PDF…" : "Submit GoodNotes PDF for Grading"}</span>
+											<span>
+												{submitting
+													? "Grading PDF…"
+													: warningPages.length > 0 || missingTasks.length > 0
+														? "Submit Anyway…"
+														: "Submit GoodNotes PDF for Grading"}
+											</span>
 										</Button>
 									)}
 								</div>
 							</div>
+
+							{/* Direct Missing-Task Quick Linker (works even when no page is marked blank!) */}
+							{missingTasks.length > 0 && (
+								<div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2.5 text-xs">
+									<span className="text-muted-foreground">Missing work:</span>
+									{missingTasks.map((mt) => {
+										const linkedWarn = upload.pages.find(
+											(p) => p.taskIds.includes(mt.id) && (p.classification === "empty" || p.classification === "unreadable"),
+										);
+										const isOpen = linkingMissingTaskId === mt.id;
+										return (
+											<button
+												key={mt.id}
+												type="button"
+												onClick={() => {
+													if (linkedWarn) {
+														inspectPage(linkedWarn.page);
+													}
+													setLinkingMissingTaskId(isOpen ? null : mt.id);
+												}}
+												className={cn(
+													"inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition-colors",
+													isOpen
+														? "border-foreground bg-accent text-foreground"
+														: "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-foreground hover:bg-[#f59e0b]/20",
+												)}
+											>
+												<span>Task {mt.number}: {mt.title.length > 22 ? `${mt.title.slice(0, 22)}…` : mt.title}</span>
+											</button>
+										);
+									})}
+								</div>
+							)}
+
+							{linkingMissingTaskId && (
+								<div className="rounded-lg border border-border/60 bg-background/70 p-2.5 text-xs space-y-2">
+									<div className="flex items-center justify-between gap-2">
+										<span className="font-medium text-foreground">
+											Which PDF page has your work for Task {taskNumberById.get(linkingMissingTaskId)}?
+										</span>
+										<button
+											type="button"
+											onClick={() => setLinkingMissingTaskId(null)}
+											className="text-muted-foreground hover:text-foreground"
+										>
+											Done
+										</button>
+									</div>
+									<div className="flex flex-wrap gap-1.5">
+										{upload.pages.map((p) => {
+											const active = p.taskIds.includes(linkingMissingTaskId);
+											return (
+												<button
+													key={p.page}
+													type="button"
+													onClick={() => void togglePageTask(p.page, linkingMissingTaskId)}
+													className={cn(
+														"min-h-10 rounded-lg border px-3 py-1 font-medium transition-colors",
+														active
+															? "border-foreground bg-accent text-foreground"
+															: "border-border bg-card text-muted-foreground hover:text-foreground",
+													)}
+												>
+													Page {p.page} ({PAGE_CLASS_META[p.classification].label})
+												</button>
+											);
+										})}
+									</div>
+								</div>
+							)}
 
 							{/* Unified Single-Step Confirmation when pages are blank/unclear (submits directly — NEVER double-prompts!) */}
 							{confirmSubmitWithIssues && (warningPages.length > 0 || missingTasks.length > 0) && (
@@ -638,14 +753,19 @@ export function GoodNotesPanel({
 												<span className="text-xs text-muted-foreground">
 													· {describePageLinks(page)}
 												</span>
+												{page.matchSource === "auto_order" && page.taskIds.length > 0 && (
+													<span className="inline-flex items-center rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+														Suggested match
+													</span>
+												)}
 											</div>
-											<div className="flex items-center gap-1.5">
+											<div className="flex flex-wrap items-center gap-2">
 												<button
 													type="button"
 													onClick={() =>
 														setPreviewPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
-													className="min-h-8 lg:min-h-7 rounded-md border border-border/60 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+													className="min-h-11 lg:min-h-9 rounded-md border border-border/60 bg-background/70 px-3.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 												>
 													{isPreviewing ? "Hide preview" : "Preview"}
 												</button>
@@ -654,12 +774,29 @@ export function GoodNotesPanel({
 													onClick={() =>
 														setEditingPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
-													className="min-h-8 lg:min-h-7 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+													className="min-h-11 lg:min-h-9 rounded-md border border-border/70 bg-background px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
 												>
 													{isEditing ? "Done" : "Match to task"}
 												</button>
 											</div>
 										</div>
+
+										{pageErrors[page.page] && (
+											<div
+												role="alert"
+												className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#f43f5e]/45 bg-[#f43f5e]/10 px-3 py-2 text-xs text-foreground"
+											>
+												<span>{pageErrors[page.page]!.message}</span>
+												<button
+													type="button"
+													disabled={savingMapping}
+													onClick={() => void togglePageTask(page.page, pageErrors[page.page]!.taskId)}
+													className="min-h-9 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+												>
+													Retry
+												</button>
+											</div>
+										)}
 
 										{isPreviewing && (
 											<div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">

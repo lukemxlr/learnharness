@@ -146,6 +146,7 @@ export interface DashboardSnapshot {
 		consolidated: number;
 		provisional: number;
 		withHints?: number;
+		needsPractice?: number;
 		activeWatchpoints: number;
 		dueBlindRetests: number;
 		dueRefreshChecks: number;

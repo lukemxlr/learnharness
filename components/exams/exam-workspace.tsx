@@ -25,6 +25,7 @@ import {
 	Trash2Icon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
+import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
@@ -79,6 +80,7 @@ export function ExamWorkspace({
 	initialSessions: ChatListItem[];
 }) {
 	const router = useRouter();
+	const { setFocusMode } = useSidebar();
 	const [data, setData] = useState<GoalWithReadiness>(initialData);
 	const [competencies, setCompetencies] = useState(initialCompetencies);
 	const [canonicalCompetencyIds, setCanonicalCompetencyIds] = useState<Record<string, string>>(
@@ -89,11 +91,14 @@ export function ExamWorkspace({
 	const [simulations, setSimulations] = useState(initialSimulations);
 	const [tab, setTab] = useState<WorkspaceTab>(initialData.goal.nodes.length === 0 ? "setup" : "plan");
 	const [roadmapMode, setRoadmapMode] = useState<"graph" | "structure">("structure");
+	const [mapExpanded, setMapExpanded] = useState(false);
+	const [addTopicOpen, setAddTopicOpen] = useState(false);
 	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 	const [launchingNodeId, setLaunchingNodeId] = useState<string | null>(null);
 	const [savingNode, setSavingNode] = useState(false);
 	const [creatingSim, setCreatingSim] = useState(false);
 	const [simDuration, setSimDuration] = useState<number | null>(45);
+	const [defaultTimerIsUntimed, setDefaultTimerIsUntimed] = useState(false);
 	const [simTaskCount, setSimTaskCount] = useState<number>(4);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [newTopicTitle, setNewTopicTitle] = useState("");
@@ -103,7 +108,61 @@ export function ExamWorkspace({
 	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
 	const [mutatingGoal, setMutatingGoal] = useState(false);
 
+	const selectTab = useCallback((nextTab: WorkspaceTab) => {
+		setTab(nextTab);
+		if (nextTab !== "plan") setMapExpanded(false);
+		if (typeof window !== "undefined") {
+			const url = new URL(window.location.href);
+			url.searchParams.set("tab", nextTab);
+			window.history.replaceState(null, "", url.pathname + url.search);
+		}
+	}, []);
+
+	// Release sidebar focus mode when leaving Full Width Visual Map or unmounting
+	useEffect(() => {
+		setFocusMode(mapExpanded && tab === "plan" && roadmapMode === "graph");
+		return () => setFocusMode(false);
+	}, [mapExpanded, tab, roadmapMode, setFocusMode]);
+
+	// Honor Study & Reviews default Practice Exam timer setting (e.g. Untimed)
+	useEffect(() => {
+		let alive = true;
+		fetch("/api/settings")
+			.then((r) => (r.ok ? (r.json() as Promise<{ settings?: { learner?: { defaultExamTimerVisibility?: string } } | null }>) : null))
+			.then((body) => {
+				if (!alive) return;
+				if (body?.settings?.learner?.defaultExamTimerVisibility === "untimed") {
+					setSimDuration(null);
+					setDefaultTimerIsUntimed(true);
+				}
+			})
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, []);
+
+	// Dismiss Exam "..." options menu on outside tap/click or Escape
+	useEffect(() => {
+		if (!goalMenuOpen) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const el = e.target as HTMLElement | null;
+			if (el?.closest("[data-goal-options-menu]")) return;
+			setGoalMenuOpen(false);
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setGoalMenuOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [goalMenuOpen]);
+
 	// Honor deep links (?tab=practice-exams | ?tab=preparation | ?tab=setup | ?tab=sessions | legacy ?tab=mock-exams)
+	// Default iPad (<1280px) to scannable Topic List, Desktop (>=1280px) to Visual Map
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const params = new URLSearchParams(window.location.search);
@@ -112,7 +171,7 @@ export function ExamWorkspace({
 		else if (rawTab === "plan" || rawTab === "preparation" || rawTab === "setup" || rawTab === "sessions") {
 			setTab(rawTab);
 		}
-		if (window.innerWidth >= 1024) {
+		if (window.innerWidth >= 1280) {
 			setRoadmapMode("graph");
 		}
 	}, []);
@@ -392,6 +451,7 @@ export function ExamWorkspace({
 					)}
 					<button
 						type="button"
+						data-goal-options-menu
 						aria-label="Exam options"
 						aria-expanded={goalMenuOpen}
 						onClick={() => setGoalMenuOpen((v) => !v)}
@@ -400,7 +460,10 @@ export function ExamWorkspace({
 						<MoreHorizontalIcon className="size-4" />
 					</button>
 					{goalMenuOpen && (
-						<div className="absolute right-0 top-12 z-30 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
+						<div
+							data-goal-options-menu
+							className="absolute right-0 top-12 z-30 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs"
+						>
 							<button
 								type="button"
 								onClick={() => {
@@ -442,7 +505,7 @@ export function ExamWorkspace({
 					<button
 						key={t.id}
 						type="button"
-						onClick={() => setTab(t.id)}
+						onClick={() => selectTab(t.id)}
 						className={cn(
 							"min-h-11 shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors",
 							tab === t.id
@@ -541,35 +604,93 @@ export function ExamWorkspace({
 												</button>
 											</div>
 
-											<form onSubmit={(e) => void quickAddTopic(e)} className="flex flex-wrap items-center gap-1.5">
-												<input
-													type="text"
-													value={newTopicTitle}
-													onChange={(e) => setNewTopicTitle(e.target.value)}
-													placeholder="Add a topic…"
-													aria-label="Add a topic"
-													className="min-h-10 lg:min-h-8 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-foreground"
-												/>
-												{data.goal.modules.length > 1 && (
-													<select
-														value={newTopicModuleId || data.goal.modules[0]?.id || ""}
-														onChange={(e) => setNewTopicModuleId(e.target.value)}
-														aria-label="Section for new topic"
-														className="min-h-10 lg:min-h-8 max-w-[11rem] rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs text-foreground"
+											<div className="flex items-center gap-2">
+												{!addTopicOpen ? (
+													<Button
+														type="button"
+														size="xs"
+														variant="outline"
+														onClick={() => setAddTopicOpen(true)}
+														className="min-h-10 lg:min-h-8 gap-1.5 px-3"
 													>
-														{data.goal.modules.map((m) => (
-															<option key={m.id} value={m.id}>
-																{m.title}
-															</option>
-														))}
-													</select>
+														<PlusIcon className="size-3.5" />
+														<span>Add Topic</span>
+													</Button>
+												) : (
+													<form
+														onSubmit={(e) => {
+															void quickAddTopic(e);
+															setAddTopicOpen(false);
+														}}
+														className="flex flex-wrap items-center gap-1.5"
+													>
+														<input
+															type="text"
+															autoFocus
+															value={newTopicTitle}
+															onChange={(e) => setNewTopicTitle(e.target.value)}
+															placeholder="New topic name…"
+															aria-label="Add a topic"
+															className="min-h-10 lg:min-h-8 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-foreground"
+														/>
+														{data.goal.modules.length > 1 && (
+															<select
+																value={newTopicModuleId || data.goal.modules[0]?.id || ""}
+																onChange={(e) => setNewTopicModuleId(e.target.value)}
+																aria-label="Section for new topic"
+																className="min-h-10 lg:min-h-8 max-w-[11rem] rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs text-foreground"
+															>
+																{data.goal.modules.map((m) => (
+																	<option key={m.id} value={m.id}>
+																		{m.title}
+																	</option>
+																))}
+															</select>
+														)}
+														<Button type="submit" size="xs" disabled={!newTopicTitle.trim()} className="min-h-10 lg:min-h-8 gap-1">
+															<PlusIcon className="size-3.5" />
+															<span>Add</span>
+														</Button>
+														<Button
+															type="button"
+															size="xs"
+															variant="ghost"
+															onClick={() => setAddTopicOpen(false)}
+															className="min-h-10 lg:min-h-8"
+														>
+															Cancel
+														</Button>
+													</form>
 												)}
-												<Button type="submit" size="xs" variant="outline" disabled={!newTopicTitle.trim()} className="min-h-10 lg:min-h-8 gap-1">
-													<PlusIcon className="size-3.5" />
-													<span>Add</span>
-												</Button>
-											</form>
+											</div>
 										</div>
+
+										{/* Compact Up Next Strip directly above Visual Map (so recommended action stands out without hunting inside the canvas) */}
+										{roadmapMode === "graph" && nextRecommendedNode && (
+											<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-foreground/20 bg-card/85 px-4 py-2.5">
+												<div className="min-w-0 flex items-center gap-2.5 text-xs">
+													<span className="shrink-0 rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-semibold text-background">
+														Up next
+													</span>
+													<span className="truncate text-sm font-semibold text-foreground">
+														{nextRecommendedNode.title}
+													</span>
+													<span className="hidden md:inline text-muted-foreground truncate">
+														· {data.readiness.nextRecommendedReason}
+													</span>
+												</div>
+												<Button
+													type="button"
+													size="xs"
+													disabled={launchingNodeId !== null}
+													onClick={() => void launchSession(nextRecommendedNode.id, nextRecommendedMode)}
+													className="min-h-10 lg:min-h-8 shrink-0 gap-1.5 px-3"
+												>
+													<PlayIcon className="size-3" />
+													<span>{nextRecommendedAction.label}</span>
+												</Button>
+											</div>
+										)}
 
 										{roadmapMode === "graph" ? (
 											<RoadmapGraph
@@ -579,6 +700,8 @@ export function ExamWorkspace({
 												selectedNodeId={selectedNodeId}
 												recommendedNodeId={data.readiness.nextRecommendedNodeId}
 												onSelectNode={(id) => setSelectedNodeId(id)}
+												expanded={mapExpanded}
+												onToggleExpand={() => setMapExpanded((v) => !v)}
 											/>
 										) : (
 											<RoadmapStructure
@@ -609,12 +732,12 @@ export function ExamWorkspace({
 								launching={launchingNodeId !== null}
 								onJumpToNode={(id) => {
 									setSelectedNodeId(id);
-									setTab("plan");
+									selectTab("plan");
 								}}
 								onStartRecommended={() =>
 									void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, nextRecommendedMode)
 								}
-								onOpenPracticeExams={() => setTab("practice-exams")}
+								onOpenPracticeExams={() => selectTab("practice-exams")}
 							/>
 						)}
 
@@ -623,7 +746,7 @@ export function ExamWorkspace({
 							<ScopeArchitectPanel
 								goal={data.goal}
 								onUpdated={(next) => setData(next)}
-								onPlanSaved={() => setTab("plan")}
+								onPlanSaved={() => selectTab("plan")}
 							/>
 						)}
 
@@ -682,7 +805,7 @@ export function ExamWorkspace({
 												}
 												className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 											>
-												<option value="untimed">Untimed</option>
+												<option value="untimed">Untimed{defaultTimerIsUntimed ? " (Default)" : ""}</option>
 												<option value="30">30 minutes</option>
 												<option value="45">45 minutes</option>
 												<option value="60">60 minutes</option>

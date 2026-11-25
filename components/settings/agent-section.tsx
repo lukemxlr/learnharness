@@ -407,6 +407,7 @@ export function AgentSection({
 	onModelsChange,
 	onCompactionChange,
 	onLearnerChange,
+	onOpenProviders,
 }: {
 	agent: AgentSettings | undefined;
 	fileAccessError?: string | null;
@@ -431,6 +432,8 @@ export function AgentSection({
 	onCompactionChange: (next: CompactionSettings) => boolean | Promise<boolean>;
 	/** Writes the whole learner settings section (replace-PUT discipline). */
 	onLearnerChange?: (next: LearnerMemorySettings) => boolean | Promise<boolean>;
+	/** Navigates directly to the AI Providers section for search/provider key setup. */
+	onOpenProviders?: () => void;
 }) {
 	const { catalog: body, failed: catalogFailed, refresh: refreshCatalog, forceRefresh: forceRefreshCatalog } = useModelCatalog();
 	const catalog = body?.models;
@@ -694,14 +697,32 @@ export function AgentSection({
 							key={id}
 							label={TOOL_META[id].label}
 							hint={
-								researchNeedsKey
-									? "Needs a search API key in AI Providers before web search can run"
-									: TOOL_META[id].hint
+								researchNeedsKey ? (
+									<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+										<span className="inline-flex items-center rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-2 py-0.5 text-[11px] font-medium text-[#f59e0b]">
+											Setup required
+										</span>
+										<span>Add a search API key to enable web research.</span>
+										{onOpenProviders && (
+											<button
+												type="button"
+												data-testid="web-research-setup-link"
+												onClick={onOpenProviders}
+												className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+											>
+												Open AI Providers →
+											</button>
+										)}
+									</span>
+								) : (
+									TOOL_META[id].hint
+								)
 							}
 							testid={`tool-row-${id}`}
 						>
 							<Toggle
 								checked={agent?.tools?.[id] ?? true}
+								muted={researchNeedsKey}
 								label={`tool ${id}`}
 								onChange={(on) => onSectionChange(composeTool(agent, id, on))}
 							/>
@@ -711,12 +732,10 @@ export function AgentSection({
 				{(() => {
 					const engine = agent?.search?.engine ?? null;
 					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
+					// Hide Search engine selector when no search key is configured yet so Web research setup isn't duplicated
+					if (search !== null && !anyKey) return null;
 					const open = openMenu?.target === "search";
-					const searchHint = search
-						? anyKey
-							? search.reason
-							: "No search API key configured yet — add one in AI Providers to enable web search."
-						: undefined;
+					const searchHint = search?.reason;
 					return (
 						<SettingsRow
 							label="Search engine"

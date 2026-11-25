@@ -12,7 +12,7 @@
  * 4. Collapsible "All topics in this subject" & "What your tutor sees"
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	BookOpenCheckIcon,
@@ -63,9 +63,51 @@ export function SessionMemoryPanel({
 	const [subjectDraft, setSubjectDraft] = useState("");
 	const [topicDraft, setTopicDraft] = useState("");
 	const [savingFocus, setSavingFocus] = useState(false);
+	const [togglingMemory, setTogglingMemory] = useState(false);
+	const [pendingEntryId, setPendingEntryId] = useState<string | null>(null);
 	const [showExcluded, setShowExcluded] = useState(false);
 	const [lastExcluded, setLastExcluded] = useState<{ id: string; topic: string } | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
+	const [actionError, setActionError] = useState<{ message: string; retry: () => void } | null>(null);
+	const panelRef = useRef<HTMLElement>(null);
+
+	// Accessible modal drawer behavior on narrow/iPad screens (<1024px): focus panel, trap Tab, Escape to close
+	useEffect(() => {
+		if (!open || typeof window === "undefined") return;
+		const isOverlay = window.innerWidth < 1024;
+		if (!isOverlay) return;
+		const panelEl = panelRef.current;
+		panelEl?.focus({ preventScroll: true });
+		const focusableSelector =
+			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				onClose();
+				return;
+			}
+			if (e.key === "Tab" && panelEl) {
+				const items = Array.from(panelEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+					(el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
+				);
+				if (items.length === 0) return;
+				const first = items[0]!;
+				const last = items[items.length - 1]!;
+				const active = document.activeElement as HTMLElement | null;
+				if (e.shiftKey) {
+					if (!active || active === first || !panelEl.contains(active)) {
+						e.preventDefault();
+						last.focus();
+					}
+				} else if (!active || active === last || !panelEl.contains(active)) {
+					e.preventDefault();
+					first.focus();
+				}
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [open, onClose]);
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -122,6 +164,7 @@ export function SessionMemoryPanel({
 	async function saveFocus(nextSubject = subjectDraft, nextTopic = topicDraft) {
 		setSavingFocus(true);
 		setStatusMessage(null);
+		setActionError(null);
 		try {
 			const res = await fetch("/api/learner/memory", {
 				method: "PATCH",
@@ -133,63 +176,121 @@ export function SessionMemoryPanel({
 					topic: nextTopic.trim(),
 				}),
 			});
-			if (res.ok) {
-				const data = (await res.json()) as { panel?: SessionMemoryPanelView };
-				if (data.panel) setPanel(data.panel);
-				setEditingFocus(false);
-				setStatusMessage("Session topic updated.");
+			if (!res.ok) {
+				setActionError({
+					message: "Could not save the session topic. Your text is still here.",
+					retry: () => void saveFocus(nextSubject, nextTopic),
+				});
+				return;
 			}
+			const data = (await res.json()) as { panel?: SessionMemoryPanelView };
+			if (data.panel) setPanel(data.panel);
+			setEditingFocus(false);
+			setStatusMessage("Session topic updated.");
+		} catch {
+			setActionError({
+				message: "Network error while saving the session topic.",
+				retry: () => void saveFocus(nextSubject, nextTopic),
+			});
 		} finally {
 			setSavingFocus(false);
 		}
 	}
 
-	async function toggleFreshPractice(disabled: boolean) {
+	async function toggleUsePastNotes(usePastNotes: boolean) {
+		setTogglingMemory(true);
 		setStatusMessage(null);
-		const res = await fetch("/api/learner/memory", {
-			method: "PATCH",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				kind: "session_context",
-				chatId,
-				memoryDisabled: disabled,
-			}),
-		});
-		if (res.ok) {
+		setActionError(null);
+		try {
+			const res = await fetch("/api/learner/memory", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					kind: "session_context",
+					chatId,
+					memoryDisabled: !usePastNotes,
+				}),
+			});
+			if (!res.ok) {
+				setActionError({
+					message: "Could not update past-notes setting for this session.",
+					retry: () => void toggleUsePastNotes(usePastNotes),
+				});
+				return;
+			}
 			const data = (await res.json()) as { panel?: SessionMemoryPanelView };
 			if (data.panel) setPanel(data.panel);
+		} catch {
+			setActionError({
+				message: "Network error updating past-notes setting.",
+				retry: () => void toggleUsePastNotes(usePastNotes),
+			});
+		} finally {
+			setTogglingMemory(false);
 		}
 	}
 
 	async function excludeEntry(entryId: string, topicTitle: string) {
-		const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				action: "exclude",
-				reasonCategory: "other",
-				note: "Excluded from session side panel.",
-			}),
-		});
-		if (res.ok) {
+		setPendingEntryId(entryId);
+		setActionError(null);
+		try {
+			const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					action: "exclude",
+					reasonCategory: "other",
+					note: "Excluded from session side panel.",
+				}),
+			});
+			if (!res.ok) {
+				setActionError({
+					message: `Could not exclude "${topicTitle}" from progress.`,
+					retry: () => void excludeEntry(entryId, topicTitle),
+				});
+				return;
+			}
 			setLastExcluded({ id: entryId, topic: topicTitle });
 			void load();
+		} catch {
+			setActionError({
+				message: `Network error excluding "${topicTitle}".`,
+				retry: () => void excludeEntry(entryId, topicTitle),
+			});
+		} finally {
+			setPendingEntryId(null);
 		}
 	}
 
 	async function restoreEntry(entryId: string) {
-		const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				action: "restore",
-				reasonCategory: "other",
-				note: "Restored to progress from session side panel.",
-			}),
-		});
-		if (res.ok) {
+		setPendingEntryId(entryId);
+		setActionError(null);
+		try {
+			const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					action: "restore",
+					reasonCategory: "other",
+					note: "Restored to progress from session side panel.",
+				}),
+			});
+			if (!res.ok) {
+				setActionError({
+					message: "Could not restore this item to progress.",
+					retry: () => void restoreEntry(entryId),
+				});
+				return;
+			}
 			setLastExcluded((prev) => (prev?.id === entryId ? null : prev));
 			void load();
+		} catch {
+			setActionError({
+				message: "Network error restoring this item.",
+				retry: () => void restoreEntry(entryId),
+			});
+		} finally {
+			setPendingEntryId(null);
 		}
 	}
 
@@ -244,9 +345,13 @@ export function SessionMemoryPanel({
 				className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px] lg:hidden"
 			/>
 			<aside
+				ref={panelRef}
+				tabIndex={-1}
+				role="dialog"
+				aria-modal="true"
 				aria-label="Study Progress in this session"
 				data-testid="session-memory-panel"
-				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(23rem,calc(100vw-1.5rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans"
+				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(23rem,calc(100vw-1.5rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans focus:outline-none"
 			>
 				<div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
 					<div className="flex items-center gap-2 min-w-0">
@@ -263,7 +368,22 @@ export function SessionMemoryPanel({
 					</button>
 				</div>
 
-				<div className="flex-1 overflow-y-auto px-4 py-4 space-y-5 text-sm">
+				<div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 text-sm">
+					{actionError && (
+						<div
+							role="alert"
+							className="flex items-center justify-between gap-2 rounded-xl border border-[#f43f5e]/45 bg-[#f43f5e]/10 px-3 py-2 text-xs text-foreground"
+						>
+							<span>{actionError.message}</span>
+							<button
+								type="button"
+								onClick={actionError.retry}
+								className="min-h-8 shrink-0 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+							>
+								Retry
+							</button>
+						</div>
+					)}
 					{statusMessage && (
 						<p role="status" className="rounded-lg border border-border/70 bg-card px-3 py-2 text-xs text-foreground">
 							{statusMessage}
@@ -377,29 +497,56 @@ export function SessionMemoryPanel({
 
 						<div className="flex min-h-11 items-center justify-between gap-3 border-t border-border/50 pt-2.5 text-xs">
 							<div className="space-y-0.5 min-w-0">
-								<span className="block font-medium text-foreground">Practice without past notes</span>
+								<span className="block font-medium text-foreground">Use past notes in this session</span>
 								<span className="block text-muted-foreground leading-snug">
-									Start fresh without your tutor looking at earlier mistakes.
+									{togglingMemory
+										? "Updating…"
+										: panel?.memoryDisabled
+											? "Off — tutor starts fresh without reading earlier mistakes."
+											: "On — tutor adapts to your history (paused mid-problem)."}
 								</span>
 							</div>
 							<Toggle
-								checked={panel?.memoryDisabled === true}
-								label="Practice without past notes"
-								onChange={(next) => void toggleFreshPractice(next)}
+								checked={panel?.memoryDisabled !== true}
+								disabled={togglingMemory}
+								label="Use past notes in this session"
+								onChange={(next) => void toggleUsePastNotes(next)}
 							/>
 						</div>
 					</section>
 
-					{/* 2. Recorded in This Session (flat single-card divider list, excluded items hidden by default!) */}
+					{/* Single Consolidated Active-Problem Spoiler Protection Banner (replaces per-row & section repetition!) */}
+					{spoilerProtected && (
+						<div
+							data-testid="spoiler-protection-notice"
+							className="flex items-start gap-2.5 rounded-xl border border-border/70 bg-card/80 px-3.5 py-2.5 text-xs text-foreground/85"
+						>
+							<ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+							<span className="leading-relaxed">
+								Active problem: feedback notes and{" "}
+								{panel && panel.hiddenImproveCount > 0
+									? `${panel.hiddenImproveCount} weak-spot note${panel.hiddenImproveCount === 1 ? "" : "s"}`
+									: "weak spots"}{" "}
+								are paused so nothing gives the method away.
+							</span>
+						</div>
+					)}
+
+					{/* 2. Recorded in This Session (flat single-card divider list, single subtitle explaining exclude!) */}
 					{allSessionEvidence.length > 0 && (
 						<section className="space-y-2">
-							<div className="flex items-center justify-between gap-2">
-								<h3 className="text-xs font-semibold text-muted-foreground">Recorded in this session</h3>
+							<div className="flex items-start justify-between gap-2">
+								<div className="space-y-0.5">
+									<h3 className="text-xs font-semibold text-foreground/90">Recorded in this session</h3>
+									<p className="text-xs text-muted-foreground">
+										Excluding an item keeps the chat but ignores it in mastery.
+									</p>
+								</div>
 								{excludedSessionCount > 0 && (
 									<button
 										type="button"
 										onClick={() => setShowExcluded((v) => !v)}
-										className="inline-flex min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+										className="inline-flex min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 									>
 										{showExcluded ? "Hide excluded" : `Show excluded (${excludedSessionCount})`}
 									</button>
@@ -415,10 +562,11 @@ export function SessionMemoryPanel({
 									</span>
 									<button
 										type="button"
+										disabled={pendingEntryId === lastExcluded.id}
 										onClick={() => void restoreEntry(lastExcluded.id)}
-										className="min-h-8 shrink-0 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent"
+										className="min-h-8 shrink-0 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent disabled:opacity-50"
 									>
-										Undo
+										{pendingEntryId === lastExcluded.id ? "Restoring…" : "Undo"}
 									</button>
 								</div>
 							)}
@@ -426,51 +574,43 @@ export function SessionMemoryPanel({
 								<ul className="rounded-xl border border-border/60 bg-card/70 divide-y divide-border/50 overflow-hidden">
 									{visibleSessionEvidence.map((item) => {
 										const hideVerdict = Boolean(item.verdictHidden) || (spoilerProtected && !item.excluded);
+										const isPending = pendingEntryId === item.id;
 										return (
 											<li
 												key={item.id}
 												className={cn(
-													"px-3.5 py-3 text-xs space-y-2",
+													"px-3.5 py-2.5 text-xs space-y-2",
 													item.excluded && "opacity-75",
 												)}
 											>
-												<div className="flex flex-wrap items-center justify-between gap-1.5">
-													<span className="font-medium text-foreground break-words">{item.topic}</span>
-													<span className="shrink-0 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+												<div className="space-y-0.5">
+													<p className="font-semibold text-foreground break-words">{item.topic}</p>
+													<p className="text-muted-foreground">
 														{item.excluded ? "Excluded" : (item.summaryLabel || item.helpLabel)}
-													</span>
-												</div>
-												{hideVerdict ? (
-													<p className="flex items-start gap-1.5 text-muted-foreground leading-relaxed">
-														<ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0 text-foreground/80" />
-														<span>Feedback notes paused while you solve this problem so nothing gives the method away.</span>
+														{hideVerdict ? " · Notes paused" : ""}
 													</p>
-												) : (
+												</div>
+												{!hideVerdict && item.verdict && (
 													<p className="text-muted-foreground leading-relaxed">{item.verdict}</p>
 												)}
 												{!item.excluded ? (
-													<div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-														<button
-															type="button"
-															onClick={() => void excludeEntry(item.id, item.topic)}
-															className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-														>
-															Exclude from progress
-														</button>
-														<span className="text-[11px] text-muted-foreground/80">
-															Keeps chat, ignores in mastery
-														</span>
-													</div>
+													<button
+														type="button"
+														disabled={isPending}
+														onClick={() => void excludeEntry(item.id, item.topic)}
+														className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+													>
+														{isPending ? "Excluding…" : "Exclude from progress"}
+													</button>
 												) : (
-													<div className="pt-0.5">
-														<button
-															type="button"
-															onClick={() => void restoreEntry(item.id)}
-															className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-														>
-															Include in progress again
-														</button>
-													</div>
+													<button
+														type="button"
+														disabled={isPending}
+														onClick={() => void restoreEntry(item.id)}
+														className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+													>
+														{isPending ? "Restoring…" : "Include in progress again"}
+													</button>
 												)}
 											</li>
 										);
@@ -484,35 +624,24 @@ export function SessionMemoryPanel({
 						</section>
 					)}
 
-					{/* 3. Weak Spots — Strictly Spoiler-Protected during Active Problems */}
-					<section className="space-y-2">
-						<h3 className="text-xs font-semibold text-muted-foreground">Weak spots to watch</h3>
-						{spoilerProtected ? (
-							<div
-								data-testid="spoiler-protection-notice"
-								className="flex items-start gap-2.5 rounded-xl border border-border/60 bg-card/70 p-3 text-xs text-muted-foreground"
-							>
-								<ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
-								<span className="leading-relaxed">
-									Hidden while you solve this problem so nothing gives the method away.
-									{panel && panel.hiddenImproveCount > 0
-										? ` (${panel.hiddenImproveCount} note${panel.hiddenImproveCount === 1 ? "" : "s"} paused)`
-										: ""}
-								</span>
-							</div>
-						) : panel && panel.topicsToImprove.length > 0 ? (
-							<ul className="space-y-2">
-								{panel.topicsToImprove.map((wp) => (
-									<li key={wp.id} className="rounded-xl border border-border/50 bg-card/70 px-3 py-2.5 space-y-0.5">
-										<p className="text-xs font-semibold text-foreground">{wp.title}</p>
-										<p className="text-xs text-muted-foreground leading-relaxed">{wp.pattern}</p>
-									</li>
-								))}
-							</ul>
-						) : (
-							<p className="text-xs text-muted-foreground">No open weak spots for this topic.</p>
-						)}
-					</section>
+					{/* 3. Weak Spots — Concise when spoiler-protected (full explanation shown once in banner above!) */}
+					{!spoilerProtected && (
+						<section className="space-y-2">
+							<h3 className="text-xs font-semibold text-foreground/90">Weak spots to watch</h3>
+							{panel && panel.topicsToImprove.length > 0 ? (
+								<ul className="space-y-2">
+									{panel.topicsToImprove.map((wp) => (
+										<li key={wp.id} className="rounded-xl border border-border/50 bg-card/70 px-3 py-2.5 space-y-0.5">
+											<p className="text-xs font-semibold text-foreground">{wp.title}</p>
+											<p className="text-xs text-muted-foreground leading-relaxed">{wp.pattern}</p>
+										</li>
+									))}
+								</ul>
+							) : (
+								<p className="text-xs text-muted-foreground">No open weak spots for this topic.</p>
+							)}
+						</section>
+					)}
 
 					{/* 4. Collapsible Other Subject Topics (keeps panel lean!) */}
 					{otherTopics.length > 0 && (
@@ -543,16 +672,24 @@ export function SessionMemoryPanel({
 
 				<div className="border-t border-border/70 px-4 py-3 space-y-1">
 					<Link
-						href="/memory"
+						href={(() => {
+							const q = new URLSearchParams();
+							if (panel?.subject) q.set("subject", panel.subject);
+							if (panel?.topic || primaryTopic?.title) q.set("topic", panel?.topic || primaryTopic!.title);
+							q.set("returnTo", `/chat/${chatId}`);
+							return `/memory?${q.toString()}`;
+						})()}
 						target="_blank"
 						rel="noopener noreferrer"
 						className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 					>
-						<span>Open full Learning Profile</span>
+						<span>
+							{panel?.subject ? `Open ${panel.subject} in Learning Profile` : "Open full Learning Profile"}
+						</span>
 						<ExternalLinkIcon className="size-3.5" />
 					</Link>
 					<p className="text-center text-[11px] text-muted-foreground">
-						Opens in a new tab so this session stays open
+						Opens in a new tab with a direct link back here
 					</p>
 				</div>
 			</aside>

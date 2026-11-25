@@ -46,6 +46,8 @@ export interface GoodNotesPageMapping {
 	page: number;
 	taskIds: string[];
 	classification: PdfPageClassification;
+	/** How the current page-to-task link was determined (backwards-compatible optional field). */
+	matchSource?: "text_match" | "auto_order" | "manual";
 }
 
 export interface GoodNotesUploadRecord {

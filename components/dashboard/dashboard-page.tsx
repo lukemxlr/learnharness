@@ -420,8 +420,10 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																<p className="mt-0.5 text-xs text-muted-foreground">
 																	{goal.subject}
 																	{totalTopics > 0
-																		? ` · ${confident} of ${coreTotal} main topics mastered`
-																		: " · Study plan not set up yet"}
+																		? ` · ${confident} of ${coreTotal} core topics confident`
+																		: goal.draftPlan && goal.draftPlan.nodes.length > 0
+																			? ` · Draft study plan ready (${goal.draftPlan.nodes.length} topics)`
+																			: " · Study plan not set up yet"}
 																	{dueTotal > 0 ? ` · ${dueTotal} ready to review` : ""}
 																</p>
 															</div>
@@ -549,8 +551,13 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												}}
 											>
 												<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.watchpoint.color }} />
-												{snapshot.memorySummary.activeWatchpoints} Needs Practice
+												{snapshot.memorySummary.needsPractice ?? 0} Needs Practice
 											</span>
+											{snapshot.memorySummary.activeWatchpoints > 0 && (
+												<span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-muted-foreground">
+													{snapshot.memorySummary.activeWatchpoints} Open Weak Spot{snapshot.memorySummary.activeWatchpoints === 1 ? "" : "s"}
+												</span>
+											)}
 										</div>
 									</Link>
 								</div>

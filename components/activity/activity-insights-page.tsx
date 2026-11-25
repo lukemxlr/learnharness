@@ -11,7 +11,7 @@
  *   with explicit Y-axis labels, visible legends, and interactive value tooltips
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
 	ArrowRightIcon,
@@ -246,30 +246,74 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const activeRangeCaption = RANGE_OPTIONS.find((o) => o.days === rangeDays)?.caption ?? `Last ${rangeDays} days`;
 
 	const activeDays = useMemo(
-		() => insights.heatmapDays.filter((d) => d.focusedMinutes > 0),
+		() => insights.heatmapDays.filter((d) => d.focusedMinutes > 0).sort((a, b) => a.date.localeCompare(b.date)),
 		[insights.heatmapDays],
 	);
-	const activeDayPos = useMemo(() => {
-		if (!selectedDay || activeDays.length === 0) return -1;
-		return activeDays.findIndex((d) => d.date === selectedDay.date);
+
+	// Chronological Prev / Next active study day relative to ANY selected date (even inactive days!)
+	const prevActiveDay = useMemo(() => {
+		if (activeDays.length === 0) return null;
+		if (!selectedDay) return activeDays.at(-1) ?? null;
+		return activeDays.filter((d) => d.date < selectedDay.date).at(-1) ?? null;
 	}, [activeDays, selectedDay]);
 
-	function stepActiveDay(delta: -1 | 1) {
-		if (activeDays.length === 0) return;
-		if (activeDayPos === -1) {
-			setSelectedDay(delta < 0 ? activeDays[0]! : activeDays[activeDays.length - 1]!);
-			return;
+	const nextActiveDay = useMemo(() => {
+		if (activeDays.length === 0) return null;
+		if (!selectedDay) return activeDays[0] ?? null;
+		return activeDays.find((d) => d.date > selectedDay.date) ?? null;
+	}, [activeDays, selectedDay]);
+
+	// Group active days by YYYY-MM so long ranges (26w / 1y) offer effortless touch month picking
+	const [selectedMonthKey, setSelectedMonthKey] = useState<string>("recent");
+	const activeMonths = useMemo(() => {
+		const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+		const map = new Map<string, { key: string; label: string; days: ActivityDayBucket[] }>();
+		for (const d of activeDays) {
+			const key = d.date.slice(0, 7);
+			const mIdx = Number(d.date.slice(5, 7)) - 1;
+			const label = `${months[mIdx] ?? key} ${d.date.slice(0, 4)}`;
+			const entry = map.get(key) ?? { key, label, days: [] };
+			entry.days.push(d);
+			map.set(key, entry);
 		}
-		const nextIdx = Math.max(0, Math.min(activeDays.length - 1, activeDayPos + delta));
-		setSelectedDay(activeDays[nextIdx]!);
+		return [...map.values()].reverse();
+	}, [activeDays]);
+
+	const pickerDays = useMemo(() => {
+		if (selectedMonthKey === "recent") return activeDays.slice(-6).reverse();
+		const found = activeMonths.find((m) => m.key === selectedMonthKey);
+		return found ? [...found.days].reverse() : activeDays.slice(-6).reverse();
+	}, [activeDays, activeMonths, selectedMonthKey]);
+
+	function stepActiveDay(delta: -1 | 1) {
+		const target = delta < 0 ? prevActiveDay : nextActiveDay;
+		if (target) setSelectedDay(target);
 	}
+
+	// Dismiss top-right "..." menu on outside click or Escape
+	useEffect(() => {
+		if (!menuOpen) return;
+		const onPointerDown = (e: PointerEvent) => {
+			if ((e.target as HTMLElement | null)?.closest("[data-activity-menu]")) return;
+			setMenuOpen(false);
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setMenuOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [menuOpen]);
 
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Activity</h1>
 				<div className="flex-1" aria-hidden="true" />
-				<div className="relative">
+				<div className="relative" data-activity-menu>
 					<button
 						type="button"
 						aria-label="Activity data options"
@@ -322,8 +366,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							</p>
 							<p className="text-xs text-muted-foreground">
 								{activeRangeCaption}: {formatMinutes(insights.summary.totalMinutes)} total ·{" "}
-								{insights.summary.activeDays} active day{insights.summary.activeDays === 1 ? "" : "s"} ·{" "}
-								{insights.summary.practiceSolved} problem{insights.summary.practiceSolved === 1 ? "" : "s"} solved
+								{insights.summary.activeDays} active day{insights.summary.activeDays === 1 ? "" : "s"}
+								{activeWeek && activeWeek.totalMinutes > 0
+									? ` · Latest week: ${formatMinutes(activeWeek.totalMinutes)}`
+									: ""}
 								{(insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) && (
 									<>
 										{" "}·{" "}
@@ -338,8 +384,16 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							</p>
 						</div>
 						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 gap-1.5">
-							<Link href="/memory">
-								<span>Review Due Topics</span>
+							<Link
+								href={
+									subjectFilter
+										? `/memory?due=1&subject=${encodeURIComponent(subjectFilter)}`
+										: "/memory?due=1"
+								}
+							>
+								<span>
+									{subjectFilter ? `Review Due in ${subjectFilter}` : "Review Due Topics"}
+								</span>
 								<ArrowRightIcon className="size-3.5" />
 							</Link>
 						</Button>
@@ -421,15 +475,15 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													: "No recorded study activity on this day."}
 											</p>
 										</div>
-										{activeDays.length > 1 && (
+										{activeDays.length > 0 && (
 											<div className="flex shrink-0 items-center gap-1.5">
 												<button
 													type="button"
 													aria-label="Previous study day"
 													title="Jump to previous day with study activity"
-													disabled={activeDayPos === 0}
+													disabled={!prevActiveDay}
 													onClick={() => stepActiveDay(-1)}
-													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+													className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 												>
 													<ChevronLeftIcon className="size-3.5" />
 													<span>Prev study day</span>
@@ -438,9 +492,9 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													type="button"
 													aria-label="Next study day"
 													title="Jump to next day with study activity"
-													disabled={activeDayPos === activeDays.length - 1}
+													disabled={!nextActiveDay}
 													onClick={() => stepActiveDay(1)}
-													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+													className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 												>
 													<span>Next</span>
 													<ChevronRightIcon className="size-3.5" />
@@ -449,14 +503,47 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										)}
 									</div>
 
-									{/* Touch-friendly Recent Study Days pill picker (especially easy on iPad!) */}
+									{/* Touch-friendly Month + Study Days picker (effortless on iPad even for 26w / 1y ranges!) */}
 									{activeDays.length > 1 && (
-										<div className="space-y-1.5 border-t border-border/50 pt-2.5">
-											<span className="block text-[11px] font-medium text-muted-foreground">
-												Recent study days
-											</span>
+										<div className="space-y-2 border-t border-border/50 pt-2.5">
+											<div className="flex flex-wrap items-center justify-between gap-2">
+												<span className="text-[11px] font-medium text-muted-foreground">
+													{selectedMonthKey === "recent" ? "Recent study days" : "Study days in month"}
+												</span>
+												{activeMonths.length > 1 && (
+													<div className="flex flex-wrap items-center gap-1">
+														<button
+															type="button"
+															onClick={() => setSelectedMonthKey("recent")}
+															className={cn(
+																"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+																selectedMonthKey === "recent"
+																	? "bg-accent text-foreground"
+																	: "text-muted-foreground hover:text-foreground",
+															)}
+														>
+															Recent
+														</button>
+														{activeMonths.slice(0, 6).map((m) => (
+															<button
+																key={m.key}
+																type="button"
+																onClick={() => setSelectedMonthKey(m.key)}
+																className={cn(
+																	"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+																	selectedMonthKey === m.key
+																		? "bg-accent text-foreground"
+																		: "text-muted-foreground hover:text-foreground",
+																)}
+															>
+																{m.label.split(" ")[0]}
+															</button>
+														))}
+													</div>
+												)}
+											</div>
 											<div className="flex flex-wrap gap-1.5">
-												{activeDays.slice(-6).reverse().map((day) => {
+												{pickerDays.map((day) => {
 													const isCurrent = selectedDay.date === day.date;
 													return (
 														<button
@@ -465,7 +552,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 															onClick={() => setSelectedDay(day)}
 															aria-pressed={isCurrent}
 															className={cn(
-																"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+																"inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
 																isCurrent
 																	? "border-foreground/60 bg-accent text-foreground"
 																	: "border-border/70 bg-card text-muted-foreground hover:text-foreground",
@@ -541,7 +628,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								<div>
 									<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
 									<p className="text-xs text-muted-foreground">
-										Weekly study minutes by subject and when you usually study.
+										Weekly study minutes by subject (last 12 weeks) and when you usually study.
 									</p>
 								</div>
 								{insights.subjects.length > 0 && !subjectFilter && (

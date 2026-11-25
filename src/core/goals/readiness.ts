@@ -106,6 +106,15 @@ export function computeExamReadiness(params: {
 	}
 
 	const nextPick = pickNextRoadmapNode(goal, stateByCompetencyId, canonicalIdMap);
+	const nextNodeObj = nextPick.nodeId ? goal.nodes.find((n) => n.id === nextPick.nodeId) : null;
+	const nextNodeState = nextNodeObj ? nodeMasteryStatus(nextNodeObj, stateByCompetencyId, canonicalIdMap) : null;
+	const nextRecommendedMode: "blind_retest" | "practice" | "teach" = !nextNodeState
+		? "teach"
+		: nextNodeState.dueBlindRetest || nextNodeState.status === "watchpoint" || nextNodeState.status === "with_hints"
+			? "blind_retest"
+			: nextNodeState.dueRefresh || nextNodeState.status === "provisional_independent" || nextNodeState.status === "consolidated"
+				? "practice"
+				: "teach";
 
 	return {
 		goalId: goal.id,
@@ -152,5 +161,6 @@ export function computeExamReadiness(params: {
 		},
 		nextRecommendedNodeId: nextPick.nodeId,
 		nextRecommendedReason: nextPick.reason,
+		nextRecommendedMode,
 	};
 }

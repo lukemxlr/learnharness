@@ -314,14 +314,17 @@ export async function attachGoodNotesPdfToSimulation(
 			const rx = new RegExp(`\\b(Task|Aufgabe|Question)\\s*${task.number}\\b`, "i");
 			if (rx.test(text)) matchedIds.push(task.id);
 		}
+		let matchSource: GoodNotesPageMapping["matchSource"] = matchedIds.length > 0 ? "text_match" : undefined;
 		if (matchedIds.length === 0 && sim.tasks.length > 0 && p.classification !== "empty") {
 			const fallbackIdx = Math.min(sim.tasks.length - 1, Math.floor((idx * sim.tasks.length) / Math.max(1, inspected.pageCount)));
 			matchedIds.push(sim.tasks[fallbackIdx]!.id);
+			matchSource = "auto_order";
 		}
 		return {
 			page: p.page,
 			taskIds: matchedIds,
 			classification: p.classification,
+			...(matchSource ? { matchSource } : {}),
 		};
 	});
 
@@ -584,13 +587,38 @@ export async function clarifyExamSimulationTask(
 	id: string,
 	taskId: string,
 	learnerNote: string,
-	opts?: { engine?: PiEngine; signal?: AbortSignal },
+	opts?: { engine?: PiEngine; signal?: AbortSignal; attachmentId?: string },
 ): Promise<MockExamSimulation | null> {
-	const sim = stores.examSimStore.getSimulation(id);
+	let sim = stores.examSimStore.getSimulation(id);
 	if (!sim || !sim.grading) return null;
 	const task = sim.tasks.find((t) => t.id === taskId);
 	const prev = sim.grading.taskResults.find((r) => r.taskId === taskId);
 	if (!task || !prev) throw new Error("Task not found in this practice exam.");
+
+	// If learner attached a clearer cropped photo during clarification, attach it so the vision grader reads it too
+	if (opts?.attachmentId && resolveAttachmentFile(opts.attachmentId)) {
+		const prevAns = sim.answers[taskId] ?? {
+			taskId,
+			text: "",
+			attachmentIds: [],
+			flagged: false,
+			updatedAt: new Date().toISOString(),
+		};
+		if (!prevAns.attachmentIds.includes(opts.attachmentId)) {
+			sim = {
+				...sim,
+				answers: {
+					...sim.answers,
+					[taskId]: {
+						...prevAns,
+						attachmentIds: [...prevAns.attachmentIds, opts.attachmentId],
+						updatedAt: new Date().toISOString(),
+					},
+				},
+			};
+			stores.examSimStore.saveSimulation(sim);
+		}
+	}
 
 	const { pages, hasImages } = await collectGraderAttachments(sim);
 	const taskPages = pages.filter((p) => p.taskIds.includes(taskId));

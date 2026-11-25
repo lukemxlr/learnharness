@@ -12,10 +12,11 @@
  * - Excluded history entries hidden by default behind a clean toggle, readable when revealed
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+	ArrowLeftIcon,
 	BookOpenCheckIcon,
 	CheckCircle2Icon,
 	ChevronDownIcon,
@@ -50,7 +51,7 @@ import {
 import { cn } from "@/lib/utils";
 
 type TabId = "topics" | "improve" | "history" | "notes";
-type StatusFilter = "all" | "due" | "consolidated" | "provisional_independent" | "needs_work";
+type StatusFilter = "all" | "due" | "consolidated" | "provisional_independent" | "with_hints" | "watchpoint";
 
 const REASON_OPTIONS: ReadonlyArray<{ value: AdjustmentReasonCategory; label: string }> = [
 	{ value: "typo", label: "Typo or misclick" },
@@ -128,6 +129,47 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const [curatorBusy, setCuratorBusy] = useState(false);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [launchingId, setLaunchingId] = useState<string | null>(null);
+	const [returnToPath, setReturnToPath] = useState<string | null>(null);
+	const [focusTopicQuery, setFocusTopicQuery] = useState<string | null>(null);
+
+	// Honor deep-link filters (?subject=..., ?due=1, ?topic=..., ?returnTo=/chat/...)
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		const subj = params.get("subject");
+		if (subj && snapshot.subjects.includes(subj)) {
+			setSubjectFilter(subj);
+		}
+		if (params.get("due") === "1") {
+			setStatusFilter("due");
+		}
+		const topic = params.get("topic");
+		if (topic && topic.trim()) {
+			setFocusTopicQuery(topic.trim());
+		}
+		const ret = params.get("returnTo");
+		if (ret && ret.startsWith("/chat/")) {
+			setReturnToPath(ret);
+		}
+	}, [snapshot.subjects]);
+
+	// Dismiss top-right "..." popover on outside click or Escape
+	useEffect(() => {
+		if (!menuOpen) return;
+		const onPointerDown = (e: PointerEvent) => {
+			if ((e.target as HTMLElement | null)?.closest("[data-memory-menu]")) return;
+			setMenuOpen(false);
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setMenuOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [menuOpen]);
 
 	// Correction form state keyed by evidence ID
 	const [editingEvidenceId, setEditingEvidenceId] = useState<string | null>(null);
@@ -163,9 +205,8 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			if (statusFilter === "due") return c.state.dueState !== "none";
 			if (statusFilter === "consolidated") return c.state.masteryStatus === "consolidated";
 			if (statusFilter === "provisional_independent") return c.state.masteryStatus === "provisional_independent";
-			if (statusFilter === "needs_work") {
-				return c.state.masteryStatus === "watchpoint" || c.state.masteryStatus === "with_hints";
-			}
+			if (statusFilter === "with_hints") return c.state.masteryStatus === "with_hints";
+			if (statusFilter === "watchpoint") return c.state.masteryStatus === "watchpoint";
 			return true;
 		});
 	}, [subjectCompetencies, statusFilter]);
@@ -231,6 +272,8 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		return {
 			confident: subjectCompetencies.filter((c) => c.state.masteryStatus === "consolidated").length,
 			gettingThere: subjectCompetencies.filter((c) => c.state.masteryStatus === "provisional_independent").length,
+			withHints: subjectCompetencies.filter((c) => c.state.masteryStatus === "with_hints").length,
+			needsPracticeTopics: subjectCompetencies.filter((c) => c.state.masteryStatus === "watchpoint").length,
 			needsPractice: snapshot.watchpoints.filter(
 				(w) => w.status === "active" && (subjectFilter === "all" || w.subject === subjectFilter),
 			).length,
@@ -374,9 +417,18 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
+				{returnToPath && (
+					<Link
+						href={returnToPath}
+						className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+					>
+						<ArrowLeftIcon className="size-3.5" />
+						<span className="max-sm:hidden">Back to session</span>
+					</Link>
+				)}
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Learning Profile</h1>
 				<div className="flex-1" aria-hidden="true" />
-				<div className="relative flex shrink-0 items-center gap-1.5">
+				<div className="relative flex shrink-0 items-center gap-1.5" data-memory-menu>
 					<Button
 						type="button"
 						variant="outline"
@@ -441,7 +493,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 							</div>
 							<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
 								<Button asChild size="sm" className="min-h-11">
-									<Link href="/chat/new?mode=practice">Start Practice</Link>
+									<Link href="/chat/new?mode=practice">Practice Problems</Link>
 								</Button>
 								<Button asChild size="sm" variant="outline" className="min-h-11">
 									<Link href="/exams">Plan an Exam or Goal</Link>
@@ -450,40 +502,70 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						</div>
 					) : (
 						<>
-							{/* Action-First Review Banner (includes due count — no duplicate Due chip below when visible) */}
-							{firstDue && tab === "topics" && statusFilter === "all" && (
-								<section className="rounded-2xl border border-foreground/20 bg-card/90 p-4 flex flex-wrap items-center justify-between gap-3">
-									<div className="min-w-0 flex-1 space-y-0.5">
-										<p className="text-xs font-semibold text-muted-foreground">
-											Ready for review today ({dueCompetencies.length} topic{dueCompetencies.length === 1 ? "" : "s"})
-										</p>
-										<p className="text-sm font-semibold text-foreground truncate">
-											Up next: {firstDue.title}
-											<span className="ml-1.5 font-normal text-muted-foreground">· {firstDue.subject}</span>
-										</p>
-									</div>
-									<Button
+							{focusTopicQuery && (
+								<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-4 py-2.5 text-xs">
+									<span className="text-muted-foreground">
+										Viewing context for <strong className="text-foreground">{focusTopicQuery}</strong>
+										{subjectFilter !== "all" ? ` in ${subjectFilter}` : ""}.
+									</span>
+									<button
 										type="button"
-										size="sm"
-										disabled={launchingId === firstDue.id}
-										onClick={() =>
-											void launchTargetedPractice({
-												key: firstDue.id,
-												title: `Check: ${firstDue.title}`,
-												subject: firstDue.subject,
-												topic: firstDue.topic,
-												competencyIds: [firstDue.id],
-												intent: "blind_retest",
-												openingPrompt: `Please test my independent understanding of "${firstDue.title}" in ${firstDue.subject} with a fresh problem without hints.`,
-											})
-										}
-										className="min-h-11 lg:min-h-9 shrink-0 gap-1.5"
+										onClick={() => {
+											setFocusTopicQuery(null);
+											setSubjectFilter("all");
+											setStatusFilter("all");
+										}}
+										className="text-foreground underline underline-offset-2"
 									>
-										<PlayIcon className="size-3.5" />
-										<span>{launchingId === firstDue.id ? "Starting…" : "Start 10-Min Review"}</span>
-									</Button>
-								</section>
+										Show all topics
+									</button>
+								</div>
 							)}
+
+							{/* Action-First Review Banner — action verb and launch mode match the top due topic 1:1 */}
+							{firstDue && tab === "topics" && statusFilter === "all" && (() => {
+								const isQuickRefresher = firstDue.state.dueState === "refresh_due";
+								const ctaLabel = isQuickRefresher ? "Start Quick Review" : "Check Without Hints";
+								const actionHint = isQuickRefresher
+									? "1 short refresher problem to keep this topic fresh"
+									: "1 fresh problem without help to confirm mastery";
+								return (
+									<section className="rounded-2xl border border-foreground/20 bg-card/90 p-4 flex flex-wrap items-center justify-between gap-3">
+										<div className="min-w-0 flex-1 space-y-0.5">
+											<p className="text-xs font-semibold text-muted-foreground">
+												Ready for review today ({dueCompetencies.length} topic{dueCompetencies.length === 1 ? "" : "s"})
+											</p>
+											<p className="text-sm font-semibold text-foreground truncate">
+												Up next: {firstDue.title}
+												<span className="ml-1.5 font-normal text-muted-foreground">· {firstDue.subject}</span>
+											</p>
+											<p className="text-xs text-muted-foreground">{actionHint}</p>
+										</div>
+										<Button
+											type="button"
+											size="sm"
+											disabled={launchingId === firstDue.id}
+											onClick={() =>
+												void launchTargetedPractice({
+													key: firstDue.id,
+													title: `${isQuickRefresher ? "Review" : "Check"}: ${firstDue.title}`,
+													subject: firstDue.subject,
+													topic: firstDue.topic,
+													competencyIds: [firstDue.id],
+													intent: isQuickRefresher ? "refresh_check" : "blind_retest",
+													openingPrompt: isQuickRefresher
+														? `Give me a quick refresher problem on "${firstDue.title}" in ${firstDue.subject} to keep it fresh.`
+														: `Please test my independent understanding of "${firstDue.title}" in ${firstDue.subject} with a fresh problem without hints.`,
+												})
+											}
+											className="min-h-11 lg:min-h-9 shrink-0 gap-1.5"
+										>
+											<PlayIcon className="size-3.5" />
+											<span>{launchingId === firstDue.id ? "Starting…" : ctaLabel}</span>
+										</Button>
+									</section>
+								);
+							})()}
 
 							{/* Clean Two-Level Navigation: Row 1 = Single-Row Underlined Tabs, Row 2 = Compact Status Filters + Subject Filter */}
 							<div className="space-y-2.5">
@@ -520,13 +602,15 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 								<div className="flex flex-wrap items-center justify-between gap-2">
 									{tab === "topics" ? (
-										<div className="flex flex-wrap items-center gap-1.5">
+										<div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by status">
+											<span className="text-xs font-medium text-muted-foreground pr-0.5">Filter:</span>
 											{(!firstDue || statusFilter !== "all") && (
 												<button
 													type="button"
+													aria-pressed={statusFilter === "due"}
 													onClick={() => setStatusFilter((prev) => (prev === "due" ? "all" : "due"))}
 													className={cn(
-														"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+														"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
 														statusFilter === "due"
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
@@ -540,10 +624,16 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											{(
 												[
 													{
-														id: "consolidated" as const,
-														label: "Confident",
-														count: counts.confident,
-														color: MASTERY_VISUALS.consolidated.color,
+														id: "watchpoint" as const,
+														label: "Needs Practice",
+														count: counts.needsPracticeTopics,
+														color: MASTERY_VISUALS.watchpoint.color,
+													},
+													{
+														id: "with_hints" as const,
+														label: "With Hints",
+														count: counts.withHints,
+														color: MASTERY_VISUALS.with_hints.color,
 													},
 													{
 														id: "provisional_independent" as const,
@@ -551,27 +641,36 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														count: counts.gettingThere,
 														color: MASTERY_VISUALS.provisional_independent.color,
 													},
+													{
+														id: "consolidated" as const,
+														label: "Confident",
+														count: counts.confident,
+														color: MASTERY_VISUALS.consolidated.color,
+													},
 												] as const
-											).map((stat) => {
-												const active = statusFilter === stat.id;
-												return (
-													<button
-														key={stat.id}
-														type="button"
-														onClick={() => setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id))}
-														className={cn(
-															"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-															active
-																? "border-foreground/50 bg-accent text-foreground"
-																: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
-														)}
-													>
-														<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: stat.color }} />
-														<span>{stat.label}</span>
-														<span className="font-mono font-semibold text-foreground tabular-nums">{stat.count}</span>
-													</button>
-												);
-											})}
+											)
+												.filter((s) => s.count > 0 || statusFilter === s.id)
+												.map((stat) => {
+													const active = statusFilter === stat.id;
+													return (
+														<button
+															key={stat.id}
+															type="button"
+															aria-pressed={active}
+															onClick={() => setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id))}
+															className={cn(
+																"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+																active
+																	? "border-foreground/50 bg-accent text-foreground"
+																	: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
+															)}
+														>
+															<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: stat.color }} />
+															<span>{stat.label}</span>
+															<span className="font-mono font-semibold text-foreground tabular-nums">{stat.count}</span>
+														</button>
+													);
+												})}
 											{statusFilter !== "all" && (
 												<button
 													type="button"

@@ -18,9 +18,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
 	ArrowLeftIcon,
-	ArrowRightIcon,
 	CameraIcon,
 	CheckIcon,
+	ChevronDownIcon,
 	ClockIcon,
 	EraserIcon,
 	EyeIcon,
@@ -105,10 +105,17 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			(initialSimulation.elapsedSeconds || 0) < initialSimulation.durationMinutes * 60,
 	);
 	const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
+	const [saveError, setSaveError] = useState<string | null>(null);
+	const [exitSaveFailed, setExitSaveFailed] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
 	const [confirmSubmit, setConfirmSubmit] = useState(false);
 	const [confirmExit, setConfirmExit] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [mathKeypadOpen, setMathKeypadOpen] = useState(false);
+	const [mathBuilder, setMathBuilder] = useState<null | "fraction" | "exponent">(null);
+	const [mathFieldA, setMathFieldA] = useState("");
+	const [mathFieldB, setMathFieldB] = useState("");
+	const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
 	const [sketchTool, setSketchTool] = useState<"pen" | "eraser">("pen");
 	const [pencilOnly, setPencilOnly] = useState(false);
 	const [strokeCount, setStrokeCount] = useState(0);
@@ -123,6 +130,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const activeStrokeRef = useRef<SketchStroke | null>(null);
 	const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const dirtyRef = useRef(false);
+	const draftRevisionRef = useRef(0);
+	const savedRevisionRef = useRef(0);
+	const saveChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
 	const lastPersistedElapsedRef = useRef(initialSimulation.elapsedSeconds || 0);
 	const latestAnswersRef = useRef(sim.answers);
 	const latestElapsedRef = useRef(elapsedSeconds);
@@ -154,7 +164,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				const learner = body.settings.learner;
 				if (learner.defaultPaperStyle) setDefaultPaperStyle(learner.defaultPaperStyle);
 				const vis: DefaultExamTimerVisibility | undefined = learner.defaultExamTimerVisibility;
-				if (vis === "hidden") setTimerHidden(true);
+				if (vis === "hidden" || vis === "untimed") setTimerHidden(true);
 			})
 			.catch(() => {});
 		return () => {
@@ -191,36 +201,71 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	}, [timerRunning, isGraded, durationSeconds]);
 
 	const flushAutosave = useCallback(
-		async (answersOverride?: Record<string, ExamTaskDraftAnswer>, keepalive = false) => {
-			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") return;
-			const answersToSave = answersOverride ?? latestAnswersRef.current;
-			const elapsedToSave = latestElapsedRef.current;
-			if (!keepalive) setSaveState("saving");
-			try {
-				const res = await fetch(`/api/exams/simulations/${encodeURIComponent(sim.id)}/draft`, {
-					method: "PUT",
-					headers: { "content-type": "application/json" },
-					keepalive,
-					body: JSON.stringify({
-						answers: answersToSave,
-						elapsedSeconds: elapsedToSave,
-					}),
-				});
-				if (res.ok) {
-					dirtyRef.current = false;
-					lastPersistedElapsedRef.current = elapsedToSave;
-					if (!keepalive) setSaveState("saved");
-				} else if (!keepalive) {
-					setSaveState("unsaved");
-				}
-			} catch {
-				if (!keepalive) setSaveState("unsaved");
+		async (answersOverride?: Record<string, ExamTaskDraftAnswer>, keepalive = false): Promise<boolean> => {
+			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") return true;
+			if (autosaveTimerRef.current) {
+				clearTimeout(autosaveTimerRef.current);
+				autosaveTimerRef.current = null;
 			}
+			const runSave = async (): Promise<boolean> => {
+				const targetRevision = draftRevisionRef.current;
+				const answersToSave = answersOverride ?? latestAnswersRef.current;
+				const elapsedToSave = latestElapsedRef.current;
+				if (!keepalive) setSaveState("saving");
+				try {
+					const res = await fetch(`/api/exams/simulations/${encodeURIComponent(sim.id)}/draft`, {
+						method: "PUT",
+						headers: { "content-type": "application/json" },
+						keepalive,
+						body: JSON.stringify({
+							answers: answersToSave,
+							elapsedSeconds: elapsedToSave,
+						}),
+					});
+					if (res.ok) {
+						savedRevisionRef.current = Math.max(savedRevisionRef.current, targetRevision);
+						lastPersistedElapsedRef.current = elapsedToSave;
+						const upToDate = draftRevisionRef.current <= savedRevisionRef.current;
+						if (upToDate) {
+							dirtyRef.current = false;
+							if (!keepalive) {
+								setSaveState("saved");
+								setSaveError(null);
+								setExitSaveFailed(false);
+							}
+						} else if (!keepalive) {
+							setSaveState("unsaved");
+						}
+						return true;
+					}
+					if (!keepalive) {
+						setSaveState("unsaved");
+						setSaveError("Could not save your latest changes. Check your connection and retry.");
+					}
+					return false;
+				} catch {
+					if (!keepalive) {
+						setSaveState("unsaved");
+						setSaveError("Could not reach the server to save your latest changes. Your answers are still here — retry saving.");
+					}
+					return false;
+				}
+			};
+			const chained = saveChainRef.current.then(runSave, runSave);
+			saveChainRef.current = chained;
+			const ok = await chained;
+			if (!ok) return false;
+			// If newer edits arrived while this write was in flight, flush the latest revision too
+			if (!keepalive && draftRevisionRef.current > savedRevisionRef.current) {
+				return flushAutosave(undefined, false);
+			}
+			return draftRevisionRef.current <= savedRevisionRef.current;
 		},
 		[sim.id],
 	);
 
 	const scheduleAutosave = useCallback(() => {
+		draftRevisionRef.current += 1;
 		dirtyRef.current = true;
 		setSaveState("unsaved");
 		if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
@@ -431,8 +476,14 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}
 	}
 
-	async function handleExitExam() {
-		await flushAutosave();
+	async function handleExitExam(forceWithoutSaving = false) {
+		if (!forceWithoutSaving) {
+			const savedOk = await flushAutosave();
+			if (!savedOk) {
+				setExitSaveFailed(true);
+				return;
+			}
+		}
 		router.push(sim.goalId ? `/exams/${sim.goalId}` : "/exams");
 	}
 
@@ -441,11 +492,20 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		setError(null);
 		setConfirmSubmit(false);
 		try {
-			await flushAutosave();
+			const savedOk = await flushAutosave();
+			if (!savedOk) {
+				setError(
+					"Could not save your latest changes before grading. Your answers are still in the editor — tap Retry Save and submit again.",
+				);
+				return;
+			}
 			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(sim.id)}/submit`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({}),
+				body: JSON.stringify({
+					answers: latestAnswersRef.current,
+					elapsedSeconds: latestElapsedRef.current,
+				}),
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
 			if (!res.ok || !data.simulation) {
@@ -537,6 +597,16 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 							<span>{saveState === "saving" ? "Saving…" : saveState === "unsaved" ? "Unsaved" : "Saved"}</span>
 						</span>
 
+						{remainingSeconds === null && (
+							<span
+								data-testid="exam-untimed-badge"
+								className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-muted-foreground"
+							>
+								<ClockIcon className="size-3.5" />
+								<span>Untimed</span>
+							</span>
+						)}
+
 						{remainingSeconds !== null && (
 							<div className="inline-flex items-center rounded-full border border-border bg-card overflow-hidden divide-x divide-border/70">
 								{!timerHidden && (
@@ -626,6 +696,25 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			) : (
 			<main className="flex-1 overflow-y-auto px-6 py-5 max-sm:px-3.5">
 				<div className="mx-auto max-w-5xl space-y-5">
+					{saveError && (
+						<div
+							role="alert"
+							data-testid="exam-save-error"
+							className="rounded-xl border border-[#f43f5e]/50 bg-[#f43f5e]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-foreground"
+						>
+							<span>{saveError}</span>
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								onClick={() => void flushAutosave()}
+								className="min-h-10 lg:min-h-8"
+							>
+								Retry Save
+							</Button>
+						</div>
+					)}
+
 					{error && (
 						<p
 							role="alert"
@@ -640,21 +729,46 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						<div
 							role="dialog"
 							aria-label="Leave practice exam"
-							className="rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3"
+							className="rounded-xl border border-border bg-card p-4 space-y-3"
 						>
-							<div className="space-y-0.5">
-								<p className="text-sm font-semibold text-foreground">Pause &amp; leave this practice exam?</p>
-								<p className="text-xs text-muted-foreground">
-									Your answers and timer are saved automatically — you can resume anytime from Exams.
-								</p>
-							</div>
-							<div className="flex items-center gap-2">
-								<Button type="button" size="sm" variant="outline" onClick={() => void handleExitExam()}>
-									Save &amp; Leave
-								</Button>
-								<Button type="button" size="sm" onClick={() => setConfirmExit(false)}>
-									Stay in Exam
-								</Button>
+							<div className="flex flex-wrap items-center justify-between gap-3">
+								<div className="space-y-0.5">
+									<p className="text-sm font-semibold text-foreground">
+										{exitSaveFailed ? "Could not save before leaving" : "Pause & leave this practice exam?"}
+									</p>
+									<p className="text-xs text-muted-foreground">
+										{exitSaveFailed
+											? "Your latest edits have not been confirmed by the server yet. Retry saving so nothing is lost."
+											: "Your answers and timer are saved automatically — you can resume anytime from Exams."}
+									</p>
+								</div>
+								<div className="flex flex-wrap items-center gap-2">
+									<Button type="button" size="sm" variant="outline" onClick={() => void handleExitExam(false)} className="min-h-10 lg:min-h-9">
+										{exitSaveFailed ? "Retry Save & Leave" : "Save & Leave"}
+									</Button>
+									{exitSaveFailed && (
+										<Button
+											type="button"
+											size="sm"
+											variant="outline"
+											onClick={() => void handleExitExam(true)}
+											className="min-h-10 lg:min-h-9 border-[#f43f5e]/50 text-[#f43f5e] hover:bg-[#f43f5e]/10"
+										>
+											Leave without saving
+										</Button>
+									)}
+									<Button
+										type="button"
+										size="sm"
+										onClick={() => {
+											setConfirmExit(false);
+											setExitSaveFailed(false);
+										}}
+										className="min-h-10 lg:min-h-9"
+									>
+										Stay in Exam
+									</Button>
+								</div>
 							</div>
 						</div>
 					)}
@@ -939,18 +1053,6 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														<FlagIcon className="size-3.5" />
 														<span>{sim.answers[activeTask.id]?.flagged ? "Marked for review" : "Review later"}</span>
 													</Button>
-													{activeTaskIndex < sim.tasks.length - 1 && (
-														<Button
-															type="button"
-															size="sm"
-															variant="outline"
-															onClick={() => setActiveTaskIndex((i) => Math.min(sim.tasks.length - 1, i + 1))}
-															className="min-h-10 lg:min-h-8 gap-1 text-xs"
-														>
-															<span>Next</span>
-															<ArrowRightIcon className="size-3.5" />
-														</Button>
-													)}
 												</div>
 											</div>
 
@@ -1050,35 +1152,163 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													)}
 												</div>
 
-												{/* Tab 1: Type + 1-Tap Math Templates + Live Preview Directly Above Editor */}
+												{/* Tab 1: Answer-First Editor (immediately visible on 540px Split View!) + Guided Math Tools Below */}
 												{inputTab === "type" && (
-													<div className="space-y-2">
-														{!answerPreview && (
-															<div
-																aria-label="Quick math templates"
-																className="flex flex-wrap items-center gap-1 rounded-lg border border-border/60 bg-background/60 px-2 py-1.5"
-															>
-																<span className="shrink-0 px-1 text-[11px] text-muted-foreground">Insert math:</span>
-																{MATH_SNIPPETS.map((s) => (
-																	<button
-																		key={s.label}
-																		type="button"
-																		title={`Insert ${s.title}`}
-																		onClick={() => insertMathSnippet(s.insert, s.selectToken)}
-																		className="min-h-8 min-w-8 shrink-0 rounded border border-border/60 bg-card px-2 py-0.5 font-mono text-xs text-foreground hover:bg-accent"
-																	>
-																		{s.label}
-																	</button>
-																))}
-															</div>
-														)}
-
+													<div className="space-y-2.5">
 														{!answerPreview ? (
 															<>
+																<textarea
+																	ref={textareaRef}
+																	id="exam-answer-textarea"
+																	data-testid="exam-answer-textarea"
+																	rows={5}
+																	value={sim.answers[activeTask.id]?.text ?? ""}
+																	onChange={(e) => updateTaskAnswer(activeTask.id, { text: e.target.value })}
+																	placeholder="Write your solution steps clearly… Use the Math keypad below anytime for fractions, exponents, or integrals."
+																	className="w-full rounded-xl border border-border bg-background p-3.5 text-[15px] leading-relaxed text-foreground font-sans placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring"
+																/>
+
+																{/* Compact Helper Row: Math Keypad + Preview Toggle (keeps typing above the fold on iPad Split View!) */}
+																<div className="flex flex-wrap items-center gap-2">
+																	<button
+																		type="button"
+																		aria-expanded={mathKeypadOpen}
+																		onClick={() => setMathKeypadOpen((v) => !v)}
+																		className={cn(
+																			"inline-flex min-h-10 lg:min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																			mathKeypadOpen
+																				? "border-foreground/60 bg-accent text-foreground"
+																				: "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+																		)}
+																	>
+																		<span>Math keypad (a/b, xⁿ, ∫)</span>
+																		<ChevronDownIcon className={cn("size-3.5 transition-transform", mathKeypadOpen && "rotate-180")} />
+																	</button>
+																	{showInlineMathPreview && (
+																		<button
+																			type="button"
+																			aria-expanded={mobilePreviewOpen}
+																			onClick={() => setMobilePreviewOpen((v) => !v)}
+																			className="lg:hidden inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+																		>
+																			<span>{mobilePreviewOpen ? "Hide formatted math" : "Preview formatted math"}</span>
+																			<ChevronDownIcon className={cn("size-3.5 transition-transform", mobilePreviewOpen && "rotate-180")} />
+																		</button>
+																	)}
+																</div>
+
+																{/* Collapsible Touch-Friendly Math Keypad + Visual Fraction/Exponent Builder */}
+																{mathKeypadOpen && (
+																	<div
+																		aria-label="Math keypad"
+																		className="space-y-2.5 rounded-xl border border-border/60 bg-background/60 p-3"
+																	>
+																		<div className="flex flex-wrap items-center gap-1.5">
+																			<button
+																				type="button"
+																				onClick={() => {
+																					setMathBuilder((b) => (b === "fraction" ? null : "fraction"));
+																					setMathFieldA("");
+																					setMathFieldB("");
+																				}}
+																				className={cn(
+																					"min-h-11 lg:min-h-9 min-w-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																					mathBuilder === "fraction"
+																						? "border-foreground bg-accent text-foreground"
+																						: "border-border/70 bg-card text-foreground hover:bg-accent",
+																				)}
+																			>
+																				Fraction (a/b)
+																			</button>
+																			<button
+																				type="button"
+																				onClick={() => {
+																					setMathBuilder((b) => (b === "exponent" ? null : "exponent"));
+																					setMathFieldA("");
+																					setMathFieldB("");
+																				}}
+																				className={cn(
+																					"min-h-11 lg:min-h-9 min-w-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																					mathBuilder === "exponent"
+																						? "border-foreground bg-accent text-foreground"
+																						: "border-border/70 bg-card text-foreground hover:bg-accent",
+																				)}
+																			>
+																				Exponent (xⁿ)
+																			</button>
+																			{MATH_SNIPPETS.slice(2).map((s) => (
+																				<button
+																					key={s.label}
+																					type="button"
+																					title={`Insert ${s.title}`}
+																					onClick={() => insertMathSnippet(s.insert, s.selectToken)}
+																					className="min-h-11 lg:min-h-9 min-w-11 shrink-0 rounded-lg border border-border/60 bg-card px-2.5 py-1 font-mono text-xs text-foreground hover:bg-accent"
+																				>
+																					{s.label}
+																				</button>
+																			))}
+																		</div>
+
+																		{/* Guided Visual Formula Builder (no raw LaTeX knowledge needed!) */}
+																		{mathBuilder && (
+																			<div className="flex flex-wrap items-end gap-2 rounded-lg border border-border/60 bg-card p-2.5 text-xs">
+																				<label className="space-y-1">
+																					<span className="block text-[11px] text-muted-foreground">
+																						{mathBuilder === "fraction" ? "Top (numerator)" : "Base"}
+																					</span>
+																					<input
+																						type="text"
+																						value={mathFieldA}
+																						onChange={(e) => setMathFieldA(e.target.value)}
+																						placeholder={mathBuilder === "fraction" ? "e.g. e^2 + 1" : "e.g. e"}
+																						className="min-h-10 lg:min-h-8 w-28 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+																					/>
+																				</label>
+																				<span className="pb-2 text-muted-foreground font-mono">
+																					{mathBuilder === "fraction" ? "/" : "^"}
+																				</span>
+																				<label className="space-y-1">
+																					<span className="block text-[11px] text-muted-foreground">
+																						{mathBuilder === "fraction" ? "Bottom (denominator)" : "Power"}
+																					</span>
+																					<input
+																						type="text"
+																						value={mathFieldB}
+																						onChange={(e) => setMathFieldB(e.target.value)}
+																						placeholder={mathBuilder === "fraction" ? "e.g. 4" : "e.g. 2x"}
+																						className="min-h-10 lg:min-h-8 w-28 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+																					/>
+																				</label>
+																				<Button
+																					type="button"
+																					size="sm"
+																					onClick={() => {
+																						const a = mathFieldA.trim() || (mathBuilder === "fraction" ? "a" : "x");
+																						const b = mathFieldB.trim() || (mathBuilder === "fraction" ? "b" : "2");
+																						insertMathSnippet(
+																							mathBuilder === "fraction" ? `$\\frac{${a}}{${b}}$` : `$${a}^{${b}}$`,
+																						);
+																						setMathBuilder(null);
+																						setMathFieldA("");
+																						setMathFieldB("");
+																					}}
+																					className="min-h-10 lg:min-h-8"
+																				>
+																					Insert
+																				</Button>
+																			</div>
+																		)}
+																	</div>
+																)}
+
+																{/* Live Formatted Math Preview (always open on Desktop lg:, opt-in toggle on Split View <lg!) */}
 																{showInlineMathPreview && (
 																	<div
 																		data-testid="exam-answer-inline-math-preview"
-																		className="rounded-xl border border-border/60 bg-background/55 px-3.5 py-2.5 space-y-1"
+																		className={cn(
+																			"rounded-xl border border-border/60 bg-background/55 px-3.5 py-2.5 space-y-1",
+																			!mobilePreviewOpen && "hidden lg:block",
+																		)}
 																	>
 																		<p className="text-[11px] font-medium text-muted-foreground">
 																			Formatted answer (updates as you type)
@@ -1089,16 +1319,6 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																		/>
 																	</div>
 																)}
-																<textarea
-																	ref={textareaRef}
-																	id="exam-answer-textarea"
-																	data-testid="exam-answer-textarea"
-																	rows={6}
-																	value={sim.answers[activeTask.id]?.text ?? ""}
-																	onChange={(e) => updateTaskAnswer(activeTask.id, { text: e.target.value })}
-																	placeholder="Write your solution steps clearly… Tap any math template above to insert fractions, integrals, or powers."
-																	className="w-full rounded-xl border border-border bg-background p-3.5 text-[15px] leading-relaxed text-foreground font-sans placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring"
-																/>
 															</>
 														) : (
 															<div
@@ -1352,6 +1572,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													<Button
 														type="button"
 														size="sm"
+														variant="outline"
 														onClick={() => setActiveTaskIndex((i) => Math.min(sim.tasks.length - 1, i + 1))}
 														className="min-h-10 lg:min-h-9"
 													>
@@ -1361,6 +1582,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													<Button
 														type="button"
 														size="sm"
+														variant="outline"
 														onClick={() => setConfirmSubmit(true)}
 														className="min-h-10 lg:min-h-9"
 													>

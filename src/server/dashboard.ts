@@ -34,6 +34,7 @@ export function getDashboardSnapshot(now = new Date()): DashboardSnapshot {
 	const consolidated = memory.competencies.filter((c) => c.state.masteryStatus === "consolidated").length;
 	const provisional = memory.competencies.filter((c) => c.state.masteryStatus === "provisional_independent").length;
 	const withHints = memory.competencies.filter((c) => c.state.masteryStatus === "with_hints").length;
+	const needsPractice = memory.competencies.filter((c) => c.state.masteryStatus === "watchpoint").length;
 	const dueBlindRetests = memory.competencies.filter((c) => c.state.dueState === "blind_retest_due").length;
 	const dueRefreshChecks = memory.competencies.filter((c) => c.state.dueState === "refresh_due").length;
 
@@ -57,6 +58,7 @@ export function getDashboardSnapshot(now = new Date()): DashboardSnapshot {
 			consolidated,
 			provisional,
 			withHints,
+			needsPractice,
 			activeWatchpoints,
 			dueBlindRetests,
 			dueRefreshChecks,

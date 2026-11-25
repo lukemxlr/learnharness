@@ -64,7 +64,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 		<div
 			title={data.title}
 			className={cn(
-				"w-[276px] rounded-xl border bg-card px-4 py-3.5 text-left font-sans shadow-sm transition-all",
+				"w-[296px] rounded-xl border bg-card px-4 py-3.5 text-left font-sans shadow-sm transition-all",
 				data.optional ? "border-dashed border-border/80" : "border-border/80",
 				data.recommended && !data.selected && "border-2 border-foreground/85 bg-accent/25 shadow-md",
 				data.selected && "ring-2 ring-foreground border-foreground",
@@ -78,7 +78,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 							Up next
 						</span>
 					)}
-					<p className="line-clamp-2 text-[15.5px] font-semibold leading-snug text-foreground">
+					<p className="line-clamp-2 text-base font-semibold leading-snug text-foreground">
 						{data.title}
 					</p>
 				</div>
@@ -88,7 +88,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+			<div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[13.5px]">
 				<span className="font-medium text-muted-foreground">
 					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
 				</span>
@@ -148,8 +148,8 @@ function computeLayeredPositions(
 
 	const positions = new Map<string, { x: number; y: number }>();
 	const sortedLayers = [...layers.keys()].sort((a, b) => a - b);
-	const colGap = 312;
-	const rowGap = 148;
+	const colGap = 332;
+	const rowGap = 152;
 
 	for (const layerIdx of sortedLayers) {
 		const row = (layers.get(layerIdx) ?? []).sort((a, b) => {
@@ -177,6 +177,8 @@ export function RoadmapGraph({
 	selectedNodeId,
 	recommendedNodeId,
 	onSelectNode,
+	expanded = false,
+	onToggleExpand,
 }: {
 	nodes: readonly RoadmapNode[];
 	modules: readonly RoadmapModule[];
@@ -184,16 +186,18 @@ export function RoadmapGraph({
 	selectedNodeId: string | null;
 	recommendedNodeId?: string | null;
 	onSelectNode: (nodeId: string) => void;
+	expanded?: boolean;
+	onToggleExpand?: () => void;
 }) {
 	const [direction, setDirection] = useState<"TB" | "LR">("TB");
 	const rfInstanceRef = useRef<ReactFlowInstance<Node<TopicNodeData>, Edge> | null>(null);
 
 	useEffect(() => {
 		const id = requestAnimationFrame(() => {
-			void rfInstanceRef.current?.fitView({ padding: 0.12, maxZoom: 1.2, duration: 220 });
+			void rfInstanceRef.current?.fitView({ padding: 0.1, minZoom: 0.72, maxZoom: 1.15, duration: 220 });
 		});
 		return () => cancelAnimationFrame(id);
-	}, [direction, nodes.length]);
+	}, [direction, nodes.length, expanded]);
 
 	const { flowNodes, flowEdges } = useMemo(() => {
 		const positions = computeLayeredPositions(nodes, modules, direction);
@@ -250,29 +254,45 @@ export function RoadmapGraph({
 	}, [nodes, modules, metaByNodeId, selectedNodeId, recommendedNodeId, direction]);
 
 	return (
-		<div className="lh-roadmap-flow flex h-[560px] w-full flex-col overflow-hidden rounded-2xl border border-border/60 bg-background font-sans">
+		<div
+			className={cn(
+				"lh-roadmap-flow flex w-full flex-col overflow-hidden rounded-2xl border border-border/60 bg-background font-sans",
+				expanded ? "h-[calc(100dvh-13rem)] min-h-[540px]" : "h-[580px]",
+			)}
+		>
 			<div className="relative min-h-0 flex-1">
-				<div className="absolute right-3 top-3 z-10 inline-flex rounded-lg border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur-xs">
-					<button
-						type="button"
-						onClick={() => setDirection("TB")}
-						className={cn(
-							"rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-							direction === "TB" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-						)}
-					>
-						Vertical
-					</button>
-					<button
-						type="button"
-						onClick={() => setDirection("LR")}
-						className={cn(
-							"rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-							direction === "LR" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-						)}
-					>
-						Horizontal
-					</button>
+				<div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+					<div className="inline-flex rounded-lg border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur-xs">
+						<button
+							type="button"
+							onClick={() => setDirection("TB")}
+							className={cn(
+								"min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+								direction === "TB" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+							)}
+						>
+							Vertical
+						</button>
+						<button
+							type="button"
+							onClick={() => setDirection("LR")}
+							className={cn(
+								"min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+								direction === "LR" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+							)}
+						>
+							Horizontal
+						</button>
+					</div>
+					{onToggleExpand && (
+						<button
+							type="button"
+							onClick={onToggleExpand}
+							className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-card/90 px-3 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-xs hover:bg-accent"
+						>
+							{expanded ? "Exit Full Width" : "Full Width"}
+						</button>
+					)}
 				</div>
 
 				<ReactFlow
@@ -281,11 +301,14 @@ export function RoadmapGraph({
 					nodeTypes={NODE_TYPES}
 					onInit={(instance) => {
 						rfInstanceRef.current = instance;
+						requestAnimationFrame(() => {
+							void instance.fitView({ padding: 0.1, minZoom: 0.72, maxZoom: 1.15 });
+						});
 					}}
 					fitView
-					fitViewOptions={{ padding: 0.14, maxZoom: 1.15 }}
-					minZoom={0.5}
-					maxZoom={1.2}
+					fitViewOptions={{ padding: 0.1, minZoom: 0.72, maxZoom: 1.15 }}
+					minZoom={0.6}
+					maxZoom={1.25}
 					onNodeClick={(_evt, node) => onSelectNode(node.id)}
 					proOptions={{ hideAttribution: true }}
 				>
@@ -316,8 +339,9 @@ export function RoadmapGraph({
 						</span>
 					))}
 				</div>
-				<span className="hidden md:inline text-[11px] text-muted-foreground/80">
-					Arrows show prerequisite order · Tap any topic to study
+				<span className="inline-flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground/85">
+					<span>→ Prerequisite order</span>
+					<span>┄ Connected to selected topic</span>
 				</span>
 			</div>
 		</div>

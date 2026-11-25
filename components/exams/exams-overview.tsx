@@ -11,7 +11,7 @@
  * - Explicit status-matched actions on Practice Exam cards (`Resume Practice Exam` / `View Results`)
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -98,6 +98,7 @@ export function ExamsOverview({
 	const [quickExamSubject, setQuickExamSubject] = useState("");
 	const [quickExamTopics, setQuickExamTopics] = useState("");
 	const [quickExamDuration, setQuickExamDuration] = useState<number | null>(45);
+	const [defaultTimerIsUntimed, setDefaultTimerIsUntimed] = useState(false);
 	const [quickExamTaskCount, setQuickExamTaskCount] = useState(4);
 	const [creatingQuickExam, setCreatingQuickExam] = useState(false);
 	const [launchingId, setLaunchingId] = useState<string | null>(null);
@@ -105,7 +106,50 @@ export function ExamsOverview({
 	const [confirmGoalDeleteId, setConfirmGoalDeleteId] = useState<string | null>(null);
 	const [openMenuSimId, setOpenMenuSimId] = useState<string | null>(null);
 	const [confirmSimDeleteId, setConfirmSimDeleteId] = useState<string | null>(null);
+	const [sectionFilter, setSectionFilter] = useState<"all" | "plans" | "practice">("all");
+	const [simVisibleCount, setSimVisibleCount] = useState(9);
 	const [error, setError] = useState<string | null>(null);
+
+	// Honor Study & Reviews default Practice Exam timer setting (e.g. Untimed)
+	useEffect(() => {
+		let alive = true;
+		fetch("/api/settings")
+			.then((r) => (r.ok ? (r.json() as Promise<{ settings?: { learner?: { defaultExamTimerVisibility?: string } } | null }>) : null))
+			.then((body) => {
+				if (!alive) return;
+				if (body?.settings?.learner?.defaultExamTimerVisibility === "untimed") {
+					setQuickExamDuration(null);
+					setDefaultTimerIsUntimed(true);
+				}
+			})
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, []);
+
+	// Dismiss open "..." menus cleanly on outside tap/click or Escape
+	useEffect(() => {
+		if (!openMenuGoalId && !openMenuSimId) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const el = e.target as HTMLElement | null;
+			if (el?.closest("[data-exams-popover]")) return;
+			setOpenMenuGoalId(null);
+			setOpenMenuSimId(null);
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				setOpenMenuGoalId(null);
+				setOpenMenuSimId(null);
+			}
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [openMenuGoalId, openMenuSimId]);
 
 	const refresh = useCallback(async () => {
 		const [gRes, sRes] = await Promise.all([
@@ -256,16 +300,24 @@ export function ExamsOverview({
 		setOpenMenuSimId(null);
 	}
 
+	function resolveNextAction(item: GoalWithReadiness): { mode: "blind_retest" | "practice" | "teach"; verb: string } {
+		const mode = item.readiness.nextRecommendedMode ?? (item.readiness.dueCounts.blindRetest > 0 ? "blind_retest" : "teach");
+		if (mode === "blind_retest") return { mode, verb: "Check Without Hints" };
+		if (mode === "practice") return { mode, verb: "Quick Review" };
+		return { mode, verb: "Learn" };
+	}
+
 	async function studyNext(item: GoalWithReadiness) {
 		setLaunchingId(item.goal.id);
 		setError(null);
+		const action = resolveNextAction(item);
 		try {
 			const res = await fetch(`/api/goals/${encodeURIComponent(item.goal.id)}/sessions`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
 					...(item.readiness.nextRecommendedNodeId ? { nodeId: item.readiness.nextRecommendedNodeId } : {}),
-					mode: "teach",
+					mode: action.mode,
 				}),
 			});
 			if (!res.ok) {
@@ -329,7 +381,7 @@ export function ExamsOverview({
 							<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
 								{formatDaysCountdown(readiness.daysRemaining)}
 							</span>
-							<div className="relative">
+							<div className="relative" data-exams-popover>
 								<button
 									type="button"
 									aria-label={`More options for ${goal.title}`}
@@ -446,7 +498,7 @@ export function ExamsOverview({
 										{launchingId === goal.id
 											? "Starting…"
 											: nextNode
-												? `Study: ${nextNode.title}`
+												? `${resolveNextAction(item).verb}: ${nextNode.title}`
 												: "Study Next Topic"}
 									</span>
 								</Button>
@@ -602,7 +654,7 @@ export function ExamsOverview({
 										}
 										className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 									>
-										<option value="untimed">Untimed</option>
+										<option value="untimed">Untimed{defaultTimerIsUntimed ? " (Default)" : ""}</option>
 										<option value="30">30 minutes</option>
 										<option value="45">45 minutes</option>
 										<option value="60">60 minutes</option>
@@ -776,8 +828,44 @@ export function ExamsOverview({
 						</form>
 					)}
 
+					{/* Top-Level Section Switcher — independent access to Plans & Goals and Practice Exams regardless of Upcoming Exams */}
+					{!createOpen && !quickExamOpen && (activeGoals.length > 0 || simulations.length > 0) && (
+						<div className="flex flex-wrap items-center justify-between gap-3">
+							<div
+								role="tablist"
+								aria-label="Filter Exams & Goals view"
+								className="inline-flex flex-wrap rounded-xl border border-border/70 bg-card p-1"
+							>
+								{(
+									[
+										{ id: "all", label: "All" },
+										{ id: "plans", label: `Plans & Goals (${activeGoals.length})` },
+										{ id: "practice", label: `Practice Exams (${simulations.length})` },
+									] as const
+								).map((tabOption) => (
+									<button
+										key={tabOption.id}
+										type="button"
+										role="tab"
+										aria-selected={sectionFilter === tabOption.id}
+										onClick={() => setSectionFilter(tabOption.id)}
+										className={cn(
+											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											sectionFilter === tabOption.id
+												? "bg-accent text-foreground"
+												: "text-muted-foreground hover:text-foreground",
+										)}
+									>
+										{tabOption.label}
+									</button>
+								))}
+							</div>
+							{sectionFilter !== "practice" && activeGoals.length > 0 && <StatusSegmentLegend />}
+						</div>
+					)}
+
 					{/* Empty State */}
-					{activeGoals.length === 0 && !createOpen && !quickExamOpen ? (
+					{activeGoals.length === 0 && simulations.length === 0 && !createOpen && !quickExamOpen ? (
 						<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-4">
 							<GraduationCapIcon className="mx-auto size-8 text-muted-foreground" />
 							<div className="space-y-1.5">
@@ -794,24 +882,11 @@ export function ExamsOverview({
 					) : (
 						<>
 							{/* Upcoming Exams */}
-							{exams.length > 0 && (
+							{sectionFilter !== "practice" && exams.length > 0 && (
 								<section className="space-y-3">
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<div className="flex items-center gap-3">
-											<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-												<CalendarIcon className="size-3.5" />
-												<h2>Upcoming Exams</h2>
-											</div>
-											{simulations.length > 0 && (
-												<a
-													href="#practice-exams-section"
-													className="inline-flex min-h-10 lg:min-h-8 items-center gap-1 rounded-full border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-												>
-													Jump to Practice Exams ({simulations.length}) ↓
-												</a>
-											)}
-										</div>
-										<StatusSegmentLegend />
+									<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+										<CalendarIcon className="size-3.5" />
+										<h2>Upcoming Exams</h2>
 									</div>
 									<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 										{exams.map((item, idx) =>
@@ -822,7 +897,7 @@ export function ExamsOverview({
 							)}
 
 							{/* Self-Paced Learning Goals */}
-							{learningGoals.length > 0 && (
+							{sectionFilter !== "practice" && learningGoals.length > 0 && (
 								<section className="space-y-3">
 									<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 										<TargetIcon className="size-3.5" />
@@ -844,19 +919,22 @@ export function ExamsOverview({
 					)}
 
 					{/* Recent Practice Exams */}
-					{simulations.length > 0 && (
-						<section id="practice-exams-section" className="space-y-3 border-t border-border/50 pt-5">
+					{sectionFilter !== "plans" && simulations.length > 0 && (
+						<section
+							id="practice-exams-section"
+							className={cn("space-y-3", sectionFilter === "all" && activeGoals.length > 0 && "border-t border-border/50 pt-5")}
+						>
 							<div className="flex flex-wrap items-center justify-between gap-2">
 								<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 									<FileTextIcon className="size-3.5" />
-									<h2>Practice Exams</h2>
+									<h2>Practice Exams ({simulations.length})</h2>
 								</div>
 								<span className="text-xs text-muted-foreground">
-									Review past scores or start a new timed exam above.
+									Review past scores or start a new practice exam above.
 								</span>
 							</div>
 							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-								{simulations.slice(0, 9).map((sim) => {
+								{simulations.slice(0, simVisibleCount).map((sim) => {
 									const isGraded = sim.status === "graded" && sim.scoreRatio !== null;
 									const isProvisional = isGraded && (!sim.committedToMemory || sim.needsReviewCount > 0);
 									const isInProgress = sim.status === "in_progress";
@@ -897,6 +975,7 @@ export function ExamsOverview({
 														</span>
 														<button
 															type="button"
+															data-exams-popover
 															aria-label={`Options for ${sim.title}`}
 															onClick={() => {
 																setOpenMenuSimId(simMenuOpen ? null : sim.id);
@@ -909,7 +988,10 @@ export function ExamsOverview({
 													</div>
 												</div>
 												{simMenuOpen && (
-													<div className="absolute right-3 top-12 z-20 w-36 rounded-xl border border-border bg-popover p-1 shadow-xl text-xs">
+													<div
+														data-exams-popover
+														className="absolute right-3 top-12 z-20 w-36 rounded-xl border border-border bg-popover p-1 shadow-xl text-xs"
+													>
 														<button
 															type="button"
 															onClick={() => {
@@ -990,6 +1072,19 @@ export function ExamsOverview({
 									);
 								})}
 							</div>
+							{simulations.length > simVisibleCount && (
+								<div className="flex justify-center pt-1">
+									<Button
+										type="button"
+										size="sm"
+										variant="outline"
+										onClick={() => setSimVisibleCount((n) => n + 9)}
+										className="min-h-11 lg:min-h-9"
+									>
+										Show more ({simulations.length - simVisibleCount} more of {simulations.length} total)
+									</Button>
+								</div>
+							)}
 						</section>
 					)}
 				</div>

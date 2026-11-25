@@ -94,7 +94,7 @@ export function StudySection({
 					After your first unassisted solve on a topic, LearnHarness schedules a second check to confirm it stuck, then periodic refreshers (tightening automatically within {resolved.examSprintDays} days of an exam).
 				</p>
 
-				<div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 pt-1">
+				<div className="grid grid-cols-1 gap-2 md:grid-cols-3 md:gap-2.5 pt-1">
 					{REVIEW_PRESETS.map((preset) => {
 						const selected = activePreset === preset.id;
 						return (
@@ -105,13 +105,13 @@ export function StudySection({
 								aria-pressed={selected}
 								onClick={() => void onLearnerChange({ ...learner, ...preset.values })}
 								className={cn(
-									"flex flex-col justify-between gap-2.5 rounded-xl p-3.5 text-left transition-all",
+									"flex flex-col justify-between gap-2 rounded-xl px-3.5 py-2.5 md:p-3.5 text-left transition-all min-h-11",
 									selected
 										? "border-2 border-foreground bg-accent/85 text-foreground shadow-xs"
 										: "border border-border/70 bg-background/50 text-foreground hover:border-border hover:bg-background/80",
 								)}
 							>
-								<div className="space-y-1.5">
+								<div className="space-y-1">
 									<div className="flex items-center justify-between gap-2">
 										<span className="inline-flex items-center gap-1.5 text-sm font-semibold">
 											{selected && <CheckCircle2Icon className="size-4 shrink-0 text-[#22c55e]" />}
@@ -125,11 +125,20 @@ export function StudySection({
 											<span className="rounded-full bg-background/80 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
 												{preset.badge}
 											</span>
-										) : null}
+										) : (
+											<span className="md:hidden text-[11px] text-muted-foreground">
+												{preset.values.consolidationMinGapHours}h · {preset.values.consolidatedRefreshDays}d
+											</span>
+										)}
 									</div>
-									<p className="text-xs text-muted-foreground leading-relaxed">{preset.summary}</p>
+									<p className="text-xs text-muted-foreground leading-snug">{preset.summary}</p>
 								</div>
-								<div className="border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5">
+								<div
+									className={cn(
+										"border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5",
+										!selected && "hidden md:block",
+									)}
+								>
 									<p>First re-check after {preset.values.consolidationMinGapHours}h</p>
 									<p className="text-muted-foreground">
 										Refresh every {preset.values.consolidatedRefreshDays}d · {preset.values.examSprintRefreshDays}d within{" "}
@@ -253,7 +262,7 @@ export function StudySection({
 
 				<SettingsRow
 					label="Practice exam timer"
-					hint="Hide the countdown by default if seeing the clock causes test anxiety."
+					hint="Sets the default timer mode for new practice exams (Show timer, Hide timer, or Untimed)."
 					testid="row-default-exam-timer"
 				>
 					<SettingsSegmentedControl<DefaultExamTimerVisibility>
