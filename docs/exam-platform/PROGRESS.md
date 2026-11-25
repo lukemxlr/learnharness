@@ -2,14 +2,14 @@
 
 > **Branch:** `feat/exam-platform-m1-m5` (branched from `main` at `6139977d`; pre-fix safety tag `checkpoint/pre-review-fixes` at `8a33c438`)  
 > **Masterplan:** [`docs/exam-platform/MASTERPLAN.md`](./MASTERPLAN.md)  
-> **Last Updated:** 2026-11-24
+> **Last Updated:** 2026-11-25
 
 ---
 
 ## Current Status Snapshot
 
-- **Active Phase:** **Beta Ready (Post-Review Fix & Integration Pass Complete — M1–M5 Locally Verified incl. Real WebKit E2E)**
-- **Completed Waves:** Step 0, Wave 0–5, plus **Independent Review Fix & Integration Pass** (all 4 P0 bugs, all 11 P1 bugs, all 8 P2 items, and 3/4 P3 items fixed & regression-tested).
+- **Active Phase:** **Beta Ready (Post-Review Fix Pass + Pre-Beta Hotfixes Complete — 0 New Regressions across 5,690 Full Node Tests)**
+- **Completed Waves:** Step 0, Wave 0–5, **Independent Review Fix & Integration Pass**, plus **Pre-Beta Hotfix Pass** (Lazy Memory Curator idle/threshold/cooldown strategy, `next.config.ts` KaTeX tracing order + `provider-tracing.test.ts`, awaited `overrideExamSimulationTaskScore` memory sync, and `NodeInspector` canonical merged-competency evidence display).
 - **Safety Boundaries Respected:** Local branch only (zero remote pushes), zero Proxmox LXC deployment, zero modification of productive Windows user data (`%APPDATA%\LearnHarness` untouched), zero paid live LLM calls, all tests isolated in temporary `LH_DATA_DIR`, `repo/data` verified clean.
 
 ---
@@ -24,7 +24,8 @@
 | **Fix Pass 1 (P0 + M1/M2 Data)** | P0-1 (`explain` → neutral `"ungraded"`), P0-2 (transitive canonical competency merge), P0-3 (full backup merge + `activity-index.json` invalidation), P0-4 (Profile Migration for `learner/`, `goals/`, `exams-sim/` & Goal/GoodNotes PDFs), P1-4 (watchpoint reconciliation), P1-7 (lazy curator hook), P2-1 (Activity double-count, Track B watchpoints, local TZ, subject filters), P2-2 (Flashcards FSRS-6 `state !== 0 && !archived`), P2-6 (per-store serial queues), P2-7 (pre-problem spoiler guard), P3 (German psychologizing filter & R0 proof check) | Completed | `cccdcd84` | `tsc --noEmit` + `eslint .` + M1–M5 & backup/migration tests |
 | **Fix Pass 2 (P1 Exams + API + Security)** | P1-1 (KaTeX + Markdown renderer + offline embedded `.woff2` PDF/HTML fonts), P1-2 (`background: false` for OAuth/subscription exam generator & grader), P1-4 (Exam commit R0 auto-resolve + post-commit clarify/override sync), P1-5 (failed grading stays `in_progress`, never leaks `hiddenRubric`/`modelSolution`), P1-6 (multimodal Vision syllabus/exam materials + warnings), P1-9 (deterministic `t1_c1` IDs, strict criterion validation retry, 8-page Vision batching, raster-failure `needsReview`), P1-11 (`proxy.ts` matcher for all M1–M5 routes), P2-6 (ASCII fallback header & API runtime validation), P3 (Plugin `requireLive()` + `strong` stamp + `docs/plugin-api/` sync) | Completed | `0505d850` | `tsc --noEmit` + `eslint .` + `wave0/1/3/4/5` + `golden-grading-eval` + `plugin-api-reference` |
 | **Fix Pass 3 (P1/P2 UI + Safari/WebKit)** | P1-1 (`<MarkdownMathView />` in Exam Runner prompt/live preview & Results), P1-3 (dedicated `/dashboard` route always reachable even when `startPage = "graph"`), P1-6 (client-side `.txt`/`.md` reading + Scope Architect form sync + warnings), P1-8 (race-free autosave, `pagehide`/`visibilitychange` keepalive flush, hideable timer + calm time-up banner, attachment thumbnails + remove, HiDPI Sketchpad with Pen/Eraser/Undo/Apple Pencil palm rejection), P1-10 (Safari popup-blocker fallback link + deferred `URL.revokeObjectURL`), P2-1 (stacked weekly subject bars), P2-3 (5-segment status bar, Skip refetch, `?tab=practice-exams` deep-link, standalone Quick Practice Exam creator, Goal/Sim delete & archive, `detectPrerequisiteGaps`, NodeInspector recent evidence), P2-4 (Settings role outside-click), P2-5 (distinct `Getting There` color, ReactFlow `fitView` + edge highlight + Dark/Light controls) | Completed | `ca310049` | `tsc --noEmit` + `eslint .` (0 errors) |
-| **Fix Pass 4 (Tests, Build & WebKit E2E)** | `next.config.ts` standalone tracing includes for offline KaTeX CSS & `.woff2` fonts; `tests/review-fixes-regression.test.ts` (7 comprehensive tests covering all 8 E2E/regression scenarios); `tests/e2e/specs/tier2-exam-platform-m1-m5.spec.mjs` (Playwright WebKit spec); real Playwright WebKit 2370 (`Safari/605.1.15`) run against built Next.js production server; `graphify update .` | Completed | _(final commit)_ | 39/39 M1–M5/regression/backup/plugin-api tests PASS; `next build` PASS; real WebKit 2370 E2E PASS (0 page errors, 0 5xx, 0 overflows) |
+| **Fix Pass 4 (Tests, Build & WebKit E2E)** | `next.config.ts` standalone tracing includes for offline KaTeX CSS & `.woff2` fonts; `tests/review-fixes-regression.test.ts`; `tests/e2e/specs/tier2-exam-platform-m1-m5.spec.mjs`; real Playwright WebKit 2370 (`Safari/605.1.15`) run against built Next.js production server; `graphify update .` | Completed | `82333586` | 39/39 M1–M5/regression/backup/plugin-api tests PASS; `next build` PASS; real WebKit 2370 E2E PASS (0 page errors, 0 5xx, 0 overflows) |
+| **Pre-Beta Hotfixes** | 1) Debounced idle (`90s`, `.unref()`) + min-evidence (`>= 3`) + turn-cancel Lazy Memory Curator (`live-stream-handoff.test.ts:541` fixed); 2) `next.config.ts` KaTeX includes moved ahead of 3-package Turbopack closure + `provider-tracing.test.ts` updated; 3) `overrideExamSimulationTaskScore` converted to `async` with `enqueueExamSimWork` + `await syncCommittedExamTaskToMemory(...)` & error propagation; 4) `LearnerMemorySnapshot.canonicalCompetencyIds` + `NodeInspector` canonical merged-competency evidence matching & newest-first order + `docs/plugin-api/` synced | Completed | _(final commit)_ | `live-stream-handoff` (10/10), `provider-tracing` (8/8), `review-fixes-regression` (9/9), `wave4` (2/2), `plugin-api-reference` (4/4), Full Node Suite: **5,646 PASS / 36 pre-existing Win-only baseline fails / 8 SKIP (0 new regressions vs. `6139977d`)** |
 
 ---
 
@@ -34,8 +35,11 @@
 - **`npm run typecheck` (`tsc --noEmit`):** PASS (0 errors)
 - **`npm run lint` (`eslint .`):** PASS (0 errors, 1 pre-existing upstream warning in `tests/source-name-ui.test.tsx`)
 - **`npm run build` (`plugins:build-core` + `plugins:build-authoring` + `next build`):** PASS (all routes incl. `/dashboard`, `/graph`, `/memory`, `/activity`, `/exams`, `/exams/[id]`, `/exams/sim/[simId]`, and `proxy.ts`)
-- **Automated Unit / Integration / Regression Tests (`39 / 39 PASS`, isolated temp `LH_DATA_DIR`):**
-  - `tests/review-fixes-regression.test.ts`: **7/7 PASS** (neutral `explain` vs `quiz`, chained competency merge `A→B→C`, overlapping backup merge + `activity-index.json` invalidation, Profile Migration preserving `learner/`/`goals/`/`exams-sim/` + Goal & GoodNotes PDFs, KaTeX PDF/HTML, failed grading safe recovery without lock/rubric leak, criterion typo retry, >8-page Vision batching, watchpoint auto-resolve & post-commit sync, exclude/reopen reconciliation, `proxy.ts` matcher, Flashcards FSRS-6 new/archived filtering, Activity double-count fix, pre-problem `blind_retest` spoiler guard)
+- **Automated Unit / Integration / Regression Tests (isolated temp `LH_DATA_DIR`):**
+  - **Full Node Regression Suite (`tests/*.test.ts` + `tests/*.test.tsx`):** **5,690 tests — 5,646 PASS, 36 FAIL, 8 SKIP** (`0` new regressions vs. baseline `6139977d`; all 36 failures are in the exact same 16 pre-existing Windows-only upstream test files)
+  - `tests/live-stream-handoff.test.ts`: **10/10 PASS** (incl. line 541 1-model-call guard)
+  - `tests/provider-tracing.test.ts`: **8/8 PASS** (incl. KaTeX asset includes & 3-package Turbopack closure invariant)
+  - `tests/review-fixes-regression.test.ts`: **9/9 PASS** (all 8 prior P0–P2 scenarios + Lazy Curator idle/threshold/cancel + `NodeInspector` canonical merged evidence + awaited `overrideExamSimulationTaskScore` sync & error propagation)
   - `tests/wave0-contracts-and-pdf.test.ts`: **8/8 PASS**
   - `tests/wave1-m1-m2-m3-backend.test.ts`: **7/7 PASS**
   - `tests/wave3-dashboard-and-flashcards.test.ts`: **4/4 PASS**

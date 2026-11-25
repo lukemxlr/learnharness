@@ -66,7 +66,12 @@ import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
 import { clearLiveTurnAttachments, hydrateMessagesSync, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
-import { buildTutorMemoryBriefForChat, recordTurnEvidence, scheduleLazyMemoryCurator } from "./learner-memory.ts";
+import {
+	buildTutorMemoryBriefForChat,
+	cancelPendingLazyMemoryCurator,
+	recordTurnEvidence,
+	scheduleLazyMemoryCurator,
+} from "./learner-memory.ts";
 import { updateActivityIndexForChat } from "./activity-index.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
@@ -221,6 +226,8 @@ export async function handleChatInput(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 ): Promise<Response> {
+	// Active learner turn resets/defers any pending idle lazy-curator timer until the session goes quiet.
+	cancelPendingLazyMemoryCurator();
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
 	if (!initialRecord) {

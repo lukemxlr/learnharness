@@ -33,6 +33,7 @@ export default async function ExamDetailPage({ params }: { params: Promise<{ id:
 		<ExamWorkspace
 			initialData={data}
 			initialCompetencies={memory.competencies}
+			initialCanonicalCompetencyIds={memory.canonicalCompetencyIds}
 			initialWatchpoints={memory.watchpoints}
 			initialEvidence={memory.evidence}
 			initialSimulations={simulations}

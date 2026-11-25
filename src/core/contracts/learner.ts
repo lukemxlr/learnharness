@@ -242,6 +242,8 @@ export interface SessionLearningContext {
 
 export interface LearnerMemorySnapshot {
 	competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
+	/** Optional transitive mapping of merged source competency IDs to their canonical active target ID. */
+	canonicalCompetencyIds?: Record<string, string>;
 	evidence: EvidenceEntry[];
 	watchpoints: Watchpoint[];
 	observations: LearnerObservation[];

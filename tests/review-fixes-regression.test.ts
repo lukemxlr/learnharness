@@ -1020,4 +1020,175 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 		assert.equal(result.taskResults.length, 2);
 		assert.equal(result.totalAwardedPoints, t1.maxPoints + t2.maxPoints);
 	});
+
+	it("9. Lazy Memory Curator uses idle debounce + min-evidence threshold, cancels on active turn, and never fires mid-session", async () => {
+		const {
+			cancelPendingLazyMemoryCurator,
+			getLearnerMemorySnapshot,
+			scheduleLazyMemoryCurator,
+		} = await import("../src/server/learner-memory.ts");
+
+		// Reset curator state so cooldown doesn't block this test
+		const { stores } = await import("../src/server/stores.ts");
+		stores.learnerStore.writeCuratorState({});
+
+		let curatorCalls = 0;
+		const curatorEngine = scriptedToolEngine(
+			[
+				{
+					name: "submit_memory_diff",
+					arguments: {
+						summary: "Idle curation completed.",
+						watchpointUpserts: [],
+						watchpointResolutions: [],
+						observationUpserts: [],
+					},
+				},
+			],
+			() => {
+				curatorCalls++;
+			},
+		);
+
+		// 1. High minEvidenceCount refuses to schedule when below threshold (simulating 1st quiz answer in fresh session)
+		const activeCount = getLearnerMemorySnapshot().evidence.filter((e) => e.adjustments.at(-1)?.action !== "exclude").length;
+		assert.equal(
+			scheduleLazyMemoryCurator({ idleMs: 25, minEvidenceCount: activeCount + 1, engine: curatorEngine }),
+			false,
+			"Lazy curator must NOT schedule below minimum evidence threshold",
+		);
+		assert.equal(curatorCalls, 0);
+
+		// 2. Above threshold: schedules asynchronously (does NOT run synchronously mid-turn), and cancels cleanly on new turn!
+		assert.equal(
+			scheduleLazyMemoryCurator({ idleMs: 40, minEvidenceCount: 1, engine: curatorEngine }),
+			true,
+		);
+		assert.equal(curatorCalls, 0, "Lazy curator must NOT invoke the model synchronously during turn settlement");
+		cancelPendingLazyMemoryCurator();
+		await new Promise((r) => setTimeout(r, 70));
+		assert.equal(curatorCalls, 0, "Cancelling pending lazy curator on an active turn must prevent mid-session run");
+
+		// 3. When session actually stays idle past idleMs, curator executes once and persists state
+		assert.equal(
+			scheduleLazyMemoryCurator({ idleMs: 25, minEvidenceCount: 1, engine: curatorEngine }),
+			true,
+		);
+		await new Promise((r) => setTimeout(r, 120));
+		assert.equal(curatorCalls, 1, "Lazy curator should run once after idle quiet window elapses");
+		assert.equal(stores.learnerStore.readCuratorState().lastStatus, "ok");
+
+		// 4. Subsequent schedule within cooldown is skipped cleanly
+		assert.equal(
+			scheduleLazyMemoryCurator({ idleMs: 10, minEvidenceCount: 1, engine: curatorEngine }),
+			false,
+			"Lazy curator must respect cooldown after a completed run",
+		);
+	});
+
+	it("10. Snapshot exposes canonicalCompetencyIds for NodeInspector merged evidence & overrideExamSimulationTaskScore awaits memory sync", async () => {
+		const { ensureCompetency, getLearnerMemorySnapshot, mergeCompetencies } = await import(
+			"../src/server/learner-memory.ts"
+		);
+		const {
+			commitExamSimulationToMemory,
+			createMockExamSimulation,
+			getRawExamSimulation,
+			overrideExamSimulationTaskScore,
+			submitAndGradeExamSimulation,
+		} = await import("../src/server/exam-sim.ts");
+		const { resolveCanonicalCompetencyId } = await import("../src/core/index.ts");
+		const { stores } = await import("../src/server/stores.ts");
+
+		// Part A: NodeInspector canonical merged evidence resolution from LearnerMemorySnapshot
+		const srcComp = ensureCompetency({ subject: "Geometry", topic: "Triangles Old", title: "Triangles Old" });
+		const dstComp = ensureCompetency({ subject: "Geometry", topic: "Triangles Canonical", title: "Triangles Canonical" });
+		stores.learnerStore.appendEvidence({
+			id: "ev_node_insp_old",
+			dedupeKey: "node_insp:old:1",
+			at: "2026-11-18T10:00:00Z",
+			sourceKind: "practice",
+			subject: "Geometry",
+			topic: "Triangles Old",
+			competencyIds: [srcComp.id],
+			promptSummary: "Pythagorean proof",
+			original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Solved", gradingMethod: "ai_assessment" },
+			adjustments: [],
+		});
+		await mergeCompetencies([srcComp.id], dstComp.id);
+
+		const snap = getLearnerMemorySnapshot();
+		assert.equal(snap.canonicalCompetencyIds?.[srcComp.id], dstComp.id, "Snapshot must expose merged->canonical map");
+		const cmap = new Map(Object.entries(snap.canonicalCompetencyIds ?? {}));
+		const nodeCanonSet = new Set([dstComp.id]);
+		const matched = snap.evidence.filter((e) =>
+			e.competencyIds.some((cid) => nodeCanonSet.has(resolveCanonicalCompetencyId(cid, cmap))),
+		);
+		assert.ok(
+			matched.some((e) => e.id === "ev_node_insp_old"),
+			"NodeInspector canonical filter must include historical evidence from merged source competencies",
+		);
+
+		// Part B: overrideExamSimulationTaskScore awaits syncCommittedExamTaskToMemory & propagates sync errors
+		const sim = await createMockExamSimulation({
+			title: "Sync Await Check",
+			subject: "Geometry",
+			durationMinutes: 20,
+			templateOnly: true,
+			topics: ["Triangles Canonical"],
+		});
+		const raw = getRawExamSimulation(sim.id)!;
+		const t1 = raw.tasks[0]!;
+		t1.competencyIds = [dstComp.id];
+		stores.examSimStore.saveSimulation(raw);
+
+		const gradeEngine = scriptedToolEngine([
+			{
+				name: "submit_exam_grading",
+				arguments: {
+					overallFeedback: "Good work.",
+					taskResults: [
+						{
+							taskId: t1.id,
+							awardedPoints: 3,
+							errorSplit: { conceptual: 0, execution: 3, careless: 0, omitted: 0 },
+							recognizedWork: "Partial proof",
+							needsReview: false,
+							missClass: "execution",
+							criteria: (t1.hiddenRubric ?? []).map((c, idx) => ({
+								criterionId: c.id,
+								awardedPoints: idx === 0 ? c.maxPoints : 0,
+								status: idx === 0 ? "full" : "missing",
+								feedback: "Partial",
+							})),
+							summaryFeedback: "Partial.",
+						},
+					],
+				},
+			},
+		]);
+		await submitAndGradeExamSimulation(sim.id, { engine: gradeEngine });
+		await commitExamSimulationToMemory(sim.id);
+
+		// Immediately after `await overrideExamSimulationTaskScore(...)`, the adjustment MUST already be persisted!
+		await overrideExamSimulationTaskScore(sim.id, t1.id, t1.maxPoints, "Full proof verified on review.");
+		const evAfterAwait = stores.learnerStore
+			.readEvidence()
+			.find((e) => e.examSimId === sim.id && e.examTaskId === t1.id);
+		assert.equal(evAfterAwait?.adjustments.length, 1, "Awaited override must finish persisting memory adjustment before resolving");
+
+		// Propagate sync errors reliably instead of swallowing via fire-and-forget
+		const origAppendAdj = stores.learnerStore.appendEvidenceAdjustment;
+		stores.learnerStore.appendEvidenceAdjustment = () => {
+			throw new Error("Simulated ledger write failure");
+		};
+		try {
+			await assert.rejects(
+				() => overrideExamSimulationTaskScore(sim.id, t1.id, 1, "Should surface sync error"),
+				/Simulated ledger write failure/,
+			);
+		} finally {
+			stores.learnerStore.appendEvidenceAdjustment = origAppendAdj;
+		}
+	});
 });

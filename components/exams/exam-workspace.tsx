@@ -59,6 +59,7 @@ const STATUS_PRIORITY: Record<MasteryStatus, number> = {
 export function ExamWorkspace({
 	initialData,
 	initialCompetencies,
+	initialCanonicalCompetencyIds = {},
 	initialWatchpoints,
 	initialEvidence = [],
 	initialSimulations,
@@ -66,6 +67,7 @@ export function ExamWorkspace({
 }: {
 	initialData: GoalWithReadiness;
 	initialCompetencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
+	initialCanonicalCompetencyIds?: Record<string, string>;
 	initialWatchpoints: Watchpoint[];
 	initialEvidence?: EvidenceEntry[];
 	initialSimulations: MockExamSimulationSummary[];
@@ -74,6 +76,9 @@ export function ExamWorkspace({
 	const router = useRouter();
 	const [data, setData] = useState<GoalWithReadiness>(initialData);
 	const [competencies, setCompetencies] = useState(initialCompetencies);
+	const [canonicalCompetencyIds, setCanonicalCompetencyIds] = useState<Record<string, string>>(
+		initialCanonicalCompetencyIds,
+	);
 	const [watchpoints, setWatchpoints] = useState(initialWatchpoints);
 	const [evidence, setEvidence] = useState(initialEvidence);
 	const [simulations, setSimulations] = useState(initialSimulations);
@@ -115,10 +120,12 @@ export function ExamWorkspace({
 		if (mRes.ok) {
 			const mem = (await mRes.json()) as {
 				competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
+				canonicalCompetencyIds?: Record<string, string>;
 				watchpoints: Watchpoint[];
 				evidence?: EvidenceEntry[];
 			};
 			setCompetencies(mem.competencies);
+			if (mem.canonicalCompetencyIds) setCanonicalCompetencyIds(mem.canonicalCompetencyIds);
 			setWatchpoints(mem.watchpoints);
 			if (Array.isArray(mem.evidence)) setEvidence(mem.evidence);
 		}
@@ -133,7 +140,13 @@ export function ExamWorkspace({
 	useServerEvent("exam-sim-changed", () => void refresh());
 	useServerResync(() => void refresh());
 
-	const canonicalIdMap = useMemo(() => buildCanonicalCompetencyMap(competencies), [competencies]);
+	const canonicalIdMap = useMemo(() => {
+		const map = buildCanonicalCompetencyMap(competencies);
+		for (const [src, dst] of Object.entries(canonicalCompetencyIds)) {
+			map.set(src, dst);
+		}
+		return map;
+	}, [competencies, canonicalCompetencyIds]);
 
 	const metaByNodeId = useMemo(() => {
 		const compMap = new Map(competencies.map((c) => [c.id, c]));
@@ -536,6 +549,7 @@ export function ExamWorkspace({
 								readiness={data.readiness}
 								nodes={data.goal.nodes}
 								competencies={competencies}
+								canonicalIdMap={canonicalIdMap}
 								onJumpToNode={(id) => {
 									setSelectedNodeId(id);
 									setTab("plan");
@@ -720,6 +734,7 @@ export function ExamWorkspace({
 						modules={data.goal.modules}
 						meta={metaByNodeId.get(selectedNode.id)}
 						competencies={competencies}
+						canonicalIdMap={canonicalIdMap}
 						watchpoints={watchpoints}
 						evidence={evidence}
 						launching={launchingNodeId !== null}

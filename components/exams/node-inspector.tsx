@@ -9,10 +9,12 @@ import { useEffect, useState } from "react";
 import { BookOpenIcon, DumbbellIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+	buildCanonicalCompetencyMap,
 	DUE_STATE_LABELS,
 	effectiveAssessmentOf,
 	isEvidenceExcluded,
 	MASTERY_STATUS_LABELS,
+	resolveCanonicalCompetencyId,
 	type CompetencyDerivedState,
 	type CompetencyRecord,
 	type EvidenceEntry,
@@ -43,6 +45,7 @@ export function NodeInspector({
 	modules,
 	meta,
 	competencies,
+	canonicalIdMap,
 	watchpoints,
 	evidence = [],
 	launching,
@@ -57,6 +60,7 @@ export function NodeInspector({
 	modules: readonly RoadmapModule[];
 	meta: RoadmapNodeDisplayMeta | undefined;
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
+	canonicalIdMap?: ReadonlyMap<string, string>;
 	watchpoints: readonly Watchpoint[];
 	evidence?: readonly EvidenceEntry[];
 	launching: boolean;
@@ -85,14 +89,26 @@ export function NodeInspector({
 
 	if (!node) return null;
 
-	const linkedComps = competencies.filter((c) => node.competencyIds.includes(c.id));
+	const resolvedCanonicalMap = canonicalIdMap ?? buildCanonicalCompetencyMap(competencies);
+	const canonicalNodeCompIds = new Set(
+		node.competencyIds.map((cid) => resolveCanonicalCompetencyId(cid, resolvedCanonicalMap)),
+	);
+	const linkedComps = competencies.filter((c) =>
+		canonicalNodeCompIds.has(resolveCanonicalCompetencyId(c.id, resolvedCanonicalMap)),
+	);
 	const linkedWatchpoints = watchpoints.filter(
-		(w) => w.status === "active" && w.competencyIds.some((cid) => node.competencyIds.includes(cid)),
+		(w) =>
+			w.status === "active" &&
+			w.competencyIds.some((cid) => canonicalNodeCompIds.has(resolveCanonicalCompetencyId(cid, resolvedCanonicalMap))),
 	);
 	const recentEvidence = evidence
-		.filter((e) => !isEvidenceExcluded(e) && e.competencyIds.some((cid) => node.competencyIds.includes(cid)))
-		.slice(-5)
-		.reverse();
+		.filter(
+			(e) =>
+				!isEvidenceExcluded(e) &&
+				e.competencyIds.some((cid) => canonicalNodeCompIds.has(resolveCanonicalCompetencyId(cid, resolvedCanonicalMap))),
+		)
+		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+		.slice(0, 5);
 	const prereqTitles = node.prerequisites
 		.map((pid) => allNodes.find((n) => n.id === pid)?.title)
 		.filter((t): t is string => Boolean(t));

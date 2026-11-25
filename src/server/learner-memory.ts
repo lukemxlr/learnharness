@@ -591,6 +591,11 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 	const examDaysMap = buildExamDaysByCompetency(now);
 
 	const activeComps = competenciesRaw.filter((c) => !c.archived && !c.mergedIntoId);
+	const canonicalMap = buildCanonicalCompetencyMap(competenciesRaw);
+	const canonicalCompetencyIds: Record<string, string> = {};
+	for (const [sourceId, targetId] of canonicalMap.entries()) {
+		if (sourceId !== targetId) canonicalCompetencyIds[sourceId] = targetId;
+	}
 	const stateMap = deriveAllCompetencyStates(activeComps, evidence, watchpoints, settings, {
 		now,
 		examDaysByCompetencyId: examDaysMap,
@@ -619,6 +624,7 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 
 	return {
 		competencies,
+		canonicalCompetencyIds,
 		evidence: [...evidence].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
 		watchpoints: [...watchpoints].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
 		observations: [...observations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
@@ -911,12 +917,27 @@ function applyCuratorDiff(diff: CuratorDiffProposal, now = new Date()): { watchp
 }
 
 let curatorInFlight = false;
+let lazyCuratorTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Quiet inactivity window after the last chat turn before lazy background curation runs. */
+export const DEFAULT_LAZY_CURATOR_IDLE_MS = 90_000;
+/** Minimum active evidence count required before automatic lazy curation fires (manual runs still allow >= 1). */
+export const MIN_ACTIVE_EVIDENCE_FOR_LAZY_CURATOR = 3;
+
+/** Cancel any queued idle lazy-curator timer (e.g., when the learner starts a new turn or runs curation manually). */
+export function cancelPendingLazyMemoryCurator(): void {
+	if (lazyCuratorTimer) {
+		clearTimeout(lazyCuratorTimer);
+		lazyCuratorTimer = null;
+	}
+}
 
 export async function runMemoryCuratorNow(options: {
 	force?: boolean;
 	engine?: PiEngine;
 	signal?: AbortSignal;
 } = {}): Promise<{ status: "ok" | "skipped" | "error"; summary: string; watchpointsChanged?: number; observationsChanged?: number }> {
+	cancelPendingLazyMemoryCurator();
 	if (curatorInFlight) {
 		return { status: "skipped", summary: "Memory update already in progress." };
 	}
@@ -992,33 +1013,69 @@ export async function runMemoryCuratorNow(options: {
 	}
 }
 
-/**
- * Non-blocking lazy curator trigger wired at chat turn settlement.
- * Respects `curatorEnabled`, `curatorCooldownMinutes`, and content fingerprint;
- * silently skips when background model execution isn't configured or permitted.
- */
-export function scheduleLazyMemoryCurator(): boolean {
+function checkLazyCuratorEligible(minEvidenceCount: number): boolean {
+	if (curatorInFlight) return false;
+	const settings = effectiveSettings().learner;
+	if (!settings.curatorEnabled) return false;
+	const evidence = stores.learnerStore.readEvidence();
+	if (evidence.filter((e) => !isEvidenceExcluded(e)).length < minEvidenceCount) return false;
+	const watchpoints = stores.learnerStore.listWatchpoints();
+	const state = stores.learnerStore.readCuratorState();
+	const fingerprint = computeCuratorFingerprint(evidence, watchpoints);
+	if (state.lastContentFingerprint === fingerprint) return false;
+	if (state.lastRunAt) {
+		const elapsedMinutes = (Date.now() - Date.parse(state.lastRunAt)) / 60_000;
+		if (elapsedMinutes < settings.curatorCooldownMinutes) return false;
+	}
 	try {
-		if (curatorInFlight) return false;
-		const settings = effectiveSettings().learner;
-		if (!settings.curatorEnabled) return false;
-		const evidence = stores.learnerStore.readEvidence();
-		if (evidence.filter((e) => !isEvidenceExcluded(e)).length === 0) return false;
-		const watchpoints = stores.learnerStore.listWatchpoints();
-		const state = stores.learnerStore.readCuratorState();
-		const fingerprint = computeCuratorFingerprint(evidence, watchpoints);
-		if (state.lastContentFingerprint === fingerprint) return false;
-		if (state.lastRunAt) {
-			const elapsedMinutes = (Date.now() - Date.parse(state.lastRunAt)) / 60_000;
-			if (elapsedMinutes < settings.curatorCooldownMinutes) return false;
-		}
-		// Ensure a background-capable engine is configured before launching an async task
-		try {
-			resolveConfiguredRoleEngine("memoryCurator", { background: true });
-		} catch {
+		resolveConfiguredRoleEngine("memoryCurator", { background: true });
+	} catch {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Debounced idle lazy curator scheduler wired at chat turn settlement.
+ * Never fires synchronously mid-session or on a single isolated quiz answer:
+ * waits for an idle quiet window (`idleMs`, default 90s), requires at least
+ * `minEvidenceCount` (default 3) active evidence entries, respects `curatorEnabled`,
+ * `curatorCooldownMinutes`, and content fingerprint, and unrefs its timer so
+ * Node/test processes never hang.
+ */
+export function scheduleLazyMemoryCurator(options?: {
+	idleMs?: number;
+	minEvidenceCount?: number;
+	engine?: PiEngine;
+}): boolean {
+	try {
+		const minEvidenceCount = options?.minEvidenceCount ?? MIN_ACTIVE_EVIDENCE_FOR_LAZY_CURATOR;
+		const idleMs = Math.max(0, options?.idleMs ?? DEFAULT_LAZY_CURATOR_IDLE_MS);
+		if (!options?.engine && !checkLazyCuratorEligible(minEvidenceCount)) {
+			cancelPendingLazyMemoryCurator();
 			return false;
 		}
-		void runMemoryCuratorNow({ force: false }).catch(() => {});
+		if (options?.engine) {
+			if (curatorInFlight) return false;
+			const settings = effectiveSettings().learner;
+			if (!settings.curatorEnabled) return false;
+			const evidence = stores.learnerStore.readEvidence();
+			if (evidence.filter((e) => !isEvidenceExcluded(e)).length < minEvidenceCount) return false;
+			const watchpoints = stores.learnerStore.listWatchpoints();
+			const state = stores.learnerStore.readCuratorState();
+			if (state.lastContentFingerprint === computeCuratorFingerprint(evidence, watchpoints)) return false;
+			if (state.lastRunAt && (Date.now() - Date.parse(state.lastRunAt)) / 60_000 < settings.curatorCooldownMinutes) {
+				return false;
+			}
+		}
+
+		cancelPendingLazyMemoryCurator();
+		lazyCuratorTimer = setTimeout(() => {
+			lazyCuratorTimer = null;
+			if (!options?.engine && !checkLazyCuratorEligible(minEvidenceCount)) return;
+			void runMemoryCuratorNow({ force: false, ...(options?.engine ? { engine: options.engine } : {}) }).catch(() => {});
+		}, idleMs);
+		lazyCuratorTimer.unref?.();
 		return true;
 	} catch {
 		return false;

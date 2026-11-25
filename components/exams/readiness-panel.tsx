@@ -19,18 +19,20 @@ export function ReadinessPanel({
 	readiness,
 	nodes,
 	competencies = [],
+	canonicalIdMap,
 	onJumpToNode,
 }: {
 	goal: LearningGoal;
 	readiness: ExamReadinessBreakdown;
 	nodes: readonly RoadmapNode[];
 	competencies?: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
+	canonicalIdMap?: ReadonlyMap<string, string>;
 	onJumpToNode: (nodeId: string) => void;
 }) {
 	const { dimensions } = readiness;
 	const stateMap = new Map(competencies.map((c) => [c.id, c.state]));
-	const canonicalIdMap = buildCanonicalCompetencyMap(competencies);
-	const prerequisiteGaps = detectPrerequisiteGaps(goal, stateMap, canonicalIdMap);
+	const resolvedCanonicalIdMap = canonicalIdMap ?? buildCanonicalCompetencyMap(competencies);
+	const prerequisiteGaps = detectPrerequisiteGaps(goal, stateMap, resolvedCanonicalIdMap);
 	const coveragePct =
 		dimensions.scopeCoverage.total > 0
 			? Math.round((dimensions.scopeCoverage.tested / dimensions.scopeCoverage.total) * 100)

@@ -721,6 +721,7 @@ export interface LearnerMemorySnapshot {
     competencies: Array<CompetencyRecord & {
         state: CompetencyDerivedState;
     }>;
+    canonicalCompetencyIds?: Record<string, string>;
     evidence: EvidenceEntry[];
     watchpoints: Watchpoint[];
     observations: LearnerObservation[];
@@ -736,6 +737,7 @@ export interface LearnerMemorySnapshot {
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [competencies](#learnermemorysnapshot-competencies)
+- [canonicalCompetencyIds](#learnermemorysnapshot-canonicalcompetencyids)
 - [evidence](#learnermemorysnapshot-evidence)
 - [watchpoints](#learnermemorysnapshot-watchpoints)
 - [observations](#learnermemorysnapshot-observations)
@@ -750,6 +752,14 @@ export interface LearnerMemorySnapshot {
 competencies: Array<CompetencyRecord & {
     state: CompetencyDerivedState;
 }>;
+```
+
+### LearnerMemorySnapshot canonicalCompetencyIds
+
+Optional transitive mapping of merged source competency IDs to their canonical active target ID.
+
+```ts
+canonicalCompetencyIds?: Record<string, string>;
 ```
 
 ### LearnerMemorySnapshot evidence

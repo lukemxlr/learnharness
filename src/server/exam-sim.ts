@@ -652,52 +652,58 @@ export async function clarifyExamSimulationTask(
 	return updated;
 }
 
-export function overrideExamSimulationTaskScore(
+export async function overrideExamSimulationTaskScore(
 	id: string,
 	taskId: string,
 	newPoints: number,
 	learnerNote: string,
-): MockExamSimulation | null {
-	const sim = stores.examSimStore.getSimulation(id);
-	if (!sim || !sim.grading) return null;
-	const prev = sim.grading.taskResults.find((r) => r.taskId === taskId);
-	if (!prev) throw new Error("Task not found in this practice exam.");
+): Promise<MockExamSimulation | null> {
+	const updated = await enqueueExamSimWork(() => {
+		const sim = stores.examSimStore.getSimulation(id);
+		if (!sim || !sim.grading) return null;
+		const prev = sim.grading.taskResults.find((r) => r.taskId === taskId);
+		if (!prev) throw new Error("Task not found in this practice exam.");
 
-	const prevPoints = effectiveTaskPoints(prev);
-	const clamped = Math.max(0, Math.min(prev.maxPoints, Math.round(newPoints * 2) / 2));
-	const nextResults = sim.grading.taskResults.map((r) =>
-		r.taskId === taskId
-			? {
-					...r,
-					overridePoints: clamped,
-					needsReview: false,
-					clarifications: [
-						...r.clarifications,
-						{
-							id: randomUuid(),
-							at: new Date().toISOString(),
-							learnerNote: learnerNote.trim() || "Learner adjusted score during review.",
-							previousPoints: prevPoints,
-							newPoints: clamped,
-							actor: "learner_override" as const,
-						},
-					],
-				}
-			: r,
-	);
+		const prevPoints = effectiveTaskPoints(prev);
+		const clamped = Math.max(0, Math.min(prev.maxPoints, Math.round(newPoints * 2) / 2));
+		const nextResults = sim.grading.taskResults.map((r) =>
+			r.taskId === taskId
+				? {
+						...r,
+						overridePoints: clamped,
+						needsReview: false,
+						clarifications: [
+							...r.clarifications,
+							{
+								id: randomUuid(),
+								at: new Date().toISOString(),
+								learnerNote: learnerNote.trim() || "Learner adjusted score during review.",
+								previousPoints: prevPoints,
+								newPoints: clamped,
+								actor: "learner_override" as const,
+							},
+						],
+					}
+				: r,
+		);
 
-	const recalculated = recalculateExamGrading(sim.tasks, nextResults, {
-		gradedAt: sim.grading.gradedAt,
-		model: sim.grading.model,
-		overallFeedback: sim.grading.overallFeedback,
-		committedToMemoryAt: sim.grading.committedToMemoryAt,
-		committedEvidenceIds: sim.grading.committedEvidenceIds,
+		const recalculated = recalculateExamGrading(sim.tasks, nextResults, {
+			gradedAt: sim.grading.gradedAt,
+			model: sim.grading.model,
+			overallFeedback: sim.grading.overallFeedback,
+			committedToMemoryAt: sim.grading.committedToMemoryAt,
+			committedEvidenceIds: sim.grading.committedEvidenceIds,
+		});
+
+		const next: MockExamSimulation = { ...sim, grading: recalculated, updatedAt: new Date().toISOString() };
+		stores.examSimStore.saveSimulation(next);
+		return next;
 	});
+	if (!updated) return null;
 
-	const updated: MockExamSimulation = { ...sim, grading: recalculated, updatedAt: new Date().toISOString() };
-	stores.examSimStore.saveSimulation(updated);
+	// Await memory synchronization so evidence adjustments & watchpoints persist before returning and errors surface cleanly.
 	if (updated.grading?.committedToMemoryAt) {
-		void syncCommittedExamTaskToMemory(updated, taskId, "learner_override", learnerNote);
+		await syncCommittedExamTaskToMemory(updated, taskId, "learner_override", learnerNote);
 	}
 	emit("exam-sim-changed", { simId: updated.id, ...(updated.goalId ? { goalId: updated.goalId } : {}) });
 	return updated;

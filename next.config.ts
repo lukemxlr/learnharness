@@ -101,6 +101,9 @@ const nextConfig: NextConfig = {
 			"node_modules/@earendil-works/pi-ai/dist/auth/oauth/{load,github-copilot,xai,device-code,trusted-url}.js",
 			"node_modules/@earendil-works/pi-ai/dist/utils/sleep.js",
 			"node_modules/@earendil-works/pi-agent-core/dist/**/*.json",
+			// M5 Practice Exam PDF / Printable A4 HTML export embeds KaTeX CSS & .woff2 fonts offline
+			"node_modules/katex/dist/katex.min.css",
+			"node_modules/katex/dist/fonts/*.woff2",
 			// Next 16.3.2 native Turbopack applies unanchored excludes while
 			// traversing modules; **/data/**/* still prunes gcp-metadata and
 			// its private runtime chain. Includes are applied after traversal.
@@ -109,9 +112,6 @@ const nextConfig: NextConfig = {
 			"node_modules/gcp-metadata/**/*",
 			"node_modules/json-bigint/**/*",
 			"node_modules/bignumber.js/**/*",
-			// M5 Practice Exam PDF / Printable A4 HTML export embeds KaTeX CSS & .woff2 fonts offline
-			"node_modules/katex/dist/katex.min.css",
-			"node_modules/katex/dist/fonts/*.woff2",
 		],
 	},
 	// Framework-free core lives in src/ (plain TS, imported by routes and CLI alike).

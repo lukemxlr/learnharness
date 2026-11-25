@@ -266,7 +266,7 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 		assert.equal(clarified!.grading!.needsReviewCount, 0);
 
 		// 5. Learner manually overrides Task 2 to 6/6 → verify override recorded cleanly
-		const overridden = overrideExamSimulationTaskScore(sim.id, t2.id, 6, "Notation was shown on margin.");
+		const overridden = await overrideExamSimulationTaskScore(sim.id, t2.id, 6, "Notation was shown on margin.");
 		assert.equal(overridden!.grading!.totalAwardedPoints, 12);
 
 		// 6. Explicit commit to Learner Memory (idempotent on repeat!)

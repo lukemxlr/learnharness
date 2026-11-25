@@ -26,7 +26,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			if (typeof body.taskId !== "string" || typeof body.points !== "number") {
 				return Response.json({ error: "taskId and numeric points are required" }, { status: 400 });
 			}
-			const updated = overrideExamSimulationTaskScore(
+			const updated = await overrideExamSimulationTaskScore(
 				id,
 				body.taskId,
 				body.points,
