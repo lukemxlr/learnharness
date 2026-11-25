@@ -626,6 +626,8 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		consolidatedRefreshDays: 12,
 		examSprintDays: 3,
 		examSprintRefreshDays: 5,
+		defaultPaperStyle: "squared",
+		defaultExamTimerVisibility: "visible",
 	},
 };
 
@@ -961,6 +963,16 @@ function sanitizeLearner(raw: Record<string, unknown>): LearnerMemorySettings {
 	}
 	if (typeof raw.examSprintRefreshDays === "number" && Number.isFinite(raw.examSprintRefreshDays)) {
 		out.examSprintRefreshDays = clamp(Math.round(raw.examSprintRefreshDays), 1, 30);
+	}
+	if (raw.defaultPaperStyle === "squared" || raw.defaultPaperStyle === "lined" || raw.defaultPaperStyle === "blank") {
+		out.defaultPaperStyle = raw.defaultPaperStyle;
+	}
+	if (
+		raw.defaultExamTimerVisibility === "visible" ||
+		raw.defaultExamTimerVisibility === "hidden" ||
+		raw.defaultExamTimerVisibility === "untimed"
+	) {
+		out.defaultExamTimerVisibility = raw.defaultExamTimerVisibility;
 	}
 	return out;
 }

@@ -19,6 +19,7 @@ import type {
 import type { ChatRecord } from "../contracts/chat.ts";
 import type { MockExamSimulation } from "../contracts/exam-sim.ts";
 import type { CompetencyRecord, EvidenceEntry, LearnerMemorySettings, Watchpoint } from "../contracts/learner.ts";
+import { effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
 import { deriveAllCompetencyStates } from "../learner/status.ts";
 
 const IDLE_GAP_MS = 15 * 60 * 1000;
@@ -395,6 +396,18 @@ export function projectActivityInsights(params: {
 	const startKey = shiftDateKey(todayKey, -(rangeDays - 1));
 	const rangeDateKeys = new Set<string>();
 
+	// Index solved practice/exam evidence by day so solved counts stay accurate across both
+	// practice chats and recorded exam/quiz checks without double-counting.
+	const evidenceSolvedByDay = new Map<string, number>();
+	for (const ev of params.evidence) {
+		if (isEvidenceExcluded(ev)) continue;
+		if (subjectFilter && ev.subject !== subjectFilter) continue;
+		const eff = effectiveAssessmentOf(ev).assessment;
+		if (eff.outcome !== "solved" && eff.outcome !== "solved_with_hints") continue;
+		const dk = toDateKey(ev.at);
+		evidenceSolvedByDay.set(dk, (evidenceSolvedByDay.get(dk) ?? 0) + 1);
+	}
+
 	for (let offset = 0; offset < rangeDays; offset++) {
 		const dateKey = shiftDateKey(startKey, offset);
 		rangeDateKeys.add(dateKey);
@@ -405,10 +418,13 @@ export function projectActivityInsights(params: {
 				? { [subjectFilter]: focusedMinutes }
 				: {}
 			: { ...raw.bySubjectMinutes };
+		const evSolved = evidenceSolvedByDay.get(dateKey) ?? 0;
+		const effectiveDaySolved = subjectFilter ? evSolved : Math.max(raw.practiceSolved, evSolved);
 
 		const dayBucket: ActivityDayBucket = {
 			...raw,
 			focusedMinutes,
+			practiceSolved: effectiveDaySolved,
 			bySubjectMinutes: filteredBySubject,
 		};
 		heatmapDays.push(dayBucket);
@@ -445,6 +461,12 @@ export function projectActivityInsights(params: {
 			}
 		}
 	}
+
+	let evidenceSolvedTotal = 0;
+	for (const dk of rangeDateKeys) {
+		evidenceSolvedTotal += evidenceSolvedByDay.get(dk) ?? 0;
+	}
+	practiceSolved = Math.max(practiceSolved, evidenceSolvedTotal);
 
 	for (const simWm of Object.values(params.index.examSimWatermarks)) {
 		if (simWm.minutes <= 0 || !rangeDateKeys.has(simWm.date)) continue;

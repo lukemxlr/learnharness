@@ -260,6 +260,8 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			consolidatedRefreshDays: record?.learner?.consolidatedRefreshDays ?? FACTORY_SETTINGS.learner.consolidatedRefreshDays,
 			examSprintDays: record?.learner?.examSprintDays ?? FACTORY_SETTINGS.learner.examSprintDays,
 			examSprintRefreshDays: record?.learner?.examSprintRefreshDays ?? FACTORY_SETTINGS.learner.examSprintRefreshDays,
+			defaultPaperStyle: record?.learner?.defaultPaperStyle ?? FACTORY_SETTINGS.learner.defaultPaperStyle,
+			defaultExamTimerVisibility: record?.learner?.defaultExamTimerVisibility ?? FACTORY_SETTINGS.learner.defaultExamTimerVisibility,
 		},
 		customProvider: {
 			baseUrl: record?.customProvider?.baseUrl ?? "",

@@ -54,6 +54,33 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			});
 		}
 
+		if (body.action === "coach_chat") {
+			const message = typeof body.message === "string" ? body.message.trim() : "";
+			if (!message) {
+				return Response.json({ error: "message is required" }, { status: 400 });
+			}
+			const attachments = Array.isArray(body.attachments) ? body.attachments.map(String) : undefined;
+			const res = await runGoalArchitect(id, {
+				type: "coach_chat",
+				message,
+				forceDraft: body.forceDraft === true,
+				...(attachments?.length ? { attachments } : {}),
+			});
+			return Response.json({
+				...getGoalWithReadiness(id),
+				coachMessage: res.coachMessage,
+				...(res.warnings?.length ? { warnings: res.warnings } : {}),
+			});
+		}
+
+		if (body.action === "apply_draft") {
+			await runGoalArchitect(id, {
+				type: "apply_draft",
+				...(body.draft && typeof body.draft === "object" ? { draft: body.draft as never } : {}),
+			});
+			return Response.json(getGoalWithReadiness(id));
+		}
+
 		if (body.action === "generate_manual") {
 			const topics = Array.isArray(body.topics) ? body.topics.map(String) : [];
 			const excludedTopics = Array.isArray(body.excludedTopics) ? body.excludedTopics.map(String) : [];

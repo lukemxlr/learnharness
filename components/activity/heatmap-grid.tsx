@@ -2,17 +2,20 @@
 
 /**
  * Reusable Classic 7-Row Weekday Calendar Activity Heatmap (Mon–Sun rows).
- * Shared between /activity (12w / 26w / 52w) and the M4 Dashboard (compact 12w).
- * Uses theme-aware CSS variables (`--lh-success`, `--card`, `--border`) for Dark & Light modes.
+ * Shared between /activity (12w / 26w / 52w) and the Dashboard (compact 12w).
+ * Uses theme-aware CSS variables (`--lh-success`, `--card`, `--border`) for Dark & Light modes,
+ * clean Sans-Serif labels, accurate time-range caption, and proportional cell sizing.
  */
 
 import { useMemo } from "react";
 import type { ActivityDayBucket } from "@/src/core";
+import { formatDateKey } from "@/components/ui/study-format";
 import { cn } from "@/lib/utils";
 
 export interface ActivityHeatmapGridProps {
 	days: readonly ActivityDayBucket[];
 	compact?: boolean;
+	rangeLabel?: string;
 	selectedDate?: string | null;
 	onSelectDate?: (bucket: ActivityDayBucket) => void;
 	className?: string;
@@ -36,9 +39,9 @@ function cellBackground(level: 0 | 1 | 2 | 3 | 4): string {
 		case 1:
 			return "color-mix(in srgb, var(--lh-success) 26%, var(--card))";
 		case 2:
-			return "color-mix(in srgb, var(--lh-success) 48%, var(--card))";
+			return "color-mix(in srgb, var(--lh-success) 50%, var(--card))";
 		case 3:
-			return "color-mix(in srgb, var(--lh-success) 72%, var(--card))";
+			return "color-mix(in srgb, var(--lh-success) 76%, var(--card))";
 		case 4:
 			return "var(--lh-success)";
 	}
@@ -53,12 +56,19 @@ function mondayIndex(isoDate: string): number {
 export function ActivityHeatmapGrid({
 	days,
 	compact = false,
+	rangeLabel,
 	selectedDate,
 	onSelectDate,
 	className,
 }: ActivityHeatmapGridProps) {
-	const { columns, monthHeaders } = useMemo(() => {
-		if (days.length === 0) return { columns: [] as Array<Array<ActivityDayBucket | null>>, monthHeaders: [] as string[] };
+	const { columns, monthHeaders, inferredRangeLabel } = useMemo(() => {
+		if (days.length === 0) {
+			return {
+				columns: [] as Array<Array<ActivityDayBucket | null>>,
+				monthHeaders: [] as string[],
+				inferredRangeLabel: "Study calendar",
+			};
+		}
 		const sorted = [...days].sort((a, b) => a.date.localeCompare(b.date));
 		const firstWeekday = mondayIndex(sorted[0]!.date);
 		const padded: Array<ActivityDayBucket | null> = [];
@@ -86,23 +96,31 @@ export function ActivityHeatmapGrid({
 				months.push("");
 			}
 		}
-		return { columns: cols, monthHeaders: months };
+
+		const weeks = Math.max(1, Math.round(sorted.length / 7));
+		const label = weeks >= 50 ? "Last 12 months" : `Last ${weeks} weeks`;
+		return { columns: cols, monthHeaders: months, inferredRangeLabel: label };
 	}, [days]);
 
-	const cellSize = compact ? "size-3" : "size-3.5";
+	// Size cells comfortably so 12-week calendars fill nicely while 52-week calendars stay compact and scrollable.
+	const isLongRange = columns.length > 20;
+	const cellSize = compact ? "size-3.5 sm:size-4" : isLongRange ? "size-3.5" : "size-5 sm:size-6";
+	const cellWidthClass = compact ? "w-3.5 sm:w-4" : isLongRange ? "w-3.5" : "w-5 sm:w-6";
+	const rowHeightClass = compact ? "h-3.5 sm:h-4" : isLongRange ? "h-3.5" : "h-5 sm:h-6";
+	const gapClass = compact || isLongRange ? "gap-1" : "gap-1.5";
 
 	return (
-		<div className={cn("space-y-2.5", className)} data-testid="activity-heatmap-grid">
+		<div className={cn("space-y-3 font-sans", className)} data-testid="activity-heatmap-grid">
 			<div className="overflow-x-auto pb-1">
-				<div className="inline-flex flex-col gap-1">
+				<div className={cn("inline-flex flex-col", gapClass)}>
 					{/* Month labels row */}
-					<div className="flex items-center gap-1 pl-8">
+					<div className={cn("flex items-center pl-8", gapClass)}>
 						{monthHeaders.map((label, idx) => (
 							<span
 								key={idx}
 								className={cn(
-									"shrink-0 text-[10px] leading-none text-muted-foreground",
-									compact ? "w-3" : "w-3.5",
+									"shrink-0 text-[11px] font-medium leading-none text-muted-foreground",
+									cellWidthClass,
 								)}
 							>
 								{label}
@@ -112,13 +130,13 @@ export function ActivityHeatmapGrid({
 
 					{/* 7 weekday rows (Mon–Sun) */}
 					<div className="flex gap-1.5">
-						<div className="flex flex-col gap-1 pr-1 text-[10px] leading-none text-muted-foreground">
+						<div className={cn("flex flex-col pr-1 text-[11px] leading-none text-muted-foreground", gapClass)}>
 							{WEEKDAY_LABELS.map((dayName, idx) => (
 								<span
 									key={dayName}
 									className={cn(
 										"flex items-center justify-end w-6",
-										compact ? "h-3" : "h-3.5",
+										rowHeightClass,
 										idx % 2 === 1 && "opacity-0",
 									)}
 								>
@@ -127,16 +145,16 @@ export function ActivityHeatmapGrid({
 							))}
 						</div>
 
-						<div className="flex gap-1">
+						<div className={cn("flex", gapClass)}>
 							{columns.map((week, colIdx) => (
-								<div key={colIdx} className="flex flex-col gap-1">
+								<div key={colIdx} className={cn("flex flex-col", gapClass)}>
 									{week.map((bucket, rowIdx) => {
 										if (!bucket) {
-											return <span key={rowIdx} aria-hidden="true" className={cn(cellSize, "rounded-[3px]")} />;
+											return <span key={rowIdx} aria-hidden="true" className={cn(cellSize, "rounded-[4px]")} />;
 										}
 										const level = intensityLevel(bucket.focusedMinutes);
 										const isSelected = selectedDate === bucket.date;
-										const title = `${bucket.date}: ${bucket.focusedMinutes} min (${bucket.sessionIds.length} session${bucket.sessionIds.length === 1 ? "" : "s"})`;
+										const title = `${formatDateKey(bucket.date)}: ${bucket.focusedMinutes} min`;
 										return (
 											<button
 												key={bucket.date}
@@ -149,9 +167,9 @@ export function ActivityHeatmapGrid({
 												style={{ backgroundColor: cellBackground(level) }}
 												className={cn(
 													cellSize,
-													"rounded-[3px] transition-transform hover:scale-110",
+													"rounded-[4px] transition-transform hover:scale-110",
 													onSelectDate ? "cursor-pointer" : "cursor-default",
-													isSelected && "ring-1 ring-foreground ring-offset-1 ring-offset-background",
+													isSelected && "ring-2 ring-foreground ring-offset-1 ring-offset-background",
 												)}
 											/>
 										);
@@ -163,17 +181,17 @@ export function ActivityHeatmapGrid({
 				</div>
 			</div>
 
-			{/* Transparent minutes legend */}
-			<div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-				<span>7-day calendar (Mon–Sun)</span>
+			{/* Clear range label + adjacent color scale legend */}
+			<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+				<span>{rangeLabel ?? inferredRangeLabel}</span>
 				<div className="flex items-center gap-1.5">
-					<span>0m</span>
+					<span>Less</span>
 					{([0, 1, 2, 3, 4] as const).map((lvl) => (
 						<span
 							key={lvl}
 							aria-hidden="true"
 							style={{ backgroundColor: cellBackground(lvl) }}
-							className="size-2.5 rounded-[2px] border border-border/30"
+							className="size-3 rounded-[3px] border border-border/30"
 						/>
 					))}
 					<span>90m+</span>

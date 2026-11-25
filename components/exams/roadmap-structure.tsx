@@ -1,38 +1,39 @@
 "use client";
 
 /**
- * M3 Structured Roadmap View — default on iPad (<1024px) and toggleable on Desktop.
- * Grouped by module with full readable titles, simple filter pills, and 44px touch targets.
+ * M3 Structured Study Plan List — fast, scannable default on iPad (<1024px) and toggleable on Desktop.
+ * Status-aware single primary CTA per topic (NO wall of 7 blinding-white Practice buttons!),
+ * clear prerequisite hints, accessible status colors, and >=44px touch targets.
  */
 
 import { useMemo, useState } from "react";
-import { BookOpenIcon, DumbbellIcon } from "lucide-react";
+import { BookOpenIcon, CheckCircle2Icon, DumbbellIcon, PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-	DUE_STATE_LABELS,
 	MASTERY_STATUS_LABELS,
+	type DueState,
 	type MasteryStatus,
 	type RoadmapModule,
 	type RoadmapNode,
 } from "@/src/core";
+import { MASTERY_VISUALS } from "@/components/ui/study-format";
 import type { RoadmapNodeDisplayMeta } from "./roadmap-graph";
 import { cn } from "@/lib/utils";
 
 type FilterKind = "all" | "focus" | "progress" | "confident";
+export type TopicLaunchMode = "teach" | "practice" | "blind_retest" | "contrast_drill";
 
-function statusColor(status: MasteryStatus): string {
-	switch (status) {
-		case "consolidated":
-			return "var(--lh-success)";
-		case "provisional_independent":
-			return "color-mix(in srgb, var(--lh-success) 52%, var(--foreground))";
-		case "with_hints":
-			return "var(--lh-warning)";
-		case "watchpoint":
-			return "var(--lh-error)";
-		default:
-			return "var(--muted-foreground)";
-	}
+/** Recommended action matched honestly to the student's current mastery state on this topic. */
+export function recommendedActionForTopic(
+	status: MasteryStatus,
+	dueState: DueState,
+): { mode: TopicLaunchMode; label: string } {
+	if (dueState === "blind_retest_due") return { mode: "blind_retest", label: "Check Knowledge" };
+	if (status === "watchpoint") return { mode: "contrast_drill", label: "Practice Weak Spots" };
+	if (status === "untested") return { mode: "teach", label: "Learn Topic" };
+	if (dueState === "refresh_due") return { mode: "blind_retest", label: "Quick Review" };
+	if (status === "consolidated") return { mode: "practice", label: "Review" };
+	return { mode: "practice", label: "Practice" };
 }
 
 export function RoadmapStructure({
@@ -40,6 +41,7 @@ export function RoadmapStructure({
 	modules,
 	metaByNodeId,
 	selectedNodeId,
+	recommendedNodeId,
 	launchingNodeId,
 	onSelectNode,
 	onLaunchNode,
@@ -48,11 +50,14 @@ export function RoadmapStructure({
 	modules: readonly RoadmapModule[];
 	metaByNodeId: ReadonlyMap<string, RoadmapNodeDisplayMeta>;
 	selectedNodeId: string | null;
+	recommendedNodeId?: string | null;
 	launchingNodeId: string | null;
 	onSelectNode: (nodeId: string) => void;
-	onLaunchNode: (nodeId: string, mode: "teach" | "practice") => void;
+	onLaunchNode: (nodeId: string, mode: TopicLaunchMode) => void;
 }) {
 	const [filter, setFilter] = useState<FilterKind>("all");
+
+	const titleById = useMemo(() => new Map(nodes.map((n) => [n.id, n.title])), [nodes]);
 
 	const visibleNodes = useMemo(() => {
 		return nodes.filter((n) => {
@@ -98,7 +103,7 @@ export function RoadmapStructure({
 	}, [modules, visibleNodes]);
 
 	return (
-		<div className="space-y-4">
+		<div className="space-y-4 font-sans">
 			<div className="flex flex-wrap gap-1.5">
 				{(
 					[
@@ -113,10 +118,10 @@ export function RoadmapStructure({
 						type="button"
 						onClick={() => setFilter(pill.id)}
 						className={cn(
-							"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+							"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-full border px-3.5 py-1 text-xs font-medium transition-colors",
 							filter === pill.id
 								? "border-foreground/50 bg-accent text-foreground"
-								: "border-border text-muted-foreground hover:text-foreground",
+								: "border-border/70 text-muted-foreground hover:text-foreground",
 						)}
 					>
 						{pill.label}
@@ -125,14 +130,14 @@ export function RoadmapStructure({
 			</div>
 
 			{sections.length === 0 ? (
-				<p className="rounded-lg border border-border/60 bg-card p-5 text-center text-sm text-muted-foreground">
+				<p className="rounded-xl border border-border/60 bg-card/80 p-5 text-center text-sm text-muted-foreground">
 					No topics match this filter.
 				</p>
 			) : (
 				<div className="space-y-5">
 					{sections.map((section) => (
 						<section key={section.id} className="space-y-2">
-							<h3 className="text-xs font-medium uppercase tracking-widest text-muted-foreground">
+							<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 								{section.title}
 							</h3>
 							<div className="space-y-2">
@@ -140,34 +145,57 @@ export function RoadmapStructure({
 									const meta = metaByNodeId.get(node.id);
 									const status = meta?.status ?? "untested";
 									const dueState = meta?.dueState ?? "none";
+									const visual = MASTERY_VISUALS[status];
 									const selected = selectedNodeId === node.id;
+									const isRecommended = recommendedNodeId === node.id;
+									const primaryAction = recommendedActionForTopic(status, dueState);
+									const prereqs = node.prerequisites
+										.map((pid) => titleById.get(pid))
+										.filter((t): t is string => Boolean(t));
+
 									return (
 										<div
 											key={node.id}
 											className={cn(
-												"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 transition-colors",
-												node.optional ? "border-dashed border-border/80" : "border-border/70",
-												selected && "border-foreground/60 bg-accent/30",
+												"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/85 px-4 py-3.5 transition-colors",
+												node.optional ? "border-dashed border-border/70" : "border-border/60",
+												isRecommended && "border-foreground/35 bg-card",
+												selected && "border-foreground bg-accent/30",
 											)}
 										>
 											<button
 												type="button"
 												onClick={() => onSelectNode(node.id)}
-												className="min-w-0 flex-1 text-left space-y-0.5"
+												className="min-w-0 flex-1 text-left space-y-1"
 											>
-												<div className="flex items-center gap-2">
+												<div className="flex flex-wrap items-center gap-2">
 													<span
 														aria-hidden="true"
 														className="size-2.5 shrink-0 rounded-full"
-														style={{ backgroundColor: statusColor(status) }}
+														style={{ backgroundColor: visual.color }}
 													/>
-													<span className="font-medium text-foreground">{node.title}</span>
+													<span className="text-[15px] font-semibold text-foreground">{node.title}</span>
+													{isRecommended && (
+														<span className="rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-foreground">
+															Up next
+														</span>
+													)}
+													{node.optional && (
+														<span className="rounded-full border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+															Optional
+														</span>
+													)}
 												</div>
-												<p className="text-xs text-muted-foreground">
-													{MASTERY_STATUS_LABELS[status]}
-													{dueState !== "none" ? ` · ${DUE_STATE_LABELS[dueState]}` : ""}
-													{node.optional ? " · Optional" : ""}
-													{` · ~${node.estimatedMinutes} min`}
+												<p className="pl-4.5 text-xs text-muted-foreground">
+													<span>{MASTERY_STATUS_LABELS[status]}</span>
+													{dueState === "blind_retest_due" && (
+														<span className="font-medium text-foreground"> · Knowledge check due</span>
+													)}
+													{dueState === "refresh_due" && (
+														<span className="font-medium text-foreground"> · Quick review due</span>
+													)}
+													<span> · ~{node.estimatedMinutes} min</span>
+													{prereqs.length > 0 && <span> · Builds on {prereqs.join(", ")}</span>}
 												</p>
 											</button>
 
@@ -175,23 +203,23 @@ export function RoadmapStructure({
 												<Button
 													type="button"
 													size="sm"
-													variant="outline"
+													variant={isRecommended ? "default" : "outline"}
 													disabled={launchingNodeId === node.id}
-													onClick={() => onLaunchNode(node.id, "teach")}
-													className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+													onClick={() => onLaunchNode(node.id, primaryAction.mode)}
+													className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 												>
-													<BookOpenIcon className="size-3.5" />
-													<span>Study</span>
-												</Button>
-												<Button
-													type="button"
-													size="sm"
-													disabled={launchingNodeId === node.id}
-													onClick={() => onLaunchNode(node.id, "practice")}
-													className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-												>
-													<DumbbellIcon className="size-3.5" />
-													<span>Practice</span>
+													{primaryAction.mode === "teach" ? (
+														<BookOpenIcon className="size-3.5" />
+													) : status === "consolidated" ? (
+														<CheckCircle2Icon className="size-3.5" />
+													) : isRecommended ? (
+														<PlayIcon className="size-3.5" />
+													) : (
+														<DumbbellIcon className="size-3.5" />
+													)}
+													<span>
+														{launchingNodeId === node.id ? "Starting…" : primaryAction.label}
+													</span>
 												</Button>
 											</div>
 										</div>

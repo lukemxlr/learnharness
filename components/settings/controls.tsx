@@ -12,7 +12,7 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/** A section block: pronounced mono heading + content. */
+/** A section block: readable heading + content. */
 export function SettingsSection({
 	title,
 	hint,
@@ -26,8 +26,8 @@ export function SettingsSection({
 	testid?: string;
 }) {
 	return (
-		<section data-testid={testid} className="px-6 max-sm:px-3 py-5">
-			<h2 className="text-sm uppercase tracking-widest text-foreground">{title}</h2>
+		<section data-testid={testid} className="px-6 max-sm:px-4 py-5 font-sans">
+			<h2 className="font-title text-xl tracking-tight text-foreground">{title}</h2>
 			{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
 			<div className="mt-4 flex flex-col gap-3">{children}</div>
 		</section>
@@ -47,8 +47,8 @@ export function SettingsGroup({
 }) {
 	return (
 		<div data-testid={testid} className="mt-5 border-t border-border/60 pt-4 first:mt-0 first:border-t-0 first:pt-0">
-			<p className="mb-2 text-xs uppercase tracking-widest text-muted-foreground">{label}</p>
-			<div className="flex flex-col gap-2">{children}</div>
+			<p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
+			<div className="flex flex-col gap-2.5">{children}</div>
 		</div>
 	);
 }
@@ -74,7 +74,7 @@ export function SettingsRow({
 		<div data-testid={testid} className={cn("flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-2 py-1", dimmed && "opacity-40")}>
 			<span className="min-w-0">
 				<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
-				{hint && <span className="block text-xs text-muted-foreground/70">{hint}</span>}
+				{hint && <span className="block text-xs text-muted-foreground leading-relaxed">{hint}</span>}
 			</span>
 			{children}
 		</div>

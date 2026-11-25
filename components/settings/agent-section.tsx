@@ -54,7 +54,7 @@ import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
-import { RefreshCw } from "lucide-react";
+import { ChevronDownIcon, RefreshCw } from "lucide-react";
 import { refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
 import type { ModelCatalogRefreshOutcome } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
@@ -91,9 +91,16 @@ import { NativeSubscriptionBackgroundAccess } from "./subscription-connections";
 /** One slot's display identity — the tier's roster as the row hint rides
  *  with the resolved default (owner: the hint ALWAYS names the default). */
 const SLOT_META: Record<ModelSlotName, { label: string; roster: string }> = {
-	strong: { label: "Strong", roster: "The main model for your sessions" },
-	cheap: { label: "Cheap", roster: "The assistants that research, build demos, and grade your work" },
-	vision: { label: "Vision", roster: "The assistants that draw and read PDFs" },
+	strong: { label: "Main Tutor", roster: "The main model for your sessions" },
+	cheap: { label: "Fast Assistants", roster: "Research, interactive demos, and grading" },
+	vision: { label: "PDF & Diagrams", roster: "Reads PDFs, photos, and handwritten sheets" },
+};
+
+const TOOL_META: Record<(typeof TOGGLE_TOOLS)[number], { label: string; hint: string }> = {
+	research: { label: "Web research", hint: "Look up up-to-date references during study sessions" },
+	demo: { label: "Interactive demos", hint: "Generate live interactive explanations and simulations" },
+	visual: { label: "Visual diagrams", hint: "Create diagrams and illustrations for complex concepts" },
+	pdf: { label: "PDF & document reading", hint: "Inspect uploaded syllabi, slides, and worksheets" },
 };
 
 const EXAM_ROLE_META: Record<ExamPlatformModelRole, { label: string; hint: string }> = {
@@ -140,7 +147,7 @@ function ModelCatalogRefreshRow() {
 	}
 	return <SettingsRow label="Model catalog" testid="model-catalog-refresh-row" hint={
 		<span role="status" className={state === "failed" ? "text-destructive" : undefined}>
-			{state ? CATALOG_REFRESH_MESSAGES[state] : "Check Pi for new models"}
+			{state ? CATALOG_REFRESH_MESSAGES[state] : "Check for newly added AI models"}
 		</span>
 	}>
 		<Button type="button" variant="outline" size="icon-sm" aria-label="Refresh model catalog" title="Refresh model catalog" aria-busy={pending}
@@ -641,20 +648,17 @@ export function AgentSection({
 	const resolvedCompaction = resolveSettings(
 		compaction === undefined ? null : { version: 1, compaction },
 	).compaction;
-	const resolvedLearner = resolveSettings(
-		learner === undefined ? null : { version: 1, learner },
-	).learner;
+	void learner;
+	void onLearnerChange;
 
 	return (
 		<>
-			<SettingsGroup label="Models" testid="group-models">
-				<button
-					type="button"
-					data-testid="models-advanced"
-					aria-expanded={advancedModels}
-					onClick={() => { setAdvancedModels(!advancedModels); setOpenMenu(null); }}
-					className="mb-1 self-start text-xs text-muted-foreground hover:text-foreground"
-				>{advancedModels ? "Hide advanced settings" : "Show advanced settings"}</button>
+			<SettingsGroup label="AI Models" testid="group-models">
+				<div className="hidden sm:flex items-center justify-end gap-2 pr-0.5 text-[11px] font-medium text-muted-foreground">
+					<span className="min-w-28 text-left">Model</span>
+					<span className="w-20 text-left">Thinking</span>
+					{advancedModels && <span className="w-40 text-left">Cache</span>}
+				</div>
 				{catalogFailed && <p role="alert" className="text-xs text-error">Model catalog could not be loaded. Check the connection and retry. <button type="button" className="underline" onClick={refreshCatalog}>Retry</button></p>}
 				{catalogErrors && Object.entries(catalogErrors).map(([providerId, msg]) => (
 					<p key={providerId} role="alert" data-testid={`catalog-error-${providerId}`} className="text-xs text-error">
@@ -666,15 +670,7 @@ export function AgentSection({
 					const modelId = override?.model?.id ?? "";
 					const provider = override?.model?.provider ?? "";
 					const thinking = override?.thinkingLevel ?? "";
-					// The tier's resolved pin is machinery only now (owner, fix
-					// wave): the UI never names the factory fallback — the hint
-					// carries the roster, the triggers read "—" when unpicked — but
-					// the pin still governs the thinking level LIST when no override
-					// names a model to read levels from.
 					const pin = slots?.[slot];
-					// The model whose levels govern the thinking list: the
-					// override, else the resolved pin (when it's in the federated
-					// catalog); the standard ladder as the last fallback.
 					const coord = override?.model ?? pin?.model;
 					const chosen = coord ? catalog?.find((m) => m.id === coord.id && m.provider === coord.provider) : undefined;
 					const levels = chosen ? chosen.supportedLevels : THINKING_LEVELS;
@@ -686,29 +682,24 @@ export function AgentSection({
 							hint={SLOT_META[slot].roster}
 							testid={`slot-row-${slot}`}
 						>
-							{/* The anchor for the outside-click contract is the
-							    span holding BOTH triggers of the open menu. */}
 							<span
 								ref={thisMenuOpen ? menuAnchorRef : undefined}
-								className={`relative flex items-center gap-2 ${advancedModels ? "shrink-0" : ""}`}
+								className={`relative flex flex-wrap sm:flex-nowrap items-center gap-2 ${advancedModels ? "shrink-0" : ""}`}
 							>
 								{slot !== "strong" && <><ChatGPTBackgroundAccess provider={coord?.provider} /><NativeSubscriptionBackgroundAccess provider={coord?.provider} /></>}
 								<MenuTrigger
 									value={modelId ? prettyModel(modelId) : ""}
 									hint={modelId ? `${provider}:${modelId}` : undefined}
-									emptyLabel="—"
+									emptyLabel="Choose model"
 									ariaLabel={`${SLOT_META[slot].label} model`}
 									testid={`slot-model-${slot}`}
 									open={thisMenuOpen === "model"}
 									onClick={() => setOpenMenu(thisMenuOpen === "model" ? null : { target: slot, kind: "model" })}
-									widthClass="min-w-20"
+									widthClass="min-w-28"
 								/>
 								<MenuTrigger
-									// Legacy display (chunk 2 item 4): no stored level + a known
-									// model → the RESOLVED level (the ordering's first supported —
-									// what the engine build runs). Display-only until a pick writes.
 									value={thinking || (chosen ? defaultOrderLevel(levels) : "")}
-									emptyLabel="—"
+									emptyLabel="Auto"
 									ariaLabel={`${SLOT_META[slot].label} thinking`}
 									testid={`slot-thinking-${slot}`}
 									open={thisMenuOpen === "thinking"}
@@ -751,17 +742,14 @@ export function AgentSection({
 											effectiveProvider={provider}
 											vision={slot === "vision"}
 											onPick={(entry) => {
-												// Auto-populate (chunk 2, owner: "populate everywhere"): the
-												// fresh pick writes a level — the stored one rides as-is
-												// (the write clamps server-side), else the ordering's level.
 												const next = populateLevel(thinking || undefined, entry.supportedLevels);
 												onModelsChange(composeSlotModel(models, slot, entry.provider, entry.id, next));
 												setOpenMenu(null);
 											}}
 											footer={
 												catalog && catalog.length === 0
-													? "No models — add a provider key in Keys"
-													: "Runs every agent of this tier"
+													? "No models — add an AI provider key in AI Providers"
+													: "Used for this study role"
 											}
 										/>
 									</MenuShell>
@@ -776,8 +764,6 @@ export function AgentSection({
 									>
 										<ThinkingMenuList
 											levels={levels.map(String)}
-											// The ✓ sits on the RESOLVED level for legacy unset records —
-											// the same one the trigger shows.
 											effectiveLevel={thinking || (chosen ? defaultOrderLevel(levels) : undefined)}
 											onPick={(level) => {
 												onModelsChange(composeSlotModel(models, slot, provider, modelId, level));
@@ -790,21 +776,23 @@ export function AgentSection({
 						</SettingsRow>
 					);
 				})}
-				<ModelCatalogRefreshRow />
+
+				{/* Styled Disclosure: Optional Per-Assistant Model Overrides */}
 				<div className="pt-1">
 					<button
 						type="button"
 						data-testid="role-models-toggle"
 						aria-expanded={roleModelsOpen}
 						onClick={() => { setRoleModelsOpen((v) => !v); setOpenMenu(null); }}
-						className="text-xs text-muted-foreground hover:text-foreground"
+						className="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-border/70 bg-background/50 px-3.5 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent/40"
 					>
-						{roleModelsOpen ? "Hide study & exam assistant models" : "Customize study & exam assistant models"}
+						<span>Customize individual study &amp; exam assistants</span>
+						<ChevronDownIcon className={cn("size-4 shrink-0 text-muted-foreground transition-transform", roleModelsOpen && "rotate-180")} />
 					</button>
 					{roleModelsOpen && (
-						<div data-testid="exam-role-models" className="mt-2 flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-3">
+						<div data-testid="exam-role-models" className="mt-2 flex flex-col gap-2 rounded-xl border border-border/60 bg-muted/20 p-3">
 							<p className="text-xs text-muted-foreground">
-								Each study and exam assistant defaults to Strong or Cheap above. Override any role with a slot or a specific model.
+								Each study and exam assistant uses Main Tutor or Fast Assistants above by default. Override any role below if needed.
 							</p>
 							{EXAM_PLATFORM_MODEL_ROLES.map((role) => {
 								const override = agent?.models?.[role];
@@ -818,7 +806,7 @@ export function AgentSection({
 								const modeLabel = explicitModel
 									? prettyModel(explicitModel.id)
 									: override?.slot
-										? `${SLOT_META[override.slot].label} slot`
+										? `${SLOT_META[override.slot].label}`
 										: `Default (${SLOT_META[defaultSlot].label})`;
 								return (
 									<SettingsRow
@@ -832,7 +820,7 @@ export function AgentSection({
 											className="relative flex flex-wrap items-center justify-end gap-1.5"
 										>
 											<MenuTrigger
-												value={override?.slot ? `${SLOT_META[override.slot].label} slot` : ""}
+												value={override?.slot ? SLOT_META[override.slot].label : ""}
 												emptyLabel={explicitModel ? "Custom" : `Default (${SLOT_META[defaultSlot].label})`}
 												ariaLabel={`${EXAM_ROLE_META[role].label} slot`}
 												testid={`role-slot-${role}`}
@@ -904,7 +892,7 @@ export function AgentSection({
 															}}
 															className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-muted"
 														>
-															<span>{SLOT_META[slotName].label} slot</span>
+															<span>{SLOT_META[slotName].label}</span>
 															{override?.slot === slotName && !explicitModel && <span aria-hidden>✓</span>}
 														</button>
 													))}
@@ -922,7 +910,7 @@ export function AgentSection({
 														models={catalog ?? undefined}
 														effectiveId={explicitModel?.id ?? ""}
 														effectiveProvider={explicitModel?.provider ?? ""}
-														vision={role === "examGrader" ? false : false}
+														vision={false}
 														onPick={(entry) => {
 															const nextLevel = populateLevel(override?.thinkingLevel, entry.supportedLevels);
 															void onSectionChange(composeRoleOverride(agent, role, {
@@ -964,55 +952,69 @@ export function AgentSection({
 						</div>
 					)}
 				</div>
-				<SettingsRow
-					label="Concurrent worker requests"
-					hint="Maximum simultaneous background-worker model requests. Direct conversations are not limited."
-					testid="worker-request-concurrency-row"
-				>
-					<div
-						className="flex flex-col items-end gap-1"
-						onChangeCapture={() => setWorkerConcurrencyError(null)}
-						onBlurCapture={(event) => {
-							// Browsers expose incomplete numeric input (e.g. "1e")
-							// as an empty value. It is INVALID, not a blank reset.
-							if (event.target instanceof HTMLInputElement && event.target.validity.badInput) {
-								event.stopPropagation();
-								setWorkerConcurrencyError("Enter a positive, safely representable whole number.");
-							}
-						}}
-					>
-						<CommitInput
-							type="number"
-							min={1}
-							step={1}
-							value={String(agent?.workerRequestConcurrency ?? "")}
-							placeholder={String(resolvedAgent.workerRequestConcurrency)}
-							ariaLabel="Concurrent worker requests"
-							testid="input-worker-request-concurrency"
-							onCommit={(value) => {
-								const next = composeWorkerRequestConcurrency(agent, value);
-								setWorkerConcurrencyError(next.ok ? null : next.error);
-								return next.ok ? onSectionChange(next.settings) : false;
-							}}
-						/>
-						{workerConcurrencyError && <p role="alert" className="text-xs text-error">{workerConcurrencyError}</p>}
+
+				{/* Collapsed Advanced Model Settings (keeps catalog refresh, cache retention & worker concurrency tidy) */}
+				<details className="rounded-xl border border-border/60 bg-background/40 overflow-hidden">
+					<summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground">
+						<span>Advanced model &amp; concurrency settings</span>
+						<ChevronDownIcon className="size-4 shrink-0" />
+					</summary>
+					<div className="border-t border-border/50 px-3.5 py-3 flex flex-col gap-2.5">
+						<div className="flex items-center justify-between gap-2">
+							<span className="text-xs text-muted-foreground">Prompt cache retention controls</span>
+							<button
+								type="button"
+								data-testid="models-advanced"
+								aria-expanded={advancedModels}
+								onClick={() => { setAdvancedModels(!advancedModels); setOpenMenu(null); }}
+								className="rounded-md border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+							>
+								{advancedModels ? "Hide cache column" : "Show cache column"}
+							</button>
+						</div>
+						<ModelCatalogRefreshRow />
+						<SettingsRow
+							label="Concurrent worker requests"
+							hint="Maximum simultaneous background-worker model requests. Direct conversations are not limited."
+							testid="worker-request-concurrency-row"
+						>
+							<div
+								className="flex flex-col items-end gap-1"
+								onChangeCapture={() => setWorkerConcurrencyError(null)}
+								onBlurCapture={(event) => {
+									if (event.target instanceof HTMLInputElement && event.target.validity.badInput) {
+										event.stopPropagation();
+										setWorkerConcurrencyError("Enter a positive, safely representable whole number.");
+									}
+								}}
+							>
+								<CommitInput
+									type="number"
+									min={1}
+									step={1}
+									value={String(agent?.workerRequestConcurrency ?? "")}
+									placeholder={String(resolvedAgent.workerRequestConcurrency)}
+									ariaLabel="Concurrent worker requests"
+									testid="input-worker-request-concurrency"
+									onCommit={(value) => {
+										const next = composeWorkerRequestConcurrency(agent, value);
+										setWorkerConcurrencyError(next.ok ? null : next.error);
+										return next.ok ? onSectionChange(next.settings) : false;
+									}}
+								/>
+								{workerConcurrencyError && <p role="alert" className="text-xs text-error">{workerConcurrencyError}</p>}
+							</div>
+						</SettingsRow>
 					</div>
-				</SettingsRow>
+				</details>
 			</SettingsGroup>
 
-			<SettingsGroup label="Tools" testid="group-tools">
-				{/* The prober's graph tools (wave 7, owner ruling 2026-09-23):
-				    FIRST row of the group — its subject is the map, its
-				    mechanism is agent capability, so it lives in Tools but
-				    NOT in the tool-toggles list. Its own agent-section key
-				    (agent.graphTools), the search-row hint discipline: a
-				    smaller line under it explaining what it is — this
-				    connects prior sessions' knowledge into new ones. */}
+			<SettingsGroup label="Study Tools" testid="group-tools">
 				{(() => {
 					const graphOn = graph?.enabled ?? true;
 					return (
 						<SettingsRow
-							label="Graph tools"
+							label="Knowledge map memory"
 							hint={graphOn ? "Lets the tutor consult your knowledge map between sessions" : "Graph is disabled"}
 							testid="graph-tools-row"
 							dimmed={!graphOn}
@@ -1026,16 +1028,12 @@ export function AgentSection({
 						</SettingsRow>
 					);
 				})()}
-				{/* The quizzing mechanic (owner 2026-09-27): segmented — exactly one
-				    of Multiple choice / Free recall is active; the choice swaps which
-				    quizzing tool BOTH agents carry (prober checks + teach checks).
-				    Persisted as agent.tools.explain; absent = Multiple choice. */}
 				{(() => {
 					const free = agent?.tools?.explain === true;
 					return (
 						<SettingsRow
-							label="Quizzing"
-							hint="How both tutors check your understanding"
+							label="Quizzing style"
+							hint="How your tutor checks understanding during lessons"
 							testid="quiz-mechanics-row"
 						>
 							<SettingsSegmentedControl label="Quizzing mechanics" testidPrefix="quiz-mechanics"
@@ -1047,7 +1045,8 @@ export function AgentSection({
 				{TOGGLE_TOOLS.map((id) => (
 					<SettingsRow
 						key={id}
-						label={`Tool: ${id}`}
+						label={TOOL_META[id].label}
+						hint={TOOL_META[id].hint}
 						testid={`tool-row-${id}`}
 					>
 						<Toggle
@@ -1057,48 +1056,6 @@ export function AgentSection({
 						/>
 					</SettingsRow>
 				))}
-				{(() => {
-					const folders = agent?.fileAccess?.folders ?? [];
-					const restricted = Boolean(fileAccessError) || agent?.fileAccess?.restricted === true;
-					const effectiveAgent = fileAccessError ? { ...agent, fileAccess: { restricted: true, folders } } : agent;
-					const addFolder = () => {
-						const next = folderInput.trim();
-						if (!isFolderEntry(next)) { setFolderError("Enter an absolute path or ~/folder."); return; }
-						if (!folders.includes(next)) onSectionChange(composeAddFolder(effectiveAgent, next));
-						setFolderInput("");
-						setFolderError(null);
-					};
-					return (
-						<div data-testid="file-access-row" className="flex flex-col gap-2">
-							<SettingsRow label="File access" hint={!restricted
-								? "Broad local source access, except protected locations"
-								: folders.length ? "Only listed folders and subfolders."
-									: "Restricted: no folders allowed. Add a folder to enable access."}>
-								<div className="flex items-center gap-2 text-xs">
-									<span>Restrict to listed folders</span>
-									<Toggle checked={restricted} label="Restrict to listed folders" onChange={(on) => onSectionChange(composeFileRestriction(effectiveAgent, on))} />
-								</div>
-							</SettingsRow>
-							{fileAccessError && <p role="alert" data-testid="file-access-config-error" className="text-xs text-error">{fileAccessError}</p>}
-							<div className="flex gap-2 pl-3">
-								<input value={folderInput} aria-label="Allowed folder path" data-testid="file-access-add" placeholder="Absolute path or ~/folder"
-									onChange={(event) => { setFolderInput(event.target.value); setFolderError(null); }}
-									onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addFolder(); } }}
-									className="min-w-0 flex-1 rounded-sm border border-border bg-background px-2 py-1 font-ui text-xs" />
-								<button type="button" data-testid="file-access-add-button" disabled={!folderInput.trim()} onClick={addFolder} className="rounded-sm border border-border px-2 text-xs disabled:opacity-40">Add folder</button>
-							</div>
-							{folderError && <p role="alert" data-testid="file-access-input-error" className="pl-3 text-xs text-error">{folderError}</p>}
-							{folders.map((folder) => (
-								<div key={folder} data-testid="file-access-folder" className="flex items-center justify-between gap-4 pl-3 text-xs">
-									<span title={folder} className="min-w-0 truncate font-ui text-muted-foreground">{folder}</span>
-									<button type="button" aria-label={`Remove ${folder}`} data-testid="file-access-remove"
-										onClick={() => onSectionChange(composeRemoveFolder(effectiveAgent, folder))}
-										className="rounded-sm px-1.5 text-muted-foreground hover:text-foreground">Remove</button>
-								</div>
-							))}
-						</div>
-					);
-				})()}
 				{(() => {
 					const engine = agent?.search?.engine ?? null;
 					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
@@ -1118,7 +1075,7 @@ export function AgentSection({
 									testid="search-engine-trigger"
 									open={open}
 									onClick={() => setOpenMenu(open ? null : { target: "search", kind: "engine" })}
-									widthClass="min-w-20"
+									widthClass="min-w-24"
 									disabled={!anyKey}
 								/>
 								{open && (
@@ -1147,148 +1104,122 @@ export function AgentSection({
 				})()}
 			</SettingsGroup>
 
-			<SettingsGroup label="Context" testid="group-context">
-				<SettingsRow
-					label="Compaction threshold"
-					hint={`${resolvedCompaction.thresholdTokens} tok`}
-					testid="compaction-row-threshold"
-				>
-					<CommitInput
-						type="number"
-						value={String(compaction?.thresholdTokens ?? "")}
-						placeholder={String(resolvedCompaction.thresholdTokens)}
-						ariaLabel="compaction threshold"
-						testid="input-compaction-threshold"
-						onCommit={(v) => {
-							// Empty = factory default (the budget row's discipline):
-							// absence is the unset for numbers.
-							if (v === "") {
-								return onCompactionChange({ ...compaction, thresholdTokens: undefined });
-							}
-							const n = Number(v);
-							if (!Number.isFinite(n) || n <= 0) return false; // bad input: no write
-							// Mirror the server floor (anti-churn: each compaction
-							// keeps a ~20k-token tail); no ceiling — the effective
-							// trigger is min(threshold, contextWindow − 16k) anyway.
-							return onCompactionChange({
-								...compaction,
-								thresholdTokens: Math.max(COMPACTION_THRESHOLD_FLOOR, Math.round(n)),
-							});
-						}}
-					/>
-				</SettingsRow>
-				<SettingsRow
-					label="Include reasoning in token estimates (OpenAI Responses only)"
-					hint="Use saved output-token usage to account for replayed reasoning on matching OpenAI Responses models. Off uses the original text-based estimate."
-					testid="compaction-row-reasoning"
-				>
-					<Toggle
-						label="Include reasoning in token estimates (OpenAI Responses only)"
-						checked={resolvedCompaction.includeReasoning}
-						onChange={(includeReasoning) => onCompactionChange({ ...compaction, includeReasoning })}
-					/>
-				</SettingsRow>
-			</SettingsGroup>
-
-			{onLearnerChange && (
-				<SettingsGroup label="Learning Profile & Review Schedule" testid="group-learner">
-					<SettingsRow
-						label="Spacing between independent checks (hours)"
-						hint="Minimum time between two unassisted checks before a topic is marked Confident."
-						testid="learner-row-gap-hours"
-					>
-						<CommitInput
-							type="number"
-							min={1}
-							max={168}
-							step={1}
-							value={String(learner?.consolidationMinGapHours ?? "")}
-							placeholder={String(resolvedLearner.consolidationMinGapHours)}
-							ariaLabel="Minimum hours between independent checks"
-							testid="input-learner-gap-hours"
-							onCommit={(v) => {
-								if (v === "") return onLearnerChange({ ...learner, consolidationMinGapHours: undefined });
-								const n = Number(v);
-								if (!Number.isFinite(n) || n < 1 || n > 168) return false;
-								return onLearnerChange({ ...learner, consolidationMinGapHours: Math.round(n) });
-							}}
-						/>
-					</SettingsRow>
-					<SettingsRow
-						label="Standard review interval (days)"
-						hint="How often confident topics appear for a quick refresh when no exam is close."
-						testid="learner-row-refresh-normal"
-					>
-						<CommitInput
-							type="number"
-							min={1}
-							max={90}
-							step={1}
-							value={String(learner?.consolidatedRefreshDays ?? "")}
-							placeholder={String(resolvedLearner.consolidatedRefreshDays)}
-							ariaLabel="Standard review interval in days"
-							testid="input-learner-refresh-normal"
-							onCommit={(v) => {
-								if (v === "") return onLearnerChange({ ...learner, consolidatedRefreshDays: undefined });
-								const n = Number(v);
-								if (!Number.isFinite(n) || n < 1 || n > 90) return false;
-								return onLearnerChange({ ...learner, consolidatedRefreshDays: Math.round(n) });
-							}}
-						/>
-					</SettingsRow>
-					<SettingsRow
-						label="Pre-exam sprint review interval (days)"
-						hint="Shorter review cadence when an upcoming exam is within the sprint window."
-						testid="learner-row-refresh-sprint"
-					>
-						<CommitInput
-							type="number"
-							min={1}
-							max={30}
-							step={1}
-							value={String(learner?.examSprintRefreshDays ?? "")}
-							placeholder={String(resolvedLearner.examSprintRefreshDays)}
-							ariaLabel="Pre-exam review interval in days"
-							testid="input-learner-refresh-sprint"
-							onCommit={(v) => {
-								if (v === "") return onLearnerChange({ ...learner, examSprintRefreshDays: undefined });
-								const n = Number(v);
-								if (!Number.isFinite(n) || n < 1 || n > 30) return false;
-								return onLearnerChange({ ...learner, examSprintRefreshDays: Math.round(n) });
-							}}
-						/>
-					</SettingsRow>
-				</SettingsGroup>
-			)}
-
-			<SettingsGroup label="System prompts" testid="group-prompts">
-				<p className="text-xs text-muted-foreground">Use the switch to choose between the default and your saved override.</p>
-				{promptListStatus !== "ready" && <div className="flex items-center gap-2">
-					{promptListStatus === "failed" ? <p role="alert" className="text-xs text-error">Couldn't load prompt segments.</p> :
-						<p role="status" className="text-xs text-muted-foreground">{prompts ? "Refreshing prompt segments…" : "Loading prompt segments…"}</p>}
-					<Button type="button" size="xs" variant="outline" onClick={() => void readPrompts()}>Retry</Button>
-				</div>}
-				{prompts && (
-					<div className="flex flex-col gap-4">
-						{/* Teacher, Prober, Practice, Shared — shared chunks once,
-						    each agent's own section in prompt-assembly order. */}
-						{sectionedSegments(prompts).map((section) => (
-							<div key={section.id} data-testid={`prompt-section-${section.id}`}>
-								<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">
-									{section.label}
-								</p>
-								{section.segments.map((info) => <PromptSegmentRow key={info.path}
-									path={info.path} usageHint={info.usageHint} hasOverride={info.overrideText !== null} enabled={info.enabled}
-									busy={promptListStatus !== "ready"} switching={switchPending} error={switchError === info.path ? "Couldn't switch prompt versions." : undefined}
-									onView={row => setOpenSegment({ info, mode: "view", row })}
-									onEdit={row => setOpenSegment({ info, mode: "edit", row })}
-									onToggle={(on) => void switchSegment(info.path, on)}
-								/>)}
+			{/* Collapsed Developer & Power-User Controls (File Access, Token Compaction & System Prompts) */}
+			<details className="mt-5 rounded-xl border border-border/60 bg-background/40 overflow-hidden">
+				<summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground">
+					<span>Advanced: Local Folders, Context &amp; System Prompts</span>
+					<ChevronDownIcon className="size-4 shrink-0" />
+				</summary>
+				<div className="border-t border-border/50 px-4 py-4 space-y-5">
+					{(() => {
+						const folders = agent?.fileAccess?.folders ?? [];
+						const restricted = Boolean(fileAccessError) || agent?.fileAccess?.restricted === true;
+						const effectiveAgent = fileAccessError ? { ...agent, fileAccess: { restricted: true, folders } } : agent;
+						const addFolder = () => {
+							const next = folderInput.trim();
+							if (!isFolderEntry(next)) { setFolderError("Enter an absolute path or ~/folder."); return; }
+							if (!folders.includes(next)) onSectionChange(composeAddFolder(effectiveAgent, next));
+							setFolderInput("");
+							setFolderError(null);
+						};
+						return (
+							<div data-testid="file-access-row" className="flex flex-col gap-2">
+								<SettingsRow label="Local folder access" hint={!restricted
+									? "Broad local source access, except protected locations"
+									: folders.length ? "Only listed folders and subfolders."
+										: "Restricted: no folders allowed. Add a folder to enable access."}>
+									<div className="flex items-center gap-2 text-xs">
+										<span>Restrict to listed folders</span>
+										<Toggle checked={restricted} label="Restrict to listed folders" onChange={(on) => onSectionChange(composeFileRestriction(effectiveAgent, on))} />
+									</div>
+								</SettingsRow>
+								{fileAccessError && <p role="alert" data-testid="file-access-config-error" className="text-xs text-error">{fileAccessError}</p>}
+								<div className="flex gap-2">
+									<input value={folderInput} aria-label="Allowed folder path" data-testid="file-access-add" placeholder="Absolute path or ~/folder"
+										onChange={(event) => { setFolderInput(event.target.value); setFolderError(null); }}
+										onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addFolder(); } }}
+										className="min-w-0 flex-1 rounded-sm border border-border bg-background px-2 py-1 font-ui text-xs" />
+									<button type="button" data-testid="file-access-add-button" disabled={!folderInput.trim()} onClick={addFolder} className="rounded-sm border border-border px-2 text-xs disabled:opacity-40">Add folder</button>
+								</div>
+								{folderError && <p role="alert" data-testid="file-access-input-error" className="text-xs text-error">{folderError}</p>}
+								{folders.map((folder) => (
+									<div key={folder} data-testid="file-access-folder" className="flex items-center justify-between gap-4 text-xs">
+										<span title={folder} className="min-w-0 truncate font-ui text-muted-foreground">{folder}</span>
+										<button type="button" aria-label={`Remove ${folder}`} data-testid="file-access-remove"
+											onClick={() => onSectionChange(composeRemoveFolder(effectiveAgent, folder))}
+											className="rounded-sm px-1.5 text-muted-foreground hover:text-foreground">Remove</button>
+									</div>
+								))}
 							</div>
-						))}
-					</div>
-				)}
-			</SettingsGroup>
+						);
+					})()}
+
+					<SettingsGroup label="Context" testid="group-context">
+						<SettingsRow
+							label="Compaction threshold"
+							hint={`${resolvedCompaction.thresholdTokens} tok`}
+							testid="compaction-row-threshold"
+						>
+							<CommitInput
+								type="number"
+								value={String(compaction?.thresholdTokens ?? "")}
+								placeholder={String(resolvedCompaction.thresholdTokens)}
+								ariaLabel="compaction threshold"
+								testid="input-compaction-threshold"
+								onCommit={(v) => {
+									if (v === "") {
+										return onCompactionChange({ ...compaction, thresholdTokens: undefined });
+									}
+									const n = Number(v);
+									if (!Number.isFinite(n) || n <= 0) return false;
+									return onCompactionChange({
+										...compaction,
+										thresholdTokens: Math.max(COMPACTION_THRESHOLD_FLOOR, Math.round(n)),
+									});
+								}}
+							/>
+						</SettingsRow>
+						<SettingsRow
+							label="Include reasoning in token estimates (OpenAI Responses only)"
+							hint="Use saved output-token usage to account for replayed reasoning on matching OpenAI Responses models. Off uses the original text-based estimate."
+							testid="compaction-row-reasoning"
+						>
+							<Toggle
+								label="Include reasoning in token estimates (OpenAI Responses only)"
+								checked={resolvedCompaction.includeReasoning}
+								onChange={(includeReasoning) => onCompactionChange({ ...compaction, includeReasoning })}
+							/>
+						</SettingsRow>
+					</SettingsGroup>
+
+					<SettingsGroup label="System prompts" testid="group-prompts">
+						<p className="text-xs text-muted-foreground">Use the switch to choose between the default and your saved override.</p>
+						{promptListStatus !== "ready" && <div className="flex items-center gap-2">
+							{promptListStatus === "failed" ? <p role="alert" className="text-xs text-error">Couldn't load prompt segments.</p> :
+								<p role="status" className="text-xs text-muted-foreground">{prompts ? "Refreshing prompt segments…" : "Loading prompt segments…"}</p>}
+							<Button type="button" size="xs" variant="outline" onClick={() => void readPrompts()}>Retry</Button>
+						</div>}
+						{prompts && (
+							<div className="flex flex-col gap-4">
+								{sectionedSegments(prompts).map((section) => (
+									<div key={section.id} data-testid={`prompt-section-${section.id}`}>
+										<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">
+											{section.label}
+										</p>
+										{section.segments.map((info) => <PromptSegmentRow key={info.path}
+											path={info.path} usageHint={info.usageHint} hasOverride={info.overrideText !== null} enabled={info.enabled}
+											busy={promptListStatus !== "ready"} switching={switchPending} error={switchError === info.path ? "Couldn't switch prompt versions." : undefined}
+											onView={row => setOpenSegment({ info, mode: "view", row })}
+											onEdit={row => setOpenSegment({ info, mode: "edit", row })}
+											onToggle={(on) => void switchSegment(info.path, on)}
+										/>)}
+									</div>
+								))}
+							</div>
+						)}
+					</SettingsGroup>
+				</div>
+			</details>
 			{openSegment && <PromptSegmentDialog
 				name={promptSegmentName(openSegment.info.path)} returnFocusFallback={openSegment.row} source={openSegment.info.sourceText} override={openSegment.info.overrideText} mode={openSegment.mode}
 				onSave={(text, writeText) => saveSegment(openSegment.info.path, text, writeText)}

@@ -2,8 +2,13 @@
 
 /**
  * M3 Exams & Learning Goals Overview (/exams).
- * Calm student-friendly entry point supporting both dated Exams and self-paced Learning Goals,
- * honest 5-segment progress bars, archive/delete management, and quick standalone Practice Exams.
+ *
+ * Student-first design:
+ * - Resumable in-progress Practice Exam banner right at the top when active
+ * - Clean creation flow leading seamlessly into the interactive AI Study Plan Coach
+ * - Clickable goal cards with clear status breakdown + legend, topic-named primary CTA,
+ *   and safe `...` menu for Archive / Delete (no accidental trash clicks on iPad!)
+ * - Explicit status-matched actions on Practice Exam cards (`Resume Practice Exam` / `View Results`)
  */
 
 import { useCallback, useState } from "react";
@@ -13,8 +18,11 @@ import {
 	ArchiveIcon,
 	ArrowRightIcon,
 	CalendarIcon,
+	ChevronDownIcon,
 	FileTextIcon,
 	GraduationCapIcon,
+	MoreHorizontalIcon,
+	PlayIcon,
 	PlusIcon,
 	SparklesIcon,
 	TargetIcon,
@@ -24,16 +32,47 @@ import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { formatDaysCountdown } from "@/components/ui/study-format";
 import type { GoalKind, GoalWithReadiness, MockExamSimulationSummary } from "@/src/core";
-import { StatusSegmentBar } from "./status-segment-bar";
+import { StatusSegmentBar, StatusSegmentLegend } from "./status-segment-bar";
 import { cn } from "@/lib/utils";
 
-function formatDaysLeft(days: number | null): string {
-	if (days === null) return "Self-paced";
-	if (days < 0) return `${Math.abs(days)}d ago`;
-	if (days === 0) return "Exam today";
-	if (days === 1) return "1 day left";
-	return `${days} days left`;
+function subjectPlaceholders(subject: string): { title: string; topics: string } {
+	const s = subject.trim().toLowerCase();
+	if (s.includes("bio")) {
+		return {
+			title: "e.g. Cell Biology Final",
+			topics: "Cell Membrane & Transport\nCellular Respiration\nMitosis & Meiosis",
+		};
+	}
+	if (s.includes("hist")) {
+		return {
+			title: "e.g. Modern European History Midterm",
+			topics: "Industrial Revolution\nTreaty of Versailles\nCold War Origins",
+		};
+	}
+	if (s.includes("chem")) {
+		return {
+			title: "e.g. Organic Chemistry Exam 1",
+			topics: "Functional Groups\nStereochemistry\nNucleophilic Substitution",
+		};
+	}
+	if (s.includes("phys")) {
+		return {
+			title: "e.g. Classical Mechanics Midterm",
+			topics: "Newton's Laws\nConservation of Energy\nRotational Dynamics",
+		};
+	}
+	if (s.includes("python") || s.includes("comp") || s.includes("cs") || s.includes("program")) {
+		return {
+			title: "e.g. Algorithms & Data Structures Final",
+			topics: "Big-O Complexity\nTrees & Graph Traversal\nDynamic Programming",
+		};
+	}
+	return {
+		title: "e.g. Midterm Exam or Core Unit",
+		topics: "Key Concept 1\nKey Concept 2\nKey Concept 3",
+	};
 }
 
 export function ExamsOverview({
@@ -52,6 +91,7 @@ export function ExamsOverview({
 	const [title, setTitle] = useState("");
 	const [subject, setSubject] = useState("");
 	const [examDate, setExamDate] = useState("");
+	const [useManualTopics, setUseManualTopics] = useState(false);
 	const [topicsText, setTopicsText] = useState("");
 	const [creating, setCreating] = useState(false);
 	const [quickExamTitle, setQuickExamTitle] = useState("");
@@ -61,7 +101,9 @@ export function ExamsOverview({
 	const [quickExamTaskCount, setQuickExamTaskCount] = useState(4);
 	const [creatingQuickExam, setCreatingQuickExam] = useState(false);
 	const [launchingId, setLaunchingId] = useState<string | null>(null);
+	const [openMenuGoalId, setOpenMenuGoalId] = useState<string | null>(null);
 	const [confirmGoalDeleteId, setConfirmGoalDeleteId] = useState<string | null>(null);
+	const [openMenuSimId, setOpenMenuSimId] = useState<string | null>(null);
 	const [confirmSimDeleteId, setConfirmSimDeleteId] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
@@ -88,20 +130,24 @@ export function ExamsOverview({
 	const activeGoals = goals.filter((g) => g.goal.status === "active");
 	const exams = activeGoals.filter((g) => g.goal.kind === "exam");
 	const learningGoals = activeGoals.filter((g) => g.goal.kind === "learning_goal");
+	const inProgressSims = simulations.filter((s) => s.status === "in_progress");
+	const placeholders = subjectPlaceholders(subject);
 
 	async function handleCreate(e: React.FormEvent) {
 		e.preventDefault();
 		if (!title.trim()) {
-			setError("Please enter a title.");
+			setError("Please enter a title for your exam or learning goal.");
 			return;
 		}
 		setCreating(true);
 		setError(null);
 		try {
-			const topics = topicsText
-				.split("\n")
-				.map((line) => line.trim())
-				.filter(Boolean);
+			const topics = useManualTopics
+				? topicsText
+						.split("\n")
+						.map((line) => line.trim())
+						.filter(Boolean)
+				: [];
 			const res = await fetch("/api/goals", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
@@ -123,7 +169,9 @@ export function ExamsOverview({
 			setSubject("");
 			setExamDate("");
 			setTopicsText("");
-			router.push(`/exams/${data.goal.id}`);
+			setUseManualTopics(false);
+			// Land directly in the Study Plan Coach when building with AI, or Study Plan when topics were supplied!
+			router.push(topics.length > 0 ? `/exams/${data.goal.id}?tab=plan` : `/exams/${data.goal.id}?tab=setup`);
 		} finally {
 			setCreating(false);
 		}
@@ -135,7 +183,7 @@ export function ExamsOverview({
 			.map((l) => l.trim())
 			.filter(Boolean);
 		if (!quickExamTitle.trim() && !quickExamSubject.trim() && topics.length === 0) {
-			setError("Enter a subject or at least one topic for your quick practice exam.");
+			setError("Enter a subject or at least one topic for your practice exam.");
 			return;
 		}
 		setCreatingQuickExam(true);
@@ -158,7 +206,7 @@ export function ExamsOverview({
 			const data = (await res.json().catch(() => ({}))) as { simulation?: { id: string }; error?: string };
 			if (!res.ok || !data.simulation) {
 				setError(
-					data.error ?? "Configure a model in Settings for AI exam generation, or use Quick Template Exam.",
+					data.error ?? "Connect an AI model in Settings to generate custom exam tasks, or choose Instant Starter Exam.",
 				);
 				return;
 			}
@@ -171,6 +219,7 @@ export function ExamsOverview({
 
 	async function handleArchiveGoal(goalId: string) {
 		setError(null);
+		setOpenMenuGoalId(null);
 		const res = await fetch(`/api/goals/${encodeURIComponent(goalId)}`, {
 			method: "PUT",
 			headers: { "content-type": "application/json" },
@@ -192,6 +241,7 @@ export function ExamsOverview({
 		}
 		setGoals((prev) => prev.filter((g) => g.goal.id !== goalId));
 		setConfirmGoalDeleteId(null);
+		setOpenMenuGoalId(null);
 	}
 
 	async function handleDeleteSim(simId: string) {
@@ -203,6 +253,7 @@ export function ExamsOverview({
 		}
 		setSimulations((prev) => prev.filter((s) => s.id !== simId));
 		setConfirmSimDeleteId(null);
+		setOpenMenuSimId(null);
 	}
 
 	async function studyNext(item: GoalWithReadiness) {
@@ -231,79 +282,124 @@ export function ExamsOverview({
 
 	function renderGoalCard(item: GoalWithReadiness) {
 		const { goal, readiness } = item;
-		const total = Math.max(goal.nodes.length, readiness.dimensions.independentMastery.total);
+		const coreTotal = readiness.dimensions.independentMastery.total;
+		const optionalCount = goal.nodes.filter((n) => n.optional).length;
 		const confident = readiness.dimensions.independentMastery.consolidated;
 		const gettingThere = readiness.dimensions.independentMastery.provisional;
+		const needsPractice = readiness.dimensions.independentMastery.watchpoint;
+		const notStarted = readiness.dimensions.independentMastery.untested;
 		const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
+		const nextNode = readiness.nextRecommendedNodeId
+			? goal.nodes.find((n) => n.id === readiness.nextRecommendedNodeId)
+			: null;
+		const menuOpen = openMenuGoalId === goal.id;
 
 		return (
 			<div
 				key={goal.id}
-				className="flex flex-col justify-between gap-4 rounded-xl border border-border/70 bg-card p-5 transition-colors hover:border-border"
+				className="relative flex flex-col justify-between gap-4 rounded-2xl border border-border/60 bg-card/85 p-5 transition-colors hover:border-border"
 			>
-				<div className="space-y-2.5">
+				{/* Clickable card top opens Study Plan directly */}
+				<div className="space-y-3">
 					<div className="flex items-start justify-between gap-2">
-						<div className="min-w-0">
-							<p className="text-xs text-muted-foreground">{goal.subject}</p>
-							<Link
-								href={`/exams/${goal.id}`}
-								className="mt-0.5 block text-base font-medium text-foreground hover:underline"
-							>
+						<Link href={`/exams/${goal.id}`} className="group min-w-0 flex-1 space-y-0.5">
+							<p className="text-xs font-medium text-muted-foreground">{goal.subject}</p>
+							<h3 className="text-base font-semibold leading-snug text-foreground group-hover:underline">
 								{goal.title}
-							</Link>
+							</h3>
+						</Link>
+						<div className="flex shrink-0 items-center gap-1.5">
+							<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+								{formatDaysCountdown(readiness.daysRemaining)}
+							</span>
+							<div className="relative">
+								<button
+									type="button"
+									aria-label={`More options for ${goal.title}`}
+									aria-expanded={menuOpen}
+									onClick={() => {
+										setOpenMenuGoalId(menuOpen ? null : goal.id);
+										setConfirmGoalDeleteId(null);
+									}}
+									className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<MoreHorizontalIcon className="size-4" />
+								</button>
+								{menuOpen && (
+									<div className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
+										<Link
+											href={`/exams/${goal.id}`}
+											onClick={() => setOpenMenuGoalId(null)}
+											className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-accent"
+										>
+											<ArrowRightIcon className="size-3.5" />
+											<span>Open Study Plan</span>
+										</Link>
+										{goal.nodes.length > 0 && (
+											<Link
+												href={`/exams/${goal.id}?tab=practice-exams`}
+												onClick={() => setOpenMenuGoalId(null)}
+												className="flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-foreground hover:bg-accent"
+											>
+												<FileTextIcon className="size-3.5" />
+												<span>Practice Exams</span>
+											</Link>
+										)}
+										<button
+											type="button"
+											onClick={() => void handleArchiveGoal(goal.id)}
+											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+										>
+											<ArchiveIcon className="size-3.5" />
+											<span>Archive</span>
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												setConfirmGoalDeleteId(goal.id);
+												setOpenMenuGoalId(null);
+											}}
+											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+										>
+											<Trash2Icon className="size-3.5" />
+											<span>Delete…</span>
+										</button>
+									</div>
+								)}
+							</div>
 						</div>
-						<span className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
-							{formatDaysLeft(readiness.daysRemaining)}
-						</span>
 					</div>
 
-					{/* Honest 5-segment topic status breakdown (no synthetic single percentage) */}
-					<div className="space-y-1.5">
+					<Link href={`/exams/${goal.id}`} className="block space-y-2">
 						<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
 							<span>
-								{total > 0
-									? `${confident} confident · ${gettingThere} getting there (${total} topics)`
-									: "Study plan not set up yet"}
+								{goal.nodes.length > 0
+									? `${confident} confident · ${gettingThere} getting there · ${needsPractice} to practice · ${notStarted} new`
+									: "Ready to plan with your AI Study Plan Coach"}
 							</span>
-							{dueTotal > 0 && <span className="font-medium text-foreground">{dueTotal} due</span>}
+							{dueTotal > 0 && (
+								<span className="font-medium text-foreground">
+									{dueTotal} due now
+								</span>
+							)}
 						</div>
 						<StatusSegmentBar statusCounts={readiness.statusCounts} />
-					</div>
+						{goal.nodes.length > 0 && (
+							<p className="text-[11px] text-muted-foreground">
+								{coreTotal} core topic{coreTotal === 1 ? "" : "s"}
+								{optionalCount > 0 ? ` + ${optionalCount} optional` : ""}
+							</p>
+						)}
+					</Link>
 
-					<p className="text-xs text-muted-foreground line-clamp-2">{readiness.nextRecommendedReason}</p>
+					<p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
+						{readiness.nextRecommendedReason}
+					</p>
 				</div>
 
-				<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-					<div className="flex flex-wrap items-center gap-2">
-						{goal.nodes.length > 0 ? (
-							<Button
-								type="button"
-								size="sm"
-								disabled={launchingId === goal.id}
-								onClick={() => void studyNext(item)}
-								className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
-							>
-								{launchingId === goal.id ? "Starting…" : "Study Next Topic"}
-							</Button>
-						) : (
-							<Button asChild size="sm" className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11">
-								<Link href={`/exams/${goal.id}`}>Create Study Plan</Link>
-							</Button>
-						)}
-						<Button
-							asChild
-							size="sm"
-							variant="outline"
-							className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1"
-						>
-							<Link href={`/exams/${goal.id}`}>
-								<span>Open</span>
-								<ArrowRightIcon className="size-3.5" />
-							</Link>
-						</Button>
-					</div>
-
-					{confirmGoalDeleteId === goal.id ? (
+				{confirmGoalDeleteId === goal.id ? (
+					<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-background/80 px-3 py-2 text-xs">
+						<span className="text-foreground">Delete this plan? Learning history stays safe.</span>
 						<div className="flex items-center gap-1.5">
 							<Button type="button" size="xs" variant="destructive" onClick={() => void handleDeleteGoal(goal.id)}>
 								Delete
@@ -312,37 +408,54 @@ export function ExamsOverview({
 								Cancel
 							</Button>
 						</div>
-					) : (
-						<div className="flex items-center gap-1">
-							<button
-								type="button"
-								title="Archive goal"
-								aria-label={`Archive ${goal.title}`}
-								onClick={() => void handleArchiveGoal(goal.id)}
-								className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-							>
-								<ArchiveIcon className="size-3.5" />
-							</button>
-							<button
-								type="button"
-								title="Delete goal"
-								aria-label={`Delete ${goal.title}`}
-								onClick={() => setConfirmGoalDeleteId(goal.id)}
-								className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
-							>
-								<Trash2Icon className="size-3.5" />
-							</button>
-						</div>
-					)}
-				</div>
+					</div>
+				) : (
+					<div className="flex flex-wrap items-center gap-2 pt-1">
+						{goal.nodes.length > 0 ? (
+							<>
+								<Button
+									type="button"
+									size="sm"
+									disabled={launchingId === goal.id}
+									onClick={() => void studyNext(item)}
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 max-w-full"
+								>
+									<PlayIcon className="size-3.5 shrink-0" />
+									<span className="truncate">
+										{launchingId === goal.id
+											? "Starting…"
+											: nextNode
+												? `Study: ${nextNode.title}`
+												: "Study Next Topic"}
+									</span>
+								</Button>
+								<Button
+									asChild
+									size="sm"
+									variant="ghost"
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 text-xs text-muted-foreground hover:text-foreground"
+								>
+									<Link href={`/exams/${goal.id}`}>View Study Plan</Link>
+								</Button>
+							</>
+						) : (
+							<Button asChild size="sm" className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
+								<Link href={`/exams/${goal.id}?tab=setup`}>
+									<SparklesIcon className="size-3.5" />
+									<span>Plan with AI Coach</span>
+								</Link>
+							</Button>
+						)}
+					</div>
+				)}
 			</div>
 		);
 	}
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground">
+		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<h1 className="font-title text-3xl tracking-tight max-sm:text-xl truncate">Exams &amp; Goals</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Exams &amp; Goals</h1>
 				<div className="flex-1" aria-hidden="true" />
 				<div className="flex items-center gap-2">
 					<Button
@@ -353,10 +466,11 @@ export function ExamsOverview({
 							setQuickExamOpen((v) => !v);
 							setCreateOpen(false);
 						}}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 					>
-						<FileTextIcon className="size-4" />
-						<span className="max-sm:hidden">Quick Practice Exam</span>
+						<FileTextIcon className="size-4 shrink-0" />
+						<span className="max-sm:hidden">Take a Practice Exam</span>
+						<span className="sm:hidden">Practice Exam</span>
 					</Button>
 					<Button
 						type="button"
@@ -365,75 +479,98 @@ export function ExamsOverview({
 							setCreateOpen((v) => !v);
 							setQuickExamOpen(false);
 						}}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 					>
-						<PlusIcon className="size-4" />
-						<span>New Exam or Goal</span>
+						<PlusIcon className="size-4 shrink-0" />
+						<span className="max-sm:hidden">Plan Exam or Goal</span>
+						<span className="sm:hidden">New Plan</span>
 					</Button>
 				</div>
 			</TopBar>
 
-			<main className="flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
+			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
 				<div className="mx-auto max-w-5xl space-y-6">
 					{error && (
-						<p role="alert" className="rounded-lg border border-destructive/40 bg-card px-4 py-2.5 text-sm text-destructive">
+						<p role="alert" className="rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive">
 							{error}
 						</p>
+					)}
+
+					{/* Active Practice Exam Resume Strip — surfaced right at the top when mid-attempt */}
+					{inProgressSims.length > 0 && !createOpen && !quickExamOpen && (
+						<section className="rounded-2xl border border-foreground/20 bg-card/90 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+							<div className="min-w-0 space-y-0.5">
+								<p className="text-xs font-medium text-muted-foreground">Practice exam in progress</p>
+								<p className="text-sm sm:text-base font-semibold text-foreground truncate">
+									{inProgressSims[0]!.title}
+								</p>
+								<p className="text-xs text-muted-foreground">
+									{inProgressSims[0]!.subject} · {inProgressSims[0]!.taskCount} tasks ·{" "}
+									{inProgressSims[0]!.totalPoints} pts
+								</p>
+							</div>
+							<Button asChild size="sm" className="min-h-11 lg:min-h-9 gap-1.5">
+								<Link href={`/exams/sim/${inProgressSims[0]!.id}`}>
+									<PlayIcon className="size-3.5" />
+									<span>Resume Practice Exam</span>
+								</Link>
+							</Button>
+						</section>
 					)}
 
 					{/* Standalone Quick Practice Exam Creator */}
 					{quickExamOpen && (
 						<section
 							data-testid="quick-practice-exam-form"
-							className="rounded-xl border border-border bg-card p-5 space-y-4"
+							className="rounded-2xl border border-border/70 bg-card p-5 sm:p-6 space-y-4"
 						>
-							<div>
-								<h2 className="text-base font-medium">Start a Quick Practice Exam</h2>
-								<p className="text-xs text-muted-foreground">
-									Create a timed or untimed practice exam on any topic — no study plan required.
+							<div className="space-y-1">
+								<h2 className="text-lg font-semibold text-foreground">Take a Practice Exam</h2>
+								<p className="text-sm text-muted-foreground">
+									Test yourself under real exam conditions (AI hints locked, on screen or exported to GoodNotes) without setting up a full study plan first.
 								</p>
 							</div>
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-								<label className="space-y-1 text-xs">
-									<span className="text-muted-foreground">Subject</span>
+							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+								<label className="space-y-1.5 text-xs">
+									<span className="font-medium text-muted-foreground">Subject</span>
 									<input
 										type="text"
 										value={quickExamSubject}
 										onChange={(e) => setQuickExamSubject(e.target.value)}
-										placeholder="e.g. Linear Algebra"
-										className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+										placeholder="e.g. Linear Algebra, Biology, Physics"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
-								<label className="space-y-1 text-xs">
-									<span className="text-muted-foreground">Exam Title (optional)</span>
+								<label className="space-y-1.5 text-xs">
+									<span className="font-medium text-muted-foreground">Exam Title (optional)</span>
 									<input
 										type="text"
 										value={quickExamTitle}
 										onChange={(e) => setQuickExamTitle(e.target.value)}
-										placeholder="e.g. Eigenvalues Mock Quiz"
-										className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+										placeholder="e.g. Chapter 4 Practice Quiz"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 							</div>
-							<label className="block space-y-1 text-xs">
-								<span className="text-muted-foreground">Topics to test (one per line)</span>
+							<label className="block space-y-1.5 text-xs">
+								<span className="font-medium text-muted-foreground">Topics to include (one per line)</span>
 								<textarea
 									rows={3}
 									value={quickExamTopics}
 									onChange={(e) => setQuickExamTopics(e.target.value)}
-									placeholder={"Characteristic Polynomial\nDiagonalization\nOrthogonal Projections"}
-									className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+									placeholder={"Enter the topics you want to test\nOne per line"}
+									className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 								/>
 							</label>
 							<div className="flex flex-wrap items-center gap-4 text-xs">
 								<label className="flex items-center gap-2">
-									<span className="text-muted-foreground">Timer:</span>
+									<span className="font-medium text-muted-foreground">Timer:</span>
 									<select
 										value={quickExamDuration === null ? "untimed" : String(quickExamDuration)}
 										onChange={(e) =>
 											setQuickExamDuration(e.target.value === "untimed" ? null : Number(e.target.value))
 										}
-										className="rounded border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+										className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 									>
 										<option value="untimed">Untimed</option>
 										<option value="30">30 minutes</option>
@@ -442,11 +579,11 @@ export function ExamsOverview({
 									</select>
 								</label>
 								<label className="flex items-center gap-2">
-									<span className="text-muted-foreground">Tasks:</span>
+									<span className="font-medium text-muted-foreground">Tasks:</span>
 									<select
 										value={String(quickExamTaskCount)}
 										onChange={(e) => setQuickExamTaskCount(Number(e.target.value))}
-										className="rounded border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+										className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 									>
 										<option value="3">3 tasks</option>
 										<option value="4">4 tasks</option>
@@ -454,16 +591,16 @@ export function ExamsOverview({
 									</select>
 								</label>
 							</div>
-							<div className="flex flex-wrap items-center gap-2">
+							<div className="flex flex-wrap items-center gap-2 pt-1">
 								<Button
 									type="button"
 									size="sm"
 									disabled={creatingQuickExam}
 									onClick={() => void handleCreateQuickExam(false)}
-									className="gap-1.5"
+									className="min-h-11 lg:min-h-9 gap-1.5"
 								>
 									<SparklesIcon className="size-3.5" />
-									<span>{creatingQuickExam ? "Generating…" : "Generate with AI"}</span>
+									<span>{creatingQuickExam ? "Generating…" : "Generate Practice Exam"}</span>
 								</Button>
 								<Button
 									type="button"
@@ -471,102 +608,138 @@ export function ExamsOverview({
 									variant="outline"
 									disabled={creatingQuickExam}
 									onClick={() => void handleCreateQuickExam(true)}
+									className="min-h-11 lg:min-h-9"
 								>
-									Quick Template Exam
+									Instant Starter Exam (No AI)
 								</Button>
-								<Button type="button" size="sm" variant="ghost" onClick={() => setQuickExamOpen(false)}>
+								<Button
+									type="button"
+									size="sm"
+									variant="ghost"
+									onClick={() => setQuickExamOpen(false)}
+									className="min-h-11 lg:min-h-9"
+								>
 									Cancel
 								</Button>
 							</div>
 						</section>
 					)}
 
-					{/* Clean Creation Panel */}
+					{/* Clean Goal / Exam Creation Sheet — seamlessly hands off to the AI Study Plan Coach */}
 					{createOpen && (
 						<form
 							onSubmit={(e) => void handleCreate(e)}
 							data-testid="create-goal-form"
-							className="rounded-xl border border-border bg-card p-5 space-y-4"
+							className="rounded-2xl border border-border/70 bg-card p-5 sm:p-6 space-y-5"
 						>
-							<div className="flex flex-wrap items-center justify-between gap-2">
-								<h2 className="text-base font-medium">Create an Exam or Learning Goal</h2>
-								<div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+							<div className="flex flex-wrap items-start justify-between gap-3">
+								<div className="space-y-1">
+									<h2 className="text-lg font-semibold text-foreground">Plan an Exam or Learning Goal</h2>
+									<p className="text-sm text-muted-foreground">
+										Start with the basics — next, your AI Study Plan Coach helps turn your syllabus, notes, or rough ideas into a tailored roadmap.
+									</p>
+								</div>
+								<div className="inline-flex rounded-xl border border-border/70 bg-background p-1">
 									<button
 										type="button"
 										onClick={() => setKind("exam")}
 										className={cn(
-											"rounded-md px-3 py-1 text-xs font-medium transition-colors",
-											kind === "exam" ? "bg-accent text-foreground" : "text-muted-foreground",
+											"min-h-10 lg:min-h-8 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											kind === "exam" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 										)}
 									>
-										Exam (with date)
+										Upcoming Exam
 									</button>
 									<button
 										type="button"
 										onClick={() => setKind("learning_goal")}
 										className={cn(
-											"rounded-md px-3 py-1 text-xs font-medium transition-colors",
-											kind === "learning_goal" ? "bg-accent text-foreground" : "text-muted-foreground",
+											"min-h-10 lg:min-h-8 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											kind === "learning_goal"
+												? "bg-accent text-foreground"
+												: "text-muted-foreground hover:text-foreground",
 										)}
 									>
-										Learning Goal (self-paced)
+										Self-Paced Goal
 									</button>
 								</div>
 							</div>
 
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-								<label className="space-y-1 text-xs">
-									<span className="text-muted-foreground">Title</span>
+							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+								<label className="space-y-1.5 text-xs">
+									<span className="font-medium text-muted-foreground">Subject</span>
+									<input
+										type="text"
+										value={subject}
+										onChange={(e) => setSubject(e.target.value)}
+										placeholder="e.g. Biology, Calculus, History"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+									/>
+								</label>
+								<label className="space-y-1.5 text-xs">
+									<span className="font-medium text-muted-foreground">
+										{kind === "exam" ? "Exam Name" : "Goal Name"}
+									</span>
 									<input
 										type="text"
 										required
 										value={title}
 										onChange={(e) => setTitle(e.target.value)}
-										placeholder={kind === "exam" ? "e.g. Calculus II Midterm" : "e.g. Organic Chemistry Foundations"}
-										className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-									/>
-								</label>
-								<label className="space-y-1 text-xs">
-									<span className="text-muted-foreground">Subject</span>
-									<input
-										type="text"
-										value={subject}
-										onChange={(e) => setSubject(e.target.value)}
-										placeholder="e.g. Mathematics"
-										className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+										placeholder={placeholders.title}
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 								{kind === "exam" && (
-									<label className="space-y-1 text-xs">
-										<span className="text-muted-foreground">Exam Date (optional)</span>
+									<label className="space-y-1.5 text-xs">
+										<span className="font-medium text-muted-foreground">Exam Date (leave blank if unsure)</span>
 										<input
 											type="date"
 											value={examDate}
 											onChange={(e) => setExamDate(e.target.value)}
-											className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+											className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 										/>
 									</label>
 								)}
 							</div>
 
-							<label className="block space-y-1 text-xs">
-								<span className="text-muted-foreground">
-									Initial topics (optional — one per line, or upload your syllabus on the next screen)
-								</span>
-								<textarea
-									rows={3}
-									value={topicsText}
-									onChange={(e) => setTopicsText(e.target.value)}
-									placeholder={"Integration by Parts\nTaylor Series\nDifferential Equations"}
-									className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-								/>
-							</label>
+							<div className="rounded-xl border border-border/50 bg-background/50 p-3.5 space-y-3">
+								<button
+									type="button"
+									onClick={() => setUseManualTopics((v) => !v)}
+									className="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
+								>
+									<span>Already have an exact topic list? Skip the AI Coach and paste it here</span>
+									<ChevronDownIcon className={cn("size-4 transition-transform", useManualTopics && "rotate-180")} />
+								</button>
+								{useManualTopics && (
+									<textarea
+										rows={3}
+										value={topicsText}
+										onChange={(e) => setTopicsText(e.target.value)}
+										placeholder={placeholders.topics}
+										className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+									/>
+								)}
+							</div>
 
 							<div className="flex flex-wrap items-center gap-2">
-								<Button type="submit" size="sm" disabled={creating}>
-									{creating ? "Creating…" : "Create & Open Study Plan"}
+								<Button type="submit" size="sm" disabled={creating} className="min-h-11 lg:min-h-9 gap-1.5">
+									<SparklesIcon className="size-3.5" />
+									<span>
+										{creating
+											? "Creating…"
+											: useManualTopics && topicsText.trim()
+												? "Create Study Plan from List"
+												: "Continue to AI Study Plan Coach"}
+									</span>
 								</Button>
-								<Button type="button" size="sm" variant="outline" onClick={() => setCreateOpen(false)}>
+								<Button
+									type="button"
+									size="sm"
+									variant="ghost"
+									onClick={() => setCreateOpen(false)}
+									className="min-h-11 lg:min-h-9"
+								>
 									Cancel
 								</Button>
 							</div>
@@ -575,16 +748,17 @@ export function ExamsOverview({
 
 					{/* Empty State */}
 					{activeGoals.length === 0 && !createOpen && !quickExamOpen ? (
-						<div className="rounded-xl border border-border/70 bg-card p-8 text-center space-y-4">
+						<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-4">
 							<GraduationCapIcon className="mx-auto size-8 text-muted-foreground" />
-							<div className="space-y-1">
-								<h2 className="text-lg font-medium">Organize what you&apos;re studying</h2>
-								<p className="mx-auto max-w-md text-sm text-muted-foreground">
-									Add an upcoming exam with a target date or a self-paced learning goal. Upload slides or list topics to get a clear study plan and practice exams.
+							<div className="space-y-1.5">
+								<h2 className="text-lg font-semibold text-foreground">Organize what you&apos;re studying</h2>
+								<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
+									Add an upcoming exam or a self-paced goal. Your AI Study Plan Coach will ask a few quick questions, inspect any slides or syllabi you drop in, and build a clear roadmap.
 								</p>
 							</div>
-							<Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
-								Create your first Exam or Goal
+							<Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="min-h-11 gap-1.5">
+								<PlusIcon className="size-4" />
+								<span>Plan your first Exam or Goal</span>
 							</Button>
 						</div>
 					) : (
@@ -592,9 +766,12 @@ export function ExamsOverview({
 							{/* Upcoming Exams */}
 							{exams.length > 0 && (
 								<section className="space-y-3">
-									<div className="flex items-center gap-2 text-xs font-medium uppercase tracking-widest text-muted-foreground">
-										<CalendarIcon className="size-3.5" />
-										<h2>Upcoming Exams</h2>
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+											<CalendarIcon className="size-3.5" />
+											<h2>Upcoming Exams</h2>
+										</div>
+										<StatusSegmentLegend />
 									</div>
 									<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 										{exams.map(renderGoalCard)}
@@ -605,7 +782,7 @@ export function ExamsOverview({
 							{/* Self-Paced Learning Goals */}
 							{learningGoals.length > 0 && (
 								<section className="space-y-3">
-									<div className="flex items-center gap-2 text-xs font-medium uppercase tracking-widest text-muted-foreground">
+									<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 										<TargetIcon className="size-3.5" />
 										<h2>Learning Goals</h2>
 									</div>
@@ -619,67 +796,124 @@ export function ExamsOverview({
 
 					{/* Recent Practice Exams */}
 					{simulations.length > 0 && (
-						<section className="space-y-3 pt-2 border-t border-border/60">
-							<div className="flex items-center gap-2 text-xs font-medium uppercase tracking-widest text-muted-foreground">
+						<section className="space-y-3 border-t border-border/50 pt-5">
+							<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 								<FileTextIcon className="size-3.5" />
-								<h2>Recent Practice Exams</h2>
+								<h2>Practice Exams</h2>
 							</div>
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-								{simulations.slice(0, 9).map((sim) => (
-									<div
-										key={sim.id}
-										className="flex flex-col justify-between gap-2 rounded-lg border border-border/70 bg-card p-4 transition-colors hover:border-border"
-									>
-										<Link href={`/exams/sim/${sim.id}`} className="space-y-1.5">
-											<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-												<span>{sim.subject}</span>
-												<span>
-													{sim.status === "graded" && sim.scoreRatio !== null
-														? `${Math.round(sim.scoreRatio * 100)}%`
-														: sim.status === "in_progress"
-															? "In progress"
-															: sim.status}
-												</span>
+							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+								{simulations.slice(0, 9).map((sim) => {
+									const isGraded = sim.status === "graded" && sim.scoreRatio !== null;
+									const isInProgress = sim.status === "in_progress";
+									const simMenuOpen = openMenuSimId === sim.id;
+									return (
+										<div
+											key={sim.id}
+											className="relative flex flex-col justify-between gap-3.5 rounded-2xl border border-border/60 bg-card/85 p-4 transition-colors hover:border-border"
+										>
+											<div className="space-y-1.5">
+												<div className="flex items-center justify-between gap-2 text-xs">
+													<span className="text-muted-foreground">{sim.subject}</span>
+													<div className="flex items-center gap-1">
+														<span
+															className="rounded-full border px-2 py-0.5 text-[11px] font-medium"
+															style={
+																isGraded
+																	? {
+																			borderColor: "color-mix(in srgb, #22c55e 40%, transparent)",
+																			backgroundColor: "color-mix(in srgb, #22c55e 12%, transparent)",
+																			color: "var(--foreground)",
+																		}
+																	: {
+																			borderColor: "color-mix(in srgb, #f59e0b 40%, transparent)",
+																			backgroundColor: "color-mix(in srgb, #f59e0b 12%, transparent)",
+																			color: "var(--foreground)",
+																		}
+															}
+														>
+															{isGraded
+																? `Graded · ${Math.round(sim.scoreRatio! * 100)}%`
+																: isInProgress
+																	? "In progress"
+																	: sim.status}
+														</span>
+														<button
+															type="button"
+															aria-label={`Options for ${sim.title}`}
+															onClick={() => {
+																setOpenMenuSimId(simMenuOpen ? null : sim.id);
+																setConfirmSimDeleteId(null);
+															}}
+															className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+														>
+															<MoreHorizontalIcon className="size-3.5" />
+														</button>
+													</div>
+												</div>
+												{simMenuOpen && (
+													<div className="absolute right-3 top-12 z-20 w-36 rounded-xl border border-border bg-popover p-1 shadow-xl text-xs">
+														<button
+															type="button"
+															onClick={() => {
+																setConfirmSimDeleteId(sim.id);
+																setOpenMenuSimId(null);
+															}}
+															className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+														>
+															<Trash2Icon className="size-3.5" />
+															<span>Delete…</span>
+														</button>
+													</div>
+												)}
+												<Link href={`/exams/sim/${sim.id}`} className="block space-y-1">
+													<p className="font-semibold text-sm text-foreground hover:underline">
+														{sim.title}
+													</p>
+													<p className="text-xs text-muted-foreground">
+														{sim.taskCount} tasks · {sim.totalPoints} pts
+														{sim.durationMinutes ? ` · ${sim.durationMinutes} min` : " · Untimed"}
+													</p>
+												</Link>
 											</div>
-											<p className="font-medium text-sm text-foreground hover:underline">{sim.title}</p>
-											<p className="text-xs text-muted-foreground">
-												{sim.taskCount} tasks · {sim.totalPoints} pts
-												{sim.durationMinutes ? ` · ${sim.durationMinutes} min` : ""}
-											</p>
-										</Link>
-										<div className="flex justify-end pt-1">
+
 											{confirmSimDeleteId === sim.id ? (
-												<div className="flex items-center gap-1.5">
-													<Button
-														type="button"
-														size="xs"
-														variant="destructive"
-														onClick={() => void handleDeleteSim(sim.id)}
-													>
-														Delete
-													</Button>
-													<Button
-														type="button"
-														size="xs"
-														variant="outline"
-														onClick={() => setConfirmSimDeleteId(null)}
-													>
-														Cancel
-													</Button>
+												<div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-background/80 px-2.5 py-1.5 text-xs">
+													<span>Delete exam?</span>
+													<div className="flex items-center gap-1.5">
+														<Button
+															type="button"
+															size="xs"
+															variant="destructive"
+															onClick={() => void handleDeleteSim(sim.id)}
+														>
+															Delete
+														</Button>
+														<Button
+															type="button"
+															size="xs"
+															variant="outline"
+															onClick={() => setConfirmSimDeleteId(null)}
+														>
+															Cancel
+														</Button>
+													</div>
 												</div>
 											) : (
-												<button
-													type="button"
-													aria-label={`Delete ${sim.title}`}
-													onClick={() => setConfirmSimDeleteId(sim.id)}
-													className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
+												<Button
+													asChild
+													size="sm"
+													variant={isInProgress ? "default" : "outline"}
+													className="min-h-10 lg:min-h-8 w-full justify-center gap-1.5 text-xs"
 												>
-													<Trash2Icon className="size-3.5" />
-												</button>
+													<Link href={`/exams/sim/${sim.id}`}>
+														<span>{isGraded ? "View Results" : "Resume Practice Exam"}</span>
+														<ArrowRightIcon className="size-3.5" />
+													</Link>
+												</Button>
 											)}
 										</div>
-									</div>
-								))}
+									);
+								})}
 							</div>
 						</section>
 					)}

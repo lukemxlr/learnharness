@@ -3,21 +3,23 @@
 /**
  * M5 Distraction-Free Practice Exam Runner (/exams/sim/[simId]).
  *
- * Features:
- * - AI Hints Locked mode (zero tutoring hints until submission)
- * - Optional toggleable + hideable timer with calm time-up banner
- * - Race-free server autosave + pagehide/visibilitychange keepalive flush + timer persistence
- * - KaTeX + Markdown rendering for task prompts and live Write/Preview answer tabs
- * - Attached photo/scan thumbnail strip with remove button
- * - HiDPI Quick Sketchpad with Pen/Eraser, Undo stroke history, and Apple Pencil palm rejection
- * - GoodNotes PDF Export & Re-upload Workflow tab
- * - Seamless transition to ExamResultsView after grading
+ * Wave 1 Student-Friendly Overhaul:
+ * - True Focus Mode: auto-hides global app sidebar during active exam simulations (`in_progress`)
+ * - Safe Exit confirmation when leaving mid-exam (flushes autosave before navigating)
+ * - Honors saved Study & Reviews defaults (`defaultPaperStyle`, `defaultExamTimerVisibility`)
+ * - Late Timer Start for GoodNotes prep (pauses countdown until student exports or starts)
+ * - Compact numbered task switcher on <lg (iPad Portrait & Split View 540px) — zero horizontal scroll!
+ * - 3 prominent top-level answer input tabs (`Type` | `Draw (Apple Pencil)` | `Photo / Scan`)
+ *   plus 1-tap Math Symbol bar so students never need to memorize LaTeX syntax
+ * - Submit checklist with clickable jumps to unanswered or flagged tasks
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
 	ArrowLeftIcon,
+	CameraIcon,
+	CheckIcon,
 	ClockIcon,
 	EraserIcon,
 	EyeIcon,
@@ -25,6 +27,7 @@ import {
 	FileTextIcon,
 	FlagIcon,
 	ImagePlusIcon,
+	KeyboardIcon,
 	LockIcon,
 	PenToolIcon,
 	SendIcon,
@@ -32,9 +35,16 @@ import {
 	XIcon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
+import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
-import type { ExamTaskDraftAnswer, MockExamSimulation } from "@/src/core";
+import type {
+	DefaultExamTimerVisibility,
+	DefaultPaperStyle,
+	ExamTaskDraftAnswer,
+	MockExamSimulation,
+	UserSettings,
+} from "@/src/core";
 import { GoodNotesPanel } from "./goodnotes-panel";
 import { ExamResultsView } from "./exam-results-view";
 import { MarkdownMathView } from "./markdown-math-view";
@@ -44,6 +54,22 @@ interface SketchStroke {
 	tool: "pen" | "eraser";
 	points: Array<{ x: number; y: number }>;
 }
+
+type AnswerInputTab = "type" | "draw" | "upload";
+
+const MATH_SNIPPETS: ReadonlyArray<{ label: string; title: string; insert: string }> = [
+	{ label: "a/b", title: "Fraction", insert: "$\\frac{a}{b}$" },
+	{ label: "xⁿ", title: "Exponent", insert: "$x^{2}$" },
+	{ label: "√", title: "Square root", insert: "$\\sqrt{x}$" },
+	{ label: "∫", title: "Integral", insert: "$\\int_{a}^{b} f(x)\\,dx$" },
+	{ label: "∑", title: "Sum", insert: "$\\sum_{k=1}^{n}$" },
+	{ label: "lim", title: "Limit", insert: "$\\lim_{x \\to 0}$" },
+	{ label: "∞", title: "Infinity", insert: "$\\infty$" },
+	{ label: "π", title: "Pi", insert: "$\\pi$" },
+	{ label: "≤", title: "Less than or equal", insert: "$\\le$" },
+	{ label: "≥", title: "Greater than or equal", insert: "$\\ge$" },
+	{ label: "±", title: "Plus-minus", insert: "$\\pm$" },
+];
 
 function formatClock(totalSeconds: number): string {
 	const s = Math.max(0, Math.floor(totalSeconds));
@@ -55,12 +81,21 @@ function formatClock(totalSeconds: number): string {
 }
 
 export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamSimulation }) {
+	const router = useRouter();
+	const { setFocusMode } = useSidebar();
 	const [sim, setSim] = useState<MockExamSimulation>(initialSimulation);
-	const [mode, setMode] = useState<"digital" | "goodnotes">("digital");
+	const [mode, setMode] = useState<"digital" | "goodnotes">(
+		initialSimulation.goodNotesUpload ? "goodnotes" : "digital",
+	);
 	const [activeTaskIndex, setActiveTaskIndex] = useState(0);
-	const [answerTab, setAnswerTab] = useState<"write" | "preview">("write");
+	const [inputTab, setInputTab] = useState<AnswerInputTab>("type");
+	const [answerPreview, setAnswerPreview] = useState(false);
 	const [elapsedSeconds, setElapsedSeconds] = useState(initialSimulation.elapsedSeconds || 0);
 	const [timerHidden, setTimerHidden] = useState(false);
+	const [defaultPaperStyle, setDefaultPaperStyle] = useState<DefaultPaperStyle>("squared");
+	const [goodNotesPrepStarted, setGoodNotesPrepStarted] = useState(
+		Boolean(initialSimulation.goodNotesUpload) || (initialSimulation.elapsedSeconds || 0) > 0,
+	);
 	const [timerRunning, setTimerRunning] = useState(
 		initialSimulation.status === "in_progress" &&
 			initialSimulation.durationMinutes !== null &&
@@ -69,13 +104,15 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
 	const [submitting, setSubmitting] = useState(false);
 	const [confirmSubmit, setConfirmSubmit] = useState(false);
+	const [confirmExit, setConfirmExit] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [sketchOpen, setSketchOpen] = useState(false);
 	const [sketchTool, setSketchTool] = useState<"pen" | "eraser">("pen");
 	const [pencilOnly, setPencilOnly] = useState(false);
 	const [strokeCount, setStrokeCount] = useState(0);
 	const [savingSketch, setSavingSketch] = useState(false);
+	const [dragUploadActive, setDragUploadActive] = useState(false);
 
+	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const drawingRef = useRef(false);
@@ -95,13 +132,46 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const durationSeconds = sim.durationMinutes !== null ? sim.durationMinutes * 60 : null;
 	const remainingSeconds = durationSeconds !== null ? Math.max(0, durationSeconds - elapsedSeconds) : null;
 	const timeIsUp = !isGraded && durationSeconds !== null && remainingSeconds === 0;
+	const timerPausedForGoodNotesPrep =
+		!isGraded && mode === "goodnotes" && durationSeconds !== null && !goodNotesPrepStarted && !sim.goodNotesUpload;
 
-	// Reset preview tab when switching tasks
+	// True Focus Mode: hide the global app sidebar while taking a practice exam
 	useEffect(() => {
-		setAnswerTab("write");
+		setFocusMode(!isGraded);
+		return () => setFocusMode(false);
+	}, [isGraded, setFocusMode]);
+
+	// Honor user's Study & Reviews defaults (paper style + default timer visibility)
+	useEffect(() => {
+		let alive = true;
+		fetch("/api/settings")
+			.then((r) => (r.ok ? (r.json() as Promise<{ settings?: UserSettings | null }>) : null))
+			.then((body) => {
+				if (!alive || !body?.settings?.learner) return;
+				const learner = body.settings.learner;
+				if (learner.defaultPaperStyle) setDefaultPaperStyle(learner.defaultPaperStyle);
+				const vis: DefaultExamTimerVisibility | undefined = learner.defaultExamTimerVisibility;
+				if (vis === "hidden") setTimerHidden(true);
+			})
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, []);
+
+	// Pause timer automatically while preparing GoodNotes sheet if exam hasn't started yet
+	useEffect(() => {
+		if (timerPausedForGoodNotesPrep && timerRunning) {
+			setTimerRunning(false);
+		}
+	}, [timerPausedForGoodNotesPrep, timerRunning]);
+
+	// Reset preview state when switching tasks
+	useEffect(() => {
+		setAnswerPreview(false);
 	}, [activeTaskIndex]);
 
-	// Optional countdown / elapsed timer — stops cleanly at 0 without discarding user work
+	// Countdown / elapsed timer — stops cleanly at 0 without discarding user work
 	useEffect(() => {
 		if (!timerRunning || isGraded) return;
 		const id = setInterval(() => {
@@ -219,6 +289,26 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		mutateTaskAnswer(taskId, (prev) => ({ ...prev, ...patch }));
 	}
 
+	function insertMathSnippet(snippet: string) {
+		if (!activeTask) return;
+		const el = textareaRef.current;
+		const curText = sim.answers[activeTask.id]?.text ?? "";
+		if (el && !answerPreview) {
+			const start = el.selectionStart ?? curText.length;
+			const end = el.selectionEnd ?? curText.length;
+			const next = `${curText.slice(0, start)}${snippet}${curText.slice(end)}`;
+			updateTaskAnswer(activeTask.id, { text: next });
+			requestAnimationFrame(() => {
+				el.focus();
+				const cursor = start + snippet.length;
+				el.setSelectionRange(cursor, cursor);
+			});
+		} else {
+			updateTaskAnswer(activeTask.id, { text: curText ? `${curText} ${snippet}` : snippet });
+			setAnswerPreview(false);
+		}
+	}
+
 	async function attachFilesToTask(taskId: string, files: FileList | null) {
 		if (!files || files.length === 0) return;
 		setError(null);
@@ -228,7 +318,6 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				const uploaded = await uploadAttachmentFile(f);
 				ids.push(uploaded.id);
 			}
-			// Functional updater merges against latest state so typing during upload is NEVER lost
 			mutateTaskAnswer(taskId, (prev) => ({
 				...prev,
 				attachmentIds: [...prev.attachmentIds, ...ids],
@@ -247,7 +336,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}));
 	}
 
-	// HiDPI Quick Sketchpad with stroke history, Pen/Eraser, Undo, and Apple Pencil palm rejection
+	// HiDPI Sketchpad with stroke history, Pen/Eraser, Undo, and Apple Pencil palm rejection
 	const redrawCanvas = useCallback(() => {
 		const canvas = canvasRef.current;
 		if (!canvas) return;
@@ -290,7 +379,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	}
 
 	useEffect(() => {
-		if (!sketchOpen) return;
+		if (inputTab !== "draw") return;
 		const canvas = canvasRef.current;
 		if (!canvas) return;
 		const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -301,7 +390,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		strokesRef.current = [];
 		setStrokeCount(0);
 		redrawCanvas();
-	}, [sketchOpen, redrawCanvas]);
+	}, [inputTab, activeTaskIndex, redrawCanvas]);
 
 	function pointerPos(e: React.PointerEvent<HTMLCanvasElement>) {
 		const rect = e.currentTarget.getBoundingClientRect();
@@ -326,12 +415,17 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				...prev,
 				attachmentIds: [...prev.attachmentIds, uploaded.id],
 			}));
-			setSketchOpen(false);
+			clearCanvas();
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not attach sketch.");
 		} finally {
 			setSavingSketch(false);
 		}
+	}
+
+	async function handleExitExam() {
+		await flushAutosave();
+		router.push(sim.goalId ? `/exams/${sim.goalId}` : "/exams");
 	}
 
 	async function handleSubmitAndGrade() {
@@ -349,7 +443,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			if (!res.ok || !data.simulation) {
 				setError(
 					data.error ??
-						"Could not grade this exam yet. Your answers are still saved — check your Exam Grader model in Settings and try again.",
+						"Could not grade this exam yet. Your answers are still saved — check your AI Provider in Settings and try again.",
 				);
 				return;
 			}
@@ -360,37 +454,82 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}
 	}
 
+	const answeredTasks = sim.tasks.filter((t) => {
+		const a = sim.answers[t.id];
+		const hasDigital = Boolean(a?.text.trim()) || (a?.attachmentIds.length ?? 0) > 0;
+		const hasGoodNotes = Boolean(sim.goodNotesUpload?.pages.some((p) => p.taskIds.includes(t.id)));
+		return hasDigital || hasGoodNotes;
+	});
+	const unansweredTasks = sim.tasks.filter((t) => !answeredTasks.some((a) => a.id === t.id));
+	const flaggedTasks = sim.tasks.filter((t) => Boolean(sim.answers[t.id]?.flagged));
+	const activeAttachments = activeTask ? (sim.answers[activeTask.id]?.attachmentIds ?? []) : [];
+	const submitButtonLabel = submitting
+		? "Grading…"
+		: mode === "goodnotes" && sim.goodNotesUpload
+			? "Submit PDF"
+			: "Submit Exam";
+
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground">
+		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<Link
-					href={sim.goalId ? `/exams/${sim.goalId}` : "/exams"}
+				<button
+					type="button"
+					onClick={() => {
+						if (isGraded) {
+							router.push(sim.goalId ? `/exams/${sim.goalId}` : "/exams");
+						} else {
+							setConfirmExit(true);
+						}
+					}}
 					aria-label="Back to Exams"
-					className="flex size-10 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+					className="flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
 				>
 					<ArrowLeftIcon className="size-4" />
-				</Link>
-				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">{sim.title}</h1>
+				</button>
+				<h1 className="font-title text-xl sm:text-2xl tracking-tight truncate">{sim.title}</h1>
 				<div className="flex-1" aria-hidden="true" />
 				{!isGraded && (
-					<div className="flex items-center gap-2">
+					<div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
 						<span
 							data-testid="exam-hints-locked"
+							title="AI tutoring hints are disabled until you submit this practice exam"
 							className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-muted-foreground"
 						>
 							<LockIcon className="size-3 shrink-0" />
-							<span className="max-sm:hidden">AI Hints Locked</span>
+							<span className="md:hidden">No Hints</span>
+							<span className="hidden md:inline">AI Hints Locked</span>
 						</span>
+
+						<span
+							className="inline-flex items-center gap-1.5 text-xs text-muted-foreground max-sm:hidden"
+							data-testid="exam-save-state"
+						>
+							<span
+								className={cn(
+									"size-2 rounded-full",
+									saveState === "saved"
+										? "bg-[#22c55e]"
+										: saveState === "saving"
+											? "bg-[#38bdf8] animate-pulse"
+											: "bg-[#f59e0b]",
+								)}
+							/>
+							<span>{saveState === "saving" ? "Saving…" : saveState === "unsaved" ? "Unsaved" : "Saved"}</span>
+						</span>
+
 						{remainingSeconds !== null && (
 							<div className="inline-flex items-center rounded-full border border-border bg-card overflow-hidden">
 								{!timerHidden && (
 									<button
 										type="button"
 										onClick={() => {
-											if (remainingSeconds > 0) setTimerRunning((v) => !v);
+											if (remainingSeconds > 0) {
+												setGoodNotesPrepStarted(true);
+												setTimerRunning((v) => !v);
+											}
 										}}
-										title={timerRunning ? "Pause timer" : "Resume timer"}
-										className="inline-flex min-h-9 items-center gap-1.5 px-3 py-1 font-mono text-xs tabular-nums text-foreground hover:bg-accent/60"
+										title={timerRunning ? "Pause timer" : "Start or resume timer"}
+										className="inline-flex min-h-9 items-center gap-1.5 px-2.5 sm:px-3 py-1 font-mono text-xs tabular-nums text-foreground hover:bg-accent/60"
 									>
 										<ClockIcon className="size-3.5 text-muted-foreground" />
 										<span>{formatClock(remainingSeconds)}</span>
@@ -401,46 +540,71 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									onClick={() => setTimerHidden((v) => !v)}
 									aria-label={timerHidden ? "Show timer" : "Hide timer"}
 									title={timerHidden ? "Show timer" : "Hide timer"}
-									className="inline-flex min-h-9 items-center justify-center px-2 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+									className="inline-flex min-h-9 min-w-9 items-center justify-center px-2 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								>
 									{timerHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
 								</button>
 							</div>
 						)}
-						<span className="text-xs text-muted-foreground max-md:hidden" data-testid="exam-save-state">
-							{saveState === "saving" ? "Saving…" : saveState === "unsaved" ? "Unsaved" : "Saved"}
-						</span>
+
 						<Button
 							type="button"
 							size="sm"
 							disabled={submitting}
 							onClick={() => setConfirmSubmit(true)}
-							className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+							className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3"
 						>
 							<SendIcon className="size-3.5" />
-							<span>{submitting ? "Grading…" : "Submit"}</span>
+							<span>{submitButtonLabel}</span>
 						</Button>
 					</div>
 				)}
 			</TopBar>
 
-			<main className="flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
+			<main className="flex-1 overflow-y-auto px-6 py-5 max-sm:px-3.5">
 				<div className="mx-auto max-w-5xl space-y-5">
 					{error && (
-						<p role="alert" className="rounded-lg border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive">
+						<p
+							role="alert"
+							className="rounded-xl border border-[#f43f5e]/45 bg-[#f43f5e]/10 px-4 py-3 text-sm text-foreground"
+						>
 							{error}
 						</p>
+					)}
+
+					{/* Safe Exit Confirmation Banner */}
+					{confirmExit && !isGraded && (
+						<div
+							role="dialog"
+							aria-label="Leave practice exam"
+							className="rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3"
+						>
+							<div className="space-y-0.5">
+								<p className="text-sm font-semibold text-foreground">Pause &amp; leave this practice exam?</p>
+								<p className="text-xs text-muted-foreground">
+									Your answers and timer are saved automatically — you can resume anytime from Exams.
+								</p>
+							</div>
+							<div className="flex items-center gap-2">
+								<Button type="button" size="sm" variant="outline" onClick={() => void handleExitExam()}>
+									Save &amp; Leave
+								</Button>
+								<Button type="button" size="sm" onClick={() => setConfirmExit(false)}>
+									Stay in Exam
+								</Button>
+							</div>
+						</div>
 					)}
 
 					{timeIsUp && !confirmSubmit && (
 						<div
 							role="status"
-							className="rounded-xl border border-border bg-card px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+							className="rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
 						>
 							<div className="space-y-0.5">
-								<p className="text-sm font-medium text-foreground">Time is up</p>
+								<p className="text-sm font-semibold text-foreground">Time is up</p>
 								<p className="text-xs text-muted-foreground">
-									Your answers are safely saved. Submit now for grading, or finish reviewing first.
+									Your answers are safely saved. Submit now for grading, or finish checking first.
 								</p>
 							</div>
 							<Button type="button" size="sm" onClick={() => setConfirmSubmit(true)}>
@@ -449,22 +613,66 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						</div>
 					)}
 
+					{/* Pre-Submit Checklist Confirmation */}
 					{confirmSubmit && !isGraded && (
-						<div className="rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3">
-							<div className="space-y-0.5">
-								<p className="text-sm font-medium text-foreground">Submit Practice Exam for Grading?</p>
-								<p className="text-xs text-muted-foreground">
-									Your answers will be evaluated step-by-step against the hidden grading rubric.
-								</p>
+						<div className="rounded-xl border border-border bg-card p-5 space-y-4">
+							<div className="flex flex-wrap items-start justify-between gap-3">
+								<div className="space-y-1">
+									<p className="text-base font-semibold text-foreground">Ready to submit for grading?</p>
+									<p className="text-sm text-muted-foreground">
+										{answeredTasks.length} of {sim.tasks.length} tasks have answers
+										{unansweredTasks.length > 0 ? ` · ${unansweredTasks.length} unanswered` : " · All tasks answered"}
+										{flaggedTasks.length > 0 ? ` · ${flaggedTasks.length} flagged` : ""}
+									</p>
+								</div>
+								<div className="flex items-center gap-2">
+									<Button type="button" size="sm" onClick={() => void handleSubmitAndGrade()} className="min-h-10 lg:min-h-9">
+										Yes, Submit &amp; Grade
+									</Button>
+									<Button
+										type="button"
+										size="sm"
+										variant="outline"
+										onClick={() => setConfirmSubmit(false)}
+										className="min-h-10 lg:min-h-9"
+									>
+										Keep Working
+									</Button>
+								</div>
 							</div>
-							<div className="flex items-center gap-2">
-								<Button type="button" size="sm" onClick={() => void handleSubmitAndGrade()}>
-									Yes, Submit &amp; Grade
-								</Button>
-								<Button type="button" size="sm" variant="outline" onClick={() => setConfirmSubmit(false)}>
-									Keep Working
-								</Button>
-							</div>
+
+							{(unansweredTasks.length > 0 || flaggedTasks.length > 0) && (
+								<div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
+									<span className="text-muted-foreground">Jump to review:</span>
+									{sim.tasks.map((t, idx) => {
+										const isUnanswered = unansweredTasks.some((u) => u.id === t.id);
+										const isFlagged = Boolean(sim.answers[t.id]?.flagged);
+										if (!isUnanswered && !isFlagged) return null;
+										return (
+											<button
+												key={t.id}
+												type="button"
+												onClick={() => {
+													setMode("digital");
+													setActiveTaskIndex(idx);
+													setConfirmSubmit(false);
+												}}
+												className={cn(
+													"inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1 font-medium transition-colors hover:bg-accent",
+													isFlagged
+														? "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-foreground"
+														: "border-border bg-background text-muted-foreground hover:text-foreground",
+												)}
+											>
+												{isFlagged && <FlagIcon className="size-3 text-[#f59e0b]" />}
+												<span>
+													Task {t.number} ({isFlagged ? "Flagged" : "Unanswered"})
+												</span>
+											</button>
+										);
+									})}
+								</div>
+							)}
 						</div>
 					)}
 
@@ -479,7 +687,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 										type="button"
 										onClick={() => setMode("digital")}
 										className={cn(
-											"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-3.5 py-1 text-xs font-medium transition-colors",
 											mode === "digital" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 										)}
 									>
@@ -489,60 +697,107 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 										type="button"
 										onClick={() => setMode("goodnotes")}
 										className={cn(
-											"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3.5 py-1 text-xs font-medium transition-colors",
 											mode === "goodnotes" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 										)}
 									>
 										<FileTextIcon className="size-3.5" />
-										<span>GoodNotes PDF Workflow</span>
+										<span>GoodNotes PDF</span>
 									</button>
 								</div>
 
 								{sim.permittedAids.length > 0 && (
 									<p className="text-xs text-muted-foreground">
-										Allowed aids: {sim.permittedAids.join(", ")}
+										<span className="font-medium text-foreground/80">Allowed aids:</span>{" "}
+										{sim.permittedAids.join(", ")}
 									</p>
 								)}
 							</div>
 
 							{mode === "goodnotes" ? (
-								<GoodNotesPanel simulation={sim} onUpdated={(next) => setSim(next)} />
+								<GoodNotesPanel
+									simulation={sim}
+									onUpdated={(next) => setSim(next)}
+									defaultPaperStyle={defaultPaperStyle}
+									timerPausedForPrep={timerPausedForGoodNotesPrep}
+									onStartTimer={() => {
+										setGoodNotesPrepStarted(true);
+										if (durationSeconds !== null && (remainingSeconds ?? 0) > 0) {
+											setTimerRunning(true);
+										}
+									}}
+									onRequestSubmit={() => setConfirmSubmit(true)}
+									submitting={submitting}
+								/>
 							) : (
-								<div className="grid grid-cols-1 gap-5 lg:grid-cols-[15rem_1fr]">
-									{/* Task Navigator */}
-									<nav aria-label="Exam tasks" className="space-y-1.5">
-										<p className="text-xs uppercase tracking-wider text-muted-foreground px-1">
-											Tasks ({sim.tasks.length})
-										</p>
-										<div className="flex flex-row lg:flex-col gap-1.5 overflow-x-auto pb-1">
+								<div className="grid grid-cols-1 gap-5 lg:grid-cols-[16rem_1fr]">
+									{/* Responsive Task Navigator */}
+									<nav aria-label="Exam tasks" className="space-y-2">
+										<div className="flex items-center justify-between px-1">
+											<span className="text-xs font-medium text-muted-foreground">
+												Tasks ({answeredTasks.length}/{sim.tasks.length} answered)
+											</span>
+										</div>
+
+										{/* Compact Numbered Pills on <lg (iPad Portrait & Split View 540px — ZERO horizontal scrolling!) */}
+										<div className="flex flex-wrap gap-2 lg:hidden">
 											{sim.tasks.map((task, idx) => {
 												const ans = sim.answers[task.id];
-												const hasWork =
-													Boolean(ans?.text.trim()) || (ans?.attachmentIds.length ?? 0) > 0;
+												const hasWork = Boolean(ans?.text.trim()) || (ans?.attachmentIds.length ?? 0) > 0;
 												const flagged = Boolean(ans?.flagged);
+												const selected = idx === activeTaskIndex;
 												return (
 													<button
 														key={task.id}
 														type="button"
 														onClick={() => setActiveTaskIndex(idx)}
+														aria-current={selected ? "step" : undefined}
 														className={cn(
-															"flex min-h-11 shrink-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors",
-															idx === activeTaskIndex
+															"inline-flex min-h-11 items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors",
+															selected
 																? "border-foreground bg-accent text-foreground"
 																: "border-border/70 bg-card text-muted-foreground hover:text-foreground",
 														)}
 													>
-														<span className="truncate font-medium">
-															{task.number}. {task.title}
-														</span>
-														<span className="flex items-center gap-1 shrink-0">
-															{flagged && <FlagIcon className="size-3" style={{ color: "var(--lh-warning)" }} />}
-															{hasWork && (
-																<span
-																	className="size-2 rounded-full"
-																	style={{ backgroundColor: "var(--lh-success)" }}
-																/>
-															)}
+														<span>Task {task.number}</span>
+														{flagged && <FlagIcon className="size-3 text-[#f59e0b]" />}
+														{hasWork && <span className="size-2 rounded-full bg-[#22c55e]" />}
+													</button>
+												);
+											})}
+										</div>
+
+										{/* Desktop Sidebar Task List (2-line wrapped readable titles) */}
+										<div className="hidden lg:flex lg:flex-col gap-1.5">
+											{sim.tasks.map((task, idx) => {
+												const ans = sim.answers[task.id];
+												const hasWork = Boolean(ans?.text.trim()) || (ans?.attachmentIds.length ?? 0) > 0;
+												const flagged = Boolean(ans?.flagged);
+												const selected = idx === activeTaskIndex;
+												return (
+													<button
+														key={task.id}
+														type="button"
+														onClick={() => setActiveTaskIndex(idx)}
+														aria-current={selected ? "step" : undefined}
+														className={cn(
+															"flex items-start justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors",
+															selected
+																? "border-foreground bg-accent text-foreground"
+																: "border-border/70 bg-card text-muted-foreground hover:border-border hover:text-foreground",
+														)}
+													>
+														<div className="min-w-0 space-y-0.5">
+															<p className="text-xs font-medium leading-snug line-clamp-2">
+																{task.number}. {task.title}
+															</p>
+															<p className="font-mono text-[11px] text-muted-foreground">
+																{task.maxPoints} pts · ~{task.estimatedMinutes}m
+															</p>
+														</div>
+														<span className="mt-1 flex items-center gap-1 shrink-0">
+															{flagged && <FlagIcon className="size-3 text-[#f59e0b]" />}
+															{hasWork && <span className="size-2 rounded-full bg-[#22c55e]" />}
 														</span>
 													</button>
 												);
@@ -552,21 +807,23 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 									{/* Active Task Workspace */}
 									{activeTask && (
-										<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-											<div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
-												<div>
+										<section className="rounded-xl border border-border/70 bg-card p-5 max-sm:p-4 space-y-5">
+											<div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3.5">
+												<div className="space-y-0.5 min-w-0">
 													<p className="text-xs text-muted-foreground">
 														Task {activeTask.number} of {sim.tasks.length} · ~{activeTask.estimatedMinutes} min
 													</p>
-													<h2 className="text-lg font-medium text-foreground">{activeTask.title}</h2>
+													<h2 className="text-lg font-semibold text-foreground leading-snug">
+														{activeTask.title}
+													</h2>
 												</div>
-												<div className="flex items-center gap-2">
-													<span className="rounded-full border border-border px-2.5 py-0.5 text-xs font-medium">
+												<div className="flex items-center gap-2 shrink-0">
+													<span className="rounded-full border border-border bg-background px-2.5 py-1 font-mono text-xs font-medium">
 														{activeTask.maxPoints} pts
 													</span>
 													<Button
 														type="button"
-														size="xs"
+														size="sm"
 														variant="outline"
 														onClick={() =>
 															mutateTaskAnswer(activeTask.id, (prev) => ({
@@ -574,79 +831,332 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																flagged: !prev.flagged,
 															}))
 														}
-														className="gap-1"
+														className={cn(
+															"min-h-10 lg:min-h-8 gap-1.5 text-xs",
+															sim.answers[activeTask.id]?.flagged &&
+																"border-[#f59e0b]/60 bg-[#f59e0b]/12 text-[#f59e0b] hover:bg-[#f59e0b]/20",
+														)}
 													>
-														<FlagIcon className="size-3" />
+														<FlagIcon className="size-3.5" />
 														<span>{sim.answers[activeTask.id]?.flagged ? "Flagged" : "Flag"}</span>
 													</Button>
 												</div>
 											</div>
 
-											<div data-testid="exam-task-prompt">
+											{/* Clean book-like Prompt */}
+											<div
+												data-testid="exam-task-prompt"
+												className="text-[15.5px] leading-relaxed text-foreground"
+											>
 												<MarkdownMathView content={activeTask.prompt} />
 											</div>
 
-											<div className="space-y-2">
+											{/* 3 Top-Level Answer Input Tabs (Type | Draw | Photo/Scan) — immediately visible on Split View! */}
+											<div className="space-y-3">
 												<div className="flex flex-wrap items-center justify-between gap-2">
-													<label className="block text-xs text-muted-foreground" htmlFor="exam-answer-textarea">
-														Your Answer (Markdown &amp; LaTeX supported — autosaves automatically)
-													</label>
-													<div className="inline-flex rounded-md border border-border bg-background p-0.5">
+													<div
+														role="tablist"
+														aria-label="Answer method"
+														className="inline-flex rounded-lg border border-border bg-background p-0.5"
+													>
 														<button
 															type="button"
-															onClick={() => setAnswerTab("write")}
+															role="tab"
+															aria-selected={inputTab === "type"}
+															onClick={() => setInputTab("type")}
 															className={cn(
-																"rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
-																answerTab === "write"
+																"min-h-10 lg:min-h-8 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+																inputTab === "type"
 																	? "bg-accent text-foreground"
 																	: "text-muted-foreground hover:text-foreground",
 															)}
 														>
-															Write
+															<KeyboardIcon className="size-3.5" />
+															<span>Type</span>
 														</button>
 														<button
 															type="button"
-															data-testid="exam-answer-preview-tab"
-															onClick={() => setAnswerTab("preview")}
+															role="tab"
+															aria-selected={inputTab === "draw"}
+															onClick={() => setInputTab("draw")}
 															className={cn(
-																"rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
-																answerTab === "preview"
+																"min-h-10 lg:min-h-8 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+																inputTab === "draw"
 																	? "bg-accent text-foreground"
 																	: "text-muted-foreground hover:text-foreground",
 															)}
 														>
-															Preview
+															<PenToolIcon className="size-3.5" />
+															<span>Draw</span>
+														</button>
+														<button
+															type="button"
+															role="tab"
+															aria-selected={inputTab === "upload"}
+															onClick={() => setInputTab("upload")}
+															className={cn(
+																"min-h-10 lg:min-h-8 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+																inputTab === "upload"
+																	? "bg-accent text-foreground"
+																	: "text-muted-foreground hover:text-foreground",
+															)}
+														>
+															<CameraIcon className="size-3.5" />
+															<span>
+																Photo / Scan{activeAttachments.length > 0 ? ` (${activeAttachments.length})` : ""}
+															</span>
 														</button>
 													</div>
+
+													{inputTab === "type" && (
+														<div className="inline-flex rounded-md border border-border bg-background p-0.5">
+															<button
+																type="button"
+																onClick={() => setAnswerPreview(false)}
+																className={cn(
+																	"min-h-8 lg:min-h-7 rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
+																	!answerPreview
+																		? "bg-accent text-foreground"
+																		: "text-muted-foreground hover:text-foreground",
+																)}
+															>
+																Write
+															</button>
+															<button
+																type="button"
+																data-testid="exam-answer-preview-tab"
+																onClick={() => setAnswerPreview(true)}
+																className={cn(
+																	"min-h-8 lg:min-h-7 rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
+																	answerPreview
+																		? "bg-accent text-foreground"
+																		: "text-muted-foreground hover:text-foreground",
+																)}
+															>
+																Preview
+															</button>
+														</div>
+													)}
 												</div>
 
-												{answerTab === "write" ? (
-													<textarea
-														id="exam-answer-textarea"
-														data-testid="exam-answer-textarea"
-														rows={9}
-														value={sim.answers[activeTask.id]?.text ?? ""}
-														onChange={(e) => updateTaskAnswer(activeTask.id, { text: e.target.value })}
-														placeholder="Write out your solution steps clearly… (Use $...$ or $$...$$ for math)"
-														className="w-full rounded-lg border border-border bg-background p-3 text-sm text-foreground font-prose"
-													/>
-												) : (
-													<div
-														data-testid="exam-answer-preview"
-														className="min-h-[13.5rem] rounded-lg border border-border bg-background p-3.5"
-													>
-														{(sim.answers[activeTask.id]?.text ?? "").trim() ? (
-															<MarkdownMathView content={sim.answers[activeTask.id]!.text} />
+												{/* Tab 1: Type + 1-Tap Math Helper */}
+												{inputTab === "type" && (
+													<div className="space-y-2">
+														{!answerPreview && (
+															<div
+																aria-label="Quick math symbols"
+																className="flex flex-wrap items-center gap-1 rounded-lg border border-border/60 bg-background/60 px-2 py-1.5"
+															>
+																<span className="px-1.5 text-[11px] text-muted-foreground">Insert math:</span>
+																{MATH_SNIPPETS.map((s) => (
+																	<button
+																		key={s.label}
+																		type="button"
+																		title={`Insert ${s.title}`}
+																		onClick={() => insertMathSnippet(s.insert)}
+																		className="min-h-8 min-w-8 rounded border border-border/60 bg-card px-2 py-0.5 font-mono text-xs text-foreground hover:bg-accent"
+																	>
+																		{s.label}
+																	</button>
+																))}
+															</div>
+														)}
+
+														{!answerPreview ? (
+															<textarea
+																ref={textareaRef}
+																id="exam-answer-textarea"
+																data-testid="exam-answer-textarea"
+																rows={8}
+																value={sim.answers[activeTask.id]?.text ?? ""}
+																onChange={(e) => updateTaskAnswer(activeTask.id, { text: e.target.value })}
+																placeholder="Write out your solution steps clearly… Tap any math button above or type $...$ for equations."
+																className="w-full rounded-xl border border-border bg-background p-3.5 text-[15px] leading-relaxed text-foreground font-sans placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring"
+															/>
 														) : (
-															<p className="text-xs text-muted-foreground italic">
-																Nothing written yet. Switch back to Write to enter your solution.
-															</p>
+															<div
+																data-testid="exam-answer-preview"
+																className="min-h-[12.5rem] rounded-xl border border-border bg-background p-4 text-[15px] leading-relaxed"
+															>
+																{(sim.answers[activeTask.id]?.text ?? "").trim() ? (
+																	<MarkdownMathView content={sim.answers[activeTask.id]!.text} />
+																) : (
+																	<p className="text-sm text-muted-foreground italic">
+																		Nothing written yet. Switch back to Write to enter your solution.
+																	</p>
+																)}
+															</div>
 														)}
 													</div>
 												)}
-											</div>
 
-											<div className="flex flex-wrap items-center gap-2">
+												{/* Tab 2: Apple Pencil / Quick Sketchpad */}
+												{inputTab === "draw" && (
+													<div className="space-y-3 rounded-xl border border-border bg-background p-3.5">
+														<div className="flex flex-wrap items-center justify-between gap-2">
+															<p className="text-xs text-muted-foreground">
+																Sketch equations or diagrams with Apple Pencil, finger, or mouse:
+															</p>
+															<div className="flex flex-wrap items-center gap-1.5">
+																<button
+																	type="button"
+																	onClick={() => setSketchTool("pen")}
+																	className={cn(
+																		"inline-flex min-h-9 lg:min-h-7 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",
+																		sketchTool === "pen"
+																			? "border-foreground bg-accent text-foreground"
+																			: "border-border text-muted-foreground",
+																	)}
+																>
+																	<PenToolIcon className="size-3" />
+																	<span>Pen</span>
+																</button>
+																<button
+																	type="button"
+																	onClick={() => setSketchTool("eraser")}
+																	className={cn(
+																		"inline-flex min-h-9 lg:min-h-7 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",
+																		sketchTool === "eraser"
+																			? "border-foreground bg-accent text-foreground"
+																			: "border-border text-muted-foreground",
+																	)}
+																>
+																	<EraserIcon className="size-3" />
+																	<span>Eraser</span>
+																</button>
+																<label className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground cursor-pointer">
+																	<input
+																		type="checkbox"
+																		checked={pencilOnly}
+																		onChange={(e) => setPencilOnly(e.target.checked)}
+																		className="size-3.5 accent-foreground"
+																	/>
+																	<span>Palm rejection</span>
+																</label>
+															</div>
+														</div>
+
+														<canvas
+															ref={canvasRef}
+															onPointerDown={(e) => {
+																if (e.pointerType === "pen" && !pencilOnly) {
+																	setPencilOnly(true);
+																}
+																if (pencilOnly && e.pointerType === "touch") return;
+																e.currentTarget.setPointerCapture(e.pointerId);
+																drawingRef.current = true;
+																const pt = pointerPos(e);
+																const stroke: SketchStroke = { tool: sketchTool, points: [pt] };
+																activeStrokeRef.current = stroke;
+																strokesRef.current.push(stroke);
+																setStrokeCount(strokesRef.current.length);
+																redrawCanvas();
+															}}
+															onPointerMove={(e) => {
+																if (!drawingRef.current || !activeStrokeRef.current) return;
+																if (pencilOnly && e.pointerType === "touch") return;
+																const pt = pointerPos(e);
+																activeStrokeRef.current.points.push(pt);
+																const ctx = canvasRef.current?.getContext("2d");
+																if (!ctx) return;
+																const pts = activeStrokeRef.current.points;
+																const prev = pts[pts.length - 2] ?? pt;
+																ctx.strokeStyle = activeStrokeRef.current.tool === "eraser" ? "#ffffff" : "#111827";
+																ctx.lineWidth = activeStrokeRef.current.tool === "eraser" ? 18 : 3;
+																ctx.lineCap = "round";
+																ctx.lineJoin = "round";
+																ctx.beginPath();
+																ctx.moveTo(prev.x, prev.y);
+																ctx.lineTo(pt.x, pt.y);
+																ctx.stroke();
+															}}
+															onPointerUp={() => {
+																drawingRef.current = false;
+																activeStrokeRef.current = null;
+															}}
+															onPointerCancel={() => {
+																drawingRef.current = false;
+																activeStrokeRef.current = null;
+															}}
+															className="w-full h-52 touch-none rounded-lg border border-border bg-white cursor-crosshair"
+														/>
+
+														<div className="flex flex-wrap items-center gap-2">
+															<Button
+																type="button"
+																size="sm"
+																disabled={savingSketch || strokeCount === 0}
+																onClick={() => void saveSketchToTask()}
+																className="min-h-10 lg:min-h-8 gap-1.5"
+															>
+																<CheckIcon className="size-3.5" />
+																<span>{savingSketch ? "Attaching…" : "Attach Sketch to Answer"}</span>
+															</Button>
+															<Button
+																type="button"
+																size="sm"
+																variant="outline"
+																disabled={strokeCount === 0}
+																onClick={undoStroke}
+																className="min-h-10 lg:min-h-8 gap-1"
+															>
+																<Undo2Icon className="size-3.5" />
+																<span>Undo</span>
+															</Button>
+															<Button
+																type="button"
+																size="sm"
+																variant="outline"
+																onClick={clearCanvas}
+																className="min-h-10 lg:min-h-8"
+															>
+																Clear
+															</Button>
+														</div>
+													</div>
+												)}
+
+												{/* Tab 3: Photo / Scan Upload */}
+												{inputTab === "upload" && (
+													<div
+														role="button"
+														tabIndex={0}
+														onClick={() => fileInputRef.current?.click()}
+														onKeyDown={(e) => {
+															if (e.key === "Enter" || e.key === " ") {
+																e.preventDefault();
+																fileInputRef.current?.click();
+															}
+														}}
+														onDragOver={(e) => {
+															e.preventDefault();
+															setDragUploadActive(true);
+														}}
+														onDragLeave={() => setDragUploadActive(false)}
+														onDrop={(e) => {
+															e.preventDefault();
+															setDragUploadActive(false);
+															void attachFilesToTask(activeTask.id, e.dataTransfer.files);
+														}}
+														className={cn(
+															"flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors cursor-pointer",
+															dragUploadActive
+																? "border-foreground bg-accent/60"
+																: "border-border bg-background/50 hover:border-muted-foreground/70",
+														)}
+													>
+														<div className="flex size-10 items-center justify-center rounded-full border border-border bg-card">
+															<ImagePlusIcon className="size-5 text-foreground" />
+														</div>
+														<p className="text-sm font-medium text-foreground">
+															Add photos or scans of your written work
+														</p>
+														<p className="text-xs text-muted-foreground">
+															Drop images or PDFs here, or tap to upload from Camera / Files
+														</p>
+													</div>
+												)}
+
 												<input
 													ref={fileInputRef}
 													type="file"
@@ -655,188 +1165,59 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													onChange={(e) => void attachFilesToTask(activeTask.id, e.target.files)}
 													className="hidden"
 												/>
-												<Button
-													type="button"
-													size="xs"
-													variant="outline"
-													onClick={() => fileInputRef.current?.click()}
-													className="gap-1.5"
-												>
-													<ImagePlusIcon className="size-3.5" />
-													<span>Attach Photo / Scan</span>
-												</Button>
-												<Button
-													type="button"
-													size="xs"
-													variant="outline"
-													onClick={() => setSketchOpen((v) => !v)}
-													className="gap-1.5"
-												>
-													<PenToolIcon className="size-3.5" />
-													<span>{sketchOpen ? "Close Sketchpad" : "Quick Sketchpad"}</span>
-												</Button>
+
+												{/* Attached Work Thumbnails (visible across all input tabs) */}
+												{activeAttachments.length > 0 && (
+													<div className="space-y-1.5 pt-1">
+														<p className="text-xs text-muted-foreground">
+															Attached to Task {activeTask.number}:
+														</p>
+														<div className="flex flex-wrap gap-2">
+															{activeAttachments.map((aid, idx) => (
+																<div
+																	key={aid}
+																	className="relative flex items-center gap-2 rounded-lg border border-border bg-background p-1.5 pr-8"
+																>
+																	{/* eslint-disable-next-line @next/next/no-img-element */}
+																	<img
+																		src={`/api/attachments/${encodeURIComponent(aid)}`}
+																		alt={`Attachment ${idx + 1}`}
+																		onError={(e) => {
+																			e.currentTarget.style.display = "none";
+																		}}
+																		className="size-10 rounded object-cover border border-border/50 bg-card"
+																	/>
+																	<a
+																		href={`/api/attachments/${encodeURIComponent(aid)}`}
+																		target="_blank"
+																		rel="noopener noreferrer"
+																		className="text-xs font-medium text-foreground hover:underline"
+																	>
+																		Attachment {idx + 1}
+																	</a>
+																	<button
+																		type="button"
+																		aria-label={`Remove attachment ${idx + 1}`}
+																		onClick={() => removeAttachmentFromTask(activeTask.id, aid)}
+																		className="absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+																	>
+																		<XIcon className="size-3.5" />
+																	</button>
+																</div>
+															))}
+														</div>
+													</div>
+												)}
 											</div>
 
-											{(sim.answers[activeTask.id]?.attachmentIds.length ?? 0) > 0 && (
-												<div className="flex flex-wrap gap-2 pt-1">
-													{sim.answers[activeTask.id]!.attachmentIds.map((aid, idx) => (
-														<div
-															key={aid}
-															className="relative flex items-center gap-2 rounded-lg border border-border bg-background p-1.5 pr-7"
-														>
-															{/* eslint-disable-next-line @next/next/no-img-element */}
-															<img
-																src={`/api/attachments/${encodeURIComponent(aid)}`}
-																alt={`Attachment ${idx + 1}`}
-																onError={(e) => {
-																	e.currentTarget.style.display = "none";
-																}}
-																className="size-10 rounded object-cover border border-border/50 bg-card"
-															/>
-															<a
-																href={`/api/attachments/${encodeURIComponent(aid)}`}
-																target="_blank"
-																rel="noopener noreferrer"
-																className="text-xs text-foreground hover:underline"
-															>
-																Attachment {idx + 1}
-															</a>
-															<button
-																type="button"
-																aria-label={`Remove attachment ${idx + 1}`}
-																onClick={() => removeAttachmentFromTask(activeTask.id, aid)}
-																className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-															>
-																<XIcon className="size-3" />
-															</button>
-														</div>
-													))}
-												</div>
-											)}
-
-											{sketchOpen && (
-												<div className="space-y-2.5 rounded-lg border border-border bg-background p-3">
-													<div className="flex flex-wrap items-center justify-between gap-2">
-														<p className="text-xs text-muted-foreground">
-															Draw a diagram or formula below (Apple Pencil, touch, or mouse):
-														</p>
-														<div className="flex flex-wrap items-center gap-1.5">
-															<button
-																type="button"
-																onClick={() => setSketchTool("pen")}
-																className={cn(
-																	"inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs",
-																	sketchTool === "pen"
-																		? "border-foreground bg-accent text-foreground"
-																		: "border-border text-muted-foreground",
-																)}
-															>
-																<PenToolIcon className="size-3" />
-																<span>Pen</span>
-															</button>
-															<button
-																type="button"
-																onClick={() => setSketchTool("eraser")}
-																className={cn(
-																	"inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs",
-																	sketchTool === "eraser"
-																		? "border-foreground bg-accent text-foreground"
-																		: "border-border text-muted-foreground",
-																)}
-															>
-																<EraserIcon className="size-3" />
-																<span>Eraser</span>
-															</button>
-															<label className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground cursor-pointer">
-																<input
-																	type="checkbox"
-																	checked={pencilOnly}
-																	onChange={(e) => setPencilOnly(e.target.checked)}
-																	className="size-3.5 accent-foreground"
-																/>
-																<span>Pencil only</span>
-															</label>
-														</div>
-													</div>
-													<canvas
-														ref={canvasRef}
-														onPointerDown={(e) => {
-															if (e.pointerType === "pen" && !pencilOnly) {
-																// Automatically protect against resting palms once an Apple Pencil touches down
-																setPencilOnly(true);
-															}
-															if (pencilOnly && e.pointerType === "touch") return;
-															e.currentTarget.setPointerCapture(e.pointerId);
-															drawingRef.current = true;
-															const pt = pointerPos(e);
-															const stroke: SketchStroke = { tool: sketchTool, points: [pt] };
-															activeStrokeRef.current = stroke;
-															strokesRef.current.push(stroke);
-															setStrokeCount(strokesRef.current.length);
-															redrawCanvas();
-														}}
-														onPointerMove={(e) => {
-															if (!drawingRef.current || !activeStrokeRef.current) return;
-															if (pencilOnly && e.pointerType === "touch") return;
-															const pt = pointerPos(e);
-															activeStrokeRef.current.points.push(pt);
-															const ctx = canvasRef.current?.getContext("2d");
-															if (!ctx) return;
-															const pts = activeStrokeRef.current.points;
-															const prev = pts[pts.length - 2] ?? pt;
-															ctx.strokeStyle = activeStrokeRef.current.tool === "eraser" ? "#ffffff" : "#111827";
-															ctx.lineWidth = activeStrokeRef.current.tool === "eraser" ? 18 : 3;
-															ctx.lineCap = "round";
-															ctx.lineJoin = "round";
-															ctx.beginPath();
-															ctx.moveTo(prev.x, prev.y);
-															ctx.lineTo(pt.x, pt.y);
-															ctx.stroke();
-														}}
-														onPointerUp={() => {
-															drawingRef.current = false;
-															activeStrokeRef.current = null;
-														}}
-														onPointerCancel={() => {
-															drawingRef.current = false;
-															activeStrokeRef.current = null;
-														}}
-														className="w-full h-48 touch-none rounded border border-border bg-white cursor-crosshair"
-													/>
-													<div className="flex flex-wrap gap-2">
-														<Button
-															type="button"
-															size="xs"
-															disabled={savingSketch || strokeCount === 0}
-															onClick={() => void saveSketchToTask()}
-														>
-															{savingSketch ? "Attaching…" : "Attach Sketch"}
-														</Button>
-														<Button
-															type="button"
-															size="xs"
-															variant="outline"
-															disabled={strokeCount === 0}
-															onClick={undoStroke}
-															className="gap-1"
-														>
-															<Undo2Icon className="size-3" />
-															<span>Undo</span>
-														</Button>
-														<Button type="button" size="xs" variant="outline" onClick={clearCanvas}>
-															Clear
-														</Button>
-													</div>
-												</div>
-											)}
-
-											<div className="flex items-center justify-between border-t border-border/60 pt-3">
+											<div className="flex items-center justify-between border-t border-border/60 pt-3.5">
 												<Button
 													type="button"
 													size="sm"
 													variant="outline"
 													disabled={activeTaskIndex === 0}
 													onClick={() => setActiveTaskIndex((i) => Math.max(0, i - 1))}
+													className="min-h-10 lg:min-h-9"
 												>
 													Previous Task
 												</Button>
@@ -845,11 +1226,17 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														type="button"
 														size="sm"
 														onClick={() => setActiveTaskIndex((i) => Math.min(sim.tasks.length - 1, i + 1))}
+														className="min-h-10 lg:min-h-9"
 													>
 														Next Task
 													</Button>
 												) : (
-													<Button type="button" size="sm" onClick={() => setConfirmSubmit(true)}>
+													<Button
+														type="button"
+														size="sm"
+														onClick={() => setConfirmSubmit(true)}
+														className="min-h-10 lg:min-h-9"
+													>
 														Review &amp; Submit Exam
 													</Button>
 												)}

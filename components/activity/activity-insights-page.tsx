@@ -1,28 +1,37 @@
 "use client";
 
 /**
- * M2 Activity Heatmap & Two-Track Activity Insights (/activity).
+ * M2 Student-Friendly Activity & Progress Over Time (/activity).
  *
- * Strictly separates:
- * - Track A: Study Time & Rhythm (effort, focused minutes, weekly/weekday/time-of-day patterns)
- * - Track B: Verified Mastery Progress (Confident & Getting There topics over time)
- * Zero Duolingo streak pressure!
+ * - Calm TopBar (Export & Recalculate moved cleanly into a `...` overflow menu)
+ * - Plain-English Weekly Summary Banner + direct action bridge at the top
+ * - Study Calendar with accurate range label, proportional heatmap cells,
+ *   clear exam-vs-session day breakdown, and clickable jump links
+ * - Two clear trend charts ("Study Time & Rhythm" vs. "Topics Mastered Without Help")
+ *   with explicit Y-axis labels, visible legends, and interactive value tooltips
  */
 
 import { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { CalendarDaysIcon, DownloadIcon, RefreshCwIcon } from "lucide-react";
+import {
+	ArrowRightIcon,
+	CalendarDaysIcon,
+	DownloadIcon,
+	MoreHorizontalIcon,
+	RefreshCwIcon,
+} from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { ActivityHeatmapGrid } from "@/components/activity/heatmap-grid";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { formatDateKey, MASTERY_VISUALS } from "@/components/ui/study-format";
 import type { ActivityDayBucket, ActivityInsightsPayload } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 const RANGE_OPTIONS = [
-	{ days: 84, label: "12 weeks" },
-	{ days: 182, label: "26 weeks" },
-	{ days: 365, label: "1 year" },
+	{ days: 84, label: "12 weeks", caption: "Last 12 weeks" },
+	{ days: 182, label: "26 weeks", caption: "Last 26 weeks" },
+	{ days: 365, label: "1 year", caption: "Last 12 months" },
 ] as const;
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
@@ -43,6 +52,8 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		const active = [...initialInsights.heatmapDays].reverse().find((d) => d.focusedMinutes > 0);
 		return active ?? initialInsights.heatmapDays.at(-1) ?? null;
 	});
+	const [selectedWeekStart, setSelectedWeekStart] = useState<string | null>(null);
+	const [menuOpen, setMenuOpen] = useState(false);
 	const [rebuilding, setRebuilding] = useState(false);
 
 	const fetchInsights = useCallback(async (days: number, subject: string) => {
@@ -67,6 +78,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 
 	async function rebuildIndex() {
 		setRebuilding(true);
+		setMenuOpen(false);
 		try {
 			await fetch("/api/activity/insights", { method: "POST" });
 			await fetchInsights(rangeDays, subjectFilter);
@@ -76,6 +88,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	}
 
 	function exportJson() {
+		setMenuOpen(false);
 		const blob = new Blob([JSON.stringify(insights, null, 2)], { type: "application/json" });
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement("a");
@@ -84,19 +97,11 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		document.body.appendChild(a);
 		a.click();
 		a.remove();
-		// Defer revokeObjectURL for WebKit / iPadOS Safari compatibility
 		setTimeout(() => URL.revokeObjectURL(url), 10_000);
 	}
 
 	const subjectColorMap = useMemo(() => {
-		const palette = [
-			"var(--lh-success)",
-			"color-mix(in srgb, var(--lh-success) 55%, var(--foreground))",
-			"var(--lh-warning)",
-			"color-mix(in srgb, var(--lh-warning) 55%, var(--foreground))",
-			"color-mix(in srgb, var(--lh-error) 65%, var(--foreground))",
-			"var(--muted-foreground)",
-		];
+		const palette = ["#22c55e", "#38bdf8", "#f59e0b", "#a78bfa", "#f43f5e", "#94a3b8"];
 		const map = new Map<string, string>();
 		insights.subjects.forEach((subj, i) => {
 			map.set(subj, palette[i % palette.length]!);
@@ -104,10 +109,27 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		return map;
 	}, [insights.subjects]);
 
+	// Last 7 days quick reflection banner
+	const last7DaysSummary = useMemo(() => {
+		const recent = insights.heatmapDays.slice(-7);
+		const minutes = recent.reduce((acc, d) => acc + d.focusedMinutes, 0);
+		const activeDays = recent.filter((d) => d.focusedMinutes > 0).length;
+		const solved = recent.reduce((acc, d) => acc + d.practiceSolved, 0);
+		return { minutes, activeDays, solved };
+	}, [insights.heatmapDays]);
+
+	const visibleWeeks = useMemo(() => insights.weeklyEffort.slice(-12), [insights.weeklyEffort]);
 	const maxWeeklyMinutes = useMemo(
-		() => Math.max(30, ...insights.weeklyEffort.map((w) => w.totalMinutes)),
-		[insights.weeklyEffort],
+		() => Math.max(30, ...visibleWeeks.map((w) => w.totalMinutes)),
+		[visibleWeeks],
 	);
+	const activeWeek = useMemo(() => {
+		if (selectedWeekStart) {
+			const found = visibleWeeks.find((w) => w.weekStart === selectedWeekStart);
+			if (found) return found;
+		}
+		return [...visibleWeeks].reverse().find((w) => w.totalMinutes > 0) ?? visibleWeeks.at(-1) ?? null;
+	}, [visibleWeeks, selectedWeekStart]);
 
 	const maxWeekdayMinutes = useMemo(
 		() => Math.max(10, ...insights.weekdayMinutes),
@@ -133,14 +155,18 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const masteryChart = useMemo(() => {
 		const pts = insights.masterySeries;
 		if (pts.length === 0) return null;
-		const maxVal = Math.max(2, ...pts.map((p) => p.consolidatedCount + p.provisionalCount));
+		const rawMax = Math.max(2, ...pts.map((p) => p.consolidatedCount + p.provisionalCount));
+		const maxVal = Math.ceil(rawMax / 2) * 2;
 		const width = 460;
-		const height = 150;
-		const padX = 16;
-		const padY = 14;
-		const xFor = (i: number) =>
-			pts.length === 1 ? width / 2 : padX + (i / (pts.length - 1)) * (width - padX * 2);
-		const yFor = (val: number) => height - padY - (val / maxVal) * (height - padY * 2);
+		const height = 172;
+		const padLeft = 34;
+		const padRight = 16;
+		const padTop = 16;
+		const padBottom = 26;
+		const plotW = width - padLeft - padRight;
+		const plotH = height - padTop - padBottom;
+		const xFor = (i: number) => (pts.length === 1 ? padLeft + plotW / 2 : padLeft + (i / (pts.length - 1)) * plotW);
+		const yFor = (val: number) => padTop + plotH - (val / maxVal) * plotH;
 
 		const consolidatedPath = pts
 			.map((p, i) => `${i === 0 ? "M" : "L"}${xFor(i).toFixed(1)},${yFor(p.consolidatedCount).toFixed(1)}`)
@@ -152,44 +178,100 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 			)
 			.join(" ");
 
-		return { width, height, consolidatedPath, combinedPath, maxVal, firstDate: pts[0]!.date, lastDate: pts.at(-1)!.date };
+		const yTicks = [0, Math.round(maxVal / 2), maxVal];
+		return {
+			width,
+			height,
+			padLeft,
+			padRight,
+			padTop,
+			padBottom,
+			consolidatedPath,
+			combinedPath,
+			yTicks,
+			yFor,
+			xFor,
+			pts,
+			firstDate: formatDateKey(pts[0]!.date),
+			lastDate: formatDateKey(pts.at(-1)!.date),
+		};
 	}, [insights.masterySeries]);
 
+	const activeRangeCaption = RANGE_OPTIONS.find((o) => o.days === rangeDays)?.caption ?? `Last ${rangeDays} days`;
+
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground">
+		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<h1 className="font-title text-3xl tracking-tight max-sm:text-xl truncate">Activity</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Activity</h1>
 				<div className="flex-1" aria-hidden="true" />
-				<div className="flex items-center gap-2">
-					<Button
+				<div className="relative">
+					<button
 						type="button"
-						variant="outline"
-						size="sm"
-						onClick={exportJson}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						aria-label="Activity data options"
+						aria-expanded={menuOpen}
+						onClick={() => setMenuOpen((v) => !v)}
+						className="flex size-10 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
-						<DownloadIcon className="size-3.5" />
-						<span className="max-sm:hidden">Export JSON</span>
-					</Button>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						disabled={rebuilding}
-						onClick={() => void rebuildIndex()}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-					>
-						<RefreshCwIcon className={cn("size-3.5", rebuilding && "animate-spin")} />
-						<span className="max-sm:hidden">Rebuild Index</span>
-					</Button>
+						<MoreHorizontalIcon className="size-4" />
+					</button>
+					{menuOpen && (
+						<div className="absolute right-0 top-12 z-30 w-52 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
+							<button
+								type="button"
+								onClick={exportJson}
+								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
+							>
+								<DownloadIcon className="size-3.5" />
+								<span>Download Activity (JSON)</span>
+							</button>
+							<button
+								type="button"
+								disabled={rebuilding}
+								onClick={() => void rebuildIndex()}
+								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+							>
+								<RefreshCwIcon className={cn("size-3.5", rebuilding && "animate-spin")} />
+								<span>{rebuilding ? "Refreshing…" : "Refresh activity totals"}</span>
+							</button>
+						</div>
+					)}
 				</div>
 			</TopBar>
 
-			<main className="flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
-				<div className="mx-auto max-w-5xl space-y-6">
+			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+				<div className="mx-auto max-w-5xl space-y-5">
+					{/* Actionable Weekly Summary Banner */}
+					<section className="rounded-2xl border border-border/60 bg-card/90 p-5 flex flex-wrap items-center justify-between gap-4">
+						<div className="space-y-1">
+							<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+								Your past 7 days
+							</p>
+							<p className="text-base sm:text-lg font-semibold text-foreground">
+								{last7DaysSummary.minutes > 0
+									? `${formatMinutes(last7DaysSummary.minutes)} studied across ${last7DaysSummary.activeDays} day${last7DaysSummary.activeDays === 1 ? "" : "s"}${
+											last7DaysSummary.solved > 0
+												? ` · ${last7DaysSummary.solved} problem${last7DaysSummary.solved === 1 ? "" : "s"} solved`
+												: ""
+										}`
+									: "No recorded study sessions in the last 7 days yet"}
+							</p>
+							<p className="text-xs text-muted-foreground">
+								{activeRangeCaption}: {formatMinutes(insights.summary.totalMinutes)} total ·{" "}
+								{insights.summary.activeDays} active day{insights.summary.activeDays === 1 ? "" : "s"} ·{" "}
+								{insights.summary.practiceSolved} problem{insights.summary.practiceSolved === 1 ? "" : "s"} solved
+							</p>
+						</div>
+						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 gap-1.5">
+							<Link href="/memory">
+								<span>Review Due Topics</span>
+								<ArrowRightIcon className="size-3.5" />
+							</Link>
+						</Button>
+					</section>
+
 					{/* Filter Row */}
 					<div className="flex flex-wrap items-center justify-between gap-3">
-						<div className="inline-flex rounded-lg border border-border/70 bg-card p-0.5">
+						<div className="inline-flex rounded-xl border border-border/70 bg-card p-1">
 							{RANGE_OPTIONS.map((opt) => (
 								<button
 									key={opt.days}
@@ -199,7 +281,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										void fetchInsights(opt.days, subjectFilter);
 									}}
 									className={cn(
-										"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+										"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3.5 py-1 text-xs font-medium transition-colors",
 										rangeDays === opt.days
 											? "bg-accent text-foreground"
 											: "text-muted-foreground hover:text-foreground",
@@ -218,7 +300,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									setSubjectFilter(e.target.value);
 									void fetchInsights(rangeDays, e.target.value);
 								}}
-								className="min-h-10 rounded-md border border-border bg-card px-3 py-1.5 text-xs text-foreground"
+								className="min-h-10 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground"
 							>
 								<option value="">All Subjects</option>
 								{insights.subjects.map((subj) => (
@@ -230,49 +312,18 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						)}
 					</div>
 
-					{/* Summary Row — Calm & Streak-Free */}
-					<div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Study Time</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">
-								{formatMinutes(insights.summary.totalMinutes)}
+					{/* Study Calendar + Adjacent Selected Day Detail */}
+					<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
+						<div>
+							<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
+							<p className="text-xs text-muted-foreground">
+								Focused study minutes per day. Tap any square to inspect that day&apos;s activity.
 							</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">
-								Active on {insights.summary.activeDays} day{insights.summary.activeDays === 1 ? "" : "s"}
-							</p>
-						</div>
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Sessions</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">{insights.summary.sessionsTouched}</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">
-								{insights.summary.practiceSolved} practice problems solved
-							</p>
-						</div>
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Confident Topics</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">{insights.summary.consolidatedNow}</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">Verified independently</p>
-						</div>
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Getting There</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">{insights.summary.provisionalNow}</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">In independent review</p>
-						</div>
-					</div>
-
-					{/* Classic 7-Row Study Calendar + Clickable Day Detail */}
-					<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<div>
-								<h2 className="text-base font-medium">Study Calendar</h2>
-								<p className="text-xs text-muted-foreground">
-									Focused study minutes per day. Select any square to inspect that day.
-								</p>
-							</div>
 						</div>
 
 						<ActivityHeatmapGrid
 							days={insights.heatmapDays}
+							rangeLabel={activeRangeCaption}
 							selectedDate={selectedDay?.date ?? null}
 							onSelectDate={(bucket) => setSelectedDay(bucket)}
 						/>
@@ -280,27 +331,62 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						{selectedDay && (
 							<div
 								data-testid="activity-day-detail"
-								className="rounded-lg border border-border/60 bg-background/70 px-4 py-3 text-xs space-y-1.5"
+								className="rounded-xl border border-border/60 bg-background/70 px-4 py-3 text-xs space-y-2"
 							>
 								<div className="flex flex-wrap items-center justify-between gap-2">
-									<span className="font-medium text-foreground">{selectedDay.date}</span>
+									<span className="text-sm font-semibold text-foreground">
+										{formatDateKey(selectedDay.date)}
+									</span>
 									<span className="text-muted-foreground">
-										{formatMinutes(selectedDay.focusedMinutes)} · {selectedDay.sessionIds.length} session
-										{selectedDay.sessionIds.length === 1 ? "" : "s"}
-										{selectedDay.practiceSolved > 0 ? ` · ${selectedDay.practiceSolved} solved` : ""}
-										{selectedDay.flashcardReviews > 0 ? ` · ${selectedDay.flashcardReviews} flashcards` : ""}
+										{formatMinutes(selectedDay.focusedMinutes)}
+										{selectedDay.sessionIds.length > 0
+											? ` · ${selectedDay.sessionIds.length} chat session${selectedDay.sessionIds.length === 1 ? "" : "s"}`
+											: ""}
+										{selectedDay.examSimMinutes > 0
+											? ` · ${formatMinutes(selectedDay.examSimMinutes)} practice exam`
+											: ""}
+										{selectedDay.practiceSolved > 0
+											? ` · ${selectedDay.practiceSolved} solved`
+											: ""}
+										{selectedDay.flashcardReviews > 0
+											? ` · ${selectedDay.flashcardReviews} flashcards`
+											: ""}
 									</span>
 								</div>
 								{Object.keys(selectedDay.bySubjectMinutes).length > 0 ? (
-									<div className="flex flex-wrap gap-2 pt-0.5">
-										{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
-											<span
-												key={subj}
-												className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"
-											>
-												{subj}: {formatMinutes(mins)}
-											</span>
-										))}
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<div className="flex flex-wrap gap-1.5">
+											{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
+												<span
+													key={subj}
+													className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-[11px] text-foreground"
+												>
+													<span
+														className="size-2 rounded-full"
+														style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
+													/>
+													{subj}: {formatMinutes(mins)}
+												</span>
+											))}
+										</div>
+										<div className="flex items-center gap-2">
+											{selectedDay.sessionIds[0] && (
+												<Link
+													href={`/chat/${selectedDay.sessionIds[0]}`}
+													className="font-medium text-foreground underline hover:opacity-80"
+												>
+													Open session →
+												</Link>
+											)}
+											{selectedDay.examSimMinutes > 0 && (
+												<Link
+													href="/exams"
+													className="font-medium text-foreground underline hover:opacity-80"
+												>
+													View practice exams →
+												</Link>
+											)}
+										</div>
 									</div>
 								) : (
 									<p className="text-muted-foreground">No recorded study activity on this day.</p>
@@ -309,71 +395,93 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						)}
 					</section>
 
-					{/* Two-Track Insights: Effort (Track A) vs Verified Mastery Progress (Track B) */}
+					{/* Two-Track Trend Charts: Study Time & Rhythm vs. Topics Mastered Without Help */}
 					<div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-						{/* Track A */}
-						<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
+						{/* Chart 1: Study Time & Rhythm */}
+						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
 							<div>
-								<p className="text-[11px] uppercase tracking-wider text-muted-foreground">Track A · Effort</p>
-								<h2 className="text-base font-medium">Study Time &amp; Rhythm</h2>
+								<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
 								<p className="text-xs text-muted-foreground">
-									Weekly focused minutes and when you study most comfortably.
+									Weekly minutes studied by subject and your most comfortable study times.
 								</p>
 							</div>
 
-							{insights.weeklyEffort.some((w) => w.totalMinutes > 0) ? (
-								<div className="space-y-2.5">
-									<div className="flex h-36 items-end gap-1.5 pt-2">
-										{insights.weeklyEffort.slice(-12).map((week) => {
-											const heightPct = Math.max(4, Math.round((week.totalMinutes / maxWeeklyMinutes) * 100));
-											const subjectSegments = Object.entries(week.bySubject)
-												.filter(([, mins]) => mins > 0)
-												.sort((a, b) => b[1] - a[1]);
-											const tooltip =
-												subjectSegments.length > 0
-													? `Week of ${week.weekStart}: ${formatMinutes(week.totalMinutes)} (${subjectSegments.map(([s, m]) => `${s} ${formatMinutes(m)}`).join(", ")})`
-													: `Week of ${week.weekStart}: ${formatMinutes(week.totalMinutes)}`;
-											return (
-												<div
-													key={week.weekStart}
-													title={tooltip}
-													className="flex flex-1 flex-col items-center gap-1 h-full justify-end"
-												>
-													<div
-														style={{ height: `${heightPct}%` }}
-														className="flex w-full max-w-8 flex-col-reverse overflow-hidden rounded-t-sm bg-border transition-all"
+							{visibleWeeks.some((w) => w.totalMinutes > 0) ? (
+								<div className="space-y-3">
+									{/* Stacked Bar Chart with Y-Axis Scale */}
+									<div className="flex gap-2 pt-1">
+										<div className="flex h-36 flex-col justify-between pb-5 text-right font-mono text-[10px] text-muted-foreground tabular-nums w-9 shrink-0">
+											<span>{formatMinutes(maxWeeklyMinutes)}</span>
+											<span>{formatMinutes(Math.round(maxWeeklyMinutes / 2))}</span>
+											<span>0m</span>
+										</div>
+										<div className="flex h-36 flex-1 items-end gap-1.5 border-b border-l border-border/60 px-2 pb-1">
+											{visibleWeeks.map((week) => {
+												const heightPct =
+													week.totalMinutes > 0
+														? Math.max(8, Math.round((week.totalMinutes / maxWeeklyMinutes) * 100))
+														: 0;
+												const subjectSegments = Object.entries(week.bySubject)
+													.filter(([, mins]) => mins > 0)
+													.sort((a, b) => b[1] - a[1]);
+												const isActive = activeWeek?.weekStart === week.weekStart;
+												return (
+													<button
+														key={week.weekStart}
+														type="button"
+														onClick={() => setSelectedWeekStart(week.weekStart)}
+														onMouseEnter={() => setSelectedWeekStart(week.weekStart)}
+														title={`Week of ${formatDateKey(week.weekStart)}: ${formatMinutes(week.totalMinutes)}`}
+														className="group flex flex-1 flex-col items-center gap-1 h-full justify-end"
 													>
-														{subjectSegments.length > 0 ? (
-															subjectSegments.map(([subj, mins]) => {
+														<div
+															style={{ height: `${heightPct}%` }}
+															className={cn(
+																"flex w-full max-w-8 flex-col-reverse overflow-hidden rounded-t-md bg-border/40 transition-all",
+																isActive && "ring-1 ring-foreground",
+															)}
+														>
+															{subjectSegments.map(([subj, mins]) => {
 																const segPct = week.totalMinutes > 0 ? (mins / week.totalMinutes) * 100 : 0;
 																return (
 																	<div
 																		key={subj}
 																		style={{
 																			height: `${segPct}%`,
-																			backgroundColor: subjectColorMap.get(subj) ?? "var(--lh-success)",
+																			backgroundColor: subjectColorMap.get(subj) ?? "#22c55e",
 																		}}
 																	/>
 																);
-															})
-														) : (
-															<div className="h-full w-full bg-border" />
-														)}
-													</div>
-													<span className="text-[10px] text-muted-foreground truncate max-w-full">
-														{week.weekStart.slice(5)}
-													</span>
-												</div>
-											);
-										})}
+															})}
+														</div>
+														<span className="font-mono text-[10px] text-muted-foreground truncate max-w-full">
+															{week.weekStart.slice(5)}
+														</span>
+													</button>
+												);
+											})}
+										</div>
 									</div>
-									{insights.subjects.length > 1 && !subjectFilter && (
-										<div className="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+
+									{/* Interactive Selected Week Readout + Subject Legend */}
+									{activeWeek && (
+										<p className="rounded-lg bg-background/60 px-3 py-1.5 text-xs text-muted-foreground">
+											<strong className="text-foreground">Week of {formatDateKey(activeWeek.weekStart)}:</strong>{" "}
+											{formatMinutes(activeWeek.totalMinutes)}
+											{Object.keys(activeWeek.bySubject).length > 0 &&
+												` (${Object.entries(activeWeek.bySubject)
+													.map(([s, m]) => `${s} ${formatMinutes(m)}`)
+													.join(", ")})`}
+										</p>
+									)}
+
+									{insights.subjects.length > 0 && !subjectFilter && (
+										<div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
 											{insights.subjects.slice(0, 6).map((subj) => (
-												<span key={subj} className="inline-flex items-center gap-1">
+												<span key={subj} className="inline-flex items-center gap-1.5">
 													<span
-														className="size-2 rounded-full"
-														style={{ backgroundColor: subjectColorMap.get(subj) ?? "var(--lh-success)" }}
+														className="size-2.5 rounded-full"
+														style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
 													/>
 													{subj}
 												</span>
@@ -382,31 +490,28 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									)}
 								</div>
 							) : (
-								<div className="rounded-lg border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
+								<div className="rounded-xl border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
 									<CalendarDaysIcon className="mx-auto mb-1.5 size-5 opacity-60" />
-									Start a teaching or practice session to see weekly study rhythm here.
+									Start a lesson or practice session to see your weekly rhythm here.
 								</div>
 							)}
 
-							<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-2 border-t border-border/50">
+							<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 border-t border-border/50 pt-3">
 								<div className="space-y-1.5">
-									<p className="text-xs font-medium text-foreground">By Weekday</p>
+									<p className="text-xs font-semibold text-foreground">By Weekday</p>
 									{WEEKDAYS.map((day, idx) => {
 										const mins = insights.weekdayMinutes[idx] ?? 0;
 										const pct = Math.round((mins / maxWeekdayMinutes) * 100);
 										return (
-											<div key={day} className="flex items-center gap-2 text-[11px]">
-												<span className="w-7 text-muted-foreground">{day}</span>
+											<div key={day} className="flex items-center gap-2 text-xs">
+												<span className="w-8 text-muted-foreground">{day}</span>
 												<div className="h-2 flex-1 overflow-hidden rounded-full bg-background">
 													<div
-														style={{
-															width: `${pct}%`,
-															backgroundColor: "var(--lh-accent)",
-														}}
+														style={{ width: `${pct}%`, backgroundColor: "#38bdf8" }}
 														className="h-full rounded-full"
 													/>
 												</div>
-												<span className="w-10 text-right tabular-nums text-muted-foreground">
+												<span className="w-10 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
 													{formatMinutes(mins)}
 												</span>
 											</div>
@@ -414,20 +519,17 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									})}
 								</div>
 
-								<div className="space-y-1.5">
-									<p className="text-xs font-medium text-foreground">Time of Day</p>
+								<div className="space-y-2">
+									<p className="text-xs font-semibold text-foreground">Time of Day</p>
 									{timeOfDayBuckets.map((b) => (
-										<div key={b.label} className="space-y-0.5 text-[11px]">
+										<div key={b.label} className="space-y-1 text-xs">
 											<div className="flex justify-between text-muted-foreground">
 												<span>{b.label}</span>
-												<span className="tabular-nums">{formatMinutes(b.minutes)}</span>
+												<span className="font-mono text-[11px] tabular-nums">{formatMinutes(b.minutes)}</span>
 											</div>
 											<div className="h-2 overflow-hidden rounded-full bg-background">
 												<div
-													style={{
-														width: `${b.pct}%`,
-														backgroundColor: "var(--lh-success)",
-													}}
+													style={{ width: `${b.pct}%`, backgroundColor: "#22c55e" }}
 													className="h-full rounded-full"
 												/>
 											</div>
@@ -437,13 +539,12 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							</div>
 						</section>
 
-						{/* Track B */}
-						<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
+						{/* Chart 2: Topics Mastered Without Help */}
+						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
 							<div>
-								<p className="text-[11px] uppercase tracking-wider text-muted-foreground">Track B · Real Progress</p>
-								<h2 className="text-base font-medium">Verified Mastery Progress</h2>
+								<h2 className="text-base font-semibold text-foreground">Topics Mastered Without Help</h2>
 								<p className="text-xs text-muted-foreground">
-									Topics verified through independent checks — shown separately from study time.
+									Real understanding proved through unassisted checks — tracked separately from hours spent.
 								</p>
 							</div>
 
@@ -451,53 +552,129 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								<div className="space-y-3">
 									<svg
 										viewBox={`0 0 ${masteryChart.width} ${masteryChart.height}`}
-										className="w-full h-40 rounded-lg border border-border/50 bg-background/60"
+										className="w-full h-44 rounded-xl border border-border/50 bg-background/60"
 										role="img"
-										aria-label="Verified mastery progress over time"
+										aria-label="Topics mastered without help over time"
 									>
+										{/* Horizontal gridlines + Y-axis labels */}
+										{masteryChart.yTicks.map((tick) => {
+											const y = masteryChart.yFor(tick);
+											return (
+												<g key={tick}>
+													<line
+														x1={masteryChart.padLeft}
+														y1={y}
+														x2={masteryChart.width - masteryChart.padRight}
+														y2={y}
+														stroke="var(--border)"
+														strokeOpacity="0.45"
+														strokeWidth="1"
+													/>
+													<text
+														x={masteryChart.padLeft - 6}
+														y={y + 3.5}
+														textAnchor="end"
+														fill="var(--muted-foreground)"
+														fontSize="10"
+													>
+														{tick}
+													</text>
+												</g>
+											);
+										})}
+
+										{/* Confident + Getting There (sky dashed) */}
 										<path
 											d={masteryChart.combinedPath}
 											fill="none"
-											stroke="var(--lh-accent)"
+											stroke={MASTERY_VISUALS.provisional_independent.color}
 											strokeWidth="2"
 											strokeDasharray="4 3"
 										/>
+										{/* Confident (emerald solid) */}
 										<path
 											d={masteryChart.consolidatedPath}
 											fill="none"
-											stroke="var(--lh-success)"
+											stroke={MASTERY_VISUALS.consolidated.color}
 											strokeWidth="2.5"
 										/>
+
+										{/* End points */}
+										{masteryChart.pts.map((pt, idx) => (
+											<g key={pt.date}>
+												<circle
+													cx={masteryChart.xFor(idx)}
+													cy={masteryChart.yFor(pt.consolidatedCount + pt.provisionalCount)}
+													r="2.5"
+													fill={MASTERY_VISUALS.provisional_independent.color}
+												>
+													<title>
+														{formatDateKey(pt.date)}: {pt.consolidatedCount} Confident, {pt.provisionalCount} Getting There
+													</title>
+												</circle>
+												<circle
+													cx={masteryChart.xFor(idx)}
+													cy={masteryChart.yFor(pt.consolidatedCount)}
+													r="3"
+													fill={MASTERY_VISUALS.consolidated.color}
+												>
+													<title>
+														{formatDateKey(pt.date)}: {pt.consolidatedCount} Confident
+													</title>
+												</circle>
+											</g>
+										))}
+
+										{/* X-axis start & end dates */}
+										<text
+											x={masteryChart.padLeft}
+											y={masteryChart.height - 6}
+											fill="var(--muted-foreground)"
+											fontSize="10"
+										>
+											{masteryChart.firstDate}
+										</text>
+										<text
+											x={masteryChart.width - masteryChart.padRight}
+											y={masteryChart.height - 6}
+											textAnchor="end"
+											fill="var(--muted-foreground)"
+											fontSize="10"
+										>
+											{masteryChart.lastDate}
+										</text>
 									</svg>
-									<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-										<div className="flex items-center gap-4">
-											<span className="inline-flex items-center gap-1.5">
-												<span className="h-0.5 w-4 inline-block" style={{ backgroundColor: "var(--lh-success)" }} />
-												Confident ({insights.summary.consolidatedNow})
-											</span>
-											<span className="inline-flex items-center gap-1.5">
-												<span className="h-0.5 w-4 inline-block" style={{ backgroundColor: "var(--lh-accent)" }} />
-												Confident + Getting There ({insights.summary.consolidatedNow + insights.summary.provisionalNow})
-											</span>
-										</div>
-										<span className="text-[11px]">
-											{masteryChart.firstDate} → {masteryChart.lastDate}
+
+									<div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+										<span className="inline-flex items-center gap-2 text-foreground">
+											<span
+												className="h-0.5 w-4 inline-block rounded-full"
+												style={{ backgroundColor: MASTERY_VISUALS.consolidated.color }}
+											/>
+											Confident ({insights.summary.consolidatedNow})
+										</span>
+										<span className="inline-flex items-center gap-2 text-foreground">
+											<span
+												className="h-0.5 w-4 inline-block border-t-2 border-dashed"
+												style={{ borderColor: MASTERY_VISUALS.provisional_independent.color }}
+											/>
+											Confident + Getting There ({insights.summary.consolidatedNow + insights.summary.provisionalNow})
 										</span>
 									</div>
 								</div>
 							) : (
-								<div className="rounded-lg border border-dashed border-border p-6 text-center space-y-2 text-xs text-muted-foreground">
+								<div className="rounded-xl border border-dashed border-border p-6 text-center space-y-2 text-xs text-muted-foreground">
 									<p>
-										Complete independent practice checks to track your verified mastery curve separately from hours studied.
+										Solve practice checks without hints to watch your mastery progress grow here.
 									</p>
-									<Link href="/memory" className="inline-block underline hover:text-foreground">
-										View Learning Profile
+									<Link href="/memory" className="inline-block font-medium text-foreground underline">
+										Open Learning Profile
 									</Link>
 								</div>
 							)}
 
-							<p className="rounded-md border border-border/50 bg-background/50 px-3 py-2 text-xs text-muted-foreground">
-								Study time reflects consistency; verified mastery reflects what you can solve without hints on your own.
+							<p className="rounded-xl border border-border/50 bg-background/50 px-3.5 py-2.5 text-xs text-muted-foreground leading-relaxed">
+								Time spent shows your steady routine; topics mastered shows what you can reliably solve on your own on exam day.
 							</p>
 						</section>
 					</div>

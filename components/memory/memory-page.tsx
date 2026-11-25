@@ -3,11 +3,13 @@
 /**
  * M1 Student-Friendly Learning Profile Page (/memory).
  *
- * Uses calm, approachable student terminology (Addendum v1.2):
- * - Learning Profile, Topics & Progress, Topics to Improve, Learning History, Study Notes
- * - Confident, Getting There, With Hints, Needs Practice, Not Started
- * - Check My Knowledge, Practice Weak Spots, Without Help / With Hints
- * - Progressive disclosure (`Show details`) for audit trails, corrections, and technical metadata.
+ * Calm, action-first layout for Desktop and iPad Split View:
+ * - Compact interactive summary strip (clickable filters — never a giant 2×2 block eating Split View!)
+ * - Clear 2-level navigation: single-row underlined Tabs + dedicated Subject Filter
+ * - Accessible distinct semantic colors (Emerald / Sky / Amber / Rose)
+ * - Zero duplicate Copy (status subtitle separate from action button, matching Roadmap labels)
+ * - Direct link to Study & Reviews Settings; Refresh Study Notes tucked quietly in `...` menu
+ * - Excluded history entries hidden by default behind a clean toggle, readable when revealed
  */
 
 import { useCallback, useMemo, useState } from "react";
@@ -19,15 +21,19 @@ import {
 	ChevronDownIcon,
 	DumbbellIcon,
 	MergeIcon,
+	MoreHorizontalIcon,
+	PlayIcon,
 	RefreshCwIcon,
+	SlidersHorizontalIcon,
 	SparklesIcon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { useSettingsDialog } from "@/components/settings/settings-dialog";
+import { formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import {
-	DUE_STATE_LABELS,
 	GRADING_METHOD_LABELS,
 	MASTERY_STATUS_LABELS,
 	effectiveAssessmentOf,
@@ -43,6 +49,7 @@ import {
 import { cn } from "@/lib/utils";
 
 type TabId = "topics" | "improve" | "history" | "notes";
+type StatusFilter = "all" | "due" | "consolidated" | "provisional_independent" | "needs_work";
 
 const REASON_OPTIONS: ReadonlyArray<{ value: AdjustmentReasonCategory; label: string }> = [
 	{ value: "typo", label: "Typo or misclick" },
@@ -61,12 +68,12 @@ const OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 	surrendered: "Needed Walkthrough",
 	moved_on: "Moved On",
 	dismissed: "Skipped",
-	ungraded: "Submitted (Ungraded)",
+	ungraded: "Submitted",
 };
 
 const ACTION_LABELS: Record<"exclude" | "override" | "re_evaluate", string> = {
 	exclude: "Excluded",
-	override: "Corrected by you",
+	override: "Adjusted by you",
 	re_evaluate: "AI re-checked",
 };
 
@@ -79,34 +86,23 @@ const REASON_LABEL_MAP: Record<AdjustmentReasonCategory, string> = {
 	other: "Other reason",
 };
 
-function statusDotColor(status: MasteryStatus): string {
-	switch (status) {
-		case "consolidated":
-			return "var(--lh-success)";
-		case "provisional_independent":
-			return "color-mix(in srgb, var(--lh-success) 52%, var(--foreground))";
-		case "with_hints":
-			return "var(--lh-warning)";
-		case "watchpoint":
-			return "var(--lh-error)";
-		default:
-			return "var(--muted-foreground)";
-	}
-}
-
 export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemorySnapshot }) {
 	const router = useRouter();
+	const { open: openSettings } = useSettingsDialog();
 	const [snapshot, setSnapshot] = useState<LearnerMemorySnapshot>(initialSnapshot);
 	const [tab, setTab] = useState<TabId>("topics");
 	const [subjectFilter, setSubjectFilter] = useState<string>("all");
+	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 	const [showResolvedWp, setShowResolvedWp] = useState(false);
+	const [showExcludedHistory, setShowExcludedHistory] = useState(false);
+	const [menuOpen, setMenuOpen] = useState(false);
 	const [curatorBusy, setCuratorBusy] = useState(false);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [launchingId, setLaunchingId] = useState<string | null>(null);
 
 	// Correction form state keyed by evidence ID
 	const [editingEvidenceId, setEditingEvidenceId] = useState<string | null>(null);
-	const [adjustAction, setAdjustAction] = useState<"exclude" | "override" | "re_evaluate">("exclude");
+	const [adjustAction, setAdjustAction] = useState<"exclude" | "override" | "re_evaluate">("re_evaluate");
 	const [adjustReason, setAdjustReason] = useState<AdjustmentReasonCategory>("misinterpreted");
 	const [adjustNote, setAdjustNote] = useState("");
 	const [overrideOutcome, setOverrideOutcome] = useState<EvidenceOutcome>("solved");
@@ -125,12 +121,29 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	useServerEvent("learner-memory-changed", () => void refresh());
 	useServerResync(() => void refresh());
 
-	const filteredCompetencies = useMemo(
+	const subjectCompetencies = useMemo(
 		() =>
 			snapshot.competencies.filter(
 				(c) => !c.archived && !c.mergedIntoId && (subjectFilter === "all" || c.subject === subjectFilter),
 			),
 		[snapshot.competencies, subjectFilter],
+	);
+
+	const filteredCompetencies = useMemo(() => {
+		return subjectCompetencies.filter((c) => {
+			if (statusFilter === "due") return c.state.dueState !== "none";
+			if (statusFilter === "consolidated") return c.state.masteryStatus === "consolidated";
+			if (statusFilter === "provisional_independent") return c.state.masteryStatus === "provisional_independent";
+			if (statusFilter === "needs_work") {
+				return c.state.masteryStatus === "watchpoint" || c.state.masteryStatus === "with_hints";
+			}
+			return true;
+		});
+	}, [subjectCompetencies, statusFilter]);
+
+	const dueCompetencies = useMemo(
+		() => subjectCompetencies.filter((c) => c.state.dueState !== "none"),
+		[subjectCompetencies],
 	);
 
 	const groupedCompetencies = useMemo(() => {
@@ -153,14 +166,17 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		[snapshot.watchpoints, showResolvedWp, subjectFilter],
 	);
 
-	const filteredEvidence = useMemo(
-		() =>
-			snapshot.evidence
-				.filter((e) => subjectFilter === "all" || e.subject === subjectFilter)
-				.slice()
-				.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
-		[snapshot.evidence, subjectFilter],
-	);
+	const { visibleEvidence, excludedEvidenceCount } = useMemo(() => {
+		const bySubject = snapshot.evidence
+			.filter((e) => subjectFilter === "all" || e.subject === subjectFilter)
+			.slice()
+			.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+		const excludedCount = bySubject.filter((e) => isEvidenceExcluded(e)).length;
+		return {
+			visibleEvidence: showExcludedHistory ? bySubject : bySubject.filter((e) => !isEvidenceExcluded(e)),
+			excludedEvidenceCount: excludedCount,
+		};
+	}, [snapshot.evidence, subjectFilter, showExcludedHistory]);
 
 	const visibleObservations = useMemo(
 		() =>
@@ -173,14 +189,15 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	);
 
 	const counts = useMemo(() => {
-		const activeComps = snapshot.competencies.filter((c) => !c.archived && !c.mergedIntoId);
 		return {
-			confident: activeComps.filter((c) => c.state.masteryStatus === "consolidated").length,
-			gettingThere: activeComps.filter((c) => c.state.masteryStatus === "provisional_independent").length,
-			needsPractice: snapshot.watchpoints.filter((w) => w.status === "active").length,
-			dueForReview: activeComps.filter((c) => c.state.dueState !== "none").length,
+			confident: subjectCompetencies.filter((c) => c.state.masteryStatus === "consolidated").length,
+			gettingThere: subjectCompetencies.filter((c) => c.state.masteryStatus === "provisional_independent").length,
+			needsPractice: snapshot.watchpoints.filter(
+				(w) => w.status === "active" && (subjectFilter === "all" || w.subject === subjectFilter),
+			).length,
+			dueForReview: dueCompetencies.length,
 		};
-	}, [snapshot]);
+	}, [subjectCompetencies, snapshot.watchpoints, subjectFilter, dueCompetencies.length]);
 
 	async function launchTargetedPractice(opts: {
 		key: string;
@@ -211,7 +228,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				}),
 			});
 			if (!res.ok) {
-				setBanner("Could not start a practice session. Please try again.");
+				setBanner("Could not start a practice session. Check your AI provider setup in Settings.");
 				return;
 			}
 			const created = (await res.json()) as { id: string };
@@ -224,6 +241,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 	async function runCurator() {
 		setCuratorBusy(true);
+		setMenuOpen(false);
 		setBanner(null);
 		try {
 			const res = await fetch("/api/learner/curator/run", {
@@ -233,9 +251,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			});
 			const data = (await res.json().catch(() => ({}))) as { summary?: string; error?: string };
 			if (!res.ok) {
-				setBanner(data.error ?? "Configure a provider and model in Settings to refresh AI study notes.");
+				setBanner(data.error ?? "Connect an AI provider in Settings to generate updated study notes.");
 			} else {
-				setBanner(data.summary ?? "Learning profile updated.");
+				setBanner(data.summary ?? "Study notes updated.");
 				await refresh();
 			}
 		} finally {
@@ -267,7 +285,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			});
 			const data = (await res.json().catch(() => ({}))) as { error?: string };
 			if (!res.ok) {
-				setBanner(data.error ?? "Could not update this learning history item.");
+				setBanner(data.error ?? "Could not update this item.");
 				return;
 			}
 			setEditingEvidenceId(null);
@@ -312,31 +330,56 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	}
 
 	const isEmpty = snapshot.competencies.length === 0 && snapshot.evidence.length === 0;
+	const firstDue = dueCompetencies[0] ?? null;
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground">
+		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<h1 className="font-title text-3xl tracking-tight max-sm:text-xl truncate">Learning Profile</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Learning Profile</h1>
 				<div className="flex-1" aria-hidden="true" />
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					disabled={curatorBusy}
-					onClick={() => void runCurator()}
-					className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-				>
-					<RefreshCwIcon className={cn("size-3.5", curatorBusy && "animate-spin")} />
-					<span className="max-sm:hidden">Refresh Insights</span>
-				</Button>
+				<div className="relative flex shrink-0 items-center gap-1.5">
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onClick={() => openSettings("study")}
+						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+					>
+						<SlidersHorizontalIcon className="size-3.5" />
+						<span className="max-sm:hidden">Review Pace</span>
+						<span className="sm:hidden">Pace</span>
+					</Button>
+					<button
+						type="button"
+						aria-label="More Learning Profile options"
+						aria-expanded={menuOpen}
+						onClick={() => setMenuOpen((v) => !v)}
+						className="flex size-10 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<MoreHorizontalIcon className="size-4" />
+					</button>
+					{menuOpen && (
+						<div className="absolute right-0 top-12 z-30 w-52 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
+							<button
+								type="button"
+								disabled={curatorBusy}
+								onClick={() => void runCurator()}
+								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
+							>
+								<RefreshCwIcon className={cn("size-3.5", curatorBusy && "animate-spin")} />
+								<span>{curatorBusy ? "Updating notes…" : "Update AI study notes"}</span>
+							</button>
+						</div>
+					)}
+				</div>
 			</TopBar>
 
-			<main className="flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
-				<div className="mx-auto max-w-5xl space-y-6">
+			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+				<div className="mx-auto max-w-5xl space-y-5">
 					{banner && (
 						<div
 							role="status"
-							className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-foreground"
+							className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-foreground"
 						>
 							<span>{banner}</span>
 							<button
@@ -349,168 +392,297 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						</div>
 					)}
 
-					{/* Calm Overview Strip: How far along am I? */}
-					<div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Confident</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">{counts.confident}</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">Verified independently</p>
-						</div>
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Getting There</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">{counts.gettingThere}</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">1 check done</p>
-						</div>
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Topics to Improve</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">{counts.needsPractice}</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">Open weak spots</p>
-						</div>
-						<div className="rounded-lg border border-border/70 bg-card p-4">
-							<p className="text-xs text-muted-foreground">Due for Review</p>
-							<p className="mt-1 text-2xl font-semibold tabular-nums">{counts.dueForReview}</p>
-							<p className="mt-0.5 text-xs text-muted-foreground">Ready to check</p>
-						</div>
-					</div>
-
-					{/* Subject Filter + Calm Tab Switcher */}
-					<div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-						<div role="tablist" aria-label="Learning Profile views" className="flex flex-wrap gap-1.5">
-							{(
-								[
-									{ id: "topics", label: "Topics & Progress" },
-									{ id: "improve", label: `Topics to Improve (${counts.needsPractice})` },
-									{ id: "history", label: "Learning History" },
-									{ id: "notes", label: "Study Notes" },
-								] as const
-							).map((t) => (
-								<button
-									key={t.id}
-									type="button"
-									role="tab"
-									aria-selected={tab === t.id}
-									onClick={() => setTab(t.id)}
-									className={cn(
-										"min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-										tab === t.id
-											? "bg-accent text-foreground"
-											: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-									)}
-								>
-									{t.label}
-								</button>
-							))}
-						</div>
-
-						{snapshot.subjects.length > 0 && (
-							<div className="flex flex-wrap items-center gap-1.5">
-								<button
-									type="button"
-									onClick={() => setSubjectFilter("all")}
-									className={cn(
-										"rounded-full border px-2.5 py-1 text-xs transition-colors",
-										subjectFilter === "all"
-											? "border-foreground/50 bg-accent text-foreground"
-											: "border-border text-muted-foreground hover:text-foreground",
-									)}
-								>
-									All Subjects
-								</button>
-								{snapshot.subjects.map((subject) => (
-									<button
-										key={subject}
-										type="button"
-										onClick={() => setSubjectFilter(subject)}
-										className={cn(
-											"rounded-full border px-2.5 py-1 text-xs transition-colors",
-											subjectFilter === subject
-												? "border-foreground/50 bg-accent text-foreground"
-												: "border-border text-muted-foreground hover:text-foreground",
-										)}
-									>
-										{subject}
-									</button>
-								))}
-							</div>
-						)}
-					</div>
-
-					{/* Empty State */}
 					{isEmpty ? (
-						<div className="rounded-xl border border-border/70 bg-card p-8 text-center space-y-4">
+						<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-4">
 							<BookOpenCheckIcon className="mx-auto size-8 text-muted-foreground" />
-							<div className="space-y-1">
-								<h2 className="text-lg font-medium">Your Learning Profile builds automatically</h2>
-								<p className="mx-auto max-w-md text-sm text-muted-foreground">
-									As you practice questions, solve problems, or take practice exams, LearnHarness tracks what you can solve without help and what needs another look.
+							<div className="space-y-1.5">
+								<h2 className="text-lg font-semibold text-foreground">Your Learning Profile builds automatically</h2>
+								<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
+									As you practice problems or take practice exams, LearnHarness tracks what you can solve without help and when each topic is ready for a quick review.
 								</p>
 							</div>
 							<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-								<Button asChild size="sm">
+								<Button asChild size="sm" className="min-h-11">
 									<Link href="/chat/new?mode=practice">Start Practice</Link>
 								</Button>
-								<Button asChild size="sm" variant="outline">
-									<Link href="/exams">Set up an Exam or Goal</Link>
+								<Button asChild size="sm" variant="outline" className="min-h-11">
+									<Link href="/exams">Plan an Exam or Goal</Link>
 								</Button>
 							</div>
 						</div>
 					) : (
 						<>
+							{/* Action-First Review Banner + Compact Interactive Status Filter Strip */}
+							{firstDue && tab === "topics" && statusFilter === "all" && (
+								<section className="rounded-2xl border border-foreground/20 bg-card/90 p-4 flex flex-wrap items-center justify-between gap-3">
+									<div className="min-w-0 flex-1 space-y-0.5">
+										<p className="text-xs font-semibold text-muted-foreground">
+											Ready for review today ({dueCompetencies.length} topic{dueCompetencies.length === 1 ? "" : "s"})
+										</p>
+										<p className="text-sm font-semibold text-foreground truncate">
+											Up next: {firstDue.title}
+											<span className="ml-1.5 font-normal text-muted-foreground">· {firstDue.subject}</span>
+										</p>
+									</div>
+									<Button
+										type="button"
+										size="sm"
+										disabled={launchingId === firstDue.id}
+										onClick={() =>
+											void launchTargetedPractice({
+												key: firstDue.id,
+												title: `Check: ${firstDue.title}`,
+												subject: firstDue.subject,
+												topic: firstDue.topic,
+												competencyIds: [firstDue.id],
+												intent: "blind_retest",
+												openingPrompt: `Please test my independent understanding of "${firstDue.title}" in ${firstDue.subject} with a fresh problem without hints.`,
+											})
+										}
+										className="min-h-11 lg:min-h-9 shrink-0 gap-1.5"
+									>
+										<PlayIcon className="size-3.5" />
+										<span>{launchingId === firstDue.id ? "Starting…" : "Start 10-Min Review"}</span>
+									</Button>
+								</section>
+							)}
+
+							{/* Compact Single-Row Clickable Summary Strip (never eats half of iPad Split View!) */}
+							<div className="flex flex-wrap items-center gap-2">
+								{(
+									[
+										{
+											id: "due" as const,
+											label: "Due for Review",
+											count: counts.dueForReview,
+											color: "#f59e0b",
+											action: () => {
+												setTab("topics");
+												setStatusFilter((prev) => (prev === "due" ? "all" : "due"));
+											},
+											active: tab === "topics" && statusFilter === "due",
+										},
+										{
+											id: "consolidated" as const,
+											label: "Confident",
+											count: counts.confident,
+											color: MASTERY_VISUALS.consolidated.color,
+											action: () => {
+												setTab("topics");
+												setStatusFilter((prev) => (prev === "consolidated" ? "all" : "consolidated"));
+											},
+											active: tab === "topics" && statusFilter === "consolidated",
+										},
+										{
+											id: "provisional_independent" as const,
+											label: "Getting There",
+											count: counts.gettingThere,
+											color: MASTERY_VISUALS.provisional_independent.color,
+											action: () => {
+												setTab("topics");
+												setStatusFilter((prev) =>
+													prev === "provisional_independent" ? "all" : "provisional_independent",
+												);
+											},
+											active: tab === "topics" && statusFilter === "provisional_independent",
+										},
+										{
+											id: "improve" as const,
+											label: "Weak Spots",
+											count: counts.needsPractice,
+											color: MASTERY_VISUALS.watchpoint.color,
+											action: () => setTab("improve"),
+											active: tab === "improve",
+										},
+									] as const
+								).map((stat) => (
+									<button
+										key={stat.id}
+										type="button"
+										onClick={stat.action}
+										className={cn(
+											"inline-flex min-h-10 lg:min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
+											stat.active
+												? "border-foreground/50 bg-accent text-foreground"
+												: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
+										)}
+									>
+										<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: stat.color }} />
+										<span>{stat.label}</span>
+										<span className="font-mono font-semibold text-foreground tabular-nums">{stat.count}</span>
+									</button>
+								))}
+								{statusFilter !== "all" && tab === "topics" && (
+									<button
+										type="button"
+										onClick={() => setStatusFilter("all")}
+										className="px-2 py-1 text-xs text-muted-foreground underline hover:text-foreground"
+									>
+										Show all
+									</button>
+								)}
+							</div>
+
+							{/* Clean Two-Level Navigation: Row 1 = Single-Row Underlined Tabs, Row 2 = Subject Filter */}
+							<div className="space-y-3">
+								<div
+									role="tablist"
+									aria-label="Learning Profile views"
+									className="flex items-center gap-1 overflow-x-auto border-b border-border/70"
+								>
+									{(
+										[
+											{ id: "topics", label: "Topics" },
+											{ id: "improve", label: `Weak Spots (${counts.needsPractice})` },
+											{ id: "history", label: "History" },
+											{ id: "notes", label: `Study Notes (${visibleObservations.length})` },
+										] as const
+									).map((t) => (
+										<button
+											key={t.id}
+											type="button"
+											role="tab"
+											aria-selected={tab === t.id}
+											onClick={() => setTab(t.id)}
+											className={cn(
+												"min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3.5 py-2 text-sm font-medium transition-colors",
+												tab === t.id
+													? "border-foreground text-foreground"
+													: "border-transparent text-muted-foreground hover:text-foreground",
+											)}
+										>
+											{t.label}
+										</button>
+									))}
+								</div>
+
+								{snapshot.subjects.length > 0 && (
+									<div className="flex flex-wrap items-center gap-2">
+										<span className="text-xs font-medium text-muted-foreground">Subject:</span>
+										<select
+											value={subjectFilter}
+											aria-label="Filter by subject"
+											onChange={(e) => setSubjectFilter(e.target.value)}
+											className="sm:hidden min-h-10 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground"
+										>
+											<option value="all">All Subjects</option>
+											{snapshot.subjects.map((subj) => (
+												<option key={subj} value={subj}>
+													{subj}
+												</option>
+											))}
+										</select>
+										<div className="hidden sm:flex flex-wrap items-center gap-1.5">
+											<button
+												type="button"
+												onClick={() => setSubjectFilter("all")}
+												className={cn(
+													"rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+													subjectFilter === "all"
+														? "border-foreground/50 bg-accent text-foreground"
+														: "border-border/70 text-muted-foreground hover:text-foreground",
+												)}
+											>
+												All Subjects
+											</button>
+											{snapshot.subjects.map((subject) => (
+												<button
+													key={subject}
+													type="button"
+													onClick={() => setSubjectFilter(subject)}
+													className={cn(
+														"rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+														subjectFilter === subject
+															? "border-foreground/50 bg-accent text-foreground"
+															: "border-border/70 text-muted-foreground hover:text-foreground",
+													)}
+												>
+													{subject}
+												</button>
+											))}
+										</div>
+									</div>
+								)}
+							</div>
+
 							{/* TAB 1: TOPICS & PROGRESS */}
 							{tab === "topics" && (
 								<div className="space-y-5">
 									{groupedCompetencies.length === 0 ? (
-										<p className="text-sm text-muted-foreground">No topics match this subject filter yet.</p>
+										<p className="rounded-xl border border-border/60 bg-card/80 p-5 text-center text-sm text-muted-foreground">
+											No topics match this filter yet.
+										</p>
 									) : (
 										groupedCompetencies.map(([subject, items]) => (
 											<section key={subject} className="space-y-2.5">
-												<h2 className="text-xs font-medium uppercase tracking-widest text-muted-foreground">
+												<h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 													{subject}
 												</h2>
 												<div className="space-y-2">
 													{items.map((comp) => {
+														const visual = MASTERY_VISUALS[comp.state.masteryStatus];
 														const isDue = comp.state.dueState !== "none";
 														const actionLabel =
 															comp.state.dueState === "blind_retest_due"
-																? "Check My Knowledge"
+																? "Check Knowledge (No Hints)"
 																: comp.state.masteryStatus === "watchpoint"
 																	? "Practice Weak Spots"
-																	: "Practice";
+																	: comp.state.dueState === "refresh_due"
+																		? "Quick Review"
+																		: "Practice";
 														const intent: SessionIntent =
 															comp.state.dueState === "blind_retest_due"
 																? "blind_retest"
 																: comp.state.masteryStatus === "watchpoint"
 																	? "contrast_drill"
-																	: "practice";
+																	: comp.state.dueState === "refresh_due"
+																		? "refresh_check"
+																		: "practice";
 														return (
 															<div
 																key={comp.id}
-																className="rounded-lg border border-border/70 bg-card px-4 py-3 space-y-2"
+																className="rounded-xl border border-border/60 bg-card/85 px-4 py-3.5 space-y-2"
 															>
 																<div className="flex flex-wrap items-center justify-between gap-3">
-																	<div className="min-w-0 flex-1">
-																		<div className="flex items-center gap-2">
+																	<div className="min-w-0 flex-1 space-y-1">
+																		<div className="flex flex-wrap items-center gap-2">
 																			<span
 																				aria-hidden="true"
 																				className="size-2.5 shrink-0 rounded-full"
-																				style={{ backgroundColor: statusDotColor(comp.state.masteryStatus) }}
+																				style={{ backgroundColor: visual.color }}
 																			/>
-																			<h3 className="font-medium text-foreground">{comp.title}</h3>
+																			<h3 className="text-[15px] font-semibold text-foreground">
+																				{comp.title}
+																			</h3>
+																			<span
+																				className="rounded-full border px-2 py-0.5 text-[11px] font-medium text-foreground"
+																				style={{
+																					backgroundColor: visual.softBg,
+																					borderColor: visual.softBorder,
+																				}}
+																			>
+																				{MASTERY_STATUS_LABELS[comp.state.masteryStatus]}
+																			</span>
 																		</div>
-																		<p className="mt-0.5 text-xs text-muted-foreground">
-																			{MASTERY_STATUS_LABELS[comp.state.masteryStatus]}
+																		<p className="pl-4.5 text-xs text-muted-foreground">
 																			{comp.state.masteryStatus === "provisional_independent"
-																				? " · 1 of 2 independent checks done"
+																				? "Solved once without help — 1 more unassisted check to reach Confident"
 																				: comp.state.masteryStatus === "consolidated"
-																					? ` · ${comp.state.independentProofCount} independent checks`
-																					: ""}
-																			{isDue ? ` · ${DUE_STATE_LABELS[comp.state.dueState]}` : ""}
+																					? `Solved without help ${comp.state.independentProofCount} times`
+																					: comp.state.masteryStatus === "with_hints"
+																						? "Solved with hints so far — try one without hints next"
+																						: comp.state.masteryStatus === "watchpoint"
+																							? "Recurring mistake pattern flagged for practice"
+																							: "Not practiced yet"}
+																			{isDue && (
+																				<span className="font-medium text-foreground"> · Due now</span>
+																			)}
 																		</p>
 																	</div>
 																	<Button
 																		type="button"
 																		size="sm"
-																		variant={isDue ? "default" : "outline"}
+																		variant="outline"
 																		disabled={launchingId === comp.id}
 																		onClick={() =>
 																			void launchTargetedPractice({
@@ -526,28 +698,28 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																						: `Let's practice "${comp.title}" in ${comp.subject}.`,
 																			})
 																		}
-																		className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 																	>
 																		<DumbbellIcon className="size-3.5" />
 																		<span>{launchingId === comp.id ? "Starting…" : actionLabel}</span>
 																	</Button>
 																</div>
 
-																<details className="text-xs text-muted-foreground">
+																<details className="pl-4.5 text-xs text-muted-foreground">
 																	<summary className="cursor-pointer select-none hover:text-foreground inline-flex items-center gap-1">
 																		<ChevronDownIcon className="size-3" />
-																		Show details
+																		<span>Details &amp; topic management</span>
 																	</summary>
 																	<div className="mt-2 space-y-2 border-t border-border/50 pt-2">
 																		<p>{comp.state.explanation}</p>
 																		<p>
-																			Recorded attempts: {comp.state.totalEvidenceCount} · Independent checks:{" "}
+																			Recorded checks: {comp.state.totalEvidenceCount} · Solved without help:{" "}
 																			{comp.state.independentProofCount}
 																			{comp.state.lastEvidenceAt
-																				? ` · Last practiced: ${new Date(comp.state.lastEvidenceAt).toLocaleDateString()}`
+																				? ` · Last practiced: ${formatShortDate(comp.state.lastEvidenceAt)}`
 																				: ""}
 																		</p>
-																		{filteredCompetencies.length > 1 && (
+																		{subjectCompetencies.length > 1 && (
 																			<div className="pt-1">
 																				{mergeSourceId === comp.id ? (
 																					<div className="flex flex-wrap items-center gap-2">
@@ -555,10 +727,10 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																							value={mergeTargetId}
 																							onChange={(e) => setMergeTargetId(e.target.value)}
 																							aria-label="Target topic to merge into"
-																							className="rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+																							className="rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
 																						>
 																							<option value="">Choose target topic…</option>
-																							{filteredCompetencies
+																							{subjectCompetencies
 																								.filter((other) => other.id !== comp.id)
 																								.map((other) => (
 																									<option key={other.id} value={other.id}>
@@ -592,7 +764,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																						className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground underline"
 																					>
 																						<MergeIcon className="size-3" />
-																						Merge duplicate topic
+																						<span>Combine with a duplicate topic</span>
 																					</button>
 																				)}
 																			</div>
@@ -609,12 +781,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								</div>
 							)}
 
-							{/* TAB 2: TOPICS TO IMPROVE (Watchpoints) */}
+							{/* TAB 2: WEAK SPOTS (Watchpoints) */}
 							{tab === "improve" && (
 								<div className="space-y-4">
-									<div className="flex items-center justify-between">
+									<div className="flex flex-wrap items-center justify-between gap-2">
 										<p className="text-sm text-muted-foreground">
-											Recurring mistakes or tricky patterns worth a short focused practice round.
+											Recurring slip-ups worth a short focused practice round.
 										</p>
 										<label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
 											<input
@@ -623,12 +795,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												onChange={(e) => setShowResolvedWp(e.target.checked)}
 												className="size-4 accent-foreground"
 											/>
-											Show resolved
+											<span>Show resolved</span>
 										</label>
 									</div>
 
 									{filteredWatchpoints.length === 0 ? (
-										<div className="rounded-lg border border-border/70 bg-card p-6 text-center text-sm text-muted-foreground">
+										<div className="rounded-xl border border-border/60 bg-card/85 p-6 text-center text-sm text-muted-foreground">
 											No active weak spots right now. Keep practicing to stay sharp!
 										</div>
 									) : (
@@ -637,20 +809,20 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												<div
 													key={wp.id}
 													className={cn(
-														"rounded-lg border border-border/70 bg-card p-4 space-y-2",
-														wp.status !== "active" && "opacity-65",
+														"rounded-xl border border-border/60 bg-card/85 p-4 space-y-2.5",
+														wp.status !== "active" && "opacity-75",
 													)}
 												>
 													<div className="flex flex-wrap items-start justify-between gap-3">
 														<div className="min-w-0 flex-1 space-y-1">
-															<p className="text-xs text-muted-foreground">
+															<p className="text-xs font-medium text-muted-foreground">
 																{wp.subject} · {wp.topic}
 															</p>
-															<h3 className="font-medium text-foreground">{wp.title}</h3>
-															<p className="text-sm text-muted-foreground">{wp.pattern}</p>
+															<h3 className="text-[15px] font-semibold text-foreground">{wp.title}</h3>
+															<p className="text-sm text-muted-foreground leading-relaxed">{wp.pattern}</p>
 														</div>
 														<div className="flex flex-wrap items-center gap-2">
-															{wp.status === "active" && (
+															{wp.status === "active" ? (
 																<>
 																	<Button
 																		type="button"
@@ -668,7 +840,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				openingPrompt: `Please give me a focused practice problem on "${wp.topic}" in ${wp.subject} so I can practice distinguishing the right approach on my own.`,
 																			})
 																		}
-																		className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
+																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 																	>
 																		{launchingId === wp.id ? "Starting…" : "Practice Weak Spots"}
 																	</Button>
@@ -677,13 +849,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		size="sm"
 																		variant="outline"
 																		onClick={() => void updateWatchpoint(wp.id, "resolved")}
-																		className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
+																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 																	>
 																		Mark Resolved
 																	</Button>
 																</>
-															)}
-															{wp.status !== "active" && (
+															) : (
 																<Button
 																	type="button"
 																	size="xs"
@@ -696,10 +867,10 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														</div>
 													</div>
 													<details className="text-xs text-muted-foreground">
-														<summary className="cursor-pointer hover:text-foreground">Show details</summary>
+														<summary className="cursor-pointer hover:text-foreground">Details</summary>
 														<p className="mt-1.5">
-															Status: {wp.status} · Linked history items: {wp.evidenceIds.length} · Recorded{" "}
-															{new Date(wp.createdAt).toLocaleDateString()}
+															Status: {wp.status} · Based on {wp.evidenceIds.length} attempt
+															{wp.evidenceIds.length === 1 ? "" : "s"} · Added {formatShortDate(wp.createdAt)}
 														</p>
 													</details>
 												</div>
@@ -712,39 +883,30 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 							{/* TAB 3: LEARNING HISTORY (Evidence Ledger) */}
 							{tab === "history" && (
 								<div className="space-y-4">
-									{/* Collapsible Corrected Assessments summary (never called Grading Accuracy) */}
-									<details className="rounded-lg border border-border/70 bg-card/70 px-4 py-3 text-xs text-muted-foreground">
-										<summary className="cursor-pointer font-medium text-foreground">
-											Corrected Assessments ({snapshot.adjustmentStats.totalAdjustedEvidence} of{" "}
-											{snapshot.evidence.length} items)
-										</summary>
-										<div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 pt-2 border-t border-border/50">
-											<div>
-												<span className="block text-[11px]">Adjustment Rate</span>
-												<strong className="text-sm text-foreground">
-													{Math.round(snapshot.adjustmentStats.userAdjustmentRate * 100)}%
-												</strong>
-											</div>
-											<div>
-												<span className="block text-[11px]">Excluded</span>
-												<strong className="text-sm text-foreground">{snapshot.adjustmentStats.excludedCount}</strong>
-											</div>
-											<div>
-												<span className="block text-[11px]">Corrected by You</span>
-												<strong className="text-sm text-foreground">{snapshot.adjustmentStats.overriddenCount}</strong>
-											</div>
-											<div>
-												<span className="block text-[11px]">AI Re-checked</span>
-												<strong className="text-sm text-foreground">{snapshot.adjustmentStats.reevaluatedCount}</strong>
-											</div>
-										</div>
-									</details>
+									<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+										<span>
+											Every practice check and exam question recorded for your profile. You can ask AI to re-check, adjust, or exclude any item.
+										</span>
+										{excludedEvidenceCount > 0 && (
+											<label className="inline-flex shrink-0 items-center gap-2 cursor-pointer text-foreground">
+												<input
+													type="checkbox"
+													checked={showExcludedHistory}
+													onChange={(e) => setShowExcludedHistory(e.target.checked)}
+													className="size-4 accent-foreground"
+												/>
+												<span>Show excluded ({excludedEvidenceCount})</span>
+											</label>
+										)}
+									</div>
 
-									{filteredEvidence.length === 0 ? (
-										<p className="text-sm text-muted-foreground">No learning history recorded yet.</p>
+									{visibleEvidence.length === 0 ? (
+										<p className="rounded-xl border border-border/60 bg-card/85 p-5 text-center text-sm text-muted-foreground">
+											No learning history recorded yet.
+										</p>
 									) : (
 										<div className="space-y-2.5">
-											{filteredEvidence.map((entry) => {
+											{visibleEvidence.map((entry) => {
 												const excluded = isEvidenceExcluded(entry);
 												const eff = effectiveAssessmentOf(entry);
 												const isEditing = editingEvidenceId === entry.id;
@@ -753,40 +915,46 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													<div
 														key={entry.id}
 														className={cn(
-															"rounded-lg border border-border/70 bg-card px-4 py-3 space-y-2",
-															excluded && "opacity-60",
+															"rounded-xl border bg-card/85 px-4 py-3.5 space-y-2",
+															excluded ? "border-dashed border-border/80 bg-card/55" : "border-border/60",
 														)}
 													>
 														<div className="flex flex-wrap items-center justify-between gap-2">
 															<div className="min-w-0">
-																<p className="text-sm font-medium text-foreground">
-																	{entry.topic}
-																	<span className="ml-2 text-xs font-normal text-muted-foreground">
-																		{entry.subject}
-																	</span>
-																</p>
-																<p className="text-xs text-muted-foreground">
+																<div className="flex flex-wrap items-center gap-2">
+																	<p className="text-sm font-semibold text-foreground">{entry.topic}</p>
+																	<span className="text-xs text-muted-foreground">{entry.subject}</span>
+																	{excluded && (
+																		<span className="rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground">
+																			Excluded from progress
+																		</span>
+																	)}
+																	{eff.wasAdjusted && !excluded && (
+																		<span className="rounded-full border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
+																			Updated
+																		</span>
+																	)}
+																</div>
+																<p className="mt-0.5 text-xs text-muted-foreground">
 																	{OUTCOME_LABELS[eff.assessment.outcome]} · {formatRungLabel(eff.assessment.rung)} ·{" "}
-																	{new Date(entry.at).toLocaleDateString()}
-																	{excluded ? " · Excluded" : ""}
-																	{eff.wasAdjusted && !excluded ? " · Updated" : ""}
+																	{formatShortDate(entry.at)}
 																</p>
 															</div>
-															<span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
+															<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs text-muted-foreground">
 																{GRADING_METHOD_LABELS[eff.assessment.gradingMethod]}
 															</span>
 														</div>
 
-														<p className="text-sm text-muted-foreground">{eff.assessment.verdict}</p>
+														<p className="text-sm text-muted-foreground leading-relaxed">{eff.assessment.verdict}</p>
 
 														<details className="text-xs text-muted-foreground">
 															<summary className="cursor-pointer hover:text-foreground">
-																Show details &amp; correction options
+																Details &amp; correction options
 															</summary>
 															<div className="mt-2.5 space-y-3 border-t border-border/50 pt-2.5">
 																<div className="space-y-1">
 																	<p>
-																		<strong className="text-foreground">Prompt:</strong> {entry.promptSummary}
+																		<strong className="text-foreground">Question:</strong> {entry.promptSummary}
 																	</p>
 																	{entry.learnerAnswerSummary && (
 																		<p>
@@ -794,19 +962,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																			{entry.learnerAnswerSummary}
 																		</p>
 																	)}
-																	<p>
-																		<strong className="text-foreground">Original record:</strong>{" "}
-																		{OUTCOME_LABELS[entry.original.outcome]} ({formatRungLabel(entry.original.rung)}
-																		{entry.original.rung ? ` / ${entry.original.rung}` : ""}) — {entry.original.verdict}
-																	</p>
 																</div>
 
 																{entry.adjustments.length > 0 && (
-																	<div className="space-y-1 rounded-md border border-border/50 bg-background/60 p-2.5">
+																	<div className="space-y-1 rounded-lg border border-border/50 bg-background/60 p-2.5">
 																		<p className="font-medium text-foreground">Correction history</p>
 																		{entry.adjustments.map((adj) => (
 																			<p key={adj.id}>
-																				• {new Date(adj.at).toLocaleDateString()} — {ACTION_LABELS[adj.action] ?? adj.action} ({REASON_LABEL_MAP[adj.reasonCategory] ?? adj.reasonCategory})
+																				• {formatShortDate(adj.at)} — {ACTION_LABELS[adj.action] ?? adj.action} ({REASON_LABEL_MAP[adj.reasonCategory] ?? adj.reasonCategory})
 																				{adj.note ? `: ${adj.note}` : ""}
 																			</p>
 																		))}
@@ -814,13 +977,13 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																)}
 
 																{isEditing ? (
-																	<div className="space-y-2.5 rounded-md border border-border bg-background p-3">
+																	<div className="space-y-2.5 rounded-xl border border-border bg-background p-3">
 																		<div className="flex flex-wrap gap-2">
 																			{(
 																				[
-																					{ id: "exclude", label: "Exclude from progress" },
-																					{ id: "override", label: "Correct assessment" },
-																					{ id: "re_evaluate", label: "Ask AI to Re-check" },
+																					{ id: "re_evaluate", label: "Clarify & Ask AI to Re-check" },
+																					{ id: "override", label: "Adjust Result Manually" },
+																					{ id: "exclude", label: "Exclude from Progress" },
 																				] as const
 																			).map((opt) => (
 																				<button
@@ -828,7 +991,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																					type="button"
 																					onClick={() => setAdjustAction(opt.id)}
 																					className={cn(
-																						"rounded-md border px-2.5 py-1 text-xs transition-colors",
+																						"rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
 																						adjustAction === opt.id
 																							? "border-foreground bg-accent text-foreground"
 																							: "border-border text-muted-foreground hover:text-foreground",
@@ -841,11 +1004,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 																		<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 																			<label className="space-y-1">
-																				<span className="block text-[11px]">Reason</span>
+																				<span className="block text-[11px] font-medium">Reason</span>
 																				<select
 																					value={adjustReason}
 																					onChange={(e) => setAdjustReason(e.target.value as AdjustmentReasonCategory)}
-																					className="w-full rounded border border-border bg-card px-2 py-1.5 text-xs text-foreground"
+																					className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
 																				>
 																					{REASON_OPTIONS.map((r) => (
 																						<option key={r.value} value={r.value}>
@@ -857,12 +1020,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 																			{adjustAction === "override" && (
 																				<label className="space-y-1">
-																					<span className="block text-[11px]">Corrected result</span>
+																					<span className="block text-[11px] font-medium">Updated result</span>
 																					<div className="flex gap-1.5">
 																						<select
 																							value={overrideOutcome}
 																							onChange={(e) => setOverrideOutcome(e.target.value as EvidenceOutcome)}
-																							className="flex-1 rounded border border-border bg-card px-2 py-1.5 text-xs text-foreground"
+																							className="flex-1 rounded-lg border border-border bg-card px-2 py-1.5 text-xs text-foreground"
 																						>
 																							<option value="solved">Solved</option>
 																							<option value="solved_with_hints">Solved with Hints</option>
@@ -872,7 +1035,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																						<select
 																							value={overrideRung}
 																							onChange={(e) => setOverrideRung(e.target.value as PracticeRung)}
-																							className="rounded border border-border bg-card px-2 py-1.5 text-xs text-foreground"
+																							className="rounded-lg border border-border bg-card px-2 py-1.5 text-xs text-foreground"
 																						>
 																							<option value="R0">Without Help</option>
 																							<option value="R2">With a Hint</option>
@@ -887,15 +1050,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																			rows={2}
 																			value={adjustNote}
 																			onChange={(e) => setAdjustNote(e.target.value)}
-																			placeholder="Optional explanation (helps AI re-checking or future review)…"
-																			className="w-full rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60"
+																			placeholder="Explain what should be re-checked or why you're adjusting this result…"
+																			className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60"
 																		/>
-
-																		{adjustAction === "override" && (
-																			<p className="text-[11px] text-muted-foreground">
-																				Note: Manual corrections update your history transparently, while reaching &ldquo;Confident&rdquo; still requires independent checks.
-																			</p>
-																		)}
 
 																		<div className="flex items-center gap-2">
 																			<Button
@@ -904,7 +1061,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				disabled={adjustBusy}
 																				onClick={() => void submitEvidenceAdjustment(entry.id)}
 																			>
-																				{adjustBusy ? "Saving…" : "Apply Update"}
+																				{adjustBusy ? "Saving…" : "Save Update"}
 																			</Button>
 																			<Button
 																				type="button"
@@ -924,11 +1081,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																			variant="outline"
 																			onClick={() => {
 																				setEditingEvidenceId(entry.id);
-																				setAdjustAction("exclude");
+																				setAdjustAction("re_evaluate");
 																				setAdjustNote("");
 																			}}
 																		>
-																			Exclude / Correct / Ask AI to Re-check
+																			Something look wrong? Re-check or adjust
 																		</Button>
 																	</div>
 																)}
@@ -939,32 +1096,61 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											})}
 										</div>
 									)}
+
+									{snapshot.adjustmentStats.totalAdjustedEvidence > 0 && (
+										<details className="rounded-xl border border-border/50 bg-card/50 px-4 py-3 text-xs text-muted-foreground">
+											<summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+												Correction summary ({snapshot.adjustmentStats.totalAdjustedEvidence} of{" "}
+												{snapshot.evidence.length} adjusted)
+											</summary>
+											<div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 border-t border-border/50 pt-2">
+												<div>
+													<span className="block text-[11px]">Adjusted</span>
+													<strong className="text-sm text-foreground">
+														{Math.round(snapshot.adjustmentStats.userAdjustmentRate * 100)}%
+													</strong>
+												</div>
+												<div>
+													<span className="block text-[11px]">Excluded</span>
+													<strong className="text-sm text-foreground">{snapshot.adjustmentStats.excludedCount}</strong>
+												</div>
+												<div>
+													<span className="block text-[11px]">Adjusted by You</span>
+													<strong className="text-sm text-foreground">{snapshot.adjustmentStats.overriddenCount}</strong>
+												</div>
+												<div>
+													<span className="block text-[11px]">AI Re-checked</span>
+													<strong className="text-sm text-foreground">{snapshot.adjustmentStats.reevaluatedCount}</strong>
+												</div>
+											</div>
+										</details>
+									)}
 								</div>
 							)}
 
-							{/* TAB 4: STUDY NOTES (Qualitative Observations) */}
+							{/* TAB 4: STUDY NOTES */}
 							{tab === "notes" && (
 								<div className="space-y-3">
 									<p className="text-sm text-muted-foreground">
-										Helpful, testable study notes discovered from your work. Unconfirmed notes automatically expire after 21 days unless you keep them.
+										Helpful learning patterns noticed across your sessions. Confirm notes you want your tutor to keep remembering.
 									</p>
 									{visibleObservations.length === 0 ? (
-										<div className="rounded-lg border border-border/70 bg-card p-6 text-center space-y-2">
+										<div className="rounded-xl border border-border/60 bg-card/85 p-6 text-center space-y-2">
 											<SparklesIcon className="mx-auto size-6 text-muted-foreground" />
 											<p className="text-sm text-muted-foreground">
-												No study notes yet. Click &ldquo;Refresh Insights&rdquo; after a few practice sessions to summarize patterns.
+												No study notes yet — they appear automatically after a few practice sessions.
 											</p>
 										</div>
 									) : (
 										visibleObservations.map((obs) => (
-											<div key={obs.id} className="rounded-lg border border-border/70 bg-card p-4 space-y-2">
+											<div key={obs.id} className="rounded-xl border border-border/60 bg-card/85 p-4 space-y-2">
 												<div className="flex flex-wrap items-start justify-between gap-3">
 													<div className="space-y-1 flex-1 min-w-0">
-														<p className="text-xs text-muted-foreground">
+														<p className="text-xs font-medium text-muted-foreground">
 															{obs.subject ?? "General"}
 															{obs.status === "confirmed" ? " · Confirmed" : " · Suggested"}
 														</p>
-														<p className="text-sm text-foreground">{obs.statement}</p>
+														<p className="text-sm text-foreground leading-relaxed">{obs.statement}</p>
 													</div>
 													<div className="flex items-center gap-2">
 														{obs.status !== "confirmed" && (
@@ -975,7 +1161,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																className="gap-1"
 															>
 																<CheckCircle2Icon className="size-3.5" />
-																Confirm
+																<span>Keep</span>
 															</Button>
 														)}
 														<Button
@@ -989,14 +1175,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													</div>
 												</div>
 												<details className="text-xs text-muted-foreground">
-													<summary className="cursor-pointer hover:text-foreground">Show details</summary>
+													<summary className="cursor-pointer hover:text-foreground">Details</summary>
 													<p className="mt-1.5">
 														<strong className="text-foreground">When to revisit:</strong> {obs.falsificationCondition}
 													</p>
 													{obs.expiresAt && obs.status !== "confirmed" && (
-														<p className="mt-0.5">
-															Auto-expires: {new Date(obs.expiresAt).toLocaleDateString()}
-														</p>
+														<p className="mt-0.5">Auto-expires: {formatShortDate(obs.expiresAt)}</p>
 													)}
 												</details>
 											</div>

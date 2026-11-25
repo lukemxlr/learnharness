@@ -3,17 +3,37 @@
 /**
  * M5 Practice Exam Results Review & Explicit Learner-Confirmed Commit to Learning Profile.
  *
- * Shows provisional score, error split, per-task Recognized Work snippet for handwritten PDFs,
- * Needs Review callouts with Clarify & Re-grade / Adjust Score, collapsible rubric & model solution,
- * and an explicit button to save verified results to the Learning Profile.
+ * Wave 1 Student-Friendly Overhaul:
+ * - Deterministic UTC date formatting (zero hydration mismatches)
+ * - Hero score summary with clickable Task Overview jump strip + interactive amber "Review Task N now" jump
+ * - Smart collapse for full-credit tasks so mistakes & flagged tasks appear immediately above the fold
+ * - Clean KaTeX rendering for bare TeX snippets in Recognized Work (`normalizeBareMathText`)
+ * - Unified action copy ("Clarify & Ask AI to Re-check", "Adjust Points Manually")
+ * - Sticky bottom Commit bar with exact Learning Profile impact + 1-click "Practice Missed Topics" CTA
  */
 
 import { useState } from "react";
 import Link from "next/link";
-import { AlertCircleIcon, CheckCircle2Icon, SparklesIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
+import {
+	AlertCircleIcon,
+	ArrowDownIcon,
+	CheckCircle2Icon,
+	ChevronDownIcon,
+	DumbbellIcon,
+	SparklesIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { effectiveTaskPoints, type CriterionGradeResult, type MockExamSimulation } from "@/src/core";
+import { formatShortDate } from "@/components/ui/study-format";
+import { stashOpeningPrompt } from "@/components/opening-prompt";
+import {
+	effectiveTaskPoints,
+	normalizeBareMathText,
+	type CriterionGradeResult,
+	type MockExamSimulation,
+} from "@/src/core";
 import { MarkdownMathView } from "./markdown-math-view";
+import { cn } from "@/lib/utils";
 
 const CRITERION_STATUS_LABELS: Record<CriterionGradeResult["status"], string> = {
 	full: "Full credit",
@@ -29,12 +49,14 @@ export function ExamResultsView({
 	simulation: MockExamSimulation;
 	onUpdated: (sim: MockExamSimulation) => void;
 }) {
+	const router = useRouter();
 	const grading = simulation.grading;
 	const [clarifyTaskId, setClarifyTaskId] = useState<string | null>(null);
 	const [clarifyNote, setClarifyNote] = useState("");
 	const [overrideTaskId, setOverrideTaskId] = useState<string | null>(null);
 	const [overridePoints, setOverridePoints] = useState<string>("");
 	const [overrideNote, setOverrideNote] = useState("");
+	const [expandedFullCredit, setExpandedFullCredit] = useState<Record<string, boolean>>({});
 	const [busy, setBusy] = useState<string | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
 
@@ -42,6 +64,26 @@ export function ExamResultsView({
 
 	const pct = Math.round(grading.provisionalRatio * 100);
 	const committed = Boolean(grading.committedToMemoryAt);
+
+	const taskSummaries = simulation.tasks
+		.map((task) => {
+			const result = grading.taskResults.find((r) => r.taskId === task.id);
+			if (!result) return null;
+			const pts = effectiveTaskPoints(result);
+			const isFullCredit = pts >= task.maxPoints && !result.needsReview;
+			return { task, result, pts, isFullCredit };
+		})
+		.filter((x): x is NonNullable<typeof x> => x !== null);
+
+	const firstFlagged = taskSummaries.find((x) => x.result.needsReview);
+	const missedTasks = taskSummaries.filter((x) => x.pts < x.task.maxPoints);
+
+	function jumpToTask(taskId: string) {
+		setExpandedFullCredit((prev) => ({ ...prev, [taskId]: true }));
+		requestAnimationFrame(() => {
+			document.getElementById(`result-task-${taskId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+		});
+	}
 
 	async function submitClarify(taskId: string) {
 		if (!clarifyNote.trim()) return;
@@ -96,7 +138,7 @@ export function ExamResultsView({
 			setOverrideTaskId(null);
 			setOverridePoints("");
 			setOverrideNote("");
-			setBanner(committed ? "Score updated and synced to your Learning Profile." : "Score updated.");
+			setBanner(committed ? "Points updated and synced to your Learning Profile." : "Points updated.");
 		} finally {
 			setBusy(null);
 		}
@@ -121,243 +163,409 @@ export function ExamResultsView({
 		}
 	}
 
+	async function practiceMissedTopics() {
+		setBusy("practice");
+		setBanner(null);
+		try {
+			const firstWeak = missedTasks[0];
+			if (simulation.goalId) {
+				const res = await fetch(`/api/goals/${encodeURIComponent(simulation.goalId)}/sessions`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						...(firstWeak?.task.roadmapNodeId ? { nodeId: firstWeak.task.roadmapNodeId } : {}),
+						mode: "practice",
+					}),
+				});
+				const payload = (await res.json().catch(() => ({}))) as {
+					chatId?: string;
+					openingPrompt?: string;
+					error?: string;
+				};
+				if (res.ok && payload.chatId) {
+					const topicList = missedTasks.map((m) => `${m.task.title} (${m.pts}/${m.task.maxPoints} pts)`).join(", ");
+					stashOpeningPrompt(
+						payload.chatId,
+						payload.openingPrompt ||
+							`Help me practice the topics I lost points on in "${simulation.title}": ${topicList}. Give me focused problems one at a time.`,
+					);
+					router.push(`/chat/${payload.chatId}`);
+					return;
+				}
+			}
+			router.push(simulation.goalId ? `/exams/${simulation.goalId}` : "/memory");
+		} finally {
+			setBusy(null);
+		}
+	}
+
 	return (
-		<div className="space-y-6" data-testid="exam-results-view">
+		<div className="space-y-5 pb-24 font-sans" data-testid="exam-results-view">
 			{banner && (
-				<div role="status" className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-foreground">
+				<div role="status" className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-foreground">
 					{banner}
 				</div>
 			)}
 
-			{/* Provisional Summary Card */}
-			<section className="rounded-xl border border-border bg-card p-5 space-y-3">
-				<div className="flex flex-wrap items-center justify-between gap-4">
-					<div>
-						<p className="text-xs uppercase tracking-wider text-muted-foreground">Provisional Exam Result</p>
-						<h2 className="mt-1 text-3xl font-semibold tabular-nums">
-							{grading.totalAwardedPoints} / {grading.totalMaxPoints} pts
-							<span className="ml-2 text-lg font-normal text-muted-foreground">({pct}%)</span>
-						</h2>
-					</div>
-					{grading.needsReviewCount > 0 && (
-						<div className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground">
-							<AlertCircleIcon className="size-4 shrink-0" style={{ color: "var(--lh-warning)" }} />
-							<span>
-								{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} flagged for your review
-							</span>
+			{/* Hero Score Summary Card + Clickable Task Overview Jump Strip */}
+			<section className="rounded-xl border border-border bg-card p-5 space-y-4">
+				<div className="flex flex-wrap items-start justify-between gap-4">
+					<div className="space-y-1">
+						<p className="text-xs font-medium text-muted-foreground">
+							{committed ? "Verified Exam Result" : "Provisional Exam Result"}
+						</p>
+						<div className="flex items-baseline gap-2.5">
+							<h2 className="font-mono text-3xl font-semibold tabular-nums text-foreground">
+								{grading.totalAwardedPoints} / {grading.totalMaxPoints} pts
+							</h2>
+							<span className="font-mono text-lg text-muted-foreground">({pct}%)</span>
 						</div>
+					</div>
+
+					{firstFlagged && (
+						<button
+							type="button"
+							onClick={() => jumpToTask(firstFlagged.task.id)}
+							className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-[#f59e0b]/20"
+						>
+							<AlertCircleIcon className="size-4 shrink-0 text-[#f59e0b]" />
+							<span>
+								{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} to check · Review Task{" "}
+								{firstFlagged.task.number}
+							</span>
+							<ArrowDownIcon className="size-3.5 text-[#f59e0b]" />
+						</button>
 					)}
 				</div>
-				<MarkdownMathView content={grading.overallFeedback} className="text-sm text-muted-foreground" />
+
+				{/* Progress Bar */}
+				<div className="h-2 w-full overflow-hidden rounded-full bg-background">
+					<div
+						className="h-full rounded-full transition-all"
+						style={{
+							width: `${Math.min(100, Math.max(0, pct))}%`,
+							backgroundColor: pct >= 80 ? "#22c55e" : pct >= 55 ? "#38bdf8" : "#f59e0b",
+						}}
+					/>
+				</div>
+
+				<MarkdownMathView content={grading.overallFeedback} className="text-sm leading-relaxed text-muted-foreground" />
+
+				{/* Clickable Task Overview Jump Strip */}
+				<div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+					<span className="text-xs text-muted-foreground">Jump to task:</span>
+					{taskSummaries.map(({ task, result, pts, isFullCredit }) => (
+						<button
+							key={task.id}
+							type="button"
+							onClick={() => jumpToTask(task.id)}
+							className={cn(
+								"inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-accent",
+								result.needsReview
+									? "border-[#f59e0b]/50 bg-[#f59e0b]/10 text-foreground"
+									: isFullCredit
+										? "border-[#22c55e]/35 bg-[#22c55e]/8 text-foreground"
+										: "border-border bg-background text-foreground",
+							)}
+						>
+							{result.needsReview ? (
+								<AlertCircleIcon className="size-3.5 text-[#f59e0b]" />
+							) : isFullCredit ? (
+								<CheckCircle2Icon className="size-3.5 text-[#22c55e]" />
+							) : null}
+							<span>Task {task.number}</span>
+							<span className="font-mono text-[11px] text-muted-foreground">
+								{pts}/{task.maxPoints}
+							</span>
+						</button>
+					))}
+				</div>
 			</section>
 
-			{/* Per-Task Rubric Breakdown */}
-			<div className="space-y-4">
-				{simulation.tasks.map((task) => {
-					const result = grading.taskResults.find((r) => r.taskId === task.id);
-					if (!result) return null;
-					const pts = effectiveTaskPoints(result);
+			{/* Per-Task Breakdown (full-credit tasks smart-collapsed so focus stays on errors & flagged work) */}
+			<div className="space-y-3.5">
+				{taskSummaries.map(({ task, result, pts, isFullCredit }) => {
+					const isExpanded = !isFullCredit || Boolean(expandedFullCredit[task.id]);
 					const isClarifying = clarifyTaskId === task.id;
 					const isOverriding = overrideTaskId === task.id;
 
 					return (
-						<section key={task.id} className="rounded-xl border border-border/70 bg-card p-5 space-y-3">
-							<div className="flex flex-wrap items-start justify-between gap-3">
-								<div className="min-w-0 flex-1">
-									<p className="text-xs text-muted-foreground">Task {task.number}</p>
-									<h3 className="text-base font-medium text-foreground">{task.title}</h3>
-								</div>
-								<div className="flex items-center gap-2">
-									<span className="rounded-full border border-border bg-background px-3 py-0.5 text-sm font-semibold tabular-nums">
-										{pts} / {task.maxPoints} pts
-									</span>
-									{typeof result.overridePoints === "number" && (
-										<span className="text-xs text-muted-foreground">(adjusted)</span>
-									)}
-								</div>
-							</div>
-
-							{result.needsReview && (
-								<div
-									data-testid={`needs-review-${task.id}`}
-									className="rounded-lg border border-border bg-background/80 p-3 text-xs space-y-1"
-								>
-									<p className="font-medium text-foreground flex items-center gap-1.5">
-										<AlertCircleIcon className="size-3.5" style={{ color: "var(--lh-warning)" }} />
-										Please check this task
-									</p>
-									<p className="text-muted-foreground">
-										{result.uncertaintyReason ?? "Part of your answer or handwriting was unclear — clarify below to re-check."}
-									</p>
-								</div>
+						<section
+							id={`result-task-${task.id}`}
+							key={task.id}
+							className={cn(
+								"rounded-xl border bg-card transition-colors",
+								result.needsReview
+									? "border-[#f59e0b]/50"
+									: isFullCredit
+										? "border-[#22c55e]/30"
+										: "border-border/70",
 							)}
-
-							<MarkdownMathView content={result.summaryFeedback} className="text-sm text-muted-foreground" />
-
-							{/* Handwritten Recognized Work Snippet */}
-							{result.recognizedWork && (
-								<div
-									data-testid={`recognized-work-${task.id}`}
-									className="rounded-lg border border-border/60 bg-background/60 p-3 text-xs space-y-1"
-								>
-									<p className="font-medium text-foreground">Recognized Work (from your handwriting / upload)</p>
-									<MarkdownMathView content={result.recognizedWork} className="text-muted-foreground" />
-								</div>
-							)}
-
-							{/* Action Buttons for Clarify & Override */}
-							<div className="flex flex-wrap items-center gap-2 pt-1">
-								<Button
-									type="button"
-									size="xs"
-									variant="outline"
-									onClick={() => {
-										setClarifyTaskId(isClarifying ? null : task.id);
-										setOverrideTaskId(null);
-									}}
-									className="gap-1"
-								>
-									<SparklesIcon className="size-3" />
-									<span>Clarify &amp; Re-grade</span>
-								</Button>
-								<Button
-									type="button"
-									size="xs"
-									variant="outline"
-									onClick={() => {
-										setOverrideTaskId(isOverriding ? null : task.id);
-										setOverridePoints(String(pts));
-										setClarifyTaskId(null);
-									}}
-								>
-									Adjust Score
-								</Button>
-							</div>
-
-							{isClarifying && (
-								<div className="space-y-2 rounded-lg border border-border bg-background p-3 text-xs">
-									<p className="font-medium text-foreground">
-										Clarify illegible handwriting or explain your alternative method:
-									</p>
-									<textarea
-										rows={2}
-										value={clarifyNote}
-										onChange={(e) => setClarifyNote(e.target.value)}
-										placeholder="e.g. Line 3 reads '-2x + 5', and I used integration by substitution..."
-										className="w-full rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
-									/>
-									<div className="flex gap-2">
-										<Button
-											type="button"
-											size="xs"
-											disabled={busy !== null || !clarifyNote.trim()}
-											onClick={() => void submitClarify(task.id)}
-										>
-											{busy === `clarify:${task.id}` ? "Re-checking…" : "Re-check Task"}
-										</Button>
-										<Button type="button" size="xs" variant="outline" onClick={() => setClarifyTaskId(null)}>
-											Cancel
-										</Button>
-									</div>
-								</div>
-							)}
-
-							{isOverriding && (
-								<div className="space-y-2 rounded-lg border border-border bg-background p-3 text-xs">
-									<div className="flex flex-wrap items-center gap-2">
-										<label className="flex items-center gap-2">
-											<span>Points (0–{task.maxPoints}):</span>
-											<input
-												type="number"
-												step="0.5"
-												min={0}
-												max={task.maxPoints}
-												value={overridePoints}
-												onChange={(e) => setOverridePoints(e.target.value)}
-												className="w-20 rounded border border-border bg-card px-2 py-1 text-xs text-foreground"
-											/>
-										</label>
-										<input
-											type="text"
-											value={overrideNote}
-											onChange={(e) => setOverrideNote(e.target.value)}
-											placeholder="Short reason (optional)…"
-											className="flex-1 min-w-40 rounded border border-border bg-card px-2 py-1 text-xs text-foreground"
-										/>
-									</div>
-									<div className="flex gap-2">
-										<Button
-											type="button"
-											size="xs"
-											disabled={busy !== null}
-											onClick={() => void submitOverride(task.id)}
-										>
-											Save Score
-										</Button>
-										<Button type="button" size="xs" variant="outline" onClick={() => setOverrideTaskId(null)}>
-											Cancel
-										</Button>
-									</div>
-								</div>
-							)}
-
-							{/* Collapsible Rubric Criteria & Model Solution */}
-							<details className="rounded-lg border border-border/50 bg-background/40 p-3 text-xs text-muted-foreground">
-								<summary className="cursor-pointer font-medium text-foreground">
-									Show rubric breakdown &amp; model solution
-								</summary>
-								<div className="mt-3 space-y-3">
-									<div className="space-y-2">
-										{result.criteria.map((c) => (
-											<div key={c.criterionId} className="rounded border border-border/50 bg-card px-3 py-2 space-y-1">
-												<div className="flex items-start justify-between gap-2">
-													<MarkdownMathView content={c.description} className="font-medium text-foreground" />
-													<span className="shrink-0 tabular-nums">
-														{c.awardedPoints}/{c.maxPoints} · {CRITERION_STATUS_LABELS[c.status]}
-													</span>
-												</div>
-												<MarkdownMathView content={c.feedback} />
-											</div>
-										))}
-									</div>
-
-									<div className="flex flex-wrap gap-3 text-[11px]">
-										<span>Conceptual: -{result.errorSplit.conceptual}</span>
-										<span>Execution: -{result.errorSplit.execution}</span>
-										<span>Careless: -{result.errorSplit.careless}</span>
-										<span>Omitted: -{result.errorSplit.omitted}</span>
-									</div>
-
-									{task.modelSolution && (
-										<div className="space-y-1 border-t border-border/50 pt-2">
-											<p className="font-medium text-foreground">Model Solution</p>
-											<MarkdownMathView content={task.modelSolution} className="text-foreground/90" />
+						>
+							{/* Compact Header (always visible) */}
+							<div className="p-5 max-sm:p-4 space-y-3">
+								<div className="flex flex-wrap items-start justify-between gap-3">
+									<div className="min-w-0 flex-1 space-y-0.5">
+										<div className="flex items-center gap-2 text-xs text-muted-foreground">
+											<span>Task {task.number}</span>
+											{isFullCredit && (
+												<span className="inline-flex items-center gap-1 rounded-full border border-[#22c55e]/35 bg-[#22c55e]/10 px-2 py-0.5 text-[11px] font-medium text-[#22c55e]">
+													<CheckCircle2Icon className="size-3" />
+													<span>Full credit</span>
+												</span>
+											)}
 										</div>
-									)}
+										<h3 className="text-base font-semibold text-foreground">{task.title}</h3>
+									</div>
+									<div className="flex items-center gap-2 shrink-0">
+										<span className="rounded-full border border-border bg-background px-3 py-0.5 font-mono text-sm font-semibold tabular-nums">
+											{pts} / {task.maxPoints} pts
+										</span>
+										{typeof result.overridePoints === "number" && (
+											<span className="text-xs text-muted-foreground">(adjusted)</span>
+										)}
+										{isFullCredit && (
+											<button
+												type="button"
+												onClick={() =>
+													setExpandedFullCredit((prev) => ({
+														...prev,
+														[task.id]: !prev[task.id],
+													}))
+												}
+												className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+											>
+												<span>{isExpanded ? "Hide" : "Details"}</span>
+												<ChevronDownIcon className={cn("size-3.5 transition-transform", isExpanded && "rotate-180")} />
+											</button>
+										)}
+									</div>
 								</div>
-							</details>
+
+								{/* Short 1-line summary even when full-credit is collapsed */}
+								<MarkdownMathView content={result.summaryFeedback} className="text-sm text-muted-foreground" />
+
+								{isExpanded && (
+									<div className="space-y-3.5 pt-1">
+										{result.needsReview && (
+											<div
+												data-testid={`needs-review-${task.id}`}
+												className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 p-3.5 text-xs space-y-1"
+											>
+												<p className="font-semibold text-foreground flex items-center gap-1.5">
+													<AlertCircleIcon className="size-4 text-[#f59e0b]" />
+													<span>Please check this task</span>
+												</p>
+												<p className="text-foreground/85 leading-relaxed">
+													{result.uncertaintyReason ??
+														"Part of your answer or handwriting was unclear — clarify below so the AI can re-check it."}
+												</p>
+											</div>
+										)}
+
+										{/* Handwritten Recognized Work Snippet (bare TeX normalized for KaTeX!) */}
+										{result.recognizedWork && (
+											<div
+												data-testid={`recognized-work-${task.id}`}
+												className="rounded-lg border border-border/60 bg-background/60 p-3.5 text-xs space-y-1.5"
+											>
+												<p className="font-medium text-foreground">
+													What the grader read from your work
+												</p>
+												<MarkdownMathView
+													content={normalizeBareMathText(result.recognizedWork)}
+													className="text-sm text-foreground/85 leading-relaxed"
+												/>
+											</div>
+										)}
+
+										{/* Consistent Action Buttons */}
+										<div className="flex flex-wrap items-center gap-2">
+											<Button
+												type="button"
+												size="sm"
+												variant={result.needsReview ? "default" : "outline"}
+												onClick={() => {
+													setClarifyTaskId(isClarifying ? null : task.id);
+													setOverrideTaskId(null);
+												}}
+												className="min-h-10 lg:min-h-8 gap-1.5 text-xs"
+											>
+												<SparklesIcon className="size-3.5" />
+												<span>Clarify &amp; Ask AI to Re-check</span>
+											</Button>
+											<Button
+												type="button"
+												size="sm"
+												variant="outline"
+												onClick={() => {
+													setOverrideTaskId(isOverriding ? null : task.id);
+													setOverridePoints(String(pts));
+													setClarifyTaskId(null);
+												}}
+												className="min-h-10 lg:min-h-8 text-xs"
+											>
+												Adjust Points Manually
+											</Button>
+										</div>
+
+										{isClarifying && (
+											<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
+												<p className="font-medium text-foreground">
+													Clarify unclear handwriting or explain your alternative method:
+												</p>
+												<textarea
+													rows={2}
+													value={clarifyNote}
+													onChange={(e) => setClarifyNote(e.target.value)}
+													placeholder="e.g. Line 3 reads '-2x + 5', and I used integration by substitution..."
+													className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+												/>
+												<div className="flex gap-2">
+													<Button
+														type="button"
+														size="sm"
+														disabled={busy !== null || !clarifyNote.trim()}
+														onClick={() => void submitClarify(task.id)}
+														className="min-h-9 lg:min-h-8"
+													>
+														{busy === `clarify:${task.id}` ? "Re-checking…" : "Ask AI to Re-check"}
+													</Button>
+													<Button
+														type="button"
+														size="sm"
+														variant="outline"
+														onClick={() => setClarifyTaskId(null)}
+														className="min-h-9 lg:min-h-8"
+													>
+														Cancel
+													</Button>
+												</div>
+											</div>
+										)}
+
+										{isOverriding && (
+											<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
+												<div className="flex flex-wrap items-center gap-2.5">
+													<label className="flex items-center gap-2">
+														<span className="font-medium text-foreground">Points (0–{task.maxPoints}):</span>
+														<input
+															type="number"
+															step="0.5"
+															min={0}
+															max={task.maxPoints}
+															value={overridePoints}
+															onChange={(e) => setOverridePoints(e.target.value)}
+															className="w-20 rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
+														/>
+													</label>
+													<input
+														type="text"
+														value={overrideNote}
+														onChange={(e) => setOverrideNote(e.target.value)}
+														placeholder="Short note (optional)…"
+														className="flex-1 min-w-44 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+													/>
+												</div>
+												<div className="flex gap-2">
+													<Button
+														type="button"
+														size="sm"
+														disabled={busy !== null}
+														onClick={() => void submitOverride(task.id)}
+														className="min-h-9 lg:min-h-8"
+													>
+														Save Points
+													</Button>
+													<Button
+														type="button"
+														size="sm"
+														variant="outline"
+														onClick={() => setOverrideTaskId(null)}
+														className="min-h-9 lg:min-h-8"
+													>
+														Cancel
+													</Button>
+												</div>
+											</div>
+										)}
+
+										{/* Collapsible Step-by-Step Rubric & Model Solution */}
+										<details className="rounded-lg border border-border/50 bg-background/40 p-3 text-xs text-muted-foreground">
+											<summary className="cursor-pointer font-medium text-foreground">
+												Show rubric breakdown &amp; model solution
+											</summary>
+											<div className="mt-3 space-y-3">
+												<div className="space-y-2">
+													{result.criteria.map((c) => (
+														<div
+															key={c.criterionId}
+															className="rounded-lg border border-border/50 bg-card px-3 py-2.5 space-y-1"
+														>
+															<div className="flex items-start justify-between gap-2">
+																<MarkdownMathView content={c.description} className="font-medium text-foreground" />
+																<span className="shrink-0 font-mono tabular-nums text-[11px]">
+																	{c.awardedPoints}/{c.maxPoints} · {CRITERION_STATUS_LABELS[c.status]}
+																</span>
+															</div>
+															<MarkdownMathView content={c.feedback} />
+														</div>
+													))}
+												</div>
+
+												<div className="flex flex-wrap gap-3 text-[11px] font-mono">
+													<span>Conceptual: -{result.errorSplit.conceptual}</span>
+													<span>Execution: -{result.errorSplit.execution}</span>
+													<span>Careless: -{result.errorSplit.careless}</span>
+													<span>Omitted: -{result.errorSplit.omitted}</span>
+												</div>
+
+												{task.modelSolution && (
+													<div className="space-y-1 border-t border-border/50 pt-2.5">
+														<p className="font-medium text-foreground">Model Solution</p>
+														<MarkdownMathView content={task.modelSolution} className="text-foreground/90" />
+													</div>
+												)}
+											</div>
+										</details>
+									</div>
+								)}
+							</div>
 						</section>
 					);
 				})}
 			</div>
 
-			{/* Explicit Learner-Confirmed Commit to Learning Profile */}
-			<section className="rounded-xl border border-border bg-card p-5 flex flex-wrap items-center justify-between gap-4">
-				<div className="space-y-1">
-					<h3 className="text-base font-medium">
-						{committed ? "Saved to Learning Profile" : "Save Verified Results to Learning Profile"}
+			{/* Sticky Bottom Action Bar: Save to Learning Profile + Practice Missed Topics */}
+			<section className="sticky bottom-3 z-10 rounded-xl border border-border bg-card/95 backdrop-blur-md p-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
+				<div className="space-y-0.5 min-w-0">
+					<h3 className="text-sm font-semibold text-foreground">
+						{committed ? "Saved to your Learning Profile" : "Save Results to Learning Profile"}
 					</h3>
 					<p className="text-xs text-muted-foreground">
 						{committed
-							? `Recorded on ${new Date(grading.committedToMemoryAt!).toLocaleDateString()}. Your topic progress and weak spots have been updated.`
-							: "Review any flagged tasks above first. Nothing is written to your Learning Profile until you confirm here."}
+							? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
+							: `Updates ${simulation.tasks.length} topic${simulation.tasks.length === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 					</p>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-wrap items-center gap-2">
+					{missedTasks.length > 0 && (
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							disabled={busy !== null}
+							onClick={() => void practiceMissedTopics()}
+							className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						>
+							<DumbbellIcon className="size-3.5" />
+							<span>{busy === "practice" ? "Starting…" : "Practice Missed Topics"}</span>
+						</Button>
+					)}
 					{committed ? (
-						<Button asChild size="sm" variant="outline" className="gap-1.5">
+						<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
 							<Link href="/memory">
-								<CheckCircle2Icon className="size-4" style={{ color: "var(--lh-success)" }} />
+								<CheckCircle2Icon className="size-4 text-[#22c55e]" />
 								<span>View Learning Profile</span>
 							</Link>
 						</Button>
@@ -367,9 +575,9 @@ export function ExamResultsView({
 							size="sm"
 							disabled={busy !== null}
 							onClick={() => void commitToMemory()}
-							className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
+							className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 						>
-							{busy === "commit" ? "Saving…" : "Confirm & Save to Learning Profile"}
+							{busy === "commit" ? "Saving…" : "Save Results to Learning Profile"}
 						</Button>
 					)}
 				</div>

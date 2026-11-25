@@ -2,12 +2,24 @@
 
 /**
  * M5 GoodNotes PDF Workflow Panel:
- * 1. Export clean A4 exam paper PDF (Squared / Lined / Blank) with automatic Printable HTML fallback.
- * 2. Re-upload annotated GoodNotes PDF, inspect every page individually, and confirm page-to-task mapping.
+ * 1. Export clean A4 exam paper PDF (Squared / Lined / Blank) — auto-collapses once solved PDF is uploaded
+ *    so Step 2 & Page Review own the iPad Split View viewport.
+ * 2. Large Drag & Drop + Tap upload zone for solved GoodNotes PDFs.
+ * 3. Warm-amber warnings + clean per-page cards (summary view with on-demand "Change" task picker
+ *    instead of a dense 4x4 button wall) + bottom primary Submit button.
  */
 
-import { useRef, useState } from "react";
-import { DownloadIcon, ExternalLinkIcon, FileUpIcon, PrinterIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+	AlertTriangleIcon,
+	CheckCircle2Icon,
+	ChevronDownIcon,
+	ClockIcon,
+	DownloadIcon,
+	ExternalLinkIcon,
+	FileUpIcon,
+	SendIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import type {
@@ -18,29 +30,81 @@ import type {
 } from "@/src/core";
 import { cn } from "@/lib/utils";
 
-const PAGE_CLASS_LABELS: Record<PdfPageClassification, string> = {
-	text: "Text",
-	scanned_image: "Scanned",
-	annotated_handwriting: "Handwritten",
-	empty: "Blank",
-	unreadable: "Unclear",
+const PAGE_CLASS_META: Record<
+	PdfPageClassification,
+	{ label: string; badgeClass: string; warning?: boolean }
+> = {
+	text: {
+		label: "Typed text",
+		badgeClass: "border-[#22c55e]/35 bg-[#22c55e]/10 text-[#22c55e]",
+	},
+	scanned_image: {
+		label: "Scanned",
+		badgeClass: "border-[#38bdf8]/35 bg-[#38bdf8]/10 text-[#38bdf8]",
+	},
+	annotated_handwriting: {
+		label: "Handwritten",
+		badgeClass: "border-[#22c55e]/35 bg-[#22c55e]/10 text-[#22c55e]",
+	},
+	empty: {
+		label: "Blank page",
+		badgeClass: "border-[#f59e0b]/45 bg-[#f59e0b]/12 text-[#f59e0b]",
+		warning: true,
+	},
+	unreadable: {
+		label: "Hard to read",
+		badgeClass: "border-[#f59e0b]/45 bg-[#f59e0b]/12 text-[#f59e0b]",
+		warning: true,
+	},
+};
+
+const GRID_LABELS: Record<ExamPaperGridStyle, string> = {
+	squared: "Squared (5mm)",
+	lined: "Lined",
+	blank: "Blank",
 };
 
 export function GoodNotesPanel({
 	simulation,
 	onUpdated,
+	defaultPaperStyle = "squared",
+	timerPausedForPrep = false,
+	onStartTimer,
+	onRequestSubmit,
+	submitting = false,
 }: {
 	simulation: MockExamSimulation;
 	onUpdated: (sim: MockExamSimulation) => void;
+	defaultPaperStyle?: ExamPaperGridStyle;
+	timerPausedForPrep?: boolean;
+	onStartTimer?: () => void;
+	onRequestSubmit?: () => void;
+	submitting?: boolean;
 }) {
 	const fileRef = useRef<HTMLInputElement>(null);
-	const [gridStyle, setGridStyle] = useState<ExamPaperGridStyle>("squared");
+	const userPickedGridRef = useRef(false);
+	const [gridStyle, setGridStyle] = useState<ExamPaperGridStyle>(defaultPaperStyle);
 	const [compact, setCompact] = useState(false);
+	const [exportStepOpen, setExportStepOpen] = useState(!simulation.goodNotesUpload);
+	const [editingPages, setEditingPages] = useState<Record<number, boolean>>({});
+	const [dragActive, setDragActive] = useState(false);
 	const [downloading, setDownloading] = useState(false);
 	const [uploading, setUploading] = useState(false);
 	const [savingMapping, setSavingMapping] = useState(false);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [showFallbackLink, setShowFallbackLink] = useState(false);
+
+	useEffect(() => {
+		if (!userPickedGridRef.current) {
+			setGridStyle(defaultPaperStyle);
+		}
+	}, [defaultPaperStyle]);
+
+	useEffect(() => {
+		if (simulation.goodNotesUpload) {
+			setExportStepOpen(false);
+		}
+	}, [simulation.goodNotesUpload?.attachmentId]);
 
 	const pdfBaseUrl = `/api/exams/simulations/${encodeURIComponent(simulation.id)}/paper.pdf?grid=${gridStyle}${compact ? "&compact=1" : ""}`;
 	const htmlFallbackUrl = `${pdfBaseUrl}&format=html`;
@@ -49,11 +113,12 @@ export function GoodNotesPanel({
 		setDownloading(true);
 		setNotice(null);
 		setShowFallbackLink(false);
+		onStartTimer?.();
 		try {
 			const res = await fetch(pdfBaseUrl);
 			if (!res.ok) {
 				setShowFallbackLink(true);
-				setNotice("Could not generate exam paper. Open the printable A4 sheet below instead.");
+				setNotice("Could not generate the PDF directly. Use the printable A4 view below to save as PDF.");
 				return;
 			}
 			const fallback = res.headers.get("X-LH-PDF-Fallback");
@@ -64,11 +129,11 @@ export function GoodNotesPanel({
 				if (win) {
 					setNotice(
 						reason ??
-							"Opened the printable A4 sheet — use Print → Save as PDF to import into GoodNotes.",
+							"Opened the printable A4 view — choose Share or Print → Save as PDF to open in GoodNotes.",
 					);
 				} else {
 					setNotice(
-						`${reason ? `${reason} ` : ""}Your browser blocked the automatic tab — tap "Open Printable A4 Sheet" below.`,
+						`${reason ? `${reason} ` : ""}Tap "Open Printable A4 View" below to export to GoodNotes.`,
 					);
 				}
 				return;
@@ -83,7 +148,7 @@ export function GoodNotesPanel({
 			a.remove();
 			// WebKit / iPadOS Safari requires deferring revokeObjectURL so the download stream is not aborted.
 			setTimeout(() => URL.revokeObjectURL(url), 10_000);
-			setNotice("Exam PDF downloaded. Import it into GoodNotes, solve it, and re-upload your annotated PDF below.");
+			setNotice("Exam paper downloaded! Import it into GoodNotes, solve it, then drop your finished PDF below.");
 		} finally {
 			setDownloading(false);
 		}
@@ -91,6 +156,10 @@ export function GoodNotesPanel({
 
 	async function handleGoodNotesUpload(file: File | undefined) {
 		if (!file) return;
+		if (file.type && file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+			setNotice("Please upload a PDF file exported from GoodNotes (or any PDF annotation app).");
+			return;
+		}
 		setUploading(true);
 		setNotice(null);
 		try {
@@ -106,7 +175,10 @@ export function GoodNotesPanel({
 				return;
 			}
 			onUpdated(data.simulation);
-			setNotice(`Uploaded "${file.name}" (${data.simulation.goodNotesUpload?.pageCount ?? 0} pages). Review the page-to-task links below before submitting.`);
+			setExportStepOpen(false);
+			setNotice(
+				`Uploaded "${file.name}" (${data.simulation.goodNotesUpload?.pageCount ?? 0} pages). Confirm page links below, then submit for grading.`,
+			);
 		} catch (err) {
 			setNotice(err instanceof Error ? err.message : "Upload failed.");
 		} finally {
@@ -141,10 +213,57 @@ export function GoodNotesPanel({
 		}
 	}
 
+	const upload = simulation.goodNotesUpload;
+	const taskNumberById = new Map(simulation.tasks.map((t) => [t.id, t.number]));
+	const linkedTaskIds = new Set<string>();
+	let linkedPageCount = 0;
+	if (upload) {
+		for (const p of upload.pages) {
+			if (p.taskIds.length > 0) linkedPageCount++;
+			for (const tid of p.taskIds) linkedTaskIds.add(tid);
+		}
+	}
+
+	function describePageLinks(page: GoodNotesPageMapping): string {
+		if (page.taskIds.length === 0) {
+			return page.classification === "empty"
+				? "Not linked (blank page)"
+				: "Not linked to a task yet";
+		}
+		const nums = page.taskIds
+			.map((id) => taskNumberById.get(id))
+			.filter((n): n is number => typeof n === "number")
+			.sort((a, b) => a - b);
+		if (nums.length === 0) return "Linked";
+		if (nums.length === 1) return `Linked to Task ${nums[0]}`;
+		return `Linked to Tasks ${nums.slice(0, -1).join(", ")} & ${nums[nums.length - 1]}`;
+	}
+
 	return (
-		<div className="space-y-5" data-testid="goodnotes-workflow-panel">
+		<div className="space-y-4 font-sans" data-testid="goodnotes-workflow-panel">
+			{/* Calm Late-Timer-Start Banner when preparing GoodNotes sheet */}
+			{timerPausedForPrep && !upload && (
+				<div
+					role="status"
+					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm"
+				>
+					<div className="flex items-center gap-2.5 text-muted-foreground">
+						<ClockIcon className="size-4 shrink-0 text-foreground" />
+						<span>Timer is paused while you export to GoodNotes — it starts when you export.</span>
+					</div>
+					{onStartTimer && (
+						<Button type="button" size="sm" variant="outline" onClick={onStartTimer} className="min-h-10 lg:min-h-8">
+							Start Timer Now
+						</Button>
+					)}
+				</div>
+			)}
+
 			{notice && (
-				<div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-foreground">
+				<div
+					role="status"
+					className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm text-foreground"
+				>
 					<span>{notice}</span>
 					{showFallbackLink && (
 						<a
@@ -152,171 +271,321 @@ export function GoodNotesPanel({
 							target="_blank"
 							rel="noopener noreferrer"
 							data-testid="goodnotes-open-printable-fallback"
-							className="inline-flex min-h-9 items-center gap-1 rounded-md border border-foreground/40 bg-accent px-2.5 py-1 font-medium text-foreground"
+							className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-foreground/40 bg-accent px-3 py-1.5 text-xs font-medium text-foreground"
 						>
-							<span>Open Printable A4 Sheet</span>
-							<ExternalLinkIcon className="size-3" />
+							<span>Open Printable A4 View</span>
+							<ExternalLinkIcon className="size-3.5" />
 						</a>
 					)}
 				</div>
 			)}
 
-			{/* Step 1: Export A4 Exam Paper */}
-			<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-				<div>
-					<h2 className="text-base font-medium">1. Export Clean A4 Exam Paper</h2>
-					<p className="text-xs text-muted-foreground">
-						Choose your preferred answer paper style for Apple Pencil / GoodNotes (no rubrics or answers included).
-					</p>
-				</div>
-
-				<div className="flex flex-wrap items-center gap-3">
-					<div className="inline-flex rounded-lg border border-border bg-background p-0.5">
-						{(
-							[
-								{ id: "squared", label: "Squared (5mm)" },
-								{ id: "lined", label: "Lined" },
-								{ id: "blank", label: "Blank" },
-							] as const
-						).map((opt) => (
-							<button
-								key={opt.id}
-								type="button"
-								onClick={() => setGridStyle(opt.id)}
-								className={cn(
-									"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
-									gridStyle === opt.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-								)}
-							>
-								{opt.label}
-							</button>
-						))}
+			{/* Step 1: Export A4 Exam Paper (auto-collapses once solved PDF is uploaded) */}
+			<section className="rounded-xl border border-border/70 bg-card overflow-hidden">
+				{upload && !exportStepOpen ? (
+					<div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+						<div className="flex items-center gap-2.5 text-sm">
+							<CheckCircle2Icon className="size-4 shrink-0 text-[#22c55e]" />
+							<span className="font-medium text-foreground">1. Exam paper ready</span>
+							<span className="text-xs text-muted-foreground">({GRID_LABELS[gridStyle]})</span>
+						</div>
+						<button
+							type="button"
+							onClick={() => setExportStepOpen(true)}
+							className="inline-flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+						>
+							<span>Change paper / re-export</span>
+							<ChevronDownIcon className="size-3.5" />
+						</button>
 					</div>
+				) : (
+					<div className="p-5 space-y-4">
+						<div className="flex items-start justify-between gap-3">
+							<div className="space-y-1">
+								<h2 className="text-base font-semibold text-foreground">1. Export Exam Paper for GoodNotes</h2>
+								<p className="text-sm text-muted-foreground leading-relaxed">
+									Download a clean A4 exam sheet (without answers), write your solution in GoodNotes, then drop the finished PDF below.
+								</p>
+							</div>
+							{upload && (
+								<button
+									type="button"
+									onClick={() => setExportStepOpen(false)}
+									className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+								>
+									Collapse
+								</button>
+							)}
+						</div>
 
-					<label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-						<input
-							type="checkbox"
-							checked={compact}
-							onChange={(e) => setCompact(e.target.checked)}
-							className="size-4 accent-foreground"
-						/>
-						<span>Compact layout (fewer pages)</span>
-					</label>
-				</div>
+						<div className="flex flex-wrap items-center gap-3">
+							<div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+								{(["squared", "lined", "blank"] as const).map((styleId) => (
+									<button
+										key={styleId}
+										type="button"
+										onClick={() => {
+											userPickedGridRef.current = true;
+											setGridStyle(styleId);
+										}}
+										className={cn(
+											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+											gridStyle === styleId
+												? "bg-accent text-foreground"
+												: "text-muted-foreground hover:text-foreground",
+										)}
+									>
+										{GRID_LABELS[styleId]}
+									</button>
+								))}
+							</div>
 
-				<div className="flex flex-wrap items-center gap-2">
-					<Button
-						type="button"
-						size="sm"
-						disabled={downloading}
-						onClick={() => void downloadPdf()}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-					>
-						<DownloadIcon className="size-4" />
-						<span>{downloading ? "Preparing PDF…" : "Download A4 Exam PDF"}</span>
-					</Button>
-					<Button
-						asChild
-						size="sm"
-						variant="outline"
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-					>
-						<a href={htmlFallbackUrl} target="_blank" rel="noopener noreferrer">
-							<PrinterIcon className="size-4" />
-							<span>Open Printable Sheet</span>
-							<ExternalLinkIcon className="size-3" />
-						</a>
-					</Button>
-				</div>
+							<label className="flex min-h-10 items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+								<input
+									type="checkbox"
+									checked={compact}
+									onChange={(e) => setCompact(e.target.checked)}
+									className="size-4 accent-foreground"
+								/>
+								<span>Compact layout (fewer pages)</span>
+							</label>
+						</div>
+
+						<div className="flex flex-wrap items-center gap-4">
+							<Button
+								type="button"
+								size="sm"
+								disabled={downloading}
+								onClick={() => void downloadPdf()}
+								className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-2 px-4"
+							>
+								<DownloadIcon className="size-4" />
+								<span>{downloading ? "Preparing PDF…" : "Export Exam Paper for GoodNotes"}</span>
+							</Button>
+							<a
+								href={htmlFallbackUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								onClick={() => onStartTimer?.()}
+								className="inline-flex min-h-10 items-center gap-1 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+							>
+								<span>Open printable A4 view</span>
+								<ExternalLinkIcon className="size-3" />
+							</a>
+						</div>
+					</div>
+				)}
 			</section>
 
-			{/* Step 2: Upload Solved GoodNotes PDF */}
+			{/* Step 2: Upload Solved GoodNotes PDF + Clean Page Review */}
 			<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-				<div className="flex flex-wrap items-center justify-between gap-3">
-					<div>
-						<h2 className="text-base font-medium">2. Re-upload Your Solved GoodNotes PDF</h2>
-						<p className="text-xs text-muted-foreground">
-							Export your completed PDF from GoodNotes and upload it here. Each page is rendered for handwriting review.
+				<div className="flex flex-wrap items-start justify-between gap-3">
+					<div className="space-y-1">
+						<h2 className="text-base font-semibold text-foreground">
+							2. {upload ? "Review Your Uploaded GoodNotes PDF" : "Upload Your Solved GoodNotes PDF"}
+						</h2>
+						<p className="text-sm text-muted-foreground">
+							{upload
+								? "Check that each handwritten page is linked to the right task, then submit for AI grading."
+								: "Drag your completed PDF straight from GoodNotes (Split View) or tap to choose it from Files."}
 						</p>
 					</div>
-					<div>
-						<input
-							ref={fileRef}
-							type="file"
-							accept="application/pdf,.pdf"
-							onChange={(e) => void handleGoodNotesUpload(e.target.files?.[0])}
-							className="hidden"
-						/>
+
+					<input
+						ref={fileRef}
+						type="file"
+						accept="application/pdf,.pdf"
+						onChange={(e) => void handleGoodNotesUpload(e.target.files?.[0])}
+						className="hidden"
+					/>
+
+					{upload && (
 						<Button
 							type="button"
 							size="sm"
 							variant="outline"
 							disabled={uploading}
 							onClick={() => fileRef.current?.click()}
-							className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+							className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 						>
-							<FileUpIcon className="size-4" />
-							<span>{uploading ? "Inspecting PDF…" : simulation.goodNotesUpload ? "Replace Solved PDF" : "Upload Solved PDF"}</span>
+							<FileUpIcon className="size-3.5" />
+							<span>{uploading ? "Inspecting…" : "Replace PDF"}</span>
 						</Button>
-					</div>
+					)}
 				</div>
 
-				{simulation.goodNotesUpload && (
-					<div className="space-y-3 rounded-lg border border-border/70 bg-background/60 p-4">
+				{/* Inviting Drag & Drop / Tap Zone (full-size before upload; drop-enabled on wrapper when uploaded) */}
+				{!upload ? (
+					<div
+						role="button"
+						tabIndex={0}
+						onClick={() => fileRef.current?.click()}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" || e.key === " ") {
+								e.preventDefault();
+								fileRef.current?.click();
+							}
+						}}
+						onDragOver={(e) => {
+							e.preventDefault();
+							setDragActive(true);
+						}}
+						onDragLeave={() => setDragActive(false)}
+						onDrop={(e) => {
+							e.preventDefault();
+							setDragActive(false);
+							void handleGoodNotesUpload(e.dataTransfer.files?.[0]);
+						}}
+						className={cn(
+							"flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors cursor-pointer",
+							dragActive
+								? "border-foreground bg-accent/70"
+								: "border-border hover:border-muted-foreground/70 bg-background/50",
+						)}
+					>
+						<div className="flex size-11 items-center justify-center rounded-full border border-border bg-card">
+							<FileUpIcon className="size-5 text-foreground" />
+						</div>
+						<p className="text-sm font-medium text-foreground">
+							{uploading ? "Reading your PDF pages…" : "Drop your solved GoodNotes PDF here"}
+						</p>
+						<p className="text-xs text-muted-foreground">
+							or tap anywhere here to pick a PDF from Files
+						</p>
+					</div>
+				) : (
+					<div
+						onDragOver={(e) => {
+							e.preventDefault();
+							setDragActive(true);
+						}}
+						onDragLeave={() => setDragActive(false)}
+						onDrop={(e) => {
+							e.preventDefault();
+							setDragActive(false);
+							void handleGoodNotesUpload(e.dataTransfer.files?.[0]);
+						}}
+						className={cn(
+							"space-y-3 rounded-xl border p-4 transition-colors",
+							dragActive ? "border-foreground bg-accent/30" : "border-border/70 bg-background/50",
+						)}
+					>
+						{/* File Header */}
 						<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-							<span className="font-medium text-foreground">{simulation.goodNotesUpload.filename}</span>
-							<span className="text-muted-foreground">
-								{simulation.goodNotesUpload.pageCount} page{simulation.goodNotesUpload.pageCount === 1 ? "" : "s"}
-								{savingMapping ? " · Saving mapping…" : ""}
+							<span className="font-medium text-foreground truncate">{upload.filename}</span>
+							<span className="font-mono text-muted-foreground tabular-nums">
+								{upload.pageCount} page{upload.pageCount === 1 ? "" : "s"}
+								{savingMapping ? " · Saving…" : ""}
 							</span>
 						</div>
 
-						{simulation.goodNotesUpload.warnings.length > 0 && (
-							<div className="rounded-md border border-border bg-card p-2.5 text-xs text-muted-foreground space-y-0.5">
-								{simulation.goodNotesUpload.warnings.map((w, i) => (
-									<p key={i}>• {w}</p>
-								))}
+						{/* Prominent Warm-Amber Warnings */}
+						{upload.warnings.length > 0 && (
+							<div
+								role="alert"
+								className="flex items-start gap-2.5 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs text-foreground"
+							>
+								<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[#f59e0b]" />
+								<div className="space-y-1">
+									{upload.warnings.map((w, i) => (
+										<p key={i} className="leading-relaxed">
+											{w}
+										</p>
+									))}
+								</div>
 							</div>
 						)}
 
+						{/* Clean Per-Page Cards */}
 						<div className="space-y-2">
-							<p className="text-xs font-medium text-foreground">Confirm which task(s) appear on each page:</p>
-							<div className="space-y-2">
-								{simulation.goodNotesUpload.pages.map((page) => (
+							{upload.pages.map((page) => {
+								const meta = PAGE_CLASS_META[page.classification];
+								const isEditing = Boolean(editingPages[page.page]);
+								return (
 									<div
 										key={page.page}
-										className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-card px-3 py-2 text-xs"
+										className={cn(
+											"rounded-lg border px-3.5 py-2.5 transition-colors",
+											meta.warning
+												? "border-[#f59e0b]/45 bg-[#f59e0b]/8"
+												: "border-border/70 bg-card",
+										)}
 									>
-										<div className="flex items-center gap-2">
-											<span className="font-medium text-foreground">Page {page.page}</span>
-											<span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
-												{PAGE_CLASS_LABELS[page.classification]}
-											</span>
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<div className="flex flex-wrap items-center gap-2 min-w-0">
+												<span className="font-mono text-xs font-semibold text-foreground">
+													Page {page.page}
+												</span>
+												<span
+													className={cn(
+														"inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+														meta.badgeClass,
+													)}
+												>
+													{meta.warning && <AlertTriangleIcon className="size-3" />}
+													<span>{meta.label}</span>
+												</span>
+												<span className="text-xs text-muted-foreground">
+													· {describePageLinks(page)}
+												</span>
+											</div>
+											<button
+												type="button"
+												onClick={() =>
+													setEditingPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
+												}
+												className="min-h-9 lg:min-h-7 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+											>
+												{isEditing ? "Done" : "Change"}
+											</button>
 										</div>
-										<div className="flex flex-wrap gap-1.5">
-											{simulation.tasks.map((task) => {
-												const active = page.taskIds.includes(task.id);
-												return (
-													<button
-														key={task.id}
-														type="button"
-														onClick={() => void togglePageTask(page.page, task.id)}
-														className={cn(
-															"min-h-9 lg:min-h-0 [@media(pointer:coarse)]:min-h-10 rounded-md border px-2 py-0.5 text-xs transition-colors",
-															active
-																? "border-foreground bg-accent text-foreground"
-																: "border-border text-muted-foreground hover:text-foreground",
-														)}
-													>
-														Task {task.number}
-													</button>
-												);
-											})}
-										</div>
+
+										{isEditing && (
+											<div className="mt-2.5 flex flex-wrap gap-2 border-t border-border/50 pt-2.5">
+												{simulation.tasks.map((task) => {
+													const active = page.taskIds.includes(task.id);
+													return (
+														<button
+															key={task.id}
+															type="button"
+															onClick={() => void togglePageTask(page.page, task.id)}
+															className={cn(
+																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																active
+																	? "border-foreground bg-accent text-foreground"
+																	: "border-border bg-background text-muted-foreground hover:text-foreground",
+															)}
+														>
+															Task {task.number}: {task.title.length > 26 ? `${task.title.slice(0, 26)}…` : task.title}
+														</button>
+													);
+												})}
+											</div>
+										)}
 									</div>
-								))}
-							</div>
+								);
+							})}
 						</div>
+
+						{/* Prominent Submit Bar directly inside Step 2 */}
+						{onRequestSubmit && (
+							<div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
+								<p className="text-xs text-muted-foreground">
+									{linkedPageCount} of {upload.pageCount} page{upload.pageCount === 1 ? "" : "s"} linked ·{" "}
+									{linkedTaskIds.size} of {simulation.tasks.length} tasks covered
+								</p>
+								<Button
+									type="button"
+									size="sm"
+									disabled={submitting}
+									onClick={onRequestSubmit}
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-2 px-4"
+								>
+									<SendIcon className="size-3.5" />
+									<span>{submitting ? "Grading PDF…" : "Submit GoodNotes PDF for Grading"}</span>
+								</Button>
+							</div>
+						)}
 					</div>
 				)}
 			</section>

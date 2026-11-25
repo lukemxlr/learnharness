@@ -1,13 +1,15 @@
 "use client";
 
 /**
- * M4 Student-Friendly Dashboard (New Default Start Page on `/`).
+ * M4 Student-Friendly Dashboard (Default Start Page on `/`).
  *
- * Calm two-zone layout:
- * - Top Cockpit: Upcoming Exams, Compact 12-Week 7-Row Heatmap, Flashcards Due (when enabled), Recent Sessions
- * - Bottom Action Focus: "What should I do next?" with 10m | 25m | 45m budget pills, explained next steps, 1-click Start & Skip
- * - Permanent 1-click switch to Knowledge Graph (`/graph`) in TopBar & Sidebar.
- * - Clean Cold-Start experience for first-time learners.
+ * Action-first hierarchy on Desktop AND iPad (Portrait / Landscape / Split View):
+ * 1. "What to study next" at the VERY TOP with time-budget selector (10m | 25m | 45m),
+ *    ONE highlighted hero recommendation fitting the selected budget, up to 2 quiet
+ *    alternatives, plus a compact "Continue where you left off" shortcut when a recent session exists.
+ * 2. Calm 2-column Cockpit below: Upcoming Exams & Goals (with clear status legend)
+ *    + Recent Activity (12-week heatmap) + Learning Profile summary (+ Flashcards only when cards exist).
+ * 3. Clean 3-path Cold Start focused on student goals (no redundant TopBar buttons or dead-end empty graph).
  */
 
 import { useCallback, useMemo, useState } from "react";
@@ -16,32 +18,27 @@ import { useRouter } from "next/navigation";
 import {
 	ArrowRightIcon,
 	BookOpenCheckIcon,
+	BookOpenIcon,
 	CalendarDaysIcon,
 	ClockIcon,
 	DumbbellIcon,
 	GraduationCapIcon,
 	LayersIcon,
+	PlayIcon,
 	PlusIcon,
-	Share2Icon,
-	SkipForwardIcon,
+	RotateCcwIcon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { ActivityHeatmapGrid } from "@/components/activity/heatmap-grid";
-import { StatusSegmentBar } from "@/components/exams/status-segment-bar";
+import { StatusSegmentBar, StatusSegmentLegend } from "@/components/exams/status-segment-bar";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { formatDaysCountdown, MASTERY_VISUALS } from "@/components/ui/study-format";
 import type { DashboardSnapshot, RecommendedAction, TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 const BUDGETS: readonly TimeBudgetMinutes[] = [10, 25, 45];
-
-function daysBadge(days: number | null): string {
-	if (days === null) return "Self-paced";
-	if (days < 0) return `${Math.abs(days)}d ago`;
-	if (days === 0) return "Today";
-	return `${days}d left`;
-}
 
 export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardSnapshot }) {
 	const router = useRouter();
@@ -112,7 +109,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				}),
 			});
 			if (!res.ok) {
-				setError("Could not start session. Please check your model setup in Settings.");
+				setError("Could not start session yet. Connect an AI provider in Settings to begin.");
 				return;
 			}
 			const created = (await res.json()) as { id: string };
@@ -124,52 +121,38 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	}
 
 	const topGoals = [...snapshot.exams, ...snapshot.learningGoals].slice(0, 4);
+	const heroRecommendation = visibleRecommendations[0] ?? null;
+	const alternativeRecommendations = visibleRecommendations.slice(1, 3);
+	const latestSession = snapshot.recentSessions[0] ?? null;
+	const showFlashcards =
+		snapshot.flashcards.enabled &&
+		snapshot.flashcards.available &&
+		(snapshot.flashcards.totalCards > 0 || snapshot.flashcards.dueNow > 0);
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground">
+		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<h1 className="font-title text-3xl tracking-tight max-sm:text-xl truncate">Dashboard</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Dashboard</h1>
 				<div className="flex-1" aria-hidden="true" />
-				<div className="flex items-center gap-2">
+				{!snapshot.isColdStart && (
 					<Button
 						asChild
 						size="sm"
 						variant="outline"
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-					>
-						<Link href="/graph" data-testid="dashboard-open-graph">
-							<Share2Icon className="size-3.5" />
-							<span className="max-sm:hidden">Knowledge Graph</span>
-						</Link>
-					</Button>
-					<Button
-						asChild
-						size="sm"
-						variant="outline"
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5 max-md:hidden"
-					>
-						<Link href="/chat/new?mode=practice">
-							<DumbbellIcon className="size-3.5" />
-							<span>Practice</span>
-						</Link>
-					</Button>
-					<Button
-						asChild
-						size="sm"
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						className="min-h-11 lg:hidden gap-1.5"
 					>
 						<Link href="/chat/new">
 							<PlusIcon className="size-3.5" />
 							<span>New Session</span>
 						</Link>
 					</Button>
-				</div>
+				)}
 			</TopBar>
 
-			<main className="flex-1 overflow-y-auto px-6 py-6 max-sm:px-4">
+			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
 				<div className="mx-auto max-w-5xl space-y-6">
 					{error && (
-						<p role="alert" className="rounded-lg border border-destructive/40 bg-card px-4 py-2.5 text-sm text-destructive">
+						<p role="alert" className="rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive">
 							{error}
 						</p>
 					)}
@@ -177,200 +160,105 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 					{snapshot.isColdStart ? (
 						<section
 							data-testid="dashboard-cold-start"
-							className="rounded-xl border border-border/70 bg-card p-7 space-y-6"
+							className="rounded-2xl border border-border/60 bg-card/85 p-6 sm:p-8 space-y-6"
 						>
-							<div className="space-y-1.5">
-								<h2 className="font-title text-2xl tracking-tight">Welcome to LearnHarness</h2>
-								<p className="max-w-xl text-sm text-muted-foreground">
-									Pick how you want to start. As you study, your dashboard automatically brings together your exams, study calendar, and next best review steps.
+							<div className="space-y-2">
+								<h2 className="font-title text-2xl sm:text-3xl tracking-tight">Welcome to LearnHarness</h2>
+								<p className="max-w-xl text-sm sm:text-base text-muted-foreground leading-relaxed">
+									Choose how you want to start today. As you learn and practice, your dashboard automatically organizes your exams, study progress, and next best review steps.
 								</p>
 							</div>
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
 								<Link
 									href="/exams"
-									className="rounded-xl border border-border/70 bg-background/60 p-4 transition-colors hover:border-border space-y-1.5"
+									className="group flex flex-col justify-between gap-4 rounded-xl border border-foreground/25 bg-background/70 p-5 transition-colors hover:border-foreground/50 hover:bg-background"
 								>
-									<GraduationCapIcon className="size-5 text-foreground" />
-									<p className="font-medium text-sm">Set up an Exam or Learning Goal</p>
-									<p className="text-xs text-muted-foreground">
-										Upload slides or list topics to get a structured study plan and practice exams.
-									</p>
+									<div className="space-y-2">
+										<div className="flex size-10 items-center justify-center rounded-lg bg-accent text-foreground">
+											<GraduationCapIcon className="size-5" />
+										</div>
+										<p className="text-base font-semibold text-foreground">Plan an Exam or Goal</p>
+										<p className="text-sm text-muted-foreground leading-relaxed">
+											Chat with your AI Study Plan Coach, attach lecture slides or syllabi, and build a clear roadmap.
+										</p>
+									</div>
+									<span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+										<span>Set up a plan</span>
+										<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
+									</span>
 								</Link>
+
 								<Link
 									href="/chat/new"
-									className="rounded-xl border border-border/70 bg-background/60 p-4 transition-colors hover:border-border space-y-1.5"
+									className="group flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-background/50 p-5 transition-colors hover:border-border hover:bg-background/80"
 								>
-									<PlusIcon className="size-5 text-foreground" />
-									<p className="font-medium text-sm">Start a Teaching Session</p>
-									<p className="text-xs text-muted-foreground">
-										Learn any topic interactively with adaptive explanations and check-ins.
-									</p>
+									<div className="space-y-2">
+										<div className="flex size-10 items-center justify-center rounded-lg bg-accent/70 text-foreground">
+											<BookOpenIcon className="size-5" />
+										</div>
+										<p className="text-base font-semibold text-foreground">Learn a Topic</p>
+										<p className="text-sm text-muted-foreground leading-relaxed">
+											Understand any concept step-by-step with clear explanations, examples, and quick check-ins.
+										</p>
+									</div>
+									<span className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground group-hover:text-foreground">
+										<span>Start a lesson</span>
+										<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
+									</span>
 								</Link>
+
 								<Link
 									href="/chat/new?mode=practice"
-									className="rounded-xl border border-border/70 bg-background/60 p-4 transition-colors hover:border-border space-y-1.5"
+									className="group flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-background/50 p-5 transition-colors hover:border-border hover:bg-background/80"
 								>
-									<DumbbellIcon className="size-5 text-foreground" />
-									<p className="font-medium text-sm">Jump into Practice</p>
-									<p className="text-xs text-muted-foreground">
-										Work through problems step-by-step and build verified confidence.
-									</p>
-								</Link>
-								<Link
-									href="/graph"
-									className="rounded-xl border border-border/70 bg-background/60 p-4 transition-colors hover:border-border space-y-1.5"
-								>
-									<Share2Icon className="size-5 text-foreground" />
-									<p className="font-medium text-sm">Open Knowledge Graph</p>
-									<p className="text-xs text-muted-foreground">
-										Explore connected concepts from your sessions and notes visually.
-									</p>
+									<div className="space-y-2">
+										<div className="flex size-10 items-center justify-center rounded-lg bg-accent/70 text-foreground">
+											<DumbbellIcon className="size-5" />
+										</div>
+										<p className="text-base font-semibold text-foreground">Practice Problems</p>
+										<p className="text-sm text-muted-foreground leading-relaxed">
+											Test yourself on fresh problems with adaptive hints and track what you can solve on your own.
+										</p>
+									</div>
+									<span className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground group-hover:text-foreground">
+										<span>Start practicing</span>
+										<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
+									</span>
 								</Link>
 							</div>
 						</section>
 					) : (
 						<>
-							{/* TOP COCKPIT: What am I learning & how far along am I? */}
-							<div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.25fr_1fr]">
-								{/* Exams & Learning Goals */}
-								<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-									<div className="flex items-center justify-between gap-2">
-										<div className="flex items-center gap-2">
-											<GraduationCapIcon className="size-4 text-muted-foreground" />
-											<h2 className="text-base font-medium">Exams &amp; Goals</h2>
-										</div>
-										<Link href="/exams" className="text-xs text-muted-foreground hover:text-foreground">
-											View all
-										</Link>
-									</div>
-
-									{topGoals.length === 0 ? (
-										<div className="rounded-lg border border-dashed border-border p-5 text-center space-y-2">
-											<p className="text-xs text-muted-foreground">
-												No active exams or study plans yet.
-											</p>
-											<Button asChild size="xs" variant="outline">
-												<Link href="/exams">Add Exam or Goal</Link>
-											</Button>
-										</div>
-									) : (
-										<div className="space-y-3">
-											{topGoals.map(({ goal, readiness }) => {
-												const total = Math.max(goal.nodes.length, readiness.dimensions.independentMastery.total);
-												const confident = readiness.dimensions.independentMastery.consolidated;
-												const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
-												return (
-													<Link
-														key={goal.id}
-														href={`/exams/${goal.id}`}
-														className="block rounded-lg border border-border/60 bg-background/60 p-3.5 transition-colors hover:border-border space-y-2"
-													>
-														<div className="flex items-center justify-between gap-2">
-															<div className="min-w-0">
-																<p className="truncate font-medium text-sm text-foreground">{goal.title}</p>
-																<p className="text-xs text-muted-foreground">
-																	{goal.subject}
-																	{total > 0 ? ` · ${confident}/${total} confident` : ""}
-																	{dueTotal > 0 ? ` · ${dueTotal} due` : ""}
-																</p>
-															</div>
-															<span className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
-																{daysBadge(readiness.daysRemaining)}
-															</span>
-														</div>
-														<StatusSegmentBar statusCounts={readiness.statusCounts} />
-													</Link>
-												);
-											})}
-										</div>
-									)}
-								</section>
-
-								{/* Right Cockpit Column: Compact 12-Week Study Calendar + Flashcards + Profile Snapshot */}
-								<div className="space-y-4">
-									<section className="rounded-xl border border-border/70 bg-card p-5 space-y-3">
-										<div className="flex items-center justify-between gap-2">
-											<div className="flex items-center gap-2">
-												<CalendarDaysIcon className="size-4 text-muted-foreground" />
-												<h2 className="text-base font-medium">Recent Activity</h2>
-											</div>
-											<Link href="/activity" className="text-xs text-muted-foreground hover:text-foreground">
-												Insights
-											</Link>
-										</div>
-										<ActivityHeatmapGrid days={snapshot.heatmap12Weeks} compact />
-									</section>
-
-									{/* Read-Only Flashcards Due Card (shown gracefully only when enabled & available) */}
-									{snapshot.flashcards.enabled && snapshot.flashcards.available && (
-										<section
-											data-testid="dashboard-flashcards-card"
-											className="rounded-xl border border-border/70 bg-card px-5 py-4 flex items-center justify-between gap-3"
-										>
-											<div className="flex items-center gap-3 min-w-0">
-												<LayersIcon className="size-4 shrink-0 text-muted-foreground" />
-												<div className="min-w-0">
-													<p className="text-sm font-medium text-foreground">
-														{snapshot.flashcards.dueNow > 0
-															? `${snapshot.flashcards.dueNow} flashcard${snapshot.flashcards.dueNow === 1 ? "" : "s"} due`
-															: "Flashcards up to date"}
-													</p>
-													<p className="text-xs text-muted-foreground truncate">
-														{snapshot.flashcards.totalCards} cards across {snapshot.flashcards.decks.length} deck
-														{snapshot.flashcards.decks.length === 1 ? "" : "s"}
-													</p>
-												</div>
-											</div>
-											<Button asChild size="xs" variant={snapshot.flashcards.dueNow > 0 ? "default" : "outline"}>
-												<Link href="/plugins/flashcards/library">Review</Link>
-											</Button>
-										</section>
-									)}
-
-									{/* Compact Learning Profile Summary */}
-									<Link
-										href="/memory"
-										className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-card px-5 py-3.5 transition-colors hover:border-border"
-									>
-										<div className="flex items-center gap-3 min-w-0">
-											<BookOpenCheckIcon className="size-4 shrink-0 text-muted-foreground" />
-											<div className="min-w-0">
-												<p className="text-sm font-medium text-foreground">Learning Profile</p>
-												<p className="text-xs text-muted-foreground">
-													{snapshot.memorySummary.consolidated} confident ·{" "}
-													{snapshot.memorySummary.provisional} getting there ·{" "}
-													{snapshot.memorySummary.activeWatchpoints} to improve
-												</p>
-											</div>
-										</div>
-										<ArrowRightIcon className="size-4 shrink-0 text-muted-foreground" />
-									</Link>
-								</div>
-							</div>
-
-							{/* BOTTOM ACTION FOCUS: What should I do next? */}
+							{/* ZONE 1 (TOP HERO): What should I study right now? Always above the fold on Desktop & iPad Split View */}
 							<section
 								data-testid="dashboard-next-actions"
-								className="rounded-xl border border-border/70 bg-card p-5 space-y-4"
+								className="rounded-2xl border border-border/60 bg-card/90 p-5 sm:p-6 space-y-4"
 							>
 								<div className="flex flex-wrap items-center justify-between gap-3">
-									<div>
-										<h2 className="text-base font-medium">What to do next</h2>
-										<p className="text-xs text-muted-foreground">
-											Pick how much time you have right now for focused, high-value study steps.
+									<div className="space-y-0.5">
+										<h2 className="text-lg font-semibold tracking-tight text-foreground">What to study next</h2>
+										<p className="text-sm text-muted-foreground">
+											Pick your available time and start one focused step.
 										</p>
 									</div>
-									<div className="inline-flex items-center gap-1 rounded-lg border border-border bg-background p-0.5">
-										<ClockIcon className="ml-2 size-3.5 text-muted-foreground" />
+									<div
+										role="group"
+										aria-label="Study time budget"
+										className="inline-flex items-center gap-1 rounded-xl border border-border/70 bg-background/80 p-1"
+									>
+										<ClockIcon className="ml-2 mr-0.5 size-3.5 text-muted-foreground" />
 										{BUDGETS.map((m) => (
 											<button
 												key={m}
 												type="button"
 												data-testid={`budget-${m}`}
+												aria-pressed={budget === m}
 												onClick={() => setBudget(m)}
 												className={cn(
-													"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-md px-3 py-1 text-xs font-medium transition-colors",
-													budget === m ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+													"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+													budget === m
+														? "bg-accent text-foreground shadow-xs"
+														: "text-muted-foreground hover:text-foreground",
 												)}
 											>
 												{m} min
@@ -379,91 +267,296 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									</div>
 								</div>
 
-								{visibleRecommendations.length === 0 ? (
-									<div className="rounded-lg border border-dashed border-border p-5 text-center space-y-2 text-xs text-muted-foreground">
-										<p>You&apos;ve skipped or finished all suggestions for this time budget.</p>
+								{!heroRecommendation ? (
+									<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5 text-sm text-muted-foreground">
+										<p>You&apos;ve skipped all suggestions for {budget} minutes.</p>
 										{skippedIds.size > 0 && (
-											<button
-												type="button"
-												onClick={handleResetSkips}
-												className="underline hover:text-foreground"
-											>
-												Show skipped suggestions again
-											</button>
+											<Button type="button" size="sm" variant="outline" onClick={handleResetSkips} className="gap-1.5">
+												<RotateCcwIcon className="size-3.5" />
+												<span>Show skipped suggestions</span>
+											</Button>
 										)}
 									</div>
 								) : (
-									<div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-										{visibleRecommendations.map((action) => (
-											<div
-												key={action.id}
-												className="flex flex-col justify-between gap-3 rounded-xl border border-border/60 bg-background/60 p-4"
-											>
-												<div className="space-y-1.5">
-													<div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-														<span>{action.subject ?? "Study Step"}</span>
-														<span>~{action.estimatedMinutes} min</span>
-													</div>
-													<h3 className="text-sm font-medium leading-snug text-foreground">
-														{action.title}
-													</h3>
-													<p className="text-xs text-muted-foreground leading-relaxed">
-														{action.reason}
-													</p>
+									<div className="space-y-3">
+										{/* #1 Highlighted Hero Recommendation — the single high-contrast primary CTA */}
+										<div className="flex flex-col justify-between gap-4 rounded-xl border border-foreground/20 bg-background/75 p-4 sm:flex-row sm:items-center sm:p-5">
+											<div className="min-w-0 flex-1 space-y-1.5">
+												<div className="flex flex-wrap items-center gap-2 text-xs">
+													<span className="rounded-full bg-accent px-2.5 py-0.5 font-medium text-foreground">
+														Recommended for {budget} min
+													</span>
+													{heroRecommendation.subject && (
+														<span className="text-muted-foreground">{heroRecommendation.subject}</span>
+													)}
+													<span className="font-mono text-muted-foreground">
+														~{heroRecommendation.estimatedMinutes} min
+													</span>
 												</div>
-
-												<div className="flex items-center gap-2 pt-1">
-													<Button
-														type="button"
-														size="sm"
-														disabled={launchingId === action.id}
-														onClick={() => void startAction(action)}
-														className="flex-1 min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
-													>
-														{launchingId === action.id ? "Starting…" : "Start"}
-													</Button>
-													<Button
-														type="button"
-														size="sm"
-														variant="outline"
-														title="Skip for now"
-														aria-label={`Skip ${action.title}`}
-														onClick={() => handleSkipAction(action.id)}
-														className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 px-2.5"
-													>
-														<SkipForwardIcon className="size-3.5" />
-													</Button>
-												</div>
+												<h3 className="text-base sm:text-lg font-semibold leading-snug text-foreground">
+													{heroRecommendation.title}
+												</h3>
+												<p className="text-sm text-muted-foreground leading-relaxed">
+													{heroRecommendation.reason}
+												</p>
 											</div>
-										))}
+
+											<div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-stretch">
+												<Button
+													type="button"
+													size="sm"
+													disabled={launchingId === heroRecommendation.id}
+													onClick={() => void startAction(heroRecommendation)}
+													className="flex-1 sm:flex-none min-h-11 px-5 gap-1.5 font-medium"
+												>
+													<PlayIcon className="size-3.5" />
+													<span>
+														{launchingId === heroRecommendation.id ? "Starting…" : "Start Now"}
+													</span>
+												</Button>
+												<Button
+													type="button"
+													size="sm"
+													variant="ghost"
+													onClick={() => handleSkipAction(heroRecommendation.id)}
+													className="min-h-11 lg:min-h-9 text-xs text-muted-foreground hover:text-foreground"
+												>
+													Skip for now
+												</Button>
+											</div>
+										</div>
+
+										{/* Quiet Secondary Alternatives (up to 2) */}
+										{alternativeRecommendations.length > 0 && (
+											<div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+												{alternativeRecommendations.map((action) => (
+													<div
+														key={action.id}
+														className="flex items-center justify-between gap-3 rounded-xl border border-border/50 bg-background/45 px-4 py-3 transition-colors hover:border-border"
+													>
+														<div className="min-w-0 flex-1 space-y-0.5">
+															<div className="flex items-center gap-2 text-xs text-muted-foreground">
+																<span>{action.subject ?? "Alternative"}</span>
+																<span>·</span>
+																<span className="font-mono">~{action.estimatedMinutes} min</span>
+															</div>
+															<p className="truncate text-sm font-medium text-foreground">
+																{action.title}
+															</p>
+														</div>
+														<div className="flex shrink-0 items-center gap-1">
+															<Button
+																type="button"
+																size="sm"
+																variant="outline"
+																disabled={launchingId === action.id}
+																onClick={() => void startAction(action)}
+																className="min-h-10 lg:min-h-8 px-3 text-xs"
+															>
+																{launchingId === action.id ? "Starting…" : "Start"}
+															</Button>
+															<button
+																type="button"
+																onClick={() => handleSkipAction(action.id)}
+																aria-label={`Skip ${action.title}`}
+																className="rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+															>
+																Skip
+															</button>
+														</div>
+													</div>
+												))}
+											</div>
+										)}
+									</div>
+								)}
+
+								{/* Compact "Continue where you left off" bar — great on iPad & Desktop alike without duplicating the full sidebar */}
+								{latestSession && (
+									<div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3 text-sm">
+										<div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+											<span className="shrink-0 text-xs font-medium uppercase tracking-wide">
+												Continue last session:
+											</span>
+											<span className="truncate font-medium text-foreground">{latestSession.title}</span>
+										</div>
+										<Link
+											href={`/chat/${latestSession.id}`}
+											className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+										>
+											<span>Resume</span>
+											<ArrowRightIcon className="size-3.5" />
+										</Link>
 									</div>
 								)}
 							</section>
 
-							{/* Recent Sessions */}
-							{snapshot.recentSessions.length > 0 && (
-								<section className="space-y-2.5">
-									<h2 className="text-xs font-medium uppercase tracking-widest text-muted-foreground">
-										Continue a Recent Session
-									</h2>
-									<div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-										{snapshot.recentSessions.map((chat) => (
-											<Link
-												key={chat.id}
-												href={`/chat/${chat.id}`}
-												className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-4 py-3 transition-colors hover:border-border"
-											>
-												<span className="truncate text-sm font-medium text-foreground">
-													{chat.title}
-												</span>
-												<span className="shrink-0 text-xs text-muted-foreground">
-													{chat.kind === "practice" ? "Practice" : "Teach"}
-												</span>
-											</Link>
-										))}
+							{/* ZONE 2: Calm 2-Column Cockpit (Exams & Goals + Activity & Profile Snapshot) */}
+							<div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.25fr_1fr]">
+								{/* Exams & Learning Goals */}
+								<section className="rounded-2xl border border-border/60 bg-card/80 p-5 space-y-4">
+									<div className="flex items-center justify-between gap-2">
+										<div className="flex items-center gap-2">
+											<GraduationCapIcon className="size-4 text-muted-foreground" />
+											<h2 className="text-base font-semibold text-foreground">Exams &amp; Goals</h2>
+										</div>
+										<Link
+											href="/exams"
+											className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+										>
+											<span>View all</span>
+											<ArrowRightIcon className="size-3.5" />
+										</Link>
 									</div>
+
+									{topGoals.length === 0 ? (
+										<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5">
+											<p className="text-sm text-muted-foreground">
+												No active exams or study plans yet.
+											</p>
+											<Button asChild size="sm" variant="outline">
+												<Link href="/exams">Plan an Exam or Goal</Link>
+											</Button>
+										</div>
+									) : (
+										<div className="space-y-3">
+											{topGoals.map(({ goal, readiness }) => {
+												const coreTotal = readiness.dimensions.independentMastery.total;
+												const totalTopics = goal.nodes.length;
+												const confident = readiness.dimensions.independentMastery.consolidated;
+												const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
+												return (
+													<Link
+														key={goal.id}
+														href={`/exams/${goal.id}`}
+														className="block rounded-xl border border-border/50 bg-background/55 p-4 transition-colors hover:border-border hover:bg-background/80 space-y-2.5"
+													>
+														<div className="flex items-start justify-between gap-2">
+															<div className="min-w-0">
+																<p className="truncate text-sm font-semibold text-foreground">
+																	{goal.title}
+																</p>
+																<p className="mt-0.5 text-xs text-muted-foreground">
+																	{goal.subject}
+																	{totalTopics > 0
+																		? ` · ${confident} of ${coreTotal} core confident`
+																		: " · Study plan not set up yet"}
+																	{dueTotal > 0 ? ` · ${dueTotal} due` : ""}
+																</p>
+															</div>
+															<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+																{formatDaysCountdown(readiness.daysRemaining)}
+															</span>
+														</div>
+														<StatusSegmentBar statusCounts={readiness.statusCounts} />
+													</Link>
+												);
+											})}
+											<StatusSegmentLegend className="pt-0.5" />
+										</div>
+									)}
 								</section>
-							)}
+
+								{/* Right Column: Recent Activity + Learning Profile (+ Flashcards only when cards exist) */}
+								<div className="space-y-4">
+									<section className="rounded-2xl border border-border/60 bg-card/80 p-5 space-y-3">
+										<div className="flex items-center justify-between gap-2">
+											<div className="flex items-center gap-2">
+												<CalendarDaysIcon className="size-4 text-muted-foreground" />
+												<h2 className="text-base font-semibold text-foreground">Recent Activity</h2>
+											</div>
+											<Link
+												href="/activity"
+												className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+											>
+												<span>Insights</span>
+												<ArrowRightIcon className="size-3.5" />
+											</Link>
+										</div>
+										<ActivityHeatmapGrid
+											days={snapshot.heatmap12Weeks}
+											rangeLabel="Last 12 weeks"
+											compact
+										/>
+									</section>
+
+									{showFlashcards && (
+										<section
+											data-testid="dashboard-flashcards-card"
+											className="rounded-2xl border border-border/60 bg-card/80 px-5 py-4 flex items-center justify-between gap-3"
+										>
+											<div className="flex items-center gap-3 min-w-0">
+												<LayersIcon className="size-4 shrink-0 text-muted-foreground" />
+												<div className="min-w-0">
+													<p className="text-sm font-semibold text-foreground">
+														{snapshot.flashcards.dueNow > 0
+															? `${snapshot.flashcards.dueNow} flashcard${snapshot.flashcards.dueNow === 1 ? "" : "s"} due`
+															: "Flashcards up to date"}
+													</p>
+													<p className="text-xs text-muted-foreground truncate">
+														{snapshot.flashcards.totalCards} card{snapshot.flashcards.totalCards === 1 ? "" : "s"} across{" "}
+														{snapshot.flashcards.decks.length} deck{snapshot.flashcards.decks.length === 1 ? "" : "s"}
+													</p>
+												</div>
+											</div>
+											<Button asChild size="sm" variant={snapshot.flashcards.dueNow > 0 ? "default" : "outline"}>
+												<Link href="/plugins/flashcards/library">Review</Link>
+											</Button>
+										</section>
+									)}
+
+									<Link
+										href="/memory"
+										className="block rounded-2xl border border-border/60 bg-card/80 p-5 transition-colors hover:border-border space-y-3"
+									>
+										<div className="flex items-center justify-between gap-3">
+											<div className="flex items-center gap-2 min-w-0">
+												<BookOpenCheckIcon className="size-4 shrink-0 text-muted-foreground" />
+												<span className="text-base font-semibold text-foreground">Learning Profile</span>
+											</div>
+											<span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+												<span>Open</span>
+												<ArrowRightIcon className="size-3.5" />
+											</span>
+										</div>
+										<div className="flex flex-wrap gap-2 text-xs">
+											<span
+												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
+												style={{
+													backgroundColor: MASTERY_VISUALS.consolidated.softBg,
+													borderColor: MASTERY_VISUALS.consolidated.softBorder,
+												}}
+											>
+												<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.consolidated.color }} />
+												{snapshot.memorySummary.consolidated} Confident
+											</span>
+											<span
+												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
+												style={{
+													backgroundColor: MASTERY_VISUALS.provisional_independent.softBg,
+													borderColor: MASTERY_VISUALS.provisional_independent.softBorder,
+												}}
+											>
+												<span
+													className="size-2 rounded-full"
+													style={{ backgroundColor: MASTERY_VISUALS.provisional_independent.color }}
+												/>
+												{snapshot.memorySummary.provisional} Getting There
+											</span>
+											<span
+												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
+												style={{
+													backgroundColor: MASTERY_VISUALS.watchpoint.softBg,
+													borderColor: MASTERY_VISUALS.watchpoint.softBorder,
+												}}
+											>
+												<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.watchpoint.color }} />
+												{snapshot.memorySummary.activeWatchpoints} To Improve
+											</span>
+										</div>
+									</Link>
+								</div>
+							</div>
 						</>
 					)}
 				</div>

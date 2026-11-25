@@ -789,3 +789,34 @@ body {
 		font-size: max(16px, 1em);
 	}
 }
+
+/* ============================================================
+ * ReactFlow Study Plan Visual Map — Theme-Matched Controls
+ * Overrides @xyflow/react default white controls in Dark & Light modes.
+ * ============================================================ */
+.lh-roadmap-flow .react-flow__controls {
+	border: 1px solid var(--border) !important;
+	border-radius: 10px !important;
+	background: var(--card) !important;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25) !important;
+	overflow: hidden;
+}
+.lh-roadmap-flow .react-flow__controls-button {
+	background: var(--card) !important;
+	color: var(--foreground) !important;
+	border-bottom: 1px solid var(--border) !important;
+	width: 32px !important;
+	height: 32px !important;
+	transition: background-color 120ms ease;
+}
+.lh-roadmap-flow .react-flow__controls-button:last-child {
+	border-bottom: none !important;
+}
+.lh-roadmap-flow .react-flow__controls-button:hover {
+	background: var(--accent) !important;
+}
+.lh-roadmap-flow .react-flow__controls-button svg {
+	fill: currentColor !important;
+	max-width: 14px;
+	max-height: 14px;
+}

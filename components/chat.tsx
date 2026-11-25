@@ -2045,10 +2045,11 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
-					<Hint label="Learning Profile" side="bottom">
+					<Hint label="Study Progress for this session" side="bottom">
 						<button
 							type="button"
 							data-testid="session-memory-toggle"
+							aria-label="Toggle Study Progress panel"
 							aria-pressed={memoryPanelOpen}
 							onClick={(e) => {
 								blurAfterPointerClick(e);
@@ -2061,14 +2062,14 @@ export function Chat({
 								});
 							}}
 							className={cn(
-								"lh-no-drag flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide transition-colors",
+								"lh-no-drag flex min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-sans text-xs font-medium transition-colors",
 								memoryPanelOpen
-									? "border-foreground/40 bg-accent text-foreground"
-									: "border-border/80 text-muted-foreground hover:border-border hover:text-foreground",
+									? "border-foreground/50 bg-accent text-foreground"
+									: "border-border/70 bg-card/70 text-muted-foreground hover:border-border hover:text-foreground",
 							)}
 						>
-							<BookOpenCheckIcon className="size-3.5" aria-hidden />
-							<span className="max-[480px]:sr-only">Profile</span>
+							<BookOpenCheckIcon className="size-3.5 shrink-0" aria-hidden />
+							<span className="max-[420px]:sr-only">Study Progress</span>
 						</button>
 					</Hint>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />

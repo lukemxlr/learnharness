@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * M3 Visual Roadmap Graph (@xyflow/react) with deterministic topological DAG layout.
- * Clean, readable multi-line topic cards (no 15-char truncation!), TB / LR layout toggle,
- * theme-safe colors for Dark & Light modes, and quiet status indicators.
+ * M3 Visual Study Roadmap Graph (@xyflow/react) with deterministic topological DAG layout.
+ * Clean Sans-Serif topic cards (zero label clipping!), theme-matched dark/light Controls,
+ * accessible semantic status colors, and crisp prerequisite edges.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -20,13 +20,13 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
-	DUE_STATE_LABELS,
 	MASTERY_STATUS_LABELS,
 	type DueState,
 	type MasteryStatus,
 	type RoadmapModule,
 	type RoadmapNode,
 } from "@/src/core";
+import { MASTERY_VISUALS } from "@/components/ui/study-format";
 import { cn } from "@/lib/utils";
 
 export interface RoadmapNodeDisplayMeta {
@@ -41,66 +41,68 @@ type TopicNodeData = {
 	status: MasteryStatus;
 	dueState: DueState;
 	optional?: boolean;
+	recommended?: boolean;
+	estimatedMinutes: number;
 	selected: boolean;
 	direction: "TB" | "LR";
 };
 
-function statusColor(status: MasteryStatus): string {
-	switch (status) {
-		case "consolidated":
-			return "var(--lh-success)";
-		case "provisional_independent":
-			return "color-mix(in srgb, var(--lh-success) 52%, var(--foreground))";
-		case "with_hints":
-			return "var(--lh-warning)";
-		case "watchpoint":
-			return "var(--lh-error)";
-		default:
-			return "var(--muted-foreground)";
-	}
+function shortDueBadge(dueState: DueState): string | null {
+	if (dueState === "blind_retest_due") return "Check due";
+	if (dueState === "refresh_due") return "Review due";
+	return null;
 }
 
 function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 	const targetPos = data.direction === "LR" ? Position.Left : Position.Top;
 	const sourcePos = data.direction === "LR" ? Position.Right : Position.Bottom;
+	const visual = MASTERY_VISUALS[data.status];
+	const dueBadge = shortDueBadge(data.dueState);
+
 	return (
 		<div
 			title={data.title}
 			className={cn(
-				"w-[232px] rounded-xl border bg-card px-3.5 py-2.5 text-left shadow-sm transition-all",
-				data.optional ? "border-dashed border-border/80" : "border-border",
+				"w-[264px] rounded-xl border bg-card px-4 py-3 text-left font-sans shadow-sm transition-all",
+				data.optional ? "border-dashed border-border/80" : "border-border/80",
+				data.recommended && !data.selected && "border-foreground/45",
 				data.selected && "ring-2 ring-foreground border-foreground",
 			)}
 		>
-			<Handle type="target" position={targetPos} className="!size-2 !bg-border !border-0" />
-			<div className="flex items-start justify-between gap-2">
-				<div className="min-w-0 flex-1 space-y-0.5">
-					{data.moduleTitle && (
-						<p className="truncate text-[10px] uppercase tracking-wider text-muted-foreground">
-							{data.moduleTitle}
-						</p>
+			<Handle type="target" position={targetPos} className="!size-2.5 !bg-muted-foreground !border-0" />
+			<div className="flex items-start justify-between gap-2.5">
+				<div className="min-w-0 flex-1 space-y-1">
+					{data.recommended && (
+						<span className="inline-block rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-foreground">
+							Recommended next
+						</span>
 					)}
-					<p className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
+					<p className="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
 						{data.title}
 					</p>
 				</div>
 				<span
 					title={MASTERY_STATUS_LABELS[data.status]}
-					className="mt-1 size-2.5 shrink-0 rounded-full"
-					style={{ backgroundColor: statusColor(data.status) }}
+					className="mt-1 size-3 shrink-0 rounded-full"
+					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-				<span>{MASTERY_STATUS_LABELS[data.status]}</span>
-				{data.dueState !== "none" ? (
-					<span className="truncate font-medium text-foreground">
-						{DUE_STATE_LABELS[data.dueState]}
+			<div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+				<span className="font-medium text-muted-foreground">
+					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
+				</span>
+				{dueBadge ? (
+					<span
+						className="rounded-full border px-2 py-0.5 text-[11px] font-medium text-foreground"
+						style={{ backgroundColor: visual.softBg, borderColor: visual.softBorder }}
+					>
+						{dueBadge}
 					</span>
 				) : data.optional ? (
-					<span>Optional</span>
+					<span className="text-[11px] text-muted-foreground">Optional</span>
 				) : null}
 			</div>
-			<Handle type="source" position={sourcePos} className="!size-2 !bg-border !border-0" />
+			<Handle type="source" position={sourcePos} className="!size-2.5 !bg-muted-foreground !border-0" />
 		</div>
 	);
 }
@@ -145,8 +147,8 @@ function computeLayeredPositions(
 
 	const positions = new Map<string, { x: number; y: number }>();
 	const sortedLayers = [...layers.keys()].sort((a, b) => a - b);
-	const colGap = 276;
-	const rowGap = 136;
+	const colGap = 304;
+	const rowGap = 152;
 
 	for (const layerIdx of sortedLayers) {
 		const row = (layers.get(layerIdx) ?? []).sort((a, b) => {
@@ -172,12 +174,14 @@ export function RoadmapGraph({
 	modules,
 	metaByNodeId,
 	selectedNodeId,
+	recommendedNodeId,
 	onSelectNode,
 }: {
 	nodes: readonly RoadmapNode[];
 	modules: readonly RoadmapModule[];
 	metaByNodeId: ReadonlyMap<string, RoadmapNodeDisplayMeta>;
 	selectedNodeId: string | null;
+	recommendedNodeId?: string | null;
 	onSelectNode: (nodeId: string) => void;
 }) {
 	const [direction, setDirection] = useState<"TB" | "LR">("TB");
@@ -185,7 +189,7 @@ export function RoadmapGraph({
 
 	useEffect(() => {
 		const id = requestAnimationFrame(() => {
-			void rfInstanceRef.current?.fitView({ padding: 0.2, duration: 220 });
+			void rfInstanceRef.current?.fitView({ padding: 0.16, duration: 220 });
 		});
 		return () => cancelAnimationFrame(id);
 	}, [direction, nodes.length]);
@@ -205,6 +209,8 @@ export function RoadmapGraph({
 					status: meta?.status ?? "untested",
 					dueState: meta?.dueState ?? "none",
 					optional: n.optional,
+					recommended: recommendedNodeId === n.id,
+					estimatedMinutes: n.estimatedMinutes || 25,
 					selected: selectedNodeId === n.id,
 					direction,
 				},
@@ -223,21 +229,21 @@ export function RoadmapGraph({
 					target: n.id,
 					animated: connectedToSelected,
 					style: connectedToSelected
-						? { stroke: "var(--foreground)", strokeWidth: 2.25 }
+						? { stroke: "var(--foreground)", strokeWidth: 2.5 }
 						: {
-								stroke: "var(--border)",
-								strokeWidth: 1.5,
-								opacity: selectedNodeId !== null ? 0.35 : 0.9,
+								stroke: "var(--muted-foreground)",
+								strokeWidth: 1.75,
+								opacity: selectedNodeId !== null ? 0.28 : 0.65,
 							},
 				});
 			}
 		}
 		return { flowNodes: fNodes, flowEdges: fEdges };
-	}, [nodes, modules, metaByNodeId, selectedNodeId, direction]);
+	}, [nodes, modules, metaByNodeId, selectedNodeId, recommendedNodeId, direction]);
 
 	return (
-		<div className="relative h-[540px] w-full overflow-hidden rounded-xl border border-border/70 bg-background [&_.react-flow__controls]:border [&_.react-flow__controls]:border-border [&_.react-flow__controls]:bg-card [&_.react-flow__controls]:shadow-sm [&_.react-flow__controls-button]:bg-card [&_.react-flow__controls-button]:text-foreground [&_.react-flow__controls-button]:border-border [&_.react-flow__controls-button]:fill-current [&_.react-flow__controls-button:hover]:bg-accent">
-			<div className="absolute left-3 top-3 z-10 inline-flex rounded-lg border border-border bg-card p-0.5 shadow-sm">
+		<div className="lh-roadmap-flow relative h-[540px] w-full overflow-hidden rounded-2xl border border-border/60 bg-background font-sans">
+			<div className="absolute right-3 top-3 z-10 inline-flex rounded-lg border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur-xs">
 				<button
 					type="button"
 					onClick={() => setDirection("TB")}
@@ -246,7 +252,7 @@ export function RoadmapGraph({
 						direction === "TB" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 					)}
 				>
-					Top to Bottom
+					Vertical
 				</button>
 				<button
 					type="button"
@@ -256,7 +262,7 @@ export function RoadmapGraph({
 						direction === "LR" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 					)}
 				>
-					Left to Right
+					Horizontal
 				</button>
 			</div>
 
@@ -268,13 +274,13 @@ export function RoadmapGraph({
 					rfInstanceRef.current = instance;
 				}}
 				fitView
-				fitViewOptions={{ padding: 0.2 }}
-				minZoom={0.35}
+				fitViewOptions={{ padding: 0.16 }}
+				minZoom={0.45}
 				maxZoom={1.5}
 				onNodeClick={(_evt, node) => onSelectNode(node.id)}
 				proOptions={{ hideAttribution: true }}
 			>
-				<Background gap={22} size={1} color="var(--border)" />
+				<Background gap={24} size={1} color="color-mix(in srgb, var(--border) 55%, transparent)" />
 				<Controls showInteractive={false} />
 			</ReactFlow>
 		</div>

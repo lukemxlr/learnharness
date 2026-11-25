@@ -95,6 +95,26 @@ export interface ArchitectQuestionRound {
 	answeredAt?: string;
 }
 
+export interface ScopeCoachDraftPlan {
+	scopeContract: ScopeContract;
+	modules: RoadmapModule[];
+	nodes: RoadmapNode[];
+	warnings?: string[];
+}
+
+export interface ScopeCoachMessage {
+	id: string;
+	role: "assistant" | "user";
+	content: string;
+	at: string;
+	/** Optional quick-reply chips offered by the Study Plan Coach for 1-tap answers on iPad/Desktop. */
+	suggestedReplies?: string[];
+	/** Optional attached material filenames referenced in this turn. */
+	attachments?: string[];
+	/** Optional proposed editable study plan draft ready to review & save. */
+	proposedPlan?: ScopeCoachDraftPlan;
+}
+
 export interface AdvisoryPivot {
 	id: string;
 	at: string;
@@ -117,6 +137,10 @@ export interface LearningGoal {
 	modules: RoadmapModule[];
 	nodes: RoadmapNode[];
 	architectRounds: ArchitectQuestionRound[];
+	/** Conversational AI Study Plan Coach messages persisted per goal (backwards-compatible optional). */
+	coachMessages?: ScopeCoachMessage[];
+	/** Latest unsaved study plan draft proposed by the Study Plan Coach for learner review. */
+	draftPlan?: ScopeCoachDraftPlan;
 	advisoryPivots: AdvisoryPivot[];
 	linkedSessionIds: string[];
 	linkedExamSimIds: string[];

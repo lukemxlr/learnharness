@@ -33,7 +33,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BookOpenCheckIcon, BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
@@ -52,6 +52,7 @@ import { UpdateSettings } from "./update-settings.tsx";
 import { BackupsAndMigrationSection } from "./backups-section.tsx";
 import { useCanChangeServerUrl, useCanSwitchFromLocalToServer } from "@/components/remote-server";
 import { AgentSection, composePromptSwitch } from "./agent-section.tsx";
+import { StudySection } from "./study-section.tsx";
 import type { ModelsSettings } from "@/src/core";
 import { MENU_CLOSE_EVENT, MENU_OPEN_EVENT } from "@/components/menu-shell";
 import { notifySettingsSaved } from "@/components/settings-signal";
@@ -69,10 +70,11 @@ import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
  *  prose is out; only the keyboard note stays (storage location is a
  *  real question users ask). */
 const SECTIONS = [
-	{ id: "keys", label: "Providers", icon: KeyIcon },
-	{ id: "agent", label: "Agent", icon: BotIcon },
+	{ id: "study", label: "Study & Reviews", icon: BookOpenCheckIcon },
 	{ id: "appearance", label: "Appearance", icon: PaletteIcon },
-	{ id: "graph", label: "Graph", icon: WaypointsIcon },
+	{ id: "keys", label: "AI Providers", icon: KeyIcon },
+	{ id: "agent", label: "AI & Tools", icon: BotIcon },
+	{ id: "graph", label: "Knowledge Graph", icon: WaypointsIcon },
 	{ id: "keyboard", label: "Keyboard", icon: KeyboardIcon, hint: "Stored on this device" },
 	{ id: "general", label: "General", icon: SettingsIcon },
 ] as const;
@@ -116,7 +118,7 @@ export function SettingsDialogProvider({
 	const layerId = useId();
 	const writeOrder = useRef(newWriteOrder());
 	const [show, setShow] = useState(false);
-	const [landOn, setLandOn] = useState<SectionId>("keys");
+	const [landOn, setLandOn] = useState<SectionId>("study");
 	const [landOnRow, setLandOnRow] = useState<string | null>(null);
 	const [navigationRequest, setNavigationRequest] = useState(0);
 	const open = useCallback((section?: string, row?: string) => {
@@ -125,7 +127,7 @@ export function SettingsDialogProvider({
 		if (interactions.getLayer(layerId) && interactions.popTo(layerId) !== "closed") return;
 		interactions.invalidateOpening();
 		setNavigationRequest(request => request + 1);
-		setLandOn(section ? section as SectionId : "keys");
+		setLandOn(section ? section as SectionId : "study");
 		setLandOnRow(row ?? null);
 		setShow(true);
 	}, [interactions, layerId]);
@@ -183,7 +185,7 @@ function SettingsDialog({
  *  (portals render nothing under renderToStaticMarkup). */
 export function SettingsDialogBody({
 	onClose,
-	initialSection = "keys",
+	initialSection = "study",
 	initialRow = null,
 	navigationRequest = 0,
 	renderFrame,
@@ -394,7 +396,7 @@ export function SettingsDialogBody({
 			aria-modal="true"
 			aria-label="Settings"
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[620px] max-h-[calc(100dvh-1.5rem)] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			className="settings-dialog-pop flex h-[640px] max-h-[calc(100dvh-1.5rem)] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border bg-card font-sans shadow-xl"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language. */}
@@ -442,10 +444,10 @@ export function SettingsDialogBody({
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
 								aria-current={selected === s.id}
-								className={`flex min-h-11 md:min-h-0 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 whitespace-nowrap md:whitespace-normal break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
+								className={`flex min-h-11 md:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 whitespace-nowrap md:whitespace-normal break-words rounded-lg px-3 py-1.5 text-left font-sans text-sm font-medium transition-colors ${
 									selected === s.id
 										? "bg-accent text-foreground"
-										: "text-muted-foreground hover:bg-accent hover:text-foreground"
+										: "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								}`}
 								onClick={() => setActive(s.id)}
 							>
@@ -490,6 +492,19 @@ export function SettingsDialogBody({
 						</p>
 					) : (
 						<div>
+							{active === "study" && (
+								<SettingsSection
+									title="Study & Reviews"
+									testid="section-study"
+								>
+									<StudySection
+										learner={record.learner}
+										onLearnerChange={(next: LearnerMemorySettings) =>
+											write("learner", next)
+										}
+									/>
+								</SettingsSection>
+							)}
 							{active === "general" && (
 								<SettingsSection
 									title="General"
@@ -525,13 +540,13 @@ export function SettingsDialogBody({
 								</SettingsSection>
 							)}
 							{active === "keys" && (
-								<SettingsSection title="Providers" testid="section-keys">
+								<SettingsSection title="AI Providers" testid="section-keys">
 									<KeysSection initialRow={initialRow ?? undefined} />
 								</SettingsSection>
 							)}
 							{active === "agent" && (
 								<SettingsSection
-									title="Agent"
+									title="AI & Tools"
 									testid="section-agent"
 								>
 									<AgentSection
@@ -572,7 +587,7 @@ export function SettingsDialogBody({
 							)}
 							{active === "graph" && (
 								<SettingsSection
-									title="Graph"
+									title="Knowledge Graph"
 									testid="section-graph"
 								>
 									<GraphSection

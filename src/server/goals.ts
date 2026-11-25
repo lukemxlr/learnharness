@@ -10,6 +10,8 @@ import type {
 	LearningGoal,
 	RoadmapModule,
 	RoadmapNode,
+	ScopeCoachDraftPlan,
+	ScopeCoachMessage,
 	ScopeContract,
 	ScopeMaterialCoverage,
 } from "../core/contracts/goals.ts";
@@ -21,6 +23,7 @@ import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/
 import type { PiEngine } from "../agent/models.ts";
 import {
 	buildManualStudyPlan,
+	coachStudyPlanTurn,
 	generateStudyPlan,
 	proposeArchitectQuestions,
 	type ArchitectMaterialImage,
@@ -324,16 +327,44 @@ export async function runGoalArchitect(
 		| { type: "ask_questions"; extraContext?: string; engine?: PiEngine }
 		| { type: "submit_answers"; round: number; answers: Record<string, { text?: string; selectedOptions?: string[] }> }
 		| { type: "generate_plan"; extraContext?: string; engine?: PiEngine }
-		| { type: "generate_manual"; topics: string[]; excludedTopics?: string[]; permittedAids?: string[] },
+		| { type: "generate_manual"; topics: string[]; excludedTopics?: string[]; permittedAids?: string[] }
+		| { type: "coach_chat"; message: string; forceDraft?: boolean; attachments?: string[]; engine?: PiEngine }
+		| { type: "apply_draft"; draft?: ScopeCoachDraftPlan },
 ): Promise<{
 	goal: LearningGoal;
 	readyToGenerate?: boolean;
 	rationale?: string;
 	warnings?: string[];
+	coachMessage?: ScopeCoachMessage;
 }> {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) throw new Error("Goal not found.");
 	const nowIso = new Date().toISOString();
+
+	if (action.type === "apply_draft") {
+		return enqueueGoalWork(() => {
+			const fresh = stores.goalsStore.getGoal(goalId);
+			if (!fresh) throw new Error("Goal not found.");
+			const draft = action.draft ?? fresh.draftPlan;
+			if (!draft || draft.nodes.length === 0) {
+				throw new Error("No study plan draft to save yet.");
+			}
+			const sanitizedNodes = sanitizeRoadmapNodes(draft.nodes);
+			const linkedNodes = linkCompetenciesForNodes(fresh, sanitizedNodes);
+			const updated: LearningGoal = {
+				...fresh,
+				scopeContract: { ...draft.scopeContract, confirmedAt: nowIso },
+				modules: draft.modules,
+				nodes: linkedNodes,
+				draftPlan: undefined,
+				updatedAt: nowIso,
+			};
+			stores.goalsStore.saveGoal(updated);
+			emit("goals-changed", { goalId });
+			emit("learner-memory-changed", {});
+			return { goal: updated, readyToGenerate: true, rationale: "Study plan saved!" };
+		});
+	}
 
 	if (action.type === "submit_answers") {
 		return enqueueGoalWork(() => {
@@ -391,6 +422,62 @@ export async function runGoalArchitect(
 	const engine = action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", { background: false });
 	const supportsVision = engine.model.input?.includes("image") ?? false;
 	const gathered = await gatherGoalMaterials(goal, supportsVision);
+
+	if (action.type === "coach_chat") {
+		const existingCompetencies = stores.learnerStore.listCompetencies();
+		const userMsg: ScopeCoachMessage = {
+			id: `cm_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`,
+			role: "user",
+			content: action.message.trim(),
+			at: nowIso,
+			...(action.attachments?.length ? { attachments: action.attachments } : {}),
+		};
+		const priorHistory = goal.coachMessages ?? [];
+		const turn = await coachStudyPlanTurn({
+			engine,
+			goal,
+			history: priorHistory,
+			userMessage: userMsg.content,
+			materialsText: gathered.text,
+			materialImages: gathered.images,
+			existingCompetencies,
+			forceDraft: action.forceDraft,
+		});
+		const assistantMsg: ScopeCoachMessage = {
+			id: `cm_${(Date.now() + 1).toString(36)}_${randomUUID().slice(0, 6)}`,
+			role: "assistant",
+			content: turn.reply,
+			at: new Date().toISOString(),
+			...(turn.suggestedReplies.length > 0 ? { suggestedReplies: turn.suggestedReplies } : {}),
+			...(turn.proposedPlan
+				? {
+						proposedPlan: {
+							...turn.proposedPlan,
+							...(gathered.warnings.length > 0 ? { warnings: gathered.warnings } : {}),
+						},
+					}
+				: {}),
+		};
+		return enqueueGoalWork(() => {
+			const fresh = stores.goalsStore.getGoal(goalId) ?? goal;
+			const nextMessages = [...(fresh.coachMessages ?? []), userMsg, assistantMsg];
+			const updated: LearningGoal = {
+				...fresh,
+				coachMessages: nextMessages,
+				...(assistantMsg.proposedPlan ? { draftPlan: assistantMsg.proposedPlan } : {}),
+				updatedAt: assistantMsg.at,
+			};
+			stores.goalsStore.saveGoal(updated);
+			emit("goals-changed", { goalId });
+			return {
+				goal: updated,
+				coachMessage: assistantMsg,
+				readyToGenerate: Boolean(assistantMsg.proposedPlan),
+				...(gathered.warnings.length > 0 ? { warnings: gathered.warnings } : {}),
+			};
+		});
+	}
+
 	const materialsText = [gathered.text, action.extraContext?.trim() ?? ""].filter(Boolean).join("\n\n");
 	const existingCompetencies = stores.learnerStore.listCompetencies();
 

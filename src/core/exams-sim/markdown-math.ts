@@ -93,6 +93,39 @@ function formatInlineWithMath(raw: string, store: TokenStore): string {
 	return store.restore(escaped);
 }
 
+/**
+ * Lightly wrap common bare TeX math fragments inside recognized handwritten work
+ * (e.g. `e^{2x}`, `]_0^1`, `\frac{1}{2}`, `\int_0^1`) when the OCR/grader omitted `$...$` delimiters,
+ * while preserving already-delimited math untouched.
+ */
+export function normalizeBareMathText(input: string): string {
+	if (!input) return "";
+	// Split on already-delimited math ($...$, $$...$$, \(...\), \[...\]) so we only touch plain segments.
+	const parts = input.split(/(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s)(?:\\\$|[^$\n])+?(?<!\s)\$)/g);
+	return parts
+		.map((part, idx) => {
+			if (idx % 2 === 1) return part; // already delimited math
+			let s = part;
+			// Wrap bracketed evaluation bounds like `[1/2 x e^{2x} - 1/4 e^{2x}]_0^1`
+			s = s.replace(
+				/\[([^\[\]\n]{2,80})\]_([0-9a-zA-Z{}-]+)\^([0-9a-zA-Z{}-]+)/g,
+				(_m, inner: string, lo: string, hi: string) => `$\\left[${inner}\\right]_{${lo.replace(/^\{|\}$/g, "")}}^{${hi.replace(/^\{|\}$/g, "")}}$`,
+			);
+			// Wrap standalone bare LaTeX commands (\frac{...}{...}, \int..., \sum..., \sqrt{...}, \lim...)
+			s = s.replace(
+				/(?<!\$)(\\(?:frac\{[^{}]+\}\{[^{}]+\}|sqrt\{[^{}]+\}|int(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|sum(?:_\{?[^{}\s]+\}?)?(?:\^\{?[^{}\s]+\}?)?|lim(?:_\{?[^{}\s]+\}?)?))/g,
+				(_m, expr: string) => `$${expr}$`,
+			);
+			// Wrap bare braced exponents/subscripts like `e^{2x}` or `x^{n+1}` outside $...$
+			s = s.replace(
+				/(?<!\$)\b([a-zA-Z][a-zA-Z0-9]*(?:\^\{[^{}]+\}|_\{[^{}]+\})+)/g,
+				(_m, expr: string) => `$${expr}$`,
+			);
+			return s;
+		})
+		.join("");
+}
+
 /** Render inline-only Markdown + KaTeX math (suitable for task titles & single-line headings). */
 export function renderInlineMarkdownMathHtml(input: string): string {
 	if (!input) return "";

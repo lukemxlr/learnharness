@@ -3,8 +3,10 @@
 /**
  * M3 Exam & Learning Goal Workspace (/exams/[id]).
  *
- * Calm tabs: Study Plan | Exam Preparation | Materials & Setup | Sessions | Practice Exams
- * Hybrid Roadmap defaults to Structured List on iPad (<1024px) and Visual Map on Desktop (>=1024px).
+ * Calm tabs: Study Plan | Exam Preparation | Study Plan Coach | Sessions | Practice Exams
+ * - Archive & Delete moved out of the TopBar into a safe `...` menu so the full exam title
+ *   stays crisp and unclipped on iPad Portrait & Split View.
+ * - Hybrid Roadmap defaults to Structured List on iPad (<1024px) and Visual Map on Desktop (>=1024px).
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -16,6 +18,8 @@ import {
 	FileTextIcon,
 	ListIcon,
 	MapIcon,
+	MoreHorizontalIcon,
+	PlayIcon,
 	PlusIcon,
 	SparklesIcon,
 	Trash2Icon,
@@ -24,6 +28,7 @@ import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { formatDaysCountdown, formatShortDate } from "@/components/ui/study-format";
 import {
 	buildCanonicalCompetencyMap,
 	randomUuid,
@@ -40,7 +45,7 @@ import {
 	type Watchpoint,
 } from "@/src/core";
 import { RoadmapGraph, type RoadmapNodeDisplayMeta } from "./roadmap-graph";
-import { RoadmapStructure } from "./roadmap-structure";
+import { RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
@@ -92,6 +97,7 @@ export function ExamWorkspace({
 	const [simTaskCount, setSimTaskCount] = useState<number>(4);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [newTopicTitle, setNewTopicTitle] = useState("");
+	const [goalMenuOpen, setGoalMenuOpen] = useState(false);
 	const [confirmGoalAction, setConfirmGoalAction] = useState<"archive" | "delete" | null>(null);
 	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
 	const [mutatingGoal, setMutatingGoal] = useState(false);
@@ -182,7 +188,7 @@ export function ExamWorkspace({
 		[data.goal.nodes, selectedNodeId],
 	);
 
-	async function launchSession(nodeId: string | undefined, mode: "teach" | "practice" | "blind_retest" | "contrast_drill") {
+	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode) {
 		setLaunchingNodeId(nodeId ?? "__next");
 		setBanner(null);
 		try {
@@ -287,7 +293,7 @@ export function ExamWorkspace({
 			const payload = (await res.json().catch(() => ({}))) as { simulation?: { id: string }; error?: string };
 			if (!res.ok || !payload.simulation) {
 				setBanner(
-					payload.error ?? "Configure a model in Settings to generate a custom AI practice exam, or use Quick Template Exam.",
+					payload.error ?? "Connect an AI model in Settings to generate a custom practice exam, or try Instant Starter Exam.",
 				);
 				return;
 			}
@@ -332,71 +338,83 @@ export function ExamWorkspace({
 	}
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground">
+		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<Link
 					href="/exams"
 					aria-label="Back to Exams and Goals"
-					className="flex size-10 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+					className="flex size-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
 				>
 					<ArrowLeftIcon className="size-4" />
 				</Link>
-				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">{data.goal.title}</h1>
+				<h1 className="font-title text-xl sm:text-2xl lg:text-3xl tracking-tight truncate">
+					{data.goal.title}
+				</h1>
 				{data.readiness.daysRemaining !== null && (
-					<span className="shrink-0 rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground max-sm:hidden">
-						{data.readiness.daysRemaining === 0
-							? "Exam today"
-							: data.readiness.daysRemaining > 0
-								? `${data.readiness.daysRemaining}d left`
-								: `${Math.abs(data.readiness.daysRemaining)}d ago`}
+					<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground max-md:hidden">
+						{formatDaysCountdown(data.readiness.daysRemaining)}
 					</span>
 				)}
 				<div className="flex-1" aria-hidden="true" />
-				<div className="flex items-center gap-1.5">
-					<Button
-						type="button"
-						size="xs"
-						variant="outline"
-						title="Archive goal"
-						aria-label="Archive goal"
-						onClick={() => setConfirmGoalAction("archive")}
-						className="min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
-					>
-						<ArchiveIcon className="size-3.5" />
-						<span className="max-md:hidden">Archive</span>
-					</Button>
-					<Button
-						type="button"
-						size="xs"
-						variant="outline"
-						title="Delete goal"
-						aria-label="Delete goal"
-						onClick={() => setConfirmGoalAction("delete")}
-						className="min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 text-destructive"
-					>
-						<Trash2Icon className="size-3.5" />
-					</Button>
+				<div className="relative flex shrink-0 items-center gap-1.5">
 					{data.goal.nodes.length > 0 && (
 						<Button
 							type="button"
 							size="sm"
 							disabled={launchingNodeId !== null}
 							onClick={() => void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, "teach")}
-							className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
+							className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 						>
-							{launchingNodeId ? "Starting…" : "Study Next Topic"}
+							<PlayIcon className="size-3.5 shrink-0" />
+							<span className="max-sm:hidden">Study Next Topic</span>
+							<span className="sm:hidden">Study</span>
 						</Button>
+					)}
+					<button
+						type="button"
+						aria-label="Exam options"
+						aria-expanded={goalMenuOpen}
+						onClick={() => setGoalMenuOpen((v) => !v)}
+						className="flex size-10 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<MoreHorizontalIcon className="size-4" />
+					</button>
+					{goalMenuOpen && (
+						<div className="absolute right-0 top-12 z-30 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
+							<button
+								type="button"
+								onClick={() => {
+									setGoalMenuOpen(false);
+									setConfirmGoalAction("archive");
+								}}
+								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
+							>
+								<ArchiveIcon className="size-3.5" />
+								<span>Archive plan</span>
+							</button>
+							<button
+								type="button"
+								onClick={() => {
+									setGoalMenuOpen(false);
+									setConfirmGoalAction("delete");
+								}}
+								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+							>
+								<Trash2Icon className="size-3.5" />
+								<span>Delete plan…</span>
+							</button>
+						</div>
 					)}
 				</div>
 			</TopBar>
 
 			{/* Clean Workspace Sub-Tabs */}
-			<div className="flex items-center gap-1 overflow-x-auto border-b border-border px-6 max-sm:px-3">
+			<div className="flex items-center gap-1 overflow-x-auto border-b border-border/70 px-5 sm:px-6">
 				{(
 					[
 						{ id: "plan", label: "Study Plan" },
 						{ id: "preparation", label: "Exam Preparation" },
-						{ id: "setup", label: "Materials & Setup" },
+						{ id: "setup", label: "Study Plan Coach" },
 						{ id: "sessions", label: `Sessions (${initialSessions.length})` },
 						{ id: "practice-exams", label: `Practice Exams (${simulations.length})` },
 					] as const
@@ -418,10 +436,10 @@ export function ExamWorkspace({
 			</div>
 
 			<div className="relative flex min-h-0 flex-1">
-				<main className="flex-1 overflow-y-auto px-6 py-5 max-sm:px-4">
+				<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 					<div className="mx-auto max-w-5xl space-y-5">
 						{banner && (
-							<div role="status" className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-2.5 text-sm">
+							<div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 text-sm">
 								<span>{banner}</span>
 								<button type="button" onClick={() => setBanner(null)} className="text-xs text-muted-foreground hover:text-foreground">
 									Dismiss
@@ -461,24 +479,38 @@ export function ExamWorkspace({
 						{tab === "plan" && (
 							<div className="space-y-4">
 								{data.goal.nodes.length === 0 ? (
-									<div className="rounded-xl border border-border/70 bg-card p-8 text-center space-y-3">
-										<h2 className="text-base font-medium">No topics in this study plan yet</h2>
-										<p className="mx-auto max-w-md text-sm text-muted-foreground">
-											Upload your syllabus or add a list of topics in Materials &amp; Setup to build your interactive study plan.
+									<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-3">
+										<h2 className="text-base font-semibold text-foreground">No topics in this study plan yet</h2>
+										<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
+											Chat with your AI Study Plan Coach, attach your syllabus or slides, or paste a topic list to build your interactive roadmap.
 										</p>
-										<Button type="button" size="sm" onClick={() => setTab("setup")}>
-											Create Study Plan
+										<Button type="button" size="sm" onClick={() => setTab("setup")} className="min-h-11 gap-1.5">
+											<SparklesIcon className="size-3.5" />
+											<span>Open Study Plan Coach</span>
 										</Button>
 									</div>
 								) : (
 									<>
 										<div className="flex flex-wrap items-center justify-between gap-3">
-											<div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+											<div className="inline-flex rounded-xl border border-border/70 bg-card p-1">
+												<button
+													type="button"
+													onClick={() => setRoadmapMode("structure")}
+													className={cn(
+														"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+														roadmapMode === "structure"
+															? "bg-accent text-foreground"
+															: "text-muted-foreground hover:text-foreground",
+													)}
+												>
+													<ListIcon className="size-3.5" />
+													<span>Topic List</span>
+												</button>
 												<button
 													type="button"
 													onClick={() => setRoadmapMode("graph")}
 													className={cn(
-														"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+														"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 														roadmapMode === "graph"
 															? "bg-accent text-foreground"
 															: "text-muted-foreground hover:text-foreground",
@@ -486,19 +518,6 @@ export function ExamWorkspace({
 												>
 													<MapIcon className="size-3.5" />
 													<span>Visual Map</span>
-												</button>
-												<button
-													type="button"
-													onClick={() => setRoadmapMode("structure")}
-													className={cn(
-														"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
-														roadmapMode === "structure"
-															? "bg-accent text-foreground"
-															: "text-muted-foreground hover:text-foreground",
-													)}
-												>
-													<ListIcon className="size-3.5" />
-													<span>Structured List</span>
 												</button>
 											</div>
 
@@ -509,11 +528,11 @@ export function ExamWorkspace({
 													onChange={(e) => setNewTopicTitle(e.target.value)}
 													placeholder="Add a topic…"
 													aria-label="Add a topic"
-													className="rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+													className="min-h-10 lg:min-h-8 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-foreground"
 												/>
-												<Button type="submit" size="xs" variant="outline" disabled={!newTopicTitle.trim()} className="gap-1">
+												<Button type="submit" size="xs" variant="outline" disabled={!newTopicTitle.trim()} className="min-h-10 lg:min-h-8 gap-1">
 													<PlusIcon className="size-3.5" />
-													Add
+													<span>Add</span>
 												</Button>
 											</form>
 										</div>
@@ -524,6 +543,7 @@ export function ExamWorkspace({
 												modules={data.goal.modules}
 												metaByNodeId={metaByNodeId}
 												selectedNodeId={selectedNodeId}
+												recommendedNodeId={data.readiness.nextRecommendedNodeId}
 												onSelectNode={(id) => setSelectedNodeId(id)}
 											/>
 										) : (
@@ -532,6 +552,7 @@ export function ExamWorkspace({
 												modules={data.goal.modules}
 												metaByNodeId={metaByNodeId}
 												selectedNodeId={selectedNodeId}
+												recommendedNodeId={data.readiness.nextRecommendedNodeId}
 												launchingNodeId={launchingNodeId}
 												onSelectNode={(id) => setSelectedNodeId(id)}
 												onLaunchNode={(id, mode) => void launchSession(id, mode)}
@@ -550,31 +571,40 @@ export function ExamWorkspace({
 								nodes={data.goal.nodes}
 								competencies={competencies}
 								canonicalIdMap={canonicalIdMap}
+								launching={launchingNodeId !== null}
 								onJumpToNode={(id) => {
 									setSelectedNodeId(id);
 									setTab("plan");
 								}}
+								onStartRecommended={() =>
+									void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, "teach")
+								}
+								onOpenPracticeExams={() => setTab("practice-exams")}
 							/>
 						)}
 
-						{/* TAB 3: MATERIALS & STUDY PLAN SETUP */}
+						{/* TAB 3: INTERACTIVE AI STUDY PLAN COACH */}
 						{tab === "setup" && (
-							<ScopeArchitectPanel goal={data.goal} onUpdated={(next) => setData(next)} />
+							<ScopeArchitectPanel
+								goal={data.goal}
+								onUpdated={(next) => setData(next)}
+								onPlanSaved={() => setTab("plan")}
+							/>
 						)}
 
 						{/* TAB 4: SESSIONS */}
 						{tab === "sessions" && (
 							<div className="space-y-4">
 								<div className="flex flex-wrap items-center gap-2">
-									<Button type="button" size="sm" onClick={() => void launchSession(undefined, "teach")}>
-										New Teaching Session
+									<Button type="button" size="sm" onClick={() => void launchSession(undefined, "teach")} className="min-h-11 lg:min-h-9">
+										Learn a Topic
 									</Button>
-									<Button type="button" size="sm" variant="outline" onClick={() => void launchSession(undefined, "practice")}>
-										New Practice Session
+									<Button type="button" size="sm" variant="outline" onClick={() => void launchSession(undefined, "practice")} className="min-h-11 lg:min-h-9">
+										Practice Problems
 									</Button>
 								</div>
 								{initialSessions.length === 0 ? (
-									<p className="rounded-lg border border-border/60 bg-card p-6 text-center text-sm text-muted-foreground">
+									<p className="rounded-xl border border-border/60 bg-card/80 p-6 text-center text-sm text-muted-foreground">
 										No study sessions linked to this goal yet.
 									</p>
 								) : (
@@ -583,12 +613,12 @@ export function ExamWorkspace({
 											<Link
 												key={chat.id}
 												href={`/chat/${chat.id}`}
-												className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-card px-4 py-3 hover:border-border"
+												className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/85 px-4 py-3.5 transition-colors hover:border-border"
 											>
 												<span className="font-medium text-sm text-foreground">{chat.title}</span>
 												<span className="text-xs text-muted-foreground">
-													{chat.kind === "practice" ? "Practice" : "Teaching"} ·{" "}
-													{new Date(chat.updatedAt).toLocaleDateString()}
+													{chat.kind === "practice" ? "Practice" : "Lesson"} ·{" "}
+													{formatShortDate(chat.updatedAt)}
 												</span>
 											</Link>
 										))}
@@ -600,22 +630,22 @@ export function ExamWorkspace({
 						{/* TAB 5: PRACTICE EXAMS */}
 						{tab === "practice-exams" && (
 							<div className="space-y-5">
-								<div className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-									<div>
-										<h2 className="text-base font-medium">Start a Practice Exam</h2>
-										<p className="text-xs text-muted-foreground">
-											Test yourself with AI hints locked — type directly on screen or export a clean A4 PDF for GoodNotes on your iPad.
+								<div className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
+									<div className="space-y-1">
+										<h2 className="text-base font-semibold text-foreground">Start a Practice Exam</h2>
+										<p className="text-sm text-muted-foreground">
+											Test yourself with AI hints locked — solve on screen or export a clean A4 PDF for GoodNotes on your iPad.
 										</p>
 									</div>
 									<div className="flex flex-wrap items-center gap-4 text-xs">
 										<label className="flex items-center gap-2">
-											<span className="text-muted-foreground">Timer:</span>
+											<span className="font-medium text-muted-foreground">Timer:</span>
 											<select
 												value={simDuration === null ? "untimed" : String(simDuration)}
 												onChange={(e) =>
 													setSimDuration(e.target.value === "untimed" ? null : Number(e.target.value))
 												}
-												className="rounded border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+												className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 											>
 												<option value="untimed">Untimed</option>
 												<option value="30">30 minutes</option>
@@ -625,11 +655,11 @@ export function ExamWorkspace({
 											</select>
 										</label>
 										<label className="flex items-center gap-2">
-											<span className="text-muted-foreground">Tasks:</span>
+											<span className="font-medium text-muted-foreground">Tasks:</span>
 											<select
 												value={String(simTaskCount)}
 												onChange={(e) => setSimTaskCount(Number(e.target.value))}
-												className="rounded border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+												className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 											>
 												<option value="3">3 tasks</option>
 												<option value="4">4 tasks</option>
@@ -644,10 +674,10 @@ export function ExamWorkspace({
 											size="sm"
 											disabled={creatingSim}
 											onClick={() => void createPracticeExam(false)}
-											className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 										>
 											<SparklesIcon className="size-3.5" />
-											<span>{creatingSim ? "Generating…" : "Generate Practice Exam with AI"}</span>
+											<span>{creatingSim ? "Generating…" : "Generate Practice Exam"}</span>
 										</Button>
 										<Button
 											type="button"
@@ -655,10 +685,10 @@ export function ExamWorkspace({
 											variant="outline"
 											disabled={creatingSim}
 											onClick={() => void createPracticeExam(true)}
-											className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 										>
 											<FileTextIcon className="size-3.5" />
-											<span>Quick Template Exam</span>
+											<span>Instant Starter Exam</span>
 										</Button>
 									</div>
 								</div>
@@ -668,26 +698,27 @@ export function ExamWorkspace({
 										{simulations.map((sim) => (
 											<div
 												key={sim.id}
-												className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-card px-4 py-3 hover:border-border"
+												className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/85 px-4 py-3.5 hover:border-border"
 											>
 												<Link href={`/exams/sim/${sim.id}`} className="min-w-0 flex-1">
-													<p className="font-medium text-sm text-foreground hover:underline">{sim.title}</p>
+													<p className="font-semibold text-sm text-foreground hover:underline">{sim.title}</p>
 													<p className="text-xs text-muted-foreground">
-														{sim.taskCount} tasks · {sim.totalPoints} pts ·{" "}
-														{new Date(sim.createdAt).toLocaleDateString()}
+														{sim.taskCount} tasks · {sim.totalPoints} pts · {formatShortDate(sim.createdAt)}
 													</p>
 												</Link>
 												<div className="flex items-center gap-2 text-xs">
-													<span className="rounded-full border border-border px-2.5 py-0.5 text-muted-foreground">
+													<span className="rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-muted-foreground">
 														{sim.status === "graded" && sim.scoreRatio !== null
 															? `Graded · ${Math.round(sim.scoreRatio * 100)}%`
 															: sim.status === "in_progress"
 																? "In Progress"
 																: sim.status}
 													</span>
-													{sim.committedToMemory && (
-														<span className="text-xs text-muted-foreground">Saved to Profile</span>
-													)}
+													<Button asChild size="xs" variant="outline">
+														<Link href={`/exams/sim/${sim.id}`}>
+															{sim.status === "graded" ? "View Results" : "Resume"}
+														</Link>
+													</Button>
 													{confirmDeleteSimId === sim.id ? (
 														<span className="inline-flex items-center gap-1">
 															<Button

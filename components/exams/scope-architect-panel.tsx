@@ -1,64 +1,140 @@
 "use client";
 
 /**
- * M3 Study Plan Setup & Materials Panel (Student-friendly UI for the Guided Scope Architect).
+ * Interactive AI Study Plan Coach (replaces the old 3-box Scope Architect form).
  *
- * 1. Upload syllabus / lecture PDFs (per-page coverage inspection)
- * 2. Optional clarifying questions (1–2 quick rounds) → Create Study Plan with AI
- * 3. Always-available Manual Topic List builder (zero AI required!)
- * 4. Editable Scope Summary (included/excluded topics, allowed aids, exam date)
+ * Designed as a calm, natural student conversation:
+ * - Warm contextual greeting matching the student's actual exam & subject
+ * - Inline drag-and-drop / attach for syllabus PDFs, lecture slides, images, or notes
+ * - Interactive multi-turn dialogue with 1-tap quick-reply chips (great on iPad)
+ * - Live editable Draft Study Plan preview with ONE clear primary CTA: "Save Study Plan"
+ * - Single collapsible manual topic/rules editor (works offline with zero AI required)
  */
 
-import { useEffect, useRef, useState } from "react";
-import { FileUpIcon, SparklesIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	CheckCircle2Icon,
+	ChevronDownIcon,
+	FileTextIcon,
+	PaperclipIcon,
+	PlusIcon,
+	SendIcon,
+	SettingsIcon,
+	SparklesIcon,
+	XIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
-import type { GoalWithReadiness, LearningGoal } from "@/src/core";
+import { useSettingsDialog } from "@/components/settings/settings-dialog";
+import type { GoalWithReadiness, LearningGoal, ScopeCoachDraftPlan, ScopeCoachMessage } from "@/src/core";
+import { cn } from "@/lib/utils";
+
+function subjectTopicPlaceholders(subject: string): string {
+	const s = subject.trim().toLowerCase();
+	if (s.includes("bio")) return "Cell Membrane & Transport\nCellular Respiration\nGene Expression\nMitosis & Meiosis";
+	if (s.includes("chem")) return "Atomic Structure\nChemical Bonding\nStoichiometry\nReaction Kinetics";
+	if (s.includes("phys")) return "Kinematics\nNewton's Laws\nWork & Energy\nMomentum";
+	if (s.includes("hist")) return "Causes & Context\nKey Primary Sources\nTurning Points\nLong-Term Impact";
+	if (s.includes("calc") || s.includes("math")) return "Integration by Parts\nImproper Integrals\nSeries Convergence\nTaylor Series";
+	return "Topic 1\nTopic 2\nTopic 3";
+}
+
+function buildStarterGreeting(goal: LearningGoal): ScopeCoachMessage {
+	const dateLine =
+		goal.kind === "exam" && goal.examDate
+			? ` Your exam date is set for ${goal.examDate}, so I'll pace everything to fit.`
+			: "";
+	return {
+		id: "coach_welcome",
+		role: "assistant",
+		at: goal.createdAt,
+		content:
+			goal.materials.length > 0
+				? `I see you've attached ${goal.materials.map((m) => m.filename).join(", ")} for **${goal.title}**.${dateLine} Tell me if any chapters are excluded, what aids are allowed, or click "Draft Study Plan" whenever you're ready.`
+				: `Let's build your study plan for **${goal.title}** (${goal.subject}).${dateLine} You can drop in a syllabus, lecture slides, or photos of your notes — or just tell me roughly what chapters and question types will be on the exam.`,
+		suggestedReplies:
+			goal.materials.length > 0
+				? [
+						"Draft my study plan from these materials",
+						"Let's clarify excluded chapters & allowed aids first",
+					]
+				: [
+						"I'm not sure of the exact topics yet — ask me a few questions",
+						"Focus on problem-solving and exam-style questions",
+						"No calculator allowed, closed-book exam",
+					],
+	};
+}
 
 export function ScopeArchitectPanel({
 	goal,
 	onUpdated,
+	onPlanSaved,
 }: {
 	goal: LearningGoal;
 	onUpdated: (next: GoalWithReadiness) => void;
+	onPlanSaved?: () => void;
 }) {
+	const { open: openSettings } = useSettingsDialog();
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const chatEndRef = useRef<HTMLDivElement>(null);
+
 	const [uploading, setUploading] = useState(false);
+	const [dragOver, setDragOver] = useState(false);
 	const [busy, setBusy] = useState<string | null>(null);
-	const [message, setMessage] = useState<string | null>(null);
+	const [composerText, setComposerText] = useState("");
+	const [pendingNotes, setPendingNotes] = useState<string[]>([]);
+	const [statusMessage, setStatusMessage] = useState<string | null>(null);
+	const [needsAiSetup, setNeedsAiSetup] = useState(false);
 	const [warnings, setWarnings] = useState<string[]>([]);
-	const [extraContext, setExtraContext] = useState("");
+
+	// Editable draft plan (mirrors goal.draftPlan when coach proposes one)
+	const [draft, setDraft] = useState<ScopeCoachDraftPlan | null>(goal.draftPlan ?? null);
+	const [newAidInput, setNewAidInput] = useState("");
+	const [newExcludedInput, setNewExcludedInput] = useState("");
+
+	// Single collapsible manual editor (works offline / without AI key)
+	const [manualOpen, setManualOpen] = useState(false);
 	const [manualTopics, setManualTopics] = useState(goal.scopeContract.includedTopics.join("\n"));
 	const [excludedText, setExcludedText] = useState(goal.scopeContract.excludedTopics.join("\n"));
-	const [aidsText, setAidsText] = useState(goal.scopeContract.permittedAids.join(", "));
+	const [aidsChips, setAidsChips] = useState<string[]>(goal.scopeContract.permittedAids);
+	const [manualAidInput, setManualAidInput] = useState("");
 	const [examDateDraft, setExamDateDraft] = useState(goal.examDate ?? "");
 
-	// Keep local draft editors synchronized whenever AI plan generation or server refresh updates the goal
 	useEffect(() => {
+		setDraft(goal.draftPlan ?? null);
 		setManualTopics(goal.scopeContract.includedTopics.join("\n"));
 		setExcludedText(goal.scopeContract.excludedTopics.join("\n"));
-		setAidsText(goal.scopeContract.permittedAids.join(", "));
+		setAidsChips(goal.scopeContract.permittedAids);
 		setExamDateDraft(goal.examDate ?? "");
-	}, [goal.id, goal.updatedAt, goal.scopeContract, goal.examDate]);
+	}, [goal.id, goal.updatedAt, goal.draftPlan, goal.scopeContract, goal.examDate]);
 
-	// Draft answers for latest unanswered architect round
-	const latestRound = goal.architectRounds.at(-1);
-	const [answersDraft, setAnswersDraft] = useState<Record<string, { text?: string; selectedOptions?: string[] }>>({});
+	const messages = useMemo<ScopeCoachMessage[]>(() => {
+		const saved = goal.coachMessages ?? [];
+		if (saved.length > 0) return saved;
+		return [buildStarterGreeting(goal)];
+	}, [goal]);
+
+	const latestAssistantReplies = useMemo(() => {
+		const last = messages.at(-1);
+		if (!last || last.role !== "assistant") return [];
+		return last.suggestedReplies ?? [];
+	}, [messages]);
 
 	async function handleFileUpload(files: FileList | null) {
 		if (!files || files.length === 0) return;
 		setUploading(true);
-		setMessage(null);
+		setStatusMessage(null);
 		setWarnings([]);
 		try {
-			const addedNotes: string[] = [];
 			const uploadedNames: string[] = [];
+			const textNotes: string[] = [];
 			for (const file of Array.from(files)) {
 				const lower = file.name.toLowerCase();
 				if (lower.endsWith(".txt") || lower.endsWith(".md") || file.type === "text/plain" || file.type === "text/markdown") {
 					const text = (await file.text()).trim();
 					if (text) {
-						addedNotes.push(`--- ${file.name} ---\n${text.slice(0, 12_000)}`);
+						textNotes.push(`Attached notes (${file.name}):\n${text.slice(0, 8000)}`);
 						uploadedNames.push(file.name);
 					}
 					continue;
@@ -77,108 +153,190 @@ export function ScopeArchitectPanel({
 				onUpdated(data);
 				uploadedNames.push(file.name);
 			}
-			if (addedNotes.length > 0) {
-				setExtraContext((prev) => [prev.trim(), ...addedNotes].filter(Boolean).join("\n\n"));
+			if (textNotes.length > 0) {
+				setPendingNotes((prev) => [...prev, ...textNotes]);
 			}
 			if (uploadedNames.length > 0) {
-				setMessage(
-					addedNotes.length > 0
-						? `Added ${uploadedNames.join(", ")} (text notes pasted into your study plan context below).`
-						: `Added ${uploadedNames.join(", ")} and inspected its pages.`,
-				);
+				setStatusMessage(`Added ${uploadedNames.join(", ")}. Ask the coach to build your plan whenever you're ready.`);
 			}
 		} catch (err) {
-			setMessage(err instanceof Error ? err.message : "Could not upload material.");
+			setStatusMessage(err instanceof Error ? err.message : "Could not upload file.");
 		} finally {
 			setUploading(false);
 			if (fileInputRef.current) fileInputRef.current.value = "";
 		}
 	}
 
-	async function callArchitect(action: string, payload: Record<string, unknown> = {}) {
-		setBusy(action);
-		setMessage(null);
+	async function sendCoachMessage(text: string, forceDraft = false) {
+		const combined = [text.trim(), ...pendingNotes].filter(Boolean).join("\n\n");
+		if (!combined) return;
+		setBusy(forceDraft ? "draft" : "chat");
+		setStatusMessage(null);
+		setNeedsAiSetup(false);
 		setWarnings([]);
 		try {
 			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ action, ...payload }),
+				body: JSON.stringify({
+					action: "coach_chat",
+					message: combined,
+					forceDraft,
+					attachments: goal.materials.map((m) => m.filename),
+				}),
 			});
 			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & {
 				error?: string;
-				rationale?: string;
+				code?: string;
 				warnings?: string[];
 			};
 			if (!res.ok) {
-				setMessage(
-					data.error ?? "Configure a provider and model in Settings to use AI Study Plan Setup — or use the manual list below.",
-				);
+				if (res.status === 503 || data.code === "models_not_configured" || data.code === "provider_key_missing") {
+					setNeedsAiSetup(true);
+					setStatusMessage(
+						"To chat with the AI Study Plan Coach, connect an AI provider in Settings — or build your plan right away using the manual topic list below.",
+					);
+				} else {
+					setStatusMessage(data.error ?? "The Study Plan Coach couldn't reply right now. Please try again.");
+				}
+				return;
+			}
+			setComposerText("");
+			setPendingNotes([]);
+			onUpdated({ goal: data.goal, readiness: data.readiness });
+			if (data.goal.draftPlan) setDraft(data.goal.draftPlan);
+			if (Array.isArray(data.warnings) && data.warnings.length > 0) setWarnings(data.warnings);
+			requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+		} finally {
+			setBusy(null);
+		}
+	}
+
+	async function saveDraftPlan() {
+		if (!draft || draft.nodes.length === 0) return;
+		setBusy("apply_draft");
+		setStatusMessage(null);
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ action: "apply_draft", draft }),
+			});
+			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & { error?: string };
+			if (!res.ok) {
+				setStatusMessage(data.error ?? "Could not save study plan.");
 				return;
 			}
 			onUpdated({ goal: data.goal, readiness: data.readiness });
-			if (Array.isArray(data.warnings) && data.warnings.length > 0) {
-				setWarnings(data.warnings);
-			}
-			if (action === "generate_plan") setMessage("Study plan created! Switch to the Study Plan tab to view it.");
-			else if (action === "generate_manual") setMessage("Study plan updated from your topic list.");
-			else if (action === "ask_questions" && data.rationale) setMessage(data.rationale);
-			else if (action === "submit_answers") setMessage("Answers saved. You can now create your study plan.");
+			setDraft(null);
+			setStatusMessage("Study plan saved! Opening your roadmap…");
+			onPlanSaved?.();
 		} finally {
 			setBusy(null);
 		}
 	}
 
-	async function saveScopeSummary() {
-		setBusy("save_scope");
-		setMessage(null);
+	async function saveManualPlan() {
+		const topics = manualTopics
+			.split("\n")
+			.map((s) => s.trim())
+			.filter(Boolean);
+		const excludedTopics = excludedText
+			.split("\n")
+			.map((s) => s.trim())
+			.filter(Boolean);
+		setBusy("generate_manual");
+		setStatusMessage(null);
 		try {
-			const includedTopics = manualTopics
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const excludedTopics = excludedText
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const permittedAids = aidsText
-				.split(",")
-				.map((s) => s.trim())
-				.filter(Boolean);
-
-			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}`, {
-				method: "PUT",
+			if (goal.kind === "exam" && examDateDraft !== (goal.examDate ?? "")) {
+				await fetch(`/api/goals/${encodeURIComponent(goal.id)}`, {
+					method: "PUT",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ examDate: examDateDraft || null }),
+				});
+			}
+			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
+				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
-					...(goal.kind === "exam" ? { examDate: examDateDraft || null } : {}),
-					scopeContract: {
-						...goal.scopeContract,
-						includedTopics,
-						excludedTopics,
-						permittedAids,
-					},
+					action: "generate_manual",
+					topics,
+					excludedTopics,
+					permittedAids: aidsChips,
 				}),
 			});
-			if (res.ok) {
-				onUpdated((await res.json()) as GoalWithReadiness);
-				setMessage("Scope settings saved.");
+			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & { error?: string };
+			if (!res.ok) {
+				setStatusMessage(data.error ?? "Could not save topic list.");
+				return;
 			}
+			onUpdated({ goal: data.goal, readiness: data.readiness });
+			setStatusMessage("Study plan saved from your topic list!");
+			onPlanSaved?.();
 		} finally {
 			setBusy(null);
 		}
 	}
 
+	function removeDraftNode(nodeId: string) {
+		if (!draft) return;
+		const nextNodes = draft.nodes
+			.filter((n) => n.id !== nodeId)
+			.map((n) => ({ ...n, prerequisites: n.prerequisites.filter((p) => p !== nodeId) }));
+		setDraft({
+			...draft,
+			nodes: nextNodes,
+			scopeContract: {
+				...draft.scopeContract,
+				includedTopics: nextNodes.map((n) => n.title),
+			},
+		});
+	}
+
+	function toggleDraftOptional(nodeId: string) {
+		if (!draft) return;
+		setDraft({
+			...draft,
+			nodes: draft.nodes.map((n) => (n.id === nodeId ? { ...n, optional: !n.optional } : n)),
+		});
+	}
+
+	const hasExistingPlan = goal.nodes.length > 0;
+
 	return (
-		<div className="space-y-6">
-			{message && (
-				<div role="status" className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-foreground">
-					{message}
+		<div className="space-y-5 font-sans" data-testid="study-plan-coach">
+			{/* Status / AI Setup Banner */}
+			{statusMessage && (
+				<div
+					role="status"
+					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card px-4 py-3 text-sm text-foreground"
+				>
+					<span>{statusMessage}</span>
+					<div className="flex items-center gap-2">
+						{needsAiSetup && (
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								onClick={() => openSettings("keys")}
+								className="gap-1.5"
+							>
+								<SettingsIcon className="size-3.5" />
+								<span>Connect AI in Settings</span>
+							</Button>
+						)}
+						{needsAiSetup && !manualOpen && (
+							<Button type="button" size="xs" onClick={() => setManualOpen(true)}>
+								Enter Topics Manually
+							</Button>
+						)}
+					</div>
 				</div>
 			)}
 
 			{warnings.length > 0 && (
-				<div role="status" className="rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground space-y-1">
-					<p className="font-medium text-foreground">Heads-up about uploaded materials:</p>
+				<div role="status" className="rounded-xl border border-border/70 bg-card px-4 py-3 text-xs text-muted-foreground space-y-1">
+					<p className="font-medium text-foreground">Notes about your uploaded files:</p>
 					<ul className="space-y-0.5">
 						{warnings.map((w, i) => (
 							<li key={i}>• {w}</li>
@@ -187,274 +345,538 @@ export function ScopeArchitectPanel({
 				</div>
 			)}
 
-			{/* Step 1: Upload Syllabus / Lecture Slides */}
-			<section className="rounded-xl border border-border/70 bg-card p-5 space-y-3">
-				<div className="flex flex-wrap items-center justify-between gap-3">
-					<div>
-						<h3 className="text-base font-medium">1. Upload Study Materials (Optional)</h3>
-						<p className="text-xs text-muted-foreground">
-							Add your syllabus, lecture PDFs, or past exam sheets. Each PDF page is checked individually.
-						</p>
-					</div>
-					<div>
-						<input
-							ref={fileInputRef}
-							type="file"
-							multiple
-							accept=".pdf,.txt,.md,image/*"
-							onChange={(e) => void handleFileUpload(e.target.files)}
-							className="hidden"
-						/>
-						<Button
-							type="button"
-							size="sm"
-							variant="outline"
-							disabled={uploading}
-							onClick={() => fileInputRef.current?.click()}
-							className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-						>
-							<FileUpIcon className="size-4" />
-							<span>{uploading ? "Inspecting…" : "Upload PDF or Notes"}</span>
-						</Button>
-					</div>
-				</div>
-
-				{goal.materials.length > 0 && (
-					<div className="space-y-2 pt-1">
-						{goal.materials.map((mat) => (
-							<div key={mat.attachmentId} className="rounded-lg border border-border/60 bg-background/60 p-3 text-xs space-y-1">
-								<div className="flex flex-wrap items-center justify-between gap-2">
-									<span className="font-medium text-foreground">{mat.filename}</span>
-									<span className="text-muted-foreground">
-										{mat.pageCount} page{mat.pageCount === 1 ? "" : "s"} · {mat.textPages} text
-										{mat.scannedPages > 0 ? ` · ${mat.scannedPages} scanned` : ""}
-										{mat.annotatedPages > 0 ? ` · ${mat.annotatedPages} handwritten` : ""}
-									</span>
-								</div>
-								{mat.warnings.length > 0 && (
-									<details className="text-muted-foreground">
-										<summary className="cursor-pointer hover:text-foreground">
-											Show inspection notes ({mat.warnings.length})
-										</summary>
-										<ul className="mt-1 space-y-0.5">
-											{mat.warnings.map((w, i) => (
-												<li key={i}>• {w}</li>
-											))}
-										</ul>
-									</details>
-								)}
+			{/* Main 2-Column Coach Layout on Desktop (stacks cleanly on iPad Portrait/Split View) */}
+			<div className={cn("grid grid-cols-1 gap-5", draft ? "lg:grid-cols-[1.15fr_0.95fr]" : "")}>
+				{/* LEFT / PRIMARY: Interactive AI Study Plan Coach Chat */}
+				<section
+					onDragOver={(e) => {
+						e.preventDefault();
+						setDragOver(true);
+					}}
+					onDragLeave={() => setDragOver(false)}
+					onDrop={(e) => {
+						e.preventDefault();
+						setDragOver(false);
+						void handleFileUpload(e.dataTransfer.files);
+					}}
+					className={cn(
+						"flex flex-col rounded-2xl border bg-card/90 overflow-hidden transition-colors",
+						dragOver ? "border-foreground bg-accent/20" : "border-border/60",
+					)}
+				>
+					{/* Coach Header + Uploaded Material Chips */}
+					<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-5 py-3.5">
+						<div className="flex items-center gap-2.5 min-w-0">
+							<div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-foreground">
+								<SparklesIcon className="size-4" />
 							</div>
-						))}
+							<div className="min-w-0">
+								<h2 className="text-sm font-semibold text-foreground">AI Study Plan Coach</h2>
+								<p className="text-xs text-muted-foreground truncate">
+									{hasExistingPlan
+										? "Chat anytime to refine topics, add slides, or adjust exam rules."
+										: "Chat together or drop in your syllabus to shape a tailored study plan."}
+								</p>
+							</div>
+						</div>
+
+						<div>
+							<input
+								ref={fileInputRef}
+								type="file"
+								multiple
+								accept=".pdf,.txt,.md,image/*"
+								onChange={(e) => void handleFileUpload(e.target.files)}
+								className="hidden"
+							/>
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								disabled={uploading}
+								onClick={() => fileInputRef.current?.click()}
+								className="min-h-10 lg:min-h-8 gap-1.5"
+							>
+								<PaperclipIcon className="size-3.5" />
+								<span>{uploading ? "Reading file…" : "Add Syllabus / Slides"}</span>
+							</Button>
+						</div>
 					</div>
-				)}
-			</section>
 
-			{/* Step 2: Guided AI Study Plan Setup */}
-			<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-				<div>
-					<h3 className="text-base font-medium">2. Build Your Study Plan with AI</h3>
-					<p className="text-xs text-muted-foreground">
-						Optionally answer a couple of quick questions so the study plan matches your real exam requirements.
-					</p>
-				</div>
+					{/* Attached Material Chips (shown cleanly inline when present) */}
+					{goal.materials.length > 0 && (
+						<div className="flex flex-wrap items-center gap-2 border-b border-border/40 bg-background/40 px-5 py-2.5">
+							<span className="text-xs text-muted-foreground">Attached:</span>
+							{goal.materials.map((mat) => (
+								<span
+									key={mat.attachmentId}
+									className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 text-xs text-foreground"
+								>
+									<FileTextIcon className="size-3 text-muted-foreground shrink-0" />
+									<span className="max-w-[14rem] truncate font-medium">{mat.filename}</span>
+									<span className="text-muted-foreground">
+										({mat.pageCount}p)
+									</span>
+								</span>
+							))}
+						</div>
+					)}
 
-				<textarea
-					rows={2}
-					value={extraContext}
-					onChange={(e) => setExtraContext(e.target.value)}
-					placeholder="Optional notes: e.g. 'Chapters 1–5 only, proofs matter, formula sheet allowed'"
-					className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-				/>
-
-				<div className="flex flex-wrap items-center gap-2">
-					<Button
-						type="button"
-						size="sm"
-						variant="outline"
-						disabled={busy !== null}
-						onClick={() => void callArchitect("ask_questions", { extraContext })}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
-					>
-						{busy === "ask_questions" ? "Thinking…" : "Ask Clarifying Questions"}
-					</Button>
-					<Button
-						type="button"
-						size="sm"
-						disabled={busy !== null}
-						onClick={() => void callArchitect("generate_plan", { extraContext })}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-					>
-						<SparklesIcon className="size-3.5" />
-						<span>{busy === "generate_plan" ? "Creating Study Plan…" : "Create Study Plan"}</span>
-					</Button>
-				</div>
-
-				{latestRound && !latestRound.answeredAt && (
-					<div className="space-y-3 rounded-lg border border-border bg-background/70 p-4">
-						<p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-							Quick Scope Questions (Round {latestRound.round})
-						</p>
-						{latestRound.questions.map((q) => {
-							const draft = answersDraft[q.id] ?? { text: q.answerText ?? "", selectedOptions: q.selectedOptions ?? [] };
+					{/* Conversation Thread */}
+					<div className="max-h-[420px] flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+						{messages.map((msg) => {
+							const isUser = msg.role === "user";
 							return (
-								<div key={q.id} className="space-y-1.5">
-									<p className="text-sm font-medium text-foreground">{q.prompt}</p>
-									{q.options && q.options.length > 0 && (
-										<div className="flex flex-wrap gap-1.5">
-											{q.options.map((opt) => {
-												const picked = draft.selectedOptions?.includes(opt) ?? false;
-												return (
-													<button
-														key={opt}
-														type="button"
-														onClick={() => {
-															const nextOpts = q.multiSelect
-																? picked
-																	? (draft.selectedOptions ?? []).filter((o) => o !== opt)
-																	: [...(draft.selectedOptions ?? []), opt]
-																: [opt];
-															setAnswersDraft((prev) => ({
-																...prev,
-																[q.id]: { ...draft, selectedOptions: nextOpts },
-															}));
-														}}
-														className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-															picked
-																? "border-foreground bg-accent text-foreground"
-																: "border-border text-muted-foreground hover:text-foreground"
-														}`}
+								<div
+									key={msg.id}
+									className={cn("flex", isUser ? "justify-end" : "justify-start")}
+								>
+									<div
+										className={cn(
+											"max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-relaxed space-y-2",
+											isUser
+												? "bg-accent text-foreground"
+												: "border border-border/50 bg-background/70 text-foreground",
+										)}
+									>
+										{msg.attachments && msg.attachments.length > 0 && isUser && (
+											<div className="flex flex-wrap gap-1.5">
+												{msg.attachments.map((name) => (
+													<span
+														key={name}
+														className="inline-flex items-center gap-1 rounded-md bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground"
 													>
-														{opt}
-													</button>
-												);
-											})}
-										</div>
-									)}
-									{q.allowFreeText !== false && (
-										<input
-											type="text"
-											value={draft.text ?? ""}
-											onChange={(e) =>
-												setAnswersDraft((prev) => ({
-													...prev,
-													[q.id]: { ...draft, text: e.target.value },
-												}))
-											}
-											placeholder="Your answer…"
-											className="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
-										/>
-									)}
+														<FileTextIcon className="size-3" />
+														{name}
+													</span>
+												))}
+											</div>
+										)}
+										<p className="whitespace-pre-wrap">{msg.content.replace(/\*\*/g, "")}</p>
+										{msg.proposedPlan && (
+											<p className="inline-flex items-center gap-1.5 rounded-lg bg-accent/60 px-2.5 py-1 text-xs font-medium text-foreground">
+												<CheckCircle2Icon className="size-3.5" style={{ color: "#22c55e" }} />
+												<span>
+													Draft ready: {msg.proposedPlan.nodes.length} topics across{" "}
+													{msg.proposedPlan.modules.length} sections — review and save
+												</span>
+											</p>
+										)}
+									</div>
 								</div>
 							);
 						})}
-						<Button
-							type="button"
-							size="sm"
-							disabled={busy !== null}
-							onClick={() =>
-								void callArchitect("submit_answers", {
-									round: latestRound.round,
-									answers: answersDraft,
-								})
-							}
-						>
-							{busy === "submit_answers" ? "Saving…" : "Save Answers"}
-						</Button>
+
+						{/* 1-Tap Quick Replies from Coach */}
+						{latestAssistantReplies.length > 0 && busy === null && (
+							<div className="flex flex-wrap gap-2 pt-1">
+								{latestAssistantReplies.map((reply) => (
+									<button
+										key={reply}
+										type="button"
+										onClick={() => void sendCoachMessage(reply, reply.toLowerCase().includes("draft my study plan"))}
+										className="min-h-10 lg:min-h-8 rounded-full border border-border/80 bg-background/70 px-3.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent"
+									>
+										{reply}
+									</button>
+								))}
+							</div>
+						)}
+						<div ref={chatEndRef} />
 					</div>
-				)}
-			</section>
 
-			{/* Step 3: Manual Topics & Editable Scope Contract */}
-			<section className="rounded-xl border border-border/70 bg-card p-5 space-y-4">
-				<div>
-					<h3 className="text-base font-medium">3. Topics &amp; Exam Rules</h3>
-					<p className="text-xs text-muted-foreground">
-						Edit your included topics, excluded topics, and allowed exam aids directly at any time.
-					</p>
-				</div>
-
-				<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-					<label className="space-y-1 text-xs">
-						<span className="text-muted-foreground">Included Topics (one per line)</span>
-						<textarea
-							rows={5}
-							value={manualTopics}
-							onChange={(e) => setManualTopics(e.target.value)}
-							placeholder={"Limits & Continuity\nChain Rule\nIntegration by Parts"}
-							className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-						/>
-					</label>
-					<div className="space-y-3">
-						<label className="block space-y-1 text-xs">
-							<span className="text-muted-foreground">Excluded Topics (one per line)</span>
+					{/* Natural Chat Composer */}
+					<form
+						onSubmit={(e) => {
+							e.preventDefault();
+							void sendCoachMessage(composerText);
+						}}
+						className="border-t border-border/50 bg-background/50 p-3.5 space-y-2.5"
+					>
+						<div className="flex items-end gap-2">
 							<textarea
 								rows={2}
-								value={excludedText}
-								onChange={(e) => setExcludedText(e.target.value)}
-								placeholder="Topics NOT on the exam…"
-								className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+								value={composerText}
+								onChange={(e) => setComposerText(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter" && !e.shiftKey) {
+										e.preventDefault();
+										if (composerText.trim() && busy === null) void sendCoachMessage(composerText);
+									}
+								}}
+								placeholder="Tell the coach what's on the exam, what's excluded, or ask it to build a draft plan…"
+								aria-label="Message Study Plan Coach"
+								className="min-w-0 flex-1 resize-none rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/70"
 							/>
-						</label>
-						<label className="block space-y-1 text-xs">
-							<span className="text-muted-foreground">Allowed Aids (comma-separated)</span>
-							<input
-								type="text"
-								value={aidsText}
-								onChange={(e) => setAidsText(e.target.value)}
-								placeholder="e.g. Non-programmable calculator, 1-page formula sheet"
-								className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-							/>
-						</label>
-						{goal.kind === "exam" && (
-							<label className="block space-y-1 text-xs">
-								<span className="text-muted-foreground">Exam Date</span>
-								<input
-									type="date"
-									value={examDateDraft}
-									onChange={(e) => setExamDateDraft(e.target.value)}
-									className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+							<Button
+								type="submit"
+								size="sm"
+								disabled={busy !== null || (!composerText.trim() && pendingNotes.length === 0)}
+								className="min-h-11 shrink-0 gap-1.5 px-4"
+							>
+								<SendIcon className="size-3.5" />
+								<span>{busy === "chat" ? "Thinking…" : "Send"}</span>
+							</Button>
+						</div>
+						<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+							<span>Drop PDFs, lecture slides, or photos anywhere in this card.</span>
+							{!draft && (
+								<button
+									type="button"
+									disabled={busy !== null}
+									onClick={() =>
+										void sendCoachMessage(
+											composerText.trim() ||
+												`Please draft a complete study plan for ${goal.title} based on our conversation and attached materials.`,
+											true,
+										)
+									}
+									className="inline-flex items-center gap-1 font-medium text-foreground hover:underline disabled:opacity-50"
+								>
+									<SparklesIcon className="size-3.5" />
+									<span>{busy === "draft" ? "Drafting plan…" : "Draft Study Plan Now"}</span>
+								</button>
+							)}
+						</div>
+					</form>
+				</section>
+
+				{/* RIGHT: Live Editable Draft Study Plan Preview (appears as soon as coach proposes a draft!) */}
+				{draft && (
+					<section
+						data-testid="study-plan-draft-preview"
+						className="flex flex-col justify-between rounded-2xl border border-foreground/25 bg-card p-5 space-y-4"
+					>
+						<div className="space-y-4">
+							<div className="space-y-1">
+								<div className="flex items-center justify-between gap-2">
+									<span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-foreground">
+										Draft Study Plan
+									</span>
+									<span className="text-xs text-muted-foreground">
+										{draft.nodes.length} topics · {draft.modules.length} sections
+									</span>
+								</div>
+								<p className="text-sm text-muted-foreground leading-relaxed">
+									{draft.scopeContract.summary}
+								</p>
+							</div>
+
+							{/* Proposed Modules & Removable/Optional-Toggleable Topics */}
+							<div className="max-h-[300px] overflow-y-auto space-y-3 pr-1">
+								{draft.modules.map((mod) => {
+									const modNodes = draft.nodes.filter((n) => n.moduleId === mod.id);
+									if (modNodes.length === 0) return null;
+									return (
+										<div key={mod.id} className="space-y-1.5">
+											<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+												{mod.title}
+											</p>
+											<ul className="space-y-1.5">
+												{modNodes.map((node) => (
+													<li
+														key={node.id}
+														className="flex items-start justify-between gap-2 rounded-xl border border-border/50 bg-background/60 px-3 py-2 text-xs"
+													>
+														<div className="min-w-0 flex-1 space-y-0.5">
+															<p className="font-medium text-foreground">{node.title}</p>
+															<p className="text-muted-foreground">
+																~{node.estimatedMinutes} min
+																{node.sourceRef ? ` · ${node.sourceRef}` : ""}
+															</p>
+														</div>
+														<div className="flex shrink-0 items-center gap-1">
+															<button
+																type="button"
+																onClick={() => toggleDraftOptional(node.id)}
+																className={cn(
+																	"rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+																	node.optional
+																		? "border-border text-muted-foreground"
+																		: "border-foreground/30 bg-accent/60 text-foreground",
+																)}
+															>
+																{node.optional ? "Optional" : "Core"}
+															</button>
+															<button
+																type="button"
+																aria-label={`Remove ${node.title}`}
+																onClick={() => removeDraftNode(node.id)}
+																className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
+															>
+																<XIcon className="size-3.5" />
+															</button>
+														</div>
+													</li>
+												))}
+											</ul>
+										</div>
+									);
+								})}
+							</div>
+
+							{/* Excluded Topics & Allowed Aids as Interactive Chips */}
+							<div className="grid grid-cols-1 gap-3 border-t border-border/50 pt-3 text-xs sm:grid-cols-2">
+								<div className="space-y-1.5">
+									<p className="font-medium text-muted-foreground">Excluded topics</p>
+									<div className="flex flex-wrap gap-1.5">
+										{draft.scopeContract.excludedTopics.map((ex) => (
+											<span
+												key={ex}
+												className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-foreground"
+											>
+												<span>{ex}</span>
+												<button
+													type="button"
+													aria-label={`Remove excluded topic ${ex}`}
+													onClick={() =>
+														setDraft({
+															...draft,
+															scopeContract: {
+																...draft.scopeContract,
+																excludedTopics: draft.scopeContract.excludedTopics.filter((t) => t !== ex),
+															},
+														})
+													}
+													className="text-muted-foreground hover:text-foreground"
+												>
+													<XIcon className="size-3" />
+												</button>
+											</span>
+										))}
+									</div>
+									<div className="flex gap-1">
+										<input
+											type="text"
+											value={newExcludedInput}
+											onChange={(e) => setNewExcludedInput(e.target.value)}
+											placeholder="Add excluded topic…"
+											className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+										/>
+										<button
+											type="button"
+											onClick={() => {
+												const v = newExcludedInput.trim();
+												if (!v) return;
+												setDraft({
+													...draft,
+													scopeContract: {
+														...draft.scopeContract,
+														excludedTopics: [...draft.scopeContract.excludedTopics, v],
+													},
+												});
+												setNewExcludedInput("");
+											}}
+											aria-label="Add excluded topic"
+											className="flex size-7 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+										>
+											<PlusIcon className="size-3.5" />
+										</button>
+									</div>
+								</div>
+
+								<div className="space-y-1.5">
+									<p className="font-medium text-muted-foreground">Allowed exam aids</p>
+									<div className="flex flex-wrap gap-1.5">
+										{draft.scopeContract.permittedAids.map((aid) => (
+											<span
+												key={aid}
+												className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-foreground"
+											>
+												<span>{aid}</span>
+												<button
+													type="button"
+													aria-label={`Remove aid ${aid}`}
+													onClick={() =>
+														setDraft({
+															...draft,
+															scopeContract: {
+																...draft.scopeContract,
+																permittedAids: draft.scopeContract.permittedAids.filter((a) => a !== aid),
+															},
+														})
+													}
+													className="text-muted-foreground hover:text-foreground"
+												>
+													<XIcon className="size-3" />
+												</button>
+											</span>
+										))}
+									</div>
+									<div className="flex gap-1">
+										<input
+											type="text"
+											value={newAidInput}
+											onChange={(e) => setNewAidInput(e.target.value)}
+											placeholder="e.g. Formula sheet"
+											className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+										/>
+										<button
+											type="button"
+											onClick={() => {
+												const v = newAidInput.trim();
+												if (!v) return;
+												setDraft({
+													...draft,
+													scopeContract: {
+														...draft.scopeContract,
+														permittedAids: [...draft.scopeContract.permittedAids, v],
+													},
+												});
+												setNewAidInput("");
+											}}
+											aria-label="Add allowed aid"
+											className="flex size-7 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+										>
+											<PlusIcon className="size-3.5" />
+										</button>
+									</div>
+								</div>
+							</div>
+						</div>
+
+						{/* ONE unmistakable primary CTA */}
+						<div className="border-t border-border/50 pt-3 flex flex-wrap items-center justify-between gap-2">
+							<Button
+								type="button"
+								size="sm"
+								disabled={busy !== null || draft.nodes.length === 0}
+								onClick={() => void saveDraftPlan()}
+								className="min-h-11 flex-1 gap-1.5"
+							>
+								<CheckCircle2Icon className="size-4" />
+								<span>{busy === "apply_draft" ? "Saving…" : "Save Study Plan"}</span>
+							</Button>
+						</div>
+					</section>
+				)}
+			</div>
+
+			{/* Single Collapsible Manual Editor (Always Available, Zero AI Required, Zero Competing Hero Buttons!) */}
+			<section className="rounded-2xl border border-border/60 bg-card/70 overflow-hidden">
+				<button
+					type="button"
+					onClick={() => setManualOpen((v) => !v)}
+					aria-expanded={manualOpen}
+					className="flex min-h-12 w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-accent/40"
+				>
+					<div>
+						<p className="text-sm font-medium text-foreground">
+							Edit topics &amp; exam rules directly
+						</p>
+						<p className="text-xs text-muted-foreground">
+							Paste your own topic list, update excluded topics, allowed aids, or the exam date anytime without AI.
+						</p>
+					</div>
+					<ChevronDownIcon className={cn("size-4 shrink-0 text-muted-foreground transition-transform", manualOpen && "rotate-180")} />
+				</button>
+
+				{manualOpen && (
+					<div className="border-t border-border/50 p-5 space-y-4">
+						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+							<label className="space-y-1.5 text-xs">
+								<span className="font-medium text-muted-foreground">Topics to study (one per line)</span>
+								<textarea
+									rows={5}
+									value={manualTopics}
+									onChange={(e) => setManualTopics(e.target.value)}
+									placeholder={subjectTopicPlaceholders(goal.subject)}
+									className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 								/>
 							</label>
-						)}
-					</div>
-				</div>
+							<div className="space-y-3.5">
+								<label className="block space-y-1.5 text-xs">
+									<span className="font-medium text-muted-foreground">Excluded topics (one per line)</span>
+									<textarea
+										rows={2}
+										value={excludedText}
+										onChange={(e) => setExcludedText(e.target.value)}
+										placeholder="Topics NOT covered on the exam…"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+									/>
+								</label>
 
-				<div className="flex flex-wrap gap-2">
-					<Button
-						type="button"
-						size="sm"
-						disabled={busy !== null}
-						onClick={() =>
-							void callArchitect("generate_manual", {
-								topics: manualTopics
-									.split("\n")
-									.map((s) => s.trim())
-									.filter(Boolean),
-								excludedTopics: excludedText
-									.split("\n")
-									.map((s) => s.trim())
-									.filter(Boolean),
-								permittedAids: aidsText
-									.split(",")
-									.map((s) => s.trim())
-									.filter(Boolean),
-							})
-						}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
-					>
-						{busy === "generate_manual" ? "Updating…" : "Build Study Plan from List"}
-					</Button>
-					<Button
-						type="button"
-						size="sm"
-						variant="outline"
-						disabled={busy !== null}
-						onClick={() => void saveScopeSummary()}
-						className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11"
-					>
-						{busy === "save_scope" ? "Saving…" : "Save Rules Only"}
-					</Button>
-				</div>
+								<div className="space-y-1.5 text-xs">
+									<span className="block font-medium text-muted-foreground">Allowed exam aids</span>
+									{aidsChips.length > 0 && (
+										<div className="flex flex-wrap gap-1.5">
+											{aidsChips.map((aid) => (
+												<span
+													key={aid}
+													className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-foreground"
+												>
+													<span>{aid}</span>
+													<button
+														type="button"
+														aria-label={`Remove ${aid}`}
+														onClick={() => setAidsChips((prev) => prev.filter((a) => a !== aid))}
+														className="text-muted-foreground hover:text-foreground"
+													>
+														<XIcon className="size-3" />
+													</button>
+												</span>
+											))}
+										</div>
+									)}
+									<div className="flex gap-1.5">
+										<input
+											type="text"
+											value={manualAidInput}
+											onChange={(e) => setManualAidInput(e.target.value)}
+											onKeyDown={(e) => {
+												if (e.key === "Enter") {
+													e.preventDefault();
+													const v = manualAidInput.trim();
+													if (v && !aidsChips.includes(v)) setAidsChips((p) => [...p, v]);
+													setManualAidInput("");
+												}
+											}}
+											placeholder="e.g. Scientific calculator, formula sheet"
+											className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground"
+										/>
+										<Button
+											type="button"
+											size="sm"
+											variant="outline"
+											onClick={() => {
+												const v = manualAidInput.trim();
+												if (v && !aidsChips.includes(v)) setAidsChips((p) => [...p, v]);
+												setManualAidInput("");
+											}}
+										>
+											Add
+										</Button>
+									</div>
+								</div>
+
+								{goal.kind === "exam" && (
+									<label className="block space-y-1.5 text-xs">
+										<span className="font-medium text-muted-foreground">Exam Date</span>
+										<input
+											type="date"
+											value={examDateDraft}
+											onChange={(e) => setExamDateDraft(e.target.value)}
+											className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										/>
+									</label>
+								)}
+							</div>
+						</div>
+
+						<div className="flex flex-wrap items-center gap-2">
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								disabled={busy !== null}
+								onClick={() => void saveManualPlan()}
+								className="min-h-11 lg:min-h-9"
+							>
+								{busy === "generate_manual" ? "Saving…" : "Save Topics & Rules"}
+							</Button>
+						</div>
+					</div>
+				)}
 			</section>
 		</div>
 	);

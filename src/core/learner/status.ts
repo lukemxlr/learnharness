@@ -79,6 +79,8 @@ export function resolveLearnerSettings(settings?: LearnerMemorySettings): Requir
 		consolidatedRefreshDays: settings?.consolidatedRefreshDays ?? FACTORY_SETTINGS.learner.consolidatedRefreshDays,
 		examSprintDays: settings?.examSprintDays ?? FACTORY_SETTINGS.learner.examSprintDays,
 		examSprintRefreshDays: settings?.examSprintRefreshDays ?? FACTORY_SETTINGS.learner.examSprintRefreshDays,
+		defaultPaperStyle: settings?.defaultPaperStyle ?? FACTORY_SETTINGS.learner.defaultPaperStyle,
+		defaultExamTimerVisibility: settings?.defaultExamTimerVisibility ?? FACTORY_SETTINGS.learner.defaultExamTimerVisibility,
 	};
 }
 

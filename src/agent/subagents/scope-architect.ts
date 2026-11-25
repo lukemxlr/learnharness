@@ -12,6 +12,8 @@ import type {
 	LearningGoal,
 	RoadmapModule,
 	RoadmapNode,
+	ScopeCoachDraftPlan,
+	ScopeCoachMessage,
 	ScopeContract,
 } from "../../core/contracts/goals.ts";
 import { sanitizeRoadmapNodes } from "../../core/goals/dag.ts";
@@ -277,6 +279,169 @@ export async function generateStudyPlan(params: {
 		maxTurns: 3,
 		onStep: () => {},
 		neverSubmitted: "Study plan assistant did not submit a study plan.",
+	});
+}
+
+export interface StudyPlanCoachTurnResult {
+	reply: string;
+	suggestedReplies: string[];
+	proposedPlan?: ScopeCoachDraftPlan;
+}
+
+const coachTurnSchema = Type.Object({
+	reply: Type.String({
+		description:
+			"Warm, concise, natural-English reply to the student. Ask at most 1–2 practical follow-up questions if exam scope is still unclear, or briefly present your proposed study plan and invite edits.",
+	}),
+	suggestedReplies: Type.Optional(
+		Type.Array(Type.String({ description: "Short 1-tap quick-reply chip the student could choose next." }), {
+			maxItems: 3,
+		}),
+	),
+	proposedPlan: Type.Optional(roadmapPlanSchema),
+});
+
+function sanitizeGeneratedPlan(raw: Record<string, unknown>, goalTitle: string): GeneratedStudyPlan {
+	const rawModules = Array.isArray(raw.modules) ? (raw.modules as RoadmapModule[]) : [];
+	const modules: RoadmapModule[] = rawModules.map((m, idx) => ({
+		id: String(m.id || `mod_${idx + 1}`),
+		title: String(m.title || `Module ${idx + 1}`).trim(),
+		...(m.description ? { description: String(m.description).trim() } : {}),
+		order: typeof m.order === "number" ? m.order : idx + 1,
+	}));
+	const moduleIds = new Set(modules.map((m) => m.id));
+	const fallbackModuleId = modules[0]?.id ?? "mod_1";
+	const rawNodesList = Array.isArray(raw.nodes) ? (raw.nodes as RoadmapNode[]) : [];
+	const rawNodes: RoadmapNode[] = rawNodesList.map((n, idx) => ({
+		id: String(n.id || `node_${idx + 1}`),
+		moduleId: moduleIds.has(n.moduleId) ? n.moduleId : fallbackModuleId,
+		title: String(n.title || `Topic ${idx + 1}`).trim(),
+		description: String(n.description || "").trim(),
+		operators: Array.isArray(n.operators) ? n.operators.map(String) : ["understand", "apply"],
+		prerequisites: Array.isArray(n.prerequisites) ? n.prerequisites.map(String) : [],
+		competencyIds: [],
+		...(n.optional ? { optional: true } : {}),
+		...(n.integrativeCheckpoint ? { integrativeCheckpoint: true } : {}),
+		estimatedMinutes:
+			typeof n.estimatedMinutes === "number" && n.estimatedMinutes > 0 ? Math.round(n.estimatedMinutes) : 25,
+		...(n.sourceRef ? { sourceRef: String(n.sourceRef) } : {}),
+	}));
+
+	const sc = (raw.scopeContract ?? {}) as Partial<ScopeContract>;
+	const scopeContract: ScopeContract = {
+		summary: String(sc.summary ?? "").trim() || `Study plan for ${goalTitle}`,
+		includedTopics: Array.isArray(sc.includedTopics) ? sc.includedTopics.map(String) : rawNodes.map((n) => n.title),
+		excludedTopics: Array.isArray(sc.excludedTopics) ? sc.excludedTopics.map(String) : [],
+		permittedAids: Array.isArray(sc.permittedAids) ? sc.permittedAids.map(String) : [],
+		...(sc.examFormat ? { examFormat: String(sc.examFormat) } : {}),
+		...(typeof sc.durationMinutes === "number" && sc.durationMinutes > 0
+			? { durationMinutes: Math.round(sc.durationMinutes) }
+			: {}),
+		...(sc.gradingNotes ? { gradingNotes: String(sc.gradingNotes) } : {}),
+		sourceAnchors: Array.isArray(sc.sourceAnchors) ? sc.sourceAnchors : [],
+	};
+
+	return {
+		scopeContract,
+		modules,
+		nodes: sanitizeRoadmapNodes(rawNodes),
+	};
+}
+
+/**
+ * Interactive AI Study Plan Coach turn: explores exam scope collaboratively with the student,
+ * analyzes uploaded slides/syllabi/notes, asks targeted follow-up questions, and produces a
+ * source-anchored editable draft study plan when ready.
+ */
+export async function coachStudyPlanTurn(params: {
+	engine: PiEngine;
+	goal: LearningGoal;
+	history: readonly ScopeCoachMessage[];
+	userMessage: string;
+	materialsText: string;
+	materialImages?: ArchitectMaterialImage[];
+	existingCompetencies: readonly CompetencyRecord[];
+	forceDraft?: boolean;
+	signal?: AbortSignal;
+}): Promise<StudyPlanCoachTurnResult> {
+	const supportsVision = params.engine.model.input?.includes("image") ?? false;
+	const usableImages = supportsVision ? (params.materialImages ?? []).slice(0, 10) : [];
+
+	const prompt = JSON.stringify(
+		{
+			goal: {
+				kind: params.goal.kind,
+				title: params.goal.title,
+				subject: params.goal.subject,
+				description: params.goal.description,
+				examDate: params.goal.examDate,
+			},
+			currentScope: params.goal.scopeContract,
+			existingDraft: params.goal.draftPlan
+				? {
+						modules: params.goal.draftPlan.modules.map((m) => m.title),
+						topics: params.goal.draftPlan.nodes.map((n) => ({ title: n.title, optional: n.optional })),
+						excludedTopics: params.goal.draftPlan.scopeContract.excludedTopics,
+						permittedAids: params.goal.draftPlan.scopeContract.permittedAids,
+					}
+				: undefined,
+			conversationHistory: params.history.slice(-12).map((m) => ({
+				role: m.role,
+				content: m.content,
+				...(m.attachments?.length ? { attachments: m.attachments } : {}),
+			})),
+			latestStudentMessage: params.userMessage,
+			forceDraft: Boolean(params.forceDraft),
+			knownTopicsFromMemory: params.existingCompetencies
+				.filter((c) => !c.archived && !c.mergedIntoId && c.subject.toLowerCase() === params.goal.subject.toLowerCase())
+				.slice(0, 25)
+				.map((c) => c.title),
+			attachedFiles: params.goal.materials.map((m) => ({
+				filename: m.filename,
+				pageCount: m.pageCount,
+			})),
+			materialsExcerpt: params.materialsText.slice(0, 16000),
+		},
+		null,
+		2,
+	);
+
+	return runSubmitAgent<StudyPlanCoachTurnResult>({
+		role: "scopeArchitect",
+		toolName: "submit_coach_reply",
+		toolDescription:
+			"Reply naturally to the student as their Study Plan Coach, optionally proposing or updating a structured study plan draft.",
+		parameters: coachTurnSchema,
+		fill: (raw) => {
+			const reply =
+				String(raw.reply ?? "").trim() ||
+				"Thanks! Tell me which chapters or lecture topics are covered, and I'll put together a tailored study plan.";
+			const suggestedReplies = Array.isArray(raw.suggestedReplies)
+				? raw.suggestedReplies.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 3)
+				: [];
+			const rawDraft = raw.proposedPlan as Record<string, unknown> | undefined;
+			const proposedPlan =
+				rawDraft && Array.isArray(rawDraft.nodes) && rawDraft.nodes.length > 0
+					? sanitizeGeneratedPlan(rawDraft, params.goal.title)
+					: undefined;
+			return { reply, suggestedReplies, ...(proposedPlan ? { proposedPlan } : {}) };
+		},
+		systemPrompt: [
+			"You are LearnHarness's friendly Study Plan Coach helping a student plan their preparation for an exam or learning goal.",
+			"Speak in warm, plain, encouraging English — never mention internal software terms, JSON, schemas, or prompts.",
+			"Your job is to collaborate naturally with the student:",
+			"- If the scope is still vague and forceDraft is false, ask 1–2 concise, high-value questions (e.g. which chapters/lectures are on the exam, what is excluded, whether formulas/calculators are allowed, or what feels toughest).",
+			"- Offer 2–3 short suggestedReplies the student can tap quickly (especially helpful on iPad).",
+			"- As soon as the student shares enough topics/materials (or asks to build/update the plan, or forceDraft is true), include `proposedPlan` with 2–5 logical modules, 4–14 clear full-title topics, realistic estimatedMinutes (15–45), acyclic prerequisites, optional bonus topics marked optional=true, and explicit excludedTopics/permittedAids.",
+			"- If the student asks to tweak an existing draft (add/remove/reorder topics, change exclusions or allowed aids), update `proposedPlan` directly and confirm the change briefly.",
+		].join("\n"),
+		prompt: `Respond to the student's latest message as their Study Plan Coach and call submit_coach_reply:\n\n${prompt}`,
+		images: usableImages,
+		engine: params.engine,
+		signal: params.signal,
+		maxTurns: 3,
+		onStep: () => {},
+		neverSubmitted: "Study Plan Coach did not produce a response.",
 	});
 }
 

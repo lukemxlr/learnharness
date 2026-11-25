@@ -545,6 +545,22 @@ export function parseLearnerSettingsBody(body: unknown): SettingsBodyResult<Lear
 		}
 		(settings as Record<string, number>)[key] = v;
 	}
+	if (raw.defaultPaperStyle !== undefined) {
+		if (raw.defaultPaperStyle !== "squared" && raw.defaultPaperStyle !== "lined" && raw.defaultPaperStyle !== "blank") {
+			return { ok: false, error: 'defaultPaperStyle must be "squared", "lined", or "blank"' };
+		}
+		settings.defaultPaperStyle = raw.defaultPaperStyle;
+	}
+	if (raw.defaultExamTimerVisibility !== undefined) {
+		if (
+			raw.defaultExamTimerVisibility !== "visible" &&
+			raw.defaultExamTimerVisibility !== "hidden" &&
+			raw.defaultExamTimerVisibility !== "untimed"
+		) {
+			return { ok: false, error: 'defaultExamTimerVisibility must be "visible", "hidden", or "untimed"' };
+		}
+		settings.defaultExamTimerVisibility = raw.defaultExamTimerVisibility;
+	}
 	return { ok: true, settings };
 }
 

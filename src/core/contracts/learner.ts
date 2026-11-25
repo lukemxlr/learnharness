@@ -203,6 +203,9 @@ export interface UserAdjustmentStats {
 	bySourceKind: Record<EvidenceSourceKind, { total: number; adjusted: number }>;
 }
 
+export type DefaultPaperStyle = "squared" | "lined" | "blank";
+export type DefaultExamTimerVisibility = "visible" | "hidden" | "untimed";
+
 export interface LearnerMemorySettings {
 	curatorEnabled?: boolean;
 	curatorCooldownMinutes?: number;
@@ -216,6 +219,10 @@ export interface LearnerMemorySettings {
 	examSprintDays?: number;
 	/** Tightened refresh interval during exam sprint window (default 5). */
 	examSprintRefreshDays?: number;
+	/** Preferred A4 paper grid style for GoodNotes practice exam exports (default "squared"). */
+	defaultPaperStyle?: DefaultPaperStyle;
+	/** Preferred practice exam timer display on launch (default "visible"). */
+	defaultExamTimerVisibility?: DefaultExamTimerVisibility;
 }
 
 export type SessionIntent =

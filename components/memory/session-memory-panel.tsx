@@ -1,17 +1,41 @@
 "use client";
 
 /**
- * Quiet right-hand Learning Profile panel for active sessions.
- * Matches SideThreadPanel's desktop dock + iPad (<1024px) overlay drawer geometry.
- * Enforces strict spoiler protection while a practice problem is active.
+ * Student-friendly right-hand Study Progress panel for active chat sessions.
+ * Matches Chat's readable Sans-Serif prose typography and works as a dock on Desktop (>=1024px)
+ * or a crisp slide-over sheet on iPad (<1024px).
+ *
+ * Focuses strictly on THIS session first:
+ * 1. Current Topic Focus (clean chip with inline Change editor & topic picker)
+ * 2. Active Topic Status + Spoiler-Protected Weak Spots
+ * 3. Recorded in This Session
+ * 4. Collapsible "All topics in this subject" & "What your tutor sees"
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { BookOpenCheckIcon, ExternalLinkIcon, RefreshCwIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import {
+	BookOpenCheckIcon,
+	ChevronDownIcon,
+	ExternalLinkIcon,
+	PencilIcon,
+	ShieldCheckIcon,
+	XIcon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import type { SessionMemoryPanelView } from "@/src/core";
+import { MASTERY_VISUALS } from "@/components/ui/study-format";
+import type { MasteryStatus, SessionMemoryPanelView } from "@/src/core";
 import { cn } from "@/lib/utils";
+
+function statusForLabel(label: string): MasteryStatus {
+	const l = label.toLowerCase();
+	if (l.includes("confident")) return "consolidated";
+	if (l.includes("getting")) return "provisional_independent";
+	if (l.includes("hint")) return "with_hints";
+	if (l.includes("practice")) return "watchpoint";
+	return "untested";
+}
 
 export function SessionMemoryPanel({
 	chatId,
@@ -26,10 +50,10 @@ export function SessionMemoryPanel({
 }) {
 	const [panel, setPanel] = useState<SessionMemoryPanelView | null>(null);
 	const [loading, setLoading] = useState(false);
+	const [editingFocus, setEditingFocus] = useState(false);
 	const [subjectDraft, setSubjectDraft] = useState("");
 	const [topicDraft, setTopicDraft] = useState("");
 	const [savingFocus, setSavingFocus] = useState(false);
-	const [refreshingCurator, setRefreshingCurator] = useState(false);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
 	const load = useCallback(async () => {
@@ -59,11 +83,32 @@ export function SessionMemoryPanel({
 		if (open) void load();
 	});
 
+	const { currentTopics, otherTopics } = useMemo(() => {
+		if (!panel) return { currentTopics: [], otherTopics: [] };
+		const focusLower = (panel.topic ?? "").trim().toLowerCase();
+		if (!focusLower) {
+			return {
+				currentTopics: panel.competencies.slice(0, 2),
+				otherTopics: panel.competencies.slice(2),
+			};
+		}
+		const matched = panel.competencies.filter(
+			(item) =>
+				item.title.toLowerCase().includes(focusLower) || focusLower.includes(item.title.toLowerCase()),
+		);
+		const matchedIds = new Set(matched.map((m) => m.id));
+		const rest = panel.competencies.filter((item) => !matchedIds.has(item.id));
+		return {
+			currentTopics: matched.length > 0 ? matched : panel.competencies.slice(0, 1),
+			otherTopics: matched.length > 0 ? rest : panel.competencies.slice(1),
+		};
+	}, [panel]);
+
 	if (!open) return null;
 
 	const spoilerProtected = activeProblem || panel?.spoilerProtected === true;
 
-	async function saveFocus() {
+	async function saveFocus(nextSubject = subjectDraft, nextTopic = topicDraft) {
 		setSavingFocus(true);
 		setStatusMessage(null);
 		try {
@@ -73,14 +118,15 @@ export function SessionMemoryPanel({
 				body: JSON.stringify({
 					kind: "session_context",
 					chatId,
-					subject: subjectDraft,
-					topic: topicDraft,
+					subject: nextSubject.trim(),
+					topic: nextTopic.trim(),
 				}),
 			});
 			if (res.ok) {
 				const data = (await res.json()) as { panel?: SessionMemoryPanelView };
 				if (data.panel) setPanel(data.panel);
-				setStatusMessage("Session focus updated.");
+				setEditingFocus(false);
+				setStatusMessage("Session topic updated.");
 			}
 		} finally {
 			setSavingFocus(false);
@@ -117,220 +163,203 @@ export function SessionMemoryPanel({
 		if (res.ok) void load();
 	}
 
-	async function refreshInsights() {
-		setRefreshingCurator(true);
-		setStatusMessage(null);
-		try {
-			const res = await fetch("/api/learner/curator/run", {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ force: true }),
-			});
-			const data = (await res.json().catch(() => ({}))) as { summary?: string; error?: string };
-			if (!res.ok) {
-				setStatusMessage(data.error ?? "Configure a model in Settings to refresh AI study notes.");
-			} else {
-				setStatusMessage(data.summary ?? "Learning profile refreshed.");
-				void load();
-			}
-		} finally {
-			setRefreshingCurator(false);
-		}
-	}
+	const renderTopicRow = (item: SessionMemoryPanelView["competencies"][number]) => {
+		const statusKey = statusForLabel(item.statusLabel);
+		const visual = MASTERY_VISUALS[statusKey];
+		return (
+			<li
+				key={item.id}
+				className="flex items-start justify-between gap-2.5 rounded-xl border border-border/50 bg-card/70 px-3 py-2.5"
+			>
+				<div className="min-w-0 flex-1 space-y-0.5">
+					<div className="flex items-start gap-2">
+						<span
+							aria-hidden="true"
+							className="mt-1.5 size-2 shrink-0 rounded-full"
+							style={{ backgroundColor: visual.color }}
+						/>
+						<p className="text-sm font-medium leading-snug text-foreground break-words">{item.title}</p>
+					</div>
+					{item.dueLabel && (
+						<p className="pl-4 text-xs text-muted-foreground">{item.dueLabel}</p>
+					)}
+				</div>
+				<span
+					className="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium text-foreground"
+					style={{ backgroundColor: visual.softBg, borderColor: visual.softBorder }}
+				>
+					{item.statusLabel}
+				</span>
+			</li>
+		);
+	};
 
 	return (
 		<>
-			{/* Tap-outside backdrop on iPad / narrow screens */}
 			<div
 				aria-hidden="true"
 				onClick={onClose}
-				className="fixed inset-0 z-40 bg-black/35 lg:hidden"
+				className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px] lg:hidden"
 			/>
 			<aside
-				aria-label="Session Learning Profile"
+				aria-label="Study Progress in this session"
 				data-testid="session-memory-panel"
-				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(22rem,calc(100vw-1rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border bg-background"
+				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(23rem,calc(100vw-1.5rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans"
 			>
-				<div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-3">
+				<div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
 					<div className="flex items-center gap-2 min-w-0">
 						<BookOpenCheckIcon className="size-4 shrink-0 text-muted-foreground" />
-						<span className="truncate text-sm font-medium text-foreground">Learning Profile</span>
+						<span className="truncate text-sm font-semibold text-foreground">Study Progress</span>
 					</div>
-					<div className="flex items-center gap-1">
-						<button
-							type="button"
-							title="Refresh Insights"
-							aria-label="Refresh Insights"
-							disabled={refreshingCurator}
-							onClick={() => void refreshInsights()}
-							className="flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-						>
-							<RefreshCwIcon className={cn("size-3.5", refreshingCurator && "animate-spin")} />
-						</button>
-						<button
-							type="button"
-							aria-label="Close Learning Profile panel"
-							onClick={onClose}
-							className="flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-						>
-							<XIcon className="size-4" />
-						</button>
-					</div>
+					<button
+						type="button"
+						aria-label="Close Study Progress panel"
+						onClick={onClose}
+						className="flex size-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<XIcon className="size-4" />
+					</button>
 				</div>
 
-				<div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4 text-sm">
+				<div className="flex-1 overflow-y-auto px-4 py-4 space-y-5 text-sm">
 					{statusMessage && (
-						<p className="rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-muted-foreground">
+						<p role="status" className="rounded-lg border border-border/70 bg-card px-3 py-2 text-xs text-foreground">
 							{statusMessage}
 						</p>
 					)}
 
-					{/* Session Focus */}
-					<section className="space-y-2 rounded-lg border border-border/70 bg-card/60 p-3">
-						<div className="flex items-center justify-between">
-							<h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-								Session Focus
-							</h3>
+					{/* 1. Compact Current Focus Header (readable chip with inline Change editor) */}
+					<section className="rounded-xl border border-border/60 bg-card/70 p-3.5 space-y-3">
+						<div className="flex items-start justify-between gap-2">
+							<div className="min-w-0 space-y-0.5">
+								<p className="text-xs font-medium text-muted-foreground">Current topic</p>
+								{panel?.topic || panel?.subject ? (
+									<p className="text-sm font-semibold leading-snug text-foreground break-words">
+										{panel.topic || panel.subject}
+										{panel.subject && panel.topic && (
+											<span className="ml-1.5 font-normal text-muted-foreground">· {panel.subject}</span>
+										)}
+									</p>
+								) : (
+									<p className="text-xs text-muted-foreground">Not set yet</p>
+								)}
+							</div>
 							<button
 								type="button"
-								disabled={savingFocus}
-								onClick={() => void saveFocus()}
-								className="rounded px-2 py-0.5 text-xs text-foreground border border-border hover:bg-accent transition-colors disabled:opacity-50"
+								onClick={() => setEditingFocus((v) => !v)}
+								className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-md border border-border/70 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 							>
-								{savingFocus ? "Saving…" : "Save"}
+								<PencilIcon className="size-3" />
+								<span>{editingFocus ? "Cancel" : "Change"}</span>
 							</button>
 						</div>
-						<div className="grid grid-cols-1 gap-2">
-							<input
-								type="text"
-								value={subjectDraft}
-								onChange={(e) => setSubjectDraft(e.target.value)}
-								placeholder="Subject (e.g. Physics)"
-								aria-label="Session subject"
-								className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60"
-							/>
-							<input
-								type="text"
-								value={topicDraft}
-								onChange={(e) => setTopicDraft(e.target.value)}
-								placeholder="Topic (e.g. Integration by Parts)"
-								aria-label="Session topic"
-								className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60"
-							/>
-						</div>
-						<label className="flex items-center justify-between gap-2 pt-1 text-xs text-muted-foreground cursor-pointer">
-							<span>Fresh Practice (pause profile context)</span>
+
+						{editingFocus && (
+							<div className="space-y-2.5 border-t border-border/50 pt-3">
+								{panel && panel.competencies.length > 0 && (
+									<div className="space-y-1">
+										<span className="block text-xs text-muted-foreground">Pick a topic from this subject</span>
+										<div className="flex flex-wrap gap-1.5">
+											{panel.competencies.slice(0, 6).map((item) => (
+												<button
+													key={item.id}
+													type="button"
+													onClick={() => {
+														setTopicDraft(item.title);
+														void saveFocus(subjectDraft || panel.subject || "", item.title);
+													}}
+													className="rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs text-foreground hover:bg-accent"
+												>
+													{item.title}
+												</button>
+											))}
+										</div>
+									</div>
+								)}
+								<div className="grid grid-cols-1 gap-2">
+									<input
+										type="text"
+										value={subjectDraft}
+										onChange={(e) => setSubjectDraft(e.target.value)}
+										placeholder="Subject (e.g. Mathematics)"
+										aria-label="Session subject"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60"
+									/>
+									<input
+										type="text"
+										value={topicDraft}
+										onChange={(e) => setTopicDraft(e.target.value)}
+										placeholder="Topic (e.g. Improper Integrals)"
+										aria-label="Session topic"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60"
+									/>
+								</div>
+								<Button
+									type="button"
+									size="xs"
+									disabled={savingFocus}
+									onClick={() => void saveFocus()}
+								>
+									{savingFocus ? "Saving…" : "Save focus"}
+								</Button>
+							</div>
+						)}
+
+						<label className="flex items-start justify-between gap-3 border-t border-border/50 pt-2.5 text-xs cursor-pointer">
+							<span className="space-y-0.5">
+								<span className="block font-medium text-foreground">Practice without past notes</span>
+								<span className="block text-muted-foreground">
+									Start fresh without your tutor looking at earlier mistakes.
+								</span>
+							</span>
 							<input
 								type="checkbox"
 								checked={panel?.memoryDisabled === true}
 								onChange={(e) => void toggleFreshPractice(e.target.checked)}
-								className="size-4 accent-foreground"
+								className="mt-0.5 size-4 shrink-0 accent-foreground"
 							/>
 						</label>
 					</section>
 
-					{/* Related Topics Progress */}
+					{/* 2. Current Topic Status */}
 					<section className="space-y-2">
-						<h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-							Topic Progress
-						</h3>
+						<h3 className="text-xs font-semibold text-muted-foreground">This topic&apos;s status</h3>
 						{loading && !panel ? (
 							<p className="text-xs text-muted-foreground">Loading…</p>
-						) : panel && panel.competencies.length > 0 ? (
-							<ul className="space-y-1.5">
-								{panel.competencies.map((item) => (
-									<li
-										key={item.id}
-										className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-card/50 px-2.5 py-2"
-									>
-										<div className="min-w-0">
-											<p className="truncate text-xs font-medium text-foreground">{item.title}</p>
-											{item.dueLabel && (
-												<p className="text-[11px] text-muted-foreground">{item.dueLabel}</p>
-											)}
-										</div>
-										<span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
-											{item.statusLabel}
-										</span>
-									</li>
-								))}
-							</ul>
+						) : currentTopics.length > 0 ? (
+							<ul className="space-y-2">{currentTopics.map(renderTopicRow)}</ul>
 						) : (
 							<p className="text-xs text-muted-foreground">
-								Set a subject above or finish a practice question to see your progress here.
+								Finish a practice question or set a topic above to track progress here.
 							</p>
 						)}
 					</section>
 
-					{/* Topics to Improve — Strictly Spoiler-Protected during Active Problems */}
-					<section className="space-y-2">
-						<h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-							Topics to Improve
-						</h3>
-						{spoilerProtected ? (
-							<div
-								data-testid="spoiler-protection-notice"
-								className="flex items-start gap-2 rounded-md border border-border/70 bg-card/60 p-2.5 text-xs text-muted-foreground"
-							>
-								<ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0" />
-								<span>
-									Hidden while you work on this problem to avoid spoilers.
-									{panel && panel.hiddenImproveCount > 0
-										? ` (${panel.hiddenImproveCount} item${panel.hiddenImproveCount === 1 ? "" : "s"} paused)`
-										: ""}
-								</span>
-							</div>
-						) : panel && panel.topicsToImprove.length > 0 ? (
-							<ul className="space-y-1.5">
-								{panel.topicsToImprove.map((wp) => (
-									<li key={wp.id} className="rounded-md border border-border/60 bg-card/50 px-2.5 py-2">
-										<p className="text-xs font-medium text-foreground">{wp.title}</p>
-										<p className="mt-0.5 text-[11px] text-muted-foreground">{wp.pattern}</p>
-									</li>
-								))}
-							</ul>
-						) : (
-							<p className="text-xs text-muted-foreground">No active weak spots recorded for this topic.</p>
-						)}
-					</section>
-
-					{/* Collapsible Active Tutor Context (collapsed by default) */}
-					<details className="rounded-md border border-border/60 bg-card/40 p-2.5">
-						<summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">
-							Active Tutor Context
-						</summary>
-						<ul className="mt-2 space-y-1 text-xs text-muted-foreground">
-							{(panel?.activeTutorContextSummary ?? ["No prior profile context attached yet."]).map((line, idx) => (
-								<li key={idx}>• {line}</li>
-							))}
-						</ul>
-					</details>
-
-					{/* Recorded Items in This Session */}
+					{/* 3. Recorded in This Session (immediately visible!) */}
 					{panel && panel.recentSessionEvidence.length > 0 && (
 						<section className="space-y-2">
-							<h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-								Recorded in This Session
-							</h3>
-							<ul className="space-y-1.5">
-								{panel.recentSessionEvidence.slice(0, 6).map((item) => (
+							<h3 className="text-xs font-semibold text-muted-foreground">Recorded in this session</h3>
+							<ul className="space-y-2">
+								{panel.recentSessionEvidence.slice(0, 5).map((item) => (
 									<li
 										key={item.id}
 										className={cn(
-											"rounded-md border border-border/60 bg-card/50 px-2.5 py-2 text-xs",
-											item.excluded && "opacity-55",
+											"rounded-xl border border-border/50 bg-card/70 px-3 py-2.5 text-xs space-y-1",
+											item.excluded && "opacity-70",
 										)}
 									>
 										<div className="flex items-center justify-between gap-2">
-											<span className="truncate font-medium text-foreground">{item.topic}</span>
-											<span className="shrink-0 text-[11px] text-muted-foreground">{item.helpLabel}</span>
+											<span className="font-medium text-foreground break-words">{item.topic}</span>
+											<span className="shrink-0 rounded-full border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+												{item.excluded ? "Excluded" : item.helpLabel}
+											</span>
 										</div>
-										<p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{item.verdict}</p>
+										<p className="text-muted-foreground leading-relaxed">{item.verdict}</p>
 										{!item.excluded && (
 											<button
 												type="button"
 												onClick={() => void excludeEntry(item.id)}
-												className="mt-1 text-[11px] text-muted-foreground underline hover:text-foreground"
+												className="pt-0.5 text-[11px] text-muted-foreground underline hover:text-foreground"
 											>
 												Exclude from progress
 											</button>
@@ -340,12 +369,68 @@ export function SessionMemoryPanel({
 							</ul>
 						</section>
 					)}
+
+					{/* 4. Weak Spots — Strictly Spoiler-Protected during Active Problems */}
+					<section className="space-y-2">
+						<h3 className="text-xs font-semibold text-muted-foreground">Weak spots to watch</h3>
+						{spoilerProtected ? (
+							<div
+								data-testid="spoiler-protection-notice"
+								className="flex items-start gap-2.5 rounded-xl border border-border/60 bg-card/70 p-3 text-xs text-muted-foreground"
+							>
+								<ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
+								<span className="leading-relaxed">
+									Hidden while you solve this problem so nothing gives the method away.
+									{panel && panel.hiddenImproveCount > 0
+										? ` (${panel.hiddenImproveCount} note${panel.hiddenImproveCount === 1 ? "" : "s"} paused)`
+										: ""}
+								</span>
+							</div>
+						) : panel && panel.topicsToImprove.length > 0 ? (
+							<ul className="space-y-2">
+								{panel.topicsToImprove.map((wp) => (
+									<li key={wp.id} className="rounded-xl border border-border/50 bg-card/70 px-3 py-2.5 space-y-0.5">
+										<p className="text-xs font-semibold text-foreground">{wp.title}</p>
+										<p className="text-xs text-muted-foreground leading-relaxed">{wp.pattern}</p>
+									</li>
+								))}
+							</ul>
+						) : (
+							<p className="text-xs text-muted-foreground">No open weak spots for this topic.</p>
+						)}
+					</section>
+
+					{/* 5. Collapsible Other Subject Topics (keeps panel lean!) */}
+					{otherTopics.length > 0 && (
+						<details className="rounded-xl border border-border/50 bg-card/45 px-3 py-2.5">
+							<summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+								<span>
+									Other {panel?.subject ? `${panel.subject} ` : ""}topics ({otherTopics.length})
+								</span>
+								<ChevronDownIcon className="size-3.5 shrink-0" />
+							</summary>
+							<ul className="mt-2.5 space-y-2">{otherTopics.map(renderTopicRow)}</ul>
+						</details>
+					)}
+
+					{/* 6. Collapsible Tutor Memory Explanation */}
+					<details className="rounded-xl border border-border/50 bg-card/45 px-3 py-2.5">
+						<summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+							<span>What your tutor remembers</span>
+							<ChevronDownIcon className="size-3.5 shrink-0" />
+						</summary>
+						<ul className="mt-2 space-y-1 text-xs text-muted-foreground leading-relaxed">
+							{(panel?.activeTutorContextSummary ?? ["No prior notes attached to this session yet."]).map((line, idx) => (
+								<li key={idx}>• {line}</li>
+							))}
+						</ul>
+					</details>
 				</div>
 
-				<div className="border-t border-border px-3.5 py-2.5">
+				<div className="border-t border-border/70 px-4 py-3">
 					<Link
 						href="/memory"
-						className="flex min-h-10 items-center justify-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+						className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 					>
 						<span>Open full Learning Profile</span>
 						<ExternalLinkIcon className="size-3.5" />

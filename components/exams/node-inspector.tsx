@@ -1,16 +1,16 @@
 "use client";
 
 /**
- * M3 Roadmap Topic Inspector (Right dock on desktop, slide-over drawer on iPad <1024px).
- * Three calm tabs: Overview | Needs Practice | Edit Topic.
+ * M3 Roadmap Topic Inspector (Right dock on Desktop, slide-over sheet on iPad <1024px).
+ * Streamlined to 1 status-matched Primary Action + 1 Secondary Action + collapsible "More study modes"
+ * (eliminating the 4-button wall and matching the topic's actual recommendation!).
  */
 
 import { useEffect, useState } from "react";
-import { BookOpenIcon, DumbbellIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BookOpenIcon, ChevronDownIcon, DumbbellIcon, PlayIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
 	buildCanonicalCompetencyMap,
-	DUE_STATE_LABELS,
 	effectiveAssessmentOf,
 	isEvidenceExcluded,
 	MASTERY_STATUS_LABELS,
@@ -23,20 +23,22 @@ import {
 	type RoadmapNode,
 	type Watchpoint,
 } from "@/src/core";
+import { formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import type { RoadmapNodeDisplayMeta } from "./roadmap-graph";
+import { recommendedActionForTopic, type TopicLaunchMode } from "./roadmap-structure";
 import { cn } from "@/lib/utils";
 
-type InspectorTab = "overview" | "improve" | "edit";
+type InspectorTab = "overview" | "weakspots" | "edit";
 
 const OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 	solved: "Solved",
 	solved_with_hints: "Solved with Hints",
 	partial: "Partially Correct",
-	incorrect: "Incorrect",
+	incorrect: "Needs Review",
 	surrendered: "Needed Solution",
 	moved_on: "Moved On",
 	dismissed: "Skipped",
-	ungraded: "Submitted (Ungraded)",
+	ungraded: "Submitted",
 };
 
 export function NodeInspector({
@@ -66,7 +68,7 @@ export function NodeInspector({
 	launching: boolean;
 	saving: boolean;
 	onClose: () => void;
-	onLaunch: (mode: "teach" | "practice" | "blind_retest" | "contrast_drill") => void;
+	onLaunch: (mode: TopicLaunchMode) => void;
 	onSaveNode: (updated: RoadmapNode) => Promise<void>;
 	onDeleteNode: (nodeId: string) => Promise<void>;
 }) {
@@ -115,35 +117,54 @@ export function NodeInspector({
 
 	const status = meta?.status ?? "untested";
 	const dueState = meta?.dueState ?? "none";
+	const visual = MASTERY_VISUALS[status];
+
+	// Status-matched primary & secondary CTA — consistent with RoadmapStructure!
+	const primary = recommendedActionForTopic(status, dueState);
+	const secondary: { mode: TopicLaunchMode; label: string } =
+		primary.mode === "teach"
+			? { mode: "practice", label: "Practice Problems" }
+			: { mode: "teach", label: "Learn / Review Concept" };
+
+	const extraModes: Array<{ mode: TopicLaunchMode; label: string; hint: string }> = (
+		[
+			{ mode: "teach", label: "Learn Concept", hint: "Guided explanation with check-ins" },
+			{ mode: "practice", label: "Practice Problems", hint: "Step-by-step problems with hints if needed" },
+			{ mode: "blind_retest", label: "Check Knowledge (No Hints)", hint: "Solve a fresh problem independently" },
+			...(linkedWatchpoints.length > 0
+				? [{ mode: "contrast_drill" as const, label: "Practice Weak Spots", hint: "Target your tricky patterns" }]
+				: []),
+		] as const
+	).filter((m) => m.mode !== primary.mode && m.mode !== secondary.mode);
 
 	return (
 		<>
-			<div aria-hidden="true" onClick={onClose} className="fixed inset-0 z-40 bg-black/35 lg:hidden" />
+			<div aria-hidden="true" onClick={onClose} className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] lg:hidden" />
 			<aside
 				aria-label="Topic details"
 				data-testid="roadmap-node-inspector"
-				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(22rem,calc(100vw-1rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border bg-background"
+				className="flex w-[22rem] max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-50 max-lg:w-[min(23rem,calc(100vw-1rem))] max-lg:shadow-2xl shrink-0 flex-col border-l border-border/70 bg-background font-sans"
 			>
-				<div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+				<div className="flex items-start justify-between gap-2 border-b border-border/70 px-4 py-3.5">
 					<div className="min-w-0">
-						<p className="text-xs text-muted-foreground">{meta?.moduleTitle ?? "Topic"}</p>
-						<h3 className="text-base font-medium leading-snug text-foreground">{node.title}</h3>
+						<p className="text-xs font-medium text-muted-foreground">{meta?.moduleTitle ?? "Topic"}</p>
+						<h3 className="text-base font-semibold leading-snug text-foreground">{node.title}</h3>
 					</div>
 					<button
 						type="button"
 						aria-label="Close topic details"
 						onClick={onClose}
-						className="flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+						className="flex size-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
 					>
 						<XIcon className="size-4" />
 					</button>
 				</div>
 
-				<div className="flex border-b border-border px-3 pt-2 gap-1">
+				<div className="flex border-b border-border/70 px-3 pt-1.5 gap-1">
 					{(
 						[
-							{ id: "overview", label: "Topic" },
-							{ id: "improve", label: `Needs Practice (${linkedWatchpoints.length})` },
+							{ id: "overview", label: "Overview" },
+							{ id: "weakspots", label: `Weak Spots (${linkedWatchpoints.length})` },
 							{ id: "edit", label: "Edit" },
 						] as const
 					).map((t) => (
@@ -152,7 +173,7 @@ export function NodeInspector({
 							type="button"
 							onClick={() => setTab(t.id)}
 							className={cn(
-								"min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-t-md px-3 py-1.5 text-xs font-medium transition-colors",
+								"min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-t-md px-3 py-1.5 text-xs font-medium transition-colors",
 								tab === t.id
 									? "border-b-2 border-foreground text-foreground"
 									: "text-muted-foreground hover:text-foreground",
@@ -167,12 +188,16 @@ export function NodeInspector({
 					{tab === "overview" && (
 						<>
 							<div className="flex flex-wrap items-center gap-2 text-xs">
-								<span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-foreground">
+								<span
+									className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium text-foreground"
+									style={{ backgroundColor: visual.softBg, borderColor: visual.softBorder }}
+								>
+									<span className="size-2 rounded-full" style={{ backgroundColor: visual.color }} />
 									{MASTERY_STATUS_LABELS[status]}
 								</span>
 								{dueState !== "none" && (
-									<span className="rounded-full border border-foreground/40 bg-accent px-2.5 py-0.5 text-foreground">
-										{DUE_STATE_LABELS[dueState]}
+									<span className="rounded-full bg-accent px-2.5 py-0.5 font-medium text-foreground">
+										{dueState === "blind_retest_due" ? "Check due" : "Review due"}
 									</span>
 								)}
 								<span className="text-muted-foreground">~{node.estimatedMinutes} min</span>
@@ -180,57 +205,65 @@ export function NodeInspector({
 
 							<p className="text-sm text-muted-foreground leading-relaxed">{node.description}</p>
 
-							{/* Direct 1-click Study Actions */}
+							{/* Recommended Primary CTA + Secondary CTA */}
 							<div className="grid grid-cols-1 gap-2 pt-1">
 								<Button
 									type="button"
 									size="sm"
 									disabled={launching}
-									onClick={() => onLaunch("teach")}
-									className="min-h-11 justify-start gap-2"
+									onClick={() => onLaunch(primary.mode)}
+									className="min-h-11 justify-center gap-2 font-medium"
 								>
-									<BookOpenIcon className="size-4" />
-									<span>{launching ? "Starting…" : "Study This Topic"}</span>
+									<PlayIcon className="size-4" />
+									<span>{launching ? "Starting…" : primary.label}</span>
 								</Button>
 								<Button
 									type="button"
 									size="sm"
 									variant="outline"
 									disabled={launching}
-									onClick={() => onLaunch("practice")}
-									className="min-h-11 justify-start gap-2"
+									onClick={() => onLaunch(secondary.mode)}
+									className="min-h-11 justify-center gap-2"
 								>
-									<DumbbellIcon className="size-4" />
-									<span>Practice Problems</span>
+									{secondary.mode === "teach" ? (
+										<BookOpenIcon className="size-4" />
+									) : (
+										<DumbbellIcon className="size-4" />
+									)}
+									<span>{secondary.label}</span>
 								</Button>
-								<Button
-									type="button"
-									size="sm"
-									variant="outline"
-									disabled={launching}
-									onClick={() => onLaunch("blind_retest")}
-									className="min-h-11 justify-start gap-2"
-								>
-									<span>Check My Knowledge (Without Hints)</span>
-								</Button>
-								{linkedWatchpoints.length > 0 && (
-									<Button
-										type="button"
-										size="sm"
-										variant="outline"
-										disabled={launching}
-										onClick={() => onLaunch("contrast_drill")}
-										className="min-h-11 justify-start gap-2"
-									>
-										<span>Practice Weak Spots</span>
-									</Button>
-								)}
 							</div>
 
-							{/* Progressive disclosure for prerequisites, operators, linked proof counts */}
-							<details className="rounded-lg border border-border/60 bg-card/50 p-3 text-xs text-muted-foreground">
-								<summary className="cursor-pointer font-medium text-foreground">Show details</summary>
-								<div className="mt-2.5 space-y-2">
+							{extraModes.length > 0 && (
+								<details className="rounded-xl border border-border/50 bg-card/50 px-3 py-2.5 text-xs">
+									<summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-muted-foreground hover:text-foreground">
+										<span>More study options</span>
+										<ChevronDownIcon className="size-3.5" />
+									</summary>
+									<div className="mt-2.5 space-y-1.5">
+										{extraModes.map((m) => (
+											<button
+												key={m.mode}
+												type="button"
+												disabled={launching}
+												onClick={() => onLaunch(m.mode)}
+												className="flex w-full flex-col rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-left transition-colors hover:bg-accent"
+											>
+												<span className="font-medium text-foreground">{m.label}</span>
+												<span className="text-[11px] text-muted-foreground">{m.hint}</span>
+											</button>
+										))}
+									</div>
+								</details>
+							)}
+
+							{/* Progressive disclosure for prerequisites, skills, and recent checks */}
+							<details className="rounded-xl border border-border/50 bg-card/50 px-3 py-2.5 text-xs text-muted-foreground">
+								<summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground">
+									<span>Prerequisites &amp; history</span>
+									<ChevronDownIcon className="size-3.5" />
+								</summary>
+								<div className="mt-2.5 space-y-2.5">
 									{prereqTitles.length > 0 && (
 										<div>
 											<p className="font-medium text-foreground">Helpful first:</p>
@@ -239,16 +272,16 @@ export function NodeInspector({
 									)}
 									{node.operators.length > 0 && (
 										<div>
-											<p className="font-medium text-foreground">Expected skills:</p>
+											<p className="font-medium text-foreground">Skills practiced:</p>
 											<p>{node.operators.join(", ")}</p>
 										</div>
 									)}
 									{linkedComps.length > 0 && (
 										<div>
-											<p className="font-medium text-foreground">Independent verification:</p>
+											<p className="font-medium text-foreground">Solved without hints:</p>
 											{linkedComps.map((c) => (
 												<p key={c.id}>
-													• {c.title}: {c.state.independentProofCount} unassisted check
+													• {c.title}: {c.state.independentProofCount} check
 													{c.state.independentProofCount === 1 ? "" : "s"}
 												</p>
 											))}
@@ -262,12 +295,12 @@ export function NodeInspector({
 													const { assessment } = effectiveAssessmentOf(e);
 													const hintLabel =
 														assessment.rung === "R0" || assessment.rung === null
-															? "Without Help"
-															: "With Hints";
+															? "Without help"
+															: "With hints";
 													return (
 														<li key={e.id}>
 															• {OUTCOME_LABELS[assessment.outcome]} ({hintLabel}) ·{" "}
-															{new Date(e.at).toLocaleDateString()}
+															{formatShortDate(e.at)}
 														</li>
 													);
 												})}
@@ -284,7 +317,7 @@ export function NodeInspector({
 						</>
 					)}
 
-					{tab === "improve" && (
+					{tab === "weakspots" && (
 						<div className="space-y-3">
 							{linkedWatchpoints.length === 0 ? (
 								<p className="text-xs text-muted-foreground">
@@ -293,9 +326,9 @@ export function NodeInspector({
 							) : (
 								<>
 									{linkedWatchpoints.map((wp) => (
-										<div key={wp.id} className="rounded-lg border border-border/70 bg-card p-3 space-y-1">
-											<p className="text-xs font-medium text-foreground">{wp.title}</p>
-											<p className="text-xs text-muted-foreground">{wp.pattern}</p>
+										<div key={wp.id} className="rounded-xl border border-border/60 bg-card/80 p-3.5 space-y-1">
+											<p className="text-xs font-semibold text-foreground">{wp.title}</p>
+											<p className="text-xs text-muted-foreground leading-relaxed">{wp.pattern}</p>
 										</div>
 									))}
 									<Button
@@ -325,34 +358,34 @@ export function NodeInspector({
 									estimatedMinutes: Math.max(5, Math.min(240, estimatedMinutes)),
 								});
 							}}
-							className="space-y-3 text-xs"
+							className="space-y-3.5 text-xs"
 						>
 							<label className="block space-y-1">
-								<span className="text-muted-foreground">Topic Title</span>
+								<span className="font-medium text-muted-foreground">Topic Title</span>
 								<input
 									type="text"
 									required
 									value={title}
 									onChange={(e) => setTitle(e.target.value)}
-									className="w-full rounded-md border border-border bg-card px-2.5 py-2 text-sm text-foreground"
+									className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
 								/>
 							</label>
 							<label className="block space-y-1">
-								<span className="text-muted-foreground">Description</span>
+								<span className="font-medium text-muted-foreground">Description</span>
 								<textarea
 									rows={3}
 									value={description}
 									onChange={(e) => setDescription(e.target.value)}
-									className="w-full rounded-md border border-border bg-card px-2.5 py-2 text-sm text-foreground"
+									className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
 								/>
 							</label>
 							{modules.length > 0 && (
 								<label className="block space-y-1">
-									<span className="text-muted-foreground">Section</span>
+									<span className="font-medium text-muted-foreground">Section</span>
 									<select
 										value={moduleId}
 										onChange={(e) => setModuleId(e.target.value)}
-										className="w-full rounded-md border border-border bg-card px-2.5 py-2 text-sm text-foreground"
+										className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
 									>
 										{modules.map((m) => (
 											<option key={m.id} value={m.id}>
@@ -363,14 +396,14 @@ export function NodeInspector({
 								</label>
 							)}
 							<label className="block space-y-1">
-								<span className="text-muted-foreground">Estimated study time (minutes)</span>
+								<span className="font-medium text-muted-foreground">Estimated study time (minutes)</span>
 								<input
 									type="number"
 									min={5}
 									max={240}
 									value={estimatedMinutes}
 									onChange={(e) => setEstimatedMinutes(Number(e.target.value) || 25)}
-									className="w-full rounded-md border border-border bg-card px-2.5 py-2 text-sm text-foreground"
+									className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
 								/>
 							</label>
 							<label className="flex items-center gap-2 text-muted-foreground cursor-pointer">
