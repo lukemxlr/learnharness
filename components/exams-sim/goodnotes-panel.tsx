@@ -509,7 +509,7 @@ export function GoodNotesPanel({
 
 						{/* Above-the-Fold Coverage Summary + Single Primary Submit CTA (visible immediately in 540px Split View!) */}
 						<div className="rounded-lg border border-border/70 bg-card p-3.5 space-y-2.5">
-							<div className="flex flex-wrap items-center justify-between gap-3">
+							<div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
 								<div className="min-w-0 flex-1 space-y-0.5 text-xs">
 									<p className="font-semibold text-foreground">
 										{tasksWithHandwritingIds.size} of {simulation.tasks.length} tasks have readable handwriting

@@ -204,7 +204,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		const width = 460;
 		const height = 172;
 		const padLeft = 34;
-		const padRight = 54;
+		const padRight = 72;
 		const padTop = 16;
 		const padBottom = 26;
 		const plotW = width - padLeft - padRight;
@@ -812,7 +812,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 														fontSize="10"
 														fontWeight="600"
 													>
-														{masteryChart.lastPt.consolidatedCount} solid
+														{masteryChart.lastPt.consolidatedCount} confident
 													</text>
 												</>
 											);
