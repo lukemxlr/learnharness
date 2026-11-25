@@ -11,11 +11,44 @@ import type {
 	CompetencyDerivedState,
 	CompetencyRecord,
 	EvidenceEntry,
+	EvidenceOutcome,
 	LearnerObservation,
+	PracticeRung,
 	SessionLearningContext,
 	Watchpoint,
 } from "../contracts/learner.ts";
 import { MASTERY_STATUS_LABELS, DUE_STATE_LABELS, formatRungLabel, effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
+
+const PANEL_OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
+	solved: "Solved",
+	solved_with_hints: "Solved with hints",
+	partial: "Partially solved",
+	incorrect: "Needs review",
+	surrendered: "Needed walkthrough",
+	moved_on: "Moved on",
+	dismissed: "Skipped",
+	ungraded: "Submitted",
+};
+
+function formatPanelAttemptSummary(outcome: EvidenceOutcome, rung: PracticeRung | null): string {
+	if (outcome === "solved") {
+		if (rung === null || rung === "R0") return "Solved without help";
+		if (rung === "R1") return "Solved with a small nudge";
+		return "Solved with hints";
+	}
+	if (outcome === "solved_with_hints") {
+		if (rung === "R2") return "Solved with a hint";
+		if (rung === "R1") return "Solved with a small nudge";
+		return "Solved with hints";
+	}
+	const rungText =
+		rung === null || rung === "R0"
+			? "without help"
+			: rung === "R1"
+				? "with a small nudge"
+				: formatRungLabel(rung).toLowerCase();
+	return `${PANEL_OUTCOME_LABELS[outcome]} · ${rungText}`;
+}
 
 export interface TutorMemoryBriefInput {
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
@@ -144,7 +177,9 @@ export interface SessionPanelEvidence {
 	topic: string;
 	outcome: string;
 	helpLabel: string;
+	summaryLabel: string;
 	verdict: string;
+	verdictHidden?: boolean;
 	excluded: boolean;
 }
 
@@ -201,13 +236,18 @@ export function buildSessionPanelView(params: {
 		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
 		.map((e) => {
 			const eff = effectiveAssessmentOf(e);
+			const hideVerdict = spoilerProtected && !isEvidenceExcluded(e);
 			return {
 				id: e.id,
 				at: e.at,
 				topic: e.topic,
 				outcome: eff.assessment.outcome,
 				helpLabel: formatRungLabel(eff.assessment.rung),
-				verdict: eff.assessment.verdict,
+				summaryLabel: formatPanelAttemptSummary(eff.assessment.outcome, eff.assessment.rung),
+				verdict: hideVerdict
+					? "Feedback notes are paused while you solve this problem so nothing gives the method away."
+					: eff.assessment.verdict,
+				...(hideVerdict ? { verdictHidden: true } : {}),
 				excluded: isEvidenceExcluded(e),
 			};
 		});

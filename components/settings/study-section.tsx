@@ -28,14 +28,12 @@ const REVIEW_PRESETS: ReadonlyArray<{
 	label: string;
 	badge?: string;
 	summary: string;
-	cadence: string;
 	values: Pick<LearnerMemorySettings, "consolidationMinGapHours" | "consolidatedRefreshDays" | "examSprintRefreshDays">;
 }> = [
 	{
 		id: "relaxed",
 		label: "Relaxed",
 		summary: "Lighter review cadence for long-term self-paced study.",
-		cadence: "36h re-check · 18d normal · 7d near exam",
 		values: {
 			consolidationMinGapHours: 36,
 			consolidatedRefreshDays: 18,
@@ -47,7 +45,6 @@ const REVIEW_PRESETS: ReadonlyArray<{
 		label: "Balanced",
 		badge: "Recommended",
 		summary: "Steady spaced checks that keep exam topics fresh without overload.",
-		cadence: "24h re-check · 12d normal · 5d near exam",
 		values: {
 			consolidationMinGapHours: 24,
 			consolidatedRefreshDays: 12,
@@ -58,7 +55,6 @@ const REVIEW_PRESETS: ReadonlyArray<{
 		id: "sprint",
 		label: "Exam Sprint",
 		summary: "Tighter refresh intervals when an exam is right around the corner.",
-		cadence: "12h re-check · 7d normal · 3d near exam",
 		values: {
 			consolidationMinGapHours: 12,
 			consolidatedRefreshDays: 7,
@@ -95,7 +91,7 @@ export function StudySection({
 		<div className="space-y-6 font-sans" data-testid="study-settings-section">
 			<SettingsGroup label="Review Schedule" testid="group-study-reviews">
 				<p className="text-xs text-muted-foreground leading-relaxed">
-					Choose how often LearnHarness checks back on topics you&apos;ve solved without hints so they stay fresh for exam day.
+					After your first unassisted solve on a topic, LearnHarness schedules a second check to confirm it stuck, then periodic refreshers (tightening automatically within {resolved.examSprintDays} days of an exam).
 				</p>
 
 				<div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 pt-1">
@@ -133,9 +129,13 @@ export function StudySection({
 									</div>
 									<p className="text-xs text-muted-foreground leading-relaxed">{preset.summary}</p>
 								</div>
-								<p className="border-t border-border/50 pt-2 text-[11px] font-medium text-foreground/80">
-									{preset.cadence}
-								</p>
+								<div className="border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5">
+									<p>First re-check after {preset.values.consolidationMinGapHours}h</p>
+									<p className="text-muted-foreground">
+										Refresh every {preset.values.consolidatedRefreshDays}d · {preset.values.examSprintRefreshDays}d within{" "}
+										{resolved.examSprintDays}d of exam
+									</p>
+								</div>
 							</button>
 						);
 					})}

@@ -99,10 +99,11 @@ function formatAttemptSummary(outcome: EvidenceOutcome, rung: PracticeRung | nul
 	return `${OUTCOME_LABELS[outcome]} · ${rungText}`;
 }
 
-const ACTION_LABELS: Record<"exclude" | "override" | "re_evaluate", string> = {
+const ACTION_LABELS: Record<"exclude" | "override" | "re_evaluate" | "restore", string> = {
 	exclude: "Excluded",
 	override: "Adjusted by you",
 	re_evaluate: "AI re-checked",
+	restore: "Restored",
 };
 
 const REASON_LABEL_MAP: Record<AdjustmentReasonCategory, string> = {
@@ -449,7 +450,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						</div>
 					) : (
 						<>
-							{/* Action-First Review Banner + Compact Interactive Status Filter Strip */}
+							{/* Action-First Review Banner (includes due count — no duplicate Due chip below when visible) */}
 							{firstDue && tab === "topics" && statusFilter === "all" && (
 								<section className="rounded-2xl border border-foreground/20 bg-card/90 p-4 flex flex-wrap items-center justify-between gap-3">
 									<div className="min-w-0 flex-1 space-y-0.5">
@@ -484,76 +485,8 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								</section>
 							)}
 
-							{/* Compact Single-Row Clickable Topic Filter Strip (neutral clock for Due — amber stays exclusive to With Hints; Weak Spots lives unambiguously in its own tab!) */}
-							<div className="flex flex-wrap items-center gap-2">
-								<button
-									type="button"
-									onClick={() => {
-										setTab("topics");
-										setStatusFilter((prev) => (prev === "due" ? "all" : "due"));
-									}}
-									className={cn(
-										"inline-flex min-h-10 lg:min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
-										tab === "topics" && statusFilter === "due"
-											? "border-foreground/50 bg-accent text-foreground"
-											: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
-									)}
-								>
-									<ClockIcon className="size-3.5 shrink-0 text-foreground/80" />
-									<span>Due for Review</span>
-									<span className="font-mono font-semibold text-foreground tabular-nums">{counts.dueForReview}</span>
-								</button>
-								{(
-									[
-										{
-											id: "consolidated" as const,
-											label: "Confident",
-											count: counts.confident,
-											color: MASTERY_VISUALS.consolidated.color,
-										},
-										{
-											id: "provisional_independent" as const,
-											label: "Getting There",
-											count: counts.gettingThere,
-											color: MASTERY_VISUALS.provisional_independent.color,
-										},
-									] as const
-								).map((stat) => {
-									const active = tab === "topics" && statusFilter === stat.id;
-									return (
-										<button
-											key={stat.id}
-											type="button"
-											onClick={() => {
-												setTab("topics");
-												setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id));
-											}}
-											className={cn(
-												"inline-flex min-h-10 lg:min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
-												active
-													? "border-foreground/50 bg-accent text-foreground"
-													: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
-											)}
-										>
-											<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: stat.color }} />
-											<span>{stat.label}</span>
-											<span className="font-mono font-semibold text-foreground tabular-nums">{stat.count}</span>
-										</button>
-									);
-								})}
-								{statusFilter !== "all" && tab === "topics" && (
-									<button
-										type="button"
-										onClick={() => setStatusFilter("all")}
-										className="px-2 py-1 text-xs text-muted-foreground underline hover:text-foreground"
-									>
-										Show all
-									</button>
-								)}
-							</div>
-
-							{/* Clean Two-Level Navigation: Row 1 = Single-Row Underlined Tabs, Row 2 = Subject Filter */}
-							<div className="space-y-3">
+							{/* Clean Two-Level Navigation: Row 1 = Single-Row Underlined Tabs, Row 2 = Compact Status Filters + Subject Filter */}
+							<div className="space-y-2.5">
 								<div
 									role="tablist"
 									aria-label="Learning Profile views"
@@ -585,53 +518,122 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 									))}
 								</div>
 
-								{snapshot.subjects.length > 0 && (
-									<div className="flex flex-wrap items-center gap-2">
-										<span className="text-xs font-medium text-muted-foreground">Subject:</span>
-										<select
-											value={subjectFilter}
-											aria-label="Filter by subject"
-											onChange={(e) => setSubjectFilter(e.target.value)}
-											className="sm:hidden min-h-10 rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground"
-										>
-											<option value="all">All Subjects</option>
-											{snapshot.subjects.map((subj) => (
-												<option key={subj} value={subj}>
-													{subj}
-												</option>
-											))}
-										</select>
-										<div className="hidden sm:flex flex-wrap items-center gap-1.5">
-											<button
-												type="button"
-												onClick={() => setSubjectFilter("all")}
-												className={cn(
-													"rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-													subjectFilter === "all"
-														? "border-foreground/50 bg-accent text-foreground"
-														: "border-border/70 text-muted-foreground hover:text-foreground",
-												)}
-											>
-												All Subjects
-											</button>
-											{snapshot.subjects.map((subject) => (
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									{tab === "topics" ? (
+										<div className="flex flex-wrap items-center gap-1.5">
+											{(!firstDue || statusFilter !== "all") && (
 												<button
-													key={subject}
 													type="button"
-													onClick={() => setSubjectFilter(subject)}
+													onClick={() => setStatusFilter((prev) => (prev === "due" ? "all" : "due"))}
+													className={cn(
+														"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+														statusFilter === "due"
+															? "border-foreground/50 bg-accent text-foreground"
+															: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
+													)}
+												>
+													<ClockIcon className="size-3.5 shrink-0 text-foreground/80" />
+													<span>Due</span>
+													<span className="font-mono font-semibold text-foreground tabular-nums">{counts.dueForReview}</span>
+												</button>
+											)}
+											{(
+												[
+													{
+														id: "consolidated" as const,
+														label: "Confident",
+														count: counts.confident,
+														color: MASTERY_VISUALS.consolidated.color,
+													},
+													{
+														id: "provisional_independent" as const,
+														label: "Getting There",
+														count: counts.gettingThere,
+														color: MASTERY_VISUALS.provisional_independent.color,
+													},
+												] as const
+											).map((stat) => {
+												const active = statusFilter === stat.id;
+												return (
+													<button
+														key={stat.id}
+														type="button"
+														onClick={() => setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id))}
+														className={cn(
+															"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+															active
+																? "border-foreground/50 bg-accent text-foreground"
+																: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
+														)}
+													>
+														<span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: stat.color }} />
+														<span>{stat.label}</span>
+														<span className="font-mono font-semibold text-foreground tabular-nums">{stat.count}</span>
+													</button>
+												);
+											})}
+											{statusFilter !== "all" && (
+												<button
+													type="button"
+													onClick={() => setStatusFilter("all")}
+													className="px-2 py-1 text-xs text-muted-foreground underline hover:text-foreground"
+												>
+													Show all
+												</button>
+											)}
+										</div>
+									) : (
+										<div />
+									)}
+
+									{snapshot.subjects.length > 0 && (
+										<div className="flex flex-wrap items-center gap-1.5">
+											<span className="text-xs font-medium text-muted-foreground sm:hidden">Subject:</span>
+											<select
+												value={subjectFilter}
+												aria-label="Filter by subject"
+												onChange={(e) => setSubjectFilter(e.target.value)}
+												className="sm:hidden min-h-9 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-foreground"
+											>
+												<option value="all">All Subjects</option>
+												{snapshot.subjects.map((subj) => (
+													<option key={subj} value={subj}>
+														{subj}
+													</option>
+												))}
+											</select>
+											<div className="hidden sm:flex flex-wrap items-center gap-1.5">
+												<button
+													type="button"
+													onClick={() => setSubjectFilter("all")}
 													className={cn(
 														"rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-														subjectFilter === subject
+														subjectFilter === "all"
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/70 text-muted-foreground hover:text-foreground",
 													)}
 												>
-													{subject}
+													All Subjects
 												</button>
-											))}
+												{snapshot.subjects.map((subject) => (
+													<button
+														key={subject}
+														type="button"
+														onClick={() => setSubjectFilter(subject)}
+														className={cn(
+															"rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+															subjectFilter === subject
+																? "border-foreground/50 bg-accent text-foreground"
+																: "border-border/70 text-muted-foreground hover:text-foreground",
+														)}
+													>
+														{subject}
+													</button>
+												))}
+											</div>
 										</div>
-									</div>
-								)}
+									)}
+								</div>
 							</div>
 
 							{/* TAB 1: TOPICS & PROGRESS */}
@@ -658,9 +660,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																	? "Practice Weak Spots"
 																	: comp.state.dueState === "refresh_due"
 																		? "Quick Review"
-																		: "Practice";
+																		: comp.state.masteryStatus === "provisional_independent"
+																			? "Check Without Hints"
+																			: comp.state.masteryStatus === "consolidated"
+																				? "Refresh Topic"
+																				: "Practice";
 														const intent: SessionIntent =
-															comp.state.dueState === "blind_retest_due"
+															comp.state.dueState === "blind_retest_due" ||
+															comp.state.masteryStatus === "provisional_independent"
 																? "blind_retest"
 																: comp.state.masteryStatus === "watchpoint"
 																	? "contrast_drill"
@@ -697,16 +704,22 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																			</span>
 																		</div>
 																		<p className="pl-4.5 text-xs text-muted-foreground">
-																			{comp.state.masteryStatus === "provisional_independent"
-																				? "Solved once without help — 1 more unassisted check to reach Confident"
-																				: comp.state.masteryStatus === "consolidated"
-																					? `Solved without help ${comp.state.independentProofCount} times`
-																					: comp.state.masteryStatus === "with_hints"
-																						? "Solved with hints so far — try one without hints next"
-																						: comp.state.masteryStatus === "watchpoint"
-																							? "Recurring mistake pattern flagged for practice"
-																							: "Not practiced yet"}
-																			{isDue && (
+																			{comp.state.dueState === "blind_retest_due"
+																				? comp.state.masteryStatus === "watchpoint"
+																					? "Try one fresh problem without hints to clear this open weak spot"
+																					: "Solved with hints before — try one fresh problem without help to confirm mastery"
+																				: comp.state.dueState === "refresh_due"
+																					? `Solved without help ${comp.state.independentProofCount} time${comp.state.independentProofCount === 1 ? "" : "s"} — short refresher to keep it fresh`
+																					: comp.state.masteryStatus === "provisional_independent"
+																						? "Solved once without help — 1 more unassisted check to reach Confident"
+																						: comp.state.masteryStatus === "consolidated"
+																							? `Solved without help ${comp.state.independentProofCount} times`
+																							: comp.state.masteryStatus === "with_hints"
+																								? "Solved with hints so far — try one without hints next"
+																								: comp.state.masteryStatus === "watchpoint"
+																									? "Recurring mistake pattern flagged for practice"
+																									: "Not practiced yet"}
+																			{isDue && group.key !== "__due__" && (
 																				<span className="font-medium text-foreground"> · Due now</span>
 																			)}
 																		</p>
@@ -738,7 +751,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																</div>
 
 																<details className="group pl-4.5 text-xs text-muted-foreground">
-																	<summary className="cursor-pointer list-none select-none hover:text-foreground inline-flex items-center gap-1 [&::-webkit-details-marker]:hidden">
+																	<summary className="flex w-full cursor-pointer list-none select-none items-center gap-1 py-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
 																		<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 																		<span>Topic details &amp; options</span>
 																	</summary>

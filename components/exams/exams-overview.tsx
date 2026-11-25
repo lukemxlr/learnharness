@@ -387,26 +387,34 @@ export function ExamsOverview({
 						</div>
 					</div>
 
-					<Link href={`/exams/${goal.id}`} className="block space-y-2">
-						<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-							<span>{statusSummary}</span>
-							{dueTotal > 0 && (
-								<span className="font-medium text-foreground">
-									{dueTotal} topic{dueTotal === 1 ? "" : "s"} to review
-								</span>
-							)}
-						</div>
-						<StatusSegmentBar statusCounts={readiness.statusCounts} />
-						<p className="text-[11px] text-muted-foreground">
-							{goal.nodes.length > 0
-								? `${coreTotal} core topic${coreTotal === 1 ? "" : "s"}${optionalCount > 0 ? ` + ${optionalCount} optional` : ""}`
-								: "No topics added yet — build a study plan in 2 minutes"}
+					{goal.nodes.length > 0 ? (
+						<>
+							<Link href={`/exams/${goal.id}`} className="block space-y-2">
+								<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+									<span>{statusSummary}</span>
+									{dueTotal > 0 && (
+										<span className="font-medium text-foreground">
+											{dueTotal} topic{dueTotal === 1 ? "" : "s"} to review
+										</span>
+									)}
+								</div>
+								<StatusSegmentBar statusCounts={readiness.statusCounts} />
+								<p className="text-[11px] text-muted-foreground">
+									{coreTotal} core topic{coreTotal === 1 ? "" : "s"}
+									{optionalCount > 0 ? ` + ${optionalCount} optional` : ""}
+								</p>
+							</Link>
+							<p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
+								{cleanReason}
+							</p>
+						</>
+					) : (
+						<p className="text-xs text-muted-foreground leading-relaxed">
+							{goal.draftPlan && goal.draftPlan.nodes.length > 0
+								? `Draft study plan ready (${goal.draftPlan.nodes.length} topics) — review and save it with your AI Coach.`
+								: "No study plan yet — chat with your AI Study Plan Coach or drop in a syllabus to build one in 2 minutes."}
 						</p>
-					</Link>
-
-					<p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
-						{cleanReason}
-					</p>
+					)}
 				</div>
 
 				{confirmGoalDeleteId === goal.id ? (
@@ -459,7 +467,11 @@ export function ExamsOverview({
 							>
 								<Link href={`/exams/${goal.id}?tab=setup`}>
 									<SparklesIcon className="size-3.5" />
-									<span>Plan with AI Coach</span>
+									<span>
+										{goal.draftPlan && goal.draftPlan.nodes.length > 0
+											? "Review Draft Plan"
+											: "Open Study Plan Coach"}
+									</span>
 								</Link>
 							</Button>
 						)}
@@ -492,7 +504,7 @@ export function ExamsOverview({
 					<Button
 						type="button"
 						size="sm"
-						variant={createOpen ? "outline" : "default"}
+						variant={createOpen || (inProgressSims.length > 0 && !quickExamOpen) ? "outline" : "default"}
 						onClick={() => {
 							setCreateOpen((v) => !v);
 							setQuickExamOpen(false);
@@ -500,7 +512,7 @@ export function ExamsOverview({
 						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 					>
 						<PlusIcon className="size-4 shrink-0" />
-						<span className="max-sm:hidden">Plan Exam or Goal</span>
+						<span className="max-sm:hidden">Plan for an Exam</span>
 						<span className="sm:hidden">New Plan</span>
 					</Button>
 				</div>
@@ -793,9 +805,9 @@ export function ExamsOverview({
 											{simulations.length > 0 && (
 												<a
 													href="#practice-exams-section"
-													className="text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+													className="inline-flex min-h-10 lg:min-h-8 items-center gap-1 rounded-full border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 												>
-													Practice Exams ({simulations.length}) ↓
+													Jump to Practice Exams ({simulations.length}) ↓
 												</a>
 											)}
 										</div>
@@ -846,6 +858,7 @@ export function ExamsOverview({
 							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
 								{simulations.slice(0, 9).map((sim) => {
 									const isGraded = sim.status === "graded" && sim.scoreRatio !== null;
+									const isProvisional = isGraded && (!sim.committedToMemory || sim.needsReviewCount > 0);
 									const isInProgress = sim.status === "in_progress";
 									const featuredInBanner = !createOpen && !quickExamOpen && inProgressSims[0]?.id === sim.id;
 									const simMenuOpen = openMenuSimId === sim.id;
@@ -861,7 +874,7 @@ export function ExamsOverview({
 														<span
 															className="rounded-full border px-2 py-0.5 text-[11px] font-medium"
 															style={
-																isGraded
+																isGraded && !isProvisional
 																	? {
 																			borderColor: "color-mix(in srgb, #22c55e 40%, transparent)",
 																			backgroundColor: "color-mix(in srgb, #22c55e 12%, transparent)",
@@ -875,7 +888,9 @@ export function ExamsOverview({
 															}
 														>
 															{isGraded
-																? `Graded · ${Math.round(sim.scoreRatio! * 100)}%`
+																? isProvisional
+																	? `Provisional · ${Math.round(sim.scoreRatio! * 100)}%`
+																	: `Verified · ${Math.round(sim.scoreRatio! * 100)}%`
 																: isInProgress
 																	? "In progress"
 																	: sim.status}
@@ -915,6 +930,9 @@ export function ExamsOverview({
 													<p className="text-xs text-muted-foreground">
 														{sim.taskCount} tasks · {sim.totalPoints} pts
 														{sim.durationMinutes ? ` · ${sim.durationMinutes} min` : " · Untimed"}
+														{isProvisional && sim.needsReviewCount > 0
+															? ` · ${sim.needsReviewCount} to check`
+															: ""}
 													</p>
 												</Link>
 											</div>
@@ -942,9 +960,13 @@ export function ExamsOverview({
 													</div>
 												</div>
 											) : featuredInBanner ? (
-												<p className="text-xs text-muted-foreground">
-													Active attempt — resume using the banner at the top.
-												</p>
+												<Link
+													href={`/exams/sim/${sim.id}`}
+													className="inline-flex min-h-9 items-center gap-1 text-xs font-medium text-foreground underline underline-offset-4 hover:opacity-80"
+												>
+													<span>Resume attempt</span>
+													<ArrowRightIcon className="size-3.5" />
+												</Link>
 											) : (
 												<Button
 													asChild
@@ -953,7 +975,13 @@ export function ExamsOverview({
 													className="min-h-10 lg:min-h-8 w-full justify-center gap-1.5 text-xs"
 												>
 													<Link href={`/exams/sim/${sim.id}`}>
-														<span>{isGraded ? "View Results" : "Resume Practice Exam"}</span>
+														<span>
+															{isGraded
+																? isProvisional
+																	? "Review Provisional Result"
+																	: "View Results"
+																: "Resume Practice Exam"}
+														</span>
 														<ArrowRightIcon className="size-3.5" />
 													</Link>
 												</Button>

@@ -69,16 +69,20 @@ export function GoodNotesPanel({
 	onUpdated,
 	defaultPaperStyle = "squared",
 	timerPausedForPrep = false,
+	timerRunning = false,
 	onStartTimer,
 	onRequestSubmit,
+	onSubmitDirect,
 	submitting = false,
 }: {
 	simulation: MockExamSimulation;
 	onUpdated: (sim: MockExamSimulation) => void;
 	defaultPaperStyle?: ExamPaperGridStyle;
 	timerPausedForPrep?: boolean;
+	timerRunning?: boolean;
 	onStartTimer?: () => void;
 	onRequestSubmit?: () => void;
+	onSubmitDirect?: () => void;
 	submitting?: boolean;
 }) {
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -231,6 +235,11 @@ export function GoodNotesPanel({
 		}
 	}
 
+	const coveredTaskNums = simulation.tasks
+		.filter((t) => tasksWithHandwritingIds.has(t.id))
+		.map((t) => t.number);
+	const missingTasks = simulation.tasks.filter((t) => !tasksWithHandwritingIds.has(t.id));
+
 	function inspectPage(pageNo: number) {
 		setPreviewPages((prev) => ({ ...prev, [pageNo]: true }));
 		requestAnimationFrame(() => {
@@ -318,7 +327,12 @@ export function GoodNotesPanel({
 							<div className="space-y-1">
 								<h2 className="text-base font-semibold text-foreground">1. Export Exam Paper for GoodNotes</h2>
 								<p className="text-sm text-muted-foreground leading-relaxed">
-									Download a clean A4 exam sheet (without answers), write your solution in GoodNotes, then drop the finished PDF below.
+									Open in GoodNotes → Export your completed PDF → Upload here.{" "}
+									{simulation.durationMinutes !== null && (
+										<span className="font-medium text-foreground">
+											({timerRunning ? "Exam timer running" : "Timer stays paused until you export"})
+										</span>
+									)}
 								</p>
 							</div>
 							{upload && (
@@ -493,41 +507,105 @@ export function GoodNotesPanel({
 							</span>
 						</div>
 
-						{/* Prominent Warm-Amber Warnings with Direct Page Jump */}
-						{upload.warnings.length > 0 && (
-							<div
-								role="alert"
-								className="flex flex-wrap items-start justify-between gap-2.5 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs text-foreground"
-							>
-								<div className="flex items-start gap-2.5 min-w-0 flex-1">
-									<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[#f59e0b]" />
-									<div className="space-y-1">
-										{upload.warnings.map((w, i) => (
-											<p key={i} className="leading-relaxed">
-												{w}
-											</p>
-										))}
+						{/* Above-the-Fold Coverage Summary + Single Primary Submit CTA (visible immediately in 540px Split View!) */}
+						<div className="rounded-lg border border-border/70 bg-card p-3.5 space-y-2.5">
+							<div className="flex flex-wrap items-center justify-between gap-3">
+								<div className="min-w-0 flex-1 space-y-0.5 text-xs">
+									<p className="font-semibold text-foreground">
+										{tasksWithHandwritingIds.size} of {simulation.tasks.length} tasks have readable handwriting
+										{coveredTaskNums.length > 0 ? ` (Tasks ${coveredTaskNums.join(", ")})` : ""}
+									</p>
+									{missingTasks.length > 0 ? (
+										<p className="text-[#f59e0b] font-medium">
+											{missingTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
+											{missingTasks.length === 1 ? "has" : "have"} no readable work yet
+											{warningPages.length > 0
+												? ` — Page ${warningPages.map((p) => p.page).join(", ")} appears blank`
+												: ""}
+										</p>
+									) : (
+										<p className="text-muted-foreground">All exam tasks are covered by readable pages.</p>
+									)}
+								</div>
+								<div className="flex flex-wrap items-center gap-2 shrink-0">
+									{warningPages.map((wp) => (
+										<button
+											key={wp.page}
+											type="button"
+											onClick={() => inspectPage(wp.page)}
+											className="min-h-10 lg:min-h-9 rounded-lg border border-[#f59e0b]/50 bg-[#f59e0b]/10 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-[#f59e0b]/20"
+										>
+											Inspect Page {wp.page} ↓
+										</button>
+									))}
+									{onRequestSubmit && (
+										<Button
+											type="button"
+											size="sm"
+											disabled={submitting}
+											onClick={() => {
+												if (warningPages.length > 0 || missingTasks.length > 0) {
+													setConfirmSubmitWithIssues(true);
+												} else {
+													onRequestSubmit();
+												}
+											}}
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-2 px-4"
+										>
+											<SendIcon className="size-3.5" />
+											<span>{submitting ? "Grading PDF…" : "Submit GoodNotes PDF for Grading"}</span>
+										</Button>
+									)}
+								</div>
+							</div>
+
+							{/* Unified Single-Step Confirmation when pages are blank/unclear (submits directly — NEVER double-prompts!) */}
+							{confirmSubmitWithIssues && (warningPages.length > 0 || missingTasks.length > 0) && (
+								<div
+									role="alert"
+									className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
+								>
+									<p className="text-foreground">
+										{warningPages.length > 0
+											? `Page ${warningPages.map((p) => p.page).join(", ")} appears blank or unclear (${missingTasks.map((t) => `Task ${t.number}`).join(", ")}). Submit for grading anyway, or replace your PDF first?`
+											: `${missingTasks.map((t) => `Task ${t.number}`).join(", ")} has no linked page yet. Submit for grading anyway?`}
+									</p>
+									<div className="flex flex-wrap items-center gap-2">
+										{warningPages[0] && (
+											<Button
+												type="button"
+												size="xs"
+												variant="outline"
+												onClick={() => {
+													setConfirmSubmitWithIssues(false);
+													inspectPage(warningPages[0]!.page);
+												}}
+											>
+												Check Page {warningPages[0].page}
+											</Button>
+										)}
+										<Button
+											type="button"
+											size="xs"
+											disabled={submitting}
+											onClick={() => {
+												setConfirmSubmitWithIssues(false);
+												if (onSubmitDirect) {
+													onSubmitDirect();
+												} else {
+													onRequestSubmit?.();
+												}
+											}}
+										>
+											Yes, Submit &amp; Grade Now
+										</Button>
 									</div>
 								</div>
-								{warningPages.length > 0 && (
-									<div className="flex flex-wrap items-center gap-1.5">
-										{warningPages.map((wp) => (
-											<button
-												key={wp.page}
-												type="button"
-												onClick={() => inspectPage(wp.page)}
-												className="min-h-8 rounded-md border border-[#f59e0b]/50 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
-											>
-												Inspect Page {wp.page} ↓
-											</button>
-										))}
-									</div>
-								)}
-							</div>
-						)}
+							)}
+						</div>
 
-						{/* Clean Per-Page Cards */}
-						<div className="space-y-2">
+						{/* Compact Per-Page List (warning pages highlighted prominently; normal pages stay sleek 1-row) */}
+						<div className="space-y-1.5">
 							{upload.pages.map((page) => {
 								const meta = PAGE_CLASS_META[page.classification];
 								const isEditing = Boolean(editingPages[page.page]);
@@ -537,10 +615,10 @@ export function GoodNotesPanel({
 										id={`goodnotes-page-${page.page}`}
 										key={page.page}
 										className={cn(
-											"rounded-lg border px-3.5 py-2.5 transition-colors",
+											"rounded-lg border px-3 py-2 transition-colors",
 											meta.warning
-												? "border-[#f59e0b]/45 bg-[#f59e0b]/8"
-												: "border-border/70 bg-card",
+												? "border-[#f59e0b]/50 bg-[#f59e0b]/10"
+												: "border-border/60 bg-card/85",
 										)}
 									>
 										<div className="flex flex-wrap items-center justify-between gap-2">
@@ -567,7 +645,7 @@ export function GoodNotesPanel({
 													onClick={() =>
 														setPreviewPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
-													className="min-h-9 lg:min-h-7 rounded-md border border-border/60 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+													className="min-h-8 lg:min-h-7 rounded-md border border-border/60 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 												>
 													{isPreviewing ? "Hide preview" : "Preview"}
 												</button>
@@ -576,15 +654,15 @@ export function GoodNotesPanel({
 													onClick={() =>
 														setEditingPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
-													className="min-h-9 lg:min-h-7 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+													className="min-h-8 lg:min-h-7 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 												>
-													{isEditing ? "Done" : "Change linked tasks"}
+													{isEditing ? "Done" : "Match to task"}
 												</button>
 											</div>
 										</div>
 
 										{isPreviewing && (
-											<div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">
+											<div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">
 												<span>
 													{page.classification === "empty"
 														? "No handwriting or text strokes were detected on this page. Re-export from GoodNotes if you wrote your solution here."
@@ -605,97 +683,36 @@ export function GoodNotesPanel({
 										)}
 
 										{isEditing && (
-											<div className="mt-2.5 flex flex-wrap gap-2 border-t border-border/50 pt-2.5">
-												{simulation.tasks.map((task) => {
-													const active = page.taskIds.includes(task.id);
-													return (
-														<button
-															key={task.id}
-															type="button"
-															onClick={() => void togglePageTask(page.page, task.id)}
-															className={cn(
-																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
-																active
-																	? "border-foreground bg-accent text-foreground"
-																	: "border-border bg-background text-muted-foreground hover:text-foreground",
-															)}
-														>
-															Task {task.number}: {task.title.length > 26 ? `${task.title.slice(0, 26)}…` : task.title}
-														</button>
-													);
-												})}
+											<div className="mt-2 space-y-2 border-t border-border/50 pt-2">
+												<p className="text-[11px] text-muted-foreground">
+													Choose which exam task is solved on Page {page.page} so the grader reads the right work:
+												</p>
+												<div className="flex flex-wrap gap-1.5">
+													{simulation.tasks.map((task) => {
+														const active = page.taskIds.includes(task.id);
+														return (
+															<button
+																key={task.id}
+																type="button"
+																onClick={() => void togglePageTask(page.page, task.id)}
+																className={cn(
+																	"min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																	active
+																		? "border-foreground bg-accent text-foreground"
+																		: "border-border bg-background text-muted-foreground hover:text-foreground",
+																)}
+															>
+																Task {task.number}: {task.title.length > 26 ? `${task.title.slice(0, 26)}…` : task.title}
+															</button>
+														);
+													})}
+												</div>
 											</div>
 										)}
 									</div>
 								);
 							})}
 						</div>
-
-						{/* Honest Coverage Summary & Single Primary Submit Bar inside Step 2 */}
-						{onRequestSubmit && (
-							<div className="space-y-3 border-t border-border/60 pt-3">
-								<div className="flex flex-wrap items-center justify-between gap-3">
-									<p className="text-xs text-muted-foreground">
-										<span className="font-medium text-foreground">
-											{tasksWithHandwritingIds.size} of {simulation.tasks.length} tasks have handwriting
-										</span>
-										{warningPages.length > 0
-											? ` · ${warningPages.length} page${warningPages.length === 1 ? "" : "s"} ${warningPages.length === 1 ? "needs" : "need"} attention`
-											: " · All pages look readable"}
-									</p>
-									<Button
-										type="button"
-										size="sm"
-										disabled={submitting}
-										onClick={() => {
-											if (warningPages.length > 0) {
-												setConfirmSubmitWithIssues(true);
-											} else {
-												onRequestSubmit();
-											}
-										}}
-										className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-2 px-4"
-									>
-										<SendIcon className="size-3.5" />
-										<span>{submitting ? "Grading PDF…" : "Submit GoodNotes PDF for Grading"}</span>
-									</Button>
-								</div>
-
-								{confirmSubmitWithIssues && warningPages.length > 0 && (
-									<div
-										role="alert"
-										className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
-									>
-										<p className="text-foreground">
-											Page {warningPages.map((p) => p.page).join(", ")} appears blank or unclear. Submit anyway, or replace your PDF first?
-										</p>
-										<div className="flex flex-wrap items-center gap-2">
-											<Button
-												type="button"
-												size="xs"
-												variant="outline"
-												onClick={() => {
-													setConfirmSubmitWithIssues(false);
-													if (warningPages[0]) inspectPage(warningPages[0].page);
-												}}
-											>
-												Check Page {warningPages[0]?.page}
-											</Button>
-											<Button
-												type="button"
-												size="xs"
-												onClick={() => {
-													setConfirmSubmitWithIssues(false);
-													onRequestSubmit();
-												}}
-											>
-												Submit Anyway
-											</Button>
-										</div>
-									</div>
-								)}
-							</div>
-						)}
 					</div>
 				)}
 			</section>

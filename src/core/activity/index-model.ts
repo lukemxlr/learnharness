@@ -210,12 +210,14 @@ export function recomputeAggregatesFromWatermarks(index: ActivityIndex, nowIso =
 		}
 	}
 
-	for (const simWm of Object.values(index.examSimWatermarks)) {
+	for (const [simId, simWm] of Object.entries(index.examSimWatermarks)) {
 		if (simWm.minutes <= 0) continue;
 		const bucket = getDay(simWm.date);
 		bucket.focusedMinutes += simWm.minutes;
 		bucket.examSimMinutes += simWm.minutes;
 		bucket.bySubjectMinutes[simWm.subject] = (bucket.bySubjectMinutes[simWm.subject] ?? 0) + simWm.minutes;
+		const simIds = (bucket.examSimIds ??= []);
+		if (!simIds.includes(simId)) simIds.push(simId);
 		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
 	}
 

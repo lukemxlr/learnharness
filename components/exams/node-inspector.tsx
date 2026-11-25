@@ -206,7 +206,9 @@ export function NodeInspector({
 								</span>
 								{dueState !== "none" && (
 									<span className="rounded-full bg-accent px-2.5 py-0.5 font-medium text-foreground">
-										{dueState === "blind_retest_due" ? "Check due" : "Review due"}
+										{dueState === "blind_retest_due"
+											? "Check due (solve without hints)"
+											: "Review due (quick refresher)"}
 									</span>
 								)}
 								<span className="text-muted-foreground">~{node.estimatedMinutes} min</span>

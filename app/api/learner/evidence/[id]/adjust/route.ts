@@ -12,7 +12,7 @@ import { adjustEvidenceEntry } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
-const VALID_ACTIONS = new Set<AdjustmentAction>(["exclude", "override", "re_evaluate"]);
+const VALID_ACTIONS = new Set<AdjustmentAction>(["exclude", "override", "re_evaluate", "restore"]);
 const VALID_REASONS = new Set<AdjustmentReasonCategory>([
 	"typo",
 	"ui_issue",
@@ -71,7 +71,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 	const action = body.action as AdjustmentAction;
 	const reasonCategory = (body.reasonCategory as AdjustmentReasonCategory) ?? "other";
 	if (!VALID_ACTIONS.has(action)) {
-		return Response.json({ error: 'action must be "exclude", "override", or "re_evaluate"' }, { status: 400 });
+		return Response.json({ error: 'action must be "exclude", "override", "re_evaluate", or "restore"' }, { status: 400 });
 	}
 	if (!VALID_REASONS.has(reasonCategory)) {
 		return Response.json({ error: "Invalid reasonCategory" }, { status: 400 });

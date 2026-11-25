@@ -344,9 +344,13 @@ export function ExamWorkspace({
 	const nextRecommendedMeta = data.readiness.nextRecommendedNodeId
 		? metaByNodeId.get(data.readiness.nextRecommendedNodeId)
 		: undefined;
-	const nextRecommendedMode: TopicLaunchMode = nextRecommendedMeta
-		? recommendedActionForTopic(nextRecommendedMeta.status, nextRecommendedMeta.dueState).mode
-		: "teach";
+	const nextRecommendedAction = nextRecommendedMeta
+		? recommendedActionForTopic(nextRecommendedMeta.status, nextRecommendedMeta.dueState)
+		: { mode: "teach" as TopicLaunchMode, label: "Learn Topic" };
+	const nextRecommendedMode: TopicLaunchMode = nextRecommendedAction.mode;
+	const nextRecommendedNode = data.readiness.nextRecommendedNodeId
+		? data.goal.nodes.find((n) => n.id === data.readiness.nextRecommendedNodeId)
+		: null;
 
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
@@ -368,7 +372,7 @@ export function ExamWorkspace({
 				)}
 				<div className="flex-1" aria-hidden="true" />
 				<div className="relative flex shrink-0 items-center gap-1.5">
-					{data.goal.nodes.length > 0 && tab !== "preparation" && (
+					{data.goal.nodes.length > 0 && tab !== "plan" && tab !== "preparation" && (
 						<Button
 							type="button"
 							size="sm"
@@ -378,7 +382,11 @@ export function ExamWorkspace({
 							className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 						>
 							<PlayIcon className="size-3.5 shrink-0" />
-							<span className="max-sm:hidden">Study Next Topic</span>
+							<span className="max-sm:hidden">
+								{nextRecommendedNode
+									? `${nextRecommendedAction.label}: ${nextRecommendedNode.title}`
+									: nextRecommendedAction.label}
+							</span>
 							<span className="sm:hidden">Study</span>
 						</Button>
 					)}
@@ -425,7 +433,7 @@ export function ExamWorkspace({
 				{(
 					[
 						{ id: "plan", label: "Study Plan" },
-						{ id: "preparation", label: "Exam Preparation" },
+						{ id: "preparation", label: "Readiness & Gaps" },
 						{ id: "setup", label: "Study Plan Coach" },
 						{ id: "sessions", label: `Sessions (${initialSessions.length})` },
 						{ id: "practice-exams", label: `Practice Exams (${simulations.length})` },
@@ -589,7 +597,7 @@ export function ExamWorkspace({
 							</div>
 						)}
 
-						{/* TAB 2: EXAM PREPARATION */}
+						{/* TAB 2: READINESS & GAPS */}
 						{tab === "preparation" && (
 							<ReadinessPanel
 								goal={data.goal}
@@ -597,6 +605,7 @@ export function ExamWorkspace({
 								nodes={data.goal.nodes}
 								competencies={competencies}
 								canonicalIdMap={canonicalIdMap}
+								recommendedActionLabel={nextRecommendedAction.label}
 								launching={launchingNodeId !== null}
 								onJumpToNode={(id) => {
 									setSelectedNodeId(id);
@@ -735,7 +744,9 @@ export function ExamWorkspace({
 												<div className="flex items-center gap-2 text-xs">
 													<span className="rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-muted-foreground">
 														{sim.status === "graded" && sim.scoreRatio !== null
-															? `Graded · ${Math.round(sim.scoreRatio * 100)}%`
+															? !sim.committedToMemory || sim.needsReviewCount > 0
+																? `Provisional · ${Math.round(sim.scoreRatio * 100)}%`
+																: `Verified · ${Math.round(sim.scoreRatio * 100)}%`
 															: sim.status === "in_progress"
 																? "In Progress"
 																: sim.status}

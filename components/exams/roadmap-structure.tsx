@@ -32,6 +32,7 @@ export function recommendedActionForTopic(
 	if (status === "watchpoint") return { mode: "contrast_drill", label: "Practice Weak Spots" };
 	if (status === "untested") return { mode: "teach", label: "Learn Topic" };
 	if (dueState === "refresh_due") return { mode: "blind_retest", label: "Quick Review" };
+	if (status === "provisional_independent") return { mode: "blind_retest", label: "Check Without Hints" };
 	if (status === "consolidated") return { mode: "practice", label: "Refresh Topic" };
 	return { mode: "practice", label: "Practice" };
 }
@@ -79,13 +80,18 @@ export function RoadmapStructure({
 
 	const sections = useMemo(() => {
 		const orderedModules = [...modules].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+		const result: Array<{ id: string; title: string; items: RoadmapNode[] }> = [];
+		const pinnedNode = recommendedNodeId ? visibleNodes.find((n) => n.id === recommendedNodeId) : null;
+		if (pinnedNode) {
+			result.push({ id: "__up_next__", title: "Recommended Next Step", items: [pinnedNode] });
+		}
 		const byMod = new Map<string, RoadmapNode[]>();
 		for (const n of visibleNodes) {
+			if (pinnedNode && n.id === pinnedNode.id) continue;
 			const list = byMod.get(n.moduleId) ?? [];
 			list.push(n);
 			byMod.set(n.moduleId, list);
 		}
-		const result: Array<{ id: string; title: string; items: RoadmapNode[] }> = [];
 		const seenMod = new Set<string>();
 		for (const mod of orderedModules) {
 			const items = byMod.get(mod.id);
@@ -100,7 +106,7 @@ export function RoadmapStructure({
 			}
 		}
 		return result;
-	}, [modules, visibleNodes]);
+	}, [modules, visibleNodes, recommendedNodeId]);
 
 	return (
 		<div className="space-y-4 font-sans">
@@ -189,10 +195,10 @@ export function RoadmapStructure({
 												<p className="pl-4.5 text-xs text-muted-foreground">
 													<span>{MASTERY_STATUS_LABELS[status]}</span>
 													{dueState === "blind_retest_due" && (
-														<span className="font-medium text-foreground"> · Check due</span>
+														<span className="font-medium text-foreground"> · Check due (try without hints)</span>
 													)}
 													{dueState === "refresh_due" && (
-														<span className="font-medium text-foreground"> · Review due</span>
+														<span className="font-medium text-foreground"> · Review due (quick refresher)</span>
 													)}
 													<span> · ~{node.estimatedMinutes} min</span>
 													{prereqs.length > 0 && <span> · Builds on {prereqs.join(", ")}</span>}

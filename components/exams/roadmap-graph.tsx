@@ -11,6 +11,7 @@ import {
 	Background,
 	Controls,
 	Handle,
+	MarkerType,
 	Position,
 	ReactFlow,
 	type Edge,
@@ -65,7 +66,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 			className={cn(
 				"w-[276px] rounded-xl border bg-card px-4 py-3.5 text-left font-sans shadow-sm transition-all",
 				data.optional ? "border-dashed border-border/80" : "border-border/80",
-				data.recommended && !data.selected && "border-foreground/50",
+				data.recommended && !data.selected && "border-2 border-foreground/85 bg-accent/25 shadow-md",
 				data.selected && "ring-2 ring-foreground border-foreground",
 			)}
 		>
@@ -73,7 +74,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 			<div className="flex items-start justify-between gap-2.5">
 				<div className="min-w-0 flex-1 space-y-1">
 					{data.recommended && (
-						<span className="inline-block rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-foreground">
+						<span className="inline-block rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-semibold text-background">
 							Up next
 						</span>
 					)}
@@ -223,17 +224,24 @@ export function RoadmapGraph({
 			for (const pre of n.prerequisites) {
 				if (!validIds.has(pre)) continue;
 				const connectedToSelected = selectedNodeId !== null && (pre === selectedNodeId || n.id === selectedNodeId);
+				const edgeColor = connectedToSelected ? "var(--foreground)" : "var(--muted-foreground)";
 				fEdges.push({
 					id: `${pre}->${n.id}`,
 					source: pre,
 					target: n.id,
 					animated: connectedToSelected,
+					markerEnd: {
+						type: MarkerType.ArrowClosed,
+						width: 14,
+						height: 14,
+						color: edgeColor,
+					},
 					style: connectedToSelected
-						? { stroke: "var(--foreground)", strokeWidth: 2.5 }
+						? { stroke: edgeColor, strokeWidth: 2.6 }
 						: {
-								stroke: "var(--muted-foreground)",
-								strokeWidth: 1.75,
-								opacity: selectedNodeId !== null ? 0.28 : 0.65,
+								stroke: edgeColor,
+								strokeWidth: 2.1,
+								opacity: selectedNodeId !== null ? 0.35 : 0.85,
 							},
 				});
 			}
@@ -242,68 +250,75 @@ export function RoadmapGraph({
 	}, [nodes, modules, metaByNodeId, selectedNodeId, recommendedNodeId, direction]);
 
 	return (
-		<div className="lh-roadmap-flow relative h-[540px] w-full overflow-hidden rounded-2xl border border-border/60 bg-background font-sans">
-			<div className="absolute right-3 top-3 z-10 inline-flex rounded-lg border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur-xs">
-				<button
-					type="button"
-					onClick={() => setDirection("TB")}
-					className={cn(
-						"rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-						direction === "TB" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-					)}
+		<div className="lh-roadmap-flow flex h-[560px] w-full flex-col overflow-hidden rounded-2xl border border-border/60 bg-background font-sans">
+			<div className="relative min-h-0 flex-1">
+				<div className="absolute right-3 top-3 z-10 inline-flex rounded-lg border border-border/70 bg-card/90 p-0.5 shadow-sm backdrop-blur-xs">
+					<button
+						type="button"
+						onClick={() => setDirection("TB")}
+						className={cn(
+							"rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+							direction === "TB" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+						)}
+					>
+						Vertical
+					</button>
+					<button
+						type="button"
+						onClick={() => setDirection("LR")}
+						className={cn(
+							"rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+							direction === "LR" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+						)}
+					>
+						Horizontal
+					</button>
+				</div>
+
+				<ReactFlow
+					nodes={flowNodes}
+					edges={flowEdges}
+					nodeTypes={NODE_TYPES}
+					onInit={(instance) => {
+						rfInstanceRef.current = instance;
+					}}
+					fitView
+					fitViewOptions={{ padding: 0.14, maxZoom: 1.15 }}
+					minZoom={0.5}
+					maxZoom={1.2}
+					onNodeClick={(_evt, node) => onSelectNode(node.id)}
+					proOptions={{ hideAttribution: true }}
 				>
-					Vertical
-				</button>
-				<button
-					type="button"
-					onClick={() => setDirection("LR")}
-					className={cn(
-						"rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-						direction === "LR" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-					)}
-				>
-					Horizontal
-				</button>
+					<Background gap={24} size={1} color="color-mix(in srgb, var(--border) 55%, transparent)" />
+					<Controls showInteractive={false} />
+				</ReactFlow>
 			</div>
 
-			<ReactFlow
-				nodes={flowNodes}
-				edges={flowEdges}
-				nodeTypes={NODE_TYPES}
-				onInit={(instance) => {
-					rfInstanceRef.current = instance;
-				}}
-				fitView
-				fitViewOptions={{ padding: 0.12, maxZoom: 1.2 }}
-				minZoom={0.5}
-				maxZoom={1.2}
-				onNodeClick={(_evt, node) => onSelectNode(node.id)}
-				proOptions={{ hideAttribution: true }}
-			>
-				<Background gap={24} size={1} color="color-mix(in srgb, var(--border) 55%, transparent)" />
-				<Controls showInteractive={false} />
-			</ReactFlow>
-
-			{/* Subtle status legend so students immediately decode node dots */}
-			<div className="pointer-events-none absolute bottom-3 right-3 z-10 hidden sm:flex flex-wrap items-center gap-3 rounded-lg border border-border/60 bg-card/85 px-3 py-1.5 text-[11px] text-muted-foreground backdrop-blur-xs">
-				{(
-					[
-						"consolidated",
-						"provisional_independent",
-						"with_hints",
-						"watchpoint",
-						"untested",
-					] as const
-				).map((statusKey) => (
-					<span key={statusKey} className="inline-flex items-center gap-1.5">
-						<span
-							aria-hidden="true"
-							className="size-2 rounded-full"
-							style={{ backgroundColor: MASTERY_VISUALS[statusKey].color }}
-						/>
-						<span>{MASTERY_STATUS_LABELS[statusKey]}</span>
-					</span>
-				))}
+			{/* Dedicated non-overlapping footer legend bar below canvas */}
+			<div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-card/85 px-4 py-2 text-[11px] text-muted-foreground">
+				<div className="flex flex-wrap items-center gap-3">
+					{(
+						[
+							"consolidated",
+							"provisional_independent",
+							"with_hints",
+							"watchpoint",
+							"untested",
+						] as const
+					).map((statusKey) => (
+						<span key={statusKey} className="inline-flex items-center gap-1.5">
+							<span
+								aria-hidden="true"
+								className="size-2 rounded-full"
+								style={{ backgroundColor: MASTERY_VISUALS[statusKey].color }}
+							/>
+							<span>{MASTERY_STATUS_LABELS[statusKey]}</span>
+						</span>
+					))}
+				</div>
+				<span className="hidden md:inline text-[11px] text-muted-foreground/80">
+					Arrows show prerequisite order · Tap any topic to study
+				</span>
 			</div>
 		</div>
 	);

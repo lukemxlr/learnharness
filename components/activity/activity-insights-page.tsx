@@ -61,11 +61,16 @@ function describeDayTotals(day: ActivityDayBucket): string {
 	const hasSessions = day.sessionIds.length > 0;
 	const hasExam = day.examSimMinutes > 0;
 	const examOnly = hasExam && !hasSessions && day.examSimMinutes >= day.focusedMinutes;
+	const subjects = Object.keys(day.bySubjectMinutes);
 	const parts: string[] = [];
 	if (examOnly) {
-		parts.push(`${Math.round(day.examSimMinutes)} min in a practice exam`);
+		const subjectSuffix = subjects.length === 1 ? ` · ${subjects[0]}` : "";
+		parts.push(`${Math.round(day.examSimMinutes)} min practice exam${subjectSuffix}`);
 	} else {
 		parts.push(formatMinutes(day.focusedMinutes));
+		if (subjects.length === 1) {
+			parts.push(subjects[0]!);
+		}
 		if (hasSessions) {
 			parts.push(`${day.sessionIds.length} study session${day.sessionIds.length === 1 ? "" : "s"}`);
 		}
@@ -139,7 +144,8 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	}
 
 	const subjectColorMap = useMemo(() => {
-		const palette = ["#22c55e", "#38bdf8", "#f59e0b", "#a78bfa", "#f43f5e", "#94a3b8"];
+		// Deliberately avoid amber/orange here so subject colors never collide with "With Hints / Needs review"
+		const palette = ["#22c55e", "#38bdf8", "#a78bfa", "#2dd4bf", "#f472b6", "#94a3b8"];
 		const map = new Map<string, string>();
 		insights.subjects.forEach((subj, i) => {
 			map.set(subj, palette[i % palette.length]!);
@@ -198,7 +204,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		const width = 460;
 		const height = 172;
 		const padLeft = 34;
-		const padRight = 16;
+		const padRight = 54;
 		const padTop = 16;
 		const padBottom = 26;
 		const plotW = width - padLeft - padRight;
@@ -217,6 +223,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 			.join(" ");
 
 		const yTicks = [0, Math.round(maxVal / 2), maxVal];
+		const lastPt = pts.at(-1)!;
 		return {
 			width,
 			height,
@@ -230,8 +237,9 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 			yFor,
 			xFor,
 			pts,
+			lastPt,
 			firstDate: formatDateKey(pts[0]!.date),
-			lastDate: formatDateKey(pts.at(-1)!.date),
+			lastDate: formatDateKey(lastPt.date),
 		};
 	}, [insights.masterySeries]);
 
@@ -316,6 +324,17 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								{activeRangeCaption}: {formatMinutes(insights.summary.totalMinutes)} total ·{" "}
 								{insights.summary.activeDays} active day{insights.summary.activeDays === 1 ? "" : "s"} ·{" "}
 								{insights.summary.practiceSolved} problem{insights.summary.practiceSolved === 1 ? "" : "s"} solved
+								{(insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) && (
+									<>
+										{" "}·{" "}
+										<span className="font-medium text-foreground">
+											{insights.summary.consolidatedNow} topic{insights.summary.consolidatedNow === 1 ? "" : "s"} confirmed without help
+											{insights.summary.provisionalNow > 0
+												? `, ${insights.summary.provisionalNow} still to confirm`
+												: ""}
+										</span>
+									</>
+								)}
 							</p>
 						</div>
 						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 gap-1.5">
@@ -391,7 +410,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									data-testid="activity-day-detail"
 									className="rounded-xl border border-border/60 bg-background/70 p-4 text-xs space-y-3"
 								>
-									<div className="flex items-start justify-between gap-2">
+									<div className="flex flex-wrap items-start justify-between gap-2">
 										<div className="space-y-0.5 min-w-0">
 											<span className="block text-sm font-semibold text-foreground">
 												{formatDateKey(selectedDay.date)}
@@ -403,60 +422,107 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											</p>
 										</div>
 										{activeDays.length > 1 && (
-											<div className="flex shrink-0 items-center gap-1">
+											<div className="flex shrink-0 items-center gap-1.5">
 												<button
 													type="button"
-													aria-label="Previous active day"
+													aria-label="Previous study day"
+													title="Jump to previous day with study activity"
 													disabled={activeDayPos === 0}
 													onClick={() => stepActiveDay(-1)}
-													className="flex min-h-9 min-w-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg border border-border/70 bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 												>
-													<ChevronLeftIcon className="size-4" />
+													<ChevronLeftIcon className="size-3.5" />
+													<span>Prev study day</span>
 												</button>
 												<button
 													type="button"
-													aria-label="Next active day"
+													aria-label="Next study day"
+													title="Jump to next day with study activity"
 													disabled={activeDayPos === activeDays.length - 1}
 													onClick={() => stepActiveDay(1)}
-													className="flex min-h-9 min-w-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg border border-border/70 bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 												>
-													<ChevronRightIcon className="size-4" />
+													<span>Next</span>
+													<ChevronRightIcon className="size-3.5" />
 												</button>
 											</div>
 										)}
 									</div>
 
-									{Object.keys(selectedDay.bySubjectMinutes).length > 0 && (
-										<div className="space-y-2.5 border-t border-border/50 pt-2.5">
+									{/* Touch-friendly Recent Study Days pill picker (especially easy on iPad!) */}
+									{activeDays.length > 1 && (
+										<div className="space-y-1.5 border-t border-border/50 pt-2.5">
+											<span className="block text-[11px] font-medium text-muted-foreground">
+												Recent study days
+											</span>
 											<div className="flex flex-wrap gap-1.5">
-												{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
-													<span
-														key={subj}
-														className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-[11px] text-foreground"
-													>
-														<span
-															className="size-2 rounded-full"
-															style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
-														/>
-														{subj}: {formatMinutes(mins)}
-													</span>
-												))}
+												{activeDays.slice(-6).reverse().map((day) => {
+													const isCurrent = selectedDay.date === day.date;
+													return (
+														<button
+															key={day.date}
+															type="button"
+															onClick={() => setSelectedDay(day)}
+															aria-pressed={isCurrent}
+															className={cn(
+																"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+																isCurrent
+																	? "border-foreground/60 bg-accent text-foreground"
+																	: "border-border/70 bg-card text-muted-foreground hover:text-foreground",
+															)}
+														>
+															<span>{formatDateKey(day.date)}</span>
+															<span className="font-mono text-[11px] opacity-80">
+																{formatMinutes(day.focusedMinutes)}
+															</span>
+														</button>
+													);
+												})}
 											</div>
+										</div>
+									)}
+
+									{(Object.keys(selectedDay.bySubjectMinutes).length > 1 ||
+										selectedDay.sessionIds[0] ||
+										selectedDay.examSimMinutes > 0) && (
+										<div className="space-y-2.5 border-t border-border/50 pt-2.5">
+											{Object.keys(selectedDay.bySubjectMinutes).length > 1 && (
+												<div className="flex flex-wrap gap-1.5">
+													{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
+														<span
+															key={subj}
+															className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-[11px] text-foreground"
+														>
+															<span
+																className="size-2 rounded-full"
+																style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
+															/>
+															{subj}: {formatMinutes(mins)}
+														</span>
+													))}
+												</div>
+											)}
 											<div className="flex flex-wrap items-center gap-3">
 												{selectedDay.sessionIds[0] && (
 													<Link
 														href={`/chat/${selectedDay.sessionIds[0]}`}
-														className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+														className="inline-flex min-h-8 items-center font-medium text-foreground underline underline-offset-2 hover:opacity-80"
 													>
 														Open session →
 													</Link>
 												)}
 												{selectedDay.examSimMinutes > 0 && (
 													<Link
-														href="/exams"
-														className="font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+														href={
+															selectedDay.examSimIds?.length === 1
+																? `/exams/sim/${selectedDay.examSimIds[0]}`
+																: "/exams"
+														}
+														className="inline-flex min-h-8 items-center font-medium text-foreground underline underline-offset-2 hover:opacity-80"
 													>
-														View practice exams →
+														{selectedDay.examSimIds?.length === 1
+															? "View this practice exam →"
+															: "View practice exams →"}
 													</Link>
 												)}
 											</div>
@@ -470,12 +536,27 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 					{/* Two-Track Trend Charts: Study Time & Rhythm vs. Topics Mastered Without Help */}
 					<div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
 						{/* Chart 1: Study Time & Rhythm */}
-						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
-							<div>
-								<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
-								<p className="text-xs text-muted-foreground">
-									Weekly study minutes by subject and when you usually study.
-								</p>
+						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
+							<div className="space-y-2">
+								<div>
+									<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
+									<p className="text-xs text-muted-foreground">
+										Weekly study minutes by subject and when you usually study.
+									</p>
+								</div>
+								{insights.subjects.length > 0 && !subjectFilter && (
+									<div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+										{insights.subjects.slice(0, 6).map((subj) => (
+											<span key={subj} className="inline-flex items-center gap-1.5 text-foreground/90">
+												<span
+													className="size-2.5 rounded-full"
+													style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
+												/>
+												{subj}
+											</span>
+										))}
+									</div>
+								)}
 							</div>
 
 							{visibleWeeks.some((w) => w.totalMinutes > 0) ? (
@@ -535,7 +616,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										</div>
 									</div>
 
-									{/* Interactive Selected Week Readout + Subject Legend */}
+									{/* Interactive Selected Week Readout */}
 									{activeWeek && (
 										<p className="rounded-lg bg-background/60 px-3 py-1.5 text-xs text-muted-foreground">
 											<strong className="text-foreground">Week of {formatDateKey(activeWeek.weekStart)}:</strong>{" "}
@@ -545,20 +626,6 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													.map(([s, m]) => `${s} ${formatMinutes(m)}`)
 													.join(", ")})`}
 										</p>
-									)}
-
-									{insights.subjects.length > 0 && !subjectFilter && (
-										<div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-											{insights.subjects.slice(0, 6).map((subj) => (
-												<span key={subj} className="inline-flex items-center gap-1.5">
-													<span
-														className="size-2.5 rounded-full"
-														style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
-													/>
-													{subj}
-												</span>
-											))}
-										</div>
 									)}
 								</div>
 							) : (
@@ -612,12 +679,34 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						</section>
 
 						{/* Chart 2: Topics Mastered Without Help */}
-						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
-							<div>
-								<h2 className="text-base font-semibold text-foreground">Topics Mastered Without Help</h2>
-								<p className="text-xs text-muted-foreground">
-									Real understanding proved through unassisted checks — tracked separately from hours spent.
-								</p>
+						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
+							<div className="space-y-2">
+								<div>
+									<h2 className="text-base font-semibold text-foreground">Topics Mastered Without Help</h2>
+									<p className="text-xs text-muted-foreground">
+										{insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0
+											? `${insights.summary.consolidatedNow} topic${insights.summary.consolidatedNow === 1 ? "" : "s"} confirmed across spaced checks · ${insights.summary.provisionalNow} solved once, ready for a second check.`
+											: "Real understanding proved through unassisted checks — tracked separately from hours spent."}
+									</p>
+								</div>
+								{(insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) && (
+									<div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+										<span className="inline-flex items-center gap-2 text-foreground">
+											<span
+												className="h-0.5 w-4 inline-block rounded-full"
+												style={{ backgroundColor: MASTERY_VISUALS.consolidated.color }}
+											/>
+											Confident ({insights.summary.consolidatedNow})
+										</span>
+										<span className="inline-flex items-center gap-2 text-foreground">
+											<span
+												className="h-0.5 w-4 inline-block border-t-2 border-dashed"
+												style={{ borderColor: MASTERY_VISUALS.provisional_independent.color }}
+											/>
+											Including 1st-time solves ({insights.summary.consolidatedNow + insights.summary.provisionalNow})
+										</span>
+									</div>
+								)}
 							</div>
 
 							{masteryChart && (insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) ? (
@@ -697,6 +786,38 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											</g>
 										))}
 
+										{/* Direct end-of-line labels inside SVG */}
+										{(() => {
+											const endX = masteryChart.xFor(masteryChart.pts.length - 1) + 6;
+											const yConf = masteryChart.yFor(masteryChart.lastPt.consolidatedCount);
+											const yTotal = masteryChart.yFor(
+												masteryChart.lastPt.consolidatedCount + masteryChart.lastPt.provisionalCount,
+											);
+											const sameY = Math.abs(yConf - yTotal) < 12;
+											return (
+												<>
+													<text
+														x={endX}
+														y={sameY ? yTotal - 5 : yTotal + 3}
+														fill={MASTERY_VISUALS.provisional_independent.color}
+														fontSize="10"
+														fontWeight="600"
+													>
+														{masteryChart.lastPt.consolidatedCount + masteryChart.lastPt.provisionalCount} total
+													</text>
+													<text
+														x={endX}
+														y={sameY ? yConf + 8 : yConf + 3}
+														fill={MASTERY_VISUALS.consolidated.color}
+														fontSize="10"
+														fontWeight="600"
+													>
+														{masteryChart.lastPt.consolidatedCount} solid
+													</text>
+												</>
+											);
+										})()}
+
 										{/* X-axis start & end dates */}
 										<text
 											x={masteryChart.padLeft}
@@ -716,23 +837,6 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											{masteryChart.lastDate}
 										</text>
 									</svg>
-
-									<div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-										<span className="inline-flex items-center gap-2 text-foreground">
-											<span
-												className="h-0.5 w-4 inline-block rounded-full"
-												style={{ backgroundColor: MASTERY_VISUALS.consolidated.color }}
-											/>
-											Confident ({insights.summary.consolidatedNow})
-										</span>
-										<span className="inline-flex items-center gap-2 text-foreground">
-											<span
-												className="h-0.5 w-4 inline-block border-t-2 border-dashed"
-												style={{ borderColor: MASTERY_VISUALS.provisional_independent.color }}
-											/>
-											Confident + Getting There ({insights.summary.consolidatedNow + insights.summary.provisionalNow})
-										</span>
-									</div>
 								</div>
 							) : (
 								<div className="rounded-xl border border-dashed border-border p-6 text-center space-y-2 text-xs text-muted-foreground">

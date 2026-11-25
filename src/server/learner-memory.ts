@@ -673,11 +673,11 @@ export async function adjustEvidenceEntry(
 		const nowIso = new Date().toISOString();
 		let adjustment: EvidenceAdjustment;
 
-		if (input.action === "exclude") {
+		if (input.action === "exclude" || input.action === "restore") {
 			adjustment = {
 				id: `adj_${randomUUID().slice(0, 10)}`,
 				at: nowIso,
-				action: "exclude",
+				action: input.action,
 				reasonCategory: input.reasonCategory,
 				...(input.note?.trim() ? { note: input.note.trim() } : {}),
 				actor: "learner",

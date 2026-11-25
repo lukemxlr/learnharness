@@ -17,7 +17,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
 	AlertCircleIcon,
-	ArrowDownIcon,
 	CheckCircle2Icon,
 	ChevronDownIcon,
 	DumbbellIcon,
@@ -258,18 +257,13 @@ export function ExamResultsView({
 					</div>
 
 					{firstFlagged && (
-						<button
-							type="button"
-							onClick={() => reviewFlaggedTask(firstFlagged.task.id)}
-							className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-[#f59e0b]/20"
-						>
-							<AlertCircleIcon className="size-4 shrink-0 text-[#f59e0b]" />
+						<span className="inline-flex items-center gap-1.5 rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3 py-1 text-xs font-medium text-foreground">
+							<AlertCircleIcon className="size-3.5 shrink-0 text-[#f59e0b]" />
 							<span>
-								{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} to check · Review Task{" "}
-								{firstFlagged.task.number}
+								{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} to check (Task{" "}
+								{firstFlagged.task.number})
 							</span>
-							<ArrowDownIcon className="size-3.5 text-[#f59e0b]" />
-						</button>
+						</span>
 					)}
 				</div>
 
@@ -370,7 +364,7 @@ export function ExamResultsView({
 												}
 												className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 											>
-												<span>{isExpanded ? "Hide" : "Details"}</span>
+												<span>{isExpanded ? "Hide details" : "Show rubric & model solution"}</span>
 												<ChevronDownIcon className={cn("size-3.5 transition-transform", isExpanded && "rotate-180")} />
 											</button>
 										)}
@@ -414,17 +408,20 @@ export function ExamResultsView({
 											</div>
 										)}
 
-										{/* Consistent Action Buttons */}
+										{/* Consistent Action Buttons (outline here so footer Review Task N stays the single solid-white primary CTA) */}
 										<div className="flex flex-wrap items-center gap-2">
 											<Button
 												type="button"
 												size="sm"
-												variant={result.needsReview ? "default" : "outline"}
+												variant="outline"
 												onClick={() => {
 													setClarifyTaskId(isClarifying ? null : task.id);
 													setOverrideTaskId(null);
 												}}
-												className="min-h-10 lg:min-h-8 gap-1.5 text-xs"
+												className={cn(
+													"min-h-10 lg:min-h-8 gap-1.5 text-xs",
+													result.needsReview && "border-foreground/50 bg-accent/60 text-foreground",
+												)}
 											>
 												<SparklesIcon className="size-3.5" />
 												<span>Clarify &amp; Ask AI to Re-check</span>
@@ -526,10 +523,10 @@ export function ExamResultsView({
 											</div>
 										)}
 
-										{/* Collapsible Step-by-Step Rubric & Model Solution (unified chevron disclosure!) */}
+										{/* Collapsible Step-by-Step Rubric & Model Solution (unified chevron disclosure across all tasks!) */}
 										<details className="group rounded-lg border border-border/50 bg-background/40 p-3 text-xs text-muted-foreground">
 											<summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground [&::-webkit-details-marker]:hidden">
-												<span>Show rubric breakdown &amp; model solution</span>
+												<span>Show rubric &amp; model solution</span>
 												<ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
 											</summary>
 											<div className="mt-3 space-y-3">
@@ -634,7 +631,9 @@ export function ExamResultsView({
 							<p className="text-xs text-muted-foreground">
 								{committed
 									? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
-									: `Updates ${simulation.tasks.length} topic${simulation.tasks.length === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
+									: firstFlagged
+										? `Saving updates ${simulation.tasks.length} topics in your Learning Profile (including Task ${firstFlagged.task.number}'s provisional score — clarify or adjust points first if needed).`
+										: `Updates ${simulation.tasks.length} topic${simulation.tasks.length === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 							</p>
 						</div>
 						<div className="flex flex-wrap items-center gap-2">

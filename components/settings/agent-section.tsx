@@ -686,28 +686,41 @@ export function AgentSection({
 						</SettingsRow>
 					);
 				})()}
-				{TOGGLE_TOOLS.map((id) => (
-					<SettingsRow
-						key={id}
-						label={TOOL_META[id].label}
-						hint={TOOL_META[id].hint}
-						testid={`tool-row-${id}`}
-					>
-						<Toggle
-							checked={agent?.tools?.[id] ?? true}
-							label={`tool ${id}`}
-							onChange={(on) => onSectionChange(composeTool(agent, id, on))}
-						/>
-					</SettingsRow>
-				))}
+				{TOGGLE_TOOLS.map((id) => {
+					const anySearchKey = SEARCH_ENGINES.some(({ id: eid }) => engineKeys[eid] === true);
+					const researchNeedsKey = id === "research" && search !== null && !anySearchKey;
+					return (
+						<SettingsRow
+							key={id}
+							label={TOOL_META[id].label}
+							hint={
+								researchNeedsKey
+									? "Needs a search API key in AI Providers before web search can run"
+									: TOOL_META[id].hint
+							}
+							testid={`tool-row-${id}`}
+						>
+							<Toggle
+								checked={agent?.tools?.[id] ?? true}
+								label={`tool ${id}`}
+								onChange={(on) => onSectionChange(composeTool(agent, id, on))}
+							/>
+						</SettingsRow>
+					);
+				})}
 				{(() => {
 					const engine = agent?.search?.engine ?? null;
 					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
 					const open = openMenu?.target === "search";
+					const searchHint = search
+						? anyKey
+							? search.reason
+							: "No search API key configured yet — add one in AI Providers to enable web search."
+						: undefined;
 					return (
 						<SettingsRow
 							label="Search engine"
-							hint={search?.reason ?? undefined}
+							hint={searchHint}
 							testid="search-engine-row"
 							dimmed={!anyKey}
 						>

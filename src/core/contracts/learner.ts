@@ -37,7 +37,7 @@ export type MissClass = "cue" | "discrimination" | "execution" | "careless" | "s
 /** Friendly UI labels: Auto Checked / AI Assessment / Exam Rubric / Learner Note */
 export type EvidenceGradingMethod = "deterministic" | "ai_assessment" | "exam_rubric" | "manual";
 
-export type AdjustmentAction = "exclude" | "override" | "re_evaluate";
+export type AdjustmentAction = "exclude" | "override" | "re_evaluate" | "restore";
 
 export type AdjustmentReasonCategory =
 	| "typo"
@@ -302,7 +302,7 @@ export function isEvidenceExcluded(entry: EvidenceEntry): boolean {
 	for (let i = entry.adjustments.length - 1; i >= 0; i--) {
 		const adj = entry.adjustments[i]!;
 		if (adj.action === "exclude") return true;
-		if (adj.action === "override" || adj.action === "re_evaluate") return false;
+		if (adj.action === "override" || adj.action === "re_evaluate" || adj.action === "restore") return false;
 	}
 	return false;
 }

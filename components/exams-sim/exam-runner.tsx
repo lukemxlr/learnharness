@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
 	ArrowLeftIcon,
+	ArrowRightIcon,
 	CameraIcon,
 	CheckIcon,
 	ClockIcon,
@@ -29,7 +30,9 @@ import {
 	ImagePlusIcon,
 	KeyboardIcon,
 	LockIcon,
+	PauseIcon,
 	PenToolIcon,
+	PlayIcon,
 	SendIcon,
 	Undo2Icon,
 	XIcon,
@@ -57,13 +60,13 @@ interface SketchStroke {
 
 type AnswerInputTab = "type" | "draw" | "upload";
 
-const MATH_SNIPPETS: ReadonlyArray<{ label: string; title: string; insert: string }> = [
-	{ label: "a/b", title: "Fraction", insert: "$\\frac{a}{b}$" },
-	{ label: "xⁿ", title: "Exponent", insert: "$x^{2}$" },
-	{ label: "√", title: "Square root", insert: "$\\sqrt{x}$" },
-	{ label: "∫", title: "Integral", insert: "$\\int_{a}^{b} f(x)\\,dx$" },
-	{ label: "∑", title: "Sum", insert: "$\\sum_{k=1}^{n}$" },
-	{ label: "lim", title: "Limit", insert: "$\\lim_{x \\to 0}$" },
+const MATH_SNIPPETS: ReadonlyArray<{ label: string; title: string; insert: string; selectToken?: string }> = [
+	{ label: "a/b", title: "Fraction", insert: "$\\frac{a}{b}$", selectToken: "a" },
+	{ label: "xⁿ", title: "Exponent", insert: "$x^{2}$", selectToken: "2" },
+	{ label: "√", title: "Square root", insert: "$\\sqrt{x}$", selectToken: "x" },
+	{ label: "∫", title: "Integral", insert: "$\\int_{a}^{b} f(x)\\,dx$", selectToken: "f(x)" },
+	{ label: "∑", title: "Sum", insert: "$\\sum_{k=1}^{n} a_k$", selectToken: "a_k" },
+	{ label: "lim", title: "Limit", insert: "$\\lim_{x \\to 0} f(x)$", selectToken: "0" },
 	{ label: "∞", title: "Infinity", insert: "$\\infty$" },
 	{ label: "π", title: "Pi", insert: "$\\pi$" },
 	{ label: "≤", title: "Less than or equal", insert: "$\\le$" },
@@ -289,7 +292,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		mutateTaskAnswer(taskId, (prev) => ({ ...prev, ...patch }));
 	}
 
-	function insertMathSnippet(snippet: string) {
+	function insertMathSnippet(snippet: string, selectToken?: string) {
 		if (!activeTask) return;
 		const el = textareaRef.current;
 		const curText = sim.answers[activeTask.id]?.text ?? "";
@@ -300,8 +303,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			updateTaskAnswer(activeTask.id, { text: next });
 			requestAnimationFrame(() => {
 				el.focus();
-				const cursor = start + snippet.length;
-				el.setSelectionRange(cursor, cursor);
+				const tokenOffset = selectToken ? snippet.indexOf(selectToken) : -1;
+				if (selectToken && tokenOffset >= 0) {
+					el.setSelectionRange(start + tokenOffset, start + tokenOffset + selectToken.length);
+				} else {
+					const cursor = start + snippet.length;
+					el.setSelectionRange(cursor, cursor);
+				}
 			});
 		} else {
 			updateTaskAnswer(activeTask.id, { text: curText ? `${curText} ${snippet}` : snippet });
@@ -498,7 +506,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				>
 					<ArrowLeftIcon className="size-4" />
 				</button>
-				<h1 className="font-title text-lg sm:text-xl lg:text-2xl tracking-tight truncate">{sim.title}</h1>
+				<h1 title={sim.title} className="font-title text-lg sm:text-xl lg:text-2xl tracking-tight truncate">{sim.title}</h1>
 				<div className="flex-1" aria-hidden="true" />
 				{!isGraded && (
 					<div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -530,22 +538,35 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						</span>
 
 						{remainingSeconds !== null && (
-							<div className="inline-flex items-center rounded-full border border-border bg-card overflow-hidden">
+							<div className="inline-flex items-center rounded-full border border-border bg-card overflow-hidden divide-x divide-border/70">
 								{!timerHidden && (
-									<button
-										type="button"
-										onClick={() => {
-											if (remainingSeconds > 0) {
-												setGoodNotesPrepStarted(true);
-												setTimerRunning((v) => !v);
-											}
-										}}
-										title={timerRunning ? "Pause timer" : "Start or resume timer"}
-										className="inline-flex min-h-9 items-center gap-1.5 px-2.5 sm:px-3 py-1 font-mono text-xs tabular-nums text-foreground hover:bg-accent/60"
-									>
-										<ClockIcon className="size-3.5 text-muted-foreground" />
-										<span>{formatClock(remainingSeconds)}</span>
-									</button>
+									<>
+										<span
+											className="inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1 font-mono text-xs tabular-nums text-foreground"
+											aria-label={timerRunning ? `Time remaining ${formatClock(remainingSeconds)}` : `Timer paused at ${formatClock(remainingSeconds)}`}
+										>
+											<ClockIcon className="size-3.5 text-muted-foreground" />
+											<span>{formatClock(remainingSeconds)}</span>
+											{!timerRunning && remainingSeconds > 0 && (
+												<span className="font-sans text-[10px] font-medium text-[#f59e0b]">Paused</span>
+											)}
+										</span>
+										{remainingSeconds > 0 && (
+											<button
+												type="button"
+												onClick={() => {
+													setGoodNotesPrepStarted(true);
+													setTimerRunning((v) => !v);
+												}}
+												aria-label={timerRunning ? "Pause timer" : "Resume timer"}
+												title={timerRunning ? "Pause timer" : "Resume timer"}
+												className="inline-flex min-h-9 items-center gap-1 px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+											>
+												{timerRunning ? <PauseIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
+												<span className="hidden lg:inline">{timerRunning ? "Pause" : "Resume"}</span>
+											</button>
+										)}
+									</>
 								)}
 								<button
 									type="button"
@@ -555,7 +576,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									className="inline-flex min-h-9 items-center justify-center gap-1 px-2.5 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								>
 									{timerHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
-									<span className="hidden md:inline">{timerHidden ? "Show timer" : "Hide timer"}</span>
+									<span>{timerHidden ? "Show" : "Hide"}</span>
 								</button>
 							</div>
 						)}
@@ -759,6 +780,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									onUpdated={(next) => setSim(next)}
 									defaultPaperStyle={defaultPaperStyle}
 									timerPausedForPrep={timerPausedForGoodNotesPrep}
+									timerRunning={timerRunning}
 									onStartTimer={() => {
 										setGoodNotesPrepStarted(true);
 										if (durationSeconds !== null && (remainingSeconds ?? 0) > 0) {
@@ -766,6 +788,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 										}
 									}}
 									onRequestSubmit={() => setConfirmSubmit(true)}
+									onSubmitDirect={() => void handleSubmitAndGrade()}
 									submitting={submitting}
 								/>
 							) : (
@@ -776,11 +799,18 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 											<span className="text-xs font-medium text-muted-foreground">
 												Tasks ({answeredTasks.length}/{sim.tasks.length} answered)
 											</span>
-											{activeTask && (
-												<span className="truncate text-xs text-foreground/80 lg:hidden">
-													Task {activeTask.number}: {activeTask.title}
+											<span className="inline-flex flex-wrap items-center gap-2.5 text-[11px] text-muted-foreground">
+												<span className="inline-flex items-center gap-1">
+													<span className="size-2 rounded-full bg-[#22c55e]" />
+													Answered
 												</span>
-											)}
+												{sim.goodNotesUpload && (
+													<span className="inline-flex items-center gap-1">
+														<span className="size-2 rounded-full bg-[#f59e0b]" />
+														Check PDF
+													</span>
+												)}
+											</span>
 										</div>
 
 										{/* Compact Numbered Pills on <lg (iPad Portrait & Split View 540px — ZERO horizontal scrolling!) */}
@@ -851,7 +881,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															</p>
 															<p className="font-mono text-[11px] text-muted-foreground">
 																{task.maxPoints} pts · ~{task.estimatedMinutes}m
-																{state.hasGoodNotesContent && !state.hasDigital ? " · PDF" : ""}
+																{state.hasGoodNotesIssue
+																	? " · Check PDF"
+																	: state.answered
+																		? state.hasGoodNotesContent && !state.hasDigital
+																			? " · Answered (PDF)"
+																			: " · Answered"
+																		: ""}
 															</p>
 														</div>
 														<span className="mt-1 flex items-center gap-1 shrink-0">
@@ -880,7 +916,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														{activeTask.title}
 													</h2>
 												</div>
-												<div className="flex items-center gap-2 shrink-0">
+												<div className="flex flex-wrap items-center gap-2 shrink-0">
 													<span className="rounded-full border border-border bg-background px-2.5 py-1 font-mono text-xs font-medium">
 														{activeTask.maxPoints} pts
 													</span>
@@ -903,6 +939,18 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														<FlagIcon className="size-3.5" />
 														<span>{sim.answers[activeTask.id]?.flagged ? "Marked for review" : "Review later"}</span>
 													</Button>
+													{activeTaskIndex < sim.tasks.length - 1 && (
+														<Button
+															type="button"
+															size="sm"
+															variant="outline"
+															onClick={() => setActiveTaskIndex((i) => Math.min(sim.tasks.length - 1, i + 1))}
+															className="min-h-10 lg:min-h-8 gap-1 text-xs"
+														>
+															<span>Next</span>
+															<ArrowRightIcon className="size-3.5" />
+														</Button>
+													)}
 												</div>
 											</div>
 
@@ -971,7 +1019,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														</button>
 													</div>
 
-													{inputTab === "type" && (
+													{inputTab === "type" && !showInlineMathPreview && (
 														<div className="inline-flex rounded-md border border-border bg-background p-0.5">
 															<button
 																type="button"
@@ -1002,21 +1050,21 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													)}
 												</div>
 
-												{/* Tab 1: Type + 1-Tap Math Helper */}
+												{/* Tab 1: Type + 1-Tap Math Templates + Live Preview Directly Above Editor */}
 												{inputTab === "type" && (
 													<div className="space-y-2">
 														{!answerPreview && (
 															<div
-																aria-label="Quick math symbols"
-																className="flex flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-lg border border-border/60 bg-background/60 px-2 py-1.5"
+																aria-label="Quick math templates"
+																className="flex flex-wrap items-center gap-1 rounded-lg border border-border/60 bg-background/60 px-2 py-1.5"
 															>
-																<span className="shrink-0 px-1.5 text-[11px] text-muted-foreground">Insert math:</span>
+																<span className="shrink-0 px-1 text-[11px] text-muted-foreground">Insert math:</span>
 																{MATH_SNIPPETS.map((s) => (
 																	<button
 																		key={s.label}
 																		type="button"
 																		title={`Insert ${s.title}`}
-																		onClick={() => insertMathSnippet(s.insert)}
+																		onClick={() => insertMathSnippet(s.insert, s.selectToken)}
 																		className="min-h-8 min-w-8 shrink-0 rounded border border-border/60 bg-card px-2 py-0.5 font-mono text-xs text-foreground hover:bg-accent"
 																	>
 																		{s.label}
@@ -1027,23 +1075,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 														{!answerPreview ? (
 															<>
-																<textarea
-																	ref={textareaRef}
-																	id="exam-answer-textarea"
-																	data-testid="exam-answer-textarea"
-																	rows={8}
-																	value={sim.answers[activeTask.id]?.text ?? ""}
-																	onChange={(e) => updateTaskAnswer(activeTask.id, { text: e.target.value })}
-																	placeholder="Write out your solution steps clearly… Tap any math button above or type $...$ for equations."
-																	className="w-full rounded-xl border border-border bg-background p-3.5 text-[15px] leading-relaxed text-foreground font-sans placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring"
-																/>
 																{showInlineMathPreview && (
 																	<div
 																		data-testid="exam-answer-inline-math-preview"
 																		className="rounded-xl border border-border/60 bg-background/55 px-3.5 py-2.5 space-y-1"
 																	>
 																		<p className="text-[11px] font-medium text-muted-foreground">
-																			Rendered math preview
+																			Formatted answer (updates as you type)
 																		</p>
 																		<MarkdownMathView
 																			content={activeAnswerText}
@@ -1051,6 +1089,16 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																		/>
 																	</div>
 																)}
+																<textarea
+																	ref={textareaRef}
+																	id="exam-answer-textarea"
+																	data-testid="exam-answer-textarea"
+																	rows={6}
+																	value={sim.answers[activeTask.id]?.text ?? ""}
+																	onChange={(e) => updateTaskAnswer(activeTask.id, { text: e.target.value })}
+																	placeholder="Write your solution steps clearly… Tap any math template above to insert fractions, integrals, or powers."
+																	className="w-full rounded-xl border border-border bg-background p-3.5 text-[15px] leading-relaxed text-foreground font-sans placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring"
+																/>
 															</>
 														) : (
 															<div

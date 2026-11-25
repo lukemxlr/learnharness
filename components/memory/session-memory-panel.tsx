@@ -64,6 +64,7 @@ export function SessionMemoryPanel({
 	const [topicDraft, setTopicDraft] = useState("");
 	const [savingFocus, setSavingFocus] = useState(false);
 	const [showExcluded, setShowExcluded] = useState(false);
+	const [lastExcluded, setLastExcluded] = useState<{ id: string; topic: string } | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
 	const load = useCallback(async () => {
@@ -160,7 +161,7 @@ export function SessionMemoryPanel({
 		}
 	}
 
-	async function excludeEntry(entryId: string) {
+	async function excludeEntry(entryId: string, topicTitle: string) {
 		const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -170,7 +171,26 @@ export function SessionMemoryPanel({
 				note: "Excluded from session side panel.",
 			}),
 		});
-		if (res.ok) void load();
+		if (res.ok) {
+			setLastExcluded({ id: entryId, topic: topicTitle });
+			void load();
+		}
+	}
+
+	async function restoreEntry(entryId: string) {
+		const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				action: "restore",
+				reasonCategory: "other",
+				note: "Restored to progress from session side panel.",
+			}),
+		});
+		if (res.ok) {
+			setLastExcluded((prev) => (prev?.id === entryId ? null : prev));
+			void load();
+		}
 	}
 
 	const renderTopicRow = (item: SessionMemoryPanelView["competencies"][number]) => {
@@ -379,42 +399,82 @@ export function SessionMemoryPanel({
 									<button
 										type="button"
 										onClick={() => setShowExcluded((v) => !v)}
-										className="text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
+										className="inline-flex min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 									>
 										{showExcluded ? "Hide excluded" : `Show excluded (${excludedSessionCount})`}
 									</button>
 								)}
 							</div>
+							{lastExcluded && (
+								<div
+									role="status"
+									className="flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs"
+								>
+									<span className="text-muted-foreground">
+										Excluded <strong className="text-foreground">{lastExcluded.topic}</strong> from progress.
+									</span>
+									<button
+										type="button"
+										onClick={() => void restoreEntry(lastExcluded.id)}
+										className="min-h-8 shrink-0 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent"
+									>
+										Undo
+									</button>
+								</div>
+							)}
 							{visibleSessionEvidence.length > 0 ? (
 								<ul className="rounded-xl border border-border/60 bg-card/70 divide-y divide-border/50 overflow-hidden">
-									{visibleSessionEvidence.map((item) => (
-										<li
-											key={item.id}
-											className={cn(
-												"px-3.5 py-3 text-xs space-y-1.5",
-												item.excluded && "opacity-70",
-											)}
-										>
-											<div className="flex items-center justify-between gap-2">
-												<span className="font-medium text-foreground break-words">{item.topic}</span>
-												<span className="shrink-0 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] text-muted-foreground">
-													{item.excluded ? "Excluded" : item.helpLabel}
-												</span>
-											</div>
-											<p className="text-muted-foreground leading-relaxed">{item.verdict}</p>
-											{!item.excluded && (
-												<div className="pt-0.5">
-													<button
-														type="button"
-														onClick={() => void excludeEntry(item.id)}
-														className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-10 items-center rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-													>
-														Exclude from progress
-													</button>
+									{visibleSessionEvidence.map((item) => {
+										const hideVerdict = Boolean(item.verdictHidden) || (spoilerProtected && !item.excluded);
+										return (
+											<li
+												key={item.id}
+												className={cn(
+													"px-3.5 py-3 text-xs space-y-2",
+													item.excluded && "opacity-75",
+												)}
+											>
+												<div className="flex flex-wrap items-center justify-between gap-1.5">
+													<span className="font-medium text-foreground break-words">{item.topic}</span>
+													<span className="shrink-0 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] text-muted-foreground">
+														{item.excluded ? "Excluded" : (item.summaryLabel || item.helpLabel)}
+													</span>
 												</div>
-											)}
-										</li>
-									))}
+												{hideVerdict ? (
+													<p className="flex items-start gap-1.5 text-muted-foreground leading-relaxed">
+														<ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0 text-foreground/80" />
+														<span>Feedback notes paused while you solve this problem so nothing gives the method away.</span>
+													</p>
+												) : (
+													<p className="text-muted-foreground leading-relaxed">{item.verdict}</p>
+												)}
+												{!item.excluded ? (
+													<div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+														<button
+															type="button"
+															onClick={() => void excludeEntry(item.id, item.topic)}
+															className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+														>
+															Exclude from progress
+														</button>
+														<span className="text-[11px] text-muted-foreground/80">
+															Keeps chat, ignores in mastery
+														</span>
+													</div>
+												) : (
+													<div className="pt-0.5">
+														<button
+															type="button"
+															onClick={() => void restoreEntry(item.id)}
+															className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+														>
+															Include in progress again
+														</button>
+													</div>
+												)}
+											</li>
+										);
+									})}
 								</ul>
 							) : (
 								<p className="rounded-xl border border-border/50 bg-card/45 px-3.5 py-2.5 text-xs text-muted-foreground">
@@ -481,14 +541,19 @@ export function SessionMemoryPanel({
 					</details>
 				</div>
 
-				<div className="border-t border-border/70 px-4 py-3">
+				<div className="border-t border-border/70 px-4 py-3 space-y-1">
 					<Link
 						href="/memory"
+						target="_blank"
+						rel="noopener noreferrer"
 						className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 					>
 						<span>Open full Learning Profile</span>
 						<ExternalLinkIcon className="size-3.5" />
 					</Link>
+					<p className="text-center text-[11px] text-muted-foreground">
+						Opens in a new tab so this session stays open
+					</p>
 				</div>
 			</aside>
 		</>

@@ -25,6 +25,7 @@ export function ReadinessPanel({
 	nodes,
 	competencies = [],
 	canonicalIdMap,
+	recommendedActionLabel,
 	launching = false,
 	onJumpToNode,
 	onStartRecommended,
@@ -35,6 +36,7 @@ export function ReadinessPanel({
 	nodes: readonly RoadmapNode[];
 	competencies?: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	canonicalIdMap?: ReadonlyMap<string, string>;
+	recommendedActionLabel?: string;
 	launching?: boolean;
 	onJumpToNode: (nodeId: string) => void;
 	onStartRecommended?: () => void;
@@ -98,7 +100,13 @@ export function ReadinessPanel({
 							className="min-h-11 shrink-0 gap-1.5 px-4"
 						>
 							<PlayIcon className="size-3.5" />
-							<span>{launching ? "Starting…" : nextNode ? `Study: ${nextNode.title}` : "Start Studying"}</span>
+							<span>
+								{launching
+									? "Starting…"
+									: nextNode
+										? `${recommendedActionLabel ?? "Study"}: ${nextNode.title}`
+										: "Start Studying"}
+							</span>
 						</Button>
 					)}
 				</div>
@@ -173,10 +181,10 @@ export function ReadinessPanel({
 					)}
 				</div>
 
-				{/* 2. Solid Without Hints */}
+				{/* 2. Confident (Solved Without Hints) */}
 				<div className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3">
 					<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Solid without hints
+						Confident (solved without hints)
 					</p>
 					<p className="text-2xl font-semibold tabular-nums text-foreground">
 						{dimensions.independentMastery.consolidated}

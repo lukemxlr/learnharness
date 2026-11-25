@@ -26,10 +26,10 @@ export function SettingsSection({
 	testid?: string;
 }) {
 	return (
-		<section data-testid={testid} className="px-6 max-sm:px-4 py-5 font-sans">
-			<h2 className="font-title text-xl tracking-tight text-foreground">{title}</h2>
+		<section data-testid={testid} className="px-6 max-sm:px-4 py-5 max-md:pt-4 font-sans">
+			<h2 className="hidden md:block font-title text-xl tracking-tight text-foreground">{title}</h2>
 			{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
-			<div className="mt-4 flex flex-col gap-3">{children}</div>
+			<div className="mt-4 max-md:mt-0 flex flex-col gap-3">{children}</div>
 		</section>
 	);
 }
@@ -156,12 +156,11 @@ export function Toggle({
 			data-testid={`toggle-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
 			onClick={() => onChange(!checked)}
 			className={cn(
-				"relative h-4.5 w-8 shrink-0 rounded-full border border-border transition-colors",
-				// Owner (2026-09-20): on is a gray track with a WHITE disc (a full-white
-				// track was too loud); off stays the muted track. Theme wave: the on
-				// track is the theme accent (Default's accent IS that gray).
-				checked ? "bg-(--lh-accent)" : "bg-muted",
-				disabled && "cursor-not-allowed",
+				"relative h-5 w-9 shrink-0 rounded-full border transition-colors",
+				checked
+					? "border-[#22c55e]/70 bg-[#22c55e]/85"
+					: "border-border bg-muted",
+				disabled && "cursor-not-allowed opacity-60",
 			)}
 		>
 			{discIcon ? (
@@ -169,8 +168,8 @@ export function Toggle({
 				// only the knob's face changes (the invert affordance).
 				<span
 					className={cn(
-						"absolute left-0 top-0.5 flex size-3 items-center justify-center rounded-full transition-transform",
-						checked ? "translate-x-4 text-foreground" : "translate-x-0.5 text-muted-foreground",
+						"absolute left-0 top-0.5 flex size-3.5 items-center justify-center rounded-full transition-transform",
+						checked ? "translate-x-4.5 text-white" : "translate-x-0.5 text-muted-foreground",
 					)}
 				>
 					{discIcon}
@@ -178,10 +177,8 @@ export function Toggle({
 			) : (
 				<span
 					className={cn(
-						"absolute left-0 top-0.5 size-3 rounded-full transition-transform",
-						// 2px inset from each inner edge, both states (owner round: the on
-						// disc used to touch the pill's right edge).
-						checked ? "translate-x-4 bg-foreground" : "translate-x-0.5 bg-muted-foreground",
+						"absolute left-0 top-0.5 size-3.5 rounded-full shadow-xs transition-transform",
+						checked ? "translate-x-4.5 bg-white" : "translate-x-0.5 bg-muted-foreground",
 					)}
 				/>
 			)}

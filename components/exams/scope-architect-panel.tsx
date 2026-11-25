@@ -91,6 +91,18 @@ export function ScopeArchitectPanel({
 	// Editable draft plan (mirrors goal.draftPlan when coach proposes one)
 	const [draft, setDraft] = useState<ScopeCoachDraftPlan | null>(goal.draftPlan ?? null);
 	const [mobilePane, setMobilePane] = useState<"chat" | "draft">("chat");
+	const [lastRemovedNode, setLastRemovedNode] = useState<{
+		node: ScopeCoachDraftPlan["nodes"][number];
+		index: number;
+	} | null>(null);
+	const [closedBookDraft, setClosedBookDraft] = useState<boolean>(() => {
+		const initialAids = goal.draftPlan?.scopeContract.permittedAids ?? [];
+		const fmt = goal.draftPlan?.scopeContract.examFormat ?? "";
+		return (
+			(initialAids.length === 0 && /closed[- ]book/i.test(fmt)) ||
+			(initialAids.length > 0 && initialAids.every((a) => /closed[- ]book/i.test(a)))
+		);
+	});
 	const [newDraftTopicTitle, setNewDraftTopicTitle] = useState("");
 	const [newAidInput, setNewAidInput] = useState("");
 	const [newExcludedInput, setNewExcludedInput] = useState("");
@@ -118,6 +130,13 @@ export function ScopeArchitectPanel({
 	useEffect(() => {
 		const nextDraft = goal.draftPlan ?? null;
 		setDraft(nextDraft);
+		setLastRemovedNode(null);
+		const draftAids = nextDraft?.scopeContract.permittedAids ?? [];
+		const draftFmt = nextDraft?.scopeContract.examFormat ?? "";
+		setClosedBookDraft(
+			(draftAids.length === 0 && /closed[- ]book/i.test(draftFmt)) ||
+				(draftAids.length > 0 && draftAids.every((a) => /closed[- ]book/i.test(a))),
+		);
 		const topicsSrc =
 			goal.scopeContract.includedTopics.length > 0
 				? goal.scopeContract.includedTopics
@@ -129,7 +148,7 @@ export function ScopeArchitectPanel({
 		const aidsSrc =
 			goal.scopeContract.permittedAids.length > 0
 				? goal.scopeContract.permittedAids
-				: (nextDraft?.scopeContract.permittedAids ?? []);
+				: draftAids.filter((a) => !/closed[- ]book/i.test(a));
 		setManualTopics(topicsSrc.join("\n"));
 		setExcludedText(excludedSrc.join("\n"));
 		setAidsChips(aidsSrc);
@@ -307,9 +326,12 @@ export function ScopeArchitectPanel({
 
 	function removeDraftNode(nodeId: string) {
 		if (!draft) return;
+		const idx = draft.nodes.findIndex((n) => n.id === nodeId);
+		const removed = idx >= 0 ? draft.nodes[idx]! : null;
 		const nextNodes = draft.nodes
 			.filter((n) => n.id !== nodeId)
 			.map((n) => ({ ...n, prerequisites: n.prerequisites.filter((p) => p !== nodeId) }));
+		if (removed) setLastRemovedNode({ node: removed, index: idx });
 		setDraft({
 			...draft,
 			nodes: nextNodes,
@@ -318,6 +340,21 @@ export function ScopeArchitectPanel({
 				includedTopics: nextNodes.map((n) => n.title),
 			},
 		});
+	}
+
+	function undoRemoveDraftNode() {
+		if (!draft || !lastRemovedNode) return;
+		const nextNodes = [...draft.nodes];
+		nextNodes.splice(Math.min(lastRemovedNode.index, nextNodes.length), 0, lastRemovedNode.node);
+		setDraft({
+			...draft,
+			nodes: nextNodes,
+			scopeContract: {
+				...draft.scopeContract,
+				includedTopics: nextNodes.map((n) => n.title),
+			},
+		});
+		setLastRemovedNode(null);
 	}
 
 	function toggleDraftOptional(nodeId: string, nextOptional?: boolean) {
@@ -398,7 +435,7 @@ export function ScopeArchitectPanel({
 	}
 
 	function handleQuickReply(reply: string) {
-		if (draft && draft.nodes.length > 0 && /ready to save|save.*plan/i.test(reply)) {
+		if (draft && draft.nodes.length > 0 && /^\s*save study plan\s*$/i.test(reply)) {
 			void saveDraftPlan();
 			return;
 		}
@@ -406,73 +443,71 @@ export function ScopeArchitectPanel({
 	}
 
 	const hasExistingPlan = goal.nodes.length > 0;
+	const attachedNamesSet = useMemo(() => new Set(goal.materials.map((m) => m.filename)), [goal.materials]);
+	const hasProposedPlanChip = useMemo(() => messages.some((m) => Boolean(m.proposedPlan)), [messages]);
+	const displayPermittedAids = useMemo(
+		() => (draft?.scopeContract.permittedAids ?? []).filter((a) => !/closed[- ]book/i.test(a)),
+		[draft],
+	);
 
 	return (
 		<div className="space-y-4 font-sans" data-testid="study-plan-coach">
-			{/* Compact 3-step orientation strip + iPad segmented view toggle when a draft exists */}
+			{/* Single Unified 3-Step Strip — on <lg Steps 2 & 3 double as the active view switcher (zero duplicate nav rows & always synced!) */}
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<ol aria-label="Study plan setup steps" className="flex flex-wrap items-center gap-1.5 text-xs">
-					<li className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-card px-2.5 py-1 text-muted-foreground">
+					<li className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-border/60 bg-card px-2.5 py-1 text-muted-foreground">
 						<CheckCircle2Icon className="size-3.5 text-[#22c55e]" />
 						<span>1. Exam details</span>
 					</li>
 					<li aria-hidden="true" className="text-muted-foreground/50">→</li>
-					<li
-						className={cn(
-							"inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium",
-							!draft
-								? "border-foreground/50 bg-accent text-foreground"
-								: "border-border/60 bg-card text-muted-foreground",
+					<li>
+						{draft ? (
+							<button
+								type="button"
+								onClick={() => setMobilePane("chat")}
+								aria-current={mobilePane === "chat" ? "step" : undefined}
+								className={cn(
+									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors lg:cursor-default",
+									mobilePane === "chat"
+										? "max-lg:border-foreground/60 max-lg:bg-accent max-lg:text-foreground lg:border-border/60 lg:bg-card lg:text-muted-foreground"
+										: "border-border/60 bg-card text-muted-foreground hover:text-foreground",
+								)}
+							>
+								<CheckCircle2Icon className="size-3.5 text-[#22c55e] hidden lg:inline" />
+								<span>2. Shape with Coach</span>
+							</button>
+						) : (
+							<span className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-foreground/50 bg-accent px-2.5 py-1 font-medium text-foreground">
+								<span>2. Shape with Coach</span>
+							</span>
 						)}
-					>
-						{draft ? <CheckCircle2Icon className="size-3.5 text-[#22c55e]" /> : null}
-						<span>2. Shape with Coach</span>
 					</li>
 					<li aria-hidden="true" className="text-muted-foreground/50">→</li>
-					<li
-						className={cn(
-							"inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium",
-							draft
-								? "border-foreground/50 bg-accent text-foreground"
-								: "border-border/60 bg-card text-muted-foreground",
+					<li>
+						{draft ? (
+							<button
+								type="button"
+								onClick={() => setMobilePane("draft")}
+								aria-current={mobilePane === "draft" ? "step" : undefined}
+								className={cn(
+									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors lg:cursor-default",
+									mobilePane === "draft"
+										? "border-foreground/60 bg-accent text-foreground"
+										: "max-lg:border-border/70 max-lg:bg-card max-lg:text-foreground max-lg:hover:bg-accent lg:border-foreground/50 lg:bg-accent lg:text-foreground",
+								)}
+							>
+								<span>
+									3. Review Draft ({draft.nodes.length})
+									<span className="hidden lg:inline"> &amp; Save</span>
+								</span>
+							</button>
+						) : (
+							<span className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-border/60 bg-card px-2.5 py-1 font-medium text-muted-foreground">
+								<span>3. Review &amp; Save Plan</span>
+							</span>
 						)}
-					>
-						<span>3. Review &amp; Save Plan</span>
 					</li>
 				</ol>
-
-				{draft && (
-					<div
-						role="tablist"
-						aria-label="Study plan coach view"
-						className="inline-flex rounded-xl border border-border/70 bg-card p-1 lg:hidden"
-					>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={mobilePane === "chat"}
-							onClick={() => setMobilePane("chat")}
-							className={cn(
-								"min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3.5 py-1 text-xs font-medium transition-colors",
-								mobilePane === "chat" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-							)}
-						>
-							Chat with Coach
-						</button>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={mobilePane === "draft"}
-							onClick={() => setMobilePane("draft")}
-							className={cn(
-								"min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3.5 py-1 text-xs font-medium transition-colors",
-								mobilePane === "draft" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-							)}
-						>
-							Draft Plan ({draft.nodes.length})
-						</button>
-					</div>
-				)}
 			</div>
 			{/* Status / AI Setup Banner */}
 			{statusMessage && (
@@ -609,19 +644,23 @@ export function ScopeArchitectPanel({
 												: "border border-border/50 bg-background/70 text-foreground",
 										)}
 									>
-										{msg.attachments && msg.attachments.length > 0 && isUser && (
-											<div className="flex flex-wrap gap-1.5">
-												{msg.attachments.map((name) => (
-													<span
-														key={name}
-														className="inline-flex items-center gap-1 rounded-md bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground"
-													>
-														<FileTextIcon className="size-3 shrink-0" />
-														<span className="max-w-[14rem] truncate">{name}</span>
-													</span>
-												))}
-											</div>
-										)}
+										{(() => {
+											const uniqueInline = (msg.attachments ?? []).filter((name) => !attachedNamesSet.has(name));
+											if (!isUser || uniqueInline.length === 0) return null;
+											return (
+												<div className="flex flex-wrap gap-1.5">
+													{uniqueInline.map((name) => (
+														<span
+															key={name}
+															className="inline-flex items-center gap-1 rounded-md bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground"
+														>
+															<FileTextIcon className="size-3 shrink-0" />
+															<span className="max-w-[14rem] truncate">{name}</span>
+														</span>
+													))}
+												</div>
+											);
+										})()}
 										<p className="whitespace-pre-wrap">{msg.content.replace(/\*\*/g, "")}</p>
 										{msg.proposedPlan && (
 											<button
@@ -633,7 +672,7 @@ export function ScopeArchitectPanel({
 												<span>
 													Draft ready: {msg.proposedPlan.nodes.length} topics across{" "}
 													{msg.proposedPlan.modules.length} sections
-													<span className="lg:hidden"> — Review &amp; Save →</span>
+													<span className="lg:hidden"> — Review Draft →</span>
 												</span>
 											</button>
 										)}
@@ -646,20 +685,21 @@ export function ScopeArchitectPanel({
 						{latestAssistantReplies.length > 0 && busy === null && (
 							<div className="flex flex-wrap gap-2 pt-1">
 								{latestAssistantReplies.map((reply) => {
-									const isSaveAction = Boolean(draft && draft.nodes.length > 0 && /ready to save|save.*plan/i.test(reply));
+									const isSaveAction = Boolean(draft && draft.nodes.length > 0 && /^\s*save study plan\s*$/i.test(reply));
 									return (
 										<button
 											key={reply}
 											type="button"
 											onClick={() => handleQuickReply(reply)}
 											className={cn(
-												"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-full border px-3.5 py-1.5 text-left text-xs font-medium transition-colors",
+												"inline-flex items-center gap-1.5 min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-full border px-3.5 py-1.5 text-left text-xs font-medium transition-colors",
 												isSaveAction
-													? "border-foreground/50 bg-accent text-foreground hover:bg-accent/80"
+													? "border-foreground/60 bg-accent text-foreground hover:bg-accent/80"
 													: "border-border/80 bg-background/70 text-foreground hover:border-foreground/50 hover:bg-accent",
 											)}
 										>
-											{reply}
+											{isSaveAction && <CheckCircle2Icon className="size-3.5 shrink-0 text-[#22c55e]" />}
+											<span>{reply}</span>
 										</button>
 									);
 								})}
@@ -668,19 +708,20 @@ export function ScopeArchitectPanel({
 						<div ref={chatEndRef} />
 					</div>
 
-					{/* Mobile Jump Pill when draft is ready and student is reading chat */}
-					{draft && (
-						<div className="border-t border-border/50 bg-accent/35 px-4 py-2.5 flex items-center justify-between gap-2 lg:hidden">
-							<span className="text-xs font-medium text-foreground">
-								Draft ready ({draft.nodes.length} topics)
+					{/* Single calm Review Draft bar on <lg only when no inline draft chip exists in messages */}
+					{draft && !hasProposedPlanChip && (
+						<div className="border-t border-border/50 bg-background/60 px-4 py-2.5 flex items-center justify-between gap-2 lg:hidden">
+							<span className="text-xs text-muted-foreground">
+								Your {draft.nodes.length}-topic draft is ready to inspect
 							</span>
 							<Button
 								type="button"
 								size="xs"
+								variant="outline"
 								onClick={() => setMobilePane("draft")}
 								className="min-h-9 gap-1"
 							>
-								<span>Review &amp; Save →</span>
+								<span>Review Draft →</span>
 							</Button>
 						</div>
 					)}
@@ -765,16 +806,39 @@ export function ScopeArchitectPanel({
 								</p>
 							</div>
 
+							{/* Undo Banner after accidental topic removal */}
+							{lastRemovedNode && (
+								<div
+									role="status"
+									className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background/80 px-3 py-2 text-xs"
+								>
+									<span className="text-muted-foreground">
+										Removed <strong className="text-foreground">{lastRemovedNode.node.title}</strong>
+									</span>
+									<button
+										type="button"
+										onClick={undoRemoveDraftNode}
+										className="min-h-8 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent"
+									>
+										Undo
+									</button>
+								</div>
+							)}
+
 							{/* Full Proposed Modules & Removable/Core-Optional-Toggleable Topics (zero max-h clipping!) */}
 							<div className="space-y-3.5">
 								{draft.modules.map((mod) => {
 									const modNodes = draft.nodes.filter((n) => n.moduleId === mod.id);
 									if (modNodes.length === 0) return null;
+									const modMinutes = modNodes.reduce((sum, n) => sum + (n.estimatedMinutes || 25), 0);
 									return (
 										<div key={mod.id} className="space-y-1.5">
-											<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-												{mod.title}
-											</p>
+											<div className="flex items-baseline justify-between gap-2">
+												<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+													{mod.title}
+												</p>
+												<span className="font-mono text-[11px] text-muted-foreground">~{modMinutes} min</span>
+											</div>
 											<ul className="space-y-1.5">
 												{modNodes.map((node) => (
 													<li
@@ -788,7 +852,7 @@ export function ScopeArchitectPanel({
 																{node.sourceRef ? ` · ${node.sourceRef}` : ""}
 															</p>
 														</div>
-														<div className="flex shrink-0 items-center gap-1.5">
+														<div className="flex shrink-0 items-center">
 															<div
 																role="group"
 																aria-label={`Priority for ${node.title}`}
@@ -799,7 +863,7 @@ export function ScopeArchitectPanel({
 																	onClick={() => toggleDraftOptional(node.id, false)}
 																	aria-pressed={!node.optional}
 																	className={cn(
-																		"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+																		"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2.5 py-0.5 text-[11px] font-medium transition-colors",
 																		!node.optional
 																			? "bg-accent text-foreground"
 																			: "text-muted-foreground hover:text-foreground",
@@ -812,7 +876,7 @@ export function ScopeArchitectPanel({
 																	onClick={() => toggleDraftOptional(node.id, true)}
 																	aria-pressed={Boolean(node.optional)}
 																	className={cn(
-																		"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+																		"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2.5 py-0.5 text-[11px] font-medium transition-colors",
 																		node.optional
 																			? "bg-accent text-foreground"
 																			: "text-muted-foreground hover:text-foreground",
@@ -821,14 +885,17 @@ export function ScopeArchitectPanel({
 																	Optional
 																</button>
 															</div>
-															<button
-																type="button"
-																aria-label={`Remove ${node.title}`}
-																onClick={() => removeDraftNode(node.id)}
-																className="flex size-9 lg:size-8 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-destructive"
-															>
-																<XIcon className="size-3.5" />
-															</button>
+															<div className="ml-2.5 pl-2 border-l border-border/50">
+																<button
+																	type="button"
+																	aria-label={`Remove ${node.title}`}
+																	title={`Remove ${node.title}`}
+																	onClick={() => removeDraftNode(node.id)}
+																	className="flex size-10 lg:size-8 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-destructive"
+																>
+																	<XIcon className="size-3.5" />
+																</button>
+															</div>
 														</div>
 													</li>
 												))}
@@ -923,56 +990,87 @@ export function ScopeArchitectPanel({
 								</div>
 
 								<div className="space-y-1.5">
-									<p className="font-medium text-muted-foreground">Allowed exam aids</p>
-									<div className="flex flex-wrap gap-1.5">
-										{draft.scopeContract.permittedAids.map((aid) => (
-											<span
-												key={aid}
-												className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2.5 py-1 text-foreground"
-											>
-												<span>{aid}</span>
-												<button
-													type="button"
-													aria-label={`Remove aid ${aid}`}
-													onClick={() =>
+									<div className="flex items-center justify-between gap-2">
+										<p className="font-medium text-muted-foreground">Exam aids</p>
+										<label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+											<input
+												type="checkbox"
+												checked={closedBookDraft}
+												onChange={(e) => {
+													const next = e.target.checked;
+													setClosedBookDraft(next);
+													if (next) {
 														setDraft({
 															...draft,
 															scopeContract: {
 																...draft.scopeContract,
-																permittedAids: draft.scopeContract.permittedAids.filter((a) => a !== aid),
+																permittedAids: [],
 															},
-														})
+														});
 													}
-													className="ml-0.5 flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+												}}
+												className="size-3.5 accent-foreground"
+											/>
+											<span>Closed book</span>
+										</label>
+									</div>
+									{closedBookDraft ? (
+										<p className="rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 text-xs text-muted-foreground">
+											Closed book — no notes, sheets, or calculators allowed.
+										</p>
+									) : (
+										<>
+											<div className="flex flex-wrap gap-1.5">
+												{displayPermittedAids.map((aid) => (
+													<span
+														key={aid}
+														className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2.5 py-1 text-foreground"
+													>
+														<span>{aid}</span>
+														<button
+															type="button"
+															aria-label={`Remove aid ${aid}`}
+															onClick={() =>
+																setDraft({
+																	...draft,
+																	scopeContract: {
+																		...draft.scopeContract,
+																		permittedAids: draft.scopeContract.permittedAids.filter((a) => a !== aid),
+																	},
+																})
+															}
+															className="ml-0.5 flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+														>
+															<XIcon className="size-3" />
+														</button>
+													</span>
+												))}
+											</div>
+											<div className="flex gap-1.5">
+												<input
+													type="text"
+													value={newAidInput}
+													onChange={(e) => setNewAidInput(e.target.value)}
+													onKeyDown={(e) => {
+														if (e.key === "Enter") {
+															e.preventDefault();
+															addDraftAid();
+														}
+													}}
+													placeholder="e.g. Formula sheet"
+													className="min-h-10 lg:min-h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+												/>
+												<button
+													type="button"
+													onClick={addDraftAid}
+													aria-label="Add allowed aid"
+													className="flex size-10 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
 												>
-													<XIcon className="size-3" />
+													<PlusIcon className="size-3.5" />
 												</button>
-											</span>
-										))}
-									</div>
-									<div className="flex gap-1.5">
-										<input
-											type="text"
-											value={newAidInput}
-											onChange={(e) => setNewAidInput(e.target.value)}
-											onKeyDown={(e) => {
-												if (e.key === "Enter") {
-													e.preventDefault();
-													addDraftAid();
-												}
-											}}
-											placeholder="e.g. Formula sheet"
-											className="min-h-10 lg:min-h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
-										/>
-										<button
-											type="button"
-											onClick={addDraftAid}
-											aria-label="Add allowed aid"
-											className="flex size-10 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
-										>
-											<PlusIcon className="size-3.5" />
-										</button>
-									</div>
+											</div>
+										</>
+									)}
 								</div>
 							</div>
 						</div>

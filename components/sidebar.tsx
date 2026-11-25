@@ -169,7 +169,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const [isDrawer, setIsDrawer] = useState(false);
 	const [isElectron, setIsElectron] = useState(false);
 	const [focusMode, setFocusMode] = useState(false);
-	const [mounted, setMounted] = useState(false);
+	const [motionEnabled, setMotionEnabled] = useState(false);
 
 	useEffect(() => {
 		const hasElectronBridge = IS_ELECTRON && typeof window.lh?.expandWindow === "function";
@@ -202,12 +202,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			setIsDrawer(drawer);
 			if (drawer) setDrawerOpen(false);
 		}
-		const frame = typeof requestAnimationFrame === "function"
-			? requestAnimationFrame(() => setMounted(true))
-			: 0;
-		if (!frame) setMounted(true);
 		return () => {
-			if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
 			off?.();
 		};
 	}, []);
@@ -256,6 +251,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 
 	const toggle = useCallback(() => {
 		if (focusMode) return;
+		setMotionEnabled(true);
 		if (isElectron && typeof window.lh?.expandWindow === "function") {
 			if (narrow && !desktopOpen) {
 				localStorage.setItem(STORAGE_KEY, "0");
@@ -299,8 +295,8 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 
 	return (
 		<SidebarContext.Provider value={sidebarContextValue}>
-			{/* transitions gated on mount: no slide-in flash on page load */}
-			<div className={cn("flex h-dvh w-full overflow-hidden overscroll-none", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform]")}>{children}</div>
+			{/* Transitions only enable after an explicit user toggle — guarantees zero slide-in clipping on initial load or resize */}
+			<div className={cn("flex h-dvh w-full overflow-hidden overscroll-none", motionEnabled && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform]")}>{children}</div>
 		</SidebarContext.Provider>
 	);
 }
@@ -853,6 +849,16 @@ function SessionsSidebar() {
 	const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string; copy: DeleteDialogCopy; scope: FolderDeletionScope } | null>(null);
 	const folderAnchorRef = useRef<HTMLElement | null>(null);
 
+	// Keep active session visible in drawer/sidebar when opened on a chat route
+	useEffect(() => {
+		if (!open || !pathname?.startsWith("/chat/")) return;
+		const activeId = pathname.slice("/chat/".length);
+		if (!activeId || activeId === "new") return;
+		requestAnimationFrame(() => {
+			listRef.current?.querySelector(`[data-session-id="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" });
+		});
+	}, [open, pathname, chats]);
+
 	// Overlay drawer accessibility & scroll lock: lock background scroll,
 	// focus the close button without scrolling, and allow Escape to dismiss.
 	useEffect(() => {
@@ -1024,7 +1030,7 @@ function SessionsSidebar() {
 			)}
 			aria-hidden={!open}
 		>
-			<div className={cn("flex h-full flex-col bg-background pt-[var(--lh-safe-top)] pb-[var(--lh-safe-bottom)] pl-[var(--lh-safe-left)]", open && "border-r border-border/70", isDrawer ? "w-full" : "w-72")}>
+			<div className={cn("flex h-full w-full min-w-0 flex-col bg-background pt-[var(--lh-safe-top)] pb-[var(--lh-safe-bottom)] pl-[var(--lh-safe-left)]", open && "border-r border-border/70")}>
 				{/* LH wordmark — the owner's header; close toggle sits at the edge. */}
 				<div className="lh-drag lh-lights-gutter flex items-center justify-between px-3 py-2">
 					<Hint label="Home" action="jump-graph" side="right">
@@ -1089,6 +1095,7 @@ function SessionsSidebar() {
 							href: "/memory",
 							testid: "nav-learning-profile",
 							label: "Learning Profile",
+							subtitle: "Progress & reviews",
 							tooltip: "Track mastered topics, reviews due, and weak spots",
 							icon: BookOpenCheckIcon,
 							active: pathname === "/memory",
@@ -1105,6 +1112,7 @@ function SessionsSidebar() {
 							href: "/graph",
 							testid: "nav-knowledge-graph",
 							label: "Knowledge Graph",
+							subtitle: "Connected study notes",
 							tooltip: "Visual concept map built from your notes and lessons",
 							icon: Share2Icon,
 							active: pathname === "/graph",
@@ -1124,7 +1132,14 @@ function SessionsSidebar() {
 							)}
 						>
 							<item.icon className="size-4 shrink-0" />
-							<span className="min-w-0 truncate">{item.label}</span>
+							<span className="min-w-0 flex-1">
+								<span className="block truncate leading-tight">{item.label}</span>
+								{"subtitle" in item && item.subtitle && (
+									<span className="block truncate text-[11px] font-normal text-muted-foreground/80 leading-tight mt-0.5">
+										{item.subtitle}
+									</span>
+								)}
+							</span>
 						</Link>
 					))}
 				</nav>

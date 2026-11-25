@@ -25,7 +25,6 @@ import {
 	GraduationCapIcon,
 	LayersIcon,
 	PlayIcon,
-	PlusIcon,
 	RotateCcwIcon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
@@ -133,23 +132,6 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Dashboard</h1>
-				<div className="flex-1" aria-hidden="true" />
-				{!snapshot.isColdStart && (
-					<div className="flex items-center gap-1.5 lg:hidden">
-						<Button asChild size="sm" variant="outline" className="min-h-11 gap-1.5">
-							<Link href="/chat/new">
-								<PlusIcon className="size-3.5" />
-								<span>New Lesson</span>
-							</Link>
-						</Button>
-						<Button asChild size="sm" variant="ghost" className="min-h-11 gap-1.5 text-muted-foreground">
-							<Link href="/chat/new?mode=practice">
-								<DumbbellIcon className="size-3.5" />
-								<span className="max-sm:hidden">Practice</span>
-							</Link>
-						</Button>
-					</div>
-				)}
 			</TopBar>
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
@@ -281,7 +263,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										)}
 									</div>
 								) : (
-									<div className="space-y-3">
+									<div className="space-y-2.5">
 										{/* #1 Highlighted Hero Recommendation — the single high-contrast primary CTA */}
 										<div className="flex flex-col justify-between gap-4 rounded-xl border border-foreground/20 bg-background/75 p-4 sm:flex-row sm:items-center sm:p-5">
 											<div className="min-w-0 flex-1 space-y-1.5">
@@ -413,11 +395,12 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												No active exams or study plans yet.
 											</p>
 											<Button asChild size="sm" variant="outline">
-												<Link href="/exams">Plan an Exam or Goal</Link>
+												<Link href="/exams">Plan for an Exam</Link>
 											</Button>
 										</div>
 									) : (
 										<div className="space-y-3">
+											<StatusSegmentLegend className="pb-0.5" />
 											{topGoals.map(({ goal, readiness }) => {
 												const coreTotal = readiness.dimensions.independentMastery.total;
 												const totalTopics = goal.nodes.length;
@@ -437,9 +420,9 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																<p className="mt-0.5 text-xs text-muted-foreground">
 																	{goal.subject}
 																	{totalTopics > 0
-																		? ` · ${confident} of ${coreTotal} core confident`
+																		? ` · ${confident} of ${coreTotal} main topics mastered`
 																		: " · Study plan not set up yet"}
-																	{dueTotal > 0 ? ` · ${dueTotal} due` : ""}
+																	{dueTotal > 0 ? ` · ${dueTotal} ready to review` : ""}
 																</p>
 															</div>
 															<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
@@ -450,7 +433,6 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													</Link>
 												);
 											})}
-											<StatusSegmentLegend className="pt-0.5" />
 										</div>
 									)}
 								</section>
@@ -518,6 +500,12 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											</span>
 										</div>
 										<div className="flex flex-wrap gap-2 text-xs">
+											{(snapshot.memorySummary.dueBlindRetests + snapshot.memorySummary.dueRefreshChecks) > 0 && (
+												<span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground">
+													<ClockIcon className="size-3 text-foreground/80" />
+													{snapshot.memorySummary.dueBlindRetests + snapshot.memorySummary.dueRefreshChecks} Ready to Review
+												</span>
+											)}
 											<span
 												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
 												style={{
@@ -541,6 +529,18 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												/>
 												{snapshot.memorySummary.provisional} Getting There
 											</span>
+											{(snapshot.memorySummary.withHints ?? 0) > 0 && (
+												<span
+													className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
+													style={{
+														backgroundColor: MASTERY_VISUALS.with_hints.softBg,
+														borderColor: MASTERY_VISUALS.with_hints.softBorder,
+													}}
+												>
+													<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.with_hints.color }} />
+													{snapshot.memorySummary.withHints} With Hints
+												</span>
+											)}
 											<span
 												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
 												style={{

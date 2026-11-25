@@ -17,6 +17,7 @@ export interface ActivityDayBucket {
 	examSimMinutes: number;
 	bySubjectMinutes: Record<string, number>;
 	sessionIds: string[];
+	examSimIds?: string[];
 }
 
 export interface ActivityMasteryPoint {
@@ -144,6 +145,7 @@ export interface DashboardSnapshot {
 		totalCompetencies: number;
 		consolidated: number;
 		provisional: number;
+		withHints?: number;
 		activeWatchpoints: number;
 		dueBlindRetests: number;
 		dueRefreshChecks: number;
