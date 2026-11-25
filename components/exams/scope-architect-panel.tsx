@@ -92,41 +92,14 @@ export function ScopeArchitectPanel({
 	const [needsAiSetup, setNeedsAiSetup] = useState(false);
 	const [warnings, setWarnings] = useState<string[]>([]);
 
-	// Editable draft plan (persisted in sessionStorage while dirty so tab changes never discard edits)
-	const [draft, setDraftState] = useState<ScopeCoachDraftPlan | null>(() => {
-		if (typeof window !== "undefined") {
-			try {
-				const cached = window.sessionStorage.getItem(draftStorageKey);
-				if (cached) {
-					const parsed = JSON.parse(cached) as { draft?: ScopeCoachDraftPlan };
-					if (parsed?.draft && Array.isArray(parsed.draft.nodes)) return parsed.draft;
-				}
-			} catch {
-				// ignore malformed sessionStorage
-			}
-		}
-		return goal.draftPlan ?? null;
-	});
-	const [draftDirty, setDraftDirty] = useState<boolean>(() => {
-		if (typeof window !== "undefined") {
-			try {
-				return Boolean(window.sessionStorage.getItem(draftStorageKey));
-			} catch {
-				return false;
-			}
-		}
-		return false;
-	});
+	// Editable draft plan (persisted in sessionStorage while dirty so tab changes never discard edits).
+	// Initialize deterministically from props so SSR and client hydration always match; restore sessionStorage & ?view=draft in effects.
+	const [draft, setDraftState] = useState<ScopeCoachDraftPlan | null>(goal.draftPlan ?? null);
+	const [draftDirty, setDraftDirty] = useState<boolean>(false);
+	const draftDirtyRef = useRef<boolean>(false);
+	const lastServerDraftJsonRef = useRef<string>(JSON.stringify(goal.draftPlan ?? null));
 	const [incomingCoachDraft, setIncomingCoachDraft] = useState<ScopeCoachDraftPlan | null>(null);
-	const [mobilePane, setMobilePane] = useState<"chat" | "draft">(() => {
-		if (typeof window !== "undefined") {
-			const params = new URLSearchParams(window.location.search);
-			if (params.get("view") === "draft" && (goal.draftPlan || window.sessionStorage.getItem(draftStorageKey))) {
-				return "draft";
-			}
-		}
-		return "chat";
-	});
+	const [mobilePane, setMobilePane] = useState<"chat" | "draft">("chat");
 	const [lastRemovedNode, setLastRemovedNode] = useState<{
 		title: string;
 		previousNodes: ScopeCoachDraftPlan["nodes"];
@@ -149,9 +122,11 @@ export function ScopeArchitectPanel({
 	const updateDraft = useCallback(
 		(next: ScopeCoachDraftPlan | null, markDirty = true) => {
 			setDraftState(next);
+			const nextDirty = Boolean(next && markDirty);
+			draftDirtyRef.current = nextDirty;
 			if (typeof window !== "undefined") {
 				try {
-					if (next && markDirty) {
+					if (nextDirty && next) {
 						window.sessionStorage.setItem(draftStorageKey, JSON.stringify({ draft: next }));
 					} else if (!markDirty) {
 						window.sessionStorage.removeItem(draftStorageKey);
@@ -160,20 +135,36 @@ export function ScopeArchitectPanel({
 					// ignore storage quota
 				}
 			}
-			setDraftDirty(Boolean(next && markDirty));
+			setDraftDirty(nextDirty);
 		},
 		[draftStorageKey],
 	);
 
-	// Focus the Draft heading when arriving via ?view=draft (e.g. "Review Draft Plan" on iPad)
+	// Restore any unsaved sessionStorage draft and honor ?view=draft after hydration (zero SSR hydration mismatch)
 	useEffect(() => {
 		if (typeof window === "undefined") return;
+		let effectiveDraft: ScopeCoachDraftPlan | null = goal.draftPlan ?? null;
+		try {
+			const cached = window.sessionStorage.getItem(draftStorageKey);
+			if (cached) {
+				const parsed = JSON.parse(cached) as { draft?: ScopeCoachDraftPlan };
+				if (parsed?.draft && Array.isArray(parsed.draft.nodes)) {
+					effectiveDraft = parsed.draft;
+					draftDirtyRef.current = true;
+					setDraftState(parsed.draft);
+					setDraftDirty(true);
+					setClosedBookDraft(deriveClosedBook(parsed.draft));
+				}
+			}
+		} catch {
+			// ignore malformed sessionStorage
+		}
 		const params = new URLSearchParams(window.location.search);
-		if (params.get("view") === "draft" && draft) {
+		if (params.get("view") === "draft" && effectiveDraft) {
 			setMobilePane("draft");
 			requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: true }));
 		}
-	}, [goal.id]);
+	}, [goal.id, draftStorageKey]);
 
 	// Single collapsible manual editor (works offline / without AI key)
 	const [manualOpen, setManualOpen] = useState(false);
@@ -197,12 +188,15 @@ export function ScopeArchitectPanel({
 
 	useEffect(() => {
 		const nextDraft = goal.draftPlan ?? null;
-		// Preserve unsaved manual edits when goal refreshes; offer opt-in replacement if coach proposes a newer draft
-		if (!draftDirty) {
+		const nextServerJson = JSON.stringify(nextDraft);
+		const serverDraftChanged = nextServerJson !== lastServerDraftJsonRef.current;
+		lastServerDraftJsonRef.current = nextServerJson;
+		// Preserve unsaved manual edits when goal refreshes; offer opt-in replacement only when coach proposes a newer draft
+		if (!draftDirtyRef.current) {
 			setDraftState(nextDraft);
 			setLastRemovedNode(null);
 			setClosedBookDraft(deriveClosedBook(nextDraft));
-		} else if (nextDraft && JSON.stringify(nextDraft) !== JSON.stringify(draft)) {
+		} else if (serverDraftChanged && nextDraft) {
 			setIncomingCoachDraft(nextDraft);
 		}
 		const draftAids = nextDraft?.scopeContract.permittedAids ?? [];
