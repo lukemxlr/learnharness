@@ -32,6 +32,14 @@ function intensityLevel(minutes: number): 0 | 1 | 2 | 3 | 4 {
 	return 4;
 }
 
+function weeklyIntensityLevel(minutes: number): 0 | 1 | 2 | 3 | 4 {
+	if (minutes <= 0) return 0;
+	if (minutes < 45) return 1;
+	if (minutes < 120) return 2;
+	if (minutes < 240) return 3;
+	return 4;
+}
+
 function cellBackground(level: 0 | 1 | 2 | 3 | 4): string {
 	switch (level) {
 		case 0:
@@ -325,7 +333,7 @@ export function ActivityHeatmapGrid({
 												<span>{shortLabel}</span>
 											</span>
 											<span className="font-mono text-[11px] text-muted-foreground">
-												{bucket.focusedMinutes > 0 ? `${bucket.focusedMinutes}m` : "0m"}
+												{bucket.focusedMinutes > 0 ? formatCompactMinutes(bucket.focusedMinutes) : "0m"}
 											</span>
 										</button>
 									);
@@ -339,7 +347,7 @@ export function ActivityHeatmapGrid({
 						className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
 					>
 						{weekSummaries.map((wk) => {
-							const lvl = intensityLevel(Math.round(wk.totalMinutes / 3));
+							const lvl = weeklyIntensityLevel(wk.totalMinutes);
 							const isCurrentWeek = activeWeek?.idx === wk.idx;
 							return (
 								<button
@@ -370,7 +378,7 @@ export function ActivityHeatmapGrid({
 										<span>{wk.startLabel}</span>
 									</span>
 									<span className="font-mono text-[11px] text-muted-foreground">
-										{wk.totalMinutes > 0 ? `${wk.totalMinutes}m` : "0m"}
+										{wk.totalMinutes > 0 ? formatCompactMinutes(wk.totalMinutes) : "0m"}
 									</span>
 								</button>
 							);
@@ -525,7 +533,7 @@ export function ActivityHeatmapGrid({
 							className="size-3 rounded-[3px] border border-border/30"
 						/>
 					))}
-					<span>90m+</span>
+					<span>{showWeeklyView ? "4h+/wk" : "90m+/day"}</span>
 				</div>
 			</div>
 		</div>

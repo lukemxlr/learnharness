@@ -668,7 +668,7 @@ export function SessionMemoryPanel({
 										? "Updating…"
 										: panel?.memoryDisabled
 											? "Off — tutor starts fresh without reading earlier mistakes."
-											: "On — tutor adapts to your history (paused mid-problem)."}
+											: "On — tutor adapts using your saved study history."}
 								</span>
 							</div>
 							<Toggle
@@ -752,7 +752,6 @@ export function SessionMemoryPanel({
 													<p className="font-semibold text-foreground break-words">{item.topic}</p>
 													<p className="text-muted-foreground">
 														{item.excluded ? "Excluded" : (item.summaryLabel || item.helpLabel)}
-														{hideVerdict ? " · Notes paused" : ""}
 													</p>
 												</div>
 												{!hideVerdict && item.verdict && (
@@ -810,24 +809,24 @@ export function SessionMemoryPanel({
 
 					{/* 4. Collapsible Other Subject Topics (keeps panel lean!) */}
 					{otherTopics.length > 0 && (
-						<details className="group rounded-xl border border-border/50 bg-card/45 px-3 py-2.5">
-							<summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+						<details className="group rounded-xl border border-border/50 bg-card/45 px-3 py-1.5">
+							<summary className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
 								<span>
 									Other {panel?.subject ? `${panel.subject} ` : ""}topics ({otherTopics.length})
 								</span>
 								<ChevronDownIcon className="size-3.5 shrink-0 transition-transform group-open:rotate-180" />
 							</summary>
-							<ul className="mt-2.5 space-y-2">{otherTopics.map(renderTopicRow)}</ul>
+							<ul className="mt-2 pb-1.5 space-y-2">{otherTopics.map(renderTopicRow)}</ul>
 						</details>
 					)}
 
 					{/* 5. Collapsible Tutor Memory Explanation */}
-					<details className="group rounded-xl border border-border/50 bg-card/45 px-3 py-2.5">
-						<summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+					<details className="group rounded-xl border border-border/50 bg-card/45 px-3 py-1.5">
+						<summary className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
 							<span>What your tutor remembers</span>
 							<ChevronDownIcon className="size-3.5 shrink-0 transition-transform group-open:rotate-180" />
 						</summary>
-						<ul className="mt-2 space-y-1 text-xs text-muted-foreground leading-relaxed">
+						<ul className="mt-1.5 pb-1.5 space-y-1 text-xs text-muted-foreground leading-relaxed">
 							{(panel?.activeTutorContextSummary ?? ["No prior notes attached to this session yet."]).map((line, idx) => (
 								<li key={idx}>• {line}</li>
 							))}

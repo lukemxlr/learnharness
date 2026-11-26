@@ -151,6 +151,9 @@ export function ExamResultsView({
 					} else if (recorded === "replaced") {
 						statusTone = "included";
 						statusNote = "Replaced by clearer upload";
+					} else if (recorded === "confirmed_blank") {
+						statusTone = "neutral";
+						statusNote = "Confirmed intentionally blank";
 					} else if (recorded === "raster_failed") {
 						statusTone = "warning";
 						statusNote = "Not read by grader (render failed)";
@@ -313,6 +316,7 @@ export function ExamResultsView({
 		const broken: number[] = [];
 		for (const page of gn.pages) {
 			if (!page.taskIds.includes(taskId)) continue;
+			if (page.userConfirmedBlank === true) continue;
 			const st = gradedTaskPageStates?.[taskId]?.[page.page] ?? gradedPageStates?.[page.page];
 			if (st === "missing_file" || st === "raster_failed" || st === "excluded_limit" || st === "excluded_blank") {
 				broken.push(page.page);
@@ -321,11 +325,58 @@ export function ExamResultsView({
 		return broken;
 	}
 
+	function brokenPageStatus(taskId: string, pageNo: number): string {
+		const st = gradedTaskPageStates?.[taskId]?.[pageNo] ?? gradedPageStates?.[pageNo];
+		if (st === "missing_file") return "file missing";
+		if (st === "raster_failed") return "render failed";
+		if (st === "excluded_limit") return "over 24-page cap";
+		if (st === "excluded_blank") return "excluded as blank / unreadable";
+		return "needs check";
+	}
+
 	function getSelectedReplacePage(taskId: string): number | undefined {
 		const broken = findBrokenGoodNotesPages(taskId);
 		if (broken.length === 0) return undefined;
 		const chosen = selectedReplacePageByTask[taskId];
 		return chosen !== undefined && broken.includes(chosen) ? chosen : broken[0];
+	}
+
+	async function confirmBlankGoodNotesPage(taskId: string, pageNo: number) {
+		setBusy(`clarify:${taskId}`);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/submit`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					action: "clarify",
+					taskId,
+					confirmBlankGoodNotesPage: pageNo,
+					note: `Confirmed GoodNotes Page ${pageNo} was intentionally left blank.`,
+				}),
+			});
+			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
+			if (!res.ok || !data.simulation) {
+				setBanner(data.error ?? `Could not confirm Page ${pageNo} as blank. Please try again.`);
+				setBannerRetry(() => () => void confirmBlankGoodNotesPage(taskId, pageNo));
+				return;
+			}
+			onUpdated(data.simulation);
+			const nextStillFlagged = data.simulation.grading?.taskResults.find((r) => r.taskId === taskId)?.needsReview;
+			setBanner(
+				nextStillFlagged
+					? `Page ${pageNo} marked intentionally blank — another page on this task still needs review.`
+					: committed
+						? `Page ${pageNo} marked intentionally blank and synced to your Learning Profile.`
+						: `Page ${pageNo} marked intentionally blank and task re-checked.`,
+			);
+		} catch {
+			setBanner(`Network error confirming Page ${pageNo} as blank. Please try again.`);
+			setBannerRetry(() => () => void confirmBlankGoodNotesPage(taskId, pageNo));
+		} finally {
+			setBusy(null);
+		}
 	}
 
 	async function submitClarify(taskId: string) {
@@ -837,6 +888,43 @@ export function ExamResultsView({
 												{result.uncertaintyReason ??
 													"Part of your answer or handwriting was unclear — clarify below so the AI can re-check it."}
 											</p>
+											{(() => {
+												const remainingBroken = findBrokenGoodNotesPages(task.id);
+												if (remainingBroken.length === 0) return null;
+												return (
+													<div className="flex flex-wrap items-center gap-1.5 pt-1">
+														<span className="text-muted-foreground">Remaining page{remainingBroken.length === 1 ? "" : "s"} to resolve:</span>
+														{remainingBroken.map((pg) => {
+															const st = gradedTaskPageStates?.[task.id]?.[pg] ?? gradedPageStates?.[pg];
+															return (
+																<span key={`unresolved-pg-${pg}`} className="inline-flex flex-wrap items-center gap-1.5">
+																	<button
+																		type="button"
+																		onClick={() => {
+																			setSelectedReplacePageByTask((prev) => ({ ...prev, [task.id]: pg }));
+																			setClarifyTaskId(task.id);
+																			setOverrideTaskId(null);
+																		}}
+																		className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																	>
+																		Fix Page {pg} ({brokenPageStatus(task.id, pg)})
+																	</button>
+																	{st === "excluded_blank" && (
+																		<button
+																			type="button"
+																			disabled={busy !== null}
+																			onClick={() => void confirmBlankGoodNotesPage(task.id, pg)}
+																			className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+																		>
+																			Confirm Page {pg} is blank
+																		</button>
+																	)}
+																</span>
+															);
+														})}
+													</div>
+												);
+											})()}
 										</div>
 									)}
 
@@ -1042,19 +1130,31 @@ export function ExamResultsView({
 																	: "Attach a clearer photo or PDF"}
 														</span>
 													</button>
-													{taskClarifyDraft.upload && (
-														<span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground">
-															<span className="max-w-44 truncate">{taskClarifyDraft.upload.name}</span>
-															<button
-																type="button"
-																aria-label={`Remove ${taskClarifyDraft.upload.name}`}
-																onClick={() => updateClarifyDraft(task.id, { upload: null })}
-																className="inline-flex size-6 [@media(pointer:coarse)]:size-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-															>
-																<XIcon className="size-3" />
-															</button>
-														</span>
-													)}
+														{brokenPage !== undefined &&
+															(gradedTaskPageStates?.[task.id]?.[brokenPage] ?? gradedPageStates?.[brokenPage]) ===
+																"excluded_blank" && (
+																<button
+																	type="button"
+																	disabled={busy !== null}
+																	onClick={() => void confirmBlankGoodNotesPage(task.id, brokenPage)}
+																	className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+																>
+																	Confirm Page {brokenPage} is blank
+																</button>
+															)}
+														{taskClarifyDraft.upload && (
+															<span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground">
+																<span className="max-w-44 truncate">{taskClarifyDraft.upload.name}</span>
+																<button
+																	type="button"
+																	aria-label={`Remove ${taskClarifyDraft.upload.name}`}
+																	onClick={() => updateClarifyDraft(task.id, { upload: null })}
+																	className="inline-flex size-6 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+																>
+																	<XIcon className="size-3" />
+																</button>
+															</span>
+														)}
 												</div>
 												<div className="flex gap-2">
 													<Button

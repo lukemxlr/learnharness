@@ -58,9 +58,9 @@ function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<strin
 	};
 }
 
-/** Minimal valid 1-page PDF buffer containing text "Task 1" so pdfjs inspects it cleanly. */
+/** Minimal valid 1-page PDF buffer containing text "Task 1" (>=40 chars so pdfjs classifies it as non-empty text). */
 function makeMinimalPdfBytes(): Buffer {
-	const content = "BT /F1 12 Tf 72 720 Td (Task 1 Handwritten Answer) Tj ET";
+	const content = "BT /F1 12 Tf 72 720 Td (Task 1 Handwritten Answer: Set u = x and dv = e^x dx, giving x e^x - e^x + C) Tj ET";
 	const objs = [
 		"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
 		"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
@@ -721,5 +721,109 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 			"ID-less reconstructable legacy pendingMemorySyncs entry must drain cleanly on first commit",
 		);
 		assert.equal(afterIdlessCommit!.sim.grading!.memorySyncPending, undefined);
+
+		// 7. Wave 13: Task with Page 1 missing_file + Page 2 unreadable (excluded_blank):
+		//    replacing ONLY Page 1 MUST keep Page 2 excluded_blank, keep needsReview: true,
+		//    and keep the task OUT of Learning Profile until Page 2 is replaced OR explicitly confirmed blank!
+		const simBlank = await createMockExamSimulation({
+			title: "Wave 13 Excluded Blank Completeness Check",
+			subject: "Physics",
+			durationMinutes: 30,
+			templateOnly: true,
+			topics: ["Kinematics", "Momentum"],
+		});
+		const rawBlank = getRawExamSimulation(simBlank.id)!;
+		const bt1 = rawBlank.tasks[0]!;
+		const bt2 = rawBlank.tasks[1]!;
+		stores.examSimStore.saveSimulation({
+			...rawBlank,
+			goodNotesUpload: {
+				attachmentId: "missing-mixed-pdf",
+				filename: "mixed.pdf",
+				uploadedAt: new Date().toISOString(),
+				pageCount: 2,
+				pages: [
+					{ page: 1, taskIds: [bt1.id], classification: "annotated_handwriting" },
+					{ page: 2, taskIds: [bt1.id], classification: "unreadable" },
+				],
+				warnings: [],
+			},
+		});
+		const blankInitialGrader = scriptedToolEngine([
+			{
+				name: "submit_exam_grading",
+				arguments: {
+					overallFeedback: "Initial mixed check.",
+					taskResults: [
+						{
+							taskId: bt1.id,
+							awardedPoints: 3,
+							errorSplit: { conceptual: 0, execution: 3, careless: 0, omitted: 0 },
+							needsReview: false,
+							criteria: (bt1.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: c.maxPoints / 2,
+								status: "partial",
+								feedback: "Partial.",
+							})),
+							summaryFeedback: "Partial.",
+						},
+						{
+							taskId: bt2.id,
+							awardedPoints: bt2.maxPoints,
+							errorSplit: { conceptual: 0, execution: 0, careless: 0, omitted: 0 },
+							needsReview: false,
+							criteria: (bt2.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: c.maxPoints,
+								status: "full",
+								feedback: "Solved.",
+							})),
+							summaryFeedback: "Solved.",
+						},
+					],
+				},
+			},
+		]);
+		const blankGraded = await submitAndGradeExamSimulation(simBlank.id, { engine: blankInitialGrader });
+		assert.equal(blankGraded!.grading!.taskResults.find((r) => r.taskId === bt1.id)?.needsReview, true);
+		await commitExamSimulationToMemory(simBlank.id);
+		assert.equal(
+			stores.learnerStore.readEvidence().find((e) => e.dedupeKey === `exam-sim:${simBlank.id}:${bt1.id}`),
+			undefined,
+			"Flagged bt1 must not commit initially",
+		);
+
+		// Replace ONLY Page 1 -> Page 2 is STILL excluded_blank -> needsReview MUST stay true & bt1 MUST stay out of Learning Profile!
+		const afterReplaceP1Only = await clarifyExamSimulationTask(simBlank.id, bt1.id, "Replaced Page 1", {
+			engine: makeFullRegrader(bt1, false, bt1.maxPoints),
+			attachmentId: imgPage1.id,
+			replaceGoodNotesPage: 1,
+		});
+		assert.equal(afterReplaceP1Only!.grading!.gradedTaskPageStates?.[bt1.id]?.[1], "replaced");
+		assert.equal(afterReplaceP1Only!.grading!.gradedTaskPageStates?.[bt1.id]?.[2], "excluded_blank");
+		assert.equal(
+			afterReplaceP1Only!.grading!.taskResults.find((r) => r.taskId === bt1.id)?.needsReview,
+			true,
+			"Replacing missing Page 1 while Page 2 is still excluded_blank MUST keep needsReview: true",
+		);
+		assert.equal(
+			stores.learnerStore.readEvidence().find((e) => e.dedupeKey === `exam-sim:${simBlank.id}:${bt1.id}`),
+			undefined,
+			"bt1 with unresolved excluded_blank Page 2 MUST NOT enter Learning Profile",
+		);
+
+		// Explicitly confirming Page 2 as intentionally blank resolves bt1 cleanly and syncs it to Learning Profile!
+		const afterConfirmBlankP2 = await clarifyExamSimulationTask(simBlank.id, bt1.id, "Page 2 intentionally blank", {
+			engine: makeFullRegrader(bt1, false, bt1.maxPoints),
+			confirmBlankGoodNotesPage: 2,
+		});
+		assert.equal(afterConfirmBlankP2!.grading!.gradedTaskPageStates?.[bt1.id]?.[1], "replaced");
+		assert.equal(afterConfirmBlankP2!.grading!.gradedTaskPageStates?.[bt1.id]?.[2], "confirmed_blank");
+		assert.equal(afterConfirmBlankP2!.grading!.taskResults.find((r) => r.taskId === bt1.id)?.needsReview, false);
+		assert.ok(
+			stores.learnerStore.readEvidence().find((e) => e.dedupeKey === `exam-sim:${simBlank.id}:${bt1.id}`),
+			"Once Page 2 is explicitly confirmed blank, bt1 must commit cleanly to Learning Profile",
+		);
 	});
 });

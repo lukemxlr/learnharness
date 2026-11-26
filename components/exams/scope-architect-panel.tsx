@@ -26,6 +26,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
+import { formatDateKey } from "@/components/ui/study-format";
 import type { GoalWithReadiness, LearningGoal, ScopeCoachDraftPlan, ScopeCoachMessage } from "@/src/core";
 import { cn } from "@/lib/utils";
 
@@ -42,7 +43,7 @@ function subjectTopicPlaceholders(subject: string): string {
 function buildStarterGreeting(goal: LearningGoal): ScopeCoachMessage {
 	const dateLine =
 		goal.kind === "exam" && goal.examDate
-			? ` Your exam date is set for ${goal.examDate}, so I'll pace everything to fit.`
+			? ` Your exam date is set for ${formatDateKey(goal.examDate)}, so I'll pace everything to fit.`
 			: "";
 	return {
 		id: "coach_welcome",
@@ -225,6 +226,9 @@ export function ScopeArchitectPanel({
 		if (params.get("view") === "draft" && effectiveDraft) {
 			setMobilePane("draft");
 			requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: true }));
+		}
+		if (params.get("manual") === "1") {
+			setManualOpen(true);
 		}
 	}, [goal.id, draftStorageKey, coachStateStorageKey]);
 
@@ -1004,7 +1008,7 @@ export function ScopeArchitectPanel({
 								variant="outline"
 								disabled={uploading}
 								onClick={() => fileInputRef.current?.click()}
-								className="min-h-10 lg:min-h-8 gap-1.5"
+								className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 							>
 								<PaperclipIcon className="size-3.5" />
 								<span>{uploading ? "Reading file…" : "Add Syllabus / Slides (PDF)"}</span>
@@ -1104,7 +1108,7 @@ export function ScopeArchitectPanel({
 											key={reply}
 											type="button"
 											onClick={() => handleQuickReply(reply)}
-											className="inline-flex items-center gap-1.5 min-h-11 lg:min-h-8 rounded-full border border-border/80 bg-background/70 px-3.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent"
+											className="inline-flex items-center gap-1.5 min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-full border border-border/80 bg-background/70 px-3.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent"
 										>
 											<span>{reply}</span>
 										</button>
@@ -1126,7 +1130,7 @@ export function ScopeArchitectPanel({
 								size="xs"
 								variant="outline"
 								onClick={focusDraftPane}
-								className="min-h-9 gap-1"
+								className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1"
 							>
 								<span>Review Draft →</span>
 							</Button>
@@ -1330,7 +1334,7 @@ export function ScopeArchitectPanel({
 									<button
 										type="button"
 										onClick={undoRemoveDraftNode}
-										className="min-h-10 lg:min-h-8 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent"
+										className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent"
 									>
 										Undo
 									</button>
@@ -1403,7 +1407,7 @@ export function ScopeArchitectPanel({
 																	aria-label={`Remove ${node.title}`}
 																	title={`Remove ${node.title}`}
 																	onClick={() => removeDraftNode(node.id)}
-																	className="flex size-11 lg:size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-destructive"
+																	className="flex size-11 lg:size-9 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-destructive"
 																>
 																	<XIcon className="size-3.5" />
 																</button>
@@ -1469,7 +1473,7 @@ export function ScopeArchitectPanel({
 															},
 														})
 													}
-													className="flex size-9 lg:size-6 [@media(pointer:coarse)]:size-10 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+													className="flex size-9 lg:size-6 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
 												>
 													<XIcon className="size-3.5" />
 												</button>
@@ -1488,13 +1492,13 @@ export function ScopeArchitectPanel({
 												}
 											}}
 											placeholder="Add excluded topic…"
-											className="min-h-11 lg:min-h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+											className="min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
 										/>
 										<button
 											type="button"
 											onClick={addDraftExcluded}
 											aria-label="Add excluded topic"
-											className="flex size-11 lg:size-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+											className="flex size-11 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
 										>
 											<PlusIcon className="size-3.5" />
 										</button>
@@ -1504,7 +1508,7 @@ export function ScopeArchitectPanel({
 								<div className="space-y-1.5">
 									<div className="flex flex-wrap items-center justify-between gap-2">
 										<p className="font-medium text-muted-foreground">Allowed tools &amp; aids</p>
-										<label className="inline-flex min-h-11 lg:min-h-8 items-center gap-2 rounded-lg px-2 text-xs text-foreground cursor-pointer hover:bg-accent/50">
+										<label className="inline-flex min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-lg px-2 text-xs text-foreground cursor-pointer hover:bg-accent/50">
 											<input
 												type="checkbox"
 												checked={closedBookDraft}
@@ -1538,7 +1542,7 @@ export function ScopeArchitectPanel({
 															},
 														})
 													}
-													className="flex size-9 lg:size-6 [@media(pointer:coarse)]:size-10 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+													className="flex size-9 lg:size-6 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
 												>
 													<XIcon className="size-3.5" />
 												</button>
@@ -1557,13 +1561,13 @@ export function ScopeArchitectPanel({
 												}
 											}}
 											placeholder="e.g. Scientific calculator"
-											className="min-h-11 lg:min-h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+											className="min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
 										/>
 										<button
 											type="button"
 											onClick={addDraftAid}
 											aria-label="Add allowed aid"
-											className="flex size-11 lg:size-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+											className="flex size-11 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
 										>
 											<PlusIcon className="size-3.5" />
 										</button>

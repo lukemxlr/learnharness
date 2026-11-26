@@ -50,6 +50,8 @@ export interface GoodNotesPageMapping {
 	matchSource?: "text_match" | "auto_order" | "manual";
 	/** Student explicitly verified after preview that a blank/low-contrast flagged page contains work to grade. */
 	userConfirmedContent?: boolean;
+	/** Student explicitly confirmed that a blank/excluded page contains no work and should not block grading. */
+	userConfirmedBlank?: boolean;
 }
 
 /** Maximum number of GoodNotes PDF pages rendered visually for AI exam grading. */
@@ -62,7 +64,18 @@ export const MAX_GOODNOTES_GRADING_PAGES = 24;
 export function isGoodNotesPageIncludedForGrading(page: GoodNotesPageMapping): boolean {
 	return (
 		page.taskIds.length > 0 &&
-		((page.classification !== "empty" && page.classification !== "unreadable") || page.userConfirmedContent === true)
+		((page.classification !== "empty" && page.classification !== "unreadable") || page.userConfirmedContent === true) &&
+		page.userConfirmedBlank !== true
+	);
+}
+
+/** True when a task-linked blank/unreadable page has NOT been confirmed as containing work OR confirmed intentionally blank. */
+export function isGoodNotesPageUnresolvedExclusion(page: GoodNotesPageMapping): boolean {
+	return (
+		page.taskIds.length > 0 &&
+		(page.classification === "empty" || page.classification === "unreadable") &&
+		page.userConfirmedContent !== true &&
+		page.userConfirmedBlank !== true
 	);
 }
 
@@ -142,6 +155,7 @@ export interface ExamTaskGradeResult {
 export type GradedGoodNotesPageStatus =
 	| "included"
 	| "replaced"
+	| "confirmed_blank"
 	| "raster_failed"
 	| "excluded_limit"
 	| "excluded_blank"

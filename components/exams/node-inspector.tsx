@@ -564,18 +564,20 @@ export function NodeInspector({
 									<div className="flex items-center gap-1.5">
 										<Button
 											type="button"
-											size="xs"
+											size="sm"
 											variant="destructive"
 											disabled={saving}
 											onClick={() => void onDeleteNode(node.id)}
+											className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-xs"
 										>
 											Yes, Remove
 										</Button>
 										<Button
 											type="button"
-											size="xs"
+											size="sm"
 											variant="outline"
 											onClick={() => setConfirmDelete(false)}
+											className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-xs"
 										>
 											Cancel
 										</Button>
@@ -583,7 +585,12 @@ export function NodeInspector({
 								</div>
 							) : (
 								<div className="flex items-center justify-between gap-2 pt-2">
-									<Button type="submit" size="sm" disabled={saving}>
+									<Button
+										type="submit"
+										size="sm"
+										disabled={saving}
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+									>
 										{saving ? "Saving…" : "Save Changes"}
 									</Button>
 									<Button
@@ -592,7 +599,7 @@ export function NodeInspector({
 										variant="outline"
 										disabled={saving}
 										onClick={() => setConfirmDelete(true)}
-										className="gap-1 text-destructive"
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1 text-destructive"
 									>
 										<Trash2Icon className="size-3.5" />
 										<span>Remove</span>

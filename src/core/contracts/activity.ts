@@ -83,6 +83,9 @@ export interface ActivityInsightsPayload {
 		provisionalNow: number;
 	};
 	indexUpdatedAt: string;
+	/** Optional display title lookup maps so Activity day cards link every concrete session & practice exam by name. */
+	sessionTitles?: Record<string, string>;
+	examSimTitles?: Record<string, string>;
 }
 
 export type TimeBudgetMinutes = 10 | 25 | 45;

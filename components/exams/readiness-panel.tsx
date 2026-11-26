@@ -123,7 +123,7 @@ export function ReadinessPanel({
 								<button
 									type="button"
 									onClick={() => onJumpToNode(gap.blockingPrerequisiteId)}
-									className="shrink-0 font-medium text-foreground underline underline-offset-4 hover:opacity-80"
+									className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center font-medium text-foreground underline underline-offset-4 hover:opacity-80"
 								>
 									View {gap.blockingPrerequisiteTitle}
 								</button>
@@ -255,7 +255,13 @@ export function ReadinessPanel({
 						{dimensions.evidenceConfidence.reason}
 					</p>
 					{onOpenPracticeExams && (
-						<Button type="button" size="xs" variant="outline" onClick={onOpenPracticeExams}>
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							onClick={onOpenPracticeExams}
+							className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 text-xs"
+						>
 							{dimensions.examSimulationProof.completedCount > 0
 								? "View or Start Practice Exam"
 								: "Take a Practice Exam"}

@@ -372,7 +372,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						aria-label="Activity data options"
 						aria-expanded={menuOpen}
 						onClick={() => setMenuOpen((v) => !v)}
-						className="flex size-10 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex size-10 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<MoreHorizontalIcon className="size-4" />
 					</button>
@@ -381,7 +381,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							<button
 								type="button"
 								onClick={exportJson}
-								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
+								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
 							>
 								<DownloadIcon className="size-3.5" />
 								<span>Download Activity (JSON)</span>
@@ -390,7 +390,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								type="button"
 								disabled={rebuilding}
 								onClick={() => void rebuildIndex()}
-								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
 							>
 								<RefreshCwIcon className={cn("size-3.5", rebuilding && "animate-spin")} />
 								<span>{rebuilding ? "Refreshing…" : "Refresh activity totals"}</span>
@@ -681,30 +681,74 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													))}
 												</div>
 											)}
-											<div className="flex flex-wrap items-center gap-3">
-												{selectedDay.sessionIds[0] && (
-													<Link
-														href={`/chat/${selectedDay.sessionIds[0]}`}
-														className="inline-flex min-h-8 items-center font-medium text-foreground underline underline-offset-2 hover:opacity-80"
-													>
-														Open session →
-													</Link>
-												)}
-												{selectedDay.examSimMinutes > 0 && (
-													<Link
-														href={
-															selectedDay.examSimIds?.length === 1
-																? `/exams/sim/${selectedDay.examSimIds[0]}`
-																: "/exams"
-														}
-														className="inline-flex min-h-8 items-center font-medium text-foreground underline underline-offset-2 hover:opacity-80"
-													>
-														{selectedDay.examSimIds?.length === 1
-															? "View this practice exam →"
-															: "View practice exams →"}
-													</Link>
-												)}
-											</div>
+											{(() => {
+												const dayItems: Array<{ key: string; href: string; label: string; kind: "Session" | "Practice exam" }> = [
+													...selectedDay.sessionIds.map((sid, idx) => ({
+														key: `chat:${sid}`,
+														href: `/chat/${sid}`,
+														label: insights.sessionTitles?.[sid] || `Study session ${idx + 1}`,
+														kind: "Session" as const,
+													})),
+													...(selectedDay.examSimIds ?? []).map((eid, idx) => ({
+														key: `exam:${eid}`,
+														href: `/exams/sim/${eid}`,
+														label: insights.examSimTitles?.[eid] || `Practice exam ${idx + 1}`,
+														kind: "Practice exam" as const,
+													})),
+												];
+												if (dayItems.length === 0 && selectedDay.examSimMinutes > 0) {
+													dayItems.push({
+														key: "exams-fallback",
+														href: "/exams",
+														label: "Practice exams",
+														kind: "Practice exam",
+													});
+												}
+												if (dayItems.length === 0) return null;
+												const visibleItems = dayItems.slice(0, 3);
+												const extraItems = dayItems.slice(3);
+												return (
+													<div className="space-y-1.5">
+														<div className="flex flex-wrap items-center gap-2">
+															{visibleItems.map((item) => (
+																<Link
+																	key={item.key}
+																	href={item.href}
+																	className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+																>
+																	<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
+																		{item.kind}
+																	</span>
+																	<span className="truncate max-w-52">{item.label}</span>
+																	<ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
+																</Link>
+															))}
+														</div>
+														{extraItems.length > 0 && (
+															<details className="text-xs">
+																<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+																	<span>Show {extraItems.length} more from this day</span>
+																</summary>
+																<div className="mt-1.5 flex flex-wrap items-center gap-2">
+																	{extraItems.map((item) => (
+																		<Link
+																			key={item.key}
+																			href={item.href}
+																			className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+																		>
+																			<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
+																				{item.kind}
+																			</span>
+																			<span className="truncate max-w-52">{item.label}</span>
+																			<ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
+																		</Link>
+																	))}
+																</div>
+															</details>
+														)}
+													</div>
+												);
+											})()}
 										</div>
 									)}
 								</div>

@@ -828,7 +828,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		const hasUnattachedSketch = unsavedSketchTaskIds.includes(taskId);
 		const linkedPages = sim.goodNotesUpload?.pages.filter((p) => p.taskIds.includes(taskId)) ?? [];
 		const hasGoodNotesContent = linkedPages.some((p) => goodNotesSelection.includedPageNumbers.has(p.page));
-		const hasGoodNotesIssue = linkedPages.some((p) => !goodNotesSelection.includedPageNumbers.has(p.page));
+		const hasGoodNotesIssue = linkedPages.some(
+			(p) => !goodNotesSelection.includedPageNumbers.has(p.page) && p.userConfirmedBlank !== true,
+		);
 		return {
 			answered: hasDigital || hasGoodNotesContent,
 			hasDigital,
@@ -850,7 +852,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const unansweredTasks = sim.tasks.filter((t) => !getTaskWorkState(t.id).answered);
 	const flaggedTasks = sim.tasks.filter((t) => Boolean(sim.answers[t.id]?.flagged));
 	const excludedGoodNotesPages = (sim.goodNotesUpload?.pages ?? [])
-		.filter((p) => p.taskIds.length > 0 && !goodNotesSelection.includedPageNumbers.has(p.page))
+		.filter((p) => p.taskIds.length > 0 && !goodNotesSelection.includedPageNumbers.has(p.page) && p.userConfirmedBlank !== true)
 		.map((p) => {
 			const taskNums = p.taskIds
 				.map((tid) => sim.tasks.find((t) => t.id === tid)?.number)
@@ -882,7 +884,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						}
 					}}
 					aria-label="Back to Exams"
-					className="flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+					className="flex size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
 				>
 					<ArrowLeftIcon className="size-4" />
 				</button>
@@ -1136,7 +1138,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 							<div className="space-y-0.5">
 								<p className="text-sm font-semibold text-foreground">Time is up</p>
 								<p className="text-xs text-muted-foreground">
-									Your answers are safely saved. Submit now for grading, or finish checking first.
+									{saveError
+										? "Your latest edits have not saved to the server yet — tap Retry Save above before submitting. Because this is a practice exam, overtime checking is allowed."
+										: saveState === "saving"
+											? "Saving your latest edits now… Because this is a practice exam, you can submit as soon as saving finishes or keep checking in untimed overtime."
+											: saveState === "unsaved"
+												? "You have unsaved changes — they will flush automatically when you submit. Because this is a practice exam, you can also keep checking in untimed overtime."
+												: "Your answers are saved. Because this is a practice exam, you can submit now for grading or keep checking in untimed overtime."}
 								</p>
 							</div>
 							<Button
@@ -1489,9 +1497,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														</div>
 														<span className="mt-1 flex items-center gap-1 shrink-0">
 															{state.flagged && <FlagIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />}
-															{state.answered && <span aria-hidden="true" className="size-2 rounded-full bg-[#22c55e]" />}
+															{state.answered && <CheckIcon aria-hidden="true" className="size-3.5 text-[#22c55e]" />}
 															{state.hasGoodNotesIssue && (
-																<span aria-hidden="true" className="size-2 rounded-full bg-[#f59e0b]" />
+																<AlertTriangleIcon aria-hidden="true" className="size-3.5 text-[#f59e0b]" />
 															)}
 														</span>
 													</button>
@@ -1561,18 +1569,38 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 												<MarkdownMathView content={activeTask.prompt} />
 											</div>
 
-											{/* 3 Top-Level Answer Input Tabs (Type | Draw | Photo/Scan) — immediately visible on Split View! */}
+											{/* 3 Top-Level Answer Input Tabs (Type | Draw | Photo/Scan) — full WAI-ARIA tablist with Arrow/Home/End keyboard navigation */}
 											<div className="space-y-3">
 												<div className="flex flex-wrap items-center justify-between gap-2">
 													<div
 														role="tablist"
 														aria-label="Answer method"
 														className="inline-flex rounded-lg border border-border bg-background p-0.5"
+														onKeyDown={(e) => {
+															const order: Array<"type" | "draw" | "upload"> = ["type", "draw", "upload"];
+															const curIdx = order.indexOf(inputTab);
+															let nextIdx: number | null = null;
+															if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % order.length;
+															else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + order.length) % order.length;
+															else if (e.key === "Home") nextIdx = 0;
+															else if (e.key === "End") nextIdx = order.length - 1;
+															if (nextIdx !== null) {
+																e.preventDefault();
+																const nextTab = order[nextIdx]!;
+																setInputTab(nextTab);
+																requestAnimationFrame(() => {
+																	document.getElementById(`exam-input-tab-${nextTab}`)?.focus();
+																});
+															}
+														}}
 													>
 														<button
+															id="exam-input-tab-type"
 															type="button"
 															role="tab"
+															tabIndex={inputTab === "type" ? 0 : -1}
 															aria-selected={inputTab === "type"}
+															aria-controls="exam-input-panel-type"
 															onClick={() => setInputTab("type")}
 															className={cn(
 																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
@@ -1585,9 +1613,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															<span>Type</span>
 														</button>
 														<button
+															id="exam-input-tab-draw"
 															type="button"
 															role="tab"
+															tabIndex={inputTab === "draw" ? 0 : -1}
 															aria-selected={inputTab === "draw"}
+															aria-controls="exam-input-panel-draw"
 															onClick={() => setInputTab("draw")}
 															className={cn(
 																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
@@ -1600,9 +1631,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															<span>Draw</span>
 														</button>
 														<button
+															id="exam-input-tab-upload"
 															type="button"
 															role="tab"
+															tabIndex={inputTab === "upload" ? 0 : -1}
 															aria-selected={inputTab === "upload"}
+															aria-controls="exam-input-panel-upload"
 															onClick={() => setInputTab("upload")}
 															className={cn(
 																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
@@ -1657,7 +1691,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 												{/* Tab 1: Answer-First Editor (immediately visible on 540px Split View!) + Guided Math Tools Below */}
 												{inputTab === "type" && (
-													<div className="space-y-2.5">
+													<div
+														id="exam-input-panel-type"
+														role="tabpanel"
+														aria-labelledby="exam-input-tab-type"
+														className="space-y-2.5"
+													>
 														{!answerPreview ? (
 															<>
 																<div className="space-y-1">
@@ -1856,7 +1895,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 												{/* Tab 2: Apple Pencil / Quick Sketchpad */}
 												{inputTab === "draw" && (
-													<div className="space-y-3 rounded-xl border border-border bg-background p-3.5">
+													<div
+														id="exam-input-panel-draw"
+														role="tabpanel"
+														aria-labelledby="exam-input-tab-draw"
+														className="space-y-3 rounded-xl border border-border bg-background p-3.5"
+													>
 														<div className="flex flex-wrap items-center justify-between gap-2">
 															<p className="text-xs text-muted-foreground">
 																Sketch equations or diagrams with Apple Pencil, finger, or mouse:
@@ -2014,6 +2058,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 												{/* Tab 3: Photo / Scan Upload */}
 												{inputTab === "upload" && (
 													<div
+														id="exam-input-panel-upload"
+														role="tabpanel"
+														aria-labelledby="exam-input-tab-upload"
+													>
+													<div
 														role="button"
 														tabIndex={0}
 														onClick={() => fileInputRef.current?.click()}
@@ -2049,6 +2098,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														<p className="text-xs text-muted-foreground">
 															Drop images or PDFs here, or tap to upload from Camera / Files
 														</p>
+													</div>
 													</div>
 												)}
 

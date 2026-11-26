@@ -1171,7 +1171,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														</div>
 													</div>
 													<details className="group text-xs text-muted-foreground">
-														<summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+														<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
 															<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 															<span>Details</span>
 														</summary>
@@ -1255,7 +1255,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														<p className="text-sm text-muted-foreground leading-relaxed">{eff.assessment.verdict}</p>
 
 														<details className="group text-xs text-muted-foreground">
-															<summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+															<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
 																<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 																<span>Details &amp; correction options</span>
 															</summary>

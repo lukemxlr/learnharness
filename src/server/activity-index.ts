@@ -129,7 +129,7 @@ export function getActivityInsights(options: {
 	const competencies = stores.learnerStore.listCompetencies();
 	const watchpoints = stores.learnerStore.listWatchpoints();
 	const settings = effectiveSettings().learner;
-	return projectActivityInsights({
+	const payload = projectActivityInsights({
 		index,
 		evidence,
 		competencies,
@@ -139,4 +139,17 @@ export function getActivityInsights(options: {
 		subjectFilter: options.subjectFilter ?? null,
 		now: options.now,
 	});
+	const sessionTitles: Record<string, string> = {};
+	for (const chat of stores.chatStore.listChats()) {
+		sessionTitles[chat.id] = chat.title;
+	}
+	const examSimTitles: Record<string, string> = {};
+	for (const sim of stores.examSimStore.listSimulations()) {
+		examSimTitles[sim.id] = sim.title;
+	}
+	return {
+		...payload,
+		sessionTitles,
+		examSimTitles,
+	};
 }

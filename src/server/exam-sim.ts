@@ -16,6 +16,7 @@ import {
 	resolveCanonicalCompetencyId,
 	sanitizeExamSimulationForClient,
 	selectGoodNotesPagesForGrading,
+	taskHasUnresolvedGoodNotesPages,
 	type EvidenceAdjustment,
 	type EvidenceOutcome,
 	type ExamSimSourceMode,
@@ -369,8 +370,8 @@ export async function attachGoodNotesPdfToSimulation(
 			p.annotationCount === 0 &&
 			p.imageCount === 0 &&
 			matchedIds.length > 0 &&
-			(/practice exam|learnharness|points|write your/i.test(text) ||
-				text.trim().length <= matchedPromptLen + 140);
+			/practice exam|learnharness|points|write your/i.test(text) &&
+			text.trim().length <= matchedPromptLen + 140;
 		if (looksLikeExportedExamTemplate) {
 			effectiveClassification = "empty";
 		}
@@ -424,6 +425,7 @@ async function collectGraderAttachments(
 	hasImages: boolean;
 	rasterFailedTaskIds: Set<string>;
 	excludedLimitTaskIds: Set<string>;
+	excludedBlankTaskIds: Set<string>;
 	missingFileTaskIds: Set<string>;
 	missingAttachmentTaskIds: Set<string>;
 	renderedAttachmentIds: Set<string>;
@@ -434,6 +436,7 @@ async function collectGraderAttachments(
 	let hasImages = false;
 	const rasterFailedTaskIds = new Set<string>();
 	const excludedLimitTaskIds = new Set<string>();
+	const excludedBlankTaskIds = new Set<string>();
 	const missingFileTaskIds = new Set<string>();
 	const missingAttachmentTaskIds = new Set<string>();
 	const renderedAttachmentIds = new Set<string>();
@@ -465,16 +468,26 @@ async function collectGraderAttachments(
 					recordTaskPageState(p.taskIds, p.page, "replaced");
 					continue;
 				}
+				if (p.userConfirmedBlank === true) {
+					recordTaskPageState(p.taskIds, p.page, "confirmed_blank");
+					continue;
+				}
 				if (isGoodNotesPageIncludedForGrading(p)) {
 					pagesToRender.push(p);
 				} else {
 					recordTaskPageState(p.taskIds, p.page, "excluded_blank");
+					excludedBlankTaskIds.add(opts.onlyTaskId);
 				}
 			}
 		} else {
 			const selection = selectGoodNotesPagesForGrading(allPages);
 			for (const p of allPages) {
 				if (selection.includedPageNumbers.has(p.page)) continue;
+				if (p.userConfirmedBlank === true) {
+					gradedPageStates[p.page] = "confirmed_blank";
+					recordTaskPageState(p.taskIds, p.page, "confirmed_blank");
+					continue;
+				}
 				if (selection.excludedByLimitPages.some((ep) => ep.page === p.page)) {
 					gradedPageStates[p.page] = "excluded_limit";
 					recordTaskPageState(p.taskIds, p.page, "excluded_limit");
@@ -482,6 +495,7 @@ async function collectGraderAttachments(
 				} else if (p.taskIds.length > 0) {
 					gradedPageStates[p.page] = "excluded_blank";
 					recordTaskPageState(p.taskIds, p.page, "excluded_blank");
+					for (const tid of p.taskIds) excludedBlankTaskIds.add(tid);
 				}
 			}
 			pagesToRender.push(...selection.includedPages);
@@ -601,6 +615,7 @@ async function collectGraderAttachments(
 		hasImages,
 		rasterFailedTaskIds,
 		excludedLimitTaskIds,
+		excludedBlankTaskIds,
 		missingFileTaskIds,
 		missingAttachmentTaskIds,
 		renderedAttachmentIds,
@@ -793,10 +808,15 @@ function applyCommittedExamTaskSyncInLock(
 	const task = sim.tasks.find((t) => t.id === item.taskId);
 	if (!task) return "skipped";
 
-	// Strict provisional-review guard BEFORE both new-evidence and existing-evidence write paths:
-	// NEVER let an unverified / needsReview re-grade overwrite confirmed Learning Profile evidence!
+	// Strict provisional-review & page-completeness guard BEFORE both new-evidence and existing-evidence write paths:
+	// NEVER let an unverified / needsReview re-grade or a task with unresolved GoodNotes pages overwrite confirmed Learning Profile evidence!
 	const currentRes = sim.grading.taskResults.find((r) => r.taskId === item.taskId);
-	if (!currentRes || item.needsReview || currentRes.needsReview) {
+	if (
+		!currentRes ||
+		item.needsReview ||
+		currentRes.needsReview ||
+		(item.actor !== "learner_override" && taskHasUnresolvedGoodNotesPages(sim, item.taskId))
+	) {
 		return "skipped";
 	}
 
@@ -934,6 +954,7 @@ export async function submitAndGradeExamSimulation(
 			hasImages,
 			rasterFailedTaskIds,
 			excludedLimitTaskIds,
+			excludedBlankTaskIds,
 			missingFileTaskIds,
 			missingAttachmentTaskIds,
 			gradedPageStates,
@@ -953,7 +974,7 @@ export async function submitAndGradeExamSimulation(
 			signal: opts?.signal,
 		});
 
-		// Programmatically enforce needsReview on any task whose PDF/attachment was missing, failed rasterization, or exceeded the 24-page cap.
+		// Programmatically enforce needsReview on any task whose PDF/attachment was missing, failed rasterization, exceeded the 24-page cap, or had an unconfirmed blank/unreadable page.
 		const patchedResults = grading.taskResults.map((tr) => {
 			if (missingFileTaskIds.has(tr.taskId) || missingAttachmentTaskIds.has(tr.taskId)) {
 				return {
@@ -980,6 +1001,15 @@ export async function submitAndGradeExamSimulation(
 					uncertaintyReason:
 						tr.uncertaintyReason ??
 						"One or more linked GoodNotes pages exceeded the 24-page visual grading limit — please review or clarify this task.",
+				};
+			}
+			if (excludedBlankTaskIds.has(tr.taskId)) {
+				return {
+					...tr,
+					needsReview: true,
+					uncertaintyReason:
+						tr.uncertaintyReason ??
+						"One or more linked GoodNotes pages appeared blank or hard to read and were excluded from grading — attach a clearer photo/PDF or confirm the page was intentionally left blank.",
 				};
 			}
 			return tr;
@@ -1018,7 +1048,13 @@ export async function clarifyExamSimulationTask(
 	id: string,
 	taskId: string,
 	learnerNote: string,
-	opts?: { engine?: PiEngine; signal?: AbortSignal; attachmentId?: string; replaceGoodNotesPage?: number },
+	opts?: {
+		engine?: PiEngine;
+		signal?: AbortSignal;
+		attachmentId?: string;
+		replaceGoodNotesPage?: number;
+		confirmBlankGoodNotesPage?: number;
+	},
 ): Promise<MockExamSimulation | null> {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim || !sim.grading) return null;
@@ -1067,7 +1103,8 @@ export async function clarifyExamSimulationTask(
 		}
 	}
 
-	// Build an in-memory candidate simulation with the validated replacement attachment (NEVER persist to disk until grading succeeds!)
+	// Build an in-memory candidate simulation with the validated replacement attachment or blank-page confirmation
+	// (NEVER persist to disk until grading succeeds!)
 	let candidateSim = sim;
 	if (opts?.attachmentId) {
 		const prevAns = sim.answers[taskId] ?? {
@@ -1079,9 +1116,9 @@ export async function clarifyExamSimulationTask(
 		};
 		if (!prevAns.attachmentIds.includes(opts.attachmentId)) {
 			candidateSim = {
-				...sim,
+				...candidateSim,
 				answers: {
-					...sim.answers,
+					...candidateSim.answers,
 					[taskId]: {
 						...prevAns,
 						attachmentIds: [...prevAns.attachmentIds, opts.attachmentId],
@@ -1091,9 +1128,22 @@ export async function clarifyExamSimulationTask(
 			};
 		}
 	}
+	if (opts?.confirmBlankGoodNotesPage !== undefined && candidateSim.goodNotesUpload) {
+		candidateSim = {
+			...candidateSim,
+			goodNotesUpload: {
+				...candidateSim.goodNotesUpload,
+				pages: candidateSim.goodNotesUpload.pages.map((p) =>
+					p.page === opts.confirmBlankGoodNotesPage
+						? { ...p, userConfirmedBlank: true, userConfirmedContent: false }
+						: p,
+				),
+			},
+		};
+	}
 
 	// Track explicit per-task/per-page GoodNotes replacements persistently so:
-	// (a) replacing 1 of 2 missing pages leaves the 2nd page missing (keeping needsReview: true!), and
+	// (a) replacing 1 of 2 missing/excluded pages leaves the 2nd page unresolved (keeping needsReview: true!), and
 	// (b) a subsequent text-only clarification NEVER reverts an already-replaced page back to missing_file!
 	const nextReplacedForTask: Record<number, string> = {
 		...(sim.grading.replacedGoodNotesPages?.[taskId] ?? {}),
@@ -1104,29 +1154,29 @@ export async function clarifyExamSimulationTask(
 			.filter((n) => Number.isFinite(n)),
 	);
 	// Backwards-compatible support for older records where a page was marked "replaced" before replacedGoodNotesPages existed
-	if (sim.goodNotesUpload && (candidateSim.answers[taskId]?.attachmentIds.length ?? 0) > 0) {
+	if (candidateSim.goodNotesUpload && (candidateSim.answers[taskId]?.attachmentIds.length ?? 0) > 0) {
 		const prevTaskStates = sim.grading.gradedTaskPageStates?.[taskId];
-		for (const p of sim.goodNotesUpload.pages) {
+		for (const p of candidateSim.goodNotesUpload.pages) {
 			if (p.taskIds.includes(taskId) && prevTaskStates?.[p.page] === "replaced") {
 				skipGoodNotesPages.add(p.page);
 			}
 		}
 	}
-	if (opts?.attachmentId && sim.goodNotesUpload) {
+	if (opts?.attachmentId && candidateSim.goodNotesUpload) {
 		if (opts.replaceGoodNotesPage !== undefined) {
 			nextReplacedForTask[opts.replaceGoodNotesPage] = opts.attachmentId;
 			skipGoodNotesPages.add(opts.replaceGoodNotesPage);
 		} else {
 			const prevTaskStates = sim.grading.gradedTaskPageStates?.[taskId];
 			const prevGlobalStates = sim.grading.gradedPageStates;
-			const unreplacedBroken = sim.goodNotesUpload.pages
-				.filter((p) => p.taskIds.includes(taskId) && !skipGoodNotesPages.has(p.page))
+			const unreplacedBroken = candidateSim.goodNotesUpload.pages
+				.filter((p) => p.taskIds.includes(taskId) && !skipGoodNotesPages.has(p.page) && !p.userConfirmedBlank)
 				.filter((p) => {
 					const st = prevTaskStates?.[p.page] ?? prevGlobalStates?.[p.page];
 					return st === "missing_file" || st === "raster_failed" || st === "excluded_limit" || st === "excluded_blank";
 				})
 				.map((p) => p.page);
-			// Assign ONE replacement upload to at most ONE unreplaced broken page so remaining missing pages stay missing!
+			// Assign ONE replacement upload to at most ONE unreplaced broken page so remaining missing/excluded pages stay unresolved!
 			if (unreplacedBroken.length > 0) {
 				nextReplacedForTask[unreplacedBroken[0]!] = opts.attachmentId;
 				skipGoodNotesPages.add(unreplacedBroken[0]!);
@@ -1138,6 +1188,7 @@ export async function clarifyExamSimulationTask(
 		pages,
 		hasImages,
 		rasterFailedTaskIds,
+		excludedBlankTaskIds,
 		missingFileTaskIds,
 		missingAttachmentTaskIds,
 		renderedAttachmentIds,
@@ -1170,17 +1221,20 @@ export async function clarifyExamSimulationTask(
 		signal: opts?.signal,
 	});
 
-	// Strict page-completeness needsReview enforcement: replaced pages are already skipped above,
-	// so ANY remaining missing/failed page or attachment for this task MUST keep needsReview: true!
+	// Strict page-completeness needsReview enforcement: replaced and explicitly confirmed-blank pages are resolved above,
+	// so ANY remaining missing, failed, or unconfirmed blank/unreadable page MUST keep needsReview: true!
 	const stillMissingVisuals =
-		missingFileTaskIds.has(taskId) || rasterFailedTaskIds.has(taskId) || missingAttachmentTaskIds.has(taskId);
+		missingFileTaskIds.has(taskId) ||
+		rasterFailedTaskIds.has(taskId) ||
+		missingAttachmentTaskIds.has(taskId) ||
+		excludedBlankTaskIds.has(taskId);
 	const regraded = stillMissingVisuals
 		? {
 				...rawRegraded,
 				needsReview: true,
 				uncertaintyReason:
 					rawRegraded.uncertaintyReason ??
-					"One or more required pages or attachments for this task are still missing or unreadable — replace each missing page before finalizing.",
+					"One or more linked pages for this task are still missing, unreadable, or excluded — replace each remaining page or confirm it was intentionally left blank.",
 			}
 		: rawRegraded;
 
@@ -1204,7 +1258,7 @@ export async function clarifyExamSimulationTask(
 			],
 		};
 
-		// Atomically persist validated replacement attachment ONLY now that grading succeeded!
+		// Atomically persist validated replacement attachment & blank-page confirmation ONLY now that grading succeeded!
 		let nextAnswers = fresh.answers;
 		if (opts?.attachmentId) {
 			const freshAns = fresh.answers[taskId] ?? {
@@ -1224,6 +1278,17 @@ export async function clarifyExamSimulationTask(
 					},
 				};
 			}
+		}
+		let nextGoodNotesUpload = fresh.goodNotesUpload;
+		if (opts?.confirmBlankGoodNotesPage !== undefined && nextGoodNotesUpload) {
+			nextGoodNotesUpload = {
+				...nextGoodNotesUpload,
+				pages: nextGoodNotesUpload.pages.map((p) =>
+					p.page === opts.confirmBlankGoodNotesPage
+						? { ...p, userConfirmedBlank: true, userConfirmedContent: false }
+						: p,
+				),
+			};
 		}
 
 		const nextResults = fresh.grading.taskResults.map((r) => (r.taskId === taskId ? withClarification : r));
@@ -1248,14 +1313,6 @@ export async function clarifyExamSimulationTask(
 			needsReview: withClarification.needsReview,
 			model: fresh.grading.model,
 		};
-		// NEVER queue or sync a provisional needsReview re-grade to Learning Profile!
-		const shouldSyncToMemory = Boolean(fresh.grading.committedToMemoryAt && !withClarification.needsReview);
-		const nextPendingSyncs: PendingMemorySyncItem[] = shouldSyncToMemory
-			? [...(fresh.grading.pendingMemorySyncs ?? []), syncItem]
-			: (fresh.grading.pendingMemorySyncs ?? []);
-		const remainingUnrecoverable = shouldSyncToMemory
-			? (fresh.grading.unrecoverableMemorySyncErrors ?? []).filter((e) => e.taskId !== taskId)
-			: (fresh.grading.unrecoverableMemorySyncErrors ?? []);
 		const existingTaskPageStates = fresh.grading.gradedTaskPageStates ?? {};
 		const clarifiedStatesForTask = clarifiedTaskPageStates[taskId];
 		const mergedTaskPageStates =
@@ -1284,6 +1341,28 @@ export async function clarifyExamSimulationTask(
 						...(Object.keys(mergedReplacedForTask).length > 0 ? { [taskId]: mergedReplacedForTask } : {}),
 					}
 				: undefined;
+		const previewCandidateForSync: MockExamSimulation = {
+			...fresh,
+			answers: nextAnswers,
+			goodNotesUpload: nextGoodNotesUpload,
+			grading: {
+				...fresh.grading,
+				gradedTaskPageStates: mergedTaskPageStates,
+				replacedGoodNotesPages: mergedReplacedGoodNotesPages,
+			},
+		};
+		// NEVER queue or sync a provisional needsReview re-grade OR a task with unresolved GoodNotes pages to Learning Profile!
+		const shouldSyncToMemory = Boolean(
+			fresh.grading.committedToMemoryAt &&
+				!withClarification.needsReview &&
+				!taskHasUnresolvedGoodNotesPages(previewCandidateForSync, taskId),
+		);
+		const nextPendingSyncs: PendingMemorySyncItem[] = shouldSyncToMemory
+			? [...(fresh.grading.pendingMemorySyncs ?? []), syncItem]
+			: (fresh.grading.pendingMemorySyncs ?? []);
+		const remainingUnrecoverable = shouldSyncToMemory
+			? (fresh.grading.unrecoverableMemorySyncErrors ?? []).filter((e) => e.taskId !== taskId)
+			: (fresh.grading.unrecoverableMemorySyncErrors ?? []);
 		const recalculated = recalculateExamGrading(fresh.tasks, nextResults, {
 			gradedAt: new Date().toISOString(),
 			model: fresh.grading.model,
@@ -1303,6 +1382,7 @@ export async function clarifyExamSimulationTask(
 		const next: MockExamSimulation = {
 			...fresh,
 			answers: nextAnswers,
+			goodNotesUpload: nextGoodNotesUpload,
 			grading: recalculated,
 			updatedAt: new Date().toISOString(),
 		};

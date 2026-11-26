@@ -324,9 +324,27 @@ export function GoodNotesPanel({
 		await enqueuePageUpdate(
 			pageNo,
 			(basePages) =>
-				basePages.map((p) => (p.page === pageNo ? { ...p, userConfirmedContent: confirmed } : p)),
+				basePages.map((p) =>
+					p.page === pageNo
+						? { ...p, userConfirmedContent: confirmed, ...(confirmed ? { userConfirmedBlank: false } : {}) }
+						: p,
+				),
 			`Could not update grading inclusion for Page ${pageNo}.`,
 			() => void togglePageConfirmedContent(pageNo, confirmed),
+		);
+	}
+
+	async function togglePageConfirmedBlank(pageNo: number, confirmedBlank: boolean) {
+		await enqueuePageUpdate(
+			pageNo,
+			(basePages) =>
+				basePages.map((p) =>
+					p.page === pageNo
+						? { ...p, userConfirmedBlank: confirmedBlank, ...(confirmedBlank ? { userConfirmedContent: false } : {}) }
+						: p,
+				),
+			`Could not mark Page ${pageNo} as intentionally blank.`,
+			() => void togglePageConfirmedBlank(pageNo, confirmedBlank),
 		);
 	}
 
@@ -344,7 +362,8 @@ export function GoodNotesPanel({
 	if (upload) {
 		for (const p of upload.pages) {
 			const confirmed = Boolean(p.userConfirmedContent);
-			if ((p.classification === "empty" || p.classification === "unreadable") && !confirmed) {
+			const confirmedBlank = Boolean(p.userConfirmedBlank);
+			if ((p.classification === "empty" || p.classification === "unreadable") && !confirmed && !confirmedBlank) {
 				warningPages.push(p);
 			}
 		}
@@ -718,7 +737,7 @@ export function GoodNotesPanel({
 															? ` (${eligiblePageCount} eligible pages exceed the ${MAX_GOODNOTES_GRADING_PAGES}-page visual cap)`
 															: ""}
 													</p>
-													<div className="flex flex-wrap items-center gap-2">
+													<div className="space-y-2">
 														{excludedPagesList.map(({ page, taskNums, reason }, idx) => {
 															const taskTag =
 																taskNums.length > 0
@@ -731,21 +750,45 @@ export function GoodNotesPanel({
 																		? "hard to read"
 																		: "appears blank";
 															return (
-																<button
+																<div
 																	key={`excl-page-${page.page}`}
-																	type="button"
-																	onClick={() => inspectPage(page.page)}
-																	className={cn(
-																		"inline-flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
-																		idx === 0
-																			? "border-foreground bg-foreground text-background hover:opacity-90"
-																			: "border-[#f59e0b]/45 bg-background/80 text-foreground hover:bg-accent",
-																	)}
+																	className="flex flex-wrap items-center gap-1.5"
 																>
-																	<span>
-																		Review Page {page.page} ({taskTag} · {reasonTag}) ↓
-																	</span>
-																</button>
+																	<button
+																		type="button"
+																		onClick={() => inspectPage(page.page)}
+																		className={cn(
+																			"inline-flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
+																			idx === 0
+																				? "border-foreground bg-foreground text-background hover:opacity-90"
+																				: "border-[#f59e0b]/45 bg-background/80 text-foreground hover:bg-accent",
+																		)}
+																	>
+																		<span>
+																			Preview Page {page.page} ({taskTag} · {reasonTag}) ↓
+																		</span>
+																	</button>
+																	{reason !== "limit" && (
+																		<>
+																			<button
+																				type="button"
+																				disabled={savingMapping}
+																				onClick={() => void togglePageConfirmedContent(page.page, true)}
+																				className="inline-flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
+																			>
+																				Include my writing
+																			</button>
+																			<button
+																				type="button"
+																				disabled={savingMapping}
+																				onClick={() => void togglePageConfirmedBlank(page.page, true)}
+																				className="inline-flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+																			>
+																				Leave blank
+																			</button>
+																		</>
+																	)}
+																</div>
 															);
 														})}
 													</div>
@@ -1139,16 +1182,28 @@ export function GoodNotesPanel({
 														<span>{pageStatusMessage}</span>
 														<div className="flex flex-wrap items-center gap-2 shrink-0">
 															{(page.classification === "empty" || page.classification === "unreadable") && (
-																<Button
-																	type="button"
-																	size="sm"
-																	variant={isConfirmedOverride ? "outline" : "default"}
-																	disabled={savingMapping}
-																	onClick={() => void togglePageConfirmedContent(page.page, !isConfirmedOverride)}
-																	className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
-																>
-																	{isConfirmedOverride ? "Clear confirmation" : "Confirm handwriting"}
-																</Button>
+																<>
+																	<Button
+																		type="button"
+																		size="sm"
+																		variant={isConfirmedOverride ? "outline" : "default"}
+																		disabled={savingMapping}
+																		onClick={() => void togglePageConfirmedContent(page.page, !isConfirmedOverride)}
+																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+																	>
+																		{isConfirmedOverride ? "Clear writing confirmation" : "Include my writing"}
+																	</Button>
+																	<Button
+																		type="button"
+																		size="sm"
+																		variant="outline"
+																		disabled={savingMapping}
+																		onClick={() => void togglePageConfirmedBlank(page.page, !page.userConfirmedBlank)}
+																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+																	>
+																		{page.userConfirmedBlank ? "Undo leave blank" : "Leave blank"}
+																	</Button>
+																</>
 															)}
 															<a
 																href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}

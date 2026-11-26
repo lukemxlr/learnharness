@@ -64,7 +64,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 		<div
 			title={data.title}
 			className={cn(
-				"w-[296px] rounded-xl border bg-card px-4 py-3.5 text-left font-sans shadow-sm transition-all",
+				"w-[296px] rounded-xl border bg-card px-4 py-3 text-left font-sans shadow-sm transition-all",
 				data.optional ? "border-dashed border-border/80" : "border-border/80",
 				data.recommended && !data.selected && "border-2 border-foreground/85 bg-accent/25 shadow-md",
 				data.selected && "ring-2 ring-foreground border-foreground",
@@ -88,7 +88,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+			<div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-sm">
 				<span className="font-medium text-muted-foreground">
 					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
 				</span>
@@ -148,8 +148,8 @@ function computeLayeredPositions(
 
 	const positions = new Map<string, { x: number; y: number }>();
 	const sortedLayers = [...layers.keys()].sort((a, b) => a - b);
-	const colGap = 324;
-	const rowGap = 134;
+	const colGap = 316;
+	const rowGap = 114;
 
 	for (const layerIdx of sortedLayers) {
 		const row = (layers.get(layerIdx) ?? []).sort((a, b) => {
@@ -190,6 +190,7 @@ export function RoadmapGraph({
 	onToggleExpand?: () => void;
 }) {
 	const [direction, setDirection] = useState<"TB" | "LR">("TB");
+	const [showingFocusSubset, setShowingFocusSubset] = useState(false);
 	const rfInstanceRef = useRef<ReactFlowInstance<Node<TopicNodeData>, Edge> | null>(null);
 	const canvasWrapRef = useRef<HTMLDivElement>(null);
 	const selectedNodeIdRef = useRef<string | null>(selectedNodeId);
@@ -265,7 +266,7 @@ export function RoadmapGraph({
 		(instance: ReactFlowInstance<Node<TopicNodeData>, Edge> | null, duration = 220, explicitNodeId?: string) => {
 			if (!instance || nodes.length === 0) return;
 			const CARD_W = 296;
-			const CARD_H = 104;
+			const CARD_H = 98;
 			const containerWidth = canvasWrapRef.current?.clientWidth || 900;
 			const containerHeight = canvasWrapRef.current?.clientHeight || 520;
 			const allPositions = Array.from(layoutPositions.values());
@@ -293,6 +294,7 @@ export function RoadmapGraph({
 				const fitW = (containerWidth - 48) / Math.max(CARD_W, gMaxX - gMinX);
 				const fitH = (containerHeight - 48) / Math.max(CARD_H, gMaxY - gMinY);
 				const groupZoom = Math.min(fitW, fitH);
+				setShowingFocusSubset(nodes.length > groupIds.length);
 				if (groupZoom >= 0.78) {
 					const zoom = Math.min(0.95, groupZoom);
 					void instance.setCenter((gMinX + gMaxX) / 2, (gMinY + gMaxY) / 2, { zoom, duration });
@@ -309,17 +311,19 @@ export function RoadmapGraph({
 				return;
 			}
 
-			// 2. Overview check: show the ENTIRE DAG only when every card stays comfortably readable (zoom >= 0.74)!
-			const fullFitW = (containerWidth - 40) / spanWidth;
-			const fullFitH = (containerHeight - 40) / spanHeight;
+			// 2. Overview check: fit the ENTIRE DAG cleanly with full top/bottom margin whenever zoom >= 0.56
+			// so all topics stay readable without slicing off the top or bottom heading on Desktop or iPad Landscape!
+			const fullFitW = (containerWidth - 32) / spanWidth;
+			const fullFitH = (containerHeight - 28) / spanHeight;
 			const fullFitZoom = Math.min(fullFitW, fullFitH);
-			if (fullFitZoom >= 0.74) {
+			if (fullFitZoom >= 0.56) {
+				setShowingFocusSubset(false);
 				const zoom = Math.min(0.96, fullFitZoom);
 				void instance.setCenter((minX + maxX) / 2, (minY + maxY) / 2, { zoom, duration });
 				return;
 			}
 
-			// 3. Larger / narrower canvases: focus "Up next" at readable zoom (with prerequisites if they fit at >= 0.76)
+			// 3. Very large / narrow canvases: focus "Up next" at readable zoom and show a visible "Showing focus area · Fit All" chip
 			const targetId = recommendedNodeId && layoutPositions.has(recommendedNodeId) ? recommendedNodeId : nodes[0]!.id;
 			const targetNode = nodes.find((n) => n.id === targetId);
 			const targetPos = layoutPositions.get(targetId);
@@ -328,9 +332,11 @@ export function RoadmapGraph({
 				.map((id) => layoutPositions.get(id))
 				.filter((p): p is { x: number; y: number } => Boolean(p));
 			if (focusPts.length === 0 || !targetPos) {
-				void instance.fitView({ padding: 0.14, minZoom: 0.72, maxZoom: 1.0, duration });
+				setShowingFocusSubset(false);
+				void instance.fitView({ padding: 0.14, minZoom: 0.62, maxZoom: 1.0, duration });
 				return;
 			}
+			setShowingFocusSubset(nodes.length > focusIds.length);
 			const fMinX = Math.min(...focusPts.map((p) => p.x));
 			const fMaxX = Math.max(...focusPts.map((p) => p.x + CARD_W));
 			const fMinY = Math.min(...focusPts.map((p) => p.y));
@@ -338,7 +344,7 @@ export function RoadmapGraph({
 			const focusFitW = (containerWidth - 48) / Math.max(CARD_W, fMaxX - fMinX);
 			const focusFitH = (containerHeight - 48) / Math.max(CARD_H, fMaxY - fMinY);
 			const focusZoom = Math.min(focusFitW, focusFitH);
-			if (focusZoom >= 0.76) {
+			if (focusZoom >= 0.74) {
 				void instance.setCenter((fMinX + fMaxX) / 2, (fMinY + fMaxY) / 2, {
 					zoom: Math.min(0.95, focusZoom),
 					duration,
@@ -359,6 +365,7 @@ export function RoadmapGraph({
 
 	const fitAllView = useCallback((duration = 220) => {
 		userPannedRef.current = false;
+		setShowingFocusSubset(false);
 		void rfInstanceRef.current?.fitView({ padding: 0.12, minZoom: 0.45, maxZoom: 1.15, duration });
 	}, []);
 
@@ -430,7 +437,7 @@ export function RoadmapGraph({
 		<div
 			className={cn(
 				"lh-roadmap-flow flex w-full flex-col overflow-hidden rounded-2xl border border-border/60 bg-background font-sans",
-				expanded ? "h-[calc(100dvh-13rem)] min-h-[540px]" : "h-[600px]",
+				expanded ? "h-[calc(100dvh-13rem)] min-h-[460px]" : "h-[clamp(420px,calc(100dvh-17rem),580px)]",
 			)}
 		>
 			{/* Dedicated non-overlapping top toolbar above canvas */}
@@ -440,7 +447,7 @@ export function RoadmapGraph({
 						{nodes.length} {nodes.length === 1 ? "topic" : "topics"}
 					</span>
 					<select
-						aria-label="Jump to topic on visual map"
+						aria-label="Open topic details on visual map"
 						value={selectedNodeId ?? ""}
 						onChange={(e) => {
 							const id = e.target.value;
@@ -449,15 +456,24 @@ export function RoadmapGraph({
 							onSelectNode(id);
 							focusReadableView(rfInstanceRef.current, 220, id);
 						}}
-						className="min-h-8 [@media(pointer:coarse)]:min-h-11 max-w-[13rem] rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground"
+						className="min-h-8 [@media(pointer:coarse)]:min-h-11 max-w-[14rem] rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground"
 					>
-						<option value="">Jump to topic…</option>
+						<option value="">Open topic details…</option>
 						{nodes.map((n) => (
 							<option key={n.id} value={n.id}>
 								{n.title}
 							</option>
 						))}
 					</select>
+					{showingFocusSubset && (
+						<button
+							type="button"
+							onClick={() => fitAllView(220)}
+							className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+						>
+							<span>Showing focus area · Fit all {nodes.length}</span>
+						</button>
+					)}
 				</div>
 				<div className="flex flex-wrap items-center gap-1.5">
 					{recommendedNodeId && (
@@ -469,7 +485,7 @@ export function RoadmapGraph({
 							}}
 							className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
-							Focus Up Next
+							Center Up Next
 						</button>
 					)}
 					<button
@@ -552,7 +568,7 @@ export function RoadmapGraph({
 					proOptions={{ hideAttribution: true }}
 				>
 					<Background gap={24} size={1} color="color-mix(in srgb, var(--border) 55%, transparent)" />
-					<Controls showInteractive={false} />
+					<Controls showInteractive={false} showFitView={false} />
 				</ReactFlow>
 			</div>
 

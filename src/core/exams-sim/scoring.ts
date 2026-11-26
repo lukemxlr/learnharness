@@ -2,15 +2,16 @@
  * M5 Exam Mode Pure Scoring & Evidence Projection (Zone-3 pure, browser-safe).
  */
 
-import type {
-	CriterionGradeResult,
-	ExamGradingResult,
-	ExamTask,
-	ExamTaskGradeResult,
-	GradedGoodNotesPageStatus,
-	MockExamSimulation,
-	PendingMemorySyncItem,
-	UnrecoverableMemorySyncError,
+import {
+	isGoodNotesPageUnresolvedExclusion,
+	type CriterionGradeResult,
+	type ExamGradingResult,
+	type ExamTask,
+	type ExamTaskGradeResult,
+	type GradedGoodNotesPageStatus,
+	type MockExamSimulation,
+	type PendingMemorySyncItem,
+	type UnrecoverableMemorySyncError,
 } from "../contracts/exam-sim.ts";
 import type { EvidenceEntry, EvidenceOutcome, MissClass } from "../contracts/learner.ts";
 import { randomUuid } from "../uuid.ts";
@@ -173,6 +174,33 @@ export function buildUpdatedExamOverallFeedback(
 }
 
 /**
+ * True when a task still has any linked GoodNotes page that was missing, failed to render,
+ * exceeded the 24-page cap, or was excluded as blank/unreadable without explicit learner confirmation.
+ */
+export function taskHasUnresolvedGoodNotesPages(sim: MockExamSimulation, taskId: string): boolean {
+	const gn = sim.goodNotesUpload;
+	if (!gn) return false;
+	const taskStates = sim.grading?.gradedTaskPageStates?.[taskId];
+	const globalStates = sim.grading?.gradedPageStates;
+	for (const p of gn.pages) {
+		if (!p.taskIds.includes(taskId)) continue;
+		if (p.userConfirmedBlank === true) continue;
+		const st = taskStates?.[p.page] ?? globalStates?.[p.page];
+		if (st === "replaced" || st === "confirmed_blank" || st === "included") continue;
+		if (
+			st === "missing_file" ||
+			st === "raster_failed" ||
+			st === "excluded_limit" ||
+			st === "excluded_blank" ||
+			isGoodNotesPageUnresolvedExclusion(p)
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
  * Converts a graded exam simulation into immutable M1 EvidenceEntry records
  * ONLY when explicitly confirmed by the learner.
  * Every exam task is unassisted (R0); manual learner overrides are stamped with
@@ -189,9 +217,11 @@ export function buildEvidenceEntriesFromExamSim(
 	for (const task of sim.tasks) {
 		const res = sim.grading.taskResults.find((r) => r.taskId === task.id);
 		if (!res) continue;
-		// Keep flagged / unresolved tasks OUT of mastery evidence & watchpoints until the student
-		// clarifies or manually adjusts them so cropped scans never pollute Learning Profile.
-		if (res.needsReview) continue;
+		// Keep flagged / unresolved tasks (or tasks with unresolved excluded/missing GoodNotes pages)
+		// OUT of mastery evidence & watchpoints until the student clarifies, confirms blank, or manually adjusts them.
+		if (res.needsReview || (typeof res.overridePoints !== "number" && taskHasUnresolvedGoodNotesPages(sim, task.id))) {
+			continue;
+		}
 
 		const pts = effectiveTaskPoints(res);
 		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;

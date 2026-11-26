@@ -22,17 +22,28 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 				typeof body.replaceGoodNotesPage === "number" && Number.isInteger(body.replaceGoodNotesPage) && body.replaceGoodNotesPage > 0
 					? body.replaceGoodNotesPage
 					: undefined;
+			const confirmBlankGoodNotesPage =
+				typeof body.confirmBlankGoodNotesPage === "number" &&
+				Number.isInteger(body.confirmBlankGoodNotesPage) &&
+				body.confirmBlankGoodNotesPage > 0
+					? body.confirmBlankGoodNotesPage
+					: undefined;
 			const rawNote = typeof body.note === "string" ? body.note.trim() : "";
-			if (typeof body.taskId !== "string" || (!rawNote && !attachmentId)) {
+			if (typeof body.taskId !== "string" || (!rawNote && !attachmentId && confirmBlankGoodNotesPage === undefined)) {
 				return Response.json(
-					{ error: "taskId and either a clarification note or a replacement photo/PDF are required" },
+					{ error: "taskId and either a clarification note, replacement photo/PDF, or blank-page confirmation are required" },
 					{ status: 400 },
 				);
 			}
-			const effectiveNote = rawNote || "Learner uploaded a clearer photo or PDF replacement for re-grading.";
+			const effectiveNote =
+				rawNote ||
+				(confirmBlankGoodNotesPage !== undefined
+					? `Learner confirmed GoodNotes Page ${confirmBlankGoodNotesPage} was intentionally left blank.`
+					: "Learner uploaded a clearer photo or PDF replacement for re-grading.");
 			const updated = await clarifyExamSimulationTask(id, body.taskId, effectiveNote, {
 				...(attachmentId ? { attachmentId } : {}),
 				...(replaceGoodNotesPage !== undefined ? { replaceGoodNotesPage } : {}),
+				...(confirmBlankGoodNotesPage !== undefined ? { confirmBlankGoodNotesPage } : {}),
 			});
 			if (!updated) return Response.json({ error: "Graded practice exam not found" }, { status: 404 });
 			return Response.json({ simulation: updated });

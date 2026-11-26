@@ -11,7 +11,7 @@
  * - Explicit status-matched actions on Practice Exam cards (`Resume Practice Exam` / `View Results`)
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -109,6 +109,31 @@ export function ExamsOverview({
 	const [sectionFilter, setSectionFilter] = useState<"all" | "plans" | "practice">("all");
 	const [simVisibleCount, setSimVisibleCount] = useState(9);
 	const [error, setError] = useState<string | null>(null);
+	const [aiCoachReady, setAiCoachReady] = useState<boolean | null>(null);
+	const createFormRef = useRef<HTMLFormElement>(null);
+	const createTitleInputRef = useRef<HTMLInputElement>(null);
+
+	// Check AI connection status & focus/scroll the Create Plan form whenever it opens
+	useEffect(() => {
+		if (!createOpen) return;
+		requestAnimationFrame(() => {
+			createFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+			createTitleInputRef.current?.focus({ preventScroll: true });
+		});
+		let alive = true;
+		fetch("/api/models", { cache: "no-store" })
+			.then((r) => (r.ok ? (r.json() as Promise<{ models?: unknown[] }>) : null))
+			.then((body) => {
+				if (!alive) return;
+				setAiCoachReady(Array.isArray(body?.models) && body.models.length > 0);
+			})
+			.catch(() => {
+				if (alive) setAiCoachReady(null);
+			});
+		return () => {
+			alive = false;
+		};
+	}, [createOpen]);
 
 	// Honor Study & Reviews default Practice Exam timer setting (e.g. Untimed)
 	useEffect(() => {
@@ -183,7 +208,7 @@ export function ExamsOverview({
 
 	const [errorRetry, setErrorRetry] = useState<(() => void) | null>(null);
 
-	async function submitCreateGoal() {
+	async function submitCreateGoal(preferManual = false) {
 		if (!title.trim()) {
 			setError("Please enter a title for your exam or learning goal.");
 			setErrorRetry(null);
@@ -214,7 +239,7 @@ export function ExamsOverview({
 			const data = (await res.json().catch(() => ({}))) as { goal?: { id: string }; error?: string };
 			if (!res.ok || !data.goal) {
 				setError(data.error ?? "Could not create exam or goal. Your entries are still here.");
-				setErrorRetry(() => () => void submitCreateGoal());
+				setErrorRetry(() => () => void submitCreateGoal(preferManual));
 				return;
 			}
 			setCreateOpen(false);
@@ -223,11 +248,17 @@ export function ExamsOverview({
 			setExamDate("");
 			setTopicsText("");
 			setUseManualTopics(false);
-			// Land directly in the Study Plan Coach when building with AI, or Study Plan when topics were supplied!
-			router.push(topics.length > 0 ? `/exams/${data.goal.id}?tab=plan` : `/exams/${data.goal.id}?tab=setup`);
+			// Land directly in Study Plan when topics were supplied, manual editor when building manually, or Study Plan Coach otherwise!
+			router.push(
+				topics.length > 0
+					? `/exams/${data.goal.id}?tab=plan`
+					: preferManual
+						? `/exams/${data.goal.id}?tab=setup&manual=1`
+						: `/exams/${data.goal.id}?tab=setup`,
+			);
 		} catch {
 			setError("Network error while creating your exam or goal. Your entries are still here.");
-			setErrorRetry(() => () => void submitCreateGoal());
+			setErrorRetry(() => () => void submitCreateGoal(preferManual));
 		} finally {
 			setCreating(false);
 		}
@@ -235,7 +266,7 @@ export function ExamsOverview({
 
 	async function handleCreate(e: React.FormEvent) {
 		e.preventDefault();
-		await submitCreateGoal();
+		await submitCreateGoal(aiCoachReady === false && !(useManualTopics && topicsText.trim()));
 	}
 
 	async function handleCreateQuickExam(templateOnly: boolean) {
@@ -639,6 +670,8 @@ export function ExamsOverview({
 						type="button"
 						size="sm"
 						variant={createOpen || (inProgressSims.length > 0 && !quickExamOpen) ? "outline" : "default"}
+						aria-expanded={createOpen}
+						aria-controls="create-goal-form"
 						onClick={() => {
 							setCreateOpen((v) => !v);
 							setQuickExamOpen(false);
@@ -698,8 +731,8 @@ export function ExamsOverview({
 						</div>
 					)}
 
-					{/* Active Practice Exam Resume Strip — surfaced right at the top when mid-attempt */}
-					{inProgressSims.length > 0 && !createOpen && !quickExamOpen && (
+					{/* Active Practice Exam Resume Strip — surfaced ONLY in the unified "All" overview (never on Plans & Goals or duplicated in Practice Exams!) */}
+					{sectionFilter === "all" && inProgressSims.length > 0 && !createOpen && !quickExamOpen && (
 						<section className="rounded-2xl border border-foreground/20 bg-card/90 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
 							<div className="min-w-0 space-y-0.5">
 								<p className="text-xs font-medium text-muted-foreground">Practice exam in progress</p>
@@ -711,7 +744,7 @@ export function ExamsOverview({
 									{inProgressSims[0]!.totalPoints} pts
 								</p>
 							</div>
-							<Button asChild size="sm" className="min-h-11 lg:min-h-9 gap-1.5">
+							<Button asChild size="sm" className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
 								<Link href={`/exams/sim/${inProgressSims[0]!.id}`}>
 									<PlayIcon className="size-3.5" />
 									<span>Resume Practice Exam</span>
@@ -830,9 +863,11 @@ export function ExamsOverview({
 						</section>
 					)}
 
-					{/* Clean Goal / Exam Creation Sheet — seamlessly hands off to the AI Study Plan Coach */}
+					{/* Clean Goal / Exam Creation Sheet — seamlessly hands off to AI Study Plan Coach OR Manual Builder */}
 					{createOpen && (
 						<form
+							ref={createFormRef}
+							id="create-goal-form"
 							onSubmit={(e) => void handleCreate(e)}
 							data-testid="create-goal-form"
 							className="rounded-2xl border border-border/70 bg-card p-5 sm:p-6 space-y-5"
@@ -841,7 +876,7 @@ export function ExamsOverview({
 								<div className="space-y-1">
 									<h2 className="text-lg font-semibold text-foreground">Plan an Exam or Learning Goal</h2>
 									<p className="text-sm text-muted-foreground">
-										Start with the basics — next, your AI Study Plan Coach helps turn your syllabus, notes, or rough ideas into a tailored roadmap.
+										Start with the basics — build your roadmap interactively with the AI Study Plan Coach or set up topics manually.
 									</p>
 								</div>
 								<div role="group" aria-label="Plan type" className="inline-flex rounded-xl border border-border/70 bg-background p-1">
@@ -850,7 +885,7 @@ export function ExamsOverview({
 										aria-pressed={kind === "exam"}
 										onClick={() => setKind("exam")}
 										className={cn(
-											"min-h-10 lg:min-h-8 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 											kind === "exam" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 										)}
 									>
@@ -861,7 +896,7 @@ export function ExamsOverview({
 										aria-pressed={kind === "learning_goal"}
 										onClick={() => setKind("learning_goal")}
 										className={cn(
-											"min-h-10 lg:min-h-8 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 											kind === "learning_goal"
 												? "bg-accent text-foreground"
 												: "text-muted-foreground hover:text-foreground",
@@ -872,6 +907,15 @@ export function ExamsOverview({
 								</div>
 							</div>
 
+							{aiCoachReady === false && (
+								<p
+									role="status"
+									className="rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs text-muted-foreground"
+								>
+									No AI provider is connected yet — you can still create this plan now and add topics manually, or connect an AI provider in Settings to use the AI Study Plan Coach.
+								</p>
+							)}
+
 							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
 								<label className="space-y-1.5 text-xs">
 									<span className="font-medium text-muted-foreground">Subject</span>
@@ -880,7 +924,7 @@ export function ExamsOverview({
 										value={subject}
 										onChange={(e) => setSubject(e.target.value)}
 										placeholder="e.g. Biology, Calculus, History"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 								<label className="space-y-1.5 text-xs">
@@ -888,12 +932,13 @@ export function ExamsOverview({
 										{kind === "exam" ? "Exam Name" : "Goal Name"}
 									</span>
 									<input
+										ref={createTitleInputRef}
 										type="text"
 										required
 										value={title}
 										onChange={(e) => setTitle(e.target.value)}
 										placeholder={placeholders.title}
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 								{kind === "exam" && (
@@ -903,7 +948,7 @@ export function ExamsOverview({
 											type="date"
 											value={examDate}
 											onChange={(e) => setExamDate(e.target.value)}
-											className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+											className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 										/>
 									</label>
 								)}
@@ -917,7 +962,7 @@ export function ExamsOverview({
 									onClick={() => setUseManualTopics((v) => !v)}
 									className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
 								>
-									<span>Already have an exact topic list? Skip the AI Coach and paste it here</span>
+									<span>Already have an exact topic list? Paste it here (optional)</span>
 									<ChevronDownIcon className={cn("size-4 shrink-0 transition-transform", useManualTopics && "rotate-180")} />
 								</button>
 								{useManualTopics && (
@@ -941,22 +986,53 @@ export function ExamsOverview({
 							</div>
 
 							<div className="flex flex-wrap items-center gap-2">
-								<Button type="submit" size="sm" disabled={creating} className="min-h-11 lg:min-h-9 gap-1.5">
+								<Button
+									type="submit"
+									size="sm"
+									disabled={creating}
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+								>
 									<SparklesIcon className="size-3.5" />
 									<span>
 										{creating
 											? "Creating…"
 											: useManualTopics && topicsText.trim()
 												? "Create Study Plan from List"
-												: "Continue to AI Study Plan Coach"}
+												: aiCoachReady === false
+													? "Create & Build Manually"
+													: "Continue to AI Study Plan Coach"}
 									</span>
 								</Button>
+								{!(useManualTopics && topicsText.trim()) && aiCoachReady !== false && (
+									<Button
+										type="button"
+										size="sm"
+										variant="outline"
+										disabled={creating}
+										onClick={() => void submitCreateGoal(true)}
+										className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+									>
+										Build Manually Instead
+									</Button>
+								)}
+								{!(useManualTopics && topicsText.trim()) && aiCoachReady === false && (
+									<Button
+										type="button"
+										size="sm"
+										variant="outline"
+										disabled={creating}
+										onClick={() => void submitCreateGoal(false)}
+										className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+									>
+										Open Coach Anyway
+									</Button>
+								)}
 								<Button
 									type="button"
 									size="sm"
 									variant="ghost"
 									onClick={() => setCreateOpen(false)}
-									className="min-h-11 lg:min-h-9"
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 								>
 									Cancel
 								</Button>
@@ -1084,7 +1160,7 @@ export function ExamsOverview({
 									const isGraded = sim.status === "graded" && sim.scoreRatio !== null;
 									const needsReview = isGraded && sim.needsReviewCount > 0;
 									const isInProgress = sim.status === "in_progress";
-									const featuredInBanner = !createOpen && !quickExamOpen && inProgressSims[0]?.id === sim.id;
+									const featuredInBanner = sectionFilter === "all" && !createOpen && !quickExamOpen && inProgressSims[0]?.id === sim.id;
 									const simMenuOpen = openMenuSimId === sim.id;
 									return (
 										<div

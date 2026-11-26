@@ -501,7 +501,7 @@ export function ExamWorkspace({
 				)}
 				<div className="flex-1" aria-hidden="true" />
 				<div className="relative flex shrink-0 items-center gap-1.5">
-					{data.goal.nodes.length > 0 && tab !== "plan" && tab !== "preparation" && (
+					{data.goal.nodes.length > 0 && tab !== "plan" && tab !== "preparation" && tab !== "setup" && (
 						<Button
 							type="button"
 							size="sm"
@@ -740,7 +740,7 @@ export function ExamWorkspace({
 														size="xs"
 														variant="outline"
 														onClick={() => setAddTopicOpen(true)}
-														className="min-h-10 lg:min-h-8 gap-1.5 px-3"
+														className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3"
 													>
 														<PlusIcon className="size-3.5" />
 														<span>Add Topic</span>
@@ -813,7 +813,7 @@ export function ExamWorkspace({
 													variant={selectedNodeId ? "outline" : "default"}
 													disabled={launchingNodeId !== null}
 													onClick={() => void launchSession(nextRecommendedNode.id, nextRecommendedMode)}
-													className="min-h-10 lg:min-h-8 shrink-0 gap-1.5 px-3"
+													className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 gap-1.5 px-3"
 												>
 													<PlayIcon className="size-3" />
 													<span>{nextRecommendedAction.label}</span>
