@@ -181,27 +181,31 @@ export function ExamWorkspace({
 	}, []);
 
 	const refresh = useCallback(async () => {
-		const [gRes, mRes, sRes] = await Promise.all([
-			fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
-			fetch("/api/learner/memory", { cache: "no-store" }),
-			fetch(`/api/exams/simulations?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
-		]);
-		if (gRes.ok) setData((await gRes.json()) as GoalWithReadiness);
-		if (mRes.ok) {
-			const mem = (await mRes.json()) as {
-				competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
-				canonicalCompetencyIds?: Record<string, string>;
-				watchpoints: Watchpoint[];
-				evidence?: EvidenceEntry[];
-			};
-			setCompetencies(mem.competencies);
-			if (mem.canonicalCompetencyIds) setCanonicalCompetencyIds(mem.canonicalCompetencyIds);
-			setWatchpoints(mem.watchpoints);
-			if (Array.isArray(mem.evidence)) setEvidence(mem.evidence);
-		}
-		if (sRes.ok) {
-			const sims = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
-			setSimulations(sims.simulations);
+		try {
+			const [gRes, mRes, sRes] = await Promise.all([
+				fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
+				fetch("/api/learner/memory", { cache: "no-store" }),
+				fetch(`/api/exams/simulations?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
+			]);
+			if (gRes.ok) setData((await gRes.json()) as GoalWithReadiness);
+			if (mRes.ok) {
+				const mem = (await mRes.json()) as {
+					competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
+					canonicalCompetencyIds?: Record<string, string>;
+					watchpoints: Watchpoint[];
+					evidence?: EvidenceEntry[];
+				};
+				setCompetencies(mem.competencies);
+				if (mem.canonicalCompetencyIds) setCanonicalCompetencyIds(mem.canonicalCompetencyIds);
+				setWatchpoints(mem.watchpoints);
+				if (Array.isArray(mem.evidence)) setEvidence(mem.evidence);
+			}
+			if (sRes.ok) {
+				const sims = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
+				setSimulations(sims.simulations);
+			}
+		} catch {
+			// Keep last loaded workspace state if a background refresh fails transiently
 		}
 	}, [data.goal.id]);
 
@@ -521,7 +525,7 @@ export function ExamWorkspace({
 						aria-label="Exam options"
 						aria-expanded={goalMenuOpen}
 						onClick={() => setGoalMenuOpen((v) => !v)}
-						className="flex size-10 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex size-10 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<MoreHorizontalIcon className="size-4" />
 					</button>
@@ -536,7 +540,7 @@ export function ExamWorkspace({
 									setGoalMenuOpen(false);
 									setConfirmGoalAction("archive");
 								}}
-								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
+								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
 							>
 								<ArchiveIcon className="size-3.5" />
 								<span>Archive plan</span>
@@ -547,7 +551,7 @@ export function ExamWorkspace({
 									setGoalMenuOpen(false);
 									setConfirmGoalAction("delete");
 								}}
-								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
 							>
 								<Trash2Icon className="size-3.5" />
 								<span>Delete plan…</span>
@@ -1001,7 +1005,7 @@ export function ExamWorkspace({
 																? "In Progress"
 																: sim.status}
 													</span>
-													<Button asChild size="xs" variant="outline">
+													<Button asChild size="sm" variant="outline" className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-xs">
 														<Link href={`/exams/sim/${sim.id}`}>
 															{sim.status === "graded" ? "View Results" : "Resume"}
 														</Link>
@@ -1010,17 +1014,19 @@ export function ExamWorkspace({
 														<span className="inline-flex items-center gap-1">
 															<Button
 																type="button"
-																size="xs"
+																size="sm"
 																variant="destructive"
 																onClick={() => void handleDeleteSimulation(sim.id)}
+																className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
 															>
 																Delete
 															</Button>
 															<Button
 																type="button"
-																size="xs"
+																size="sm"
 																variant="outline"
 																onClick={() => setConfirmDeleteSimId(null)}
+																className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
 															>
 																Cancel
 															</Button>
@@ -1030,7 +1036,7 @@ export function ExamWorkspace({
 															type="button"
 															aria-label={`Delete ${sim.title}`}
 															onClick={() => setConfirmDeleteSimId(sim.id)}
-															className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
+															className="flex size-9 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
 														>
 															<Trash2Icon className="size-3.5" />
 														</button>

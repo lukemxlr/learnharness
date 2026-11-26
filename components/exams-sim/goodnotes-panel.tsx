@@ -718,8 +718,8 @@ export function GoodNotesPanel({
 															? ` (${eligiblePageCount} eligible pages exceed the ${MAX_GOODNOTES_GRADING_PAGES}-page visual cap)`
 															: ""}
 													</p>
-													<div className="flex flex-wrap items-center gap-1.5">
-														{excludedPagesList.map(({ page, taskNums, reason }) => {
+													<div className="flex flex-wrap items-center gap-2">
+														{excludedPagesList.map(({ page, taskNums, reason }, idx) => {
 															const taskTag =
 																taskNums.length > 0
 																	? `Task${taskNums.length === 1 ? "" : "s"} ${taskNums.join(", ")}`
@@ -735,10 +735,15 @@ export function GoodNotesPanel({
 																	key={`excl-page-${page.page}`}
 																	type="button"
 																	onClick={() => inspectPage(page.page)}
-																	className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-[#f59e0b]/45 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																	className={cn(
+																		"inline-flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
+																		idx === 0
+																			? "border-foreground bg-foreground text-background hover:opacity-90"
+																			: "border-[#f59e0b]/45 bg-background/80 text-foreground hover:bg-accent",
+																	)}
 																>
 																	<span>
-																		Page {page.page} ({taskTag}) · {reasonTag} ↓
+																		Review Page {page.page} ({taskTag} · {reasonTag}) ↓
 																	</span>
 																</button>
 															);
@@ -749,21 +754,14 @@ export function GoodNotesPanel({
 										</div>
 									) : (
 										<p className="text-muted-foreground">
-											All exam tasks are linked to readable pages within the grading limit. Preview any suggested matches below before submitting.
+											{digitalOnlyTaskNums.length > 0
+												? `All exam tasks have work ready (PDF: Tasks ${coveredTaskNums.join(", ") || "none"} · On screen: Task${digitalOnlyTaskNums.length === 1 ? "" : "s"} ${digitalOnlyTaskNums.join(", ")}). Preview any suggested PDF matches below before submitting.`
+												: "All exam tasks are linked to readable PDF pages within the grading limit. Preview any suggested matches below before submitting."}
 										</p>
 									)}
 								</div>
 								<div className="flex flex-wrap items-center gap-2 shrink-0">
-									{excludedPagesList.length > 0 ? (
-										<Button
-											type="button"
-											size="sm"
-											onClick={() => inspectPage(excludedPagesList[0]!.page.page)}
-											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3.5"
-										>
-											<span>Review Page {excludedPagesList[0]!.page.page} ↓</span>
-										</Button>
-									) : missingTasks.length > 0 ? (
+									{excludedPagesList.length === 0 && missingTasks.length > 0 ? (
 										<Button
 											type="button"
 											size="sm"
@@ -828,7 +826,7 @@ export function GoodNotesPanel({
 													setLinkingMissingTaskId(isOpen ? null : mt.id);
 												}}
 												className={cn(
-													"inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition-colors",
+													"inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border px-2.5 py-1 font-medium transition-colors",
 													isOpen
 														? "border-foreground bg-accent text-foreground"
 														: "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-foreground hover:bg-[#f59e0b]/20",
@@ -845,20 +843,20 @@ export function GoodNotesPanel({
 							)}
 
 							{linkingMissingTaskId && (
-								<div className="rounded-lg border border-border/60 bg-background/70 p-2.5 text-xs space-y-2">
-									<div className="flex items-center justify-between gap-2">
+								<div className="rounded-lg border border-border/60 bg-background/70 p-3 text-xs space-y-2.5">
+									<div className="flex flex-wrap items-center justify-between gap-2">
 										<span className="font-medium text-foreground">
 											Which PDF page has your work for Task {taskNumberById.get(linkingMissingTaskId)}?
 										</span>
 										<button
 											type="button"
 											onClick={() => setLinkingMissingTaskId(null)}
-											className="text-muted-foreground hover:text-foreground"
+											className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border bg-card px-3 py-1 font-medium text-foreground hover:bg-accent"
 										>
 											Done
 										</button>
 									</div>
-									<div className="flex flex-wrap gap-1.5">
+									<div className="flex flex-wrap gap-2">
 										{upload.pages.map((p) => {
 											const active = p.taskIds.includes(linkingMissingTaskId);
 											return (
@@ -867,7 +865,7 @@ export function GoodNotesPanel({
 													type="button"
 													onClick={() => void togglePageTask(p.page, linkingMissingTaskId)}
 													className={cn(
-														"min-h-10 rounded-lg border px-3 py-1 font-medium transition-colors",
+														"min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-lg border px-3 py-1.5 font-medium transition-colors",
 														active
 															? "border-foreground bg-accent text-foreground"
 															: "border-border bg-card text-muted-foreground hover:text-foreground",

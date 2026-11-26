@@ -446,7 +446,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													variant="ghost"
 													disabled={skipping}
 													onClick={() => handleSkipAction(heroRecommendation.id)}
-													className="min-h-11 lg:min-h-9 text-xs text-muted-foreground hover:text-foreground"
+													className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 text-xs text-muted-foreground hover:text-foreground"
 												>
 													{skipping ? "Loading…" : "Show another"}
 												</Button>
@@ -482,7 +482,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 															variant="outline"
 															disabled={launchingId === action.id}
 															onClick={() => void startAction(action)}
-															className="min-h-10 lg:min-h-8 shrink-0 px-3.5 text-xs"
+															className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 px-3.5 text-xs"
 														>
 															{launchingId === action.id ? "Starting…" : "Start"}
 														</Button>
@@ -509,7 +509,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										</div>
 										<Link
 											href={`/chat/${latestSession.id}`}
-											className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+											className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 										>
 											<span>Resume</span>
 											<ArrowRightIcon className="size-3.5" />

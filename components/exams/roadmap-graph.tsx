@@ -74,7 +74,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 			<div className="flex items-start justify-between gap-2.5">
 				<div className="min-w-0 flex-1 space-y-1">
 					{data.recommended && (
-						<span className="inline-block rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-semibold text-background">
+						<span className="inline-block rounded-full bg-foreground px-2.5 py-0.5 text-xs font-semibold text-background">
 							Up next
 						</span>
 					)}
@@ -88,13 +88,13 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
+			<div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
 				<span className="font-medium text-muted-foreground">
 					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
 				</span>
 				{dueBadge ? (
 					<span
-						className="rounded-full border px-2 py-0.5 text-[11px] font-medium text-foreground"
+						className="rounded-full border px-2 py-0.5 text-xs font-medium text-foreground"
 						style={{ backgroundColor: visual.softBg, borderColor: visual.softBorder }}
 					>
 						{dueBadge}
@@ -148,8 +148,8 @@ function computeLayeredPositions(
 
 	const positions = new Map<string, { x: number; y: number }>();
 	const sortedLayers = [...layers.keys()].sort((a, b) => a - b);
-	const colGap = 332;
-	const rowGap = 152;
+	const colGap = 324;
+	const rowGap = 134;
 
 	for (const layerIdx of sortedLayers) {
 		const row = (layers.get(layerIdx) ?? []).sort((a, b) => {
@@ -278,9 +278,12 @@ export function RoadmapGraph({
 			const spanWidth = Math.max(CARD_W, maxX - minX);
 			const spanHeight = Math.max(CARD_H, maxY - minY);
 
-			// If an explicit topic jump was requested, frame that topic + its direct prerequisites cleanly
+			// 1. Explicit topic focus (Readable Reading View): frame the chosen topic at readable zoom (>= 0.80),
+			// including direct prerequisites ONLY when they fit cleanly at >= 0.78 zoom (otherwise keep the topic readable
+			// and let the linked Prerequisites bar below jump directly to each prerequisite).
 			if (explicitNodeId && layoutPositions.has(explicitNodeId)) {
 				const chosen = nodes.find((n) => n.id === explicitNodeId);
+				const chosenPos = layoutPositions.get(explicitNodeId)!;
 				const groupIds = [explicitNodeId, ...(chosen?.prerequisites ?? []).filter((pid) => layoutPositions.has(pid))];
 				const pts = groupIds.map((id) => layoutPositions.get(id)!);
 				const gMinX = Math.min(...pts.map((p) => p.x));
@@ -289,32 +292,43 @@ export function RoadmapGraph({
 				const gMaxY = Math.max(...pts.map((p) => p.y + CARD_H));
 				const fitW = (containerWidth - 48) / Math.max(CARD_W, gMaxX - gMinX);
 				const fitH = (containerHeight - 48) / Math.max(CARD_H, gMaxY - gMinY);
-				const zoom = Math.max(0.62, Math.min(0.92, fitW, fitH));
-				void instance.setCenter((gMinX + gMaxX) / 2, (gMinY + gMaxY) / 2, { zoom, duration });
+				const groupZoom = Math.min(fitW, fitH);
+				if (groupZoom >= 0.78) {
+					const zoom = Math.min(0.95, groupZoom);
+					void instance.setCenter((gMinX + gMaxX) / 2, (gMinY + gMaxY) / 2, { zoom, duration });
+				} else {
+					const singleZoom = Math.max(
+						0.84,
+						Math.min(0.96, (containerWidth - 64) / CARD_W, (containerHeight - 64) / CARD_H),
+					);
+					void instance.setCenter(chosenPos.x + CARD_W / 2, chosenPos.y + CARD_H / 2, {
+						zoom: singleZoom,
+						duration,
+					});
+				}
 				return;
 			}
 
-			// First check whether the ENTIRE DAG fits readably (zoom >= 0.65) in the current canvas — if so,
-			// show every node & edge with zero cut-off arrows!
-			const fullFitW = (containerWidth - 44) / spanWidth;
-			const fullFitH = (containerHeight - 44) / spanHeight;
+			// 2. Overview check: show the ENTIRE DAG only when every card stays comfortably readable (zoom >= 0.74)!
+			const fullFitW = (containerWidth - 40) / spanWidth;
+			const fullFitH = (containerHeight - 40) / spanHeight;
 			const fullFitZoom = Math.min(fullFitW, fullFitH);
-			if (fullFitZoom >= 0.65) {
-				const zoom = Math.min(0.94, fullFitZoom);
+			if (fullFitZoom >= 0.74) {
+				const zoom = Math.min(0.96, fullFitZoom);
 				void instance.setCenter((minX + maxX) / 2, (minY + maxY) / 2, { zoom, duration });
 				return;
 			}
 
-			// For larger roadmaps that cannot fit all layers at once, frame "Up next" TOGETHER with its direct prerequisites
-			// so incoming prerequisite arrows never emerge from off-screen!
+			// 3. Larger / narrower canvases: focus "Up next" at readable zoom (with prerequisites if they fit at >= 0.76)
 			const targetId = recommendedNodeId && layoutPositions.has(recommendedNodeId) ? recommendedNodeId : nodes[0]!.id;
 			const targetNode = nodes.find((n) => n.id === targetId);
+			const targetPos = layoutPositions.get(targetId);
 			const focusIds = [targetId, ...(targetNode?.prerequisites ?? []).filter((pid) => layoutPositions.has(pid))];
 			const focusPts = focusIds
 				.map((id) => layoutPositions.get(id))
 				.filter((p): p is { x: number; y: number } => Boolean(p));
-			if (focusPts.length === 0) {
-				void instance.fitView({ padding: 0.14, minZoom: 0.62, maxZoom: 1.0, duration });
+			if (focusPts.length === 0 || !targetPos) {
+				void instance.fitView({ padding: 0.14, minZoom: 0.72, maxZoom: 1.0, duration });
 				return;
 			}
 			const fMinX = Math.min(...focusPts.map((p) => p.x));
@@ -323,8 +337,22 @@ export function RoadmapGraph({
 			const fMaxY = Math.max(...focusPts.map((p) => p.y + CARD_H));
 			const focusFitW = (containerWidth - 48) / Math.max(CARD_W, fMaxX - fMinX);
 			const focusFitH = (containerHeight - 48) / Math.max(CARD_H, fMaxY - fMinY);
-			const zoom = Math.max(0.62, Math.min(0.92, focusFitW, focusFitH));
-			void instance.setCenter((fMinX + fMaxX) / 2, (fMinY + fMaxY) / 2, { zoom, duration });
+			const focusZoom = Math.min(focusFitW, focusFitH);
+			if (focusZoom >= 0.76) {
+				void instance.setCenter((fMinX + fMaxX) / 2, (fMinY + fMaxY) / 2, {
+					zoom: Math.min(0.95, focusZoom),
+					duration,
+				});
+			} else {
+				const singleZoom = Math.max(
+					0.84,
+					Math.min(0.96, (containerWidth - 64) / CARD_W, (containerHeight - 64) / CARD_H),
+				);
+				void instance.setCenter(targetPos.x + CARD_W / 2, targetPos.y + CARD_H / 2, {
+					zoom: singleZoom,
+					duration,
+				});
+			}
 		},
 		[layoutPositions, nodes, recommendedNodeId],
 	);
@@ -385,6 +413,18 @@ export function RoadmapGraph({
 			observer.disconnect();
 		};
 	}, [focusReadableView, layoutPositions, nodes, recommendedNodeId]);
+
+	const activeContextNode = useMemo(() => {
+		const id = selectedNodeId ?? recommendedNodeId ?? null;
+		return id ? (nodes.find((n) => n.id === id) ?? null) : null;
+	}, [nodes, selectedNodeId, recommendedNodeId]);
+
+	const activePrereqNodes = useMemo(() => {
+		if (!activeContextNode || activeContextNode.prerequisites.length === 0) return [];
+		return activeContextNode.prerequisites
+			.map((pid) => nodes.find((n) => n.id === pid))
+			.filter((n): n is RoadmapNode => Boolean(n));
+	}, [activeContextNode, nodes]);
 
 	return (
 		<div
@@ -515,6 +555,29 @@ export function RoadmapGraph({
 					<Controls showInteractive={false} />
 				</ReactFlow>
 			</div>
+
+			{/* Linked prerequisite shortcuts for the active/selected topic (always reachable even when zoomed in on wide roadmaps) */}
+			{activeContextNode && activePrereqNodes.length > 0 && (
+				<div className="shrink-0 flex flex-wrap items-center gap-1.5 border-t border-border/50 bg-card/70 px-4 py-2 text-xs">
+					<span className="text-muted-foreground">
+						Prerequisites for <strong className="font-medium text-foreground">{activeContextNode.title}</strong>:
+					</span>
+					{activePrereqNodes.map((pn) => (
+						<button
+							key={`prereq-bar-${pn.id}`}
+							type="button"
+							onClick={() => {
+								userPannedRef.current = false;
+								onSelectNode(pn.id);
+								focusReadableView(rfInstanceRef.current, 220, pn.id);
+							}}
+							className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+						>
+							{pn.title}
+						</button>
+					))}
+				</div>
+			)}
 
 			{/* Dedicated non-overlapping footer legend bar below canvas */}
 			<div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-card/85 px-4 py-2 text-[11px] text-muted-foreground">

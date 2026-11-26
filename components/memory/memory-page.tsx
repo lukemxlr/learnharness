@@ -571,7 +571,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						aria-label="More Learning Profile options"
 						aria-expanded={menuOpen}
 						onClick={() => setMenuOpen((v) => !v)}
-						className="flex size-10 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex size-10 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<MoreHorizontalIcon className="size-4" />
 					</button>
@@ -581,7 +581,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								type="button"
 								disabled={curatorBusy}
 								onClick={() => void runCurator()}
-								className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
+								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
 							>
 								<RefreshCwIcon className={cn("size-3.5", curatorBusy && "animate-spin")} />
 								<span>{curatorBusy ? "Updating notes…" : "Update AI study notes"}</span>
@@ -1089,7 +1089,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 										<p className="text-sm text-muted-foreground">
 											Recurring slip-ups worth a short focused practice round.
 										</p>
-										<label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+										<label className="inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-2 -mx-2 text-xs text-muted-foreground cursor-pointer hover:text-foreground">
 											<input
 												type="checkbox"
 												checked={showResolvedWp}
@@ -1159,10 +1159,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 															) : (
 																<Button
 																	type="button"
-																	size="xs"
+																	size="sm"
 																	variant="outline"
 																	disabled={busyMutationId === wp.id}
 																	onClick={() => void updateWatchpoint(wp.id, "active")}
+																	className="min-h-9 [@media(pointer:coarse)]:min-h-11 text-xs"
 																>
 																	{busyMutationId === wp.id ? "Saving…" : "Reopen"}
 																</Button>
@@ -1194,7 +1195,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											Every practice check and exam question recorded for your profile. You can ask AI to re-check, adjust, or exclude any item.
 										</span>
 										{excludedEvidenceCount > 0 && (
-											<label className="inline-flex shrink-0 items-center gap-2 cursor-pointer text-foreground">
+											<label className="inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-2 -mx-2 cursor-pointer text-foreground hover:bg-accent/50">
 												<input
 													type="checkbox"
 													checked={showExcludedHistory}

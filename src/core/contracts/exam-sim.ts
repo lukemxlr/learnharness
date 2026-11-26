@@ -168,6 +168,8 @@ export interface PendingMemorySyncItem {
 	summaryFeedback: string;
 	missClass?: MissClass | null;
 	errorSplit: ExamTaskGradeResult["errorSplit"];
+	/** True when this snapshot is still provisional / flagged for review — MUST NOT overwrite Learning Profile mastery. */
+	needsReview?: boolean;
 	model?: string;
 }
 
@@ -196,6 +198,8 @@ export interface ExamGradingResult {
 	gradedPageStates?: Record<number, GradedGoodNotesPageStatus>;
 	/** Per-task-and-page grading truth so single-task re-grading updates ONLY that task's page status. */
 	gradedTaskPageStates?: Record<string, Record<number, GradedGoodNotesPageStatus>>;
+	/** Per-task map of GoodNotes page numbers explicitly replaced by a verified clearer attachmentId. */
+	replacedGoodNotesPages?: Record<string, Record<number, string>>;
 }
 
 export interface MockExamSimulation {

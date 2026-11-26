@@ -159,6 +159,7 @@ export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | nu
 
 export interface SessionPanelItem {
 	id: string;
+	subject?: string;
 	title: string;
 	statusLabel: string;
 	dueLabel?: string;
@@ -276,6 +277,7 @@ export function buildSessionPanelView(params: {
 		topic: ctx?.topic ?? "",
 		competencies: relatedComps.slice(0, 8).map((c) => ({
 			id: c.id,
+			subject: c.subject,
 			title: c.title,
 			statusLabel: MASTERY_STATUS_LABELS[c.state.masteryStatus],
 			dueLabel: c.state.dueState !== "none" ? DUE_STATE_LABELS[c.state.dueState] : undefined,

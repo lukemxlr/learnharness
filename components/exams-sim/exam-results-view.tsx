@@ -73,6 +73,7 @@ export function ExamResultsView({
 	const [busy, setBusy] = useState<string | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
+	const [selectedReplacePageByTask, setSelectedReplacePageByTask] = useState<Record<string, number>>({});
 	const [expandedSubmittedTasks, setExpandedSubmittedTasks] = useState<Record<string, boolean>>({});
 	const [activePreviewByTask, setActivePreviewByTask] = useState<Record<string, string | null>>({});
 	const [previewImgFailed, setPreviewImgFailed] = useState<Record<string, boolean>>({});
@@ -306,24 +307,32 @@ export function ExamResultsView({
 		}
 	}
 
-	function findBrokenGoodNotesPage(taskId: string): number | undefined {
+	function findBrokenGoodNotesPages(taskId: string): number[] {
 		const gn = simulation.goodNotesUpload;
-		if (!gn) return undefined;
+		if (!gn) return [];
+		const broken: number[] = [];
 		for (const page of gn.pages) {
 			if (!page.taskIds.includes(taskId)) continue;
 			const st = gradedTaskPageStates?.[taskId]?.[page.page] ?? gradedPageStates?.[page.page];
 			if (st === "missing_file" || st === "raster_failed" || st === "excluded_limit" || st === "excluded_blank") {
-				return page.page;
+				broken.push(page.page);
 			}
 		}
-		return undefined;
+		return broken;
+	}
+
+	function getSelectedReplacePage(taskId: string): number | undefined {
+		const broken = findBrokenGoodNotesPages(taskId);
+		if (broken.length === 0) return undefined;
+		const chosen = selectedReplacePageByTask[taskId];
+		return chosen !== undefined && broken.includes(chosen) ? chosen : broken[0];
 	}
 
 	async function submitClarify(taskId: string) {
 		const draft = clarifyDraftsRef.current[taskId] ?? { note: "", upload: null };
 		const note = draft.note.trim();
 		if (!note && !draft.upload) return;
-		const replacePage = draft.upload ? findBrokenGoodNotesPage(taskId) : undefined;
+		const replacePage = draft.upload ? getSelectedReplacePage(taskId) : undefined;
 		setBusy(`clarify:${taskId}`);
 		setBanner(null);
 		setBannerRetry(null);
@@ -446,10 +455,20 @@ export function ExamResultsView({
 			}
 			onUpdated(data.sim);
 			setConfirmCommitWithFlagged(false);
-			const remainingSyncs = data.sim.grading?.pendingMemorySyncs?.length ?? (data.sim.grading?.memorySyncPending ? 1 : 0);
-			if (remainingSyncs > 0) {
+			const remainingRetryable =
+				(data.sim.grading?.pendingMemorySyncs?.length ?? 0) ||
+				(data.sim.grading?.memorySyncPending && (data.sim.grading?.unrecoverableMemorySyncErrors?.length ?? 0) === 0
+					? 1
+					: 0);
+			const remainingUnrec = data.sim.grading?.unrecoverableMemorySyncErrors?.length ?? 0;
+			if (remainingRetryable > 0) {
 				setBanner("Some score adjustments could not sync to your Learning Profile yet — please retry.");
 				setBannerRetry(() => () => void commitToMemory());
+			} else if (remainingUnrec > 0) {
+				setBanner(
+					`${remainingUnrec} earlier score adjustment${remainingUnrec === 1 ? "" : "s"} could not be verified automatically — please re-check or re-save the highlighted task${remainingUnrec === 1 ? "" : "s"} below.`,
+				);
+				setBannerRetry(null);
 			} else {
 				setBanner(
 					(data.sim.grading?.needsReviewCount ?? 0) > 0
@@ -922,14 +941,75 @@ export function ExamResultsView({
 									)}
 
 									{isClarifying && (() => {
-										const brokenPage = findBrokenGoodNotesPage(task.id);
+										const brokenPages = findBrokenGoodNotesPages(task.id);
+										const brokenPage = getSelectedReplacePage(task.id);
+										const brokenPageRef =
+											brokenPage !== undefined
+												? workRefs.find((r) => r.kind === "goodnotes_page" && r.page === brokenPage)
+												: undefined;
 										return (
 										<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
-											<p className="font-medium text-foreground">
-												{brokenPage !== undefined
-													? `Attach a clearer photo or PDF to replace Page ${brokenPage}, or clarify your steps for Task ${task.number}:`
-													: `Clarify unclear handwriting, attach a clearer photo or PDF, or explain your alternative method for Task ${task.number}:`}
-											</p>
+											<div className="flex flex-wrap items-center justify-between gap-2">
+												<p className="font-medium text-foreground">
+													{brokenPage !== undefined
+														? `Attach a clearer photo or PDF to replace Page ${brokenPage}, or clarify your steps for Task ${task.number}:`
+														: `Clarify unclear handwriting, attach a clearer photo or PDF, or explain your alternative method for Task ${task.number}:`}
+												</p>
+												{brokenPage !== undefined && brokenPageRef && (
+													brokenPageRef.previewSrc ? (
+														<button
+															type="button"
+															onClick={(e) =>
+																openSubmittedPreview(task.id, brokenPageRef.key, {
+																	forceOpen: true,
+																	triggerEl: e.currentTarget,
+																})
+															}
+															className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+														>
+															<FileTextIcon className="size-3.5" />
+															<span>Preview Page {brokenPage}</span>
+														</button>
+													) : (
+														<a
+															href={brokenPageRef.href}
+															target="_blank"
+															rel="noopener noreferrer"
+															className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+														>
+															<FileTextIcon className="size-3.5" />
+															<span>Open Page {brokenPage}</span>
+															<ExternalLinkIcon className="size-3" />
+														</a>
+													)
+												)}
+											</div>
+											{brokenPages.length > 1 && (
+												<div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`Choose page to replace for Task ${task.number}`}>
+													<span className="text-muted-foreground">Page to replace:</span>
+													{brokenPages.map((pg) => {
+														const selected = pg === brokenPage;
+														return (
+															<button
+																key={`replace-pg-${pg}`}
+																type="button"
+																aria-pressed={selected}
+																onClick={() =>
+																	setSelectedReplacePageByTask((prev) => ({ ...prev, [task.id]: pg }))
+																}
+																className={cn(
+																	"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+																	selected
+																		? "border-foreground bg-accent text-foreground"
+																		: "border-border/70 bg-card text-muted-foreground hover:text-foreground",
+																)}
+															>
+																Page {pg}
+															</button>
+														);
+													})}
+												</div>
+											)}
 											<textarea
 												id={`clarify-textarea-${task.id}`}
 												rows={2}
@@ -1006,16 +1086,22 @@ export function ExamResultsView({
 									})()}
 
 									{isOverriding && (
-										<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
+										<div className="space-y-3 rounded-lg border border-border bg-background p-3.5 text-xs">
 											{taskOverrideDraft.error && (
 												<p role="alert" className="text-xs font-medium text-destructive">
 													{taskOverrideDraft.error}
 												</p>
 											)}
-											<div className="flex flex-wrap items-center gap-2.5">
-												<label className="flex items-center gap-2">
-													<span className="font-medium text-foreground">Points (0–{task.maxPoints}):</span>
+											<div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[auto_1fr] sm:items-end">
+												<div className="space-y-1">
+													<label
+														htmlFor={`override-points-${task.id}`}
+														className="block font-medium text-foreground"
+													>
+														Points (0–{task.maxPoints})
+													</label>
 													<input
+														id={`override-points-${task.id}`}
 														type="number"
 														step="0.5"
 														min={0}
@@ -1024,16 +1110,25 @@ export function ExamResultsView({
 														onChange={(e) =>
 															updateOverrideDraft(task.id, { points: e.target.value, error: null }, String(pts))
 														}
-														className="w-20 rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
+														className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-24 rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
 													/>
-												</label>
-												<input
-													type="text"
-													value={taskOverrideDraft.note}
-													onChange={(e) => updateOverrideDraft(task.id, { note: e.target.value }, String(pts))}
-													placeholder="Short note (optional)…"
-													className="flex-1 min-w-44 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
-												/>
+												</div>
+												<div className="space-y-1">
+													<label
+														htmlFor={`override-note-${task.id}`}
+														className="block font-medium text-foreground"
+													>
+														Reason / note (optional)
+													</label>
+													<input
+														id={`override-note-${task.id}`}
+														type="text"
+														value={taskOverrideDraft.note}
+														onChange={(e) => updateOverrideDraft(task.id, { note: e.target.value }, String(pts))}
+														placeholder="e.g. Alternative derivation matches rubric"
+														className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+													/>
+												</div>
 											</div>
 											<div className="flex gap-2">
 												<Button

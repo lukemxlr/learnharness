@@ -86,6 +86,7 @@ export function StudySection({
 	onLearnerPatch?: (patch: Partial<LearnerMemorySettings>) => boolean | Promise<boolean>;
 }) {
 	const resolved = resolveSettings(learner === undefined ? null : { version: 1, learner }).learner;
+	const effectiveExamRefreshDays = Math.min(resolved.consolidatedRefreshDays, resolved.examSprintRefreshDays);
 	const activePreset = detectPreset(resolved);
 	const [customOpen, setCustomOpen] = useState(activePreset === "custom");
 	const [intervalError, setIntervalError] = useState<string | null>(null);
@@ -159,7 +160,7 @@ export function StudySection({
 
 				<p className="text-xs text-muted-foreground">
 					{activePreset === "custom"
-						? `Custom intervals active (${resolved.consolidationMinGapHours}h first check · ${resolved.consolidatedRefreshDays}d normal · ${resolved.examSprintRefreshDays}d near exam). `
+						? `Custom intervals active (${resolved.consolidationMinGapHours}h first check · ${resolved.consolidatedRefreshDays}d normal · ${effectiveExamRefreshDays}d effective near exam${resolved.examSprintRefreshDays > resolved.consolidatedRefreshDays ? ` [cap ${resolved.examSprintRefreshDays}d]` : ""}). `
 						: ""}
 					Changing review speed updates upcoming reviews without resetting your learning progress.
 				</p>
@@ -197,6 +198,7 @@ export function StudySection({
 									min={1}
 									max={168}
 									step={1}
+									cancelOnEscape
 									value={String(learner?.consolidationMinGapHours ?? "")}
 									placeholder={String(resolved.consolidationMinGapHours)}
 									ariaLabel="Minimum hours between independent checks"
@@ -231,6 +233,7 @@ export function StudySection({
 									min={1}
 									max={90}
 									step={1}
+									cancelOnEscape
 									value={String(learner?.consolidatedRefreshDays ?? "")}
 									placeholder={String(resolved.consolidatedRefreshDays)}
 									ariaLabel="Standard review interval in days"
@@ -256,8 +259,8 @@ export function StudySection({
 								/>
 							</SettingsRow>
 							<SettingsRow
-								label="Pre-exam review threshold (days)"
-								hint={`Near an exam (within ${resolved.examSprintDays} days), review if last checked more than this many days ago (allowed: 1–30 days).`}
+								label="Pre-exam review cap (days)"
+								hint={`Near an exam (within ${resolved.examSprintDays} days), review uses the shorter of this cap and your normal interval (allowed: 1–30 days; effective right now: ${effectiveExamRefreshDays} ${effectiveExamRefreshDays === 1 ? "day" : "days"}).`}
 								testid="learner-row-refresh-sprint"
 							>
 								<CommitInput
@@ -265,15 +268,16 @@ export function StudySection({
 									min={1}
 									max={30}
 									step={1}
+									cancelOnEscape
 									value={String(learner?.examSprintRefreshDays ?? "")}
 									placeholder={String(resolved.examSprintRefreshDays)}
-									ariaLabel="Pre-exam review threshold in days"
+									ariaLabel="Pre-exam review cap in days"
 									testid="input-learner-refresh-sprint"
 									onCommit={async (v) => {
 										if (v === "") {
 											setIntervalError(null);
 											const ok = await commitPatch({ examSprintRefreshDays: undefined });
-											if (ok) setIntervalSaved("Pre-exam review threshold reset to default.");
+											if (ok) setIntervalSaved("Pre-exam review cap reset to default.");
 											return ok;
 										}
 										const n = Number(v);
@@ -283,11 +287,14 @@ export function StudySection({
 											return false;
 										}
 										const days = Math.round(n);
+										const effectiveDays = Math.min(resolved.consolidatedRefreshDays, days);
 										setIntervalError(null);
 										const ok = await commitPatch({ examSprintRefreshDays: days });
 										if (ok) {
 											setIntervalSaved(
-												`Saved: near an exam, review if last checked more than ${days} ${days === 1 ? "day" : "days"} ago.`,
+												days > resolved.consolidatedRefreshDays
+													? `Saved: pre-exam cap set to ${days} days (effective: ${effectiveDays} ${effectiveDays === 1 ? "day" : "days"}, limited by your ${resolved.consolidatedRefreshDays}-day normal interval).`
+													: `Saved: near an exam, review if last checked more than ${effectiveDays} ${effectiveDays === 1 ? "day" : "days"} ago.`,
 											);
 										}
 										return ok;

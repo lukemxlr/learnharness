@@ -304,6 +304,7 @@ export function CommitInput({
 	min,
 	max,
 	step,
+	cancelOnEscape = false,
 }: {
 	/** "" = unset (the factory default). Mirrors the STORED record —
 	 *  after a clamped/normalized commit this flows back and the field
@@ -319,6 +320,7 @@ export function CommitInput({
 	min?: number;
 	max?: number;
 	step?: number;
+	cancelOnEscape?: boolean;
 }) {
 	// Keep the native editing buffer: number inputs can display an incomplete
 	// token while exposing value="" and badInput=true. Writing a controlled
@@ -327,6 +329,7 @@ export function CommitInput({
 	const [, renderAcknowledgement] = useState(0);
 	const input = useRef<HTMLInputElement>(null);
 	const dirty = useRef(false);
+	const cancelling = useRef(false);
 	const revision = useRef(0);
 	const latestCommit = useRef(0);
 	const pending = useRef(new Set<number>());
@@ -337,6 +340,10 @@ export function CommitInput({
 	});
 
 	const commit = async (element: HTMLInputElement) => {
+		if (cancelling.current) {
+			cancelling.current = false;
+			return;
+		}
 		if (disabled || !dirty.current || element.validity?.badInput) return;
 		const version = revision.current;
 		if (pending.current.has(version)) return;
@@ -374,6 +381,7 @@ export function CommitInput({
 			max={max}
 			step={step}
 			onInput={() => {
+				cancelling.current = false;
 				dirty.current = true;
 				revision.current++;
 			}}
@@ -383,6 +391,14 @@ export function CommitInput({
 				if (e.key === "Escape") {
 					e.preventDefault();
 					e.stopPropagation();
+					if (cancelOnEscape) {
+						cancelling.current = true;
+						dirty.current = false;
+						revision.current++;
+						if (!e.currentTarget.validity?.badInput) {
+							e.currentTarget.value = value;
+						}
+					}
 					e.currentTarget.blur();
 				}
 			}}

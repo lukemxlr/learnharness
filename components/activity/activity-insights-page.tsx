@@ -103,9 +103,28 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	});
 	const [selectedWeekStart, setSelectedWeekStart] = useState<string | null>(null);
 	const [weeklyDisplayMode, setWeeklyDisplayMode] = useState<"bars" | "list">("bars");
+	const userChoseWeeklyModeRef = useRef(false);
+	const weeklyBarsScrollRef = useRef<HTMLDivElement>(null);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [rebuilding, setRebuilding] = useState(false);
 	const [rebuildError, setRebuildError] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const mqCoarse = window.matchMedia("(pointer: coarse)");
+		const mqCompact = window.matchMedia("(max-width: 640px)");
+		const syncMode = () => {
+			if (userChoseWeeklyModeRef.current) return;
+			setWeeklyDisplayMode(mqCoarse.matches || mqCompact.matches ? "list" : "bars");
+		};
+		syncMode();
+		mqCoarse.addEventListener("change", syncMode);
+		mqCompact.addEventListener("change", syncMode);
+		return () => {
+			mqCoarse.removeEventListener("change", syncMode);
+			mqCompact.removeEventListener("change", syncMode);
+		};
+	}, []);
 
 	const fetchInsights = useCallback(async (days: number, subject: string) => {
 		abortRef.current?.abort();
@@ -221,6 +240,15 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		}
 		return latestCalendarWeek;
 	}, [visibleWeeks, selectedWeekStart, latestCalendarWeek]);
+
+	useEffect(() => {
+		if (weeklyDisplayMode !== "bars") return;
+		const el = weeklyBarsScrollRef.current;
+		if (!el) return;
+		if (el.scrollWidth > el.clientWidth) {
+			el.scrollLeft = el.scrollWidth;
+		}
+	}, [weeklyDisplayMode, visibleWeeks]);
 
 	const maxWeekdayMinutes = useMemo(
 		() => Math.max(10, ...insights.weekdayMinutes),
@@ -705,7 +733,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											<button
 												type="button"
 												aria-pressed={weeklyDisplayMode === "bars"}
-												onClick={() => setWeeklyDisplayMode("bars")}
+												onClick={() => {
+													userChoseWeeklyModeRef.current = true;
+													setWeeklyDisplayMode("bars");
+												}}
 												className={cn(
 													"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
 													weeklyDisplayMode === "bars"
@@ -718,7 +749,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											<button
 												type="button"
 												aria-pressed={weeklyDisplayMode === "list"}
-												onClick={() => setWeeklyDisplayMode("list")}
+												onClick={() => {
+													userChoseWeeklyModeRef.current = true;
+													setWeeklyDisplayMode("list");
+												}}
 												className={cn(
 													"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
 													weeklyDisplayMode === "list"
@@ -749,15 +783,15 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							{visibleWeeks.some((w) => w.totalMinutes > 0) ? (
 								<div className="space-y-3">
 									{weeklyDisplayMode === "bars" ? (
-										/* Proportional Stacked Bar Chart with Y-Axis Scale & 44px+ hit columns */
+										/* Proportional Stacked Bar Chart with Y-Axis Scale (fits 12w cleanly on Desktop; 44px touch columns + right-scroll on coarse pointers) */
 										<div className="flex gap-2 pt-1">
 											<div className="flex h-36 flex-col justify-between pb-5 text-right font-mono text-[10px] text-muted-foreground tabular-nums w-9 shrink-0">
 												<span>{formatMinutes(maxWeeklyMinutes)}</span>
 												<span>{formatMinutes(Math.round(maxWeeklyMinutes / 2))}</span>
 												<span>0m</span>
 											</div>
-											<div className="flex-1 overflow-x-auto pb-1">
-												<div className="flex h-36 min-w-full items-end gap-1.5 border-b border-l border-border/60 px-2 pb-1">
+											<div ref={weeklyBarsScrollRef} className="flex-1 overflow-x-auto pb-1">
+												<div className="flex h-36 w-max min-w-full items-end gap-1.5 border-b border-l border-border/60 px-2 pb-1">
 													{visibleWeeks.map((week) => {
 														const exactPct =
 															week.totalMinutes > 0
@@ -775,7 +809,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 																onClick={() => setSelectedWeekStart(week.weekStart)}
 																onMouseEnter={() => setSelectedWeekStart(week.weekStart)}
 																title={`Week of ${formatDateKey(week.weekStart)}: ${formatMinutes(week.totalMinutes)}`}
-																className="group flex flex-1 min-w-11 flex-col items-center gap-1 h-full justify-end rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground"
+																className="group flex flex-1 min-w-0 [@media(pointer:coarse)]:min-w-11 flex-col items-center gap-1 h-full justify-end rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground"
 															>
 																<div className="flex w-full flex-1 items-end justify-center">
 																	<div

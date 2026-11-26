@@ -909,22 +909,21 @@ function SessionsSidebar() {
 	});
 	drawerSubStateRef.current = { renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder };
 
-	// Focus drawer ONLY on initial open transition (never re-stealing focus when menus/renames toggle inside!)
-	useEffect(() => {
-		if (!isDrawer || !open) return;
-		drawerRef.current?.focus({ preventScroll: true });
-	}, [isDrawer, open]);
-
-	// Keep collapsed Desktop/Drawer sidebar truly inert so Tab focus NEVER wanders into hidden 0-width sidebar links!
+	// Deterministic inert + focus ordering: ALWAYS clear `inert` BEFORE focusing the close button / drawer
+	// on open transition, and set `inert` when collapsed so Tab focus never wanders into a 0-width sidebar!
 	useEffect(() => {
 		const el = drawerRef.current;
 		if (!el) return;
 		if (!open || focusMode) {
 			el.setAttribute("inert", "");
-		} else {
-			el.removeAttribute("inert");
+			return;
 		}
-	}, [open, focusMode]);
+		el.removeAttribute("inert");
+		if (isDrawer) {
+			const target = closeBtnRef.current ?? el;
+			target.focus({ preventScroll: true });
+		}
+	}, [isDrawer, open, focusMode]);
 
 	// Overlay drawer modal accessibility: inert background content, lock scroll, trap Tab focus,
 	// and reliably return focus to the Menu trigger on Escape or dismiss.
@@ -1294,7 +1293,7 @@ function SessionsSidebar() {
 						type="button"
 						onClick={() => setSessionsExpanded((v) => !v)}
 						aria-expanded={sessionsExpanded}
-						className="inline-flex shrink-0 items-center gap-1 rounded-md py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+						className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
 					>
 						<ChevronDownIcon className={cn("size-3.5 transition-transform", !sessionsExpanded && "-rotate-90")} />
 						<span>Sessions</span>
@@ -1365,7 +1364,7 @@ function SessionsSidebar() {
 								aria-label="Add folder"
 								data-testid="sidebar-add-folder"
 								onClick={() => setCreatingFolder({ parentId: null })}
-								className="flex size-7 max-lg:size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex size-7 max-lg:size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
 								<FolderPlusIcon className="size-3.5 shrink-0" />
 							</button>
@@ -1612,7 +1611,7 @@ function SessionsSidebar() {
 							type="button"
 							data-testid="folder-ctx-rename"
 							onClick={() => { setRenamingFolderId(ctxFolderId); setCtxFolderId(null); }}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
 							Rename
 						</button>
@@ -1626,7 +1625,7 @@ function SessionsSidebar() {
 								else setFolderOpen(id, true);
 								setCreatingFolder({ parentId: id });
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
 							New subfolder
 						</button>
@@ -1634,7 +1633,7 @@ function SessionsSidebar() {
 							type="button"
 							data-testid="folder-ctx-delete"
 							onClick={() => deleteFolder(ctxFolderId)}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+							className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 						>
 							Delete
 						</button>

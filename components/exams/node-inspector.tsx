@@ -85,7 +85,9 @@ export function NodeInspector({
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const [isOverlay, setIsOverlay] = useState(false);
 	const asideRef = useRef<HTMLElement>(null);
+	const headingRef = useRef<HTMLHeadingElement>(null);
 	const previousFocusRef = useRef<HTMLElement | null>(null);
+	const lastModalNodeIdRef = useRef<string | null>(null);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 
@@ -99,16 +101,34 @@ export function NodeInspector({
 	}, []);
 
 	const activeNodeId = node?.id ?? null;
+	const isModalOpen = Boolean(activeNodeId && isOverlay);
 
-	// Accessible modal sheet on iPad / narrow viewports (<1280px): capture return focus on open,
-	// set inert on underlying main workspace, trap Tab, and close on Escape without re-stealing focus on parent renders.
+	// Accessible modal sheet on iPad / narrow viewports (<1280px):
+	// capture return focus ONCE on closed->open transition (never overwritten by internal prerequisite jumps!),
+	// mark ALL underlying siblings (including TopBar & workspace tabs) inert, trap Tab, and restore focus on close.
 	useEffect(() => {
-		if (!activeNodeId || !isOverlay) return;
+		if (!isModalOpen) {
+			lastModalNodeIdRef.current = null;
+			return;
+		}
 		previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		const asideEl = asideRef.current;
-		const bgSibling = asideEl?.parentElement?.querySelector("main") ?? null;
-		bgSibling?.setAttribute("inert", "");
-		asideEl?.focus({ preventScroll: true });
+		const inertTargets: HTMLElement[] = [];
+		const markSiblingsInert = (container: HTMLElement | null, keepChild: HTMLElement | null) => {
+			if (!container) return;
+			for (const child of Array.from(container.children)) {
+				if (!(child instanceof HTMLElement)) continue;
+				if (child === keepChild || child.getAttribute("aria-hidden") === "true") continue;
+				if (!child.hasAttribute("inert")) {
+					child.setAttribute("inert", "");
+					inertTargets.push(child);
+				}
+			}
+		};
+		const flexContainer = asideEl?.parentElement ?? null;
+		markSiblingsInert(flexContainer, asideEl);
+		markSiblingsInert(flexContainer?.parentElement ?? null, flexContainer);
+		(headingRef.current ?? asideEl)?.focus({ preventScroll: true });
 
 		const focusableSelector =
 			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
@@ -140,7 +160,7 @@ export function NodeInspector({
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => {
-			bgSibling?.removeAttribute("inert");
+			for (const el of inertTargets) el.removeAttribute("inert");
 			window.removeEventListener("keydown", onKeyDown);
 			const prev = previousFocusRef.current;
 			previousFocusRef.current = null;
@@ -148,7 +168,19 @@ export function NodeInspector({
 				requestAnimationFrame(() => prev.focus({ preventScroll: true }));
 			}
 		};
-	}, [activeNodeId, isOverlay]);
+	}, [isModalOpen]);
+
+	// When jumping between topics inside an already-open inspector (e.g. clicking a prerequisite chip),
+	// move focus cleanly to the new topic heading while preserving the original opener in previousFocusRef!
+	useEffect(() => {
+		if (!activeNodeId) return;
+		if (lastModalNodeIdRef.current && lastModalNodeIdRef.current !== activeNodeId) {
+			requestAnimationFrame(() => {
+				headingRef.current?.focus({ preventScroll: true });
+			});
+		}
+		lastModalNodeIdRef.current = activeNodeId;
+	}, [activeNodeId]);
 
 	useEffect(() => {
 		if (!node) return;
@@ -231,7 +263,13 @@ export function NodeInspector({
 								</span>
 							)}
 						</div>
-						<h3 className="text-base font-semibold leading-snug text-foreground">{node.title}</h3>
+						<h3
+							ref={headingRef}
+							tabIndex={-1}
+							className="text-base font-semibold leading-snug text-foreground focus:outline-none"
+						>
+							{node.title}
+						</h3>
 					</div>
 					<button
 						type="button"

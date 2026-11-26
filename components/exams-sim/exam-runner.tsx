@@ -849,6 +849,19 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const answeredTasks = sim.tasks.filter((t) => getTaskWorkState(t.id).answered);
 	const unansweredTasks = sim.tasks.filter((t) => !getTaskWorkState(t.id).answered);
 	const flaggedTasks = sim.tasks.filter((t) => Boolean(sim.answers[t.id]?.flagged));
+	const excludedGoodNotesPages = (sim.goodNotesUpload?.pages ?? [])
+		.filter((p) => p.taskIds.length > 0 && !goodNotesSelection.includedPageNumbers.has(p.page))
+		.map((p) => {
+			const taskNums = p.taskIds
+				.map((tid) => sim.tasks.find((t) => t.id === tid)?.number)
+				.filter((n): n is number => typeof n === "number");
+			const reason = goodNotesSelection.excludedByLimitPages.some((ep) => ep.page === p.page)
+				? "over 24-page grading cap"
+				: p.classification === "unreadable"
+					? "hard to read"
+					: "appears blank";
+			return { page: p.page, taskNums, reason };
+		});
 	const activeAttachments = activeTask ? (sim.answers[activeTask.id]?.attachmentIds ?? []) : [];
 	const activeAnswerText = activeTask ? (sim.answers[activeTask.id]?.text ?? "") : "";
 	const showInlineMathPreview =
@@ -1126,7 +1139,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									Your answers are safely saved. Submit now for grading, or finish checking first.
 								</p>
 							</div>
-							<Button type="button" size="sm" onClick={() => setConfirmSubmit(true)}>
+							<Button
+								type="button"
+								size="sm"
+								onClick={() => setConfirmSubmit(true)}
+								className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+							>
 								Review &amp; Submit
 							</Button>
 						</div>
@@ -1142,6 +1160,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 										{answeredTasks.length} of {sim.tasks.length} tasks have answers
 										{unansweredTasks.length > 0 ? ` · ${unansweredTasks.length} unanswered` : " · All tasks answered"}
 										{flaggedTasks.length > 0 ? ` · ${flaggedTasks.length} marked for review` : ""}
+										{excludedGoodNotesPages.length > 0
+											? ` · ${excludedGoodNotesPages.length} GoodNotes page${excludedGoodNotesPages.length === 1 ? "" : "s"} excluded`
+											: ""}
 									</p>
 								</div>
 								<div className="flex items-center gap-2">
@@ -1150,7 +1171,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 										size="sm"
 										disabled={submitting || hasUploadsInFlight}
 										onClick={() => void handleSubmitAndGrade()}
-										className="min-h-10 lg:min-h-9"
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 									>
 										{hasUploadsInFlight ? "Waiting for upload…" : "Yes, Submit & Grade"}
 									</Button>
@@ -1159,12 +1180,45 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 										size="sm"
 										variant="outline"
 										onClick={() => setConfirmSubmit(false)}
-										className="min-h-10 lg:min-h-9"
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 									>
 										Keep Working
 									</Button>
 								</div>
 							</div>
+
+							{excludedGoodNotesPages.length > 0 && (
+								<div className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 space-y-2 text-xs text-foreground">
+									<p className="font-medium">
+										{excludedGoodNotesPages.length} linked GoodNotes page
+										{excludedGoodNotesPages.length === 1 ? " is" : "s are"} currently excluded from grading (even if the task also has typed notes or another page):
+									</p>
+									<div className="flex flex-wrap items-center gap-1.5">
+										{excludedGoodNotesPages.map((ep) => (
+											<button
+												key={`submit-excl-page-${ep.page}`}
+												type="button"
+												onClick={() => {
+													setMode("goodnotes");
+													setConfirmSubmit(false);
+													requestAnimationFrame(() => {
+														document.getElementById(`goodnotes-page-${ep.page}`)?.scrollIntoView({
+															behavior: "smooth",
+															block: "center",
+														});
+													});
+												}}
+												className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+											>
+												<span>
+													Review Page {ep.page}
+													{ep.taskNums.length > 0 ? ` (Task ${ep.taskNums.join(", ")})` : ""} · {ep.reason}
+												</span>
+											</button>
+										))}
+									</div>
+								</div>
+							)}
 
 							{unsavedSketchTaskIds.length > 0 && (
 								<div className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
@@ -1193,7 +1247,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														setInputTab("draw");
 														setConfirmSubmit(false);
 													}}
-													className="inline-flex min-h-8 items-center gap-1 rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
 												>
 													<PenToolIcon className="size-3 text-[#f59e0b]" />
 													<span>Open Task {task.number} Sketch</span>
@@ -1221,7 +1275,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													setConfirmSubmit(false);
 												}}
 												className={cn(
-													"inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1 font-medium transition-colors hover:bg-accent",
+													"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 font-medium transition-colors hover:bg-accent",
 													isFlagged
 														? "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-foreground"
 														: "border-border bg-background text-muted-foreground hover:text-foreground",

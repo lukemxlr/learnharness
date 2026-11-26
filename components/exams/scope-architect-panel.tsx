@@ -192,11 +192,28 @@ export function ScopeArchitectPanel({
 						forceDraft: boolean;
 						reason: string;
 					}>;
+					inFlightSend?: {
+						id: string;
+						text: string;
+						notes: string[];
+						forceDraft: boolean;
+					} | null;
 				};
 				if (typeof parsed.composerText === "string" && parsed.composerText) setComposerText(parsed.composerText);
 				if (Array.isArray(parsed.pendingNotes) && parsed.pendingNotes.length > 0) setPendingNotes(parsed.pendingNotes);
-				if (Array.isArray(parsed.failedCoachSends) && parsed.failedCoachSends.length > 0) {
-					setFailedCoachSends(parsed.failedCoachSends);
+				const restoredFailed = Array.isArray(parsed.failedCoachSends) ? [...parsed.failedCoachSends] : [];
+				if (
+					parsed.inFlightSend &&
+					!restoredFailed.some((item) => item.id === parsed.inFlightSend!.id)
+				) {
+					// If an earlier send did not finish before a reload/tab switch, restore it so the student never loses it
+					restoredFailed.push({
+						...parsed.inFlightSend,
+						reason: "Your previous message did not finish sending — tap Retry or Edit to send it again.",
+					});
+				}
+				if (restoredFailed.length > 0) {
+					setFailedCoachSends(restoredFailed);
 				}
 			}
 		} catch {
@@ -215,12 +232,19 @@ export function ScopeArchitectPanel({
 	useEffect(() => {
 		if (!coachHydratedRef.current || typeof window === "undefined") return;
 		try {
-			if (!composerText && pendingNotes.length === 0 && failedCoachSends.length === 0) {
+			const existingRaw = window.sessionStorage.getItem(coachStateStorageKey);
+			const existingParsed = existingRaw
+				? (JSON.parse(existingRaw) as {
+						inFlightSend?: { id: string; text: string; notes: string[]; forceDraft: boolean } | null;
+					})
+				: null;
+			const inFlightSend = existingParsed?.inFlightSend ?? null;
+			if (!composerText && pendingNotes.length === 0 && failedCoachSends.length === 0 && !inFlightSend) {
 				window.sessionStorage.removeItem(coachStateStorageKey);
 			} else {
 				window.sessionStorage.setItem(
 					coachStateStorageKey,
-					JSON.stringify({ composerText, pendingNotes, failedCoachSends }),
+					JSON.stringify({ composerText, pendingNotes, failedCoachSends, ...(inFlightSend ? { inFlightSend } : {}) }),
 				);
 			}
 		} catch {
@@ -370,6 +394,58 @@ export function ScopeArchitectPanel({
 		const submittedText = text;
 		const submittedNotes = [...notesToSend];
 		const entryId = retryMeta?.id ?? `failed-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+		// Helper that mutates per-goal sessionStorage directly so even if the student switches tabs
+		// while a coach request is in flight (unmounting this component!), the outgoing message is
+		// ALWAYS preserved and recorded in failedCoachSends if the request fails, and cleared only on HTTP 200.
+		const mutateStoredCoachState = (
+			updater: (cur: {
+				composerText: string;
+				pendingNotes: string[];
+				failedCoachSends: Array<{ id: string; text: string; notes: string[]; forceDraft: boolean; reason: string }>;
+				inFlightSend?: { id: string; text: string; notes: string[]; forceDraft: boolean } | null;
+			}) => {
+				composerText: string;
+				pendingNotes: string[];
+				failedCoachSends: Array<{ id: string; text: string; notes: string[]; forceDraft: boolean; reason: string }>;
+				inFlightSend?: { id: string; text: string; notes: string[]; forceDraft: boolean } | null;
+			},
+		) => {
+			if (typeof window === "undefined") return;
+			try {
+				const raw = window.sessionStorage.getItem(coachStateStorageKey);
+				const parsed = raw
+					? (JSON.parse(raw) as {
+							composerText?: string;
+							pendingNotes?: string[];
+							failedCoachSends?: Array<{ id: string; text: string; notes: string[]; forceDraft: boolean; reason: string }>;
+							inFlightSend?: { id: string; text: string; notes: string[]; forceDraft: boolean } | null;
+						})
+					: {};
+				const next = updater({
+					composerText: typeof parsed.composerText === "string" ? parsed.composerText : "",
+					pendingNotes: Array.isArray(parsed.pendingNotes) ? parsed.pendingNotes : [],
+					failedCoachSends: Array.isArray(parsed.failedCoachSends) ? parsed.failedCoachSends : [],
+					inFlightSend: parsed.inFlightSend ?? null,
+				});
+				if (!next.composerText && next.pendingNotes.length === 0 && next.failedCoachSends.length === 0 && !next.inFlightSend) {
+					window.sessionStorage.removeItem(coachStateStorageKey);
+				} else {
+					window.sessionStorage.setItem(coachStateStorageKey, JSON.stringify(next));
+				}
+			} catch {
+				// ignore storage quota
+			}
+		};
+
+		// Synchronously persist the outgoing message BEFORE clearing composer / sending fetch
+		mutateStoredCoachState((cur) => ({
+			...cur,
+			composerText: !retryMeta && cur.composerText === submittedText ? "" : cur.composerText,
+			pendingNotes: !retryMeta ? [] : cur.pendingNotes,
+			inFlightSend: { id: entryId, text: submittedText, notes: submittedNotes, forceDraft },
+		}));
+
 		// Consume the submitted draft immediately so typing a follow-up message while AI thinks is never wiped on reply
 		if (!retryMeta) {
 			setComposerText((cur) => (cur === submittedText ? "" : cur));
@@ -380,9 +456,22 @@ export function ScopeArchitectPanel({
 		setNeedsAiSetup(false);
 		setWarnings([]);
 		const recordFailure = (reason: string) => {
+			const nextItem = { id: entryId, text: submittedText, notes: submittedNotes, forceDraft, reason };
+			// Persist directly into sessionStorage first (survives unmount across tab switches!)
+			mutateStoredCoachState((cur) => {
+				const existingIdx = cur.failedCoachSends.findIndex((item) => item.id === entryId);
+				const nextFailed =
+					existingIdx >= 0
+						? cur.failedCoachSends.map((item, idx) => (idx === existingIdx ? nextItem : item))
+						: [...cur.failedCoachSends, nextItem];
+				return {
+					...cur,
+					failedCoachSends: nextFailed,
+					inFlightSend: cur.inFlightSend?.id === entryId ? null : cur.inFlightSend,
+				};
+			});
 			setFailedCoachSends((prev) => {
 				const existingIdx = prev.findIndex((item) => item.id === entryId);
-				const nextItem = { id: entryId, text: submittedText, notes: submittedNotes, forceDraft, reason };
 				if (existingIdx >= 0) {
 					return prev.map((item, idx) => (idx === existingIdx ? nextItem : item));
 				}
@@ -419,7 +508,12 @@ export function ScopeArchitectPanel({
 				}
 				return;
 			}
-			// Remove ONLY this specific entry on success (leaving any other unretried failed messages intact!)
+			// Confirmed HTTP 200: remove ONLY this in-flight/retried entry from sessionStorage and React state
+			mutateStoredCoachState((cur) => ({
+				...cur,
+				failedCoachSends: cur.failedCoachSends.filter((item) => item.id !== entryId),
+				inFlightSend: cur.inFlightSend?.id === entryId ? null : cur.inFlightSend,
+			}));
 			if (retryMeta) {
 				setFailedCoachSends((prev) => prev.filter((item) => item.id !== retryMeta.id));
 			}

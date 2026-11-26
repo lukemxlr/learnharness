@@ -83,6 +83,13 @@ export function SessionMemoryPanel({
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 	const previousFocusRef = useRef<HTMLElement | null>(null);
+	const saveFocusAbortRef = useRef<AbortController | null>(null);
+
+	useEffect(() => {
+		return () => {
+			saveFocusAbortRef.current?.abort();
+		};
+	}, []);
 
 	useEffect(() => {
 		if (typeof window === "undefined") return;
@@ -213,8 +220,6 @@ export function SessionMemoryPanel({
 	if (!open) return null;
 
 	const spoilerProtected = activeProblem || panel?.spoilerProtected === true;
-
-	const saveFocusAbortRef = useRef<AbortController | null>(null);
 
 	async function saveFocus(explicitSubject?: string, explicitTopic?: string) {
 		const nextSubject = explicitSubject ?? subjectDraftRef.current;
@@ -518,7 +523,7 @@ export function SessionMemoryPanel({
 							</div>
 							<button
 								type="button"
-								disabled={savingFocus}
+								disabled={savingFocus && !editingFocus}
 								onClick={() => {
 									if (editingFocus) {
 										saveFocusAbortRef.current?.abort();
@@ -551,14 +556,23 @@ export function SessionMemoryPanel({
 							</ul>
 						)}
 
-						{editingFocus && (
-							<div className="space-y-2.5 border-t border-border/50 pt-3">
-								{panel && panel.competencies.length > 0 && (
+						{editingFocus && (() => {
+							const subjFilterLower = subjectDraft.trim().toLowerCase();
+							const matchingSuggestions = (panel?.competencies ?? []).filter((item) => {
+								if (!subjFilterLower) return true;
+								const itemSubj = (item.subject ?? panel?.subject ?? "").trim().toLowerCase();
+								if (!itemSubj) return true;
+								return itemSubj.includes(subjFilterLower) || subjFilterLower.includes(itemSubj);
+							});
+							return (
+							<div className="space-y-3 border-t border-border/50 pt-3">
+								{matchingSuggestions.length > 0 && (
 									<div className="space-y-1.5">
 										<span className="block text-xs text-muted-foreground">Pick a topic suggestion, then tap Save focus</span>
 										<div className="flex flex-wrap gap-2">
-											{panel.competencies.slice(0, 6).map((item) => {
+											{matchingSuggestions.slice(0, 6).map((item) => {
 												const picked = topicDraft.trim().toLowerCase() === item.title.trim().toLowerCase();
+												const pairedSubject = item.subject ?? panel?.subject ?? "";
 												return (
 													<button
 														key={item.id}
@@ -568,9 +582,9 @@ export function SessionMemoryPanel({
 														onClick={() => {
 															focusDraftDirtyRef.current = true;
 															focusDraftRevisionRef.current += 1;
-															if (!subjectDraftRef.current.trim() && panel.subject) {
-																subjectDraftRef.current = panel.subject;
-																setSubjectDraft(panel.subject);
+															if (pairedSubject) {
+																subjectDraftRef.current = pairedSubject;
+																setSubjectDraft(pairedSubject);
 															}
 															topicDraftRef.current = item.title;
 															setTopicDraft(item.title);
@@ -589,44 +603,62 @@ export function SessionMemoryPanel({
 										</div>
 									</div>
 								)}
-								<div className="grid grid-cols-1 gap-2">
-									<input
-										type="text"
-										disabled={savingFocus}
-										value={subjectDraft}
-										onChange={(e) => {
-											focusDraftDirtyRef.current = true;
-											focusDraftRevisionRef.current += 1;
-											setSubjectDraft(e.target.value);
-										}}
-										placeholder="Subject (e.g. Mathematics)"
-										aria-label="Session subject"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"
-									/>
-									<input
-										type="text"
-										disabled={savingFocus}
-										value={topicDraft}
-										onChange={(e) => {
-											focusDraftDirtyRef.current = true;
-											focusDraftRevisionRef.current += 1;
-											setTopicDraft(e.target.value);
-										}}
-										placeholder="Topic (e.g. Improper Integrals)"
-										aria-label="Session topic"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"
-									/>
+								<div className="grid grid-cols-1 gap-2.5">
+									<div className="space-y-1">
+										<label
+											htmlFor={`session-focus-subject-${chatId}`}
+											className="block text-xs font-medium text-foreground"
+										>
+											Subject
+										</label>
+										<input
+											id={`session-focus-subject-${chatId}`}
+											type="text"
+											disabled={savingFocus}
+											value={subjectDraft}
+											onChange={(e) => {
+												focusDraftDirtyRef.current = true;
+												focusDraftRevisionRef.current += 1;
+												setSubjectDraft(e.target.value);
+											}}
+											placeholder="e.g. Mathematics"
+											className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"
+										/>
+									</div>
+									<div className="space-y-1">
+										<label
+											htmlFor={`session-focus-topic-${chatId}`}
+											className="block text-xs font-medium text-foreground"
+										>
+											Topic
+										</label>
+										<input
+											id={`session-focus-topic-${chatId}`}
+											type="text"
+											disabled={savingFocus}
+											value={topicDraft}
+											onChange={(e) => {
+												focusDraftDirtyRef.current = true;
+												focusDraftRevisionRef.current += 1;
+												setTopicDraft(e.target.value);
+											}}
+											placeholder="e.g. Improper Integrals"
+											className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"
+										/>
+									</div>
 								</div>
 								<Button
 									type="button"
-									size="xs"
+									size="sm"
 									disabled={savingFocus}
 									onClick={() => void saveFocus()}
+									className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 px-4"
 								>
 									{savingFocus ? "Saving…" : "Save focus"}
 								</Button>
 							</div>
-						)}
+							);
+						})()}
 
 						<div className="flex min-h-11 items-center justify-between gap-3 border-t border-border/50 pt-2.5 text-xs">
 							<div className="space-y-0.5 min-w-0">

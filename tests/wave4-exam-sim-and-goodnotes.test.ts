@@ -474,4 +474,252 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 		assert.equal(resolvedBroken!.grading!.unrecoverableMemorySyncErrors, undefined);
 		assert.equal(resolvedBroken!.grading!.memorySyncPending, undefined);
 	});
+
+	it("enforces multi-page replacement completeness, atomic attachment rollback, provisional re-grade isolation, and ID-less legacy sync queue drain", async () => {
+		const {
+			clarifyExamSimulationTask,
+			commitExamSimulationToMemory,
+			createMockExamSimulation,
+			getRawExamSimulation,
+			submitAndGradeExamSimulation,
+		} = await import("../src/server/exam-sim.ts");
+		const { stores } = await import("../src/server/stores.ts");
+		const { storeAttachment } = await import("../src/server/attachments.ts");
+
+		const sim = await createMockExamSimulation({
+			title: "Wave 12 Multi-Page & Isolation Check",
+			subject: "Mathematics",
+			durationMinutes: 30,
+			templateOnly: true,
+			topics: ["Eigenvalues", "Determinants"],
+		});
+		const raw = getRawExamSimulation(sim.id)!;
+		const t1 = raw.tasks[0]!;
+		const t2 = raw.tasks[1]!;
+
+		// Attach a GoodNotes upload with TWO missing pages mapped to Task 1
+		stores.examSimStore.saveSimulation({
+			...raw,
+			goodNotesUpload: {
+				attachmentId: "missing-two-page-pdf",
+				filename: "missing-2p.pdf",
+				uploadedAt: new Date().toISOString(),
+				pageCount: 2,
+				pages: [
+					{ page: 1, taskIds: [t1.id], classification: "annotated_handwriting" },
+					{ page: 2, taskIds: [t1.id], classification: "annotated_handwriting" },
+				],
+				warnings: [],
+			},
+		});
+
+		const initialGrader = scriptedToolEngine([
+			{
+				name: "submit_exam_grading",
+				arguments: {
+					overallFeedback: "Initial.",
+					taskResults: [
+						{
+							taskId: t1.id,
+							awardedPoints: 3,
+							errorSplit: { conceptual: 0, execution: 3, careless: 0, omitted: 0 },
+							needsReview: false,
+							criteria: (t1.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: c.maxPoints / 2,
+								status: "partial",
+								feedback: "Partial.",
+							})),
+							summaryFeedback: "Partial.",
+						},
+						{
+							taskId: t2.id,
+							awardedPoints: t2.maxPoints,
+							errorSplit: { conceptual: 0, execution: 0, careless: 0, omitted: 0 },
+							needsReview: false,
+							criteria: (t2.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: c.maxPoints,
+								status: "full",
+								feedback: "Full credit.",
+							})),
+							summaryFeedback: "Solved completely.",
+						},
+					],
+				},
+			},
+		]);
+		const graded = await submitAndGradeExamSimulation(sim.id, { engine: initialGrader });
+		assert.equal(graded!.grading!.taskResults.find((r) => r.taskId === t1.id)?.needsReview, true);
+
+		// Commit initial results -> Task 2 (100%) is stored in Learning Profile; Task 1 (needsReview) is excluded
+		await commitExamSimulationToMemory(sim.id);
+		const t2EvInitial = stores.learnerStore
+			.readEvidence()
+			.find((e) => e.dedupeKey === `exam-sim:${sim.id}:${t2.id}`);
+		assert.ok(t2EvInitial, "Confirmed Task 2 must be committed to Learning Profile");
+		assert.equal(t2EvInitial!.original.score, 1);
+		assert.equal(
+			stores.learnerStore.readEvidence().find((e) => e.dedupeKey === `exam-sim:${sim.id}:${t1.id}`),
+			undefined,
+			"Flagged Task 1 must not be committed yet",
+		);
+
+		// Create 3 distinct valid tiny PNG replacement attachments (distinct bytes -> distinct SHA-256 attachment IDs)
+		const basePng = Buffer.from(
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+			"base64",
+		);
+		const imgFail = storeAttachment({
+			bytes: Buffer.concat([basePng, Buffer.from("fail")]),
+			filename: "fail-replace.png",
+			mimeType: "image/png",
+		}).ref;
+		const imgPage1 = storeAttachment({
+			bytes: Buffer.concat([basePng, Buffer.from("page1")]),
+			filename: "page1.png",
+			mimeType: "image/png",
+		}).ref;
+		const imgPage2 = storeAttachment({
+			bytes: Buffer.concat([basePng, Buffer.from("page2")]),
+			filename: "page2.png",
+			mimeType: "image/png",
+		}).ref;
+
+		// 1. Atomic rollback: if grader throws during clarify with a replacement upload, attachment MUST NOT be persisted!
+		const failingEngine: PiEngine = {
+			model: fakeVisionModel("mock-fail"),
+			level: "off",
+			streamFn: () => {
+				throw new Error("Simulated grader failure");
+			},
+		};
+		await assert.rejects(
+			() =>
+				clarifyExamSimulationTask(sim.id, t1.id, "Trying replacement", {
+					engine: failingEngine,
+					attachmentId: imgFail.id,
+					replaceGoodNotesPage: 1,
+				}),
+			/Simulated grader failure/,
+		);
+		const afterFail = getRawExamSimulation(sim.id)!;
+		assert.equal(
+			afterFail.answers[t1.id]?.attachmentIds.includes(imgFail.id) ?? false,
+			false,
+			"Replacement attachment must NOT persist if grading fails",
+		);
+
+		// 2. Replace ONLY Page 1 of 2 missing pages: Page 1 becomes replaced, Page 2 stays missing_file,
+		//    needsReview MUST stay true, and Task 1 MUST NOT enter Learning Profile!
+		const makeFullRegrader = (targetTask: typeof t1, needsReview = false, pts = targetTask.maxPoints) =>
+			scriptedToolEngine([
+				{
+					name: "submit_task_regrade",
+					arguments: {
+						taskResult: {
+							taskId: targetTask.id,
+							awardedPoints: pts,
+							errorSplit: { conceptual: 0, execution: targetTask.maxPoints - pts, careless: 0, omitted: 0 },
+							needsReview,
+							criteria: (targetTask.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: pts === 0 ? 0 : c.maxPoints,
+								status: pts === 0 ? "missing" : "full",
+								feedback: pts === 0 ? "Unclear." : "Great.",
+							})),
+							summaryFeedback: pts === 0 ? "Needs review." : "Looks complete.",
+						},
+					},
+				},
+			]);
+
+		const afterPage1 = await clarifyExamSimulationTask(sim.id, t1.id, "Uploaded Page 1", {
+			engine: makeFullRegrader(t1, false, t1.maxPoints),
+			attachmentId: imgPage1.id,
+			replaceGoodNotesPage: 1,
+		});
+		assert.equal(afterPage1!.grading!.gradedTaskPageStates?.[t1.id]?.[1], "replaced");
+		assert.equal(afterPage1!.grading!.gradedTaskPageStates?.[t1.id]?.[2], "missing_file");
+		assert.equal(
+			afterPage1!.grading!.taskResults.find((r) => r.taskId === t1.id)?.needsReview,
+			true,
+			"Replacing 1 of 2 missing pages MUST keep needsReview: true",
+		);
+		assert.equal(
+			stores.learnerStore.readEvidence().find((e) => e.dedupeKey === `exam-sim:${sim.id}:${t1.id}`),
+			undefined,
+			"Task 1 with Page 2 still missing MUST stay out of Learning Profile",
+		);
+
+		// 3. Subsequent text-only clarify MUST preserve Page 1 as "replaced" (never reverting to missing_file!)
+		const afterTextOnly = await clarifyExamSimulationTask(sim.id, t1.id, "Also note my step 2", {
+			engine: makeFullRegrader(t1, false, t1.maxPoints),
+		});
+		assert.equal(
+			afterTextOnly!.grading!.gradedTaskPageStates?.[t1.id]?.[1],
+			"replaced",
+			"Text-only clarify must preserve previously replaced Page 1 state",
+		);
+		assert.equal(afterTextOnly!.grading!.gradedTaskPageStates?.[t1.id]?.[2], "missing_file");
+		assert.equal(afterTextOnly!.grading!.taskResults.find((r) => r.taskId === t1.id)?.needsReview, true);
+
+		// 4. Replacing Page 2 resolves ALL missing pages -> needsReview clears & Task 1 commits to Learning Profile!
+		const afterPage2 = await clarifyExamSimulationTask(sim.id, t1.id, "Uploaded Page 2", {
+			engine: makeFullRegrader(t1, false, t1.maxPoints),
+			attachmentId: imgPage2.id,
+			replaceGoodNotesPage: 2,
+		});
+		assert.equal(afterPage2!.grading!.gradedTaskPageStates?.[t1.id]?.[1], "replaced");
+		assert.equal(afterPage2!.grading!.gradedTaskPageStates?.[t1.id]?.[2], "replaced");
+		assert.equal(afterPage2!.grading!.taskResults.find((r) => r.taskId === t1.id)?.needsReview, false);
+		assert.ok(
+			stores.learnerStore.readEvidence().find((e) => e.dedupeKey === `exam-sim:${sim.id}:${t1.id}`),
+			"Once all missing pages are replaced, Task 1 must sync into Learning Profile",
+		);
+
+		// 5. Post-commit provisional re-grade (needsReview: true, 0 pts) MUST NEVER overwrite confirmed 100% Learning Profile score!
+		const afterProvisionalT2 = await clarifyExamSimulationTask(sim.id, t2.id, "Double check this step", {
+			engine: makeFullRegrader(t2, true, 0),
+		});
+		assert.equal(afterProvisionalT2!.grading!.taskResults.find((r) => r.taskId === t2.id)?.needsReview, true);
+		const t2EvAfterProvisional = stores.learnerStore
+			.readEvidence()
+			.find((e) => e.dedupeKey === `exam-sim:${sim.id}:${t2.id}`)!;
+		const effectiveT2Score =
+			t2EvAfterProvisional.adjustments.at(-1)?.newAssessment?.score ?? t2EvAfterProvisional.original.score;
+		assert.equal(
+			effectiveT2Score,
+			1,
+			"Provisional needsReview re-grade must NEVER overwrite confirmed 100% evidence in Learning Profile",
+		);
+
+		// 6. Legacy reconstructable pendingMemorySyncs entry WITHOUT an `id` MUST clear cleanly in ONE commit call!
+		// First resolve Task 2 back to confirmed so it has a valid clarification
+		await clarifyExamSimulationTask(sim.id, t2.id, "Confirmed step", {
+			engine: makeFullRegrader(t2, false, t2.maxPoints),
+		});
+		const curForIdless = getRawExamSimulation(sim.id)!;
+		stores.examSimStore.saveSimulation({
+			...curForIdless,
+			grading: {
+				...curForIdless.grading!,
+				memorySyncPending: true,
+				pendingMemorySyncs: [
+					{
+						taskId: t2.id,
+						actor: "ai_reevaluator",
+						learnerNote: "Confirmed step",
+					} as unknown as NonNullable<NonNullable<typeof curForIdless.grading>["pendingMemorySyncs"]>[number],
+				],
+			},
+		});
+		const afterIdlessCommit = await commitExamSimulationToMemory(sim.id);
+		assert.equal(
+			afterIdlessCommit!.sim.grading!.pendingMemorySyncs,
+			undefined,
+			"ID-less reconstructable legacy pendingMemorySyncs entry must drain cleanly on first commit",
+		);
+		assert.equal(afterIdlessCommit!.sim.grading!.memorySyncPending, undefined);
+	});
 });

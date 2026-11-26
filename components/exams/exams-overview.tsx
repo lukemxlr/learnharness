@@ -152,17 +152,21 @@ export function ExamsOverview({
 	}, [openMenuGoalId, openMenuSimId]);
 
 	const refresh = useCallback(async () => {
-		const [gRes, sRes] = await Promise.all([
-			fetch("/api/goals", { cache: "no-store" }),
-			fetch("/api/exams/simulations", { cache: "no-store" }),
-		]);
-		if (gRes.ok) {
-			const data = (await gRes.json()) as { goals: GoalWithReadiness[] };
-			setGoals(data.goals);
-		}
-		if (sRes.ok) {
-			const data = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
-			setSimulations(data.simulations);
+		try {
+			const [gRes, sRes] = await Promise.all([
+				fetch("/api/goals", { cache: "no-store" }),
+				fetch("/api/exams/simulations", { cache: "no-store" }),
+			]);
+			if (gRes.ok) {
+				const data = (await gRes.json()) as { goals: GoalWithReadiness[] };
+				setGoals(data.goals);
+			}
+			if (sRes.ok) {
+				const data = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
+				setSimulations(data.simulations);
+			}
+		} catch {
+			// Preserve last loaded state if a background refresh fails transiently
 		}
 	}, []);
 
@@ -441,15 +445,14 @@ export function ExamsOverview({
 				key={goal.id}
 				className="relative flex flex-col justify-between gap-4 rounded-2xl border border-border/60 bg-card/85 p-5 transition-colors hover:border-border"
 			>
-				{/* Single clear Study Plan destination via the card header link */}
 				<div className="space-y-3">
 					<div className="flex items-start justify-between gap-2">
-						<Link href={`/exams/${goal.id}`} className="group min-w-0 flex-1 space-y-0.5">
+						<div className="min-w-0 flex-1 space-y-0.5">
 							<p className="text-xs font-medium text-muted-foreground">{goal.subject}</p>
-							<h3 className="text-base font-semibold leading-snug text-foreground group-hover:underline">
+							<h3 className="text-base font-semibold leading-snug text-foreground">
 								{goal.title}
 							</h3>
-						</Link>
+						</div>
 						<div className="flex shrink-0 items-center gap-1.5">
 							<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
 								{formatDaysCountdown(readiness.daysRemaining, goal.kind)}
@@ -473,7 +476,7 @@ export function ExamsOverview({
 											type="button"
 											disabled={busyManageId === goal.id}
 											onClick={() => void handleArchiveGoal(goal.id)}
-											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
 										>
 											<ArchiveIcon className="size-3.5" />
 											<span>{busyManageId === goal.id ? "Archiving…" : "Archive plan"}</span>
@@ -484,7 +487,7 @@ export function ExamsOverview({
 												setConfirmGoalDeleteId(goal.id);
 												setOpenMenuGoalId(null);
 											}}
-											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
 										>
 											<Trash2Icon className="size-3.5" />
 											<span>Delete plan…</span>
@@ -600,17 +603,10 @@ export function ExamsOverview({
 										<span>
 											{goal.draftPlan && goal.draftPlan.nodes.length > 0
 												? "Review Draft Plan"
-												: "Open Study Plan Coach"}
+												: "Build Study Plan with Coach"}
 										</span>
 									</Link>
 								</Button>
-								<Link
-									href={`/exams/${goal.id}`}
-									className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-								>
-									<span>Open Study Plan</span>
-									<ArrowRightIcon className="size-3.5" />
-								</Link>
 							</div>
 						)}
 					</div>
@@ -1197,7 +1193,7 @@ export function ExamsOverview({
 											) : featuredInBanner ? (
 												<Link
 													href={`/exams/sim/${sim.id}`}
-													className="inline-flex min-h-9 items-center gap-1 text-xs font-medium text-foreground underline underline-offset-4 hover:opacity-80"
+													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 text-xs font-medium text-foreground underline underline-offset-4 hover:opacity-80"
 												>
 													<span>Resume attempt</span>
 													<ArrowRightIcon className="size-3.5" />
@@ -1207,7 +1203,7 @@ export function ExamsOverview({
 													asChild
 													size="sm"
 													variant="outline"
-													className="min-h-10 lg:min-h-8 w-full justify-center gap-1.5 text-xs"
+													className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 w-full justify-center gap-1.5 text-xs"
 												>
 													<Link href={`/exams/sim/${sim.id}`}>
 														<span>

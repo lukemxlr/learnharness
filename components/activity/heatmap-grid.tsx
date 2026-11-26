@@ -182,10 +182,33 @@ export function ActivityHeatmapGrid({
 	}, [supportsWeeklyToggle, isLongRange]);
 
 	const showWeeklyView = Boolean(supportsWeeklyToggle && densityMode === "weekly");
-	const cellSize = compact ? "size-3.5 sm:size-4" : isLongRange ? "size-5" : "size-5 sm:size-6";
-	const cellWidthClass = compact ? "w-3.5 sm:w-4" : isLongRange ? "w-5" : "w-5 sm:w-6";
-	const rowHeightClass = compact ? "h-3.5 sm:h-4" : isLongRange ? "h-5" : "h-5 sm:h-6";
+	const dailyScrollRef = useRef<HTMLDivElement>(null);
+	const cellSize = compact
+		? "size-3.5 sm:size-4"
+		: isLongRange
+			? "size-5 [@media(pointer:coarse)]:size-11"
+			: "size-5 sm:size-6 [@media(pointer:coarse)]:size-11";
+	const cellWidthClass = compact
+		? "w-3.5 sm:w-4"
+		: isLongRange
+			? "w-5 [@media(pointer:coarse)]:w-11"
+			: "w-5 sm:w-6 [@media(pointer:coarse)]:w-11";
+	const rowHeightClass = compact
+		? "h-3.5 sm:h-4"
+		: isLongRange
+			? "h-5 [@media(pointer:coarse)]:h-11"
+			: "h-5 sm:h-6 [@media(pointer:coarse)]:h-11";
 	const gapClass = compact ? "gap-1" : "gap-1.5";
+
+	// Keep the most recent active weeks visible when the Daily grid overflows horizontally (e.g. coarse-pointer 44px tiles or 1-year range)
+	useEffect(() => {
+		if (showWeeklyView) return;
+		const el = dailyScrollRef.current;
+		if (!el) return;
+		if (el.scrollWidth > el.clientWidth) {
+			el.scrollLeft = el.scrollWidth;
+		}
+	}, [showWeeklyView, columns.length]);
 
 	const weekSummaries = useMemo(() => {
 		return columns.map((week, idx) => {
@@ -355,7 +378,7 @@ export function ActivityHeatmapGrid({
 					</div>
 				</div>
 			) : (
-			<div className="overflow-x-auto pb-1">
+			<div ref={dailyScrollRef} className="overflow-x-auto pb-1">
 				<div className={cn("inline-flex flex-col", gapClass)}>
 					{/* Month labels row */}
 					<div className={cn("flex items-center pl-8", gapClass)}>
