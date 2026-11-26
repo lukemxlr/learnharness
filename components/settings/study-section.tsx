@@ -170,7 +170,7 @@ export function StudySection({
 						type="button"
 						onClick={() => setCustomOpen((v) => !v)}
 						aria-expanded={customOpen}
-						className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent/40"
+						className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-foreground hover:bg-accent/40"
 					>
 						<span>Customize exact review intervals</span>
 						<ChevronDownIcon className={cn("size-4 text-muted-foreground transition-transform", customOpen && "rotate-180")} />
@@ -256,8 +256,8 @@ export function StudySection({
 								/>
 							</SettingsRow>
 							<SettingsRow
-								label="Pre-exam freshness check (days)"
-								hint={`Within ${resolved.examSprintDays} days of an exam, flag topics not checked in this many days (allowed: 1–30 days).`}
+								label="Pre-exam review threshold (days)"
+								hint={`Near an exam (within ${resolved.examSprintDays} days), review if last checked more than this many days ago (allowed: 1–30 days).`}
 								testid="learner-row-refresh-sprint"
 							>
 								<CommitInput
@@ -267,13 +267,13 @@ export function StudySection({
 									step={1}
 									value={String(learner?.examSprintRefreshDays ?? "")}
 									placeholder={String(resolved.examSprintRefreshDays)}
-									ariaLabel="Pre-exam review interval in days"
+									ariaLabel="Pre-exam review threshold in days"
 									testid="input-learner-refresh-sprint"
 									onCommit={async (v) => {
 										if (v === "") {
 											setIntervalError(null);
 											const ok = await commitPatch({ examSprintRefreshDays: undefined });
-											if (ok) setIntervalSaved("Pre-exam interval reset to default.");
+											if (ok) setIntervalSaved("Pre-exam review threshold reset to default.");
 											return ok;
 										}
 										const n = Number(v);
@@ -282,9 +282,14 @@ export function StudySection({
 											setIntervalSaved(null);
 											return false;
 										}
+										const days = Math.round(n);
 										setIntervalError(null);
-										const ok = await commitPatch({ examSprintRefreshDays: Math.round(n) });
-										if (ok) setIntervalSaved(`Saved: pre-exam freshness check after ${Math.round(n)} days.`);
+										const ok = await commitPatch({ examSprintRefreshDays: days });
+										if (ok) {
+											setIntervalSaved(
+												`Saved: near an exam, review if last checked more than ${days} ${days === 1 ? "day" : "days"} ago.`,
+											);
+										}
 										return ok;
 									}}
 								/>

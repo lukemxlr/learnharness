@@ -10,6 +10,7 @@ import type {
 	GradedGoodNotesPageStatus,
 	MockExamSimulation,
 	PendingMemorySyncItem,
+	UnrecoverableMemorySyncError,
 } from "../contracts/exam-sim.ts";
 import type { EvidenceEntry, EvidenceOutcome, MissClass } from "../contracts/learner.ts";
 import { randomUuid } from "../uuid.ts";
@@ -37,6 +38,7 @@ export function recalculateExamGrading(
 		committedEvidenceIds?: string[];
 		memorySyncPending?: boolean;
 		pendingMemorySyncs?: PendingMemorySyncItem[];
+		unrecoverableMemorySyncErrors?: UnrecoverableMemorySyncError[];
 		syncSequence?: number;
 		lastSyncedSequenceByTask?: Record<string, number>;
 		gradedPageStates?: Record<number, GradedGoodNotesPageStatus>;
@@ -94,6 +96,9 @@ export function recalculateExamGrading(
 	const needsReviewCount = normalized.filter((r) => r.needsReview).length;
 
 	const hasPendingQueue = Boolean(meta.pendingMemorySyncs && meta.pendingMemorySyncs.length > 0);
+	const hasUnrecoverableErrors = Boolean(
+		meta.unrecoverableMemorySyncErrors && meta.unrecoverableMemorySyncErrors.length > 0,
+	);
 	return {
 		gradedAt: meta.gradedAt,
 		model: meta.model,
@@ -105,8 +110,9 @@ export function recalculateExamGrading(
 		overallFeedback: meta.overallFeedback,
 		...(meta.committedToMemoryAt ? { committedToMemoryAt: meta.committedToMemoryAt } : {}),
 		...(meta.committedEvidenceIds ? { committedEvidenceIds: meta.committedEvidenceIds } : {}),
-		...(meta.memorySyncPending || hasPendingQueue ? { memorySyncPending: true } : {}),
+		...(meta.memorySyncPending || hasPendingQueue || hasUnrecoverableErrors ? { memorySyncPending: true } : {}),
 		...(hasPendingQueue ? { pendingMemorySyncs: meta.pendingMemorySyncs } : {}),
+		...(hasUnrecoverableErrors ? { unrecoverableMemorySyncErrors: meta.unrecoverableMemorySyncErrors } : {}),
 		...(typeof meta.syncSequence === "number" ? { syncSequence: meta.syncSequence } : {}),
 		...(meta.lastSyncedSequenceByTask && Object.keys(meta.lastSyncedSequenceByTask).length > 0
 			? { lastSyncedSequenceByTask: meta.lastSyncedSequenceByTask }

@@ -141,10 +141,18 @@ export interface ExamTaskGradeResult {
 
 export type GradedGoodNotesPageStatus =
 	| "included"
+	| "replaced"
 	| "raster_failed"
 	| "excluded_limit"
 	| "excluded_blank"
 	| "missing_file";
+
+export interface UnrecoverableMemorySyncError {
+	id: string;
+	taskId: string;
+	reason: string;
+	detectedAt: string;
+}
 
 export interface PendingMemorySyncItem {
 	id: string;
@@ -178,6 +186,8 @@ export interface ExamGradingResult {
 	memorySyncPending?: boolean;
 	/** Per-correction pending Learning Profile sync queue so retries apply exact adjustments idempotently in order. */
 	pendingMemorySyncs?: PendingMemorySyncItem[];
+	/** Unrecoverable legacy sync entries kept visible with error reason until the learner re-checks/re-saves the task. */
+	unrecoverableMemorySyncErrors?: UnrecoverableMemorySyncError[];
 	/** Monotonic sequence counter for post-commit corrections on this exam. */
 	syncSequence?: number;
 	/** Highest confirmed synced sequence per taskId so superseded retries never overwrite newer assessments. */

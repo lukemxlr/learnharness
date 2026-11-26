@@ -564,36 +564,54 @@ export function ExamsOverview({
 												: "Study Next Topic"}
 									</span>
 								</Button>
-								<Link
-									href={`/exams/${goal.id}?tab=practice-exams`}
-									className="inline-flex min-h-10 lg:min-h-8 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-								>
-									<span>Practice Exams</span>
-									<ArrowRightIcon className="size-3.5" />
-								</Link>
+								<div className="flex flex-wrap items-center gap-1.5">
+									<Link
+										href={`/exams/${goal.id}`}
+										className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+									>
+										<span>Open Study Plan</span>
+										<ArrowRightIcon className="size-3.5" />
+									</Link>
+									<Link
+										href={`/exams/${goal.id}?tab=practice-exams`}
+										className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+									>
+										<span>Practice Exams</span>
+										<ArrowRightIcon className="size-3.5" />
+									</Link>
+								</div>
 							</>
 						) : (
-							<Button
-								asChild
-								size="sm"
-								variant="outline"
-								className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-							>
-								<Link
-									href={
-										goal.draftPlan && goal.draftPlan.nodes.length > 0
-											? `/exams/${goal.id}?tab=setup&view=draft`
-											: `/exams/${goal.id}?tab=setup`
-									}
+							<div className="flex flex-wrap items-center gap-2">
+								<Button
+									asChild
+									size="sm"
+									variant="outline"
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 								>
-									<SparklesIcon className="size-3.5" />
-									<span>
-										{goal.draftPlan && goal.draftPlan.nodes.length > 0
-											? "Review Draft Plan"
-											: "Open Study Plan Coach"}
-									</span>
+									<Link
+										href={
+											goal.draftPlan && goal.draftPlan.nodes.length > 0
+												? `/exams/${goal.id}?tab=setup&view=draft`
+												: `/exams/${goal.id}?tab=setup`
+										}
+									>
+										<SparklesIcon className="size-3.5" />
+										<span>
+											{goal.draftPlan && goal.draftPlan.nodes.length > 0
+												? "Review Draft Plan"
+												: "Open Study Plan Coach"}
+										</span>
+									</Link>
+								</Button>
+								<Link
+									href={`/exams/${goal.id}`}
+									className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+								>
+									<span>Open Study Plan</span>
+									<ArrowRightIcon className="size-3.5" />
 								</Link>
-							</Button>
+							</div>
 						)}
 					</div>
 				)}
@@ -1039,8 +1057,15 @@ export function ExamsOverview({
 						</>
 					)}
 
-					{/* Recent Practice Exams */}
-					{sectionFilter !== "plans" && simulations.length > 0 && (
+					{/* Recent Practice Exams (in "All" view, omit the attempt already featured in the top resume banner to avoid duplication; keep full list in "Practice Exams" filter!) */}
+					{(() => {
+						const bannerFeaturedSimId =
+							sectionFilter === "all" && !createOpen && !quickExamOpen ? inProgressSims[0]?.id : undefined;
+						const listedSimulations = bannerFeaturedSimId
+							? simulations.filter((s) => s.id !== bannerFeaturedSimId)
+							: simulations;
+						if (sectionFilter === "plans" || listedSimulations.length === 0) return null;
+						return (
 						<section
 							id="practice-exams-section"
 							className={cn("space-y-3", sectionFilter === "all" && activeGoals.length > 0 && "border-t border-border/50 pt-5")}
@@ -1048,14 +1073,18 @@ export function ExamsOverview({
 							<div className="flex flex-wrap items-center justify-between gap-2">
 								<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 									<FileTextIcon className="size-3.5" />
-									<h2>Practice Exams ({simulations.length})</h2>
+									<h2>
+										{bannerFeaturedSimId
+											? `Other Practice Exams (${listedSimulations.length})`
+											: `Practice Exams (${listedSimulations.length})`}
+									</h2>
 								</div>
 								<span className="text-xs text-muted-foreground">
 									Review past scores or start a new practice exam above.
 								</span>
 							</div>
 							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-								{simulations.slice(0, simVisibleCount).map((sim) => {
+								{listedSimulations.slice(0, simVisibleCount).map((sim) => {
 									const isGraded = sim.status === "graded" && sim.scoreRatio !== null;
 									const needsReview = isGraded && sim.needsReviewCount > 0;
 									const isInProgress = sim.status === "in_progress";
@@ -1196,7 +1225,7 @@ export function ExamsOverview({
 									);
 								})}
 							</div>
-							{simulations.length > simVisibleCount && (
+							{listedSimulations.length > simVisibleCount && (
 								<div className="flex justify-center pt-1">
 									<Button
 										type="button"
@@ -1205,12 +1234,13 @@ export function ExamsOverview({
 										onClick={() => setSimVisibleCount((n) => n + 9)}
 										className="min-h-11 lg:min-h-9"
 									>
-										Show more ({simulations.length - simVisibleCount} more of {simulations.length} total)
+										Show more ({listedSimulations.length - simVisibleCount} more of {listedSimulations.length} total)
 									</Button>
 								</div>
 							)}
 						</section>
-					)}
+						);
+					})()}
 				</div>
 			</main>
 		</div>

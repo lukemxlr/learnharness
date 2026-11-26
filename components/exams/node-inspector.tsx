@@ -54,6 +54,7 @@ export function NodeInspector({
 	launching,
 	saving,
 	onClose,
+	onSelectNode,
 	onLaunch,
 	onSaveNode,
 	onDeleteNode,
@@ -70,6 +71,7 @@ export function NodeInspector({
 	launching: boolean;
 	saving: boolean;
 	onClose: () => void;
+	onSelectNode?: (nodeId: string) => void;
 	onLaunch: (mode: TopicLaunchMode) => void;
 	onSaveNode: (updated: RoadmapNode) => Promise<void>;
 	onDeleteNode: (nodeId: string) => Promise<void>;
@@ -181,9 +183,9 @@ export function NodeInspector({
 		)
 		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
 		.slice(0, 5);
-	const prereqTitles = node.prerequisites
-		.map((pid) => allNodes.find((n) => n.id === pid)?.title)
-		.filter((t): t is string => Boolean(t));
+	const prereqNodes = node.prerequisites
+		.map((pid) => allNodes.find((n) => n.id === pid))
+		.filter((n): n is RoadmapNode => Boolean(n));
 
 	const status = meta?.status ?? "untested";
 	const dueState = meta?.dueState ?? "none";
@@ -235,7 +237,7 @@ export function NodeInspector({
 						type="button"
 						aria-label="Close topic details"
 						onClick={onClose}
-						className="flex size-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+						className="flex size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
 					>
 						<XIcon className="size-4" />
 					</button>
@@ -347,10 +349,30 @@ export function NodeInspector({
 									<ChevronDownIcon className="size-3.5" />
 								</summary>
 								<div className="mt-2.5 space-y-2.5">
-									{prereqTitles.length > 0 && (
-										<div>
+									{prereqNodes.length > 0 && (
+										<div className="space-y-1.5">
 											<p className="font-medium text-foreground">Helpful first:</p>
-											<p>{prereqTitles.join(", ")}</p>
+											<div className="flex flex-wrap gap-1.5">
+												{prereqNodes.map((pn) =>
+													onSelectNode ? (
+														<button
+															key={pn.id}
+															type="button"
+															onClick={() => onSelectNode(pn.id)}
+															className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+														>
+															{pn.title}
+														</button>
+													) : (
+														<span
+															key={pn.id}
+															className="inline-flex items-center rounded-full border border-border/70 px-2.5 py-0.5 text-xs text-foreground"
+														>
+															{pn.title}
+														</span>
+													),
+												)}
+											</div>
 										</div>
 									)}
 									{node.operators.length > 0 && (

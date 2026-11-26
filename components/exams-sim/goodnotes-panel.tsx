@@ -69,6 +69,7 @@ const GRID_LABELS: Record<ExamPaperGridStyle, string> = {
 export function GoodNotesPanel({
 	simulation,
 	onUpdated,
+	onBusyChange,
 	defaultPaperStyle = "squared",
 	timerPausedForPrep = false,
 	timerRunning = false,
@@ -81,6 +82,7 @@ export function GoodNotesPanel({
 }: {
 	simulation: MockExamSimulation;
 	onUpdated: (sim: MockExamSimulation) => void;
+	onBusyChange?: (busy: boolean) => void;
 	defaultPaperStyle?: ExamPaperGridStyle;
 	timerPausedForPrep?: boolean;
 	timerRunning?: boolean;
@@ -115,6 +117,13 @@ export function GoodNotesPanel({
 	const [showFallbackLink, setShowFallbackLink] = useState(false);
 
 	const savingMapping = pendingMappingCount > 0;
+	const busyNow = uploading || savingMapping;
+	useEffect(() => {
+		onBusyChange?.(busyNow);
+	}, [busyNow, onBusyChange]);
+	useEffect(() => {
+		return () => onBusyChange?.(false);
+	}, [onBusyChange]);
 
 	useEffect(() => {
 		if (pendingMappingCount === 0 && simulation.goodNotesUpload?.pages) {
@@ -324,8 +333,6 @@ export function GoodNotesPanel({
 	const upload = simulation.goodNotesUpload;
 	const taskNumberById = new Map(simulation.tasks.map((t) => [t.id, t.number]));
 	const tasksWithAnswerEvidenceIds = new Set<string>();
-	const blankPages: GoodNotesPageMapping[] = [];
-	const unreadablePages: GoodNotesPageMapping[] = [];
 	const warningPages: GoodNotesPageMapping[] = [];
 	// Single canonical 24-page selection shared 1:1 with ExamRunner and server grader
 	const selection = selectGoodNotesPagesForGrading(upload?.pages ?? []);
@@ -337,11 +344,7 @@ export function GoodNotesPanel({
 	if (upload) {
 		for (const p of upload.pages) {
 			const confirmed = Boolean(p.userConfirmedContent);
-			if (p.classification === "empty" && !confirmed) {
-				blankPages.push(p);
-				warningPages.push(p);
-			} else if (p.classification === "unreadable" && !confirmed) {
-				unreadablePages.push(p);
+			if ((p.classification === "empty" || p.classification === "unreadable") && !confirmed) {
 				warningPages.push(p);
 			}
 		}
@@ -368,32 +371,40 @@ export function GoodNotesPanel({
 		.map((t) => t.number);
 	// Missing work excludes tasks that already have typed/uploaded on-screen answers
 	const missingTasks = simulation.tasks.filter((t) => !tasksWithAnyWorkIds.has(t.id));
-	// Show EVERY task with ANY excluded over-cap page (even if it also has an earlier included page!)
-	const excludedLimitTasks = simulation.tasks
-		.map((task) => {
-			const overLimitPages = excludedByLimitPages.filter((p) => p.taskIds.includes(task.id));
-			return { task, overLimitPages };
-		})
-		.filter((x) => x.overLimitPages.length > 0);
-	const flaggedLinkedTasks = missingTasks
-		.map((task) => {
-			const linkedWarn =
-				upload?.pages.filter(
-					(p) =>
-						p.taskIds.includes(task.id) &&
-						!p.userConfirmedContent &&
-						(p.classification === "empty" || p.classification === "unreadable"),
-				) ?? [];
-			return { task, linkedWarn };
-		})
-		.filter((x) => x.linkedWarn.length > 0);
+	// Track EVERY excluded page linked to ANY task (even if that task ALSO has another readable page!)
+	const excludedPagesList: Array<{
+		page: GoodNotesPageMapping;
+		taskNums: number[];
+		reason: "blank" | "unreadable" | "limit";
+	}> = [];
+	const seenExcludedPages = new Set<number>();
+	for (const ep of excludedByLimitPages) {
+		seenExcludedPages.add(ep.page);
+		const nums = ep.taskIds
+			.map((id) => taskNumberById.get(id))
+			.filter((n): n is number => typeof n === "number")
+			.sort((a, b) => a - b);
+		excludedPagesList.push({ page: ep, taskNums: nums, reason: "limit" });
+	}
+	for (const wp of warningPages) {
+		if (seenExcludedPages.has(wp.page)) continue;
+		seenExcludedPages.add(wp.page);
+		const nums = wp.taskIds
+			.map((id) => taskNumberById.get(id))
+			.filter((n): n is number => typeof n === "number")
+			.sort((a, b) => a - b);
+		excludedPagesList.push({
+			page: wp,
+			taskNums: nums,
+			reason: wp.classification === "unreadable" ? "unreadable" : "blank",
+		});
+	}
+	excludedPagesList.sort((a, b) => a.page.page - b.page.page);
 	const trulyUnlinkedTasks = missingTasks.filter(
-		(t) =>
-			!flaggedLinkedTasks.some((fl) => fl.task.id === t.id) &&
-			!excludedLimitTasks.some((el) => el.task.id === t.id),
+		(t) => !excludedPagesList.some((ex) => ex.page.taskIds.includes(t.id)),
 	);
 	const hasUnsavedSketches = (unsavedSketchTasks?.length ?? 0) > 0;
-	const hasSubmitIssues = warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit || hasUnsavedSketches;
+	const hasSubmitIssues = excludedPagesList.length > 0 || missingTasks.length > 0 || hasUnsavedSketches;
 
 	function inspectPage(pageNo: number) {
 		setPreviewPages((prev) => ({ ...prev, [pageNo]: true }));
@@ -436,7 +447,7 @@ export function GoodNotesPanel({
 						<span>Timer is paused while you prepare your GoodNotes sheet — start it whenever you are ready.</span>
 					</div>
 					{onStartTimer && (
-						<Button type="button" size="sm" onClick={onStartTimer} className="min-h-11 lg:min-h-9">
+						<Button type="button" size="sm" onClick={onStartTimer} className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
 							Start Timed Exam
 						</Button>
 					)}
@@ -476,7 +487,7 @@ export function GoodNotesPanel({
 						<button
 							type="button"
 							onClick={() => setExportStepOpen(true)}
-							className="inline-flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+							className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 						>
 							<span>Change paper / re-export</span>
 							<ChevronDownIcon className="size-3.5" />
@@ -500,7 +511,7 @@ export function GoodNotesPanel({
 								<button
 									type="button"
 									onClick={() => setExportStepOpen(false)}
-									className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+									className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
 								>
 									Collapse
 								</button>
@@ -675,9 +686,9 @@ export function GoodNotesPanel({
 						{/* Above-the-Fold Coverage Summary + Priority Action (review missing work first when issues exist!) */}
 						<div className="rounded-lg border border-border/70 bg-card p-3.5 space-y-2.5">
 							<div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-								<div className="min-w-0 flex-1 space-y-0.5 text-xs">
+								<div className="min-w-0 flex-1 space-y-1 text-xs">
 									<p className="font-semibold text-foreground">
-										{tasksWithAnyWorkIds.size} of {simulation.tasks.length} tasks have work ready to grade
+										Tasks with work: {tasksWithAnyWorkIds.size} of {simulation.tasks.length}
 										{coveredTaskNums.length > 0 ? ` (PDF: Tasks ${coveredTaskNums.join(", ")})` : ""}
 										{digitalOnlyTaskNums.length > 0
 											? ` · On screen: Task${digitalOnlyTaskNums.length === 1 ? "" : "s"} ${digitalOnlyTaskNums.join(", ")}`
@@ -685,124 +696,79 @@ export function GoodNotesPanel({
 									</p>
 									{includedGradingPages.length > 0 && (
 										<p className="text-[11px] text-muted-foreground">
-											Included for grading: Page{includedGradingPages.length === 1 ? "" : "s"}{" "}
+											Pages included for grading: Page{includedGradingPages.length === 1 ? "" : "s"}{" "}
 											{includedGradingPages.map((p) => p.page).join(", ")}
 											{exceedsPageLimit ? ` (${includedGradingPages.length}/${MAX_GOODNOTES_GRADING_PAGES} page cap)` : ""}
 										</p>
 									)}
-									{missingTasks.length > 0 || warningPages.length > 0 || exceedsPageLimit ? (
-										<div className="space-y-0.5 text-[#f59e0b] font-medium">
+									{missingTasks.length > 0 || excludedPagesList.length > 0 ? (
+										<div className="space-y-1.5 text-[#f59e0b] font-medium">
 											{trulyUnlinkedTasks.length > 0 && (
 												<p>
 													{trulyUnlinkedTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
 													{trulyUnlinkedTasks.length === 1 ? "has" : "have"} no linked answer page yet
-													{blankPages.length === 0 && unreadablePages.length === 0
-														? " — select a task below to link its page"
-														: ""}
+													{excludedPagesList.length === 0 ? " — select a task below to link its page" : ""}
 												</p>
 											)}
-											{flaggedLinkedTasks.map(({ task, linkedWarn }) => {
-												const pageNums = linkedWarn.map((p) => p.page).join(", ");
-												const isUnreadable = linkedWarn.every((p) => p.classification === "unreadable");
-												return (
-													<p key={task.id}>
-														Task {task.number}: linked Page{linkedWarn.length === 1 ? "" : "s"} {pageNums}{" "}
-														{isUnreadable
-															? `${linkedWarn.length === 1 ? "is" : "are"} hard to read`
-															: `${linkedWarn.length === 1 ? "appears" : "appear"} blank (no added handwriting detected)`}{" "}
-														— preview below to check or include in grading.
-													</p>
-												);
-											})}
-											{excludedLimitTasks.map(({ task, overLimitPages }) => (
-												<p key={`limit-${task.id}`}>
-													Task {task.number}: linked Page{overLimitPages.length === 1 ? "" : "s"}{" "}
-													{overLimitPages.map((p) => p.page).join(", ")} exceed{overLimitPages.length === 1 ? "s" : ""} the{" "}
-													{MAX_GOODNOTES_GRADING_PAGES}-page visual grading cap — unlink an earlier page or review after grading.
-												</p>
-											))}
-											{exceedsPageLimit && (
+											{excludedPagesList.length > 0 && (
 												<div className="space-y-1.5">
 													<p>
-														{eligiblePageCount} eligible linked pages detected — excluded by {MAX_GOODNOTES_GRADING_PAGES}-page cap: Page
-														{excludedByLimitPages.length === 1 ? "" : "s"}{" "}
-														{excludedByLimitPages.map((p) => p.page).join(", ")}.
+														Pages excluded from grading ({excludedPagesList.length}):
+														{exceedsPageLimit
+															? ` (${eligiblePageCount} eligible pages exceed the ${MAX_GOODNOTES_GRADING_PAGES}-page visual cap)`
+															: ""}
 													</p>
 													<div className="flex flex-wrap items-center gap-1.5">
-														{excludedByLimitPages.map((ep) => (
-															<button
-																key={`jump-excl-${ep.page}`}
-																type="button"
-																onClick={() => inspectPage(ep.page)}
-																className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md border border-[#f59e0b]/45 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
-															>
-																<span>Inspect Page {ep.page} ↓</span>
-															</button>
-														))}
+														{excludedPagesList.map(({ page, taskNums, reason }) => {
+															const taskTag =
+																taskNums.length > 0
+																	? `Task${taskNums.length === 1 ? "" : "s"} ${taskNums.join(", ")}`
+																	: "Unlinked";
+															const reasonTag =
+																reason === "limit"
+																	? `over ${MAX_GOODNOTES_GRADING_PAGES}-page cap`
+																	: reason === "unreadable"
+																		? "hard to read"
+																		: "appears blank";
+															return (
+																<button
+																	key={`excl-page-${page.page}`}
+																	type="button"
+																	onClick={() => inspectPage(page.page)}
+																	className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-[#f59e0b]/45 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																>
+																	<span>
+																		Page {page.page} ({taskTag}) · {reasonTag} ↓
+																	</span>
+																</button>
+															);
+														})}
 													</div>
 												</div>
-											)}
-											{blankPages
-												.filter((p) => p.taskIds.length === 0)
-												.length > 0 && (
-												<p>
-													Unlinked Page
-													{blankPages.filter((p) => p.taskIds.length === 0).length === 1 ? "" : "s"}{" "}
-													{blankPages
-														.filter((p) => p.taskIds.length === 0)
-														.map((p) => p.page)
-														.join(", ")}{" "}
-													{blankPages.filter((p) => p.taskIds.length === 0).length === 1 ? "appears" : "appear"} blank.
-												</p>
-											)}
-											{unreadablePages
-												.filter((p) => p.taskIds.length === 0)
-												.length > 0 && (
-												<p>
-													Unlinked Page
-													{unreadablePages.filter((p) => p.taskIds.length === 0).length === 1 ? "" : "s"}{" "}
-													{unreadablePages
-														.filter((p) => p.taskIds.length === 0)
-														.map((p) => p.page)
-														.join(", ")}{" "}
-													{unreadablePages.filter((p) => p.taskIds.length === 0).length === 1 ? "is" : "are"} hard to read — re-export or upload a clearer scan.
-												</p>
 											)}
 										</div>
 									) : (
 										<p className="text-muted-foreground">
-											All exam tasks are linked to non-blank pages within the grading limit. Preview any suggested matches below before submitting.
+											All exam tasks are linked to readable pages within the grading limit. Preview any suggested matches below before submitting.
 										</p>
 									)}
 								</div>
 								<div className="flex flex-wrap items-center gap-2 shrink-0">
-									{warningPages.length > 0 ? (
-										warningPages.map((wp) => (
-											<Button
-												key={wp.page}
-												type="button"
-												size="sm"
-												onClick={() => inspectPage(wp.page)}
-												className="min-h-11 lg:min-h-9 gap-1.5 px-3.5"
-											>
-												<span>Review Page {wp.page} ↓</span>
-											</Button>
-										))
-									) : excludedByLimitPages.length > 0 ? (
+									{excludedPagesList.length > 0 ? (
 										<Button
 											type="button"
 											size="sm"
-											onClick={() => inspectPage(excludedByLimitPages[0]!.page)}
-											className="min-h-11 lg:min-h-9 gap-1.5 px-3.5"
+											onClick={() => inspectPage(excludedPagesList[0]!.page.page)}
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3.5"
 										>
-											<span>Review Excluded Page {excludedByLimitPages[0]!.page} ↓</span>
+											<span>Review Page {excludedPagesList[0]!.page.page} ↓</span>
 										</Button>
 									) : missingTasks.length > 0 ? (
 										<Button
 											type="button"
 											size="sm"
 											onClick={() => setLinkingMissingTaskId((cur) => (cur === missingTasks[0]!.id ? null : missingTasks[0]!.id))}
-											className="min-h-11 lg:min-h-9 gap-1.5 px-3.5"
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3.5"
 										>
 											<span>Link Task {missingTasks[0]!.number} ↓</span>
 										</Button>
@@ -937,11 +903,15 @@ export function GoodNotesPanel({
 											)}
 											{exceedsPageLimit && (
 												<li>
-													{eligiblePageCount} eligible pages linked — only the first {MAX_GOODNOTES_GRADING_PAGES} are rendered visually. Excluded page{excludedByLimitPages.length === 1 ? "" : "s"}:{" "}
-													{excludedByLimitPages.map((p) => p.page).join(", ")}
-													{excludedLimitTasks.length > 0
-														? ` (affects ${excludedLimitTasks.map((x) => `Task ${x.task.number}`).join(", ")})`
-														: ""}.
+													{eligiblePageCount} eligible pages linked — only the first {MAX_GOODNOTES_GRADING_PAGES} are rendered visually. Excluded:{" "}
+													{excludedPagesList
+														.filter((ex) => ex.reason === "limit")
+														.map((ex) =>
+															ex.taskNums.length > 0
+																? `Page ${ex.page.page} (Task${ex.taskNums.length === 1 ? "" : "s"} ${ex.taskNums.join(", ")})`
+																: `Page ${ex.page.page}`,
+														)
+														.join(", ")}.
 												</li>
 											)}
 											{hasUnsavedSketches && (
@@ -1104,7 +1074,7 @@ export function GoodNotesPanel({
 													onClick={() =>
 														setPreviewPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
-													className="min-h-11 lg:min-h-9 rounded-md border border-border/60 bg-background/70 px-3.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+													className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md border border-border/60 bg-background/70 px-3.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 												>
 													{isPreviewing ? "Hide preview" : "Preview"}
 												</button>
@@ -1120,7 +1090,7 @@ export function GoodNotesPanel({
 													onClick={() =>
 														setEditingPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
-													className="min-h-11 lg:min-h-9 rounded-md border border-border/70 bg-background px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+													className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md border border-border/70 bg-background px-3.5 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
 												>
 													{isEditing ? "Done" : "Match to task"}
 												</button>

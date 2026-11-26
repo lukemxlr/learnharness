@@ -767,7 +767,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													aria-pressed={statusFilter === "due"}
 													onClick={() => setStatusFilter((prev) => (prev === "due" ? "all" : "due"))}
 													className={cn(
-														"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+														"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
 														statusFilter === "due"
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
@@ -816,7 +816,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 															aria-pressed={active}
 															onClick={() => setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id))}
 															className={cn(
-																"inline-flex min-h-9 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+																"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
 																active
 																	? "border-foreground/50 bg-accent text-foreground"
 																	: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
@@ -832,7 +832,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												<button
 													type="button"
 													onClick={() => setStatusFilter("all")}
-													className="px-2 py-1 text-xs text-muted-foreground underline hover:text-foreground"
+													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center px-2 py-1 text-xs text-muted-foreground underline hover:text-foreground"
 												>
 													Show all
 												</button>
@@ -849,7 +849,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												value={subjectFilter}
 												aria-label="Filter by subject"
 												onChange={(e) => setSubjectFilter(e.target.value)}
-												className="sm:hidden min-h-9 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-foreground"
+												className="sm:hidden min-h-11 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-foreground"
 											>
 												<option value="all">All Subjects</option>
 												{snapshot.subjects.map((subj) => (
@@ -863,7 +863,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													type="button"
 													onClick={() => setSubjectFilter("all")}
 													className={cn(
-														"rounded-full border px-3 py-1 text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-10",
+														"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-9 [@media(pointer:coarse)]:min-h-11",
 														subjectFilter === "all"
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/70 text-muted-foreground hover:text-foreground",
@@ -877,7 +877,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														type="button"
 														onClick={() => setSubjectFilter(subject)}
 														className={cn(
-															"rounded-full border px-3 py-1 text-xs font-medium transition-colors [@media(pointer:coarse)]:min-h-10",
+															"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-9 [@media(pointer:coarse)]:min-h-11",
 															subjectFilter === subject
 																? "border-foreground/50 bg-accent text-foreground"
 																: "border-border/70 text-muted-foreground hover:text-foreground",
@@ -1007,7 +1007,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																</div>
 
 																<details className="group pl-4.5 text-xs text-muted-foreground">
-																	<summary className="flex w-full cursor-pointer list-none select-none items-center gap-1 py-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+																	<summary className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full cursor-pointer list-none select-none items-center gap-1.5 py-1.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
 																		<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 																		<span>Topic details &amp; options</span>
 																	</summary>

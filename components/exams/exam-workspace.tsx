@@ -1059,6 +1059,7 @@ export function ExamWorkspace({
 						launching={launchingNodeId !== null}
 						saving={savingNode}
 						onClose={handleCloseInspector}
+						onSelectNode={(id) => setSelectedNodeId(id)}
 						onLaunch={(mode) => void launchSession(selectedNode.id, mode)}
 						onSaveNode={saveNode}
 						onDeleteNode={deleteNode}

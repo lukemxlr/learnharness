@@ -47,6 +47,14 @@ function cellBackground(level: 0 | 1 | 2 | 3 | 4): string {
 	}
 }
 
+function formatCompactMinutes(minutes: number): string {
+	const rounded = Math.max(0, Math.round(minutes));
+	if (rounded < 60) return `${rounded}m`;
+	const h = Math.floor(rounded / 60);
+	const m = rounded % 60;
+	return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 function mondayIndex(isoDate: string): number {
 	const d = new Date(`${isoDate}T12:00:00Z`);
 	const jsDay = d.getUTCDay(); // 0=Sun..6=Sat
@@ -127,9 +135,24 @@ export function ActivityHeatmapGrid({
 		});
 	};
 
-	// Offer Weekly summary + 44px 7-day touch picker across ALL interactive ranges (including 12w!)
-	// and default to Weekly summary automatically on coarse touch devices, narrow Split View (<=640px),
-	// or long ranges (>20 weeks) on <1024px viewports.
+	const summaryStats = useMemo(() => {
+		let activeDays = 0;
+		let totalMinutes = 0;
+		for (const d of days) {
+			if (d.focusedMinutes > 0) {
+				activeDays += 1;
+				totalMinutes += d.focusedMinutes;
+			}
+		}
+		return { activeDays, totalMinutes };
+	}, [days]);
+	const compactSummaryText =
+		summaryStats.activeDays > 0
+			? `${summaryStats.activeDays} active ${summaryStats.activeDays === 1 ? "day" : "days"} · ${formatCompactMinutes(summaryStats.totalMinutes)}`
+			: "No study logged yet";
+
+	// Offer Weekly summary + large 7-day picker across ALL interactive ranges (including 12w!)
+	// and dynamically follow pointer/viewport changes (e.g. resizing into iPad Split View) until the learner chooses manually.
 	const isLongRange = columns.length > 20;
 	const supportsWeeklyToggle = Boolean(onSelectDate && !compact && columns.length >= 2);
 	const [densityMode, setDensityMode] = useState<"daily" | "weekly">("daily");
@@ -138,14 +161,24 @@ export function ActivityHeatmapGrid({
 	const weekPickerHeadingRef = useRef<HTMLParagraphElement>(null);
 
 	useEffect(() => {
-		if (!supportsWeeklyToggle || userChoseDensityRef.current) return;
-		if (typeof window === "undefined") return;
-		const isCoarseTouch = window.matchMedia("(pointer: coarse)").matches;
-		const isSplitView = window.matchMedia("(max-width: 640px)").matches;
-		const isNarrowLongRange = isLongRange && window.matchMedia("(max-width: 1023px)").matches;
-		if (isCoarseTouch || isSplitView || isNarrowLongRange) {
-			setDensityMode("weekly");
-		}
+		if (!supportsWeeklyToggle || typeof window === "undefined") return;
+		const mqCoarse = window.matchMedia("(pointer: coarse)");
+		const mqSplit = window.matchMedia("(max-width: 640px)");
+		const mqNarrow = window.matchMedia("(max-width: 1023px)");
+		const syncDensity = () => {
+			if (userChoseDensityRef.current) return;
+			const shouldUseWeekly = mqCoarse.matches || mqSplit.matches || (isLongRange && mqNarrow.matches);
+			setDensityMode(shouldUseWeekly ? "weekly" : "daily");
+		};
+		syncDensity();
+		mqCoarse.addEventListener("change", syncDensity);
+		mqSplit.addEventListener("change", syncDensity);
+		mqNarrow.addEventListener("change", syncDensity);
+		return () => {
+			mqCoarse.removeEventListener("change", syncDensity);
+			mqSplit.removeEventListener("change", syncDensity);
+			mqNarrow.removeEventListener("change", syncDensity);
+		};
 	}, [supportsWeeklyToggle, isLongRange]);
 
 	const showWeeklyView = Boolean(supportsWeeklyToggle && densityMode === "weekly");
@@ -178,10 +211,10 @@ export function ActivityHeatmapGrid({
 				<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
 					<span className="text-muted-foreground">
 						{showWeeklyView
-							? "Tap any week below, then pick a day with large touch targets"
+							? "Tap any week below, then pick a day to inspect details."
 							: isLongRange
-								? "Scroll horizontally or switch to Weekly view for larger touch targets"
-								: "Switch to Weekly view for larger 44px touch targets on iPad"}
+								? "Tap any day or scroll horizontally, or switch to Weekly summary for larger tiles."
+								: "Tap any day below to inspect details, or switch to Weekly summary for larger tiles."}
 					</span>
 					<div
 						role="group"
@@ -344,8 +377,8 @@ export function ActivityHeatmapGrid({
 						role={onSelectDate ? "grid" : "img"}
 						aria-label={
 							onSelectDate
-								? `${rangeLabel ?? inferredRangeLabel} study calendar — use arrow keys to move across weekdays and weeks`
-								: `${rangeLabel ?? inferredRangeLabel} study activity summary`
+								? `${rangeLabel ?? inferredRangeLabel} study calendar (${compactSummaryText}) — use arrow keys to move across weekdays and weeks`
+								: `${rangeLabel ?? inferredRangeLabel} study activity: ${compactSummaryText}`
 						}
 						className={cn("flex flex-col", gapClass)}
 					>
@@ -453,9 +486,12 @@ export function ActivityHeatmapGrid({
 			</div>
 			)}
 
-			{/* Clear range label + adjacent color scale legend */}
+			{/* Clear range label + compact summary stats + adjacent color scale legend */}
 			<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-				<span>{rangeLabel ?? inferredRangeLabel}</span>
+				<span>
+					{rangeLabel ?? inferredRangeLabel}
+					{compact ? ` · ${compactSummaryText}` : ""}
+				</span>
 				<div className="flex items-center gap-1.5">
 					<span>Less</span>
 					{([0, 1, 2, 3, 4] as const).map((lvl) => (

@@ -284,4 +284,194 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 		const t2Ev = storedEvidence.find((e) => e.examTaskId === t2.id)!;
 		assert.equal(t2Ev.adjustments.at(-1)?.isManualOverride, true);
 	});
+
+	it("validates clarify replacements, preserves needsReview on missing PDFs, protects concurrent commit+override, and persists legacy syncSequence & unrecoverable errors", async () => {
+		const {
+			clarifyExamSimulationTask,
+			commitExamSimulationToMemory,
+			createMockExamSimulation,
+			ExamSimValidationError,
+			getRawExamSimulation,
+			overrideExamSimulationTaskScore,
+			submitAndGradeExamSimulation,
+		} = await import("../src/server/exam-sim.ts");
+		const { stores } = await import("../src/server/stores.ts");
+
+		const sim = await createMockExamSimulation({
+			title: "Wave 11 Integrity Check",
+			subject: "Mathematics",
+			durationMinutes: 30,
+			templateOnly: true,
+			topics: ["Series", "Integrals"],
+		});
+		const raw = getRawExamSimulation(sim.id)!;
+		const t1 = raw.tasks[0]!;
+		const t2 = raw.tasks[1]!;
+
+		// Attach a GoodNotes record pointing to a missing attachment ID on disk
+		stores.examSimStore.saveSimulation({
+			...raw,
+			goodNotesUpload: {
+				attachmentId: "missing-pdf-id-on-disk",
+				filename: "missing.pdf",
+				uploadedAt: new Date().toISOString(),
+				pageCount: 1,
+				pages: [{ page: 1, taskIds: [t1.id], classification: "annotated_handwriting" }],
+				warnings: [],
+			},
+		});
+
+		const baseGrader = scriptedToolEngine([
+			{
+				name: "submit_exam_grading",
+				arguments: {
+					overallFeedback: "Initial grading.",
+					taskResults: [
+						{
+							taskId: t1.id,
+							awardedPoints: 3,
+							errorSplit: { conceptual: 0, execution: 3, careless: 0, omitted: 0 },
+							needsReview: false,
+							criteria: (t1.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: c.maxPoints / 2,
+								status: "partial",
+								feedback: "Partial.",
+							})),
+							summaryFeedback: "Partial credit.",
+						},
+						{
+							taskId: t2.id,
+							awardedPoints: 4,
+							errorSplit: { conceptual: 0, execution: 2, careless: 0, omitted: 0 },
+							needsReview: false,
+							criteria: (t2.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: c.maxPoints - 1,
+								status: "partial",
+								feedback: "Almost.",
+							})),
+							summaryFeedback: "Almost complete.",
+						},
+					],
+				},
+			},
+		]);
+
+		const graded = await submitAndGradeExamSimulation(sim.id, { engine: baseGrader });
+		assert.ok(graded?.grading);
+		// Missing PDF MUST force needsReview: true on Task 1
+		assert.equal(graded!.grading!.taskResults.find((r) => r.taskId === t1.id)?.needsReview, true);
+
+		// 1. Missing/invalid replacement attachmentId MUST fail with ExamSimValidationError (HTTP 400) before calling grader
+		await assert.rejects(
+			() =>
+				clarifyExamSimulationTask(sim.id, t1.id, "Uploaded clearer photo", {
+					attachmentId: "nonexistent-attachment-id",
+				}),
+			ExamSimValidationError,
+		);
+
+		// 2. Text-only clarification while GoodNotes PDF is missing MUST preserve needsReview: true server-side
+		const optimisticRegrader = scriptedToolEngine([
+			{
+				name: "submit_task_regrade",
+				arguments: {
+					taskResult: {
+						taskId: t1.id,
+						awardedPoints: 5,
+						errorSplit: { conceptual: 0, execution: 1, careless: 0, omitted: 0 },
+						needsReview: false,
+						criteria: (t1.hiddenRubric ?? []).map((c) => ({
+							criterionId: c.id,
+							awardedPoints: c.maxPoints,
+							status: "full",
+							feedback: "Looks good.",
+						})),
+						summaryFeedback: "Attempted clear without visual proof.",
+					},
+				},
+			},
+		]);
+		const clarifiedStillMissing = await clarifyExamSimulationTask(sim.id, t1.id, "Line 2 is 3x.", {
+			engine: optimisticRegrader,
+		});
+		assert.equal(
+			clarifiedStillMissing!.grading!.taskResults.find((r) => r.taskId === t1.id)?.needsReview,
+			true,
+			"Server must preserve needsReview when visual PDF is still missing and no valid replacement was rendered",
+		);
+
+		// 3. Concurrent commit + manual override MUST NOT lose the override points on disk or in Learner Memory
+		const [commitRes, overrideRes] = await Promise.all([
+			commitExamSimulationToMemory(sim.id),
+			overrideExamSimulationTaskScore(sim.id, t2.id, 6, "Full credit confirmed concurrently."),
+		]);
+		assert.ok(commitRes);
+		assert.ok(overrideRes);
+		const afterConcurrent = getRawExamSimulation(sim.id)!;
+		const t2After = afterConcurrent.grading!.taskResults.find((r) => r.taskId === t2.id)!;
+		assert.equal(t2After.overridePoints, 6, "Concurrent commit must never overwrite confirmed overridePoints");
+		const t2EvAfter = stores.learnerStore
+			.readEvidence()
+			.find((e) => e.dedupeKey === `exam-sim:${sim.id}:${t2.id}`);
+		assert.ok(t2EvAfter);
+		const lastScore = t2EvAfter!.adjustments.at(-1)?.newAssessment?.score ?? t2EvAfter!.original.score;
+		assert.equal(lastScore, 1, "Learner Memory must reflect the confirmed 6/6 override after concurrent commit");
+
+		// 4. Legacy fallback MUST persist syncSequence so subsequent overrides are never silently superseded
+		const legacySim = getRawExamSimulation(sim.id)!;
+		stores.examSimStore.saveSimulation({
+			...legacySim,
+			grading: {
+				...legacySim.grading!,
+				syncSequence: undefined,
+				lastSyncedSequenceByTask: undefined,
+				pendingMemorySyncs: undefined,
+				memorySyncPending: true,
+			},
+		});
+		await commitExamSimulationToMemory(sim.id);
+		const afterLegacy = getRawExamSimulation(sim.id)!;
+		assert.ok(
+			(afterLegacy.grading!.syncSequence ?? 0) >= (afterLegacy.grading!.lastSyncedSequenceByTask?.[t2.id] ?? 0),
+			"Legacy fallback must persist syncSequence >= lastSyncedSequenceByTask",
+		);
+		const followUp = await overrideExamSimulationTaskScore(sim.id, t2.id, 5, "Post-legacy follow-up override");
+		assert.ok(followUp);
+		const t2EvFollowUp = stores.learnerStore
+			.readEvidence()
+			.find((e) => e.dedupeKey === `exam-sim:${sim.id}:${t2.id}`)!;
+		assert.equal(
+			t2EvFollowUp.adjustments.at(-1)?.note,
+			"Post-legacy follow-up override",
+			"Post-legacy override must not be dropped as superseded",
+		);
+
+		// 5. Unrecoverable legacy queue entry MUST remain visible in unrecoverableMemorySyncErrors with memorySyncPending=true
+		const curForBroken = getRawExamSimulation(sim.id)!;
+		stores.examSimStore.saveSimulation({
+			...curForBroken,
+			grading: {
+				...curForBroken.grading!,
+				memorySyncPending: true,
+				pendingMemorySyncs: [
+					{
+						id: "corrupt-legacy-1",
+						taskId: t2.id,
+						actor: "ai_reevaluator",
+						learnerNote: "Non-matching note that cannot be verified",
+					} as unknown as NonNullable<NonNullable<typeof curForBroken.grading>["pendingMemorySyncs"]>[number],
+				],
+			},
+		});
+		const afterBrokenCommit = await commitExamSimulationToMemory(sim.id);
+		assert.equal(afterBrokenCommit!.sim.grading!.memorySyncPending, true);
+		assert.equal(afterBrokenCommit!.sim.grading!.unrecoverableMemorySyncErrors?.length, 1);
+
+		// Re-saving Task 2 score clears the unrecoverable error cleanly!
+		const resolvedBroken = await overrideExamSimulationTaskScore(sim.id, t2.id, 5.5, "Re-confirmed score");
+		assert.equal(resolvedBroken!.grading!.unrecoverableMemorySyncErrors, undefined);
+		assert.equal(resolvedBroken!.grading!.memorySyncPending, undefined);
+	});
 });

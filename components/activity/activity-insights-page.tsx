@@ -102,6 +102,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		return active ?? initialInsights.heatmapDays.at(-1) ?? null;
 	});
 	const [selectedWeekStart, setSelectedWeekStart] = useState<string | null>(null);
+	const [weeklyDisplayMode, setWeeklyDisplayMode] = useState<"bars" | "list">("bars");
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [rebuilding, setRebuilding] = useState(false);
 	const [rebuildError, setRebuildError] = useState<string | null>(null);
@@ -545,7 +546,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						<div>
 							<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
 							<p className="text-xs text-muted-foreground">
-								Active minutes spent in lessons, practice, and practice exams. Tap any day to inspect details.
+								Active minutes spent in lessons, practice, and practice exams.
 							</p>
 						</div>
 
@@ -688,11 +689,47 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						{/* Chart 1: Study Time & Rhythm */}
 						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
 							<div className="space-y-2">
-								<div>
-									<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
-									<p className="text-xs text-muted-foreground">
-										Weekly study minutes by subject (last 12 weeks) and when you usually study.
-									</p>
+								<div className="flex flex-wrap items-start justify-between gap-2">
+									<div>
+										<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
+										<p className="text-xs text-muted-foreground">
+											Weekly study minutes by subject (last 12 weeks) and when you usually study.
+										</p>
+									</div>
+									{visibleWeeks.some((w) => w.totalMinutes > 0) && (
+										<div
+											role="group"
+											aria-label="Weekly study time view"
+											className="inline-flex rounded-lg border border-border/70 bg-background p-0.5 text-xs"
+										>
+											<button
+												type="button"
+												aria-pressed={weeklyDisplayMode === "bars"}
+												onClick={() => setWeeklyDisplayMode("bars")}
+												className={cn(
+													"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
+													weeklyDisplayMode === "bars"
+														? "bg-accent text-foreground"
+														: "text-muted-foreground hover:text-foreground",
+												)}
+											>
+												Chart
+											</button>
+											<button
+												type="button"
+												aria-pressed={weeklyDisplayMode === "list"}
+												onClick={() => setWeeklyDisplayMode("list")}
+												className={cn(
+													"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
+													weeklyDisplayMode === "list"
+														? "bg-accent text-foreground"
+														: "text-muted-foreground hover:text-foreground",
+												)}
+											>
+												Weekly list
+											</button>
+										</div>
+									)}
 								</div>
 								{insights.subjects.length > 0 && !subjectFilter && (
 									<div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
@@ -711,60 +748,121 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 
 							{visibleWeeks.some((w) => w.totalMinutes > 0) ? (
 								<div className="space-y-3">
-									{/* Stacked Bar Chart with Y-Axis Scale */}
-									<div className="flex gap-2 pt-1">
-										<div className="flex h-36 flex-col justify-between pb-5 text-right font-mono text-[10px] text-muted-foreground tabular-nums w-9 shrink-0">
-											<span>{formatMinutes(maxWeeklyMinutes)}</span>
-											<span>{formatMinutes(Math.round(maxWeeklyMinutes / 2))}</span>
-											<span>0m</span>
+									{weeklyDisplayMode === "bars" ? (
+										/* Proportional Stacked Bar Chart with Y-Axis Scale & 44px+ hit columns */
+										<div className="flex gap-2 pt-1">
+											<div className="flex h-36 flex-col justify-between pb-5 text-right font-mono text-[10px] text-muted-foreground tabular-nums w-9 shrink-0">
+												<span>{formatMinutes(maxWeeklyMinutes)}</span>
+												<span>{formatMinutes(Math.round(maxWeeklyMinutes / 2))}</span>
+												<span>0m</span>
+											</div>
+											<div className="flex-1 overflow-x-auto pb-1">
+												<div className="flex h-36 min-w-full items-end gap-1.5 border-b border-l border-border/60 px-2 pb-1">
+													{visibleWeeks.map((week) => {
+														const exactPct =
+															week.totalMinutes > 0
+																? Math.min(100, (week.totalMinutes / maxWeeklyMinutes) * 100)
+																: 0;
+														const subjectSegments = Object.entries(week.bySubject)
+															.filter(([, mins]) => mins > 0)
+															.sort((a, b) => b[1] - a[1]);
+														const isActive = activeWeek?.weekStart === week.weekStart;
+														return (
+															<button
+																key={week.weekStart}
+																type="button"
+																aria-pressed={isActive}
+																onClick={() => setSelectedWeekStart(week.weekStart)}
+																onMouseEnter={() => setSelectedWeekStart(week.weekStart)}
+																title={`Week of ${formatDateKey(week.weekStart)}: ${formatMinutes(week.totalMinutes)}`}
+																className="group flex flex-1 min-w-11 flex-col items-center gap-1 h-full justify-end rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground"
+															>
+																<div className="flex w-full flex-1 items-end justify-center">
+																	<div
+																		style={{
+																			height: `${exactPct}%`,
+																			minHeight: week.totalMinutes > 0 ? "2px" : undefined,
+																		}}
+																		className={cn(
+																			"flex w-full max-w-8 flex-col-reverse overflow-hidden rounded-t-md bg-border/40 transition-all",
+																			isActive && "ring-1 ring-foreground",
+																		)}
+																	>
+																		{subjectSegments.map(([subj, mins]) => {
+																			const segPct = week.totalMinutes > 0 ? (mins / week.totalMinutes) * 100 : 0;
+																			return (
+																				<div
+																					key={subj}
+																					style={{
+																						height: `${segPct}%`,
+																						backgroundColor: subjectColorMap.get(subj) ?? "#22c55e",
+																					}}
+																				/>
+																			);
+																		})}
+																	</div>
+																</div>
+																<span className="text-[10px] text-muted-foreground truncate max-w-full">
+																	{formatWeekTick(week.weekStart)}
+																</span>
+															</button>
+														);
+													})}
+												</div>
+											</div>
 										</div>
-										<div className="flex h-36 flex-1 items-end gap-1.5 border-b border-l border-border/60 px-2 pb-1">
-											{visibleWeeks.map((week) => {
-												const heightPct =
+									) : (
+										/* Touch-friendly Weekly List View (44px rows with exact proportional horizontal bars) */
+										<div className="space-y-1.5" role="group" aria-label="Weekly study breakdown">
+											{[...visibleWeeks].reverse().map((week) => {
+												const isActive = activeWeek?.weekStart === week.weekStart;
+												const widthPct =
 													week.totalMinutes > 0
-														? Math.max(8, Math.round((week.totalMinutes / maxWeeklyMinutes) * 100))
+														? Math.min(100, (week.totalMinutes / maxWeeklyMinutes) * 100)
 														: 0;
 												const subjectSegments = Object.entries(week.bySubject)
 													.filter(([, mins]) => mins > 0)
 													.sort((a, b) => b[1] - a[1]);
-												const isActive = activeWeek?.weekStart === week.weekStart;
 												return (
 													<button
 														key={week.weekStart}
 														type="button"
+														aria-pressed={isActive}
 														onClick={() => setSelectedWeekStart(week.weekStart)}
-														onMouseEnter={() => setSelectedWeekStart(week.weekStart)}
-														title={`Week of ${formatDateKey(week.weekStart)}: ${formatMinutes(week.totalMinutes)}`}
-														className="group flex flex-1 flex-col items-center gap-1 h-full justify-end"
+														className={cn(
+															"flex min-h-11 w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-xs transition-colors",
+															isActive
+																? "border-foreground bg-accent text-foreground"
+																: "border-border/60 bg-background/60 text-foreground hover:border-border",
+														)}
 													>
-														<div
-															style={{ height: `${heightPct}%` }}
-															className={cn(
-																"flex w-full max-w-8 flex-col-reverse overflow-hidden rounded-t-md bg-border/40 transition-all",
-																isActive && "ring-1 ring-foreground",
+														<span className="w-16 shrink-0 font-medium">{formatWeekTick(week.weekStart)}</span>
+														<div className="h-2.5 flex-1 overflow-hidden rounded-full bg-border/40">
+															{week.totalMinutes > 0 && (
+																<div
+																	style={{ width: `${widthPct}%`, minWidth: "2px" }}
+																	className="flex h-full overflow-hidden rounded-full"
+																>
+																	{subjectSegments.map(([subj, mins]) => (
+																		<div
+																			key={subj}
+																			style={{
+																				width: `${(mins / week.totalMinutes) * 100}%`,
+																				backgroundColor: subjectColorMap.get(subj) ?? "#22c55e",
+																			}}
+																		/>
+																	))}
+																</div>
 															)}
-														>
-															{subjectSegments.map(([subj, mins]) => {
-																const segPct = week.totalMinutes > 0 ? (mins / week.totalMinutes) * 100 : 0;
-																return (
-																	<div
-																		key={subj}
-																		style={{
-																			height: `${segPct}%`,
-																			backgroundColor: subjectColorMap.get(subj) ?? "#22c55e",
-																		}}
-																	/>
-																);
-															})}
 														</div>
-														<span className="text-[10px] text-muted-foreground truncate max-w-full">
-															{formatWeekTick(week.weekStart)}
+														<span className="w-14 shrink-0 text-right font-mono tabular-nums text-muted-foreground">
+															{formatMinutes(week.totalMinutes)}
 														</span>
 													</button>
 												);
 											})}
 										</div>
-									</div>
+									)}
 
 									{/* Interactive Selected Week Readout */}
 									{activeWeek && (

@@ -26,6 +26,7 @@ import {
 	type MockExamSimulation,
 	type MockExamSimulationSummary,
 	type PendingMemorySyncItem,
+	type UnrecoverableMemorySyncError,
 	type Watchpoint,
 } from "../core/index.ts";
 import { buildTemplateMockExamPaper, generateMockExamPaper } from "../agent/subagents/exam-generator.ts";
@@ -46,6 +47,13 @@ import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { stores } from "./stores.ts";
 
 const gradingInFlightIds = new Set<string>();
+
+export class ExamSimValidationError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ExamSimValidationError";
+	}
+}
 
 export function listExamSimulations(goalId?: string): MockExamSimulationSummary[] {
 	const all = stores.examSimStore.listSimulations();
@@ -410,13 +418,15 @@ export async function attachGoodNotesPdfToSimulation(
 
 async function collectGraderAttachments(
 	sim: MockExamSimulation,
-	opts?: { onlyTaskId?: string },
+	opts?: { onlyTaskId?: string; skipGoodNotesPages?: ReadonlySet<number> },
 ): Promise<{
 	pages: GraderPageAttachment[];
 	hasImages: boolean;
 	rasterFailedTaskIds: Set<string>;
 	excludedLimitTaskIds: Set<string>;
 	missingFileTaskIds: Set<string>;
+	missingAttachmentTaskIds: Set<string>;
+	renderedAttachmentIds: Set<string>;
 	gradedPageStates: Record<number, GradedGoodNotesPageStatus>;
 	gradedTaskPageStates: Record<string, Record<number, GradedGoodNotesPageStatus>>;
 }> {
@@ -425,6 +435,8 @@ async function collectGraderAttachments(
 	const rasterFailedTaskIds = new Set<string>();
 	const excludedLimitTaskIds = new Set<string>();
 	const missingFileTaskIds = new Set<string>();
+	const missingAttachmentTaskIds = new Set<string>();
+	const renderedAttachmentIds = new Set<string>();
 	const gradedPageStates: Record<number, GradedGoodNotesPageStatus> = {};
 	const gradedTaskPageStates: Record<string, Record<number, GradedGoodNotesPageStatus>> = {};
 
@@ -449,6 +461,10 @@ async function collectGraderAttachments(
 			// Single-task clarification bypasses the 24-page whole-exam cap so overflow pages can be visually re-graded
 			for (const p of allPages) {
 				if (!p.taskIds.includes(opts.onlyTaskId)) continue;
+				if (opts.skipGoodNotesPages?.has(p.page)) {
+					recordTaskPageState(p.taskIds, p.page, "replaced");
+					continue;
+				}
 				if (isGoodNotesPageIncludedForGrading(p)) {
 					pagesToRender.push(p);
 				} else {
@@ -528,26 +544,42 @@ async function collectGraderAttachments(
 		}
 	}
 
-	// 2. Per-task uploaded sketches / image attachments
+	// 2. Per-task uploaded sketches / image attachments (scoped strictly to onlyTaskId when clarifying a single task!)
 	let syntheticPage = 100;
 	for (const task of sim.tasks) {
+		if (opts?.onlyTaskId && task.id !== opts.onlyTaskId) continue;
 		const ans = sim.answers[task.id];
 		for (const aid of ans?.attachmentIds ?? []) {
 			const resolved = resolveAttachmentFile(aid);
-			if (!resolved || !fs.existsSync(resolved.filePath)) continue;
+			if (!resolved || !fs.existsSync(resolved.filePath)) {
+				missingAttachmentTaskIds.add(task.id);
+				continue;
+			}
 			if (resolved.meta.mimeType.startsWith("image/")) {
 				const buf = fs.readFileSync(resolved.filePath);
+				if (buf.length === 0) {
+					rasterFailedTaskIds.add(task.id);
+					continue;
+				}
 				hasImages = true;
+				renderedAttachmentIds.add(aid);
 				pages.push({
 					page: ++syntheticPage,
 					taskIds: [task.id],
 					pngBase64: buf.toString("base64"),
 					mimeType: resolved.meta.mimeType,
 				});
-			} else if (path.extname(resolved.meta.filename).toLowerCase() === ".pdf") {
+			} else if (
+				resolved.meta.mimeType === "application/pdf" ||
+				path.extname(resolved.meta.filename).toLowerCase() === ".pdf"
+			) {
 				try {
 					const rendered = await getHeadless().renderPdfPages(resolved.filePath, [1, 2, 3], { dpi: 150, fitLongSide: 1600 });
-					if (rendered.length === 0) rasterFailedTaskIds.add(task.id);
+					if (rendered.length === 0) {
+						rasterFailedTaskIds.add(task.id);
+					} else {
+						renderedAttachmentIds.add(aid);
+					}
 					for (const r of rendered) {
 						hasImages = true;
 						pages.push({
@@ -570,6 +602,8 @@ async function collectGraderAttachments(
 		rasterFailedTaskIds,
 		excludedLimitTaskIds,
 		missingFileTaskIds,
+		missingAttachmentTaskIds,
+		renderedAttachmentIds,
 		gradedPageStates,
 		gradedTaskPageStates,
 	};
@@ -887,6 +921,7 @@ export async function submitAndGradeExamSimulation(
 			rasterFailedTaskIds,
 			excludedLimitTaskIds,
 			missingFileTaskIds,
+			missingAttachmentTaskIds,
 			gradedPageStates,
 			gradedTaskPageStates,
 		} = await collectGraderAttachments(snapshotForGrading);
@@ -904,15 +939,15 @@ export async function submitAndGradeExamSimulation(
 			signal: opts?.signal,
 		});
 
-		// Programmatically enforce needsReview on any task whose PDF was missing, failed rasterization, or exceeded the 24-page cap.
+		// Programmatically enforce needsReview on any task whose PDF/attachment was missing, failed rasterization, or exceeded the 24-page cap.
 		const patchedResults = grading.taskResults.map((tr) => {
-			if (missingFileTaskIds.has(tr.taskId)) {
+			if (missingFileTaskIds.has(tr.taskId) || missingAttachmentTaskIds.has(tr.taskId)) {
 				return {
 					...tr,
 					needsReview: true,
 					uncertaintyReason:
 						tr.uncertaintyReason ??
-						"The uploaded GoodNotes PDF file could not be found during grading — tap 'Replace unreadable work / Clarify & Re-check' below to attach a clear photo or PDF.",
+						"An uploaded file for this task could not be found during grading — tap 'Replace unreadable work / Clarify & Re-check' below to attach a clear photo or PDF.",
 				};
 			}
 			if (rasterFailedTaskIds.has(tr.taskId)) {
@@ -969,7 +1004,7 @@ export async function clarifyExamSimulationTask(
 	id: string,
 	taskId: string,
 	learnerNote: string,
-	opts?: { engine?: PiEngine; signal?: AbortSignal; attachmentId?: string },
+	opts?: { engine?: PiEngine; signal?: AbortSignal; attachmentId?: string; replaceGoodNotesPage?: number },
 ): Promise<MockExamSimulation | null> {
 	let sim = stores.examSimStore.getSimulation(id);
 	if (!sim || !sim.grading) return null;
@@ -977,34 +1012,111 @@ export async function clarifyExamSimulationTask(
 	const prev = sim.grading.taskResults.find((r) => r.taskId === taskId);
 	if (!task || !prev) throw new Error("Task not found in this practice exam.");
 
-	// If learner attached a clearer cropped photo during clarification, attach it so the vision grader reads it too
-	if (opts?.attachmentId && resolveAttachmentFile(opts.attachmentId)) {
-		const prevAns = sim.answers[taskId] ?? {
-			taskId,
-			text: "",
-			attachmentIds: [],
-			flagged: false,
-			updatedAt: new Date().toISOString(),
-		};
-		if (!prevAns.attachmentIds.includes(opts.attachmentId)) {
-			sim = {
-				...sim,
+	// Validate replacement attachment strictly BEFORE mutating the exam or calling the grader
+	if (opts?.attachmentId) {
+		const resolved = resolveAttachmentFile(opts.attachmentId);
+		if (!resolved || !fs.existsSync(resolved.filePath)) {
+			throw new ExamSimValidationError(
+				"Uploaded replacement file could not be found — please re-upload a clear photo or PDF.",
+			);
+		}
+		const isImage = resolved.meta.mimeType.startsWith("image/");
+		const isPdf =
+			resolved.meta.mimeType === "application/pdf" ||
+			path.extname(resolved.meta.filename).toLowerCase() === ".pdf";
+		if (!isImage && !isPdf) {
+			throw new ExamSimValidationError(
+				"Unsupported replacement file format — please upload an image (PNG, JPG, WebP) or PDF.",
+			);
+		}
+		if (isImage) {
+			const stat = fs.statSync(resolved.filePath);
+			if (stat.size <= 0) {
+				throw new ExamSimValidationError("Uploaded replacement image is empty — please upload a valid photo.");
+			}
+		} else if (isPdf) {
+			let renderedCount = 0;
+			try {
+				const preview = await getHeadless().renderPdfPages(resolved.filePath, [1, 2, 3], {
+					dpi: 150,
+					fitLongSide: 1600,
+				});
+				renderedCount = preview.length;
+			} catch {
+				renderedCount = 0;
+			}
+			if (renderedCount === 0) {
+				throw new ExamSimValidationError(
+					"Could not read any pages from the uploaded replacement PDF — please export a valid PDF or upload a photo instead.",
+				);
+			}
+		}
+
+		// Persist the validated replacement attachment under the exam serialization queue
+		const attached = await enqueueExamSimWork(() => {
+			const cur = stores.examSimStore.getSimulation(id);
+			if (!cur) return null;
+			const prevAns = cur.answers[taskId] ?? {
+				taskId,
+				text: "",
+				attachmentIds: [],
+				flagged: false,
+				updatedAt: new Date().toISOString(),
+			};
+			if (prevAns.attachmentIds.includes(opts.attachmentId!)) return cur;
+			const next: MockExamSimulation = {
+				...cur,
 				answers: {
-					...sim.answers,
+					...cur.answers,
 					[taskId]: {
 						...prevAns,
-						attachmentIds: [...prevAns.attachmentIds, opts.attachmentId],
+						attachmentIds: [...prevAns.attachmentIds, opts.attachmentId!],
 						updatedAt: new Date().toISOString(),
 					},
 				},
 			};
-			stores.examSimStore.saveSimulation(sim);
+			stores.examSimStore.saveSimulation(next);
+			return next;
+		});
+		if (attached) sim = attached;
+	}
+
+	// Determine which broken/missing/over-cap GoodNotes pages are explicitly replaced by a verified replacement upload
+	const skipGoodNotesPages = new Set<number>();
+	if (opts?.attachmentId && sim.goodNotesUpload) {
+		if (opts.replaceGoodNotesPage !== undefined) {
+			skipGoodNotesPages.add(opts.replaceGoodNotesPage);
+		} else {
+			const prevTaskStates = sim.grading?.gradedTaskPageStates?.[taskId];
+			const prevGlobalStates = sim.grading?.gradedPageStates;
+			for (const p of sim.goodNotesUpload.pages) {
+				if (!p.taskIds.includes(taskId)) continue;
+				const st = prevTaskStates?.[p.page] ?? prevGlobalStates?.[p.page];
+				if (st === "missing_file" || st === "raster_failed" || st === "excluded_limit" || st === "excluded_blank") {
+					skipGoodNotesPages.add(p.page);
+				}
+			}
 		}
 	}
 
-	const { pages, hasImages, gradedTaskPageStates: clarifiedTaskPageStates } = await collectGraderAttachments(sim, {
+	const {
+		pages,
+		hasImages,
+		rasterFailedTaskIds,
+		missingFileTaskIds,
+		missingAttachmentTaskIds,
+		renderedAttachmentIds,
+		gradedTaskPageStates: clarifiedTaskPageStates,
+	} = await collectGraderAttachments(sim, {
 		onlyTaskId: taskId,
+		...(skipGoodNotesPages.size > 0 ? { skipGoodNotesPages } : {}),
 	});
+	if (opts?.attachmentId && !renderedAttachmentIds.has(opts.attachmentId)) {
+		throw new ExamSimValidationError(
+			"Uploaded replacement file could not be rendered for grading — please attach a clear photo or PDF.",
+		);
+	}
+
 	const taskPages = pages.filter((p) => p.taskIds.includes(taskId));
 	const engine =
 		opts?.engine ??
@@ -1013,7 +1125,7 @@ export async function clarifyExamSimulationTask(
 			background: false,
 		});
 
-	const regraded = await clarifyAndRegradeExamTask({
+	const rawRegraded = await clarifyAndRegradeExamTask({
 		sim,
 		task,
 		previousResult: prev,
@@ -1022,6 +1134,24 @@ export async function clarifyExamSimulationTask(
 		engine,
 		signal: opts?.signal,
 	});
+
+	// Programmatic server-side needsReview preservation: if required visual material is still missing/unreadable
+	// and no rendered image was supplied to the grader for this task, NEVER let needsReview silently clear!
+	const hasValidReplacementImage = Boolean(opts?.attachmentId && renderedAttachmentIds.has(opts.attachmentId));
+	const hasAnyRenderedTaskImage = taskPages.some((p) => Boolean(p.pngBase64));
+	const stillMissingVisuals =
+		(missingFileTaskIds.has(taskId) || rasterFailedTaskIds.has(taskId) || missingAttachmentTaskIds.has(taskId)) &&
+		!hasValidReplacementImage &&
+		!hasAnyRenderedTaskImage;
+	const regraded = stillMissingVisuals
+		? {
+				...rawRegraded,
+				needsReview: true,
+				uncertaintyReason:
+					rawRegraded.uncertaintyReason ??
+					"Visual work for this task is still missing or unreadable — attach a clear photo or PDF to complete re-grading.",
+			}
+		: rawRegraded;
 
 	const updated = await enqueueExamSimWork(() => {
 		const fresh = stores.examSimStore.getSimulation(id);
@@ -1044,7 +1174,12 @@ export async function clarifyExamSimulationTask(
 		};
 
 		const nextResults = fresh.grading.taskResults.map((r) => (r.taskId === taskId ? withClarification : r));
-		const nextSequence = (fresh.grading.syncSequence ?? 0) + 1;
+		const nextSequence =
+			Math.max(
+				fresh.grading.syncSequence ?? 0,
+				...Object.values(fresh.grading.lastSyncedSequenceByTask ?? {}),
+				0,
+			) + 1;
 		const syncItem: PendingMemorySyncItem = {
 			id: randomUuid(),
 			sequence: nextSequence,
@@ -1062,6 +1197,9 @@ export async function clarifyExamSimulationTask(
 		const nextPendingSyncs: PendingMemorySyncItem[] = fresh.grading.committedToMemoryAt
 			? [...(fresh.grading.pendingMemorySyncs ?? []), syncItem]
 			: (fresh.grading.pendingMemorySyncs ?? []);
+		const remainingUnrecoverable = (fresh.grading.unrecoverableMemorySyncErrors ?? []).filter(
+			(e) => e.taskId !== taskId,
+		);
 		const existingTaskPageStates = fresh.grading.gradedTaskPageStates ?? {};
 		const clarifiedStatesForTask = clarifiedTaskPageStates[taskId];
 		const mergedTaskPageStates =
@@ -1084,8 +1222,9 @@ export async function clarifyExamSimulationTask(
 			overallFeedback: buildUpdatedExamOverallFeedback(fresh.tasks, nextResults),
 			committedToMemoryAt: fresh.grading.committedToMemoryAt,
 			committedEvidenceIds: fresh.grading.committedEvidenceIds,
-			memorySyncPending: nextPendingSyncs.length > 0,
+			memorySyncPending: nextPendingSyncs.length > 0 || remainingUnrecoverable.length > 0,
 			pendingMemorySyncs: nextPendingSyncs,
+			unrecoverableMemorySyncErrors: remainingUnrecoverable,
 			syncSequence: nextSequence,
 			lastSyncedSequenceByTask: fresh.grading.lastSyncedSequenceByTask,
 			gradedPageStates: fresh.grading.gradedPageStates,
@@ -1118,13 +1257,18 @@ export async function clarifyExamSimulationTask(
 								(typeof item.sequence !== "number" || item.sequence <= updated.syncItem.sequence)
 							),
 					);
+					const remainingUnrec = (cur.grading.unrecoverableMemorySyncErrors ?? []).filter(
+						(e) => e.taskId !== taskId,
+					);
+					const stillPending = remaining.length > 0 || remainingUnrec.length > 0;
 					const next: MockExamSimulation = {
 						...cur,
 						grading: {
 							...cur.grading,
 							lastSyncedSequenceByTask: nextLastSynced,
 							pendingMemorySyncs: remaining.length > 0 ? remaining : undefined,
-							memorySyncPending: remaining.length > 0 ? true : undefined,
+							unrecoverableMemorySyncErrors: remainingUnrec.length > 0 ? remainingUnrec : undefined,
+							memorySyncPending: stillPending ? true : undefined,
 						},
 						updatedAt: new Date().toISOString(),
 					};
@@ -1186,7 +1330,12 @@ export async function overrideExamSimulationTaskScore(
 		);
 
 		const updatedTaskResult = nextResults.find((r) => r.taskId === taskId)!;
-		const nextSequence = (sim.grading.syncSequence ?? 0) + 1;
+		const nextSequence =
+			Math.max(
+				sim.grading.syncSequence ?? 0,
+				...Object.values(sim.grading.lastSyncedSequenceByTask ?? {}),
+				0,
+			) + 1;
 		const syncItem: PendingMemorySyncItem = {
 			id: randomUuid(),
 			sequence: nextSequence,
@@ -1203,14 +1352,18 @@ export async function overrideExamSimulationTaskScore(
 		const nextPendingSyncs: PendingMemorySyncItem[] = sim.grading.committedToMemoryAt
 			? [...(sim.grading.pendingMemorySyncs ?? []), syncItem]
 			: (sim.grading.pendingMemorySyncs ?? []);
+		const remainingUnrecoverable = (sim.grading.unrecoverableMemorySyncErrors ?? []).filter(
+			(e) => e.taskId !== taskId,
+		);
 		const recalculated = recalculateExamGrading(sim.tasks, nextResults, {
 			gradedAt: sim.grading.gradedAt,
 			model: sim.grading.model,
 			overallFeedback: buildUpdatedExamOverallFeedback(sim.tasks, nextResults),
 			committedToMemoryAt: sim.grading.committedToMemoryAt,
 			committedEvidenceIds: sim.grading.committedEvidenceIds,
-			memorySyncPending: nextPendingSyncs.length > 0,
+			memorySyncPending: nextPendingSyncs.length > 0 || remainingUnrecoverable.length > 0,
 			pendingMemorySyncs: nextPendingSyncs,
+			unrecoverableMemorySyncErrors: remainingUnrecoverable,
 			syncSequence: nextSequence,
 			lastSyncedSequenceByTask: sim.grading.lastSyncedSequenceByTask,
 			gradedPageStates: sim.grading.gradedPageStates,
@@ -1243,13 +1396,18 @@ export async function overrideExamSimulationTaskScore(
 								(typeof item.sequence !== "number" || item.sequence <= updated.syncItem.sequence)
 							),
 					);
+					const remainingUnrec = (cur.grading.unrecoverableMemorySyncErrors ?? []).filter(
+						(e) => e.taskId !== taskId,
+					);
+					const stillPending = remaining.length > 0 || remainingUnrec.length > 0;
 					const next: MockExamSimulation = {
 						...cur,
 						grading: {
 							...cur.grading,
 							lastSyncedSequenceByTask: nextLastSynced,
 							pendingMemorySyncs: remaining.length > 0 ? remaining : undefined,
-							memorySyncPending: remaining.length > 0 ? true : undefined,
+							unrecoverableMemorySyncErrors: remainingUnrec.length > 0 ? remainingUnrec : undefined,
+							memorySyncPending: stillPending ? true : undefined,
 						},
 						updatedAt: new Date().toISOString(),
 					};
@@ -1325,11 +1483,37 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 		const lastSyncedByTask: Record<string, number> = { ...(sim.grading.lastSyncedSequenceByTask ?? {}) };
 		const rawPending = sim.grading.pendingMemorySyncs ?? [];
 		const normalizedQueue: PendingMemorySyncItem[] = [];
+		const unrecoverableErrors: UnrecoverableMemorySyncError[] = [
+			...(sim.grading.unrecoverableMemorySyncErrors ?? []),
+		];
+		const handledRawIds = new Set<string>();
 		for (let idx = 0; idx < rawPending.length; idx++) {
+			const rawItem = rawPending[idx]!;
 			const fallbackSeq = Math.min(0.9999, (idx + 1) / 10000);
-			const normalized = normalizePendingMemorySyncItem(rawPending[idx]!, simWithCommitStamp, fallbackSeq);
-			if (normalized) normalizedQueue.push(normalized);
+			const normalized = normalizePendingMemorySyncItem(rawItem, simWithCommitStamp, fallbackSeq);
+			if (normalized) {
+				normalizedQueue.push(normalized);
+				if (rawItem.id) handledRawIds.add(rawItem.id);
+			} else {
+				// NEVER silently discard an unrecoverable legacy sync entry — keep it visible with error reason until the learner re-checks/re-saves!
+				const errId = rawItem.id || `unrecoverable:${rawItem.taskId}:${idx}`;
+				if (!unrecoverableErrors.some((e) => e.id === errId)) {
+					unrecoverableErrors.push({
+						id: errId,
+						taskId: rawItem.taskId,
+						reason: "An earlier score adjustment could not be verified automatically — please re-check or re-save this task's score.",
+						detectedAt: nowIso,
+					});
+				}
+				if (rawItem.id) handledRawIds.add(rawItem.id);
+			}
 		}
+		let maxSyncSeq = Math.max(
+			sim.grading.syncSequence ?? 0,
+			...Object.values(lastSyncedByTask),
+			...normalizedQueue.map((i) => Math.floor(i.sequence)),
+			0,
+		);
 		const pendingQueue = normalizedQueue.sort((a, b) => a.sequence - b.sequence);
 		const remainingPending: PendingMemorySyncItem[] = [];
 		for (const item of pendingQueue) {
@@ -1346,12 +1530,12 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 		}
 
 		// Legacy fallback: if an older record had memorySyncPending without a queue array, sync each task's latest clarification once.
-		if (rawPending.length === 0 && sim.grading.memorySyncPending) {
-			let seq = sim.grading.syncSequence ?? 0;
+		if (rawPending.length === 0 && sim.grading.memorySyncPending && unrecoverableErrors.length === 0) {
 			for (const tr of sim.grading.taskResults) {
 				const latestClar = tr.clarifications.at(-1);
 				if (!latestClar) continue;
-				seq += 1;
+				maxSyncSeq += 1;
+				const seq = maxSyncSeq;
 				const legacyItem: PendingMemorySyncItem = {
 					id: `legacy-sync:${latestClar.id}`,
 					sequence: seq,
@@ -1366,38 +1550,142 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 					errorSplit: tr.errorSplit,
 					model: sim.grading.model,
 				};
-				const outcome = applyCommittedExamTaskSyncInLock(simWithCommitStamp, legacyItem, lastSyncedByTask);
-				if (outcome === "applied" || outcome === "superseded") {
-					lastSyncedByTask[tr.taskId] = Math.max(lastSyncedByTask[tr.taskId] ?? 0, seq);
+				try {
+					const outcome = applyCommittedExamTaskSyncInLock(simWithCommitStamp, legacyItem, lastSyncedByTask);
+					if (outcome === "applied" || outcome === "superseded") {
+						lastSyncedByTask[tr.taskId] = Math.max(lastSyncedByTask[tr.taskId] ?? 0, seq);
+					} else {
+						remainingPending.push(legacyItem);
+					}
+				} catch {
+					remainingPending.push(legacyItem);
 				}
 			}
 		}
 
-		// Auto-resolve open watchpoints proved by unassisted R0 exam tasks (>= 85%, non-manual-override)
-		reconcileWatchpointsSync();
+		// Atomic merge under examSim serialization queue: re-read freshest simulation from disk so a concurrent
+		// clarify/override is NEVER overwritten with stale taskResults, and immediately mirror any concurrent
+		// task updates into Learner Memory while holding `enqueueLearnerWork`!
+		const savedSim = await enqueueExamSimWork(() => {
+			const latestSim = stores.examSimStore.getSimulation(id);
+			if (!latestSim || !latestSim.grading) return null;
 
-		const updatedSim: MockExamSimulation = {
-			...sim,
-			grading: {
-				...sim.grading,
-				committedToMemoryAt: committedAt,
-				committedEvidenceIds: committedIds,
-				lastSyncedSequenceByTask: Object.keys(lastSyncedByTask).length > 0 ? lastSyncedByTask : undefined,
-				pendingMemorySyncs: remainingPending.length > 0 ? remainingPending : undefined,
-				memorySyncPending: remainingPending.length > 0 ? true : undefined,
-			},
-			updatedAt: nowIso,
-		};
-		await enqueueExamSimWork(() => {
+			const latestWithCommit: MockExamSimulation = {
+				...latestSim,
+				grading: {
+					...latestSim.grading,
+					committedToMemoryAt: latestSim.grading.committedToMemoryAt ?? committedAt,
+				},
+			};
+
+			// Merge lastSyncedSequenceByTask monotonically
+			const mergedLastSynced: Record<string, number> = { ...(latestSim.grading.lastSyncedSequenceByTask ?? {}) };
+			for (const [tid, seq] of Object.entries(lastSyncedByTask)) {
+				mergedLastSynced[tid] = Math.max(mergedLastSynced[tid] ?? 0, seq);
+			}
+			maxSyncSeq = Math.max(
+				maxSyncSeq,
+				latestSim.grading.syncSequence ?? 0,
+				...Object.values(mergedLastSynced),
+			);
+
+			// Replay any newly appended pendingMemorySyncs that arrived concurrently while we ran
+			const finalRemaining: PendingMemorySyncItem[] = [...remainingPending];
+			const seenFinalIds = new Set(finalRemaining.map((i) => i.id));
+			const concurrentPending = (latestSim.grading.pendingMemorySyncs ?? [])
+				.filter((p) => !handledRawIds.has(p.id) && !seenFinalIds.has(p.id))
+				.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+			for (const item of concurrentPending) {
+				try {
+					const outcome = applyCommittedExamTaskSyncInLock(latestWithCommit, item, mergedLastSynced);
+					if (outcome === "applied" || outcome === "superseded") {
+						mergedLastSynced[item.taskId] = Math.max(mergedLastSynced[item.taskId] ?? 0, item.sequence);
+						maxSyncSeq = Math.max(maxSyncSeq, Math.floor(item.sequence));
+					} else {
+						finalRemaining.push(item);
+						seenFinalIds.add(item.id);
+					}
+				} catch {
+					finalRemaining.push(item);
+					seenFinalIds.add(item.id);
+				}
+			}
+
+			// Reconcile any concurrent override/clarify that modified `latestSim.grading.taskResults` BEFORE
+			// `committedToMemoryAt` was written (so it didn't enqueue a pendingMemorySync yet!)
+			for (const latestTr of latestSim.grading.taskResults) {
+				const initialTr = sim.grading!.taskResults.find((r) => r.taskId === latestTr.taskId);
+				const changed =
+					!initialTr ||
+					effectiveTaskPoints(latestTr) !== effectiveTaskPoints(initialTr) ||
+					latestTr.clarifications.length > initialTr.clarifications.length ||
+					latestTr.needsReview !== initialTr.needsReview;
+				if (!changed) continue;
+				const latestClar = latestTr.clarifications.at(-1);
+				if (!latestClar) continue;
+				const alreadySyncedSeq = mergedLastSynced[latestTr.taskId] ?? 0;
+				const latestExamSeq = latestSim.grading.syncSequence ?? 0;
+				if (alreadySyncedSeq >= latestExamSeq && latestExamSeq > 0) continue;
+
+				maxSyncSeq += 1;
+				const concurrentItem: PendingMemorySyncItem = {
+					id: `concurrent-sync:${latestClar.id}`,
+					sequence: maxSyncSeq,
+					taskId: latestTr.taskId,
+					actor: latestClar.actor,
+					learnerNote: latestClar.learnerNote,
+					queuedAt: latestClar.at,
+					awardedPoints: effectiveTaskPoints(latestTr),
+					maxPoints: latestTr.maxPoints,
+					summaryFeedback: latestTr.summaryFeedback,
+					missClass: latestTr.missClass,
+					errorSplit: latestTr.errorSplit,
+					model: latestSim.grading.model,
+				};
+				try {
+					const outcome = applyCommittedExamTaskSyncInLock(latestWithCommit, concurrentItem, mergedLastSynced);
+					if (outcome === "applied" || outcome === "superseded") {
+						mergedLastSynced[latestTr.taskId] = Math.max(mergedLastSynced[latestTr.taskId] ?? 0, concurrentItem.sequence);
+					} else {
+						finalRemaining.push(concurrentItem);
+					}
+				} catch {
+					finalRemaining.push(concurrentItem);
+				}
+			}
+
+			// Auto-resolve open watchpoints proved by unassisted R0 exam tasks (>= 85%, non-manual-override)
+			reconcileWatchpointsSync();
+
+			const mergedEvidenceIds = Array.from(
+				new Set([...(latestSim.grading.committedEvidenceIds ?? []), ...committedIds]),
+			);
+			const stillPending = finalRemaining.length > 0 || unrecoverableErrors.length > 0;
+			const updatedSim: MockExamSimulation = {
+				...latestSim,
+				grading: {
+					...latestSim.grading,
+					committedToMemoryAt: latestSim.grading.committedToMemoryAt ?? committedAt,
+					committedEvidenceIds: mergedEvidenceIds,
+					syncSequence: maxSyncSeq > 0 ? maxSyncSeq : latestSim.grading.syncSequence,
+					lastSyncedSequenceByTask: Object.keys(mergedLastSynced).length > 0 ? mergedLastSynced : undefined,
+					pendingMemorySyncs: finalRemaining.length > 0 ? finalRemaining : undefined,
+					unrecoverableMemorySyncErrors: unrecoverableErrors.length > 0 ? unrecoverableErrors : undefined,
+					memorySyncPending: stillPending ? true : undefined,
+				},
+				updatedAt: nowIso,
+			};
 			stores.examSimStore.saveSimulation(updatedSim);
+			return updatedSim;
 		});
+		if (!savedSim) return null;
 
 		emit("learner-memory-changed", {});
-		emit("goals-changed", { ...(sim.goalId ? { goalId: sim.goalId } : {}) });
-		emit("exam-sim-changed", { simId: sim.id, ...(sim.goalId ? { goalId: sim.goalId } : {}) });
+		emit("goals-changed", { ...(savedSim.goalId ? { goalId: savedSim.goalId } : {}) });
+		emit("exam-sim-changed", { simId: savedSim.id, ...(savedSim.goalId ? { goalId: savedSim.goalId } : {}) });
 
 		return {
-			sim: enrichClientSimulation(updatedSim),
+			sim: enrichClientSimulation(savedSim),
 			evidenceIds: committedIds,
 			watchpointsCreated: newlyCreatedWatchpoints.length,
 		};

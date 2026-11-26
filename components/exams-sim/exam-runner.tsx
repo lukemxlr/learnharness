@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+	AlertTriangleIcon,
 	ArrowLeftIcon,
 	CameraIcon,
 	CheckIcon,
@@ -128,6 +129,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const [savingSketchTaskId, setSavingSketchTaskId] = useState<string | null>(null);
 	const savingSketch = savingSketchTaskId !== null;
 	const [uploadingAttachmentCount, setUploadingAttachmentCount] = useState(0);
+	const [goodNotesBusy, setGoodNotesBusy] = useState(false);
 	const [dragUploadActive, setDragUploadActive] = useState(false);
 
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -157,7 +159,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const activeTask = sim.tasks[activeTaskIndex] ?? sim.tasks[0];
 	const activeTaskIdRef = useRef<string | undefined>(activeTask?.id);
 	activeTaskIdRef.current = activeTask?.id;
-	const hasUploadsInFlight = savingSketch || uploadingAttachmentCount > 0;
+	const hasUploadsInFlight = savingSketch || uploadingAttachmentCount > 0 || goodNotesBusy;
 	const durationSeconds = sim.durationMinutes !== null ? sim.durationMinutes * 60 : null;
 	const remainingSeconds = durationSeconds !== null ? Math.max(0, durationSeconds - elapsedSeconds) : null;
 	const timeIsUp = !isGraded && durationSeconds !== null && remainingSeconds === 0;
@@ -935,7 +937,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 												}}
 												aria-label={timerRunning ? "Pause timer" : "Resume timer"}
 												title={timerRunning ? "Pause timer" : "Resume timer"}
-												className="inline-flex min-h-9 items-center gap-1 px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+												className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center gap-1 px-2.5 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 											>
 												{timerRunning ? <PauseIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
 												<span className="hidden lg:inline">{timerRunning ? "Pause" : "Resume"}</span>
@@ -948,7 +950,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									onClick={() => setTimerHidden((v) => !v)}
 									aria-label={timerHidden ? "Show timer" : "Hide timer"}
 									title={timerHidden ? "Show timer" : "Hide timer"}
-									className="inline-flex min-h-9 items-center justify-center gap-1 px-2.5 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+									className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center gap-1 px-2.5 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								>
 									{timerHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
 									<span>{timerHidden ? "Show" : "Hide"}</span>
@@ -1278,23 +1280,20 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 								)}
 							</div>
 
-							{mode === "goodnotes" ? (
+							{/* Keep GoodNotesPanel mounted (hidden when in digital mode) so in-flight PDF uploads & page-mapping saves
+							    finish cleanly and keep submission locked across BOTH modes until server-confirmed! */}
+							<div className={mode === "goodnotes" ? undefined : "hidden"}>
 								<GoodNotesPanel
 									simulation={sim}
 									onUpdated={(next) => {
-										// Merge ONLY GoodNotes fields so a GoodNotes save response can NEVER overwrite newer unsaved local digital answers!
-										setSim((cur) => {
-											const keepLocalAnswers = draftRevisionRef.current > savedRevisionRef.current;
-											const mergedAnswers = keepLocalAnswers ? cur.answers : next.answers;
-											if (!keepLocalAnswers) latestAnswersRef.current = mergedAnswers;
-											return {
-												...cur,
-												goodNotesUpload: next.goodNotesUpload,
-												updatedAt: next.updatedAt,
-												answers: mergedAnswers,
-											};
-										});
+										// Strictly merge ONLY GoodNotes metadata — NEVER overwrite local or saved digital answers from a stale GoodNotes response!
+										setSim((cur) => ({
+											...cur,
+											goodNotesUpload: next.goodNotesUpload,
+											updatedAt: next.updatedAt,
+										}));
 									}}
+									onBusyChange={setGoodNotesBusy}
 									defaultPaperStyle={defaultPaperStyle}
 									timerPausedForPrep={timerPausedForGoodNotesPrep}
 									timerRunning={timerRunning}
@@ -1314,7 +1313,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									}}
 									submitting={submitting || hasUploadsInFlight}
 								/>
-							) : (
+							</div>
+
+							{mode !== "goodnotes" && (
 								<div className="grid grid-cols-1 gap-5 lg:grid-cols-[16rem_1fr]">
 									{/* Responsive Task Navigator */}
 									<nav aria-label="Exam tasks" className="space-y-2">
@@ -1324,19 +1325,19 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 											</span>
 											<span className="inline-flex flex-wrap items-center gap-2.5 text-[11px] text-muted-foreground">
 												<span className="inline-flex items-center gap-1">
-													<span className="size-2 rounded-full bg-[#22c55e]" />
+													<CheckIcon aria-hidden="true" className="size-3 text-[#22c55e]" />
 													Answered
 												</span>
 												{sim.goodNotesUpload && (
 													<span className="inline-flex items-center gap-1">
-														<span className="size-2 rounded-full bg-[#f59e0b]" />
+														<AlertTriangleIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />
 														Check PDF
 													</span>
 												)}
 											</span>
 										</div>
 
-										{/* Compact Numbered Pills on <lg (iPad Portrait & Split View 540px — ZERO horizontal scrolling!) */}
+										{/* Compact Numbered Pills on <lg (iPad Portrait & Split View 540px — distinct icons + visible short status text, never color-only!) */}
 										<div className="flex flex-wrap gap-2 lg:hidden">
 											{sim.tasks.map((task, idx) => {
 												const state = getTaskWorkState(task.id);
@@ -1348,6 +1349,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 												if (state.hasGoodNotesIssue) stateLabels.push("Check PDF");
 												if (state.flagged) stateLabels.push("Marked for review");
 												const fullAriaLabel = `Task ${task.number}: ${task.title} — ${stateLabels.join(", ")}`;
+												const shortVisibleStatus = state.hasGoodNotesIssue
+													? "Check PDF"
+													: state.hasUnattachedSketch
+														? "Sketch"
+														: state.answered
+															? "Done"
+															: null;
 												return (
 													<button
 														key={task.id}
@@ -1364,14 +1372,27 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														)}
 													>
 														<span>Task {task.number}</span>
-														{state.flagged && <FlagIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />}
-														{state.answered && <span aria-hidden="true" className="size-2 rounded-full bg-[#22c55e]" />}
-														{state.hasGoodNotesIssue && (
+														{state.hasGoodNotesIssue ? (
+															<AlertTriangleIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />
+														) : state.answered ? (
+															<CheckIcon aria-hidden="true" className="size-3 text-[#22c55e]" />
+														) : null}
+														{shortVisibleStatus && (
 															<span
 																aria-hidden="true"
-																className="size-2 rounded-full bg-[#f59e0b]"
-															/>
+																className={cn(
+																	"text-[10px] font-medium",
+																	state.hasGoodNotesIssue
+																		? "text-[#f59e0b]"
+																		: state.answered
+																			? "text-[#22c55e]"
+																			: "text-muted-foreground",
+																)}
+															>
+																{shortVisibleStatus}
+															</span>
 														)}
+														{state.flagged && <FlagIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />}
 													</button>
 												);
 											})}
@@ -1467,7 +1488,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															}))
 														}
 														className={cn(
-															"min-h-10 lg:min-h-8 gap-1.5 text-xs",
+															"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-xs",
 															sim.answers[activeTask.id]?.flagged &&
 																"border-[#f59e0b]/60 bg-[#f59e0b]/12 text-[#f59e0b] hover:bg-[#f59e0b]/20",
 														)}
@@ -1500,7 +1521,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															aria-selected={inputTab === "type"}
 															onClick={() => setInputTab("type")}
 															className={cn(
-																"min-h-10 lg:min-h-8 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
 																inputTab === "type"
 																	? "bg-accent text-foreground"
 																	: "text-muted-foreground hover:text-foreground",
@@ -1515,7 +1536,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															aria-selected={inputTab === "draw"}
 															onClick={() => setInputTab("draw")}
 															className={cn(
-																"min-h-10 lg:min-h-8 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
 																inputTab === "draw"
 																	? "bg-accent text-foreground"
 																	: "text-muted-foreground hover:text-foreground",
@@ -1530,7 +1551,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															aria-selected={inputTab === "upload"}
 															onClick={() => setInputTab("upload")}
 															className={cn(
-																"min-h-10 lg:min-h-8 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+																"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
 																inputTab === "upload"
 																	? "bg-accent text-foreground"
 																	: "text-muted-foreground hover:text-foreground",
@@ -1554,7 +1575,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																aria-pressed={!answerPreview}
 																onClick={() => setAnswerPreview(false)}
 																className={cn(
-																	"min-h-8 lg:min-h-7 rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
+																	"min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
 																	!answerPreview
 																		? "bg-accent text-foreground"
 																		: "text-muted-foreground hover:text-foreground",
@@ -1568,7 +1589,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																data-testid="exam-answer-preview-tab"
 																onClick={() => setAnswerPreview(true)}
 																className={cn(
-																	"min-h-8 lg:min-h-7 rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
+																	"min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
 																	answerPreview
 																		? "bg-accent text-foreground"
 																		: "text-muted-foreground hover:text-foreground",
@@ -1617,7 +1638,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																		aria-expanded={mathKeypadOpen}
 																		onClick={() => setMathKeypadOpen((v) => !v)}
 																		className={cn(
-																			"inline-flex min-h-10 lg:min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																			"inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
 																			mathKeypadOpen
 																				? "border-foreground/60 bg-accent text-foreground"
 																				: "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -1631,7 +1652,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																			type="button"
 																			aria-expanded={mobilePreviewOpen}
 																			onClick={() => setMobilePreviewOpen((v) => !v)}
-																			className="lg:hidden inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+																			className="lg:hidden inline-flex min-h-10 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 																		>
 																			<span>{mobilePreviewOpen ? "Hide formatted math" : "Preview formatted math"}</span>
 																			<ChevronDownIcon className={cn("size-3.5 transition-transform", mobilePreviewOpen && "rotate-180")} />
@@ -1792,7 +1813,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																	aria-pressed={sketchTool === "pen"}
 																	onClick={() => setSketchTool("pen")}
 																	className={cn(
-																		"inline-flex min-h-9 lg:min-h-7 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",
+																		"inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",
 																		sketchTool === "pen"
 																			? "border-foreground bg-accent text-foreground"
 																			: "border-border text-muted-foreground",
@@ -1806,7 +1827,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																	aria-pressed={sketchTool === "eraser"}
 																	onClick={() => setSketchTool("eraser")}
 																	className={cn(
-																		"inline-flex min-h-9 lg:min-h-7 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",
+																		"inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",
 																		sketchTool === "eraser"
 																			? "border-foreground bg-accent text-foreground"
 																			: "border-border text-muted-foreground",
@@ -1815,7 +1836,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																	<EraserIcon className="size-3" />
 																	<span>Eraser</span>
 																</button>
-																<label className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground cursor-pointer">
+																<label className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground cursor-pointer">
 																	<input
 																		type="checkbox"
 																		checked={pencilOnly}
@@ -1993,38 +2014,41 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															Attached to Task {activeTask.number}:
 														</p>
 														<div className="flex flex-wrap gap-2">
-															{activeAttachments.map((aid, idx) => (
-																<div
-																	key={aid}
-																	className="relative flex items-center gap-2 rounded-lg border border-border bg-background p-1.5 pr-10 [@media(pointer:coarse)]:pr-12"
-																>
-																	{/* eslint-disable-next-line @next/next/no-img-element */}
-																	<img
-																		src={`/api/attachments/${encodeURIComponent(aid)}`}
-																		alt={`Attachment ${idx + 1}`}
-																		onError={(e) => {
-																			e.currentTarget.style.display = "none";
-																		}}
-																		className="size-10 rounded object-cover border border-border/50 bg-card"
-																	/>
-																	<a
-																		href={`/api/attachments/${encodeURIComponent(aid)}`}
-																		target="_blank"
-																		rel="noopener noreferrer"
-																		className="text-xs font-medium text-foreground hover:underline"
+															{activeAttachments.map((aid, idx) => {
+																const displayName = sim.attachmentMeta?.[aid]?.filename ?? `Attachment ${idx + 1}`;
+																return (
+																	<div
+																		key={aid}
+																		className="relative flex items-center gap-2 rounded-lg border border-border bg-background p-1.5 pr-10 [@media(pointer:coarse)]:pr-12"
 																	>
-																		Attachment {idx + 1}
-																	</a>
-																	<button
-																		type="button"
-																		aria-label={`Remove attachment ${idx + 1}`}
-																		onClick={() => removeAttachmentFromTask(activeTask.id, aid)}
-																		className="absolute right-1 top-1/2 -translate-y-1/2 flex size-8 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
-																	>
-																		<XIcon className="size-3.5" />
-																	</button>
-																</div>
-															))}
+																		{/* eslint-disable-next-line @next/next/no-img-element */}
+																		<img
+																			src={`/api/attachments/${encodeURIComponent(aid)}`}
+																			alt={displayName}
+																			onError={(e) => {
+																				e.currentTarget.style.display = "none";
+																			}}
+																			className="size-10 rounded object-cover border border-border/50 bg-card"
+																		/>
+																		<a
+																			href={`/api/attachments/${encodeURIComponent(aid)}`}
+																			target="_blank"
+																			rel="noopener noreferrer"
+																			className="max-w-44 truncate text-xs font-medium text-foreground hover:underline"
+																		>
+																			{displayName}
+																		</a>
+																		<button
+																			type="button"
+																			aria-label={`Remove ${displayName}`}
+																			onClick={() => removeAttachmentFromTask(activeTask.id, aid)}
+																			className="absolute right-1 top-1/2 -translate-y-1/2 flex size-8 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+																		>
+																			<XIcon className="size-3.5" />
+																		</button>
+																	</div>
+																);
+															})}
 														</div>
 													</div>
 												)}
@@ -2037,7 +2061,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													variant="outline"
 													disabled={activeTaskIndex === 0}
 													onClick={() => setActiveTaskIndex((i) => Math.max(0, i - 1))}
-													className="min-h-10 lg:min-h-9"
+													className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 												>
 													Previous Task
 												</Button>
@@ -2047,7 +2071,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														size="sm"
 														variant="outline"
 														onClick={() => setActiveTaskIndex((i) => Math.min(sim.tasks.length - 1, i + 1))}
-														className="min-h-10 lg:min-h-9"
+														className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 													>
 														Next Task
 													</Button>
@@ -2056,10 +2080,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														type="button"
 														size="sm"
 														variant="outline"
+														disabled={submitting || hasUploadsInFlight}
 														onClick={() => setConfirmSubmit(true)}
-														className="min-h-10 lg:min-h-9"
+														className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 													>
-														Review &amp; Submit Exam
+														{hasUploadsInFlight ? "Uploading…" : "Review & Submit Exam"}
 													</Button>
 												)}
 											</div>

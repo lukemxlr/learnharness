@@ -214,10 +214,15 @@ export function SessionMemoryPanel({
 
 	const spoilerProtected = activeProblem || panel?.spoilerProtected === true;
 
+	const saveFocusAbortRef = useRef<AbortController | null>(null);
+
 	async function saveFocus(explicitSubject?: string, explicitTopic?: string) {
 		const nextSubject = explicitSubject ?? subjectDraftRef.current;
 		const nextTopic = explicitTopic ?? topicDraftRef.current;
 		const sentRevision = focusDraftRevisionRef.current;
+		saveFocusAbortRef.current?.abort();
+		const controller = new AbortController();
+		saveFocusAbortRef.current = controller;
 		setSavingFocus(true);
 		setStatusMessage(null);
 		setActionError(null);
@@ -225,6 +230,7 @@ export function SessionMemoryPanel({
 			const res = await fetch("/api/learner/memory", {
 				method: "PATCH",
 				headers: { "content-type": "application/json" },
+				signal: controller.signal,
 				body: JSON.stringify({
 					kind: "session_context",
 					chatId,
@@ -232,6 +238,7 @@ export function SessionMemoryPanel({
 					topic: nextTopic.trim(),
 				}),
 			});
+			if (controller.signal.aborted) return;
 			if (!res.ok) {
 				setActionError({
 					message: "Could not save the session topic. Your text is still here.",
@@ -240,19 +247,24 @@ export function SessionMemoryPanel({
 				return;
 			}
 			const data = (await res.json()) as { panel?: SessionMemoryPanelView };
+			if (controller.signal.aborted) return;
 			if (data.panel) setPanel(data.panel);
 			if (focusDraftRevisionRef.current === sentRevision) {
 				focusDraftDirtyRef.current = false;
 				setEditingFocus(false);
 			}
 			setStatusMessage("Session topic updated.");
-		} catch {
+		} catch (err) {
+			if (err instanceof DOMException && err.name === "AbortError") return;
 			setActionError({
 				message: "Network error while saving the session topic.",
 				retry: () => void saveFocus(),
 			});
 		} finally {
-			setSavingFocus(false);
+			if (saveFocusAbortRef.current === controller) {
+				saveFocusAbortRef.current = null;
+				setSavingFocus(false);
+			}
 		}
 	}
 
@@ -421,7 +433,7 @@ export function SessionMemoryPanel({
 						type="button"
 						aria-label="Close Study Progress panel"
 						onClick={onClose}
-						className="flex size-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex size-10 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<XIcon className="size-4" />
 					</button>
@@ -506,7 +518,13 @@ export function SessionMemoryPanel({
 							</div>
 							<button
 								type="button"
+								disabled={savingFocus}
 								onClick={() => {
+									if (editingFocus) {
+										saveFocusAbortRef.current?.abort();
+										saveFocusAbortRef.current = null;
+										setSavingFocus(false);
+									}
 									setEditingFocus((v) => {
 										const next = !v;
 										focusDraftDirtyRef.current = false;
@@ -520,7 +538,7 @@ export function SessionMemoryPanel({
 										return next;
 									});
 								}}
-								className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-md border border-border/70 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+								className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-md border border-border/70 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
 							>
 								<PencilIcon className="size-3" />
 								<span>{editingFocus ? "Cancel" : "Change"}</span>
@@ -536,24 +554,38 @@ export function SessionMemoryPanel({
 						{editingFocus && (
 							<div className="space-y-2.5 border-t border-border/50 pt-3">
 								{panel && panel.competencies.length > 0 && (
-									<div className="space-y-1">
-										<span className="block text-xs text-muted-foreground">Pick a topic from this subject</span>
-										<div className="flex flex-wrap gap-1.5">
-											{panel.competencies.slice(0, 6).map((item) => (
-												<button
-													key={item.id}
-													type="button"
-													disabled={savingFocus}
-													onClick={() => {
-														focusDraftRevisionRef.current += 1;
-														setTopicDraft(item.title);
-														void saveFocus(subjectDraft || panel.subject || "", item.title);
-													}}
-													className="min-h-8 rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-50"
-												>
-													{item.title}
-												</button>
-											))}
+									<div className="space-y-1.5">
+										<span className="block text-xs text-muted-foreground">Pick a topic suggestion, then tap Save focus</span>
+										<div className="flex flex-wrap gap-2">
+											{panel.competencies.slice(0, 6).map((item) => {
+												const picked = topicDraft.trim().toLowerCase() === item.title.trim().toLowerCase();
+												return (
+													<button
+														key={item.id}
+														type="button"
+														aria-pressed={picked}
+														disabled={savingFocus}
+														onClick={() => {
+															focusDraftDirtyRef.current = true;
+															focusDraftRevisionRef.current += 1;
+															if (!subjectDraftRef.current.trim() && panel.subject) {
+																subjectDraftRef.current = panel.subject;
+																setSubjectDraft(panel.subject);
+															}
+															topicDraftRef.current = item.title;
+															setTopicDraft(item.title);
+														}}
+														className={cn(
+															"min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-full border px-3 py-1 text-xs transition-colors disabled:opacity-50",
+															picked
+																? "border-foreground bg-accent font-medium text-foreground"
+																: "border-border/70 bg-background text-foreground hover:bg-accent",
+														)}
+													>
+														{item.title}
+													</button>
+												);
+											})}
 										</div>
 									</div>
 								)}

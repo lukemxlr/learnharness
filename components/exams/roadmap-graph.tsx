@@ -258,79 +258,175 @@ export function RoadmapGraph({
 		return { flowNodes: fNodes, flowEdges: fEdges };
 	}, [nodes, layoutPositions, metaByNodeId, selectedNodeId, recommendedNodeId, direction]);
 
+	const userPannedRef = useRef(false);
+	const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
 	const focusReadableView = useCallback(
-		(instance: ReactFlowInstance<Node<TopicNodeData>, Edge> | null, duration = 220) => {
+		(instance: ReactFlowInstance<Node<TopicNodeData>, Edge> | null, duration = 220, explicitNodeId?: string) => {
 			if (!instance || nodes.length === 0) return;
-			const targetId = recommendedNodeId && layoutPositions.has(recommendedNodeId) ? recommendedNodeId : nodes[0]!.id;
-			const targetPos = layoutPositions.get(targetId);
-			if (!targetPos) {
-				void instance.fitView({ padding: 0.14, minZoom: 0.78, maxZoom: 1.05, duration });
-				return;
-			}
 			const CARD_W = 296;
 			const CARD_H = 104;
-			// Center horizontally across the graph's span and adapt zoom to actual container width (including narrow Split View!)
+			const containerWidth = canvasWrapRef.current?.clientWidth || 900;
+			const containerHeight = canvasWrapRef.current?.clientHeight || 520;
 			const allPositions = Array.from(layoutPositions.values());
+			if (allPositions.length === 0) return;
+
 			const minX = Math.min(...allPositions.map((p) => p.x));
 			const maxX = Math.max(...allPositions.map((p) => p.x + CARD_W));
+			const minY = Math.min(...allPositions.map((p) => p.y));
+			const maxY = Math.max(...allPositions.map((p) => p.y + CARD_H));
 			const spanWidth = Math.max(CARD_W, maxX - minX);
-			const containerWidth = canvasWrapRef.current?.clientWidth || 900;
-			const fitWidthZoom = (containerWidth - 40) / spanWidth;
-			const zoom = Math.max(0.62, Math.min(0.92, fitWidthZoom));
-			const centerX = spanWidth * zoom <= containerWidth - 20 ? (minX + maxX) / 2 : targetPos.x + CARD_W / 2;
-			const centerY = targetPos.y + CARD_H / 2;
-			void instance.setCenter(centerX, centerY, { zoom, duration });
+			const spanHeight = Math.max(CARD_H, maxY - minY);
+
+			// If an explicit topic jump was requested, frame that topic + its direct prerequisites cleanly
+			if (explicitNodeId && layoutPositions.has(explicitNodeId)) {
+				const chosen = nodes.find((n) => n.id === explicitNodeId);
+				const groupIds = [explicitNodeId, ...(chosen?.prerequisites ?? []).filter((pid) => layoutPositions.has(pid))];
+				const pts = groupIds.map((id) => layoutPositions.get(id)!);
+				const gMinX = Math.min(...pts.map((p) => p.x));
+				const gMaxX = Math.max(...pts.map((p) => p.x + CARD_W));
+				const gMinY = Math.min(...pts.map((p) => p.y));
+				const gMaxY = Math.max(...pts.map((p) => p.y + CARD_H));
+				const fitW = (containerWidth - 48) / Math.max(CARD_W, gMaxX - gMinX);
+				const fitH = (containerHeight - 48) / Math.max(CARD_H, gMaxY - gMinY);
+				const zoom = Math.max(0.62, Math.min(0.92, fitW, fitH));
+				void instance.setCenter((gMinX + gMaxX) / 2, (gMinY + gMaxY) / 2, { zoom, duration });
+				return;
+			}
+
+			// First check whether the ENTIRE DAG fits readably (zoom >= 0.65) in the current canvas — if so,
+			// show every node & edge with zero cut-off arrows!
+			const fullFitW = (containerWidth - 44) / spanWidth;
+			const fullFitH = (containerHeight - 44) / spanHeight;
+			const fullFitZoom = Math.min(fullFitW, fullFitH);
+			if (fullFitZoom >= 0.65) {
+				const zoom = Math.min(0.94, fullFitZoom);
+				void instance.setCenter((minX + maxX) / 2, (minY + maxY) / 2, { zoom, duration });
+				return;
+			}
+
+			// For larger roadmaps that cannot fit all layers at once, frame "Up next" TOGETHER with its direct prerequisites
+			// so incoming prerequisite arrows never emerge from off-screen!
+			const targetId = recommendedNodeId && layoutPositions.has(recommendedNodeId) ? recommendedNodeId : nodes[0]!.id;
+			const targetNode = nodes.find((n) => n.id === targetId);
+			const focusIds = [targetId, ...(targetNode?.prerequisites ?? []).filter((pid) => layoutPositions.has(pid))];
+			const focusPts = focusIds
+				.map((id) => layoutPositions.get(id))
+				.filter((p): p is { x: number; y: number } => Boolean(p));
+			if (focusPts.length === 0) {
+				void instance.fitView({ padding: 0.14, minZoom: 0.62, maxZoom: 1.0, duration });
+				return;
+			}
+			const fMinX = Math.min(...focusPts.map((p) => p.x));
+			const fMaxX = Math.max(...focusPts.map((p) => p.x + CARD_W));
+			const fMinY = Math.min(...focusPts.map((p) => p.y));
+			const fMaxY = Math.max(...focusPts.map((p) => p.y + CARD_H));
+			const focusFitW = (containerWidth - 48) / Math.max(CARD_W, fMaxX - fMinX);
+			const focusFitH = (containerHeight - 48) / Math.max(CARD_H, fMaxY - fMinY);
+			const zoom = Math.max(0.62, Math.min(0.92, focusFitW, focusFitH));
+			void instance.setCenter((fMinX + fMaxX) / 2, (fMinY + fMaxY) / 2, { zoom, duration });
 		},
 		[layoutPositions, nodes, recommendedNodeId],
 	);
 
 	const fitAllView = useCallback((duration = 220) => {
-		void rfInstanceRef.current?.fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15, duration });
+		userPannedRef.current = false;
+		void rfInstanceRef.current?.fitView({ padding: 0.12, minZoom: 0.45, maxZoom: 1.15, duration });
 	}, []);
 
 	// Recenter ONLY on layout/dimension changes — NEVER on `selectedNodeId` or inspector open/close!
 	useEffect(() => {
+		userPannedRef.current = false;
 		const id = requestAnimationFrame(() => {
 			focusReadableView(rfInstanceRef.current, 220);
 		});
 		return () => cancelAnimationFrame(id);
 	}, [direction, nodes.length, expanded, focusReadableView]);
 
-	// Adapt cleanly to window/Split View container resizes while preserving pan/zoom when the inspector is open
+	// Debounced ResizeObserver handling both gradual & sudden container resizes (including Split View):
+	// preserves user panning unless the active/recommended node falls completely outside the visible canvas.
 	useEffect(() => {
 		const el = canvasWrapRef.current;
 		if (!el || typeof ResizeObserver === "undefined") return;
 		lastObservedWidthRef.current = el.clientWidth;
-		const observer = new ResizeObserver((entries) => {
-			const nextW = Math.round(entries[0]?.contentRect.width ?? el.clientWidth);
-			if (nextW <= 0) return;
-			const prevW = lastObservedWidthRef.current;
-			lastObservedWidthRef.current = nextW;
-			if (prevW > 0 && Math.abs(nextW - prevW) > 48 && !selectedNodeIdRef.current) {
-				requestAnimationFrame(() => focusReadableView(rfInstanceRef.current, 180));
-			}
+		const observer = new ResizeObserver(() => {
+			if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+			resizeTimerRef.current = setTimeout(() => {
+				const inst = rfInstanceRef.current;
+				if (!inst || !canvasWrapRef.current) return;
+				const w = canvasWrapRef.current.clientWidth;
+				const h = canvasWrapRef.current.clientHeight;
+				if (w <= 0 || h <= 0) return;
+				lastObservedWidthRef.current = w;
+				if (!userPannedRef.current && !selectedNodeIdRef.current) {
+					focusReadableView(inst, 180);
+					return;
+				}
+				// User manually panned or inspector is open: only intervene if the focus node fell completely out of view
+				const focusId =
+					selectedNodeIdRef.current ??
+					(recommendedNodeId && layoutPositions.has(recommendedNodeId) ? recommendedNodeId : nodes[0]?.id);
+				const pos = focusId ? layoutPositions.get(focusId) : undefined;
+				if (!pos) return;
+				const vp = inst.getViewport();
+				const screenX = pos.x * vp.zoom + vp.x;
+				const screenY = pos.y * vp.zoom + vp.y;
+				const cardW = 296 * vp.zoom;
+				const cardH = 104 * vp.zoom;
+				const outOfBounds = screenX + cardW < 24 || screenX > w - 24 || screenY + cardH < 24 || screenY > h - 24;
+				if (outOfBounds) {
+					focusReadableView(inst, 180, focusId);
+				}
+			}, 140);
 		});
 		observer.observe(el);
-		return () => observer.disconnect();
-	}, [focusReadableView]);
+		return () => {
+			if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+			observer.disconnect();
+		};
+	}, [focusReadableView, layoutPositions, nodes, recommendedNodeId]);
 
 	return (
 		<div
 			className={cn(
 				"lh-roadmap-flow flex w-full flex-col overflow-hidden rounded-2xl border border-border/60 bg-background font-sans",
-				expanded ? "h-[calc(100dvh-13rem)] min-h-[540px]" : "h-[580px]",
+				expanded ? "h-[calc(100dvh-13rem)] min-h-[540px]" : "h-[600px]",
 			)}
 		>
 			{/* Dedicated non-overlapping top toolbar above canvas */}
 			<div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-card/85 px-3.5 py-2">
-				<span className="text-xs text-muted-foreground">
-					{nodes.length} {nodes.length === 1 ? "topic" : "topics"} · Select a topic to inspect
-				</span>
+				<div className="flex flex-wrap items-center gap-2">
+					<span className="text-xs text-muted-foreground">
+						{nodes.length} {nodes.length === 1 ? "topic" : "topics"}
+					</span>
+					<select
+						aria-label="Jump to topic on visual map"
+						value={selectedNodeId ?? ""}
+						onChange={(e) => {
+							const id = e.target.value;
+							if (!id) return;
+							userPannedRef.current = false;
+							onSelectNode(id);
+							focusReadableView(rfInstanceRef.current, 220, id);
+						}}
+						className="min-h-8 [@media(pointer:coarse)]:min-h-11 max-w-[13rem] rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground"
+					>
+						<option value="">Jump to topic…</option>
+						{nodes.map((n) => (
+							<option key={n.id} value={n.id}>
+								{n.title}
+							</option>
+						))}
+					</select>
+				</div>
 				<div className="flex flex-wrap items-center gap-1.5">
 					{recommendedNodeId && (
 						<button
 							type="button"
-							onClick={() => focusReadableView(rfInstanceRef.current, 220)}
+							onClick={() => {
+								userPannedRef.current = false;
+								focusReadableView(rfInstanceRef.current, 220, recommendedNodeId);
+							}}
 							className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							Focus Up Next
@@ -406,6 +502,9 @@ export function RoadmapGraph({
 						requestAnimationFrame(() => {
 							focusReadableView(instance, 0);
 						});
+					}}
+					onMoveStart={(evt) => {
+						if (evt) userPannedRef.current = true;
 					}}
 					minZoom={0.4}
 					maxZoom={1.25}

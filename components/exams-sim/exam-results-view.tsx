@@ -85,8 +85,15 @@ export function ExamResultsView({
 	const committed = Boolean(grading.committedToMemoryAt);
 	const hasPendingFlagged = grading.needsReviewCount > 0;
 	const isPartialCommit = committed && hasPendingFlagged;
-	const pendingSyncCount = grading.pendingMemorySyncs?.length ?? (grading.memorySyncPending ? 1 : 0);
+	const unrecoverableSyncErrors = grading.unrecoverableMemorySyncErrors ?? [];
+	const pendingSyncCount =
+		(grading.pendingMemorySyncs?.length ?? 0) + unrecoverableSyncErrors.length ||
+		(grading.memorySyncPending ? 1 : 0);
 	const hasPendingMemorySync = Boolean(grading.memorySyncPending || pendingSyncCount > 0);
+	const hasRetryablePendingSync = Boolean(
+		(grading.pendingMemorySyncs?.length ?? 0) > 0 ||
+			(grading.memorySyncPending && unrecoverableSyncErrors.length === 0),
+	);
 	const gradedPageStates = grading.gradedPageStates;
 	const gradedTaskPageStates = grading.gradedTaskPageStates;
 
@@ -140,6 +147,9 @@ export function ExamResultsView({
 					if (recorded === "included") {
 						statusTone = "included";
 						statusNote = "Included in grading";
+					} else if (recorded === "replaced") {
+						statusTone = "included";
+						statusNote = "Replaced by clearer upload";
 					} else if (recorded === "raster_failed") {
 						statusTone = "warning";
 						statusNote = "Not read by grader (render failed)";
@@ -296,10 +306,24 @@ export function ExamResultsView({
 		}
 	}
 
+	function findBrokenGoodNotesPage(taskId: string): number | undefined {
+		const gn = simulation.goodNotesUpload;
+		if (!gn) return undefined;
+		for (const page of gn.pages) {
+			if (!page.taskIds.includes(taskId)) continue;
+			const st = gradedTaskPageStates?.[taskId]?.[page.page] ?? gradedPageStates?.[page.page];
+			if (st === "missing_file" || st === "raster_failed" || st === "excluded_limit" || st === "excluded_blank") {
+				return page.page;
+			}
+		}
+		return undefined;
+	}
+
 	async function submitClarify(taskId: string) {
 		const draft = clarifyDraftsRef.current[taskId] ?? { note: "", upload: null };
 		const note = draft.note.trim();
 		if (!note && !draft.upload) return;
+		const replacePage = draft.upload ? findBrokenGoodNotesPage(taskId) : undefined;
 		setBusy(`clarify:${taskId}`);
 		setBanner(null);
 		setBannerRetry(null);
@@ -312,6 +336,7 @@ export function ExamResultsView({
 					taskId,
 					note,
 					...(draft.upload ? { attachmentId: draft.upload.id } : {}),
+					...(replacePage !== undefined ? { replaceGoodNotesPage: replacePage } : {}),
 				}),
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
@@ -332,7 +357,7 @@ export function ExamResultsView({
 			);
 			setBanner(
 				stillPendingSync
-					? "Task re-checked on this exam — tap Sync to Learning Profile above to finish updating your profile."
+					? "Task re-checked on this exam — tap Sync to Learning Profile below to finish updating your profile."
 					: committed
 						? "Task re-checked and synced to your Learning Profile."
 						: "Task re-checked based on your clarification.",
@@ -392,7 +417,7 @@ export function ExamResultsView({
 			);
 			setBanner(
 				stillPendingSync
-					? "Points updated on this exam — tap Sync to Learning Profile above to finish updating your profile."
+					? "Points updated on this exam — tap Sync to Learning Profile below to finish updating your profile."
 					: committed
 						? "Points updated and synced to your Learning Profile."
 						: "Points updated.",
@@ -491,30 +516,6 @@ export function ExamResultsView({
 		<div className="flex min-h-0 flex-1 flex-col font-sans" data-testid="exam-results-view">
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
-			{hasPendingMemorySync && (
-				<div
-					role="alert"
-					data-testid="results-memory-sync-pending"
-					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-sm text-foreground"
-				>
-					<span>
-						{pendingSyncCount > 1
-							? `${pendingSyncCount} score adjustments were saved on this exam, but syncing them to your Learning Profile is still pending.`
-							: "Your score adjustment was saved on this exam, but syncing it to your Learning Profile is still pending."}
-					</span>
-					<Button
-						type="button"
-						size="xs"
-						variant="outline"
-						disabled={busy !== null}
-						onClick={() => void commitToMemory()}
-						className="min-h-10 lg:min-h-8"
-					>
-						{busy === "commit" ? "Syncing…" : "Sync to Learning Profile"}
-					</Button>
-				</div>
-			)}
-
 			{banner && (
 				<div
 					role={bannerRetry ? "alert" : "status"}
@@ -553,8 +554,14 @@ export function ExamResultsView({
 								{hasPendingFlagged ? "Needs Review" : "Graded Exam Result"}
 							</p>
 							{hasPendingMemorySync ? (
-								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground">
-									Sync pending
+								<span
+									role="status"
+									data-testid="results-memory-sync-pending"
+									className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2.5 py-0.5 text-[11px] font-medium text-foreground"
+								>
+									{unrecoverableSyncErrors.length > 0
+										? `Profile sync needs attention (${unrecoverableSyncErrors.length})`
+										: `Profile sync pending (${pendingSyncCount})`}
 								</span>
 							) : isPartialCommit ? (
 								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground">
@@ -619,7 +626,7 @@ export function ExamResultsView({
 							type="button"
 							onClick={() => jumpToTask(task.id)}
 							className={cn(
-								"inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-accent",
+								"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-accent",
 								result.needsReview
 									? "border-[#f59e0b]/50 bg-[#f59e0b]/10 text-foreground"
 									: isFullCredit
@@ -863,7 +870,18 @@ export function ExamResultsView({
 										</div>
 									)}
 
-									{!isFullCredit && (
+									{unrecoverableSyncErrors.some((e) => e.taskId === task.id) && (
+										<div
+											role="alert"
+											className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3 py-2 text-xs text-foreground"
+										>
+											<p className="font-medium">
+												{unrecoverableSyncErrors.find((e) => e.taskId === task.id)?.reason}
+											</p>
+										</div>
+									)}
+
+									{(!isFullCredit || unrecoverableSyncErrors.some((e) => e.taskId === task.id)) && (
 										<div className="flex flex-wrap items-center gap-2">
 											<Button
 												type="button"
@@ -896,17 +914,21 @@ export function ExamResultsView({
 													}
 													setClarifyTaskId(null);
 												}}
-												className="min-h-10 lg:min-h-8 text-xs"
+												className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 text-xs"
 											>
 												Adjust Points Manually
 											</Button>
 										</div>
 									)}
 
-									{isClarifying && (
+									{isClarifying && (() => {
+										const brokenPage = findBrokenGoodNotesPage(task.id);
+										return (
 										<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
 											<p className="font-medium text-foreground">
-												Clarify unclear handwriting, attach a clearer crop, or explain your alternative method for Task {task.number}:
+												{brokenPage !== undefined
+													? `Attach a clearer photo or PDF to replace Page ${brokenPage}, or clarify your steps for Task ${task.number}:`
+													: `Clarify unclear handwriting, attach a clearer photo or PDF, or explain your alternative method for Task ${task.number}:`}
 											</p>
 											<textarea
 												id={`clarify-textarea-${task.id}`}
@@ -933,7 +955,11 @@ export function ExamResultsView({
 													>
 														<CameraIcon className="size-3.5" />
 														<span>
-															{isUploadingThisTask ? "Uploading…" : "Attach a clearer photo or PDF"}
+															{isUploadingThisTask
+																? "Uploading…"
+																: brokenPage !== undefined
+																	? `Replace Page ${brokenPage} with photo or PDF`
+																	: "Attach a clearer photo or PDF"}
 														</span>
 													</button>
 													{taskClarifyDraft.upload && (
@@ -969,14 +995,15 @@ export function ExamResultsView({
 														size="sm"
 														variant="outline"
 														onClick={() => setClarifyTaskId(null)}
-														className="min-h-9 lg:min-h-8"
+														className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 													>
 														Cancel
 													</Button>
 												</div>
 											</div>
 										</div>
-									)}
+										);
+									})()}
 
 									{isOverriding && (
 										<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
@@ -1014,7 +1041,7 @@ export function ExamResultsView({
 													size="sm"
 													disabled={busy !== null}
 													onClick={() => void submitOverride(task.id, task.maxPoints)}
-													className="min-h-9 lg:min-h-8"
+													className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 												>
 													{busy === `override:${task.id}` ? "Saving…" : "Save Points"}
 												</Button>
@@ -1026,7 +1053,7 @@ export function ExamResultsView({
 														setOverrideTaskId(null);
 														updateOverrideDraft(task.id, { error: null }, String(pts));
 													}}
-													className="min-h-9 lg:min-h-8"
+													className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 												>
 													Cancel
 												</Button>
@@ -1237,12 +1264,12 @@ export function ExamResultsView({
 									})()}
 
 									{/* Unified Bottom Disclosure in the EXACT SAME Position on EVERY Task (Full-Credit & Partial alike!) */}
-									<details className="group rounded-lg border border-border/50 bg-background/40 p-3 text-xs text-muted-foreground">
-										<summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground [&::-webkit-details-marker]:hidden">
+									<details className="group rounded-lg border border-border/50 bg-background/40 text-xs text-muted-foreground">
+										<summary className="flex min-h-11 lg:min-h-9 cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 font-medium text-foreground hover:bg-accent/40 rounded-lg [&::-webkit-details-marker]:hidden">
 											<span>Show rubric &amp; model solution</span>
 											<ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
 										</summary>
-										<div className="mt-3 space-y-3">
+										<div className="border-t border-border/50 px-3 py-3 space-y-3">
 											<div className="space-y-2">
 												{result.criteria.map((c) => (
 													<div
@@ -1314,17 +1341,19 @@ export function ExamResultsView({
 							<div className="flex items-center gap-2">
 								<Button
 									type="button"
-									size="xs"
+									size="sm"
 									disabled={busy !== null}
 									onClick={() => void commitToMemory()}
+									className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 								>
 									{busy === "commit" ? "Saving…" : "Save Resolved Tasks"}
 								</Button>
 								<Button
 									type="button"
-									size="xs"
+									size="sm"
 									variant="outline"
 									onClick={() => setConfirmCommitWithFlagged(false)}
+									className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 								>
 									Cancel
 								</Button>
@@ -1335,26 +1364,30 @@ export function ExamResultsView({
 					<div className="flex flex-wrap items-center justify-between gap-3">
 						<div className="space-y-0.5 min-w-0">
 							<h3 className="text-sm font-semibold text-foreground">
-								{hasPendingMemorySync
-									? "Learning Profile sync pending"
-									: isPartialCommit
-										? `Resolved tasks saved · ${grading.needsReviewCount} pending`
-										: committed
-											? "Saved to your Learning Profile"
-											: firstFlagged
-												? `Check Task ${firstFlagged.task.number} before saving`
-												: "Ready to update your Learning Profile?"}
+								{unrecoverableSyncErrors.length > 0 && !hasRetryablePendingSync
+									? "Score adjustment needs confirmation"
+									: hasPendingMemorySync
+										? "Learning Profile sync pending"
+										: isPartialCommit
+											? `Resolved tasks saved · ${grading.needsReviewCount} pending`
+											: committed
+												? "Saved to your Learning Profile"
+												: firstFlagged
+													? `Check Task ${firstFlagged.task.number} before saving`
+													: "Ready to update your Learning Profile?"}
 							</h3>
 							<p className="text-xs text-muted-foreground">
-								{hasPendingMemorySync
-									? `${pendingSyncCount} score adjustment${pendingSyncCount === 1 ? "" : "s"} saved on this exam — tap Sync to Learning Profile to finish updating your profile.`
-									: isPartialCommit && firstFlagged
-										? `Saved on ${formatShortDate(grading.committedToMemoryAt!)}. Clarify or adjust Task ${firstFlagged.task.number} above to sync it to your Learning Profile.`
-										: committed
-											? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
-											: firstFlagged
-												? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
-												: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
+								{unrecoverableSyncErrors.length > 0 && !hasRetryablePendingSync
+									? "An earlier score adjustment could not be verified automatically — jump to the highlighted task above to re-check or re-save its score."
+									: hasPendingMemorySync
+										? `${pendingSyncCount} score adjustment${pendingSyncCount === 1 ? "" : "s"} saved on this exam — tap Sync to Learning Profile to finish updating your profile.`
+										: isPartialCommit && firstFlagged
+											? `Saved on ${formatShortDate(grading.committedToMemoryAt!)}. Clarify or adjust Task ${firstFlagged.task.number} above to sync it to your Learning Profile.`
+											: committed
+												? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
+												: firstFlagged
+													? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
+													: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 							</p>
 						</div>
 						<div className="flex flex-wrap items-center gap-2">
@@ -1371,7 +1404,20 @@ export function ExamResultsView({
 									<span>{busy === "practice" ? "Starting…" : "Practice Missed Topics"}</span>
 								</Button>
 							)}
-							{hasPendingMemorySync ? (
+							{unrecoverableSyncErrors.length > 0 && !hasRetryablePendingSync ? (
+								<Button
+									type="button"
+									size="sm"
+									onClick={() => {
+										const firstErr = unrecoverableSyncErrors[0]!;
+										jumpToTask(firstErr.taskId);
+										setOverrideTaskId(firstErr.taskId);
+									}}
+									className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+								>
+									Review Affected Task
+								</Button>
+							) : hasPendingMemorySync ? (
 								<Button
 									type="button"
 									size="sm"
@@ -1383,7 +1429,7 @@ export function ExamResultsView({
 								</Button>
 							) : isPartialCommit && firstFlagged ? (
 								<>
-									<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
+									<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
 										<Link href="/memory">
 											<CheckCircle2Icon className="size-4 text-[#22c55e]" />
 											<span>View Learning Profile</span>
@@ -1401,7 +1447,7 @@ export function ExamResultsView({
 									</Button>
 								</>
 							) : committed ? (
-								<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
+								<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
 									<Link href="/memory">
 										<CheckCircle2Icon className="size-4 text-[#22c55e]" />
 										<span>View Learning Profile</span>

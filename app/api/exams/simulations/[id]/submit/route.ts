@@ -1,6 +1,7 @@
 import { ModelsNotConfiguredError, ProviderKeyMissingError } from "@/src/core";
 import {
 	clarifyExamSimulationTask,
+	ExamSimValidationError,
 	overrideExamSimulationTaskScore,
 	saveExamSimulationDraft,
 	submitAndGradeExamSimulation,
@@ -17,6 +18,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		if (body.action === "clarify") {
 			const attachmentId =
 				typeof body.attachmentId === "string" && body.attachmentId.trim() ? body.attachmentId.trim() : undefined;
+			const replaceGoodNotesPage =
+				typeof body.replaceGoodNotesPage === "number" && Number.isInteger(body.replaceGoodNotesPage) && body.replaceGoodNotesPage > 0
+					? body.replaceGoodNotesPage
+					: undefined;
 			const rawNote = typeof body.note === "string" ? body.note.trim() : "";
 			if (typeof body.taskId !== "string" || (!rawNote && !attachmentId)) {
 				return Response.json(
@@ -27,6 +32,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			const effectiveNote = rawNote || "Learner uploaded a clearer photo or PDF replacement for re-grading.";
 			const updated = await clarifyExamSimulationTask(id, body.taskId, effectiveNote, {
 				...(attachmentId ? { attachmentId } : {}),
+				...(replaceGoodNotesPage !== undefined ? { replaceGoodNotesPage } : {}),
 			});
 			if (!updated) return Response.json({ error: "Graded practice exam not found" }, { status: 404 });
 			return Response.json({ simulation: updated });
@@ -62,6 +68,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		if (!graded) return Response.json({ error: "Practice exam not found" }, { status: 404 });
 		return Response.json({ simulation: graded });
 	} catch (err) {
+		if (err instanceof ExamSimValidationError) {
+			return Response.json({ error: err.message }, { status: 400 });
+		}
 		if (err instanceof VisionCapabilityRequiredError) {
 			return Response.json({ error: err.message, code: "VISION_CAPABILITY_REQUIRED" }, { status: 422 });
 		}

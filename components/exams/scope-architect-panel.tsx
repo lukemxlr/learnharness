@@ -55,8 +55,8 @@ function buildStarterGreeting(goal: LearningGoal): ScopeCoachMessage {
 		suggestedReplies:
 			goal.materials.length > 0
 				? [
-						"Draft my study plan from these materials",
 						"Let's clarify excluded chapters & allowed aids first",
+						"Suggest a realistic weekly study pace before my exam",
 					]
 				: [
 						"I'm not sure of the exact topics yet — ask me a few questions",
@@ -81,6 +81,8 @@ export function ScopeArchitectPanel({
 	const draftHeadingRef = useRef<HTMLHeadingElement>(null);
 
 	const draftStorageKey = `lh:draft-plan:${goal.id}`;
+	const coachStateStorageKey = `lh:coach-state:${goal.id}`;
+	const coachHydratedRef = useRef(false);
 
 	const [uploading, setUploading] = useState(false);
 	const [dragOver, setDragOver] = useState(false);
@@ -177,12 +179,54 @@ export function ScopeArchitectPanel({
 		} catch {
 			// ignore malformed sessionStorage
 		}
+		try {
+			const cachedCoach = window.sessionStorage.getItem(coachStateStorageKey);
+			if (cachedCoach) {
+				const parsed = JSON.parse(cachedCoach) as {
+					composerText?: string;
+					pendingNotes?: string[];
+					failedCoachSends?: Array<{
+						id: string;
+						text: string;
+						notes: string[];
+						forceDraft: boolean;
+						reason: string;
+					}>;
+				};
+				if (typeof parsed.composerText === "string" && parsed.composerText) setComposerText(parsed.composerText);
+				if (Array.isArray(parsed.pendingNotes) && parsed.pendingNotes.length > 0) setPendingNotes(parsed.pendingNotes);
+				if (Array.isArray(parsed.failedCoachSends) && parsed.failedCoachSends.length > 0) {
+					setFailedCoachSends(parsed.failedCoachSends);
+				}
+			}
+		} catch {
+			// ignore malformed sessionStorage
+		} finally {
+			coachHydratedRef.current = true;
+		}
 		const params = new URLSearchParams(window.location.search);
 		if (params.get("view") === "draft" && effectiveDraft) {
 			setMobilePane("draft");
 			requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: true }));
 		}
-	}, [goal.id, draftStorageKey]);
+	}, [goal.id, draftStorageKey, coachStateStorageKey]);
+
+	// Persist unsent composer text, pending notes, and failed coach sends per goal across exam tab switches
+	useEffect(() => {
+		if (!coachHydratedRef.current || typeof window === "undefined") return;
+		try {
+			if (!composerText && pendingNotes.length === 0 && failedCoachSends.length === 0) {
+				window.sessionStorage.removeItem(coachStateStorageKey);
+			} else {
+				window.sessionStorage.setItem(
+					coachStateStorageKey,
+					JSON.stringify({ composerText, pendingNotes, failedCoachSends }),
+				);
+			}
+		} catch {
+			// ignore storage quota
+		}
+	}, [composerText, pendingNotes, failedCoachSends, coachStateStorageKey]);
 
 	// Single collapsible manual editor (works offline / without AI key)
 	const [manualOpen, setManualOpen] = useState(false);
@@ -1099,8 +1143,10 @@ export function ScopeArchitectPanel({
 						<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
 							<span>Drop PDFs, photos, or text/Markdown notes here (export slides to PDF first).</span>
 							{!draft && (
-								<button
+								<Button
 									type="button"
+									size="sm"
+									variant="outline"
 									disabled={busy !== null}
 									onClick={() =>
 										void sendCoachMessage(
@@ -1109,11 +1155,11 @@ export function ScopeArchitectPanel({
 											true,
 										)
 									}
-									className="inline-flex items-center gap-1 font-medium text-foreground hover:underline disabled:opacity-50"
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-foreground"
 								>
 									<SparklesIcon className="size-3.5" />
-									<span>{busy === "draft" ? "Drafting plan…" : "Draft Study Plan Now"}</span>
-								</button>
+									<span>{busy === "draft" ? "Drafting plan…" : "Draft Study Plan"}</span>
+								</Button>
 							)}
 						</div>
 					</form>

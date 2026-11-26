@@ -167,7 +167,7 @@ export function ReadinessPanel({
 										key={t}
 										type="button"
 										onClick={() => onJumpToNode(match.id)}
-										className="rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-foreground hover:bg-accent"
+										className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-full border border-border/70 bg-background px-2.5 py-1 text-foreground hover:bg-accent"
 									>
 										{t}
 									</button>

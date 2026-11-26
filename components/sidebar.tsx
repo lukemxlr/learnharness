@@ -915,6 +915,17 @@ function SessionsSidebar() {
 		drawerRef.current?.focus({ preventScroll: true });
 	}, [isDrawer, open]);
 
+	// Keep collapsed Desktop/Drawer sidebar truly inert so Tab focus NEVER wanders into hidden 0-width sidebar links!
+	useEffect(() => {
+		const el = drawerRef.current;
+		if (!el) return;
+		if (!open || focusMode) {
+			el.setAttribute("inert", "");
+		} else {
+			el.removeAttribute("inert");
+		}
+	}, [open, focusMode]);
+
 	// Overlay drawer modal accessibility: inert background content, lock scroll, trap Tab focus,
 	// and reliably return focus to the Menu trigger on Escape or dismiss.
 	useEffect(() => {
@@ -1154,7 +1165,14 @@ function SessionsSidebar() {
 								variant="ghost"
 								size="icon"
 								aria-label="Close sidebar"
-								onClick={toggle}
+								onClick={() => {
+									toggle();
+									requestAnimationFrame(() => {
+										document
+											.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]')
+											?.focus({ preventScroll: true });
+									});
+								}}
 								className="lh-no-drag size-11 min-h-11 min-w-11"
 							>
 								<PanelLeftCloseIcon className="size-4" />

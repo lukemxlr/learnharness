@@ -529,7 +529,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										</div>
 										<Link
 											href="/exams"
-											className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+											className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
 										>
 											<span>View all</span>
 											<ArrowRightIcon className="size-3.5" />
@@ -596,7 +596,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											</div>
 											<Link
 												href="/activity"
-												className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+												className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
 											>
 												<span>Insights</span>
 												<ArrowRightIcon className="size-3.5" />
