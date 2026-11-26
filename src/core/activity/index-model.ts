@@ -398,38 +398,63 @@ export function projectActivityInsights(params: {
 	const startKey = shiftDateKey(todayKey, -(rangeDays - 1));
 	const rangeDateKeys = new Set<string>();
 
-	// Index solved practice/exam evidence by day so solved counts stay accurate across both
-	// practice chats and recorded exam/quiz checks without double-counting.
-	const evidenceSolvedByDay = new Map<string, number>();
+	// Partition evidence into practice-chat evidence (linked by chatId+day, authoritative over raw chat watermarks
+	// so learner exclusions/overrides immediately update solved counts without double-counting) vs non-practice evidence
+	// (exam_sim, quiz, explain, manual — strictly additive alongside practice chat solves!).
+	const practiceEvSolvedByDay = new Map<string, number>();
+	const nonPracticeEvSolvedByDay = new Map<string, number>();
+	const chatsWithPracticeEvidenceByDay = new Map<string, Set<string>>();
 	for (const ev of params.evidence) {
+		const wmSubject = ev.chatId ? params.index.sessionWatermarks[ev.chatId]?.subject : undefined;
+		const matchesSubject = !subjectFilter || ev.subject === subjectFilter || wmSubject === subjectFilter;
+		if (!matchesSubject) continue;
+		const dk = toDateKey(ev.at);
+		const isPracticeChatEvidence = ev.sourceKind === "practice" && Boolean(ev.chatId);
+		if (isPracticeChatEvidence && ev.chatId) {
+			let set = chatsWithPracticeEvidenceByDay.get(dk);
+			if (!set) {
+				set = new Set<string>();
+				chatsWithPracticeEvidenceByDay.set(dk, set);
+			}
+			set.add(ev.chatId);
+		}
 		if (isEvidenceExcluded(ev)) continue;
 		if (subjectFilter && ev.subject !== subjectFilter) continue;
 		const eff = effectiveAssessmentOf(ev).assessment;
 		if (eff.outcome !== "solved" && eff.outcome !== "solved_with_hints") continue;
-		const dk = toDateKey(ev.at);
-		evidenceSolvedByDay.set(dk, (evidenceSolvedByDay.get(dk) ?? 0) + 1);
+		if (isPracticeChatEvidence) {
+			practiceEvSolvedByDay.set(dk, (practiceEvSolvedByDay.get(dk) ?? 0) + 1);
+		} else {
+			nonPracticeEvSolvedByDay.set(dk, (nonPracticeEvSolvedByDay.get(dk) ?? 0) + 1);
+		}
 	}
 
-	// Pre-index subject-filtered per-day sessions, exams, examSimMinutes, turns, practiceSolved, and practiceAttempts from watermarks
-	// so selecting a subject NEVER leaks foreign sessions/exams AND stays 100% consistent between day totals and range totals!
+	// Pre-index per-day watermark contributions (filtered by subject when active).
+	// For chats that already have practice evidence records on day `dk`, evidence is authoritative
+	// (prevents double-counting AND respects excluded evidence entries!).
 	const filteredSessionIdsByDay = new Map<string, string[]>();
 	const filteredExamSimIdsByDay = new Map<string, string[]>();
 	const filteredExamSimMinsByDay = new Map<string, number>();
 	const filteredTurnsByDay = new Map<string, number>();
-	const filteredSolvedByDay = new Map<string, number>();
+	const watermarkOnlySolvedByDay = new Map<string, number>();
 	const filteredAttemptsByDay = new Map<string, number>();
-	if (subjectFilter) {
-		for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
-			if (wm.subject !== subjectFilter) continue;
-			for (const [dk, contrib] of Object.entries(wm.dayContributions)) {
+	const hasSessionWatermarks = Object.keys(params.index.sessionWatermarks).length > 0;
+	for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
+		if (subjectFilter && wm.subject !== subjectFilter) continue;
+		for (const [dk, contrib] of Object.entries(wm.dayContributions)) {
+			if (!chatsWithPracticeEvidenceByDay.get(dk)?.has(chatId) && contrib.practiceSolved > 0) {
+				watermarkOnlySolvedByDay.set(dk, (watermarkOnlySolvedByDay.get(dk) ?? 0) + contrib.practiceSolved);
+			}
+			if (subjectFilter) {
 				const list = filteredSessionIdsByDay.get(dk) ?? [];
 				if (!list.includes(chatId)) list.push(chatId);
 				filteredSessionIdsByDay.set(dk, list);
 				filteredTurnsByDay.set(dk, (filteredTurnsByDay.get(dk) ?? 0) + contrib.turns);
-				filteredSolvedByDay.set(dk, (filteredSolvedByDay.get(dk) ?? 0) + contrib.practiceSolved);
 				filteredAttemptsByDay.set(dk, (filteredAttemptsByDay.get(dk) ?? 0) + contrib.practiceAttempts);
 			}
 		}
+	}
+	if (subjectFilter) {
 		for (const [simId, simWm] of Object.entries(params.index.examSimWatermarks)) {
 			if (simWm.minutes <= 0 || simWm.subject !== subjectFilter) continue;
 			const list = filteredExamSimIdsByDay.get(simWm.date) ?? [];
@@ -449,9 +474,15 @@ export function projectActivityInsights(params: {
 				? { [subjectFilter]: focusedMinutes }
 				: {}
 			: { ...raw.bySubjectMinutes };
-		const evSolved = evidenceSolvedByDay.get(dateKey) ?? 0;
-		const wmDaySolved = subjectFilter ? (filteredSolvedByDay.get(dateKey) ?? 0) : raw.practiceSolved;
-		const effectiveDaySolved = Math.max(wmDaySolved, evSolved);
+		const practiceEvSolved = practiceEvSolvedByDay.get(dateKey) ?? 0;
+		const nonPracticeEvSolved = nonPracticeEvSolvedByDay.get(dateKey) ?? 0;
+		const wmSolved =
+			hasSessionWatermarks || subjectFilter
+				? (watermarkOnlySolvedByDay.get(dateKey) ?? 0)
+				: (chatsWithPracticeEvidenceByDay.get(dateKey)?.size ?? 0) > 0
+					? 0
+					: raw.practiceSolved;
+		const effectiveDaySolved = wmSolved + practiceEvSolved + nonPracticeEvSolved;
 
 		const dayBucket: ActivityDayBucket = subjectFilter
 			? {

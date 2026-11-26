@@ -841,7 +841,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		const hasDigital = Boolean(a?.text.trim()) || (a?.attachmentIds.length ?? 0) > 0;
 		const hasUnattachedSketch = unsavedSketchTaskIds.includes(taskId);
 		const linkedPages = sim.goodNotesUpload?.pages.filter((p) => p.taskIds.includes(taskId)) ?? [];
-		const hasGoodNotesContent = linkedPages.some((p) => goodNotesSelection.includedPageNumbers.has(p.page));
+		const hasGoodNotesContent = linkedPages.some(
+			(p) => goodNotesSelection.includedPageNumbers.has(p.page) && !isGoodNotesPageConfirmedBlankForTask(p, taskId),
+		);
 		const hasGoodNotesIssue = linkedPages.some(
 			(p) => !goodNotesSelection.includedPageNumbers.has(p.page) && !isGoodNotesPageConfirmedBlankForTask(p, taskId),
 		);
@@ -1347,8 +1349,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 					{/* Lightweight persistent return bar when reviewing an item jumped from the Submit Checklist */}
 					{reviewingFromChecklist && !confirmSubmit && !isGraded && (() => {
+						const uniqueTaskIssues = new Set([
+							...unansweredTasks.map((t) => t.id),
+							...flaggedTasks.map((t) => t.id),
+						]);
 						const remainingChecklistCount =
-							unansweredTasks.length + flaggedTasks.length + excludedGoodNotesPages.length + unsavedSketchTaskIds.length;
+							uniqueTaskIssues.size + excludedGoodNotesPages.length + unsavedSketchTaskIds.length;
 						return (
 							<div
 								role="status"

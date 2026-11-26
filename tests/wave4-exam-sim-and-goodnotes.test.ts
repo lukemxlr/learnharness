@@ -942,6 +942,7 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 			submitAndGradeExamSimulation,
 			commitExamSimulationToMemory,
 			ExamSimValidationError,
+			storeAttachment,
 			stores,
 		} = await import("../src/server/index.ts");
 		const draftRoute = await import("../app/api/exams/simulations/[id]/draft/route.ts");
@@ -1040,6 +1041,85 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 			getRawExamSimulation(starter3.id)?.grading?.committedToMemoryAt,
 			undefined,
 			"committedToMemoryAt must NEVER be stamped when 0 evidence entries are committed",
+		);
+
+		// 4. Shared readable page with per-task userConfirmedBlankTaskIds: [A] must record confirmed_blank for A and included ONLY for B!
+		const sharedReadable = await createMockExamSimulation({
+			title: "Shared Readable Per-Task Blank Check",
+			subject: "Mathematics",
+			sourceMode: "prompt",
+			taskCount: 2,
+			templateOnly: true,
+		});
+		const rawShared = getRawExamSimulation(sharedReadable.id)!;
+		const [taskA, taskB] = rawShared.tasks;
+		const samplePdfAtt = storeAttachment({
+			filename: "shared-readable.pdf",
+			mimeType: "application/pdf",
+			bytes: makeMinimalPdfBytes(),
+		});
+		stores.examSimStore.saveSimulation({
+			...rawShared,
+			goodNotesUpload: {
+				attachmentId: samplePdfAtt.ref.id,
+				filename: "shared-readable.pdf",
+				uploadedAt: new Date().toISOString(),
+				pageCount: 1,
+				pages: [{ page: 1, taskIds: [taskA!.id, taskB!.id], classification: "annotated_handwriting" }],
+				warnings: [],
+			},
+		});
+		const putSharedRes = await draftRoute.PUT(
+			new Request(`http://localhost/api/exams/simulations/${sharedReadable.id}/draft`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					goodNotesAttachmentId: samplePdfAtt.ref.id,
+					goodNotesPages: [
+						{
+							page: 1,
+							taskIds: [taskA!.id, taskB!.id],
+							classification: "annotated_handwriting",
+							userConfirmedBlankTaskIds: [taskA!.id],
+						},
+					],
+				}),
+			}),
+			{ params: Promise.resolve({ id: sharedReadable.id }) },
+		);
+		assert.equal(putSharedRes.status, 200);
+		const gradedShared = await submitAndGradeExamSimulation(sharedReadable.id, {
+			engine: scriptedToolEngine([
+				{
+					name: "submit_exam_grading",
+					arguments: {
+						overallFeedback: "Checked.",
+						taskResults: [taskA!, taskB!].map((t) => ({
+							taskId: t.id,
+							awardedPoints: t.id === taskB!.id ? t.maxPoints : 0,
+							errorSplit: { conceptual: 0, execution: 0, careless: 0, omitted: t.id === taskB!.id ? 0 : t.maxPoints },
+							needsReview: false,
+							criteria: (t.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: t.id === taskB!.id ? c.maxPoints : 0,
+								status: t.id === taskB!.id ? "full" : "missing",
+								feedback: "Checked.",
+							})),
+							summaryFeedback: "Checked.",
+						})),
+					},
+				},
+			]),
+		});
+		assert.equal(
+			gradedShared!.grading!.gradedTaskPageStates?.[taskA!.id]?.[1],
+			"confirmed_blank",
+			"Task A confirmed blank on shared readable Page 1 must be recorded as confirmed_blank, never included",
+		);
+		assert.equal(
+			gradedShared!.grading!.gradedTaskPageStates?.[taskB!.id]?.[1],
+			"included",
+			"Task B on shared readable Page 1 must remain included",
 		);
 	});
 });

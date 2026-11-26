@@ -422,7 +422,9 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												? ` · ${last7DaysSummary.solved} problem${last7DaysSummary.solved === 1 ? "" : "s"} solved`
 												: ""
 										}`
-									: "No recorded study sessions in the last 7 days yet"}
+									: last7DaysSummary.solved > 0
+										? `${last7DaysSummary.solved} problem${last7DaysSummary.solved === 1 ? "" : "s"} solved in the last 7 days`
+										: "No recorded study sessions in the last 7 days yet"}
 							</p>
 							<p className="text-xs text-muted-foreground">
 								{RANGE_OPTIONS.find((r) => r.days === loadedRangeDays)?.caption ?? `Last ${Math.round(loadedRangeDays / 7)} weeks`}

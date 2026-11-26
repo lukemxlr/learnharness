@@ -509,6 +509,94 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 			bioDay.practiceSolved,
 			"Range summary practiceSolved must match summed day practiceSolved under subject filter",
 		);
+
+		// Additive practice chat + separately committed exam evidence on same day = 2; excluded practice evidence = 0!
+		const mathChatIndex = rebuildActivityIndex({
+			chats: [
+				{
+					id: "chat_math_solve",
+					title: "Integration Drill",
+					createdAt: "2026-11-23T09:00:00Z",
+					updatedAt: "2026-11-23T09:15:00Z",
+					learningContext: { subject: "Mathematics" },
+					messages: [
+						{ id: "ms1", role: "user", content: "solve", timestamp: Date.parse("2026-11-23T09:00:00Z") } as any,
+						{
+							id: "ms2",
+							role: "assistant",
+							content: [{ type: "toolCall", name: "conclude", arguments: { outcome: "solved" } }],
+							timestamp: Date.parse("2026-11-23T09:05:00Z"),
+						} as any,
+					],
+				},
+			],
+			nowIso: "2026-11-24T12:00:00Z",
+		});
+		const examEvidence = {
+			id: "ev_exam_math_1",
+			dedupeKey: "exam-sim:sim_1:t1",
+			at: "2026-11-23T14:00:00Z",
+			sourceKind: "exam_sim" as const,
+			examSimId: "sim_1",
+			examTaskId: "t1",
+			subject: "Mathematics",
+			topic: "Integrals",
+			competencyIds: [],
+			promptSummary: "Evaluate integral",
+			original: { outcome: "solved" as const, rung: "R0" as const, missClass: null, verdict: "Correct", gradingMethod: "exam_rubric" as const },
+			adjustments: [],
+		};
+		const additiveMath = projectActivityInsights({
+			index: mathChatIndex,
+			evidence: [examEvidence],
+			competencies: [],
+			rangeDays: 14,
+			subjectFilter: "Mathematics",
+			now: new Date("2026-11-24T12:00:00Z"),
+		});
+		assert.equal(
+			additiveMath.heatmapDays.find((d) => d.date === "2026-11-23")?.practiceSolved,
+			2,
+			"Unsynced practice solve + separate exam_sim solved evidence on same day must total 2",
+		);
+		assert.equal(additiveMath.summary.practiceSolved, 2);
+
+		const excludedPracticeEvidence = {
+			id: "ev_prac_excluded",
+			dedupeKey: "practice:chat_math_solve:1",
+			at: "2026-11-23T09:05:00Z",
+			sourceKind: "practice" as const,
+			chatId: "chat_math_solve",
+			subject: "Mathematics",
+			topic: "Integrals",
+			competencyIds: [],
+			promptSummary: "Practice integral",
+			original: { outcome: "solved" as const, rung: "R0" as const, missClass: null, verdict: "Solved", gradingMethod: "ai_assessment" as const },
+			adjustments: [
+				{
+					id: "adj_excl_1",
+					at: "2026-11-23T09:10:00Z",
+					action: "exclude" as const,
+					reasonCategory: "off_topic" as const,
+					actor: "learner" as const,
+					isManualOverride: true,
+				},
+			],
+		};
+		const excludedMath = projectActivityInsights({
+			index: mathChatIndex,
+			evidence: [excludedPracticeEvidence],
+			competencies: [],
+			rangeDays: 14,
+			subjectFilter: "Mathematics",
+			now: new Date("2026-11-24T12:00:00Z"),
+		});
+		assert.equal(
+			excludedMath.heatmapDays.find((d) => d.date === "2026-11-23")?.practiceSolved,
+			0,
+			"Excluded practice evidence must drop the chat's solved count to 0",
+		);
+		assert.equal(excludedMath.summary.practiceSolved, 0);
 	});
 
 	it("validates & sanitizes cyclic roadmaps, computes 6-dimension readiness, and runs Scope Architect mock", async () => {

@@ -521,9 +521,16 @@ async function collectGraderAttachments(
 					continue;
 				}
 				if (selection.excludedByLimitPages.some((ep) => ep.page === p.page)) {
-					gradedPageStates[p.page] = "excluded_limit";
-					recordTaskPageState(p.taskIds, p.page, "excluded_limit");
-					for (const tid of p.taskIds) excludedLimitTaskIds.add(tid);
+					const confirmedBlankTids = p.taskIds.filter((tid) => isGoodNotesPageConfirmedBlankForTask(p, tid));
+					const activeLimitTids = p.taskIds.filter((tid) => !isGoodNotesPageConfirmedBlankForTask(p, tid));
+					if (confirmedBlankTids.length > 0) recordTaskPageState(confirmedBlankTids, p.page, "confirmed_blank");
+					if (activeLimitTids.length > 0) {
+						gradedPageStates[p.page] = "excluded_limit";
+						recordTaskPageState(activeLimitTids, p.page, "excluded_limit");
+						for (const tid of activeLimitTids) excludedLimitTaskIds.add(tid);
+					} else {
+						gradedPageStates[p.page] = "confirmed_blank";
+					}
 				} else if (p.taskIds.length > 0) {
 					let anyUnconfirmedBlank = false;
 					for (const tid of p.taskIds) {
@@ -541,56 +548,74 @@ async function collectGraderAttachments(
 			pagesToRender.push(...selection.includedPages);
 		}
 
+		// Split each rendered page's taskIds into per-task confirmed-blank tasks vs active grading tasks
+		// so confirming a shared readable page blank for Task A NEVER marks Task A as "included" or sends it for Task A!
+		const renderEntries = pagesToRender.flatMap((mapping) => {
+			if (opts?.onlyTaskId) {
+				return [{ mapping, activeTaskIds: [opts.onlyTaskId] }];
+			}
+			const confirmedBlankTids = mapping.taskIds.filter((tid) => isGoodNotesPageConfirmedBlankForTask(mapping, tid));
+			const activeTaskIds = mapping.taskIds.filter((tid) => !isGoodNotesPageConfirmedBlankForTask(mapping, tid));
+			if (confirmedBlankTids.length > 0) {
+				recordTaskPageState(confirmedBlankTids, mapping.page, "confirmed_blank");
+			}
+			if (activeTaskIds.length === 0) {
+				gradedPageStates[mapping.page] = "confirmed_blank";
+				return [];
+			}
+			return [{ mapping, activeTaskIds }];
+		});
+
 		const resolved = resolveAttachmentFile(sim.goodNotesUpload.attachmentId);
 		if (!resolved || !fs.existsSync(resolved.filePath)) {
-			// Never silently skip a missing PDF — mark affected pages & tasks explicitly for mandatory needsReview
-			for (const p of pagesToRender) {
-				gradedPageStates[p.page] = "missing_file";
-				recordTaskPageState(p.taskIds, p.page, "missing_file");
-				for (const tid of p.taskIds) missingFileTaskIds.add(tid);
+			// Never silently skip a missing PDF — mark affected active pages & tasks explicitly for mandatory needsReview
+			for (const { mapping, activeTaskIds } of renderEntries) {
+				gradedPageStates[mapping.page] = "missing_file";
+				recordTaskPageState(activeTaskIds, mapping.page, "missing_file");
+				for (const tid of activeTaskIds) missingFileTaskIds.add(tid);
 				pages.push({
-					page: p.page,
-					taskIds: p.taskIds,
+					page: mapping.page,
+					taskIds: activeTaskIds,
 					textExcerpt: "(Uploaded GoodNotes PDF file could not be found on disk — flag needsReview.)",
 				});
 			}
-		} else if (pagesToRender.length > 0) {
-			const pageNumbers = pagesToRender.map((p) => p.page);
+		} else if (renderEntries.length > 0) {
+			const pageNumbers = renderEntries.map((e) => e.mapping.page);
 			try {
 				const rendered = await getHeadless().renderPdfPages(resolved.filePath, pageNumbers, { dpi: 150, fitLongSide: 1600 });
 				const byNo = new Map(rendered.map((r) => [r.page, r.png]));
-				for (const mapping of pagesToRender) {
+				for (const { mapping, activeTaskIds } of renderEntries) {
 					const png = byNo.get(mapping.page);
 					if (png) {
 						hasImages = true;
 						gradedPageStates[mapping.page] = "included";
-						recordTaskPageState(mapping.taskIds, mapping.page, "included");
+						recordTaskPageState(activeTaskIds, mapping.page, "included");
 						pages.push({
 							page: mapping.page,
-							taskIds: mapping.taskIds,
+							taskIds: activeTaskIds,
 							pngBase64: png.toString("base64"),
 							mimeType: "image/png",
 						});
 					} else {
 						gradedPageStates[mapping.page] = "raster_failed";
-						recordTaskPageState(mapping.taskIds, mapping.page, "raster_failed");
-						for (const tid of mapping.taskIds) rasterFailedTaskIds.add(tid);
+						recordTaskPageState(activeTaskIds, mapping.page, "raster_failed");
+						for (const tid of activeTaskIds) rasterFailedTaskIds.add(tid);
 						pages.push({
 							page: mapping.page,
-							taskIds: mapping.taskIds,
+							taskIds: activeTaskIds,
 							textExcerpt: "(Could not rasterize PDF page — flag needsReview.)",
 						});
 					}
 				}
 			} catch {
-				// If PDF rendering fails for a malformed/test file, mark every mapped task for mandatory needsReview
-				for (const mapping of pagesToRender) {
+				// If PDF rendering fails for a malformed/test file, mark every active mapped task for mandatory needsReview
+				for (const { mapping, activeTaskIds } of renderEntries) {
 					gradedPageStates[mapping.page] = "raster_failed";
-					recordTaskPageState(mapping.taskIds, mapping.page, "raster_failed");
-					for (const tid of mapping.taskIds) rasterFailedTaskIds.add(tid);
+					recordTaskPageState(activeTaskIds, mapping.page, "raster_failed");
+					for (const tid of activeTaskIds) rasterFailedTaskIds.add(tid);
 					pages.push({
 						page: mapping.page,
-						taskIds: mapping.taskIds,
+						taskIds: activeTaskIds,
 						textExcerpt: "(Could not rasterize PDF page — flag needsReview.)",
 					});
 				}

@@ -547,10 +547,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				{returnToPath && (
 					<Link
 						href={returnToPath}
-						className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+						aria-label="Back to session"
+						className="inline-flex min-h-10 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 					>
-						<ArrowLeftIcon className="size-3.5" />
-						<span className="max-sm:hidden">Back to session</span>
+						<ArrowLeftIcon aria-hidden="true" className="size-3.5" />
+						<span className="max-sm:sr-only">Back to session</span>
 					</Link>
 				)}
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Learning Profile</h1>
