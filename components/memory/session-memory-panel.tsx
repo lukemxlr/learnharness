@@ -64,6 +64,9 @@ export function SessionMemoryPanel({
 	const [editingFocus, setEditingFocus] = useState(false);
 	const [subjectDraft, setSubjectDraft] = useState("");
 	const [topicDraft, setTopicDraft] = useState("");
+	const editingFocusRef = useRef(false);
+	editingFocusRef.current = editingFocus;
+	const focusDraftDirtyRef = useRef(false);
 	const [savingFocus, setSavingFocus] = useState(false);
 	const [togglingMemory, setTogglingMemory] = useState(false);
 	const [pendingEntryId, setPendingEntryId] = useState<string | null>(null);
@@ -158,8 +161,11 @@ export function SessionMemoryPanel({
 			}
 			const data = (await res.json()) as SessionMemoryPanelView;
 			setPanel(data);
-			setSubjectDraft(data.subject ?? "");
-			setTopicDraft(data.topic ?? "");
+			// Protect in-progress Subject/Topic edits when background SSE or resync events refresh the panel
+			if (!(editingFocusRef.current && focusDraftDirtyRef.current)) {
+				setSubjectDraft(data.subject ?? "");
+				setTopicDraft(data.topic ?? "");
+			}
 		} catch {
 			setLoadError("Could not reach the server to load study progress.");
 		} finally {
@@ -227,6 +233,7 @@ export function SessionMemoryPanel({
 			}
 			const data = (await res.json()) as { panel?: SessionMemoryPanelView };
 			if (data.panel) setPanel(data.panel);
+			focusDraftDirtyRef.current = false;
 			setEditingFocus(false);
 			setStatusMessage("Session topic updated.");
 		} catch {
@@ -489,7 +496,17 @@ export function SessionMemoryPanel({
 							</div>
 							<button
 								type="button"
-								onClick={() => setEditingFocus((v) => !v)}
+								onClick={() => {
+									setEditingFocus((v) => {
+										const next = !v;
+										focusDraftDirtyRef.current = false;
+										if (!next && panel) {
+											setSubjectDraft(panel.subject ?? "");
+											setTopicDraft(panel.topic ?? "");
+										}
+										return next;
+									});
+								}}
 								className="inline-flex min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-md border border-border/70 px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 							>
 								<PencilIcon className="size-3" />
@@ -529,7 +546,10 @@ export function SessionMemoryPanel({
 									<input
 										type="text"
 										value={subjectDraft}
-										onChange={(e) => setSubjectDraft(e.target.value)}
+										onChange={(e) => {
+											focusDraftDirtyRef.current = true;
+											setSubjectDraft(e.target.value);
+										}}
 										placeholder="Subject (e.g. Mathematics)"
 										aria-label="Session subject"
 										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60"
@@ -537,7 +557,10 @@ export function SessionMemoryPanel({
 									<input
 										type="text"
 										value={topicDraft}
-										onChange={(e) => setTopicDraft(e.target.value)}
+										onChange={(e) => {
+											focusDraftDirtyRef.current = true;
+											setTopicDraft(e.target.value);
+										}}
 										placeholder="Topic (e.g. Improper Integrals)"
 										aria-label="Session topic"
 										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60"

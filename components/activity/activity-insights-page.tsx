@@ -104,6 +104,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const [selectedWeekStart, setSelectedWeekStart] = useState<string | null>(null);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [rebuilding, setRebuilding] = useState(false);
+	const [errorSource, setErrorSource] = useState<"load" | "rebuild">("load");
 
 	const fetchInsights = useCallback(async (days: number, subject: string) => {
 		abortRef.current?.abort();
@@ -112,6 +113,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		const seq = ++fetchSeqRef.current;
 		setLoadingFilter(true);
 		setFilterError(null);
+		setErrorSource("load");
 		try {
 			const params = new URLSearchParams({ days: String(days) });
 			if (subject) params.set("subject", subject);
@@ -156,14 +158,17 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		setRebuilding(true);
 		setMenuOpen(false);
 		setFilterError(null);
+		setErrorSource("load");
 		try {
 			const res = await fetch("/api/activity/insights", { method: "POST" });
 			if (!res.ok) {
+				setErrorSource("rebuild");
 				setFilterError("Could not rebuild activity data right now — showing your last loaded view.");
 				return;
 			}
 			await fetchInsights(rangeDays, subjectFilter);
 		} catch {
+			setErrorSource("rebuild");
 			setFilterError("Network error while rebuilding activity data — showing your last loaded view.");
 		} finally {
 			setRebuilding(false);
@@ -433,22 +438,43 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									type="button"
 									size="xs"
 									variant="outline"
-									onClick={() => void fetchInsights(rangeDays, subjectFilter)}
-								>
-									Retry
-								</Button>
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost"
+									disabled={rebuilding || loadingFilter}
 									onClick={() => {
-										setRangeDays(loadedRangeDays);
-										setSubjectFilter(loadedSubject);
-										setFilterError(null);
+										if (errorSource === "rebuild") {
+											void rebuildIndex();
+										} else {
+											void fetchInsights(rangeDays, subjectFilter);
+										}
 									}}
 								>
-									Reset filter
+									{errorSource === "rebuild" ? (rebuilding ? "Rebuilding…" : "Retry rebuild") : "Retry"}
 								</Button>
+								{errorSource === "rebuild" ? (
+									<Button
+										type="button"
+										size="xs"
+										variant="ghost"
+										onClick={() => {
+											setFilterError(null);
+											setErrorSource("load");
+										}}
+									>
+										Dismiss
+									</Button>
+								) : (
+									<Button
+										type="button"
+										size="xs"
+										variant="ghost"
+										onClick={() => {
+											setRangeDays(loadedRangeDays);
+											setSubjectFilter(loadedSubject);
+											setFilterError(null);
+										}}
+									>
+										Reset filter
+									</Button>
+								)}
 							</div>
 						</div>
 					)}

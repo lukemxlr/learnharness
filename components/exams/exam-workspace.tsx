@@ -694,9 +694,14 @@ export function ExamWorkspace({
 								) : (
 									<>
 										<div className="flex flex-wrap items-center justify-between gap-3">
-											<div className="inline-flex rounded-xl border border-border/70 bg-card p-1">
+											<div
+												role="group"
+												aria-label="Study plan view mode"
+												className="inline-flex rounded-xl border border-border/70 bg-card p-1"
+											>
 												<button
 													type="button"
+													aria-pressed={roadmapMode === "structure"}
 													onClick={() => setRoadmapMode("structure")}
 													className={cn(
 														"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
@@ -710,6 +715,7 @@ export function ExamWorkspace({
 												</button>
 												<button
 													type="button"
+													aria-pressed={roadmapMode === "graph"}
 													onClick={() => setRoadmapMode("graph")}
 													className={cn(
 														"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",

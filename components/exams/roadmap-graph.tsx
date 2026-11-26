@@ -6,7 +6,7 @@
  * accessible semantic status colors, and crisp prerequisite edges.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	Background,
 	Controls,
@@ -192,13 +192,6 @@ export function RoadmapGraph({
 	const [direction, setDirection] = useState<"TB" | "LR">("TB");
 	const rfInstanceRef = useRef<ReactFlowInstance<Node<TopicNodeData>, Edge> | null>(null);
 
-	useEffect(() => {
-		const id = requestAnimationFrame(() => {
-			void rfInstanceRef.current?.fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15, duration: 220 });
-		});
-		return () => cancelAnimationFrame(id);
-	}, [direction, nodes.length, expanded, selectedNodeId !== null]);
-
 	const { flowNodes, flowEdges } = useMemo(() => {
 		const positions = computeLayeredPositions(nodes, modules, direction);
 		const fNodes: Node<TopicNodeData>[] = nodes.map((n) => {
@@ -255,6 +248,34 @@ export function RoadmapGraph({
 		return { flowNodes: fNodes, flowEdges: fEdges };
 	}, [nodes, modules, metaByNodeId, selectedNodeId, recommendedNodeId, direction]);
 
+	const focusReadableView = useCallback(
+		(instance: ReactFlowInstance<Node<TopicNodeData>, Edge> | null, duration = 220) => {
+			if (!instance) return;
+			const targetNode =
+				(recommendedNodeId ? flowNodes.find((n) => n.id === recommendedNodeId) : undefined) ?? flowNodes[0];
+			if (targetNode) {
+				void instance.setCenter(targetNode.position.x + 125, targetNode.position.y + 52, {
+					zoom: 0.9,
+					duration,
+				});
+			} else {
+				void instance.fitView({ padding: 0.14, minZoom: 0.85, maxZoom: 1.15, duration });
+			}
+		},
+		[flowNodes, recommendedNodeId],
+	);
+
+	const fitAllView = useCallback((duration = 220) => {
+		void rfInstanceRef.current?.fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15, duration });
+	}, []);
+
+	useEffect(() => {
+		const id = requestAnimationFrame(() => {
+			focusReadableView(rfInstanceRef.current, 220);
+		});
+		return () => cancelAnimationFrame(id);
+	}, [direction, nodes.length, expanded, focusReadableView]);
+
 	return (
 		<div
 			className={cn(
@@ -267,10 +288,31 @@ export function RoadmapGraph({
 				<span className="text-xs text-muted-foreground">
 					{nodes.length} {nodes.length === 1 ? "topic" : "topics"} · Select a topic to inspect
 				</span>
-				<div className="flex items-center gap-1.5">
-					<div className="inline-flex rounded-lg border border-border/70 bg-background/80 p-0.5">
+				<div className="flex flex-wrap items-center gap-1.5">
+					{recommendedNodeId && (
 						<button
 							type="button"
+							onClick={() => focusReadableView(rfInstanceRef.current, 220)}
+							className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+						>
+							Focus Up Next
+						</button>
+					)}
+					<button
+						type="button"
+						onClick={() => fitAllView(220)}
+						className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						Fit All
+					</button>
+					<div
+						role="group"
+						aria-label="Visual map layout direction"
+						className="inline-flex rounded-lg border border-border/70 bg-background/80 p-0.5"
+					>
+						<button
+							type="button"
+							aria-pressed={direction === "TB"}
 							onClick={() => setDirection("TB")}
 							className={cn(
 								"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
@@ -281,6 +323,7 @@ export function RoadmapGraph({
 						</button>
 						<button
 							type="button"
+							aria-pressed={direction === "LR"}
 							onClick={() => setDirection("LR")}
 							className={cn(
 								"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
@@ -322,11 +365,9 @@ export function RoadmapGraph({
 					onInit={(instance) => {
 						rfInstanceRef.current = instance;
 						requestAnimationFrame(() => {
-							void instance.fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15 });
+							focusReadableView(instance, 0);
 						});
 					}}
-					fitView
-					fitViewOptions={{ padding: 0.14, minZoom: 0.45, maxZoom: 1.15 }}
 					minZoom={0.4}
 					maxZoom={1.25}
 					onNodeClick={(_evt, node) => onSelectNode(node.id)}

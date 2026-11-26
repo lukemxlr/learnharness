@@ -1368,6 +1368,7 @@ function SessionsSidebar() {
 						<button
 							key={f}
 							type="button"
+							aria-pressed={kindFilter === f}
 							data-testid={`kind-filter-${f}`}
 							onClick={() => setFilter(f)}
 							className={cn(

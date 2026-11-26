@@ -309,6 +309,11 @@ export function ScopeArchitectPanel({
 		const combined = [text.trim(), ...pendingNotes].filter(Boolean).join("\n\n");
 		if (!combined) return;
 		const sentRevision = draftRevisionRef.current;
+		const submittedText = text;
+		const submittedNotes = [...pendingNotes];
+		// Consume the submitted draft immediately so typing a follow-up message while AI thinks is never wiped on reply
+		setComposerText((cur) => (cur === submittedText ? "" : cur));
+		setPendingNotes([]);
 		setBusy(forceDraft ? "draft" : "chat");
 		setStatusMessage(null);
 		setNeedsAiSetup(false);
@@ -330,6 +335,12 @@ export function ScopeArchitectPanel({
 				warnings?: string[];
 			};
 			if (!res.ok) {
+				if (submittedText.trim()) {
+					setComposerText((cur) => (cur.trim() ? cur : submittedText));
+				}
+				if (submittedNotes.length > 0) {
+					setPendingNotes((cur) => (cur.length > 0 ? cur : submittedNotes));
+				}
 				if (res.status === 503 || data.code === "models_not_configured" || data.code === "provider_key_missing") {
 					setNeedsAiSetup(true);
 					setStatusMessage(
@@ -342,8 +353,6 @@ export function ScopeArchitectPanel({
 				}
 				return;
 			}
-			setComposerText("");
-			setPendingNotes([]);
 			onUpdated({ goal: data.goal, readiness: data.readiness });
 			if (data.goal.draftPlan) {
 				if (draftDirtyRef.current || draftRevisionRef.current !== sentRevision) {
@@ -356,6 +365,12 @@ export function ScopeArchitectPanel({
 			if (Array.isArray(data.warnings) && data.warnings.length > 0) setWarnings(data.warnings);
 			requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
 		} catch {
+			if (submittedText.trim()) {
+				setComposerText((cur) => (cur.trim() ? cur : submittedText));
+			}
+			if (submittedNotes.length > 0) {
+				setPendingNotes((cur) => (cur.length > 0 ? cur : submittedNotes));
+			}
 			setStatusMessage("Network error reaching the Study Plan Coach. Your message is still in the box.");
 		} finally {
 			setBusy(null);
@@ -634,9 +649,34 @@ export function ScopeArchitectPanel({
 		[draft],
 	);
 
+	const [isDesktopViewport, setIsDesktopViewport] = useState(false);
+	const coachHeadingRef = useRef<HTMLHeadingElement>(null);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const mq = window.matchMedia("(min-width: 1024px)");
+		const sync = () => setIsDesktopViewport(mq.matches);
+		sync();
+		mq.addEventListener("change", sync);
+		return () => mq.removeEventListener("change", sync);
+	}, []);
+
+	function focusCoachPane() {
+		setMobilePane("chat");
+		requestAnimationFrame(() => coachHeadingRef.current?.focus({ preventScroll: false }));
+	}
+
+	function focusDraftPane() {
+		setMobilePane("draft");
+		requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: false }));
+	}
+
+	const step2Current = draft ? (!isDesktopViewport && mobilePane === "chat") : true;
+	const step3Current = Boolean(draft) && (isDesktopViewport || mobilePane === "draft");
+
 	return (
 		<div className="space-y-4 font-sans" data-testid="study-plan-coach">
-			{/* Single Unified 3-Step Strip — on <lg Steps 2 & 3 double as the active view switcher (zero duplicate nav rows & always synced!) */}
+			{/* Single Unified 3-Step Strip — on <lg Steps 2 & 3 double as the active view switcher, and on Desktop they focus their respective pane headings */}
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<ol aria-label="Study plan setup steps" className="flex flex-wrap items-center gap-1.5 text-xs">
 					<li className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-border/60 bg-card px-2.5 py-1 text-muted-foreground">
@@ -648,12 +688,12 @@ export function ScopeArchitectPanel({
 						{draft ? (
 							<button
 								type="button"
-								onClick={() => setMobilePane("chat")}
-								aria-current={mobilePane === "chat" ? "step" : undefined}
+								onClick={focusCoachPane}
+								aria-current={step2Current ? "step" : undefined}
 								className={cn(
-									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors lg:cursor-default",
+									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors",
 									mobilePane === "chat"
-										? "max-lg:border-foreground/60 max-lg:bg-accent max-lg:text-foreground lg:border-border/60 lg:bg-card lg:text-muted-foreground"
+										? "max-lg:border-foreground/60 max-lg:bg-accent max-lg:text-foreground lg:border-border/60 lg:bg-card lg:text-muted-foreground lg:hover:text-foreground"
 										: "border-border/60 bg-card text-muted-foreground hover:text-foreground",
 								)}
 							>
@@ -661,7 +701,10 @@ export function ScopeArchitectPanel({
 								<span>2. Shape with Coach</span>
 							</button>
 						) : (
-							<span className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-foreground/50 bg-accent px-2.5 py-1 font-medium text-foreground">
+							<span
+								aria-current="step"
+								className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-foreground/50 bg-accent px-2.5 py-1 font-medium text-foreground"
+							>
 								<span>2. Shape with Coach</span>
 							</span>
 						)}
@@ -671,10 +714,10 @@ export function ScopeArchitectPanel({
 						{draft ? (
 							<button
 								type="button"
-								onClick={() => setMobilePane("draft")}
-								aria-current={mobilePane === "draft" ? "step" : undefined}
+								onClick={focusDraftPane}
+								aria-current={step3Current ? "step" : undefined}
 								className={cn(
-									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors lg:cursor-default",
+									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors",
 									mobilePane === "draft"
 										? "border-foreground/60 bg-accent text-foreground"
 										: "max-lg:border-border/70 max-lg:bg-card max-lg:text-foreground max-lg:hover:bg-accent lg:border-foreground/50 lg:bg-accent lg:text-foreground",
@@ -722,14 +765,7 @@ export function ScopeArchitectPanel({
 							</Button>
 						)}
 						{needsAiSetup && draft && (
-							<Button
-								type="button"
-								size="xs"
-								onClick={() => {
-									setMobilePane("draft");
-									requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: false }));
-								}}
-							>
+							<Button type="button" size="xs" onClick={focusDraftPane}>
 								Edit Draft Plan
 							</Button>
 						)}
@@ -780,7 +816,13 @@ export function ScopeArchitectPanel({
 								<SparklesIcon className="size-4" />
 							</div>
 							<div className="min-w-0">
-								<h2 className="text-sm font-semibold text-foreground">AI Study Plan Coach</h2>
+								<h2
+									ref={coachHeadingRef}
+									tabIndex={-1}
+									className="text-sm font-semibold text-foreground focus:outline-none"
+								>
+									AI Study Plan Coach
+								</h2>
 								<p className="text-xs text-muted-foreground leading-snug">
 									{hasExistingPlan
 										? "Chat anytime to refine topics, add slides, or adjust exam rules."
@@ -925,7 +967,7 @@ export function ScopeArchitectPanel({
 								type="button"
 								size="xs"
 								variant="outline"
-								onClick={() => setMobilePane("draft")}
+								onClick={focusDraftPane}
 								className="min-h-9 gap-1"
 							>
 								<span>Review Draft →</span>
@@ -989,16 +1031,16 @@ export function ScopeArchitectPanel({
 					</form>
 				</section>
 
-				{/* RIGHT: Live Editable Draft Study Plan Preview (pinned Save CTA always visible on Desktop!) */}
+				{/* RIGHT: Live Editable Draft Study Plan Preview (flows cleanly in outer page scroll — zero sliced boxes!) */}
 				{draft && (
 					<section
 						data-testid="study-plan-draft-preview"
 						className={cn(
-							"flex flex-col rounded-2xl border border-foreground/25 bg-card overflow-hidden lg:max-h-[calc(100dvh-13.5rem)]",
+							"flex flex-col rounded-2xl border border-foreground/25 bg-card overflow-hidden",
 							mobilePane === "chat" && "max-lg:hidden",
 						)}
 					>
-						<div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
+						<div className="p-4 sm:p-5 space-y-4">
 							<div className="space-y-1.5">
 								<div className="flex items-center justify-between gap-2">
 									<h2

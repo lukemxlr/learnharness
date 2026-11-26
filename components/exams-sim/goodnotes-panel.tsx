@@ -23,7 +23,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import {
-	isGoodNotesPageIncludedForGrading,
+	MAX_GOODNOTES_GRADING_PAGES,
+	selectGoodNotesPagesForGrading,
 	type ExamPaperGridStyle,
 	type GoodNotesPageMapping,
 	type MockExamSimulation,
@@ -74,6 +75,8 @@ export function GoodNotesPanel({
 	onStartTimer,
 	onRequestSubmit,
 	onSubmitDirect,
+	unsavedSketchTasks,
+	onOpenSketchTask,
 	submitting = false,
 }: {
 	simulation: MockExamSimulation;
@@ -84,6 +87,8 @@ export function GoodNotesPanel({
 	onStartTimer?: () => void;
 	onRequestSubmit?: () => void;
 	onSubmitDirect?: () => void;
+	unsavedSketchTasks?: ReadonlyArray<{ taskId: string; number: number; index: number }>;
+	onOpenSketchTask?: (taskIndex: number) => void;
 	submitting?: boolean;
 }) {
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -96,7 +101,8 @@ export function GoodNotesPanel({
 	const [exportStepOpen, setExportStepOpen] = useState(!simulation.goodNotesUpload);
 	const [editingPages, setEditingPages] = useState<Record<number, boolean>>({});
 	const [previewPages, setPreviewPages] = useState<Record<number, boolean>>({});
-	const [previewImgFailed, setPreviewImgFailed] = useState<Record<number, boolean>>({});
+	const [previewImgFailed, setPreviewImgFailed] = useState<Record<string, boolean>>({});
+	const [previewRetrySeq, setPreviewRetrySeq] = useState<Record<string, number>>({});
 	const [pageErrors, setPageErrors] = useState<Record<number, { message: string; retry: () => void }>>({});
 	const [linkingMissingTaskId, setLinkingMissingTaskId] = useState<string | null>(null);
 	const [confirmSubmitWithIssues, setConfirmSubmitWithIssues] = useState(false);
@@ -120,10 +126,18 @@ export function GoodNotesPanel({
 		}
 	}, [defaultPaperStyle]);
 
+	// Reset all per-file UI state cleanly whenever a PDF is attached or replaced
 	useEffect(() => {
 		if (simulation.goodNotesUpload) {
 			setExportStepOpen(false);
 		}
+		setEditingPages({});
+		setPreviewPages({});
+		setPreviewImgFailed({});
+		setPreviewRetrySeq({});
+		setPageErrors({});
+		setLinkingMissingTaskId(null);
+		setConfirmSubmitWithIssues(false);
 	}, [simulation.goodNotesUpload?.attachmentId]);
 
 	const pdfBaseUrl = `/api/exams/simulations/${encodeURIComponent(simulation.id)}/paper.pdf?grid=${gridStyle}${compact ? "&compact=1" : ""}`;
@@ -300,7 +314,13 @@ export function GoodNotesPanel({
 	const blankPages: GoodNotesPageMapping[] = [];
 	const unreadablePages: GoodNotesPageMapping[] = [];
 	const warningPages: GoodNotesPageMapping[] = [];
-	const includedGradingPages: GoodNotesPageMapping[] = [];
+	// Single canonical 24-page selection shared 1:1 with ExamRunner and server grader
+	const selection = selectGoodNotesPagesForGrading(upload?.pages ?? []);
+	const includedGradingPages = selection.includedPages;
+	const excludedByLimitPages = selection.excludedByLimitPages;
+	const eligiblePageCount = selection.eligiblePages.length;
+	const exceedsPageLimit = excludedByLimitPages.length > 0;
+
 	if (upload) {
 		for (const p of upload.pages) {
 			const confirmed = Boolean(p.userConfirmedContent);
@@ -311,20 +331,22 @@ export function GoodNotesPanel({
 				unreadablePages.push(p);
 				warningPages.push(p);
 			}
-			// Canonical shared rule matching server-side collectGraderAttachments 1:1
-			if (isGoodNotesPageIncludedForGrading(p)) {
-				includedGradingPages.push(p);
-				for (const tid of p.taskIds) tasksWithAnswerEvidenceIds.add(tid);
-			}
+		}
+		for (const p of includedGradingPages) {
+			for (const tid of p.taskIds) tasksWithAnswerEvidenceIds.add(tid);
 		}
 	}
 
-	const linkedNonEmptyPageCount = includedGradingPages.length;
-	const exceedsPageLimit = linkedNonEmptyPageCount > 24;
 	const coveredTaskNums = simulation.tasks
 		.filter((t) => tasksWithAnswerEvidenceIds.has(t.id))
 		.map((t) => t.number);
 	const missingTasks = simulation.tasks.filter((t) => !tasksWithAnswerEvidenceIds.has(t.id));
+	const excludedLimitTasks = missingTasks
+		.map((task) => {
+			const overLimitPages = excludedByLimitPages.filter((p) => p.taskIds.includes(task.id));
+			return { task, overLimitPages };
+		})
+		.filter((x) => x.overLimitPages.length > 0);
 	const flaggedLinkedTasks = missingTasks
 		.map((task) => {
 			const linkedWarn =
@@ -338,8 +360,12 @@ export function GoodNotesPanel({
 		})
 		.filter((x) => x.linkedWarn.length > 0);
 	const trulyUnlinkedTasks = missingTasks.filter(
-		(t) => !flaggedLinkedTasks.some((fl) => fl.task.id === t.id),
+		(t) =>
+			!flaggedLinkedTasks.some((fl) => fl.task.id === t.id) &&
+			!excludedLimitTasks.some((el) => el.task.id === t.id),
 	);
+	const hasUnsavedSketches = (unsavedSketchTasks?.length ?? 0) > 0;
+	const hasSubmitIssues = warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit || hasUnsavedSketches;
 
 	function inspectPage(pageNo: number) {
 		setPreviewPages((prev) => ({ ...prev, [pageNo]: true }));
@@ -454,11 +480,16 @@ export function GoodNotesPanel({
 						</div>
 
 						<div className="flex flex-wrap items-center gap-3">
-							<div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+							<div
+								role="group"
+								aria-label="Exam paper background style"
+								className="inline-flex rounded-lg border border-border bg-background p-0.5"
+							>
 								{(["squared", "lined", "blank"] as const).map((styleId) => (
 									<button
 										key={styleId}
 										type="button"
+										aria-pressed={gridStyle === styleId}
 										onClick={() => {
 											userPickedGridRef.current = true;
 											setGridStyle(styleId);
@@ -624,14 +655,11 @@ export function GoodNotesPanel({
 									{includedGradingPages.length > 0 && (
 										<p className="text-[11px] text-muted-foreground">
 											Included for grading: Page{includedGradingPages.length === 1 ? "" : "s"}{" "}
-											{includedGradingPages
-												.slice(0, 24)
-												.map((p) => p.page)
-												.join(", ")}
-											{exceedsPageLimit ? ` (${linkedNonEmptyPageCount}/24 page cap)` : ""}
+											{includedGradingPages.map((p) => p.page).join(", ")}
+											{exceedsPageLimit ? ` (${includedGradingPages.length}/${MAX_GOODNOTES_GRADING_PAGES} page cap)` : ""}
 										</p>
 									)}
-									{missingTasks.length > 0 || warningPages.length > 0 ? (
+									{missingTasks.length > 0 || warningPages.length > 0 || exceedsPageLimit ? (
 										<div className="space-y-0.5 text-[#f59e0b] font-medium">
 											{trulyUnlinkedTasks.length > 0 && (
 												<p>
@@ -655,6 +683,20 @@ export function GoodNotesPanel({
 													</p>
 												);
 											})}
+											{excludedLimitTasks.map(({ task, overLimitPages }) => (
+												<p key={`limit-${task.id}`}>
+													Task {task.number}: linked Page{overLimitPages.length === 1 ? "" : "s"}{" "}
+													{overLimitPages.map((p) => p.page).join(", ")} exceed{overLimitPages.length === 1 ? "s" : ""} the{" "}
+													{MAX_GOODNOTES_GRADING_PAGES}-page visual grading cap — unlink an earlier page or review after grading.
+												</p>
+											))}
+											{exceedsPageLimit && (
+												<p>
+													{eligiblePageCount} eligible linked pages detected — excluded by {MAX_GOODNOTES_GRADING_PAGES}-page cap: Page
+													{excludedByLimitPages.length === 1 ? "" : "s"}{" "}
+													{excludedByLimitPages.map((p) => p.page).join(", ")}.
+												</p>
+											)}
 											{blankPages
 												.filter((p) => p.taskIds.length === 0)
 												.length > 0 && (
@@ -684,12 +726,7 @@ export function GoodNotesPanel({
 										</div>
 									) : (
 										<p className="text-muted-foreground">
-											All exam tasks are linked to non-blank pages. Preview any suggested matches below before submitting.
-										</p>
-									)}
-									{exceedsPageLimit && (
-										<p className="text-[#f59e0b] font-medium">
-											{linkedNonEmptyPageCount} linked pages detected — only the first 24 pages are rendered visually; later pages will be flagged for review.
+											All exam tasks are linked to non-blank pages within the grading limit. Preview any suggested matches below before submitting.
 										</p>
 									)}
 								</div>
@@ -706,6 +743,15 @@ export function GoodNotesPanel({
 												<span>Review Page {wp.page} ↓</span>
 											</Button>
 										))
+									) : excludedByLimitPages.length > 0 ? (
+										<Button
+											type="button"
+											size="sm"
+											onClick={() => inspectPage(excludedByLimitPages[0]!.page)}
+											className="min-h-11 lg:min-h-9 gap-1.5 px-3.5"
+										>
+											<span>Review Excluded Page {excludedByLimitPages[0]!.page} ↓</span>
+										</Button>
 									) : missingTasks.length > 0 ? (
 										<Button
 											type="button"
@@ -720,10 +766,10 @@ export function GoodNotesPanel({
 										<Button
 											type="button"
 											size="sm"
-											variant={warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit ? "outline" : "default"}
+											variant={hasSubmitIssues ? "outline" : "default"}
 											disabled={submitting || uploading || savingMapping}
 											onClick={() => {
-												if (warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit) {
+												if (hasSubmitIssues) {
 													setConfirmSubmitWithIssues(true);
 												} else {
 													onRequestSubmit();
@@ -739,7 +785,7 @@ export function GoodNotesPanel({
 														? "Uploading PDF…"
 														: savingMapping
 															? "Saving links…"
-															: warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit
+															: hasSubmitIssues
 																? "Submit Anyway…"
 																: "Submit GoodNotes PDF for Grading"}
 											</span>
@@ -748,7 +794,7 @@ export function GoodNotesPanel({
 								</div>
 							</div>
 
-							{/* Direct Missing-Task Quick Linker (works even when no page is marked blank!) */}
+							{/* Direct Missing-Task Quick Linker (covers unlinked, blank/unreadable, AND over-24-page-cap tasks) */}
 							{missingTasks.length > 0 && (
 								<div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2.5 text-xs">
 									<span className="text-muted-foreground">Missing work:</span>
@@ -756,13 +802,16 @@ export function GoodNotesPanel({
 										const linkedWarn = upload.pages.find(
 											(p) => p.taskIds.includes(mt.id) && (p.classification === "empty" || p.classification === "unreadable"),
 										);
+										const overLimitPage = excludedByLimitPages.find((p) => p.taskIds.includes(mt.id));
 										const isOpen = linkingMissingTaskId === mt.id;
 										return (
 											<button
 												key={mt.id}
 												type="button"
 												onClick={() => {
-													if (linkedWarn) {
+													if (overLimitPage) {
+														inspectPage(overLimitPage.page);
+													} else if (linkedWarn) {
 														inspectPage(linkedWarn.page);
 													}
 													setLinkingMissingTaskId(isOpen ? null : mt.id);
@@ -774,7 +823,10 @@ export function GoodNotesPanel({
 														: "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-foreground hover:bg-[#f59e0b]/20",
 												)}
 											>
-												<span>Task {mt.number}: {mt.title.length > 22 ? `${mt.title.slice(0, 22)}…` : mt.title}</span>
+												<span>
+													Task {mt.number}: {mt.title.length > 22 ? `${mt.title.slice(0, 22)}…` : mt.title}
+													{overLimitPage ? ` (Page ${overLimitPage.page} over cap)` : ""}
+												</span>
 											</button>
 										);
 									})}
@@ -818,19 +870,43 @@ export function GoodNotesPanel({
 								</div>
 							)}
 
-							{/* Unified Single-Step Confirmation when pages are blank/unclear, tasks unlinked, or >24-page cap exceeded */}
-							{confirmSubmitWithIssues && (warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit) && (
+							{/* Unified Single-Step Confirmation showing ALL active PDF issues + over-cap pages + unattached sketches */}
+							{confirmSubmitWithIssues && hasSubmitIssues && (
 								<div
 									role="alert"
-									className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
+									className="space-y-2.5 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-3 text-xs"
 								>
-									<p className="text-foreground">
-										{warningPages.length > 0
-											? `Page ${warningPages.map((p) => p.page).join(", ")} appears blank or unclear${missingTasks.length > 0 ? ` (${missingTasks.map((t) => `Task ${t.number}`).join(", ")})` : ""}. Submit for grading anyway, or inspect/include the page first?`
-											: missingTasks.length > 0
-												? `${missingTasks.map((t) => `Task ${t.number}`).join(", ")} has no linked page yet. Submit for grading anyway?`
-												: `Your PDF has ${linkedNonEmptyPageCount} linked pages — only the first 24 pages are visually rendered; later pages will be flagged for review. Submit for grading anyway?`}
-									</p>
+									<div className="space-y-1 text-foreground">
+										<p className="font-semibold">Review before submitting for grading:</p>
+										<ul className="list-disc pl-4 space-y-0.5 text-foreground/90">
+											{warningPages.length > 0 && (
+												<li>
+													Page{warningPages.length === 1 ? "" : "s"} {warningPages.map((p) => p.page).join(", ")} appear blank or hard to read.
+												</li>
+											)}
+											{trulyUnlinkedTasks.length > 0 && (
+												<li>
+													{trulyUnlinkedTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
+													{trulyUnlinkedTasks.length === 1 ? "has" : "have"} no linked page yet.
+												</li>
+											)}
+											{exceedsPageLimit && (
+												<li>
+													{eligiblePageCount} eligible pages linked — only the first {MAX_GOODNOTES_GRADING_PAGES} are rendered visually. Excluded page{excludedByLimitPages.length === 1 ? "" : "s"}:{" "}
+													{excludedByLimitPages.map((p) => p.page).join(", ")}
+													{excludedLimitTasks.length > 0
+														? ` (affects ${excludedLimitTasks.map((x) => `Task ${x.task.number}`).join(", ")})`
+														: ""}.
+												</li>
+											)}
+											{hasUnsavedSketches && (
+												<li>
+													Unattached on-screen sketch draft on{" "}
+													{unsavedSketchTasks!.map((s) => `Task ${s.number}`).join(", ")} — attach it in Draw if you want it graded too.
+												</li>
+											)}
+										</ul>
+									</div>
 									<div className="flex flex-wrap items-center gap-2">
 										{warningPages[0] && (
 											<Button
@@ -845,6 +921,35 @@ export function GoodNotesPanel({
 												Check Page {warningPages[0].page}
 											</Button>
 										)}
+										{excludedByLimitPages[0] && (
+											<Button
+												type="button"
+												size="xs"
+												variant="outline"
+												onClick={() => {
+													setConfirmSubmitWithIssues(false);
+													inspectPage(excludedByLimitPages[0]!.page);
+												}}
+											>
+												Jump to Excluded Page {excludedByLimitPages[0].page}
+											</Button>
+										)}
+										{hasUnsavedSketches &&
+											onOpenSketchTask &&
+											unsavedSketchTasks!.map((st) => (
+												<Button
+													key={st.taskId}
+													type="button"
+													size="xs"
+													variant="outline"
+													onClick={() => {
+														setConfirmSubmitWithIssues(false);
+														onOpenSketchTask(st.index);
+													}}
+												>
+													Open Task {st.number} Sketch
+												</Button>
+											))}
 										<Button
 											type="button"
 											size="xs"
@@ -970,64 +1075,99 @@ export function GoodNotesPanel({
 											</div>
 										)}
 
-										{isPreviewing && (
-											<div
-												id={`goodnotes-page-preview-${page.page}`}
-												className="mt-2 space-y-2.5 rounded-lg border border-border/50 bg-background/70 p-3 text-xs text-muted-foreground"
-											>
-												<div className="flex flex-wrap items-center justify-between gap-2">
-													<span>
-														{isConfirmedOverride
-															? "You confirmed this page contains your work — it will be rendered and sent for AI grading."
-															: page.classification === "empty"
-																? "No added handwriting was detected automatically (this can happen on lightly marked or flattened PDFs). Inspect the preview below, then include it in grading if your work is visible."
-																: page.classification === "unreadable"
-																	? "Low contrast or blurred scan detected on this page. Inspect the preview below, re-export at higher clarity, or confirm to include it in grading."
-																	: `${meta.label} detected (${describePageLinks(page)}).`}
-													</span>
-													<div className="flex flex-wrap items-center gap-2 shrink-0">
-														{(page.classification === "empty" || page.classification === "unreadable") && (
-															<Button
-																type="button"
-																size="xs"
-																variant={isConfirmedOverride ? "outline" : "default"}
-																disabled={savingMapping}
-																onClick={() => void togglePageConfirmedContent(page.page, !isConfirmedOverride)}
-																className="min-h-9"
+										{isPreviewing && (() => {
+											const previewKey = `${upload.attachmentId}:${page.page}`;
+											const isIncludedNow = selection.includedPageNumbers.has(page.page);
+											const isOverCap = excludedByLimitPages.some((ep) => ep.page === page.page);
+											const retryTick = previewRetrySeq[previewKey] ?? 0;
+											const pageStatusMessage = isConfirmedOverride
+												? isIncludedNow
+													? `Handwriting confirmed — included for AI grading (${describePageLinks(page)}).`
+													: isOverCap
+														? `Handwriting confirmed, but this page is beyond the ${MAX_GOODNOTES_GRADING_PAGES}-page visual grading cap — unlink an earlier page or review it after grading.`
+														: "Handwriting confirmed — next step: tap Match to task to include this page in grading."
+												: page.classification === "empty"
+													? "No added handwriting was detected automatically (this can happen on lightly marked or flattened PDFs). Inspect the preview below, then confirm handwriting if your work is visible."
+													: page.classification === "unreadable"
+														? "Low contrast or blurred scan detected on this page. Inspect the preview below, re-export at higher clarity, or confirm handwriting to include it."
+														: isOverCap
+															? `${meta.label} detected (${describePageLinks(page)}), but beyond the ${MAX_GOODNOTES_GRADING_PAGES}-page visual grading cap.`
+															: `${meta.label} detected (${describePageLinks(page)}).`;
+											return (
+												<div
+													id={`goodnotes-page-preview-${page.page}`}
+													className="mt-2 space-y-2.5 rounded-lg border border-border/50 bg-background/70 p-3 text-xs text-muted-foreground"
+												>
+													<div className="flex flex-wrap items-center justify-between gap-2">
+														<span>{pageStatusMessage}</span>
+														<div className="flex flex-wrap items-center gap-2 shrink-0">
+															{(page.classification === "empty" || page.classification === "unreadable") && (
+																<Button
+																	type="button"
+																	size="xs"
+																	variant={isConfirmedOverride ? "outline" : "default"}
+																	disabled={savingMapping}
+																	onClick={() => void togglePageConfirmedContent(page.page, !isConfirmedOverride)}
+																	className="min-h-9"
+																>
+																	{isConfirmedOverride ? "Clear confirmation" : "Confirm handwriting"}
+																</Button>
+															)}
+															<a
+																href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
+																target="_blank"
+																rel="noopener noreferrer"
+																className="inline-flex min-h-9 shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
 															>
-																{isConfirmedOverride ? "Remove from grading" : "Include this page in grading"}
-															</Button>
-														)}
-														<a
-															href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
-															target="_blank"
-															rel="noopener noreferrer"
-															className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
-														>
-															<span>Open Page {page.page} in new tab</span>
-															<ExternalLinkIcon className="size-3" />
-														</a>
+																<span>Open Page {page.page} in new tab</span>
+																<ExternalLinkIcon className="size-3" />
+															</a>
+														</div>
 													</div>
+													{!previewImgFailed[previewKey] ? (
+														// eslint-disable-next-line @next/next/no-img-element
+														<img
+															alt={`GoodNotes PDF Page ${page.page} preview`}
+															src={`/api/exams/simulations/${encodeURIComponent(simulation.id)}/goodnotes-page/${page.page}?att=${encodeURIComponent(upload.attachmentId)}&r=${retryTick}`}
+															onError={() =>
+																setPreviewImgFailed((prev) => ({ ...prev, [previewKey]: true }))
+															}
+															className="max-h-96 w-full rounded-md border border-border bg-white object-contain"
+														/>
+													) : (
+														<div className="space-y-2">
+															<div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+																<span>Showing fallback PDF viewer because the single-page image could not load.</span>
+																<Button
+																	type="button"
+																	size="xs"
+																	variant="outline"
+																	onClick={() => {
+																		setPreviewImgFailed((prev) => {
+																			const next = { ...prev };
+																			delete next[previewKey];
+																			return next;
+																		});
+																		setPreviewRetrySeq((prev) => ({
+																			...prev,
+																			[previewKey]: (prev[previewKey] ?? 0) + 1,
+																		}));
+																	}}
+																	className="min-h-8"
+																>
+																	Reload preview
+																</Button>
+															</div>
+															<iframe
+																title={`GoodNotes PDF Page ${page.page} preview`}
+																src={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
+																className="h-64 w-full rounded-md border border-border bg-white"
+															/>
+														</div>
+													)}
 												</div>
-												{!previewImgFailed[page.page] ? (
-													// eslint-disable-next-line @next/next/no-img-element
-													<img
-														alt={`GoodNotes PDF Page ${page.page} preview`}
-														src={`/api/exams/simulations/${encodeURIComponent(simulation.id)}/goodnotes-page/${page.page}?att=${encodeURIComponent(upload.attachmentId)}`}
-														onError={() =>
-															setPreviewImgFailed((prev) => ({ ...prev, [page.page]: true }))
-														}
-														className="max-h-96 w-full rounded-md border border-border bg-white object-contain"
-													/>
-												) : (
-													<iframe
-														title={`GoodNotes PDF Page ${page.page} preview`}
-														src={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
-														className="h-64 w-full rounded-md border border-border bg-white"
-													/>
-												)}
-											</div>
-										)}
+											);
+										})()}
 
 										{isEditing && (
 											<div

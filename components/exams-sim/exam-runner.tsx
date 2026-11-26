@@ -42,7 +42,7 @@ import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import {
-	isGoodNotesPageIncludedForGrading,
+	selectGoodNotesPagesForGrading,
 	type DefaultExamTimerVisibility,
 	type DefaultPaperStyle,
 	type ExamTaskDraftAnswer,
@@ -137,6 +137,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const dirtyRef = useRef(false);
 	const draftRevisionRef = useRef(0);
 	const savedRevisionRef = useRef(0);
+	const lastCachedRevisionRef = useRef(0);
 	const saveChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
 	const lastPersistedElapsedRef = useRef(initialSimulation.elapsedSeconds || 0);
 	const latestAnswersRef = useRef(sim.answers);
@@ -232,8 +233,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 	const localDraftKey = `lh:exam-draft:${sim.id}`;
 	const persistLocalDraft = useCallback(
-		(answersArg?: Record<string, ExamTaskDraftAnswer>): boolean => {
+		(expectedRevision?: number): boolean => {
 			if (typeof window === "undefined") return false;
+			const currentRevision = draftRevisionRef.current;
+			// Reject stale write attempts from an older in-flight autosave so newer edits are never overwritten
+			if (expectedRevision !== undefined && expectedRevision < currentRevision) {
+				return localCacheOkRef.current && lastCachedRevisionRef.current >= currentRevision;
+			}
 			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") {
 				try {
 					window.localStorage.removeItem(localDraftKey);
@@ -246,7 +252,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			for (const [tid, strokes] of sketchDraftsByTaskRef.current.entries()) {
 				if (strokes.length > 0) sketchesObj[tid] = strokes;
 			}
-			const answersPayload = answersArg ?? latestAnswersRef.current;
+			const answersPayload = latestAnswersRef.current;
 			const hasSketches = Object.keys(sketchesObj).length > 0;
 			if (!dirtyRef.current && !hasSketches) {
 				try {
@@ -254,6 +260,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				} catch {
 					// ignore
 				}
+				lastCachedRevisionRef.current = Math.max(lastCachedRevisionRef.current, currentRevision);
 				localCacheOkRef.current = true;
 				setLocalCacheOk(true);
 				return true;
@@ -263,10 +270,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 					localDraftKey,
 					JSON.stringify({
 						savedAt: Date.now(),
+						revision: currentRevision,
 						answers: answersPayload,
 						sketches: sketchesObj,
 					}),
 				);
+				lastCachedRevisionRef.current = Math.max(lastCachedRevisionRef.current, currentRevision);
 				localCacheOkRef.current = true;
 				setLocalCacheOk(true);
 				return true;
@@ -307,7 +316,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						const upToDate = draftRevisionRef.current <= savedRevisionRef.current;
 						if (upToDate) {
 							dirtyRef.current = false;
-							persistLocalDraft(answersToSave);
+							persistLocalDraft(draftRevisionRef.current);
 							if (!keepalive) {
 								setSaveState("saved");
 								setSaveError(null);
@@ -319,7 +328,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						return true;
 					}
 					if (!keepalive) {
-						const cachedLocally = persistLocalDraft(answersToSave);
+						// Always cache the LATEST revision on disk, never the stale in-flight snapshot
+						const cachedLocally = persistLocalDraft(draftRevisionRef.current);
 						setSaveState("unsaved");
 						setSaveError(
 							cachedLocally
@@ -330,7 +340,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 					return false;
 				} catch {
 					if (!keepalive) {
-						const cachedLocally = persistLocalDraft(answersToSave);
+						const cachedLocally = persistLocalDraft(draftRevisionRef.current);
 						setSaveState("unsaved");
 						setSaveError(
 							cachedLocally
@@ -770,13 +780,15 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}
 	}
 
+	const goodNotesSelection = selectGoodNotesPagesForGrading(sim.goodNotesUpload?.pages ?? []);
+
 	const getTaskWorkState = (taskId: string) => {
 		const a = sim.answers[taskId];
 		const hasDigital = Boolean(a?.text.trim()) || (a?.attachmentIds.length ?? 0) > 0;
 		const hasUnattachedSketch = unsavedSketchTaskIds.includes(taskId);
 		const linkedPages = sim.goodNotesUpload?.pages.filter((p) => p.taskIds.includes(taskId)) ?? [];
-		const hasGoodNotesContent = linkedPages.some((p) => isGoodNotesPageIncludedForGrading(p));
-		const hasGoodNotesIssue = linkedPages.some((p) => !isGoodNotesPageIncludedForGrading(p));
+		const hasGoodNotesContent = linkedPages.some((p) => goodNotesSelection.includedPageNumbers.has(p.page));
+		const hasGoodNotesIssue = linkedPages.some((p) => !goodNotesSelection.includedPageNumbers.has(p.page));
 		return {
 			answered: hasDigital || hasGoodNotesContent,
 			hasDigital,
@@ -786,6 +798,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			flagged: Boolean(a?.flagged),
 		};
 	};
+
+	const unsavedSketchTasks = unsavedSketchTaskIds
+		.map((tid) => {
+			const idx = sim.tasks.findIndex((t) => t.id === tid);
+			return idx >= 0 ? { taskId: tid, number: sim.tasks[idx]!.number, index: idx } : null;
+		})
+		.filter((x): x is { taskId: string; number: number; index: number } => x !== null);
 
 	const answeredTasks = sim.tasks.filter((t) => getTaskWorkState(t.id).answered);
 	const unansweredTasks = sim.tasks.filter((t) => !getTaskWorkState(t.id).answered);
@@ -1230,6 +1249,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									}}
 									onRequestSubmit={() => setConfirmSubmit(true)}
 									onSubmitDirect={() => void handleSubmitAndGrade()}
+									unsavedSketchTasks={unsavedSketchTasks}
+									onOpenSketchTask={(taskIdx) => {
+										setMode("digital");
+										setActiveTaskIndex(taskIdx);
+										setInputTab("draw");
+									}}
 									submitting={submitting}
 								/>
 							) : (
@@ -1377,6 +1402,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														type="button"
 														size="sm"
 														variant="outline"
+														aria-pressed={Boolean(sim.answers[activeTask.id]?.flagged)}
 														onClick={() =>
 															mutateTaskAnswer(activeTask.id, (prev) => ({
 																...prev,

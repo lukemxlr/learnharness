@@ -52,8 +52,11 @@ export interface GoodNotesPageMapping {
 	userConfirmedContent?: boolean;
 }
 
+/** Maximum number of GoodNotes PDF pages rendered visually for AI exam grading. */
+export const MAX_GOODNOTES_GRADING_PAGES = 24;
+
 /**
- * Single canonical rule shared by GoodNotes coverage UI, the 24-page render cap,
+ * Single canonical eligibility rule shared by GoodNotes coverage UI, the 24-page render cap,
  * and server-side grading attachment selection.
  */
 export function isGoodNotesPageIncludedForGrading(page: GoodNotesPageMapping): boolean {
@@ -61,6 +64,31 @@ export function isGoodNotesPageIncludedForGrading(page: GoodNotesPageMapping): b
 		page.taskIds.length > 0 &&
 		((page.classification !== "empty" && page.classification !== "unreadable") || page.userConfirmedContent === true)
 	);
+}
+
+/**
+ * Single canonical selection function enforcing BOTH page eligibility AND the 24-page grading cap.
+ * Shared 1:1 by GoodNotesPanel, ExamRunner task status pills, ExamResultsView, and server grading.
+ */
+export function selectGoodNotesPagesForGrading(
+	pages: readonly GoodNotesPageMapping[],
+	maxPages = MAX_GOODNOTES_GRADING_PAGES,
+): {
+	eligiblePages: GoodNotesPageMapping[];
+	includedPages: GoodNotesPageMapping[];
+	includedPageNumbers: Set<number>;
+	excludedByLimitPages: GoodNotesPageMapping[];
+} {
+	const eligiblePages = pages.filter((p) => isGoodNotesPageIncludedForGrading(p));
+	const includedPages = eligiblePages.slice(0, maxPages);
+	const excludedByLimitPages = eligiblePages.slice(maxPages);
+	const includedPageNumbers = new Set(includedPages.map((p) => p.page));
+	return {
+		eligiblePages,
+		includedPages,
+		includedPageNumbers,
+		excludedByLimitPages,
+	};
 }
 
 export interface GoodNotesUploadRecord {
@@ -111,6 +139,14 @@ export interface ExamTaskGradeResult {
 	overridePoints?: number;
 }
 
+export interface PendingMemorySyncItem {
+	id: string;
+	taskId: string;
+	actor: "ai_reevaluator" | "learner_override";
+	learnerNote: string;
+	queuedAt: string;
+}
+
 export interface ExamGradingResult {
 	gradedAt: string;
 	model: string;
@@ -124,6 +160,8 @@ export interface ExamGradingResult {
 	committedEvidenceIds?: string[];
 	/** Set true if a post-commit correction was saved on the exam but syncing to Learning Profile failed and needs retry. */
 	memorySyncPending?: boolean;
+	/** Per-correction pending Learning Profile sync queue so retries apply exact adjustments idempotently. */
+	pendingMemorySyncs?: PendingMemorySyncItem[];
 }
 
 export interface MockExamSimulation {

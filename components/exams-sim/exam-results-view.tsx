@@ -33,6 +33,7 @@ import { stashOpeningPrompt } from "@/components/opening-prompt";
 import {
 	effectiveTaskPoints,
 	normalizeBareMathText,
+	selectGoodNotesPagesForGrading,
 	type CriterionGradeResult,
 	type MockExamSimulation,
 } from "@/src/core";
@@ -73,6 +74,9 @@ export function ExamResultsView({
 	const [busy, setBusy] = useState<string | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
+	const [expandedSubmittedTasks, setExpandedSubmittedTasks] = useState<Record<string, boolean>>({});
+	const [activePreviewByTask, setActivePreviewByTask] = useState<Record<string, string | null>>({});
+	const [previewImgFailed, setPreviewImgFailed] = useState<Record<string, boolean>>({});
 
 	if (!grading) return null;
 
@@ -80,6 +84,9 @@ export function ExamResultsView({
 	const committed = Boolean(grading.committedToMemoryAt);
 	const hasPendingFlagged = grading.needsReviewCount > 0;
 	const isPartialCommit = committed && hasPendingFlagged;
+	const pendingSyncCount = grading.pendingMemorySyncs?.length ?? (grading.memorySyncPending ? 1 : 0);
+	const hasPendingMemorySync = Boolean(grading.memorySyncPending || pendingSyncCount > 0);
+	const goodNotesSelection = selectGoodNotesPagesForGrading(simulation.goodNotesUpload?.pages ?? []);
 
 	const taskSummaries = simulation.tasks
 		.map((task) => {
@@ -105,33 +112,74 @@ export function ExamResultsView({
 	const firstFlagged = taskSummaries.find((x) => x.result.needsReview);
 	const missedTasks = taskSummaries.filter((x) => x.pts < x.task.maxPoints);
 
-	function getSubmittedWorkRefs(taskId: string): Array<{ href: string; label: string }> {
-		const refs: Array<{ href: string; label: string }> = [];
+	type SubmittedWorkRef = {
+		key: string;
+		kind: "goodnotes_page" | "goodnotes_pdf" | "attachment";
+		href: string;
+		label: string;
+		page?: number;
+		previewSrc?: string;
+		includedForGrading?: boolean;
+		statusNote?: string;
+	};
+
+	function getSubmittedWorkRefs(taskId: string): SubmittedWorkRef[] {
+		const refs: SubmittedWorkRef[] = [];
 		const gn = simulation.goodNotesUpload;
 		if (gn) {
 			const pages = gn.pages.filter((p) => p.taskIds.includes(taskId));
 			if (pages.length > 0) {
 				for (const page of pages) {
+					const included = goodNotesSelection.includedPageNumbers.has(page.page);
+					const excludedByLimit = goodNotesSelection.excludedByLimitPages.some((ep) => ep.page === page.page);
+					const statusNote = included
+						? "Included in grading"
+						: excludedByLimit
+							? "Not included (over 24-page limit)"
+							: page.classification === "unreadable"
+								? "Not included (hard to read)"
+								: "Not included (appeared blank)";
 					refs.push({
+						key: `gn:${gn.attachmentId}:p${page.page}`,
+						kind: "goodnotes_page",
+						page: page.page,
 						href: `/api/attachments/${encodeURIComponent(gn.attachmentId)}#page=${page.page}`,
-						label: `View submitted page (Page ${page.page})`,
+						previewSrc: `/api/exams/simulations/${encodeURIComponent(simulation.id)}/goodnotes-page/${page.page}?att=${encodeURIComponent(gn.attachmentId)}`,
+						label: `Page ${page.page}`,
+						includedForGrading: included,
+						statusNote,
 					});
 				}
 			} else {
 				refs.push({
+					key: `gn:${gn.attachmentId}:full`,
+					kind: "goodnotes_pdf",
 					href: `/api/attachments/${encodeURIComponent(gn.attachmentId)}`,
-					label: `View submitted PDF (${gn.filename})`,
+					label: `Full PDF (${gn.filename})`,
 				});
 			}
 		}
 		const attIds = simulation.answers[taskId]?.attachmentIds ?? [];
 		attIds.forEach((attId, idx) => {
 			refs.push({
+				key: `att:${attId}`,
+				kind: "attachment",
 				href: `/api/attachments/${encodeURIComponent(attId)}`,
-				label: attIds.length === 1 ? "View submitted photo" : `View photo ${idx + 1}`,
+				previewSrc: `/api/attachments/${encodeURIComponent(attId)}`,
+				label: attIds.length === 1 ? "Submitted photo / sketch" : `Submitted photo / sketch ${idx + 1}`,
+				includedForGrading: true,
+				statusNote: "Included in grading",
 			});
 		});
 		return refs;
+	}
+
+	function openSubmittedPreview(taskId: string, refKey: string) {
+		setExpandedSubmittedTasks((prev) => ({ ...prev, [taskId]: true }));
+		setActivePreviewByTask((prev) => ({
+			...prev,
+			[taskId]: prev[taskId] === refKey ? null : refKey,
+		}));
 	}
 
 	function jumpToTask(taskId: string) {
@@ -221,10 +269,15 @@ export function ExamResultsView({
 				delete next[taskId];
 				return next;
 			});
+			const stillPendingSync = Boolean(
+				data.simulation.grading?.memorySyncPending || data.simulation.grading?.pendingMemorySyncs?.length,
+			);
 			setBanner(
-				committed
-					? "Task re-checked and synced to your Learning Profile."
-					: "Task re-checked based on your clarification.",
+				stillPendingSync
+					? "Task re-checked on this exam — tap Sync to Learning Profile above to finish updating your profile."
+					: committed
+						? "Task re-checked and synced to your Learning Profile."
+						: "Task re-checked based on your clarification.",
 			);
 		} catch {
 			setBanner("Network error while re-checking this task. Your note and photo are still here.");
@@ -276,7 +329,16 @@ export function ExamResultsView({
 				delete next[taskId];
 				return next;
 			});
-			setBanner(committed ? "Points updated and synced to your Learning Profile." : "Points updated.");
+			const stillPendingSync = Boolean(
+				data.simulation.grading?.memorySyncPending || data.simulation.grading?.pendingMemorySyncs?.length,
+			);
+			setBanner(
+				stillPendingSync
+					? "Points updated on this exam — tap Sync to Learning Profile above to finish updating your profile."
+					: committed
+						? "Points updated and synced to your Learning Profile."
+						: "Points updated.",
+			);
 		} catch {
 			setBanner("Network error while updating points. Your entry is still here.");
 			setBannerRetry(() => () => void submitOverride(taskId, maxPoints));
@@ -301,11 +363,17 @@ export function ExamResultsView({
 			}
 			onUpdated(data.sim);
 			setConfirmCommitWithFlagged(false);
-			setBanner(
-				(data.sim.grading?.needsReviewCount ?? 0) > 0
-					? "Resolved tasks saved to your Learning Profile. Flagged tasks remain pending until you clarify or adjust them."
-					: "Exam results saved to your Learning Profile!",
-			);
+			const remainingSyncs = data.sim.grading?.pendingMemorySyncs?.length ?? (data.sim.grading?.memorySyncPending ? 1 : 0);
+			if (remainingSyncs > 0) {
+				setBanner("Some score adjustments could not sync to your Learning Profile yet — please retry.");
+				setBannerRetry(() => () => void commitToMemory());
+			} else {
+				setBanner(
+					(data.sim.grading?.needsReviewCount ?? 0) > 0
+						? "Resolved tasks saved to your Learning Profile. Flagged tasks remain pending until you clarify or adjust them."
+						: "Exam results saved to your Learning Profile!",
+				);
+			}
 		} catch {
 			setBanner("Network error while saving to Learning Profile. Please try again.");
 			setBannerRetry(() => () => void commitToMemory());
@@ -365,14 +433,16 @@ export function ExamResultsView({
 		<div className="flex min-h-0 flex-1 flex-col font-sans" data-testid="exam-results-view">
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
-			{grading.memorySyncPending && (
+			{hasPendingMemorySync && (
 				<div
 					role="alert"
 					data-testid="results-memory-sync-pending"
 					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-sm text-foreground"
 				>
 					<span>
-						Your score adjustment was saved on this exam, but syncing it to your Learning Profile is still pending.
+						{pendingSyncCount > 1
+							? `${pendingSyncCount} score adjustments were saved on this exam, but syncing them to your Learning Profile is still pending.`
+							: "Your score adjustment was saved on this exam, but syncing it to your Learning Profile is still pending."}
 					</span>
 					<Button
 						type="button"
@@ -380,6 +450,7 @@ export function ExamResultsView({
 						variant="outline"
 						disabled={busy !== null}
 						onClick={() => void commitToMemory()}
+						className="min-h-10 lg:min-h-8"
 					>
 						{busy === "commit" ? "Syncing…" : "Sync to Learning Profile"}
 					</Button>
@@ -526,17 +597,18 @@ export function ExamResultsView({
 							{flaggedWorkRefs.length > 0 && (
 								<div className="flex flex-wrap items-center gap-1.5">
 									{flaggedWorkRefs.map((refItem) => (
-										<a
-											key={refItem.href}
-											href={refItem.href}
-											target="_blank"
-											rel="noopener noreferrer"
-											className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+										<button
+											key={refItem.key}
+											type="button"
+											onClick={() => {
+												openSubmittedPreview(firstFlagged.task.id, refItem.key);
+												jumpToTask(firstFlagged.task.id);
+											}}
+											className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
 										>
 											<FileTextIcon className="size-3.5" />
-											<span>{refItem.label}</span>
-											<ExternalLinkIcon className="size-3" />
-										</a>
+											<span>Preview {refItem.label}</span>
+										</button>
 									))}
 								</div>
 							)}
@@ -625,17 +697,15 @@ export function ExamResultsView({
 												{workRefs.length > 0 && (
 													<div className="flex flex-wrap items-center gap-1.5">
 														{workRefs.map((refItem) => (
-															<a
-																key={refItem.href}
-																href={refItem.href}
-																target="_blank"
-																rel="noopener noreferrer"
-																className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+															<button
+																key={refItem.key}
+																type="button"
+																onClick={() => openSubmittedPreview(task.id, refItem.key)}
+																className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
 															>
 																<FileTextIcon className="size-3.5" />
-																<span>{refItem.label}</span>
-																<ExternalLinkIcon className="size-3" />
-															</a>
+																<span>Preview {refItem.label}</span>
+															</button>
 														))}
 													</div>
 												)}
@@ -650,23 +720,22 @@ export function ExamResultsView({
 									{!isFullCredit && result.recognizedWork && (
 										<div
 											data-testid={`recognized-work-${task.id}`}
-											className="rounded-lg border border-border/60 bg-background/60 p-3.5 text-xs space-y-1.5"
+											className="rounded-lg border border-border/60 bg-background/60 p-3.5 text-xs space-y-2"
 										>
 											<div className="flex flex-wrap items-center justify-between gap-2">
 												<p className="font-medium text-foreground">What the grader read from your work</p>
 												{workRefs.length > 0 && (
-													<div className="flex flex-wrap items-center gap-2">
+													<div className="flex flex-wrap items-center gap-1.5">
 														{workRefs.map((refItem) => (
-															<a
-																key={refItem.href}
-																href={refItem.href}
-																target="_blank"
-																rel="noopener noreferrer"
-																className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
+															<button
+																key={refItem.key}
+																type="button"
+																onClick={() => openSubmittedPreview(task.id, refItem.key)}
+																className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
 															>
-																<span>{refItem.label}</span>
-																<ExternalLinkIcon className="size-3" />
-															</a>
+																<FileTextIcon className="size-3.5" />
+																<span>Preview {refItem.label}</span>
+															</button>
 														))}
 													</div>
 												)}
@@ -840,6 +909,185 @@ export function ExamResultsView({
 											</div>
 										</div>
 									)}
+
+									{/* Always-available Submitted Work disclosure (covers full-credit & partial tasks alike, with in-page PNG preview!) */}
+									{(() => {
+										const typedAnswer = simulation.answers[task.id]?.text?.trim() ?? "";
+										if (workRefs.length === 0 && !typedAnswer) return null;
+										const isOpen = Boolean(expandedSubmittedTasks[task.id]);
+										const activeKey = activePreviewByTask[task.id] ?? null;
+										const activeRef = workRefs.find((r) => r.key === activeKey) ?? null;
+										const totalItems = workRefs.length + (typedAnswer ? 1 : 0);
+										return (
+											<div className="rounded-lg border border-border/50 bg-background/40 text-xs">
+												<button
+													type="button"
+													aria-expanded={isOpen}
+													aria-controls={`submitted-work-${task.id}`}
+													onClick={() =>
+														setExpandedSubmittedTasks((prev) => ({
+															...prev,
+															[task.id]: !prev[task.id],
+														}))
+													}
+													className="flex min-h-11 lg:min-h-9 w-full items-center justify-between gap-2 px-3 py-2 text-left font-medium text-foreground hover:bg-accent/40 rounded-lg"
+												>
+													<span className="inline-flex items-center gap-1.5">
+														<FileTextIcon className="size-3.5 text-muted-foreground" />
+														<span>
+															Submitted work ({totalItems} {totalItems === 1 ? "item" : "items"})
+														</span>
+													</span>
+													<ChevronDownIcon
+														className={cn(
+															"size-3.5 shrink-0 text-muted-foreground transition-transform",
+															isOpen && "rotate-180",
+														)}
+													/>
+												</button>
+												{isOpen && (
+													<div
+														id={`submitted-work-${task.id}`}
+														className="border-t border-border/50 px-3 py-3 space-y-2.5"
+													>
+														{typedAnswer && (
+															<div className="rounded-lg border border-border/60 bg-card/70 p-3 space-y-1">
+																<p className="font-medium text-foreground">Typed answer (Included in grading)</p>
+																<MarkdownMathView
+																	content={typedAnswer}
+																	className="text-sm text-foreground/85 leading-relaxed"
+																/>
+															</div>
+														)}
+														{workRefs.length > 0 && (
+															<div className="space-y-1.5">
+																{workRefs.map((refItem) => {
+																	const previewOpen = activeKey === refItem.key;
+																	return (
+																		<div
+																			key={refItem.key}
+																			className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/80 px-3 py-2"
+																		>
+																			<div className="flex flex-wrap items-center gap-2 min-w-0">
+																				<span className="font-medium text-foreground">{refItem.label}</span>
+																				{refItem.statusNote && (
+																					<span
+																						className={cn(
+																							"rounded-full border px-2 py-0.5 text-[11px] font-medium",
+																							refItem.includedForGrading
+																								? "border-[#22c55e]/35 bg-[#22c55e]/10 text-[#22c55e]"
+																								: "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-[#f59e0b]",
+																						)}
+																					>
+																						{refItem.statusNote}
+																					</span>
+																				)}
+																			</div>
+																			<div className="flex flex-wrap items-center gap-2">
+																				{refItem.previewSrc && (
+																					<button
+																						type="button"
+																						aria-expanded={previewOpen}
+																						onClick={() => openSubmittedPreview(task.id, refItem.key)}
+																						className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																					>
+																						<span>{previewOpen ? "Hide preview" : `Preview ${refItem.label}`}</span>
+																					</button>
+																				)}
+																				<a
+																					href={refItem.href}
+																					target="_blank"
+																					rel="noopener noreferrer"
+																					className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
+																				>
+																					<span>
+																						{refItem.kind === "goodnotes_page" || refItem.kind === "goodnotes_pdf"
+																							? "Open full PDF"
+																							: "Open in new tab"}
+																					</span>
+																					<ExternalLinkIcon className="size-3" />
+																				</a>
+																			</div>
+																		</div>
+																	);
+																})}
+															</div>
+														)}
+														{activeRef && activeRef.previewSrc && (
+															<div className="space-y-2 rounded-lg border border-border/60 bg-card p-3">
+																<div className="flex flex-wrap items-center justify-between gap-2">
+																	<span className="font-medium text-foreground">
+																		Preview: {activeRef.label}
+																	</span>
+																	<div className="flex items-center gap-2">
+																		<a
+																			href={activeRef.href}
+																			target="_blank"
+																			rel="noopener noreferrer"
+																			className="inline-flex min-h-9 items-center gap-1 text-xs font-medium text-foreground underline underline-offset-2"
+																		>
+																			<span>
+																				{activeRef.kind === "goodnotes_page" ? "Open full PDF" : "Open original"}
+																			</span>
+																			<ExternalLinkIcon className="size-3" />
+																		</a>
+																		<Button
+																			type="button"
+																			size="xs"
+																			variant="outline"
+																			onClick={() =>
+																				setActivePreviewByTask((prev) => ({ ...prev, [task.id]: null }))
+																			}
+																		>
+																			Close
+																		</Button>
+																	</div>
+																</div>
+																{!previewImgFailed[activeRef.key] ? (
+																	// eslint-disable-next-line @next/next/no-img-element
+																	<img
+																		alt={`Submitted work ${activeRef.label}`}
+																		src={activeRef.previewSrc}
+																		onError={() =>
+																			setPreviewImgFailed((prev) => ({ ...prev, [activeRef.key]: true }))
+																		}
+																		className="max-h-96 w-full rounded-md border border-border bg-white object-contain"
+																	/>
+																) : (
+																	<div className="space-y-2">
+																		<div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+																			<span>Could not load inline image preview.</span>
+																			<Button
+																				type="button"
+																				size="xs"
+																				variant="outline"
+																				onClick={() =>
+																					setPreviewImgFailed((prev) => {
+																						const next = { ...prev };
+																						delete next[activeRef.key];
+																						return next;
+																					})
+																				}
+																			>
+																				Reload preview
+																			</Button>
+																		</div>
+																		{activeRef.kind === "goodnotes_page" && (
+																			<iframe
+																				title={`Submitted PDF ${activeRef.label}`}
+																				src={activeRef.href}
+																				className="h-64 w-full rounded-md border border-border bg-white"
+																			/>
+																		)}
+																	</div>
+																)}
+															</div>
+														)}
+													</div>
+												)}
+											</div>
+										);
+									})()}
 
 									{/* Unified Bottom Disclosure in the EXACT SAME Position on EVERY Task (Full-Credit & Partial alike!) */}
 									<details className="group rounded-lg border border-border/50 bg-background/40 p-3 text-xs text-muted-foreground">

@@ -142,11 +142,14 @@ export function StudySection({
 									</div>
 									<p className="text-xs text-muted-foreground leading-snug">{preset.summary}</p>
 								</div>
-								<div className="border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5">
-									<p>First check: {preset.values.consolidationMinGapHours}h</p>
+								<div className="border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-1">
+									<p>
+										First check: after {preset.values.consolidationMinGapHours}h · Usual review: every{" "}
+										{preset.values.consolidatedRefreshDays}d
+									</p>
 									<p className="text-muted-foreground">
-										Normal review: {preset.values.consolidatedRefreshDays}d · Pre-exam:{" "}
-										{preset.values.examSprintRefreshDays}d (within {resolved.examSprintDays}d)
+										Final {resolved.examSprintDays} days before an exam: review every{" "}
+										{preset.values.examSprintRefreshDays}d
 									</p>
 								</div>
 							</button>

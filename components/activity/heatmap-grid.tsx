@@ -7,7 +7,7 @@
  * clean Sans-Serif labels, accurate time-range caption, and proportional cell sizing.
  */
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityDayBucket } from "@/src/core";
 import { formatDateKey } from "@/components/ui/study-format";
 import { cn } from "@/lib/utils";
@@ -127,9 +127,23 @@ export function ActivityHeatmapGrid({
 		});
 	};
 
-	// Size cells comfortably so 12-week calendars fill nicely while 26w/52w calendars stay readable & tappable inside horizontal scroll.
+	// Size cells comfortably so 12-week calendars fill nicely while 26w/52w calendars default to
+	// large 44px weekly summary tiles on touch/narrow screens (with a 7-day touch picker per week).
 	const isLongRange = columns.length > 20;
 	const [densityMode, setDensityMode] = useState<"daily" | "weekly">("daily");
+	const userChoseDensityRef = useRef(false);
+	const [expandedWeekIdx, setExpandedWeekIdx] = useState<number | null>(null);
+
+	useEffect(() => {
+		if (!isLongRange || !onSelectDate || userChoseDensityRef.current) return;
+		if (typeof window === "undefined") return;
+		const coarseOrNarrow =
+			window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(max-width: 1023px)").matches;
+		if (coarseOrNarrow) {
+			setDensityMode("weekly");
+		}
+	}, [isLongRange, onSelectDate]);
+
 	const showWeeklyView = Boolean(onSelectDate && isLongRange && densityMode === "weekly");
 	const cellSize = compact ? "size-3.5 sm:size-4" : isLongRange ? "size-5" : "size-5 sm:size-6";
 	const cellWidthClass = compact ? "w-3.5 sm:w-4" : isLongRange ? "w-5" : "w-5 sm:w-6";
@@ -143,9 +157,17 @@ export function ActivityHeatmapGrid({
 			const activeDay = [...real].reverse().find((d) => d.focusedMinutes > 0) ?? real[0] ?? null;
 			const startLabel = real[0] ? formatDateKey(real[0].date).replace(/,\s*\d{4}$/, "") : `W${idx + 1}`;
 			const containsSelected = Boolean(selectedDate && real.some((d) => d.date === selectedDate));
-			return { idx, startLabel, totalMinutes, activeDay, containsSelected };
+			return { idx, startLabel, totalMinutes, activeDay, days: real, containsSelected };
 		});
 	}, [columns, selectedDate]);
+
+	const activeWeek = useMemo(() => {
+		if (!showWeeklyView) return null;
+		if (expandedWeekIdx !== null && weekSummaries[expandedWeekIdx]) {
+			return weekSummaries[expandedWeekIdx]!;
+		}
+		return weekSummaries.find((w) => w.containsSelected) ?? weekSummaries.at(-1) ?? null;
+	}, [showWeeklyView, expandedWeekIdx, weekSummaries]);
 
 	return (
 		<div className={cn("space-y-3 font-sans", className)} data-testid="activity-heatmap-grid">
@@ -153,7 +175,7 @@ export function ActivityHeatmapGrid({
 				<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
 					<span className="text-muted-foreground">
 						{showWeeklyView
-							? "Tap a week to inspect its study day"
+							? "Tap a week to inspect its days with touch-friendly targets"
 							: "Scroll horizontally or switch to Weekly view for larger touch targets"}
 					</span>
 					<div
@@ -164,7 +186,10 @@ export function ActivityHeatmapGrid({
 						<button
 							type="button"
 							aria-pressed={!showWeeklyView}
-							onClick={() => setDensityMode("daily")}
+							onClick={() => {
+								userChoseDensityRef.current = true;
+								setDensityMode("daily");
+							}}
 							className={cn(
 								"min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
 								!showWeeklyView ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
@@ -175,7 +200,10 @@ export function ActivityHeatmapGrid({
 						<button
 							type="button"
 							aria-pressed={showWeeklyView}
-							onClick={() => setDensityMode("weekly")}
+							onClick={() => {
+								userChoseDensityRef.current = true;
+								setDensityMode("weekly");
+							}}
 							className={cn(
 								"min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
 								showWeeklyView ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
@@ -188,41 +216,94 @@ export function ActivityHeatmapGrid({
 			)}
 
 			{showWeeklyView ? (
-				<div
-					role="list"
-					aria-label={`${rangeLabel ?? inferredRangeLabel} weekly study summary`}
-					className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
-				>
-					{weekSummaries.map((wk) => {
-						const lvl = intensityLevel(Math.round(wk.totalMinutes / 3));
-						return (
-							<button
-								key={wk.idx}
-								type="button"
-								disabled={!wk.activeDay}
-								onClick={() => wk.activeDay && onSelectDate?.(wk.activeDay)}
-								aria-pressed={wk.containsSelected}
-								className={cn(
-									"flex min-h-11 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
-									wk.containsSelected
-										? "border-foreground bg-accent text-foreground"
-										: "border-border/70 bg-card text-foreground hover:border-foreground/50",
-								)}
+				<div className="space-y-3">
+					<div
+						role="group"
+						aria-label={`${rangeLabel ?? inferredRangeLabel} weekly study summary`}
+						className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
+					>
+						{weekSummaries.map((wk) => {
+							const lvl = intensityLevel(Math.round(wk.totalMinutes / 3));
+							const isCurrentWeek = activeWeek?.idx === wk.idx;
+							return (
+								<button
+									key={wk.idx}
+									type="button"
+									disabled={!wk.activeDay}
+									onClick={() => {
+										setExpandedWeekIdx(wk.idx);
+										if (wk.activeDay) onSelectDate?.(wk.activeDay);
+									}}
+									aria-pressed={isCurrentWeek}
+									className={cn(
+										"flex min-h-11 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+										isCurrentWeek
+											? "border-foreground bg-accent text-foreground"
+											: "border-border/70 bg-card text-foreground hover:border-foreground/50",
+									)}
+								>
+									<span className="flex items-center gap-1.5 font-medium">
+										<span
+											aria-hidden="true"
+											className="size-2.5 rounded-[3px] shrink-0"
+											style={{ backgroundColor: cellBackground(lvl) }}
+										/>
+										<span>{wk.startLabel}</span>
+									</span>
+									<span className="font-mono text-[11px] text-muted-foreground">
+										{wk.totalMinutes > 0 ? `${wk.totalMinutes}m` : "0m"}
+									</span>
+								</button>
+							);
+						})}
+					</div>
+					{activeWeek && activeWeek.days.length > 0 && (
+						<div className="rounded-xl border border-border/60 bg-background/60 p-3 space-y-2">
+							<p className="text-xs font-medium text-foreground">
+								Days in week of {activeWeek.startLabel}
+							</p>
+							<div
+								role="group"
+								aria-label={`Days in week of ${activeWeek.startLabel}`}
+								className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5"
 							>
-								<span className="flex items-center gap-1.5 font-medium">
-									<span
-										aria-hidden="true"
-										className="size-2.5 rounded-[3px] shrink-0"
-										style={{ backgroundColor: cellBackground(lvl) }}
-									/>
-									<span>{wk.startLabel}</span>
-								</span>
-								<span className="font-mono text-[11px] text-muted-foreground">
-									{wk.totalMinutes > 0 ? `${wk.totalMinutes}m` : "0m"}
-								</span>
-							</button>
-						);
-					})}
+								{activeWeek.days.map((bucket) => {
+									const isSelected = selectedDate === bucket.date;
+									const lvl = intensityLevel(bucket.focusedMinutes);
+									const shortLabel = formatDateKey(bucket.date).replace(/,\s*\d{4}$/, "");
+									return (
+										<button
+											key={bucket.date}
+											type="button"
+											aria-pressed={isSelected}
+											onClick={() => {
+												setFocusedDate(bucket.date);
+												onSelectDate?.(bucket);
+											}}
+											className={cn(
+												"flex min-h-11 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+												isSelected
+													? "border-foreground bg-accent text-foreground"
+													: "border-border/70 bg-card text-foreground hover:border-foreground/50",
+											)}
+										>
+											<span className="flex items-center gap-1.5 font-medium">
+												<span
+													aria-hidden="true"
+													className="size-2.5 rounded-[3px] shrink-0"
+													style={{ backgroundColor: cellBackground(lvl) }}
+												/>
+												<span>{shortLabel}</span>
+											</span>
+											<span className="font-mono text-[11px] text-muted-foreground">
+												{bucket.focusedMinutes > 0 ? `${bucket.focusedMinutes}m` : "0m"}
+											</span>
+										</button>
+									);
+								})}
+							</div>
+						</div>
+					)}
 				</div>
 			) : (
 			<div className="overflow-x-auto pb-1">

@@ -8,6 +8,7 @@ import type {
 	ExamTask,
 	ExamTaskGradeResult,
 	MockExamSimulation,
+	PendingMemorySyncItem,
 } from "../contracts/exam-sim.ts";
 import type { EvidenceEntry, EvidenceOutcome, MissClass } from "../contracts/learner.ts";
 import { randomUuid } from "../uuid.ts";
@@ -34,6 +35,7 @@ export function recalculateExamGrading(
 		committedToMemoryAt?: string;
 		committedEvidenceIds?: string[];
 		memorySyncPending?: boolean;
+		pendingMemorySyncs?: PendingMemorySyncItem[];
 	},
 ): ExamGradingResult {
 	const byTask = new Map(taskResults.map((r) => [r.taskId, r]));
@@ -86,6 +88,7 @@ export function recalculateExamGrading(
 	const provisionalRatio = totalMaxPoints > 0 ? Math.round((totalAwardedPoints / totalMaxPoints) * 1000) / 1000 : 0;
 	const needsReviewCount = normalized.filter((r) => r.needsReview).length;
 
+	const hasPendingQueue = Boolean(meta.pendingMemorySyncs && meta.pendingMemorySyncs.length > 0);
 	return {
 		gradedAt: meta.gradedAt,
 		model: meta.model,
@@ -97,7 +100,8 @@ export function recalculateExamGrading(
 		overallFeedback: meta.overallFeedback,
 		...(meta.committedToMemoryAt ? { committedToMemoryAt: meta.committedToMemoryAt } : {}),
 		...(meta.committedEvidenceIds ? { committedEvidenceIds: meta.committedEvidenceIds } : {}),
-		...(meta.memorySyncPending ? { memorySyncPending: true } : {}),
+		...(meta.memorySyncPending || hasPendingQueue ? { memorySyncPending: true } : {}),
+		...(hasPendingQueue ? { pendingMemorySyncs: meta.pendingMemorySyncs } : {}),
 	};
 }
 
