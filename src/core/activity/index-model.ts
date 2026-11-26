@@ -411,11 +411,9 @@ export function projectActivityInsights(params: {
 		if (!matchesSubject) continue;
 		const dk = toDateKey(ev.at);
 		const isPracticeChatEvidence = ev.sourceKind === "practice" && Boolean(ev.chatId);
-		if (
-			isPracticeChatEvidence &&
-			ev.chatId &&
-			(ev.original.outcome === "solved" || ev.original.outcome === "solved_with_hints")
-		) {
+		// Only `outcome: "solved"` increments `contrib.practiceSolved` in sessionWatermarks (`solvedWithHints` does not!),
+		// so only originally `"solved"` practice evidence entries should be subtracted from `contrib.practiceSolved`.
+		if (isPracticeChatEvidence && ev.chatId && ev.original.outcome === "solved") {
 			const chatDayKey = `${ev.chatId}\u0000${dk}`;
 			capturedPracticeSolvedByChatDay.set(chatDayKey, (capturedPracticeSolvedByChatDay.get(chatDayKey) ?? 0) + 1);
 			capturedPracticeSolvedTotalByDay.set(dk, (capturedPracticeSolvedTotalByDay.get(dk) ?? 0) + 1);

@@ -662,6 +662,73 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 			assert.equal(partialExc.heatmapDays.find((d) => d.date === "2026-11-23")?.practiceSolved, 1);
 			assert.equal(partialExc.summary.practiceSolved, 1);
 		}
+
+		// Mixed chat: 1 uncaptured "solved" turn + 1 captured "solvedWithHints" turn on the same day!
+		// Watermark only counts "solved" (1), so "solved_with_hints" evidence MUST NOT be subtracted from it:
+		// non-excluded => 2, excluded => 1 (both subject-filtered and unfiltered!)
+		const mixedHintChatIndex = rebuildActivityIndex({
+			chats: [
+				{
+					id: "chat_math_hint_mix",
+					title: "Solved + Hints Mix",
+					createdAt: "2026-11-23T09:00:00Z",
+					updatedAt: "2026-11-23T09:20:00Z",
+					learningContext: { subject: "Mathematics" },
+					messages: [
+						{ id: "hm1", role: "user", content: "p1", timestamp: Date.parse("2026-11-23T09:00:00Z") } as any,
+						{
+							id: "hm1a",
+							role: "assistant",
+							content: [{ type: "toolCall", name: "conclude", arguments: { outcome: "solved" } }],
+							timestamp: Date.parse("2026-11-23T09:05:00Z"),
+						} as any,
+						{ id: "hm2", role: "user", content: "p2", timestamp: Date.parse("2026-11-23T09:10:00Z") } as any,
+						{
+							id: "hm2a",
+							role: "assistant",
+							content: [{ type: "toolCall", name: "conclude", arguments: { outcome: "solvedWithHints" } }],
+							timestamp: Date.parse("2026-11-23T09:15:00Z"),
+						} as any,
+					],
+				},
+			],
+			nowIso: "2026-11-24T12:00:00Z",
+		});
+		const hintIncEv = {
+			...excludedPracticeEvidence,
+			id: "ev_hint_inc",
+			chatId: "chat_math_hint_mix",
+			original: { ...excludedPracticeEvidence.original, outcome: "solved_with_hints" as const, rung: "R2" as const },
+			adjustments: [],
+		};
+		const hintExcEv = {
+			...hintIncEv,
+			id: "ev_hint_exc",
+			adjustments: excludedPracticeEvidence.adjustments,
+		};
+		for (const filter of ["Mathematics", null] as const) {
+			const mixInc = projectActivityInsights({
+				index: mixedHintChatIndex,
+				evidence: [hintIncEv],
+				competencies: [],
+				rangeDays: 14,
+				subjectFilter: filter,
+				now: new Date("2026-11-24T12:00:00Z"),
+			});
+			assert.equal(mixInc.heatmapDays.find((d) => d.date === "2026-11-23")?.practiceSolved, 2);
+			assert.equal(mixInc.summary.practiceSolved, 2);
+
+			const mixExc = projectActivityInsights({
+				index: mixedHintChatIndex,
+				evidence: [hintExcEv],
+				competencies: [],
+				rangeDays: 14,
+				subjectFilter: filter,
+				now: new Date("2026-11-24T12:00:00Z"),
+			});
+			assert.equal(mixExc.heatmapDays.find((d) => d.date === "2026-11-23")?.practiceSolved, 1);
+			assert.equal(mixExc.summary.practiceSolved, 1);
+		}
 	});
 
 	it("validates & sanitizes cyclic roadmaps, computes 6-dimension readiness, and runs Scope Architect mock", async () => {
