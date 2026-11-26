@@ -229,6 +229,16 @@ describe("Wave 12 UI & workflow regressions", () => {
 				cancelBtn!.dispatchEvent(new env.domWindow.Event("click", { bubbles: true }));
 			});
 			assert.equal(abortSignal?.aborted, true, "Clicking Cancel during save must abort the in-flight request");
+			// Verify primary Learning Profile link navigates in the same tab (no forced _blank tab on iPad!)
+			const profileLink = Array.from(env.document.querySelectorAll("a")).find((a) =>
+				a.textContent?.includes("Learning Profile"),
+			);
+			assert.ok(profileLink, "Primary Learning Profile link must render");
+			assert.notEqual(
+				profileLink!.getAttribute("target"),
+				"_blank",
+				"Primary Learning Profile link must open in the same tab with Back to session return support",
+			);
 			patchDeferred.resolve(Response.json({ panel: panelPayload }));
 		});
 	});

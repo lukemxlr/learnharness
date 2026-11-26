@@ -195,6 +195,7 @@ export async function createMockExamSimulation(
 		? buildTemplateMockExamPaper({
 				title: input.title,
 				subject,
+				taskCount: input.taskCount,
 				goal,
 				topics: input.topics,
 				permittedAids: input.permittedAids,
@@ -308,9 +309,38 @@ export function saveExamSimulationDraft(
 		}
 	}
 
+	const validTaskIds = new Set(sim.tasks.map((t) => t.id));
+	const sanitizedGoodNotesPages = patch.goodNotesPages?.map((p) => {
+		const validLinkedTaskIds = p.taskIds.filter((tid) => validTaskIds.has(tid));
+		const confirmedContent = typeof p.userConfirmedContent === "boolean" ? p.userConfirmedContent : undefined;
+		const confirmedBlank =
+			confirmedContent === true
+				? false
+				: typeof p.userConfirmedBlank === "boolean"
+					? p.userConfirmedBlank
+					: undefined;
+		const confirmedBlankTaskIds =
+			confirmedContent === true || confirmedBlank === true
+				? undefined
+				: Array.isArray(p.userConfirmedBlankTaskIds)
+					? [...new Set(p.userConfirmedBlankTaskIds.filter((tid) => validLinkedTaskIds.includes(tid)))]
+					: undefined;
+		return {
+			page: p.page,
+			taskIds: validLinkedTaskIds,
+			classification: p.classification,
+			...(p.matchSource ? { matchSource: p.matchSource } : {}),
+			...(confirmedContent !== undefined ? { userConfirmedContent: confirmedContent } : {}),
+			...(confirmedBlank !== undefined ? { userConfirmedBlank: confirmedBlank } : {}),
+			...(confirmedBlankTaskIds && confirmedBlankTaskIds.length > 0
+				? { userConfirmedBlankTaskIds: confirmedBlankTaskIds }
+				: {}),
+		};
+	});
+
 	const nextGoodNotes =
-		patch.goodNotesPages && sim.goodNotesUpload
-			? { ...sim.goodNotesUpload, pages: patch.goodNotesPages }
+		sanitizedGoodNotesPages && sim.goodNotesUpload
+			? { ...sim.goodNotesUpload, pages: sanitizedGoodNotesPages }
 			: sim.goodNotesUpload;
 
 	const updated: MockExamSimulation = {
@@ -1648,6 +1678,11 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 		const activeCompIds = new Set(competencies.filter((c) => !c.archived && !c.mergedIntoId).map((c) => c.id));
 		const titleMap = new Map<string, string>(competencies.map((c) => [c.id, c.title]));
 		const entries = buildEvidenceEntriesFromExamSim(sim, titleMap, nowIso);
+		if (entries.length === 0 && !sim.grading.committedToMemoryAt) {
+			throw new ExamSimValidationError(
+				"No verified tasks are ready to save yet. Clarify or adjust at least one flagged task before saving to your Learning Profile.",
+			);
+		}
 
 		const committedIds: string[] = [];
 		const newlyCreatedWatchpoints: Watchpoint[] = [];

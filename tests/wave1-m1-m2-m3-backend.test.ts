@@ -450,6 +450,12 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 					learningContext: { subject: "Biology" },
 					messages: [
 						{ id: "m1", role: "user", content: "q1", timestamp: Date.parse("2026-11-23T10:00:00Z") } as any,
+						{
+							id: "m1a",
+							role: "assistant",
+							content: [{ type: "toolCall", name: "conclude", arguments: { outcome: "solved" } }],
+							timestamp: Date.parse("2026-11-23T10:05:00Z"),
+						} as any,
 						{ id: "m2", role: "user", content: "q2", timestamp: Date.parse("2026-11-23T10:20:00Z") } as any,
 					],
 				},
@@ -497,6 +503,12 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 		assert.deepEqual(bioDay.sessionIds, ["chat_bio_only"], "Biology filter must exclude Mathematics chat IDs");
 		assert.deepEqual(bioDay.examSimIds ?? [], [], "Biology filter must exclude Mathematics examSimIds");
 		assert.equal(bioDay.examSimMinutes, 0, "Biology filter must exclude Mathematics examSimMinutes");
+		assert.equal(bioDay.practiceSolved, 1, "Biology day practiceSolved must count solved practice attempts without evidence rows");
+		assert.equal(
+			bioInsights.summary.practiceSolved,
+			bioDay.practiceSolved,
+			"Range summary practiceSolved must match summed day practiceSolved under subject filter",
+		);
 	});
 
 	it("validates & sanitizes cyclic roadmaps, computes 6-dimension readiness, and runs Scope Architect mock", async () => {

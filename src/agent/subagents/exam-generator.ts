@@ -200,26 +200,97 @@ export async function generateMockExamPaper(input: GenerateExamInput): Promise<G
 export function buildTemplateMockExamPaper(input: {
 	title?: string;
 	subject: string;
+	taskCount?: number;
 	goal?: LearningGoal | null;
 	topics?: string[];
 	permittedAids?: string[];
 }): GeneratedExamPaper {
-	const sourceTopics =
-		input.goal && input.goal.nodes.length > 0
-			? input.goal.nodes.slice(0, 6).map((n) => ({
-					title: n.title,
-					description: n.description,
-					nodeId: n.id,
-					competencyIds: n.competencyIds,
-				}))
-			: (input.topics && input.topics.length > 0 ? input.topics : [`Core ${input.subject} Problem`, `${input.subject} Application`]).map(
-					(t) => ({
-						title: t,
-						description: `Solve and explain a representative exam problem on ${t}.`,
-						nodeId: undefined,
-						competencyIds: [] as string[],
-					}),
-				);
+	const requestedCount =
+		typeof input.taskCount === "number" && Number.isFinite(input.taskCount)
+			? Math.max(1, Math.min(12, Math.round(input.taskCount)))
+			: undefined;
+
+	const defaultAngleTemplates = [
+		{
+			title: `Core ${input.subject} Fundamentals`,
+			description: `Define the essential concepts and solve a foundational exam problem in ${input.subject}.`,
+		},
+		{
+			title: `${input.subject} Worked Application`,
+			description: `Apply standard methods from ${input.subject} to solve a realistic multi-step exam question.`,
+		},
+		{
+			title: `${input.subject} Conceptual Explanation`,
+			description: `Explain why a key rule or theorem in ${input.subject} holds, and illustrate it with a concise example.`,
+		},
+		{
+			title: `${input.subject} Multi-Step Problem Solving`,
+			description: `Combine two techniques from ${input.subject} to work through a complete exam problem from setup to verification.`,
+		},
+		{
+			title: `${input.subject} Edge Cases & Verification`,
+			description: `Identify boundary conditions or common pitfalls in ${input.subject} and verify your result.`,
+		},
+		{
+			title: `${input.subject} Synthesis & Justification`,
+			description: `Compare two valid approaches in ${input.subject}, choose the cleaner one, and justify every step.`,
+		},
+	];
+
+	const extensionAngles = [
+		{ suffix: "Applied Problem", promptPrefix: "Apply key methods from" },
+		{ suffix: "Conceptual Justification", promptPrefix: "Explain and justify the core reasoning behind" },
+		{ suffix: "Edge Cases & Verification", promptPrefix: "Analyze edge cases and verify a complete solution for" },
+		{ suffix: "Multi-Step Synthesis", promptPrefix: "Combine multiple steps to solve a deeper exam question on" },
+	];
+
+	let baseTopics: Array<{
+		title: string;
+		description: string;
+		nodeId: string | undefined;
+		competencyIds: string[];
+	}>;
+
+	if (input.goal && input.goal.nodes.length > 0) {
+		baseTopics = input.goal.nodes.map((n) => ({
+			title: n.title,
+			description: n.description || `Solve and explain a representative exam problem on ${n.title}.`,
+			nodeId: n.id,
+			competencyIds: n.competencyIds,
+		}));
+	} else if (input.topics && input.topics.length > 0) {
+		baseTopics = input.topics.map((t) => ({
+			title: t,
+			description: `Solve and explain a representative exam problem on ${t}.`,
+			nodeId: undefined,
+			competencyIds: [] as string[],
+		}));
+	} else {
+		const fallbackCount = requestedCount ?? 2;
+		baseTopics = defaultAngleTemplates.slice(0, fallbackCount).map((tpl) => ({
+			title: tpl.title,
+			description: tpl.description,
+			nodeId: undefined,
+			competencyIds: [] as string[],
+		}));
+	}
+
+	const targetCount = requestedCount ?? (input.goal && input.goal.nodes.length > 0 ? Math.min(6, baseTopics.length) : baseTopics.length);
+	const sourceTopics: typeof baseTopics = [];
+	for (let i = 0; i < targetCount; i++) {
+		if (i < baseTopics.length) {
+			sourceTopics.push(baseTopics[i]!);
+		} else {
+			const base = baseTopics[i % baseTopics.length]!;
+			const angle = extensionAngles[Math.floor((i - baseTopics.length) / Math.max(1, baseTopics.length)) % extensionAngles.length]!;
+			sourceTopics.push({
+				title: `${base.title} — ${angle.suffix}`,
+				description: `${angle.promptPrefix} ${base.title}.`,
+				nodeId: base.nodeId,
+				competencyIds: base.competencyIds,
+			});
+		}
+	}
 
 	const tasks: ExamTask[] = sourceTopics.map((item, idx) => {
 		const taskNum = idx + 1;

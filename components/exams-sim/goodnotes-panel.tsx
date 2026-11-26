@@ -328,7 +328,11 @@ export function GoodNotesPanel({
 			(basePages) =>
 				basePages.map((p) =>
 					p.page === pageNo
-						? { ...p, userConfirmedContent: confirmed, ...(confirmed ? { userConfirmedBlank: false } : {}) }
+						? {
+								...p,
+								userConfirmedContent: confirmed,
+								...(confirmed ? { userConfirmedBlank: false, userConfirmedBlankTaskIds: undefined } : {}),
+							}
 						: p,
 				),
 			`Could not update grading inclusion for Page ${pageNo}.`,
@@ -342,7 +346,12 @@ export function GoodNotesPanel({
 			(basePages) =>
 				basePages.map((p) =>
 					p.page === pageNo
-						? { ...p, userConfirmedBlank: confirmedBlank, ...(confirmedBlank ? { userConfirmedContent: false } : {}) }
+						? {
+								...p,
+								userConfirmedBlank: confirmedBlank,
+								userConfirmedBlankTaskIds: undefined,
+								...(confirmedBlank ? { userConfirmedContent: false } : {}),
+							}
 						: p,
 				),
 			`Could not mark Page ${pageNo} as intentionally blank.`,
@@ -1017,9 +1026,28 @@ export function GoodNotesPanel({
 							)}
 						</div>
 
-						{/* Compact Per-Page List (warning pages highlighted prominently; normal pages stay sleek 1-row) */}
+						{/* Compact Per-Page List (warning pages prioritized right under the summary so Split View surfaces decisions before healthy pages!) */}
+						{(() => {
+							const hasMixedWarningPages =
+								warningPages.length > 0 && warningPages.length < upload.pages.length;
+							const warningPageNums = new Set(warningPages.map((wp) => wp.page));
+							const orderedPages = hasMixedWarningPages
+								? [
+										...upload.pages.filter((p) => warningPageNums.has(p.page)),
+										...upload.pages.filter((p) => !warningPageNums.has(p.page)),
+									]
+								: upload.pages;
+							const firstReadyPage = hasMixedWarningPages
+								? orderedPages.find((p) => !warningPageNums.has(p.page))?.page
+								: undefined;
+							return (
 						<div className="space-y-1.5">
-							{upload.pages.map((page) => {
+							{hasMixedWarningPages && (
+								<p className="pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-[#f59e0b]">
+									Needs attention ({warningPages.length})
+								</p>
+							)}
+							{orderedPages.map((page) => {
 								const meta = PAGE_CLASS_META[page.classification];
 								const isConfirmedOverride = Boolean(page.userConfirmedContent);
 								const isConfirmedBlank = isGoodNotesPageConfirmedBlankAll(page);
@@ -1027,16 +1055,21 @@ export function GoodNotesPanel({
 								const isEditing = Boolean(editingPages[page.page]);
 								const isPreviewing = Boolean(previewPages[page.page]);
 								return (
-									<div
-										id={`goodnotes-page-${page.page}`}
-										key={page.page}
-										className={cn(
-											"rounded-lg border px-3 py-2 transition-colors",
-											showWarning
-												? "border-[#f59e0b]/50 bg-[#f59e0b]/10"
-												: "border-border/60 bg-card/85",
+									<div key={page.page} className="space-y-1.5">
+										{firstReadyPage === page.page && (
+											<p className="pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+												Ready pages ({upload.pages.length - warningPages.length})
+											</p>
 										)}
-									>
+										<div
+											id={`goodnotes-page-${page.page}`}
+											className={cn(
+												"rounded-lg border px-3 py-2 transition-colors",
+												showWarning
+													? "border-[#f59e0b]/50 bg-[#f59e0b]/10"
+													: "border-border/60 bg-card/85",
+											)}
+										>
 										<div className="flex flex-wrap items-center justify-between gap-2">
 											<div className="flex flex-wrap items-center gap-2 min-w-0">
 												<span
@@ -1293,9 +1326,12 @@ export function GoodNotesPanel({
 											</div>
 										)}
 									</div>
+									</div>
 								);
 							})}
 						</div>
+							);
+						})()}
 					</div>
 				)}
 			</section>

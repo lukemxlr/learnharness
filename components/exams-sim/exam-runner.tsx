@@ -43,6 +43,8 @@ import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import {
+	isGoodNotesPageConfirmedBlankAll,
+	isGoodNotesPageConfirmedBlankForTask,
 	selectGoodNotesPagesForGrading,
 	type DefaultExamTimerVisibility,
 	type DefaultPaperStyle,
@@ -154,10 +156,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const sketchDraftsByTaskRef = useRef<Map<string, SketchStroke[]>>(new Map());
 	const sketchRevisionByTaskRef = useRef<Map<string, number>>(new Map());
 	const [unsavedSketchTaskIds, setUnsavedSketchTaskIds] = useState<string[]>([]);
+	const [reviewingFromChecklist, setReviewingFromChecklist] = useState(false);
 	const submitChecklistHeadingRef = useRef<HTMLParagraphElement>(null);
+	const activeTaskHeadingRef = useRef<HTMLHeadingElement>(null);
 
 	useEffect(() => {
 		if (!confirmSubmit) return;
+		setReviewingFromChecklist(false);
 		requestAnimationFrame(() => {
 			submitChecklistHeadingRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 			submitChecklistHeadingRef.current?.focus({ preventScroll: true });
@@ -838,7 +843,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		const linkedPages = sim.goodNotesUpload?.pages.filter((p) => p.taskIds.includes(taskId)) ?? [];
 		const hasGoodNotesContent = linkedPages.some((p) => goodNotesSelection.includedPageNumbers.has(p.page));
 		const hasGoodNotesIssue = linkedPages.some(
-			(p) => !goodNotesSelection.includedPageNumbers.has(p.page) && p.userConfirmedBlank !== true,
+			(p) => !goodNotesSelection.includedPageNumbers.has(p.page) && !isGoodNotesPageConfirmedBlankForTask(p, taskId),
 		);
 		return {
 			answered: hasDigital || hasGoodNotesContent,
@@ -861,7 +866,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const unansweredTasks = sim.tasks.filter((t) => !getTaskWorkState(t.id).answered);
 	const flaggedTasks = sim.tasks.filter((t) => Boolean(sim.answers[t.id]?.flagged));
 	const excludedGoodNotesPages = (sim.goodNotesUpload?.pages ?? [])
-		.filter((p) => p.taskIds.length > 0 && !goodNotesSelection.includedPageNumbers.has(p.page) && p.userConfirmedBlank !== true)
+		.filter((p) => p.taskIds.length > 0 && !goodNotesSelection.includedPageNumbers.has(p.page) && !isGoodNotesPageConfirmedBlankAll(p))
 		.map((p) => {
 			const taskNums = p.taskIds
 				.map((tid) => sim.tasks.find((t) => t.id === tid)?.number)
@@ -897,7 +902,10 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				>
 					<ArrowLeftIcon className="size-4" />
 				</button>
-				<h1 title={sim.title} className="font-title text-lg sm:text-xl lg:text-2xl tracking-tight truncate">{sim.title}</h1>
+				<h1 title={sim.title} className="font-title text-lg sm:text-xl lg:text-2xl tracking-tight truncate">
+					<span className="max-sm:hidden">{sim.title}</span>
+					<span className="sm:hidden">Practice Exam</span>
+				</h1>
 				<div className="flex-1" aria-hidden="true" />
 				{!isGraded && (
 					<div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -999,26 +1007,29 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				)}
 			</TopBar>
 
-			{/* Compact narrow-screen exam status bar so 540px Split View keeps full title + No Hints + Saved visible */}
+			{/* Compact narrow-screen exam title & status bar so 540px Split View shows the FULL exam title without truncation! */}
 			{!isGraded && (
-				<div className="flex sm:hidden items-center justify-between gap-2 border-b border-border/60 bg-card/50 px-3.5 py-1.5 text-xs text-muted-foreground">
-					<span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
-						<LockIcon className="size-3 shrink-0" />
-						<span>No Hints</span>
-					</span>
-					<span className="inline-flex items-center gap-1.5">
-						<span
-							className={cn(
-								"size-2 rounded-full",
-								saveState === "saved"
-									? "bg-[#22c55e]"
-									: saveState === "saving"
-										? "bg-[#38bdf8] animate-pulse"
-										: "bg-[#f59e0b]",
-							)}
-						/>
-						<span>{saveState === "saving" ? "Saving…" : saveState === "unsaved" ? "Unsaved" : "Saved"}</span>
-					</span>
+				<div className="sm:hidden border-b border-border/60 bg-card/50 px-3.5 py-2 space-y-1 text-xs">
+					<p className="font-title text-sm font-semibold leading-snug text-foreground">{sim.title}</p>
+					<div className="flex items-center justify-between gap-2 text-muted-foreground">
+						<span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
+							<LockIcon className="size-3 shrink-0" />
+							<span>AI Hints Locked</span>
+						</span>
+						<span className="inline-flex items-center gap-1.5">
+							<span
+								className={cn(
+									"size-2 rounded-full",
+									saveState === "saved"
+										? "bg-[#22c55e]"
+										: saveState === "saving"
+											? "bg-[#38bdf8] animate-pulse"
+											: "bg-[#f59e0b]",
+								)}
+							/>
+							<span>{saveState === "saving" ? "Saving…" : saveState === "unsaved" ? "Unsaved" : "Saved"}</span>
+						</span>
+					</div>
 				</div>
 			)}
 
@@ -1227,11 +1238,15 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 												onClick={() => {
 													setMode("goodnotes");
 													setConfirmSubmit(false);
+													setReviewingFromChecklist(true);
 													requestAnimationFrame(() => {
-														document.getElementById(`goodnotes-page-${ep.page}`)?.scrollIntoView({
-															behavior: "smooth",
-															block: "center",
-														});
+														const card = document.getElementById(`goodnotes-page-${ep.page}`);
+														card?.scrollIntoView({ behavior: "smooth", block: "center" });
+														const heading = card?.querySelector<HTMLElement>("[data-page-heading]") ?? card;
+														if (heading) {
+															if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+															heading.focus({ preventScroll: true });
+														}
 													});
 												}}
 												className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
@@ -1272,6 +1287,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														setActiveTaskIndex(idx);
 														setInputTab("draw");
 														setConfirmSubmit(false);
+														setReviewingFromChecklist(true);
+														requestAnimationFrame(() => {
+															const drawTab = document.getElementById("exam-input-tab-draw");
+															drawTab?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+															drawTab?.focus({ preventScroll: true });
+														});
 													}}
 													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
 												>
@@ -1299,6 +1320,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													setMode("digital");
 													setActiveTaskIndex(idx);
 													setConfirmSubmit(false);
+													setReviewingFromChecklist(true);
+													requestAnimationFrame(() => {
+														activeTaskHeadingRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+														activeTaskHeadingRef.current?.focus({ preventScroll: true });
+													});
 												}}
 												className={cn(
 													"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 font-medium transition-colors hover:bg-accent",
@@ -1318,6 +1344,45 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 							)}
 						</div>
 					)}
+
+					{/* Lightweight persistent return bar when reviewing an item jumped from the Submit Checklist */}
+					{reviewingFromChecklist && !confirmSubmit && !isGraded && (() => {
+						const remainingChecklistCount =
+							unansweredTasks.length + flaggedTasks.length + excludedGoodNotesPages.length + unsavedSketchTaskIds.length;
+						return (
+							<div
+								role="status"
+								data-testid="checklist-return-bar"
+								className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-foreground/25 bg-card px-3.5 py-2 text-xs"
+							>
+								<span className="text-foreground">
+									Reviewing from Submit Checklist
+									{remainingChecklistCount > 0
+										? ` · ${remainingChecklistCount} item${remainingChecklistCount === 1 ? "" : "s"} left to check`
+										: " · Ready to submit"}
+								</span>
+								<div className="flex items-center gap-1.5">
+									<Button
+										type="button"
+										size="xs"
+										onClick={() => setConfirmSubmit(true)}
+										className="min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1"
+									>
+										<ArrowLeftIcon className="size-3" />
+										<span>Back to Submit Checklist</span>
+									</Button>
+									<button
+										type="button"
+										aria-label="Dismiss checklist return bar"
+										onClick={() => setReviewingFromChecklist(false)}
+										className="flex size-8 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+									>
+										<XIcon className="size-3.5" />
+									</button>
+								</div>
+							</div>
+						);
+					})()}
 
 						<>
 							{/* Mode Switcher: On-Screen vs GoodNotes PDF */}
@@ -1417,8 +1482,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 											</span>
 										</div>
 
-										{/* Compact Numbered Pills on <lg (iPad Portrait & Split View 540px — distinct icons + visible short status text, never color-only!) */}
-										<div className="flex flex-wrap gap-2 lg:hidden">
+										{/* Compact Titled Task Chips on <lg (iPad Portrait & Split View 540px — shows task number, topic title, icon & status!) */}
+										<div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 lg:hidden">
 											{sim.tasks.map((task, idx) => {
 												const state = getTaskWorkState(task.id);
 												const selected = idx === activeTaskIndex;
@@ -1443,36 +1508,43 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														onClick={() => setActiveTaskIndex(idx)}
 														aria-current={selected ? "step" : undefined}
 														aria-label={fullAriaLabel}
-														title={stateLabels.join(" · ")}
+														title={`${task.number}. ${task.title} — ${stateLabels.join(" · ")}`}
 														className={cn(
-															"inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors",
+															"flex min-h-11 min-w-0 sm:max-w-[14rem] flex-col items-start justify-center gap-0.5 rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-colors",
 															selected
 																? "border-foreground bg-accent text-foreground"
 																: "border-border/70 bg-card text-muted-foreground hover:text-foreground",
 														)}
 													>
-														<span>Task {task.number}</span>
-														{state.hasGoodNotesIssue ? (
-															<AlertTriangleIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />
-														) : state.answered ? (
-															<CheckIcon aria-hidden="true" className="size-3 text-[#22c55e]" />
-														) : null}
-														{shortVisibleStatus && (
-															<span
-																aria-hidden="true"
-																className={cn(
-																	"text-[10px] font-medium",
-																	state.hasGoodNotesIssue
-																		? "text-[#f59e0b]"
-																		: state.answered
-																			? "text-[#22c55e]"
-																			: "text-muted-foreground",
+														<span className="flex w-full items-center justify-between gap-1.5">
+															<span className="shrink-0 font-semibold text-foreground">Task {task.number}</span>
+															<span className="inline-flex shrink-0 items-center gap-1">
+																{state.hasGoodNotesIssue ? (
+																	<AlertTriangleIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />
+																) : state.answered ? (
+																	<CheckIcon aria-hidden="true" className="size-3 text-[#22c55e]" />
+																) : null}
+																{shortVisibleStatus && (
+																	<span
+																		aria-hidden="true"
+																		className={cn(
+																			"text-[10px] font-medium",
+																			state.hasGoodNotesIssue
+																				? "text-[#f59e0b]"
+																				: state.answered
+																					? "text-[#22c55e]"
+																					: "text-muted-foreground",
+																		)}
+																	>
+																		{shortVisibleStatus}
+																	</span>
 																)}
-															>
-																{shortVisibleStatus}
+																{state.flagged && <FlagIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />}
 															</span>
-														)}
-														{state.flagged && <FlagIcon aria-hidden="true" className="size-3 text-[#f59e0b]" />}
+														</span>
+														<span className="w-full truncate text-[11px] font-normal text-muted-foreground">
+															{task.title}
+														</span>
 													</button>
 												);
 											})}
@@ -1534,7 +1606,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													<p className="text-xs text-muted-foreground">
 														Task {activeTask.number} of {sim.tasks.length} · ~{activeTask.estimatedMinutes} min
 													</p>
-													<h2 className="text-lg font-semibold text-foreground leading-snug">
+													<h2
+														ref={activeTaskHeadingRef}
+														tabIndex={-1}
+														className="text-lg font-semibold text-foreground leading-snug focus:outline-none"
+													>
 														{activeTask.title}
 													</h2>
 													{(() => {

@@ -64,43 +64,43 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 		<div
 			title={data.title}
 			className={cn(
-				"w-[296px] rounded-xl border bg-card px-4 py-3 text-left font-sans shadow-sm transition-all",
+				"w-[296px] rounded-xl border bg-card px-3.5 py-2.5 text-left font-sans shadow-sm transition-all",
 				data.optional ? "border-dashed border-border/80" : "border-border/80",
 				data.recommended && !data.selected && "border-2 border-foreground/85 bg-accent/25 shadow-md",
 				data.selected && "ring-2 ring-foreground border-foreground",
 			)}
 		>
 			<Handle type="target" position={targetPos} className="!size-2.5 !bg-muted-foreground !border-0" />
-			<div className="flex items-start justify-between gap-2.5">
+			<div className="flex items-start justify-between gap-2">
 				<div className="min-w-0 flex-1 space-y-1">
 					{data.recommended && (
-						<span className="inline-block rounded-full bg-foreground px-2.5 py-0.5 text-xs font-semibold text-background">
+						<span className="inline-block rounded-full bg-foreground px-2.5 py-0.5 text-[14px] font-semibold leading-tight text-background">
 							Up next
 						</span>
 					)}
-					<p className="line-clamp-2 text-[18px] font-semibold leading-snug text-foreground">
+					<p className="line-clamp-2 text-[19px] font-semibold leading-snug text-foreground">
 						{data.title}
 					</p>
 				</div>
 				<span
 					title={MASTERY_STATUS_LABELS[data.status]}
-					className="mt-1 size-3 shrink-0 rounded-full"
+					className="mt-1 size-3.5 shrink-0 rounded-full"
 					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[15px]">
-				<span className="font-medium text-foreground/80">
+			<div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[16px]">
+				<span className="font-medium text-foreground/85">
 					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
 				</span>
 				{dueBadge ? (
 					<span
-						className="rounded-full border px-2 py-0.5 text-xs font-medium text-foreground"
+						className="rounded-full border px-2.5 py-0.5 text-[14px] font-semibold leading-tight text-foreground"
 						style={{ backgroundColor: visual.softBg, borderColor: visual.softBorder }}
 					>
 						{dueBadge}
 					</span>
 				) : data.optional ? (
-					<span className="text-xs text-muted-foreground">Optional</span>
+					<span className="text-[14px] text-muted-foreground">Optional</span>
 				) : null}
 			</div>
 			<Handle type="source" position={sourcePos} className="!size-2.5 !bg-muted-foreground !border-0" />
@@ -476,25 +476,30 @@ export function RoadmapGraph({
 					)}
 				</div>
 				<div className="flex flex-wrap items-center gap-1.5">
-					{recommendedNodeId && (
+					<div role="group" aria-label="Map zoom and focus" className="inline-flex items-center gap-1">
+						{recommendedNodeId && (
+							<button
+								type="button"
+								title="Zoom and center on your next recommended topic"
+								onClick={() => {
+									userPannedRef.current = false;
+									focusReadableView(rfInstanceRef.current, 220, recommendedNodeId);
+								}}
+								className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							>
+								Focus Up Next
+							</button>
+						)}
 						<button
 							type="button"
-							onClick={() => {
-								userPannedRef.current = false;
-								focusReadableView(rfInstanceRef.current, 220, recommendedNodeId);
-							}}
-							className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							title="Zoom out to show all topics in the roadmap"
+							onClick={() => fitAllView(220)}
+							className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 						>
-							Center Up Next
+							Fit Map
 						</button>
-					)}
-					<button
-						type="button"
-						onClick={() => fitAllView(220)}
-						className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					>
-						Fit All
-					</button>
+					</div>
+					<span aria-hidden="true" className="hidden sm:block h-4 w-px bg-border/70 mx-0.5" />
 					<div
 						role="group"
 						aria-label="Visual map layout direction"
@@ -524,13 +529,17 @@ export function RoadmapGraph({
 						</button>
 					</div>
 					{onToggleExpand && (
-						<button
-							type="button"
-							onClick={onToggleExpand}
-							className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-						>
-							{expanded ? "Exit Full Width" : "Full Width"}
-						</button>
+						<>
+							<span aria-hidden="true" className="hidden sm:block h-4 w-px bg-border/70 mx-0.5" />
+							<button
+								type="button"
+								title={expanded ? "Return roadmap canvas to default width" : "Expand roadmap canvas to full page width"}
+								onClick={onToggleExpand}
+								className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							>
+								{expanded ? "Default Size" : "Expand Canvas"}
+							</button>
+						</>
 					)}
 				</div>
 			</div>

@@ -198,10 +198,17 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									variant="outline"
 									disabled={refreshing}
 									onClick={() => void refresh()}
+									className="[@media(pointer:coarse)]:min-h-11"
 								>
 									{refreshing ? "Refreshing…" : "Retry"}
 								</Button>
-								<Button type="button" size="xs" variant="ghost" onClick={() => setRefreshError(null)}>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => setRefreshError(null)}
+									className="[@media(pointer:coarse)]:min-h-11"
+								>
 									Dismiss
 								</Button>
 							</div>
@@ -222,6 +229,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										variant="outline"
 										disabled={launchingId !== null}
 										onClick={() => void startAction(failedAction)}
+										className="[@media(pointer:coarse)]:min-h-11"
 									>
 										Retry
 									</Button>
@@ -234,6 +242,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										setError(null);
 										setFailedAction(null);
 									}}
+									className="[@media(pointer:coarse)]:min-h-11"
 								>
 									Dismiss
 								</Button>
@@ -360,7 +369,14 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										<span>{skipError}</span>
 										<div className="flex items-center gap-2">
 											{skipRetry && (
-												<Button type="button" size="xs" variant="outline" disabled={skipping} onClick={skipRetry}>
+												<Button
+													type="button"
+													size="xs"
+													variant="outline"
+													disabled={skipping}
+													onClick={skipRetry}
+													className="[@media(pointer:coarse)]:min-h-11"
+												>
 													{skipping ? "Retrying…" : "Retry"}
 												</Button>
 											)}
@@ -370,7 +386,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													setSkipError(null);
 													setSkipRetry(null);
 												}}
-												className="text-muted-foreground hover:text-foreground"
+												className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 text-muted-foreground hover:text-foreground"
 											>
 												Dismiss
 											</button>

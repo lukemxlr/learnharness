@@ -134,7 +134,11 @@ export function ExamResultsView({
 	const distinctTopicCount = Math.max(1, distinctTopicKeys.size);
 
 	const firstFlagged = taskSummaries.find((x) => x.needsReviewEffective);
-	const missedTasks = taskSummaries.filter((x) => x.pts < x.task.maxPoints);
+	// Only recommend verified tasks scoring below the 85% solved threshold — never include "Almost perfect" (e.g. 9/10)
+	// or still-flagged tasks whose scan/score has not yet been confirmed!
+	const missedTasks = taskSummaries.filter(
+		(x) => !x.needsReviewEffective && x.task.maxPoints > 0 && x.pts / x.task.maxPoints < 0.85,
+	);
 
 	type SubmittedWorkRef = {
 		key: string;
@@ -1037,12 +1041,12 @@ export function ExamResultsView({
 												}}
 												className={cn(
 													"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-xs",
-													result.needsReview && "border-foreground/50 bg-accent/60 text-foreground",
+													needsReviewEffective && "border-foreground/50 bg-accent/60 text-foreground",
 												)}
 											>
 												<SparklesIcon className="size-3.5" />
 												<span>
-													{result.needsReview
+													{needsReviewEffective
 														? "Replace unreadable work / Clarify & Re-check"
 														: "Clarify & Ask AI to Re-check"}
 												</span>
@@ -1560,7 +1564,7 @@ export function ExamResultsView({
 			{/* Non-Overlapping Docked Footer: Review Flagged Task first, then Save to Learning Profile */}
 			<footer className="shrink-0 border-t border-border bg-card px-5 py-3.5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-2.5">
-					{confirmCommitWithFlagged && !committed && flaggedTasksCount > 0 && (
+					{confirmCommitWithFlagged && !committed && flaggedTasksCount > 0 && resolvedTasksCount > 0 && (
 						<div
 							role="alert"
 							className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
@@ -1578,7 +1582,9 @@ export function ExamResultsView({
 									onClick={() => void commitToMemory()}
 									className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 								>
-									{busy === "commit" ? "Saving…" : `Save ${resolvedTasksCount} Ready Task${resolvedTasksCount === 1 ? "" : "s"}`}
+									{busy === "commit"
+										? "Saving…"
+										: `Confirm & Save ${resolvedTasksCount} Ready Task${resolvedTasksCount === 1 ? "" : "s"}`}
 								</Button>
 								<Button
 									type="button"
@@ -1618,7 +1624,9 @@ export function ExamResultsView({
 											: committed
 												? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
 												: firstFlagged
-													? `Saves ${resolvedTasksCount} ready task${resolvedTasksCount === 1 ? "" : "s"} now (${flaggedTasksLabel} ${flaggedTasksCount === 1 ? "stays" : "stay"} out of mastery until clarified or adjusted).`
+													? resolvedTasksCount > 0
+														? `Saves ${resolvedTasksCount} ready task${resolvedTasksCount === 1 ? "" : "s"} now (${flaggedTasksLabel} ${flaggedTasksCount === 1 ? "stays" : "stay"} out of mastery until clarified or adjusted).`
+														: "Clarify or adjust at least one flagged task above before saving to your Learning Profile."
 													: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 							</p>
 						</div>
@@ -1687,16 +1695,18 @@ export function ExamResultsView({
 								</Button>
 							) : firstFlagged ? (
 								<>
-									<Button
-										type="button"
-										size="sm"
-										variant="outline"
-										disabled={busy !== null}
-										onClick={() => setConfirmCommitWithFlagged(true)}
-										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
-									>
-										<span>Save {resolvedTasksCount} Ready Task{resolvedTasksCount === 1 ? "" : "s"}</span>
-									</Button>
+									{resolvedTasksCount > 0 && !confirmCommitWithFlagged && (
+										<Button
+											type="button"
+											size="sm"
+											variant="outline"
+											disabled={busy !== null}
+											onClick={() => setConfirmCommitWithFlagged(true)}
+											className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+										>
+											<span>Save {resolvedTasksCount} Ready Task{resolvedTasksCount === 1 ? "" : "s"}</span>
+										</Button>
+									)}
 									<Button
 										type="button"
 										size="sm"

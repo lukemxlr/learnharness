@@ -49,12 +49,34 @@ function validateGoodNotesPages(raw: unknown): GoodNotesPageMapping[] | null {
 			p.matchSource === "text_match" || p.matchSource === "auto_order" || p.matchSource === "manual"
 				? p.matchSource
 				: undefined;
+		if (
+			p.userConfirmedBlankTaskIds !== undefined &&
+			(!Array.isArray(p.userConfirmedBlankTaskIds) ||
+				!p.userConfirmedBlankTaskIds.every((x) => typeof x === "string"))
+		) {
+			return null;
+		}
+		const confirmedContent = typeof p.userConfirmedContent === "boolean" ? p.userConfirmedContent : undefined;
+		const confirmedBlank =
+			confirmedContent === true
+				? false
+				: typeof p.userConfirmedBlank === "boolean"
+					? p.userConfirmedBlank
+					: undefined;
+		const confirmedBlankTaskIds =
+			confirmedContent === true || confirmedBlank === true
+				? undefined
+				: Array.isArray(p.userConfirmedBlankTaskIds) && p.userConfirmedBlankTaskIds.length > 0
+					? [...new Set((p.userConfirmedBlankTaskIds as string[]).filter(Boolean))]
+					: undefined;
 		out.push({
 			page: p.page,
 			taskIds: p.taskIds as string[],
 			classification: p.classification as PdfPageClassification,
 			...(matchSource ? { matchSource } : {}),
-			...(typeof p.userConfirmedContent === "boolean" ? { userConfirmedContent: p.userConfirmedContent } : {}),
+			...(confirmedContent !== undefined ? { userConfirmedContent: confirmedContent } : {}),
+			...(confirmedBlank !== undefined ? { userConfirmedBlank: confirmedBlank } : {}),
+			...(confirmedBlankTaskIds ? { userConfirmedBlankTaskIds: confirmedBlankTaskIds } : {}),
 		});
 	}
 	return out;

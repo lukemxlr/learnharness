@@ -152,11 +152,14 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 			setLoadedSubject(subject);
 			setSelectedWeekStart(null);
 			setSelectedDay((prev) => {
+				const hasDayActivity = (d: ActivityDayBucket) =>
+					d.focusedMinutes > 0 || d.practiceSolved > 0 || d.flashcardReviews > 0;
+				const latestActive = [...next.heatmapDays].reverse().find(hasDayActivity);
 				if (prev) {
 					const found = next.heatmapDays.find((d) => d.date === prev.date);
-					if (found) return found;
+					if (found && (hasDayActivity(found) || !latestActive)) return found;
 				}
-				return [...next.heatmapDays].reverse().find((d) => d.focusedMinutes > 0) ?? next.heatmapDays.at(-1) ?? null;
+				return latestActive ?? next.heatmapDays.at(-1) ?? null;
 			});
 		} catch (err) {
 			if (err instanceof DOMException && err.name === "AbortError") return;
@@ -229,17 +232,21 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		() => Math.max(30, ...visibleWeeks.map((w) => w.totalMinutes)),
 		[visibleWeeks],
 	);
-	const latestCalendarWeek = useMemo(
-		() => [...visibleWeeks].reverse().find((w) => w.totalMinutes > 0) ?? visibleWeeks.at(-1) ?? null,
-		[visibleWeeks],
+	const latestCalendarWeek = useMemo(() => visibleWeeks.at(-1) ?? null, [visibleWeeks]);
+	const latestActiveWeek = useMemo(
+		() => [...visibleWeeks].reverse().find((w) => w.totalMinutes > 0) ?? latestCalendarWeek,
+		[visibleWeeks, latestCalendarWeek],
+	);
+	const isLatestActiveCurrentWeek = Boolean(
+		latestActiveWeek && latestCalendarWeek && latestActiveWeek.weekStart === latestCalendarWeek.weekStart,
 	);
 	const activeWeek = useMemo(() => {
 		if (selectedWeekStart) {
 			const found = visibleWeeks.find((w) => w.weekStart === selectedWeekStart);
 			if (found) return found;
 		}
-		return latestCalendarWeek;
-	}, [visibleWeeks, selectedWeekStart, latestCalendarWeek]);
+		return latestActiveWeek;
+	}, [visibleWeeks, selectedWeekStart, latestActiveWeek]);
 
 	useEffect(() => {
 		if (weeklyDisplayMode !== "bars") return;
@@ -421,8 +428,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								{RANGE_OPTIONS.find((r) => r.days === loadedRangeDays)?.caption ?? `Last ${Math.round(loadedRangeDays / 7)} weeks`}
 								{loadedSubject ? ` (${loadedSubject})` : ""}: {formatMinutes(insights.summary.totalMinutes)} total ·{" "}
 								{insights.summary.activeDays} active day{insights.summary.activeDays === 1 ? "" : "s"}
-								{latestCalendarWeek && latestCalendarWeek.totalMinutes > 0
-									? ` · Latest week: ${formatMinutes(latestCalendarWeek.totalMinutes)}`
+								{latestActiveWeek && latestActiveWeek.totalMinutes > 0
+									? isLatestActiveCurrentWeek
+										? ` · This week: ${formatMinutes(latestActiveWeek.totalMinutes)}`
+										: ` · Last active week (${formatWeekTick(latestActiveWeek.weekStart)}): ${formatMinutes(latestActiveWeek.totalMinutes)}`
 									: ""}
 								{(insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) && (
 									<>

@@ -410,12 +410,13 @@ export function projectActivityInsights(params: {
 		evidenceSolvedByDay.set(dk, (evidenceSolvedByDay.get(dk) ?? 0) + 1);
 	}
 
-	// Pre-index subject-filtered per-day sessions, exams, examSimMinutes, turns, and practiceAttempts from watermarks
-	// so selecting a subject NEVER leaks foreign sessions, foreign exam links, or foreign exam minutes into day details!
+	// Pre-index subject-filtered per-day sessions, exams, examSimMinutes, turns, practiceSolved, and practiceAttempts from watermarks
+	// so selecting a subject NEVER leaks foreign sessions/exams AND stays 100% consistent between day totals and range totals!
 	const filteredSessionIdsByDay = new Map<string, string[]>();
 	const filteredExamSimIdsByDay = new Map<string, string[]>();
 	const filteredExamSimMinsByDay = new Map<string, number>();
 	const filteredTurnsByDay = new Map<string, number>();
+	const filteredSolvedByDay = new Map<string, number>();
 	const filteredAttemptsByDay = new Map<string, number>();
 	if (subjectFilter) {
 		for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
@@ -425,6 +426,7 @@ export function projectActivityInsights(params: {
 				if (!list.includes(chatId)) list.push(chatId);
 				filteredSessionIdsByDay.set(dk, list);
 				filteredTurnsByDay.set(dk, (filteredTurnsByDay.get(dk) ?? 0) + contrib.turns);
+				filteredSolvedByDay.set(dk, (filteredSolvedByDay.get(dk) ?? 0) + contrib.practiceSolved);
 				filteredAttemptsByDay.set(dk, (filteredAttemptsByDay.get(dk) ?? 0) + contrib.practiceAttempts);
 			}
 		}
@@ -448,7 +450,8 @@ export function projectActivityInsights(params: {
 				: {}
 			: { ...raw.bySubjectMinutes };
 		const evSolved = evidenceSolvedByDay.get(dateKey) ?? 0;
-		const effectiveDaySolved = subjectFilter ? evSolved : Math.max(raw.practiceSolved, evSolved);
+		const wmDaySolved = subjectFilter ? (filteredSolvedByDay.get(dateKey) ?? 0) : raw.practiceSolved;
+		const effectiveDaySolved = Math.max(wmDaySolved, evSolved);
 
 		const dayBucket: ActivityDayBucket = subjectFilter
 			? {
@@ -472,6 +475,7 @@ export function projectActivityInsights(params: {
 		heatmapDays.push(dayBucket);
 
 		totalMinutes += focusedMinutes;
+		practiceSolved += effectiveDaySolved;
 		if (focusedMinutes > 0 || (!subjectFilter && raw.flashcardReviews > 0)) activeDays++;
 		if (!subjectFilter || subjectFilter === "Flashcards") {
 			flashcardReviews += raw.flashcardReviews;
@@ -486,7 +490,7 @@ export function projectActivityInsights(params: {
 		weeklyMap.set(wk, weekBucket);
 	}
 
-	// Compute range- & subject-filtered weekdayMinutes, hourMinutes, sessionsTouched, and practiceSolved from watermarks
+	// Compute range- & subject-filtered weekdayMinutes, hourMinutes, and sessionsTouched from watermarks
 	const weekdayMinutes: [number, number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0, 0];
 	const hourMinutes = Array.from({ length: 24 }, () => 0);
 
@@ -495,7 +499,6 @@ export function projectActivityInsights(params: {
 		for (const [dateKey, contrib] of Object.entries(wm.dayContributions)) {
 			if (!rangeDateKeys.has(dateKey)) continue;
 			sessionsTouched.add(chatId);
-			practiceSolved += contrib.practiceSolved;
 			weekdayMinutes[weekdayIndexMon0(dateKey)]! += contrib.focusedMinutes;
 			for (const [h, mins] of Object.entries(contrib.hours)) {
 				const idx = Number(h);
@@ -503,12 +506,6 @@ export function projectActivityInsights(params: {
 			}
 		}
 	}
-
-	let evidenceSolvedTotal = 0;
-	for (const dk of rangeDateKeys) {
-		evidenceSolvedTotal += evidenceSolvedByDay.get(dk) ?? 0;
-	}
-	practiceSolved = Math.max(practiceSolved, evidenceSolvedTotal);
 
 	for (const simWm of Object.values(params.index.examSimWatermarks)) {
 		if (simWm.minutes <= 0 || !rangeDateKeys.has(simWm.date)) continue;

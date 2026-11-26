@@ -145,7 +145,12 @@ export function StudySection({
 								</div>
 								<div className="border-t border-border/50 pt-1.5 md:pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5 md:space-y-1">
 									<p className="md:hidden">
-										First: {preset.values.consolidationMinGapHours}h · Usual: {preset.values.consolidatedRefreshDays}d · Near exam (≤{resolved.examSprintDays}d): {preset.values.examSprintRefreshDays}d
+										First check: after {preset.values.consolidationMinGapHours}h · Usual review: every{" "}
+										{preset.values.consolidatedRefreshDays}d
+									</p>
+									<p className="md:hidden text-muted-foreground">
+										Within {resolved.examSprintDays}d of exam: review if not checked in{" "}
+										{preset.values.examSprintRefreshDays}d
 									</p>
 									<p className="hidden md:block">
 										First check: after {preset.values.consolidationMinGapHours}h · Usual review: every{" "}

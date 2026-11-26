@@ -1434,7 +1434,7 @@ export function ScopeArchitectPanel({
 										}}
 										placeholder="Add another topic to this draft…"
 										aria-label="Add a topic to draft plan"
-										className="min-h-10 lg:min-h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/70"
+										className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/70"
 									/>
 									<Button
 										type="button"
@@ -1577,7 +1577,7 @@ export function ScopeArchitectPanel({
 						</div>
 
 						{/* ONE unmistakable sticky primary CTA — always reachable without clipping the draft above */}
-						<div className="sticky bottom-0 z-10 shrink-0 border-t border-border/60 bg-card/95 backdrop-blur px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+						<div className="sticky bottom-0 z-10 shrink-0 border-t border-border/75 bg-card/95 shadow-[0_-8px_18px_-12px_rgba(0,0,0,0.45)] backdrop-blur px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
 							<Button
 								type="button"
 								size="sm"

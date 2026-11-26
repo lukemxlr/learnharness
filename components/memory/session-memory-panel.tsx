@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+	ArrowRightIcon,
 	BookOpenCheckIcon,
 	ChevronDownIcon,
 	ExternalLinkIcon,
@@ -837,25 +838,39 @@ export function SessionMemoryPanel({
 				</div>
 
 				<div className="border-t border-border/70 px-4 py-3 space-y-1">
-					<Link
-						href={(() => {
-							const q = new URLSearchParams();
-							if (panel?.subject) q.set("subject", panel.subject);
-							if (panel?.topic || primaryTopic?.title) q.set("topic", panel?.topic || primaryTopic!.title);
-							q.set("returnTo", `/chat/${chatId}`);
-							return `/memory?${q.toString()}`;
-						})()}
-						target="_blank"
-						rel="noopener noreferrer"
-						className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-					>
-						<span>
-							{panel?.subject ? `Open ${panel.subject} in Learning Profile` : "Open full Learning Profile"}
-						</span>
-						<ExternalLinkIcon className="size-3.5" />
-					</Link>
+					{(() => {
+						const q = new URLSearchParams();
+						if (panel?.subject) q.set("subject", panel.subject);
+						if (panel?.topic || primaryTopic?.title) q.set("topic", panel?.topic || primaryTopic!.title);
+						q.set("returnTo", `/chat/${chatId}`);
+						const profileHref = `/memory?${q.toString()}`;
+						return (
+							<div className="flex items-center gap-1.5">
+								<Link
+									href={profileHref}
+									onClick={onClose}
+									className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+								>
+									<span className="truncate">
+										{panel?.subject ? `Open ${panel.subject} in Learning Profile` : "Open full Learning Profile"}
+									</span>
+									<ArrowRightIcon className="size-3.5 shrink-0" />
+								</Link>
+								<a
+									href={profileHref}
+									target="_blank"
+									rel="noopener noreferrer"
+									aria-label="Open Learning Profile in a new tab"
+									title="Open in a new tab"
+									className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<ExternalLinkIcon className="size-3.5" />
+								</a>
+							</div>
+						);
+					})()}
 					<p className="text-center text-[11px] text-muted-foreground">
-						Opens in a new tab with a direct link back here
+						Your chat stays saved — use Back to session anytime
 					</p>
 				</div>
 			</aside>

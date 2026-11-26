@@ -190,6 +190,7 @@ export function ActivityHeatmapGrid({
 	}, [supportsWeeklyToggle, isLongRange]);
 
 	const showWeeklyView = Boolean(supportsWeeklyToggle && densityMode === "weekly");
+	const [showAllWeeks, setShowAllWeeks] = useState(false);
 	const dailyScrollRef = useRef<HTMLDivElement>(null);
 	const cellSize = compact
 		? "size-3.5 sm:size-4"
@@ -235,6 +236,23 @@ export function ActivityHeatmapGrid({
 		if (!showWeeklyView) return null;
 		return weekSummaries.find((w) => w.containsSelected) ?? weekSummaries.at(-1) ?? null;
 	}, [showWeeklyView, weekSummaries]);
+
+	// Keep touch / iPad Weekly summary scannable above the fold: collapse older empty 0m weeks by default
+	// while keeping every active week, the selected week, and the most recent 4 weeks visible (with 1-tap expand).
+	const { visibleWeekSummaries, hiddenEmptyWeeksCount } = useMemo(() => {
+		if (showAllWeeks || weekSummaries.length <= 6) {
+			return { visibleWeekSummaries: weekSummaries, hiddenEmptyWeeksCount: 0 };
+		}
+		const recentCutoff = Math.max(0, weekSummaries.length - 4);
+		const filtered = weekSummaries.filter(
+			(wk, idx) => idx >= recentCutoff || wk.totalMinutes > 0 || wk.containsSelected,
+		);
+		const hidden = weekSummaries.length - filtered.length;
+		if (hidden < 2) {
+			return { visibleWeekSummaries: weekSummaries, hiddenEmptyWeeksCount: 0 };
+		}
+		return { visibleWeekSummaries: filtered, hiddenEmptyWeeksCount: hidden };
+	}, [showAllWeeks, weekSummaries]);
 
 	return (
 		<div className={cn("space-y-3 font-sans", className)} data-testid="activity-heatmap-grid">
@@ -287,48 +305,66 @@ export function ActivityHeatmapGrid({
 			{showWeeklyView ? (
 				<div className="space-y-3">
 					{/* Weekly tiles first (top → bottom matches instruction: pick a week, then pick a day!) */}
-					<div
-						role="group"
-						aria-label={`${rangeLabel ?? inferredRangeLabel} weekly study summary`}
-						className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
-					>
-						{weekSummaries.map((wk) => {
-							const lvl = weeklyIntensityLevel(wk.totalMinutes);
-							const isCurrentWeek = activeWeek?.idx === wk.idx;
-							return (
+					<div className="space-y-2">
+						{(hiddenEmptyWeeksCount > 0 || (showAllWeeks && weekSummaries.length > 6)) && (
+							<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+								<span className="text-muted-foreground">
+									{showAllWeeks
+										? `Showing all ${weekSummaries.length} weeks`
+										: `Showing ${visibleWeekSummaries.length} recent & active weeks (${hiddenEmptyWeeksCount} older empty weeks hidden)`}
+								</span>
 								<button
-									key={wk.idx}
 									type="button"
-									disabled={!wk.activeDay}
-									onClick={() => {
-										if (wk.activeDay) onSelectDate?.(wk.activeDay);
-										requestAnimationFrame(() => {
-											weekPickerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-											weekPickerHeadingRef.current?.focus({ preventScroll: true });
-										});
-									}}
-									aria-pressed={isCurrentWeek}
-									className={cn(
-										"flex min-h-11 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
-										isCurrentWeek
-											? "border-foreground bg-accent text-foreground ring-1 ring-foreground/70"
-											: "border-border/70 bg-card text-foreground hover:border-foreground/50",
-									)}
+									onClick={() => setShowAllWeeks((v) => !v)}
+									className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 								>
-									<span className="flex items-center gap-1.5 font-medium">
-										<span
-											aria-hidden="true"
-											className="size-2.5 rounded-[3px] shrink-0"
-											style={{ backgroundColor: cellBackground(lvl) }}
-										/>
-										<span>{wk.startLabel}</span>
-									</span>
-									<span className="font-mono text-[11px] text-muted-foreground">
-										{wk.totalMinutes > 0 ? formatCompactMinutes(wk.totalMinutes) : "0m"}
-									</span>
+									{showAllWeeks ? "Hide older empty weeks" : `Show all ${weekSummaries.length} weeks`}
 								</button>
-							);
-						})}
+							</div>
+						)}
+						<div
+							role="group"
+							aria-label={`${rangeLabel ?? inferredRangeLabel} weekly study summary`}
+							className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
+						>
+							{visibleWeekSummaries.map((wk) => {
+								const lvl = weeklyIntensityLevel(wk.totalMinutes);
+								const isCurrentWeek = activeWeek?.idx === wk.idx;
+								return (
+									<button
+										key={wk.idx}
+										type="button"
+										disabled={!wk.activeDay}
+										onClick={() => {
+											if (wk.activeDay) onSelectDate?.(wk.activeDay);
+											requestAnimationFrame(() => {
+												weekPickerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+												weekPickerHeadingRef.current?.focus({ preventScroll: true });
+											});
+										}}
+										aria-pressed={isCurrentWeek}
+										className={cn(
+											"flex min-h-11 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+											isCurrentWeek
+												? "border-foreground bg-accent text-foreground ring-1 ring-foreground/70"
+												: "border-border/70 bg-card text-foreground hover:border-foreground/50",
+										)}
+									>
+										<span className="flex items-center gap-1.5 font-medium">
+											<span
+												aria-hidden="true"
+												className="size-2.5 rounded-[3px] shrink-0"
+												style={{ backgroundColor: cellBackground(lvl) }}
+											/>
+											<span>{wk.startLabel}</span>
+										</span>
+										<span className="font-mono text-[11px] text-muted-foreground">
+											{wk.totalMinutes > 0 ? formatCompactMinutes(wk.totalMinutes) : "0m"}
+										</span>
+									</button>
+								);
+							})}
+						</div>
 					</div>
 					{activeWeek && activeWeek.days.length > 0 && (
 						<div

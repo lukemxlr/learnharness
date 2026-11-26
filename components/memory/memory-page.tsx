@@ -716,10 +716,26 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								>
 									{(
 										[
-											{ id: "topics", label: "Topics" },
-											{ id: "improve", label: `Weak Spots (${counts.needsPractice})` },
-											{ id: "history", label: "History" },
-											{ id: "notes", label: `Study Notes (${visibleObservations.length})` },
+											{
+												id: "topics",
+												label: `Topics (${subjectCompetencies.length})`,
+												title: "All tracked topics and their mastery stage",
+											},
+											{
+												id: "improve",
+												label: `Weak Spots (${counts.needsPractice})`,
+												title: "Specific recurring mistake patterns tracked across your topics",
+											},
+											{
+												id: "history",
+												label: "History",
+												title: "Chronological ledger of recorded practice checks and exam tasks",
+											},
+											{
+												id: "notes",
+												label: `Study Notes (${visibleObservations.length})`,
+												title: "Helpful study habits and patterns noticed by your tutor",
+											},
 										] as const
 									).map((t, idx, allTabs) => (
 										<button
@@ -727,6 +743,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											id={`memory-tab-${t.id}`}
 											type="button"
 											role="tab"
+											title={t.title}
 											aria-selected={tab === t.id}
 											aria-controls={`memory-panel-${t.id}`}
 											tabIndex={tab === t.id ? 0 : -1}
@@ -759,8 +776,8 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 								<div className="flex flex-wrap items-center justify-between gap-2">
 									{tab === "topics" ? (
-										<div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by status">
-											<span className="text-xs font-medium text-muted-foreground pr-0.5">Filter:</span>
+										<div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter topics by mastery stage">
+											<span className="text-xs font-medium text-muted-foreground pr-0.5">Topic stage:</span>
 											{(!firstDue || statusFilter !== "all") && (
 												<button
 													type="button"
@@ -897,9 +914,16 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								</div>
 							</div>
 
-							{/* TAB 1: TOPICS & PROGRESS */}
-							{tab === "topics" && (
-								<div id="memory-panel-topics" role="tabpanel" aria-labelledby="memory-tab-topics" className="space-y-4">
+							{/* TAB 1: TOPICS & PROGRESS (all 4 role="tabpanel" elements remain mounted with hidden so aria-controls targets always exist!) */}
+							<div
+								id="memory-panel-topics"
+								role="tabpanel"
+								aria-labelledby="memory-tab-topics"
+								hidden={tab !== "topics"}
+								className="space-y-4"
+							>
+								{tab === "topics" && (
+									<>
 									<p className="text-[11px] text-muted-foreground">
 										Stages: <strong className="font-medium text-foreground/85">With Hints</strong> (guided) →{" "}
 										<strong className="font-medium text-foreground/85">Getting There</strong> (1 solo check) →{" "}
@@ -1090,12 +1114,20 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											</section>
 										))
 									)}
-								</div>
-							)}
+									</>
+								)}
+							</div>
 
 							{/* TAB 2: WEAK SPOTS (Watchpoints) */}
-							{tab === "improve" && (
-								<div id="memory-panel-improve" role="tabpanel" aria-labelledby="memory-tab-improve" className="space-y-4">
+							<div
+								id="memory-panel-improve"
+								role="tabpanel"
+								aria-labelledby="memory-tab-improve"
+								hidden={tab !== "improve"}
+								className="space-y-4"
+							>
+								{tab === "improve" && (
+									<>
 									<div className="flex flex-wrap items-center justify-between gap-2">
 										<p className="text-sm text-muted-foreground">
 											Recurring slip-ups worth a short focused practice round.
@@ -1195,12 +1227,20 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											))}
 										</div>
 									)}
-								</div>
-							)}
+									</>
+								)}
+							</div>
 
 							{/* TAB 3: LEARNING HISTORY (Evidence Ledger) */}
-							{tab === "history" && (
-								<div id="memory-panel-history" role="tabpanel" aria-labelledby="memory-tab-history" className="space-y-4">
+							<div
+								id="memory-panel-history"
+								role="tabpanel"
+								aria-labelledby="memory-tab-history"
+								hidden={tab !== "history"}
+								className="space-y-4"
+							>
+								{tab === "history" && (
+									<>
 									<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
 										<span>
 											Every practice check and exam question recorded for your profile. You can ask AI to re-check, adjust, or exclude any item.
@@ -1447,12 +1487,20 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											</div>
 										</details>
 									)}
-								</div>
-							)}
+									</>
+								)}
+							</div>
 
 							{/* TAB 4: STUDY NOTES */}
-							{tab === "notes" && (
-								<div id="memory-panel-notes" role="tabpanel" aria-labelledby="memory-tab-notes" className="space-y-3">
+							<div
+								id="memory-panel-notes"
+								role="tabpanel"
+								aria-labelledby="memory-tab-notes"
+								hidden={tab !== "notes"}
+								className="space-y-3"
+							>
+								{tab === "notes" && (
+									<>
 									<p className="text-sm text-muted-foreground">
 										Helpful learning patterns noticed across your sessions. Confirm notes you want your tutor to keep remembering.
 									</p>
@@ -1513,8 +1561,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 											</div>
 										))
 									)}
-								</div>
-							)}
+									</>
+								)}
+							</div>
 						</>
 					)}
 				</div>

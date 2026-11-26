@@ -934,4 +934,112 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 			"Task 2 MUST remain flagged for review until its own Page 2 status is confirmed",
 		);
 	});
+
+	it("preserves GoodNotes userConfirmedBlank via draft route, honors starter taskCount, and blocks 0-ready-task commits", async () => {
+		const {
+			createMockExamSimulation,
+			getRawExamSimulation,
+			submitAndGradeExamSimulation,
+			commitExamSimulationToMemory,
+			ExamSimValidationError,
+			stores,
+		} = await import("../src/server/index.ts");
+		const draftRoute = await import("../app/api/exams/simulations/[id]/draft/route.ts");
+		const commitRoute = await import("../app/api/exams/simulations/[id]/commit-memory/route.ts");
+
+		// 1. Starter Exam honors requested taskCount (3 and 6 tasks instead of always 2)
+		const starter3 = await createMockExamSimulation({
+			title: "Biology Starter 3",
+			subject: "Biology",
+			sourceMode: "prompt",
+			taskCount: 3,
+			templateOnly: true,
+		});
+		const starter6 = await createMockExamSimulation({
+			title: "Biology Starter 6",
+			subject: "Biology",
+			sourceMode: "prompt",
+			taskCount: 6,
+			templateOnly: true,
+		});
+		assert.equal(starter3.tasks.length, 3, "Starter exam must honor taskCount=3");
+		assert.equal(starter6.tasks.length, 6, "Starter exam must honor taskCount=6");
+
+		// 2. Pre-submission draft PUT preserves userConfirmedBlank & mutual exclusivity with userConfirmedContent
+		const raw3 = getRawExamSimulation(starter3.id)!;
+		const [t1, t2] = raw3.tasks;
+		stores.examSimStore.saveSimulation({
+			...raw3,
+			goodNotesUpload: {
+				attachmentId: "att_draft_blank_check",
+				filename: "draft-blank.pdf",
+				uploadedAt: new Date().toISOString(),
+				pageCount: 2,
+				pages: [
+					{ page: 1, taskIds: [t1!.id], classification: "annotated_handwriting" },
+					{ page: 2, taskIds: [t2!.id], classification: "empty" },
+				],
+				warnings: [],
+			},
+		});
+		const putReq = new Request(`http://localhost/api/exams/simulations/${starter3.id}/draft`, {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				goodNotesAttachmentId: "att_draft_blank_check",
+				goodNotesPages: [
+					{ page: 1, taskIds: [t1!.id], classification: "annotated_handwriting" },
+					{ page: 2, taskIds: [t2!.id], classification: "empty", userConfirmedBlank: true, userConfirmedContent: false },
+				],
+			}),
+		});
+		const putRes = await draftRoute.PUT(putReq, { params: Promise.resolve({ id: starter3.id }) });
+		assert.equal(putRes.status, 200);
+		const putBody = (await putRes.json()) as { simulation?: { goodNotesUpload?: { pages: Array<{ page: number; userConfirmedBlank?: boolean }> } } };
+		const respPage2 = putBody.simulation?.goodNotesUpload?.pages.find((p) => p.page === 2);
+		assert.equal(respPage2?.userConfirmedBlank, true, "Draft PUT response must preserve userConfirmedBlank=true");
+		const persistedPage2 = getRawExamSimulation(starter3.id)?.goodNotesUpload?.pages.find((p) => p.page === 2);
+		assert.equal(persistedPage2?.userConfirmedBlank, true, "Persisted simulation must keep userConfirmedBlank=true");
+
+		// 3. Reject committing to Learning Profile when ALL tasks are flagged (0 ready tasks) — never stamp committedToMemoryAt!
+		await submitAndGradeExamSimulation(starter3.id, {
+			engine: scriptedToolEngine([
+				{
+					name: "submit_exam_grading",
+					arguments: {
+						overallFeedback: "All tasks require review.",
+						taskResults: raw3.tasks.map((t) => ({
+							taskId: t.id,
+							awardedPoints: 0,
+							errorSplit: { conceptual: 0, execution: 0, careless: 0, omitted: t.maxPoints },
+							needsReview: true,
+							needsReviewReason: "Scan unclear — review required.",
+							criteria: (t.hiddenRubric ?? []).map((c) => ({
+								criterionId: c.id,
+								awardedPoints: 0,
+								status: "missing",
+								feedback: "Needs review.",
+							})),
+							summaryFeedback: "Needs review.",
+						})),
+					},
+				},
+			]),
+		});
+		await assert.rejects(
+			() => commitExamSimulationToMemory(starter3.id),
+			ExamSimValidationError,
+			"commitExamSimulationToMemory must reject when 0 verified tasks are ready",
+		);
+		const commitRes = await commitRoute.POST(
+			new Request(`http://localhost/api/exams/simulations/${starter3.id}/commit-memory`, { method: "POST" }),
+			{ params: Promise.resolve({ id: starter3.id }) },
+		);
+		assert.equal(commitRes.status, 400, "commit-memory route must return 400 when 0 verified tasks are ready");
+		assert.equal(
+			getRawExamSimulation(starter3.id)?.grading?.committedToMemoryAt,
+			undefined,
+			"committedToMemoryAt must NEVER be stamped when 0 evidence entries are committed",
+		);
+	});
 });

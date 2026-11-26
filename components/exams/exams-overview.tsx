@@ -666,6 +666,7 @@ export function ExamsOverview({
 						type="button"
 						size="sm"
 						variant="outline"
+						title="Launch a timed or untimed exam simulation with AI hints locked"
 						onClick={() => {
 							setQuickExamOpen((v) => !v);
 							setCreateOpen(false);
@@ -680,6 +681,7 @@ export function ExamsOverview({
 						type="button"
 						size="sm"
 						variant={createOpen || (inProgressSims.length > 0 && !quickExamOpen) ? "outline" : "default"}
+						title="Create a multi-week study roadmap and review schedule for an upcoming exam or goal"
 						aria-expanded={createOpen}
 						aria-controls="create-goal-form"
 						onClick={() => {
@@ -836,6 +838,24 @@ export function ExamsOverview({
 									</select>
 								</label>
 							</div>
+							{aiCoachReady === false && (
+								<div
+									role="status"
+									className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs text-muted-foreground"
+								>
+									<span>
+										No AI provider is connected yet — Instant Starter Exam lets you practice {quickExamTaskCount} tasks right away, and connecting an AI provider in Settings unlocks custom generation and automatic grading.
+									</span>
+									<button
+										type="button"
+										onClick={() => openSettings("keys")}
+										className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+									>
+										<SettingsIcon className="size-3.5" />
+										<span>Open AI Providers →</span>
+									</button>
+								</div>
+							)}
 							<div className="flex flex-wrap items-center gap-2 pt-1">
 								<Button
 									type="button"
@@ -855,7 +875,7 @@ export function ExamsOverview({
 									onClick={() => void handleCreateQuickExam(true)}
 									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 								>
-									Instant Starter Exam (No AI Setup)
+									Instant Starter Exam (Practice Now · AI Needed to Grade)
 								</Button>
 								<Button
 									type="button"
@@ -868,7 +888,7 @@ export function ExamsOverview({
 								</Button>
 							</div>
 							<p className="text-xs text-muted-foreground">
-								Instant Starter Exam launches sample questions right away without calling AI; an AI model in Settings is still needed later to grade your submitted answers.
+								Instant Starter Exam creates {quickExamTaskCount} template tasks immediately with no AI call; connect an AI model in Settings when you are ready to grade your submitted answers.
 							</p>
 						</section>
 					)}
@@ -1056,7 +1076,12 @@ export function ExamsOverview({
 
 					{/* Top-Level Section Filter — semantic pressed filter buttons for one unified overview */}
 					{!createOpen && !quickExamOpen && (activeGoals.length > 0 || simulations.length > 0) && (
-						<div className="flex flex-wrap items-center justify-between gap-3">
+						<div className="space-y-3">
+							<p className="text-xs text-muted-foreground">
+								<strong className="font-medium text-foreground">Plan for an Exam</strong> builds a multi-week topic roadmap and review schedule ·{" "}
+								<strong className="font-medium text-foreground">Take a Practice Exam</strong> runs a timed test without hints.
+							</p>
+							<div className="flex flex-wrap items-center justify-between gap-3">
 							<div
 								role="group"
 								aria-label="Filter Exams & Goals view"
@@ -1086,6 +1111,7 @@ export function ExamsOverview({
 								))}
 							</div>
 							{sectionFilter !== "practice" && activeGoals.length > 0 && <StatusSegmentLegend />}
+						</div>
 						</div>
 					)}
 
