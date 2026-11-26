@@ -22,11 +22,12 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
-import type {
-	ExamPaperGridStyle,
-	GoodNotesPageMapping,
-	MockExamSimulation,
-	PdfPageClassification,
+import {
+	isGoodNotesPageIncludedForGrading,
+	type ExamPaperGridStyle,
+	type GoodNotesPageMapping,
+	type MockExamSimulation,
+	type PdfPageClassification,
 } from "@/src/core";
 import { cn } from "@/lib/utils";
 
@@ -95,6 +96,7 @@ export function GoodNotesPanel({
 	const [exportStepOpen, setExportStepOpen] = useState(!simulation.goodNotesUpload);
 	const [editingPages, setEditingPages] = useState<Record<number, boolean>>({});
 	const [previewPages, setPreviewPages] = useState<Record<number, boolean>>({});
+	const [previewImgFailed, setPreviewImgFailed] = useState<Record<number, boolean>>({});
 	const [pageErrors, setPageErrors] = useState<Record<number, { message: string; retry: () => void }>>({});
 	const [linkingMissingTaskId, setLinkingMissingTaskId] = useState<string | null>(null);
 	const [confirmSubmitWithIssues, setConfirmSubmitWithIssues] = useState(false);
@@ -298,7 +300,7 @@ export function GoodNotesPanel({
 	const blankPages: GoodNotesPageMapping[] = [];
 	const unreadablePages: GoodNotesPageMapping[] = [];
 	const warningPages: GoodNotesPageMapping[] = [];
-	let linkedNonEmptyPageCount = 0;
+	const includedGradingPages: GoodNotesPageMapping[] = [];
 	if (upload) {
 		for (const p of upload.pages) {
 			const confirmed = Boolean(p.userConfirmedContent);
@@ -308,13 +310,16 @@ export function GoodNotesPanel({
 			} else if (p.classification === "unreadable" && !confirmed) {
 				unreadablePages.push(p);
 				warningPages.push(p);
-			} else {
-				if (p.taskIds.length > 0) linkedNonEmptyPageCount++;
+			}
+			// Canonical shared rule matching server-side collectGraderAttachments 1:1
+			if (isGoodNotesPageIncludedForGrading(p)) {
+				includedGradingPages.push(p);
 				for (const tid of p.taskIds) tasksWithAnswerEvidenceIds.add(tid);
 			}
 		}
 	}
 
+	const linkedNonEmptyPageCount = includedGradingPages.length;
 	const exceedsPageLimit = linkedNonEmptyPageCount > 24;
 	const coveredTaskNums = simulation.tasks
 		.filter((t) => tasksWithAnswerEvidenceIds.has(t.id))
@@ -616,6 +621,16 @@ export function GoodNotesPanel({
 										{tasksWithAnswerEvidenceIds.size} of {simulation.tasks.length} tasks have linked pages ready to grade
 										{coveredTaskNums.length > 0 ? ` (Tasks ${coveredTaskNums.join(", ")})` : ""}
 									</p>
+									{includedGradingPages.length > 0 && (
+										<p className="text-[11px] text-muted-foreground">
+											Included for grading: Page{includedGradingPages.length === 1 ? "" : "s"}{" "}
+											{includedGradingPages
+												.slice(0, 24)
+												.map((p) => p.page)
+												.join(", ")}
+											{exceedsPageLimit ? ` (${linkedNonEmptyPageCount}/24 page cap)` : ""}
+										</p>
+									)}
 									{missingTasks.length > 0 || warningPages.length > 0 ? (
 										<div className="space-y-0.5 text-[#f59e0b] font-medium">
 											{trulyUnlinkedTasks.length > 0 && (
@@ -909,6 +924,9 @@ export function GoodNotesPanel({
 											<div className="flex flex-wrap items-center gap-2">
 												<button
 													type="button"
+													aria-label={isPreviewing ? `Hide preview for Page ${page.page}` : `Preview Page ${page.page}`}
+													aria-expanded={isPreviewing}
+													aria-controls={`goodnotes-page-preview-${page.page}`}
 													onClick={() =>
 														setPreviewPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
@@ -918,6 +936,13 @@ export function GoodNotesPanel({
 												</button>
 												<button
 													type="button"
+													aria-label={
+														isEditing
+															? `Done matching Page ${page.page} to tasks`
+															: `Match Page ${page.page} to tasks`
+													}
+													aria-expanded={isEditing}
+													aria-controls={`goodnotes-page-tasks-${page.page}`}
 													onClick={() =>
 														setEditingPages((prev) => ({ ...prev, [page.page]: !prev[page.page] }))
 													}
@@ -946,7 +971,10 @@ export function GoodNotesPanel({
 										)}
 
 										{isPreviewing && (
-											<div className="mt-2 space-y-2.5 rounded-lg border border-border/50 bg-background/70 p-3 text-xs text-muted-foreground">
+											<div
+												id={`goodnotes-page-preview-${page.page}`}
+												className="mt-2 space-y-2.5 rounded-lg border border-border/50 bg-background/70 p-3 text-xs text-muted-foreground"
+											>
 												<div className="flex flex-wrap items-center justify-between gap-2">
 													<span>
 														{isConfirmedOverride
@@ -981,16 +1009,31 @@ export function GoodNotesPanel({
 														</a>
 													</div>
 												</div>
-												<iframe
-													title={`GoodNotes PDF Page ${page.page} preview`}
-													src={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
-													className="h-64 w-full rounded-md border border-border bg-white"
-												/>
+												{!previewImgFailed[page.page] ? (
+													// eslint-disable-next-line @next/next/no-img-element
+													<img
+														alt={`GoodNotes PDF Page ${page.page} preview`}
+														src={`/api/exams/simulations/${encodeURIComponent(simulation.id)}/goodnotes-page/${page.page}?att=${encodeURIComponent(upload.attachmentId)}`}
+														onError={() =>
+															setPreviewImgFailed((prev) => ({ ...prev, [page.page]: true }))
+														}
+														className="max-h-96 w-full rounded-md border border-border bg-white object-contain"
+													/>
+												) : (
+													<iframe
+														title={`GoodNotes PDF Page ${page.page} preview`}
+														src={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
+														className="h-64 w-full rounded-md border border-border bg-white"
+													/>
+												)}
 											</div>
 										)}
 
 										{isEditing && (
-											<div className="mt-2 space-y-2 border-t border-border/50 pt-2">
+											<div
+												id={`goodnotes-page-tasks-${page.page}`}
+												className="mt-2 space-y-2 border-t border-border/50 pt-2"
+											>
 												<p className="text-[11px] text-muted-foreground">
 													Choose which exam task is solved on Page {page.page} so the grader reads the right work:
 												</p>

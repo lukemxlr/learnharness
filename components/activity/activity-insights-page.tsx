@@ -155,9 +155,16 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	async function rebuildIndex() {
 		setRebuilding(true);
 		setMenuOpen(false);
+		setFilterError(null);
 		try {
-			await fetch("/api/activity/insights", { method: "POST" });
+			const res = await fetch("/api/activity/insights", { method: "POST" });
+			if (!res.ok) {
+				setFilterError("Could not rebuild activity data right now — showing your last loaded view.");
+				return;
+			}
 			await fetchInsights(rangeDays, subjectFilter);
+		} catch {
+			setFilterError("Network error while rebuilding activity data — showing your last loaded view.");
 		} finally {
 			setRebuilding(false);
 		}

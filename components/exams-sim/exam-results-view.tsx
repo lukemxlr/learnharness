@@ -105,29 +105,33 @@ export function ExamResultsView({
 	const firstFlagged = taskSummaries.find((x) => x.result.needsReview);
 	const missedTasks = taskSummaries.filter((x) => x.pts < x.task.maxPoints);
 
-	function getSubmittedWorkRef(taskId: string): { href: string; label: string } | null {
+	function getSubmittedWorkRefs(taskId: string): Array<{ href: string; label: string }> {
+		const refs: Array<{ href: string; label: string }> = [];
 		const gn = simulation.goodNotesUpload;
 		if (gn) {
-			const page = gn.pages.find((p) => p.taskIds.includes(taskId));
-			if (page) {
-				return {
-					href: `/api/attachments/${encodeURIComponent(gn.attachmentId)}#page=${page.page}`,
-					label: `View submitted page (Page ${page.page})`,
-				};
+			const pages = gn.pages.filter((p) => p.taskIds.includes(taskId));
+			if (pages.length > 0) {
+				for (const page of pages) {
+					refs.push({
+						href: `/api/attachments/${encodeURIComponent(gn.attachmentId)}#page=${page.page}`,
+						label: `View submitted page (Page ${page.page})`,
+					});
+				}
+			} else {
+				refs.push({
+					href: `/api/attachments/${encodeURIComponent(gn.attachmentId)}`,
+					label: `View submitted PDF (${gn.filename})`,
+				});
 			}
-			return {
-				href: `/api/attachments/${encodeURIComponent(gn.attachmentId)}`,
-				label: `View submitted PDF (${gn.filename})`,
-			};
 		}
-		const attId = simulation.answers[taskId]?.attachmentIds?.[0];
-		if (attId) {
-			return {
+		const attIds = simulation.answers[taskId]?.attachmentIds ?? [];
+		attIds.forEach((attId, idx) => {
+			refs.push({
 				href: `/api/attachments/${encodeURIComponent(attId)}`,
-				label: "View submitted photo",
-			};
-		}
-		return null;
+				label: attIds.length === 1 ? "View submitted photo" : `View photo ${idx + 1}`,
+			});
+		});
+		return refs;
 	}
 
 	function jumpToTask(taskId: string) {
@@ -361,6 +365,27 @@ export function ExamResultsView({
 		<div className="flex min-h-0 flex-1 flex-col font-sans" data-testid="exam-results-view">
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
+			{grading.memorySyncPending && (
+				<div
+					role="alert"
+					data-testid="results-memory-sync-pending"
+					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-sm text-foreground"
+				>
+					<span>
+						Your score adjustment was saved on this exam, but syncing it to your Learning Profile is still pending.
+					</span>
+					<Button
+						type="button"
+						size="xs"
+						variant="outline"
+						disabled={busy !== null}
+						onClick={() => void commitToMemory()}
+					>
+						{busy === "commit" ? "Syncing…" : "Sync to Learning Profile"}
+					</Button>
+				</div>
+			)}
+
 			{banner && (
 				<div
 					role={bannerRetry ? "alert" : "status"}
@@ -485,7 +510,7 @@ export function ExamResultsView({
 
 			{/* Single Prominent Explanation for the First Flagged Task (not repeated inside Task card!) */}
 			{firstFlagged && (() => {
-				const flaggedWorkRef = getSubmittedWorkRef(firstFlagged.task.id);
+				const flaggedWorkRefs = getSubmittedWorkRefs(firstFlagged.task.id);
 				return (
 					<section
 						data-testid="results-priority-check-callout"
@@ -498,17 +523,22 @@ export function ExamResultsView({
 									Check Task {firstFlagged.task.number} first: {firstFlagged.task.title}
 								</span>
 							</p>
-							{flaggedWorkRef && (
-								<a
-									href={flaggedWorkRef.href}
-									target="_blank"
-									rel="noopener noreferrer"
-									className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground hover:bg-accent"
-								>
-									<FileTextIcon className="size-3.5" />
-									<span>{flaggedWorkRef.label}</span>
-									<ExternalLinkIcon className="size-3" />
-								</a>
+							{flaggedWorkRefs.length > 0 && (
+								<div className="flex flex-wrap items-center gap-1.5">
+									{flaggedWorkRefs.map((refItem) => (
+										<a
+											key={refItem.href}
+											href={refItem.href}
+											target="_blank"
+											rel="noopener noreferrer"
+											className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+										>
+											<FileTextIcon className="size-3.5" />
+											<span>{refItem.label}</span>
+											<ExternalLinkIcon className="size-3" />
+										</a>
+									))}
+								</div>
 							)}
 						</div>
 						<p className="text-foreground/85 leading-relaxed">
@@ -524,7 +554,7 @@ export function ExamResultsView({
 				{taskSummaries.map(({ task, result, pts, isFullCredit }) => {
 					const isClarifying = clarifyTaskId === task.id;
 					const isOverriding = overrideTaskId === task.id;
-					const workRef = getSubmittedWorkRef(task.id);
+					const workRefs = getSubmittedWorkRefs(task.id);
 					const taskClarifyDraft = clarifyDrafts[task.id] ?? { note: "", upload: null };
 					const taskOverrideDraft = overrideDrafts[task.id] ?? { points: String(pts), note: "", error: null };
 					const isUploadingThisTask = uploadingClarifyTaskId === task.id;
@@ -592,17 +622,22 @@ export function ExamResultsView({
 													<AlertCircleIcon className="size-4 text-[#f59e0b]" />
 													<span>Please check this task</span>
 												</p>
-												{workRef && (
-													<a
-														href={workRef.href}
-														target="_blank"
-														rel="noopener noreferrer"
-														className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground hover:bg-accent"
-													>
-														<FileTextIcon className="size-3.5" />
-														<span>{workRef.label}</span>
-														<ExternalLinkIcon className="size-3" />
-													</a>
+												{workRefs.length > 0 && (
+													<div className="flex flex-wrap items-center gap-1.5">
+														{workRefs.map((refItem) => (
+															<a
+																key={refItem.href}
+																href={refItem.href}
+																target="_blank"
+																rel="noopener noreferrer"
+																className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+															>
+																<FileTextIcon className="size-3.5" />
+																<span>{refItem.label}</span>
+																<ExternalLinkIcon className="size-3" />
+															</a>
+														))}
+													</div>
 												)}
 											</div>
 											<p className="text-foreground/85 leading-relaxed">
@@ -619,16 +654,21 @@ export function ExamResultsView({
 										>
 											<div className="flex flex-wrap items-center justify-between gap-2">
 												<p className="font-medium text-foreground">What the grader read from your work</p>
-												{workRef && (
-													<a
-														href={workRef.href}
-														target="_blank"
-														rel="noopener noreferrer"
-														className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
-													>
-														<span>{workRef.label}</span>
-														<ExternalLinkIcon className="size-3" />
-													</a>
+												{workRefs.length > 0 && (
+													<div className="flex flex-wrap items-center gap-2">
+														{workRefs.map((refItem) => (
+															<a
+																key={refItem.href}
+																href={refItem.href}
+																target="_blank"
+																rel="noopener noreferrer"
+																className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
+															>
+																<span>{refItem.label}</span>
+																<ExternalLinkIcon className="size-3" />
+															</a>
+														))}
+													</div>
 												)}
 											</div>
 											<MarkdownMathView

@@ -105,8 +105,9 @@ export function ScopeArchitectPanel({
 	const [incomingCoachDraft, setIncomingCoachDraft] = useState<ScopeCoachDraftPlan | null>(null);
 	const [mobilePane, setMobilePane] = useState<"chat" | "draft">("chat");
 	const [lastRemovedNode, setLastRemovedNode] = useState<{
-		title: string;
-		previousNodes: ScopeCoachDraftPlan["nodes"];
+		node: ScopeCoachDraftPlan["nodes"][number];
+		index: number;
+		dependentIds: string[];
 	} | null>(null);
 
 	const deriveClosedBook = (plan: ScopeCoachDraftPlan | null): boolean => {
@@ -307,6 +308,7 @@ export function ScopeArchitectPanel({
 	async function sendCoachMessage(text: string, forceDraft = false) {
 		const combined = [text.trim(), ...pendingNotes].filter(Boolean).join("\n\n");
 		if (!combined) return;
+		const sentRevision = draftRevisionRef.current;
 		setBusy(forceDraft ? "draft" : "chat");
 		setStatusMessage(null);
 		setNeedsAiSetup(false);
@@ -331,7 +333,9 @@ export function ScopeArchitectPanel({
 				if (res.status === 503 || data.code === "models_not_configured" || data.code === "provider_key_missing") {
 					setNeedsAiSetup(true);
 					setStatusMessage(
-						"To chat with the AI Study Plan Coach, connect an AI provider in Settings — or build your plan right away using the manual topic list below.",
+						draftRef.current
+							? "To chat with the AI Study Plan Coach, connect an AI provider in Settings — or edit and save your Draft Study Plan directly without AI."
+							: "To chat with the AI Study Plan Coach, connect an AI provider in Settings — or build your plan right away using the manual topic list below.",
 					);
 				} else {
 					setStatusMessage(data.error ?? "The Study Plan Coach couldn't reply right now. Please try again.");
@@ -342,7 +346,7 @@ export function ScopeArchitectPanel({
 			setPendingNotes([]);
 			onUpdated({ goal: data.goal, readiness: data.readiness });
 			if (data.goal.draftPlan) {
-				if (draftDirty) {
+				if (draftDirtyRef.current || draftRevisionRef.current !== sentRevision) {
 					setIncomingCoachDraft(data.goal.draftPlan);
 				} else {
 					updateDraft(data.goal.draftPlan, false);
@@ -482,12 +486,20 @@ export function ScopeArchitectPanel({
 
 	function removeDraftNode(nodeId: string) {
 		if (!draft) return;
-		const removed = draft.nodes.find((n) => n.id === nodeId) ?? null;
-		const previousNodes = draft.nodes.map((n) => ({ ...n, prerequisites: [...n.prerequisites] }));
+		const removedIdx = draft.nodes.findIndex((n) => n.id === nodeId);
+		if (removedIdx < 0) return;
+		const removed = draft.nodes[removedIdx]!;
+		const dependentIds = draft.nodes
+			.filter((n) => n.id !== nodeId && n.prerequisites.includes(nodeId))
+			.map((n) => n.id);
 		const nextNodes = draft.nodes
 			.filter((n) => n.id !== nodeId)
 			.map((n) => ({ ...n, prerequisites: n.prerequisites.filter((p) => p !== nodeId) }));
-		if (removed) setLastRemovedNode({ title: removed.title, previousNodes });
+		setLastRemovedNode({
+			node: { ...removed, prerequisites: [...removed.prerequisites] },
+			index: removedIdx,
+			dependentIds,
+		});
 		updateDraft({
 			...draft,
 			nodes: nextNodes,
@@ -500,13 +512,30 @@ export function ScopeArchitectPanel({
 
 	function undoRemoveDraftNode() {
 		if (!draft || !lastRemovedNode) return;
-		// Restore complete pre-removal graph including all incoming prerequisite references
+		const { node: restoredNode, index, dependentIds } = lastRemovedNode;
+		const currentNodes = draft.nodes.map((n) => ({ ...n, prerequisites: [...n.prerequisites] }));
+		// Preserve every topic added or priority changed since removal — re-insert ONLY the removed topic + its edges!
+		if (!currentNodes.some((n) => n.id === restoredNode.id)) {
+			const currentIds = new Set(currentNodes.map((n) => n.id));
+			const cleanedRestored = {
+				...restoredNode,
+				prerequisites: restoredNode.prerequisites.filter((p) => currentIds.has(p)),
+			};
+			const insertAt = Math.min(Math.max(0, index), currentNodes.length);
+			currentNodes.splice(insertAt, 0, cleanedRestored);
+		}
+		const depSet = new Set(dependentIds);
+		const nextNodes = currentNodes.map((n) =>
+			depSet.has(n.id) && !n.prerequisites.includes(restoredNode.id)
+				? { ...n, prerequisites: [...n.prerequisites, restoredNode.id] }
+				: n,
+		);
 		updateDraft({
 			...draft,
-			nodes: lastRemovedNode.previousNodes,
+			nodes: nextNodes,
 			scopeContract: {
 				...draft.scopeContract,
-				includedTopics: lastRemovedNode.previousNodes.map((n) => n.title),
+				includedTopics: nextNodes.map((n) => n.title),
 			},
 		});
 		setLastRemovedNode(null);
@@ -692,7 +721,19 @@ export function ScopeArchitectPanel({
 								<span>Connect AI in Settings</span>
 							</Button>
 						)}
-						{needsAiSetup && !manualOpen && (
+						{needsAiSetup && draft && (
+							<Button
+								type="button"
+								size="xs"
+								onClick={() => {
+									setMobilePane("draft");
+									requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: false }));
+								}}
+							>
+								Edit Draft Plan
+							</Button>
+						)}
+						{needsAiSetup && !draft && !manualOpen && (
 							<Button type="button" size="xs" onClick={() => setManualOpen(true)}>
 								Enter Topics Manually
 							</Button>
@@ -740,7 +781,7 @@ export function ScopeArchitectPanel({
 							</div>
 							<div className="min-w-0">
 								<h2 className="text-sm font-semibold text-foreground">AI Study Plan Coach</h2>
-								<p className="text-xs text-muted-foreground truncate">
+								<p className="text-xs text-muted-foreground leading-snug">
 									{hasExistingPlan
 										? "Chat anytime to refine topics, add slides, or adjust exam rules."
 										: "Chat together or drop in your syllabus to shape a tailored study plan."}
@@ -1014,7 +1055,7 @@ export function ScopeArchitectPanel({
 									className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background/80 px-3 py-2 text-xs"
 								>
 									<span className="text-muted-foreground">
-										Removed <strong className="text-foreground">{lastRemovedNode.title}</strong>
+										Removed <strong className="text-foreground">{lastRemovedNode.node.title}</strong>
 									</span>
 									<button
 										type="button"

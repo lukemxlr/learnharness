@@ -52,6 +52,17 @@ export interface GoodNotesPageMapping {
 	userConfirmedContent?: boolean;
 }
 
+/**
+ * Single canonical rule shared by GoodNotes coverage UI, the 24-page render cap,
+ * and server-side grading attachment selection.
+ */
+export function isGoodNotesPageIncludedForGrading(page: GoodNotesPageMapping): boolean {
+	return (
+		page.taskIds.length > 0 &&
+		((page.classification !== "empty" && page.classification !== "unreadable") || page.userConfirmedContent === true)
+	);
+}
+
 export interface GoodNotesUploadRecord {
 	attachmentId: string;
 	filename: string;
@@ -111,6 +122,8 @@ export interface ExamGradingResult {
 	overallFeedback: string;
 	committedToMemoryAt?: string;
 	committedEvidenceIds?: string[];
+	/** Set true if a post-commit correction was saved on the exam but syncing to Learning Profile failed and needs retry. */
+	memorySyncPending?: boolean;
 }
 
 export interface MockExamSimulation {

@@ -110,6 +110,8 @@ export function ExamWorkspace({
 	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
 	const [mutatingGoal, setMutatingGoal] = useState(false);
 
+	const handleCloseInspector = useCallback(() => setSelectedNodeId(null), []);
+
 	const selectTab = useCallback((nextTab: WorkspaceTab) => {
 		setTab(nextTab);
 		if (nextTab !== "plan") setMapExpanded(false);
@@ -684,7 +686,7 @@ export function ExamWorkspace({
 										<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
 											Chat with your AI Study Plan Coach, attach your syllabus or slides, or paste a topic list to build your interactive roadmap.
 										</p>
-										<Button type="button" size="sm" onClick={() => setTab("setup")} className="min-h-11 gap-1.5">
+										<Button type="button" size="sm" onClick={() => selectTab("setup")} className="min-h-11 gap-1.5">
 											<SparklesIcon className="size-3.5" />
 											<span>Open Study Plan Coach</span>
 										</Button>
@@ -1050,7 +1052,7 @@ export function ExamWorkspace({
 						evidence={evidence}
 						launching={launchingNodeId !== null}
 						saving={savingNode}
-						onClose={() => setSelectedNodeId(null)}
+						onClose={handleCloseInspector}
 						onLaunch={(mode) => void launchSession(selectedNode.id, mode)}
 						onSaveNode={saveNode}
 						onDeleteNode={deleteNode}

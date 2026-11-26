@@ -41,12 +41,13 @@ import { TopBar } from "@/components/top-bar";
 import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
-import type {
-	DefaultExamTimerVisibility,
-	DefaultPaperStyle,
-	ExamTaskDraftAnswer,
-	MockExamSimulation,
-	UserSettings,
+import {
+	isGoodNotesPageIncludedForGrading,
+	type DefaultExamTimerVisibility,
+	type DefaultPaperStyle,
+	type ExamTaskDraftAnswer,
+	type MockExamSimulation,
+	type UserSettings,
 } from "@/src/core";
 import { GoodNotesPanel } from "./goodnotes-panel";
 import { ExamResultsView } from "./exam-results-view";
@@ -107,6 +108,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const [exitSaveFailed, setExitSaveFailed] = useState(false);
+	const [localCacheOk, setLocalCacheOk] = useState(true);
+	const localCacheOkRef = useRef(true);
 	const [restoredDraftNotice, setRestoredDraftNotice] = useState<string | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [confirmSubmit, setConfirmSubmit] = useState(false);
@@ -229,15 +232,15 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 	const localDraftKey = `lh:exam-draft:${sim.id}`;
 	const persistLocalDraft = useCallback(
-		(answersArg?: Record<string, ExamTaskDraftAnswer>) => {
-			if (typeof window === "undefined") return;
+		(answersArg?: Record<string, ExamTaskDraftAnswer>): boolean => {
+			if (typeof window === "undefined") return false;
 			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") {
 				try {
 					window.localStorage.removeItem(localDraftKey);
 				} catch {
 					// ignore
 				}
-				return;
+				return true;
 			}
 			const sketchesObj: Record<string, SketchStroke[]> = {};
 			for (const [tid, strokes] of sketchDraftsByTaskRef.current.entries()) {
@@ -251,7 +254,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				} catch {
 					// ignore
 				}
-				return;
+				localCacheOkRef.current = true;
+				setLocalCacheOk(true);
+				return true;
 			}
 			try {
 				window.localStorage.setItem(
@@ -262,8 +267,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						sketches: sketchesObj,
 					}),
 				);
+				localCacheOkRef.current = true;
+				setLocalCacheOk(true);
+				return true;
 			} catch {
-				// ignore storage quota errors
+				localCacheOkRef.current = false;
+				setLocalCacheOk(false);
+				return false;
 			}
 		},
 		[localDraftKey],
@@ -309,14 +319,24 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						return true;
 					}
 					if (!keepalive) {
+						const cachedLocally = persistLocalDraft(answersToSave);
 						setSaveState("unsaved");
-						setSaveError("Could not save your latest changes. Your work is cached locally — check your connection and retry.");
+						setSaveError(
+							cachedLocally
+								? "Could not save your latest changes. Your work is cached on this device — check your connection and retry."
+								: "Could not save your latest changes, and local device storage is unavailable. Keep this tab open and retry saving.",
+						);
 					}
 					return false;
 				} catch {
 					if (!keepalive) {
+						const cachedLocally = persistLocalDraft(answersToSave);
 						setSaveState("unsaved");
-						setSaveError("Could not reach the server to save your latest changes. Your answers are safely cached on this device — retry saving.");
+						setSaveError(
+							cachedLocally
+								? "Could not reach the server to save your latest changes. Your answers are safely cached on this device — retry saving."
+								: "Could not reach the server to save your latest changes, and local device storage is unavailable. Keep this tab open and retry saving.",
+						);
 					}
 					return false;
 				}
@@ -660,19 +680,56 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		router.push(sim.goalId ? `/exams/${sim.goalId}` : "/exams");
 	}
 
+	async function syncAlreadyGradedSimulation(): Promise<MockExamSimulation | null> {
+		try {
+			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(sim.id)}`, { cache: "no-store" });
+			if (!res.ok) return null;
+			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation };
+			if (data.simulation?.status === "graded" && data.simulation.grading) {
+				setTimerRunning(false);
+				dirtyRef.current = false;
+				try {
+					window.localStorage.removeItem(localDraftKey);
+				} catch {
+					// ignore
+				}
+				setSim(data.simulation);
+				return data.simulation;
+			}
+			return data.simulation ?? null;
+		} catch {
+			return null;
+		}
+	}
+
 	async function handleSubmitAndGrade() {
+		const isRetry = submitFailed;
 		setSubmitting(true);
 		setError(null);
 		setSubmitFailed(false);
 		setConfirmSubmit(false);
 		try {
-			const savedOk = await flushAutosave();
-			if (!savedOk) {
-				setSubmitFailed(true);
-				setError(
-					"Could not save your latest changes before grading. Your answers are safely cached — tap Retry Submit once reconnected.",
-				);
-				return;
+			// On retry after a network/timeout blip, check whether grading already finished on the server
+			// so we open the graded result cleanly instead of failing on PUT /draft.
+			let serverSim: MockExamSimulation | null = null;
+			if (isRetry) {
+				serverSim = await syncAlreadyGradedSimulation();
+				if (serverSim?.status === "graded" && serverSim.grading) return;
+			}
+
+			if (serverSim?.status !== "submitted") {
+				const savedOk = await flushAutosave();
+				if (!savedOk) {
+					const checked = await syncAlreadyGradedSimulation();
+					if (checked?.status === "graded" && checked.grading) return;
+					setSubmitFailed(true);
+					setError(
+						localCacheOkRef.current
+							? "Could not save your latest changes before grading. Your answers are safely cached on this device — tap Retry Submit once reconnected."
+							: "Could not save your latest changes before grading, and local device storage is unavailable. Keep this tab open and tap Retry Submit once reconnected.",
+					);
+					return;
+				}
 			}
 			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(sim.id)}/submit`, {
 				method: "POST",
@@ -684,6 +741,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
 			if (!res.ok || !data.simulation) {
+				const checked = await syncAlreadyGradedSimulation();
+				if (checked?.status === "graded" && checked.grading) return;
 				setSubmitFailed(true);
 				setError(
 					data.error ??
@@ -692,6 +751,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				return;
 			}
 			setTimerRunning(false);
+			dirtyRef.current = false;
 			try {
 				window.localStorage.removeItem(localDraftKey);
 			} catch {
@@ -699,6 +759,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			}
 			setSim(data.simulation);
 		} catch {
+			const checked = await syncAlreadyGradedSimulation();
+			if (checked?.status === "graded" && checked.grading) return;
 			setSubmitFailed(true);
 			setError(
 				"Network error reaching the grading service. Your answers are safely saved — check your connection and retry.",
@@ -713,12 +775,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		const hasDigital = Boolean(a?.text.trim()) || (a?.attachmentIds.length ?? 0) > 0;
 		const hasUnattachedSketch = unsavedSketchTaskIds.includes(taskId);
 		const linkedPages = sim.goodNotesUpload?.pages.filter((p) => p.taskIds.includes(taskId)) ?? [];
-		const hasGoodNotesContent = linkedPages.some(
-			(p) => (p.classification !== "empty" && p.classification !== "unreadable") || Boolean(p.userConfirmedContent),
-		);
-		const hasGoodNotesIssue = linkedPages.some(
-			(p) => (p.classification === "empty" || p.classification === "unreadable") && !p.userConfirmedContent,
-		);
+		const hasGoodNotesContent = linkedPages.some((p) => isGoodNotesPageIncludedForGrading(p));
+		const hasGoodNotesIssue = linkedPages.some((p) => !isGoodNotesPageIncludedForGrading(p));
 		return {
 			answered: hasDigital || hasGoodNotesContent,
 			hasDigital,
@@ -957,9 +1015,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									</p>
 									<p className="text-xs text-muted-foreground">
 										{exitSaveFailed
-											? "Your latest edits have not been confirmed by the server yet (they are safely cached on this device). Retry saving so they sync everywhere."
+											? localCacheOk
+												? "Your latest edits have not been confirmed by the server yet (they are safely cached on this device). Retry saving so they sync everywhere."
+												: "Your latest edits could not be saved to the server, and local device storage is unavailable. Keep this tab open and retry saving so you don't lose work."
 											: unsavedSketchTaskIds.length > 0
-												? "Your typed answers and timer are saved automatically, and your unattached sketch draft is cached on this device so you can finish attaching it when you return."
+												? localCacheOk
+													? "Your typed answers and timer are saved automatically, and your unattached sketch draft is cached on this device so you can finish attaching it when you return."
+													: "Your typed answers and timer are saved automatically, but local device storage is unavailable — attach your sketch before leaving so it isn't lost."
 												: "Your answers and timer are saved automatically — you can resume anytime from Exams."}
 									</p>
 								</div>
@@ -1039,6 +1101,44 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 								</div>
 							</div>
 
+							{unsavedSketchTaskIds.length > 0 && (
+								<div className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+									<span>
+										Unattached sketch draft on{" "}
+										{unsavedSketchTaskIds
+											.map((tid) => {
+												const found = sim.tasks.find((t) => t.id === tid);
+												return found ? `Task ${found.number}` : "a task";
+											})
+											.join(", ")}{" "}
+										— attach it in Draw so it is included in grading.
+									</span>
+									<div className="flex flex-wrap items-center gap-1.5">
+										{unsavedSketchTaskIds.map((tid) => {
+											const idx = sim.tasks.findIndex((t) => t.id === tid);
+											if (idx < 0) return null;
+											const task = sim.tasks[idx]!;
+											return (
+												<button
+													key={tid}
+													type="button"
+													onClick={() => {
+														setMode("digital");
+														setActiveTaskIndex(idx);
+														setInputTab("draw");
+														setConfirmSubmit(false);
+													}}
+													className="inline-flex min-h-8 items-center gap-1 rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+												>
+													<PenToolIcon className="size-3 text-[#f59e0b]" />
+													<span>Open Task {task.number} Sketch</span>
+												</button>
+											);
+										})}
+									</div>
+								</div>
+							)}
+
 							{(unansweredTasks.length > 0 || flaggedTasks.length > 0) && (
 								<div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
 									<span className="text-muted-foreground">Jump to review:</span>
@@ -1077,9 +1177,14 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						<>
 							{/* Mode Switcher: On-Screen vs GoodNotes PDF */}
 							<div className="flex flex-wrap items-center justify-between gap-3">
-								<div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+								<div
+									role="group"
+									aria-label="Exam answer mode"
+									className="inline-flex rounded-lg border border-border bg-card p-0.5"
+								>
 									<button
 										type="button"
+										aria-pressed={mode === "digital"}
 										onClick={() => setMode("digital")}
 										className={cn(
 											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-3.5 py-1 text-xs font-medium transition-colors",
@@ -1090,6 +1195,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									</button>
 									<button
 										type="button"
+										aria-pressed={mode === "goodnotes"}
 										onClick={() => setMode("goodnotes")}
 										className={cn(
 											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-md px-3.5 py-1 text-xs font-medium transition-colors",

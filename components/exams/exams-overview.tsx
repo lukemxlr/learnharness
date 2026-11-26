@@ -281,43 +281,81 @@ export function ExamsOverview({
 		}
 	}
 
+	const [busyManageId, setBusyManageId] = useState<string | null>(null);
+
 	async function handleArchiveGoal(goalId: string) {
+		setBusyManageId(goalId);
 		setError(null);
+		setErrorRetry(null);
+		setFailedStudyItem(null);
 		setOpenMenuGoalId(null);
-		const res = await fetch(`/api/goals/${encodeURIComponent(goalId)}`, {
-			method: "PUT",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ status: "archived" }),
-		});
-		if (!res.ok) {
-			setError("Could not archive this goal.");
-			return;
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(goalId)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ status: "archived" }),
+			});
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setError(data.error ?? "Could not archive this goal. Please try again.");
+				setErrorRetry(() => () => void handleArchiveGoal(goalId));
+				return;
+			}
+			setGoals((prev) => prev.filter((g) => g.goal.id !== goalId));
+		} catch {
+			setError("Network error while archiving this goal. Check your connection and retry.");
+			setErrorRetry(() => () => void handleArchiveGoal(goalId));
+		} finally {
+			setBusyManageId(null);
 		}
-		setGoals((prev) => prev.filter((g) => g.goal.id !== goalId));
 	}
 
 	async function handleDeleteGoal(goalId: string) {
+		setBusyManageId(goalId);
 		setError(null);
-		const res = await fetch(`/api/goals/${encodeURIComponent(goalId)}`, { method: "DELETE" });
-		if (!res.ok) {
-			setError("Could not delete this goal.");
-			return;
+		setErrorRetry(null);
+		setFailedStudyItem(null);
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(goalId)}`, { method: "DELETE" });
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setError(data.error ?? "Could not delete this goal. Please try again.");
+				setErrorRetry(() => () => void handleDeleteGoal(goalId));
+				return;
+			}
+			setGoals((prev) => prev.filter((g) => g.goal.id !== goalId));
+			setConfirmGoalDeleteId(null);
+			setOpenMenuGoalId(null);
+		} catch {
+			setError("Network error while deleting this goal. Check your connection and retry.");
+			setErrorRetry(() => () => void handleDeleteGoal(goalId));
+		} finally {
+			setBusyManageId(null);
 		}
-		setGoals((prev) => prev.filter((g) => g.goal.id !== goalId));
-		setConfirmGoalDeleteId(null);
-		setOpenMenuGoalId(null);
 	}
 
 	async function handleDeleteSim(simId: string) {
+		setBusyManageId(simId);
 		setError(null);
-		const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simId)}`, { method: "DELETE" });
-		if (!res.ok) {
-			setError("Could not delete this practice exam.");
-			return;
+		setErrorRetry(null);
+		setFailedStudyItem(null);
+		try {
+			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simId)}`, { method: "DELETE" });
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setError(data.error ?? "Could not delete this practice exam. Please try again.");
+				setErrorRetry(() => () => void handleDeleteSim(simId));
+				return;
+			}
+			setSimulations((prev) => prev.filter((s) => s.id !== simId));
+			setConfirmSimDeleteId(null);
+			setOpenMenuSimId(null);
+		} catch {
+			setError("Network error while deleting this practice exam. Check your connection and retry.");
+			setErrorRetry(() => () => void handleDeleteSim(simId));
+		} finally {
+			setBusyManageId(null);
 		}
-		setSimulations((prev) => prev.filter((s) => s.id !== simId));
-		setConfirmSimDeleteId(null);
-		setOpenMenuSimId(null);
 	}
 
 	const [failedStudyItem, setFailedStudyItem] = useState<GoalWithReadiness | null>(null);
@@ -433,11 +471,12 @@ export function ExamsOverview({
 									<div className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
 										<button
 											type="button"
+											disabled={busyManageId === goal.id}
 											onClick={() => void handleArchiveGoal(goal.id)}
-											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+											className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
 										>
 											<ArchiveIcon className="size-3.5" />
-											<span>Archive plan</span>
+											<span>{busyManageId === goal.id ? "Archiving…" : "Archive plan"}</span>
 										</button>
 										<button
 											type="button"
@@ -490,8 +529,14 @@ export function ExamsOverview({
 					<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-background/80 px-3 py-2 text-xs">
 						<span className="text-foreground">Delete this plan? Learning history stays safe.</span>
 						<div className="flex items-center gap-1.5">
-							<Button type="button" size="xs" variant="destructive" onClick={() => void handleDeleteGoal(goal.id)}>
-								Delete
+							<Button
+								type="button"
+								size="xs"
+								variant="destructive"
+								disabled={busyManageId === goal.id}
+								onClick={() => void handleDeleteGoal(goal.id)}
+							>
+								{busyManageId === goal.id ? "Deleting…" : "Delete"}
 							</Button>
 							<Button type="button" size="xs" variant="outline" onClick={() => setConfirmGoalDeleteId(null)}>
 								Cancel
@@ -617,7 +662,7 @@ export function ExamsOverview({
 										type="button"
 										size="xs"
 										variant="outline"
-										disabled={creating || creatingQuickExam}
+										disabled={creating || creatingQuickExam || busyManageId !== null}
 										onClick={errorRetry}
 									>
 										Retry
@@ -1105,9 +1150,10 @@ export function ExamsOverview({
 															type="button"
 															size="xs"
 															variant="destructive"
+															disabled={busyManageId === sim.id}
 															onClick={() => void handleDeleteSim(sim.id)}
 														>
-															Delete
+															{busyManageId === sim.id ? "Deleting…" : "Delete"}
 														</Button>
 														<Button
 															type="button"

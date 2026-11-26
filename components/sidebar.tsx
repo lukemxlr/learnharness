@@ -900,6 +900,21 @@ function SessionsSidebar() {
 		});
 	}, [pathname, contentRoot]);
 
+	const drawerSubStateRef = useRef({
+		renamingId: null as string | null,
+		ctxChatId: null as string | null,
+		ctxFolderId: null as string | null,
+		renamingFolderId: null as string | null,
+		creatingFolder: null as { parentId: string | null } | null,
+	});
+	drawerSubStateRef.current = { renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder };
+
+	// Focus drawer ONLY on initial open transition (never re-stealing focus when menus/renames toggle inside!)
+	useEffect(() => {
+		if (!isDrawer || !open) return;
+		drawerRef.current?.focus({ preventScroll: true });
+	}, [isDrawer, open]);
+
 	// Overlay drawer modal accessibility: inert background content, lock scroll, trap Tab focus,
 	// and reliably return focus to the Menu trigger on Escape or dismiss.
 	useEffect(() => {
@@ -908,7 +923,6 @@ function SessionsSidebar() {
 		document.body.style.overflow = "hidden";
 		contentRoot?.setAttribute("inert", "");
 		const drawerEl = drawerRef.current;
-		drawerEl?.focus({ preventScroll: true });
 
 		const focusableSelector =
 			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -916,8 +930,15 @@ function SessionsSidebar() {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.defaultPrevented) return;
 			if (interactions.getActiveModal() || interactions.getTopLayer()) return;
+			const sub = drawerSubStateRef.current;
+			const subActive =
+				sub.renamingId !== null ||
+				sub.ctxChatId !== null ||
+				sub.ctxFolderId !== null ||
+				sub.renamingFolderId !== null ||
+				sub.creatingFolder !== null;
 
-			if (e.key === "Tab" && drawerEl) {
+			if (e.key === "Tab" && drawerEl && !subActive) {
 				const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(
 					(el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
 				);
@@ -938,7 +959,7 @@ function SessionsSidebar() {
 			}
 
 			if (e.key !== "Escape") return;
-			if (renamingId !== null || ctxChatId !== null || ctxFolderId !== null || renamingFolderId !== null || creatingFolder !== null) return;
+			if (subActive) return;
 			e.preventDefault();
 			dismissDrawerToTrigger();
 		};
@@ -948,7 +969,7 @@ function SessionsSidebar() {
 			contentRoot?.removeAttribute("inert");
 			window.removeEventListener("keydown", onKeyDown);
 		};
-	}, [isDrawer, open, contentRoot, interactions, renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder, dismissDrawerToTrigger]);
+	}, [isDrawer, open, contentRoot, interactions, dismissDrawerToTrigger]);
 	const openFolderContext = (e: React.MouseEvent<HTMLButtonElement>, id: string) => {
 		e.preventDefault();
 		folderAnchorRef.current = e.currentTarget;

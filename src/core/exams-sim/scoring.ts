@@ -33,6 +33,7 @@ export function recalculateExamGrading(
 		overallFeedback: string;
 		committedToMemoryAt?: string;
 		committedEvidenceIds?: string[];
+		memorySyncPending?: boolean;
 	},
 ): ExamGradingResult {
 	const byTask = new Map(taskResults.map((r) => [r.taskId, r]));
@@ -96,7 +97,50 @@ export function recalculateExamGrading(
 		overallFeedback: meta.overallFeedback,
 		...(meta.committedToMemoryAt ? { committedToMemoryAt: meta.committedToMemoryAt } : {}),
 		...(meta.committedEvidenceIds ? { committedEvidenceIds: meta.committedEvidenceIds } : {}),
+		...(meta.memorySyncPending ? { memorySyncPending: true } : {}),
 	};
+}
+
+/**
+ * Generates an accurate overall summary derived directly from current task results
+ * after a clarification re-grade or manual score adjustment so resolved tasks are
+ * never still warned about in the hero summary.
+ */
+export function buildUpdatedExamOverallFeedback(
+	tasks: readonly ExamTask[],
+	taskResults: readonly ExamTaskGradeResult[],
+): string {
+	const byId = new Map(taskResults.map((r) => [r.taskId, r]));
+	const strong: string[] = [];
+	const review: string[] = [];
+	const missed: string[] = [];
+	for (const task of tasks) {
+		const res = byId.get(task.id);
+		if (!res) continue;
+		const pts = effectiveTaskPoints(res);
+		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;
+		if (res.needsReview) {
+			review.push(`Task ${task.number} (${task.title})`);
+		} else if (ratio >= 0.85) {
+			strong.push(`**${task.title}**`);
+		} else {
+			missed.push(`Task ${task.number} (${task.title})`);
+		}
+	}
+	const parts: string[] = [];
+	if (strong.length > 0) {
+		parts.push(`Strong command of ${strong.join(", ")}.`);
+	}
+	if (review.length > 0) {
+		parts.push(`${review.join(", ")} still ${review.length === 1 ? "needs" : "need"} a quick check before finalizing.`);
+	}
+	if (missed.length > 0) {
+		parts.push(`Focus follow-up practice on ${missed.join(", ")}.`);
+	}
+	if (parts.length === 0) {
+		return "All exam tasks have been reviewed and scored.";
+	}
+	return parts.join(" ");
 }
 
 /**

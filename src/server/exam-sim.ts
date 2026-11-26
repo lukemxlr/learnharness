@@ -7,8 +7,10 @@ import * as path from "node:path";
 import {
 	buildCanonicalCompetencyMap,
 	buildEvidenceEntriesFromExamSim,
+	buildUpdatedExamOverallFeedback,
 	effectiveTaskPoints,
 	emit,
+	isGoodNotesPageIncludedForGrading,
 	randomUuid,
 	recalculateExamGrading,
 	resolveCanonicalCompetencyId,
@@ -392,9 +394,7 @@ async function collectGraderAttachments(sim: MockExamSimulation): Promise<{
 	if (sim.goodNotesUpload) {
 		const resolved = resolveAttachmentFile(sim.goodNotesUpload.attachmentId);
 		if (resolved && fs.existsSync(resolved.filePath)) {
-			const nonEmptyPages = sim.goodNotesUpload.pages.filter(
-				(p) => (p.classification !== "empty" || p.userConfirmedContent === true) && p.taskIds.length > 0,
-			);
+			const nonEmptyPages = sim.goodNotesUpload.pages.filter((p) => isGoodNotesPageIncludedForGrading(p));
 			const truncatedPages = nonEmptyPages.slice(24);
 			for (const overflowPage of truncatedPages) {
 				for (const tid of overflowPage.taskIds) rasterFailedTaskIds.add(tid);
@@ -707,9 +707,10 @@ export async function clarifyExamSimulationTask(
 		const recalculated = recalculateExamGrading(fresh.tasks, nextResults, {
 			gradedAt: new Date().toISOString(),
 			model: fresh.grading.model,
-			overallFeedback: fresh.grading.overallFeedback,
+			overallFeedback: buildUpdatedExamOverallFeedback(fresh.tasks, nextResults),
 			committedToMemoryAt: fresh.grading.committedToMemoryAt,
 			committedEvidenceIds: fresh.grading.committedEvidenceIds,
+			memorySyncPending: Boolean(fresh.grading.committedToMemoryAt),
 		});
 
 		const next: MockExamSimulation = { ...fresh, grading: recalculated, updatedAt: new Date().toISOString() };
@@ -718,10 +719,29 @@ export async function clarifyExamSimulationTask(
 	});
 	if (!updated) return null;
 
-	// Keep already-committed Learning Profile evidence & watchpoints in sync!
-	await syncCommittedExamTaskToMemory(updated, taskId, "ai_reevaluator", learnerNote);
-	emit("exam-sim-changed", { simId: updated.id, ...(updated.goalId ? { goalId: updated.goalId } : {}) });
-	return updated;
+	// Keep already-committed Learning Profile evidence & watchpoints in sync (persisting memorySyncPending if sync fails)
+	let finalSim = updated;
+	if (updated.grading?.committedToMemoryAt) {
+		try {
+			await syncCommittedExamTaskToMemory(updated, taskId, "ai_reevaluator", learnerNote);
+			const cleared = await enqueueExamSimWork(() => {
+				const cur = stores.examSimStore.getSimulation(id);
+				if (!cur?.grading) return null;
+				const next: MockExamSimulation = {
+					...cur,
+					grading: { ...cur.grading, memorySyncPending: undefined },
+					updatedAt: new Date().toISOString(),
+				};
+				stores.examSimStore.saveSimulation(next);
+				return next;
+			});
+			if (cleared) finalSim = cleared;
+		} catch {
+			// Leave memorySyncPending: true on disk so the UI shows an explicit Sync retry affordance
+		}
+	}
+	emit("exam-sim-changed", { simId: finalSim.id, ...(finalSim.goalId ? { goalId: finalSim.goalId } : {}) });
+	return finalSim;
 }
 
 export async function overrideExamSimulationTaskScore(
@@ -771,9 +791,10 @@ export async function overrideExamSimulationTaskScore(
 		const recalculated = recalculateExamGrading(sim.tasks, nextResults, {
 			gradedAt: sim.grading.gradedAt,
 			model: sim.grading.model,
-			overallFeedback: sim.grading.overallFeedback,
+			overallFeedback: buildUpdatedExamOverallFeedback(sim.tasks, nextResults),
 			committedToMemoryAt: sim.grading.committedToMemoryAt,
 			committedEvidenceIds: sim.grading.committedEvidenceIds,
+			memorySyncPending: Boolean(sim.grading.committedToMemoryAt),
 		});
 
 		const next: MockExamSimulation = { ...sim, grading: recalculated, updatedAt: new Date().toISOString() };
@@ -782,12 +803,29 @@ export async function overrideExamSimulationTaskScore(
 	});
 	if (!updated) return null;
 
-	// Await memory synchronization so evidence adjustments & watchpoints persist before returning and errors surface cleanly.
+	// Await memory synchronization; clear memorySyncPending on success or leave it persisted for explicit UI retry.
+	let finalSim = updated;
 	if (updated.grading?.committedToMemoryAt) {
-		await syncCommittedExamTaskToMemory(updated, taskId, "learner_override", learnerNote);
+		try {
+			await syncCommittedExamTaskToMemory(updated, taskId, "learner_override", learnerNote);
+			const cleared = await enqueueExamSimWork(() => {
+				const cur = stores.examSimStore.getSimulation(id);
+				if (!cur?.grading) return null;
+				const next: MockExamSimulation = {
+					...cur,
+					grading: { ...cur.grading, memorySyncPending: undefined },
+					updatedAt: new Date().toISOString(),
+				};
+				stores.examSimStore.saveSimulation(next);
+				return next;
+			});
+			if (cleared) finalSim = cleared;
+		} catch {
+			// Leave memorySyncPending: true on disk so the UI surfaces a Sync retry affordance
+		}
 	}
-	emit("exam-sim-changed", { simId: updated.id, ...(updated.goalId ? { goalId: updated.goalId } : {}) });
-	return updated;
+	emit("exam-sim-changed", { simId: finalSim.id, ...(finalSim.goalId ? { goalId: finalSim.goalId } : {}) });
+	return finalSim;
 }
 
 /**
@@ -906,6 +944,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 				...sim.grading,
 				committedToMemoryAt: nowIso,
 				committedEvidenceIds: committedIds,
+				memorySyncPending: undefined,
 			},
 			updatedAt: nowIso,
 		};
@@ -923,6 +962,37 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 			watchpointsCreated: newlyCreatedWatchpoints.length,
 		};
 	});
+}
+
+export async function renderGoodNotesPagePreview(
+	simId: string,
+	pageNo: number,
+): Promise<{ ok: true; png: Buffer } | { ok: false; status: 404 | 503; error: string }> {
+	const sim = stores.examSimStore.getSimulation(simId);
+	const attachmentId = sim?.goodNotesUpload?.attachmentId;
+	if (!sim || !attachmentId) {
+		return { ok: false, status: 404, error: "GoodNotes upload not found" };
+	}
+	if (pageNo < 1 || pageNo > (sim.goodNotesUpload?.pageCount ?? 0)) {
+		return { ok: false, status: 404, error: "Page out of range" };
+	}
+	const resolved = resolveAttachmentFile(attachmentId);
+	if (!resolved || !fs.existsSync(resolved.filePath)) {
+		return { ok: false, status: 404, error: "Uploaded PDF file not found" };
+	}
+	try {
+		const rendered = await getHeadless().renderPdfPages(resolved.filePath, [pageNo], {
+			dpi: 130,
+			fitLongSide: 1200,
+		});
+		const png = rendered.find((r) => r.page === pageNo)?.png;
+		if (!png) {
+			return { ok: false, status: 503, error: "Could not render page preview" };
+		}
+		return { ok: true, png };
+	} catch {
+		return { ok: false, status: 503, error: "Page preview renderer unavailable" };
+	}
 }
 
 export function deleteExamSimulation(id: string): boolean {

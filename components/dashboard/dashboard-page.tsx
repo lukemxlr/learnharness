@@ -47,10 +47,24 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	const [launchingId, setLaunchingId] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [failedAction, setFailedAction] = useState<RecommendedAction | null>(null);
+	const [refreshError, setRefreshError] = useState<string | null>(null);
+	const [refreshing, setRefreshing] = useState(false);
 
 	const refresh = useCallback(async () => {
-		const res = await fetch("/api/dashboard", { cache: "no-store" });
-		if (res.ok) setSnapshot((await res.json()) as DashboardSnapshot);
+		setRefreshing(true);
+		try {
+			const res = await fetch("/api/dashboard", { cache: "no-store" });
+			if (!res.ok) {
+				setRefreshError("Could not refresh dashboard — showing your last loaded view.");
+				return;
+			}
+			setSnapshot((await res.json()) as DashboardSnapshot);
+			setRefreshError(null);
+		} catch {
+			setRefreshError("Could not refresh dashboard — showing your last loaded view.");
+		} finally {
+			setRefreshing(false);
+		}
 	}, []);
 
 	useServerEvent("learner-memory-changed", () => void refresh());
@@ -170,6 +184,30 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
 				<div className="mx-auto max-w-5xl space-y-6">
+					{refreshError && (
+						<div
+							role="alert"
+							data-testid="dashboard-refresh-error"
+							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-2.5 text-sm text-foreground"
+						>
+							<span>{refreshError}</span>
+							<div className="flex items-center gap-2">
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									disabled={refreshing}
+									onClick={() => void refresh()}
+								>
+									{refreshing ? "Refreshing…" : "Retry"}
+								</Button>
+								<Button type="button" size="xs" variant="ghost" onClick={() => setRefreshError(null)}>
+									Dismiss
+								</Button>
+							</div>
+						</div>
+					)}
+
 					{error && (
 						<div
 							role="alert"

@@ -84,6 +84,8 @@ export function NodeInspector({
 	const [isOverlay, setIsOverlay] = useState(false);
 	const asideRef = useRef<HTMLElement>(null);
 	const previousFocusRef = useRef<HTMLElement | null>(null);
+	const onCloseRef = useRef(onClose);
+	onCloseRef.current = onClose;
 
 	useEffect(() => {
 		if (typeof window === "undefined") return;
@@ -94,11 +96,13 @@ export function NodeInspector({
 		return () => mq.removeEventListener("change", sync);
 	}, []);
 
-	// Accessible modal sheet on iPad / narrow viewports (<1280px): capture return focus,
-	// set inert on underlying main workspace, trap Tab, and close on Escape.
+	const activeNodeId = node?.id ?? null;
+
+	// Accessible modal sheet on iPad / narrow viewports (<1280px): capture return focus on open,
+	// set inert on underlying main workspace, trap Tab, and close on Escape without re-stealing focus on parent renders.
 	useEffect(() => {
-		if (!node || !isOverlay) return;
-		previousFocusRef.current = document.activeElement as HTMLElement | null;
+		if (!activeNodeId || !isOverlay) return;
+		previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		const asideEl = asideRef.current;
 		const bgSibling = asideEl?.parentElement?.querySelector("main") ?? null;
 		bgSibling?.setAttribute("inert", "");
@@ -110,7 +114,7 @@ export function NodeInspector({
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key === "Escape") {
 				e.preventDefault();
-				onClose();
+				onCloseRef.current();
 				return;
 			}
 			if (e.key === "Tab" && asideEl) {
@@ -137,11 +141,12 @@ export function NodeInspector({
 			bgSibling?.removeAttribute("inert");
 			window.removeEventListener("keydown", onKeyDown);
 			const prev = previousFocusRef.current;
+			previousFocusRef.current = null;
 			if (prev && prev.isConnected) {
 				requestAnimationFrame(() => prev.focus({ preventScroll: true }));
 			}
 		};
-	}, [node, isOverlay, onClose]);
+	}, [activeNodeId, isOverlay]);
 
 	useEffect(() => {
 		if (!node) return;
