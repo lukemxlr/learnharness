@@ -10,6 +10,8 @@ import {
 	buildUpdatedExamOverallFeedback,
 	effectiveTaskPoints,
 	emit,
+	isGoodNotesPageConfirmedBlankAll,
+	isGoodNotesPageConfirmedBlankForTask,
 	isGoodNotesPageIncludedForGrading,
 	randomUuid,
 	recalculateExamGrading,
@@ -468,11 +470,11 @@ async function collectGraderAttachments(
 					recordTaskPageState(p.taskIds, p.page, "replaced");
 					continue;
 				}
-				if (p.userConfirmedBlank === true) {
+				if (isGoodNotesPageConfirmedBlankForTask(p, opts.onlyTaskId)) {
 					recordTaskPageState(p.taskIds, p.page, "confirmed_blank");
 					continue;
 				}
-				if (isGoodNotesPageIncludedForGrading(p)) {
+				if (isGoodNotesPageIncludedForGrading(p, opts.onlyTaskId)) {
 					pagesToRender.push(p);
 				} else {
 					recordTaskPageState(p.taskIds, p.page, "excluded_blank");
@@ -483,7 +485,7 @@ async function collectGraderAttachments(
 			const selection = selectGoodNotesPagesForGrading(allPages);
 			for (const p of allPages) {
 				if (selection.includedPageNumbers.has(p.page)) continue;
-				if (p.userConfirmedBlank === true) {
+				if (isGoodNotesPageConfirmedBlankAll(p)) {
 					gradedPageStates[p.page] = "confirmed_blank";
 					recordTaskPageState(p.taskIds, p.page, "confirmed_blank");
 					continue;
@@ -493,9 +495,17 @@ async function collectGraderAttachments(
 					recordTaskPageState(p.taskIds, p.page, "excluded_limit");
 					for (const tid of p.taskIds) excludedLimitTaskIds.add(tid);
 				} else if (p.taskIds.length > 0) {
-					gradedPageStates[p.page] = "excluded_blank";
-					recordTaskPageState(p.taskIds, p.page, "excluded_blank");
-					for (const tid of p.taskIds) excludedBlankTaskIds.add(tid);
+					let anyUnconfirmedBlank = false;
+					for (const tid of p.taskIds) {
+						if (isGoodNotesPageConfirmedBlankForTask(p, tid)) {
+							recordTaskPageState([tid], p.page, "confirmed_blank");
+						} else {
+							recordTaskPageState([tid], p.page, "excluded_blank");
+							excludedBlankTaskIds.add(tid);
+							anyUnconfirmedBlank = true;
+						}
+					}
+					gradedPageStates[p.page] = anyUnconfirmedBlank ? "excluded_blank" : "confirmed_blank";
 				}
 			}
 			pagesToRender.push(...selection.includedPages);
@@ -1128,16 +1138,49 @@ export async function clarifyExamSimulationTask(
 			};
 		}
 	}
-	if (opts?.confirmBlankGoodNotesPage !== undefined && candidateSim.goodNotesUpload) {
+	// Strict server validation for confirmBlankGoodNotesPage:
+	// 1) GoodNotes upload and page MUST exist
+	// 2) Page MUST be linked to this specific taskId
+	// 3) Page MUST actually be an excluded blank/unreadable page (never allow clobbering a real handwritten page!)
+	if (opts?.confirmBlankGoodNotesPage !== undefined) {
+		const targetPage = candidateSim.goodNotesUpload?.pages.find((p) => p.page === opts.confirmBlankGoodNotesPage);
+		if (!targetPage) {
+			throw new ExamSimValidationError(
+				`GoodNotes page ${opts.confirmBlankGoodNotesPage} does not exist on this exam.`,
+			);
+		}
+		if (!targetPage.taskIds.includes(taskId)) {
+			throw new ExamSimValidationError(
+				`GoodNotes page ${opts.confirmBlankGoodNotesPage} is not linked to this task.`,
+			);
+		}
+		const prevTaskState =
+			sim.grading.gradedTaskPageStates?.[taskId]?.[targetPage.page] ??
+			sim.grading.gradedPageStates?.[targetPage.page];
+		const isBlankOrUnreadable =
+			targetPage.classification === "empty" ||
+			targetPage.classification === "unreadable" ||
+			prevTaskState === "excluded_blank";
+		if (!isBlankOrUnreadable || targetPage.userConfirmedContent === true) {
+			throw new ExamSimValidationError(
+				`GoodNotes page ${opts.confirmBlankGoodNotesPage} contains readable or confirmed work and cannot be confirmed blank.`,
+			);
+		}
+		const applyPerTaskBlankConfirm = (p: GoodNotesPageMapping): GoodNotesPageMapping => {
+			if (p.page !== opts.confirmBlankGoodNotesPage) return p;
+			const nextTaskIds = [...new Set([...(p.userConfirmedBlankTaskIds ?? []), taskId])];
+			const allLinkedConfirmed = p.taskIds.length > 0 && p.taskIds.every((tid) => nextTaskIds.includes(tid));
+			return {
+				...p,
+				userConfirmedBlankTaskIds: nextTaskIds,
+				...(allLinkedConfirmed ? { userConfirmedBlank: true, userConfirmedContent: false } : {}),
+			};
+		};
 		candidateSim = {
 			...candidateSim,
 			goodNotesUpload: {
-				...candidateSim.goodNotesUpload,
-				pages: candidateSim.goodNotesUpload.pages.map((p) =>
-					p.page === opts.confirmBlankGoodNotesPage
-						? { ...p, userConfirmedBlank: true, userConfirmedContent: false }
-						: p,
-				),
+				...candidateSim.goodNotesUpload!,
+				pages: candidateSim.goodNotesUpload!.pages.map(applyPerTaskBlankConfirm),
 			},
 		};
 	}
@@ -1170,7 +1213,7 @@ export async function clarifyExamSimulationTask(
 			const prevTaskStates = sim.grading.gradedTaskPageStates?.[taskId];
 			const prevGlobalStates = sim.grading.gradedPageStates;
 			const unreplacedBroken = candidateSim.goodNotesUpload.pages
-				.filter((p) => p.taskIds.includes(taskId) && !skipGoodNotesPages.has(p.page) && !p.userConfirmedBlank)
+				.filter((p) => p.taskIds.includes(taskId) && !skipGoodNotesPages.has(p.page) && !isGoodNotesPageConfirmedBlankForTask(p, taskId))
 				.filter((p) => {
 					const st = prevTaskStates?.[p.page] ?? prevGlobalStates?.[p.page];
 					return st === "missing_file" || st === "raster_failed" || st === "excluded_limit" || st === "excluded_blank";
@@ -1283,11 +1326,16 @@ export async function clarifyExamSimulationTask(
 		if (opts?.confirmBlankGoodNotesPage !== undefined && nextGoodNotesUpload) {
 			nextGoodNotesUpload = {
 				...nextGoodNotesUpload,
-				pages: nextGoodNotesUpload.pages.map((p) =>
-					p.page === opts.confirmBlankGoodNotesPage
-						? { ...p, userConfirmedBlank: true, userConfirmedContent: false }
-						: p,
-				),
+				pages: nextGoodNotesUpload.pages.map((p) => {
+					if (p.page !== opts.confirmBlankGoodNotesPage) return p;
+					const nextTaskIds = [...new Set([...(p.userConfirmedBlankTaskIds ?? []), taskId])];
+					const allLinkedConfirmed = p.taskIds.length > 0 && p.taskIds.every((tid) => nextTaskIds.includes(tid));
+					return {
+						...p,
+						userConfirmedBlankTaskIds: nextTaskIds,
+						...(allLinkedConfirmed ? { userConfirmedBlank: true, userConfirmedContent: false } : {}),
+					};
+				}),
 			};
 		}
 

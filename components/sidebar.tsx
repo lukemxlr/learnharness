@@ -1203,7 +1203,7 @@ function SessionsSidebar() {
 							href: "/memory",
 							testid: "nav-learning-profile",
 							label: "Learning Profile",
-							subtitle: "Progress & reviews",
+							subtitle: "Mastery, weak spots & due reviews",
 							tooltip: "Track mastered topics, reviews due, and weak spots",
 							icon: BookOpenCheckIcon,
 							active: pathname === "/memory",
@@ -1220,7 +1220,7 @@ function SessionsSidebar() {
 							href: "/graph",
 							testid: "nav-knowledge-graph",
 							label: "Knowledge Graph",
-							subtitle: "Connected study notes",
+							subtitle: "Visual map of your lesson notes",
 							tooltip: "Visual concept map built from your notes and lessons",
 							icon: Share2Icon,
 							active: pathname === "/graph",
@@ -1423,7 +1423,11 @@ function SessionsSidebar() {
 						</div>
 					)}
 					{rows === null ? (
-						<div className="px-4 py-4 text-xs text-muted-foreground">Loading…</div>
+						<div role="status" aria-label="Loading sessions" className="space-y-2.5 px-3 py-3">
+							<div className="h-3.5 w-3/4 animate-pulse rounded bg-accent/60" />
+							<div className="h-3.5 w-1/2 animate-pulse rounded bg-accent/45" />
+							<div className="h-3.5 w-2/3 animate-pulse rounded bg-accent/35" />
+						</div>
 					) : rows.length === 0 && (
 						<div className="px-4 py-4 text-xs text-muted-foreground">
 							{query.trim() ? "No sessions match." : "No sessions yet."}

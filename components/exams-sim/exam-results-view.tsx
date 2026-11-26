@@ -32,7 +32,10 @@ import { formatShortDate } from "@/components/ui/study-format";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import {
 	effectiveTaskPoints,
+	isGoodNotesPageConfirmedBlankForTask,
+	isGoodNotesPageUnresolvedExclusion,
 	normalizeBareMathText,
+	taskHasUnresolvedGoodNotesPages,
 	type CriterionGradeResult,
 	type MockExamSimulation,
 } from "@/src/core";
@@ -84,8 +87,6 @@ export function ExamResultsView({
 
 	const pct = Math.round(grading.provisionalRatio * 100);
 	const committed = Boolean(grading.committedToMemoryAt);
-	const hasPendingFlagged = grading.needsReviewCount > 0;
-	const isPartialCommit = committed && hasPendingFlagged;
 	const unrecoverableSyncErrors = grading.unrecoverableMemorySyncErrors ?? [];
 	const pendingSyncCount =
 		(grading.pendingMemorySyncs?.length ?? 0) + unrecoverableSyncErrors.length ||
@@ -103,10 +104,23 @@ export function ExamResultsView({
 			const result = grading.taskResults.find((r) => r.taskId === task.id);
 			if (!result) return null;
 			const pts = effectiveTaskPoints(result);
-			const isFullCredit = pts >= task.maxPoints && !result.needsReview;
-			return { task, result, pts, isFullCredit };
+			// Mirror server commit eligibility 1:1 (including legacy results with unresolved GoodNotes pages)
+			const hasUnresolvedPdf =
+				typeof result.overridePoints !== "number" && taskHasUnresolvedGoodNotesPages(simulation, task.id);
+			const needsReviewEffective = result.needsReview || hasUnresolvedPdf;
+			const isFullCredit = pts >= task.maxPoints && !needsReviewEffective;
+			return { task, result, pts, isFullCredit, needsReviewEffective };
 		})
 		.filter((x): x is NonNullable<typeof x> => x !== null);
+
+	const flaggedTasks = taskSummaries.filter((x) => x.needsReviewEffective);
+	const flaggedTasksCount = flaggedTasks.length;
+	const flaggedTasksLabel =
+		flaggedTasks.length === 1
+			? `Task ${flaggedTasks[0]!.task.number}`
+			: `Tasks ${flaggedTasks.map((x) => x.task.number).join(", ")}`;
+	const hasPendingFlagged = flaggedTasksCount > 0;
+	const isPartialCommit = committed && hasPendingFlagged;
 
 	// Distinct topic count actually affected when saving to Learning Profile (never double-count tasks on the same topic!)
 	const distinctTopicKeys = new Set<string>();
@@ -119,7 +133,7 @@ export function ExamResultsView({
 	}
 	const distinctTopicCount = Math.max(1, distinctTopicKeys.size);
 
-	const firstFlagged = taskSummaries.find((x) => x.result.needsReview);
+	const firstFlagged = taskSummaries.find((x) => x.needsReviewEffective);
 	const missedTasks = taskSummaries.filter((x) => x.pts < x.task.maxPoints);
 
 	type SubmittedWorkRef = {
@@ -316,9 +330,16 @@ export function ExamResultsView({
 		const broken: number[] = [];
 		for (const page of gn.pages) {
 			if (!page.taskIds.includes(taskId)) continue;
-			if (page.userConfirmedBlank === true) continue;
+			if (isGoodNotesPageConfirmedBlankForTask(page, taskId)) continue;
 			const st = gradedTaskPageStates?.[taskId]?.[page.page] ?? gradedPageStates?.[page.page];
-			if (st === "missing_file" || st === "raster_failed" || st === "excluded_limit" || st === "excluded_blank") {
+			if (st === "replaced" || st === "confirmed_blank" || st === "included") continue;
+			if (
+				st === "missing_file" ||
+				st === "raster_failed" ||
+				st === "excluded_limit" ||
+				st === "excluded_blank" ||
+				isGoodNotesPageUnresolvedExclusion(page, taskId)
+			) {
 				broken.push(page.page);
 			}
 		}
@@ -331,7 +352,54 @@ export function ExamResultsView({
 		if (st === "raster_failed") return "render failed";
 		if (st === "excluded_limit") return "over 24-page cap";
 		if (st === "excluded_blank") return "excluded as blank / unreadable";
+		const pg = simulation.goodNotesUpload?.pages.find((p) => p.page === pageNo);
+		if (pg && isGoodNotesPageUnresolvedExclusion(pg, taskId)) return "excluded as blank / unreadable";
 		return "needs check";
+	}
+
+	function isPageConfirmableBlank(taskId: string, pageNo: number): boolean {
+		const st = gradedTaskPageStates?.[taskId]?.[pageNo] ?? gradedPageStates?.[pageNo];
+		if (st === "excluded_blank") return true;
+		const pg = simulation.goodNotesUpload?.pages.find((p) => p.page === pageNo);
+		return Boolean(pg && isGoodNotesPageUnresolvedExclusion(pg, taskId));
+	}
+
+	function renderUnresolvedPagesActions(taskId: string) {
+		const remainingBroken = findBrokenGoodNotesPages(taskId);
+		if (remainingBroken.length === 0) return null;
+		return (
+			<div className="flex flex-wrap items-center gap-1.5 pt-1">
+				<span className="text-muted-foreground">
+					Remaining page{remainingBroken.length === 1 ? "" : "s"} to resolve:
+				</span>
+				{remainingBroken.map((pg) => (
+					<span key={`unresolved-pg-${taskId}-${pg}`} className="inline-flex flex-wrap items-center gap-1.5">
+						<button
+							type="button"
+							onClick={() => {
+								setSelectedReplacePageByTask((prev) => ({ ...prev, [taskId]: pg }));
+								jumpToTask(taskId);
+								setClarifyTaskId(taskId);
+								setOverrideTaskId(null);
+							}}
+							className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+						>
+							Fix Page {pg} ({brokenPageStatus(taskId, pg)})
+						</button>
+						{isPageConfirmableBlank(taskId, pg) && (
+							<button
+								type="button"
+								disabled={busy !== null}
+								onClick={() => void confirmBlankGoodNotesPage(taskId, pg)}
+								className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+							>
+								Confirm Page {pg} is blank
+							</button>
+						)}
+					</span>
+				))}
+			</div>
+		);
 	}
 
 	function getSelectedReplacePage(taskId: string): number | undefined {
@@ -363,13 +431,23 @@ export function ExamResultsView({
 				return;
 			}
 			onUpdated(data.simulation);
-			const nextStillFlagged = data.simulation.grading?.taskResults.find((r) => r.taskId === taskId)?.needsReview;
+			const nextRes = data.simulation.grading?.taskResults.find((r) => r.taskId === taskId);
+			const nextStillFlagged = Boolean(
+				nextRes?.needsReview ||
+					(typeof nextRes?.overridePoints !== "number" &&
+						taskHasUnresolvedGoodNotesPages(data.simulation, taskId)),
+			);
+			const stillPendingSync = Boolean(
+				data.simulation.grading?.memorySyncPending || data.simulation.grading?.pendingMemorySyncs?.length,
+			);
 			setBanner(
 				nextStillFlagged
 					? `Page ${pageNo} marked intentionally blank — another page on this task still needs review.`
-					: committed
-						? `Page ${pageNo} marked intentionally blank and synced to your Learning Profile.`
-						: `Page ${pageNo} marked intentionally blank and task re-checked.`,
+					: stillPendingSync
+						? `Page ${pageNo} marked intentionally blank on this exam — tap Sync to Learning Profile below to finish updating your profile.`
+						: committed
+							? `Page ${pageNo} marked intentionally blank and synced to your Learning Profile.`
+							: `Page ${pageNo} marked intentionally blank and task re-checked.`,
 			);
 		} catch {
 			setBanner(`Network error confirming Page ${pageNo} as blank. Please try again.`);
@@ -521,9 +599,16 @@ export function ExamResultsView({
 				);
 				setBannerRetry(null);
 			} else {
+				const savedSim = data.sim;
+				const remainingFlaggedAfterCommit = savedSim.tasks.filter((task) => {
+					const r = savedSim.grading?.taskResults.find((tr) => tr.taskId === task.id);
+					if (!r) return false;
+					return r.needsReview || (typeof r.overridePoints !== "number" && taskHasUnresolvedGoodNotesPages(savedSim, task.id));
+				}).length;
+				const savedNow = savedSim.tasks.length - remainingFlaggedAfterCommit;
 				setBanner(
-					(data.sim.grading?.needsReviewCount ?? 0) > 0
-						? "Resolved tasks saved to your Learning Profile. Flagged tasks remain pending until you clarify or adjust them."
+					remainingFlaggedAfterCommit > 0
+						? `${savedNow} ready task${savedNow === 1 ? "" : "s"} saved to your Learning Profile. ${remainingFlaggedAfterCommit} flagged task${remainingFlaggedAfterCommit === 1 ? "" : "s"} stay${remainingFlaggedAfterCommit === 1 ? "s" : ""} pending until clarified or adjusted.`
 						: "Exam results saved to your Learning Profile!",
 				);
 			}
@@ -580,7 +665,7 @@ export function ExamResultsView({
 		}
 	}
 
-	const resolvedTasksCount = taskSummaries.filter((t) => !t.result.needsReview).length;
+	const resolvedTasksCount = taskSummaries.filter((t) => !t.needsReviewEffective).length;
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col font-sans" data-testid="exam-results-view">
@@ -621,7 +706,9 @@ export function ExamResultsView({
 					<div className="space-y-1">
 						<div className="flex flex-wrap items-center gap-2">
 							<p className="text-xs font-medium text-muted-foreground">
-								{hasPendingFlagged ? "Needs Review" : "Graded Exam Result"}
+								{hasPendingFlagged
+									? `Provisional score · ${resolvedTasksCount} of ${taskSummaries.length} tasks ready to save`
+									: "Graded Exam Result"}
 							</p>
 							{hasPendingMemorySync ? (
 								<span
@@ -635,17 +722,17 @@ export function ExamResultsView({
 								</span>
 							) : isPartialCommit ? (
 								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground">
-									Resolved tasks saved · {grading.needsReviewCount} pending
+									{resolvedTasksCount} saved · {flaggedTasksCount} pending
 								</span>
 							) : committed ? (
 								<span className="rounded-full border border-[#22c55e]/35 bg-[#22c55e]/10 px-2 py-0.5 text-[11px] font-medium text-[#22c55e]">
 									Saved to Learning Profile
 								</span>
-							) : (
+							) : !hasPendingFlagged ? (
 								<span className="rounded-full border border-border/70 bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
 									Not yet saved to Learning Profile
 								</span>
-							)}
+							) : null}
 						</div>
 						<div
 							aria-label={`${hasPendingFlagged ? "Provisional score" : "Score"}: ${grading.totalAwardedPoints} out of ${grading.totalMaxPoints} points, ${pct} percent`}
@@ -655,23 +742,8 @@ export function ExamResultsView({
 								{grading.totalAwardedPoints} / {grading.totalMaxPoints} pts
 							</h2>
 							<span className="font-mono text-lg text-muted-foreground">({pct}%)</span>
-							{hasPendingFlagged && (
-								<span className="rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-2.5 py-0.5 text-xs font-medium text-foreground">
-									Provisional score
-								</span>
-							)}
 						</div>
 					</div>
-
-					{firstFlagged && (
-						<span className="inline-flex items-center gap-1.5 rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3 py-1 text-xs font-medium text-foreground">
-							<AlertCircleIcon className="size-3.5 shrink-0 text-[#f59e0b]" />
-							<span>
-								{grading.needsReviewCount} task{grading.needsReviewCount === 1 ? "" : "s"} to check (Task{" "}
-								{firstFlagged.task.number})
-							</span>
-						</span>
-					)}
 				</div>
 
 				{/* Progress Bar */}
@@ -690,21 +762,21 @@ export function ExamResultsView({
 				{/* Clickable Task Overview Jump Strip */}
 				<div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
 					<span className="text-xs text-muted-foreground">Jump to task:</span>
-					{taskSummaries.map(({ task, result, pts, isFullCredit }) => (
+					{taskSummaries.map(({ task, pts, isFullCredit, needsReviewEffective }) => (
 						<button
 							key={task.id}
 							type="button"
 							onClick={() => jumpToTask(task.id)}
 							className={cn(
 								"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-accent",
-								result.needsReview
+								needsReviewEffective
 									? "border-[#f59e0b]/50 bg-[#f59e0b]/10 text-foreground"
 									: isFullCredit
 										? "border-[#22c55e]/35 bg-[#22c55e]/8 text-foreground"
 										: "border-border bg-background text-foreground",
 							)}
 						>
-							{result.needsReview ? (
+							{needsReviewEffective ? (
 								<AlertCircleIcon className="size-3.5 text-[#f59e0b]" />
 							) : isFullCredit ? (
 								<CheckCircle2Icon className="size-3.5 text-[#22c55e]" />
@@ -724,7 +796,7 @@ export function ExamResultsView({
 				return (
 					<section
 						data-testid="results-priority-check-callout"
-						className="rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-xs space-y-1.5"
+						className="rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-xs space-y-2"
 					>
 						<div className="flex flex-wrap items-center justify-between gap-2">
 							<p className="font-semibold text-foreground flex items-center gap-1.5">
@@ -770,15 +842,16 @@ export function ExamResultsView({
 						</div>
 						<p className="text-foreground/85 leading-relaxed">
 							{firstFlagged.result.uncertaintyReason ??
-								"Part of your answer or scan was unclear — review and clarify below so your final score and Learning Profile stay accurate."}
+								"Part of your answer or scan was unclear or excluded — review and clarify below so your final score and Learning Profile stay accurate."}
 						</p>
+						{renderUnresolvedPagesActions(firstFlagged.task.id)}
 					</section>
 				);
 			})()}
 
 			{/* Per-Task Breakdown (100% uniform disclosure placement & control across all tasks!) */}
 			<div className="space-y-3.5">
-				{taskSummaries.map(({ task, result, pts, isFullCredit }) => {
+				{taskSummaries.map(({ task, result, pts, isFullCredit, needsReviewEffective }) => {
 					const isClarifying = clarifyTaskId === task.id;
 					const isOverriding = overrideTaskId === task.id;
 					const workRefs = getSubmittedWorkRefs(task.id);
@@ -793,7 +866,7 @@ export function ExamResultsView({
 							key={task.id}
 							className={cn(
 								"rounded-xl border bg-card transition-colors",
-								result.needsReview
+								needsReviewEffective
 									? "border-[#f59e0b]/50"
 									: isFullCredit
 										? "border-[#22c55e]/30"
@@ -811,7 +884,7 @@ export function ExamResultsView({
 													<span>Full credit</span>
 												</span>
 											)}
-											{result.needsReview && (
+											{needsReviewEffective && (
 												<span
 													data-testid={`needs-review-${task.id}`}
 													className="inline-flex items-center gap-1 rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground"
@@ -842,7 +915,7 @@ export function ExamResultsView({
 								<MarkdownMathView content={result.summaryFeedback} className="text-sm text-muted-foreground" />
 
 								<div className="space-y-3.5 pt-1">
-									{result.needsReview && !isFirstFlaggedTask && (
+									{needsReviewEffective && !isFirstFlaggedTask && (
 										<div className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 p-3.5 text-xs space-y-2">
 											<div className="flex flex-wrap items-center justify-between gap-2">
 												<p className="font-semibold text-foreground flex items-center gap-1.5">
@@ -886,45 +959,9 @@ export function ExamResultsView({
 											</div>
 											<p className="text-foreground/85 leading-relaxed">
 												{result.uncertaintyReason ??
-													"Part of your answer or handwriting was unclear — clarify below so the AI can re-check it."}
+													"Part of your answer or handwriting was unclear or excluded — clarify below so the AI can re-check it."}
 											</p>
-											{(() => {
-												const remainingBroken = findBrokenGoodNotesPages(task.id);
-												if (remainingBroken.length === 0) return null;
-												return (
-													<div className="flex flex-wrap items-center gap-1.5 pt-1">
-														<span className="text-muted-foreground">Remaining page{remainingBroken.length === 1 ? "" : "s"} to resolve:</span>
-														{remainingBroken.map((pg) => {
-															const st = gradedTaskPageStates?.[task.id]?.[pg] ?? gradedPageStates?.[pg];
-															return (
-																<span key={`unresolved-pg-${pg}`} className="inline-flex flex-wrap items-center gap-1.5">
-																	<button
-																		type="button"
-																		onClick={() => {
-																			setSelectedReplacePageByTask((prev) => ({ ...prev, [task.id]: pg }));
-																			setClarifyTaskId(task.id);
-																			setOverrideTaskId(null);
-																		}}
-																		className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-[#f59e0b]/50 bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
-																	>
-																		Fix Page {pg} ({brokenPageStatus(task.id, pg)})
-																	</button>
-																	{st === "excluded_blank" && (
-																		<button
-																			type="button"
-																			disabled={busy !== null}
-																			onClick={() => void confirmBlankGoodNotesPage(task.id, pg)}
-																			className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-																		>
-																			Confirm Page {pg} is blank
-																		</button>
-																	)}
-																</span>
-															);
-														})}
-													</div>
-												);
-											})()}
+											{renderUnresolvedPagesActions(task.id)}
 										</div>
 									)}
 
@@ -1523,15 +1560,15 @@ export function ExamResultsView({
 			{/* Non-Overlapping Docked Footer: Review Flagged Task first, then Save to Learning Profile */}
 			<footer className="shrink-0 border-t border-border bg-card px-5 py-3.5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-2.5">
-					{confirmCommitWithFlagged && !committed && grading.needsReviewCount > 0 && (
+					{confirmCommitWithFlagged && !committed && flaggedTasksCount > 0 && (
 						<div
 							role="alert"
 							className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
 						>
 							<p className="text-foreground">
-								Saves your {resolvedTasksCount} resolved task{resolvedTasksCount === 1 ? "" : "s"} to Learning Profile now.{" "}
-								{grading.needsReviewCount} flagged task{grading.needsReviewCount === 1 ? "" : "s"} will stay pending until you clarify or adjust{" "}
-								{grading.needsReviewCount === 1 ? "it" : "them"}.
+								Saves your {resolvedTasksCount} ready task{resolvedTasksCount === 1 ? "" : "s"} to Learning Profile now.{" "}
+								{flaggedTasksLabel} will stay pending until you clarify or adjust{" "}
+								{flaggedTasksCount === 1 ? "it" : "them"}.
 							</p>
 							<div className="flex items-center gap-2">
 								<Button
@@ -1541,7 +1578,7 @@ export function ExamResultsView({
 									onClick={() => void commitToMemory()}
 									className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 								>
-									{busy === "commit" ? "Saving…" : "Save Resolved Tasks"}
+									{busy === "commit" ? "Saving…" : `Save ${resolvedTasksCount} Ready Task${resolvedTasksCount === 1 ? "" : "s"}`}
 								</Button>
 								<Button
 									type="button"
@@ -1564,11 +1601,11 @@ export function ExamResultsView({
 									: hasPendingMemorySync
 										? "Learning Profile sync pending"
 										: isPartialCommit
-											? `Resolved tasks saved · ${grading.needsReviewCount} pending`
+											? `${resolvedTasksCount} ready task${resolvedTasksCount === 1 ? "" : "s"} saved · ${flaggedTasksCount} pending`
 											: committed
 												? "Saved to your Learning Profile"
 												: firstFlagged
-													? `Check Task ${firstFlagged.task.number} before saving`
+													? `Check ${flaggedTasksLabel} before saving`
 													: "Ready to update your Learning Profile?"}
 							</h3>
 							<p className="text-xs text-muted-foreground">
@@ -1577,11 +1614,11 @@ export function ExamResultsView({
 									: hasPendingMemorySync
 										? `${pendingSyncCount} score adjustment${pendingSyncCount === 1 ? "" : "s"} saved on this exam — tap Sync to Learning Profile to finish updating your profile.`
 										: isPartialCommit && firstFlagged
-											? `Saved on ${formatShortDate(grading.committedToMemoryAt!)}. Clarify or adjust Task ${firstFlagged.task.number} above to sync it to your Learning Profile.`
+											? `Saved on ${formatShortDate(grading.committedToMemoryAt!)}. Clarify or adjust ${flaggedTasksLabel} above to sync ${flaggedTasksCount === 1 ? "it" : "them"} to your Learning Profile.`
 											: committed
 												? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
 												: firstFlagged
-													? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
+													? `Saves ${resolvedTasksCount} ready task${resolvedTasksCount === 1 ? "" : "s"} now (${flaggedTasksLabel} ${flaggedTasksCount === 1 ? "stays" : "stay"} out of mastery until clarified or adjusted).`
 													: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 							</p>
 						</div>
@@ -1658,8 +1695,7 @@ export function ExamResultsView({
 										onClick={() => setConfirmCommitWithFlagged(true)}
 										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 									>
-										<span className="max-sm:hidden">Save Resolved Tasks to Profile</span>
-										<span className="sm:hidden">Save Resolved Tasks</span>
+										<span>Save {resolvedTasksCount} Ready Task{resolvedTasksCount === 1 ? "" : "s"}</span>
 									</Button>
 									<Button
 										type="button"

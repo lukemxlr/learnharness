@@ -418,7 +418,7 @@ export function SessionMemoryPanel({
 			<div
 				aria-hidden="true"
 				onClick={onClose}
-				className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px] lg:hidden"
+				className="fixed inset-0 z-40 bg-black/25 lg:hidden"
 			/>
 			<aside
 				ref={panelRef}
@@ -454,7 +454,7 @@ export function SessionMemoryPanel({
 							<button
 								type="button"
 								onClick={() => void load()}
-								className="min-h-8 shrink-0 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+								className="min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
 							>
 								Retry
 							</button>
@@ -469,7 +469,7 @@ export function SessionMemoryPanel({
 							<button
 								type="button"
 								onClick={actionError.retry}
-								className="min-h-8 shrink-0 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+								className="min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
 							>
 								Retry
 							</button>
@@ -660,42 +660,44 @@ export function SessionMemoryPanel({
 							);
 						})()}
 
-						<div className="flex min-h-11 items-center justify-between gap-3 border-t border-border/50 pt-2.5 text-xs">
-							<div className="space-y-0.5 min-w-0">
-								<span className="block font-medium text-foreground">Use past notes in this session</span>
-								<span className="block text-muted-foreground leading-snug">
-									{togglingMemory
-										? "Updating…"
-										: panel?.memoryDisabled
-											? "Off — tutor starts fresh without reading earlier mistakes."
-											: "On — tutor adapts using your saved study history."}
-								</span>
+						<div className="space-y-2.5 border-t border-border/50 pt-2.5 text-xs">
+							<div className="flex min-h-11 items-center justify-between gap-3">
+								<div className="space-y-0.5 min-w-0">
+									<span className="block font-medium text-foreground">Use past notes in this session</span>
+									<span className="block text-muted-foreground leading-snug">
+										{togglingMemory
+											? "Updating…"
+											: panel?.memoryDisabled
+												? "Off — tutor starts fresh without reading earlier mistakes."
+												: spoilerProtected
+													? "On — uses your study style and past topics; problem-specific hints stay paused below."
+													: "On — tutor adapts using your saved study history."}
+									</span>
+								</div>
+								<Toggle
+									checked={panel?.memoryDisabled !== true}
+									disabled={togglingMemory}
+									label="Use past notes in this session"
+									onChange={(next) => void toggleUsePastNotes(next)}
+								/>
 							</div>
-							<Toggle
-								checked={panel?.memoryDisabled !== true}
-								disabled={togglingMemory}
-								label="Use past notes in this session"
-								onChange={(next) => void toggleUsePastNotes(next)}
-							/>
+							{spoilerProtected && (
+								<div
+									data-testid="spoiler-protection-notice"
+									className="flex items-start gap-2 rounded-lg border border-border/60 bg-background/70 px-3 py-2 text-xs text-foreground/85"
+								>
+									<ShieldCheckIcon className="mt-0.5 size-3.5 shrink-0 text-foreground" />
+									<span className="leading-relaxed">
+										Active problem: feedback and{" "}
+										{panel && panel.hiddenImproveCount > 0
+											? `${panel.hiddenImproveCount} weak-spot note${panel.hiddenImproveCount === 1 ? "" : "s"}`
+											: "weak spots"}{" "}
+										are paused so nothing gives the method away.
+									</span>
+								</div>
+							)}
 						</div>
 					</section>
-
-					{/* Single Consolidated Active-Problem Spoiler Protection Banner (replaces per-row & section repetition!) */}
-					{spoilerProtected && (
-						<div
-							data-testid="spoiler-protection-notice"
-							className="flex items-start gap-2.5 rounded-xl border border-border/70 bg-card/80 px-3.5 py-2.5 text-xs text-foreground/85"
-						>
-							<ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
-							<span className="leading-relaxed">
-								Active problem: feedback notes and{" "}
-								{panel && panel.hiddenImproveCount > 0
-									? `${panel.hiddenImproveCount} weak-spot note${panel.hiddenImproveCount === 1 ? "" : "s"}`
-									: "weak spots"}{" "}
-								are paused so nothing gives the method away.
-							</span>
-						</div>
-					)}
 
 					{/* 2. Recorded in This Session (flat single-card divider list, single subtitle explaining exclude!) */}
 					{allSessionEvidence.length > 0 && (
@@ -729,7 +731,7 @@ export function SessionMemoryPanel({
 										type="button"
 										disabled={pendingEntryId === lastExcluded.id}
 										onClick={() => void restoreEntry(lastExcluded.id)}
-										className="min-h-8 shrink-0 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent disabled:opacity-50"
+										className="min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 rounded-md px-2.5 py-1 font-medium text-foreground underline underline-offset-2 hover:bg-accent disabled:opacity-50"
 									>
 										{pendingEntryId === lastExcluded.id ? "Restoring…" : "Undo"}
 									</button>

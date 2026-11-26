@@ -487,7 +487,7 @@ export function ExamWorkspace({
 				<Link
 					href="/exams"
 					aria-label="Back to Exams and Goals"
-					className="flex size-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+					className="flex size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
 				>
 					<ArrowLeftIcon className="size-4" />
 				</Link>
@@ -759,14 +759,14 @@ export function ExamWorkspace({
 															onChange={(e) => setNewTopicTitle(e.target.value)}
 															placeholder="New topic name…"
 															aria-label="Add a topic"
-															className="min-h-10 lg:min-h-8 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-foreground"
+															className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-foreground"
 														/>
 														{data.goal.modules.length > 1 && (
 															<select
 																value={newTopicModuleId || data.goal.modules[0]?.id || ""}
 																onChange={(e) => setNewTopicModuleId(e.target.value)}
 																aria-label="Section for new topic"
-																className="min-h-10 lg:min-h-8 max-w-[11rem] rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs text-foreground"
+																className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 max-w-[11rem] rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs text-foreground"
 															>
 																{data.goal.modules.map((m) => (
 																	<option key={m.id} value={m.id}>
@@ -775,7 +775,7 @@ export function ExamWorkspace({
 																))}
 															</select>
 														)}
-														<Button type="submit" size="xs" disabled={!newTopicTitle.trim() || addingTopic} className="min-h-10 lg:min-h-8 gap-1">
+														<Button type="submit" size="xs" disabled={!newTopicTitle.trim() || addingTopic} className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1">
 															<PlusIcon className="size-3.5" />
 															<span>{addingTopic ? "Adding…" : "Add"}</span>
 														</Button>
@@ -784,7 +784,7 @@ export function ExamWorkspace({
 															size="xs"
 															variant="ghost"
 															onClick={() => setAddTopicOpen(false)}
-															className="min-h-10 lg:min-h-8"
+															className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 														>
 															Cancel
 														</Button>
@@ -883,10 +883,10 @@ export function ExamWorkspace({
 						{tab === "sessions" && (
 							<div className="space-y-4">
 								<div className="flex flex-wrap items-center gap-2">
-									<Button type="button" size="sm" onClick={() => void launchSession(undefined, "teach")} className="min-h-11 lg:min-h-9">
+									<Button type="button" size="sm" onClick={() => void launchSession(undefined, "teach")} className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
 										Learn a Topic
 									</Button>
-									<Button type="button" size="sm" variant="outline" onClick={() => void launchSession(undefined, "practice")} className="min-h-11 lg:min-h-9">
+									<Button type="button" size="sm" variant="outline" onClick={() => void launchSession(undefined, "practice")} className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
 										Practice Problems
 									</Button>
 								</div>

@@ -698,7 +698,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														: `Please test my independent understanding of "${firstDue.title}" in ${firstDue.subject} with a fresh problem without hints.`,
 												})
 											}
-											className="min-h-11 lg:min-h-9 shrink-0 gap-1.5"
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 gap-1.5"
 										>
 											<PlayIcon className="size-3.5" />
 											<span>{launchingId === firstDue.id ? "Starting…" : ctaLabel}</span>
@@ -783,24 +783,28 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													{
 														id: "watchpoint" as const,
 														label: "Needs Practice",
+														hint: "Has an open weak spot to clear without hints",
 														count: counts.needsPracticeTopics,
 														color: MASTERY_VISUALS.watchpoint.color,
 													},
 													{
 														id: "with_hints" as const,
 														label: "With Hints",
+														hint: "Solved so far with tutor hints",
 														count: counts.withHints,
 														color: MASTERY_VISUALS.with_hints.color,
 													},
 													{
 														id: "provisional_independent" as const,
 														label: "Getting There",
+														hint: "Solved once without help — one more spaced check reaches Confident",
 														count: counts.gettingThere,
 														color: MASTERY_VISUALS.provisional_independent.color,
 													},
 													{
 														id: "consolidated" as const,
 														label: "Confident",
+														hint: "Verified independently across spaced checks",
 														count: counts.confident,
 														color: MASTERY_VISUALS.consolidated.color,
 													},
@@ -813,6 +817,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														<button
 															key={stat.id}
 															type="button"
+															title={stat.hint}
 															aria-pressed={active}
 															onClick={() => setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id))}
 															className={cn(
@@ -894,7 +899,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 							{/* TAB 1: TOPICS & PROGRESS */}
 							{tab === "topics" && (
-								<div id="memory-panel-topics" role="tabpanel" aria-labelledby="memory-tab-topics" className="space-y-5">
+								<div id="memory-panel-topics" role="tabpanel" aria-labelledby="memory-tab-topics" className="space-y-4">
+									<p className="text-[11px] text-muted-foreground">
+										Stages: <strong className="font-medium text-foreground/85">With Hints</strong> (guided) →{" "}
+										<strong className="font-medium text-foreground/85">Getting There</strong> (1 solo check) →{" "}
+										<strong className="font-medium text-foreground/85">Confident</strong> (2 spaced solo checks)
+									</p>
 									{groupedCompetencies.length === 0 ? (
 										<p className="rounded-xl border border-border/60 bg-card/80 p-5 text-center text-sm text-muted-foreground">
 											No topics match this filter yet.
@@ -1028,7 +1038,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																							value={mergeTargetId}
 																							onChange={(e) => setMergeTargetId(e.target.value)}
 																							aria-label="Target topic to merge into"
-																							className="rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+																							className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
 																						>
 																							<option value="">Choose target topic…</option>
 																							{subjectCompetencies
@@ -1044,13 +1054,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																							size="xs"
 																							disabled={!mergeTargetId}
 																							onClick={() => void confirmMerge(comp.id)}
+																							className="[@media(pointer:coarse)]:min-h-11"
 																						>
 																							Confirm Merge
 																						</Button>
 																						<button
 																							type="button"
 																							onClick={() => setMergeSourceId(null)}
-																							className="text-xs hover:text-foreground"
+																							className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 text-xs hover:text-foreground"
 																						>
 																							Cancel
 																						</button>
@@ -1062,7 +1073,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																							setMergeSourceId(comp.id);
 																							setMergeTargetId("");
 																						}}
-																						className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground underline"
+																						className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-foreground underline"
 																					>
 																						<MergeIcon className="size-3" />
 																						<span>Combine with a duplicate topic</span>

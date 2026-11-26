@@ -13,6 +13,7 @@ import {
 	computeExamReadiness,
 	computeUserAdjustmentStats,
 	deriveCompetencyState,
+	projectActivityInsights,
 	rebuildActivityIndex,
 	sanitizeRoadmapNodes,
 	validateRoadmapDag,
@@ -437,6 +438,65 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 		assert.deepEqual(incremental.weekdayMinutes, fullWithExtra.weekdayMinutes);
 		assert.ok(rebuildMs < 1500, `500-session full rebuild too slow: ${rebuildMs.toFixed(1)}ms`);
 		assert.ok(incrementalMs < 100, `incremental update too slow: ${incrementalMs.toFixed(1)}ms`);
+
+		// Subject filter MUST isolate per-day sessionIds, examSimIds, and examSimMinutes (never leak foreign subjects!)
+		const mixedIndex = rebuildActivityIndex({
+			chats: [
+				{
+					id: "chat_bio_only",
+					title: "Mitosis",
+					createdAt: "2026-11-23T10:00:00Z",
+					updatedAt: "2026-11-23T10:20:00Z",
+					learningContext: { subject: "Biology" },
+					messages: [
+						{ id: "m1", role: "user", content: "q1", timestamp: Date.parse("2026-11-23T10:00:00Z") } as any,
+						{ id: "m2", role: "user", content: "q2", timestamp: Date.parse("2026-11-23T10:20:00Z") } as any,
+					],
+				},
+				{
+					id: "chat_math_only",
+					title: "Integrals",
+					createdAt: "2026-11-23T12:00:00Z",
+					updatedAt: "2026-11-23T12:15:00Z",
+					learningContext: { subject: "Mathematics" },
+					messages: [
+						{ id: "m3", role: "user", content: "q3", timestamp: Date.parse("2026-11-23T12:00:00Z") } as any,
+						{ id: "m4", role: "user", content: "q4", timestamp: Date.parse("2026-11-23T12:15:00Z") } as any,
+					],
+				},
+			],
+			examSims: [
+				{
+					id: "sim_math_foreign",
+					title: "Calc Exam",
+					subject: "Mathematics",
+					sourceMode: "prompt",
+					status: "graded",
+					durationMinutes: 45,
+					permittedAids: [],
+					instructions: "",
+					tasks: [],
+					answers: {},
+					elapsedSeconds: 24 * 60,
+					createdAt: "2026-11-23T14:00:00Z",
+					updatedAt: "2026-11-23T14:24:00Z",
+					submittedAt: "2026-11-23T14:24:00Z",
+				},
+			],
+			nowIso: "2026-11-24T12:00:00Z",
+		});
+		const bioInsights = projectActivityInsights({
+			index: mixedIndex,
+			evidence: [],
+			competencies: [],
+			rangeDays: 14,
+			subjectFilter: "Biology",
+			now: new Date("2026-11-24T12:00:00Z"),
+		});
+		const bioDay = bioInsights.heatmapDays.find((d) => d.date === "2026-11-23")!;
+		assert.deepEqual(bioDay.sessionIds, ["chat_bio_only"], "Biology filter must exclude Mathematics chat IDs");
+		assert.deepEqual(bioDay.examSimIds ?? [], [], "Biology filter must exclude Mathematics examSimIds");
+		assert.equal(bioDay.examSimMinutes, 0, "Biology filter must exclude Mathematics examSimMinutes");
 	});
 
 	it("validates & sanitizes cyclic roadmaps, computes 6-dimension readiness, and runs Scope Architect mock", async () => {

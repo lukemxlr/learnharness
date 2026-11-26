@@ -437,7 +437,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								)}
 							</p>
 						</div>
-						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 gap-1.5">
+						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
 							<Link
 								href={
 									loadedSubject
@@ -557,7 +557,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									setSubjectFilter(e.target.value);
 									void fetchInsights(rangeDays, e.target.value);
 								}}
-								className="min-h-10 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground"
+								className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground"
 							>
 								<option value="">All Subjects</option>
 								{insights.subjects.map((subj) => (
@@ -630,9 +630,9 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										)}
 									</div>
 
-									{/* Single calm, touch-friendly study-day selector (eliminates duplicate chip/month/select date clutter) */}
+									{/* Quick active-day jump dropdown on Desktop (hidden on coarse touch screens where Weekly Summary + Day Picker + Prev/Next sit right above!) */}
 									{activeDays.length > 1 && (
-										<div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border/50 pt-2.5">
+										<div className="flex [@media(pointer:coarse)]:hidden flex-wrap items-center justify-between gap-2.5 border-t border-border/50 pt-2.5">
 											<label
 												htmlFor="activity-study-day-select"
 												className="text-xs font-medium text-muted-foreground"
@@ -647,7 +647,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													const match = activeDays.find((d) => d.date === e.target.value);
 													if (match) setSelectedDay(match);
 												}}
-												className="min-h-11 lg:min-h-9 w-full sm:w-auto sm:min-w-52 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
+												className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full sm:w-auto sm:min-w-52 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
 											>
 												<option value="" disabled>
 													Choose a study day…
@@ -1164,7 +1164,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										</text>
 									</svg>
 									<details className="rounded-lg border border-border/50 bg-background/40 px-3 py-2 text-xs text-muted-foreground">
-										<summary className="cursor-pointer font-medium text-foreground/85 hover:text-foreground">
+										<summary className="flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center cursor-pointer font-medium text-foreground/85 hover:text-foreground">
 											View mastery timeline table ({masteryChart.pts.length} checkpoints)
 										</summary>
 										<div className="mt-2 max-h-40 overflow-y-auto">

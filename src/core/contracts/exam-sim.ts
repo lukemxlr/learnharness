@@ -50,33 +50,49 @@ export interface GoodNotesPageMapping {
 	matchSource?: "text_match" | "auto_order" | "manual";
 	/** Student explicitly verified after preview that a blank/low-contrast flagged page contains work to grade. */
 	userConfirmedContent?: boolean;
-	/** Student explicitly confirmed that a blank/excluded page contains no work and should not block grading. */
+	/** Student explicitly confirmed that the entire blank/excluded page contains no work for any linked task. */
 	userConfirmedBlank?: boolean;
+	/** Per-task explicit blank confirmations when a page is shared across multiple tasks. */
+	userConfirmedBlankTaskIds?: string[];
 }
 
 /** Maximum number of GoodNotes PDF pages rendered visually for AI exam grading. */
 export const MAX_GOODNOTES_GRADING_PAGES = 24;
 
+/** True when a blank/unreadable page has been explicitly confirmed blank for a specific task (or page-wide). */
+export function isGoodNotesPageConfirmedBlankForTask(page: GoodNotesPageMapping, taskId: string): boolean {
+	return page.userConfirmedBlank === true || (page.userConfirmedBlankTaskIds?.includes(taskId) ?? false);
+}
+
+/** True when every task linked to this page has been explicitly confirmed blank (or the whole page was marked blank). */
+export function isGoodNotesPageConfirmedBlankAll(page: GoodNotesPageMapping): boolean {
+	if (page.userConfirmedBlank === true) return true;
+	if (page.taskIds.length === 0) return false;
+	const confirmed = page.userConfirmedBlankTaskIds;
+	if (!confirmed || confirmed.length === 0) return false;
+	return page.taskIds.every((tid) => confirmed.includes(tid));
+}
+
 /**
  * Single canonical eligibility rule shared by GoodNotes coverage UI, the 24-page render cap,
  * and server-side grading attachment selection.
  */
-export function isGoodNotesPageIncludedForGrading(page: GoodNotesPageMapping): boolean {
-	return (
-		page.taskIds.length > 0 &&
-		((page.classification !== "empty" && page.classification !== "unreadable") || page.userConfirmedContent === true) &&
-		page.userConfirmedBlank !== true
-	);
+export function isGoodNotesPageIncludedForGrading(page: GoodNotesPageMapping, taskId?: string): boolean {
+	if (page.taskIds.length === 0) return false;
+	if (taskId && !page.taskIds.includes(taskId)) return false;
+	const hasReadableOrConfirmedWork =
+		(page.classification !== "empty" && page.classification !== "unreadable") || page.userConfirmedContent === true;
+	if (!hasReadableOrConfirmedWork) return false;
+	return taskId ? !isGoodNotesPageConfirmedBlankForTask(page, taskId) : !isGoodNotesPageConfirmedBlankAll(page);
 }
 
 /** True when a task-linked blank/unreadable page has NOT been confirmed as containing work OR confirmed intentionally blank. */
-export function isGoodNotesPageUnresolvedExclusion(page: GoodNotesPageMapping): boolean {
-	return (
-		page.taskIds.length > 0 &&
-		(page.classification === "empty" || page.classification === "unreadable") &&
-		page.userConfirmedContent !== true &&
-		page.userConfirmedBlank !== true
-	);
+export function isGoodNotesPageUnresolvedExclusion(page: GoodNotesPageMapping, taskId?: string): boolean {
+	if (page.taskIds.length === 0) return false;
+	if (taskId && !page.taskIds.includes(taskId)) return false;
+	if (page.classification !== "empty" && page.classification !== "unreadable") return false;
+	if (page.userConfirmedContent === true) return false;
+	return taskId ? !isGoodNotesPageConfirmedBlankForTask(page, taskId) : !isGoodNotesPageConfirmedBlankAll(page);
 }
 
 /**

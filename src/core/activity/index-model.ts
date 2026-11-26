@@ -410,6 +410,33 @@ export function projectActivityInsights(params: {
 		evidenceSolvedByDay.set(dk, (evidenceSolvedByDay.get(dk) ?? 0) + 1);
 	}
 
+	// Pre-index subject-filtered per-day sessions, exams, examSimMinutes, turns, and practiceAttempts from watermarks
+	// so selecting a subject NEVER leaks foreign sessions, foreign exam links, or foreign exam minutes into day details!
+	const filteredSessionIdsByDay = new Map<string, string[]>();
+	const filteredExamSimIdsByDay = new Map<string, string[]>();
+	const filteredExamSimMinsByDay = new Map<string, number>();
+	const filteredTurnsByDay = new Map<string, number>();
+	const filteredAttemptsByDay = new Map<string, number>();
+	if (subjectFilter) {
+		for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
+			if (wm.subject !== subjectFilter) continue;
+			for (const [dk, contrib] of Object.entries(wm.dayContributions)) {
+				const list = filteredSessionIdsByDay.get(dk) ?? [];
+				if (!list.includes(chatId)) list.push(chatId);
+				filteredSessionIdsByDay.set(dk, list);
+				filteredTurnsByDay.set(dk, (filteredTurnsByDay.get(dk) ?? 0) + contrib.turns);
+				filteredAttemptsByDay.set(dk, (filteredAttemptsByDay.get(dk) ?? 0) + contrib.practiceAttempts);
+			}
+		}
+		for (const [simId, simWm] of Object.entries(params.index.examSimWatermarks)) {
+			if (simWm.minutes <= 0 || simWm.subject !== subjectFilter) continue;
+			const list = filteredExamSimIdsByDay.get(simWm.date) ?? [];
+			if (!list.includes(simId)) list.push(simId);
+			filteredExamSimIdsByDay.set(simWm.date, list);
+			filteredExamSimMinsByDay.set(simWm.date, (filteredExamSimMinsByDay.get(simWm.date) ?? 0) + simWm.minutes);
+		}
+	}
+
 	for (let offset = 0; offset < rangeDays; offset++) {
 		const dateKey = shiftDateKey(startKey, offset);
 		rangeDateKeys.add(dateKey);
@@ -423,12 +450,25 @@ export function projectActivityInsights(params: {
 		const evSolved = evidenceSolvedByDay.get(dateKey) ?? 0;
 		const effectiveDaySolved = subjectFilter ? evSolved : Math.max(raw.practiceSolved, evSolved);
 
-		const dayBucket: ActivityDayBucket = {
-			...raw,
-			focusedMinutes,
-			practiceSolved: effectiveDaySolved,
-			bySubjectMinutes: filteredBySubject,
-		};
+		const dayBucket: ActivityDayBucket = subjectFilter
+			? {
+					date: dateKey,
+					focusedMinutes,
+					turns: filteredTurnsByDay.get(dateKey) ?? 0,
+					practiceSolved: effectiveDaySolved,
+					practiceAttempts: filteredAttemptsByDay.get(dateKey) ?? 0,
+					examSimMinutes: filteredExamSimMinsByDay.get(dateKey) ?? 0,
+					flashcardReviews: subjectFilter === "Flashcards" ? raw.flashcardReviews : 0,
+					bySubjectMinutes: filteredBySubject,
+					sessionIds: filteredSessionIdsByDay.get(dateKey) ?? [],
+					examSimIds: filteredExamSimIdsByDay.get(dateKey) ?? [],
+				}
+			: {
+					...raw,
+					focusedMinutes,
+					practiceSolved: effectiveDaySolved,
+					bySubjectMinutes: filteredBySubject,
+				};
 		heatmapDays.push(dayBucket);
 
 		totalMinutes += focusedMinutes;

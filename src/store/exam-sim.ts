@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS } from "../../config.ts";
 import type { MockExamSimulation, MockExamSimulationSummary } from "../core/contracts/exam-sim.ts";
+import { taskHasUnresolvedGoodNotesPages } from "../core/exams-sim/scoring.ts";
 import type { ExamSimStore } from "../core/ports.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
@@ -14,6 +15,19 @@ const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
 function simFile(dir: string, id: string): string {
 	if (!SAFE_ID_RE.test(id)) throw new Error(`Invalid exam simulation id: ${id}`);
 	return path.join(/* turbopackIgnore: true */ dir, `${id}.json`);
+}
+
+function effectiveNeedsReviewCount(sim: MockExamSimulation): number {
+	if (!sim.grading) return 0;
+	let count = 0;
+	for (const task of sim.tasks) {
+		const r = sim.grading.taskResults.find((tr) => tr.taskId === task.id);
+		if (!r) continue;
+		if (r.needsReview || (typeof r.overridePoints !== "number" && taskHasUnresolvedGoodNotesPages(sim, task.id))) {
+			count++;
+		}
+	}
+	return count;
 }
 
 function toSummary(sim: MockExamSimulation): MockExamSimulationSummary {
@@ -27,7 +41,7 @@ function toSummary(sim: MockExamSimulation): MockExamSimulationSummary {
 		totalPoints: sim.tasks.reduce((sum, t) => sum + (t.maxPoints || 0), 0),
 		durationMinutes: sim.durationMinutes,
 		scoreRatio: sim.grading ? sim.grading.provisionalRatio : null,
-		needsReviewCount: sim.grading ? sim.grading.needsReviewCount : 0,
+		needsReviewCount: effectiveNeedsReviewCount(sim),
 		committedToMemory: Boolean(sim.grading?.committedToMemoryAt),
 		createdAt: sim.createdAt,
 		updatedAt: sim.updatedAt,

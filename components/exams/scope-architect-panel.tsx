@@ -1268,7 +1268,7 @@ export function ScopeArchitectPanel({
 					<section
 						data-testid="study-plan-draft-preview"
 						className={cn(
-							"flex flex-col rounded-2xl border border-foreground/25 bg-card overflow-hidden",
+							"flex flex-col rounded-2xl border border-foreground/25 bg-card overflow-clip",
 							mobilePane === "chat" && "max-lg:hidden",
 						)}
 					>

@@ -3,6 +3,7 @@
  */
 
 import {
+	isGoodNotesPageConfirmedBlankForTask,
 	isGoodNotesPageUnresolvedExclusion,
 	type CriterionGradeResult,
 	type ExamGradingResult,
@@ -184,7 +185,7 @@ export function taskHasUnresolvedGoodNotesPages(sim: MockExamSimulation, taskId:
 	const globalStates = sim.grading?.gradedPageStates;
 	for (const p of gn.pages) {
 		if (!p.taskIds.includes(taskId)) continue;
-		if (p.userConfirmedBlank === true) continue;
+		if (isGoodNotesPageConfirmedBlankForTask(p, taskId)) continue;
 		const st = taskStates?.[p.page] ?? globalStates?.[p.page];
 		if (st === "replaced" || st === "confirmed_blank" || st === "included") continue;
 		if (
@@ -192,7 +193,7 @@ export function taskHasUnresolvedGoodNotesPages(sim: MockExamSimulation, taskId:
 			st === "raster_failed" ||
 			st === "excluded_limit" ||
 			st === "excluded_blank" ||
-			isGoodNotesPageUnresolvedExclusion(p)
+			isGoodNotesPageUnresolvedExclusion(p, taskId)
 		) {
 			return true;
 		}

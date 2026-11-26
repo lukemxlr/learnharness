@@ -825,5 +825,113 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 			stores.learnerStore.readEvidence().find((e) => e.dedupeKey === `exam-sim:${simBlank.id}:${bt1.id}`),
 			"Once Page 2 is explicitly confirmed blank, bt1 must commit cleanly to Learning Profile",
 		);
+
+		// 8. Shared GoodNotes page blank-confirmation MUST be scoped strictly per-task AND reject non-blank/unlinked pages!
+		const { taskHasUnresolvedGoodNotesPages } = await import("../src/core/index.ts");
+		const { ExamSimValidationError } = await import("../src/server/exam-sim.ts");
+		const simShared = await createMockExamSimulation({
+			title: "Wave 14 Shared Blank Page Isolation",
+			subject: "Mathematics",
+			durationMinutes: 30,
+			templateOnly: true,
+			topics: ["Vector Spaces", "Linear Maps"],
+		});
+		const rawShared = getRawExamSimulation(simShared.id)!;
+		const st1 = rawShared.tasks[0]!;
+		const st2 = rawShared.tasks[1]!;
+		stores.examSimStore.saveSimulation({
+			...rawShared,
+			goodNotesUpload: {
+				attachmentId: "shared-blank-pdf",
+				filename: "shared-2p.pdf",
+				uploadedAt: new Date().toISOString(),
+				pageCount: 2,
+				pages: [
+					{ page: 1, taskIds: [st1.id], classification: "annotated_handwriting" },
+					{ page: 2, taskIds: [st1.id, st2.id], classification: "empty" },
+				],
+				warnings: [],
+			},
+		});
+		await submitAndGradeExamSimulation(simShared.id, {
+			engine: scriptedToolEngine([
+				{
+					name: "submit_exam_grading",
+					arguments: {
+						overallFeedback: "Shared blank check.",
+						taskResults: [
+							{
+								taskId: st1.id,
+								awardedPoints: 4,
+								errorSplit: { conceptual: 0, execution: 2, careless: 0, omitted: 0 },
+								needsReview: false,
+								criteria: (st1.hiddenRubric ?? []).map((c) => ({
+									criterionId: c.id,
+									awardedPoints: c.maxPoints / 2,
+									status: "partial",
+									feedback: "Partial.",
+								})),
+								summaryFeedback: "Partial.",
+							},
+							{
+								taskId: st2.id,
+								awardedPoints: 3,
+								errorSplit: { conceptual: 0, execution: 3, careless: 0, omitted: 0 },
+								needsReview: false,
+								criteria: (st2.hiddenRubric ?? []).map((c) => ({
+									criterionId: c.id,
+									awardedPoints: c.maxPoints / 2,
+									status: "partial",
+									feedback: "Partial.",
+								})),
+								summaryFeedback: "Partial.",
+							},
+						],
+					},
+				},
+			]),
+		});
+
+		// Reject confirming a non-blank page (Page 1 is annotated_handwriting) or unlinked page!
+		await assert.rejects(
+			() =>
+				clarifyExamSimulationTask(simShared.id, st1.id, "Trying to blank a handwritten page", {
+					engine: makeFullRegrader(st1, false, st1.maxPoints),
+					confirmBlankGoodNotesPage: 1,
+				}),
+			ExamSimValidationError,
+			"confirmBlankGoodNotesPage MUST reject a non-blank handwritten page",
+		);
+		await assert.rejects(
+			() =>
+				clarifyExamSimulationTask(simShared.id, st2.id, "Trying to blank an unlinked page", {
+					engine: makeFullRegrader(st2, false, st2.maxPoints),
+					confirmBlankGoodNotesPage: 1,
+				}),
+			ExamSimValidationError,
+			"confirmBlankGoodNotesPage MUST reject a page not linked to the target task",
+		);
+
+		// Confirm shared Page 2 blank ONLY for st1 -> st2 MUST STILL have unresolved Page 2 and needsReview: true!
+		const afterConfirmSt1Only = await clarifyExamSimulationTask(
+			simShared.id,
+			st1.id,
+			"Page 2 blank for Task 1 only",
+			{
+				engine: makeFullRegrader(st1, false, st1.maxPoints),
+				confirmBlankGoodNotesPage: 2,
+			},
+		);
+		assert.equal(afterConfirmSt1Only!.grading!.gradedTaskPageStates?.[st1.id]?.[2], "confirmed_blank");
+		assert.equal(
+			taskHasUnresolvedGoodNotesPages(afterConfirmSt1Only!, st2.id),
+			true,
+			"Confirming shared Page 2 blank for Task 1 MUST NOT resolve Task 2!",
+		);
+		assert.equal(
+			afterConfirmSt1Only!.grading!.taskResults.find((r) => r.taskId === st2.id)?.needsReview,
+			true,
+			"Task 2 MUST remain flagged for review until its own Page 2 status is confirmed",
+		);
 	});
 });

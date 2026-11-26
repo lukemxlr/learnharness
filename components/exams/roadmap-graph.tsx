@@ -78,7 +78,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 							Up next
 						</span>
 					)}
-					<p className="line-clamp-2 text-[17px] font-semibold leading-snug text-foreground">
+					<p className="line-clamp-2 text-[18px] font-semibold leading-snug text-foreground">
 						{data.title}
 					</p>
 				</div>
@@ -88,8 +88,8 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-sm">
-				<span className="font-medium text-muted-foreground">
+			<div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[15px]">
+				<span className="font-medium text-foreground/80">
 					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
 				</span>
 				{dueBadge ? (
@@ -366,7 +366,7 @@ export function RoadmapGraph({
 	const fitAllView = useCallback((duration = 220) => {
 		userPannedRef.current = false;
 		setShowingFocusSubset(false);
-		void rfInstanceRef.current?.fitView({ padding: 0.12, minZoom: 0.45, maxZoom: 1.15, duration });
+		void rfInstanceRef.current?.fitView({ padding: 0.12, minZoom: 0.2, maxZoom: 1.15, duration });
 	}, []);
 
 	// Recenter ONLY on layout/dimension changes — NEVER on `selectedNodeId` or inspector open/close!
@@ -562,7 +562,7 @@ export function RoadmapGraph({
 					onMoveStart={(evt) => {
 						if (evt) userPannedRef.current = true;
 					}}
-					minZoom={0.4}
+					minZoom={0.2}
 					maxZoom={1.25}
 					onNodeClick={(_evt, node) => onSelectNode(node.id)}
 					proOptions={{ hideAttribution: true }}

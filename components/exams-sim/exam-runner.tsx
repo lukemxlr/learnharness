@@ -154,6 +154,15 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const sketchDraftsByTaskRef = useRef<Map<string, SketchStroke[]>>(new Map());
 	const sketchRevisionByTaskRef = useRef<Map<string, number>>(new Map());
 	const [unsavedSketchTaskIds, setUnsavedSketchTaskIds] = useState<string[]>([]);
+	const submitChecklistHeadingRef = useRef<HTMLParagraphElement>(null);
+
+	useEffect(() => {
+		if (!confirmSubmit) return;
+		requestAnimationFrame(() => {
+			submitChecklistHeadingRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+			submitChecklistHeadingRef.current?.focus({ preventScroll: true });
+		});
+	}, [confirmSubmit]);
 
 	const isGraded = sim.status === "graded" && Boolean(sim.grading);
 	const activeTask = sim.tasks[activeTaskIndex] ?? sim.tasks[0];
@@ -968,7 +977,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center gap-1 px-2.5 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								>
 									{timerHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
-									<span>{timerHidden ? "Show" : "Hide"}</span>
+									<span className="max-sm:hidden">{timerHidden ? "Show" : "Hide"}</span>
 								</button>
 							</div>
 						)}
@@ -1100,7 +1109,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									</p>
 								</div>
 								<div className="flex flex-wrap items-center gap-2">
-									<Button type="button" size="sm" variant="outline" onClick={() => void handleExitExam(false)} className="min-h-10 lg:min-h-9">
+									<Button type="button" size="sm" variant="outline" onClick={() => void handleExitExam(false)} className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
 										{exitSaveFailed ? "Retry Save & Leave" : "Save & Leave"}
 									</Button>
 									{exitSaveFailed && (
@@ -1109,7 +1118,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 											size="sm"
 											variant="outline"
 											onClick={() => void handleExitExam(true)}
-											className="min-h-10 lg:min-h-9 border-[#f43f5e]/50 text-[#f43f5e] hover:bg-[#f43f5e]/10"
+											className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 border-[#f43f5e]/50 text-[#f43f5e] hover:bg-[#f43f5e]/10"
 										>
 											Leave without saving
 										</Button>
@@ -1121,7 +1130,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 											setConfirmExit(false);
 											setExitSaveFailed(false);
 										}}
-										className="min-h-10 lg:min-h-9"
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 									>
 										Stay in Exam
 									</Button>
@@ -1141,20 +1150,23 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									{saveError
 										? "Your latest edits have not saved to the server yet — tap Retry Save above before submitting. Because this is a practice exam, overtime checking is allowed."
 										: saveState === "saving"
-											? "Saving your latest edits now… Because this is a practice exam, you can submit as soon as saving finishes or keep checking in untimed overtime."
+											? "Saving your latest edits now… Submitting will unlock automatically as soon as saving finishes."
 											: saveState === "unsaved"
-												? "You have unsaved changes — they will flush automatically when you submit. Because this is a practice exam, you can also keep checking in untimed overtime."
+												? "You have unsaved changes — they will flush automatically when you submit, or you can keep checking in untimed overtime."
 												: "Your answers are saved. Because this is a practice exam, you can submit now for grading or keep checking in untimed overtime."}
 								</p>
 							</div>
-							<Button
-								type="button"
-								size="sm"
-								onClick={() => setConfirmSubmit(true)}
-								className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
-							>
-								Review &amp; Submit
-							</Button>
+							{!saveError && (
+								<Button
+									type="button"
+									size="sm"
+									disabled={saveState === "saving"}
+									onClick={() => setConfirmSubmit(true)}
+									className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+								>
+									{saveState === "saving" ? "Saving…" : "Review & Submit"}
+								</Button>
+							)}
 						</div>
 					)}
 
@@ -1163,7 +1175,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						<div className="rounded-xl border border-border bg-card p-5 space-y-4">
 							<div className="flex flex-wrap items-start justify-between gap-3">
 								<div className="space-y-1">
-									<p className="text-base font-semibold text-foreground">Ready to submit for grading?</p>
+									<p
+										ref={submitChecklistHeadingRef}
+										tabIndex={-1}
+										className="text-base font-semibold text-foreground focus:outline-none"
+									>
+										Ready to submit for grading?
+									</p>
 									<p className="text-sm text-muted-foreground">
 										{answeredTasks.length} of {sim.tasks.length} tasks have answers
 										{unansweredTasks.length > 0 ? ` · ${unansweredTasks.length} unanswered` : " · All tasks answered"}
@@ -1689,15 +1707,15 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													)}
 												</div>
 
-												{/* Tab 1: Answer-First Editor (immediately visible on 540px Split View!) + Guided Math Tools Below */}
-												{inputTab === "type" && (
-													<div
-														id="exam-input-panel-type"
-														role="tabpanel"
-														aria-labelledby="exam-input-tab-type"
-														className="space-y-2.5"
-													>
-														{!answerPreview ? (
+												{/* Tab 1: Answer-First Editor (all 3 tabpanels stay mounted with hidden attr so aria-controls is always valid!) */}
+												<div
+													id="exam-input-panel-type"
+													role="tabpanel"
+													aria-labelledby="exam-input-tab-type"
+													hidden={inputTab !== "type"}
+													className="space-y-2.5"
+												>
+													{inputTab === "type" && (!answerPreview ? (
 															<>
 																<div className="space-y-1">
 																	<label
@@ -1768,7 +1786,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																					setMathFieldB("");
 																				}}
 																				className={cn(
-																					"min-h-11 lg:min-h-9 min-w-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																					"min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
 																					mathBuilder === "fraction"
 																						? "border-foreground bg-accent text-foreground"
 																						: "border-border/70 bg-card text-foreground hover:bg-accent",
@@ -1784,7 +1802,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																					setMathFieldB("");
 																				}}
 																				className={cn(
-																					"min-h-11 lg:min-h-9 min-w-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
+																					"min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-11 rounded-lg border px-3 py-1 text-xs font-medium transition-colors",
 																					mathBuilder === "exponent"
 																						? "border-foreground bg-accent text-foreground"
 																						: "border-border/70 bg-card text-foreground hover:bg-accent",
@@ -1798,7 +1816,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																					type="button"
 																					title={`Insert ${s.title}`}
 																					onClick={() => insertMathSnippet(s.insert, s.selectToken)}
-																					className="min-h-11 lg:min-h-9 min-w-11 shrink-0 rounded-lg border border-border/60 bg-card px-2.5 py-1 font-mono text-xs text-foreground hover:bg-accent"
+																					className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-11 shrink-0 rounded-lg border border-border/60 bg-card px-2.5 py-1 font-mono text-xs text-foreground hover:bg-accent"
 																				>
 																					{s.label}
 																				</button>
@@ -1817,7 +1835,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																						value={mathFieldA}
 																						onChange={(e) => setMathFieldA(e.target.value)}
 																						placeholder={mathBuilder === "fraction" ? "e.g. e^2 + 1" : "e.g. e"}
-																						className="min-h-10 lg:min-h-8 w-28 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+																						className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 w-28 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
 																					/>
 																				</label>
 																				<span className="pb-2 text-muted-foreground font-mono">
@@ -1832,7 +1850,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																						value={mathFieldB}
 																						onChange={(e) => setMathFieldB(e.target.value)}
 																						placeholder={mathBuilder === "fraction" ? "e.g. 4" : "e.g. 2x"}
-																						className="min-h-10 lg:min-h-8 w-28 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+																						className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 w-28 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
 																					/>
 																				</label>
 																				<Button
@@ -1848,7 +1866,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																						setMathFieldA("");
 																						setMathFieldB("");
 																					}}
-																					className="min-h-10 lg:min-h-8"
+																					className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 																				>
 																					Insert
 																				</Button>
@@ -1889,18 +1907,19 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																	</p>
 																)}
 															</div>
-														)}
+														))}
 													</div>
-												)}
 
 												{/* Tab 2: Apple Pencil / Quick Sketchpad */}
-												{inputTab === "draw" && (
-													<div
-														id="exam-input-panel-draw"
-														role="tabpanel"
-														aria-labelledby="exam-input-tab-draw"
-														className="space-y-3 rounded-xl border border-border bg-background p-3.5"
-													>
+												<div
+													id="exam-input-panel-draw"
+													role="tabpanel"
+													aria-labelledby="exam-input-tab-draw"
+													hidden={inputTab !== "draw"}
+													className="space-y-3 rounded-xl border border-border bg-background p-3.5"
+												>
+													{inputTab === "draw" && (
+														<>
 														<div className="flex flex-wrap items-center justify-between gap-2">
 															<p className="text-xs text-muted-foreground">
 																Sketch equations or diagrams with Apple Pencil, finger, or mouse:
@@ -2052,16 +2071,18 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																Clear
 															</Button>
 														</div>
-													</div>
-												)}
+														</>
+													)}
+												</div>
 
 												{/* Tab 3: Photo / Scan Upload */}
-												{inputTab === "upload" && (
-													<div
-														id="exam-input-panel-upload"
-														role="tabpanel"
-														aria-labelledby="exam-input-tab-upload"
-													>
+												<div
+													id="exam-input-panel-upload"
+													role="tabpanel"
+													aria-labelledby="exam-input-tab-upload"
+													hidden={inputTab !== "upload"}
+												>
+													{inputTab === "upload" && (
 													<div
 														role="button"
 														tabIndex={0}
@@ -2099,8 +2120,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															Drop images or PDFs here, or tap to upload from Camera / Files
 														</p>
 													</div>
-													</div>
-												)}
+													)}
+												</div>
 
 												<input
 													ref={fileInputRef}

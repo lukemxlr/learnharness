@@ -119,13 +119,13 @@ export function StudySection({
 									void commitPatch({ ...preset.values });
 								}}
 								className={cn(
-									"flex flex-col justify-between gap-2 rounded-xl px-3.5 py-2.5 md:p-3.5 text-left transition-all min-h-11",
+									"flex flex-col justify-between gap-1.5 md:gap-2 rounded-xl px-3 py-2 md:p-3.5 text-left transition-all min-h-11",
 									selected
 										? "border-2 border-foreground bg-accent/85 text-foreground shadow-xs"
 										: "border border-border/70 bg-background/50 text-foreground hover:border-border hover:bg-background/80",
 								)}
 							>
-								<div className="space-y-1">
+								<div className="space-y-0.5 md:space-y-1">
 									<div className="flex items-center justify-between gap-2">
 										<span className="inline-flex items-center gap-1.5 text-sm font-semibold">
 											{selected && <CheckCircle2Icon className="size-4 shrink-0 text-[#22c55e]" />}
@@ -143,12 +143,15 @@ export function StudySection({
 									</div>
 									<p className="text-xs text-muted-foreground leading-snug">{preset.summary}</p>
 								</div>
-								<div className="border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/85 space-y-1">
-									<p>
+								<div className="border-t border-border/50 pt-1.5 md:pt-2 text-[11px] leading-snug text-foreground/85 space-y-0.5 md:space-y-1">
+									<p className="md:hidden">
+										First: {preset.values.consolidationMinGapHours}h · Usual: {preset.values.consolidatedRefreshDays}d · Near exam (≤{resolved.examSprintDays}d): {preset.values.examSprintRefreshDays}d
+									</p>
+									<p className="hidden md:block">
 										First check: after {preset.values.consolidationMinGapHours}h · Usual review: every{" "}
 										{preset.values.consolidatedRefreshDays}d
 									</p>
-									<p className="text-muted-foreground">
+									<p className="hidden md:block text-muted-foreground">
 										Within {resolved.examSprintDays} days of an exam: review if not checked in{" "}
 										{preset.values.examSprintRefreshDays}d
 									</p>

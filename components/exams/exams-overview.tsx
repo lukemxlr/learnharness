@@ -24,12 +24,14 @@ import {
 	MoreHorizontalIcon,
 	PlayIcon,
 	PlusIcon,
+	SettingsIcon,
 	SparklesIcon,
 	TargetIcon,
 	Trash2Icon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
+import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { formatDaysCountdown } from "@/components/ui/study-format";
@@ -83,6 +85,7 @@ export function ExamsOverview({
 	initialSimulations: MockExamSimulationSummary[];
 }) {
 	const router = useRouter();
+	const { open: openSettings } = useSettingsDialog();
 	const [goals, setGoals] = useState<GoalWithReadiness[]>(initialGoals);
 	const [simulations, setSimulations] = useState<MockExamSimulationSummary[]>(initialSimulations);
 	const [createOpen, setCreateOpen] = useState(false);
@@ -111,14 +114,14 @@ export function ExamsOverview({
 	const [error, setError] = useState<string | null>(null);
 	const [aiCoachReady, setAiCoachReady] = useState<boolean | null>(null);
 	const createFormRef = useRef<HTMLFormElement>(null);
-	const createTitleInputRef = useRef<HTMLInputElement>(null);
+	const createSubjectInputRef = useRef<HTMLInputElement>(null);
 
 	// Check AI connection status & focus/scroll the Create Plan form whenever it opens
 	useEffect(() => {
 		if (!createOpen) return;
 		requestAnimationFrame(() => {
 			createFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-			createTitleInputRef.current?.focus({ preventScroll: true });
+			createSubjectInputRef.current?.focus({ preventScroll: true });
 		});
 		let alive = true;
 		fetch("/api/models", { cache: "no-store" })
@@ -569,10 +572,17 @@ export function ExamsOverview({
 								variant="destructive"
 								disabled={busyManageId === goal.id}
 								onClick={() => void handleDeleteGoal(goal.id)}
+								className="[@media(pointer:coarse)]:min-h-11"
 							>
 								{busyManageId === goal.id ? "Deleting…" : "Delete"}
 							</Button>
-							<Button type="button" size="xs" variant="outline" onClick={() => setConfirmGoalDeleteId(null)}>
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								onClick={() => setConfirmGoalDeleteId(null)}
+								className="[@media(pointer:coarse)]:min-h-11"
+							>
 								Cancel
 							</Button>
 						</div>
@@ -773,7 +783,7 @@ export function ExamsOverview({
 										value={quickExamSubject}
 										onChange={(e) => setQuickExamSubject(e.target.value)}
 										placeholder="e.g. Linear Algebra, Biology, Physics"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 								<label className="space-y-1.5 text-xs">
@@ -783,7 +793,7 @@ export function ExamsOverview({
 										value={quickExamTitle}
 										onChange={(e) => setQuickExamTitle(e.target.value)}
 										placeholder="e.g. Chapter 4 Practice Quiz"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 							</div>
@@ -805,7 +815,7 @@ export function ExamsOverview({
 										onChange={(e) =>
 											setQuickExamDuration(e.target.value === "untimed" ? null : Number(e.target.value))
 										}
-										className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
+										className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 									>
 										<option value="untimed">Untimed{defaultTimerIsUntimed ? " (Default)" : ""}</option>
 										<option value="30">30 minutes</option>
@@ -818,7 +828,7 @@ export function ExamsOverview({
 									<select
 										value={String(quickExamTaskCount)}
 										onChange={(e) => setQuickExamTaskCount(Number(e.target.value))}
-										className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
+										className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 									>
 										<option value="3">3 tasks</option>
 										<option value="4">4 tasks</option>
@@ -832,7 +842,7 @@ export function ExamsOverview({
 									size="sm"
 									disabled={creatingQuickExam}
 									onClick={() => void handleCreateQuickExam(false)}
-									className="min-h-11 lg:min-h-9 gap-1.5"
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 								>
 									<SparklesIcon className="size-3.5" />
 									<span>{creatingQuickExam ? "Generating…" : "Generate Practice Exam"}</span>
@@ -843,7 +853,7 @@ export function ExamsOverview({
 									variant="outline"
 									disabled={creatingQuickExam}
 									onClick={() => void handleCreateQuickExam(true)}
-									className="min-h-11 lg:min-h-9"
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 								>
 									Instant Starter Exam (No AI Setup)
 								</Button>
@@ -852,7 +862,7 @@ export function ExamsOverview({
 									size="sm"
 									variant="ghost"
 									onClick={() => setQuickExamOpen(false)}
-									className="min-h-11 lg:min-h-9"
+									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 								>
 									Cancel
 								</Button>
@@ -908,18 +918,29 @@ export function ExamsOverview({
 							</div>
 
 							{aiCoachReady === false && (
-								<p
+								<div
 									role="status"
-									className="rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs text-muted-foreground"
+									className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs text-muted-foreground"
 								>
-									No AI provider is connected yet — you can still create this plan now and add topics manually, or connect an AI provider in Settings to use the AI Study Plan Coach.
-								</p>
+									<span>
+										No AI provider is connected yet — you can create this plan now and add topics manually, or connect an AI provider to use the Study Plan Coach.
+									</span>
+									<button
+										type="button"
+										onClick={() => openSettings("keys")}
+										className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+									>
+										<SettingsIcon className="size-3.5" />
+										<span>Open AI Providers →</span>
+									</button>
+								</div>
 							)}
 
 							<div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
 								<label className="space-y-1.5 text-xs">
 									<span className="font-medium text-muted-foreground">Subject</span>
 									<input
+										ref={createSubjectInputRef}
 										type="text"
 										value={subject}
 										onChange={(e) => setSubject(e.target.value)}
@@ -932,7 +953,6 @@ export function ExamsOverview({
 										{kind === "exam" ? "Exam Name" : "Goal Name"}
 									</span>
 									<input
-										ref={createTitleInputRef}
 										type="text"
 										required
 										value={title}
@@ -992,14 +1012,20 @@ export function ExamsOverview({
 									disabled={creating}
 									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 								>
-									<SparklesIcon className="size-3.5" />
+									{useManualTopics && topicsText.trim() ? (
+										<PlusIcon className="size-3.5" />
+									) : aiCoachReady === false ? (
+										<PlusIcon className="size-3.5" />
+									) : (
+										<SparklesIcon className="size-3.5" />
+									)}
 									<span>
 										{creating
 											? "Creating…"
 											: useManualTopics && topicsText.trim()
 												? "Create Study Plan from List"
 												: aiCoachReady === false
-													? "Create & Build Manually"
+													? "Create & Add Topics Manually"
 													: "Continue to AI Study Plan Coach"}
 									</span>
 								</Button>
@@ -1013,18 +1039,6 @@ export function ExamsOverview({
 										className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 									>
 										Build Manually Instead
-									</Button>
-								)}
-								{!(useManualTopics && topicsText.trim()) && aiCoachReady === false && (
-									<Button
-										type="button"
-										size="sm"
-										variant="outline"
-										disabled={creating}
-										onClick={() => void submitCreateGoal(false)}
-										className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
-									>
-										Open Coach Anyway
 									</Button>
 								)}
 								<Button
@@ -1099,7 +1113,7 @@ export function ExamsOverview({
 										<CalendarIcon className="size-3.5" />
 										<h2>Upcoming Exams</h2>
 									</div>
-									<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+									<div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
 										{exams.map((item, idx) =>
 											renderGoalCard(item, idx === 0 && inProgressSims.length === 0),
 										)}
@@ -1220,7 +1234,7 @@ export function ExamsOverview({
 																setConfirmSimDeleteId(sim.id);
 																setOpenMenuSimId(null);
 															}}
-															className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+															className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
 														>
 															<Trash2Icon className="size-3.5" />
 															<span>Delete…</span>
@@ -1253,6 +1267,7 @@ export function ExamsOverview({
 															variant="destructive"
 															disabled={busyManageId === sim.id}
 															onClick={() => void handleDeleteSim(sim.id)}
+															className="[@media(pointer:coarse)]:min-h-11"
 														>
 															{busyManageId === sim.id ? "Deleting…" : "Delete"}
 														</Button>
@@ -1261,6 +1276,7 @@ export function ExamsOverview({
 															size="xs"
 															variant="outline"
 															onClick={() => setConfirmSimDeleteId(null)}
+															className="[@media(pointer:coarse)]:min-h-11"
 														>
 															Cancel
 														</Button>
