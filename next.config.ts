@@ -7,9 +7,9 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
 const nextConfig: NextConfig = {
 	// Public build metadata only; no new runtime Electron version API.
 	env: { LH_VERSION: pkg.version, LH_HOMEPAGE: pkg.homepage },
-	// Leave multipart headroom for notes imports (25 MiB) and backup archive restores (64 MiB).
+	// Leave multipart headroom for Study Library ZIP uploads (100 MiB).
 	// Route handlers still enforce per-route size caps and byte validation.
-	experimental: { proxyClientMaxBodySize: Math.max(MAX_IMPORT_BODY_BYTES, 65 * 1024 * 1024) },
+	experimental: { proxyClientMaxBodySize: Math.max(MAX_IMPORT_BODY_BYTES, 101 * 1024 * 1024) },
 	// Desktop target (Electron wrapper, 2026-09-17): standalone output = a
 	// self-contained .next/standalone/server.js the Electron shell spawns
 	// on 127.0.0.1. Harmless for plain web deploys (extra build output).

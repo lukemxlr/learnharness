@@ -35,6 +35,8 @@ export const PATHS = {
 	goals: path.join(/* turbopackIgnore: true */ DATA_ROOT, "goals"),
 	/** M5 Mock Exam Simulations & GoodNotes workflow records. */
 	examsSim: path.join(/* turbopackIgnore: true */ DATA_ROOT, "exams-sim"),
+	/** Persistent server-side Study Library (files, folders, stable ID catalog, extraction cache). */
+	library: path.join(/* turbopackIgnore: true */ DATA_ROOT, "library"),
 	/** Debug artifacts (env-gated): data/debug/provider-events/<chatId>.jsonl
 	 * raw provider stream recordings (src/agent/provider-events.ts). */
 	debug: path.join(/* turbopackIgnore: true */ DATA_ROOT, "debug"),

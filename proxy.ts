@@ -73,6 +73,7 @@ export const config = {
 		"/dashboard",
 		"/graph",
 		"/memory",
+		"/library",
 		"/activity",
 		"/exams",
 		"/exams/:path*",

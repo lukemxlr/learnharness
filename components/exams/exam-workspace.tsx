@@ -50,6 +50,9 @@ import { recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } fro
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
+import { ExamMaterialPicker } from "@/components/library/exam-material-picker";
+import type { LibraryRef } from "@/src/core";
+import type { AttachmentRef } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 type WorkspaceTab = "plan" | "preparation" | "setup" | "sessions" | "practice-exams";
@@ -100,6 +103,9 @@ export function ExamWorkspace({
 	const [simDuration, setSimDuration] = useState<number | null>(45);
 	const [defaultTimerIsUntimed, setDefaultTimerIsUntimed] = useState(false);
 	const [simTaskCount, setSimTaskCount] = useState<number>(4);
+	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>([]);
+	const [sourceAttachments, setSourceAttachments] = useState<AttachmentRef[]>([]);
+	const [uploadingMaterials, setUploadingMaterials] = useState(false);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
 	const [addingTopic, setAddingTopic] = useState(false);
@@ -404,6 +410,7 @@ export function ExamWorkspace({
 					sourceMode: "goal_scope",
 					durationMinutes: simDuration,
 					taskCount: simTaskCount,
+					...(!templateOnly ? { sourceLibraryRefs: libraryRefs, sourceAttachmentIds: sourceAttachments.map((file) => file.id) } : {}),
 					templateOnly,
 				}),
 			});
@@ -955,11 +962,12 @@ export function ExamWorkspace({
 											</select>
 										</label>
 									</div>
+									<ExamMaterialPicker refs={libraryRefs} setRefs={setLibraryRefs} attachments={sourceAttachments} setAttachments={setSourceAttachments} onUploading={setUploadingMaterials} disabled={uploadingMaterials || creatingSim} />
 									<div className="flex flex-wrap gap-2">
 										<Button
 											type="button"
 											size="sm"
-											disabled={creatingSim}
+											disabled={creatingSim || uploadingMaterials}
 											onClick={() => void createPracticeExam(false)}
 											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 										>
@@ -970,7 +978,7 @@ export function ExamWorkspace({
 											type="button"
 											size="sm"
 											variant="outline"
-											disabled={creatingSim}
+											disabled={creatingSim || uploadingMaterials}
 											onClick={() => void createPracticeExam(true)}
 											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 										>

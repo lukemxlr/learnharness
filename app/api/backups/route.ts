@@ -19,15 +19,17 @@ export async function GET() {
 export async function POST(request: Request) {
 	try {
 		let label: string | undefined;
+		let includeLibrary = true;
 		try {
-			const body = (await request.json()) as { label?: unknown };
+			const body = (await request.json()) as { label?: unknown; includeLibrary?: unknown };
+			includeLibrary = body?.includeLibrary !== false;
 			if (typeof body?.label === "string" && body.label.trim().length > 0) {
 				label = body.label.trim().slice(0, 120);
 			}
 		} catch {
 			/* optional JSON body */
 		}
-		const backup = createBackupSnapshot({ reason: "manual", label });
+		const backup = createBackupSnapshot({ reason: "manual", label, includeLibrary });
 		return NextResponse.json({ backup }, { status: 201 });
 	} catch (err) {
 		return NextResponse.json(

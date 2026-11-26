@@ -1,6 +1,6 @@
 /**
  * Phase 2: Lightweight, dependency-minimal Office & E-Book extraction
- * (.docx, .pptx, .xlsx, .odt, .odp, .epub) using `fflate`, `linkedom`,
+ * (.docx, .pptx, .xlsx, .odt, .odp, .epub) using bounded ZIP reads, `linkedom`,
  * `turndown`, and `@resvg/resvg-js` — zero LibreOffice required.
  *
  * Includes:
@@ -13,7 +13,7 @@
 
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { unzipSync } from "fflate";
+import { zipEntries } from "./bounded-zip.ts";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
 import { Resvg } from "@resvg/resvg-js";
@@ -46,36 +46,18 @@ function isSafeZipEntryPath(name: string): boolean {
 }
 
 function safeUnzipOfficeContainer(bytes: Uint8Array): ZipFiles {
-	let entryCount = 0;
-	let totalUncompressed = 0;
-	const unzipped = unzipSync(bytes, {
-		filter(file) {
-			entryCount++;
-			if (entryCount > MAX_OFFICE_ZIP_ENTRIES) {
-				throw new Error(`Document archive exceeds the ${MAX_OFFICE_ZIP_ENTRIES}-entry safety limit.`);
-			}
-			if (!isSafeZipEntryPath(file.name)) {
-				throw new Error(`Unsafe archive entry path: ${file.name}`);
-			}
-			if (file.originalSize > MAX_OFFICE_ENTRY_BYTES) {
-				throw new Error(`Archive entry "${file.name}" exceeds the 20 MB per-entry limit.`);
-			}
-			totalUncompressed += file.originalSize;
-			if (totalUncompressed > MAX_OFFICE_UNCOMPRESSED_BYTES) {
-				throw new Error("Document archive exceeds the 120 MB uncompressed safety limit.");
-			}
-			return true;
-		},
-	});
-	// Double-check actual decompressed size (guards against forged ZIP headers)
-	let actualTotal = 0;
-	for (const data of Object.values(unzipped)) {
-		actualTotal += data.byteLength;
-		if (actualTotal > MAX_OFFICE_UNCOMPRESSED_BYTES) {
-			throw new Error("Document archive decompressed beyond the 120 MB safety limit.");
-		}
+	let remaining = MAX_OFFICE_UNCOMPRESSED_BYTES;
+	const files: ZipFiles = Object.create(null);
+	for (const entry of zipEntries(bytes, MAX_OFFICE_ZIP_ENTRIES)) {
+		if (!isSafeZipEntryPath(entry.name) || entry.symlink) throw new Error("Unsafe archive entry path.");
+		if (entry.name.endsWith("/")) continue;
+		if (entry.size > MAX_OFFICE_ENTRY_BYTES) throw new Error(`Archive entry "${entry.name}" exceeds the 20 MB per-entry limit.`);
+		if (entry.size > remaining) throw new Error("Document archive exceeds the 120 MB uncompressed safety limit.");
+		if (Object.hasOwn(files, entry.name)) throw new Error("Duplicate document archive path.");
+		files[entry.name] = entry.read(remaining);
+		remaining -= entry.size;
 	}
-	return unzipped;
+	return files;
 }
 
 function decodeXmlText(bytes: Uint8Array | undefined): string {

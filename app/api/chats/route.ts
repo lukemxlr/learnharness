@@ -1,5 +1,5 @@
 import { chainsForSelection, formatChainLine } from "@/src/core";
-import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
+import { newGraphContextMessage, normalizeSessionLibraryAccess, type GraphContextPick } from "@/src/core";
 import { compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
 import type { ChatListItem, SessionIntent, SessionLearningContext } from "@/src/core";
 
@@ -25,6 +25,7 @@ export async function POST(req: Request) {
 		kind?: unknown;
 		graphContext?: unknown;
 		learningContext?: unknown;
+		libraryAccess?: unknown;
 	};
 	const title = typeof body.title === "string" ? body.title : "";
 	// Practice sessions (owner, 2026-10-04): kind "practice" marks the
@@ -67,10 +68,11 @@ export async function POST(req: Request) {
 	// boot) → no stamp; the turn gate's 503 models_not_configured envelope
 	// refuses honestly until the setup flow fills the slot.
 	const strong = readSettingsRecord()?.models?.strong;
-	if (strong?.model) {
+	const libraryAccess = normalizeSessionLibraryAccess(body.libraryAccess);
+	if (strong?.model || libraryAccess) {
 		stores.chatStore.saveSettings(chat.id, {
-			model: { provider: strong.model.provider, id: strong.model.id },
-			thinkingLevel: strong.thinkingLevel,
+			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
+			...(libraryAccess ? { libraryAccess } : {}),
 		});
 	}
 	// The session's map context (owner, 2026-10-04): the picked

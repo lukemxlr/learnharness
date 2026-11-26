@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { unzipSync } from "fflate";
+import { zipEntries } from "./bounded-zip.ts";
 import { PATHS } from "../../config.ts";
 import { detectSupportedImageMimeType } from "../agent/image-processing/index.ts";
 import {
@@ -99,22 +99,10 @@ function sniffZipDocumentMime(bytes: Uint8Array): AttachmentMimeType | null {
 	try {
 		const names = new Set<string>();
 		let mimetypeBytes: Uint8Array | null = null;
-		unzipSync(bytes, {
-			filter(file) {
-				names.add(file.name);
-				// Only decompress tiny ODF/EPUB `mimetype` file (<= 128 bytes)
-				if (file.name === "mimetype" && file.originalSize <= 128) return true;
-				return false;
-			},
-		});
-		// Re-read mimetype bytes only if present (separate filter pass is tiny)
-		if (names.has("mimetype")) {
-			const extracted = unzipSync(bytes, {
-				filter(file) {
-					return file.name === "mimetype" && file.originalSize <= 128;
-				},
-			});
-			mimetypeBytes = extracted["mimetype"] ?? null;
+		for (const entry of zipEntries(bytes, 1_500)) {
+			if (entry.symlink) continue;
+			names.add(entry.name);
+			if (entry.name === "mimetype" && entry.size <= 128) mimetypeBytes = entry.read(128);
 		}
 		if (mimetypeBytes) {
 			const mt = Buffer.from(mimetypeBytes).toString("utf8").trim().toLowerCase();

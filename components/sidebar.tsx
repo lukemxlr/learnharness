@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BookOpenCheckIcon, CalendarDaysIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
+import { BookOpenCheckIcon, CalendarDaysIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderOpenIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -1198,6 +1198,15 @@ function SessionsSidebar() {
 							tooltip: "Study plans, roadmaps, and practice exams",
 							icon: GraduationCapIcon,
 							active: Boolean(pathname?.startsWith("/exams")),
+						},
+						{
+							href: "/library",
+							testid: "nav-study-library",
+							label: "Study Library",
+							subtitle: "Books, folders & study files",
+							tooltip: "Manage your study materials",
+							icon: FolderOpenIcon,
+							active: pathname === "/library",
 						},
 						{
 							href: "/memory",

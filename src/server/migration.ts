@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { applyLibraryRestore, collectLibraryArchive, planLibraryRestore } from "./library.ts";
 import path from "node:path";
 import {
 	attachmentKindForMime,
@@ -793,6 +794,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const diagnostics: MigrationDiagnostic[] = [];
 	const excludedSecrets: string[] = [];
 	const bundleFiles = new Map<string, Buffer>();
+	for (const [file, bytes] of collectLibraryArchive(realSourceDir, false, false)) bundleFiles.set(file, bytes);
 
 	// Detect top-level secrets / debug dir without reading them
 	for (const entry of listDirSafe(realSourceDir, realSourceDir)) {
@@ -1783,6 +1785,7 @@ function createEmptyImportReport(
 
 interface InternalApplyPlan {
 	report: MigrationImportReport;
+	library: ReturnType<typeof planLibraryRestore>;
 	attachmentsToIngest: Array<{ entry: MigrationBundleAttachmentEntry; bytes: Buffer }>;
 	chatsToWrite: Array<{ id: string; jsonText: string }>;
 	settingsToWrite: { jsonText: string } | null;
@@ -1849,6 +1852,7 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 
 	const emptyPlan = (): InternalApplyPlan => ({
 		report,
+		library: null,
 		attachmentsToIngest: [],
 		chatsToWrite: [],
 		settingsToWrite: null,
@@ -2114,6 +2118,13 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 	}
 
 	const plan = emptyPlan();
+	try {
+		plan.library = planLibraryRestore(bundleBuffers, resolvedTarget, "merge", !dryRun);
+	} catch (error) {
+		report.integrity.valid = false;
+		report.integrity.errors.push(error instanceof Error ? error.message : "Could not validate Study Library.");
+		return emptyPlan();
+	}
 	plan.attachmentsToIngest = attachmentsToIngest;
 
 	// Plan Chats
@@ -3047,7 +3058,7 @@ export function importProfile(options: ImportProfileOptions): MigrationImportRep
 	}
 
 	const targetDir = report.targetDir;
-	let bytesWritten = 0;
+	let bytesWritten = applyLibraryRestore(plan.library, targetDir);
 
 	const ensureDir = (dir: string): void => {
 		fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true });

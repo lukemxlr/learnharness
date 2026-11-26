@@ -152,6 +152,7 @@ export interface AgentBuildOptions {
 	promptSwitches?: Record<string, boolean>;
 	/** Additive silent-diagnostic Learner Memory context (M1). Never replaces builtin prompt. */
 	memoryBrief?: string;
+	libraryBrief?: string;
 	/** Native conversation identity: the existing persisted chat id, reused
 	 * across reconstructed prober, teacher, and practice Agents.
 	 * Debug: when set AND LH_PROVIDER_EVENTS=1, raw provider stream events
@@ -240,6 +241,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const promptSections = [
 		builtinPrompt,
 		...(opts.memoryBrief ? [opts.memoryBrief] : []),
+		...(opts.libraryBrief ? [opts.libraryBrief] : []),
 		...(contributions?.instructions ?? []),
 	];
 	const systemPrompt = promptSections.join("\n\n---\n\n");

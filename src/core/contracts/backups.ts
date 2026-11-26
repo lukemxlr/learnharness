@@ -19,6 +19,10 @@ export interface BackupCounts {
 	evidenceEntries?: number;
 	goals?: number;
 	examSims?: number;
+	libraryFiles?: number;
+	libraryFolders?: number;
+	libraryBytes?: number;
+	coreBytes?: number;
 }
 
 export interface BackupSnapshotMeta {
@@ -29,6 +33,7 @@ export interface BackupSnapshotMeta {
 	sizeBytes: number;
 	counts: BackupCounts;
 	fileCount: number;
+	includesLibrary?: boolean;
 }
 
 export interface BackupListResponse {

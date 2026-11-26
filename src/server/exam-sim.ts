@@ -51,6 +51,8 @@ import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { getLearnerMemorySnapshot, reconcileWatchpointsSync } from "./learner-memory.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
+import { expandLibraryRefsToMaterialSources } from "./library.ts";
+import { parseLibraryRefArray } from "../core/contracts/library.ts";
 import { inspectPdfFile } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { stores } from "./stores.ts";
@@ -104,6 +106,7 @@ export async function createMockExamSimulation(
 		sourceMode?: ExamSimSourceMode;
 		sourcePrompt?: string;
 		sourceAttachmentIds?: string[];
+		sourceLibraryRefs?: LibraryRef[];
 		durationMinutes?: number | null;
 		taskCount?: number;
 		permittedAids?: string[];
@@ -114,7 +117,8 @@ export async function createMockExamSimulation(
 ): Promise<MockExamSimulation> {
 	const goal = input.goalId ? stores.goalsStore.getGoal(input.goalId) : null;
 	const subject = input.subject?.trim() || goal?.subject || "General";
-	const sourceMode: ExamSimSourceMode = input.sourceMode ?? (goal ? "goal_scope" : input.sourceAttachmentIds?.length ? "uploaded_docs" : "prompt");
+	const libraryRefs = parseLibraryRefArray([...(goal?.libraryRefs ?? []), ...(input.sourceLibraryRefs ?? [])]);
+	const sourceMode: ExamSimSourceMode = input.sourceMode ?? (goal ? "goal_scope" : (input.sourceAttachmentIds?.length || libraryRefs.length) ? "uploaded_docs" : "prompt");
 	const durationMinutes =
 		input.durationMinutes === null
 			? null
@@ -146,7 +150,8 @@ export async function createMockExamSimulation(
 		sourceId: aid,
 		displayName: goal?.materials.find((m) => m.attachmentId === aid)?.filename ?? aid.slice(0, 12),
 	}));
-	const materialBundle = materialSources.length > 0
+	materialSources.push(...expandLibraryRefsToMaterialSources(libraryRefs));
+	const materialBundle = !input.templateOnly && materialSources.length > 0
 		? await assembleMaterialBundle(materialSources, {
 				maxTextChars: 36_000,
 				maxImages: 8,
@@ -201,6 +206,7 @@ export async function createMockExamSimulation(
 		sourceMode,
 		...(input.sourcePrompt ? { sourcePrompt: input.sourcePrompt } : {}),
 		...(input.sourceAttachmentIds?.length ? { sourceAttachmentIds: input.sourceAttachmentIds } : {}),
+		...(libraryRefs.length ? { sourceLibraryRefs: libraryRefs } : {}),
 		...(materialBundle?.coverage.length ? { sourceCoverage: materialBundle.coverage } : {}),
 		status: "in_progress",
 		durationMinutes,

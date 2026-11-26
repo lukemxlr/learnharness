@@ -19,6 +19,8 @@ import { StatsBar } from "@/components/stats-bar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
+import { LibraryPicker } from "@/components/library/library-picker";
+import type { LibraryRef } from "@/src/core";
 import {
 	extractPastedAttachmentFiles,
 	formatAttachmentUploadError,
@@ -150,6 +152,7 @@ export function Home({
 	 *  the composer opens the picker; the picks seed the opening prompt).
 	 *  Not enforcing any input format — the picks are a convenience. */
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
+	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>([]);
 	const [practiceProps, setPracticeProps] = useState<{ id: string; name: string; statement: string }[]>([]);
 	const [chainSelectOpen, setChainSelectOpen] = useState(false);
 	// The chain table is CONTROLLED off this id set (the lifted pick).
@@ -207,6 +210,7 @@ export function Home({
 				title: sessionTitle,
 				...(t ? {} : { openingText: "" }),
 				...(staged.length > 0 ? { attachments: staged } : {}),
+				...(libraryRefs.length ? { libraryAccess: { mode: "selected", allowedIds: libraryRefs.map((ref) => ref.id) } } : {}),
 				...(mode === "practice" ? { kind: "practice" } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
 			}, fetch, JSON.stringify(catalog?.slots.strong));
@@ -356,6 +360,7 @@ export function Home({
 								onUploadFiles={(files) => { void handleUploadFiles(files); }}
 								disabled={busy || uploadingCount > 0}
 							/>
+							<LibraryPicker value={libraryRefs} onChange={setLibraryRefs} />
 							{/* No tooltip on the start square — the ↵ glyph is the
 							    affordance (owner, subtlety round 2026-09-25). */}
 							<button

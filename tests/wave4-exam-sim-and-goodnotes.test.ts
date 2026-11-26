@@ -30,13 +30,14 @@ function fakeVisionModel(id = "mock-grader-vision"): Model<any> {
 	};
 }
 
-function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<string, unknown> }>): PiEngine {
+function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<string, unknown> }>, observe?: (request: unknown) => void): PiEngine {
 	let idx = 0;
 	const model = fakeVisionModel();
 	return {
 		model,
 		level: "off",
-		streamFn: () => {
+		streamFn: (_model, request) => {
+			observe?.(request);
 			const stream = createAssistantMessageEventStream();
 			const call = calls[Math.min(idx++, calls.length - 1)]!;
 			const message: AssistantMessage = {
@@ -84,6 +85,39 @@ function makeMinimalPdfBytes(): Buffer {
 }
 
 describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & GoodNotes Workflow", () => {
+	it("generates a practice paper from a renamed Library item and persists per-source coverage", async () => {
+		const { createMockExamSimulation, getExamSimulationForClient } = await import("../src/server/exam-sim.ts");
+		const { uploadToLibrary, moveOrRenameLibraryEntry } = await import("../src/server/library.ts");
+		const { added: [file] } = await uploadToLibrary({
+			dataDir: isolatedDataDir,
+			files: [{ relativePath: "Original.md", bytes: Buffer.from("# Fractions\nThe sample denominator is seventeen.") }],
+		});
+		assert.ok(file);
+		await moveOrRenameLibraryEntry(file.id, { name: "Revised.md", dataDir: isolatedDataDir });
+		let prompt = "";
+		const engine = scriptedToolEngine([{ name: "submit_exam_paper", arguments: {
+			title: "Fractions practice",
+			instructions: "Show your steps.",
+			permittedAids: [],
+			tasks: [{
+				title: "Compare fractions",
+				prompt: "Explain how to compare 3/17 and 4/17.",
+				maxPoints: 2,
+				estimatedMinutes: 3,
+				hiddenRubric: [{ description: "Compares numerators over a common denominator", maxPoints: 2 }],
+				modelSolution: "The denominators are equal, so compare the numerators.",
+			}],
+		} }], (request) => { prompt += JSON.stringify(request); });
+		const ref = { id: file.id, kind: "file" as const, labelSnapshot: "Original.md" };
+		const simulation = await createMockExamSimulation({ sourceLibraryRefs: [ref], taskCount: 1 }, { engine });
+		assert.match(prompt, /sample denominator is seventeen/);
+		assert.deepEqual(simulation.sourceLibraryRefs, [ref]);
+		const coverage = getExamSimulationForClient(simulation.id)?.sourceCoverage?.[0];
+		assert.equal(coverage?.sourceId, file.id);
+		assert.equal(coverage?.displayName, "library://Revised.md");
+		assert.equal(coverage?.status, "full");
+	});
+
 	it("strictly strips hiddenRubric and modelSolution before submission and never leaks them in A4 exam paper HTML/PDF", async () => {
 		const { createMockExamSimulation, getExamSimulationForClient, getRawExamSimulation } = await import("../src/server/exam-sim.ts");
 		const { exportExamPaper, examPdfRendererOverride } = await import("../src/server/exam-pdf-export.ts");

@@ -3,8 +3,8 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { capOutput, formatSize, MAX_OUTPUT_BYTES, resolveSourcePath, sourceSearchRoots } from "./fs-shared.ts";
-import { resolvePolicy } from "./file-access.ts";
+import { capOutput, formatSize, isLibraryVirtualPath, MAX_OUTPUT_BYTES, resolveSourcePath, sourceSearchRoots, sourceToolPolicy } from "./fs-shared.ts";
+import { activeSessionLibraryPolicy } from "./file-access.ts";
 
 /**
  * The ls tool — sources v1 (2026-09-19): a Node port of pi's
@@ -31,7 +31,20 @@ export const lsTool: AgentTool<typeof lsInput> = {
 	description: `List directory contents, or list the allowed folder paths when restriction is enabled and no path is supplied. Inspect a listed folder by supplying its path. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to ${DEFAULT_LIMIT} entries or ${formatSize(MAX_OUTPUT_BYTES)} (whichever is hit first).`,
 	parameters: lsInput,
 	execute: serverExecute("ls", lsInput, async (input) => {
-		const policy = resolvePolicy();
+		const policy = sourceToolPolicy(input.path);
+		const lib = activeSessionLibraryPolicy();
+		if (isLibraryVirtualPath(input.path) && lib?.mode === "selected" && !input.path!.trim().replace(/^library:\/\//i, "").replace(/^\/+/, "")) {
+			const { roots, notices } = sourceSearchRoots(input.path, policy);
+			const limit = Math.max(0, input.limit ?? DEFAULT_LIMIT);
+			const formatted = roots.slice(0, limit).map((r) => {
+				const rel = path.relative(lib.libraryRoot, r).split(path.sep).join("/");
+				return `library://${rel}`;
+			});
+			const { content, truncated } = capOutput(["Session Study Library items:", ...formatted]);
+			if (roots.length > limit) notices.push(`${limit} entries limit`);
+			if (truncated) notices.push(`${formatSize(MAX_OUTPUT_BYTES)} limit`);
+			return notices.length ? `${content}\n\n[${notices.join(". ")}]` : content;
+		}
 		if (!input.path && policy.restricted) {
 			const { roots, notices } = sourceSearchRoots(undefined, policy);
 			const limit = Math.max(0, input.limit ?? DEFAULT_LIMIT);
@@ -69,7 +82,7 @@ export const lsTool: AgentTool<typeof lsInput> = {
 				break;
 			}
 			try {
-				const fullPath = policy.restricted ? resolveSourcePath(path.join(dirPath, entry), policy) : path.join(dirPath, entry);
+				const fullPath = resolveSourcePath(path.join(dirPath, entry), policy);
 				const entryStat = await fs.stat(fullPath);
 				lines.push(entryStat.isDirectory() ? `${entry}/` : entry);
 			} catch {

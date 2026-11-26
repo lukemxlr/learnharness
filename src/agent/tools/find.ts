@@ -3,8 +3,7 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { capOutput, formatSize, MAX_OUTPUT_BYTES, matchGlob, sourceSearchRoots, walkFiles, WALK_TIMEOUT_MS } from "./fs-shared.ts";
-import { resolvePolicy } from "./file-access.ts";
+import { capOutput, formatSize, isLibraryVirtualPath, MAX_OUTPUT_BYTES, matchGlob, sourceSearchRoots, sourceToolPolicy, walkFiles, WALK_TIMEOUT_MS } from "./fs-shared.ts";
 
 /** Pure-Node pi/fd-style search: no shell, no symlink following, mandatory
  * source denials. Restricted default searches share ONE budget/limit across
@@ -23,14 +22,8 @@ export const findTool: AgentTool<typeof findInput> = {
 	parameters: findInput,
 	execute: serverExecute("find", findInput, async (input, ctx) => {
 		if (ctx?.signal?.aborted) return "Operation aborted";
-		const policy = resolvePolicy();
+		const policy = sourceToolPolicy(input.path);
 		const { roots, notices, multiRoot } = sourceSearchRoots(input.path, policy);
-		for (const root of roots) {
-			let stat;
-			try { stat = await fs.stat(root); }
-			catch { throw new Error(`Path not found: ${root}`); }
-			if (!stat.isDirectory()) throw new Error(`Not a directory: ${root}`);
-		}
 		const effectiveLimit = input.limit ?? DEFAULT_LIMIT;
 		const matches: string[] = [];
 		const deadline = Date.now() + WALK_TIMEOUT_MS;
@@ -38,13 +31,22 @@ export const findTool: AgentTool<typeof findInput> = {
 		let timedOut = false;
 		let aborted = false;
 		for (const root of roots) {
-			const result = await walkFiles(root, (filePath) => {
-				const rel = path.relative(root, filePath).split(path.sep).join("/");
+			const allowSingleFile = multiRoot || isLibraryVirtualPath(input.path);
+			const stat = await fs.stat(root).catch(() => null);
+			if (!stat) throw new Error(`Path not found: ${root}`);
+			if (!stat.isDirectory() && !(allowSingleFile && stat.isFile())) throw new Error(`Not a directory: ${root}`);
+			const matchFile = (filePath: string) => {
+				const rel = filePath === root ? path.basename(root) : path.relative(root, filePath).split(path.sep).join("/");
 				if (!matchGlob(rel, input.pattern)) return false;
 				if (matches.length >= effectiveLimit) { limitReached = true; return true; }
 				matches.push(multiRoot ? filePath : rel);
 				return false;
-			}, ctx?.signal, { policy, deadline });
+			};
+			if (stat.isFile()) {
+				if (matchFile(root)) break;
+				continue;
+			}
+			const result = await walkFiles(root, matchFile, ctx?.signal, { policy, deadline });
 			timedOut ||= result.timedOut;
 			aborted ||= result.aborted;
 			if (timedOut || aborted || limitReached) break;

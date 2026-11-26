@@ -48,6 +48,8 @@ export interface ServerEvents {
 	"activity-index-changed": Record<string, never>;
 	/** M5 Mock Exam Simulation created, autosaved, submitted, graded, or committed. */
 	"exam-sim-changed": { simId?: string };
+	/** Persistent Study Library entries added, renamed, moved, or deleted. */
+	"library-changed": Record<string, never>;
 }
 
 export type ServerEventType = keyof ServerEvents;
@@ -72,6 +74,7 @@ export const SERVER_EVENT_TYPES = [
 	"goals-changed",
 	"activity-index-changed",
 	"exam-sim-changed",
+	"library-changed",
 ] as const satisfies readonly ServerEventType[];
 
 /** One notification: distribute over the vocabulary so narrowing `type`

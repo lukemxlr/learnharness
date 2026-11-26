@@ -17,12 +17,14 @@ import { extractDocumentFromBytes, type ExtractedVisualAsset } from "./document-
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 
 export interface MaterialBundleSource {
-	sourceKind: "attachment" | "library_file";
+	sourceKind: MaterialCoverageEntry["sourceKind"];
 	sourceId: string;
 	displayName: string;
 	/** Optional pre-loaded bytes/meta (used by Study Library sources in Phase 3). */
 	bytes?: Uint8Array;
+	readBytes?: () => Uint8Array;
 	mimeType?: AttachmentMimeType;
+	unavailableReason?: string;
 }
 
 export interface MaterialBundleImage {
@@ -70,6 +72,16 @@ export async function assembleMaterialBundle(
 
 	const activeSources = sources.slice(0, maxSources);
 	if (sources.length > maxSources) {
+		for (const source of sources.slice(maxSources)) {
+			coverage.push({
+				sourceKind: source.sourceKind, sourceId: source.sourceId, displayName: source.displayName,
+				format: attachmentExtensionOf(source.displayName) || "unknown",
+				status: "partial_budget", unitKind: "lines",
+				unitsTotal: 0, unitsIncluded: 0, charsTotal: 0, charsIncluded: 0,
+				visualAssetsTotal: 0, visualAssetsInspected: 0,
+				warnings: ["Not inspected because the generation file limit was reached."],
+			});
+		}
 		warnings.push(
 			`${sources.length - maxSources} additional source file(s) exceeded the ${maxSources}-file generation limit and were not included.`,
 		);
@@ -80,6 +92,9 @@ export async function assembleMaterialBundle(
 
 	for (const src of activeSources) {
 		let bytes: Uint8Array | null = src.bytes ?? null;
+		if (src.readBytes) {
+			try { bytes = src.readBytes(); } catch { /* included as unreadable below */ }
+		}
 		let mimeType: AttachmentMimeType | null = src.mimeType ?? null;
 		let displayName = src.displayName;
 
@@ -123,7 +138,7 @@ export async function assembleMaterialBundle(
 				charsIncluded: 0,
 				visualAssetsTotal: 0,
 				visualAssetsInspected: 0,
-				warnings: [`File "${displayName}" could not be read.`],
+				warnings: [src.unavailableReason ?? `File "${displayName}" could not be read.`],
 			});
 			continue;
 		}

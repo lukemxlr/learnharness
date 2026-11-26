@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { PATHS } from "../../../config.ts";
 
 /** Learner-source policy seam, based on lickbot's #157. The server supplies
  * current preferences per operation; agents never import the settings store.
@@ -16,14 +18,63 @@ export interface ResolvedFileAccessPolicy {
 	unavailable: readonly string[];
 }
 
+export interface SessionLibraryPolicy {
+	/** Canonical root directory of LH_DATA_DIR/library/files. */
+	libraryRoot: string;
+	mode: "all" | "selected" | "off";
+	/** Canonical paths inside libraryRoot permitted when mode === "selected" (or [libraryRoot] when "all"). */
+	allowedPaths: readonly string[];
+	acceptsPath?: (real: string) => boolean;
+}
+
+export type LibraryDocumentTextReader = (absPath: string) => Promise<{ text: string; header?: string } | null>;
+export type LibraryAssetReader = (id: string, assetId: string) => Promise<{ data: string; mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; label: string }>;
+
+interface SessionFileScope {
+	hostPolicy?: () => FileAccessPolicy;
+	library?: SessionLibraryPolicy;
+}
+
+const sessionScopeStorage = new AsyncLocalStorage<SessionFileScope>();
+
 const OPEN_POLICY: FileAccessPolicy = { restricted: false, folders: [] };
 let currentPolicy: () => FileAccessPolicy = () => OPEN_POLICY;
+let libraryTextReader: LibraryDocumentTextReader | null = null;
+let libraryAssetReader: LibraryAssetReader | null = null;
 
 export function setFileAccessPolicy(provider: () => FileAccessPolicy): void { currentPolicy = provider; }
 
+export function setLibraryDocumentTextReader(reader: LibraryDocumentTextReader | null): void {
+	libraryTextReader = reader;
+}
+
+export function getLibraryDocumentTextReader(): LibraryDocumentTextReader | null {
+	return libraryTextReader;
+}
+
+export function setLibraryAssetReader(reader: LibraryAssetReader): void {
+	libraryAssetReader = reader;
+}
+
+export function getLibraryAssetReader(): LibraryAssetReader | null {
+	return libraryAssetReader;
+}
+
+/**
+ * Run an agent turn or background job inside a concurrency-safe per-session file/library policy scope.
+ */
+export function runWithSessionFilePolicy<T>(scope: SessionFileScope, fn: () => T): T {
+	return sessionScopeStorage.run(scope, fn);
+}
+
+export function activeSessionLibraryPolicy(): SessionLibraryPolicy | null {
+	return sessionScopeStorage.getStore()?.library ?? null;
+}
+
 export function fileAccessPolicy(): FileAccessPolicy {
+	const scopedProvider = sessionScopeStorage.getStore()?.hostPolicy ?? currentPolicy;
 	let policy: FileAccessPolicy;
-	try { policy = currentPolicy(); }
+	try { policy = scopedProvider(); }
 	catch { throw new Error("File-access configuration error: preferences cannot be read. Repair File access in Settings → Agent → Tools."); }
 	if (policy?.error) throw new Error(policy.error);
 	if (!policy || typeof policy.restricted !== "boolean" || !Array.isArray(policy.folders) || policy.folders.some((folder) => typeof folder !== "string" || !path.isAbsolute(folder) || folder.includes("\0"))) {
@@ -88,11 +139,50 @@ export function resolvePolicy(policy: FileAccessPolicy = fileAccessPolicy()): Re
 	return { restricted: true, folders, unavailable };
 }
 
-/** Accept only canonical source locations contained by the snapshot. Source
- * symlinks resolve before containment; a link cannot escape the chosen roots.
+/** Check if canonical path is explicitly permitted by the active session's Study Library policy. */
+export function isAllowedLibraryPath(real: string, lib: SessionLibraryPolicy | null = activeSessionLibraryPolicy()): boolean {
+	if (!lib || lib.mode === "off") return false;
+	const realLibRoot = realSourcePath(lib.libraryRoot);
+	if (!isWithin(real, realLibRoot)) return false;
+	if (lib.acceptsPath && !lib.acceptsPath(real)) return false;
+	if (lib.mode === "all") return true;
+	return lib.allowedPaths.some((allowed) => isWithin(real, realSourcePath(allowed)));
+}
+
+/** Accept only canonical source locations contained by the snapshot (or permitted session Study Library scope).
+ * Source symlinks resolve before containment; a link cannot escape the chosen roots.
  * fs-shared runs its mandatory named AND canonical denials before this gate. */
-export function guardSourcePath(absolute: string, policy: ResolvedFileAccessPolicy = resolvePolicy()): string {
+export function managedLibraryRoot(): string {
+	const current = activeSessionLibraryPolicy();
+	return current ? path.dirname(current.libraryRoot) : PATHS.library;
+}
+
+export function isManagedLibraryPath(absolute: string): boolean {
+	const root = managedLibraryRoot();
+	const dataDir = path.dirname(root);
+	const firstSegment = path.relative(dataDir, absolute).split(path.sep)[0] ?? "";
+	return isWithin(absolute, root) || /^\.library-(?:transfers$|stage-|previous-|restore\.json$)/i.test(firstSegment);
+}
+
+export function guardSourcePath(absolute: string, policy?: ResolvedFileAccessPolicy): string {
 	const real = realSourcePath(absolute);
+	const lib = activeSessionLibraryPolicy();
+	if (lib && isWithin(real, realSourcePath(lib.libraryRoot))) {
+		if (isWithin(absolute, lib.libraryRoot) && path.relative(absolute, real) !== "") {
+			throw new Error("Access denied: symbolic links are unavailable in Study Library paths.");
+		}
+		if (isAllowedLibraryPath(real, lib)) return real;
+		throw new Error(
+			lib.mode === "off"
+				? "Access denied: Study Library access is disabled for this session. Enable it from the Library button in the session top bar."
+				: "Access denied: this Study Library file is not shared with the current session. Add it from the Library button in the session top bar.",
+		);
+	}
+	const managedRoot = managedLibraryRoot();
+	if (isManagedLibraryPath(absolute) || isManagedLibraryPath(real) || isWithin(real, realSourcePath(managedRoot))) {
+		throw new Error("Access denied: use the Study Library paths shared with this session.");
+	}
+	policy ??= resolvePolicy();
 	if (policy.restricted && !policy.folders.some((folder) => isWithin(real, folder))) {
 		throw new Error(
 			`Access denied: ${absolute} is outside the allowed folders, or no allowed folders are available. ` +

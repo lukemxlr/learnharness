@@ -164,7 +164,7 @@ export function unpackTarGz(gzBytes: Buffer, opts: UnpackTarOptions = {}): TarEn
 
 	let tarBuf: Buffer;
 	try {
-		tarBuf = zlib.gunzipSync(gzBytes, { maxOutputLength: maxTotalBytes + BLOCK_SIZE * 4096 });
+		tarBuf = zlib.gunzipSync(gzBytes, { maxOutputLength: maxTotalBytes + BLOCK_SIZE * (maxEntries * 5 + 2) });
 	} catch (err) {
 		throw new Error(`Invalid or oversized backup archive: ${err instanceof Error ? err.message : String(err)}`);
 	}

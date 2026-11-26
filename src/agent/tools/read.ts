@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute, type ImageFileResult } from "../tool-execute.ts";
+import { getLibraryAssetReader, getLibraryDocumentTextReader } from "./file-access.ts";
 import { resolveSourcePath } from "./fs-shared.ts";
 import { detectSupportedImageMimeTypeFromFile, processImage } from "../image-processing/index.ts";
 
@@ -98,10 +99,20 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50.0KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. File access settings and protected-location denials apply; use ls without a path to discover allowed folders when restricted.`,
 		parameters: readInput,
 		execute: serverExecute("read", readInput, async ({ path: rawPath, offset, limit }, { signal }): Promise<string | ImageFileResult> => {
+			if (rawPath.startsWith("library-asset://")) {
+				const reader = getLibraryAssetReader();
+				const target = /^library-asset:\/\/(lib_f_[a-zA-Z0-9_-]{8,64})\/([a-zA-Z0-9_-]{1,100})$/.exec(rawPath);
+				if (!reader || !target) throw new Error("Invalid Study Library image reference.");
+				if (model && !model.input.includes("image")) return "This model cannot inspect images.";
+				const asset = await reader(target[1]!, target[2]!);
+				const processed = await processImage(Buffer.from(asset.data, "base64"), asset.mimeType, { resizeOptions: model?.inputLimits?.images?.resize });
+				signal?.throwIfAborted();
+				return processed.ok ? { text: asset.label, images: [{ data: processed.data, mimeType: processed.mimeType }] } : processed.message;
+			}
 			const absolute = resolveSourcePath(rawPath);
 			const mime = await detectSupportedImageMimeTypeFromFile(absolute);
-			const buffer = await fs.readFile(absolute, { signal });
 			if (mime) {
+				const buffer = await fs.readFile(absolute, { signal });
 				const processed = await processImage(buffer, mime, { resizeOptions: model?.inputLimits?.images?.resize });
 				signal?.throwIfAborted();
 				const note = processed.ok
@@ -115,6 +126,17 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 					...(processed.ok ? { images: [{ data: processed.data, mimeType: processed.mimeType }] } : {}),
 				};
 			}
+			// Transparently read extracted text for Study Library Office/EPUB/HTML/Jupyter documents
+			const docReader = getLibraryDocumentTextReader();
+			if (docReader) {
+				const extracted = await docReader(absolute);
+				signal?.throwIfAborted();
+				if (extracted) {
+					const combined = extracted.header ? `${extracted.header}\n\n${extracted.text}` : extracted.text;
+					return readTextSlice(combined, offset, limit);
+				}
+			}
+			const buffer = await fs.readFile(absolute, { signal });
 			return readTextSlice(buffer.toString("utf-8"), offset, limit);
 		}),
 	};

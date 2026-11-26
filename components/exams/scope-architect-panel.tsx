@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
+import { LibraryPicker, libraryRequest } from "@/components/library/library-picker";
 import { formatDateKey } from "@/components/ui/study-format";
 import {
 	ATTACHMENT_INPUT_ACCEPT,
@@ -983,7 +984,7 @@ export function ScopeArchitectPanel({
 							</div>
 						</div>
 
-						<div>
+						<div className="flex flex-wrap items-center gap-2">
 							<input
 								ref={fileInputRef}
 								type="file"
@@ -1003,6 +1004,12 @@ export function ScopeArchitectPanel({
 								<PaperclipIcon className="size-3.5" />
 								<span>{uploading ? "Reading file…" : "Add study materials"}</span>
 							</Button>
+							<LibraryPicker value={goal.libraryRefs ?? []} onChange={async (libraryRefs) => {
+								const data = await libraryRequest<GoalWithReadiness>(`/api/goals/${encodeURIComponent(goal.id)}`, {
+									method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ libraryRefs }),
+								});
+								onUpdated(data);
+							}} />
 						</div>
 					</div>
 

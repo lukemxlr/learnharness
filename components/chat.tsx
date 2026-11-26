@@ -101,6 +101,8 @@ import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
 import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
 import { TopBar } from "@/components/top-bar";
+import { SessionLibraryControl } from "@/components/library/session-library-access";
+import type { SessionLibraryAccess } from "@/src/core";
 import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginSessionViewInput } from "@/src/core";
@@ -275,6 +277,7 @@ export function Chat({
 	initiallyInFlight,
 	initiallyCompacting = false,
 	initialConfigured = false,
+	initialLibraryAccess,
 	kind = "teach",
 }: {
 	chatId: string;
@@ -299,6 +302,7 @@ export function Chat({
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
+	initialLibraryAccess?: SessionLibraryAccess;
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
@@ -2059,6 +2063,7 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
+					<SessionLibraryControl chatId={chatId} initialAccess={initialLibraryAccess} />
 					<Hint label="Study Progress for this session" side="bottom">
 						<button
 							ref={memoryToggleRef}

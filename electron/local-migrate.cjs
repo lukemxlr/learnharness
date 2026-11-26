@@ -13,6 +13,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { isCloudflareAccessUrl } = require("./remote-config.cjs");
 
 const MANAGED_TOP_DIRS = new Set([
@@ -23,9 +24,13 @@ const MANAGED_TOP_DIRS = new Set([
 	"themes",
 	"attachments",
 	"core-plugin-data",
+	"learner",
+	"goals",
+	"exams-sim",
 ]);
 const MANAGED_TOP_FILES = new Set(["settings.json", "plugins-state.json"]);
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const LIBRARY_FILE_ID_RE = /^lib_f_[a-zA-Z0-9_-]{8,64}$/;
 
 function isSecretName(name) {
 	const lower = String(name).toLowerCase();
@@ -113,6 +118,42 @@ function collectLocalFiles(dataDir) {
 		}
 	};
 	walk(resolved, "");
+	const library = path.join(resolved, "library");
+	const catalogPath = path.join(library, "catalog.json");
+	if (fs.existsSync(path.join(resolved, ".library-restore.json")) || fs.existsSync(path.join(library, "pending-move.json"))) {
+		throw new Error("Open the local Study Library to complete the interrupted file operation before migration.");
+	}
+	if (fs.lstatSync(library, { throwIfNoEntry: false })?.isDirectory() &&
+		fs.lstatSync(catalogPath, { throwIfNoEntry: false })?.isFile()) {
+		const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+		if (catalog.version !== 1 || !Array.isArray(catalog.entries)) throw new Error("Invalid local Study Library catalog.");
+		const folders = catalog.entries.filter((entry) => entry.kind === "folder");
+		const folderPaths = folders.map((entry) => {
+			const segments = String(entry.relPath).split("/");
+			if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[\\:\x00-\x1f]/.test(segment) || isSecretName(segment))) {
+				throw new Error("Unsafe local Study Library folder path.");
+			}
+			return segments;
+		});
+		files.push({ rel: "library/catalog.json", abs: catalogPath, size: fs.statSync(catalogPath).size, folderPaths });
+		for (const entry of catalog.entries) {
+			if (entry.kind !== "file") continue;
+			if (!LIBRARY_FILE_ID_RE.test(entry.id) || typeof entry.relPath !== "string") throw new Error("Invalid local Study Library file entry.");
+			const segments = entry.relPath.split("/");
+			let current = path.join(library, "files");
+			if (!fs.lstatSync(current, { throwIfNoEntry: false })?.isDirectory()) throw new Error("Local Study Library files are unavailable.");
+			for (const segment of segments) {
+				if (!segment || segment === "." || segment === ".." || /[\\:\x00-\x1f]/.test(segment) || isSecretName(segment)) {
+					throw new Error("Unsafe local Study Library path.");
+				}
+				current = path.join(current, segment);
+				if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Symbolic links are unavailable in local Study Library.");
+			}
+			const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+			if (!stat?.isFile() || stat.size !== entry.sizeBytes) throw new Error(`Local Study Library file changed: ${entry.name}`);
+			files.push({ rel: `library/files/${entry.id}`, abs: current, size: stat.size, localRel: `library/files/${entry.relPath}` });
+		}
+	}
 	return files;
 }
 
@@ -122,6 +163,15 @@ function inspectLocalDataDir(dataDir) {
 	const attIds = new Set();
 	for (const f of files) {
 		const p = f.rel;
+		if (p === "library/catalog.json") {
+			counts.libraryFolders = f.folderPaths.length;
+			continue;
+		}
+		if (p.startsWith("library/files/")) {
+			counts.libraryFiles = (counts.libraryFiles || 0) + 1;
+			counts.libraryBytes = (counts.libraryBytes || 0) + f.size;
+			continue;
+		}
 		if (p.startsWith("chats/") && p.endsWith(".json")) counts.chats++;
 		else if (p.startsWith("jobs/") && p.endsWith(".json")) counts.jobs++;
 		else if (p.startsWith("prompts/") && p.endsWith(".md")) counts.prompts++;
@@ -143,7 +193,8 @@ function inspectLocalDataDir(dataDir) {
 		counts.graphNodes > 0 ||
 		counts.flashcards > 0 ||
 		counts.prompts > 0 ||
-		counts.themes > 0;
+		counts.themes > 0 ||
+		(counts.libraryFiles || 0) + (counts.libraryFolders || 0) > 0;
 	return { hasData, counts };
 }
 
@@ -153,9 +204,13 @@ function createLocalSafetyCopy(dataDir, userDataDir) {
 	const backupRoot = path.join(userDataDir, "local-backups", `pre-migration-${stamp}`);
 	fs.mkdirSync(backupRoot, { recursive: true });
 	for (const f of files) {
-		const dest = path.join(backupRoot, ...f.rel.split("/"));
+		const dest = path.join(backupRoot, ...(f.localRel || f.rel).split("/"));
 		fs.mkdirSync(path.dirname(dest), { recursive: true });
 		fs.copyFileSync(f.abs, dest);
+		if (f.folderPaths) {
+			fs.mkdirSync(path.join(backupRoot, "library", "files"), { recursive: true });
+			for (const segments of f.folderPaths) fs.mkdirSync(path.join(backupRoot, "library", "files", ...segments), { recursive: true });
+		}
 	}
 	return backupRoot;
 }
@@ -176,7 +231,7 @@ async function migrateLocalDataToServer({ dataDir, userDataDir, serverOrigin, dr
 	}
 	const summary = inspectLocalDataDir(dataDir);
 	if (!summary.hasData) {
-		return { ok: false, error: "No local chats, knowledge graph, or flashcards were found to migrate." };
+		return { ok: false, error: "No local profile data was found to migrate." };
 	}
 
 	// Verify server session first so we fail cleanly if not signed in yet
@@ -204,6 +259,7 @@ async function migrateLocalDataToServer({ dataDir, userDataDir, serverOrigin, dr
 	const files = collectLocalFiles(dataDir);
 	const attachmentFiles = [];
 	const metadataFiles = [];
+	const libraryFiles = [];
 
 	for (const f of files) {
 		if (f.rel.startsWith("attachments/")) {
@@ -211,6 +267,8 @@ async function migrateLocalDataToServer({ dataDir, userDataDir, serverOrigin, dr
 			if (parts.length === 3 && SHA256_RE.test(parts[1])) {
 				attachmentFiles.push({ id: parts[1], filename: parts[2], abs: f.abs, rel: f.rel });
 			}
+		} else if (f.rel.startsWith("library/files/")) {
+			libraryFiles.push(f);
 		} else {
 			metadataFiles.push(f);
 		}
@@ -252,13 +310,24 @@ async function migrateLocalDataToServer({ dataDir, userDataDir, serverOrigin, dr
 		}
 	}
 
-	// Send lightweight metadata payload (chats, graph, jobs, prompts, themes, settings, flashcards)
-	const payloadFiles = metadataFiles.map((f) => ({
-		path: f.rel,
-		contentBase64: fs.readFileSync(f.abs).toString("base64"),
-	}));
-
+	const libraryTransferId = libraryFiles.length ? randomUUID() : undefined;
+	const transferUrl = `${serverOrigin}/api/backups/import/library?id=${libraryTransferId}`;
 	try {
+		// Transfer Library files separately, keeping each request below the proxy's upload cap.
+		for (const file of libraryFiles) {
+			const form = new FormData();
+			form.append("fileId", path.posix.basename(file.rel));
+			form.append("file", new Blob([fs.readFileSync(file.abs)]), "material");
+			const staged = await fetchImpl(transferUrl, { method: "PUT", headers: { origin: serverOrigin }, body: form });
+			if (!staged.ok || (typeof staged.url === "string" && isCloudflareAccessUrl(staged.url))) {
+				const result = await staged.json().catch(() => null);
+				throw new Error(result?.error || `Study Library transfer failed (HTTP ${staged.status}).`);
+			}
+		}
+		const payloadFiles = metadataFiles.map((f) => ({
+			path: f.rel,
+			contentBase64: fs.readFileSync(f.abs).toString("base64"),
+		}));
 		const res = await fetchImpl(`${serverOrigin}/api/backups/import`, {
 			method: "POST",
 			headers: {
@@ -266,7 +335,7 @@ async function migrateLocalDataToServer({ dataDir, userDataDir, serverOrigin, dr
 				accept: "application/json",
 				origin: serverOrigin,
 			},
-			body: JSON.stringify({ files: payloadFiles, mode: "merge", dryRun: Boolean(dryRun) }),
+			body: JSON.stringify({ files: payloadFiles, mode: "merge", dryRun: Boolean(dryRun), libraryTransferId }),
 		});
 		if (typeof res.url === "string" && isCloudflareAccessUrl(res.url)) {
 			return {
@@ -297,6 +366,10 @@ async function migrateLocalDataToServer({ dataDir, userDataDir, serverOrigin, dr
 			localBackupPath,
 			error: `Migration request failed: ${err?.message || String(err)}`,
 		};
+	} finally {
+		if (libraryTransferId) {
+			try { await fetchImpl(transferUrl, { method: "DELETE", headers: { origin: serverOrigin } }); } catch { /* server expires abandoned transfers */ }
+		}
 	}
 }
 

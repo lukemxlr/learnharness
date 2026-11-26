@@ -31,6 +31,7 @@ export default async function ChatPage({
 			// derived app-side (core/view.ts projectView; GET serves the same
 			// native messages).
 			initialMessages={chat.messages}
+			initialLibraryAccess={chat.settings?.libraryAccess}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={prompt}

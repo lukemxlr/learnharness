@@ -29,7 +29,8 @@ import {
 	unregisterLiveAgent,
 } from "./jobs.ts";
 import { runPiTurn } from "./pi/ui-stream.ts";
-import { setFileAccessPolicy } from "../agent/tools/file-access.ts";
+import { runWithSessionFilePolicy, setFileAccessPolicy, setLibraryAssetReader, setLibraryDocumentTextReader } from "../agent/tools/file-access.ts";
+import { buildSessionLibraryPromptBrief, extractReadableTextForLibraryPath, readLibraryAsset, resolveSessionLibraryPolicy } from "./library.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { providerEventNote } from "../agent/provider-events.ts";
@@ -183,11 +184,17 @@ function retentionForSlot(slot: ModelSlotName) {
 	return () => stores.settingsStore.readSettings()?.models?.[slot]?.cacheRetention;
 }
 
-setJobRespawn((jobId) => void jobRunner.runJob(jobId));
+setJobRespawn((jobId) => {
+	const job = stores.jobStore.getJob(jobId);
+	const access = job ? stores.chatStore.getChat(job.chatId)?.settings?.libraryAccess : undefined;
+	void runWithSessionFilePolicy({ library: resolveSessionLibraryPolicy(access) }, () => jobRunner.runJob(jobId));
+});
 // The learner-filesystem policy (file-access wave): every tool registry is
 // built in this composition root, so the seam is installed here — the
 // tools read it fresh per call (allowed folders + the app's private paths).
 setFileAccessPolicy(fileAccessPolicy);
+setLibraryDocumentTextReader(extractReadableTextForLibraryPath);
+setLibraryAssetReader(readLibraryAsset);
 
 /** The route-facing entry: parse {chatId, input} and run one turn. */
 export async function handleChatRequest(
@@ -707,7 +714,9 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	let pendingSideBudgetError: Error | undefined;
+	const libraryAccess = record.settings?.libraryAccess;
 	const agentOpts: AgentBuildOptions = {
+		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess),
 		pluginContributions,
 		engine,
 		callPurpose,
@@ -858,7 +867,7 @@ export async function handleChatInput(
 		// JSONL event stream with the record's turns; no-op unless
 		// LH_PROVIDER_EVENTS=1.
 		providerEventNote(chatId, "turn", `run start (base: ${agentMessages.length} messages)`);
-		const handle = runPiTurn({
+		const handle = runWithSessionFilePolicy({ library: resolveSessionLibraryPolicy(libraryAccess) }, () => runPiTurn({
 			agent: constructed,
 			requestCycle,
 			// The next-turn SDK hook covers internal calls. The steering poll
@@ -1006,7 +1015,7 @@ export async function handleChatInput(
 						};
 					}, chatId);
 			},
-		});
+		}));
 		// The turn is now a live background object: register it so any view
 		// can reattach (GET /api/chats/[id]/stream) or remotely abort it
 		// (POST /api/activity/abort, kind "turn"). Registration after the

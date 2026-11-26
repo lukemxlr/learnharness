@@ -1,7 +1,18 @@
 import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
-import { pendingPluginQuestionOf, activeProblemOf } from "@/src/core";
+import { pendingPluginQuestionOf, activeProblemOf, normalizeSessionLibraryAccess } from "@/src/core";
 
 export const dynamic = "force-dynamic";
+
+export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	const body = await req.json().catch(() => null);
+	const libraryAccess = normalizeSessionLibraryAccess(body?.libraryAccess);
+	if (!libraryAccess) return Response.json({ error: "Invalid Library access settings." }, { status: 400 });
+	const chat = getChat(id);
+	if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
+	stores.chatStore.saveSettings(id, { ...chat.settings, libraryAccess });
+	return Response.json({ libraryAccess });
+}
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { BackupRestoreMode } from "@/src/core";
 import { importBackupArchive, importChunkedProfile, reloadPluginsAfterDataChange } from "@/src/server";
+import { readBackupTransfer, readLibraryTransfer } from "@/src/server";
+import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +12,7 @@ export async function POST(request: Request) {
 	const contentType = request.headers.get("content-type") ?? "";
 	try {
 		if (contentType.includes("multipart/form-data")) {
-			const form = await request.formData();
+			const form = await readBoundedFormData(request, MAX_UPLOAD_BYTES + 1024 * 1024, request.signal);
 			const file = form.get("file");
 			if (!(file instanceof File)) {
 				return NextResponse.json({ error: "Missing backup archive file." }, { status: 400 });
@@ -34,19 +36,29 @@ export async function POST(request: Request) {
 			files?: Array<{ path: string; contentBase64: string }>;
 			mode?: unknown;
 			dryRun?: unknown;
+			libraryTransferId?: unknown;
+			archiveTransferId?: unknown;
+			partCount?: unknown;
 		};
+		const mode: BackupRestoreMode = body?.mode === "replace" ? "replace" : "merge";
+		const dryRun = body?.dryRun === true;
+		if (typeof body?.archiveTransferId === "string" && typeof body.partCount === "number") {
+			const archiveBytes = readBackupTransfer(body.archiveTransferId, body.partCount);
+			const result = importBackupArchive({ archiveBytes, mode, dryRun });
+			if (!dryRun) await reloadPluginsAfterDataChange();
+			return NextResponse.json(result);
+		}
 		if (!Array.isArray(body?.files)) {
 			return NextResponse.json({ error: "Expected multipart backup file or JSON { files: [...] } payload." }, { status: 400 });
 		}
-		const mode: BackupRestoreMode = body.mode === "replace" ? "replace" : "merge";
-		const dryRun = body.dryRun === true;
-		const result = importChunkedProfile({ files: body.files, mode, dryRun });
+		const libraryFiles = typeof body.libraryTransferId === "string" ? readLibraryTransfer(body.libraryTransferId) : undefined;
+		const result = importChunkedProfile({ files: body.files, mode, dryRun, libraryFiles });
 		if (!dryRun) await reloadPluginsAfterDataChange();
 		return NextResponse.json(result);
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Backup import failed." },
-			{ status: 400 },
+			{ status: err instanceof FormBodyLimitError ? 413 : 400 },
 		);
 	}
 }

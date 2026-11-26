@@ -39,6 +39,8 @@ import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
+import { expandLibraryRefsToMaterialSources } from "./library.ts";
+import type { LibraryRef } from "../core/contracts/library.ts";
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
@@ -184,6 +186,7 @@ export function updateGoal(
 		scopeContract: ScopeContract;
 		modules: RoadmapModule[];
 		nodes: RoadmapNode[];
+		libraryRefs: LibraryRef[];
 	}>,
 ): LearningGoal | null {
 	const existing = stores.goalsStore.getGoal(id);
@@ -197,6 +200,7 @@ export function updateGoal(
 		...(patch.status !== undefined ? { status: patch.status } : {}),
 		...(patch.scopeContract !== undefined ? { scopeContract: patch.scopeContract } : {}),
 		...(patch.modules !== undefined ? { modules: patch.modules } : {}),
+		...(patch.libraryRefs !== undefined ? { libraryRefs: patch.libraryRefs, latestMaterialCoverage: undefined } : {}),
 		updatedAt: new Date().toISOString(),
 	};
 
@@ -335,7 +339,7 @@ async function gatherGoalMaterials(
 		sourceId: mat.attachmentId,
 		displayName: mat.filename,
 	}));
-	const bundle = await assembleMaterialBundle(sources, {
+	const bundle = await assembleMaterialBundle([...sources, ...expandLibraryRefsToMaterialSources(goal.libraryRefs)], {
 		maxTextChars: 48_000,
 		maxImages: 10,
 		supportsVision: allowVision,
@@ -628,10 +632,11 @@ export function launchGoalSession(
 
 	const chat = stores.chatStore.createChat(title, kind, learningContext);
 	const strong = stores.settingsStore.readSettings()?.models?.strong;
-	if (strong?.model) {
+	const allowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
+	if (strong?.model || allowedIds.length) {
 		stores.chatStore.saveSettings(chat.id, {
-			model: { provider: strong.model.provider, id: strong.model.id },
-			thinkingLevel: strong.thinkingLevel,
+			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
+			libraryAccess: { mode: "selected", allowedIds },
 		});
 	}
 

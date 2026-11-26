@@ -42,7 +42,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	// Clamp-on-write (owner, interlude 2026-09-22): a pinned thinking
 	// level never rejects — it clamps to the named model's nearest
 	// supported (body model, else the record's strong slot).
-	const settings = clampChatLevel(parsed.settings, effectiveSettings().models.strong);
+	const libraryAccess = getChat(id)?.settings?.libraryAccess;
+	const settings = clampChatLevel({ ...parsed.settings, ...(libraryAccess ? { libraryAccess } : {}) }, effectiveSettings().models.strong);
 	stores.chatStore.saveSettings(id, settings);
 	return Response.json({ settings });
 }

@@ -1,6 +1,7 @@
 import {
 	ModelsNotConfiguredError,
 	ProviderKeyMissingError,
+	parseLibraryRefArray,
 	type ExamSimSourceMode,
 } from "@/src/core";
 import { createMockExamSimulation, listExamSimulations } from "@/src/server";
@@ -33,6 +34,7 @@ export async function POST(req: Request) {
 			...(sourceMode ? { sourceMode } : {}),
 			...(typeof body.sourcePrompt === "string" ? { sourcePrompt: body.sourcePrompt } : {}),
 			...(Array.isArray(body.sourceAttachmentIds) ? { sourceAttachmentIds: body.sourceAttachmentIds.map(String) } : {}),
+			sourceLibraryRefs: parseLibraryRefArray(body.sourceLibraryRefs),
 			...(body.durationMinutes === null || typeof body.durationMinutes === "number"
 				? { durationMinutes: body.durationMinutes as number | null }
 				: {}),

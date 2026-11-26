@@ -1,5 +1,6 @@
 import { deleteGoal, getGoalWithReadiness, updateGoal } from "@/src/server";
 import type { GoalStatus, RoadmapModule, RoadmapNode, ScopeContract } from "@/src/core";
+import { parseLibraryRefArray } from "@/src/core";
 
 export const dynamic = "force-dynamic";
 
@@ -115,6 +116,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 		...(scopeContract !== undefined ? { scopeContract } : {}),
 		...(modules !== undefined ? { modules } : {}),
 		...(nodes !== undefined ? { nodes } : {}),
+		...(Array.isArray(body.libraryRefs) ? { libraryRefs: parseLibraryRefArray(body.libraryRefs) } : {}),
 	});
 	if (!updated) return Response.json({ error: "Goal not found" }, { status: 404 });
 	return Response.json(getGoalWithReadiness(id));

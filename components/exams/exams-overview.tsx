@@ -32,6 +32,9 @@ import {
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
+import { ExamMaterialPicker } from "@/components/library/exam-material-picker";
+import type { LibraryRef } from "@/src/core";
+import type { AttachmentRef } from "@/src/core";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { formatDaysCountdown } from "@/components/ui/study-format";
@@ -80,16 +83,21 @@ function subjectPlaceholders(subject: string): { title: string; topics: string }
 export function ExamsOverview({
 	initialGoals,
 	initialSimulations,
+	initialLibraryRef,
 }: {
 	initialGoals: GoalWithReadiness[];
 	initialSimulations: MockExamSimulationSummary[];
+	initialLibraryRef?: LibraryRef;
 }) {
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
 	const [goals, setGoals] = useState<GoalWithReadiness[]>(initialGoals);
 	const [simulations, setSimulations] = useState<MockExamSimulationSummary[]>(initialSimulations);
 	const [createOpen, setCreateOpen] = useState(false);
-	const [quickExamOpen, setQuickExamOpen] = useState(false);
+	const [quickExamOpen, setQuickExamOpen] = useState(Boolean(initialLibraryRef));
+	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>(initialLibraryRef ? [initialLibraryRef] : []);
+	const [sourceAttachments, setSourceAttachments] = useState<AttachmentRef[]>([]);
+	const [uploadingMaterials, setUploadingMaterials] = useState(false);
 	const [kind, setKind] = useState<GoalKind>("exam");
 	const [title, setTitle] = useState("");
 	const [subject, setSubject] = useState("");
@@ -277,7 +285,8 @@ export function ExamsOverview({
 			.split("\n")
 			.map((l) => l.trim())
 			.filter(Boolean);
-		if (!quickExamTitle.trim() && !quickExamSubject.trim() && topics.length === 0) {
+		const hasMaterials = libraryRefs.length > 0 || sourceAttachments.length > 0;
+		if (!quickExamTitle.trim() && !quickExamSubject.trim() && topics.length === 0 && (templateOnly || !hasMaterials)) {
 			setError("Enter a subject or at least one topic for your practice exam.");
 			setErrorRetry(null);
 			return;
@@ -291,13 +300,14 @@ export function ExamsOverview({
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
-					sourceMode: "prompt",
-					title: quickExamTitle.trim() || `${quickExamSubject.trim() || topics[0]} Practice Exam`,
+					sourceMode: hasMaterials && !templateOnly ? "uploaded_docs" : "prompt",
+					title: quickExamTitle.trim() || `${quickExamSubject.trim() || topics[0] || "Study Materials"} Practice Exam`,
 					subject: quickExamSubject.trim() || quickExamTitle.trim() || "General Study",
 					sourcePrompt: topics.join(", "),
 					topics,
 					durationMinutes: quickExamDuration,
 					taskCount: quickExamTaskCount,
+					...(!templateOnly ? { sourceLibraryRefs: libraryRefs, sourceAttachmentIds: sourceAttachments.map((file) => file.id) } : {}),
 					templateOnly,
 				}),
 			});
@@ -856,11 +866,12 @@ export function ExamsOverview({
 									</button>
 								</div>
 							)}
+							<ExamMaterialPicker refs={libraryRefs} setRefs={setLibraryRefs} attachments={sourceAttachments} setAttachments={setSourceAttachments} onUploading={setUploadingMaterials} disabled={uploadingMaterials || creatingQuickExam} />
 							<div className="flex flex-wrap items-center gap-2 pt-1">
 								<Button
 									type="button"
 									size="sm"
-									disabled={creatingQuickExam}
+									disabled={creatingQuickExam || uploadingMaterials}
 									onClick={() => void handleCreateQuickExam(false)}
 									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 								>
@@ -871,7 +882,7 @@ export function ExamsOverview({
 									type="button"
 									size="sm"
 									variant="outline"
-									disabled={creatingQuickExam}
+									disabled={creatingQuickExam || uploadingMaterials}
 									onClick={() => void handleCreateQuickExam(true)}
 									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 								>
