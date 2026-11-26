@@ -148,6 +148,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const savedRevisionRef = useRef(0);
 	const lastCachedRevisionRef = useRef(0);
 	const saveChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
+	const pageLeavingRef = useRef(false);
 	const lastPersistedElapsedRef = useRef(initialSimulation.elapsedSeconds || 0);
 	const latestAnswersRef = useRef(sim.answers);
 	const latestElapsedRef = useRef(elapsedSeconds);
@@ -279,7 +280,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			}
 			const answersPayload = latestAnswersRef.current;
 			const hasSketches = Object.keys(sketchesObj).length > 0;
-			if (!dirtyRef.current && !hasSketches) {
+			const hasUnpersistedTime = latestElapsedRef.current > lastPersistedElapsedRef.current;
+			if (!dirtyRef.current && !hasSketches && !hasUnpersistedTime) {
 				try {
 					window.localStorage.removeItem(localDraftKey);
 				} catch {
@@ -296,6 +298,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 					JSON.stringify({
 						savedAt: Date.now(),
 						revision: currentRevision,
+						elapsedSeconds: latestElapsedRef.current,
 						answers: answersPayload,
 						sketches: sketchesObj,
 					}),
@@ -321,6 +324,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				autosaveTimerRef.current = null;
 			}
 			const runSave = async (): Promise<boolean> => {
+				if (pageLeavingRef.current) return false;
 				// Capture revision, answers, and elapsed time ATOMICALLY together when this save actually starts,
 				// so a queued background/keepalive save can NEVER pair a newer revision number with an older snapshot.
 				const targetRevision = draftRevisionRef.current;
@@ -410,26 +414,34 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}
 	}, [elapsedSeconds, isGraded, timerRunning, flushAutosave]);
 
-	// Safari / iPadOS resilient autosave + local draft persistence on pagehide & tab backgrounding
+	// Cache synchronously on full navigation. Visibility changes can still sync
+	// while the document is active; queued fetches must not start after pagehide.
 	useEffect(() => {
-		const flushIfNeeded = () => {
-			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") return;
-			persistLocalDraft();
-			const elapsedDelta = Math.abs(latestElapsedRef.current - lastPersistedElapsedRef.current);
-			if (!dirtyRef.current && elapsedDelta < 2) return;
+		const hasPendingProgress = () =>
+			dirtyRef.current || latestElapsedRef.current - lastPersistedElapsedRef.current >= 2;
+		const onPageHide = () => {
+			pageLeavingRef.current = true;
 			if (autosaveTimerRef.current) {
 				clearTimeout(autosaveTimerRef.current);
 				autosaveTimerRef.current = null;
 			}
-			void flushAutosave(true);
+			persistLocalDraft();
+		};
+		const onPageShow = (event: PageTransitionEvent) => {
+			pageLeavingRef.current = false;
+			if (event.persisted && hasPendingProgress()) void flushAutosave();
 		};
 		const onVisibility = () => {
-			if (document.visibilityState === "hidden") flushIfNeeded();
+			if (document.visibilityState !== "hidden" || pageLeavingRef.current || !hasPendingProgress()) return;
+			persistLocalDraft();
+			void flushAutosave(true);
 		};
-		window.addEventListener("pagehide", flushIfNeeded);
+		window.addEventListener("pagehide", onPageHide);
+		window.addEventListener("pageshow", onPageShow);
 		document.addEventListener("visibilitychange", onVisibility);
 		return () => {
-			window.removeEventListener("pagehide", flushIfNeeded);
+			window.removeEventListener("pagehide", onPageHide);
+			window.removeEventListener("pageshow", onPageShow);
 			document.removeEventListener("visibilitychange", onVisibility);
 			if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
 		};
@@ -589,6 +601,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			if (!raw) return;
 			const parsed = JSON.parse(raw) as {
 				savedAt?: number;
+				elapsedSeconds?: number;
 				answers?: Record<string, ExamTaskDraftAnswer>;
 				sketches?: Record<string, SketchStroke[]>;
 			};
@@ -636,8 +649,19 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				dirtyRef.current = true;
 				draftRevisionRef.current += 1;
 				setSaveState("unsaved");
-				void flushAutosave(false);
 			}
+			const cachedElapsed = typeof parsed.elapsedSeconds === "number" && Number.isFinite(parsed.elapsedSeconds)
+				? Math.min(Math.floor(parsed.elapsedSeconds), durationSeconds ?? Number.MAX_SAFE_INTEGER)
+				: 0;
+			const restoredElapsed = cachedElapsed > latestElapsedRef.current;
+			if (restoredElapsed) {
+				latestElapsedRef.current = cachedElapsed;
+				setElapsedSeconds(cachedElapsed);
+				if (timerAnchorRef.current) {
+					timerAnchorRef.current = { startedAtMs: Date.now(), baseElapsed: cachedElapsed };
+				}
+			}
+			if (restoredAnyAnswer || restoredElapsed) void flushAutosave();
 			if (restoredAnyAnswer || restoredAnySketch) {
 				setRestoredDraftNotice(
 					restoredAnySketch && !restoredAnyAnswer

@@ -2,15 +2,41 @@
 
 > **Branch:** `feat/exam-platform-m1-m5` (branched from `main` at `6139977d`; pre-fix safety tag `checkpoint/pre-review-fixes` at `8a33c438`)  
 > **Masterplan:** [`docs/exam-platform/MASTERPLAN.md`](./MASTERPLAN.md)  
-> **Last Updated:** 2026-11-25
+> **Last Updated:** 2026-11-26
 
 ---
 
-## Current Status Snapshot
+## ?bergabe vom 26. November 2026
 
-- **Active Phase:** **Beta Ready (Post-Review Fix Pass + Pre-Beta Hotfixes Complete — 0 New Regressions across 5,690 Full Node Tests)**
-- **Completed Waves:** Step 0, Wave 0–5, **Independent Review Fix & Integration Pass**, plus **Pre-Beta Hotfix Pass** (Lazy Memory Curator idle/threshold/cooldown strategy, `next.config.ts` KaTeX tracing order + `provider-tracing.test.ts`, awaited `overrideExamSimulationTaskScore` memory sync, and `NodeInspector` canonical merged-competency evidence display).
-- **Safety Boundaries Respected:** Local branch only (zero remote pushes), zero Proxmox LXC deployment, zero modification of productive Windows user data (`%APPDATA%\LearnHarness` untouched), zero paid live LLM calls, all tests isolated in temporary `LH_DATA_DIR`, `repo/data` verified clean.
+**Status** Lokal gesichert. Die vollst?ndige Release-Abnahme ist offen. Der Stand `4fb48dd5` wurde gebaut und gezielt gepr?ft. Der anschlie?ende Autosave-Fix im selben Branch wurde vom Produktionsbuild kompiliert und typgepr?ft. Der Build wurde danach auf Wunsch beendet. Ein fertiger Produktionsbuild und Browser-Nachweise f?r diesen letzten Fix fehlen.
+
+### Erledigt
+
+- Excel meldet gek?rzte Extraktion als ?Partial?. PDF-Abdeckung z?hlt auch ben?tigte, aber ungerenderte Bildseiten. Lange Chat-Anh?nge lassen sich aus demselben Chat per `read` weiter lesen. Der Question Dock nimmt die unterst?tzten Dateiformate an.
+- Beim externen Ordnerwechsel auf demselben Dateisystem folgt die Library-Freigabe der gespeicherten Ordneridentit?t. Eine Ersatzdatei am alten Pfad bleibt gesperrt. Bestehende Ordner erhalten diese Identit?t beim Katalogabgleich.
+- Die Notenkorrektur ist vor der Learner-Memory-Synchronisierung dauerhaft gespeichert. Bei einem Ledger-Schreibfehler bleibt ein sichtbarer Retry-Auftrag. Der Regressionstest pr?ft gespeicherte Note, unver?nderten Ledger, den erfolgreichen Retry und die Vermeidung einer doppelten Anpassung.
+- Der Standalone-Build nimmt das lokale `data/`-Verzeichnis nach Korrektur der Dateiverfolgung nicht mehr auf. Der isolierte Windows-Electron-Smoke-Test l?dt seinen Hook per Datei-URL. Ein verz?gerter Sidebar-Refresh wird bei `pagehide` abger?umt.
+- Letzter Autosave-Fix in `components/exams-sim/exam-runner.tsx` verhindert neue, bereits eingereihte Fetches nach `pagehide` und h?lt Antwort und Timerstand im vorhandenen lokalen Draft-Cache vor.
+
+### Testergebnisse und Einordnung
+
+| Pr?fung | Ergebnis |
+|---|---|
+| Gezielt f?r M1?M5, Uploads, Library und Restore | **56/56**. Durchg?ngige Kette vom Library-Material ?ber Lernziel und ?bungsklausur bis Learner Memory, Activity und Dashboard mit Testmodell. |
+| UI und native Electron-Tests | **76/76** gezielte UI-Tests und **33/33** PDF-, SVG- und Browser-Service-Tests. |
+| Stand `4fb48dd5` gegen Production | Build, Typecheck, Standalone und isolierter Electron-Server-Smoke-Test gr?n. Library-Ablauf in WebKit 18 und Electron 44.9.3 gr?n, inklusive Vorschau, Download, Verschieben, Freigaben, Lernziel/Klausur und Backup/Restore. |
+| Windows-Node-Gesamtlauf | **5.714** Tests, davon **5.643 gr?n, 62 fehlgeschlagen, 1 abgebrochen, 8 ?bersprungen**. Einige Fixtures setzen POSIX-Modi, Unix-Signale, Browser-APIs oder eine Unix-kompatible `--import`-Pfadangabe voraus. Weitere Fehler betreffen Wiederverbindung, freigegebene Dateien, Provider-Schutz und Release-Werkzeuge. Der Lauf allein belegt keine Produktionsregression f?r diese F?lle. |
+| WebKit-Gesamtlauf | Suite mit 171 F?llen gestartet und vor dem letzten Rebuild unterbrochen. Drei erneut ausgef?hrte Clipboard-F?lle bestanden nach Korrektur der Simulation. Dashboard-R?cknavigation blieb bei der Stabilit?tspr?fung des Links h?ngen. Im Responsive-Test fehlte das erwartete Sidebar-Label. M5 hat Speichern, Reload, Mathevorschau und A4 gepr?ft, meldete aber einen sp?ten Draft-Fetch beim Verlassen der Seite. Der letzte Fix daf?r ist im Browser noch ungepr?ft. |
+
+**Ernst f?r die Freigabe.** Die POSIX- und Fixture-Fehler belegen keinen Funktionsfehler im laufenden Windows-Produkt. Die roten Pr?fungen zu Dateizugriff und Netzwerkgrenzen sind h?her zu priorisieren. Bei den untersuchten Netzwerkf?llen lehnte der Guard die Verbindung fr?h ab. Beim Dateitest fehlte die erwartete Datei. Es gibt daraus keinen Nachweis eines tats?chlich unberechtigten Zugriffs. Bis zum isolierten Gegencheck bleibt die Schutzpr?fung offen. Der WebKit-Autosave-Befund ist nutzerrelevant, weil er den letzten Speicheraufruf beim Navigieren betrifft. Der regul?re Server-Autosave und der Reload-Nachweis waren dabei gr?n.
+
+### N?chste Schritte
+
+1. Letzten Autosave-Commit neu bauen und `T2-EXAM-02` auf WebKit wiederholen. Zus?tzlich einen Reload w?hrend einer noch ausstehenden Speicherung pr?fen. Antwort und Timerstand m?ssen aus dem lokalen Cache erhalten bleiben, und der neue Server-Draft darf nicht durch ?ltere Daten ?berschrieben werden.
+2. Gesamtl?ufe mit einem startf?higen Linux-/Docker-Runner und isoliertem Profil wiederholen. Docker Desktop startete hier nicht. WSL endete mit `CreateVm/0x800705b4`. Zuerst Schutzgrenzen und Wiederverbindung einzeln reproduzieren, dann Release-Werkzeuge und WebKit-Navigation/Layout pr?fen. Der bisherige 171-F?lle-Lauf z?hlt nicht als abgeschlossene Abnahme.
+3. F?r die vollst?ndige Praxisabnahme fehlen ein echtes iPad mit GoodNotes, ein autorisierter Live-Provider-Lauf und ein installierter Desktop-Release. Die automatisierte Electron-Pr?fung nutzte den Desktop-Renderer gegen den lokalen Produktionsserver.
+
+**Lokale Logs** unter `%TEMP%`: `lh-unit-release-node26.log`, `lh-m1-m5-release.log`, `lh-webkit-full-verified.log`, `lh-webkit-dashboard-release.log`, `lh-webkit-exam-attachments-release.log`, `lh-webkit-library-release.log`, `lh-electron-library-release.log`, `lh-server-smoke-release.log`, `lh-production-autosave.log`. Beim Provider-Test wurde ein Testmodell bzw. der Offline-Smoke-Test verwendet. Der Branch blieb lokal.
 
 ---
 
