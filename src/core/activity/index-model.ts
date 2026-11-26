@@ -398,25 +398,27 @@ export function projectActivityInsights(params: {
 	const startKey = shiftDateKey(todayKey, -(rangeDays - 1));
 	const rangeDateKeys = new Set<string>();
 
-	// Partition evidence into practice-chat evidence (linked by chatId+day, authoritative over raw chat watermarks
-	// so learner exclusions/overrides immediately update solved counts without double-counting) vs non-practice evidence
-	// (exam_sim, quiz, explain, manual — strictly additive alongside practice chat solves!).
+	// Partition evidence into practice-chat evidence (counted per chatId+day so partially captured chats keep
+	// uncaptured watermark solves while captured exclusions/overrides take exact effect without double-counting)
+	// vs non-practice evidence (exam_sim, quiz, explain, manual — strictly additive alongside practice chat solves!).
 	const practiceEvSolvedByDay = new Map<string, number>();
 	const nonPracticeEvSolvedByDay = new Map<string, number>();
-	const chatsWithPracticeEvidenceByDay = new Map<string, Set<string>>();
+	const capturedPracticeSolvedByChatDay = new Map<string, number>();
+	const capturedPracticeSolvedTotalByDay = new Map<string, number>();
 	for (const ev of params.evidence) {
 		const wmSubject = ev.chatId ? params.index.sessionWatermarks[ev.chatId]?.subject : undefined;
 		const matchesSubject = !subjectFilter || ev.subject === subjectFilter || wmSubject === subjectFilter;
 		if (!matchesSubject) continue;
 		const dk = toDateKey(ev.at);
 		const isPracticeChatEvidence = ev.sourceKind === "practice" && Boolean(ev.chatId);
-		if (isPracticeChatEvidence && ev.chatId) {
-			let set = chatsWithPracticeEvidenceByDay.get(dk);
-			if (!set) {
-				set = new Set<string>();
-				chatsWithPracticeEvidenceByDay.set(dk, set);
-			}
-			set.add(ev.chatId);
+		if (
+			isPracticeChatEvidence &&
+			ev.chatId &&
+			(ev.original.outcome === "solved" || ev.original.outcome === "solved_with_hints")
+		) {
+			const chatDayKey = `${ev.chatId}\u0000${dk}`;
+			capturedPracticeSolvedByChatDay.set(chatDayKey, (capturedPracticeSolvedByChatDay.get(chatDayKey) ?? 0) + 1);
+			capturedPracticeSolvedTotalByDay.set(dk, (capturedPracticeSolvedTotalByDay.get(dk) ?? 0) + 1);
 		}
 		if (isEvidenceExcluded(ev)) continue;
 		if (subjectFilter && ev.subject !== subjectFilter) continue;
@@ -430,8 +432,8 @@ export function projectActivityInsights(params: {
 	}
 
 	// Pre-index per-day watermark contributions (filtered by subject when active).
-	// For chats that already have practice evidence records on day `dk`, evidence is authoritative
-	// (prevents double-counting AND respects excluded evidence entries!).
+	// For each (chatId, day), only subtract the exact number of originally-solved practice evidence entries
+	// captured for that (chatId, day), preserving any other uncaptured solved turns in the same chat!
 	const filteredSessionIdsByDay = new Map<string, string[]>();
 	const filteredExamSimIdsByDay = new Map<string, string[]>();
 	const filteredExamSimMinsByDay = new Map<string, number>();
@@ -442,8 +444,12 @@ export function projectActivityInsights(params: {
 	for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
 		if (subjectFilter && wm.subject !== subjectFilter) continue;
 		for (const [dk, contrib] of Object.entries(wm.dayContributions)) {
-			if (!chatsWithPracticeEvidenceByDay.get(dk)?.has(chatId) && contrib.practiceSolved > 0) {
-				watermarkOnlySolvedByDay.set(dk, (watermarkOnlySolvedByDay.get(dk) ?? 0) + contrib.practiceSolved);
+			if (contrib.practiceSolved > 0) {
+				const capturedCount = capturedPracticeSolvedByChatDay.get(`${chatId}\u0000${dk}`) ?? 0;
+				const uncapturedSolved = Math.max(0, contrib.practiceSolved - capturedCount);
+				if (uncapturedSolved > 0) {
+					watermarkOnlySolvedByDay.set(dk, (watermarkOnlySolvedByDay.get(dk) ?? 0) + uncapturedSolved);
+				}
 			}
 			if (subjectFilter) {
 				const list = filteredSessionIdsByDay.get(dk) ?? [];
@@ -479,9 +485,7 @@ export function projectActivityInsights(params: {
 		const wmSolved =
 			hasSessionWatermarks || subjectFilter
 				? (watermarkOnlySolvedByDay.get(dateKey) ?? 0)
-				: (chatsWithPracticeEvidenceByDay.get(dateKey)?.size ?? 0) > 0
-					? 0
-					: raw.practiceSolved;
+				: Math.max(0, raw.practiceSolved - (capturedPracticeSolvedTotalByDay.get(dateKey) ?? 0));
 		const effectiveDaySolved = wmSolved + practiceEvSolved + nonPracticeEvSolved;
 
 		const dayBucket: ActivityDayBucket = subjectFilter

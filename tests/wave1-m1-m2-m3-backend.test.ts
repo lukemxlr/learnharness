@@ -597,6 +597,71 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 			"Excluded practice evidence must drop the chat's solved count to 0",
 		);
 		assert.equal(excludedMath.summary.practiceSolved, 0);
+
+		// Partial capture within the SAME chat on the SAME day (2 solved turns, evidence for only 1):
+		// non-excluded => 2, excluded => 1 (both subject-filtered and unfiltered!)
+		const twoSolveChatIndex = rebuildActivityIndex({
+			chats: [
+				{
+					id: "chat_math_two",
+					title: "Two Problems",
+					createdAt: "2026-11-23T09:00:00Z",
+					updatedAt: "2026-11-23T09:20:00Z",
+					learningContext: { subject: "Mathematics" },
+					messages: [
+						{ id: "t1", role: "user", content: "p1", timestamp: Date.parse("2026-11-23T09:00:00Z") } as any,
+						{
+							id: "t1a",
+							role: "assistant",
+							content: [{ type: "toolCall", name: "conclude", arguments: { outcome: "solved" } }],
+							timestamp: Date.parse("2026-11-23T09:05:00Z"),
+						} as any,
+						{ id: "t2", role: "user", content: "p2", timestamp: Date.parse("2026-11-23T09:10:00Z") } as any,
+						{
+							id: "t2a",
+							role: "assistant",
+							content: [{ type: "toolCall", name: "conclude", arguments: { outcome: "solved" } }],
+							timestamp: Date.parse("2026-11-23T09:15:00Z"),
+						} as any,
+					],
+				},
+			],
+			nowIso: "2026-11-24T12:00:00Z",
+		});
+		const oneIncludedEv = {
+			...excludedPracticeEvidence,
+			id: "ev_two_inc",
+			chatId: "chat_math_two",
+			adjustments: [],
+		};
+		const oneExcludedEv = {
+			...excludedPracticeEvidence,
+			id: "ev_two_exc",
+			chatId: "chat_math_two",
+		};
+		for (const filter of ["Mathematics", null] as const) {
+			const partialInc = projectActivityInsights({
+				index: twoSolveChatIndex,
+				evidence: [oneIncludedEv],
+				competencies: [],
+				rangeDays: 14,
+				subjectFilter: filter,
+				now: new Date("2026-11-24T12:00:00Z"),
+			});
+			assert.equal(partialInc.heatmapDays.find((d) => d.date === "2026-11-23")?.practiceSolved, 2);
+			assert.equal(partialInc.summary.practiceSolved, 2);
+
+			const partialExc = projectActivityInsights({
+				index: twoSolveChatIndex,
+				evidence: [oneExcludedEv],
+				competencies: [],
+				rangeDays: 14,
+				subjectFilter: filter,
+				now: new Date("2026-11-24T12:00:00Z"),
+			});
+			assert.equal(partialExc.heatmapDays.find((d) => d.date === "2026-11-23")?.practiceSolved, 1);
+			assert.equal(partialExc.summary.practiceSolved, 1);
+		}
 	});
 
 	it("validates & sanitizes cyclic roadmaps, computes 6-dimension readiness, and runs Scope Architect mock", async () => {
