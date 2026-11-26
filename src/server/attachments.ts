@@ -1,13 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { unzipSync } from "fflate";
 import { PATHS } from "../../config.ts";
 import { detectSupportedImageMimeType } from "../agent/image-processing/index.ts";
 import {
 	attachmentKindForMime,
 	attachmentMaxBytesForKind,
+	attachmentMimeForFilename,
 	attachmentUrl,
 	isAttachmentSha256,
+	isDocumentAttachmentMime,
+	isTextAttachmentMime,
+	isZipContainerAttachmentMime,
 	normalizeAttachmentMimeType,
 	parseAttachmentMetaRecord,
 	sanitizeAttachmentFilename,
@@ -18,6 +23,7 @@ import {
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 
 const PDF_MAGIC = Buffer.from("%PDF-", "ascii");
+const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
 export class AttachmentValidationError extends Error {
 	readonly statusCode: 400 | 413 | 415;
@@ -44,8 +50,126 @@ export interface StoredAttachmentResult {
 	metaPath: string;
 }
 
-export function detectAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType | null {
+export interface DetectAttachmentHints {
+	filename?: string;
+	declaredMimeType?: string;
+}
+
+/**
+ * Checks whether a byte buffer is valid UTF-8 text (no NUL bytes, no invalid UTF-8 sequences,
+ * and low control-character density) — mirrors fs-shared.ts binary detection.
+ */
+export function isValidUtf8TextPayload(bytes: Uint8Array): boolean {
+	if (bytes.byteLength === 0) return false;
+	const sampleLen = Math.min(bytes.byteLength, 32 * 1024);
+	let suspiciousControl = 0;
+	for (let i = 0; i < sampleLen; i++) {
+		const b = bytes[i]!;
+		if (b === 0x00) return false;
+		if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d && b !== 0x0c) {
+			suspiciousControl++;
+		}
+	}
+	if (suspiciousControl / sampleLen > 0.05) return false;
+	try {
+		const decoder = new TextDecoder("utf-8", { fatal: true });
+		decoder.decode(bytes.subarray(0, Math.min(bytes.byteLength, 256 * 1024)));
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function isZipHeader(bytes: Uint8Array): boolean {
+	return (
+		bytes.byteLength >= 4 &&
+		bytes[0] === ZIP_MAGIC[0] &&
+		bytes[1] === ZIP_MAGIC[1] &&
+		bytes[2] === ZIP_MAGIC[2] &&
+		bytes[3] === ZIP_MAGIC[3]
+	);
+}
+
+/**
+ * Safely inspect ZIP container central directory entry names (without decompressing file bodies!)
+ * to identify OOXML (.docx/.pptx/.xlsx), ODF (.odt/.odp), and EPUB (.epub) containers.
+ */
+function sniffZipDocumentMime(bytes: Uint8Array): AttachmentMimeType | null {
+	if (!isZipHeader(bytes)) return null;
+	try {
+		const names = new Set<string>();
+		let mimetypeBytes: Uint8Array | null = null;
+		unzipSync(bytes, {
+			filter(file) {
+				names.add(file.name);
+				// Only decompress tiny ODF/EPUB `mimetype` file (<= 128 bytes)
+				if (file.name === "mimetype" && file.originalSize <= 128) return true;
+				return false;
+			},
+		});
+		// Re-read mimetype bytes only if present (separate filter pass is tiny)
+		if (names.has("mimetype")) {
+			const extracted = unzipSync(bytes, {
+				filter(file) {
+					return file.name === "mimetype" && file.originalSize <= 128;
+				},
+			});
+			mimetypeBytes = extracted["mimetype"] ?? null;
+		}
+		if (mimetypeBytes) {
+			const mt = Buffer.from(mimetypeBytes).toString("utf8").trim().toLowerCase();
+			if (mt === "application/epub+zip" && names.has("META-INF/container.xml")) {
+				return "application/epub+zip";
+			}
+			if (mt === "application/vnd.oasis.opendocument.text" && names.has("content.xml")) {
+				return "application/vnd.oasis.opendocument.text";
+			}
+			if (mt === "application/vnd.oasis.opendocument.presentation" && names.has("content.xml")) {
+				return "application/vnd.oasis.opendocument.presentation";
+			}
+		}
+		if (names.has("[Content_Types].xml")) {
+			if (names.has("word/document.xml")) {
+				return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+			}
+			if (names.has("ppt/presentation.xml")) {
+				return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+			}
+			if (names.has("xl/workbook.xml")) {
+				return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+			}
+		}
+		if (names.has("META-INF/container.xml")) {
+			return "application/epub+zip";
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+function isValidIpynbPayload(bytes: Uint8Array): boolean {
+	if (!isValidUtf8TextPayload(bytes)) return false;
+	try {
+		const parsed = JSON.parse(Buffer.from(bytes).toString("utf8")) as unknown;
+		return Boolean(
+			parsed &&
+			typeof parsed === "object" &&
+			!Array.isArray(parsed) &&
+			Array.isArray((parsed as { cells?: unknown }).cells),
+		);
+	} catch {
+		return false;
+	}
+}
+
+export function detectAttachmentMimeType(
+	bytes: Uint8Array,
+	hints?: DetectAttachmentHints,
+): AttachmentMimeType | null {
 	if (bytes.byteLength === 0) return null;
+
+	// 1. Strict binary magic bytes (images, PDF, Office/EPUB ZIP containers)
 	const imageMime = detectSupportedImageMimeType(bytes);
 	if (imageMime === "image/png" || imageMime === "image/jpeg" || imageMime === "image/webp" || imageMime === "image/gif") {
 		return imageMime;
@@ -62,6 +186,34 @@ export function detectAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType 
 	}
 	if (limit - offset >= PDF_MAGIC.byteLength && Buffer.from(bytes.subarray(offset, offset + PDF_MAGIC.byteLength)).equals(PDF_MAGIC)) {
 		return "application/pdf";
+	}
+
+	if (isZipHeader(bytes)) {
+		return sniffZipDocumentMime(bytes);
+	}
+
+	// 2. Text / Code / HTML / Notebook formats require explicit filename or text/ipynb MIME hint
+	// so magic-byte-only sniffing never misclassifies polyglots or unknown files.
+	if (!hints?.filename && !hints?.declaredMimeType) {
+		return null;
+	}
+
+	const byFilename = hints.filename ? attachmentMimeForFilename(hints.filename) : null;
+	const byDeclared = hints.declaredMimeType ? normalizeAttachmentMimeType(hints.declaredMimeType) : null;
+
+	// If the filename explicitly claims a binary format (image, pdf, or zip container) but magic bytes failed above, reject.
+	if (byFilename && !isTextAttachmentMime(byFilename) && byFilename !== "application/x-ipynb+json") {
+		return null;
+	}
+
+	const candidate = byFilename ?? (byDeclared && (isTextAttachmentMime(byDeclared) || byDeclared === "application/x-ipynb+json") ? byDeclared : null);
+	if (!candidate) return null;
+
+	if (candidate === "application/x-ipynb+json") {
+		return isValidIpynbPayload(bytes) ? candidate : null;
+	}
+	if (isTextAttachmentMime(candidate)) {
+		return isValidUtf8TextPayload(bytes) ? candidate : null;
 	}
 	return null;
 }
@@ -121,18 +273,46 @@ function toRef(meta: AttachmentMetaRecord): AttachmentRef {
 	};
 }
 
+function isCompatibleDeclaredMime(sniffed: AttachmentMimeType, declaredRaw: string): boolean {
+	const base = declaredRaw.split(";")[0]?.trim().toLowerCase() ?? "";
+	if (!base || base === "application/octet-stream") {
+		// Browsers often send empty or application/octet-stream for text/code/office files.
+		return isTextAttachmentMime(sniffed) || isDocumentAttachmentMime(sniffed);
+	}
+	const normalizedDeclared = normalizeAttachmentMimeType(base);
+	if (normalizedDeclared === sniffed) return true;
+	// Browsers frequently report text/plain (or text/*) for .md, .tex, .py, .ts, .ipynb, etc.
+	if (isTextAttachmentMime(sniffed)) {
+		if (base === "text/plain" || base.startsWith("text/")) return true;
+		if (normalizedDeclared && isTextAttachmentMime(normalizedDeclared)) return true;
+		return false;
+	}
+	if (sniffed === "application/x-ipynb+json") {
+		return base === "application/json" || base === "text/plain" || base === "application/x-ipynb+json";
+	}
+	if (isZipContainerAttachmentMime(sniffed)) {
+		return base === "application/zip" || base === "application/x-zip-compressed";
+	}
+	return false;
+}
+
 export function storeAttachment(input: StoreAttachmentInput): StoredAttachmentResult {
 	const { bytes, filename, mimeType: declaredRaw, dataDir = PATHS.data, createdAt } = input;
 	if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
 		throw new AttachmentValidationError("Attachment is empty", 400);
 	}
-	const sniffed = detectAttachmentMimeType(bytes);
+	const sniffed = detectAttachmentMimeType(bytes, {
+		filename,
+		declaredMimeType: declaredRaw,
+	});
 	if (!sniffed) {
-		throw new AttachmentValidationError("Unsupported or unrecognized attachment format", 415);
+		throw new AttachmentValidationError(
+			"Unsupported or unrecognized attachment format. Supported formats: images (PNG, JPEG, WebP, GIF), PDF, text/Markdown/LaTeX/code, HTML, Jupyter notebooks (.ipynb), Office (.docx, .pptx, .xlsx, .odt, .odp), and EPUB.",
+			415,
+		);
 	}
 	if (declaredRaw !== undefined && declaredRaw.trim() !== "") {
-		const normalizedDeclared = normalizeAttachmentMimeType(declaredRaw);
-		if (!normalizedDeclared || normalizedDeclared !== sniffed) {
+		if (!isCompatibleDeclaredMime(sniffed, declaredRaw)) {
 			throw new AttachmentValidationError(`Attachment bytes (${sniffed}) do not match declared MIME type (${declaredRaw})`, 415);
 		}
 	}
@@ -267,10 +447,18 @@ export function readAttachmentBytes(
 export function attachmentResponseHeaders(meta: AttachmentMetaRecord): Record<string, string> {
 	const asciiFallback = meta.filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || "attachment";
 	const encoded = encodeURIComponent(meta.filename);
+	const kind = attachmentKindForMime(meta.mimeType);
+	// Never serve text/HTML/XML/code as active executable MIME; always serve as text/plain.
+	// Binary Office/EPUB containers download as attachments rather than rendering inline.
+	const safeContentType =
+		kind === "text"
+			? "text/plain; charset=utf-8"
+			: meta.mimeType;
+	const disposition = kind === "document" ? "attachment" : "inline";
 	return {
-		"Content-Type": meta.mimeType,
+		"Content-Type": safeContentType,
 		"Content-Length": String(meta.sizeBytes),
-		"Content-Disposition": `inline; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`,
+		"Content-Disposition": `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`,
 		"X-Content-Type-Options": "nosniff",
 		"Content-Security-Policy": "default-src 'none'; sandbox",
 		"Cache-Control": "private, no-store",

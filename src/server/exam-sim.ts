@@ -10,9 +10,11 @@ import {
 	buildUpdatedExamOverallFeedback,
 	effectiveTaskPoints,
 	emit,
+	isExamAnswerAttachmentMime,
 	isGoodNotesPageConfirmedBlankAll,
 	isGoodNotesPageConfirmedBlankForTask,
 	isGoodNotesPageIncludedForGrading,
+	isTextAttachmentMime,
 	randomUuid,
 	recalculateExamGrading,
 	resolveCanonicalCompetencyId,
@@ -25,6 +27,7 @@ import {
 	type ExamTaskDraftAnswer,
 	type GoodNotesPageMapping,
 	type GradedGoodNotesPageStatus,
+	type LibraryRef,
 	type MissClass,
 	type MockExamSimulation,
 	type MockExamSimulationSummary,
@@ -37,14 +40,17 @@ import {
 	clarifyAndRegradeExamTask,
 	gradeMockExamSubmission,
 	type GraderPageAttachment,
+	type GraderTextSubmission,
 } from "../agent/subagents/exam-grader.ts";
 import { getHeadless } from "../agent/subagents/headless.ts";
 import type { PiEngine } from "../agent/models.ts";
 import { enqueueExamSimWork } from "../store/exam-sim.ts";
 import { enqueueLearnerWork } from "../store/learner.ts";
 import { removeExamSimFromActivityIndexNow, updateActivityIndexForExamSim } from "./activity-index.ts";
-import { resolveAttachmentFile } from "./attachments.ts";
+import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
+import { extractDocumentFromBytes } from "./document-extract.ts";
 import { getLearnerMemorySnapshot, reconcileWatchpointsSync } from "./learner-memory.ts";
+import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
 import { inspectPdfFile } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { stores } from "./stores.ts";
@@ -128,68 +134,27 @@ export async function createMockExamSimulation(
 		: opts?.engine ?? resolveConfiguredRoleEngine("examGenerator", { background: false });
 	const generatorSupportsVision = generatorEngine?.model.input?.includes("image") ?? false;
 
-	// Extract readable text AND vision pages/images from any uploaded source PDFs or images
-	const materialExcerpts: Array<{ filename: string; text: string }> = [];
-	const materialImages: Array<{ label: string; data: string; mimeType: string }> = [];
-	const MAX_MATERIAL_IMAGES = 8;
-	const allAttachmentIds = [
-		...(input.sourceAttachmentIds ?? []),
-		...(goal?.materials.map((m) => m.attachmentId) ?? []),
-	].slice(0, 6);
-
-	for (const aid of new Set(allAttachmentIds)) {
-		const resolved = resolveAttachmentFile(aid);
-		if (!resolved) continue;
-		const { meta, filePath } = resolved;
-		if (meta.mimeType === "application/pdf" || meta.filename.toLowerCase().endsWith(".pdf")) {
-			try {
-				const remaining = Math.max(0, MAX_MATERIAL_IMAGES - materialImages.length);
-				const inspected = await inspectPdfFile(filePath, {
-					maxRenderPages: Math.min(4, remaining || 1),
-					renderVision: generatorSupportsVision && remaining > 0,
-				});
-				const joined = inspected.pages
-					.map((p) => {
-						const txt = inspected.pageMarkdown[p.page];
-						return txt ? `[p.${p.page}] ${txt}` : "";
-					})
-					.filter(Boolean)
-					.join("\n");
-				if (joined) materialExcerpts.push({ filename: meta.filename, text: joined.slice(0, 6000) });
-				for (const img of inspected.renderedPages) {
-					if (materialImages.length >= MAX_MATERIAL_IMAGES) break;
-					materialImages.push({
-						label: `${meta.filename} — Page ${img.page}`,
-						data: img.data,
-						mimeType: img.mimeType,
-					});
-				}
-			} catch {
-				/* skip unreadable attachment */
-			}
-		} else if (meta.mimeType.startsWith("image/")) {
-			if (generatorSupportsVision && materialImages.length < MAX_MATERIAL_IMAGES) {
-				try {
-					materialImages.push({
-						label: meta.filename,
-						data: fs.readFileSync(filePath).toString("base64"),
-						mimeType: meta.mimeType,
-					});
-				} catch {
-					/* skip unreadable image */
-				}
-			}
-		} else if (meta.mimeType.startsWith("text/") || /\.(md|txt)$/i.test(meta.filename)) {
-			try {
-				materialExcerpts.push({
-					filename: meta.filename,
-					text: fs.readFileSync(filePath, "utf8").slice(0, 6000),
-				});
-			} catch {
-				/* skip unreadable file */
-			}
-		}
-	}
+	// Extract readable text, vision pages/images, and transparent per-source coverage from all source attachments
+	const uniqueAttachmentIds = Array.from(
+		new Set([
+			...(input.sourceAttachmentIds ?? []),
+			...(goal?.materials.map((m) => m.attachmentId) ?? []),
+		]),
+	);
+	const materialSources: MaterialBundleSource[] = uniqueAttachmentIds.map((aid) => ({
+		sourceKind: "attachment",
+		sourceId: aid,
+		displayName: goal?.materials.find((m) => m.attachmentId === aid)?.filename ?? aid.slice(0, 12),
+	}));
+	const materialBundle = materialSources.length > 0
+		? await assembleMaterialBundle(materialSources, {
+				maxTextChars: 36_000,
+				maxImages: 8,
+				supportsVision: generatorSupportsVision,
+			})
+		: null;
+	const materialExcerpts = materialBundle?.excerpts ?? [];
+	const materialImages = materialBundle?.images ?? [];
 
 	const paper = input.templateOnly
 		? buildTemplateMockExamPaper({
@@ -208,6 +173,7 @@ export async function createMockExamSimulation(
 				goal,
 				sourcePrompt: input.sourcePrompt,
 				materialExcerpts,
+				materialCoverageSummary: materialBundle?.coverageSummaryForPrompt,
 				materialImages,
 				permittedAids: input.permittedAids ?? goal?.scopeContract.permittedAids,
 				focusCompetencies,
@@ -235,6 +201,7 @@ export async function createMockExamSimulation(
 		sourceMode,
 		...(input.sourcePrompt ? { sourcePrompt: input.sourcePrompt } : {}),
 		...(input.sourceAttachmentIds?.length ? { sourceAttachmentIds: input.sourceAttachmentIds } : {}),
+		...(materialBundle?.coverage.length ? { sourceCoverage: materialBundle.coverage } : {}),
 		status: "in_progress",
 		durationMinutes,
 		permittedAids: paper.permittedAids,
@@ -454,8 +421,10 @@ async function collectGraderAttachments(
 	opts?: { onlyTaskId?: string; skipGoodNotesPages?: ReadonlySet<number> },
 ): Promise<{
 	pages: GraderPageAttachment[];
+	textSubmissions: GraderTextSubmission[];
 	hasImages: boolean;
 	rasterFailedTaskIds: Set<string>;
+	truncatedTextTaskIds: Set<string>;
 	excludedLimitTaskIds: Set<string>;
 	excludedBlankTaskIds: Set<string>;
 	missingFileTaskIds: Set<string>;
@@ -465,8 +434,10 @@ async function collectGraderAttachments(
 	gradedTaskPageStates: Record<string, Record<number, GradedGoodNotesPageStatus>>;
 }> {
 	const pages: GraderPageAttachment[] = [];
+	const textSubmissions: GraderTextSubmission[] = [];
 	let hasImages = false;
 	const rasterFailedTaskIds = new Set<string>();
+	const truncatedTextTaskIds = new Set<string>();
 	const excludedLimitTaskIds = new Set<string>();
 	const excludedBlankTaskIds = new Set<string>();
 	const missingFileTaskIds = new Set<string>();
@@ -623,7 +594,10 @@ async function collectGraderAttachments(
 		}
 	}
 
-	// 2. Per-task uploaded sketches / image attachments (scoped strictly to onlyTaskId when clarifying a single task!)
+	// 2. Per-task uploaded sketches / image / PDF / text & code attachments (scoped strictly to onlyTaskId when clarifying!)
+	const MAX_EXAM_TEXT_FILE_CHARS = 24_000;
+	const MAX_EXAM_TOTAL_TEXT_CHARS = 60_000;
+	let remainingTotalTextChars = MAX_EXAM_TOTAL_TEXT_CHARS;
 	let syntheticPage = 100;
 	for (const task of sim.tasks) {
 		if (opts?.onlyTaskId && task.id !== opts.onlyTaskId) continue;
@@ -671,14 +645,61 @@ async function collectGraderAttachments(
 				} catch {
 					rasterFailedTaskIds.add(task.id);
 				}
+			} else if (
+				isTextAttachmentMime(resolved.meta.mimeType) ||
+				resolved.meta.mimeType === "application/x-ipynb+json"
+			) {
+				try {
+					const loaded = readAttachmentBytes(aid);
+					if (!loaded) {
+						missingAttachmentTaskIds.add(task.id);
+						continue;
+					}
+					const extracted = await extractDocumentFromBytes(loaded.bytes, loaded.meta.mimeType, loaded.meta.filename);
+					const full = extracted.text.trim();
+					if (!full && extracted.visualAssets.length === 0) {
+						rasterFailedTaskIds.add(task.id);
+						continue;
+					}
+					const cap = Math.max(0, Math.min(MAX_EXAM_TEXT_FILE_CHARS, remainingTotalTextChars));
+					const truncated = full.length > cap;
+					const content = truncated ? full.slice(0, cap) : full;
+					remainingTotalTextChars = Math.max(0, remainingTotalTextChars - content.length);
+					if (truncated) truncatedTextTaskIds.add(task.id);
+					renderedAttachmentIds.add(aid);
+					textSubmissions.push({
+						attachmentId: aid,
+						taskId: task.id,
+						filename: loaded.meta.filename,
+						format: extracted.format,
+						content,
+						truncated,
+						originalChars: full.length,
+					});
+					// Also include up to 2 embedded notebook output plots when present
+					for (const asset of extracted.visualAssets.slice(0, 2)) {
+						hasImages = true;
+						pages.push({
+							page: ++syntheticPage,
+							taskIds: [task.id],
+							pngBase64: asset.dataBase64,
+							mimeType: asset.mimeType,
+							textExcerpt: asset.label,
+						});
+					}
+				} catch {
+					rasterFailedTaskIds.add(task.id);
+				}
 			}
 		}
 	}
 
 	return {
 		pages,
+		textSubmissions,
 		hasImages,
 		rasterFailedTaskIds,
+		truncatedTextTaskIds,
 		excludedLimitTaskIds,
 		excludedBlankTaskIds,
 		missingFileTaskIds,
@@ -1016,8 +1037,10 @@ export async function submitAndGradeExamSimulation(
 
 		const {
 			pages,
+			textSubmissions,
 			hasImages,
 			rasterFailedTaskIds,
+			truncatedTextTaskIds,
 			excludedLimitTaskIds,
 			excludedBlankTaskIds,
 			missingFileTaskIds,
@@ -1035,11 +1058,12 @@ export async function submitAndGradeExamSimulation(
 		let grading = await gradeMockExamSubmission({
 			sim: snapshotForGrading,
 			pages,
+			textSubmissions,
 			engine,
 			signal: opts?.signal,
 		});
 
-		// Programmatically enforce needsReview on any task whose PDF/attachment was missing, failed rasterization, exceeded the 24-page cap, or had an unconfirmed blank/unreadable page.
+		// Programmatically enforce needsReview on any task whose PDF/attachment was missing, failed rasterization, exceeded the 24-page cap, had truncated code/text, or had an unconfirmed blank/unreadable page.
 		const patchedResults = grading.taskResults.map((tr) => {
 			if (missingFileTaskIds.has(tr.taskId) || missingAttachmentTaskIds.has(tr.taskId)) {
 				return {
@@ -1047,7 +1071,7 @@ export async function submitAndGradeExamSimulation(
 					needsReview: true,
 					uncertaintyReason:
 						tr.uncertaintyReason ??
-						"An uploaded file for this task could not be found during grading — tap 'Replace unreadable work / Clarify & Re-check' below to attach a clear photo or PDF.",
+						"An uploaded file for this task could not be found during grading — tap 'Replace unreadable work / Clarify & Re-check' below to attach a clear file.",
 				};
 			}
 			if (rasterFailedTaskIds.has(tr.taskId)) {
@@ -1056,7 +1080,16 @@ export async function submitAndGradeExamSimulation(
 					needsReview: true,
 					uncertaintyReason:
 						tr.uncertaintyReason ??
-						"One or more uploaded PDF pages could not be rendered as images — please review this task or clarify your steps.",
+						"One or more uploaded files could not be read or rendered — please review this task or clarify your steps.",
+				};
+			}
+			if (truncatedTextTaskIds.has(tr.taskId)) {
+				return {
+					...tr,
+					needsReview: true,
+					uncertaintyReason:
+						tr.uncertaintyReason ??
+						"An uploaded text/code file exceeded the grading character budget and was partially truncated — please review the score or clarify any omitted sections.",
 				};
 			}
 			if (excludedLimitTaskIds.has(tr.taskId)) {
@@ -1139,9 +1172,12 @@ export async function clarifyExamSimulationTask(
 		const isPdf =
 			resolved.meta.mimeType === "application/pdf" ||
 			path.extname(resolved.meta.filename).toLowerCase() === ".pdf";
-		if (!isImage && !isPdf) {
+		const isTextOrNotebook =
+			isTextAttachmentMime(resolved.meta.mimeType) ||
+			resolved.meta.mimeType === "application/x-ipynb+json";
+		if (!isExamAnswerAttachmentMime(resolved.meta.mimeType, resolved.meta.filename)) {
 			throw new ExamSimValidationError(
-				"Unsupported replacement file format — please upload an image (PNG, JPG, WebP) or PDF.",
+				"Unsupported replacement file format — please upload an image (PNG, JPG, WebP), PDF, or text/code file.",
 			);
 		}
 		if (isImage) {
@@ -1164,6 +1200,11 @@ export async function clarifyExamSimulationTask(
 				throw new ExamSimValidationError(
 					"Could not read any pages from the uploaded replacement PDF — please export a valid PDF or upload a photo instead.",
 				);
+			}
+		} else if (isTextOrNotebook) {
+			const loaded = readAttachmentBytes(opts.attachmentId);
+			if (!loaded || loaded.bytes.byteLength === 0) {
+				throw new ExamSimValidationError("Uploaded replacement file is empty.");
 			}
 		}
 	}
@@ -1284,8 +1325,10 @@ export async function clarifyExamSimulationTask(
 
 	const {
 		pages,
+		textSubmissions,
 		hasImages,
 		rasterFailedTaskIds,
+		truncatedTextTaskIds,
 		excludedBlankTaskIds,
 		missingFileTaskIds,
 		missingAttachmentTaskIds,
@@ -1297,11 +1340,12 @@ export async function clarifyExamSimulationTask(
 	});
 	if (opts?.attachmentId && !renderedAttachmentIds.has(opts.attachmentId)) {
 		throw new ExamSimValidationError(
-			"Uploaded replacement file could not be rendered for grading — please attach a clear photo or PDF.",
+			"Uploaded replacement file could not be read for grading — please attach a clear photo, PDF, or text/code file.",
 		);
 	}
 
 	const taskPages = pages.filter((p) => p.taskIds.includes(taskId));
+	const taskTexts = textSubmissions.filter((t) => t.taskId === taskId);
 	const engine =
 		opts?.engine ??
 		resolveConfiguredRoleEngine("examGrader", {
@@ -1315,15 +1359,17 @@ export async function clarifyExamSimulationTask(
 		previousResult: prev,
 		learnerClarification: learnerNote,
 		pages: taskPages,
+		textSubmissions: taskTexts,
 		engine,
 		signal: opts?.signal,
 	});
 
 	// Strict page-completeness needsReview enforcement: replaced and explicitly confirmed-blank pages are resolved above,
-	// so ANY remaining missing, failed, or unconfirmed blank/unreadable page MUST keep needsReview: true!
+	// so ANY remaining missing, failed, truncated, or unconfirmed blank/unreadable page MUST keep needsReview: true!
 	const stillMissingVisuals =
 		missingFileTaskIds.has(taskId) ||
 		rasterFailedTaskIds.has(taskId) ||
+		truncatedTextTaskIds.has(taskId) ||
 		missingAttachmentTaskIds.has(taskId) ||
 		excludedBlankTaskIds.has(taskId);
 	const regraded = stillMissingVisuals

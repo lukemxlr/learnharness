@@ -17,6 +17,7 @@
 
 export * from "./contracts.ts";
 export * from "./contracts/backups.ts";
+export * from "./contracts/library.ts";
 export { embedLearnerImage } from "./learner-image-svg.ts";
 export * from "./ports.ts";
 export * from "./chains.ts";

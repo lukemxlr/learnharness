@@ -18,6 +18,7 @@ import { ComposerActions, NodePickerControl } from "@/components/composer-action
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "@/components/attachment-staging";
+import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
 import type { AttachmentRef, ChatSettings, GraphSnapshot } from "@/src/core";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
@@ -309,6 +310,11 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		setUploadingCount((c) => Math.max(0, c - files.length));
 		if (lastError) setUploadError(lastError);
 	}, []);
+	useEffect(() => {
+		return registerBrowserFileDropHandler((files) => {
+			void handleUploadFiles(files);
+		});
+	}, [handleUploadFiles]);
 	const handleRemoveAttachment = useCallback((id: string, index: number) => {
 		setAttachments((prev) => {
 			const next = prev.filter((item, idx) => !(item.id === id && idx === index));

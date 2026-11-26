@@ -25,9 +25,17 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
+import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { formatDateKey } from "@/components/ui/study-format";
-import type { GoalWithReadiness, LearningGoal, ScopeCoachDraftPlan, ScopeCoachMessage } from "@/src/core";
+import {
+	ATTACHMENT_INPUT_ACCEPT,
+	attachmentKindForFile,
+	type GoalWithReadiness,
+	type LearningGoal,
+	type ScopeCoachDraftPlan,
+	type ScopeCoachMessage,
+} from "@/src/core";
 import { cn } from "@/lib/utils";
 
 function subjectTopicPlaceholders(subject: string): string {
@@ -330,26 +338,11 @@ export function ScopeArchitectPanel({
 		setWarnings([]);
 		try {
 			const uploadedNames: string[] = [];
-			const textNotes: string[] = [];
 			const rejected: string[] = [];
 			for (const file of Array.from(files)) {
-				const lower = file.name.toLowerCase();
-				const isText =
-					lower.endsWith(".txt") || lower.endsWith(".md") || file.type === "text/plain" || file.type === "text/markdown";
-				const isPdf = lower.endsWith(".pdf") || file.type === "application/pdf";
-				const isImage =
-					file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lower);
-
-				if (isText) {
-					const text = (await file.text()).trim();
-					if (text) {
-						textNotes.push(`Attached notes (${file.name}):\n${text.slice(0, 8000)}`);
-						uploadedNames.push(file.name);
-					}
-					continue;
-				}
-				if (!isPdf && !isImage) {
-					const extMatch = /\.[^.]+$/.exec(lower);
+				const kind = attachmentKindForFile(file);
+				if (!kind) {
+					const extMatch = /\.[^.]+$/.exec(file.name.toLowerCase());
 					const ext = extMatch ? extMatch[0] : "this file";
 					rejected.push(`${file.name} (${ext})`);
 					continue;
@@ -368,12 +361,9 @@ export function ScopeArchitectPanel({
 				onUpdated(data);
 				uploadedNames.push(file.name);
 			}
-			if (textNotes.length > 0) {
-				setPendingNotes((prev) => [...prev, ...textNotes]);
-			}
 			if (rejected.length > 0) {
 				setStatusMessage(
-					`Unsupported file type: ${rejected.join(", ")}. The Study Plan Coach reads PDFs, photos, and text/Markdown notes — export PowerPoint, Keynote, or Word files to PDF first.`,
+					`Unsupported file type: ${rejected.join(", ")}. Supported formats: PDF, images, Markdown, text, LaTeX, HTML, code, Jupyter notebooks, Office (.docx, .pptx, .xlsx, .odt, .odp), and EPUB.`,
 				);
 			} else if (uploadedNames.length > 0) {
 				setStatusMessage(`Added ${uploadedNames.join(", ")}. Ask the coach to build your plan whenever you're ready.`);
@@ -998,7 +988,7 @@ export function ScopeArchitectPanel({
 								ref={fileInputRef}
 								type="file"
 								multiple
-								accept=".pdf,.txt,.md,image/*"
+								accept={ATTACHMENT_INPUT_ACCEPT}
 								onChange={(e) => void handleFileUpload(e.target.files)}
 								className="hidden"
 							/>
@@ -1011,27 +1001,39 @@ export function ScopeArchitectPanel({
 								className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 							>
 								<PaperclipIcon className="size-3.5" />
-								<span>{uploading ? "Reading file…" : "Add Syllabus / Slides (PDF)"}</span>
+								<span>{uploading ? "Reading file…" : "Add study materials"}</span>
 							</Button>
 						</div>
 					</div>
 
-					{/* Attached Material Chips (shown cleanly inline when present) */}
-					{goal.materials.length > 0 && (
-						<div className="flex flex-wrap items-center gap-2 border-b border-border/40 bg-background/40 px-5 py-2.5">
-							<span className="text-xs text-muted-foreground">Attached:</span>
-							{goal.materials.map((mat) => (
-								<span
-									key={mat.attachmentId}
-									className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 text-xs text-foreground"
-								>
-									<FileTextIcon className="size-3 text-muted-foreground shrink-0" />
-									<span className="max-w-[14rem] truncate font-medium">{mat.filename}</span>
-									<span className="text-muted-foreground">
-										({mat.pageCount}p)
-									</span>
-								</span>
-							))}
+					{/* Attached Material Chips + Transparent Coverage (shown cleanly inline when present) */}
+					{(goal.materials.length > 0 || (goal.latestMaterialCoverage?.length ?? 0) > 0) && (
+						<div className="space-y-2 border-b border-border/40 bg-background/40 px-5 py-2.5">
+							{goal.materials.length > 0 && (
+								<div className="flex flex-wrap items-center gap-2">
+									<span className="text-xs text-muted-foreground">Attached:</span>
+									{goal.materials.map((mat) => {
+										const unitLabel =
+											mat.unitKind && typeof mat.unitsTotal === "number"
+												? `${mat.unitsTotal} ${mat.unitsTotal === 1 ? mat.unitKind.replace(/s$/, "") : mat.unitKind}`
+												: `${mat.pageCount}p`;
+										return (
+											<span
+												key={mat.attachmentId}
+												className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 text-xs text-foreground"
+											>
+												<FileTextIcon className="size-3 text-muted-foreground shrink-0" />
+												<span className="max-w-[14rem] truncate font-medium">{mat.filename}</span>
+												<span className="text-muted-foreground">({unitLabel})</span>
+											</span>
+										);
+									})}
+								</div>
+							)}
+							<MaterialCoverageStrip
+								coverage={goal.latestMaterialCoverage}
+								title="Document coverage"
+							/>
 						</div>
 					)}
 

@@ -233,7 +233,18 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	if (raw.fileAccess !== undefined) {
 		const parsed = parseFileAccessSettings(raw.fileAccess);
 		if (!parsed.ok) return parsed;
-		if (parsed.settings.folders.some((folder) => folder !== "~" && !folder.startsWith("~/") && !path.isAbsolute(folder))) {
+		const invalidFolder = parsed.settings.folders.find(
+			(folder) => folder !== "~" && !folder.startsWith("~/") && !path.isAbsolute(folder),
+		);
+		if (invalidFolder) {
+			const looksWindows = /^[A-Za-z]:[\\/]/.test(invalidFolder) || /^\\\\[^\\]/.test(invalidFolder);
+			if (looksWindows && process.platform !== "win32") {
+				const serverOs = process.platform === "darwin" ? "macOS" : "Linux";
+				return {
+					ok: false,
+					error: `Server folder paths must exist on the ${serverOs} server filesystem (e.g. /path/to/folder or ~/folder) — Windows paths like "${invalidFolder}" cannot be read from a remote ${serverOs} server. Upload files directly or add them to the Study Library instead.`,
+				};
+			}
 			return { ok: false, error: "fileAccess.folders must be absolute on the server filesystem (or start with ~/)" };
 		}
 		settings.fileAccess = parsed.settings;

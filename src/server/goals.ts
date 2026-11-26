@@ -3,11 +3,17 @@
  */
 
 import { randomUUID } from "node:crypto";
+import {
+	attachmentExtensionOf,
+	isDocumentAttachmentMime,
+	isTextAttachmentMime,
+} from "../core/contracts/attachments.ts";
 import type {
 	GoalKind,
 	GoalStatus,
 	GoalWithReadiness,
 	LearningGoal,
+	MaterialCoverageEntry,
 	RoadmapModule,
 	RoadmapNode,
 	ScopeCoachDraftPlan,
@@ -29,8 +35,10 @@ import {
 	type ArchitectMaterialImage,
 } from "../agent/subagents/scope-architect.ts";
 import { enqueueGoalWork } from "../store/goals.ts";
-import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
+import { readAttachmentBytes } from "./attachments.ts";
+import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
+import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
@@ -213,7 +221,7 @@ export function deleteGoal(id: string): boolean {
 	return deleted;
 }
 
-/** Attach an uploaded PDF (via /api/attachments) and inspect every page individually for transparent coverage. */
+/** Attach an uploaded study file (PDF, image, text/Markdown/LaTeX/code, HTML, notebook, Office/EPUB) and inspect it for transparent coverage. */
 export async function attachMaterialToGoal(goalId: string, attachmentId: string): Promise<{
 	goal: LearningGoal;
 	coverage: ScopeMaterialCoverage;
@@ -230,6 +238,7 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 		const inspected = await inspectPdfBytes(new Uint8Array(loaded.bytes), {
 			renderVision: false,
 		});
+		const visualTotal = inspected.summary.scannedPages + inspected.summary.annotatedPages;
 		coverage = {
 			attachmentId,
 			filename: loaded.meta.filename,
@@ -242,8 +251,17 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 			unreadablePages: inspected.summary.unreadablePages,
 			warnings: inspected.warnings,
 			pages: inspected.pages,
+			format: "pdf",
+			status: inspected.pageCount === 0 ? "unreadable" : "full",
+			unitKind: "pages",
+			unitsTotal: inspected.pageCount,
+			unitsIncluded: inspected.pageCount,
+			charsTotal: inspected.combinedMarkdown.length,
+			charsIncluded: inspected.combinedMarkdown.length,
+			visualAssetsTotal: visualTotal,
+			visualAssetsInspected: 0,
 		};
-	} else {
+	} else if (loaded.meta.mimeType.startsWith("image/")) {
 		coverage = {
 			attachmentId,
 			filename: loaded.meta.filename,
@@ -255,7 +273,42 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 			emptyPages: 0,
 			unreadablePages: 0,
 			warnings: [],
+			format: attachmentExtensionOf(loaded.meta.filename) || "image",
+			status: "full",
+			unitKind: "images",
+			unitsTotal: 1,
+			unitsIncluded: 1,
+			charsTotal: 0,
+			charsIncluded: 0,
+			visualAssetsTotal: 1,
+			visualAssetsInspected: 0,
 		};
+	} else if (isTextAttachmentMime(loaded.meta.mimeType) || isDocumentAttachmentMime(loaded.meta.mimeType)) {
+		const extracted = await extractDocumentFromBytes(loaded.bytes, loaded.meta.mimeType, loaded.meta.filename);
+		const unreadable = extracted.charsTotal === 0 && extracted.visualAssets.length === 0 && extracted.warnings.length > 0;
+		coverage = {
+			attachmentId,
+			filename: loaded.meta.filename,
+			addedAt: nowIso,
+			pageCount: Math.max(1, extracted.unitKind === "pages" || extracted.unitKind === "slides" ? extracted.unitsTotal : 1),
+			textPages: unreadable ? 0 : 1,
+			scannedPages: 0,
+			annotatedPages: 0,
+			emptyPages: extracted.charsTotal === 0 && extracted.visualAssets.length === 0 ? 1 : 0,
+			unreadablePages: unreadable ? 1 : 0,
+			warnings: extracted.warnings,
+			format: extracted.format,
+			status: unreadable ? "unreadable" : "full",
+			unitKind: extracted.unitKind,
+			unitsTotal: extracted.unitsTotal,
+			unitsIncluded: unreadable ? 0 : extracted.unitsTotal,
+			charsTotal: extracted.charsTotal,
+			charsIncluded: extracted.charsTotal,
+			visualAssetsTotal: extracted.visualAssets.length + extracted.unsupportedVisualCount,
+			visualAssetsInspected: 0,
+		};
+	} else {
+		throw new Error(`Unsupported study material format: ${loaded.meta.mimeType}`);
 	}
 
 	const materials = [
@@ -271,54 +324,28 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 async function gatherGoalMaterials(
 	goal: LearningGoal,
 	allowVision: boolean,
-): Promise<{ text: string; images: ArchitectMaterialImage[]; warnings: string[] }> {
-	const chunks: string[] = [];
-	const images: ArchitectMaterialImage[] = [];
-	const warnings: string[] = [];
-	const MAX_TOTAL_IMAGES = 10;
-
-	for (const mat of goal.materials) {
-		const resolved = resolveAttachmentFile(mat.attachmentId);
-		const loaded = resolved ? readAttachmentBytes(mat.attachmentId) : null;
-		if (!loaded) continue;
-		if (loaded.meta.mimeType === "application/pdf") {
-			const needsVision = mat.scannedPages > 0 || mat.annotatedPages > 0;
-			const remainingSlots = Math.max(0, MAX_TOTAL_IMAGES - images.length);
-			const inspected = await inspectPdfBytes(new Uint8Array(loaded.bytes), {
-				renderVision: allowVision && needsVision && remainingSlots > 0,
-				maxRenderPages: Math.min(6, remainingSlots || 1),
-			});
-			if (inspected.combinedMarkdown.trim()) {
-				chunks.push(`### File: ${mat.filename} (${inspected.pageCount} pages)\n${inspected.combinedMarkdown}`);
-			}
-			for (const img of inspected.renderedPages) {
-				if (images.length >= MAX_TOTAL_IMAGES) break;
-				images.push({
-					label: `${mat.filename} — Page ${img.page}`,
-					data: img.data,
-					mimeType: img.mimeType,
-				});
-			}
-			if (needsVision && !allowVision) {
-				warnings.push(
-					`"${mat.filename}" has scanned or handwritten pages, but your Study Plan model does not support images — switch to a Vision-capable model in Settings to include them.`,
-				);
-			}
-		} else if (loaded.meta.mimeType.startsWith("image/")) {
-			if (allowVision && images.length < MAX_TOTAL_IMAGES) {
-				images.push({
-					label: mat.filename,
-					data: loaded.bytes.toString("base64"),
-					mimeType: loaded.meta.mimeType,
-				});
-			} else if (!allowVision) {
-				warnings.push(
-					`"${mat.filename}" is an image, but your Study Plan model does not support images — switch to a Vision-capable model in Settings to read it.`,
-				);
-			}
-		}
-	}
-	return { text: chunks.join("\n\n"), images, warnings };
+): Promise<{
+	text: string;
+	images: ArchitectMaterialImage[];
+	coverage: MaterialCoverageEntry[];
+	warnings: string[];
+}> {
+	const sources: MaterialBundleSource[] = goal.materials.map((mat) => ({
+		sourceKind: "attachment",
+		sourceId: mat.attachmentId,
+		displayName: mat.filename,
+	}));
+	const bundle = await assembleMaterialBundle(sources, {
+		maxTextChars: 48_000,
+		maxImages: 10,
+		supportsVision: allowVision,
+	});
+	return {
+		text: bundle.text,
+		images: bundle.images,
+		coverage: bundle.coverage,
+		warnings: bundle.warnings,
+	};
 }
 
 export async function runGoalArchitect(
@@ -464,6 +491,7 @@ export async function runGoalArchitect(
 			const updated: LearningGoal = {
 				...fresh,
 				coachMessages: nextMessages,
+				...(gathered.coverage.length > 0 ? { latestMaterialCoverage: gathered.coverage } : {}),
 				...(assistantMsg.proposedPlan ? { draftPlan: assistantMsg.proposedPlan } : {}),
 				updatedAt: assistantMsg.at,
 			};
@@ -535,6 +563,7 @@ export async function runGoalArchitect(
 			scopeContract: plan.scopeContract,
 			modules: plan.modules,
 			nodes: linkedNodes,
+			...(gathered.coverage.length > 0 ? { latestMaterialCoverage: gathered.coverage } : {}),
 			updatedAt: nowIso,
 		};
 		stores.goalsStore.saveGoal(updated);

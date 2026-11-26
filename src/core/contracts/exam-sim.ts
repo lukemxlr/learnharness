@@ -2,8 +2,9 @@
  * M5 Exam Mode, Mock Exam Simulation & GoodNotes PDF Workflow Contracts (Zone-3 pure, browser-safe).
  */
 
-import type { PdfPageClassification } from "./goals.ts";
+import type { MaterialCoverageEntry, PdfPageClassification } from "./goals.ts";
 import type { MissClass } from "./learner.ts";
+import type { LibraryRef } from "./library.ts";
 
 export type ExamSimStatus = "draft" | "in_progress" | "submitted" | "graded";
 export type ExamSimSourceMode = "goal_scope" | "uploaded_docs" | "prompt";
@@ -240,6 +241,10 @@ export interface MockExamSimulation {
 	sourceMode: ExamSimSourceMode;
 	sourcePrompt?: string;
 	sourceAttachmentIds?: string[];
+	/** Stable Study Library file/folder references used to generate this exam. */
+	sourceLibraryRefs?: LibraryRef[];
+	/** Transparent per-source coverage recorded during exam generation. */
+	sourceCoverage?: MaterialCoverageEntry[];
 	status: ExamSimStatus;
 	/** Optional exam timer in minutes; null means untimed practice simulation. */
 	durationMinutes: number | null;

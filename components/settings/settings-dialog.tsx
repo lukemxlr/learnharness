@@ -210,6 +210,7 @@ export function SettingsDialogBody({
 	);
 	const [error, setError] = useState<string | null>(null);
 	const [fileAccessError, setFileAccessError] = useState<string | null>(null);
+	const [serverPlatform, setServerPlatform] = useState<string | null>(null);
 	// MenuShell open-count — drives the content column's scroll lock.
 	const [openMenus, setOpenMenus] = useState(0);
 	const contentRef = useRef<HTMLDivElement | null>(null);
@@ -304,9 +305,10 @@ export function SettingsDialogBody({
 			.then((r) =>
 				r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`)),
 			)
-			.then((body: { settings: UserSettings | null; fileAccessError?: string }) =>
-				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null),
-			)
+			.then((body: { settings: UserSettings | null; fileAccessError?: string; serverPlatform?: string }) => {
+				if (typeof body.serverPlatform === "string") setServerPlatform(body.serverPlatform);
+				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null);
+			})
 			.catch(() => applyLoaded(null));
 		return () => { alive = false; };
 	}, [writeOrder, reloadNonce]);
@@ -617,6 +619,7 @@ export function SettingsDialogBody({
 									<AgentSection
 										agent={record.agent}
 										fileAccessError={fileAccessError}
+										serverPlatform={serverPlatform}
 										models={record.models}
 										graph={record.graph}
 										compaction={record.compaction}

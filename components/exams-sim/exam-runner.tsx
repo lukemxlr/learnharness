@@ -26,6 +26,7 @@ import {
 	EraserIcon,
 	EyeIcon,
 	EyeOffIcon,
+	FileCode2Icon,
 	FileTextIcon,
 	FlagIcon,
 	ImagePlusIcon,
@@ -43,6 +44,7 @@ import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import {
+	EXAM_ANSWER_INPUT_ACCEPT,
 	isGoodNotesPageConfirmedBlankAll,
 	isGoodNotesPageConfirmedBlankForTask,
 	selectGoodNotesPagesForGrading,
@@ -2196,10 +2198,10 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															<ImagePlusIcon className="size-5 text-foreground" />
 														</div>
 														<p className="text-sm font-medium text-foreground">
-															Add photos or scans of your written work
+															Add photos, scans, or code/text files of your solution
 														</p>
 														<p className="text-xs text-muted-foreground">
-															Drop images or PDFs here, or tap to upload from Camera / Files
+															Drop images, PDFs, or text/code files here, or tap to upload from Camera / Files
 														</p>
 													</div>
 													)}
@@ -2209,7 +2211,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													ref={fileInputRef}
 													type="file"
 													multiple
-													accept="image/*,.pdf"
+													accept={EXAM_ANSWER_INPUT_ACCEPT}
 													onChange={(e) => void attachFilesToTask(activeTask.id, e.target.files)}
 													className="hidden"
 												/>
@@ -2222,21 +2224,34 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 														</p>
 														<div className="flex flex-wrap gap-2">
 															{activeAttachments.map((aid, idx) => {
-																const displayName = sim.attachmentMeta?.[aid]?.filename ?? `Attachment ${idx + 1}`;
+																const meta = sim.attachmentMeta?.[aid];
+																const displayName = meta?.filename ?? `Attachment ${idx + 1}`;
+																const isImage = !meta?.mimeType || meta.mimeType.startsWith("image/");
+																const isPdf = meta?.mimeType === "application/pdf";
 																return (
 																	<div
 																		key={aid}
 																		className="relative flex items-center gap-2 rounded-lg border border-border bg-background p-1.5 pr-10 [@media(pointer:coarse)]:pr-12"
 																	>
-																		{/* eslint-disable-next-line @next/next/no-img-element */}
-																		<img
-																			src={`/api/attachments/${encodeURIComponent(aid)}`}
-																			alt={displayName}
-																			onError={(e) => {
-																				e.currentTarget.style.display = "none";
-																			}}
-																			className="size-10 rounded object-cover border border-border/50 bg-card"
-																		/>
+																		{isImage ? (
+																			// eslint-disable-next-line @next/next/no-img-element
+																			<img
+																				src={`/api/attachments/${encodeURIComponent(aid)}`}
+																				alt={displayName}
+																				onError={(e) => {
+																					e.currentTarget.style.display = "none";
+																				}}
+																				className="size-10 rounded object-cover border border-border/50 bg-card"
+																			/>
+																		) : (
+																			<div className="flex size-10 shrink-0 items-center justify-center rounded border border-border/50 bg-card text-muted-foreground">
+																				{isPdf ? (
+																					<FileTextIcon className="size-4" aria-hidden />
+																				) : (
+																					<FileCode2Icon className="size-4" aria-hidden />
+																				)}
+																			</div>
+																		)}
 																		<a
 																			href={`/api/attachments/${encodeURIComponent(aid)}`}
 																			target="_blank"

@@ -20,5 +20,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
 	const fileAccessError = fileAccessConfigurationError();
-	return Response.json({ settings: settingsStore.readSettings(), ...(fileAccessError ? { fileAccessError } : {}) });
+	return Response.json({
+		settings: settingsStore.readSettings(),
+		serverPlatform: process.platform,
+		...(fileAccessError ? { fileAccessError } : {}),
+	});
 }

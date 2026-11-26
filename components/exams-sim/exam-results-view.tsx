@@ -28,9 +28,11 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
+import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
 import { formatShortDate } from "@/components/ui/study-format";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import {
+	EXAM_ANSWER_INPUT_ACCEPT,
 	effectiveTaskPoints,
 	isGoodNotesPageConfirmedBlankForTask,
 	isGoodNotesPageUnresolvedExclusion,
@@ -675,6 +677,10 @@ export function ExamResultsView({
 		<div className="flex min-h-0 flex-1 flex-col font-sans" data-testid="exam-results-view">
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
+			<MaterialCoverageStrip
+				coverage={simulation.sourceCoverage}
+				title="Exam source materials"
+			/>
 			{banner && (
 				<div
 					role={bannerRetry ? "alert" : "status"}
@@ -1152,7 +1158,7 @@ export function ExamResultsView({
 													<input
 														ref={clarifyFileRef}
 														type="file"
-														accept="image/*,.pdf"
+														accept={EXAM_ANSWER_INPUT_ACCEPT}
 														onChange={(e) => void handleClarifyPhotoPick(task.id, e.target.files?.[0])}
 														className="hidden"
 													/>
@@ -1167,8 +1173,8 @@ export function ExamResultsView({
 															{isUploadingThisTask
 																? "Uploading…"
 																: brokenPage !== undefined
-																	? `Replace Page ${brokenPage} with photo or PDF`
-																	: "Attach a clearer photo or PDF"}
+																	? `Replace Page ${brokenPage} with photo, PDF, or file`
+																	: "Attach photo, PDF, or file"}
 														</span>
 													</button>
 														{brokenPage !== undefined &&

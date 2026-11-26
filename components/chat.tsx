@@ -11,7 +11,8 @@ import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary, registerSurfaceStaging } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
-import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentKind, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
+import { activeProblemOccurrenceOf, attachmentKindForFile, buildAnswer, toClientQuestion, type AttachmentKind, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -682,7 +683,8 @@ export function Chat({
 		const uploaded: AttachmentRef[] = [];
 		let lastError: string | null = null;
 		for (const file of files) {
-			if (allowedKinds && file.type && !allowedKinds.includes(file.type === "application/pdf" ? "pdf" : "image")) {
+			const guessedKind = attachmentKindForFile(file);
+			if (allowedKinds && guessedKind && !allowedKinds.includes(guessedKind)) {
 				lastError = "Only image attachments are supported for question answers.";
 				continue;
 			}
@@ -713,6 +715,13 @@ export function Chat({
 			};
 		});
 	}, []);
+
+	// Claim browser drag-and-drop files onto the chat surface (self-hosted/iPad browser mode).
+	useEffect(() => {
+		return registerBrowserFileDropHandler((files) => {
+			void uploadFilesForTarget("composer", files);
+		});
+	}, [uploadFilesForTarget]);
 
 	useEffect(() => {
 		if (!surfaceTarget) return;

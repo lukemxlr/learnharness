@@ -3,9 +3,43 @@
  */
 
 import type { MasteryStatus } from "./learner.ts";
+import type { LibraryRef } from "./library.ts";
 
 export type GoalKind = "exam" | "learning_goal";
 export type GoalStatus = "active" | "completed" | "archived";
+
+export type MaterialCoverageStatus =
+	| "full"
+	| "partial_budget"
+	| "text_only_no_vision"
+	| "outline_only"
+	| "unreadable";
+
+export type MaterialCoverageUnitKind =
+	| "pages"
+	| "slides"
+	| "sheets"
+	| "chapters"
+	| "lines"
+	| "cells"
+	| "images";
+
+export interface MaterialCoverageEntry {
+	sourceKind: "attachment" | "library_file" | "library_folder";
+	sourceId: string;
+	displayName: string;
+	format: string;
+	status: MaterialCoverageStatus;
+	unitKind: MaterialCoverageUnitKind;
+	unitsTotal: number;
+	unitsIncluded: number;
+	charsTotal: number;
+	charsIncluded: number;
+	visualAssetsTotal: number;
+	visualAssetsInspected: number;
+	visualSkippedReason?: "no_vision_model" | "vision_budget_cap" | "unsupported_vector";
+	warnings: string[];
+}
 
 export type PdfPageClassification =
 	| "text"
@@ -36,6 +70,17 @@ export interface ScopeMaterialCoverage {
 	unreadablePages: number;
 	warnings: string[];
 	pages?: PdfPageCoverageEntry[];
+	/** Transparent multi-format coverage metrics (optional for backwards compatibility with older goal records). */
+	format?: string;
+	status?: MaterialCoverageStatus;
+	unitKind?: MaterialCoverageUnitKind;
+	unitsTotal?: number;
+	unitsIncluded?: number;
+	charsTotal?: number;
+	charsIncluded?: number;
+	visualAssetsTotal?: number;
+	visualAssetsInspected?: number;
+	visualSkippedReason?: "no_vision_model" | "vision_budget_cap" | "unsupported_vector";
 }
 
 export interface ScopeSourceAnchor {
@@ -133,6 +178,10 @@ export interface LearningGoal {
 	examDate?: string;
 	status: GoalStatus;
 	materials: ScopeMaterialCoverage[];
+	/** Stable Study Library file/folder references linked to this goal. */
+	libraryRefs?: LibraryRef[];
+	/** Most recent transparent coverage report across attachments + linked library materials. */
+	latestMaterialCoverage?: MaterialCoverageEntry[];
 	scopeContract: ScopeContract;
 	modules: RoadmapModule[];
 	nodes: RoadmapNode[];

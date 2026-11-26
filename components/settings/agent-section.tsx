@@ -398,6 +398,7 @@ function MenuTrigger({
 export function AgentSection({
 	agent,
 	fileAccessError,
+	serverPlatform,
 	models,
 	graph,
 	compaction,
@@ -411,6 +412,7 @@ export function AgentSection({
 }: {
 	agent: AgentSettings | undefined;
 	fileAccessError?: string | null;
+	serverPlatform?: string | null;
 	/** The `models` section (slot pins — engine-level, PUT /api/settings/models). */
 	models: ModelsSettings | undefined;
 	/** The `graph` section — READ ONLY here: the graphTools row composes its
@@ -1143,7 +1145,7 @@ export function AgentSection({
 			{/* Collapsed Developer & Power-User Controls (File Access, Token Compaction & System Prompts) */}
 			<details className="group mt-5 rounded-xl border border-border/60 bg-background/40 overflow-hidden">
 				<summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground [&::-webkit-details-marker]:hidden">
-					<span>Advanced: Local Folders, Context &amp; System Prompts</span>
+					<span>Advanced: Server Folders, Context &amp; System Prompts</span>
 					<ChevronDownIcon className="size-4 shrink-0 transition-transform group-open:rotate-180" />
 				</summary>
 				<div className="border-t border-border/50 px-4 py-4 space-y-5">
@@ -1151,19 +1153,56 @@ export function AgentSection({
 						const folders = agent?.fileAccess?.folders ?? [];
 						const restricted = Boolean(fileAccessError) || agent?.fileAccess?.restricted === true;
 						const effectiveAgent = fileAccessError ? { ...agent, fileAccess: { restricted: true, folders } } : agent;
+						const isLocalDesktop =
+							typeof window !== "undefined" &&
+							Boolean(window.lh?.getPathForFile) &&
+							!window.lh?.isRemoteMode;
+						const isServerPosix = serverPlatform ? serverPlatform !== "win32" : false;
+						const isServerWindows = serverPlatform === "win32";
+						const serverOsLabel =
+							serverPlatform === "darwin"
+								? "macOS"
+								: serverPlatform === "win32"
+									? "Windows"
+									: serverPlatform
+										? "Linux"
+										: "server";
+						const pathExample = isServerWindows ? "C:\\Users\\you\\notes" : "/path/to/notes or ~/notes";
 						const addFolder = () => {
 							const next = folderInput.trim();
-							if (!isFolderEntry(next)) { setFolderError("Enter an absolute path or ~/folder."); return; }
+							if (!isFolderEntry(next)) {
+								setFolderError(`Enter an absolute path on the ${serverOsLabel} filesystem (e.g. ${pathExample}).`);
+								return;
+							}
+							const looksWindows = /^[A-Za-z]:[\\/]/.test(next) || /^\\\\[^\\]/.test(next);
+							if (isServerPosix && looksWindows) {
+								setFolderError(
+									`This server runs on ${serverOsLabel} — Windows paths like "${next}" cannot be read from a remote ${serverOsLabel} server. Upload files in chat or Study Library instead.`,
+								);
+								return;
+							}
+							if (isServerWindows && next.startsWith("/")) {
+								setFolderError(`This server runs on Windows — enter a Windows path such as C:\\notes instead of "${next}".`);
+								return;
+							}
 							if (!folders.includes(next)) onSectionChange(composeAddFolder(effectiveAgent, next));
 							setFolderInput("");
 							setFolderError(null);
 						};
 						return (
 							<div data-testid="file-access-row" className="flex flex-col gap-2">
-								<SettingsRow label="Local folder access" hint={!restricted
-									? "Broad local source access, except protected locations"
-									: folders.length ? "Only listed folders and subfolders."
-										: "Restricted: no folders allowed. Add a folder to enable access."}>
+								<SettingsRow
+									label={isLocalDesktop ? "Local folder access" : "Server folder access"}
+									hint={
+										!restricted
+											? isLocalDesktop
+												? "Broad local source access, except protected locations"
+												: `Reads folders on the ${serverOsLabel} host (${pathExample}), except protected locations. To use files from this device, upload them directly or via Study Library.`
+											: folders.length
+												? `Only listed ${serverOsLabel} folders and subfolders.`
+												: `Restricted: no ${isLocalDesktop ? "local" : "server"} folders allowed. Add a ${serverOsLabel} path or use Study Library.`
+									}
+								>
 									<div className="flex items-center gap-2 text-xs">
 										<span>Restrict to listed folders</span>
 										<Toggle checked={restricted} label="Restrict to listed folders" onChange={(on) => onSectionChange(composeFileRestriction(effectiveAgent, on))} />
@@ -1171,7 +1210,7 @@ export function AgentSection({
 								</SettingsRow>
 								{fileAccessError && <p role="alert" data-testid="file-access-config-error" className="text-xs text-error">{fileAccessError}</p>}
 								<div className="flex gap-2">
-									<input value={folderInput} aria-label="Allowed folder path" data-testid="file-access-add" placeholder="Absolute path or ~/folder"
+									<input value={folderInput} aria-label="Allowed folder path" data-testid="file-access-add" placeholder={isServerWindows ? "C:\\path\\to\\folder" : "Absolute server path or ~/folder"}
 										onChange={(event) => { setFolderInput(event.target.value); setFolderError(null); }}
 										onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addFolder(); } }}
 										className="min-w-0 flex-1 rounded-sm border border-border bg-background px-2 py-1 font-ui text-xs" />

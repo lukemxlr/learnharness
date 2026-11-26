@@ -25,6 +25,7 @@ import {
 	StagedAttachments,
 	uploadAttachmentFile,
 } from "@/components/attachment-staging";
+import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
 import { SessionStarter } from "@/components/start-session";
 import type { AttachmentRef, TurnUsage } from "@/src/core";
 
@@ -107,6 +108,11 @@ export function Home({
 		setUploadingCount((c) => Math.max(0, c - files.length));
 		if (lastError) setUploadError(lastError);
 	}, []);
+	useEffect(() => {
+		return registerBrowserFileDropHandler((files) => {
+			void handleUploadFiles(files);
+		});
+	}, [handleUploadFiles]);
 	const handleRemoveAttachment = useCallback((id: string, index: number) => {
 		setAttachments((prev) => {
 			const next = prev.filter((item, idx) => !(item.id === id && idx === index));

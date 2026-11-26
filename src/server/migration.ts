@@ -1437,7 +1437,10 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 		const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.filePath);
 		const actualSha = sha256Hex(bytes);
-		const sniffed = detectAttachmentMimeType(bytes);
+		const sniffed = detectAttachmentMimeType(bytes, {
+			filename: resolved.meta.filename,
+			declaredMimeType: resolved.meta.mimeType,
+		});
 		const kind = sniffed ? attachmentKindForMime(sniffed) : null;
 		if (actualSha !== id || !sniffed || sniffed !== resolved.meta.mimeType || !kind || bytes.byteLength > attachmentMaxBytesForKind(kind)) {
 			diagnostics.push({
@@ -1503,7 +1506,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		if (resolved) {
 			matchedFilesReal.add(fs.realpathSync(/* turbopackIgnore: true */ resolved.resolvedPath));
 			const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.resolvedPath);
-			const sniffed = detectAttachmentMimeType(bytes);
+			const sniffed = detectAttachmentMimeType(bytes, { filename: path.basename(resolved.resolvedPath) });
 			if (!sniffed) {
 				if (ref.origin.sourceType !== "source" || /\.(?:png|jpe?g|webp|gif|pdf)$/i.test(resolved.resolvedPath)) {
 					const rejectKey = `${ref.origin.location}::${ref.path}`;
@@ -1990,7 +1993,10 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 			report.integrity.errors.push(`Attachment ${entry.id} byte length mismatch`);
 			continue;
 		}
-		const sniffed = detectAttachmentMimeType(bytes);
+		const sniffed = detectAttachmentMimeType(bytes, {
+			filename: entry.filename,
+			declaredMimeType: entry.mimeType,
+		});
 		if (!sniffed || sniffed !== entry.mimeType) {
 			report.integrity.errors.push(`Attachment ${entry.id} failed MIME sniffing (declared ${entry.mimeType}, detected ${sniffed ?? "none"})`);
 			continue;

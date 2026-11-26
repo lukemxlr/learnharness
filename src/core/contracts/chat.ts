@@ -11,6 +11,7 @@ import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
 import type { SessionLearningContext } from "./learner.ts";
+import type { SessionLibraryAccess } from "./library.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -70,6 +71,8 @@ export interface ChatSettings {
 	/** pi thinking level — must be in the chosen model's supported list
 	 *  (getSupportedThinkingLevels; enforced by the settings route). */
 	thinkingLevel?: ThinkingLevel;
+	/** Per-session Study Library read access restriction (`selected` | `all` | `off`). */
+	libraryAccess?: SessionLibraryAccess;
 }
 
 

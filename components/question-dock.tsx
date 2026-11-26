@@ -1260,7 +1260,7 @@ function QuestionDockForm({
 						<input
 							ref={fileInputRef}
 							type="file"
-							accept={ATTACHMENT_INPUT_ACCEPT}
+							accept="image/*"
 							multiple
 							hidden
 							data-testid="question-attach-input"
