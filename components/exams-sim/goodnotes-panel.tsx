@@ -94,6 +94,8 @@ export function GoodNotesPanel({
 	const fileRef = useRef<HTMLInputElement>(null);
 	const userPickedGridRef = useRef(false);
 	const latestPagesRef = useRef<GoodNotesPageMapping[]>(simulation.goodNotesUpload?.pages ?? []);
+	const latestAttachmentIdRef = useRef<string | undefined>(simulation.goodNotesUpload?.attachmentId);
+	latestAttachmentIdRef.current = simulation.goodNotesUpload?.attachmentId;
 	const mappingQueueRef = useRef<Promise<void>>(Promise.resolve());
 	const [pendingMappingCount, setPendingMappingCount] = useState(0);
 	const [gridStyle, setGridStyle] = useState<ExamPaperGridStyle>(defaultPaperStyle);
@@ -233,7 +235,8 @@ export function GoodNotesPanel({
 		errorMessage: string,
 		retryFn: () => void,
 	) {
-		if (!simulation.goodNotesUpload) return;
+		const targetAttachmentId = simulation.goodNotesUpload?.attachmentId;
+		if (!targetAttachmentId) return;
 		setPendingMappingCount((c) => c + 1);
 		setPageErrors((prev) => {
 			const next = { ...prev };
@@ -241,6 +244,11 @@ export function GoodNotesPanel({
 			return next;
 		});
 		const run = async () => {
+			// Skip stale queued mapping saves if the student already replaced the PDF
+			if (latestAttachmentIdRef.current !== targetAttachmentId) {
+				setPendingMappingCount((c) => Math.max(0, c - 1));
+				return;
+			}
 			const basePages = latestPagesRef.current.length > 0
 				? latestPagesRef.current
 				: (simulation.goodNotesUpload?.pages ?? []);
@@ -249,9 +257,13 @@ export function GoodNotesPanel({
 				const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/draft`, {
 					method: "PUT",
 					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ goodNotesPages: nextPages }),
+					body: JSON.stringify({
+						goodNotesAttachmentId: targetAttachmentId,
+						goodNotesPages: nextPages,
+					}),
 				});
 				const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
+				if (latestAttachmentIdRef.current !== targetAttachmentId) return;
 				if (!res.ok || !data.simulation) {
 					setPageErrors((prev) => ({
 						...prev,
@@ -265,6 +277,7 @@ export function GoodNotesPanel({
 				latestPagesRef.current = data.simulation.goodNotesUpload?.pages ?? nextPages;
 				onUpdated(data.simulation);
 			} catch {
+				if (latestAttachmentIdRef.current !== targetAttachmentId) return;
 				setPageErrors((prev) => ({
 					...prev,
 					[pageNo]: {
@@ -337,11 +350,26 @@ export function GoodNotesPanel({
 		}
 	}
 
+	const digitalAnsweredTaskIds = new Set<string>(
+		simulation.tasks
+			.filter((t) => {
+				const a = simulation.answers[t.id];
+				return Boolean(a?.text.trim()) || (a?.attachmentIds.length ?? 0) > 0;
+			})
+			.map((t) => t.id),
+	);
+	const tasksWithAnyWorkIds = new Set<string>([...tasksWithAnswerEvidenceIds, ...digitalAnsweredTaskIds]);
+
 	const coveredTaskNums = simulation.tasks
 		.filter((t) => tasksWithAnswerEvidenceIds.has(t.id))
 		.map((t) => t.number);
-	const missingTasks = simulation.tasks.filter((t) => !tasksWithAnswerEvidenceIds.has(t.id));
-	const excludedLimitTasks = missingTasks
+	const digitalOnlyTaskNums = simulation.tasks
+		.filter((t) => !tasksWithAnswerEvidenceIds.has(t.id) && digitalAnsweredTaskIds.has(t.id))
+		.map((t) => t.number);
+	// Missing work excludes tasks that already have typed/uploaded on-screen answers
+	const missingTasks = simulation.tasks.filter((t) => !tasksWithAnyWorkIds.has(t.id));
+	// Show EVERY task with ANY excluded over-cap page (even if it also has an earlier included page!)
+	const excludedLimitTasks = simulation.tasks
 		.map((task) => {
 			const overLimitPages = excludedByLimitPages.filter((p) => p.taskIds.includes(task.id));
 			return { task, overLimitPages };
@@ -649,8 +677,11 @@ export function GoodNotesPanel({
 							<div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
 								<div className="min-w-0 flex-1 space-y-0.5 text-xs">
 									<p className="font-semibold text-foreground">
-										{tasksWithAnswerEvidenceIds.size} of {simulation.tasks.length} tasks have linked pages ready to grade
-										{coveredTaskNums.length > 0 ? ` (Tasks ${coveredTaskNums.join(", ")})` : ""}
+										{tasksWithAnyWorkIds.size} of {simulation.tasks.length} tasks have work ready to grade
+										{coveredTaskNums.length > 0 ? ` (PDF: Tasks ${coveredTaskNums.join(", ")})` : ""}
+										{digitalOnlyTaskNums.length > 0
+											? ` · On screen: Task${digitalOnlyTaskNums.length === 1 ? "" : "s"} ${digitalOnlyTaskNums.join(", ")}`
+											: ""}
 									</p>
 									{includedGradingPages.length > 0 && (
 										<p className="text-[11px] text-muted-foreground">
@@ -691,11 +722,25 @@ export function GoodNotesPanel({
 												</p>
 											))}
 											{exceedsPageLimit && (
-												<p>
-													{eligiblePageCount} eligible linked pages detected — excluded by {MAX_GOODNOTES_GRADING_PAGES}-page cap: Page
-													{excludedByLimitPages.length === 1 ? "" : "s"}{" "}
-													{excludedByLimitPages.map((p) => p.page).join(", ")}.
-												</p>
+												<div className="space-y-1.5">
+													<p>
+														{eligiblePageCount} eligible linked pages detected — excluded by {MAX_GOODNOTES_GRADING_PAGES}-page cap: Page
+														{excludedByLimitPages.length === 1 ? "" : "s"}{" "}
+														{excludedByLimitPages.map((p) => p.page).join(", ")}.
+													</p>
+													<div className="flex flex-wrap items-center gap-1.5">
+														{excludedByLimitPages.map((ep) => (
+															<button
+																key={`jump-excl-${ep.page}`}
+																type="button"
+																onClick={() => inspectPage(ep.page)}
+																className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-md border border-[#f59e0b]/45 bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+															>
+																<span>Inspect Page {ep.page} ↓</span>
+															</button>
+														))}
+													</div>
+												</div>
 											)}
 											{blankPages
 												.filter((p) => p.taskIds.length === 0)
@@ -908,59 +953,65 @@ export function GoodNotesPanel({
 										</ul>
 									</div>
 									<div className="flex flex-wrap items-center gap-2">
-										{warningPages[0] && (
+										{warningPages.map((wp) => (
 											<Button
+												key={`confirm-warn-${wp.page}`}
 												type="button"
-												size="xs"
+												size="sm"
 												variant="outline"
 												onClick={() => {
 													setConfirmSubmitWithIssues(false);
-													inspectPage(warningPages[0]!.page);
+													inspectPage(wp.page);
 												}}
+												className="min-h-11 lg:min-h-9"
 											>
-												Check Page {warningPages[0].page}
+												Check Page {wp.page}
 											</Button>
-										)}
-										{excludedByLimitPages[0] && (
+										))}
+										{excludedByLimitPages.map((ep) => (
 											<Button
+												key={`confirm-excl-${ep.page}`}
 												type="button"
-												size="xs"
+												size="sm"
 												variant="outline"
 												onClick={() => {
 													setConfirmSubmitWithIssues(false);
-													inspectPage(excludedByLimitPages[0]!.page);
+													inspectPage(ep.page);
 												}}
+												className="min-h-11 lg:min-h-9"
 											>
-												Jump to Excluded Page {excludedByLimitPages[0].page}
+												Jump to Excluded Page {ep.page}
 											</Button>
-										)}
+										))}
 										{hasUnsavedSketches &&
 											onOpenSketchTask &&
 											unsavedSketchTasks!.map((st) => (
 												<Button
 													key={st.taskId}
 													type="button"
-													size="xs"
+													size="sm"
 													variant="outline"
 													onClick={() => {
 														setConfirmSubmitWithIssues(false);
 														onOpenSketchTask(st.index);
 													}}
+													className="min-h-11 lg:min-h-9"
 												>
 													Open Task {st.number} Sketch
 												</Button>
 											))}
 										<Button
 											type="button"
-											size="xs"
+											size="sm"
 											variant="outline"
 											onClick={() => setConfirmSubmitWithIssues(false)}
+											className="min-h-11 lg:min-h-9"
 										>
 											Cancel
 										</Button>
 										<Button
 											type="button"
-											size="xs"
+											size="sm"
 											disabled={submitting || uploading || savingMapping}
 											onClick={() => {
 												setConfirmSubmitWithIssues(false);
@@ -970,6 +1021,7 @@ export function GoodNotesPanel({
 													onRequestSubmit?.();
 												}
 											}}
+											className="min-h-11 lg:min-h-9"
 										>
 											Yes, Submit &amp; Grade Now
 										</Button>
@@ -1006,17 +1058,34 @@ export function GoodNotesPanel({
 												>
 													Page {page.page}
 												</span>
-												<span
-													className={cn(
-														"inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-														isConfirmedOverride
-															? "border-[#22c55e]/35 bg-[#22c55e]/10 text-[#22c55e]"
-															: meta.badgeClass,
-													)}
-												>
-													{showWarning && <AlertTriangleIcon className="size-3" />}
-													<span>{isConfirmedOverride ? "Included by you" : meta.label}</span>
-												</span>
+												{(() => {
+													const isIncludedNow = selection.includedPageNumbers.has(page.page);
+													const isOverCap = excludedByLimitPages.some((ep) => ep.page === page.page);
+													return (
+														<>
+															<span
+																className={cn(
+																	"inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+																	isConfirmedOverride
+																		? "border-[#22c55e]/35 bg-[#22c55e]/10 text-[#22c55e]"
+																		: meta.badgeClass,
+																)}
+															>
+																{showWarning && <AlertTriangleIcon className="size-3" />}
+																<span>{isConfirmedOverride ? "Handwriting confirmed" : meta.label}</span>
+															</span>
+															{isOverCap ? (
+																<span className="inline-flex items-center rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[10px] font-medium text-[#f59e0b]">
+																	Over 24-page cap
+																</span>
+															) : isConfirmedOverride && !isIncludedNow ? (
+																<span className="inline-flex items-center rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[10px] font-medium text-[#f59e0b]">
+																	Link to task to grade
+																</span>
+															) : null}
+														</>
+													);
+												})()}
 												<span className="text-xs text-muted-foreground">
 													· {describePageLinks(page)}
 												</span>
@@ -1104,11 +1173,11 @@ export function GoodNotesPanel({
 															{(page.classification === "empty" || page.classification === "unreadable") && (
 																<Button
 																	type="button"
-																	size="xs"
+																	size="sm"
 																	variant={isConfirmedOverride ? "outline" : "default"}
 																	disabled={savingMapping}
 																	onClick={() => void togglePageConfirmedContent(page.page, !isConfirmedOverride)}
-																	className="min-h-9"
+																	className="min-h-11 lg:min-h-9"
 																>
 																	{isConfirmedOverride ? "Clear confirmation" : "Confirm handwriting"}
 																</Button>
@@ -1117,7 +1186,7 @@ export function GoodNotesPanel({
 																href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
 																target="_blank"
 																rel="noopener noreferrer"
-																className="inline-flex min-h-9 shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
+																className="inline-flex min-h-11 lg:min-h-9 shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
 															>
 																<span>Open Page {page.page} in new tab</span>
 																<ExternalLinkIcon className="size-3" />
@@ -1140,7 +1209,7 @@ export function GoodNotesPanel({
 																<span>Showing fallback PDF viewer because the single-page image could not load.</span>
 																<Button
 																	type="button"
-																	size="xs"
+																	size="sm"
 																	variant="outline"
 																	onClick={() => {
 																		setPreviewImgFailed((prev) => {
@@ -1153,7 +1222,7 @@ export function GoodNotesPanel({
 																			[previewKey]: (prev[previewKey] ?? 0) + 1,
 																		}));
 																	}}
-																	className="min-h-8"
+																	className="min-h-11 lg:min-h-8"
 																>
 																	Reload preview
 																</Button>

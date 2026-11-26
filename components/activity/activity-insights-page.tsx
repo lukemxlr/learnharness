@@ -104,7 +104,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const [selectedWeekStart, setSelectedWeekStart] = useState<string | null>(null);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [rebuilding, setRebuilding] = useState(false);
-	const [errorSource, setErrorSource] = useState<"load" | "rebuild">("load");
+	const [rebuildError, setRebuildError] = useState<string | null>(null);
 
 	const fetchInsights = useCallback(async (days: number, subject: string) => {
 		abortRef.current?.abort();
@@ -113,7 +113,6 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		const seq = ++fetchSeqRef.current;
 		setLoadingFilter(true);
 		setFilterError(null);
-		setErrorSource("load");
 		try {
 			const params = new URLSearchParams({ days: String(days) });
 			if (subject) params.set("subject", subject);
@@ -157,19 +156,17 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	async function rebuildIndex() {
 		setRebuilding(true);
 		setMenuOpen(false);
-		setFilterError(null);
-		setErrorSource("load");
+		setRebuildError(null);
 		try {
 			const res = await fetch("/api/activity/insights", { method: "POST" });
 			if (!res.ok) {
-				setErrorSource("rebuild");
-				setFilterError("Could not rebuild activity data right now — showing your last loaded view.");
+				setRebuildError("Could not rebuild activity data right now — showing your last loaded view.");
 				return;
 			}
+			setRebuildError(null);
 			await fetchInsights(rangeDays, subjectFilter);
 		} catch {
-			setErrorSource("rebuild");
-			setFilterError("Network error while rebuilding activity data — showing your last loaded view.");
+			setRebuildError("Network error while rebuilding activity data — showing your last loaded view.");
 		} finally {
 			setRebuilding(false);
 		}
@@ -427,6 +424,37 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						</Button>
 					</section>
 
+					{rebuildError && (
+						<div
+							role="alert"
+							data-testid="activity-rebuild-error"
+							className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-card px-4 py-2.5 text-xs text-destructive"
+						>
+							<span>{rebuildError}</span>
+							<div className="flex items-center gap-2">
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									disabled={rebuilding}
+									onClick={() => void rebuildIndex()}
+									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+								>
+									{rebuilding ? "Rebuilding…" : "Retry rebuild"}
+								</Button>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => setRebuildError(null)}
+									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+								>
+									Dismiss
+								</Button>
+							</div>
+						</div>
+					)}
+
 					{filterError && (
 						<div
 							role="alert"
@@ -438,43 +466,25 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									type="button"
 									size="xs"
 									variant="outline"
-									disabled={rebuilding || loadingFilter}
-									onClick={() => {
-										if (errorSource === "rebuild") {
-											void rebuildIndex();
-										} else {
-											void fetchInsights(rangeDays, subjectFilter);
-										}
-									}}
+									disabled={loadingFilter}
+									onClick={() => void fetchInsights(rangeDays, subjectFilter)}
+									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
 								>
-									{errorSource === "rebuild" ? (rebuilding ? "Rebuilding…" : "Retry rebuild") : "Retry"}
+									Retry
 								</Button>
-								{errorSource === "rebuild" ? (
-									<Button
-										type="button"
-										size="xs"
-										variant="ghost"
-										onClick={() => {
-											setFilterError(null);
-											setErrorSource("load");
-										}}
-									>
-										Dismiss
-									</Button>
-								) : (
-									<Button
-										type="button"
-										size="xs"
-										variant="ghost"
-										onClick={() => {
-											setRangeDays(loadedRangeDays);
-											setSubjectFilter(loadedSubject);
-											setFilterError(null);
-										}}
-									>
-										Reset filter
-									</Button>
-								)}
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => {
+										setRangeDays(loadedRangeDays);
+										setSubjectFilter(loadedSubject);
+										setFilterError(null);
+									}}
+									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+								>
+									Reset filter
+								</Button>
 							</div>
 						</div>
 					)}

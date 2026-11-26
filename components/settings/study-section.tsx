@@ -148,7 +148,7 @@ export function StudySection({
 										{preset.values.consolidatedRefreshDays}d
 									</p>
 									<p className="text-muted-foreground">
-										Final {resolved.examSprintDays} days before an exam: review every{" "}
+										Within {resolved.examSprintDays} days of an exam: review if not checked in{" "}
 										{preset.values.examSprintRefreshDays}d
 									</p>
 								</div>
@@ -256,8 +256,8 @@ export function StudySection({
 								/>
 							</SettingsRow>
 							<SettingsRow
-								label="Pre-exam sprint interval (days)"
-								hint="Tighter refresh rhythm right before an upcoming exam date (allowed: 1–30 days)."
+								label="Pre-exam freshness check (days)"
+								hint={`Within ${resolved.examSprintDays} days of an exam, flag topics not checked in this many days (allowed: 1–30 days).`}
 								testid="learner-row-refresh-sprint"
 							>
 								<CommitInput

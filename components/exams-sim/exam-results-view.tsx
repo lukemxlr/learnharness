@@ -33,7 +33,6 @@ import { stashOpeningPrompt } from "@/components/opening-prompt";
 import {
 	effectiveTaskPoints,
 	normalizeBareMathText,
-	selectGoodNotesPagesForGrading,
 	type CriterionGradeResult,
 	type MockExamSimulation,
 } from "@/src/core";
@@ -77,6 +76,8 @@ export function ExamResultsView({
 	const [expandedSubmittedTasks, setExpandedSubmittedTasks] = useState<Record<string, boolean>>({});
 	const [activePreviewByTask, setActivePreviewByTask] = useState<Record<string, string | null>>({});
 	const [previewImgFailed, setPreviewImgFailed] = useState<Record<string, boolean>>({});
+	const [previewRetrySeq, setPreviewRetrySeq] = useState<Record<string, number>>({});
+	const previewTriggerByTaskRef = useRef<Record<string, HTMLElement | null>>({});
 
 	if (!grading) return null;
 
@@ -86,7 +87,7 @@ export function ExamResultsView({
 	const isPartialCommit = committed && hasPendingFlagged;
 	const pendingSyncCount = grading.pendingMemorySyncs?.length ?? (grading.memorySyncPending ? 1 : 0);
 	const hasPendingMemorySync = Boolean(grading.memorySyncPending || pendingSyncCount > 0);
-	const goodNotesSelection = selectGoodNotesPagesForGrading(simulation.goodNotesUpload?.pages ?? []);
+	const gradedPageStates = grading.gradedPageStates;
 
 	const taskSummaries = simulation.tasks
 		.map((task) => {
@@ -114,12 +115,12 @@ export function ExamResultsView({
 
 	type SubmittedWorkRef = {
 		key: string;
-		kind: "goodnotes_page" | "goodnotes_pdf" | "attachment";
+		kind: "goodnotes_page" | "goodnotes_pdf" | "attachment_image" | "attachment_pdf" | "attachment_file";
 		href: string;
 		label: string;
 		page?: number;
 		previewSrc?: string;
-		includedForGrading?: boolean;
+		statusTone?: "included" | "warning" | "neutral";
 		statusNote?: string;
 	};
 
@@ -130,15 +131,27 @@ export function ExamResultsView({
 			const pages = gn.pages.filter((p) => p.taskIds.includes(taskId));
 			if (pages.length > 0) {
 				for (const page of pages) {
-					const included = goodNotesSelection.includedPageNumbers.has(page.page);
-					const excludedByLimit = goodNotesSelection.excludedByLimitPages.some((ep) => ep.page === page.page);
-					const statusNote = included
-						? "Included in grading"
-						: excludedByLimit
-							? "Not included (over 24-page limit)"
-							: page.classification === "unreadable"
-								? "Not included (hard to read)"
-								: "Not included (appeared blank)";
+					// Derive grading inclusion strictly from recorded server grading truth (`gradedPageStates`).
+					// For legacy results saved before `gradedPageStates` existed, report an unconfirmed neutral state!
+					const recorded = gradedPageStates?.[page.page];
+					let statusTone: SubmittedWorkRef["statusTone"] = "neutral";
+					let statusNote = "Grading status unconfirmed (older result)";
+					if (recorded === "included") {
+						statusTone = "included";
+						statusNote = "Included in grading";
+					} else if (recorded === "raster_failed") {
+						statusTone = "warning";
+						statusNote = "Not read by grader (render failed)";
+					} else if (recorded === "missing_file") {
+						statusTone = "warning";
+						statusNote = "Not read by grader (file missing)";
+					} else if (recorded === "excluded_limit") {
+						statusTone = "warning";
+						statusNote = "Not included (over 24-page limit)";
+					} else if (recorded === "excluded_blank") {
+						statusTone = "warning";
+						statusNote = "Not included (blank or hard to read)";
+					}
 					refs.push({
 						key: `gn:${gn.attachmentId}:p${page.page}`,
 						kind: "goodnotes_page",
@@ -146,7 +159,7 @@ export function ExamResultsView({
 						href: `/api/attachments/${encodeURIComponent(gn.attachmentId)}#page=${page.page}`,
 						previewSrc: `/api/exams/simulations/${encodeURIComponent(simulation.id)}/goodnotes-page/${page.page}?att=${encodeURIComponent(gn.attachmentId)}`,
 						label: `Page ${page.page}`,
-						includedForGrading: included,
+						statusTone,
 						statusNote,
 					});
 				}
@@ -161,25 +174,66 @@ export function ExamResultsView({
 		}
 		const attIds = simulation.answers[taskId]?.attachmentIds ?? [];
 		attIds.forEach((attId, idx) => {
+			const meta = simulation.attachmentMeta?.[attId];
+			const filename = meta?.filename;
+			const mimeType = meta?.mimeType ?? "";
+			const isPdf = mimeType === "application/pdf" || Boolean(filename?.toLowerCase().endsWith(".pdf"));
+			const isImage =
+				mimeType.startsWith("image/") || Boolean(filename && /\.(png|jpe?g|webp|gif|heic)$/i.test(filename));
+			const kind: SubmittedWorkRef["kind"] = isPdf
+				? "attachment_pdf"
+				: isImage || !meta
+					? "attachment_image"
+					: "attachment_file";
+			const label = filename
+				? isPdf
+					? `${filename} (PDF)`
+					: filename
+				: attIds.length === 1
+					? "Submitted attachment"
+					: `Submitted attachment ${idx + 1}`;
 			refs.push({
 				key: `att:${attId}`,
-				kind: "attachment",
+				kind,
 				href: `/api/attachments/${encodeURIComponent(attId)}`,
-				previewSrc: `/api/attachments/${encodeURIComponent(attId)}`,
-				label: attIds.length === 1 ? "Submitted photo / sketch" : `Submitted photo / sketch ${idx + 1}`,
-				includedForGrading: true,
-				statusNote: "Included in grading",
+				...(kind === "attachment_image" ? { previewSrc: `/api/attachments/${encodeURIComponent(attId)}` } : {}),
+				label,
+				statusTone: "included",
+				statusNote: isPdf ? "PDF attached" : "Attached for grading",
 			});
 		});
 		return refs;
 	}
 
-	function openSubmittedPreview(taskId: string, refKey: string) {
+	function openSubmittedPreview(
+		taskId: string,
+		refKey: string,
+		opts?: { forceOpen?: boolean; triggerEl?: HTMLElement | null },
+	) {
+		if (opts?.triggerEl) {
+			previewTriggerByTaskRef.current[taskId] = opts.triggerEl;
+		}
+		const willOpen = opts?.forceOpen ? true : activePreviewByTask[taskId] !== refKey;
 		setExpandedSubmittedTasks((prev) => ({ ...prev, [taskId]: true }));
 		setActivePreviewByTask((prev) => ({
 			...prev,
-			[taskId]: prev[taskId] === refKey ? null : refKey,
+			[taskId]: willOpen ? refKey : null,
 		}));
+		if (willOpen) {
+			requestAnimationFrame(() => {
+				const heading = document.getElementById(`submitted-preview-heading-${taskId}`);
+				heading?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+				heading?.focus({ preventScroll: true });
+			});
+		}
+	}
+
+	function closeSubmittedPreview(taskId: string) {
+		setActivePreviewByTask((prev) => ({ ...prev, [taskId]: null }));
+		const trigger = previewTriggerByTaskRef.current[taskId];
+		if (trigger && trigger.isConnected) {
+			requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+		}
 	}
 
 	function jumpToTask(taskId: string) {
@@ -494,7 +548,11 @@ export function ExamResultsView({
 							<p className="text-xs font-medium text-muted-foreground">
 								{hasPendingFlagged ? "Needs Review" : "Graded Exam Result"}
 							</p>
-							{isPartialCommit ? (
+							{hasPendingMemorySync ? (
+								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground">
+									Sync pending
+								</span>
+							) : isPartialCommit ? (
 								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground">
 									Resolved tasks saved · {grading.needsReviewCount} pending
 								</span>
@@ -596,20 +654,36 @@ export function ExamResultsView({
 							</p>
 							{flaggedWorkRefs.length > 0 && (
 								<div className="flex flex-wrap items-center gap-1.5">
-									{flaggedWorkRefs.map((refItem) => (
-										<button
-											key={refItem.key}
-											type="button"
-											onClick={() => {
-												openSubmittedPreview(firstFlagged.task.id, refItem.key);
-												jumpToTask(firstFlagged.task.id);
-											}}
-											className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
-										>
-											<FileTextIcon className="size-3.5" />
-											<span>Preview {refItem.label}</span>
-										</button>
-									))}
+									{flaggedWorkRefs.map((refItem) =>
+										refItem.previewSrc ? (
+											<button
+												key={refItem.key}
+												type="button"
+												onClick={(e) => {
+													openSubmittedPreview(firstFlagged.task.id, refItem.key, {
+														forceOpen: true,
+														triggerEl: e.currentTarget,
+													});
+												}}
+												className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+											>
+												<FileTextIcon className="size-3.5" />
+												<span>Preview {refItem.label}</span>
+											</button>
+										) : (
+											<a
+												key={refItem.key}
+												href={refItem.href}
+												target="_blank"
+												rel="noopener noreferrer"
+												className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+											>
+												<FileTextIcon className="size-3.5" />
+												<span>Open {refItem.label}</span>
+												<ExternalLinkIcon className="size-3" />
+											</a>
+										),
+									)}
 								</div>
 							)}
 						</div>
@@ -696,17 +770,36 @@ export function ExamResultsView({
 												</p>
 												{workRefs.length > 0 && (
 													<div className="flex flex-wrap items-center gap-1.5">
-														{workRefs.map((refItem) => (
-															<button
-																key={refItem.key}
-																type="button"
-																onClick={() => openSubmittedPreview(task.id, refItem.key)}
-																className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
-															>
-																<FileTextIcon className="size-3.5" />
-																<span>Preview {refItem.label}</span>
-															</button>
-														))}
+														{workRefs.map((refItem) =>
+															refItem.previewSrc ? (
+																<button
+																	key={refItem.key}
+																	type="button"
+																	onClick={(e) =>
+																		openSubmittedPreview(task.id, refItem.key, {
+																			forceOpen: true,
+																			triggerEl: e.currentTarget,
+																		})
+																	}
+																	className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																>
+																	<FileTextIcon className="size-3.5" />
+																	<span>Preview {refItem.label}</span>
+																</button>
+															) : (
+																<a
+																	key={refItem.key}
+																	href={refItem.href}
+																	target="_blank"
+																	rel="noopener noreferrer"
+																	className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																>
+																	<FileTextIcon className="size-3.5" />
+																	<span>Open {refItem.label}</span>
+																	<ExternalLinkIcon className="size-3" />
+																</a>
+															),
+														)}
 													</div>
 												)}
 											</div>
@@ -726,17 +819,36 @@ export function ExamResultsView({
 												<p className="font-medium text-foreground">What the grader read from your work</p>
 												{workRefs.length > 0 && (
 													<div className="flex flex-wrap items-center gap-1.5">
-														{workRefs.map((refItem) => (
-															<button
-																key={refItem.key}
-																type="button"
-																onClick={() => openSubmittedPreview(task.id, refItem.key)}
-																className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
-															>
-																<FileTextIcon className="size-3.5" />
-																<span>Preview {refItem.label}</span>
-															</button>
-														))}
+														{workRefs.map((refItem) =>
+															refItem.previewSrc ? (
+																<button
+																	key={refItem.key}
+																	type="button"
+																	onClick={(e) =>
+																		openSubmittedPreview(task.id, refItem.key, {
+																			forceOpen: true,
+																			triggerEl: e.currentTarget,
+																		})
+																	}
+																	className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																>
+																	<FileTextIcon className="size-3.5" />
+																	<span>Preview {refItem.label}</span>
+																</button>
+															) : (
+																<a
+																	key={refItem.key}
+																	href={refItem.href}
+																	target="_blank"
+																	rel="noopener noreferrer"
+																	className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+																>
+																	<FileTextIcon className="size-3.5" />
+																	<span>Open {refItem.label}</span>
+																	<ExternalLinkIcon className="size-3" />
+																</a>
+															),
+														)}
 													</div>
 												)}
 											</div>
@@ -974,9 +1086,11 @@ export function ExamResultsView({
 																					<span
 																						className={cn(
 																							"rounded-full border px-2 py-0.5 text-[11px] font-medium",
-																							refItem.includedForGrading
+																							refItem.statusTone === "included"
 																								? "border-[#22c55e]/35 bg-[#22c55e]/10 text-[#22c55e]"
-																								: "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-[#f59e0b]",
+																								: refItem.statusTone === "warning"
+																									? "border-[#f59e0b]/45 bg-[#f59e0b]/10 text-[#f59e0b]"
+																									: "border-border/70 bg-background text-muted-foreground",
 																						)}
 																					>
 																						{refItem.statusNote}
@@ -988,7 +1102,11 @@ export function ExamResultsView({
 																					<button
 																						type="button"
 																						aria-expanded={previewOpen}
-																						onClick={() => openSubmittedPreview(task.id, refItem.key)}
+																						onClick={(e) =>
+																							openSubmittedPreview(task.id, refItem.key, {
+																								triggerEl: e.currentTarget,
+																							})
+																						}
 																						className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
 																					>
 																						<span>{previewOpen ? "Hide preview" : `Preview ${refItem.label}`}</span>
@@ -1003,7 +1121,9 @@ export function ExamResultsView({
 																					<span>
 																						{refItem.kind === "goodnotes_page" || refItem.kind === "goodnotes_pdf"
 																							? "Open full PDF"
-																							: "Open in new tab"}
+																							: refItem.kind === "attachment_pdf"
+																								? "Open PDF"
+																								: "Open in new tab"}
 																					</span>
 																					<ExternalLinkIcon className="size-3" />
 																				</a>
@@ -1013,76 +1133,91 @@ export function ExamResultsView({
 																})}
 															</div>
 														)}
-														{activeRef && activeRef.previewSrc && (
-															<div className="space-y-2 rounded-lg border border-border/60 bg-card p-3">
-																<div className="flex flex-wrap items-center justify-between gap-2">
-																	<span className="font-medium text-foreground">
-																		Preview: {activeRef.label}
-																	</span>
-																	<div className="flex items-center gap-2">
-																		<a
-																			href={activeRef.href}
-																			target="_blank"
-																			rel="noopener noreferrer"
-																			className="inline-flex min-h-9 items-center gap-1 text-xs font-medium text-foreground underline underline-offset-2"
+														{activeRef && activeRef.previewSrc && (() => {
+															const retryTick = previewRetrySeq[activeRef.key] ?? 0;
+															const imgSrc =
+																retryTick > 0
+																	? `${activeRef.previewSrc}${activeRef.previewSrc.includes("?") ? "&" : "?"}r=${retryTick}`
+																	: activeRef.previewSrc;
+															return (
+																<div className="space-y-2 rounded-lg border border-border/60 bg-card p-3">
+																	<div className="flex flex-wrap items-center justify-between gap-2">
+																		<span
+																			id={`submitted-preview-heading-${task.id}`}
+																			tabIndex={-1}
+																			className="font-medium text-foreground focus:outline-none"
 																		>
-																			<span>
-																				{activeRef.kind === "goodnotes_page" ? "Open full PDF" : "Open original"}
-																			</span>
-																			<ExternalLinkIcon className="size-3" />
-																		</a>
-																		<Button
-																			type="button"
-																			size="xs"
-																			variant="outline"
-																			onClick={() =>
-																				setActivePreviewByTask((prev) => ({ ...prev, [task.id]: null }))
-																			}
-																		>
-																			Close
-																		</Button>
-																	</div>
-																</div>
-																{!previewImgFailed[activeRef.key] ? (
-																	// eslint-disable-next-line @next/next/no-img-element
-																	<img
-																		alt={`Submitted work ${activeRef.label}`}
-																		src={activeRef.previewSrc}
-																		onError={() =>
-																			setPreviewImgFailed((prev) => ({ ...prev, [activeRef.key]: true }))
-																		}
-																		className="max-h-96 w-full rounded-md border border-border bg-white object-contain"
-																	/>
-																) : (
-																	<div className="space-y-2">
-																		<div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
-																			<span>Could not load inline image preview.</span>
+																			Preview: {activeRef.label}
+																		</span>
+																		<div className="flex flex-wrap items-center gap-2">
+																			<a
+																				href={activeRef.href}
+																				target="_blank"
+																				rel="noopener noreferrer"
+																				className="inline-flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-1 px-2 text-xs font-medium text-foreground underline underline-offset-2"
+																			>
+																				<span>
+																					{activeRef.kind === "goodnotes_page" ? "Open full PDF" : "Open original"}
+																				</span>
+																				<ExternalLinkIcon className="size-3" />
+																			</a>
 																			<Button
 																				type="button"
-																				size="xs"
+																				size="sm"
 																				variant="outline"
-																				onClick={() =>
-																					setPreviewImgFailed((prev) => {
-																						const next = { ...prev };
-																						delete next[activeRef.key];
-																						return next;
-																					})
-																				}
+																				onClick={() => closeSubmittedPreview(task.id)}
+																				className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 																			>
-																				Reload preview
+																				Close
 																			</Button>
 																		</div>
-																		{activeRef.kind === "goodnotes_page" && (
-																			<iframe
-																				title={`Submitted PDF ${activeRef.label}`}
-																				src={activeRef.href}
-																				className="h-64 w-full rounded-md border border-border bg-white"
-																			/>
-																		)}
 																	</div>
-																)}
-															</div>
-														)}
+																	{!previewImgFailed[activeRef.key] ? (
+																		// eslint-disable-next-line @next/next/no-img-element
+																		<img
+																			alt={`Submitted work ${activeRef.label}`}
+																			src={imgSrc}
+																			onError={() =>
+																				setPreviewImgFailed((prev) => ({ ...prev, [activeRef.key]: true }))
+																			}
+																			className="max-h-96 w-full rounded-md border border-border bg-white object-contain"
+																		/>
+																	) : (
+																		<div className="space-y-2">
+																			<div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+																				<span>Could not load inline image preview.</span>
+																				<Button
+																					type="button"
+																					size="sm"
+																					variant="outline"
+																					onClick={() => {
+																						setPreviewImgFailed((prev) => {
+																							const next = { ...prev };
+																							delete next[activeRef.key];
+																							return next;
+																						});
+																						setPreviewRetrySeq((prev) => ({
+																							...prev,
+																							[activeRef.key]: (prev[activeRef.key] ?? 0) + 1,
+																						}));
+																					}}
+																					className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
+																				>
+																					Reload preview
+																				</Button>
+																			</div>
+																			{activeRef.kind === "goodnotes_page" && (
+																				<iframe
+																					title={`Submitted PDF ${activeRef.label}`}
+																					src={activeRef.href}
+																					className="h-64 w-full rounded-md border border-border bg-white"
+																				/>
+																			)}
+																		</div>
+																	)}
+																</div>
+															);
+														})()}
 													</div>
 												)}
 											</div>

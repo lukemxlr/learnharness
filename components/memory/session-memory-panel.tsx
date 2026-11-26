@@ -67,6 +67,7 @@ export function SessionMemoryPanel({
 	const editingFocusRef = useRef(false);
 	editingFocusRef.current = editingFocus;
 	const focusDraftDirtyRef = useRef(false);
+	const focusDraftRevisionRef = useRef(0);
 	const [savingFocus, setSavingFocus] = useState(false);
 	const [togglingMemory, setTogglingMemory] = useState(false);
 	const [pendingEntryId, setPendingEntryId] = useState<string | null>(null);
@@ -210,6 +211,7 @@ export function SessionMemoryPanel({
 	const spoilerProtected = activeProblem || panel?.spoilerProtected === true;
 
 	async function saveFocus(nextSubject = subjectDraft, nextTopic = topicDraft) {
+		const sentRevision = focusDraftRevisionRef.current;
 		setSavingFocus(true);
 		setStatusMessage(null);
 		setActionError(null);
@@ -227,19 +229,21 @@ export function SessionMemoryPanel({
 			if (!res.ok) {
 				setActionError({
 					message: "Could not save the session topic. Your text is still here.",
-					retry: () => void saveFocus(nextSubject, nextTopic),
+					retry: () => void saveFocus(),
 				});
 				return;
 			}
 			const data = (await res.json()) as { panel?: SessionMemoryPanelView };
 			if (data.panel) setPanel(data.panel);
-			focusDraftDirtyRef.current = false;
-			setEditingFocus(false);
+			if (focusDraftRevisionRef.current === sentRevision) {
+				focusDraftDirtyRef.current = false;
+				setEditingFocus(false);
+			}
 			setStatusMessage("Session topic updated.");
 		} catch {
 			setActionError({
 				message: "Network error while saving the session topic.",
-				retry: () => void saveFocus(nextSubject, nextTopic),
+				retry: () => void saveFocus(),
 			});
 		} finally {
 			setSavingFocus(false);
@@ -530,11 +534,13 @@ export function SessionMemoryPanel({
 												<button
 													key={item.id}
 													type="button"
+													disabled={savingFocus}
 													onClick={() => {
+														focusDraftRevisionRef.current += 1;
 														setTopicDraft(item.title);
 														void saveFocus(subjectDraft || panel.subject || "", item.title);
 													}}
-													className="min-h-8 rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs text-foreground hover:bg-accent"
+													className="min-h-8 rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-50"
 												>
 													{item.title}
 												</button>
@@ -545,25 +551,29 @@ export function SessionMemoryPanel({
 								<div className="grid grid-cols-1 gap-2">
 									<input
 										type="text"
+										disabled={savingFocus}
 										value={subjectDraft}
 										onChange={(e) => {
 											focusDraftDirtyRef.current = true;
+											focusDraftRevisionRef.current += 1;
 											setSubjectDraft(e.target.value);
 										}}
 										placeholder="Subject (e.g. Mathematics)"
 										aria-label="Session subject"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"
 									/>
 									<input
 										type="text"
+										disabled={savingFocus}
 										value={topicDraft}
 										onChange={(e) => {
 											focusDraftDirtyRef.current = true;
+											focusDraftRevisionRef.current += 1;
 											setTopicDraft(e.target.value);
 										}}
 										placeholder="Topic (e.g. Improper Integrals)"
 										aria-label="Session topic"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60"
+										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"
 									/>
 								</div>
 								<Button

@@ -94,17 +94,22 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 			return Response.json({ error: "Invalid elapsedSeconds value" }, { status: 400 });
 		}
 
+		const goodNotesAttachmentId =
+			typeof body.goodNotesAttachmentId === "string" && body.goodNotesAttachmentId.trim()
+				? body.goodNotesAttachmentId.trim()
+				: undefined;
+
 		const updated = saveExamSimulationDraft(id, {
 			...(answers !== undefined ? { answers } : {}),
 			...(typeof body.elapsedSeconds === "number" ? { elapsedSeconds: body.elapsedSeconds } : {}),
 			...(goodNotesPages !== undefined ? { goodNotesPages } : {}),
+			...(goodNotesAttachmentId !== undefined ? { goodNotesAttachmentId } : {}),
 		});
 		if (!updated) return Response.json({ error: "Practice exam not found" }, { status: 404 });
 		return Response.json({ simulation: updated });
 	} catch (err) {
-		return Response.json(
-			{ error: err instanceof Error ? err.message : "Could not save draft" },
-			{ status: 400 },
-		);
+		const msg = err instanceof Error ? err.message : "Could not save draft";
+		const status = /replaced/i.test(msg) ? 409 : 400;
+		return Response.json({ error: msg }, { status });
 	}
 }

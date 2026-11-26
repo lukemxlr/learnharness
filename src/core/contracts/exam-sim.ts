@@ -139,12 +139,28 @@ export interface ExamTaskGradeResult {
 	overridePoints?: number;
 }
 
+export type GradedGoodNotesPageStatus =
+	| "included"
+	| "raster_failed"
+	| "excluded_limit"
+	| "excluded_blank"
+	| "missing_file";
+
 export interface PendingMemorySyncItem {
 	id: string;
+	/** Monotonic per-exam correction sequence so older failed syncs can never overwrite newer confirmed syncs. */
+	sequence: number;
 	taskId: string;
 	actor: "ai_reevaluator" | "learner_override";
 	learnerNote: string;
 	queuedAt: string;
+	/** Immutable snapshot of the exact score/assessment produced by this correction. */
+	awardedPoints: number;
+	maxPoints: number;
+	summaryFeedback: string;
+	missClass?: MissClass | null;
+	errorSplit: ExamTaskGradeResult["errorSplit"];
+	model?: string;
 }
 
 export interface ExamGradingResult {
@@ -160,8 +176,14 @@ export interface ExamGradingResult {
 	committedEvidenceIds?: string[];
 	/** Set true if a post-commit correction was saved on the exam but syncing to Learning Profile failed and needs retry. */
 	memorySyncPending?: boolean;
-	/** Per-correction pending Learning Profile sync queue so retries apply exact adjustments idempotently. */
+	/** Per-correction pending Learning Profile sync queue so retries apply exact adjustments idempotently in order. */
 	pendingMemorySyncs?: PendingMemorySyncItem[];
+	/** Monotonic sequence counter for post-commit corrections on this exam. */
+	syncSequence?: number;
+	/** Highest confirmed synced sequence per taskId so superseded retries never overwrite newer assessments. */
+	lastSyncedSequenceByTask?: Record<string, number>;
+	/** Per-page truth recorded during grading so Results only marks pages actually rendered for the grader as included. */
+	gradedPageStates?: Record<number, GradedGoodNotesPageStatus>;
 }
 
 export interface MockExamSimulation {
@@ -179,6 +201,8 @@ export interface MockExamSimulation {
 	instructions: string;
 	tasks: ExamTask[];
 	answers: Record<string, ExamTaskDraftAnswer>;
+	/** Server-populated display metadata (filename, mimeType) for per-task digital attachments. */
+	attachmentMeta?: Record<string, { filename: string; mimeType: string }>;
 	goodNotesUpload?: GoodNotesUploadRecord;
 	startedAt?: string;
 	submittedAt?: string;

@@ -88,6 +88,12 @@ export function ScopeArchitectPanel({
 	const [composerText, setComposerText] = useState("");
 	const [pendingNotes, setPendingNotes] = useState<string[]>([]);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
+	const [failedCoachSend, setFailedCoachSend] = useState<{
+		text: string;
+		notes: string[];
+		forceDraft: boolean;
+		reason: string;
+	} | null>(null);
 	const [saveRetryAction, setSaveRetryAction] = useState<(() => void) | null>(null);
 	const [needsAiSetup, setNeedsAiSetup] = useState(false);
 	const [warnings, setWarnings] = useState<string[]>([]);
@@ -305,15 +311,19 @@ export function ScopeArchitectPanel({
 		}
 	}
 
-	async function sendCoachMessage(text: string, forceDraft = false) {
-		const combined = [text.trim(), ...pendingNotes].filter(Boolean).join("\n\n");
+	async function sendCoachMessage(text: string, forceDraft = false, notesOverride?: string[]) {
+		const notesToSend = notesOverride ?? pendingNotes;
+		const combined = [text.trim(), ...notesToSend].filter(Boolean).join("\n\n");
 		if (!combined) return;
 		const sentRevision = draftRevisionRef.current;
 		const submittedText = text;
-		const submittedNotes = [...pendingNotes];
+		const submittedNotes = [...notesToSend];
 		// Consume the submitted draft immediately so typing a follow-up message while AI thinks is never wiped on reply
-		setComposerText((cur) => (cur === submittedText ? "" : cur));
-		setPendingNotes([]);
+		if (!notesOverride) {
+			setComposerText((cur) => (cur === submittedText ? "" : cur));
+			setPendingNotes([]);
+		}
+		setFailedCoachSend(null);
 		setBusy(forceDraft ? "draft" : "chat");
 		setStatusMessage(null);
 		setNeedsAiSetup(false);
@@ -335,12 +345,6 @@ export function ScopeArchitectPanel({
 				warnings?: string[];
 			};
 			if (!res.ok) {
-				if (submittedText.trim()) {
-					setComposerText((cur) => (cur.trim() ? cur : submittedText));
-				}
-				if (submittedNotes.length > 0) {
-					setPendingNotes((cur) => (cur.length > 0 ? cur : submittedNotes));
-				}
 				if (res.status === 503 || data.code === "models_not_configured" || data.code === "provider_key_missing") {
 					setNeedsAiSetup(true);
 					setStatusMessage(
@@ -349,7 +353,8 @@ export function ScopeArchitectPanel({
 							: "To chat with the AI Study Plan Coach, connect an AI provider in Settings — or build your plan right away using the manual topic list below.",
 					);
 				} else {
-					setStatusMessage(data.error ?? "The Study Plan Coach couldn't reply right now. Please try again.");
+					const errReason = data.error ?? "The Study Plan Coach couldn't reply right now.";
+					setFailedCoachSend({ text: submittedText, notes: submittedNotes, forceDraft, reason: errReason });
 				}
 				return;
 			}
@@ -365,13 +370,12 @@ export function ScopeArchitectPanel({
 			if (Array.isArray(data.warnings) && data.warnings.length > 0) setWarnings(data.warnings);
 			requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
 		} catch {
-			if (submittedText.trim()) {
-				setComposerText((cur) => (cur.trim() ? cur : submittedText));
-			}
-			if (submittedNotes.length > 0) {
-				setPendingNotes((cur) => (cur.length > 0 ? cur : submittedNotes));
-			}
-			setStatusMessage("Network error reaching the Study Plan Coach. Your message is still in the box.");
+			setFailedCoachSend({
+				text: submittedText,
+				notes: submittedNotes,
+				forceDraft,
+				reason: "Network error reaching the Study Plan Coach.",
+			});
 		} finally {
 			setBusy(null);
 		}
@@ -917,7 +921,7 @@ export function ScopeArchitectPanel({
 										{msg.proposedPlan && (
 											<button
 												type="button"
-												onClick={() => setMobilePane("draft")}
+												onClick={focusDraftPane}
 												className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-accent/70 px-3 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
 											>
 												<CheckCircle2Icon className="size-3.5 shrink-0 text-[#22c55e]" />
@@ -972,6 +976,68 @@ export function ScopeArchitectPanel({
 							>
 								<span>Review Draft →</span>
 							</Button>
+						</div>
+					)}
+
+					{/* Preserved Failed Message Card (never lost or overwritten even if student already started typing the next message) */}
+					{failedCoachSend && (
+						<div
+							role="alert"
+							data-testid="coach-failed-message"
+							className="border-t border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs space-y-2"
+						>
+							<div className="space-y-0.5">
+								<p className="font-semibold text-destructive">{failedCoachSend.reason}</p>
+								<p className="text-foreground/85 line-clamp-2">
+									Not sent: &ldquo;
+									{[failedCoachSend.text.trim(), ...failedCoachSend.notes].filter(Boolean).join(" · ")}
+									&rdquo;
+								</p>
+							</div>
+							<div className="flex flex-wrap items-center gap-2">
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									disabled={busy !== null}
+									onClick={() =>
+										void sendCoachMessage(
+											failedCoachSend.text,
+											failedCoachSend.forceDraft,
+											failedCoachSend.notes,
+										)
+									}
+									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+								>
+									Retry send
+								</Button>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => {
+										setComposerText((cur) =>
+											cur.trim() ? `${failedCoachSend.text}\n${cur}` : failedCoachSend.text,
+										);
+										if (failedCoachSend.notes.length > 0) {
+											setPendingNotes((cur) => [...failedCoachSend.notes, ...cur]);
+										}
+										setFailedCoachSend(null);
+									}}
+									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+								>
+									Move back to box
+								</Button>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => setFailedCoachSend(null)}
+									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+								>
+									Dismiss
+								</Button>
+							</div>
 						</div>
 					)}
 

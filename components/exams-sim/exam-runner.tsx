@@ -125,6 +125,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const [pencilOnly, setPencilOnly] = useState(false);
 	const [strokeCount, setStrokeCount] = useState(0);
 	const [savingSketch, setSavingSketch] = useState(false);
+	const [uploadingAttachmentCount, setUploadingAttachmentCount] = useState(0);
 	const [dragUploadActive, setDragUploadActive] = useState(false);
 
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -145,12 +146,16 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	latestElapsedRef.current = elapsedSeconds;
 	const latestStatusRef = useRef(sim.status);
 	latestStatusRef.current = sim.status;
-	// Per-task sketch draft store so switching tasks or input tabs NEVER discards an unattached sketch!
+	// Per-task sketch draft store & revision counter so switching tasks or drawing during upload NEVER discards strokes!
 	const sketchDraftsByTaskRef = useRef<Map<string, SketchStroke[]>>(new Map());
+	const sketchRevisionByTaskRef = useRef<Map<string, number>>(new Map());
 	const [unsavedSketchTaskIds, setUnsavedSketchTaskIds] = useState<string[]>([]);
 
 	const isGraded = sim.status === "graded" && Boolean(sim.grading);
 	const activeTask = sim.tasks[activeTaskIndex] ?? sim.tasks[0];
+	const activeTaskIdRef = useRef<string | undefined>(activeTask?.id);
+	activeTaskIdRef.current = activeTask?.id;
+	const hasUploadsInFlight = savingSketch || uploadingAttachmentCount > 0;
 	const durationSeconds = sim.durationMinutes !== null ? sim.durationMinutes * 60 : null;
 	const remainingSeconds = durationSeconds !== null ? Math.max(0, durationSeconds - elapsedSeconds) : null;
 	const timeIsUp = !isGraded && durationSeconds !== null && remainingSeconds === 0;
@@ -289,15 +294,17 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	);
 
 	const flushAutosave = useCallback(
-		async (answersOverride?: Record<string, ExamTaskDraftAnswer>, keepalive = false): Promise<boolean> => {
+		async (keepalive = false): Promise<boolean> => {
 			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") return true;
 			if (autosaveTimerRef.current) {
 				clearTimeout(autosaveTimerRef.current);
 				autosaveTimerRef.current = null;
 			}
 			const runSave = async (): Promise<boolean> => {
+				// Capture revision, answers, and elapsed time ATOMICALLY together when this save actually starts,
+				// so a queued background/keepalive save can NEVER pair a newer revision number with an older snapshot.
 				const targetRevision = draftRevisionRef.current;
-				const answersToSave = answersOverride ?? latestAnswersRef.current;
+				const answersToSave = latestAnswersRef.current;
 				const elapsedToSave = latestElapsedRef.current;
 				if (!keepalive) setSaveState("saving");
 				try {
@@ -313,10 +320,10 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 					if (res.ok) {
 						savedRevisionRef.current = Math.max(savedRevisionRef.current, targetRevision);
 						lastPersistedElapsedRef.current = elapsedToSave;
-						const upToDate = draftRevisionRef.current <= savedRevisionRef.current;
-						if (upToDate) {
+						const exactCurrentSaved = draftRevisionRef.current === targetRevision;
+						if (exactCurrentSaved) {
 							dirtyRef.current = false;
-							persistLocalDraft(draftRevisionRef.current);
+							persistLocalDraft(targetRevision);
 							if (!keepalive) {
 								setSaveState("saved");
 								setSaveError(null);
@@ -357,7 +364,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			if (!ok) return false;
 			// If newer edits arrived while this write was in flight, flush the latest revision too
 			if (!keepalive && draftRevisionRef.current > savedRevisionRef.current) {
-				return flushAutosave(undefined, false);
+				return flushAutosave(false);
 			}
 			return draftRevisionRef.current <= savedRevisionRef.current;
 		},
@@ -394,7 +401,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				clearTimeout(autosaveTimerRef.current);
 				autosaveTimerRef.current = null;
 			}
-			void flushAutosave(latestAnswersRef.current, true);
+			void flushAutosave(true);
 		};
 		const onVisibility = () => {
 			if (document.visibilityState === "hidden") flushIfNeeded();
@@ -472,6 +479,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 	async function attachFilesToTask(taskId: string, files: FileList | null) {
 		if (!files || files.length === 0) return;
+		setUploadingAttachmentCount((c) => c + 1);
 		setError(null);
 		try {
 			const ids: string[] = [];
@@ -486,6 +494,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not upload attachment.");
 		} finally {
+			setUploadingAttachmentCount((c) => Math.max(0, c - 1));
 			if (fileInputRef.current) fileInputRef.current.value = "";
 		}
 	}
@@ -528,6 +537,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const syncTaskSketchDraft = useCallback(
 		(taskId: string, strokes: SketchStroke[]) => {
 			const copied = strokes.map((s) => ({ tool: s.tool, points: s.points.map((p) => ({ ...p })) }));
+			sketchRevisionByTaskRef.current.set(taskId, (sketchRevisionByTaskRef.current.get(taskId) ?? 0) + 1);
 			if (copied.length > 0) {
 				sketchDraftsByTaskRef.current.set(taskId, copied);
 			} else {
@@ -602,7 +612,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				dirtyRef.current = true;
 				draftRevisionRef.current += 1;
 				setSaveState("unsaved");
-				void flushAutosave(mergedAnswers, false);
+				void flushAutosave(false);
 			}
 			if (restoredAnyAnswer || restoredAnySketch) {
 				setRestoredDraftNotice(
@@ -656,6 +666,10 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 	async function saveSketchToTask() {
 		if (!activeTask || !canvasRef.current) return;
+		const targetTaskId = activeTask.id;
+		const targetTaskNumber = activeTask.number;
+		const uploadedStrokeCount = strokesRef.current.length;
+		const uploadedRevision = sketchRevisionByTaskRef.current.get(targetTaskId) ?? 0;
 		setSavingSketch(true);
 		setError(null);
 		try {
@@ -664,13 +678,28 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				setError("Could not capture sketch image.");
 				return;
 			}
-			const file = new File([blob], `task-${activeTask.number}-sketch.png`, { type: "image/png" });
+			const file = new File([blob], `task-${targetTaskNumber}-sketch.png`, { type: "image/png" });
 			const uploaded = await uploadAttachmentFile(file);
-			mutateTaskAnswer(activeTask.id, (prev) => ({
+			mutateTaskAnswer(targetTaskId, (prev) => ({
 				...prev,
 				attachmentIds: [...prev.attachmentIds, uploaded.id],
 			}));
-			clearCanvas();
+			// Remove ONLY the uploaded strokes for targetTaskId: preserve any newer strokes drawn during upload
+			// and NEVER clear a different task's active canvas if the student switched tasks mid-upload!
+			const currentRevision = sketchRevisionByTaskRef.current.get(targetTaskId) ?? 0;
+			const currentTaskStrokes = sketchDraftsByTaskRef.current.get(targetTaskId) ?? [];
+			const remainingStrokes =
+				currentRevision === uploadedRevision ? [] : currentTaskStrokes.slice(uploadedStrokeCount);
+			syncTaskSketchDraft(targetTaskId, remainingStrokes);
+			if (activeTaskIdRef.current === targetTaskId) {
+				strokesRef.current = remainingStrokes.map((s) => ({
+					tool: s.tool,
+					points: s.points.map((p) => ({ ...p })),
+				}));
+				activeStrokeRef.current = null;
+				setStrokeCount(strokesRef.current.length);
+				redrawCanvas();
+			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not attach sketch.");
 		} finally {
@@ -922,13 +951,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 							<Button
 								type="button"
 								size="sm"
-								disabled={submitting}
+								disabled={submitting || hasUploadsInFlight}
 								onClick={() => setConfirmSubmit(true)}
 								className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3"
 							>
 								<SendIcon className="size-3.5" />
-								<span className="max-sm:hidden">{submitButtonLabel}</span>
-								<span className="sm:hidden">{submitting ? "Grading…" : "Submit"}</span>
+								<span className="max-sm:hidden">{hasUploadsInFlight ? "Uploading…" : submitButtonLabel}</span>
+								<span className="sm:hidden">{hasUploadsInFlight ? "Uploading…" : submitting ? "Grading…" : "Submit"}</span>
 							</Button>
 						)}
 					</div>
@@ -1105,8 +1134,14 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									</p>
 								</div>
 								<div className="flex items-center gap-2">
-									<Button type="button" size="sm" onClick={() => void handleSubmitAndGrade()} className="min-h-10 lg:min-h-9">
-										Yes, Submit &amp; Grade
+									<Button
+										type="button"
+										size="sm"
+										disabled={submitting || hasUploadsInFlight}
+										onClick={() => void handleSubmitAndGrade()}
+										className="min-h-10 lg:min-h-9"
+									>
+										{hasUploadsInFlight ? "Waiting for upload…" : "Yes, Submit & Grade"}
 									</Button>
 									<Button
 										type="button"
@@ -1255,7 +1290,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 										setActiveTaskIndex(taskIdx);
 										setInputTab("draw");
 									}}
-									submitting={submitting}
+									submitting={submitting || hasUploadsInFlight}
 								/>
 							) : (
 								<div className="grid grid-cols-1 gap-5 lg:grid-cols-[16rem_1fr]">
@@ -1487,9 +1522,14 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 													</div>
 
 													{inputTab === "type" && !showInlineMathPreview && (
-														<div className="inline-flex rounded-md border border-border bg-background p-0.5">
+														<div
+															role="group"
+															aria-label="Answer editor view"
+															className="inline-flex rounded-md border border-border bg-background p-0.5"
+														>
 															<button
 																type="button"
+																aria-pressed={!answerPreview}
 																onClick={() => setAnswerPreview(false)}
 																className={cn(
 																	"min-h-8 lg:min-h-7 rounded px-2.5 py-0.5 text-xs font-medium transition-colors",
@@ -1502,6 +1542,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															</button>
 															<button
 																type="button"
+																aria-pressed={answerPreview}
 																data-testid="exam-answer-preview-tab"
 																onClick={() => setAnswerPreview(true)}
 																className={cn(
@@ -1723,9 +1764,10 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															<p className="text-xs text-muted-foreground">
 																Sketch equations or diagrams with Apple Pencil, finger, or mouse:
 															</p>
-															<div className="flex flex-wrap items-center gap-1.5">
+															<div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Sketch tools">
 																<button
 																	type="button"
+																	aria-pressed={sketchTool === "pen"}
 																	onClick={() => setSketchTool("pen")}
 																	className={cn(
 																		"inline-flex min-h-9 lg:min-h-7 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",
@@ -1739,6 +1781,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																</button>
 																<button
 																	type="button"
+																	aria-pressed={sketchTool === "eraser"}
 																	onClick={() => setSketchTool("eraser")}
 																	className={cn(
 																		"inline-flex min-h-9 lg:min-h-7 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium",

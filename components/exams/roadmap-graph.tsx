@@ -191,12 +191,19 @@ export function RoadmapGraph({
 }) {
 	const [direction, setDirection] = useState<"TB" | "LR">("TB");
 	const rfInstanceRef = useRef<ReactFlowInstance<Node<TopicNodeData>, Edge> | null>(null);
+	const canvasWrapRef = useRef<HTMLDivElement>(null);
+
+	// Compute deterministic node positions independent of `selectedNodeId` so selecting/closing the inspector
+	// NEVER re-triggers camera recentering on Desktop or iPad.
+	const layoutPositions = useMemo(
+		() => computeLayeredPositions(nodes, modules, direction),
+		[nodes, modules, direction],
+	);
 
 	const { flowNodes, flowEdges } = useMemo(() => {
-		const positions = computeLayeredPositions(nodes, modules, direction);
 		const fNodes: Node<TopicNodeData>[] = nodes.map((n) => {
 			const meta = metaByNodeId.get(n.id);
-			const pos = positions.get(n.id) ?? { x: 0, y: 0 };
+			const pos = layoutPositions.get(n.id) ?? { x: 0, y: 0 };
 			return {
 				id: n.id,
 				type: "topicCard",
@@ -246,29 +253,39 @@ export function RoadmapGraph({
 			}
 		}
 		return { flowNodes: fNodes, flowEdges: fEdges };
-	}, [nodes, modules, metaByNodeId, selectedNodeId, recommendedNodeId, direction]);
+	}, [nodes, layoutPositions, metaByNodeId, selectedNodeId, recommendedNodeId, direction]);
 
 	const focusReadableView = useCallback(
 		(instance: ReactFlowInstance<Node<TopicNodeData>, Edge> | null, duration = 220) => {
-			if (!instance) return;
-			const targetNode =
-				(recommendedNodeId ? flowNodes.find((n) => n.id === recommendedNodeId) : undefined) ?? flowNodes[0];
-			if (targetNode) {
-				void instance.setCenter(targetNode.position.x + 125, targetNode.position.y + 52, {
-					zoom: 0.9,
-					duration,
-				});
-			} else {
-				void instance.fitView({ padding: 0.14, minZoom: 0.85, maxZoom: 1.15, duration });
+			if (!instance || nodes.length === 0) return;
+			const targetId = recommendedNodeId && layoutPositions.has(recommendedNodeId) ? recommendedNodeId : nodes[0]!.id;
+			const targetPos = layoutPositions.get(targetId);
+			if (!targetPos) {
+				void instance.fitView({ padding: 0.14, minZoom: 0.78, maxZoom: 1.05, duration });
+				return;
 			}
+			const CARD_W = 296;
+			const CARD_H = 104;
+			// Center horizontally across the graph's row midpoint so right-column cards & badges are never clipped on iPad Landscape
+			const allPositions = Array.from(layoutPositions.values());
+			const minX = Math.min(...allPositions.map((p) => p.x));
+			const maxX = Math.max(...allPositions.map((p) => p.x + CARD_W));
+			const spanWidth = Math.max(CARD_W, maxX - minX);
+			const containerWidth = canvasWrapRef.current?.clientWidth || 900;
+			const fitWidthZoom = (containerWidth - 56) / spanWidth;
+			const zoom = Math.max(0.76, Math.min(0.92, fitWidthZoom));
+			const centerX = spanWidth * zoom <= containerWidth - 32 ? (minX + maxX) / 2 : targetPos.x + CARD_W / 2;
+			const centerY = targetPos.y + CARD_H / 2;
+			void instance.setCenter(centerX, centerY, { zoom, duration });
 		},
-		[flowNodes, recommendedNodeId],
+		[layoutPositions, nodes, recommendedNodeId],
 	);
 
 	const fitAllView = useCallback((duration = 220) => {
 		void rfInstanceRef.current?.fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15, duration });
 	}, []);
 
+	// Recenter ONLY on layout/dimension changes — NEVER on `selectedNodeId` or inspector open/close!
 	useEffect(() => {
 		const id = requestAnimationFrame(() => {
 			focusReadableView(rfInstanceRef.current, 220);
@@ -346,6 +363,7 @@ export function RoadmapGraph({
 			</div>
 
 			<div
+				ref={canvasWrapRef}
 				className="relative min-h-0 flex-1"
 				onKeyDown={(e) => {
 					if (e.key !== "Enter" && e.key !== " ") return;

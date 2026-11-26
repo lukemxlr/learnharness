@@ -7,6 +7,7 @@ import type {
 	ExamGradingResult,
 	ExamTask,
 	ExamTaskGradeResult,
+	GradedGoodNotesPageStatus,
 	MockExamSimulation,
 	PendingMemorySyncItem,
 } from "../contracts/exam-sim.ts";
@@ -36,6 +37,9 @@ export function recalculateExamGrading(
 		committedEvidenceIds?: string[];
 		memorySyncPending?: boolean;
 		pendingMemorySyncs?: PendingMemorySyncItem[];
+		syncSequence?: number;
+		lastSyncedSequenceByTask?: Record<string, number>;
+		gradedPageStates?: Record<number, GradedGoodNotesPageStatus>;
 	},
 ): ExamGradingResult {
 	const byTask = new Map(taskResults.map((r) => [r.taskId, r]));
@@ -102,6 +106,13 @@ export function recalculateExamGrading(
 		...(meta.committedEvidenceIds ? { committedEvidenceIds: meta.committedEvidenceIds } : {}),
 		...(meta.memorySyncPending || hasPendingQueue ? { memorySyncPending: true } : {}),
 		...(hasPendingQueue ? { pendingMemorySyncs: meta.pendingMemorySyncs } : {}),
+		...(typeof meta.syncSequence === "number" ? { syncSequence: meta.syncSequence } : {}),
+		...(meta.lastSyncedSequenceByTask && Object.keys(meta.lastSyncedSequenceByTask).length > 0
+			? { lastSyncedSequenceByTask: meta.lastSyncedSequenceByTask }
+			: {}),
+		...(meta.gradedPageStates && Object.keys(meta.gradedPageStates).length > 0
+			? { gradedPageStates: meta.gradedPageStates }
+			: {}),
 	};
 }
 

@@ -132,7 +132,8 @@ export function ActivityHeatmapGrid({
 	const isLongRange = columns.length > 20;
 	const [densityMode, setDensityMode] = useState<"daily" | "weekly">("daily");
 	const userChoseDensityRef = useRef(false);
-	const [expandedWeekIdx, setExpandedWeekIdx] = useState<number | null>(null);
+	const weekPickerRef = useRef<HTMLDivElement>(null);
+	const weekPickerHeadingRef = useRef<HTMLParagraphElement>(null);
 
 	useEffect(() => {
 		if (!isLongRange || !onSelectDate || userChoseDensityRef.current) return;
@@ -161,13 +162,12 @@ export function ActivityHeatmapGrid({
 		});
 	}, [columns, selectedDate]);
 
+	// Always derive the active week from `selectedDate` so Prev/Next day, the date picker,
+	// and range switches stay 100% in sync with the 7-day picker!
 	const activeWeek = useMemo(() => {
 		if (!showWeeklyView) return null;
-		if (expandedWeekIdx !== null && weekSummaries[expandedWeekIdx]) {
-			return weekSummaries[expandedWeekIdx]!;
-		}
 		return weekSummaries.find((w) => w.containsSelected) ?? weekSummaries.at(-1) ?? null;
-	}, [showWeeklyView, expandedWeekIdx, weekSummaries]);
+	}, [showWeeklyView, weekSummaries]);
 
 	return (
 		<div className={cn("space-y-3 font-sans", className)} data-testid="activity-heatmap-grid">
@@ -217,49 +217,17 @@ export function ActivityHeatmapGrid({
 
 			{showWeeklyView ? (
 				<div className="space-y-3">
-					<div
-						role="group"
-						aria-label={`${rangeLabel ?? inferredRangeLabel} weekly study summary`}
-						className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
-					>
-						{weekSummaries.map((wk) => {
-							const lvl = intensityLevel(Math.round(wk.totalMinutes / 3));
-							const isCurrentWeek = activeWeek?.idx === wk.idx;
-							return (
-								<button
-									key={wk.idx}
-									type="button"
-									disabled={!wk.activeDay}
-									onClick={() => {
-										setExpandedWeekIdx(wk.idx);
-										if (wk.activeDay) onSelectDate?.(wk.activeDay);
-									}}
-									aria-pressed={isCurrentWeek}
-									className={cn(
-										"flex min-h-11 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
-										isCurrentWeek
-											? "border-foreground bg-accent text-foreground"
-											: "border-border/70 bg-card text-foreground hover:border-foreground/50",
-									)}
-								>
-									<span className="flex items-center gap-1.5 font-medium">
-										<span
-											aria-hidden="true"
-											className="size-2.5 rounded-[3px] shrink-0"
-											style={{ backgroundColor: cellBackground(lvl) }}
-										/>
-										<span>{wk.startLabel}</span>
-									</span>
-									<span className="font-mono text-[11px] text-muted-foreground">
-										{wk.totalMinutes > 0 ? `${wk.totalMinutes}m` : "0m"}
-									</span>
-								</button>
-							);
-						})}
-					</div>
+					{/* Place the 7-day touch picker directly ABOVE the week tiles and focus/scroll into view on week tap so 1-year view on 540px Split View never hides it off-screen */}
 					{activeWeek && activeWeek.days.length > 0 && (
-						<div className="rounded-xl border border-border/60 bg-background/60 p-3 space-y-2">
-							<p className="text-xs font-medium text-foreground">
+						<div
+							ref={weekPickerRef}
+							className="rounded-xl border border-border/70 bg-background/80 p-3 space-y-2"
+						>
+							<p
+								ref={weekPickerHeadingRef}
+								tabIndex={-1}
+								className="text-xs font-medium text-foreground focus:outline-none"
+							>
 								Days in week of {activeWeek.startLabel}
 							</p>
 							<div
@@ -304,6 +272,49 @@ export function ActivityHeatmapGrid({
 							</div>
 						</div>
 					)}
+					<div
+						role="group"
+						aria-label={`${rangeLabel ?? inferredRangeLabel} weekly study summary`}
+						className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2"
+					>
+						{weekSummaries.map((wk) => {
+							const lvl = intensityLevel(Math.round(wk.totalMinutes / 3));
+							const isCurrentWeek = activeWeek?.idx === wk.idx;
+							return (
+								<button
+									key={wk.idx}
+									type="button"
+									disabled={!wk.activeDay}
+									onClick={() => {
+										if (wk.activeDay) onSelectDate?.(wk.activeDay);
+										requestAnimationFrame(() => {
+											weekPickerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+											weekPickerHeadingRef.current?.focus({ preventScroll: true });
+										});
+									}}
+									aria-pressed={isCurrentWeek}
+									className={cn(
+										"flex min-h-11 flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+										isCurrentWeek
+											? "border-foreground bg-accent text-foreground"
+											: "border-border/70 bg-card text-foreground hover:border-foreground/50",
+									)}
+								>
+									<span className="flex items-center gap-1.5 font-medium">
+										<span
+											aria-hidden="true"
+											className="size-2.5 rounded-[3px] shrink-0"
+											style={{ backgroundColor: cellBackground(lvl) }}
+										/>
+										<span>{wk.startLabel}</span>
+									</span>
+									<span className="font-mono text-[11px] text-muted-foreground">
+										{wk.totalMinutes > 0 ? `${wk.totalMinutes}m` : "0m"}
+									</span>
+								</button>
+							);
+						})}
+					</div>
 				</div>
 			) : (
 			<div className="overflow-x-auto pb-1">
