@@ -20,7 +20,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 
 			// Switch to Knowledge Graph
-			await page.getByTestId("dashboard-open-graph").click();
+			await page.getByTestId("nav-knowledge-graph").click();
 			await expect(page).toHaveURL(/\/graph$/);
 
 			// Toggle Start Page to "graph" via Settings API, verify "/" shows Graph AND "/dashboard" stays reachable
@@ -111,27 +111,28 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			// Verify KaTeX rendered in Task Prompt
 			await expect(page.getByTestId("exam-task-prompt").locator(".katex").first()).toBeVisible();
 
-			// Wait for React client hydration before filling controlled textarea
-			await page.getByTestId("exam-answer-preview-tab").click();
-			await expect(page.getByTestId("exam-answer-preview")).toBeVisible();
-			await page.getByRole("button", { name: "Write", exact: true }).click();
-			await expect(page.getByTestId("exam-answer-textarea")).toBeVisible();
-
-			// Type LaTeX answer -> verify live Preview renders KaTeX -> wait for autosave -> full WebKit reload!
+			const typeTab = page.getByRole("tab", { name: "Type", exact: true });
+			await typeTab.click();
 			const answerBox = page.getByTestId("exam-answer-textarea");
 			const sampleAnswer = "Let $u = x$, $dv = e^x\\,dx$, so $\\int_0^1 x e^x\\,dx = 1$.";
-			await answerBox.fill(sampleAnswer);
-			await expect(page.getByTestId("exam-save-state")).toHaveText("Saved", { timeout: 10_000 }).catch(async () => {
-				// On narrow viewports exam-save-state may be hidden; wait briefly for 700ms debounce + PUT
-				await page.waitForTimeout(1500);
-			});
+			const [save] = await Promise.all([
+				page.waitForResponse((response) => response.url().endsWith(`/api/exams/simulations/${simulation.id}/draft`) &&
+					response.request().method() === "PUT"),
+				answerBox.fill(sampleAnswer),
+			]);
+			expect(save.status()).toBe(200);
 
-			await page.getByTestId("exam-answer-preview-tab").click();
-			await expect(page.getByTestId("exam-answer-preview").locator(".katex").first()).toBeVisible();
+			const previewTab = page.getByTestId("exam-answer-preview-tab");
+			const previewToggle = page.getByRole("button", { name: "Preview formatted math" });
+			if (await previewTab.isVisible()) await previewTab.click();
+			else if (await previewToggle.isVisible()) await previewToggle.click();
+			const renderedPreview = page.getByTestId("exam-answer-preview").or(page.getByTestId("exam-answer-inline-math-preview"));
+			await expect(renderedPreview.locator(".katex").first()).toBeVisible();
 
-			// Full reload proves server autosave persisted cleanly
+			// Reload the draft and check that the server restored the answer.
 			await page.reload({ waitUntil: "load" });
-			await expect(page.getByTestId("exam-answer-textarea")).toHaveValue(sampleAnswer);
+			await typeTab.click();
+			await expect(answerBox).toHaveValue(sampleAnswer);
 
 			// Verify Printable A4 HTML export contains KaTeX and no rubric leak
 			const paperRes = await fetch(

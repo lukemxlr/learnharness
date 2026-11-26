@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute, type ImageFileResult } from "../tool-execute.ts";
-import { getLibraryAssetReader, getLibraryDocumentTextReader } from "./file-access.ts";
+import { getLibraryAssetReader, getLibraryDocumentTextReader, readSessionAttachment } from "./file-access.ts";
 import { resolveSourcePath } from "./fs-shared.ts";
 import { detectSupportedImageMimeTypeFromFile, processImage } from "../image-processing/index.ts";
 
@@ -99,6 +99,14 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50.0KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. File access settings and protected-location denials apply; use ls without a path to discover allowed folders when restricted.`,
 		parameters: readInput,
 		execute: serverExecute("read", readInput, async ({ path: rawPath, offset, limit }, { signal }): Promise<string | ImageFileResult> => {
+			if (rawPath.startsWith("attachment://")) {
+				const text = await readSessionAttachment(rawPath.slice("attachment://".length));
+				signal?.throwIfAborted();
+				// Keep offsets usable even for minified source or other files with a single very long line.
+				const lines = text.split("\n").flatMap((line) =>
+					line.length > 10_000 ? line.match(/[^]{1,10000}/gu)! : [line]);
+				return readTextSlice(lines.join("\n"), offset, limit);
+			}
 			if (rawPath.startsWith("library-asset://")) {
 				const reader = getLibraryAssetReader();
 				const target = /^library-asset:\/\/(lib_f_[a-zA-Z0-9_-]{8,64})\/([a-zA-Z0-9_-]{1,100})$/.exec(rawPath);

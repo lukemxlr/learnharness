@@ -423,7 +423,10 @@ export class ServerController {
 		});
 		this._exitPromise = exitPromise;
 
-		const timeoutMs = options.bootTimeoutMs ?? 30_000;
+		const configuredBootTimeout = Number(process.env.LH_TEST_BOOT_TIMEOUT_MS);
+		const timeoutMs = options.bootTimeoutMs ?? (
+			Number.isFinite(configuredBootTimeout) && configuredBootTimeout > 0 ? configuredBootTimeout : 30_000
+		);
 		const deadline = Date.now() + timeoutMs;
 		const healthUrl = `${this.baseUrl}/api/health`;
 		let lastErr = null;

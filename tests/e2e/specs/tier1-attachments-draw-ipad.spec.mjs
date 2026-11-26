@@ -30,22 +30,28 @@ async function dispatchClipboardPaste(locator, { pngBuffer, text } = {}) {
 	await locator.evaluate(
 		(el, { base64, plainText }) => {
 			el.focus();
-			const dt = new DataTransfer();
+			let file;
 			if (base64) {
 				const bin = atob(base64);
 				const bytes = new Uint8Array(bin.length);
 				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-				const file = new File([bytes], "clipboard-screenshot.png", { type: "image/png" });
-				dt.items.add(file);
+				file = new File([bytes], "clipboard-screenshot.png", { type: "image/png" });
 			}
-			if (plainText !== undefined) {
-				dt.setData("text/plain", plainText);
+			const dt = new DataTransfer();
+			let evt;
+			if (dt.items?.add) {
+				if (file) dt.items.add(file);
+				if (plainText !== undefined) dt.setData("text/plain", plainText);
+				evt = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+			} else {
+				// Some WebKit test hosts cannot construct a writable DataTransferItemList.
+				evt = new Event("paste", { bubbles: true, cancelable: true });
+				Object.defineProperty(evt, "clipboardData", { value: {
+					files: file ? [file] : [],
+					types: [...(file ? ["Files"] : []), ...(plainText !== undefined ? ["text/plain"] : [])],
+					getData: (type) => type === "text/plain" ? plainText ?? "" : "",
+				} });
 			}
-			const evt = new ClipboardEvent("paste", {
-				clipboardData: dt,
-				bubbles: true,
-				cancelable: true,
-			});
 			el.dispatchEvent(evt);
 		},
 		{ base64: b64, plainText: text },

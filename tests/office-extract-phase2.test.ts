@@ -111,7 +111,7 @@ function buildSamplePptx(): Uint8Array {
 	return zipSync(files);
 }
 
-function buildSampleXlsx(): Uint8Array {
+function buildSampleXlsx(extraRows = 0): Uint8Array {
 	return zipSync({
 		"[Content_Types].xml": strToU8("<Types/>"),
 		"xl/workbook.xml": strToU8(
@@ -125,6 +125,7 @@ function buildSampleXlsx(): Uint8Array {
 			`<worksheet><sheetData>
 				<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
 				<row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>9.81</v></c></row>
+				${Array.from({ length: extraRows }, (_, i) => `<row r="${i + 3}"><c r="A${i + 3}"><v>${i + 3}</v></c></row>`).join("")}
 			</sheetData></worksheet>`,
 		),
 	});
@@ -234,4 +235,15 @@ describe("Phase 2: Office & E-Book extraction, embedded visual assets, and trans
 		assert.equal(drmDoc.unitsTotal, 0);
 		assert(drmDoc.warnings.some((w) => /DRM/i.test(w)));
 	});
+});
+
+it("material coverage reports an extraction-capped spreadsheet as partial", async () => {
+	const bytes = buildSampleXlsx(199);
+	const bundle = await assembleMaterialBundle(
+		[{ sourceKind: "attachment", sourceId: "sheet", displayName: "sheet.xlsx", bytes,
+			mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }],
+		{ maxTextChars: 100_000, maxImages: 0, supportsVision: false },
+	);
+	assert.equal(bundle.coverage[0]?.status, "partial_budget");
+	assert.match(bundle.coverage[0]?.warnings.join(" ") ?? "", /201 rows/);
 });

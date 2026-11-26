@@ -714,12 +714,18 @@ function SessionsSidebar() {
 	useServerEvent("turn-settled", scheduleEventRefresh);
 	useServerEvent("compaction-changed", scheduleEventRefresh);
 	useServerResync(() => void refreshRef.current());
-	useEffect(
-		() => () => {
-			if (eventDebounceRef.current) clearTimeout(eventDebounceRef.current);
-		},
-		[],
-	);
+	useEffect(() => {
+		// A full navigation can hide the document before React unmounts the sidebar.
+		const cancelRefresh = () => {
+			clearTimeout(eventDebounceRef.current);
+			eventDebounceRef.current = undefined;
+		};
+		window.addEventListener("pagehide", cancelRefresh);
+		return () => {
+			window.removeEventListener("pagehide", cancelRefresh);
+			cancelRefresh();
+		};
+	}, []);
 
 	/* ── Keyboard seams (shortcut wave A, 2026-09-17; search-walk round
 	   2026-10-10) ── ⌘⇧F focuses the search field — and THE SEARCH OWNS THE

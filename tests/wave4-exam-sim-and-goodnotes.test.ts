@@ -85,14 +85,29 @@ function makeMinimalPdfBytes(): Buffer {
 }
 
 describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & GoodNotes Workflow", () => {
-	it("generates a practice paper from a renamed Library item and persists per-source coverage", async () => {
-		const { createMockExamSimulation, getExamSimulationForClient } = await import("../src/server/exam-sim.ts");
+	it("carries a renamed Library item through a goal, practice exam, memory, activity, and the dashboard", async () => {
+		const {
+			commitExamSimulationToMemory, createMockExamSimulation, getExamSimulationForClient,
+			getRawExamSimulation, saveExamSimulationDraft, submitAndGradeExamSimulation,
+		} = await import("../src/server/exam-sim.ts");
+		const { createGoal, launchGoalSession, updateGoal } = await import("../src/server/goals.ts");
+		const { getActivityInsights } = await import("../src/server/activity-index.ts");
+		const { getDashboardSnapshot } = await import("../src/server/dashboard.ts");
+		const { stores } = await import("../src/server/stores.ts");
 		const { uploadToLibrary, moveOrRenameLibraryEntry } = await import("../src/server/library.ts");
 		const { added: [file] } = await uploadToLibrary({
 			dataDir: isolatedDataDir,
 			files: [{ relativePath: "Original.md", bytes: Buffer.from("# Fractions\nThe sample denominator is seventeen.") }],
 		});
 		assert.ok(file);
+		const goal = createGoal({
+			kind: "learning_goal", title: "Fractions Library Goal", subject: "Fractions", topics: ["Compare fractions"],
+		});
+		const ref = { id: file.id, kind: "file" as const, labelSnapshot: "Original.md" };
+		updateGoal(goal.id, { libraryRefs: [ref] });
+		const node = goal.nodes[0]!;
+		const { chatId } = launchGoalSession(goal.id, { mode: "practice", nodeId: node.id });
+		assert.deepEqual(stores.chatStore.getChat(chatId)?.settings?.libraryAccess, { mode: "selected", allowedIds: [file.id] });
 		await moveOrRenameLibraryEntry(file.id, { name: "Revised.md", dataDir: isolatedDataDir });
 		let prompt = "";
 		const engine = scriptedToolEngine([{ name: "submit_exam_paper", arguments: {
@@ -104,18 +119,48 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 				prompt: "Explain how to compare 3/17 and 4/17.",
 				maxPoints: 2,
 				estimatedMinutes: 3,
+				roadmapNodeId: node.id,
+				competencyIds: node.competencyIds,
 				hiddenRubric: [{ description: "Compares numerators over a common denominator", maxPoints: 2 }],
 				modelSolution: "The denominators are equal, so compare the numerators.",
 			}],
 		} }], (request) => { prompt += JSON.stringify(request); });
-		const ref = { id: file.id, kind: "file" as const, labelSnapshot: "Original.md" };
-		const simulation = await createMockExamSimulation({ sourceLibraryRefs: [ref], taskCount: 1 }, { engine });
+		const simulation = await createMockExamSimulation({ goalId: goal.id, taskCount: 1 }, { engine });
 		assert.match(prompt, /sample denominator is seventeen/);
 		assert.deepEqual(simulation.sourceLibraryRefs, [ref]);
 		const coverage = getExamSimulationForClient(simulation.id)?.sourceCoverage?.[0];
 		assert.equal(coverage?.sourceId, file.id);
 		assert.equal(coverage?.displayName, "library://Revised.md");
 		assert.equal(coverage?.status, "full");
+		const task = getRawExamSimulation(simulation.id)!.tasks[0]!;
+		saveExamSimulationDraft(simulation.id, {
+			elapsedSeconds: 180,
+			answers: { [task.id]: { text: "Both denominators are 17, so 4/17 is larger." } },
+		});
+		const graded = await submitAndGradeExamSimulation(simulation.id, {
+			engine: scriptedToolEngine([{ name: "submit_exam_grading", arguments: {
+				overallFeedback: "Correct comparison.",
+				taskResults: [{
+					taskId: task.id, awardedPoints: 2, needsReview: false, missClass: null,
+					errorSplit: { conceptual: 0, execution: 0, careless: 0, omitted: 0 },
+					criteria: task.hiddenRubric!.map((criterion) => ({
+						criterionId: criterion.id, awardedPoints: criterion.maxPoints, status: "full", feedback: "Correct.",
+					})),
+					summaryFeedback: "Correct.",
+				}],
+			} }]),
+		});
+		assert.equal(graded?.grading?.totalAwardedPoints, 2);
+		assert.equal(stores.learnerStore.readEvidence().some((entry) => entry.examSimId === simulation.id), false);
+		await commitExamSimulationToMemory(simulation.id);
+		const evidence = stores.learnerStore.readEvidence().find((entry) => entry.examSimId === simulation.id);
+		assert.deepEqual(evidence?.competencyIds, node.competencyIds);
+		assert.ok(getActivityInsights({ rangeDays: 14 }).heatmapDays.some((day) => day.examSimIds?.includes(simulation.id)));
+		const dashboard = getDashboardSnapshot();
+		const dashboardGoal = dashboard.learningGoals.find((entry) => entry.goal.id === goal.id)?.goal;
+		assert.ok(dashboardGoal);
+		assert.ok(dashboardGoal.linkedExamSimIds.includes(simulation.id));
+		assert.deepEqual(dashboardGoal.libraryRefs, [ref]);
 	});
 
 	it("strictly strips hiddenRubric and modelSolution before submission and never leaks them in A4 exam paper HTML/PDF", async () => {

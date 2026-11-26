@@ -8,7 +8,7 @@ import type { PiEngine } from "../agent/models.ts";
 import { realHeadless } from "../agent/subagents/headless.ts";
 import { joinPages } from "../agent/subagents/pdf-markdown.ts";
 import { convertPdf } from "../agent/subagents/pdf-ops.ts";
-import type { AttachmentRef } from "../core/contracts/attachments.ts";
+import { attachmentKindForMime, type AttachmentRef } from "../core/contracts/attachments.ts";
 import type { TurnInput, UserSteerInput } from "../core/input-events.ts";
 import { ChatInputError } from "../core/input-events.ts";
 import type { LhMarkerMessage, LhMessage } from "../core/native-messages.ts";
@@ -318,6 +318,34 @@ function writeDocumentCache(dataDir: string, cache: CachedDocumentExtraction): v
 	}
 }
 
+async function extractChatDocument(
+	ref: AttachmentRef,
+	loaded: NonNullable<ReturnType<typeof readAttachmentBytes>>,
+	dataDir: string,
+): Promise<CachedDocumentExtraction> {
+	let extracted: CachedDocumentExtraction | null = ref.kind === "document" ? readDocumentCache(dataDir, ref.id) : null;
+	if (!extracted) {
+		const doc = await extractDocumentFromBytes(loaded.bytes, loaded.meta.mimeType, loaded.meta.filename);
+		extracted = {
+			version: 1,
+			id: ref.id,
+			format: doc.format,
+			unitKind: doc.unitKind,
+			unitsTotal: doc.unitsTotal,
+			text: doc.text,
+			outline: doc.outline,
+			charsTotal: doc.charsTotal,
+			visualAssets: doc.visualAssets,
+			unsupportedVisualCount: doc.unsupportedVisualCount,
+			warnings: doc.warnings,
+		};
+		if (ref.kind === "document") {
+			writeDocumentCache(dataDir, extracted);
+		}
+	}
+	return extracted;
+}
+
 async function resolveTextOrDocumentAttachment(
 	ref: AttachmentRef,
 	engine: ImageEngine,
@@ -336,33 +364,15 @@ async function resolveTextOrDocumentAttachment(
 		return [{ type: "text", text: `[Attached file unavailable: ${ref.filename}]` }];
 	}
 
-	let extracted: CachedDocumentExtraction | null = ref.kind === "document" ? readDocumentCache(dataDir, ref.id) : null;
-	if (!extracted) {
-		try {
-			const doc = await extractDocumentFromBytes(loaded.bytes, loaded.meta.mimeType, ref.filename);
-			extracted = {
-				version: 1,
-				id: ref.id,
-				format: doc.format,
-				unitKind: doc.unitKind,
-				unitsTotal: doc.unitsTotal,
-				text: doc.text,
-				outline: doc.outline,
-				charsTotal: doc.charsTotal,
-				visualAssets: doc.visualAssets,
-				unsupportedVisualCount: doc.unsupportedVisualCount,
-				warnings: doc.warnings,
-			};
-			if (ref.kind === "document") {
-				writeDocumentCache(dataDir, extracted);
-			}
-		} catch (error) {
-			const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
-			if (strict) {
-				throw new ChatInputError(`Could not read "${ref.filename}"${detail}. Your input has been kept.`);
-			}
-			return [{ type: "text", text: `[Attached file unreadable: ${ref.filename}]` }];
+	let extracted: CachedDocumentExtraction;
+	try {
+		extracted = await extractChatDocument(ref, loaded, dataDir);
+	} catch (error) {
+		const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
+		if (strict) {
+			throw new ChatInputError(`Could not read "${ref.filename}"${detail}. Your input has been kept.`);
 		}
+		return [{ type: "text", text: `[Attached file unreadable: ${ref.filename}]` }];
 	}
 
 	const header = formatDocumentOutlineHeader(
@@ -388,7 +398,7 @@ async function resolveTextOrDocumentAttachment(
 		body = extracted.text;
 	} else {
 		const previewLen = 18_000;
-		body = `${extracted.text.slice(0, previewLen)}\n\n[Truncated: showing first ${previewLen.toLocaleString("en-US")} of ${extracted.text.length.toLocaleString("en-US")} characters to keep context bounded. Save large files in Study Library to browse/search sections on demand.]`;
+		body = `${extracted.text.slice(0, previewLen)}\n\n[Truncated: showing first ${previewLen.toLocaleString("en-US")} of ${extracted.text.length.toLocaleString("en-US")} characters to keep context bounded. Use read("attachment://${ref.id}") with line offsets to inspect more of this attachment.]`;
 	}
 
 	const blocks: ResolvedAttachmentBlocks = [
@@ -464,6 +474,22 @@ function attachmentsOfMessage(message: LhMessage): AttachmentRef[] {
 		}
 	}
 	return refs;
+}
+
+/** Resolve only references present in this conversation, with the same extraction as inline delivery. */
+export async function readChatAttachment(
+	id: string,
+	messages: readonly LhMessage[],
+	dataDir: string = PATHS.data,
+): Promise<string> {
+	const ref = messages.flatMap(attachmentsOfMessage).find((item) => item.id === id);
+	if (!ref || (ref.kind !== "text" && ref.kind !== "document")) {
+		throw new Error("This text or document attachment is not available in the current chat.");
+	}
+	const loaded = readAttachmentBytes(ref.id, dataDir);
+	if (!loaded || attachmentKindForMime(loaded.meta.mimeType) !== ref.kind) throw new Error("Chat attachment could not be read.");
+	const doc = await extractChatDocument(ref, loaded, dataDir);
+	return doc.warnings.length ? `${doc.text}\n\n[Extraction notes: ${doc.warnings.join(" | ")}]` : doc.text;
 }
 
 function attachmentsOfInput(input: TurnInput): AttachmentRef[] {

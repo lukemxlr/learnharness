@@ -14,7 +14,11 @@ import {
 	detectAttachmentMimeType,
 	storeAttachment,
 } from "../src/server/attachments.ts";
-import { resolveSingleAttachment } from "../src/server/attachment-delivery.ts";
+import { readChatAttachment, resolveSingleAttachment } from "../src/server/attachment-delivery.ts";
+import { readTool } from "../src/agent/tools/read.ts";
+import { runWithSessionFilePolicy } from "../src/agent/tools/file-access.ts";
+import { parseChatInput } from "../src/core/input-events.ts";
+import { tinyPdf } from "./helpers/tiny-pdf.ts";
 import { extractDocumentFromBytes } from "../src/server/document-extract.ts";
 import { assembleMaterialBundle } from "../src/server/material-bundle.ts";
 import { parseAgentSettingsBody } from "../src/server/settings-body.ts";
@@ -157,6 +161,43 @@ describe("Phase 1: Multi-format attachments, extraction, coverage, and settings 
 		assert.match(txt, /Truncated: showing first 18,000/);
 	});
 
+	it("continues a long question attachment only inside the chat that submitted it", async () => {
+		const dataDir = mkTempDir();
+		const text = `${"x".repeat(65_000)}END-OF-ATTACHMENT`;
+		const { ref } = storeAttachment({ bytes: Buffer.from(text), filename: "answer.txt", dataDir });
+		const answer = parseChatInput({
+			type: "answer",
+			toolCallId: "question",
+			occurrence: { messageId: "prompt", contentIndex: 0, toolCallId: "question", toolName: "ask" },
+			answer: { attachments: [ref] },
+		});
+		assert.equal(answer.type, "answer");
+		const messages = [{
+			role: "user" as const, id: "input", timestamp: 0, content: [{ type: "text" as const, text: "My answer" }], attachments: [ref],
+		}];
+		const path = `attachment://${ref.id}`;
+		await assert.rejects(() => readChatAttachment(ref.id, [], dataDir), /not available in the current chat/);
+		await runWithSessionFilePolicy({ readAttachment: (id) => readChatAttachment(id, messages, dataDir) }, async () => {
+			const first = await readTool.execute("read-first", { path });
+			const next = await readTool.execute("read-next", { path, offset: 6 });
+			assert.match(JSON.stringify(first.content), /offset=6/);
+			assert.doesNotMatch(JSON.stringify(first.content), /END-OF-ATTACHMENT/);
+			assert.match(JSON.stringify(next.content), /END-OF-ATTACHMENT/);
+		});
+	});
+
+	it("counts unrendered scan pages even when the generation image budget is zero", async () => {
+		const bytes = tinyPdf([{ image: true }, { image: true }]);
+		const source = { sourceKind: "attachment", sourceId: "scan", displayName: "scan.pdf", bytes, mimeType: "application/pdf" } as const;
+		for (const supportsVision of [true, false]) {
+			const { coverage } = await assembleMaterialBundle([source], { maxTextChars: 1000, maxImages: 0, supportsVision });
+			assert.equal(coverage[0]?.visualAssetsTotal, 2);
+			assert.equal(coverage[0]?.visualAssetsInspected, 0);
+			assert.equal(coverage[0]?.unitsIncluded, 0);
+			assert.equal(coverage[0]?.status, supportsVision ? "partial_budget" : "text_only_no_vision");
+		}
+	});
+
 	it("assembles material bundles proportionally with transparent MaterialCoverageEntry (zero silent drops)", async () => {
 		const dataDir = mkTempDir();
 		const smallTex = storeAttachment({
@@ -186,7 +227,7 @@ describe("Phase 1: Multi-format attachments, extraction, coverage, and settings 
 		assert.equal(mdCov.status, "partial_budget");
 		assert(mdCov.charsIncluded < mdCov.charsTotal);
 		assert(mdCov.warnings.some((w) => /budgeted/i.test(w)));
-		assert.match(bundle.text, /Document outline \(complete\):/);
+		assert.match(bundle.text, /Document outline:/);
 		assert.match(bundle.text, /## Part B/);
 	});
 

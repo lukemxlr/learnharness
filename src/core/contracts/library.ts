@@ -26,6 +26,8 @@ export interface LibraryEntry {
 	relPath: string;
 	createdAt: string;
 	updatedAt: string;
+	/** Local filesystem identity for a folder; regenerated when restoring a profile. */
+	diskIdentity?: string;
 	/** File-only metadata. */
 	sha256?: string;
 	sizeBytes?: number;

@@ -29,6 +29,8 @@ export interface ExtractedDocument {
 	format: string;
 	unitKind: MaterialCoverageUnitKind;
 	unitsTotal: number;
+	/** Extraction stopped before all source content was represented. */
+	partial?: boolean;
 	text: string;
 	outline: string[];
 	charsTotal: number;
@@ -130,6 +132,7 @@ function extractHtmlDocument(rawHtml: string, filename: string): ExtractedDocume
 
 function extractIpynbDocument(rawJson: string, filename: string): ExtractedDocument {
 	const warnings: string[] = [];
+	let partial = false;
 	const visualAssets: ExtractedVisualAsset[] = [];
 	const seenAssetHashes = new Set<string>();
 	const outline: string[] = [];
@@ -204,6 +207,7 @@ function extractIpynbDocument(rawJson: string, filename: string): ExtractedDocum
 					const jpeg = out.data["image/jpeg"];
 					const rawImg = png ? joinSource(png) : jpeg ? joinSource(jpeg) : "";
 					const imgMime = png ? ("image/png" as const) : jpeg ? ("image/jpeg" as const) : null;
+					if (rawImg && imgMime && visualAssets.length >= MAX_IPYNB_VISUAL_ASSETS) partial = true;
 					if (rawImg && imgMime && visualAssets.length < MAX_IPYNB_VISUAL_ASSETS) {
 						const cleanedB64 = rawImg.replace(/\s+/g, "");
 						const imgBuf = Buffer.from(cleanedB64, "base64");
@@ -227,6 +231,7 @@ function extractIpynbDocument(rawJson: string, filename: string): ExtractedDocum
 			}
 			const joinedOut = normalizeNewlines(textOutParts.join("\n")).trim();
 			if (joinedOut) {
+				if (joinedOut.length > MAX_IPYNB_CELL_OUTPUT_CHARS) partial = true;
 				const clipped = joinedOut.length > MAX_IPYNB_CELL_OUTPUT_CHARS
 					? `${joinedOut.slice(0, MAX_IPYNB_CELL_OUTPUT_CHARS)}\n… (cell output truncated from ${joinedOut.length} chars)`
 					: joinedOut;
@@ -243,6 +248,7 @@ function extractIpynbDocument(rawJson: string, filename: string): ExtractedDocum
 		format: "ipynb",
 		unitKind: "cells",
 		unitsTotal: cells.length,
+		partial,
 		text,
 		outline,
 		charsTotal: text.length,

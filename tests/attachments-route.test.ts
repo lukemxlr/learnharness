@@ -87,7 +87,28 @@ describe("POST /api/attachments & GET /api/attachments/[id]", () => {
 		assert.match(getPdf.headers.get("Content-Disposition") ?? "", /inline; filename=/);
 	});
 
-	it("rejects missing, empty, XSS/SVG, spoofed, and fake/polyglot PDFs with 400/415 and leaves zero partial files", async () => {
+	it("accepts HTML and JavaScript as study material but downloads them as inert text", async () => {
+		for (const [name, type, text] of [
+			["lesson.html", "text/html", "<html><body><p>Study notes</p></body></html>"],
+			["example.js", "application/javascript", "console.log(1);"],
+		] as const) {
+			const upload = await POST(makeUploadRequest(new File([text], name, { type })));
+			assert.equal(upload.status, 201);
+			const ref = parseAttachmentRef(await upload.json());
+			assert.ok(ref);
+			createdIds.add(ref.id);
+			const download = await GET(new Request(`http://localhost/api/attachments/${ref.id}`), {
+				params: Promise.resolve({ id: ref.id }),
+			});
+			assert.equal(download.status, 200);
+			assert.match(download.headers.get("Content-Type") ?? "", /^text\/plain/);
+			assert.equal(download.headers.get("X-Content-Type-Options"), "nosniff");
+			assert.equal(download.headers.get("Content-Security-Policy"), "default-src 'none'; sandbox");
+			assert.equal(await download.text(), text);
+		}
+	});
+
+	it("rejects missing, empty, SVG, spoofed, and fake/polyglot PDFs with 400/415 and leaves zero partial files", async () => {
 		const before = listAttachmentEntries();
 
 		const missingRes = await POST(makeUploadRequest(null, { name: "note", value: "hi" }));
@@ -99,12 +120,10 @@ describe("POST /api/attachments & GET /api/attachments/[id]", () => {
 		assert.equal(emptyRes.status, 400);
 
 		const payloads: Array<{ name: string; type: string; bytes: Uint8Array }> = [
-			{ name: "xss.html", type: "text/html", bytes: Buffer.from("<html><script>alert(1)</script></html>") },
 			{ name: "evil.svg", type: "image/svg+xml", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>') },
 			{ name: "spoofed.png", type: "image/png", bytes: Buffer.from("<html><body>not a png</body></html>") },
 			{ name: "fake.pdf", type: "application/pdf", bytes: Buffer.from("plain text pretending to be a pdf") },
 			{ name: "polyglot.pdf", type: "application/pdf", bytes: Buffer.concat([Buffer.from("GIF89a\x01\x00"), Buffer.from("%PDF-1.4\n%%EOF")]) },
-			{ name: "script.js", type: "application/javascript", bytes: Buffer.from("console.log(1)") },
 		];
 
 		for (const sample of payloads) {

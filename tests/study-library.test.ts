@@ -108,3 +108,22 @@ test("migration and backups preserve library IDs, empty folders, and the exclude
 	restoreBackupSnapshot({ id: full.id, dataDir: target, mode: "replace", dryRun: false });
 	assert.equal(resolveLibraryEntryById(folder.id, target)?.entry.name, "Empty");
 });
+
+test("externally moving a folder retains its ID without sharing a replacement", async (t) => {
+	const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-library-external-"));
+	t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+	const folder = await createLibraryFolder({ name: "Course", dataDir });
+	await createLibraryFolder({ name: "Empty", parentId: folder.id, dataDir });
+	const before = listLibrary({ dataDir }).entries;
+	const root = libraryFilesDir(dataDir);
+	fs.renameSync(path.join(root, "Course"), path.join(root, "Renamed"));
+	fs.mkdirSync(path.join(root, "Course"));
+	fs.writeFileSync(path.join(root, "Course", "private.md"), "Private replacement");
+	const after = listLibrary({ dataDir }).entries;
+	assert.equal(after.find((e) => e.relPath === "Renamed")?.id, folder.id);
+	assert.equal(after.find((e) => e.relPath === "Renamed/Empty")?.id, before.find((e) => e.relPath === "Course/Empty")?.id);
+	const scope = resolveSessionLibraryPolicy({ mode: "selected", allowedIds: [folder.id] }, dataDir);
+	runWithSessionFilePolicy({ library: scope }, () => {
+		assert.throws(() => resolveSourcePath("library://Course/private.md"), /Access denied/);
+	});
+});

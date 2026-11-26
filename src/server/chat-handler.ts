@@ -66,7 +66,7 @@ import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
-import { clearLiveTurnAttachments, hydrateMessagesSync, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
+import { clearLiveTurnAttachments, hydrateMessagesSync, readChatAttachment, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
 import {
 	buildTutorMemoryBriefForChat,
 	cancelPendingLazyMemoryCurator,
@@ -867,7 +867,10 @@ export async function handleChatInput(
 		// JSONL event stream with the record's turns; no-op unless
 		// LH_PROVIDER_EVENTS=1.
 		providerEventNote(chatId, "turn", `run start (base: ${agentMessages.length} messages)`);
-		const handle = runWithSessionFilePolicy({ library: resolveSessionLibraryPolicy(libraryAccess) }, () => runPiTurn({
+		const handle = runWithSessionFilePolicy({
+			library: resolveSessionLibraryPolicy(libraryAccess),
+			readAttachment: (id) => readChatAttachment(id, [...merged, ...(stores.chatStore.getChat(chatId)?.messages ?? []), ...pendingUserSteerMessages(chatId)]),
+		}, () => runPiTurn({
 			agent: constructed,
 			requestCycle,
 			// The next-turn SDK hook covers internal calls. The steering poll

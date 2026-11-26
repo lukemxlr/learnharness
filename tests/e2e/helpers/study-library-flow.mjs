@@ -40,6 +40,21 @@ export async function exerciseStudyLibrary(page, origin) {
 	const fileId = entries.find((entry) => entry.name === filename)?.id;
 	assert.ok(folderId && fileId);
 	assert.equal(await (await page.request.get(`${origin}/api/library/${fileId}/content`)).text(), material);
+	const preview = await page.request.get(new URL(
+		await page.getByRole("link", { name: filename }).getAttribute("href"), origin,
+	).href);
+	assert.equal(preview.status(), 200);
+	assert.match(await preview.text(), new RegExp(material));
+	await page.getByRole("button", { name: `Actions for ${filename}` }).click();
+	const download = await page.request.get(new URL(
+		await page.getByRole("link", { name: "Download", exact: true }).getAttribute("href"), origin,
+	).href);
+	assert.equal(download.status(), 200);
+	assert.match(download.headers()["content-disposition"], /^attachment/);
+	assert.equal(await download.text(), material);
+	await page.keyboard.press("Escape");
+	await page.getByRole("dialog").waitFor({ state: "hidden" });
+
 
 	await page.getByRole("button", { name: `Actions for ${filename}` }).click();
 	await page.getByRole("button", { name: "Move to folder…" }).click();
@@ -79,6 +94,15 @@ export async function exerciseStudyLibrary(page, origin) {
 	await page.getByRole("checkbox", { name: filename, exact: true }).check();
 	await page.getByRole("button", { name: "Use selection (1)" }).click();
 	await page.getByRole("dialog", { name: "Choose study materials" }).waitFor({ state: "hidden" });
+	const [scopeChange] = await Promise.all([
+		page.waitForResponse((response) =>
+			response.url() === `${origin}/api/chats/${chatId}` && response.request().method() === "PATCH"),
+		page.getByRole("radio", { name: "Entire Study Library", exact: true }).click(),
+	]);
+	assert.equal(scopeChange.status(), 200);
+	assert.deepEqual((await (await page.request.get(`${origin}/api/chats/${chatId}`)).json()).settings.libraryAccess, {
+		mode: "all", allowedIds: [fileId],
+	});
 	await page.getByRole("radio", { name: "Off", exact: true }).click();
 	await page.getByRole("button", { name: "Done", exact: true }).click();
 	assert.deepEqual((await (await page.request.get(`${origin}/api/chats/${chatId}`)).json()).settings.libraryAccess, {
@@ -112,7 +136,13 @@ export async function exerciseStudyLibrary(page, origin) {
 	assert.ok(backup.counts.libraryFiles > 0);
 	const compact = await page.request.post(`${origin}/api/backups`, { headers: headed, data: { includeLibrary: false } });
 	assert.equal(compact.status(), 201);
-	assert.equal((await compact.json()).backup.includesLibrary, false);
+	const { backup: compactBackup } = await compact.json();
+	assert.equal(compactBackup.includesLibrary, false);
+	const compactRestore = await page.request.post(`${origin}/api/backups/${compactBackup.id}/restore`, {
+		headers: headed, data: { mode: "replace" },
+	});
+	assert.equal(compactRestore.status(), 200);
+	assert.equal(await (await page.request.get(`${origin}/api/library/${fileId}/content`)).text(), material);
 
 	await page.goto(`${origin}/library`, { waitUntil: "domcontentloaded" });
 	await page.getByRole("button", { name: "New folder" }).waitFor();

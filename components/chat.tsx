@@ -12,7 +12,7 @@ import { findSurfaceBoundary, registerSurfaceStaging } from "./plugin-surface-ta
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
 import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
-import { activeProblemOccurrenceOf, attachmentKindForFile, buildAnswer, toClientQuestion, type AttachmentKind, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -678,7 +678,7 @@ export function Chat({
 		});
 	}, []);
 
-	const uploadFilesForTarget = useCallback(async (targetKey: string, files: File[], allowedKinds?: readonly AttachmentKind[]) => {
+	const uploadFilesForTarget = useCallback(async (targetKey: string, files: File[]) => {
 		if (!files.length) return;
 		setStagedByTarget((prev) => {
 			const cur = prev[targetKey] ?? { items: [], uploadingCount: 0, error: null };
@@ -687,17 +687,8 @@ export function Chat({
 		const uploaded: AttachmentRef[] = [];
 		let lastError: string | null = null;
 		for (const file of files) {
-			const guessedKind = attachmentKindForFile(file);
-			if (allowedKinds && guessedKind && !allowedKinds.includes(guessedKind)) {
-				lastError = "Only image attachments are supported for question answers.";
-				continue;
-			}
 			try {
 				const ref = await uploadAttachmentFile(file);
-				if (allowedKinds && !allowedKinds.includes(ref.kind)) {
-					lastError = "Only image attachments are supported for question answers.";
-					continue;
-				}
 				uploaded.push(ref);
 			} catch (err) {
 				lastError = formatAttachmentUploadError(err);
@@ -2426,7 +2417,7 @@ export function Chat({
 					questionAttachments={questionBucket.items}
 					questionUploading={questionBucket.uploadingCount > 0}
 					questionUploadError={questionBucket.error}
-					onUploadQuestionFiles={questionTargetKey ? (files) => { void uploadFilesForTarget(questionTargetKey, files, ["image"]); } : undefined}
+					onUploadQuestionFiles={questionTargetKey ? (files) => { void uploadFilesForTarget(questionTargetKey, files); } : undefined}
 					onRemoveQuestionAttachment={questionTargetKey ? (id, index) => removeTargetAttachment(questionTargetKey, id, index) : undefined}
 					onDismissQuestionUploadError={questionTargetKey ? () => dismissTargetError(questionTargetKey) : undefined}
 					practiceAttachments={practiceBucket.items}

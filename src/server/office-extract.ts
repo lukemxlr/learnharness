@@ -532,6 +532,7 @@ function excelColIndex(cellRef: string): number {
 
 function extractXlsx(files: ZipFiles, filename: string): ExtractedDocument {
 	const warnings: string[] = [];
+	let partial = false;
 	const outline: string[] = [];
 	const visuals = new VisualCollector();
 
@@ -614,6 +615,7 @@ function extractXlsx(files: ZipFiles, filename: string): ExtractedDocument {
 				? `\n\n[Sheet "${sheet.name}" preview capped at ${MAX_XLSX_ROWS_PER_SHEET} rows × ${MAX_XLSX_COLS_PER_SHEET} cols; ${clippedRows} additional row(s) omitted.]`
 				: "";
 		if (clippedRows > 0 || clippedCols) {
+			partial = true;
 			warnings.push(`Sheet "${sheet.name}" had ${rowEls.length} rows; showing first ${MAX_XLSX_ROWS_PER_SHEET} rows.`);
 		}
 		sheetBlocks.push(`## Sheet: ${sheet.name}\n\n${mdTbl || "(empty sheet)"}${note}`);
@@ -629,6 +631,7 @@ function extractXlsx(files: ZipFiles, filename: string): ExtractedDocument {
 		format: "xlsx",
 		unitKind: "sheets",
 		unitsTotal: sheets.length,
+		partial,
 		text,
 		outline,
 		charsTotal: text.length,

@@ -30,7 +30,7 @@
 
 import type { QuestionAnswerData } from "./question-core.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { parseAttachmentRefArray, type AttachmentKind, type AttachmentRef } from "./contracts/attachments.ts";
+import { parseAttachmentRefArray, type AttachmentRef } from "./contracts/attachments.ts";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import type { LhMessage } from "./native-messages.ts";
 import {
@@ -207,10 +207,10 @@ function parseImages(value: unknown): ImageContent[] | undefined {
 		return images.length ? images : undefined;
 	} catch (error) { throw new ChatInputError(error instanceof Error ? error.message : "Invalid submission images"); }
 }
-function parseAttachments(value: unknown, allowedKinds?: readonly AttachmentKind[]): AttachmentRef[] | undefined {
+function parseAttachments(value: unknown): AttachmentRef[] | undefined {
 	if (value === undefined) return undefined;
 	try {
-		const attachments = parseAttachmentRefArray(value, allowedKinds);
+		const attachments = parseAttachmentRefArray(value);
 		return attachments.length ? attachments : undefined;
 	} catch (error) { throw new ChatInputError(error instanceof Error ? error.message : "Invalid submission attachments"); }
 }
@@ -265,7 +265,7 @@ export function parseChatInput(input: unknown): ChatInput {
 			}
 			const answer = i.answer as QuestionAnswerData;
 			const images = parseImageChannels(answer.images);
-			const attachments = parseAttachments(answer.attachments, ["image"]);
+			const attachments = parseAttachments(answer.attachments);
 			const occurrence = parseOptionalOccurrence(i.occurrence, Boolean(images || attachments));
 			const { images: _images, attachments: _attachments, ...fields } = answer;
 			return {

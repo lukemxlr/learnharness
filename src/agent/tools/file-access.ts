@@ -33,6 +33,7 @@ export type LibraryAssetReader = (id: string, assetId: string) => Promise<{ data
 interface SessionFileScope {
 	hostPolicy?: () => FileAccessPolicy;
 	library?: SessionLibraryPolicy;
+	readAttachment?: (id: string) => Promise<string>;
 }
 
 const sessionScopeStorage = new AsyncLocalStorage<SessionFileScope>();
@@ -65,6 +66,12 @@ export function getLibraryAssetReader(): LibraryAssetReader | null {
  */
 export function runWithSessionFilePolicy<T>(scope: SessionFileScope, fn: () => T): T {
 	return sessionScopeStorage.run(scope, fn);
+}
+
+export function readSessionAttachment(id: string): Promise<string> {
+	const reader = sessionScopeStorage.getStore()?.readAttachment;
+	if (!reader) throw new Error("Chat attachments are unavailable outside their session.");
+	return reader(id);
 }
 
 export function activeSessionLibraryPolicy(): SessionLibraryPolicy | null {

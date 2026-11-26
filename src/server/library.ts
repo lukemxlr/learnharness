@@ -227,6 +227,21 @@ export function readLibraryCatalogRaw(dataDir: string = PATHS.data): LibraryCata
 	}
 }
 
+function folderDiskIdentity(absolute: string): string | undefined {
+	const stat = fs.lstatSync(/* turbopackIgnore: true */ absolute, { bigint: true, throwIfNoEntry: false });
+	if (!stat?.isDirectory() || stat.ino === 0n || stat.birthtimeNs <= 0n) return undefined;
+	return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+function withLocalFolderIdentities(catalog: LibraryCatalog, filesRoot: string, refresh = false): LibraryCatalog {
+	return {
+		...catalog,
+		entries: catalog.entries.map((entry) => entry.kind === "folder" && (refresh || !entry.diskIdentity)
+			? { ...entry, diskIdentity: folderDiskIdentity(path.join(/* turbopackIgnore: true */ filesRoot, entry.relPath)) }
+			: entry),
+	};
+}
+
 function writeLibraryCatalogSync(catalog: LibraryCatalog, dataDir: string = PATHS.data): void {
 	ensureLibraryDirs(dataDir);
 	const normalized: LibraryCatalog = {
@@ -239,7 +254,7 @@ function writeLibraryCatalogSync(catalog: LibraryCatalog, dataDir: string = PATH
 	};
 	writeFileAtomicSync(
 		libraryCatalogPath(dataDir),
-		`${JSON.stringify(normalized, null, "\t")}\n`,
+		`${JSON.stringify(withLocalFolderIdentities(normalized, libraryFilesDir(dataDir)), null, "\t")}\n`,
 	);
 }
 
@@ -282,7 +297,7 @@ function newEntryId(kind: "file" | "folder"): string {
 
 /**
  * Self-healing disk reconciliation: keeps catalog.json consistent if files/folders were
- * added, moved, or removed directly on disk, preserving stable IDs via relPath or (sha256 + size).
+ * added, moved, or removed directly on disk, preserving folder IDs via filesystem identity and file IDs via path or (sha256 + size).
  */
 export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = true): LibraryCatalog {
 	const filesRoot = libraryFilesDir(dataDir);
@@ -297,7 +312,7 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 		return cleared;
 	}
 
-	const diskFolders = new Set<string>();
+	const diskFolders = new Map<string, string | undefined>();
 	const diskFiles = new Map<string, { sizeBytes: number; mtimeMs: number; absPath: string }>();
 
 	const walk = (absDir: string, relPrefix: string, depth: number) => {
@@ -316,7 +331,7 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 			const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
 			const abs = path.join(/* turbopackIgnore: true */ absDir, d.name);
 			if (d.isDirectory()) {
-				diskFolders.add(rel);
+				diskFolders.set(rel, folderDiskIdentity(abs));
 				walk(abs, rel, depth + 1);
 			} else if (d.isFile()) {
 				try {
@@ -333,11 +348,15 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 	walk(filesRoot, "", 0);
 
 	const oldByPath = new Map<string, LibraryEntry>();
+	const oldFoldersByIdentity = new Map<string, LibraryEntry | null>();
 	const missingFileCandidates: LibraryEntry[] = [];
 	let changed = false;
 
 	for (const e of catalog.entries) {
 		oldByPath.set(e.relPath, e);
+		if (e.kind === "folder" && e.diskIdentity) {
+			oldFoldersByIdentity.set(e.diskIdentity, oldFoldersByIdentity.has(e.diskIdentity) ? null : e);
+		}
 		if (e.kind === "file" && !diskFiles.has(e.relPath)) {
 			missingFileCandidates.push(e);
 			changed = true;
@@ -351,17 +370,21 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 	const nowIso = new Date().toISOString();
 
 	// 1. Folders top-down
-	const sortedFolders = Array.from(diskFolders).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+	const sortedFolders = Array.from(diskFolders.keys()).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
 	for (const rel of sortedFolders) {
 		const parts = rel.split("/");
 		const name = parts.at(-1)!;
 		const parentRel = parts.length > 1 ? parts.slice(0, -1).join("/") : null;
 		const parentId = parentRel ? (folderIdByPath.get(parentRel) ?? null) : null;
-		const existing = oldByPath.get(rel);
-		if (existing && existing.kind === "folder") {
+		const onPath = oldByPath.get(rel);
+		const diskIdentity = diskFolders.get(rel);
+		const existing = (diskIdentity ? oldFoldersByIdentity.get(diskIdentity) : undefined)
+			?? (onPath?.kind === "folder" && (!onPath.diskIdentity || onPath.diskIdentity === diskIdentity) ? onPath : undefined);
+		if (existing) {
 			folderIdByPath.set(rel, existing.id);
-			const updated = existing.parentId !== parentId || existing.name !== name
-				? { ...existing, parentId, name, updatedAt: nowIso }
+			const moved = existing.relPath !== rel || existing.parentId !== parentId;
+			const updated = moved || existing.diskIdentity !== diskIdentity
+				? { ...existing, parentId, name, relPath: rel, diskIdentity, updatedAt: moved ? nowIso : existing.updatedAt }
 				: existing;
 			if (updated !== existing) changed = true;
 			nextEntries.push(updated);
@@ -371,6 +394,7 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 			nextEntries.push({
 				id,
 				kind: "folder",
+				diskIdentity,
 				parentId,
 				name,
 				relPath: rel,
@@ -1564,7 +1588,7 @@ export function applyLibraryRestore(plan: LibraryRestore | null, dataDir: string
 				written += bytes.length;
 			}
 		}
-		const json = JSON.stringify(plan.catalog);
+		const json = JSON.stringify(withLocalFolderIdentities(plan.catalog, path.join(stage, "files"), true));
 		writeFileAtomicSync(path.join(stage, "catalog.json"), json);
 		written += Buffer.byteLength(json);
 		writeFileAtomicSync(journal, JSON.stringify(id));

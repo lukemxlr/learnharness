@@ -51,6 +51,9 @@ interface PreparedSourceItem {
 	outline: string[];
 	visualCandidates: Array<{ label: string; data: string; mimeType: string; priority: number }>;
 	unsupportedVisualCount: number;
+	visualPagesNeeded?: number;
+	partial?: boolean;
+	pdfPages?: { text: number; empty: number };
 	warnings: string[];
 	unreadable?: boolean;
 }
@@ -150,7 +153,7 @@ export async function assembleMaterialBundle(
 					renderVision: opts.supportsVision && maxRenderForFile > 0,
 					maxRenderPages: Math.max(1, maxRenderForFile),
 				});
-				const visualPagesNeeded = inspected.summary.scannedPages + inspected.summary.annotatedPages;
+				const visualPagesNeeded = inspected.visualPages.length;
 				const visualCandidates = inspected.renderedPages.map((img) => ({
 					label: `${displayName} — Page ${img.page}`,
 					data: img.data,
@@ -163,6 +166,13 @@ export async function assembleMaterialBundle(
 					format: "pdf",
 					unitKind: "pages",
 					unitsTotal: inspected.pageCount,
+					visualPagesNeeded,
+					partial: inspected.pages.length < inspected.pageCount || inspected.summary.unreadablePages > 0,
+					pdfPages: {
+						text: inspected.pages.filter((p) => p.classification !== "empty" &&
+							p.classification !== "unreadable" && !inspected.visualPages.includes(p.page)).length,
+						empty: inspected.summary.emptyPages,
+					},
 					fullText: inspected.combinedMarkdown.trim(),
 					outline: inspected.pages
 						.filter((p) => p.textLength > 0)
@@ -171,21 +181,9 @@ export async function assembleMaterialBundle(
 					visualCandidates,
 					unsupportedVisualCount: 0,
 					warnings: [...inspected.warnings],
-					...(inspected.pageCount === 0 ? { unreadable: true } : {}),
+					...(inspected.pageCount === 0 || inspected.summary.unreadablePages === inspected.pages.length
+						? { unreadable: true } : {}),
 				});
-				// Record if PDF has scanned pages beyond rendered count
-				if (visualPagesNeeded > visualCandidates.length) {
-					const last = prepared[prepared.length - 1]!;
-					if (!opts.supportsVision) {
-						last.warnings.push(
-							`${visualPagesNeeded} scanned/annotated page(s) require a Vision-capable model.`,
-						);
-					} else if (visualPagesNeeded > visualCandidates.length) {
-						last.warnings.push(
-							`${visualCandidates.length} of ${visualPagesNeeded} scanned/annotated page(s) fit within the image budget.`,
-						);
-					}
-				}
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : "PDF inspection failed";
 				prepared.push({
@@ -240,6 +238,7 @@ export async function assembleMaterialBundle(
 					format: doc.format,
 					unitKind: doc.unitKind,
 					unitsTotal: doc.unitsTotal,
+					partial: doc.partial,
 					fullText: doc.text,
 					outline: doc.outline,
 					visualCandidates,
@@ -334,21 +333,22 @@ export async function assembleMaterialBundle(
 		const allowedChars = budgetBySource.get(item) ?? 0;
 		const truncated = charsTotal > allowedChars;
 		const includedBody = truncated ? item.fullText.slice(0, allowedChars) : item.fullText;
-		const visualTotal = item.visualCandidates.length + item.unsupportedVisualCount;
+		const renderableVisuals = item.visualPagesNeeded ?? item.visualCandidates.length;
+		const visualTotal = renderableVisuals + item.unsupportedVisualCount;
 		const visualInspected = inspectedBySource.get(item) ?? 0;
 		const itemWarnings = [...item.warnings];
 
 		let visualSkippedReason: MaterialCoverageEntry["visualSkippedReason"];
 		if (visualTotal > visualInspected) {
-			if (item.visualCandidates.length > 0 && !opts.supportsVision) {
+			if (renderableVisuals > 0 && !opts.supportsVision) {
 				visualSkippedReason = "no_vision_model";
 				itemWarnings.push(
-					`${item.visualCandidates.length} visual item(s) skipped because the selected model does not support images.`,
+					`${renderableVisuals} visual item(s) skipped because the selected model does not support images.`,
 				);
-			} else if (item.visualCandidates.length > visualInspected) {
+			} else if (renderableVisuals > visualInspected) {
 				visualSkippedReason = "vision_budget_cap";
 				itemWarnings.push(
-					`Showing ${visualInspected} of ${item.visualCandidates.length} visual items within the image budget.`,
+					`Showing ${visualInspected} of ${renderableVisuals} visual items available for visual inspection.`,
 				);
 			} else if (item.unsupportedVisualCount > 0) {
 				visualSkippedReason = "unsupported_vector";
@@ -358,26 +358,26 @@ export async function assembleMaterialBundle(
 		if (truncated) {
 			const pct = charsTotal > 0 ? Math.max(1, Math.round((includedBody.length / charsTotal) * 100)) : 0;
 			itemWarnings.push(
-				`Text budgeted to ${includedBody.length.toLocaleString("en-US")} of ${charsTotal.toLocaleString("en-US")} chars (${pct}%); full outline included.`,
+				`Text budgeted to ${includedBody.length.toLocaleString("en-US")} of ${charsTotal.toLocaleString("en-US")} chars (${pct}%).`,
 			);
 		}
 
 		let status: MaterialCoverageStatus = "full";
 		if (item.unreadable) {
 			status = "unreadable";
-		} else if (item.unitKind === "images" && visualInspected === 0) {
-			status = "text_only_no_vision";
 		} else if (truncated) {
 			status = allowedChars === 0 && item.outline.length > 0 ? "outline_only" : "partial_budget";
-		} else if (visualSkippedReason === "no_vision_model" && item.visualCandidates.length > 0) {
+		} else if (visualSkippedReason === "no_vision_model") {
 			status = "text_only_no_vision";
-		} else if (visualSkippedReason === "vision_budget_cap") {
+		} else if (item.partial || visualSkippedReason) {
 			status = "partial_budget";
 		}
 
 		const ratio = charsTotal > 0 ? includedBody.length / charsTotal : visualTotal > 0 ? visualInspected / visualTotal : 1;
 		const unitsIncluded = item.unreadable
 			? 0
+			: item.pdfPages
+				? item.pdfPages.empty + Math.floor(item.pdfPages.text * (charsTotal > 0 ? includedBody.length / charsTotal : 0)) + visualInspected
 			: item.unitKind === "images"
 				? visualInspected
 				: Math.min(item.unitsTotal, Math.max(item.unitsTotal > 0 ? 1 : 0, Math.round(item.unitsTotal * ratio)));
@@ -411,7 +411,7 @@ export async function assembleMaterialBundle(
 			}
 			const outlineSection =
 				truncated && item.outline.length > 0
-					? `Document outline (complete):\n${item.outline.map((h) => `- ${h}`).join("\n")}\n\nExcerpt:\n`
+					? `Document outline:\n${item.outline.map((h) => `- ${h}`).join("\n")}\n\nExcerpt:\n`
 					: "";
 			const formatted = `${outlineSection}${includedBody}${
 				truncated ? `\n\n[Note: ${charsTotal - includedBody.length} remaining characters omitted to fit context budget.]` : ""

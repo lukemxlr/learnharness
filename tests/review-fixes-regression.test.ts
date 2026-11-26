@@ -1177,18 +1177,27 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 			.find((e) => e.examSimId === sim.id && e.examTaskId === t1.id);
 		assert.equal(evAfterAwait?.adjustments.length, 1, "Awaited override must finish persisting memory adjustment before resolving");
 
-		// Propagate sync errors reliably instead of swallowing via fire-and-forget
+		// The score and retry snapshot are durable before the independent ledger write.
 		const origAppendAdj = stores.learnerStore.appendEvidenceAdjustment;
 		stores.learnerStore.appendEvidenceAdjustment = () => {
 			throw new Error("Simulated ledger write failure");
 		};
 		try {
-			await assert.rejects(
-				() => overrideExamSimulationTaskScore(sim.id, t1.id, 1, "Should surface sync error"),
-				/Simulated ledger write failure/,
-			);
+			const updated = await overrideExamSimulationTaskScore(sim.id, t1.id, 1, "Reviewed score");
+			assert.ok(updated);
+			assert.equal(updated.grading?.memorySyncPending, true);
+			const persisted = getRawExamSimulation(sim.id)?.grading;
+			assert.equal(persisted?.taskResults.find((task) => task.taskId === t1.id)?.overridePoints, 1);
+			assert.equal(persisted?.pendingMemorySyncs?.length, 1);
+			assert.equal(persisted?.pendingMemorySyncs?.[0]?.awardedPoints, 1);
+			assert.equal(stores.learnerStore.readEvidence().find((e) => e.id === evAfterAwait?.id)?.adjustments.length, 1);
 		} finally {
 			stores.learnerStore.appendEvidenceAdjustment = origAppendAdj;
 		}
+		const retried = await commitExamSimulationToMemory(sim.id);
+		assert.equal(Boolean(retried?.sim.grading?.memorySyncPending), false);
+		assert.equal(retried?.sim.grading?.pendingMemorySyncs, undefined);
+		await commitExamSimulationToMemory(sim.id);
+		assert.equal(stores.learnerStore.readEvidence().find((e) => e.id === evAfterAwait?.id)?.adjustments.length, 2);
 	});
 });

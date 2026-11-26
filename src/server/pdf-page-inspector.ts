@@ -33,6 +33,7 @@ export interface InspectedPdfDocument {
 	combinedMarkdown: string;
 	/** Rendered PNG pages for Vision analysis (scanned, annotated/handwritten, math-heavy, or forced). */
 	renderedPages: RenderedVisionPage[];
+	visualPages: number[];
 	summary: {
 		textPages: number;
 		scannedPages: number;
@@ -143,6 +144,7 @@ export async function inspectPdfBytes(
 			pageMarkdown: {},
 			combinedMarkdown: "",
 			renderedPages: [],
+			visualPages: [],
 			summary: {
 				textPages: 0,
 				scannedPages: 0,
@@ -305,6 +307,7 @@ export async function inspectPdfBytes(
 			pageMarkdown,
 			combinedMarkdown,
 			renderedPages,
+			visualPages: visionCandidates,
 			summary,
 			warnings,
 		};

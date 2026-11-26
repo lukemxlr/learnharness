@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-readers";
-import { ArrowDownIcon, ChevronRightIcon, ImagePlusIcon, PlayIcon } from "lucide-react";
+import { ArrowDownIcon, ChevronRightIcon, PaperclipIcon, PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { finishDictation, isDictationActive, joinDictation, useDictationTarget } from "@/components/dictation";
 import { useEnterSubmits } from "@/components/enter-submits";
@@ -1260,7 +1260,7 @@ function QuestionDockForm({
 						<input
 							ref={fileInputRef}
 							type="file"
-							accept="image/*"
+							accept={ATTACHMENT_INPUT_ACCEPT}
 							multiple
 							hidden
 							data-testid="question-attach-input"
@@ -1272,13 +1272,13 @@ function QuestionDockForm({
 						/>
 						<button
 							type="button"
-							aria-label="Attach image"
+							aria-label="Attach file"
 							data-testid="question-attach-button"
 							disabled={uploading || !onUploadFiles}
 							onClick={() => fileInputRef.current?.click()}
 							className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
 						>
-							<ImagePlusIcon className="size-4" />
+							<PaperclipIcon className="size-4" />
 						</button>
 						<span aria-hidden className={cn("pl-1 text-xs text-muted-foreground", !compactionRunning && "hidden sm:inline")}>
 								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
