@@ -78,7 +78,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 							Up next
 						</span>
 					)}
-					<p className="line-clamp-2 text-base font-semibold leading-snug text-foreground">
+					<p className="line-clamp-2 text-[17px] font-semibold leading-snug text-foreground">
 						{data.title}
 					</p>
 				</div>
@@ -88,7 +88,7 @@ function TopicCardNode({ data }: NodeProps<Node<TopicNodeData>>) {
 					style={{ backgroundColor: visual.color }}
 				/>
 			</div>
-			<div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[13.5px]">
+			<div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
 				<span className="font-medium text-muted-foreground">
 					{MASTERY_STATUS_LABELS[data.status]} · ~{data.estimatedMinutes}m
 				</span>
@@ -228,7 +228,9 @@ export function RoadmapGraph({
 			for (const pre of n.prerequisites) {
 				if (!validIds.has(pre)) continue;
 				const connectedToSelected = selectedNodeId !== null && (pre === selectedNodeId || n.id === selectedNodeId);
-				const edgeColor = connectedToSelected ? "var(--foreground)" : "var(--muted-foreground)";
+				const edgeColor = connectedToSelected
+					? "var(--foreground)"
+					: "color-mix(in srgb, var(--foreground) 68%, var(--muted-foreground))";
 				fEdges.push({
 					id: `${pre}->${n.id}`,
 					source: pre,
@@ -236,16 +238,16 @@ export function RoadmapGraph({
 					animated: connectedToSelected,
 					markerEnd: {
 						type: MarkerType.ArrowClosed,
-						width: 14,
-						height: 14,
+						width: 15,
+						height: 15,
 						color: edgeColor,
 					},
 					style: connectedToSelected
-						? { stroke: edgeColor, strokeWidth: 2.6 }
+						? { stroke: edgeColor, strokeWidth: 2.8 }
 						: {
 								stroke: edgeColor,
-								strokeWidth: 2.1,
-								opacity: selectedNodeId !== null ? 0.35 : 0.85,
+								strokeWidth: 2.3,
+								opacity: selectedNodeId !== null ? 0.35 : 0.9,
 							},
 				});
 			}
@@ -300,7 +302,19 @@ export function RoadmapGraph({
 				</div>
 			</div>
 
-			<div className="relative min-h-0 flex-1">
+			<div
+				className="relative min-h-0 flex-1"
+				onKeyDown={(e) => {
+					if (e.key !== "Enter" && e.key !== " ") return;
+					const target = e.target instanceof HTMLElement ? e.target : null;
+					const nodeEl = target?.closest<HTMLElement>(".react-flow__node[data-id]");
+					const focusedId = nodeEl?.getAttribute("data-id");
+					if (focusedId) {
+						e.preventDefault();
+						onSelectNode(focusedId);
+					}
+				}}
+			>
 				<ReactFlow
 					nodes={flowNodes}
 					edges={flowEdges}

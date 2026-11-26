@@ -95,8 +95,12 @@ export function ScopeArchitectPanel({
 	// Editable draft plan (persisted in sessionStorage while dirty so tab changes never discard edits).
 	// Initialize deterministically from props so SSR and client hydration always match; restore sessionStorage & ?view=draft in effects.
 	const [draft, setDraftState] = useState<ScopeCoachDraftPlan | null>(goal.draftPlan ?? null);
+	const draftRef = useRef<ScopeCoachDraftPlan | null>(draft);
+	draftRef.current = draft;
+	const draftRevisionRef = useRef(0);
 	const [draftDirty, setDraftDirty] = useState<boolean>(false);
 	const draftDirtyRef = useRef<boolean>(false);
+	const manualDirtyRef = useRef<boolean>(false);
 	const lastServerDraftJsonRef = useRef<string>(JSON.stringify(goal.draftPlan ?? null));
 	const [incomingCoachDraft, setIncomingCoachDraft] = useState<ScopeCoachDraftPlan | null>(null);
 	const [mobilePane, setMobilePane] = useState<"chat" | "draft">("chat");
@@ -115,12 +119,16 @@ export function ScopeArchitectPanel({
 	};
 
 	const [closedBookDraft, setClosedBookDraft] = useState<boolean>(() => deriveClosedBook(draft));
+	const closedBookRef = useRef<boolean>(closedBookDraft);
+	closedBookRef.current = closedBookDraft;
 	const [newDraftTopicTitle, setNewDraftTopicTitle] = useState("");
 	const [newAidInput, setNewAidInput] = useState("");
 	const [newExcludedInput, setNewExcludedInput] = useState("");
 
 	const updateDraft = useCallback(
 		(next: ScopeCoachDraftPlan | null, markDirty = true) => {
+			draftRevisionRef.current += 1;
+			draftRef.current = next;
 			setDraftState(next);
 			const nextDirty = Boolean(next && markDirty);
 			draftDirtyRef.current = nextDirty;
@@ -199,23 +207,25 @@ export function ScopeArchitectPanel({
 		} else if (serverDraftChanged && nextDraft) {
 			setIncomingCoachDraft(nextDraft);
 		}
-		const draftAids = nextDraft?.scopeContract.permittedAids ?? [];
-		const topicsSrc =
-			goal.scopeContract.includedTopics.length > 0
-				? goal.scopeContract.includedTopics
-				: (nextDraft?.nodes.map((n) => n.title) ?? []);
-		const excludedSrc =
-			goal.scopeContract.excludedTopics.length > 0
-				? goal.scopeContract.excludedTopics
-				: (nextDraft?.scopeContract.excludedTopics ?? []);
-		const aidsSrc =
-			goal.scopeContract.permittedAids.length > 0
-				? goal.scopeContract.permittedAids
-				: draftAids.filter((a) => !/closed[- ]book/i.test(a));
-		setManualTopics(topicsSrc.join("\n"));
-		setExcludedText(excludedSrc.join("\n"));
-		setAidsChips(aidsSrc);
-		setExamDateDraft(goal.examDate ?? "");
+		if (!manualDirtyRef.current) {
+			const draftAids = nextDraft?.scopeContract.permittedAids ?? [];
+			const topicsSrc =
+				goal.scopeContract.includedTopics.length > 0
+					? goal.scopeContract.includedTopics
+					: (nextDraft?.nodes.map((n) => n.title) ?? []);
+			const excludedSrc =
+				goal.scopeContract.excludedTopics.length > 0
+					? goal.scopeContract.excludedTopics
+					: (nextDraft?.scopeContract.excludedTopics ?? []);
+			const aidsSrc =
+				goal.scopeContract.permittedAids.length > 0
+					? goal.scopeContract.permittedAids
+					: draftAids.filter((a) => !/closed[- ]book/i.test(a));
+			setManualTopics(topicsSrc.join("\n"));
+			setExcludedText(excludedSrc.join("\n"));
+			setAidsChips(aidsSrc);
+			setExamDateDraft(goal.examDate ?? "");
+		}
 	}, [goal.id, goal.updatedAt, goal.draftPlan, goal.scopeContract, goal.examDate]);
 
 	const messages = useMemo<ScopeCoachMessage[]>(() => {
@@ -234,18 +244,32 @@ export function ScopeArchitectPanel({
 		if (!files || files.length === 0) return;
 		setUploading(true);
 		setStatusMessage(null);
+		setSaveRetryAction(null);
 		setWarnings([]);
 		try {
 			const uploadedNames: string[] = [];
 			const textNotes: string[] = [];
+			const rejected: string[] = [];
 			for (const file of Array.from(files)) {
 				const lower = file.name.toLowerCase();
-				if (lower.endsWith(".txt") || lower.endsWith(".md") || file.type === "text/plain" || file.type === "text/markdown") {
+				const isText =
+					lower.endsWith(".txt") || lower.endsWith(".md") || file.type === "text/plain" || file.type === "text/markdown";
+				const isPdf = lower.endsWith(".pdf") || file.type === "application/pdf";
+				const isImage =
+					file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lower);
+
+				if (isText) {
 					const text = (await file.text()).trim();
 					if (text) {
 						textNotes.push(`Attached notes (${file.name}):\n${text.slice(0, 8000)}`);
 						uploadedNames.push(file.name);
 					}
+					continue;
+				}
+				if (!isPdf && !isImage) {
+					const extMatch = /\.[^.]+$/.exec(lower);
+					const ext = extMatch ? extMatch[0] : "this file";
+					rejected.push(`${file.name} (${ext})`);
 					continue;
 				}
 				const uploaded = await uploadAttachmentFile(file);
@@ -265,7 +289,11 @@ export function ScopeArchitectPanel({
 			if (textNotes.length > 0) {
 				setPendingNotes((prev) => [...prev, ...textNotes]);
 			}
-			if (uploadedNames.length > 0) {
+			if (rejected.length > 0) {
+				setStatusMessage(
+					`Unsupported file type: ${rejected.join(", ")}. The Study Plan Coach reads PDFs, photos, and text/Markdown notes — export PowerPoint, Keynote, or Word files to PDF first.`,
+				);
+			} else if (uploadedNames.length > 0) {
 				setStatusMessage(`Added ${uploadedNames.join(", ")}. Ask the coach to build your plan whenever you're ready.`);
 			}
 		} catch (err) {
@@ -359,8 +387,10 @@ export function ScopeArchitectPanel({
 	}
 
 	async function saveDraftPlan() {
-		if (!draft || draft.nodes.length === 0) return;
-		const normalizedDraft = normalizeDraftForClosedBook(draft, closedBookDraft);
+		const currentDraft = draftRef.current;
+		if (!currentDraft || currentDraft.nodes.length === 0) return;
+		const savingRevision = draftRevisionRef.current;
+		const normalizedDraft = normalizeDraftForClosedBook(currentDraft, closedBookRef.current);
 		setBusy("apply_draft");
 		setStatusMessage(null);
 		setSaveRetryAction(null);
@@ -376,11 +406,17 @@ export function ScopeArchitectPanel({
 				setSaveRetryAction(() => () => void saveDraftPlan());
 				return;
 			}
-			updateDraft(null, false);
-			setIncomingCoachDraft(null);
-			onUpdated({ goal: data.goal, readiness: data.readiness });
-			setStatusMessage("Study plan saved! Opening your roadmap…");
-			onPlanSaved?.();
+			const hadNewerEdits = draftRevisionRef.current !== savingRevision;
+			if (!hadNewerEdits) {
+				updateDraft(null, false);
+				setIncomingCoachDraft(null);
+				onUpdated({ goal: data.goal, readiness: data.readiness });
+				setStatusMessage("Study plan saved! Opening your roadmap…");
+				onPlanSaved?.();
+			} else {
+				onUpdated({ goal: data.goal, readiness: data.readiness });
+				setStatusMessage("Earlier draft saved — you have newer unsaved edits in your Draft Study Plan. Click Save Study Plan again to include them.");
+			}
 		} catch {
 			setStatusMessage("Network error while saving your study plan. Your edits are still here.");
 			setSaveRetryAction(() => () => void saveDraftPlan());
@@ -431,6 +467,7 @@ export function ScopeArchitectPanel({
 				setSaveRetryAction(() => () => void saveManualPlan());
 				return;
 			}
+			manualDirtyRef.current = false;
 			updateDraft(null, false);
 			onUpdated({ goal: data.goal, readiness: data.readiness });
 			setStatusMessage("Study plan saved from your topic list!");
@@ -729,7 +766,7 @@ export function ScopeArchitectPanel({
 								className="min-h-10 lg:min-h-8 gap-1.5"
 							>
 								<PaperclipIcon className="size-3.5" />
-								<span>{uploading ? "Reading file…" : "Add Syllabus / Slides"}</span>
+								<span>{uploading ? "Reading file…" : "Add Syllabus / Slides (PDF)"}</span>
 							</Button>
 						</div>
 					</div>
@@ -754,7 +791,13 @@ export function ScopeArchitectPanel({
 					)}
 
 					{/* Conversation Thread (page scrolls naturally on iPad; bounded scroll only on Desktop side-by-side) */}
-					<div className="lg:max-h-[480px] flex-1 lg:overflow-y-auto px-5 py-4 space-y-3.5">
+					<div
+						role="log"
+						aria-live="polite"
+						aria-relevant="additions"
+						aria-label="Study Plan Coach conversation"
+						className="lg:max-h-[480px] flex-1 lg:overflow-y-auto px-5 py-4 space-y-3.5"
+					>
 						{messages.map((msg) => {
 							const isUser = msg.role === "user";
 							return (
@@ -883,7 +926,7 @@ export function ScopeArchitectPanel({
 							</Button>
 						</div>
 						<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-							<span>Drop PDFs, lecture slides, or photos anywhere in this card.</span>
+							<span>Drop PDFs, photos, or text/Markdown notes here (export slides to PDF first).</span>
 							{!draft && (
 								<button
 									type="button"
@@ -1263,7 +1306,10 @@ export function ScopeArchitectPanel({
 								<textarea
 									rows={5}
 									value={manualTopics}
-									onChange={(e) => setManualTopics(e.target.value)}
+									onChange={(e) => {
+										manualDirtyRef.current = true;
+										setManualTopics(e.target.value);
+									}}
 									placeholder={subjectTopicPlaceholders(goal.subject)}
 									className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 								/>
@@ -1274,7 +1320,10 @@ export function ScopeArchitectPanel({
 									<textarea
 										rows={2}
 										value={excludedText}
-										onChange={(e) => setExcludedText(e.target.value)}
+										onChange={(e) => {
+											manualDirtyRef.current = true;
+											setExcludedText(e.target.value);
+										}}
 										placeholder="Topics NOT covered on the exam…"
 										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
@@ -1293,7 +1342,10 @@ export function ScopeArchitectPanel({
 													<button
 														type="button"
 														aria-label={`Remove ${aid}`}
-														onClick={() => setAidsChips((prev) => prev.filter((a) => a !== aid))}
+														onClick={() => {
+															manualDirtyRef.current = true;
+															setAidsChips((prev) => prev.filter((a) => a !== aid));
+														}}
 														className="text-muted-foreground hover:text-foreground"
 													>
 														<XIcon className="size-3" />
@@ -1311,7 +1363,10 @@ export function ScopeArchitectPanel({
 												if (e.key === "Enter") {
 													e.preventDefault();
 													const v = manualAidInput.trim();
-													if (v && !aidsChips.includes(v)) setAidsChips((p) => [...p, v]);
+													if (v && !aidsChips.includes(v)) {
+														manualDirtyRef.current = true;
+														setAidsChips((p) => [...p, v]);
+													}
 													setManualAidInput("");
 												}
 											}}
@@ -1324,7 +1379,10 @@ export function ScopeArchitectPanel({
 											variant="outline"
 											onClick={() => {
 												const v = manualAidInput.trim();
-												if (v && !aidsChips.includes(v)) setAidsChips((p) => [...p, v]);
+												if (v && !aidsChips.includes(v)) {
+													manualDirtyRef.current = true;
+													setAidsChips((p) => [...p, v]);
+												}
 												setManualAidInput("");
 											}}
 										>
@@ -1339,7 +1397,10 @@ export function ScopeArchitectPanel({
 										<input
 											type="date"
 											value={examDateDraft}
-											onChange={(e) => setExamDateDraft(e.target.value)}
+											onChange={(e) => {
+												manualDirtyRef.current = true;
+												setExamDateDraft(e.target.value);
+											}}
 											className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 										/>
 									</label>

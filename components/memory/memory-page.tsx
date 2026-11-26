@@ -184,10 +184,30 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const [mergeSourceId, setMergeSourceId] = useState<string | null>(null);
 	const [mergeTargetId, setMergeTargetId] = useState<string>("");
 
-	const refresh = useCallback(async () => {
-		const res = await fetch("/api/learner/memory", { cache: "no-store" });
-		if (res.ok) setSnapshot((await res.json()) as LearnerMemorySnapshot);
+	const refresh = useCallback(async (): Promise<boolean> => {
+		try {
+			const res = await fetch("/api/learner/memory", { cache: "no-store" });
+			if (!res.ok) return false;
+			setSnapshot((await res.json()) as LearnerMemorySnapshot);
+			return true;
+		} catch {
+			return false;
+		}
 	}, []);
+
+	const refreshAfterSave = useCallback(
+		async (successMessage: string) => {
+			const refreshed = await refresh();
+			if (refreshed) {
+				setBanner(successMessage);
+				setBannerRetry(null);
+			} else {
+				setBanner(`${successMessage} Could not refresh the list — retry refreshing without re-saving.`);
+				setBannerRetry(() => () => void refreshAfterSave(successMessage));
+			}
+		},
+		[refresh],
+	);
 
 	useServerEvent("learner-memory-changed", () => void refresh());
 	useServerResync(() => void refresh());
@@ -363,8 +383,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				setBanner(data.error ?? "Connect an AI provider in Settings to generate updated study notes.");
 				setBannerRetry(() => () => void runCurator());
 			} else {
-				setBanner(data.summary ?? "Study notes updated.");
-				await refresh();
+				const msg = data.summary ?? "Study notes updated.";
+				setBanner(msg);
+				await refreshAfterSave(msg);
 			}
 		} catch {
 			setBanner("Network error while updating study notes. Please try again.");
@@ -378,6 +399,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		setAdjustBusy(true);
 		setBanner(null);
 		setBannerRetry(null);
+		let saved = false;
 		try {
 			const res = await fetch(`/api/learner/evidence/${encodeURIComponent(entryId)}/adjust`, {
 				method: "POST",
@@ -403,22 +425,28 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				setBannerRetry(() => () => void submitEvidenceAdjustment(entryId));
 				return;
 			}
+			saved = true;
 			setEditingEvidenceId(null);
 			setAdjustNote("");
 			setBanner("Learning history updated.");
-			await refresh();
 		} catch {
-			setBanner("Network error while saving this adjustment. Your note is still here.");
-			setBannerRetry(() => () => void submitEvidenceAdjustment(entryId));
+			if (!saved) {
+				setBanner("Network error while saving this adjustment. Your note is still here.");
+				setBannerRetry(() => () => void submitEvidenceAdjustment(entryId));
+			}
+			return;
 		} finally {
 			setAdjustBusy(false);
 		}
+		if (saved) await refreshAfterSave("Learning history updated.");
 	}
 
 	async function updateWatchpoint(id: string, status: "active" | "resolved" | "dismissed") {
 		setBusyMutationId(id);
 		setBanner(null);
 		setBannerRetry(null);
+		const successMsg = status === "resolved" ? "Weak spot marked resolved." : "Weak spot reopened.";
+		let saved = false;
 		try {
 			const res = await fetch("/api/learner/memory", {
 				method: "PATCH",
@@ -431,20 +459,26 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				setBannerRetry(() => () => void updateWatchpoint(id, status));
 				return;
 			}
-			setBanner(status === "resolved" ? "Weak spot marked resolved." : "Weak spot reopened.");
-			await refresh();
+			saved = true;
+			setBanner(successMsg);
 		} catch {
-			setBanner("Network error updating weak spot. Please try again.");
-			setBannerRetry(() => () => void updateWatchpoint(id, status));
+			if (!saved) {
+				setBanner("Network error updating weak spot. Please try again.");
+				setBannerRetry(() => () => void updateWatchpoint(id, status));
+			}
+			return;
 		} finally {
 			setBusyMutationId(null);
 		}
+		if (saved) await refreshAfterSave(successMsg);
 	}
 
 	async function updateStudyNote(id: string, action: "confirm" | "archive") {
 		setBusyMutationId(id);
 		setBanner(null);
 		setBannerRetry(null);
+		const successMsg = action === "confirm" ? "Study note confirmed." : "Study note dismissed.";
+		let saved = false;
 		try {
 			const res = await fetch("/api/learner/memory", {
 				method: "PATCH",
@@ -457,14 +491,18 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				setBannerRetry(() => () => void updateStudyNote(id, action));
 				return;
 			}
-			setBanner(action === "confirm" ? "Study note confirmed." : "Study note dismissed.");
-			await refresh();
+			saved = true;
+			setBanner(successMsg);
 		} catch {
-			setBanner("Network error updating study note. Please try again.");
-			setBannerRetry(() => () => void updateStudyNote(id, action));
+			if (!saved) {
+				setBanner("Network error updating study note. Please try again.");
+				setBannerRetry(() => () => void updateStudyNote(id, action));
+			}
+			return;
 		} finally {
 			setBusyMutationId(null);
 		}
+		if (saved) await refreshAfterSave(successMsg);
 	}
 
 	async function confirmMerge(sourceId: string) {
@@ -472,6 +510,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		setBusyMutationId(sourceId);
 		setBanner(null);
 		setBannerRetry(null);
+		let saved = false;
 		try {
 			const res = await fetch("/api/learner/competencies/merge", {
 				method: "POST",
@@ -484,16 +523,20 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				setBannerRetry(() => () => void confirmMerge(sourceId));
 				return;
 			}
+			saved = true;
 			setMergeSourceId(null);
 			setMergeTargetId("");
 			setBanner("Topics merged cleanly.");
-			await refresh();
 		} catch {
-			setBanner("Network error merging topics. Please try again.");
-			setBannerRetry(() => () => void confirmMerge(sourceId));
+			if (!saved) {
+				setBanner("Network error merging topics. Please try again.");
+				setBannerRetry(() => () => void confirmMerge(sourceId));
+			}
+			return;
 		} finally {
 			setBusyMutationId(null);
 		}
+		if (saved) await refreshAfterSave("Topics merged cleanly.");
 	}
 
 	const isEmpty = snapshot.competencies.length === 0 && snapshot.evidence.length === 0;

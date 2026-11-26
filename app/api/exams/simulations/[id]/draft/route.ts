@@ -45,10 +45,16 @@ function validateGoodNotesPages(raw: unknown): GoodNotesPageMapping[] | null {
 		) {
 			return null;
 		}
+		const matchSource =
+			p.matchSource === "text_match" || p.matchSource === "auto_order" || p.matchSource === "manual"
+				? p.matchSource
+				: undefined;
 		out.push({
 			page: p.page,
 			taskIds: p.taskIds as string[],
 			classification: p.classification as PdfPageClassification,
+			...(matchSource ? { matchSource } : {}),
+			...(typeof p.userConfirmedContent === "boolean" ? { userConfirmedContent: p.userConfirmedContent } : {}),
 		});
 	}
 	return out;

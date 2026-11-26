@@ -392,7 +392,9 @@ async function collectGraderAttachments(sim: MockExamSimulation): Promise<{
 	if (sim.goodNotesUpload) {
 		const resolved = resolveAttachmentFile(sim.goodNotesUpload.attachmentId);
 		if (resolved && fs.existsSync(resolved.filePath)) {
-			const nonEmptyPages = sim.goodNotesUpload.pages.filter((p) => p.classification !== "empty" && p.taskIds.length > 0);
+			const nonEmptyPages = sim.goodNotesUpload.pages.filter(
+				(p) => (p.classification !== "empty" || p.userConfirmedContent === true) && p.taskIds.length > 0,
+			);
 			const truncatedPages = nonEmptyPages.slice(24);
 			for (const overflowPage of truncatedPages) {
 				for (const tid of overflowPage.taskIds) rasterFailedTaskIds.add(tid);

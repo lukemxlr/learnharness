@@ -56,22 +56,30 @@ export function ExamResultsView({
 	const router = useRouter();
 	const grading = simulation.grading;
 	const [clarifyTaskId, setClarifyTaskId] = useState<string | null>(null);
-	const [clarifyNote, setClarifyNote] = useState("");
-	const [clarifyUpload, setClarifyUpload] = useState<{ id: string; name: string } | null>(null);
-	const [uploadingClarifyPhoto, setUploadingClarifyPhoto] = useState(false);
+	const [clarifyDrafts, setClarifyDrafts] = useState<
+		Record<string, { note: string; upload: { id: string; name: string } | null }>
+	>({});
+	const clarifyDraftsRef = useRef(clarifyDrafts);
+	clarifyDraftsRef.current = clarifyDrafts;
+	const [uploadingClarifyTaskId, setUploadingClarifyTaskId] = useState<string | null>(null);
 	const clarifyFileRef = useRef<HTMLInputElement>(null);
 	const [overrideTaskId, setOverrideTaskId] = useState<string | null>(null);
-	const [overridePoints, setOverridePoints] = useState<string>("");
-	const [overrideNote, setOverrideNote] = useState("");
+	const [overrideDrafts, setOverrideDrafts] = useState<
+		Record<string, { points: string; note: string; error: string | null }>
+	>({});
+	const overrideDraftsRef = useRef(overrideDrafts);
+	overrideDraftsRef.current = overrideDrafts;
 	const [confirmCommitWithFlagged, setConfirmCommitWithFlagged] = useState(false);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
+	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
 
 	if (!grading) return null;
 
 	const pct = Math.round(grading.provisionalRatio * 100);
 	const committed = Boolean(grading.committedToMemoryAt);
-	const isFullyVerified = committed && grading.needsReviewCount === 0;
+	const hasPendingFlagged = grading.needsReviewCount > 0;
+	const isPartialCommit = committed && hasPendingFlagged;
 
 	const taskSummaries = simulation.tasks
 		.map((task) => {
@@ -122,9 +130,6 @@ export function ExamResultsView({
 		return null;
 	}
 
-	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
-	const [overrideError, setOverrideError] = useState<string | null>(null);
-
 	function jumpToTask(taskId: string) {
 		requestAnimationFrame(() => {
 			document.getElementById(`result-task-${taskId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -144,24 +149,47 @@ export function ExamResultsView({
 		});
 	}
 
-	async function handleClarifyPhotoPick(file: File | undefined) {
+	function updateClarifyDraft(
+		taskId: string,
+		patch: Partial<{ note: string; upload: { id: string; name: string } | null }>,
+	) {
+		setClarifyDrafts((prev) => {
+			const cur = prev[taskId] ?? { note: "", upload: null };
+			return { ...prev, [taskId]: { ...cur, ...patch } };
+		});
+	}
+
+	function updateOverrideDraft(
+		taskId: string,
+		patch: Partial<{ points: string; note: string; error: string | null }>,
+		defaultPoints = "",
+	) {
+		setOverrideDrafts((prev) => {
+			const cur = prev[taskId] ?? { points: defaultPoints, note: "", error: null };
+			return { ...prev, [taskId]: { ...cur, ...patch } };
+		});
+	}
+
+	async function handleClarifyPhotoPick(targetTaskId: string, file: File | undefined) {
 		if (!file) return;
-		setUploadingClarifyPhoto(true);
+		setUploadingClarifyTaskId(targetTaskId);
 		setBanner(null);
 		setBannerRetry(null);
 		try {
 			const uploaded = await uploadAttachmentFile(file);
-			setClarifyUpload({ id: uploaded.id, name: file.name });
+			updateClarifyDraft(targetTaskId, { upload: { id: uploaded.id, name: file.name } });
 		} catch (err) {
 			setBanner(err instanceof Error ? err.message : "Could not upload photo.");
 		} finally {
-			setUploadingClarifyPhoto(false);
+			setUploadingClarifyTaskId((cur) => (cur === targetTaskId ? null : cur));
 			if (clarifyFileRef.current) clarifyFileRef.current.value = "";
 		}
 	}
 
 	async function submitClarify(taskId: string) {
-		if (!clarifyNote.trim()) return;
+		const draft = clarifyDraftsRef.current[taskId] ?? { note: "", upload: null };
+		const note = draft.note.trim();
+		if (!note) return;
 		setBusy(`clarify:${taskId}`);
 		setBanner(null);
 		setBannerRetry(null);
@@ -172,8 +200,8 @@ export function ExamResultsView({
 				body: JSON.stringify({
 					action: "clarify",
 					taskId,
-					note: clarifyNote.trim(),
-					...(clarifyUpload ? { attachmentId: clarifyUpload.id } : {}),
+					note,
+					...(draft.upload ? { attachmentId: draft.upload.id } : {}),
 				}),
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
@@ -183,9 +211,12 @@ export function ExamResultsView({
 				return;
 			}
 			onUpdated(data.simulation);
-			setClarifyTaskId(null);
-			setClarifyNote("");
-			setClarifyUpload(null);
+			setClarifyTaskId((cur) => (cur === taskId ? null : cur));
+			setClarifyDrafts((prev) => {
+				const next = { ...prev };
+				delete next[taskId];
+				return next;
+			});
 			setBanner(
 				committed
 					? "Task re-checked and synced to your Learning Profile."
@@ -200,15 +231,18 @@ export function ExamResultsView({
 	}
 
 	async function submitOverride(taskId: string, maxPoints: number) {
-		setOverrideError(null);
-		const trimmed = overridePoints.trim();
+		const draft = overrideDraftsRef.current[taskId] ?? { points: "", note: "", error: null };
+		updateOverrideDraft(taskId, { error: null });
+		const trimmed = draft.points.trim();
 		if (trimmed === "") {
-			setOverrideError(`Enter a score between 0 and ${maxPoints} (in 0.5-point steps).`);
+			updateOverrideDraft(taskId, { error: `Enter a score between 0 and ${maxPoints} (in 0.5-point steps).` });
 			return;
 		}
 		const pts = Number(trimmed);
 		if (!Number.isFinite(pts) || pts < 0 || pts > maxPoints || Math.abs(pts * 2 - Math.round(pts * 2)) > 1e-6) {
-			setOverrideError(`Enter a valid score between 0 and ${maxPoints} in 0.5-point increments (e.g., 4 or 4.5).`);
+			updateOverrideDraft(taskId, {
+				error: `Enter a valid score between 0 and ${maxPoints} in 0.5-point increments (e.g., 4 or 4.5).`,
+			});
 			return;
 		}
 		setBusy(`override:${taskId}`);
@@ -222,7 +256,7 @@ export function ExamResultsView({
 					action: "override",
 					taskId,
 					points: Math.round(pts * 2) / 2,
-					note: overrideNote.trim(),
+					note: draft.note.trim(),
 				}),
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
@@ -232,10 +266,12 @@ export function ExamResultsView({
 				return;
 			}
 			onUpdated(data.simulation);
-			setOverrideTaskId(null);
-			setOverridePoints("");
-			setOverrideNote("");
-			setOverrideError(null);
+			setOverrideTaskId((cur) => (cur === taskId ? null : cur));
+			setOverrideDrafts((prev) => {
+				const next = { ...prev };
+				delete next[taskId];
+				return next;
+			});
 			setBanner(committed ? "Points updated and synced to your Learning Profile." : "Points updated.");
 		} catch {
 			setBanner("Network error while updating points. Your entry is still here.");
@@ -360,9 +396,13 @@ export function ExamResultsView({
 					<div className="space-y-1">
 						<div className="flex flex-wrap items-center gap-2">
 							<p className="text-xs font-medium text-muted-foreground">
-								{grading.needsReviewCount > 0 ? "Needs Review" : "Graded Exam Result"}
+								{hasPendingFlagged ? "Needs Review" : "Graded Exam Result"}
 							</p>
-							{committed ? (
+							{isPartialCommit ? (
+								<span className="rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground">
+									Resolved tasks saved · {grading.needsReviewCount} pending
+								</span>
+							) : committed ? (
 								<span className="rounded-full border border-[#22c55e]/35 bg-[#22c55e]/10 px-2 py-0.5 text-[11px] font-medium text-[#22c55e]">
 									Saved to Learning Profile
 								</span>
@@ -373,13 +413,18 @@ export function ExamResultsView({
 							)}
 						</div>
 						<div
-							aria-label={`Score: ${grading.totalAwardedPoints} out of ${grading.totalMaxPoints} points, ${pct} percent`}
-							className="flex items-baseline gap-2.5"
+							aria-label={`${hasPendingFlagged ? "Provisional score" : "Score"}: ${grading.totalAwardedPoints} out of ${grading.totalMaxPoints} points, ${pct} percent`}
+							className="flex flex-wrap items-baseline gap-2.5"
 						>
 							<h2 className="font-mono text-3xl font-semibold tabular-nums text-foreground">
 								{grading.totalAwardedPoints} / {grading.totalMaxPoints} pts
 							</h2>
 							<span className="font-mono text-lg text-muted-foreground">({pct}%)</span>
+							{hasPendingFlagged && (
+								<span className="rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-2.5 py-0.5 text-xs font-medium text-foreground">
+									Provisional score
+								</span>
+							)}
 						</div>
 					</div>
 
@@ -438,24 +483,41 @@ export function ExamResultsView({
 				</div>
 			</section>
 
-			{/* Flagged-Task Context Banner Right Below Overall Score (reason only — jump strip above & Review CTA in footer handle navigation without duplication!) */}
-			{firstFlagged && !committed && (
-				<section
-					data-testid="results-priority-check-callout"
-					className="rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-xs space-y-0.5"
-				>
-					<p className="font-semibold text-foreground flex items-center gap-1.5">
-						<AlertCircleIcon className="size-4 shrink-0 text-[#f59e0b]" />
-						<span>
-							Check Task {firstFlagged.task.number} first: {firstFlagged.task.title}
-						</span>
-					</p>
-					<p className="text-foreground/85 leading-relaxed">
-						{firstFlagged.result.uncertaintyReason ??
-							"Part of your answer or scan was unclear — review and clarify before saving to your Learning Profile."}
-					</p>
-				</section>
-			)}
+			{/* Single Prominent Explanation for the First Flagged Task (not repeated inside Task card!) */}
+			{firstFlagged && (() => {
+				const flaggedWorkRef = getSubmittedWorkRef(firstFlagged.task.id);
+				return (
+					<section
+						data-testid="results-priority-check-callout"
+						className="rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 text-xs space-y-1.5"
+					>
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<p className="font-semibold text-foreground flex items-center gap-1.5">
+								<AlertCircleIcon className="size-4 shrink-0 text-[#f59e0b]" />
+								<span>
+									Check Task {firstFlagged.task.number} first: {firstFlagged.task.title}
+								</span>
+							</p>
+							{flaggedWorkRef && (
+								<a
+									href={flaggedWorkRef.href}
+									target="_blank"
+									rel="noopener noreferrer"
+									className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+								>
+									<FileTextIcon className="size-3.5" />
+									<span>{flaggedWorkRef.label}</span>
+									<ExternalLinkIcon className="size-3" />
+								</a>
+							)}
+						</div>
+						<p className="text-foreground/85 leading-relaxed">
+							{firstFlagged.result.uncertaintyReason ??
+								"Part of your answer or scan was unclear — review and clarify below so your final score and Learning Profile stay accurate."}
+						</p>
+					</section>
+				);
+			})()}
 
 			{/* Per-Task Breakdown (100% uniform disclosure placement & control across all tasks!) */}
 			<div className="space-y-3.5">
@@ -463,6 +525,10 @@ export function ExamResultsView({
 					const isClarifying = clarifyTaskId === task.id;
 					const isOverriding = overrideTaskId === task.id;
 					const workRef = getSubmittedWorkRef(task.id);
+					const taskClarifyDraft = clarifyDrafts[task.id] ?? { note: "", upload: null };
+					const taskOverrideDraft = overrideDrafts[task.id] ?? { points: String(pts), note: "", error: null };
+					const isUploadingThisTask = uploadingClarifyTaskId === task.id;
+					const isFirstFlaggedTask = firstFlagged?.task.id === task.id;
 
 					return (
 						<section
@@ -480,12 +546,21 @@ export function ExamResultsView({
 							<div className="p-5 max-sm:p-4 space-y-3">
 								<div className="flex flex-wrap items-start justify-between gap-3">
 									<div className="min-w-0 flex-1 space-y-0.5">
-										<div className="flex items-center gap-2 text-xs text-muted-foreground">
+										<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 											<span>Task {task.number}</span>
 											{isFullCredit && (
 												<span className="inline-flex items-center gap-1 rounded-full border border-[#22c55e]/35 bg-[#22c55e]/10 px-2 py-0.5 text-[11px] font-medium text-[#22c55e]">
 													<CheckCircle2Icon className="size-3" />
 													<span>Full credit</span>
+												</span>
+											)}
+											{result.needsReview && (
+												<span
+													data-testid={`needs-review-${task.id}`}
+													className="inline-flex items-center gap-1 rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-2 py-0.5 text-[11px] font-medium text-foreground"
+												>
+													<AlertCircleIcon className="size-3 text-[#f59e0b]" />
+													<span>Needs review</span>
 												</span>
 											)}
 										</div>
@@ -510,11 +585,8 @@ export function ExamResultsView({
 								<MarkdownMathView content={result.summaryFeedback} className="text-sm text-muted-foreground" />
 
 								<div className="space-y-3.5 pt-1">
-									{result.needsReview && (
-										<div
-											data-testid={`needs-review-${task.id}`}
-											className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 p-3.5 text-xs space-y-2"
-										>
+									{result.needsReview && !isFirstFlaggedTask && (
+										<div className="rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 p-3.5 text-xs space-y-2">
 											<div className="flex flex-wrap items-center justify-between gap-2">
 												<p className="font-semibold text-foreground flex items-center gap-1.5">
 													<AlertCircleIcon className="size-4 text-[#f59e0b]" />
@@ -547,7 +619,7 @@ export function ExamResultsView({
 										>
 											<div className="flex flex-wrap items-center justify-between gap-2">
 												<p className="font-medium text-foreground">What the grader read from your work</p>
-												{workRef && !result.needsReview && (
+												{workRef && (
 													<a
 														href={workRef.href}
 														target="_blank"
@@ -590,7 +662,9 @@ export function ExamResultsView({
 												variant="outline"
 												onClick={() => {
 													setOverrideTaskId(isOverriding ? null : task.id);
-													setOverridePoints(String(pts));
+													if (!overrideDrafts[task.id]) {
+														updateOverrideDraft(task.id, { points: String(pts), error: null }, String(pts));
+													}
 													setClarifyTaskId(null);
 												}}
 												className="min-h-10 lg:min-h-8 text-xs"
@@ -603,13 +677,13 @@ export function ExamResultsView({
 									{isClarifying && (
 										<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
 											<p className="font-medium text-foreground">
-												Clarify unclear handwriting, attach a clearer crop, or explain your alternative method:
+												Clarify unclear handwriting, attach a clearer crop, or explain your alternative method for Task {task.number}:
 											</p>
 											<textarea
 												id={`clarify-textarea-${task.id}`}
 												rows={2}
-												value={clarifyNote}
-												onChange={(e) => setClarifyNote(e.target.value)}
+												value={taskClarifyDraft.note}
+												onChange={(e) => updateClarifyDraft(task.id, { note: e.target.value })}
 												placeholder="e.g. Line 3 reads '-2x + 5', and I tested absolute convergence below..."
 												className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
 											/>
@@ -619,27 +693,27 @@ export function ExamResultsView({
 														ref={clarifyFileRef}
 														type="file"
 														accept="image/*,.pdf"
-														onChange={(e) => void handleClarifyPhotoPick(e.target.files?.[0])}
+														onChange={(e) => void handleClarifyPhotoPick(task.id, e.target.files?.[0])}
 														className="hidden"
 													/>
 													<button
 														type="button"
-														disabled={uploadingClarifyPhoto}
+														disabled={isUploadingThisTask}
 														onClick={() => clarifyFileRef.current?.click()}
 														className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 													>
 														<CameraIcon className="size-3.5" />
 														<span>
-															{uploadingClarifyPhoto ? "Uploading…" : "Attach clearer photo (optional)"}
+															{isUploadingThisTask ? "Uploading…" : "Attach clearer photo (optional)"}
 														</span>
 													</button>
-													{clarifyUpload && (
+													{taskClarifyDraft.upload && (
 														<span className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground">
-															<span className="max-w-36 truncate">{clarifyUpload.name}</span>
+															<span className="max-w-36 truncate">{taskClarifyDraft.upload.name}</span>
 															<button
 																type="button"
 																aria-label="Remove attached photo"
-																onClick={() => setClarifyUpload(null)}
+																onClick={() => updateClarifyDraft(task.id, { upload: null })}
 																className="text-muted-foreground hover:text-foreground"
 															>
 																<XIcon className="size-3" />
@@ -651,7 +725,7 @@ export function ExamResultsView({
 													<Button
 														type="button"
 														size="sm"
-														disabled={busy !== null || !clarifyNote.trim()}
+														disabled={busy !== null || isUploadingThisTask || !taskClarifyDraft.note.trim()}
 														onClick={() => void submitClarify(task.id)}
 														className="min-h-9 lg:min-h-8"
 													>
@@ -661,10 +735,7 @@ export function ExamResultsView({
 														type="button"
 														size="sm"
 														variant="outline"
-														onClick={() => {
-															setClarifyTaskId(null);
-															setClarifyUpload(null);
-														}}
+														onClick={() => setClarifyTaskId(null)}
 														className="min-h-9 lg:min-h-8"
 													>
 														Cancel
@@ -676,9 +747,9 @@ export function ExamResultsView({
 
 									{isOverriding && (
 										<div className="space-y-2.5 rounded-lg border border-border bg-background p-3.5 text-xs">
-											{overrideError && (
+											{taskOverrideDraft.error && (
 												<p role="alert" className="text-xs font-medium text-destructive">
-													{overrideError}
+													{taskOverrideDraft.error}
 												</p>
 											)}
 											<div className="flex flex-wrap items-center gap-2.5">
@@ -689,18 +760,17 @@ export function ExamResultsView({
 														step="0.5"
 														min={0}
 														max={task.maxPoints}
-														value={overridePoints}
-														onChange={(e) => {
-															setOverridePoints(e.target.value);
-															setOverrideError(null);
-														}}
+														value={taskOverrideDraft.points}
+														onChange={(e) =>
+															updateOverrideDraft(task.id, { points: e.target.value, error: null }, String(pts))
+														}
 														className="w-20 rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
 													/>
 												</label>
 												<input
 													type="text"
-													value={overrideNote}
-													onChange={(e) => setOverrideNote(e.target.value)}
+													value={taskOverrideDraft.note}
+													onChange={(e) => updateOverrideDraft(task.id, { note: e.target.value }, String(pts))}
 													placeholder="Short note (optional)…"
 													className="flex-1 min-w-44 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
 												/>
@@ -721,7 +791,7 @@ export function ExamResultsView({
 													variant="outline"
 													onClick={() => {
 														setOverrideTaskId(null);
-														setOverrideError(null);
+														updateOverrideDraft(task.id, { error: null }, String(pts));
 													}}
 													className="min-h-9 lg:min-h-8"
 												>
@@ -830,18 +900,22 @@ export function ExamResultsView({
 					<div className="flex flex-wrap items-center justify-between gap-3">
 						<div className="space-y-0.5 min-w-0">
 							<h3 className="text-sm font-semibold text-foreground">
-								{committed
-									? "Saved to your Learning Profile"
-									: firstFlagged
-										? `Check Task ${firstFlagged.task.number} before saving`
-										: "Ready to update your Learning Profile?"}
+								{isPartialCommit
+									? `Resolved tasks saved · ${grading.needsReviewCount} pending`
+									: committed
+										? "Saved to your Learning Profile"
+										: firstFlagged
+											? `Check Task ${firstFlagged.task.number} before saving`
+											: "Ready to update your Learning Profile?"}
 							</h3>
 							<p className="text-xs text-muted-foreground">
-								{committed
-									? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
-									: firstFlagged
-										? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
-										: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
+								{isPartialCommit && firstFlagged
+									? `Saved on ${formatShortDate(grading.committedToMemoryAt!)}. Clarify or adjust Task ${firstFlagged.task.number} above to sync it to your Learning Profile.`
+									: committed
+										? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
+										: firstFlagged
+											? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
+											: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 							</p>
 						</div>
 						<div className="flex flex-wrap items-center gap-2">
@@ -858,7 +932,26 @@ export function ExamResultsView({
 									<span>{busy === "practice" ? "Starting…" : "Practice Missed Topics"}</span>
 								</Button>
 							)}
-							{committed ? (
+							{isPartialCommit && firstFlagged ? (
+								<>
+									<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
+										<Link href="/memory">
+											<CheckCircle2Icon className="size-4 text-[#22c55e]" />
+											<span>View Learning Profile</span>
+										</Link>
+									</Button>
+									<Button
+										type="button"
+										size="sm"
+										disabled={busy !== null}
+										onClick={() => reviewFlaggedTask(firstFlagged.task.id)}
+										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+									>
+										<SparklesIcon className="size-3.5" />
+										<span>Review Task {firstFlagged.task.number}</span>
+									</Button>
+								</>
+							) : committed ? (
 								<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
 									<Link href="/memory">
 										<CheckCircle2Icon className="size-4 text-[#22c55e]" />

@@ -177,14 +177,18 @@ export function ExamsOverview({
 	const inProgressSims = simulations.filter((s) => s.status === "in_progress");
 	const placeholders = subjectPlaceholders(subject);
 
-	async function handleCreate(e: React.FormEvent) {
-		e.preventDefault();
+	const [errorRetry, setErrorRetry] = useState<(() => void) | null>(null);
+
+	async function submitCreateGoal() {
 		if (!title.trim()) {
 			setError("Please enter a title for your exam or learning goal.");
+			setErrorRetry(null);
 			return;
 		}
 		setCreating(true);
 		setError(null);
+		setErrorRetry(null);
+		setFailedStudyItem(null);
 		try {
 			const topics = useManualTopics
 				? topicsText
@@ -205,7 +209,8 @@ export function ExamsOverview({
 			});
 			const data = (await res.json().catch(() => ({}))) as { goal?: { id: string }; error?: string };
 			if (!res.ok || !data.goal) {
-				setError(data.error ?? "Could not create exam or goal.");
+				setError(data.error ?? "Could not create exam or goal. Your entries are still here.");
+				setErrorRetry(() => () => void submitCreateGoal());
 				return;
 			}
 			setCreateOpen(false);
@@ -216,9 +221,17 @@ export function ExamsOverview({
 			setUseManualTopics(false);
 			// Land directly in the Study Plan Coach when building with AI, or Study Plan when topics were supplied!
 			router.push(topics.length > 0 ? `/exams/${data.goal.id}?tab=plan` : `/exams/${data.goal.id}?tab=setup`);
+		} catch {
+			setError("Network error while creating your exam or goal. Your entries are still here.");
+			setErrorRetry(() => () => void submitCreateGoal());
 		} finally {
 			setCreating(false);
 		}
+	}
+
+	async function handleCreate(e: React.FormEvent) {
+		e.preventDefault();
+		await submitCreateGoal();
 	}
 
 	async function handleCreateQuickExam(templateOnly: boolean) {
@@ -228,10 +241,13 @@ export function ExamsOverview({
 			.filter(Boolean);
 		if (!quickExamTitle.trim() && !quickExamSubject.trim() && topics.length === 0) {
 			setError("Enter a subject or at least one topic for your practice exam.");
+			setErrorRetry(null);
 			return;
 		}
 		setCreatingQuickExam(true);
 		setError(null);
+		setErrorRetry(null);
+		setFailedStudyItem(null);
 		try {
 			const res = await fetch("/api/exams/simulations", {
 				method: "POST",
@@ -252,10 +268,14 @@ export function ExamsOverview({
 				setError(
 					data.error ?? "Connect an AI model in Settings to generate custom exam tasks, or choose Instant Starter Exam.",
 				);
+				setErrorRetry(() => () => void handleCreateQuickExam(templateOnly));
 				return;
 			}
 			setQuickExamOpen(false);
 			router.push(`/exams/sim/${data.simulation.id}`);
+		} catch {
+			setError("Network error while creating your practice exam. Your entries are still here.");
+			setErrorRetry(() => () => void handleCreateQuickExam(templateOnly));
 		} finally {
 			setCreatingQuickExam(false);
 		}
@@ -582,7 +602,7 @@ export function ExamsOverview({
 						>
 							<span>{error}</span>
 							<div className="flex items-center gap-2">
-								{failedStudyItem && (
+								{failedStudyItem ? (
 									<Button
 										type="button"
 										size="xs"
@@ -592,7 +612,17 @@ export function ExamsOverview({
 									>
 										Retry
 									</Button>
-								)}
+								) : errorRetry ? (
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										disabled={creating || creatingQuickExam}
+										onClick={errorRetry}
+									>
+										Retry
+									</Button>
+								) : null}
 								<Button
 									type="button"
 									size="xs"
@@ -600,6 +630,7 @@ export function ExamsOverview({
 									onClick={() => {
 										setError(null);
 										setFailedStudyItem(null);
+										setErrorRetry(null);
 									}}
 								>
 									Dismiss
@@ -754,9 +785,10 @@ export function ExamsOverview({
 										Start with the basics — next, your AI Study Plan Coach helps turn your syllabus, notes, or rough ideas into a tailored roadmap.
 									</p>
 								</div>
-								<div className="inline-flex rounded-xl border border-border/70 bg-background p-1">
+								<div role="group" aria-label="Plan type" className="inline-flex rounded-xl border border-border/70 bg-background p-1">
 									<button
 										type="button"
+										aria-pressed={kind === "exam"}
 										onClick={() => setKind("exam")}
 										className={cn(
 											"min-h-10 lg:min-h-8 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
@@ -767,6 +799,7 @@ export function ExamsOverview({
 									</button>
 									<button
 										type="button"
+										aria-pressed={kind === "learning_goal"}
 										onClick={() => setKind("learning_goal")}
 										className={cn(
 											"min-h-10 lg:min-h-8 rounded-lg px-3 py-1 text-xs font-medium transition-colors",

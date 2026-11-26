@@ -253,6 +253,7 @@ export function ExamWorkspace({
 	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode) {
 		setLaunchingNodeId(nodeId ?? "__next");
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}/sessions`, {
 				method: "POST",
@@ -261,11 +262,15 @@ export function ExamWorkspace({
 			});
 			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; error?: string };
 			if (!res.ok || !payload.chatId) {
-				setBanner(payload.error ?? "Could not start session.");
+				setBanner(payload.error ?? "Could not start study session. Check your AI provider in Settings or retry.");
+				setBannerRetry(() => () => void launchSession(nodeId, mode));
 				return;
 			}
 			stashOpeningPrompt(payload.chatId, payload.openingPrompt ?? "");
 			router.push(`/chat/${payload.chatId}`);
+		} catch {
+			setBanner("Network error while starting study session. Please try again.");
+			setBannerRetry(() => () => void launchSession(nodeId, mode));
 		} finally {
 			setLaunchingNodeId(null);
 		}
@@ -382,6 +387,7 @@ export function ExamWorkspace({
 	async function createPracticeExam(templateOnly: boolean) {
 		setCreatingSim(true);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res = await fetch("/api/exams/simulations", {
 				method: "POST",
@@ -400,9 +406,13 @@ export function ExamWorkspace({
 				setBanner(
 					payload.error ?? "Connect an AI model in Settings to generate a custom practice exam, or try Instant Starter Exam.",
 				);
+				setBannerRetry(() => () => void createPracticeExam(templateOnly));
 				return;
 			}
 			router.push(`/exams/sim/${payload.simulation.id}`);
+		} catch {
+			setBanner("Network error while creating practice exam. Please try again.");
+			setBannerRetry(() => () => void createPracticeExam(templateOnly));
 		} finally {
 			setCreatingSim(false);
 		}
@@ -411,6 +421,7 @@ export function ExamWorkspace({
 	async function handleGoalArchiveOrDelete(action: "archive" | "delete") {
 		setMutatingGoal(true);
 		setBanner(null);
+		setBannerRetry(null);
 		try {
 			const res =
 				action === "archive"
@@ -422,9 +433,13 @@ export function ExamWorkspace({
 					: await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { method: "DELETE" });
 			if (!res.ok) {
 				setBanner(action === "archive" ? "Could not archive this goal." : "Could not delete this goal.");
+				setBannerRetry(() => () => void handleGoalArchiveOrDelete(action));
 				return;
 			}
 			router.push("/exams");
+		} catch {
+			setBanner(`Network error while trying to ${action} this goal. Please try again.`);
+			setBannerRetry(() => () => void handleGoalArchiveOrDelete(action));
 		} finally {
 			setMutatingGoal(false);
 			setConfirmGoalAction(null);
@@ -433,13 +448,20 @@ export function ExamWorkspace({
 
 	async function handleDeleteSimulation(simId: string) {
 		setBanner(null);
-		const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simId)}`, { method: "DELETE" });
-		if (!res.ok) {
-			setBanner("Could not delete practice exam.");
-			return;
+		setBannerRetry(null);
+		try {
+			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simId)}`, { method: "DELETE" });
+			if (!res.ok) {
+				setBanner("Could not delete practice exam.");
+				setBannerRetry(() => () => void handleDeleteSimulation(simId));
+				return;
+			}
+			setSimulations((prev) => prev.filter((s) => s.id !== simId));
+			setConfirmDeleteSimId(null);
+		} catch {
+			setBanner("Network error while deleting practice exam. Please try again.");
+			setBannerRetry(() => () => void handleDeleteSimulation(simId));
 		}
-		setSimulations((prev) => prev.filter((s) => s.id !== simId));
-		setConfirmDeleteSimId(null);
 	}
 
 	const nextRecommendedMeta = data.readiness.nextRecommendedNodeId
@@ -533,35 +555,68 @@ export function ExamWorkspace({
 				</div>
 			</TopBar>
 
-			{/* Clean Workspace Sub-Tabs */}
-			<div className="flex items-center gap-1 overflow-x-auto border-b border-border/70 px-5 sm:px-6">
-				{(
-					[
-						{ id: "plan", label: "Study Plan" },
-						{ id: "preparation", label: "Readiness & Gaps" },
-						{ id: "setup", label: "Study Plan Coach" },
-						{ id: "sessions", label: `Sessions (${initialSessions.length})` },
-						{ id: "practice-exams", label: `Practice Exams (${simulations.length})` },
-					] as const
-				).map((t) => (
-					<button
-						key={t.id}
-						type="button"
-						onClick={() => selectTab(t.id)}
-						className={cn(
-							"min-h-11 shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors",
-							tab === t.id
-								? "border-foreground text-foreground"
-								: "border-transparent text-muted-foreground hover:text-foreground",
-						)}
+			{/* Clean Workspace Sub-Tabs (full ARIA tablist with keyboard navigation) */}
+			{(() => {
+				const workspaceTabs = [
+					{ id: "plan" as const, label: "Study Plan" },
+					{ id: "preparation" as const, label: "Readiness & Gaps" },
+					{ id: "setup" as const, label: "Study Plan Coach" },
+					{ id: "sessions" as const, label: `Sessions (${initialSessions.length})` },
+					{ id: "practice-exams" as const, label: `Practice Exams (${simulations.length})` },
+				];
+				return (
+					<div
+						role="tablist"
+						aria-label="Exam workspace sections"
+						className="flex items-center gap-1 overflow-x-auto border-b border-border/70 px-5 sm:px-6"
 					>
-						{t.label}
-					</button>
-				))}
-			</div>
+						{workspaceTabs.map((t, idx) => {
+							const active = tab === t.id;
+							return (
+								<button
+									key={t.id}
+									id={`workspace-tab-${t.id}`}
+									type="button"
+									role="tab"
+									aria-selected={active}
+									aria-controls="workspace-tabpanel"
+									tabIndex={active ? 0 : -1}
+									onClick={() => selectTab(t.id)}
+									onKeyDown={(e) => {
+										let nextIdx = -1;
+										if (e.key === "ArrowRight") nextIdx = (idx + 1) % workspaceTabs.length;
+										else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + workspaceTabs.length) % workspaceTabs.length;
+										else if (e.key === "Home") nextIdx = 0;
+										else if (e.key === "End") nextIdx = workspaceTabs.length - 1;
+										if (nextIdx >= 0) {
+											e.preventDefault();
+											const nextTab = workspaceTabs[nextIdx]!;
+											selectTab(nextTab.id);
+											document.getElementById(`workspace-tab-${nextTab.id}`)?.focus();
+										}
+									}}
+									className={cn(
+										"min-h-11 shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors",
+										active
+											? "border-foreground text-foreground"
+											: "border-transparent text-muted-foreground hover:text-foreground",
+									)}
+								>
+									{t.label}
+								</button>
+							);
+						})}
+					</div>
+				);
+			})()}
 
 			<div className="relative flex min-h-0 flex-1">
-				<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
+				<main
+					id="workspace-tabpanel"
+					role="tabpanel"
+					aria-labelledby={`workspace-tab-${tab}`}
+					className="flex-1 overflow-y-auto px-5 py-5 sm:px-6"
+				>
 					<div className="mx-auto max-w-5xl space-y-5">
 						{banner && (
 							<div
@@ -929,9 +984,11 @@ export function ExamWorkspace({
 												<div className="flex items-center gap-2 text-xs">
 													<span className="rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-muted-foreground">
 														{sim.status === "graded" && sim.scoreRatio !== null
-															? !sim.committedToMemory || sim.needsReviewCount > 0
-																? `Provisional · ${Math.round(sim.scoreRatio * 100)}%`
-																: `Verified · ${Math.round(sim.scoreRatio * 100)}%`
+															? sim.needsReviewCount > 0
+																? `Needs review · ${Math.round(sim.scoreRatio * 100)}%`
+																: sim.committedToMemory
+																	? `Saved to Profile · ${Math.round(sim.scoreRatio * 100)}%`
+																	: `Graded · ${Math.round(sim.scoreRatio * 100)}%`
 															: sim.status === "in_progress"
 																? "In Progress"
 																: sim.status}

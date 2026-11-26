@@ -1173,6 +1173,10 @@ export function Chat({
 	});
 	const [memoryPanelOpen, setMemoryPanelOpen] = useState(false);
 	const memoryToggleRef = useRef<HTMLButtonElement>(null);
+	const handleCloseMemoryPanel = useCallback(() => {
+		setMemoryPanelOpen(false);
+		requestAnimationFrame(() => memoryToggleRef.current?.focus());
+	}, []);
 	const sideNavigation = useRef(0);
 	const closeSideThread = useCallback(() => {
 		const id = sideThread.state?.threadId;
@@ -2540,10 +2544,7 @@ export function Chat({
 				<SessionMemoryPanel
 					chatId={chatId}
 					open={memoryPanelOpen}
-					onClose={() => {
-						setMemoryPanelOpen(false);
-						requestAnimationFrame(() => memoryToggleRef.current?.focus());
-					}}
+					onClose={handleCloseMemoryPanel}
 					activeProblem={Boolean(activeProblem)}
 				/>
 

@@ -52,13 +52,12 @@ it("keyless settings keep Research interactive while search-engine setup retains
 		const row = document.querySelector<HTMLElement>('[data-testid="tool-row-research"]')!;
 		const toggle = row.querySelector<HTMLButtonElement>('[data-testid="toggle-tool-research"]')!;
 		assert.ok(toggle);
-		assert.equal(toggle.hasAttribute("disabled"), false);
-		assert.equal(toggle.getAttribute("aria-checked"), "true");
+		assert.equal(toggle.hasAttribute("disabled"), true, "unconfigured research switch stays disabled instead of appearing active");
+		assert.equal(toggle.getAttribute("aria-checked"), "false", "unconfigured research switch does not visually appear on");
 		assert.ok(!row.className.includes("opacity-40"));
-		assert.ok(!row.textContent?.includes(reason), "search setup hint is no longer a research-disable hint");
-		act(() => { toggle.click(); });
-		assert.equal(written?.tools?.research, false, "the keyless toggle emits the same stored boolean");
-		assert.ok(row.textContent?.includes("Setup required"), "keyless research row clearly shows Setup required");
+		assert.ok(!row.textContent?.includes(reason), "search setup hint is no longer a raw backend message");
+		assert.ok(row.textContent?.includes("Unavailable until configured"), "keyless research row clearly shows Unavailable until configured");
+		assert.equal(written, undefined, "disabled toggle does not emit writes while unconfigured");
 		assert.equal(
 			document.querySelector('[data-testid="search-engine-row"]'),
 			null,

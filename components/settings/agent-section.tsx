@@ -700,7 +700,7 @@ export function AgentSection({
 								researchNeedsKey ? (
 									<span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
 										<span className="inline-flex items-center rounded-full border border-[#f59e0b]/45 bg-[#f59e0b]/12 px-2 py-0.5 text-[11px] font-medium text-[#f59e0b]">
-											Setup required
+											Unavailable until configured
 										</span>
 										<span>Add a search API key to enable web research.</span>
 										{onOpenProviders && (
@@ -721,7 +721,8 @@ export function AgentSection({
 							testid={`tool-row-${id}`}
 						>
 							<Toggle
-								checked={agent?.tools?.[id] ?? true}
+								checked={researchNeedsKey ? false : (agent?.tools?.[id] ?? true)}
+								disabled={researchNeedsKey}
 								muted={researchNeedsKey}
 								label={`tool ${id}`}
 								onChange={(on) => onSectionChange(composeTool(agent, id, on))}

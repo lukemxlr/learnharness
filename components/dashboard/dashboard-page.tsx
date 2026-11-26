@@ -59,35 +59,57 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	useServerEvent("chats-changed", () => void refresh());
 	useServerResync(() => void refresh());
 
+	const [skipping, setSkipping] = useState(false);
+	const [skipError, setSkipError] = useState<string | null>(null);
+	const [skipRetry, setSkipRetry] = useState<(() => void) | null>(null);
+
 	const visibleRecommendations = useMemo(() => {
 		const list = snapshot.recommendationsByBudget[String(budget) as "10" | "25" | "45"] ?? [];
 		return list.filter((item) => !skippedIds.has(item.id)).slice(0, 3);
 	}, [snapshot.recommendationsByBudget, budget, skippedIds]);
 
-	const fetchRecommendationsWithSkips = useCallback(async (nextSkipped: Set<string>) => {
-		const skipParam = [...nextSkipped].join(",");
-		const url = skipParam
-			? `/api/learner/recommendations?skip=${encodeURIComponent(skipParam)}`
-			: "/api/learner/recommendations";
-		const res = await fetch(url, { cache: "no-store" });
-		if (!res.ok) return;
-		const data = (await res.json()) as {
-			recommendations?: DashboardSnapshot["recommendationsByBudget"];
-		};
-		if (data.recommendations) {
+	const fetchRecommendationsWithSkips = useCallback(async (nextSkipped: Set<string>): Promise<boolean> => {
+		setSkipping(true);
+		setSkipError(null);
+		setSkipRetry(null);
+		try {
+			const skipParam = [...nextSkipped].join(",");
+			const url = skipParam
+				? `/api/learner/recommendations?skip=${encodeURIComponent(skipParam)}`
+				: "/api/learner/recommendations";
+			const res = await fetch(url, { cache: "no-store" });
+			if (!res.ok) {
+				setSkipError("Could not load another suggestion right now. Your current suggestion was kept.");
+				setSkipRetry(() => () => void fetchRecommendationsWithSkips(nextSkipped));
+				return false;
+			}
+			const data = (await res.json().catch(() => ({}))) as {
+				recommendations?: DashboardSnapshot["recommendationsByBudget"];
+			};
+			if (!data.recommendations) {
+				setSkipError("Received an unexpected response while refreshing suggestions. Please retry.");
+				setSkipRetry(() => () => void fetchRecommendationsWithSkips(nextSkipped));
+				return false;
+			}
+			setSkippedIds(nextSkipped);
 			setSnapshot((prev) => ({ ...prev, recommendationsByBudget: data.recommendations! }));
+			return true;
+		} catch {
+			setSkipError("Network error while loading another suggestion. Check your connection and retry.");
+			setSkipRetry(() => () => void fetchRecommendationsWithSkips(nextSkipped));
+			return false;
+		} finally {
+			setSkipping(false);
 		}
 	}, []);
 
 	function handleSkipAction(actionId: string) {
 		const nextSkipped = new Set([...skippedIds, actionId]);
-		setSkippedIds(nextSkipped);
 		void fetchRecommendationsWithSkips(nextSkipped);
 	}
 
 	function handleResetSkips() {
 		const empty = new Set<string>();
-		setSkippedIds(empty);
 		void fetchRecommendationsWithSkips(empty);
 	}
 
@@ -291,6 +313,33 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									</div>
 								</div>
 
+								{skipError && (
+									<div
+										role="alert"
+										data-testid="dashboard-skip-error"
+										className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-background/80 px-3.5 py-2.5 text-xs text-destructive"
+									>
+										<span>{skipError}</span>
+										<div className="flex items-center gap-2">
+											{skipRetry && (
+												<Button type="button" size="xs" variant="outline" disabled={skipping} onClick={skipRetry}>
+													{skipping ? "Retrying…" : "Retry"}
+												</Button>
+											)}
+											<button
+												type="button"
+												onClick={() => {
+													setSkipError(null);
+													setSkipRetry(null);
+												}}
+												className="text-muted-foreground hover:text-foreground"
+											>
+												Dismiss
+											</button>
+										</div>
+									</div>
+								)}
+
 								{!heroRecommendation ? (
 									<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5 text-sm text-muted-foreground">
 										{skippedIds.size > 0 ? (
@@ -357,10 +406,11 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													type="button"
 													size="sm"
 													variant="ghost"
+													disabled={skipping}
 													onClick={() => handleSkipAction(heroRecommendation.id)}
 													className="min-h-11 lg:min-h-9 text-xs text-muted-foreground hover:text-foreground"
 												>
-													Show another
+													{skipping ? "Loading…" : "Show another"}
 												</Button>
 											</div>
 										</div>

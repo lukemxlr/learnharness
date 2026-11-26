@@ -300,28 +300,6 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		return activeDays.find((d) => d.date > selectedDay.date) ?? null;
 	}, [activeDays, selectedDay]);
 
-	// Group active days by YYYY-MM so long ranges (26w / 1y) offer effortless touch month picking
-	const [selectedMonthKey, setSelectedMonthKey] = useState<string>("recent");
-	const activeMonths = useMemo(() => {
-		const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-		const map = new Map<string, { key: string; label: string; days: ActivityDayBucket[] }>();
-		for (const d of activeDays) {
-			const key = d.date.slice(0, 7);
-			const mIdx = Number(d.date.slice(5, 7)) - 1;
-			const label = `${months[mIdx] ?? key} ${d.date.slice(0, 4)}`;
-			const entry = map.get(key) ?? { key, label, days: [] };
-			entry.days.push(d);
-			map.set(key, entry);
-		}
-		return [...map.values()].reverse();
-	}, [activeDays]);
-
-	const pickerDays = useMemo(() => {
-		if (selectedMonthKey === "recent") return activeDays.slice(-6).reverse();
-		const found = activeMonths.find((m) => m.key === selectedMonthKey);
-		return found ? [...found.days].reverse() : activeDays.slice(-6).reverse();
-	}, [activeDays, activeMonths, selectedMonthKey]);
-
 	function stepActiveDay(delta: -1 | 1) {
 		const target = delta < 0 ? prevActiveDay : nextActiveDay;
 		if (target) setSelectedDay(target);
@@ -580,91 +558,34 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										)}
 									</div>
 
-									{/* Touch-friendly Month + Study Days picker (effortless on iPad even for 26w / 1y ranges!) */}
+									{/* Single calm, touch-friendly study-day selector (eliminates duplicate chip/month/select date clutter) */}
 									{activeDays.length > 1 && (
-										<div className="space-y-2 border-t border-border/50 pt-2.5">
-											<div className="flex flex-wrap items-center justify-between gap-2">
-												<span className="text-[11px] font-medium text-muted-foreground">
-													{selectedMonthKey === "recent" ? "Recent study days" : "Study days in month"}
-												</span>
-												<div className="flex flex-wrap items-center gap-1.5">
-													{activeDays.length > 6 && (
-														<select
-															aria-label="Jump to any study day"
-															value={activeDays.some((d) => d.date === selectedDay.date) ? selectedDay.date : ""}
-															onChange={(e) => {
-																const match = activeDays.find((d) => d.date === e.target.value);
-																if (match) setSelectedDay(match);
-															}}
-															className="min-h-9 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground"
-														>
-															<option value="" disabled>
-																Jump to study day…
-															</option>
-															{[...activeDays].reverse().map((d) => (
-																<option key={d.date} value={d.date}>
-																	{formatDateKey(d.date)} ({formatMinutes(d.focusedMinutes)})
-																</option>
-															))}
-														</select>
-													)}
-													{activeMonths.length > 1 && (
-														<div className="flex flex-wrap items-center gap-1">
-															<button
-																type="button"
-																onClick={() => setSelectedMonthKey("recent")}
-																className={cn(
-																	"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
-																	selectedMonthKey === "recent"
-																		? "bg-accent text-foreground"
-																		: "text-muted-foreground hover:text-foreground",
-																)}
-															>
-																Recent
-															</button>
-															{activeMonths.slice(0, 6).map((m) => (
-																<button
-																	key={m.key}
-																	type="button"
-																	onClick={() => setSelectedMonthKey(m.key)}
-																	className={cn(
-																		"min-h-8 [@media(pointer:coarse)]:min-h-10 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
-																		selectedMonthKey === m.key
-																			? "bg-accent text-foreground"
-																			: "text-muted-foreground hover:text-foreground",
-																	)}
-																>
-																	{m.label.split(" ")[0]}
-																</button>
-															))}
-														</div>
-													)}
-												</div>
-											</div>
-											<div className="flex flex-wrap gap-1.5">
-												{pickerDays.map((day) => {
-													const isCurrent = selectedDay.date === day.date;
-													return (
-														<button
-															key={day.date}
-															type="button"
-															onClick={() => setSelectedDay(day)}
-															aria-pressed={isCurrent}
-															className={cn(
-																"inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
-																isCurrent
-																	? "border-foreground/60 bg-accent text-foreground"
-																	: "border-border/70 bg-card text-muted-foreground hover:text-foreground",
-															)}
-														>
-															<span>{formatDateKey(day.date)}</span>
-															<span className="font-mono text-[11px] opacity-80">
-																{formatMinutes(day.focusedMinutes)}
-															</span>
-														</button>
-													);
-												})}
-											</div>
+										<div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border/50 pt-2.5">
+											<label
+												htmlFor="activity-study-day-select"
+												className="text-xs font-medium text-muted-foreground"
+											>
+												Inspect another study day ({activeDays.length} active)
+											</label>
+											<select
+												id="activity-study-day-select"
+												aria-label="Inspect another study day"
+												value={activeDays.some((d) => d.date === selectedDay.date) ? selectedDay.date : ""}
+												onChange={(e) => {
+													const match = activeDays.find((d) => d.date === e.target.value);
+													if (match) setSelectedDay(match);
+												}}
+												className="min-h-11 lg:min-h-9 w-full sm:w-auto sm:min-w-52 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
+											>
+												<option value="" disabled>
+													Choose a study day…
+												</option>
+												{[...activeDays].reverse().map((d) => (
+													<option key={d.date} value={d.date}>
+														{formatDateKey(d.date)} · {formatMinutes(d.focusedMinutes)}
+													</option>
+												))}
+											</select>
 										</div>
 									)}
 

@@ -95,7 +95,7 @@ export function GoodNotesPanel({
 	const [exportStepOpen, setExportStepOpen] = useState(!simulation.goodNotesUpload);
 	const [editingPages, setEditingPages] = useState<Record<number, boolean>>({});
 	const [previewPages, setPreviewPages] = useState<Record<number, boolean>>({});
-	const [pageErrors, setPageErrors] = useState<Record<number, { message: string; taskId: string }>>({});
+	const [pageErrors, setPageErrors] = useState<Record<number, { message: string; retry: () => void }>>({});
 	const [linkingMissingTaskId, setLinkingMissingTaskId] = useState<string | null>(null);
 	const [confirmSubmitWithIssues, setConfirmSubmitWithIssues] = useState(false);
 	const [dragActive, setDragActive] = useState(false);
@@ -170,6 +170,9 @@ export function GoodNotesPanel({
 					? "Exam paper re-exported (timer unchanged). Import into GoodNotes and upload your completed PDF below."
 					: "Exam paper downloaded! Open it in GoodNotes, then tap 'Start Timed Exam' when you're ready to start the clock.",
 			);
+		} catch {
+			setShowFallbackLink(true);
+			setNotice("Network error generating the PDF directly. Use the printable A4 view below to save as PDF for GoodNotes.");
 		} finally {
 			setDownloading(false);
 		}
@@ -208,7 +211,12 @@ export function GoodNotesPanel({
 		}
 	}
 
-	async function togglePageTask(pageNo: number, taskId: string) {
+	async function enqueuePageUpdate(
+		pageNo: number,
+		transform: (pages: GoodNotesPageMapping[]) => GoodNotesPageMapping[],
+		errorMessage: string,
+		retryFn: () => void,
+	) {
 		if (!simulation.goodNotesUpload) return;
 		setPendingMappingCount((c) => c + 1);
 		setPageErrors((prev) => {
@@ -220,15 +228,7 @@ export function GoodNotesPanel({
 			const basePages = latestPagesRef.current.length > 0
 				? latestPagesRef.current
 				: (simulation.goodNotesUpload?.pages ?? []);
-			const nextPages: GoodNotesPageMapping[] = basePages.map((p) => {
-				if (p.page !== pageNo) return p;
-				const has = p.taskIds.includes(taskId);
-				return {
-					...p,
-					taskIds: has ? p.taskIds.filter((id) => id !== taskId) : [...p.taskIds, taskId],
-					matchSource: "manual",
-				};
-			});
+			const nextPages = transform(basePages);
 			try {
 				const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/draft`, {
 					method: "PUT",
@@ -240,8 +240,8 @@ export function GoodNotesPanel({
 					setPageErrors((prev) => ({
 						...prev,
 						[pageNo]: {
-							message: data.error ?? `Could not save task link for Page ${pageNo}.`,
-							taskId,
+							message: data.error ?? errorMessage,
+							retry: retryFn,
 						},
 					}));
 					return;
@@ -252,8 +252,8 @@ export function GoodNotesPanel({
 				setPageErrors((prev) => ({
 					...prev,
 					[pageNo]: {
-						message: `Network error saving task link for Page ${pageNo}.`,
-						taskId,
+						message: `Network error — ${errorMessage}`,
+						retry: retryFn,
 					},
 				}));
 			} finally {
@@ -262,6 +262,34 @@ export function GoodNotesPanel({
 		};
 		mappingQueueRef.current = mappingQueueRef.current.then(run, run);
 		await mappingQueueRef.current;
+	}
+
+	async function togglePageTask(pageNo: number, taskId: string) {
+		await enqueuePageUpdate(
+			pageNo,
+			(basePages) =>
+				basePages.map((p) => {
+					if (p.page !== pageNo) return p;
+					const has = p.taskIds.includes(taskId);
+					return {
+						...p,
+						taskIds: has ? p.taskIds.filter((id) => id !== taskId) : [...p.taskIds, taskId],
+						matchSource: "manual",
+					};
+				}),
+			`Could not save task link for Page ${pageNo}.`,
+			() => void togglePageTask(pageNo, taskId),
+		);
+	}
+
+	async function togglePageConfirmedContent(pageNo: number, confirmed: boolean) {
+		await enqueuePageUpdate(
+			pageNo,
+			(basePages) =>
+				basePages.map((p) => (p.page === pageNo ? { ...p, userConfirmedContent: confirmed } : p)),
+			`Could not update grading inclusion for Page ${pageNo}.`,
+			() => void togglePageConfirmedContent(pageNo, confirmed),
+		);
 	}
 
 	const upload = simulation.goodNotesUpload;
@@ -273,10 +301,11 @@ export function GoodNotesPanel({
 	let linkedNonEmptyPageCount = 0;
 	if (upload) {
 		for (const p of upload.pages) {
-			if (p.classification === "empty") {
+			const confirmed = Boolean(p.userConfirmedContent);
+			if (p.classification === "empty" && !confirmed) {
 				blankPages.push(p);
 				warningPages.push(p);
-			} else if (p.classification === "unreadable") {
+			} else if (p.classification === "unreadable" && !confirmed) {
 				unreadablePages.push(p);
 				warningPages.push(p);
 			} else {
@@ -291,6 +320,21 @@ export function GoodNotesPanel({
 		.filter((t) => tasksWithAnswerEvidenceIds.has(t.id))
 		.map((t) => t.number);
 	const missingTasks = simulation.tasks.filter((t) => !tasksWithAnswerEvidenceIds.has(t.id));
+	const flaggedLinkedTasks = missingTasks
+		.map((task) => {
+			const linkedWarn =
+				upload?.pages.filter(
+					(p) =>
+						p.taskIds.includes(task.id) &&
+						!p.userConfirmedContent &&
+						(p.classification === "empty" || p.classification === "unreadable"),
+				) ?? [];
+			return { task, linkedWarn };
+		})
+		.filter((x) => x.linkedWarn.length > 0);
+	const trulyUnlinkedTasks = missingTasks.filter(
+		(t) => !flaggedLinkedTasks.some((fl) => fl.task.id === t.id),
+	);
 
 	function inspectPage(pageNo: number) {
 		setPreviewPages((prev) => ({ ...prev, [pageNo]: true }));
@@ -574,25 +618,52 @@ export function GoodNotesPanel({
 									</p>
 									{missingTasks.length > 0 || warningPages.length > 0 ? (
 										<div className="space-y-0.5 text-[#f59e0b] font-medium">
-											{missingTasks.length > 0 && (
+											{trulyUnlinkedTasks.length > 0 && (
 												<p>
-													{missingTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
-													{missingTasks.length === 1 ? "has" : "have"} no linked answer page yet
+													{trulyUnlinkedTasks.map((t) => `Task ${t.number}`).join(", ")}{" "}
+													{trulyUnlinkedTasks.length === 1 ? "has" : "have"} no linked answer page yet
 													{blankPages.length === 0 && unreadablePages.length === 0
 														? " — select a task below to link its page"
 														: ""}
 												</p>
 											)}
-											{blankPages.length > 0 && (
+											{flaggedLinkedTasks.map(({ task, linkedWarn }) => {
+												const pageNums = linkedWarn.map((p) => p.page).join(", ");
+												const isUnreadable = linkedWarn.every((p) => p.classification === "unreadable");
+												return (
+													<p key={task.id}>
+														Task {task.number}: linked Page{linkedWarn.length === 1 ? "" : "s"} {pageNums}{" "}
+														{isUnreadable
+															? `${linkedWarn.length === 1 ? "is" : "are"} hard to read`
+															: `${linkedWarn.length === 1 ? "appears" : "appear"} blank (no added handwriting detected)`}{" "}
+														— preview below to check or include in grading.
+													</p>
+												);
+											})}
+											{blankPages
+												.filter((p) => p.taskIds.length === 0)
+												.length > 0 && (
 												<p>
-													Page{blankPages.length === 1 ? "" : "s"} {blankPages.map((p) => p.page).join(", ")}{" "}
-													{blankPages.length === 1 ? "appears" : "appear"} blank (no added handwriting detected) — check if your answer is on another page.
+													Unlinked Page
+													{blankPages.filter((p) => p.taskIds.length === 0).length === 1 ? "" : "s"}{" "}
+													{blankPages
+														.filter((p) => p.taskIds.length === 0)
+														.map((p) => p.page)
+														.join(", ")}{" "}
+													{blankPages.filter((p) => p.taskIds.length === 0).length === 1 ? "appears" : "appear"} blank.
 												</p>
 											)}
-											{unreadablePages.length > 0 && (
+											{unreadablePages
+												.filter((p) => p.taskIds.length === 0)
+												.length > 0 && (
 												<p>
-													Page{unreadablePages.length === 1 ? "" : "s"} {unreadablePages.map((p) => p.page).join(", ")}{" "}
-													{unreadablePages.length === 1 ? "is" : "are"} hard to read — re-export or upload a clearer scan.
+													Unlinked Page
+													{unreadablePages.filter((p) => p.taskIds.length === 0).length === 1 ? "" : "s"}{" "}
+													{unreadablePages
+														.filter((p) => p.taskIds.length === 0)
+														.map((p) => p.page)
+														.join(", ")}{" "}
+													{unreadablePages.filter((p) => p.taskIds.length === 0).length === 1 ? "is" : "are"} hard to read — re-export or upload a clearer scan.
 												</p>
 											)}
 										</div>
@@ -732,16 +803,18 @@ export function GoodNotesPanel({
 								</div>
 							)}
 
-							{/* Unified Single-Step Confirmation when pages are blank/unclear (submits directly — NEVER double-prompts!) */}
-							{confirmSubmitWithIssues && (warningPages.length > 0 || missingTasks.length > 0) && (
+							{/* Unified Single-Step Confirmation when pages are blank/unclear, tasks unlinked, or >24-page cap exceeded */}
+							{confirmSubmitWithIssues && (warningPages.length > 0 || missingTasks.length > 0 || exceedsPageLimit) && (
 								<div
 									role="alert"
 									className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3.5 py-2.5 text-xs"
 								>
 									<p className="text-foreground">
 										{warningPages.length > 0
-											? `Page ${warningPages.map((p) => p.page).join(", ")} appears blank or unclear (${missingTasks.map((t) => `Task ${t.number}`).join(", ")}). Submit for grading anyway, or replace your PDF first?`
-											: `${missingTasks.map((t) => `Task ${t.number}`).join(", ")} has no linked page yet. Submit for grading anyway?`}
+											? `Page ${warningPages.map((p) => p.page).join(", ")} appears blank or unclear${missingTasks.length > 0 ? ` (${missingTasks.map((t) => `Task ${t.number}`).join(", ")})` : ""}. Submit for grading anyway, or inspect/include the page first?`
+											: missingTasks.length > 0
+												? `${missingTasks.map((t) => `Task ${t.number}`).join(", ")} has no linked page yet. Submit for grading anyway?`
+												: `Your PDF has ${linkedNonEmptyPageCount} linked pages — only the first 24 pages are visually rendered; later pages will be flagged for review. Submit for grading anyway?`}
 									</p>
 									<div className="flex flex-wrap items-center gap-2">
 										{warningPages[0] && (
@@ -757,6 +830,14 @@ export function GoodNotesPanel({
 												Check Page {warningPages[0].page}
 											</Button>
 										)}
+										<Button
+											type="button"
+											size="xs"
+											variant="outline"
+											onClick={() => setConfirmSubmitWithIssues(false)}
+										>
+											Cancel
+										</Button>
 										<Button
 											type="button"
 											size="xs"
@@ -781,6 +862,8 @@ export function GoodNotesPanel({
 						<div className="space-y-1.5">
 							{upload.pages.map((page) => {
 								const meta = PAGE_CLASS_META[page.classification];
+								const isConfirmedOverride = Boolean(page.userConfirmedContent);
+								const showWarning = Boolean(meta.warning && !isConfirmedOverride);
 								const isEditing = Boolean(editingPages[page.page]);
 								const isPreviewing = Boolean(previewPages[page.page]);
 								return (
@@ -789,7 +872,7 @@ export function GoodNotesPanel({
 										key={page.page}
 										className={cn(
 											"rounded-lg border px-3 py-2 transition-colors",
-											meta.warning
+											showWarning
 												? "border-[#f59e0b]/50 bg-[#f59e0b]/10"
 												: "border-border/60 bg-card/85",
 										)}
@@ -806,11 +889,13 @@ export function GoodNotesPanel({
 												<span
 													className={cn(
 														"inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-														meta.badgeClass,
+														isConfirmedOverride
+															? "border-[#22c55e]/35 bg-[#22c55e]/10 text-[#22c55e]"
+															: meta.badgeClass,
 													)}
 												>
-													{meta.warning && <AlertTriangleIcon className="size-3" />}
-													<span>{meta.label}</span>
+													{showWarning && <AlertTriangleIcon className="size-3" />}
+													<span>{isConfirmedOverride ? "Included by you" : meta.label}</span>
 												</span>
 												<span className="text-xs text-muted-foreground">
 													· {describePageLinks(page)}
@@ -852,7 +937,7 @@ export function GoodNotesPanel({
 												<button
 													type="button"
 													disabled={savingMapping}
-													onClick={() => void togglePageTask(page.page, pageErrors[page.page]!.taskId)}
+													onClick={pageErrors[page.page]!.retry}
 													className="min-h-9 rounded-md border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
 												>
 													Retry
@@ -864,21 +949,37 @@ export function GoodNotesPanel({
 											<div className="mt-2 space-y-2.5 rounded-lg border border-border/50 bg-background/70 p-3 text-xs text-muted-foreground">
 												<div className="flex flex-wrap items-center justify-between gap-2">
 													<span>
-														{page.classification === "empty"
-															? "No added handwriting detected on this page. Check the page below or re-export from GoodNotes if you wrote your solution here."
-															: page.classification === "unreadable"
-																? "Low contrast or blurred scan detected on this page. Check the preview below or re-export at higher clarity."
-																: `${meta.label} detected (${describePageLinks(page)}).`}
+														{isConfirmedOverride
+															? "You confirmed this page contains your work — it will be rendered and sent for AI grading."
+															: page.classification === "empty"
+																? "No added handwriting was detected automatically (this can happen on lightly marked or flattened PDFs). Inspect the preview below, then include it in grading if your work is visible."
+																: page.classification === "unreadable"
+																	? "Low contrast or blurred scan detected on this page. Inspect the preview below, re-export at higher clarity, or confirm to include it in grading."
+																	: `${meta.label} detected (${describePageLinks(page)}).`}
 													</span>
-													<a
-														href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
-														target="_blank"
-														rel="noopener noreferrer"
-														className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
-													>
-														<span>Open Page {page.page} in new tab</span>
-														<ExternalLinkIcon className="size-3" />
-													</a>
+													<div className="flex flex-wrap items-center gap-2 shrink-0">
+														{(page.classification === "empty" || page.classification === "unreadable") && (
+															<Button
+																type="button"
+																size="xs"
+																variant={isConfirmedOverride ? "outline" : "default"}
+																disabled={savingMapping}
+																onClick={() => void togglePageConfirmedContent(page.page, !isConfirmedOverride)}
+																className="min-h-9"
+															>
+																{isConfirmedOverride ? "Remove from grading" : "Include this page in grading"}
+															</Button>
+														)}
+														<a
+															href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
+															target="_blank"
+															rel="noopener noreferrer"
+															className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
+														>
+															<span>Open Page {page.page} in new tab</span>
+															<ExternalLinkIcon className="size-3" />
+														</a>
+													</div>
 												</div>
 												<iframe
 													title={`GoodNotes PDF Page ${page.page} preview`}

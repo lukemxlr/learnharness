@@ -48,6 +48,8 @@ export interface GoodNotesPageMapping {
 	classification: PdfPageClassification;
 	/** How the current page-to-task link was determined (backwards-compatible optional field). */
 	matchSource?: "text_match" | "auto_order" | "manual";
+	/** Student explicitly verified after preview that a blank/low-contrast flagged page contains work to grade. */
+	userConfirmedContent?: boolean;
 }
 
 export interface GoodNotesUploadRecord {

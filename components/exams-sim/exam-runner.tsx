@@ -107,10 +107,12 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
 	const [saveError, setSaveError] = useState<string | null>(null);
 	const [exitSaveFailed, setExitSaveFailed] = useState(false);
+	const [restoredDraftNotice, setRestoredDraftNotice] = useState<string | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [confirmSubmit, setConfirmSubmit] = useState(false);
 	const [confirmExit, setConfirmExit] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [submitFailed, setSubmitFailed] = useState(false);
 	const [mathKeypadOpen, setMathKeypadOpen] = useState(false);
 	const [mathBuilder, setMathBuilder] = useState<null | "fraction" | "exponent">(null);
 	const [mathFieldA, setMathFieldA] = useState("");
@@ -139,6 +141,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	latestElapsedRef.current = elapsedSeconds;
 	const latestStatusRef = useRef(sim.status);
 	latestStatusRef.current = sim.status;
+	// Per-task sketch draft store so switching tasks or input tabs NEVER discards an unattached sketch!
+	const sketchDraftsByTaskRef = useRef<Map<string, SketchStroke[]>>(new Map());
+	const [unsavedSketchTaskIds, setUnsavedSketchTaskIds] = useState<string[]>([]);
 
 	const isGraded = sim.status === "graded" && Boolean(sim.grading);
 	const activeTask = sim.tasks[activeTaskIndex] ?? sim.tasks[0];
@@ -222,6 +227,48 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		};
 	}, [timerRunning, isGraded, submitting, durationSeconds]);
 
+	const localDraftKey = `lh:exam-draft:${sim.id}`;
+	const persistLocalDraft = useCallback(
+		(answersArg?: Record<string, ExamTaskDraftAnswer>) => {
+			if (typeof window === "undefined") return;
+			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") {
+				try {
+					window.localStorage.removeItem(localDraftKey);
+				} catch {
+					// ignore
+				}
+				return;
+			}
+			const sketchesObj: Record<string, SketchStroke[]> = {};
+			for (const [tid, strokes] of sketchDraftsByTaskRef.current.entries()) {
+				if (strokes.length > 0) sketchesObj[tid] = strokes;
+			}
+			const answersPayload = answersArg ?? latestAnswersRef.current;
+			const hasSketches = Object.keys(sketchesObj).length > 0;
+			if (!dirtyRef.current && !hasSketches) {
+				try {
+					window.localStorage.removeItem(localDraftKey);
+				} catch {
+					// ignore
+				}
+				return;
+			}
+			try {
+				window.localStorage.setItem(
+					localDraftKey,
+					JSON.stringify({
+						savedAt: Date.now(),
+						answers: answersPayload,
+						sketches: sketchesObj,
+					}),
+				);
+			} catch {
+				// ignore storage quota errors
+			}
+		},
+		[localDraftKey],
+	);
+
 	const flushAutosave = useCallback(
 		async (answersOverride?: Record<string, ExamTaskDraftAnswer>, keepalive = false): Promise<boolean> => {
 			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") return true;
@@ -250,6 +297,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						const upToDate = draftRevisionRef.current <= savedRevisionRef.current;
 						if (upToDate) {
 							dirtyRef.current = false;
+							persistLocalDraft(answersToSave);
 							if (!keepalive) {
 								setSaveState("saved");
 								setSaveError(null);
@@ -262,13 +310,13 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 					}
 					if (!keepalive) {
 						setSaveState("unsaved");
-						setSaveError("Could not save your latest changes. Check your connection and retry.");
+						setSaveError("Could not save your latest changes. Your work is cached locally — check your connection and retry.");
 					}
 					return false;
 				} catch {
 					if (!keepalive) {
 						setSaveState("unsaved");
-						setSaveError("Could not reach the server to save your latest changes. Your answers are still here — retry saving.");
+						setSaveError("Could not reach the server to save your latest changes. Your answers are safely cached on this device — retry saving.");
 					}
 					return false;
 				}
@@ -283,18 +331,19 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			}
 			return draftRevisionRef.current <= savedRevisionRef.current;
 		},
-		[sim.id],
+		[sim.id, persistLocalDraft],
 	);
 
 	const scheduleAutosave = useCallback(() => {
 		draftRevisionRef.current += 1;
 		dirtyRef.current = true;
+		persistLocalDraft();
 		setSaveState("unsaved");
 		if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
 		autosaveTimerRef.current = setTimeout(() => {
 			void flushAutosave();
 		}, 700);
-	}, [flushAutosave]);
+	}, [flushAutosave, persistLocalDraft]);
 
 	// Periodically persist elapsed timer progress (every 15s while running)
 	useEffect(() => {
@@ -304,10 +353,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}
 	}, [elapsedSeconds, isGraded, timerRunning, flushAutosave]);
 
-	// Safari / iPadOS resilient autosave flush on pagehide & tab backgrounding
+	// Safari / iPadOS resilient autosave + local draft persistence on pagehide & tab backgrounding
 	useEffect(() => {
 		const flushIfNeeded = () => {
 			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") return;
+			persistLocalDraft();
 			const elapsedDelta = Math.abs(latestElapsedRef.current - lastPersistedElapsedRef.current);
 			if (!dirtyRef.current && elapsedDelta < 2) return;
 			if (autosaveTimerRef.current) {
@@ -326,7 +376,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			document.removeEventListener("visibilitychange", onVisibility);
 			if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
 		};
-	}, [flushAutosave]);
+	}, [flushAutosave, persistLocalDraft]);
 
 	const submittingRef = useRef(false);
 	submittingRef.current = submitting;
@@ -445,19 +495,96 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		}
 	}, []);
 
-	// Per-task sketch draft store so switching tasks or input tabs NEVER discards an unattached sketch!
-	const sketchDraftsByTaskRef = useRef<Map<string, SketchStroke[]>>(new Map());
-	const [unsavedSketchTaskIds, setUnsavedSketchTaskIds] = useState<string[]>([]);
+	const syncTaskSketchDraft = useCallback(
+		(taskId: string, strokes: SketchStroke[]) => {
+			const copied = strokes.map((s) => ({ tool: s.tool, points: s.points.map((p) => ({ ...p })) }));
+			if (copied.length > 0) {
+				sketchDraftsByTaskRef.current.set(taskId, copied);
+			} else {
+				sketchDraftsByTaskRef.current.delete(taskId);
+			}
+			setUnsavedSketchTaskIds([...sketchDraftsByTaskRef.current.keys()]);
+			persistLocalDraft();
+		},
+		[persistLocalDraft],
+	);
 
-	const syncTaskSketchDraft = useCallback((taskId: string, strokes: SketchStroke[]) => {
-		const copied = strokes.map((s) => ({ tool: s.tool, points: s.points.map((p) => ({ ...p })) }));
-		if (copied.length > 0) {
-			sketchDraftsByTaskRef.current.set(taskId, copied);
-		} else {
-			sketchDraftsByTaskRef.current.delete(taskId);
+	// Reconcile any locally cached unsaved edits or unattached sketches after reload / iPad interruption
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		if (initialSimulation.status === "submitted" || initialSimulation.status === "graded") {
+			try {
+				window.localStorage.removeItem(localDraftKey);
+			} catch {
+				// ignore
+			}
+			return;
 		}
-		setUnsavedSketchTaskIds([...sketchDraftsByTaskRef.current.keys()]);
-	}, []);
+		try {
+			const raw = window.localStorage.getItem(localDraftKey);
+			if (!raw) return;
+			const parsed = JSON.parse(raw) as {
+				savedAt?: number;
+				answers?: Record<string, ExamTaskDraftAnswer>;
+				sketches?: Record<string, SketchStroke[]>;
+			};
+			let restoredAnyAnswer = false;
+			let restoredAnySketch = false;
+			const serverUpdatedMs = Date.parse(initialSimulation.updatedAt) || 0;
+			const mergedAnswers: Record<string, ExamTaskDraftAnswer> = { ...initialSimulation.answers };
+			if (parsed.answers && typeof parsed.answers === "object") {
+				for (const [tid, localAns] of Object.entries(parsed.answers)) {
+					if (!localAns || typeof localAns !== "object") continue;
+					const serverAns = initialSimulation.answers[tid];
+					const localMs = Date.parse(localAns.updatedAt ?? "") || (parsed.savedAt ?? 0);
+					const serverMs = serverAns ? Date.parse(serverAns.updatedAt) || serverUpdatedMs : 0;
+					const differs =
+						!serverAns ||
+						localAns.text !== serverAns.text ||
+						localAns.flagged !== serverAns.flagged ||
+						localAns.attachmentIds.length > serverAns.attachmentIds.length;
+					if (differs && localMs > serverMs) {
+						mergedAnswers[tid] = {
+							taskId: tid,
+							text: typeof localAns.text === "string" ? localAns.text : "",
+							attachmentIds: Array.isArray(localAns.attachmentIds) ? localAns.attachmentIds : [],
+							flagged: Boolean(localAns.flagged),
+							updatedAt: localAns.updatedAt || new Date().toISOString(),
+						};
+						restoredAnyAnswer = true;
+					}
+				}
+			}
+			if (parsed.sketches && typeof parsed.sketches === "object") {
+				for (const [tid, strokes] of Object.entries(parsed.sketches)) {
+					if (Array.isArray(strokes) && strokes.length > 0) {
+						sketchDraftsByTaskRef.current.set(tid, strokes);
+						restoredAnySketch = true;
+					}
+				}
+				if (restoredAnySketch) {
+					setUnsavedSketchTaskIds([...sketchDraftsByTaskRef.current.keys()]);
+				}
+			}
+			if (restoredAnyAnswer) {
+				latestAnswersRef.current = mergedAnswers;
+				setSim((cur) => ({ ...cur, answers: mergedAnswers }));
+				dirtyRef.current = true;
+				draftRevisionRef.current += 1;
+				setSaveState("unsaved");
+				void flushAutosave(mergedAnswers, false);
+			}
+			if (restoredAnyAnswer || restoredAnySketch) {
+				setRestoredDraftNotice(
+					restoredAnySketch && !restoredAnyAnswer
+						? "Restored your unattached sketch from this device — open Draw to review or attach it."
+						: "Restored your unsaved local exam edits from this device and syncing them now.",
+				);
+			}
+		} catch {
+			// ignore corrupted localStorage entry
+		}
+	}, [localDraftKey, initialSimulation.id]);
 
 	function clearCanvas() {
 		strokesRef.current = [];
@@ -522,6 +649,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	}
 
 	async function handleExitExam(forceWithoutSaving = false) {
+		persistLocalDraft();
 		if (!forceWithoutSaving) {
 			const savedOk = await flushAutosave();
 			if (!savedOk) {
@@ -535,12 +663,14 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	async function handleSubmitAndGrade() {
 		setSubmitting(true);
 		setError(null);
+		setSubmitFailed(false);
 		setConfirmSubmit(false);
 		try {
 			const savedOk = await flushAutosave();
 			if (!savedOk) {
+				setSubmitFailed(true);
 				setError(
-					"Could not save your latest changes before grading. Your answers are still in the editor — tap Retry Save and submit again.",
+					"Could not save your latest changes before grading. Your answers are safely cached — tap Retry Submit once reconnected.",
 				);
 				return;
 			}
@@ -554,14 +684,25 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			});
 			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
 			if (!res.ok || !data.simulation) {
+				setSubmitFailed(true);
 				setError(
 					data.error ??
-						"Could not grade this exam yet. Your answers are still saved — check your AI Provider in Settings and try again.",
+						"Could not grade this exam yet. Your answers are still saved — check your AI Provider in Settings or retry below.",
 				);
 				return;
 			}
 			setTimerRunning(false);
+			try {
+				window.localStorage.removeItem(localDraftKey);
+			} catch {
+				// ignore
+			}
 			setSim(data.simulation);
+		} catch {
+			setSubmitFailed(true);
+			setError(
+				"Network error reaching the grading service. Your answers are safely saved — check your connection and retry.",
+			);
 		} finally {
 			setSubmitting(false);
 		}
@@ -573,10 +714,10 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		const hasUnattachedSketch = unsavedSketchTaskIds.includes(taskId);
 		const linkedPages = sim.goodNotesUpload?.pages.filter((p) => p.taskIds.includes(taskId)) ?? [];
 		const hasGoodNotesContent = linkedPages.some(
-			(p) => p.classification !== "empty" && p.classification !== "unreadable",
+			(p) => (p.classification !== "empty" && p.classification !== "unreadable") || Boolean(p.userConfirmedContent),
 		);
 		const hasGoodNotesIssue = linkedPages.some(
-			(p) => p.classification === "empty" || p.classification === "unreadable",
+			(p) => (p.classification === "empty" || p.classification === "unreadable") && !p.userConfirmedContent,
 		);
 		return {
 			answered: hasDigital || hasGoodNotesContent,
@@ -764,13 +905,42 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 						</div>
 					)}
 
-					{error && (
-						<p
-							role="alert"
-							className="rounded-xl border border-[#f43f5e]/45 bg-[#f43f5e]/10 px-4 py-3 text-sm text-foreground"
+					{restoredDraftNotice && (
+						<div
+							role="status"
+							className="rounded-xl border border-border bg-card px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-foreground"
 						>
-							{error}
-						</p>
+							<span>{restoredDraftNotice}</span>
+							<button
+								type="button"
+								onClick={() => setRestoredDraftNotice(null)}
+								className="text-muted-foreground hover:text-foreground"
+							>
+								Dismiss
+							</button>
+						</div>
+					)}
+
+					{error && (
+						<div
+							role="alert"
+							data-testid="exam-submit-error"
+							className="rounded-xl border border-[#f43f5e]/45 bg-[#f43f5e]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-foreground"
+						>
+							<span>{error}</span>
+							{submitFailed && (
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									disabled={submitting}
+									onClick={() => void handleSubmitAndGrade()}
+									className="min-h-10 lg:min-h-8"
+								>
+									{submitting ? "Grading…" : "Retry Submit"}
+								</Button>
+							)}
+						</div>
 					)}
 
 					{/* Safe Exit Confirmation Banner */}
@@ -787,8 +957,10 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 									</p>
 									<p className="text-xs text-muted-foreground">
 										{exitSaveFailed
-											? "Your latest edits have not been confirmed by the server yet. Retry saving so nothing is lost."
-											: "Your answers and timer are saved automatically — you can resume anytime from Exams."}
+											? "Your latest edits have not been confirmed by the server yet (they are safely cached on this device). Retry saving so they sync everywhere."
+											: unsavedSketchTaskIds.length > 0
+												? "Your typed answers and timer are saved automatically, and your unattached sketch draft is cached on this device so you can finish attaching it when you return."
+												: "Your answers and timer are saved automatically — you can resume anytime from Exams."}
 									</p>
 								</div>
 								<div className="flex flex-wrap items-center gap-2">

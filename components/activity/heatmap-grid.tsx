@@ -127,11 +127,11 @@ export function ActivityHeatmapGrid({
 		});
 	};
 
-	// Size cells comfortably so 12-week calendars fill nicely while 52-week calendars stay compact and scrollable.
+	// Size cells comfortably so 12-week calendars fill nicely while 26w/52w calendars stay readable & tappable inside horizontal scroll.
 	const isLongRange = columns.length > 20;
-	const cellSize = compact ? "size-3.5 sm:size-4" : isLongRange ? "size-3.5" : "size-5 sm:size-6";
-	const cellWidthClass = compact ? "w-3.5 sm:w-4" : isLongRange ? "w-3.5" : "w-5 sm:w-6";
-	const rowHeightClass = compact ? "h-3.5 sm:h-4" : isLongRange ? "h-3.5" : "h-5 sm:h-6";
+	const cellSize = compact ? "size-3.5 sm:size-4" : isLongRange ? "size-4 sm:size-[18px]" : "size-5 sm:size-6";
+	const cellWidthClass = compact ? "w-3.5 sm:w-4" : isLongRange ? "w-4 sm:w-[18px]" : "w-5 sm:w-6";
+	const rowHeightClass = compact ? "h-3.5 sm:h-4" : isLongRange ? "h-4 sm:h-[18px]" : "h-5 sm:h-6";
 	const gapClass = compact || isLongRange ? "gap-1" : "gap-1.5";
 
 	return (
@@ -153,110 +153,115 @@ export function ActivityHeatmapGrid({
 						))}
 					</div>
 
-					{/* 7 weekday rows (Mon–Sun) */}
-					<div className="flex gap-1.5">
-						<div className={cn("flex flex-col pr-1 text-[11px] leading-none text-muted-foreground", gapClass)}>
-							{WEEKDAY_LABELS.map((dayName, idx) => (
+					{/* 7 visual weekday rows (Mon–Sun) aligned 1:1 with ARIA grid rows & week columns */}
+					<div
+						role={onSelectDate ? "grid" : "img"}
+						aria-label={
+							onSelectDate
+								? `${rangeLabel ?? inferredRangeLabel} study calendar — use arrow keys to move across weekdays and weeks`
+								: `${rangeLabel ?? inferredRangeLabel} study activity summary`
+						}
+						className={cn("flex flex-col", gapClass)}
+					>
+						{WEEKDAY_LABELS.map((dayName, rowIdx) => (
+							<div
+								key={dayName}
+								role={onSelectDate ? "row" : undefined}
+								className={cn("flex items-center", gapClass)}
+							>
 								<span
-									key={dayName}
+									role={onSelectDate ? "rowheader" : undefined}
 									className={cn(
-										"flex items-center justify-end w-6",
+										"mr-1 flex w-6 shrink-0 items-center justify-end text-[11px] leading-none text-muted-foreground",
 										rowHeightClass,
-										idx % 2 === 1 && "opacity-0",
+										rowIdx % 2 === 1 && "opacity-0",
 									)}
 								>
 									{dayName}
 								</span>
-							))}
-						</div>
-
-						<div
-							role={onSelectDate ? "grid" : "img"}
-							aria-label={
-								onSelectDate
-									? `${rangeLabel ?? inferredRangeLabel} study calendar — use arrow keys to move across dates`
-									: `${rangeLabel ?? inferredRangeLabel} study activity summary`
-							}
-							className={cn("flex", gapClass)}
-						>
-							{columns.map((week, colIdx) => (
-								<div key={colIdx} role={onSelectDate ? "row" : undefined} className={cn("flex flex-col", gapClass)}>
-									{week.map((bucket, rowIdx) => {
-										if (!bucket) {
-											return <span key={rowIdx} aria-hidden="true" className={cn(cellSize, "rounded-[4px]")} />;
-										}
-										const level = intensityLevel(bucket.focusedMinutes);
-										const isSelected = selectedDate === bucket.date;
-										const title = `${formatDateKey(bucket.date)}: ${bucket.focusedMinutes} min`;
-										if (!onSelectDate) {
-											return (
-												<div
-													key={bucket.date}
-													aria-hidden="true"
-													title={title}
-													data-date={bucket.date}
-													data-level={level}
-													style={{ backgroundColor: cellBackground(level) }}
-													className={cn(cellSize, "rounded-[4px]")}
-												/>
-											);
-										}
-										const dayIndex = sortedDays.findIndex((d) => d.date === bucket.date);
-										const isTabStop = activeTabDate === bucket.date;
+								{columns.map((week, colIdx) => {
+									const bucket = week[rowIdx] ?? null;
+									if (!bucket) {
 										return (
-											<button
-												key={bucket.date}
-												ref={(el) => {
-													if (el) cellRefs.current.set(bucket.date, el);
-													else cellRefs.current.delete(bucket.date);
-												}}
-												type="button"
-												role="gridcell"
-												tabIndex={isTabStop ? 0 : -1}
-												aria-selected={isSelected}
-												title={title}
-												aria-label={title}
-												data-date={bucket.date}
-												data-level={level}
-												onFocus={() => setFocusedDate(bucket.date)}
-												onClick={() => {
-													setFocusedDate(bucket.date);
-													onSelectDate(bucket);
-												}}
-												onKeyDown={(e) => {
-													if (dayIndex < 0) return;
-													if (e.key === "ArrowDown") {
-														e.preventDefault();
-														moveFocusToDate(sortedDays[Math.min(sortedDays.length - 1, dayIndex + 1)]);
-													} else if (e.key === "ArrowUp") {
-														e.preventDefault();
-														moveFocusToDate(sortedDays[Math.max(0, dayIndex - 1)]);
-													} else if (e.key === "ArrowRight") {
-														e.preventDefault();
-														moveFocusToDate(sortedDays[Math.min(sortedDays.length - 1, dayIndex + 7)]);
-													} else if (e.key === "ArrowLeft") {
-														e.preventDefault();
-														moveFocusToDate(sortedDays[Math.max(0, dayIndex - 7)]);
-													} else if (e.key === "Home") {
-														e.preventDefault();
-														moveFocusToDate(sortedDays[0]);
-													} else if (e.key === "End") {
-														e.preventDefault();
-														moveFocusToDate(sortedDays[sortedDays.length - 1]);
-													}
-												}}
-												style={{ backgroundColor: cellBackground(level) }}
-												className={cn(
-													cellSize,
-													"rounded-[4px] cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground",
-													isSelected && "ring-2 ring-foreground ring-offset-1 ring-offset-background",
-												)}
+											<span
+												key={`${rowIdx}-${colIdx}`}
+												role={onSelectDate ? "gridcell" : undefined}
+												aria-hidden={!onSelectDate ? "true" : undefined}
+												className={cn(cellSize, "shrink-0 rounded-[4px]")}
 											/>
 										);
-									})}
-								</div>
-							))}
-						</div>
+									}
+									const level = intensityLevel(bucket.focusedMinutes);
+									const isSelected = selectedDate === bucket.date;
+									const title = `${formatDateKey(bucket.date)}: ${bucket.focusedMinutes} min`;
+									if (!onSelectDate) {
+										return (
+											<div
+												key={bucket.date}
+												aria-hidden="true"
+												title={title}
+												data-date={bucket.date}
+												data-level={level}
+												style={{ backgroundColor: cellBackground(level) }}
+												className={cn(cellSize, "shrink-0 rounded-[4px]")}
+											/>
+										);
+									}
+									const dayIndex = sortedDays.findIndex((d) => d.date === bucket.date);
+									const isTabStop = activeTabDate === bucket.date;
+									return (
+										<button
+											key={bucket.date}
+											ref={(el) => {
+												if (el) cellRefs.current.set(bucket.date, el);
+												else cellRefs.current.delete(bucket.date);
+											}}
+											type="button"
+											role="gridcell"
+											tabIndex={isTabStop ? 0 : -1}
+											aria-selected={isSelected}
+											title={title}
+											aria-label={title}
+											data-date={bucket.date}
+											data-level={level}
+											onFocus={() => setFocusedDate(bucket.date)}
+											onClick={() => {
+												setFocusedDate(bucket.date);
+												onSelectDate(bucket);
+											}}
+											onKeyDown={(e) => {
+												if (dayIndex < 0) return;
+												if (e.key === "ArrowDown") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.min(sortedDays.length - 1, dayIndex + 1)]);
+												} else if (e.key === "ArrowUp") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.max(0, dayIndex - 1)]);
+												} else if (e.key === "ArrowRight") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.min(sortedDays.length - 1, dayIndex + 7)]);
+												} else if (e.key === "ArrowLeft") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.max(0, dayIndex - 7)]);
+												} else if (e.key === "Home") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[0]);
+												} else if (e.key === "End") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[sortedDays.length - 1]);
+												}
+											}}
+											style={{ backgroundColor: cellBackground(level) }}
+											className={cn(
+												cellSize,
+												"shrink-0 rounded-[4px] cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground",
+												isSelected && "ring-2 ring-foreground ring-offset-1 ring-offset-background",
+											)}
+										/>
+									);
+								})}
+							</div>
+						))}
 					</div>
 				</div>
 			</div>

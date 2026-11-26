@@ -72,6 +72,9 @@ export function SessionMemoryPanel({
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<{ message: string; retry: () => void } | null>(null);
 	const panelRef = useRef<HTMLElement>(null);
+	const onCloseRef = useRef(onClose);
+	onCloseRef.current = onClose;
+	const previousFocusRef = useRef<HTMLElement | null>(null);
 
 	useEffect(() => {
 		if (typeof window === "undefined") return;
@@ -83,9 +86,12 @@ export function SessionMemoryPanel({
 	}, []);
 
 	// Accessible modal drawer behavior ONLY on narrow/iPad screens (<1024px):
-	// mark underlying sibling content inert, focus panel, trap Tab, and close on Escape.
+	// mark underlying sibling content inert, focus panel on entry (NEVER re-stealing focus on parent re-renders),
+	// trap Tab, close on Escape, and restore prior focus on exit.
 	useEffect(() => {
 		if (!open || !isOverlay) return;
+		previousFocusRef.current =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		const panelEl = panelRef.current;
 		const parent = panelEl?.parentElement;
 		const inertSiblings: HTMLElement[] = [];
@@ -105,7 +111,7 @@ export function SessionMemoryPanel({
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key === "Escape") {
 				e.preventDefault();
-				onClose();
+				onCloseRef.current();
 				return;
 			}
 			if (e.key === "Tab" && panelEl) {
@@ -131,8 +137,13 @@ export function SessionMemoryPanel({
 		return () => {
 			for (const el of inertSiblings) el.removeAttribute("inert");
 			window.removeEventListener("keydown", onKeyDown);
+			const prev = previousFocusRef.current;
+			previousFocusRef.current = null;
+			if (prev && prev.isConnected) {
+				requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+			}
 		};
-	}, [open, isOverlay, onClose]);
+	}, [open, isOverlay]);
 
 	const load = useCallback(async () => {
 		setLoading(true);

@@ -449,6 +449,7 @@ export function SessionRow({
 				type="button"
 				onClick={onOpen}
 				onContextMenu={onContextMenu}
+				aria-current={active ? "page" : undefined}
 				data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 				data-session-id={chat.id}
 				className={cn(
@@ -475,6 +476,7 @@ export function SessionRow({
 				type="button"
 				onClick={onOpen}
 				onContextMenu={onContextMenu}
+				aria-current={active ? "page" : undefined}
 				data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 				data-session-id={chat.id}
 				className={cn(
@@ -847,6 +849,7 @@ function SessionsSidebar() {
 	const [creatingFolder, setCreatingFolder] = useState<{ parentId: string | null } | null>(null);
 	const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
 	const [ctxFolderId, setCtxFolderId] = useState<string | null>(null);
+	const [moveFolderOpen, setMoveFolderOpen] = useState(false);
 	const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string; copy: DeleteDialogCopy; scope: FolderDeletionScope } | null>(null);
 	const folderAnchorRef = useRef<HTMLElement | null>(null);
 
@@ -1429,29 +1432,91 @@ function SessionsSidebar() {
 				    (owner ruling — no more). MenuShell owns placement/focus/arrow
 				    cycling; the dismissal effect above owns the contract. */}
 				{ctxChatId !== null && (
-					<MenuShell onClose={() => { setCtxChatId(null); return "closed"; }}
+					<MenuShell onClose={() => { setCtxChatId(null); setMoveFolderOpen(false); return "closed"; }}
 						anchorRef={ctxAnchorRef}
 						testid="session-context-menu"
 						preferredSide="down"
-						menuClass="flex w-[min(14rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+						menuClass="flex w-[min(14.5rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
 					>
-						{/* The two management actions first, then the extraction block
-						    (owner refinement round, 2026-09-24): Rename/Delete stay at the
-						    top, the coverage numbers + Extract affordance sit below the
-						    hairline — the block is info + a stateful affordance, the
-						    actions above it. Fetched on menu open (the block mounts WITH
-						    the menu); 409 = benign. Renders nothing on a failed read. */}
+						{/* The management actions first, then the extraction block below the hairline. */}
 						<button
 							type="button"
 							data-testid="ctx-rename"
 							onClick={() => {
 								setRenamingId(ctxChatId);
 								setCtxChatId(null);
+								setMoveFolderOpen(false);
 							}}
 							className="flex min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
 							Rename
 						</button>
+						{organization && organization.folders.length > 0 && (() => {
+							const currentFolderId = placementOf(organization, ctxChatId)?.folderId ?? null;
+							return (
+								<div className="flex flex-col gap-0.5">
+									<button
+										type="button"
+										data-testid="ctx-move-folder"
+										aria-expanded={moveFolderOpen}
+										onClick={() => setMoveFolderOpen((v) => !v)}
+										className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+									>
+										<span>Move to folder…</span>
+										<span className="text-[11px] text-muted-foreground">{moveFolderOpen ? "−" : "+"}</span>
+									</button>
+									{moveFolderOpen && (
+										<div
+											role="group"
+											aria-label="Choose destination folder"
+											className="ml-2 flex max-h-44 flex-col gap-0.5 overflow-y-auto border-l border-border/60 pl-2 py-0.5"
+										>
+											{currentFolderId !== null && (
+												<button
+													type="button"
+													data-testid="ctx-move-folder-root"
+													onClick={() => {
+														const id = ctxChatId;
+														setCtxChatId(null);
+														setMoveFolderOpen(false);
+														void changeFolders({ action: "move", kind: "source", id, parentId: null });
+													}}
+													className="flex min-h-10 lg:min-h-8 items-center rounded-md px-2 py-1 text-left text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+												>
+													No folder (top level)
+												</button>
+											)}
+											{organization.folders.map((folder) => {
+												const isHere = currentFolderId === folder.id;
+												return (
+													<button
+														key={folder.id}
+														type="button"
+														data-testid={`ctx-move-folder-${folder.id}`}
+														disabled={isHere}
+														onClick={() => {
+															const id = ctxChatId;
+															setCtxChatId(null);
+															setMoveFolderOpen(false);
+															void changeFolders({ action: "move", kind: "source", id, parentId: folder.id });
+														}}
+														className={cn(
+															"flex min-h-10 lg:min-h-8 items-center justify-between gap-2 rounded-md px-2 py-1 text-left transition-colors",
+															isHere
+																? "bg-accent/70 font-medium text-foreground"
+																: "text-foreground hover:bg-accent",
+														)}
+													>
+														<span className="truncate">{folder.name}</span>
+														{isHere && <span className="shrink-0 text-[10px] text-muted-foreground">Current</span>}
+													</button>
+												);
+											})}
+										</div>
+									)}
+								</div>
+							);
+						})()}
 						{/* Export as Markdown (owner, release polish 2026-10-06): the
 					    session-markdown engine's user-facing debut — same-origin
 						    anchor download; the route's Content-Disposition names the
@@ -1463,6 +1528,7 @@ function SessionsSidebar() {
 							onClick={() => {
 								const chatId = ctxChatId;
 								setCtxChatId(null);
+								setMoveFolderOpen(false);
 								const a = document.createElement("a");
 								a.href = `/api/chats/${chatId}/markdown`;
 								a.download = ""; // the route's filename wins
@@ -1481,6 +1547,7 @@ function SessionsSidebar() {
 								const target = chats?.find((c) => c.id === ctxChatId);
 								if (target) setDeleting(target);
 								setCtxChatId(null);
+								setMoveFolderOpen(false);
 							}}
 							className="flex min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 						>

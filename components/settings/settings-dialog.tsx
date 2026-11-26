@@ -282,7 +282,9 @@ export function SettingsDialogBody({
 		return () => { authority.listeners.delete(apply); };
 	}, [writeOrder]);
 
-	// Fetch once per dialog mount. 200 {settings: null} is FIRST BOOT.
+	const [reloadNonce, setReloadNonce] = useState(0);
+
+	// Fetch on dialog mount or explicit in-dialog Retry (preserves selected section!). 200 {settings: null} is FIRST BOOT.
 	// A GET started before a newer acknowledged save cannot roll it back.
 	useEffect(() => {
 		const authority = writeOrder.current;
@@ -307,7 +309,7 @@ export function SettingsDialogBody({
 			)
 			.catch(() => applyLoaded(null));
 		return () => { alive = false; };
-	}, [writeOrder]);
+	}, [writeOrder, reloadNonce]);
 
 	/** ONE writer for the whole dialog: PUT the whole section, keep the
 	 *  record mirror in sync, surface route errors inline (a 400 is a
@@ -537,9 +539,21 @@ export function SettingsDialogBody({
 							Loading settings…
 						</p>
 					) : record === null ? (
-						<p className="px-6 py-5 text-xs text-muted-foreground/70">
-							Settings could not be loaded — refresh to retry.
-						</p>
+						<div role="alert" data-testid="settings-load-error" className="px-6 py-5 space-y-3 text-xs text-muted-foreground">
+							<p>Settings could not be loaded right now.</p>
+							<button
+								type="button"
+								data-testid="settings-retry-load"
+								onClick={() => {
+									setRecord(undefined);
+									setError(null);
+									setReloadNonce((n) => n + 1);
+								}}
+								className="inline-flex min-h-9 items-center rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+							>
+								Retry loading settings
+							</button>
+						</div>
 					) : (
 						<div>
 							{active === "study" && (
