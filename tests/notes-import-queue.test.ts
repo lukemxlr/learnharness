@@ -97,9 +97,9 @@ it("the queue uploads every accepted extension, including the expanded text type
 
 it("the file type check comes before the size check", () => {
 	const queue = createNotesImportQueue(async ([f]) => [success(f!.name)]);
-	const huge = file("huge.docx"); Object.defineProperty(huge, "size", { value: Number.MAX_SAFE_INTEGER });
+	const huge = file("huge.doc"); Object.defineProperty(huge, "size", { value: Number.MAX_SAFE_INTEGER });
 	queue.append([huge]);
-	assert.deepEqual(queue.getSnapshot().errors, ["Skipped 1 file that isn't text, Markdown, or PDF (.docx)."]);
+	assert.deepEqual(queue.getSnapshot().errors, ["Skipped 1 file that isn't text, Markdown, or PDF (.doc)."]);
 });
 
 it("a folder pick of unsupported files gives one summary line with the count and each distinct type once, in first-seen order", async () => {
@@ -110,20 +110,20 @@ it("a folder pick of unsupported files gives one summary line with the count and
 		file("Main.class", "Course/bin/Main.class"),
 		file("week1.ppt", "Course/Week1/week1.ppt"),
 		file("Util.JAVA", "Course/src/Util.JAVA"),
-		file("week2.pptx", "Course/Week2/week2.pptx"),
-		file("Week2.PPTX", "Course/Week2/Week2.PPTX"),
+		file("week2.key", "Course/Week2/week2.key"),
+		file("Week2.KEY", "Course/Week2/Week2.KEY"),
 		file("syllabus.doc", "Course/syllabus.doc"),
 		file("notes.md", "Course/notes.md"),
 	]);
 	await tick();
 	assert.deepEqual(paths, ["Course/notes.md"]);
-	assert.deepEqual(queue.getSnapshot().errors, ["Skipped 7 files that aren't text, Markdown, or PDF (.java, .class, .ppt, .pptx, .doc)."]);
+	assert.deepEqual(queue.getSnapshot().errors, ["Skipped 7 files that aren't text, Markdown, or PDF (.java, .class, .ppt, .key, .doc)."]);
 });
 
 it("one unsupported file uses the singular line; a file with no extension is listed as no extension", () => {
 	const single = createNotesImportQueue(async ([f]) => [success(f!.name)]);
-	single.append([file("deck.pptx")]);
-	assert.deepEqual(single.getSnapshot().errors, ["Skipped 1 file that isn't text, Markdown, or PDF (.pptx)."]);
+	single.append([file("deck.key")]);
+	assert.deepEqual(single.getSnapshot().errors, ["Skipped 1 file that isn't text, Markdown, or PDF (.key)."]);
 	const mixed = createNotesImportQueue(async ([f]) => [success(f!.name)]);
 	mixed.append([file("Main.java", "Course/Main.java"), file("Makefile", "Course/Makefile")]);
 	assert.deepEqual(mixed.getSnapshot().errors, ["Skipped 2 files that aren't text, Markdown, or PDF (.java, no extension)."]);

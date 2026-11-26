@@ -285,20 +285,11 @@ export async function extractDocumentFromBytes(
 	}
 
 	if (isDocumentAttachmentMime(norm)) {
-		if (officeExtractor) {
-			return officeExtractor(bytes, norm, filename);
+		if (!officeExtractor) {
+			const mod = await import("./office-extract.ts");
+			officeExtractor = mod.extractOfficeOrEpubDocument;
 		}
-		return {
-			format: ext || "document",
-			unitKind: "pages",
-			unitsTotal: 0,
-			text: "",
-			outline: [],
-			charsTotal: 0,
-			visualAssets: [],
-			unsupportedVisualCount: 0,
-			warnings: [`Extractor for "${filename}" (${norm}) is not initialized.`],
-		};
+		return officeExtractor(bytes, norm, filename);
 	}
 
 	return {

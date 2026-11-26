@@ -20,11 +20,21 @@
  * healthy. The dock's chips + graph refetch track progress live through
  * /api/graph/status, as with session runs.
  */
-import { convertPdf, extraction, joinPages, NotesImportError, sourceDirectory } from "@/src/server";
+import {
+	convertPdf,
+	detectAttachmentMimeType,
+	extractDocumentFromBytes,
+	extraction,
+	joinPages,
+	NotesImportError,
+	sourceDirectory,
+} from "@/src/server";
 import { IMPORT_EXTENSIONS, MAX_IMPORT_BODY_BYTES, MAX_IMPORT_BYTES, UNSUPPORTED_TYPE_MESSAGE, validNotesPath } from "@/lib/notes-import-limits.ts";
 import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data.ts";
 import {
+	attachmentMimeForFilename,
 	emit,
+	isDocumentAttachmentMime,
 	ModelsNotConfiguredError,
 	PROVIDER_KEY_MISSING_CODE,
 	ProviderKeyMissingError,
@@ -57,28 +67,41 @@ const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
 
 type NotesFile = { kind: "notes"; text: string; notice?: string } | { kind: "refused"; error: string };
 
-/** A PDF becomes page-marked Markdown; any other accepted file is read as text. */
+/** A PDF becomes page-marked Markdown; Office/EPUB/HTML/notebooks extract structured Markdown; other accepted files read as text. */
 async function readNotesFile(file: File): Promise<NotesFile> {
 	if (!IMPORT_EXTENSIONS.test(file.name)) return { kind: "refused", error: UNSUPPORTED_TYPE_MESSAGE };
 	const bytes = new Uint8Array(await file.arrayBuffer());
-	if (!PDF_MAGIC.every((byte, i) => bytes[i] === byte)) {
-		if (bytes.subarray(0, 8192).includes(0)) return { kind: "refused", error: "This file isn't plain text." };
-		return { kind: "notes", text: new TextDecoder().decode(bytes) };
-	}
-	const pdf = await convertPdf(bytes, MAX_PDF_PAGES);
-	switch (pdf.kind) {
-		case "unreadable":
-			return { kind: "refused", error: "Could not open this PDF." };
-		case "too-long":
-			return { kind: "refused", error: "Too long. Max 1,000 pages." };
-		case "converted": {
-			const text = joinPages(pdf.pages);
-			if (!text) return { kind: "refused", error: "OCR not supported yet." };
-			const skipped = pdf.pages.filter((page) => page.kind === "image-only").length;
-			const omission = skipped > 0 ? ` Skipped ${skipped} image-only ${skipped === 1 ? "page" : "pages"}; OCR is not supported.` : "";
-			return { kind: "notes", text, notice: `Scanned pages may have errors.${omission}` };
+	if (PDF_MAGIC.every((byte, i) => bytes[i] === byte)) {
+		const pdf = await convertPdf(bytes, MAX_PDF_PAGES);
+		switch (pdf.kind) {
+			case "unreadable":
+				return { kind: "refused", error: "Could not open this PDF." };
+			case "too-long":
+				return { kind: "refused", error: "Too long. Max 1,000 pages." };
+			case "converted": {
+				const text = joinPages(pdf.pages);
+				if (!text) return { kind: "refused", error: "OCR not supported yet." };
+				const skipped = pdf.pages.filter((page) => page.kind === "image-only").length;
+				const omission = skipped > 0 ? ` Skipped ${skipped} image-only ${skipped === 1 ? "page" : "pages"}; OCR is not supported.` : "";
+				return { kind: "notes", text, notice: `Scanned pages may have errors.${omission}` };
+			}
 		}
 	}
+
+	const expectedMime = attachmentMimeForFilename(file.name);
+	if (expectedMime && (isDocumentAttachmentMime(expectedMime) || expectedMime === "text/html")) {
+		const sniffed = detectAttachmentMimeType(bytes, { filename: file.name, declaredMimeType: file.type });
+		if (!sniffed) return { kind: "refused", error: "Could not recognize or validate this document format." };
+		const extracted = await extractDocumentFromBytes(bytes, sniffed, file.name);
+		if (!extracted.text.trim()) {
+			return { kind: "refused", error: extracted.warnings[0] ?? "No extractable text was found in this document." };
+		}
+		const notice = extracted.warnings.length > 0 ? extracted.warnings.join(" ") : undefined;
+		return { kind: "notes", text: extracted.text, ...(notice ? { notice } : {}) };
+	}
+
+	if (bytes.subarray(0, 8192).includes(0)) return { kind: "refused", error: "This file isn't plain text." };
+	return { kind: "notes", text: new TextDecoder().decode(bytes) };
 }
 
 export async function POST(request: Request) {
