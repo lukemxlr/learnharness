@@ -192,6 +192,9 @@ export function RoadmapGraph({
 	const [direction, setDirection] = useState<"TB" | "LR">("TB");
 	const rfInstanceRef = useRef<ReactFlowInstance<Node<TopicNodeData>, Edge> | null>(null);
 	const canvasWrapRef = useRef<HTMLDivElement>(null);
+	const selectedNodeIdRef = useRef<string | null>(selectedNodeId);
+	selectedNodeIdRef.current = selectedNodeId;
+	const lastObservedWidthRef = useRef<number>(0);
 
 	// Compute deterministic node positions independent of `selectedNodeId` so selecting/closing the inspector
 	// NEVER re-triggers camera recentering on Desktop or iPad.
@@ -266,15 +269,15 @@ export function RoadmapGraph({
 			}
 			const CARD_W = 296;
 			const CARD_H = 104;
-			// Center horizontally across the graph's row midpoint so right-column cards & badges are never clipped on iPad Landscape
+			// Center horizontally across the graph's span and adapt zoom to actual container width (including narrow Split View!)
 			const allPositions = Array.from(layoutPositions.values());
 			const minX = Math.min(...allPositions.map((p) => p.x));
 			const maxX = Math.max(...allPositions.map((p) => p.x + CARD_W));
 			const spanWidth = Math.max(CARD_W, maxX - minX);
 			const containerWidth = canvasWrapRef.current?.clientWidth || 900;
-			const fitWidthZoom = (containerWidth - 56) / spanWidth;
-			const zoom = Math.max(0.76, Math.min(0.92, fitWidthZoom));
-			const centerX = spanWidth * zoom <= containerWidth - 32 ? (minX + maxX) / 2 : targetPos.x + CARD_W / 2;
+			const fitWidthZoom = (containerWidth - 40) / spanWidth;
+			const zoom = Math.max(0.62, Math.min(0.92, fitWidthZoom));
+			const centerX = spanWidth * zoom <= containerWidth - 20 ? (minX + maxX) / 2 : targetPos.x + CARD_W / 2;
 			const centerY = targetPos.y + CARD_H / 2;
 			void instance.setCenter(centerX, centerY, { zoom, duration });
 		},
@@ -292,6 +295,24 @@ export function RoadmapGraph({
 		});
 		return () => cancelAnimationFrame(id);
 	}, [direction, nodes.length, expanded, focusReadableView]);
+
+	// Adapt cleanly to window/Split View container resizes while preserving pan/zoom when the inspector is open
+	useEffect(() => {
+		const el = canvasWrapRef.current;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		lastObservedWidthRef.current = el.clientWidth;
+		const observer = new ResizeObserver((entries) => {
+			const nextW = Math.round(entries[0]?.contentRect.width ?? el.clientWidth);
+			if (nextW <= 0) return;
+			const prevW = lastObservedWidthRef.current;
+			lastObservedWidthRef.current = nextW;
+			if (prevW > 0 && Math.abs(nextW - prevW) > 48 && !selectedNodeIdRef.current) {
+				requestAnimationFrame(() => focusReadableView(rfInstanceRef.current, 180));
+			}
+		});
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [focusReadableView]);
 
 	return (
 		<div

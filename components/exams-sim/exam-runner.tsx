@@ -55,6 +55,7 @@ import { MarkdownMathView } from "./markdown-math-view";
 import { cn } from "@/lib/utils";
 
 interface SketchStroke {
+	id?: string;
 	tool: "pen" | "eraser";
 	points: Array<{ x: number; y: number }>;
 }
@@ -124,7 +125,8 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	const [sketchTool, setSketchTool] = useState<"pen" | "eraser">("pen");
 	const [pencilOnly, setPencilOnly] = useState(false);
 	const [strokeCount, setStrokeCount] = useState(0);
-	const [savingSketch, setSavingSketch] = useState(false);
+	const [savingSketchTaskId, setSavingSketchTaskId] = useState<string | null>(null);
+	const savingSketch = savingSketchTaskId !== null;
 	const [uploadingAttachmentCount, setUploadingAttachmentCount] = useState(0);
 	const [dragUploadActive, setDragUploadActive] = useState(false);
 
@@ -536,7 +538,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 
 	const syncTaskSketchDraft = useCallback(
 		(taskId: string, strokes: SketchStroke[]) => {
-			const copied = strokes.map((s) => ({ tool: s.tool, points: s.points.map((p) => ({ ...p })) }));
+			const copied = strokes.map((s) => ({
+				...(s.id ? { id: s.id } : {}),
+				tool: s.tool,
+				points: s.points.map((p) => ({ ...p })),
+			}));
 			sketchRevisionByTaskRef.current.set(taskId, (sketchRevisionByTaskRef.current.get(taskId) ?? 0) + 1);
 			if (copied.length > 0) {
 				sketchDraftsByTaskRef.current.set(taskId, copied);
@@ -652,7 +658,11 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 		canvas.width = Math.round(cssW * dpr);
 		canvas.height = Math.round(cssH * dpr);
 		const saved = sketchDraftsByTaskRef.current.get(activeTask.id) ?? [];
-		strokesRef.current = saved.map((s) => ({ tool: s.tool, points: s.points.map((p) => ({ ...p })) }));
+		strokesRef.current = saved.map((s, idx) => ({
+			id: s.id ?? `restored-${idx}`,
+			tool: s.tool,
+			points: s.points.map((p) => ({ ...p })),
+		}));
 		setStrokeCount(strokesRef.current.length);
 		redrawCanvas();
 	}, [inputTab, activeTask?.id, redrawCanvas]);
@@ -665,12 +675,18 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 	}
 
 	async function saveSketchToTask() {
-		if (!activeTask || !canvasRef.current) return;
+		if (!activeTask || !canvasRef.current || savingSketchTaskId) return;
 		const targetTaskId = activeTask.id;
 		const targetTaskNumber = activeTask.number;
-		const uploadedStrokeCount = strokesRef.current.length;
-		const uploadedRevision = sketchRevisionByTaskRef.current.get(targetTaskId) ?? 0;
-		setSavingSketch(true);
+		// Snapshot stable stroke IDs so Undo/Clear/new strokes can NEVER mis-slice the canvas
+		const uploadedIds = new Set(
+			strokesRef.current.map((s, idx) => {
+				if (!s.id) s.id = `stroke-${Date.now()}-${idx}`;
+				return s.id;
+			}),
+		);
+		syncTaskSketchDraft(targetTaskId, strokesRef.current);
+		setSavingSketchTaskId(targetTaskId);
 		setError(null);
 		try {
 			const blob = await new Promise<Blob | null>((resolve) => canvasRef.current?.toBlob(resolve, "image/png"));
@@ -684,26 +700,19 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				...prev,
 				attachmentIds: [...prev.attachmentIds, uploaded.id],
 			}));
-			// Remove ONLY the uploaded strokes for targetTaskId: preserve any newer strokes drawn during upload
-			// and NEVER clear a different task's active canvas if the student switched tasks mid-upload!
-			const currentRevision = sketchRevisionByTaskRef.current.get(targetTaskId) ?? 0;
 			const currentTaskStrokes = sketchDraftsByTaskRef.current.get(targetTaskId) ?? [];
-			const remainingStrokes =
-				currentRevision === uploadedRevision ? [] : currentTaskStrokes.slice(uploadedStrokeCount);
+			const remainingStrokes = currentTaskStrokes.filter((s) => !s.id || !uploadedIds.has(s.id));
 			syncTaskSketchDraft(targetTaskId, remainingStrokes);
 			if (activeTaskIdRef.current === targetTaskId) {
-				strokesRef.current = remainingStrokes.map((s) => ({
-					tool: s.tool,
-					points: s.points.map((p) => ({ ...p })),
-				}));
-				activeStrokeRef.current = null;
+				const liveRemaining = strokesRef.current.filter((s) => !s.id || !uploadedIds.has(s.id));
+				strokesRef.current = liveRemaining;
 				setStrokeCount(strokesRef.current.length);
 				redrawCanvas();
 			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not attach sketch.");
 		} finally {
-			setSavingSketch(false);
+			setSavingSketchTaskId(null);
 		}
 	}
 
@@ -1272,7 +1281,20 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 							{mode === "goodnotes" ? (
 								<GoodNotesPanel
 									simulation={sim}
-									onUpdated={(next) => setSim(next)}
+									onUpdated={(next) => {
+										// Merge ONLY GoodNotes fields so a GoodNotes save response can NEVER overwrite newer unsaved local digital answers!
+										setSim((cur) => {
+											const keepLocalAnswers = draftRevisionRef.current > savedRevisionRef.current;
+											const mergedAnswers = keepLocalAnswers ? cur.answers : next.answers;
+											if (!keepLocalAnswers) latestAnswersRef.current = mergedAnswers;
+											return {
+												...cur,
+												goodNotesUpload: next.goodNotesUpload,
+												updatedAt: next.updatedAt,
+												answers: mergedAnswers,
+											};
+										});
+									}}
 									defaultPaperStyle={defaultPaperStyle}
 									timerPausedForPrep={timerPausedForGoodNotesPrep}
 									timerRunning={timerRunning}
@@ -1805,52 +1827,72 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															</div>
 														</div>
 
-														<canvas
-															ref={canvasRef}
-															onPointerDown={(e) => {
-																if (e.pointerType === "pen" && !pencilOnly) {
-																	setPencilOnly(true);
-																}
-																if (pencilOnly && e.pointerType === "touch") return;
-																e.currentTarget.setPointerCapture(e.pointerId);
-																drawingRef.current = true;
-																const pt = pointerPos(e);
-																const stroke: SketchStroke = { tool: sketchTool, points: [pt] };
-																activeStrokeRef.current = stroke;
-																strokesRef.current.push(stroke);
-																setStrokeCount(strokesRef.current.length);
-																redrawCanvas();
-															}}
-															onPointerMove={(e) => {
-																if (!drawingRef.current || !activeStrokeRef.current) return;
-																if (pencilOnly && e.pointerType === "touch") return;
-																const pt = pointerPos(e);
-																activeStrokeRef.current.points.push(pt);
-																const ctx = canvasRef.current?.getContext("2d");
-																if (!ctx) return;
-																const pts = activeStrokeRef.current.points;
-																const prev = pts[pts.length - 2] ?? pt;
-																ctx.strokeStyle = activeStrokeRef.current.tool === "eraser" ? "#ffffff" : "#111827";
-																ctx.lineWidth = activeStrokeRef.current.tool === "eraser" ? 18 : 3;
-																ctx.lineCap = "round";
-																ctx.lineJoin = "round";
-																ctx.beginPath();
-																ctx.moveTo(prev.x, prev.y);
-																ctx.lineTo(pt.x, pt.y);
-																ctx.stroke();
-															}}
-															onPointerUp={() => {
-																drawingRef.current = false;
-																activeStrokeRef.current = null;
-																if (activeTask) syncTaskSketchDraft(activeTask.id, strokesRef.current);
-															}}
-															onPointerCancel={() => {
-																drawingRef.current = false;
-																activeStrokeRef.current = null;
-																if (activeTask) syncTaskSketchDraft(activeTask.id, strokesRef.current);
-															}}
-															className="w-full h-52 touch-none rounded-lg border border-border bg-white cursor-crosshair"
-														/>
+														<div className="relative">
+															<canvas
+																ref={canvasRef}
+																onPointerDown={(e) => {
+																	if (savingSketchTaskId === activeTask.id) return;
+																	if (e.pointerType === "pen" && !pencilOnly) {
+																		setPencilOnly(true);
+																	}
+																	if (pencilOnly && e.pointerType === "touch") return;
+																	e.currentTarget.setPointerCapture(e.pointerId);
+																	drawingRef.current = true;
+																	const pt = pointerPos(e);
+																	const stroke: SketchStroke = {
+																		id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+																		tool: sketchTool,
+																		points: [pt],
+																	};
+																	activeStrokeRef.current = stroke;
+																	strokesRef.current.push(stroke);
+																	setStrokeCount(strokesRef.current.length);
+																	redrawCanvas();
+																}}
+																onPointerMove={(e) => {
+																	if (savingSketchTaskId === activeTask.id) return;
+																	if (!drawingRef.current || !activeStrokeRef.current) return;
+																	if (pencilOnly && e.pointerType === "touch") return;
+																	const pt = pointerPos(e);
+																	activeStrokeRef.current.points.push(pt);
+																	const ctx = canvasRef.current?.getContext("2d");
+																	if (!ctx) return;
+																	const pts = activeStrokeRef.current.points;
+																	const prev = pts[pts.length - 2] ?? pt;
+																	ctx.strokeStyle = activeStrokeRef.current.tool === "eraser" ? "#ffffff" : "#111827";
+																	ctx.lineWidth = activeStrokeRef.current.tool === "eraser" ? 18 : 3;
+																	ctx.lineCap = "round";
+																	ctx.lineJoin = "round";
+																	ctx.beginPath();
+																	ctx.moveTo(prev.x, prev.y);
+																	ctx.lineTo(pt.x, pt.y);
+																	ctx.stroke();
+																}}
+																onPointerUp={() => {
+																	if (savingSketchTaskId === activeTask.id) return;
+																	drawingRef.current = false;
+																	activeStrokeRef.current = null;
+																	if (activeTask) syncTaskSketchDraft(activeTask.id, strokesRef.current);
+																}}
+																onPointerCancel={() => {
+																	drawingRef.current = false;
+																	activeStrokeRef.current = null;
+																	if (activeTask) syncTaskSketchDraft(activeTask.id, strokesRef.current);
+																}}
+																className={cn(
+																	"w-full h-52 touch-none rounded-lg border border-border bg-white cursor-crosshair transition-opacity",
+																	savingSketchTaskId === activeTask.id && "pointer-events-none opacity-70",
+																)}
+															/>
+															{savingSketchTaskId === activeTask.id && (
+																<div
+																	role="status"
+																	className="absolute inset-0 flex items-center justify-center rounded-lg bg-background/50 text-xs font-medium text-foreground"
+																>
+																	Attaching sketch…
+																</div>
+															)}
+														</div>
 
 														{unsavedSketchTaskIds.includes(activeTask.id) && (
 															<p role="status" className="text-xs font-medium text-[#f59e0b]">
@@ -1864,7 +1906,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																size="sm"
 																disabled={submitting || savingSketch || strokeCount === 0}
 																onClick={() => void saveSketchToTask()}
-																className="min-h-10 lg:min-h-8 gap-1.5"
+																className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 															>
 																<CheckIcon className="size-3.5" />
 																<span>{savingSketch ? "Attaching…" : "Attach Sketch to Answer"}</span>
@@ -1873,9 +1915,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																type="button"
 																size="sm"
 																variant="outline"
-																disabled={strokeCount === 0}
+																disabled={savingSketchTaskId === activeTask.id || strokeCount === 0}
 																onClick={undoStroke}
-																className="min-h-10 lg:min-h-8 gap-1"
+																className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1"
 															>
 																<Undo2Icon className="size-3.5" />
 																<span>Undo</span>
@@ -1884,8 +1926,9 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																type="button"
 																size="sm"
 																variant="outline"
+																disabled={savingSketchTaskId === activeTask.id || strokeCount === 0}
 																onClick={clearCanvas}
-																className="min-h-10 lg:min-h-8"
+																className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 															>
 																Clear
 															</Button>
@@ -1953,7 +1996,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 															{activeAttachments.map((aid, idx) => (
 																<div
 																	key={aid}
-																	className="relative flex items-center gap-2 rounded-lg border border-border bg-background p-1.5 pr-8"
+																	className="relative flex items-center gap-2 rounded-lg border border-border bg-background p-1.5 pr-10 [@media(pointer:coarse)]:pr-12"
 																>
 																	{/* eslint-disable-next-line @next/next/no-img-element */}
 																	<img
@@ -1976,7 +2019,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 																		type="button"
 																		aria-label={`Remove attachment ${idx + 1}`}
 																		onClick={() => removeAttachmentFromTask(activeTask.id, aid)}
-																		className="absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+																		className="absolute right-1 top-1/2 -translate-y-1/2 flex size-8 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
 																	>
 																		<XIcon className="size-3.5" />
 																	</button>

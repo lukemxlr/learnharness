@@ -963,7 +963,7 @@ export function GoodNotesPanel({
 													setConfirmSubmitWithIssues(false);
 													inspectPage(wp.page);
 												}}
-												className="min-h-11 lg:min-h-9"
+												className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 											>
 												Check Page {wp.page}
 											</Button>
@@ -978,7 +978,7 @@ export function GoodNotesPanel({
 													setConfirmSubmitWithIssues(false);
 													inspectPage(ep.page);
 												}}
-												className="min-h-11 lg:min-h-9"
+												className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 											>
 												Jump to Excluded Page {ep.page}
 											</Button>
@@ -995,7 +995,7 @@ export function GoodNotesPanel({
 														setConfirmSubmitWithIssues(false);
 														onOpenSketchTask(st.index);
 													}}
-													className="min-h-11 lg:min-h-9"
+													className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 												>
 													Open Task {st.number} Sketch
 												</Button>
@@ -1005,7 +1005,7 @@ export function GoodNotesPanel({
 											size="sm"
 											variant="outline"
 											onClick={() => setConfirmSubmitWithIssues(false)}
-											className="min-h-11 lg:min-h-9"
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 										>
 											Cancel
 										</Button>
@@ -1021,7 +1021,7 @@ export function GoodNotesPanel({
 													onRequestSubmit?.();
 												}
 											}}
-											className="min-h-11 lg:min-h-9"
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 										>
 											Yes, Submit &amp; Grade Now
 										</Button>
@@ -1177,7 +1177,7 @@ export function GoodNotesPanel({
 																	variant={isConfirmedOverride ? "outline" : "default"}
 																	disabled={savingMapping}
 																	onClick={() => void togglePageConfirmedContent(page.page, !isConfirmedOverride)}
-																	className="min-h-11 lg:min-h-9"
+																	className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 																>
 																	{isConfirmedOverride ? "Clear confirmation" : "Confirm handwriting"}
 																</Button>
@@ -1186,7 +1186,7 @@ export function GoodNotesPanel({
 																href={`/api/attachments/${encodeURIComponent(upload.attachmentId)}#page=${page.page}`}
 																target="_blank"
 																rel="noopener noreferrer"
-																className="inline-flex min-h-11 lg:min-h-9 shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
+																className="inline-flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-2"
 															>
 																<span>Open Page {page.page} in new tab</span>
 																<ExternalLinkIcon className="size-3" />
@@ -1222,7 +1222,7 @@ export function GoodNotesPanel({
 																			[previewKey]: (prev[previewKey] ?? 0) + 1,
 																		}));
 																	}}
-																	className="min-h-11 lg:min-h-8"
+																	className="min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 																>
 																	Reload preview
 																</Button>

@@ -40,6 +40,7 @@ export function recalculateExamGrading(
 		syncSequence?: number;
 		lastSyncedSequenceByTask?: Record<string, number>;
 		gradedPageStates?: Record<number, GradedGoodNotesPageStatus>;
+		gradedTaskPageStates?: Record<string, Record<number, GradedGoodNotesPageStatus>>;
 	},
 ): ExamGradingResult {
 	const byTask = new Map(taskResults.map((r) => [r.taskId, r]));
@@ -112,6 +113,9 @@ export function recalculateExamGrading(
 			: {}),
 		...(meta.gradedPageStates && Object.keys(meta.gradedPageStates).length > 0
 			? { gradedPageStates: meta.gradedPageStates }
+			: {}),
+		...(meta.gradedTaskPageStates && Object.keys(meta.gradedTaskPageStates).length > 0
+			? { gradedTaskPageStates: meta.gradedTaskPageStates }
 			: {}),
 	};
 }

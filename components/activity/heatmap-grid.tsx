@@ -127,25 +127,28 @@ export function ActivityHeatmapGrid({
 		});
 	};
 
-	// Size cells comfortably so 12-week calendars fill nicely while 26w/52w calendars default to
-	// large 44px weekly summary tiles on touch/narrow screens (with a 7-day touch picker per week).
+	// Offer Weekly summary + 44px 7-day touch picker across ALL interactive ranges (including 12w!)
+	// and default to Weekly summary automatically on coarse touch devices, narrow Split View (<=640px),
+	// or long ranges (>20 weeks) on <1024px viewports.
 	const isLongRange = columns.length > 20;
+	const supportsWeeklyToggle = Boolean(onSelectDate && !compact && columns.length >= 2);
 	const [densityMode, setDensityMode] = useState<"daily" | "weekly">("daily");
 	const userChoseDensityRef = useRef(false);
 	const weekPickerRef = useRef<HTMLDivElement>(null);
 	const weekPickerHeadingRef = useRef<HTMLParagraphElement>(null);
 
 	useEffect(() => {
-		if (!isLongRange || !onSelectDate || userChoseDensityRef.current) return;
+		if (!supportsWeeklyToggle || userChoseDensityRef.current) return;
 		if (typeof window === "undefined") return;
-		const coarseOrNarrow =
-			window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(max-width: 1023px)").matches;
-		if (coarseOrNarrow) {
+		const isCoarseTouch = window.matchMedia("(pointer: coarse)").matches;
+		const isSplitView = window.matchMedia("(max-width: 640px)").matches;
+		const isNarrowLongRange = isLongRange && window.matchMedia("(max-width: 1023px)").matches;
+		if (isCoarseTouch || isSplitView || isNarrowLongRange) {
 			setDensityMode("weekly");
 		}
-	}, [isLongRange, onSelectDate]);
+	}, [supportsWeeklyToggle, isLongRange]);
 
-	const showWeeklyView = Boolean(onSelectDate && isLongRange && densityMode === "weekly");
+	const showWeeklyView = Boolean(supportsWeeklyToggle && densityMode === "weekly");
 	const cellSize = compact ? "size-3.5 sm:size-4" : isLongRange ? "size-5" : "size-5 sm:size-6";
 	const cellWidthClass = compact ? "w-3.5 sm:w-4" : isLongRange ? "w-5" : "w-5 sm:w-6";
 	const rowHeightClass = compact ? "h-3.5 sm:h-4" : isLongRange ? "h-5" : "h-5 sm:h-6";
@@ -171,12 +174,14 @@ export function ActivityHeatmapGrid({
 
 	return (
 		<div className={cn("space-y-3 font-sans", className)} data-testid="activity-heatmap-grid">
-			{onSelectDate && isLongRange && (
+			{supportsWeeklyToggle && (
 				<div className="flex flex-wrap items-center justify-between gap-2 text-xs">
 					<span className="text-muted-foreground">
 						{showWeeklyView
-							? "Tap a week to inspect its days with touch-friendly targets"
-							: "Scroll horizontally or switch to Weekly view for larger touch targets"}
+							? "Tap any week below, then pick a day with large touch targets"
+							: isLongRange
+								? "Scroll horizontally or switch to Weekly view for larger touch targets"
+								: "Switch to Weekly view for larger 44px touch targets on iPad"}
 					</span>
 					<div
 						role="group"

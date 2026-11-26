@@ -15,11 +15,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
 	try {
 		if (body.action === "clarify") {
-			if (typeof body.taskId !== "string" || typeof body.note !== "string" || !body.note.trim()) {
-				return Response.json({ error: "taskId and note are required" }, { status: 400 });
+			const attachmentId =
+				typeof body.attachmentId === "string" && body.attachmentId.trim() ? body.attachmentId.trim() : undefined;
+			const rawNote = typeof body.note === "string" ? body.note.trim() : "";
+			if (typeof body.taskId !== "string" || (!rawNote && !attachmentId)) {
+				return Response.json(
+					{ error: "taskId and either a clarification note or a replacement photo/PDF are required" },
+					{ status: 400 },
+				);
 			}
-			const attachmentId = typeof body.attachmentId === "string" && body.attachmentId.trim() ? body.attachmentId.trim() : undefined;
-			const updated = await clarifyExamSimulationTask(id, body.taskId, body.note, {
+			const effectiveNote = rawNote || "Learner uploaded a clearer photo or PDF replacement for re-grading.";
+			const updated = await clarifyExamSimulationTask(id, body.taskId, effectiveNote, {
 				...(attachmentId ? { attachmentId } : {}),
 			});
 			if (!updated) return Response.json({ error: "Graded practice exam not found" }, { status: 404 });

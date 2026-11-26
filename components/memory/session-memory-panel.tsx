@@ -64,6 +64,10 @@ export function SessionMemoryPanel({
 	const [editingFocus, setEditingFocus] = useState(false);
 	const [subjectDraft, setSubjectDraft] = useState("");
 	const [topicDraft, setTopicDraft] = useState("");
+	const subjectDraftRef = useRef(subjectDraft);
+	subjectDraftRef.current = subjectDraft;
+	const topicDraftRef = useRef(topicDraft);
+	topicDraftRef.current = topicDraft;
 	const editingFocusRef = useRef(false);
 	editingFocusRef.current = editingFocus;
 	const focusDraftDirtyRef = useRef(false);
@@ -210,7 +214,9 @@ export function SessionMemoryPanel({
 
 	const spoilerProtected = activeProblem || panel?.spoilerProtected === true;
 
-	async function saveFocus(nextSubject = subjectDraft, nextTopic = topicDraft) {
+	async function saveFocus(explicitSubject?: string, explicitTopic?: string) {
+		const nextSubject = explicitSubject ?? subjectDraftRef.current;
+		const nextTopic = explicitTopic ?? topicDraftRef.current;
 		const sentRevision = focusDraftRevisionRef.current;
 		setSavingFocus(true);
 		setStatusMessage(null);
@@ -504,9 +510,12 @@ export function SessionMemoryPanel({
 									setEditingFocus((v) => {
 										const next = !v;
 										focusDraftDirtyRef.current = false;
-										if (!next && panel) {
-											setSubjectDraft(panel.subject ?? "");
-											setTopicDraft(panel.topic ?? "");
+										if (!next) {
+											setActionError(null);
+											if (panel) {
+												setSubjectDraft(panel.subject ?? "");
+												setTopicDraft(panel.topic ?? "");
+											}
 										}
 										return next;
 									});

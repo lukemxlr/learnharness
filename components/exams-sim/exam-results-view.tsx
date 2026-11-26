@@ -88,6 +88,7 @@ export function ExamResultsView({
 	const pendingSyncCount = grading.pendingMemorySyncs?.length ?? (grading.memorySyncPending ? 1 : 0);
 	const hasPendingMemorySync = Boolean(grading.memorySyncPending || pendingSyncCount > 0);
 	const gradedPageStates = grading.gradedPageStates;
+	const gradedTaskPageStates = grading.gradedTaskPageStates;
 
 	const taskSummaries = simulation.tasks
 		.map((task) => {
@@ -131,9 +132,9 @@ export function ExamResultsView({
 			const pages = gn.pages.filter((p) => p.taskIds.includes(taskId));
 			if (pages.length > 0) {
 				for (const page of pages) {
-					// Derive grading inclusion strictly from recorded server grading truth (`gradedPageStates`).
-					// For legacy results saved before `gradedPageStates` existed, report an unconfirmed neutral state!
-					const recorded = gradedPageStates?.[page.page];
+					// Derive grading inclusion strictly from per-task-and-page server grading truth (`gradedTaskPageStates`),
+					// falling back to whole-page `gradedPageStates` only if task-level map is absent on older records.
+					const recorded = gradedTaskPageStates?.[taskId]?.[page.page] ?? gradedPageStates?.[page.page];
 					let statusTone: SubmittedWorkRef["statusTone"] = "neutral";
 					let statusNote = "Grading status unconfirmed (older result)";
 					if (recorded === "included") {
@@ -232,7 +233,10 @@ export function ExamResultsView({
 		setActivePreviewByTask((prev) => ({ ...prev, [taskId]: null }));
 		const trigger = previewTriggerByTaskRef.current[taskId];
 		if (trigger && trigger.isConnected) {
-			requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+			requestAnimationFrame(() => {
+				trigger.scrollIntoView({ behavior: "smooth", block: "nearest" });
+				trigger.focus({ preventScroll: false });
+			});
 		}
 	}
 
@@ -295,7 +299,7 @@ export function ExamResultsView({
 	async function submitClarify(taskId: string) {
 		const draft = clarifyDraftsRef.current[taskId] ?? { note: "", upload: null };
 		const note = draft.note.trim();
-		if (!note) return;
+		if (!note && !draft.upload) return;
 		setBusy(`clarify:${taskId}`);
 		setBanner(null);
 		setBannerRetry(null);
@@ -870,12 +874,16 @@ export function ExamResultsView({
 													setOverrideTaskId(null);
 												}}
 												className={cn(
-													"min-h-10 lg:min-h-8 gap-1.5 text-xs",
+													"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-xs",
 													result.needsReview && "border-foreground/50 bg-accent/60 text-foreground",
 												)}
 											>
 												<SparklesIcon className="size-3.5" />
-												<span>Clarify &amp; Ask AI to Re-check</span>
+												<span>
+													{result.needsReview
+														? "Replace unreadable work / Clarify & Re-check"
+														: "Clarify & Ask AI to Re-check"}
+												</span>
 											</Button>
 											<Button
 												type="button"
@@ -921,21 +929,21 @@ export function ExamResultsView({
 														type="button"
 														disabled={isUploadingThisTask}
 														onClick={() => clarifyFileRef.current?.click()}
-														className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+														className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 													>
 														<CameraIcon className="size-3.5" />
 														<span>
-															{isUploadingThisTask ? "Uploading…" : "Attach clearer photo (optional)"}
+															{isUploadingThisTask ? "Uploading…" : "Attach a clearer photo or PDF"}
 														</span>
 													</button>
 													{taskClarifyDraft.upload && (
-														<span className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground">
-															<span className="max-w-36 truncate">{taskClarifyDraft.upload.name}</span>
+														<span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-foreground">
+															<span className="max-w-44 truncate">{taskClarifyDraft.upload.name}</span>
 															<button
 																type="button"
-																aria-label="Remove attached photo"
+																aria-label={`Remove ${taskClarifyDraft.upload.name}`}
 																onClick={() => updateClarifyDraft(task.id, { upload: null })}
-																className="text-muted-foreground hover:text-foreground"
+																className="inline-flex size-6 [@media(pointer:coarse)]:size-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
 															>
 																<XIcon className="size-3" />
 															</button>
@@ -946,9 +954,13 @@ export function ExamResultsView({
 													<Button
 														type="button"
 														size="sm"
-														disabled={busy !== null || isUploadingThisTask || !taskClarifyDraft.note.trim()}
+														disabled={
+															busy !== null ||
+															isUploadingThisTask ||
+															(!taskClarifyDraft.note.trim() && !taskClarifyDraft.upload)
+														}
 														onClick={() => void submitClarify(task.id)}
-														className="min-h-9 lg:min-h-8"
+														className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
 													>
 														{busy === `clarify:${task.id}` ? "Re-checking…" : "Ask AI to Re-check"}
 													</Button>
@@ -1323,22 +1335,26 @@ export function ExamResultsView({
 					<div className="flex flex-wrap items-center justify-between gap-3">
 						<div className="space-y-0.5 min-w-0">
 							<h3 className="text-sm font-semibold text-foreground">
-								{isPartialCommit
-									? `Resolved tasks saved · ${grading.needsReviewCount} pending`
-									: committed
-										? "Saved to your Learning Profile"
-										: firstFlagged
-											? `Check Task ${firstFlagged.task.number} before saving`
-											: "Ready to update your Learning Profile?"}
+								{hasPendingMemorySync
+									? "Learning Profile sync pending"
+									: isPartialCommit
+										? `Resolved tasks saved · ${grading.needsReviewCount} pending`
+										: committed
+											? "Saved to your Learning Profile"
+											: firstFlagged
+												? `Check Task ${firstFlagged.task.number} before saving`
+												: "Ready to update your Learning Profile?"}
 							</h3>
 							<p className="text-xs text-muted-foreground">
-								{isPartialCommit && firstFlagged
-									? `Saved on ${formatShortDate(grading.committedToMemoryAt!)}. Clarify or adjust Task ${firstFlagged.task.number} above to sync it to your Learning Profile.`
-									: committed
-										? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
-										: firstFlagged
-											? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
-											: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
+								{hasPendingMemorySync
+									? `${pendingSyncCount} score adjustment${pendingSyncCount === 1 ? "" : "s"} saved on this exam — tap Sync to Learning Profile to finish updating your profile.`
+									: isPartialCommit && firstFlagged
+										? `Saved on ${formatShortDate(grading.committedToMemoryAt!)}. Clarify or adjust Task ${firstFlagged.task.number} above to sync it to your Learning Profile.`
+										: committed
+											? `Recorded on ${formatShortDate(grading.committedToMemoryAt!)}. Your topic mastery and weak spots are up to date.`
+											: firstFlagged
+												? `Saves ${resolvedTasksCount} resolved task${resolvedTasksCount === 1 ? "" : "s"} now (Task ${firstFlagged.task.number} stays out of mastery until clarified or adjusted).`
+												: `Updates ${distinctTopicCount} topic${distinctTopicCount === 1 ? "" : "s"} in your Learning Profile once you confirm.`}
 							</p>
 						</div>
 						<div className="flex flex-wrap items-center gap-2">
@@ -1355,7 +1371,17 @@ export function ExamResultsView({
 									<span>{busy === "practice" ? "Starting…" : "Practice Missed Topics"}</span>
 								</Button>
 							)}
-							{isPartialCommit && firstFlagged ? (
+							{hasPendingMemorySync ? (
+								<Button
+									type="button"
+									size="sm"
+									disabled={busy !== null}
+									onClick={() => void commitToMemory()}
+									className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+								>
+									{busy === "commit" ? "Syncing…" : "Sync to Learning Profile"}
+								</Button>
+							) : isPartialCommit && firstFlagged ? (
 								<>
 									<Button asChild size="sm" variant="outline" className="min-h-10 lg:min-h-9 gap-1.5">
 										<Link href="/memory">

@@ -88,12 +88,15 @@ export function ScopeArchitectPanel({
 	const [composerText, setComposerText] = useState("");
 	const [pendingNotes, setPendingNotes] = useState<string[]>([]);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
-	const [failedCoachSend, setFailedCoachSend] = useState<{
-		text: string;
-		notes: string[];
-		forceDraft: boolean;
-		reason: string;
-	} | null>(null);
+	const [failedCoachSends, setFailedCoachSends] = useState<
+		Array<{
+			id: string;
+			text: string;
+			notes: string[];
+			forceDraft: boolean;
+			reason: string;
+		}>
+	>([]);
 	const [saveRetryAction, setSaveRetryAction] = useState<(() => void) | null>(null);
 	const [needsAiSetup, setNeedsAiSetup] = useState(false);
 	const [warnings, setWarnings] = useState<string[]>([]);
@@ -311,23 +314,37 @@ export function ScopeArchitectPanel({
 		}
 	}
 
-	async function sendCoachMessage(text: string, forceDraft = false, notesOverride?: string[]) {
-		const notesToSend = notesOverride ?? pendingNotes;
+	async function sendCoachMessage(
+		text: string,
+		forceDraft = false,
+		retryMeta?: { id: string; notes: string[] },
+	) {
+		const notesToSend = retryMeta ? retryMeta.notes : pendingNotes;
 		const combined = [text.trim(), ...notesToSend].filter(Boolean).join("\n\n");
 		if (!combined) return;
 		const sentRevision = draftRevisionRef.current;
 		const submittedText = text;
 		const submittedNotes = [...notesToSend];
+		const entryId = retryMeta?.id ?? `failed-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 		// Consume the submitted draft immediately so typing a follow-up message while AI thinks is never wiped on reply
-		if (!notesOverride) {
+		if (!retryMeta) {
 			setComposerText((cur) => (cur === submittedText ? "" : cur));
 			setPendingNotes([]);
 		}
-		setFailedCoachSend(null);
 		setBusy(forceDraft ? "draft" : "chat");
 		setStatusMessage(null);
 		setNeedsAiSetup(false);
 		setWarnings([]);
+		const recordFailure = (reason: string) => {
+			setFailedCoachSends((prev) => {
+				const existingIdx = prev.findIndex((item) => item.id === entryId);
+				const nextItem = { id: entryId, text: submittedText, notes: submittedNotes, forceDraft, reason };
+				if (existingIdx >= 0) {
+					return prev.map((item, idx) => (idx === existingIdx ? nextItem : item));
+				}
+				return [...prev, nextItem];
+			});
+		};
 		try {
 			const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
 				method: "POST",
@@ -352,11 +369,15 @@ export function ScopeArchitectPanel({
 							? "To chat with the AI Study Plan Coach, connect an AI provider in Settings — or edit and save your Draft Study Plan directly without AI."
 							: "To chat with the AI Study Plan Coach, connect an AI provider in Settings — or build your plan right away using the manual topic list below.",
 					);
+					recordFailure("AI provider not connected yet — saved below so you can retry once connected.");
 				} else {
-					const errReason = data.error ?? "The Study Plan Coach couldn't reply right now.";
-					setFailedCoachSend({ text: submittedText, notes: submittedNotes, forceDraft, reason: errReason });
+					recordFailure(data.error ?? "The Study Plan Coach couldn't reply right now.");
 				}
 				return;
+			}
+			// Remove ONLY this specific entry on success (leaving any other unretried failed messages intact!)
+			if (retryMeta) {
+				setFailedCoachSends((prev) => prev.filter((item) => item.id !== retryMeta.id));
 			}
 			onUpdated({ goal: data.goal, readiness: data.readiness });
 			if (data.goal.draftPlan) {
@@ -370,12 +391,7 @@ export function ScopeArchitectPanel({
 			if (Array.isArray(data.warnings) && data.warnings.length > 0) setWarnings(data.warnings);
 			requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
 		} catch {
-			setFailedCoachSend({
-				text: submittedText,
-				notes: submittedNotes,
-				forceDraft,
-				reason: "Network error reaching the Study Plan Coach.",
-			});
+			recordFailure("Network error reaching the Study Plan Coach.");
 		} finally {
 			setBusy(null);
 		}
@@ -979,65 +995,71 @@ export function ScopeArchitectPanel({
 						</div>
 					)}
 
-					{/* Preserved Failed Message Card (never lost or overwritten even if student already started typing the next message) */}
-					{failedCoachSend && (
-						<div
-							role="alert"
-							data-testid="coach-failed-message"
-							className="border-t border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs space-y-2"
-						>
-							<div className="space-y-0.5">
-								<p className="font-semibold text-destructive">{failedCoachSend.reason}</p>
-								<p className="text-foreground/85 line-clamp-2">
-									Not sent: &ldquo;
-									{[failedCoachSend.text.trim(), ...failedCoachSend.notes].filter(Boolean).join(" · ")}
-									&rdquo;
-								</p>
-							</div>
-							<div className="flex flex-wrap items-center gap-2">
-								<Button
-									type="button"
-									size="xs"
-									variant="outline"
-									disabled={busy !== null}
-									onClick={() =>
-										void sendCoachMessage(
-											failedCoachSend.text,
-											failedCoachSend.forceDraft,
-											failedCoachSend.notes,
-										)
-									}
-									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+					{/* Preserved Failed Messages (kept across ALL failures including AI setup & never cleared by unrelated sends) */}
+					{failedCoachSends.length > 0 && (
+						<div className="border-t border-destructive/40 bg-destructive/10 divide-y divide-destructive/20">
+							{failedCoachSends.map((entry) => (
+								<div
+									key={entry.id}
+									role="alert"
+									data-testid="coach-failed-message"
+									className="px-4 py-2.5 text-xs space-y-2"
 								>
-									Retry send
-								</Button>
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost"
-									onClick={() => {
-										setComposerText((cur) =>
-											cur.trim() ? `${failedCoachSend.text}\n${cur}` : failedCoachSend.text,
-										);
-										if (failedCoachSend.notes.length > 0) {
-											setPendingNotes((cur) => [...failedCoachSend.notes, ...cur]);
-										}
-										setFailedCoachSend(null);
-									}}
-									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
-								>
-									Move back to box
-								</Button>
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost"
-									onClick={() => setFailedCoachSend(null)}
-									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
-								>
-									Dismiss
-								</Button>
-							</div>
+									<div className="space-y-0.5">
+										<p className="font-semibold text-destructive">{entry.reason}</p>
+										<p className="text-foreground/85 line-clamp-2">
+											Not sent: &ldquo;
+											{[entry.text.trim(), ...entry.notes].filter(Boolean).join(" · ")}
+											&rdquo;
+										</p>
+									</div>
+									<div className="flex flex-wrap items-center gap-2">
+										<Button
+											type="button"
+											size="xs"
+											variant="outline"
+											disabled={busy !== null}
+											onClick={() =>
+												void sendCoachMessage(entry.text, entry.forceDraft, {
+													id: entry.id,
+													notes: entry.notes,
+												})
+											}
+											className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+										>
+											Retry send
+										</Button>
+										<Button
+											type="button"
+											size="xs"
+											variant="ghost"
+											onClick={() => {
+												setComposerText((cur) =>
+													cur.trim() ? `${entry.text}\n${cur}` : entry.text,
+												);
+												if (entry.notes.length > 0) {
+													setPendingNotes((cur) => [...entry.notes, ...cur]);
+												}
+												setFailedCoachSends((prev) => prev.filter((x) => x.id !== entry.id));
+											}}
+											className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+										>
+											Move back to box
+										</Button>
+										<Button
+											type="button"
+											size="xs"
+											variant="ghost"
+											onClick={() =>
+												setFailedCoachSends((prev) => prev.filter((x) => x.id !== entry.id))
+											}
+											className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+										>
+											Dismiss
+										</Button>
+									</div>
+								</div>
+							))}
 						</div>
 					)}
 
@@ -1410,8 +1432,8 @@ export function ScopeArchitectPanel({
 							</div>
 						</div>
 
-						{/* ONE unmistakable pinned primary CTA — always visible inside the viewport on Desktop! */}
-						<div className="shrink-0 border-t border-border/60 bg-card/95 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+						{/* ONE unmistakable sticky primary CTA — always reachable without clipping the draft above */}
+						<div className="sticky bottom-0 z-10 shrink-0 border-t border-border/60 bg-card/95 backdrop-blur px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
 							<Button
 								type="button"
 								size="sm"

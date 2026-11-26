@@ -184,6 +184,8 @@ export interface ExamGradingResult {
 	lastSyncedSequenceByTask?: Record<string, number>;
 	/** Per-page truth recorded during grading so Results only marks pages actually rendered for the grader as included. */
 	gradedPageStates?: Record<number, GradedGoodNotesPageStatus>;
+	/** Per-task-and-page grading truth so single-task re-grading updates ONLY that task's page status. */
+	gradedTaskPageStates?: Record<string, Record<number, GradedGoodNotesPageStatus>>;
 }
 
 export interface MockExamSimulation {

@@ -284,7 +284,7 @@ export function StudySection({
 										}
 										setIntervalError(null);
 										const ok = await commitPatch({ examSprintRefreshDays: Math.round(n) });
-										if (ok) setIntervalSaved(`Saved: pre-exam review every ${Math.round(n)} days.`);
+										if (ok) setIntervalSaved(`Saved: pre-exam freshness check after ${Math.round(n)} days.`);
 										return ok;
 									}}
 								/>
