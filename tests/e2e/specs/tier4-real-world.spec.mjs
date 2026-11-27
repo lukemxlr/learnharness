@@ -264,7 +264,9 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await expect(page.getByText(/trajectory forms a parabola/i)).toBeVisible();
 			await composerInput(page).fill("Follow-up after LXC cutover");
 			await page.getByRole("button", { name: "Send" }).click();
-			await expect(page.getByText(/Follow-up after LXC cutover/i)).toBeVisible({ timeout: 15_000 });
+			await expect(page.getByText(/Synthetic tutor response: Follow-up after LXC cutover/i)).toBeVisible({
+				timeout: 15_000,
+			});
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -382,7 +384,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await applyViewport(page, "VP-SPLIT-1");
 			await assertNoHorizontalOverflow(page);
 
-			const openBtn = page.getByRole("button", { name: /Open sidebar/i });
+			const openBtn = page.getByRole("button", { name: /Open (?:menu|sidebar)/i });
 			if (await openBtn.isVisible().catch(() => false)) {
 				await openBtn.tap();
 				await expect(page.getByTestId("new-session")).toBeVisible();

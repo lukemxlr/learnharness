@@ -19,7 +19,41 @@ declare const ATTACHMENT_MIME_TYPES: readonly [
     "image/jpeg",
     "image/webp",
     "image/gif",
-    "application/pdf"
+    "application/pdf",
+    "text/plain",
+    "text/markdown",
+    "text/x-tex",
+    "text/csv",
+    "text/tab-separated-values",
+    "text/html",
+    "text/xml",
+    "text/css",
+    "text/javascript",
+    "text/typescript",
+    "text/x-python",
+    "text/x-java-source",
+    "text/x-c",
+    "text/x-c++",
+    "text/x-csharp",
+    "text/x-go",
+    "text/x-rust",
+    "text/x-r",
+    "text/x-matlab",
+    "text/x-shellscript",
+    "text/x-sql",
+    "text/x-rst",
+    "text/x-org",
+    "text/asciidoc",
+    "application/json",
+    "application/yaml",
+    "application/toml",
+    "application/x-ipynb+json",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/epub+zip"
 ];
 ```
 
@@ -28,7 +62,7 @@ declare const ATTACHMENT_MIME_TYPES: readonly [
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
 ```ts
-export type AttachmentKind = "image" | "pdf";
+export type AttachmentKind = "image" | "pdf" | "text" | "document";
 ```
 
 ## AttachmentMimeType

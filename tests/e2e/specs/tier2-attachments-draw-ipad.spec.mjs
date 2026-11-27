@@ -606,7 +606,7 @@ test.describe("Tier 2 — F11: iPad Edge Responsive & Keyboard Interaction Cases
 			}
 			await assertClosedSidebarNotOverlapping(page);
 
-			const openBtn = page.getByRole("button", { name: /Open sidebar/i });
+			const openBtn = page.getByRole("button", { name: /Open (?:menu|sidebar)/i });
 			await expect(openBtn).toBeVisible();
 			await openBtn.tap();
 			await expect(page.getByTestId("new-session")).toBeVisible();
@@ -898,7 +898,7 @@ test.describe("Tier 2 — F12: Extreme Split-View, Short Landscape, Touch Target
 			const drawAction = '[data-plugin-action="drawing-pad/draw"]';
 			await expect(page.locator(drawAction)).toBeVisible();
 			await assertTouchTargets(page, [
-				'[aria-label="Open sidebar"]',
+				'[aria-label="Open menu"]',
 				'[data-testid="stats-model"]',
 				'[aria-label="Send"]',
 				'[aria-label="Attach files"]',

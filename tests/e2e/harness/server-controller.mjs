@@ -121,7 +121,7 @@ export class ServerController {
 		this.node26Bin = options.node26Bin || DEFAULT_NODE26_BIN;
 		this.repoDir = options.repoDir || resolveRepoDir();
 		this.standaloneDir = options.standaloneDir || resolveStandaloneDir(this.repoDir);
-		this.rootDir = options.rootDir || `/tmp/lh-e2e-${this.id}`;
+		this.rootDir = path.resolve(options.rootDir || `/tmp/lh-e2e-${this.id}`);
 		this.dataDir = path.join(this.rootDir, "data");
 		this.authDir = path.join(this.rootDir, "auth");
 		this.authFile = path.join(this.authDir, "auth.json");

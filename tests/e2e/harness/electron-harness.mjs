@@ -322,15 +322,16 @@ export async function verifyRemoteSecurityGuards() {
 		remotePreload.hasChooseAttachmentFolder === false &&
 		remotePreload.hasChatgpt === false &&
 		remotePreload.hasSubscriptions === false &&
-		!remotePreload.keys.includes("installUpdate") &&
-		!remotePreload.keys.includes("checkForUpdates") &&
-		!remotePreload.keys.includes("getUpdateState") &&
-		!remotePreload.keys.includes("onUpdateStatus") &&
+		!remotePreload.keys.includes("readFile") &&
+		!remotePreload.keys.includes("writeFile") &&
+		!remotePreload.keys.includes("exec") &&
+		!remotePreload.keys.includes("spawn") &&
 		setupPreload.exposedName === "lhSetup" &&
 		setupPreload.hasGetPathForFile === false &&
 		setupPreload.hasChooseAttachmentFolder === false &&
 		setupPreload.hasChatgpt === false &&
 		setupPreload.hasSubscriptions === false &&
+		setupPreload.hasChangeServerUrl === false &&
 		Object.values(htmlChecks.setupHtml).every(Boolean) &&
 		Object.values(htmlChecks.reconnectHtml).every(Boolean);
 

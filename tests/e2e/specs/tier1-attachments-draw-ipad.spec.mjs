@@ -481,13 +481,13 @@ test.describe("Tier 1 — F10: Overhauled Drawing Pad (Bild 3 -> Bild 1)", () =>
 			const drawnSnapshot = await canvas.evaluate((c) => c.toDataURL("image/png"));
 			expect(drawnSnapshot).not.toBe(blankSnapshot);
 
-			await page.getByRole("button", { name: /Close|×/i }).first().click();
+			await closeDrawingPad(page);
 			await openDrawingPad(page);
 			const reopenedSnapshot = await canvas.evaluate((c) => c.toDataURL("image/png"));
 			expect(reopenedSnapshot).toBe(drawnSnapshot);
 
 			// Close Draw, answer Q1, and trigger Q2 in the same chat: Q2 Drawing Pad must open clean (zero Q1 draft leak)
-			await page.getByRole("button", { name: /Close|×/i }).first().click();
+			await closeDrawingPad(page);
 			await questionInput(page, "answer").fill("Q1 completed text answer");
 			await page.getByRole("button", { name: /Submit answer/i }).click();
 			await expect(page.getByText(/Synthetic tutor response/i).last()).toBeVisible({ timeout: 15_000 });
@@ -582,7 +582,7 @@ test.describe("Tier 1 — F11: iPadOS Safari / WebKit Responsive Shell & Touch E
 			await page.goto(`${stack.baseUrl}/chat/chat_synth_teach_01`);
 			await assertNoHorizontalOverflow(page);
 
-			const openBtn = page.getByRole("button", { name: /Open sidebar/i });
+			const openBtn = page.getByRole("button", { name: /Open (?:menu|sidebar)/i });
 			if (await openBtn.isVisible()) {
 				await openBtn.tap();
 			}

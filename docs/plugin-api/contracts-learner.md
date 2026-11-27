@@ -35,7 +35,7 @@
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
 ```ts
-export type AdjustmentAction = "exclude" | "override" | "re_evaluate";
+export type AdjustmentAction = "exclude" | "override" | "re_evaluate" | "restore";
 ```
 
 ## AdjustmentReasonCategory

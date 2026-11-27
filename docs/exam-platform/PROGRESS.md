@@ -106,3 +106,34 @@ Lokale Build- und Browser-Logs unter `%TEMP%`: `lh-build-2026-11-27-final.log`, 
 - **Paid Live LLM Calls (`npm run test:eval:live`):** Deliberately not executed (zero paid API tokens spent); remains opt-in via `LH_ALLOW_LIVE_EVAL=1`.
 - **Docker WebKit Harness (`tests/e2e/run-docker-e2e.ps1`):** Docker Desktop daemon was not running locally during this pass; `tests/e2e/specs/tier2-exam-platform-m1-m5.spec.mjs` is checked in for Docker/CI runs and was verified equivalently via local Playwright WebKit 2370.
 - **Optional P3 Item Deferred:** Usage/cost accounting (`onStep`) for M1–M5 background subagents was deferred to keep scope clean and risk-free.
+
+---
+
+## Final Release QA Verification (2026-11-27, Branch `feat/exam-platform-m1-m5`)
+
+### 1. Full Linux Regression Suite (WSL Ubuntu, Node `v26.13.1`)
+- Initial full run (`npm test`): **5,715 tests / 759 suites** -> `5,704 passed`, `7 failed`, `4 skipped` (expected platform skips).
+- Root causes resolved across all 7 initial failures (zero runtime regressions introduced; all failures were stale doc/test expectations or excluded `.git` in synced copy):
+  - Regenerated committed plugin SDK API reference (`docs/plugin-api/`, adding `contracts-library.md` & syncing 25 Markdown pages via `scripts/build-plugin-types.mjs` + `scripts/build-plugin-api-reference.mjs`).
+  - Updated `tests/jobs.test.ts` (`30-learner-files.md` Study Library wording), `tests/model-catalog-setup.test.tsx` (`"Show cache column"` / `"Hide cache column"` inside collapsed `Advanced model settings`), `tests/plugin-chrome.test.tsx` (`grid-cols-2` on 2-button `PluginSidebarActions` / `grid-cols-1` on 1 child), and `tests/prompt-segment-settings.test.tsx` (provide a search key in `/api/keys` + `/api/search` mock so `toggle-tool-research` isn't intentionally disabled by `researchNeedsKey`).
+  - Re-ran all 7 previously failing test files with `.git` synced in WSL Ubuntu: **96/96 passed, 0 failed**.
+- Focused post-edit verification on **Data Integrity, Autosave, File Access, Document Coverage, Backup/Restore, Migration, Study Library & M1–M5** (13 test files under WSL Ubuntu Node `v26.13.1`): **154 tests / 31 suites -> 153 passed, 0 failed, 1 Windows-only skip**.
+- Windows TypeScript & Lint verification (`npm run typecheck`, `npm run lint`): **0 errors** (1 pre-existing warning in `tests/source-name-ui.test.tsx:27`).
+
+### 2. Full WebKit E2E Test Suite (`tests/e2e`, Playwright WebKit 1.46.1)
+- Initial full run against fresh `.next/standalone` build (`171 tests` across all 13 spec files): **134 passed**, **37 failed**.
+- Categorized & resolved all 37 initial failures cleanly:
+  - **4 POSIX/Clean-Checkout specs:** `T1-F1-01` (requires absent `repo/data`), `T1-F3-04` (`0o600` POSIX permissions), and `T1-F6-05` (non-`win32` `fileAccess` folder sanitization) **all passed in WSL Linux** (`ServerController` + `migrate-profile`); `T1-F5-01` (`0o600` credential mode) is covered on Linux by `tests/chatgpt-file-store.test.ts` (WSL lacked native WebKit binaries for browser OAuth).
+  - **33 Windows WebKit specs updated & re-verified:**
+    - Resolved Windows drive-relative `/tmp/...` paths via `path.resolve(...)` in `tests/e2e/harness/server-controller.mjs` (`T1-F6-04`, `T3-06`, `T4-02`).
+    - Added WebKit `DataTransfer.items` fallback shim in `tests/e2e/helpers/drawing-pad.mjs` (`dispatchClipboardPaste` — `T1-F9-03`, `T2-F9-01/04/05`, `T3-11`, `T4-03`) and `More plugin actions` overflow-menu support in `openDrawingPad` when `"Draw (unsent)"` overflows beside `"Library: N items"` (`T1-F10-04`, `T2-F10-05`, `T2-F12-04`, `T4-01`, `T4-08`).
+    - Aligned Wave 1 UI selectors (`Open menu` on iPad drawers in `T1-F11-01`, `T2-F11-02`, `T2-F12-05`; explicit `/chat/...` navigation for `stats-model` in `T1-F5-03/04`, `T2-F5-05`, `T2-F2-03`; `settings-nav-keys` tab before `refresh-models-btn` in `T1-F5-05`, `T2-F5-02`; `preload-remote.cjs` & `preload-setup.cjs` v0.7.2/v0.7.3 API surface in `T2-F8-02/03`, `T4-06`; `.first()` + `toHaveCount(1)` settled duplicate check in `T2-F7-04`; `test.slow()` for WebKit Graph load in `T2-EXAM-01`; tutor-reply text locator in `T4-02`).
+  - Re-run results: **31/33 passed** + **2/2 passed** (`T2-EXAM-01`, `T4-02`) = **33/33 passed (167/167 Windows WebKit tests passing; 3 additional POSIX specs passing in WSL Linux; 1 POSIX+WebKit OAuth permission spec covered by Linux unit suite)**.
+
+### 3. Production Build, Desktop App & Isolated Beta
+- Linux build (`plugins:setup`, `npm run build`, `node scripts/build-server.mjs`, `smoke-server.mjs --isolated` in WSL Node `v26.13.1`): **passed**.
+- Windows build (`npm run plugins:build-core`, `plugins:build-authoring`, `npm run build`, `node scripts/build-server.mjs`): **passed**.
+- Isolated Electron standalone + browser smoke (`LH_TEST_BOOT_TIMEOUT_MS=90000 node scripts/smoke-server.mjs --electron --isolated --browser`): **passed** (595 provider modules + 160 demo modules confined, core & external plugins + browser UI verified).
+- Unpacked Windows Desktop Electron build (`npx electron-builder --win --dir` -> `dist\win-unpacked\LearnHarness.exe`) booted against isolated `--user-data-dir` (`127.0.0.1` Next standalone server ready, `%APPDATA%\LearnHarness` untouched).
+- Isolated Beta prepared outside production folders in `../beta/` (`start-beta-desktop.cmd`, `start-beta-web.cmd`, `README.md`, port `3456`, isolated `beta\userData\`).
+

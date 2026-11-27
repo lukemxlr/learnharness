@@ -7,6 +7,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 	test("T2-EXAM-01: Dashboard <-> Graph navigation + Start Page = Graph still keeps /dashboard reachable", async ({
 		browser,
 	}) => {
+		test.slow();
 		const stack = await bootStack();
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-DESK-REF"]));
 		const page = await context.newPage();

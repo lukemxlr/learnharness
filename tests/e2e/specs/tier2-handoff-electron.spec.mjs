@@ -179,9 +179,14 @@ test.describe("Tier 2 — F7: Multi-Device Stream Handoff & Edge Recovery", () =
 			await deskPage.getByRole("button", { name: "Send" }).click();
 
 			await Promise.all([
-				expect(deskPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 30_000 }),
-				expect(ipadPortPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 30_000 }),
-				expect(ipadLandPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 30_000 }),
+				expect(deskPage.getByText("Chunk 25/25:").first()).toBeVisible({ timeout: 30_000 }),
+				expect(ipadPortPage.getByText("Chunk 25/25:").first()).toBeVisible({ timeout: 30_000 }),
+				expect(ipadLandPage.getByText("Chunk 25/25:").first()).toBeVisible({ timeout: 30_000 }),
+			]);
+			await Promise.all([
+				expect(deskPage.getByText("Chunk 25/25:")).toHaveCount(1),
+				expect(ipadPortPage.getByText("Chunk 25/25:")).toHaveCount(1),
+				expect(ipadLandPage.getByText("Chunk 25/25:")).toHaveCount(1),
 			]);
 
 			expect((await stack.mock.getRequests()).count).toBe(1);
@@ -349,22 +354,31 @@ console.log(JSON.stringify({
 			"chooseAttachmentFolder",
 			"chatgpt",
 			"subscriptions",
-			"installUpdate",
-			"checkForUpdates",
-			"getUpdateState",
-			"onUpdateStatus",
+			"readFile",
+			"writeFile",
+			"exec",
+			"spawn",
 		]) {
 			expect(remote.keys).not.toContain(forbiddenKey);
 		}
 		expect(remote.keys).toEqual([
 			"isRemoteMode",
 			"platform",
+			"getAppVersion",
 			"expandWindow",
 			"setAppearance",
 			"onZoom",
 			"getZoom",
+			"onUpdateStatus",
+			"installUpdate",
+			"getUpdateState",
+			"checkForUpdates",
+			"getAutoUpdate",
+			"setAutoUpdate",
 			"onOpenSettings",
 			"changeServerUrl",
+			"inspectLocalProfile",
+			"migrateLocalProfile",
 		]);
 
 		const setup = await inspectPreloadSurface("preload-setup.cjs");
@@ -373,7 +387,16 @@ console.log(JSON.stringify({
 		expect(setup.hasChooseAttachmentFolder).toBe(false);
 		expect(setup.hasChatgpt).toBe(false);
 		expect(setup.hasSubscriptions).toBe(false);
-		expect(setup.keys).toEqual(["platform", "getState", "saveServerUrl", "reconnect", "openSetup", "cancel"]);
+		expect(setup.keys).toEqual([
+			"platform",
+			"getState",
+			"saveServerUrl",
+			"useLocalMode",
+			"openServerDocs",
+			"reconnect",
+			"openSetup",
+			"cancel",
+		]);
 	});
 
 	test("T2-F8-04: Reconnect UI renders error and preserves Change Server URL when server stays unreachable", async ({ browser }) => {

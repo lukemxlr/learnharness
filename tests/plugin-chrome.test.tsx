@@ -67,8 +67,10 @@ describe("explicit plugin chrome", () => {
 	});
 
 	it("missing-provider shells stay safe and core doors remain first", () => {
+		const single = renderToStaticMarkup(<PluginSidebarActions><button>Teaching</button></PluginSidebarActions>);
+		assert.ok(single.includes("grid-cols-1"));
 		const html = renderToStaticMarkup(<PluginSidebarActions><button>Teaching</button><button>Practice</button></PluginSidebarActions>);
-		assert.ok(html.includes("grid-cols-1"));
+		assert.ok(html.includes("grid-cols-2"));
 		assert.ok(html.indexOf("Teaching") < html.indexOf("Practice"));
 		assert.equal(renderToStaticMarkup(<PluginGraphActions />), "");
 		assert.equal(renderToStaticMarkup(<PluginTopBarActions context={session} />), "");

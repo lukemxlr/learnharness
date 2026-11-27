@@ -392,6 +392,7 @@ test.describe("Tier 2 — F2: Mock Provider Faults, Isolation & Concurrency", ()
 			expect(modelsData.models).toEqual([]);
 
 			await loginBrowser(page, stack.baseUrl);
+			await page.goto(`${stack.baseUrl}/chat/new`);
 			await page.getByTestId("stats-model").click();
 			await expect(page.getByTestId("model-menu")).toBeVisible();
 			await expect(page.getByTestId("model-menu")).toContainText(/No models/i);

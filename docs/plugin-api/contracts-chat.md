@@ -314,8 +314,11 @@ export interface ChatSettings {
         id: string;
     };
     thinkingLevel?: ThinkingLevel;
+    libraryAccess?: SessionLibraryAccess;
 }
 ```
+
+**Related types:** [SessionLibraryAccess](contracts-library.md#sessionlibraryaccess).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -323,6 +326,7 @@ export interface ChatSettings {
 - [model.provider](#chatsettings-modelprovider)
 - [model.id](#chatsettings-modelid)
 - [thinkingLevel](#chatsettings-thinkinglevel)
+- [libraryAccess](#chatsettings-libraryaccess)
 
 ### ChatSettings model
 
@@ -354,6 +358,14 @@ pi thinking level — must be in the chosen model's supported list
 
 ```ts
 thinkingLevel?: ThinkingLevel;
+```
+
+### ChatSettings libraryAccess
+
+Per-session Study Library read access restriction (`selected` | `all` | `off`).
+
+```ts
+libraryAccess?: SessionLibraryAccess;
 ```
 
 ## ChatSummary

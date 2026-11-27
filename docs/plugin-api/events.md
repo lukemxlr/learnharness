@@ -79,6 +79,7 @@ export interface ServerEvents {
     "exam-sim-changed": {
         simId?: string;
     };
+    "library-changed": Record<string, never>;
 }
 ```
 
@@ -114,6 +115,7 @@ export interface ServerEvents {
 - ["activity-index-changed"](#serverevents-activity-index-changed)
 - ["exam-sim-changed"](#serverevents-exam-sim-changed)
 - ["exam-sim-changed".simId](#serverevents-exam-sim-changedsimid)
+- ["library-changed"](#serverevents-library-changed)
 
 ### ServerEvents "turn-started"
 
@@ -357,6 +359,14 @@ M5 Mock Exam Simulation created, autosaved, submitted, graded, or committed.
 
 ```ts
 simId?: string;
+```
+
+### ServerEvents "library-changed"
+
+Persistent Study Library entries added, renamed, moved, or deleted.
+
+```ts
+"library-changed": Record<string, never>;
 ```
 
 ## ServerEventType

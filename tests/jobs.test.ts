@@ -1526,8 +1526,11 @@ describe("prompt composition", () => {
 		for (const kind of ["teacher", "prober"] as const) {
 			const instructions = composeInstructions(kind);
 			assert.ok(instructions.includes("## Learner files"), `${kind} carries the shared learner-files fragment`);
-			assert.ok(instructions.includes("find it yourself with `find`"), `${kind} knows to locate files itself`);
-			assert.ok(instructions.includes("home directory"), `${kind} knows the home-anchored path rule`);
+			assert.ok(
+				instructions.includes("locating and reading them is your job") && instructions.includes("Use `find`"),
+				`${kind} knows to locate files itself`,
+			);
+			assert.ok(instructions.includes("Study Library"), `${kind} knows both machine paths and Study Library`);
 		}
 		// the agent's OWN fragments compose before the shared appendix
 		// (the reorder's order rule, 2026-09-27: job and method lead)
