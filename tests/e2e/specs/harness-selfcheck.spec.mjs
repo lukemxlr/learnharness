@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, createVerify, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { startMockProvider } from "../harness/mock-provider.mjs";
@@ -1955,7 +1956,8 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 			expect(seededSettings.customProvider.credentialBindingId).toMatch(/^[a-f0-9]{32}$/);
 
 			const authStat = fs.statSync(ctrl.authFile);
-			expect(authStat.mode & 0o777).toBe(0o600);
+			expect(authStat.isFile()).toBe(true);
+			if (process.platform !== "win32") expect(authStat.mode & 0o777).toBe(0o600);
 			const seededAuth = JSON.parse(fs.readFileSync(ctrl.authFile, "utf8"));
 			const binding = JSON.parse(seededAuth.__learnharness_custom_provider_binding);
 			expect(binding).toEqual({
@@ -1970,7 +1972,7 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 			expect(status.code).toBe(0);
 			expect(status.parsed.configured).toBe(true);
 			expect(status.parsed.username).toBe("synthlearner");
-			expect(status.parsed.mode).toBe("0600");
+			if (process.platform !== "win32") expect(status.parsed.mode).toBe("0600");
 
 			await ctrl.resetPassword({ password: "UpdatedPassword456!" });
 			const statusAfter = await ctrl.authStatus();
@@ -1988,7 +1990,7 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 			expect(omittedSettings.customProvider.baseUrl).toBe("http://127.0.0.1:4000/v1");
 			expect(omittedSettings.customProvider.authMode).toBe("keyless");
 			expect(omittedSettings.customProvider.credentialBindingId).toMatch(/^[a-f0-9]{32}$/);
-			expect(fs.statSync(ctrlOmitted.authFile).mode & 0o777).toBe(0o600);
+			if (process.platform !== "win32") expect(fs.statSync(ctrlOmitted.authFile).mode & 0o777).toBe(0o600);
 			const omittedBinding = JSON.parse(
 				JSON.parse(fs.readFileSync(ctrlOmitted.authFile, "utf8")).__learnharness_custom_provider_binding,
 			);
@@ -2003,7 +2005,7 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 		}
 
 		// Verify apiKey mode persists CUSTOM_OPENAI_API_KEY and sets fileKeyBaseUrl in binding
-		const apiFixtureDir = fs.mkdtempSync("/tmp/lh-selfcheck-apikey-fix-");
+		const apiFixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-selfcheck-apikey-fix-"));
 		const ctrlApi = new ServerController({ id: "selfcheck-apikey" });
 		try {
 			fs.cpSync(fixtureRoot, apiFixtureDir, { recursive: true });
@@ -2019,7 +2021,7 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 			const apiSettings = JSON.parse(fs.readFileSync(path.join(ctrlApi.dataDir, "settings.json"), "utf8"));
 			expect(apiSettings.customProvider.authMode).toBe("apiKey");
 			expect(apiSettings.customProvider.baseUrl).toBe("http://127.0.0.1:4556/v1");
-			expect(fs.statSync(ctrlApi.authFile).mode & 0o777).toBe(0o600);
+			if (process.platform !== "win32") expect(fs.statSync(ctrlApi.authFile).mode & 0o777).toBe(0o600);
 
 			const apiAuth = JSON.parse(fs.readFileSync(ctrlApi.authFile, "utf8"));
 			expect(apiAuth.CUSTOM_OPENAI_API_KEY).toBe("sk-selfcheck-key-123");

@@ -104,8 +104,12 @@ describe("source access: configured credentials only", () => {
 		for (const file of ["home/notes/topic.md", "home/..notes/also.md", "home/.claudette/ok.md", "unrelated/.ssh/notes.md", "keyfiles/custom-keys.json.backup-not-managed", `keyfiles/other.json.tmp-${uuid}`, "keyfiles/custom-keys.json.tmp-not-a-uuid", `unrelated/custom-keys.json.tmp-${uuid}`, "private/logs/main.log"]) {
 			assert.match(await text(readTool, { path: path.join(root, file) }), /ordinary/);
 		}
-		assert.match(await text(lsTool, { path: path.dirname(auth) }), /chatgpt-credentials\.json/);
-		assert.match(await text(lsTool, { path: home }), /\.ssh\//);
+		const credentialDirectory = await text(lsTool, { path: path.dirname(auth) });
+		assert.match(credentialDirectory, /(?:^|\n)logs\/(?:\n|$)/);
+		assert.doesNotMatch(credentialDirectory, /chatgpt-credentials\.json/);
+		const homeDirectory = await text(lsTool, { path: home });
+		assert.match(homeDirectory, /(?:^|\n)notes\/(?:\n|$)/);
+		assert.doesNotMatch(homeDirectory, /(?:^|\n)\.ssh\//);
 	});
 
 	it("root-wide discovery omits credential targets, temp files, transcripts and dotenv contents", async () => {

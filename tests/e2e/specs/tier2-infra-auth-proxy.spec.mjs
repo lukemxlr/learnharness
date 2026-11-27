@@ -79,20 +79,20 @@ test.describe("Tier 2 — F1: Attachment Validation, Path Traversal & Security H
 		}
 	});
 
-	test("T2-F1-02: Disallowed MIME, spoofed extension, and HTML+PDF polyglot rejected", async () => {
+	test("T2-F1-02: Disallowed MIME, spoofed extension, and HTML+PDF polyglot rejected; HTML/JS served inertly", async () => {
 		const stack = await bootStack();
 		try {
 			const { cookie } = await loginApi(stack.baseUrl);
 			const badPayloads = [
 				{
-					name: "evil.html",
-					mime: "text/html",
-					buf: Buffer.from("<html><body><script>alert(1)</script></body></html>", "utf8"),
+					name: "malware.exe",
+					mime: "application/x-msdownload",
+					buf: Buffer.from("MZ\x90\x00\x03\x00\x00\x00", "binary"),
 				},
 				{
-					name: "evil.js",
-					mime: "text/javascript",
-					buf: Buffer.from("console.log('xss');", "utf8"),
+					name: "archive.bin",
+					mime: "application/octet-stream",
+					buf: Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04]),
 				},
 				{
 					name: "spoofed.png",
@@ -123,6 +123,35 @@ test.describe("Tier 2 — F1: Attachment Validation, Path Traversal & Security H
 			const attDir = path.join(stack.ctrl.dataDir, "attachments");
 			if (fs.existsSync(attDir)) {
 				expect(fs.readdirSync(attDir)).toEqual([]);
+			}
+
+			// Supported text/HTML/JS attachments must NEVER execute inline (served as text/plain + sandbox CSP)
+			for (const inertItem of [
+				{
+					name: "lecture.html",
+					mime: "text/html",
+					buf: Buffer.from("<html><body><script>alert(1)</script></body></html>", "utf8"),
+				},
+				{
+					name: "snippet.js",
+					mime: "text/javascript",
+					buf: Buffer.from("console.log('study');", "utf8"),
+				},
+			]) {
+				const form = new FormData();
+				form.append("file", new Blob([inertItem.buf], { type: inertItem.mime }), inertItem.name);
+				const upRes = await fetch(`${stack.baseUrl}/api/attachments`, {
+					method: "POST",
+					headers: { Cookie: cookie },
+					body: form,
+				});
+				expect(upRes.status).toBe(201);
+				const ref = await upRes.json();
+				const getRes = await fetch(`${stack.baseUrl}${ref.url}`, { headers: { Cookie: cookie } });
+				expect(getRes.status).toBe(200);
+				expect(getRes.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+				expect(getRes.headers.get("x-content-type-options")).toBe("nosniff");
+				expect(getRes.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
 			}
 		} finally {
 			await stack.cleanup();

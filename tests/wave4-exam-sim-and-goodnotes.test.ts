@@ -85,6 +85,32 @@ function makeMinimalPdfBytes(): Buffer {
 }
 
 describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & GoodNotes Workflow", () => {
+	it("keeps the latest autosave when an older request reaches the draft route after reload", async () => {
+		const { createMockExamSimulation } = await import("../src/server/exam-sim.ts");
+		const { PUT } = await import("../app/api/exams/simulations/[id]/draft/route.ts");
+		const sim = await createMockExamSimulation({
+			sourceMode: "prompt", title: "Autosave ordering", subject: "Math", topics: ["Fractions"], templateOnly: true,
+		});
+		const taskId = sim.tasks[0]!.id;
+		const put = async (text: string, updatedAt: string, elapsedSeconds: number) => {
+			const response = await PUT(new Request(`http://localhost/api/exams/simulations/${sim.id}/draft`, {
+				method: "PUT",
+				body: JSON.stringify({ answers: { [taskId]: { text, updatedAt } }, elapsedSeconds }),
+			}), { params: Promise.resolve({ id: sim.id }) });
+			assert.equal(response.status, 200);
+			return (await response.json()).simulation;
+		};
+		const editedAt = Date.parse(sim.answers[taskId]!.updatedAt) + 2;
+	await new Promise<void>((resolve) => setTimeout(resolve, 10));
+	const earlier = await put("Earlier answer", new Date(editedAt - 1).toISOString(), 30);
+	assert.equal(earlier.answers[taskId].text, "Earlier answer");
+		const latest = await put("Recovered answer", new Date(editedAt).toISOString(), 35);
+		assert.equal(latest.answers[taskId].text, "Recovered answer");
+		const afterLateSave = await put("Older answer", new Date(editedAt - 1).toISOString(), 30);
+		assert.equal(afterLateSave.answers[taskId].text, "Recovered answer");
+		assert.equal(afterLateSave.elapsedSeconds, 35);
+	});
+
 	it("carries a renamed Library item through a goal, practice exam, memory, activity, and the dashboard", async () => {
 		const {
 			commitExamSimulationToMemory, createMockExamSimulation, getExamSimulationForClient,

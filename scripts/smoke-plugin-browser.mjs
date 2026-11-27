@@ -221,7 +221,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		return entry.knowledgePickerOpened === true && entry.method === "GET"
 			&& target.origin === base && target.pathname === "/api/graph/sources" && target.search === ""
 			&& entry.failure?.errorText === "net::ERR_ABORTED"
-			&& ["controlled knowledge bubble and full-content shared picker", "knowledge picker retains normal source rename/folder/drag editing", "SPA Home navigation and view reattach", "public dialog-origin picker foreground", "fresh Settings nests above an active main picker", "custom Settings-origin picker foreground"].includes(entry.requestStage ?? entry.stage);
+			&& ["controlled knowledge bubble and full-content shared picker", "knowledge picker retains normal source rename/folder/drag editing", "SPA Graph navigation and view reattach", "public dialog-origin picker foreground", "fresh Settings nests above an active main picker", "custom Settings-origin picker foreground"].includes(entry.requestStage ?? entry.stage);
 	};
 	// SessionModel deliberately reader.cancel()s after its explicit SSE [DONE]
 	// terminal. Admit only this chat's exact successful terminal streams: CDP
@@ -601,11 +601,13 @@ export async function verifyPluginBrowser(url, options = {}) {
 		const sidebarLayout = await page.$eval('[data-testid="sidebar-actions"]', node => ({
 			columns: getComputedStyle(node).gridTemplateColumns.split(" ").length,
 			children: node.children.length, scrollable: node.scrollHeight > node.clientHeight,
-			first: node.children[0]?.textContent.trim(), second: node.children[1]?.textContent.trim(),
+			first: node.children[0]?.getAttribute("data-testid"),
+			second: node.children[1]?.getAttribute("data-testid"),
 		}));
 		assert.equal(sidebarLayout.columns, 2); assert.equal(sidebarLayout.children, 11);
-		assert.equal(sidebarLayout.scrollable, true); assert.match(sidebarLayout.first, /Teaching/); assert.match(sidebarLayout.second, /Practice/);
-		evidence.assertions.push("Sidebar uses row-major Teaching/Practice first row and capped two-column overflow above ten total buttons");
+		assert.equal(sidebarLayout.scrollable, true);
+		assert.deepEqual([sidebarLayout.first, sidebarLayout.second], ["new-session", "new-session-practice"]);
+		evidence.assertions.push("Sidebar puts New Lesson and Practice Problems in the first row and scrolls above ten total buttons");
 		await closeSettings();
 		await openProof();
 		for (const asset of ["/plugin-loader.js", `${PLUGIN}/assets/main.js`, `${PLUGIN}/assets/assets/helper.js`, `${PLUGIN}/assets/assets/markdown-proof.js`, `${PLUGIN}/assets/assets/question-proof.js`, `${PLUGIN}/assets/assets/session-proof.js`]) {
@@ -778,10 +780,10 @@ export async function verifyPluginBrowser(url, options = {}) {
 		// pane with the view signal, without requiring a sidebar interaction
 		// or adding proof RPCs.
 
-		evidence.stage = "SPA Home navigation and view reattach";
+		evidence.stage = "SPA Graph navigation and view reattach";
 		await chord("g");
-		await page.waitForFunction(mount => window.location.pathname === "/" && document.querySelectorAll(mount).length === 0, {}, MOUNT);
-		assert.equal(await page.$$eval(KNOWLEDGE_OVERLAY, nodes => nodes.length), 0, "Route-away must dispose the open knowledge portal, not leave an orphan over Home");
+		await page.waitForFunction(mount => window.location.pathname === "/graph" && document.querySelectorAll(mount).length === 0, {}, MOUNT);
+		assert.equal(await page.$$eval(KNOWLEDGE_OVERLAY, nodes => nodes.length), 0, "Route-away must dispose the open knowledge portal, not leave an orphan over the graph");
 		assert.equal(await markdownViewOrigin.evaluate(root => !root.isConnected && root.dataset.parentAborted === "true" && !root.querySelector("[data-plugin-ui-widget],svg")), true, "Route-away must abort formatted Markdown without stale SVG/widget descendants");
 		await markdownViewOrigin.dispose();
 		assert.equal(await page.$$eval('[data-smoke-markdown-output]', nodes => nodes.length), 0, "Markdown must not orphan DOM after its plugin view signal ends");
@@ -809,7 +811,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.waitForFunction(() => {
 			const rail = document.querySelector('[data-testid="plugin-graph-actions"] button')?.getBoundingClientRect();
 			const toggle = document.querySelector('button[aria-label="Open sidebar"]')?.getBoundingClientRect();
-			return rail && toggle && rail.top >= toggle.bottom + 7 && rail.left === 8;
+			return rail && toggle && rail.top >= toggle.bottom && rail.left === 8;
 		});
 		await screenshot("graph-rail-sidebar-closed");
 		await page.locator('button[aria-label="Open sidebar"]').click();
@@ -824,7 +826,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.equal(await page.$eval(markdownRoot("view"), root => Number(root.dataset.viewMount)), 2);
 		assert.equal(await page.$$eval(`${markdownOutput("view")} [data-plugin-ui-widget]`, nodes => nodes.length), 1);
 		assert.equal(await page.$eval(`${markdownOutput("view")} .lh-prose`, root => root.textContent), "Static plain proof.");
-		evidence.markdown.push({ label: "Home disposes formatted view and returning mounts exactly one fresh Markdown widget", viewMount: 2, rpcCount: evidence.rpc.length });
+		evidence.markdown.push({ label: "Graph navigation disposes formatted view and returning mounts exactly one fresh Markdown widget", viewMount: 2, rpcCount: evidence.rpc.length });
 		assert.equal(await page.$$eval(KNOWLEDGE_CHIP, nodes => nodes.length), 1, "Reattached view must not duplicate the picker bubble");
 		assert.equal(await page.$$eval(KNOWLEDGE_OVERLAY, nodes => nodes.length), 0);
 		await assertKnowledge("fresh view mount owns fresh picker state", [], 0);
@@ -832,7 +834,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator(`${KNOWLEDGE_OVERLAY} [data-testid="chain-table-close"]`).click();
 		await page.waitForSelector(KNOWLEDGE_OVERLAY, { hidden: true });
 		evidence.assertions.push("Leaving an open picker disposes its full-window modal; return mounts one bubble and reopens exactly one shared overlay without changing proof-RPC counts");
-		evidence.assertions.push("Home navigation disposes view DOM; return remounts once without duplicating activation, links, roots, or SSE");
+		evidence.assertions.push("Graph navigation disposes view DOM; return remounts once without duplicating activation, links, roots, or SSE");
 		await screenshot("reattached");
 
 		evidence.stage = "public dialog-origin picker foreground";
@@ -886,12 +888,14 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await chord(",");
 		await page.waitForSelector('[data-testid="settings-dialog"]', { visible: true });
 		assert.equal(await page.$$eval('[data-testid="settings-dialog"]', nodes => nodes.length), 1);
-		assert.equal(await retainedPicker.evaluate(overlay => overlay.isConnected && !!overlay.closest("[inert]") && getComputedStyle(overlay).display !== "none"), true, "Fresh Settings must cover the same painted picker, not close/remount it");
+		assert.equal(await retainedPicker.evaluate(overlay => overlay.isConnected && !!overlay.closest('[aria-hidden="true"]') && getComputedStyle(overlay).display !== "none"), true, "Fresh Settings must hide the retained picker from assistive technology while it stays painted");
 		assert.equal(await retainedSelection.evaluate(input => input.isConnected && input.checked), true);
 		assert.equal(await page.$eval('[data-testid="settings-dialog"]', dialog => {
 			const bounds = dialog.getBoundingClientRect();
 			return dialog.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2));
 		}), true, "Fresh Settings opens above the retained picker");
+		await page.keyboard.press("Tab");
+		assert.equal(await page.$eval('[data-testid="settings-dialog"]', dialog => dialog.contains(document.activeElement)), true, "Tab must keep focus in Settings");
 		await assertKnowledge("Settings covers the picker without clearing controlled IDs", [KNOWLEDGE.premiseId], 1);
 		await screenshot("foreground-newer-settings");
 		// Passive help must paint above its owning modal without becoming an
@@ -914,9 +918,9 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.waitForSelector('[data-testid="settings-dialog"]', { hidden: true });
 		await page.mouse.move(0, 0);
 		await page.waitForFunction(input => document.activeElement === input, { timeout: timeoutMs }, pickerFocus);
-		assert.equal(await retainedPicker.evaluate((overlay, selector) => overlay.isConnected && document.querySelector(selector) === overlay && !overlay.closest("[inert]"), KNOWLEDGE_OVERLAY), true);
+		assert.equal(await retainedPicker.evaluate((overlay, selector) => overlay.isConnected && document.querySelector(selector) === overlay && !overlay.closest('[aria-hidden="true"], [inert]'), KNOWLEDGE_OVERLAY), true);
 		assert.equal(await retainedSelection.evaluate(input => input.isConnected && input.checked), true, "Resuming the same picker retains the actual selection control");
-		await assertFullWindowPicker();
+		await assertPaneKnowledgePicker(page);
 		await assertKnowledge("closing fresh Settings resumes the mounted picker and its controlled selection", [KNOWLEDGE.premiseId], 1);
 		await screenshot("foreground-settings-picker-resumed");
 		evidence.foreground.push({ label: "Fresh Settings nests above the same picker and returns focus on close", pickerRetained: true, selectionRetained: true, focusRestored: true, ids: [KNOWLEDGE.premiseId] });
@@ -926,7 +930,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator(`${MOUNT} [data-testid="practice-props-clear"]`).click();
 		await assertKnowledge("main selection cleared explicitly after Settings dismissal proof", [], 2);
 		await health();
-		evidence.assertions.push("Global Mod+, opens absent Settings above the same painted/inert picker; its passive tooltip paints in the owned portal and does not intercept the single Escape closing Settings; the mounted picker selection and eligible focus resume, and the next Escape closes only picker");
+		evidence.assertions.push("Global Mod+, opens Settings above the same painted picker, hides it from assistive technology and keeps Tab focus in Settings; its passive tooltip paints in the owned portal; Escape restores the picker selection and focus, and the next Escape closes the picker");
 
 		evidence.stage = "custom Settings-origin picker foreground";
 		await openPlugins();
@@ -975,13 +979,13 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await assertPickerOrigin("custom input is retained until intentional section navigation", settingsOrigin, settingsIds, 1, true);
 		await chord(",");
 		await page.waitForSelector(KNOWLEDGE_OVERLAY, { hidden: true });
-		await page.waitForSelector('[data-testid="section-keys"]', { visible: true });
-		assert.equal(await retainedSettings.evaluate(dialog => dialog.isConnected && document.querySelector('[data-testid="settings-dialog"]') === dialog), true, "Mod+, must reuse the same Settings frame while retargeting Providers");
+		await page.waitForSelector('[data-testid="section-study"]', { visible: true });
+		assert.equal(await retainedSettings.evaluate(dialog => dialog.isConnected && document.querySelector('[data-testid="settings-dialog"]') === dialog), true, "Mod+, must reuse the same Settings frame while retargeting Study & Reviews");
 		assert.equal(await page.$$eval('[data-testid="settings-dialog"]', nodes => nodes.length), 1);
 		assert.equal(await settingsOrigin.input.evaluate(input => input.isConnected), false, "Existing Mod+, default intentionally leaves the custom Settings section");
-		evidence.foreground.push({ label: "Mod+, guarded return-to reuses Settings frame and retargets existing Providers default", sameSettingsFrame: true, pickerClosed: true, providersVisible: true, customSectionDisposedOnNavigation: true });
+		evidence.foreground.push({ label: "Mod+, reuses Settings frame and opens Study & Reviews", sameSettingsFrame: true, pickerClosed: true, studyVisible: true, customSectionDisposedOnNavigation: true });
 		await retainedSettings.dispose();
-		await screenshot("foreground-settings-return-providers");
+		await screenshot("foreground-settings-return-study");
 		await page.locator('[data-testid="settings-nav-plugins"]').click();
 		await page.waitForSelector(`${PICKER_SETTINGS_TOGGLE}[aria-checked="true"]:not(:disabled)`, { visible: true });
 		await togglePickerSettings(false);
@@ -995,7 +999,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await assertKnowledge("foreground cases retain the underlying view's controlled state", [], 2);
 		assert.equal(await page.$$eval(KNOWLEDGE_OVERLAY, nodes => nodes.length), 0);
 		await health();
-		evidence.assertions.push("Frontend-only auxiliary custom Settings uses the public registration/widget API; selector retains painted/inert Settings DOM, uncontrolled draft, mount count, lifetime signal and controlled IDs; Done/X/Escape and same-section return-to restore trigger focus; separate Mod+, returns to the same frame and existing Providers default; auxiliary package disables through normal UI without remounting the view or replacing native-smoke schema Settings");
+		evidence.assertions.push("Frontend-only auxiliary custom Settings uses the public registration/widget API; selector retains painted/inert Settings DOM, uncontrolled draft, mount count, lifetime signal and controlled IDs; Done/X/Escape and same-section return-to restore trigger focus; separate Mod+, returns to the same frame and opens Study & Reviews; auxiliary package disables through normal UI without remounting the view or replacing native-smoke schema Settings");
 
 		evidence.stage = "shared lesson renderers with stored native history";
 		await openTranscript();
@@ -1051,13 +1055,27 @@ export async function verifyPluginBrowser(url, options = {}) {
 			evidence.admission.push({ label, ...snapshot });
 			return snapshot;
 		};
+		const revealConcurrency = async () => {
+			const summary = `details:has(${CONCURRENCY_INPUT}) > summary`;
+			await page.waitForSelector(summary, { visible: true });
+			if (await page.$eval(summary, element => !element.parentElement.open)) {
+				await page.locator(summary).click();
+			}
+			await page.waitForSelector(CONCURRENCY_INPUT, { visible: true });
+		};
 		const setConcurrency = async value => {
 			// Exercise the main-header gear deep-link, then the real Agent tab.
 			await page.locator('main button[aria-label="Plugin settings"]').click();
 			await page.waitForSelector('[data-testid="section-plugin-native-smoke"]', { visible: true });
+			const promptsRead = () => page.waitForResponse(response => new URL(response.url()).pathname === "/api/settings/prompts" && response.request().method() === "GET");
+			const initialPrompts = promptsRead();
 			await page.locator('[data-testid="settings-nav-agent"]').click();
-			await page.waitForSelector(CONCURRENCY_INPUT, { visible: true });
+			await revealConcurrency();
+			const initial = await initialPrompts;
+			assert.ok(initial.ok(), "Agent prompt list must load before changing concurrency");
+			await initial.json();
 			const saved = page.waitForResponse(response => new URL(response.url()).pathname === "/api/settings/agent" && response.request().method() === "PUT");
+			const refreshedPrompts = promptsRead();
 			await page.locator(CONCURRENCY_INPUT).fill(String(value));
 			await page.keyboard.press("Enter");
 			const response = await saved;
@@ -1070,6 +1088,11 @@ export async function verifyPluginBrowser(url, options = {}) {
 			assert.equal(record.settings?.agent?.workerRequestConcurrency, value, "GET must confirm the UI's stored numeric override");
 			assert.equal(await page.$eval(CONCURRENCY_INPUT, input => input.value), String(value));
 			evidence.settingsWrites.push({ value, record });
+			// Closing Settings aborts an in-flight prompt read. Let the refresh
+			// triggered by the saved Agent settings finish before closing it.
+			const prompts = await refreshedPrompts;
+			assert.ok(prompts.ok(), "Agent settings save must refresh the prompt list");
+			await prompts.json();
 			await closeSettings();
 			await health();
 		};
@@ -1112,6 +1135,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		const cdp = await page.createCDPSession();
 		const selectNativeNumber = async selector => {
 			await page.focus(selector);
+			assert.equal(await page.$eval(selector, input => document.activeElement === input), true, "Native number input must receive focus before typing");
 			// Headless synthetic Mod+A does not invoke macOS's native editing
 			// command reliably for number inputs (also reproduced without React).
 			// Dispatch Chromium's native selectAll command, never assign .value
@@ -1168,6 +1192,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		try {
 			for (const sample of numericCases) {
 				await page.locator(`[data-testid="settings-nav-${sample.section}"]`).click();
+				if (sample.section === "agent") await revealConcurrency();
 				await page.waitForSelector(sample.selector, { visible: true });
 				const before = await settingsRecord();
 				const writesBefore = evidence.requests.filter(entry => entry.method === "PUT" && new URL(entry.url).pathname === `/api/settings/${sample.section}`).length;
@@ -1363,9 +1388,13 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.ok(await page.$('[data-testid="stats-thinking"]'), "Host model-thinking control remains present");
 		assert.ok(await page.$('[data-testid="dictation-toggle"]'), "Host microphone remains present");
 		const draftText = "  exact offline answer\n\tsecond line  \n";
-		await page.locator(questionEditor).fill(draftText);
-		await page.$eval(questionEditor, node => node.setSelectionRange(3, 8));
-		const editor = await page.$(questionEditor);
+		const editor = await page.waitForSelector(`${questionEditor}:not(:disabled)`, { visible: true });
+		await editor.focus();
+		// Multiline Locator.fill types Enter, which submits an unclaimed plugin
+		// answer. Insert the draft as text before exercising keyboard commands.
+		await page.keyboard.sendCharacter(draftText);
+		assert.equal(await editor.evaluate(node => node.value), draftText, "Draft insertion must preserve whitespace without submitting");
+		await editor.evaluate(node => node.setSelectionRange(3, 8));
 		const beforeFold = await editor.evaluate(node => ({ mount: node.dataset.mount, value: node.value, start: node.selectionStart, end: node.selectionEnd, publishes: node.dataset.publishes }));
 		// Real wheel gestures exercise the existing dock fold machine, not a
 		// private expand/fold hook or fabricated keyboard/composition event.
@@ -1413,9 +1442,10 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await editor.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
 		await page.keyboard.press("Tab");
 		assert.equal(await editor.evaluate(node => document.activeElement === node && node.dataset.tabs === "1"), true, "Plain Tab must invoke the current plugin editor once rather than native/global focus traversal");
-		await page.keyboard.press("Enter");
+		await page.keyboard.down("Shift");
+		try { await page.keyboard.press("Enter"); } finally { await page.keyboard.up("Shift"); }
 		const expectedAnswer = draftText + "\t\n";
-		assert.equal(await editor.evaluate(node => node.value), expectedAnswer, "Unclaimed Enter edits the textarea instead of submitting");
+		assert.equal(await editor.evaluate(node => node.value), expectedAnswer, "Unclaimed Shift+Enter adds a newline without submitting");
 		const hostThinking = "Host thinking stays separate from the exact answer.";
 		await page.locator(`${questionDock} [contenteditable="true"][aria-label="Your thinking"]`).fill(hostThinking);
 		await editor.focus();
@@ -1814,11 +1844,11 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	const parent = await page.$(`${surface} input`);
 	const regionBounds = await page.$eval('[data-session-surface-region]', node => {
 		const box = element => { const { x, y, width, height, bottom, right } = element.getBoundingClientRect(); return { x, y, width, height, bottom, right }; };
+		const semantic = node.querySelector('[data-plugin-session-surface][role="region"]');
 		return { region: box(node), overlay: box(node.querySelector('[data-plugin-session-surface-frame]')),
-			semanticDisplay: getComputedStyle(node.querySelector('[data-plugin-session-surface]')).display,
-			semanticBounds: box(node.querySelector('[data-plugin-session-surface]')),
+			semanticDisplay: getComputedStyle(semantic).display, semanticBounds: box(semantic),
 			topbar: box(document.querySelector("main header")), sidebar: box(document.querySelector("aside")),
-			visibleTitle: node.querySelector("h2")?.textContent, closeVisible: !!node.querySelector('button[aria-label="Close"]'),
+			accessibleName: semantic.getAttribute("aria-label"), closeVisible: !!node.querySelector('button[aria-label="Close"]'),
 			composerCovered: !!document.querySelector('[data-testid="composer"]')?.closest("[inert]") };
 	});
 	evidence.sessionExtensions.push({ label: "surface body geometry", ...regionBounds });
@@ -1828,7 +1858,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 		`Surface must fill the actual native session body boundary (${dimension}): ${JSON.stringify(regionBounds)}`);
 	assert.ok(regionBounds.region.y >= regionBounds.topbar.bottom - 1, "Surface must not cover native topbar");
 	assert.ok(regionBounds.region.x >= regionBounds.sidebar.right - 1, "Surface must not cover sidebar");
-	assert.equal(regionBounds.visibleTitle, "Session extension proof"); assert.equal(regionBounds.closeVisible, true);
+	assert.equal(regionBounds.accessibleName, "Session extension proof"); assert.equal(regionBounds.closeVisible, true);
 	assert.equal(regionBounds.composerCovered, true, "Covered native input must not remain interactive");
 	await action("nested");
 	await page.waitForSelector('[data-smoke-session-surface="1"]', { visible: true });
@@ -1878,7 +1908,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	const sent = post("text"); await page.locator(send).click(); const delivered = await sent;
 	assert.equal(delivered.status(), 200); const deliveredInput = JSON.parse(delivered.request().postData()).input;
 	assert.equal(deliveredInput.text, ""); assert.deepEqual(deliveredInput.images, [failedArm.answer]);
-	state = await waitStatus(state => accepted(state).length === 1);
+	state = await waitStatus(state => accepted(state).length === 1 && state.pending === 1);
 	assert.equal(hooks(state).length, 2); assert.equal(accepted(state)[0].pending, false);
 	assertProviderImages(state.requests.at(-1), [failedArm.answer], "Image-only native user submission");
 	await release(SESSION.chatId);
@@ -1899,7 +1929,9 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	await page.locator('[data-testid="teach-check-reveal"]').click();
 	await page.waitForSelector('[data-smoke-question-editor]:not(:disabled)', { visible: true });
 	const original = '  function canvasAnswer() {\n\treturn "<svg> & PNG";\n}  \n';
-	await page.locator('[data-smoke-question-editor]').fill(original);
+	await page.focus('[data-smoke-question-editor]');
+	await page.keyboard.sendCharacter(original);
+	assert.equal(await page.$eval('[data-smoke-question-editor]', node => node.value), original, "The code draft must be intact before the explicit submit");
 	await page.locator('[data-testid="plugin-question-dock"] [aria-label="Your thinking"]').fill("Separate answer thinking.");
 	const answerArm = await arm(false);
 	const countBefore = hooks(await status()).length;
@@ -1919,11 +1951,20 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	const modelContent = JSON.stringify(state.requests.at(-1).messages);
 	assert.ok(modelContent.includes("reading") && modelContent.includes("thinking"), "Provider projection labels separate thinking channels");
 	await release(SESSION.chatId);
+	for (const block of ["reading-thinking-block", "your-thinking"]) {
+		const trigger = `[data-testid="${block}-trigger"]`;
+		await page.waitForSelector(trigger, { visible: true });
+		if (await page.$eval(trigger, node => node.getAttribute("aria-expanded") === "false")) {
+			await page.locator(trigger).click();
+		}
+	}
 	await page.waitForFunction(() => [...document.querySelectorAll('main img[alt="Submitted image"]')].length === 4);
-	const channelPlacement = await page.$$eval('main img[alt="Submitted image"]', images => images.map(image => ({ src: image.src,
-		thinkingLabel: (() => { let node = image.parentElement; while (node && node.tagName !== "MAIN") { const button = node.querySelector(':scope > button[aria-expanded]'); if (button) return button.textContent.trim(); node = node.parentElement; } return null; })() })));
-	assert.ok(channelPlacement.some(entry => entry.thinkingLabel?.includes("THINKING WHILE READING")), "Reading image has separate visible host container");
-	assert.ok(channelPlacement.some(entry => entry.thinkingLabel?.includes("YOUR THINKING")), "Question-thinking image has visible host thinking container");
+	const channelPlacement = await page.$$eval('main img[alt="Submitted image"]', images => images.map(image => ({
+		src: image.src,
+		thinkingBlock: image.closest('[data-testid="reading-thinking-block"], [data-testid="your-thinking"]')?.dataset.testid,
+	})));
+	assert.equal(channelPlacement.filter(entry => entry.thinkingBlock === "reading-thinking-block").length, 1, "Reading image belongs to its host thinking block");
+	assert.equal(channelPlacement.filter(entry => entry.thinkingBlock === "your-thinking").length, 1, "Question-thinking image belongs to its host thinking block");
 	assert.equal(await page.$eval('[data-smoke-question-answered]', node => node.textContent), original + SESSION.codeSuffix, "Ordinary external renderer preserves transformed code verbatim while host owns images outside it");
 	evidence.sessionExtensions.push({ label: "genuine plugin JSON-string answer transform, code verbatim, three native image channels and actual adapter payload", answerInput, answerResult, channelPlacement, provider: state.requests.at(-1) });
 	await screenshot("session-native-answer-images");

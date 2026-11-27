@@ -17,8 +17,12 @@ function validateAnswersPatch(raw: unknown): Record<string, Partial<ExamTaskDraf
 	for (const [taskId, val] of Object.entries(raw as Record<string, unknown>)) {
 		if (!val || typeof val !== "object" || Array.isArray(val)) return null;
 		const a = val as Record<string, unknown>;
+		if (a.updatedAt !== undefined && (typeof a.updatedAt !== "string" || !Number.isFinite(Date.parse(a.updatedAt)))) {
+			return null;
+		}
 		out[taskId] = {
 			...(typeof a.text === "string" ? { text: a.text } : {}),
+			...(typeof a.updatedAt === "string" ? { updatedAt: a.updatedAt } : {}),
 			...(Array.isArray(a.attachmentIds) && a.attachmentIds.every((x) => typeof x === "string")
 				? { attachmentIds: a.attachmentIds as string[] }
 				: {}),

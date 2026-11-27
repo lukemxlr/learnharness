@@ -35,7 +35,16 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			await page.goto(`${stack.baseUrl}/`, { waitUntil: "load" });
 			const graphDashPill = page.getByTestId("graph-open-dashboard");
 			await expect(graphDashPill).toBeVisible();
-			await graphDashPill.click();
+			// WebKit's stability wait can stall here. Check the hit target before sending a real click.
+			const bounds = await graphDashPill.boundingBox();
+			expect(bounds).not.toBeNull();
+			const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+			const receivesClick = await graphDashPill.evaluate(
+				(link, { x, y }) => link.contains(document.elementFromPoint(x, y)),
+				point,
+			);
+			expect(receivesClick).toBe(true);
+			await page.mouse.click(point.x, point.y);
 			await expect(page).toHaveURL(/\/dashboard$/);
 			await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 			expect(pageErrors).toEqual([]);
@@ -121,6 +130,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 				answerBox.fill(sampleAnswer),
 			]);
 			expect(save.status()).toBe(200);
+			const savedDraft = (await save.json()).simulation;
 
 			const previewTab = page.getByTestId("exam-answer-preview-tab");
 			const previewToggle = page.getByRole("button", { name: "Preview formatted math" });
@@ -133,6 +143,65 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			await page.reload({ waitUntil: "load" });
 			await typeTab.click();
 			await expect(answerBox).toHaveValue(sampleAnswer);
+
+			// Leave an older PUT outstanding across a reload while a newer edit is only in local storage.
+			const draftUrl = `${stack.baseUrl}/api/exams/simulations/${simulation.id}/draft`;
+			const earlierAnswer = "This draft request is still pending.";
+			const recoveredAnswer = "This newer answer must survive reload.";
+			let earlierDraft;
+			let earlierRequest;
+			let releaseEarlierRequest;
+			const heldRequest = new Promise((resolve) => { releaseEarlierRequest = resolve; });
+			await page.route(draftUrl, async (route) => {
+				const draft = route.request().postDataJSON();
+				if (!earlierDraft && Object.values(draft.answers).some((answer) => answer.text === earlierAnswer)) {
+					earlierDraft = draft;
+					earlierRequest = route.request();
+					await heldRequest;
+					await route.abort().catch(() => {});
+				} else {
+					await route.continue();
+				}
+			});
+			try {
+				const timer = page.getByLabel(/^Time remaining /);
+				const initialTimerLabel = await timer.getAttribute("aria-label");
+				await expect(timer).not.toHaveAttribute("aria-label", initialTimerLabel);
+				await answerBox.fill(earlierAnswer);
+				await expect.poll(() => earlierDraft).toBeDefined();
+				await answerBox.fill(recoveredAnswer);
+				const cachedDraft = await page.evaluate((id) => JSON.parse(localStorage.getItem(`lh:exam-draft:${id}`)), simulation.id);
+				const taskId = simulation.tasks[0].id;
+				expect(cachedDraft.answers[taskId].text).toBe(recoveredAnswer);
+				expect(cachedDraft.elapsedSeconds).toBeGreaterThan(savedDraft.elapsedSeconds);
+				const errorsBeforeReload = pageErrors.length;
+				const [recovery] = await Promise.all([
+					page.waitForResponse((response) => response.url() === draftUrl &&
+						response.request().postDataJSON().answers[taskId]?.text === recoveredAnswer),
+					page.reload({ waitUntil: "load" }),
+				]);
+				await typeTab.click();
+				await expect(answerBox).toHaveValue(recoveredAnswer);
+				expect(recovery.status()).toBe(200);
+				expect((await recovery.json()).simulation.elapsedSeconds).toBeGreaterThanOrEqual(cachedDraft.elapsedSeconds);
+				// WebKit can report cancellation of the intercepted old PUT as a page error on reload.
+				if (earlierRequest.failure()?.errorText === "Load request cancelled") {
+					const cancelledDraftError = `/${new URL(draftUrl).host}${new URL(draftUrl).pathname} due to access control checks.`;
+					const index = pageErrors.indexOf(cancelledDraftError, errorsBeforeReload);
+					if (index >= 0) pageErrors.splice(index, 1);
+				}
+				const lateSave = await fetch(draftUrl, {
+					method: "PUT",
+					headers: { "Content-Type": "application/json", Cookie: cookie },
+					body: JSON.stringify(earlierDraft),
+				});
+				expect(lateSave.status).toBe(200);
+				const { simulation: afterLateSave } = await lateSave.json();
+				expect(afterLateSave.answers[taskId].text).toBe(recoveredAnswer);
+				expect(afterLateSave.elapsedSeconds).toBeGreaterThanOrEqual(cachedDraft.elapsedSeconds);
+			} finally {
+				releaseEarlierRequest();
+			}
 
 			// Verify Printable A4 HTML export contains KaTeX and no rubric leak
 			const paperRes = await fetch(
@@ -165,7 +234,8 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 					for (const route of ["/", "/dashboard", "/exams", "/memory", "/activity"]) {
 						await page.goto(`${stack.baseUrl}${route}`, { waitUntil: "load" });
 						await assertNoHorizontalOverflow(page);
-						await assertTouchTargets(page, ['[aria-label="Open sidebar"]']);
+						await expect(page.getByRole("button", { name: "Open menu" })).toBeVisible();
+						await assertTouchTargets(page, ['[data-testid="sidebar-menu-trigger"]']);
 					}
 				} finally {
 					await context.close();

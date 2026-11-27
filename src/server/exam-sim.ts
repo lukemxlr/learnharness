@@ -263,7 +263,11 @@ export function saveExamSimulationDraft(
 	if (patch.answers) {
 		for (const [taskId, delta] of Object.entries(patch.answers)) {
 			if (!sim.tasks.some((t) => t.id === taskId)) continue;
-			const prev = nextAnswers[taskId] ?? {
+			const existing = nextAnswers[taskId];
+			const editedAt = delta.updatedAt === undefined ? NaN : Date.parse(delta.updatedAt);
+			// A save from the previous document can reach the server after reload.
+			if (existing && Number.isFinite(editedAt) && editedAt <= Date.parse(existing.updatedAt)) continue;
+			const prev = existing ?? {
 				taskId,
 				text: "",
 				attachmentIds: [],
@@ -277,7 +281,7 @@ export function saveExamSimulationDraft(
 					? delta.attachmentIds.map(String).filter(Boolean)
 					: prev.attachmentIds,
 				flagged: typeof delta.flagged === "boolean" ? delta.flagged : prev.flagged,
-				updatedAt: now,
+				updatedAt: Number.isFinite(editedAt) ? new Date(editedAt).toISOString() : now,
 			};
 		}
 	}
@@ -322,7 +326,7 @@ export function saveExamSimulationDraft(
 		answers: nextAnswers,
 		elapsedSeconds:
 			typeof patch.elapsedSeconds === "number" && Number.isFinite(patch.elapsedSeconds) && patch.elapsedSeconds >= 0
-				? Math.round(patch.elapsedSeconds)
+				? Math.max(sim.elapsedSeconds || 0, Math.round(patch.elapsedSeconds))
 				: sim.elapsedSeconds,
 		...(nextGoodNotes ? { goodNotesUpload: nextGoodNotes } : {}),
 		updatedAt: now,

@@ -455,26 +455,24 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			if (submittingRef.current || latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") {
 				return;
 			}
-			setSim((cur) => {
-				const prev: ExamTaskDraftAnswer = cur.answers[taskId] ?? {
-					taskId,
-					text: "",
-					attachmentIds: [],
-					flagged: false,
-					updatedAt: new Date().toISOString(),
-				};
-				const nextEntry: ExamTaskDraftAnswer = {
+			const prev: ExamTaskDraftAnswer = latestAnswersRef.current[taskId] ?? {
+				taskId,
+				text: "",
+				attachmentIds: [],
+				flagged: false,
+				updatedAt: "",
+			};
+			const editedAt = Math.max(Date.now(), (Date.parse(prev.updatedAt) || 0) + 1);
+			const nextAnswers = {
+				...latestAnswersRef.current,
+				[taskId]: {
 					...updater(prev),
 					taskId,
-					updatedAt: new Date().toISOString(),
-				};
-				const nextAnswers: Record<string, ExamTaskDraftAnswer> = {
-					...cur.answers,
-					[taskId]: nextEntry,
-				};
-				latestAnswersRef.current = nextAnswers;
-				return { ...cur, answers: nextAnswers };
-			});
+					updatedAt: new Date(editedAt).toISOString(),
+				},
+			};
+			latestAnswersRef.current = nextAnswers;
+			setSim((cur) => ({ ...cur, answers: nextAnswers }));
 			scheduleAutosave();
 		},
 		[scheduleAutosave],
@@ -613,18 +611,20 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 				for (const [tid, localAns] of Object.entries(parsed.answers)) {
 					if (!localAns || typeof localAns !== "object") continue;
 					const serverAns = initialSimulation.answers[tid];
+					const localAttachmentIds = Array.isArray(localAns.attachmentIds) ? localAns.attachmentIds : [];
 					const localMs = Date.parse(localAns.updatedAt ?? "") || (parsed.savedAt ?? 0);
 					const serverMs = serverAns ? Date.parse(serverAns.updatedAt) || serverUpdatedMs : 0;
 					const differs =
 						!serverAns ||
 						localAns.text !== serverAns.text ||
 						localAns.flagged !== serverAns.flagged ||
-						localAns.attachmentIds.length > serverAns.attachmentIds.length;
+						localAttachmentIds.length !== serverAns.attachmentIds.length ||
+						localAttachmentIds.some((id, index) => id !== serverAns.attachmentIds[index]);
 					if (differs && localMs > serverMs) {
 						mergedAnswers[tid] = {
 							taskId: tid,
 							text: typeof localAns.text === "string" ? localAns.text : "",
-							attachmentIds: Array.isArray(localAns.attachmentIds) ? localAns.attachmentIds : [],
+							attachmentIds: localAttachmentIds,
 							flagged: Boolean(localAns.flagged),
 							updatedAt: localAns.updatedAt || new Date().toISOString(),
 						};

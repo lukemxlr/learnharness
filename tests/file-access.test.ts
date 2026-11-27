@@ -313,13 +313,13 @@ describe("settings parsing and UI", () => {
 	it("SSR makes OFF, empty ON, editable folders and fail-closed errors explicit", () => {
 		const render = (agent?: Parameters<typeof AgentSection>[0]["agent"], fileAccessError?: string) => renderToStaticMarkup(React.createElement(AgentSection, { agent, fileAccessError, models: undefined, graph: undefined, compaction: undefined, onSectionChange: () => true, onModelsChange: () => {}, onCompactionChange: () => true }));
 		const off = render();
-		assert.match(off, /Broad local source access/);
+		assert.match(off, /Reads folders on the server host .*except protected locations/);
 		assert.match(off, /aria-checked="false"[^>]*aria-label="Restrict to listed folders"/);
 		const empty = render({ fileAccess: { restricted: true, folders: [] } });
-		assert.match(empty, /Restricted: no folders allowed/);
+		assert.match(empty, /Restricted: no server folders allowed/);
 		assert.match(empty, /aria-checked="true"[^>]*aria-label="Restrict to listed folders"/);
 		const populated = render({ fileAccess: { restricted: true, folders: [a] } });
-		assert.match(populated, />Only listed folders and subfolders\.<\/span>/);
+		assert.match(populated, />Only listed server folders and subfolders\.<\/span>/);
 		assert.doesNotMatch(populated, /Protected locations remain blocked/);
 		assert.match(populated, /aria-checked="true"[^>]*aria-label="Restrict to listed folders"/);
 		assert.match(render({ fileAccess: { restricted: false, folders: [a] } }), /file-access-remove/);
