@@ -23,13 +23,24 @@ it("lists due topics as full topic cards with their mastery stage", async () => 
 						independentProofCount: 0, totalEvidenceCount: 1, excludedEvidenceCount: 0, activeWatchpointCount: 0, explanation: "" },
 				}],
 				evidence: [], watchpoints: [], observations: [], curatorState: {},
-				adjustmentStats: computeUserAdjustmentStats([]), subjects: ["Informatik"], topicsBySubject: { Informatik: ["TCP/UDP"] },
+				adjustmentStats: computeUserAdjustmentStats([]), subjects: ["Informatik", "informatik"], topicsBySubject: { Informatik: ["TCP/UDP"], informatik: ["TCP/UDP"] },
 			}} /></ServerEventsProvider>
 		</AppRouterContext.Provider>,
 	);
 	assert.match(html, /Due for Review \(1\)/);
 	assert.match(html, /<h3[^>]*>TCP\/UDP<\/h3>/);
+	assert.equal([...html.matchAll(/<option\b[^>]*>informatik<\/option>/gi)].length, 1);
 	assert.doesNotMatch(html, /No topics match this filter yet/);
+});
+
+it("keeps a due review primary when the topic has a lesson to resume", async () => {
+	const { recommendedActionForTopic } = await import("../components/exams/roadmap-structure.tsx");
+	assert.deepEqual(recommendedActionForTopic("provisional_independent", "blind_retest_due", true), {
+		mode: "blind_retest", label: "Check Without Hints",
+	});
+	assert.deepEqual(recommendedActionForTopic("untested", "none", true), {
+		mode: "teach", label: "Continue Learning",
+	});
 });
 
 function createMemoryStorage(): Storage {

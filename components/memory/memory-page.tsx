@@ -115,12 +115,25 @@ const REASON_LABEL_MAP: Record<AdjustmentReasonCategory, string> = {
 	other: "Other reason",
 };
 
+function subjectKey(subject?: string | null): string {
+	return subject?.trim().toLowerCase() ?? "";
+}
+
 export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemorySnapshot }) {
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
 	const [snapshot, setSnapshot] = useState<LearnerMemorySnapshot>(initialSnapshot);
 	const [tab, setTab] = useState<TabId>("topics");
-	const [subjectFilter, setSubjectFilter] = useState<string>("all");
+	const [subjectFilter, setSubjectFilter] = useState("");
+	const subjectOptions = useMemo(() => {
+		const options = new Map<string, string>();
+		for (const label of snapshot.subjects) {
+			const key = subjectKey(label);
+			if (key && !options.has(key)) options.set(key, label);
+		}
+		return options;
+	}, [snapshot.subjects]);
+	const matchesSubject = useCallback((subject?: string | null) => !subjectFilter || subjectKey(subject) === subjectFilter, [subjectFilter]);
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 	const [showResolvedWp, setShowResolvedWp] = useState(false);
 	const [showExcludedHistory, setShowExcludedHistory] = useState(false);
@@ -135,8 +148,8 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const params = new URLSearchParams(window.location.search);
-		const subj = params.get("subject");
-		if (subj && snapshot.subjects.includes(subj)) {
+		const subj = subjectKey(params.get("subject"));
+		if (subjectOptions.has(subj)) {
 			setSubjectFilter(subj);
 		}
 		if (params.get("due") === "1") {
@@ -150,7 +163,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		if (ret && ret.startsWith("/chat/")) {
 			setReturnToPath(ret);
 		}
-	}, [snapshot.subjects]);
+	}, [subjectOptions]);
 
 	// Dismiss top-right "..." popover on outside click or Escape
 	useEffect(() => {
@@ -214,9 +227,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const subjectCompetencies = useMemo(
 		() =>
 			snapshot.competencies.filter(
-				(c) => !c.archived && !c.mergedIntoId && (subjectFilter === "all" || c.subject === subjectFilter),
+				(c) => !c.archived && !c.mergedIntoId && matchesSubject(c.subject),
 			),
-		[snapshot.competencies, subjectFilter],
+		[snapshot.competencies, matchesSubject],
 	);
 
 	const filteredCompetencies = useMemo(() => {
@@ -264,14 +277,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			snapshot.watchpoints.filter(
 				(w) =>
 					(showResolvedWp || w.status === "active") &&
-					(subjectFilter === "all" || w.subject === subjectFilter),
+					matchesSubject(w.subject),
 			),
-		[snapshot.watchpoints, showResolvedWp, subjectFilter],
+		[snapshot.watchpoints, showResolvedWp, matchesSubject],
 	);
 
 	const { visibleEvidence, excludedEvidenceCount } = useMemo(() => {
 		const bySubject = snapshot.evidence
-			.filter((e) => subjectFilter === "all" || e.subject === subjectFilter)
+			.filter((e) => matchesSubject(e.subject))
 			.slice()
 			.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 		const excludedCount = bySubject.filter((e) => isEvidenceExcluded(e)).length;
@@ -279,16 +292,16 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			visibleEvidence: showExcludedHistory ? bySubject : bySubject.filter((e) => !isEvidenceExcluded(e)),
 			excludedEvidenceCount: excludedCount,
 		};
-	}, [snapshot.evidence, subjectFilter, showExcludedHistory]);
+	}, [snapshot.evidence, matchesSubject, showExcludedHistory]);
 
 	const visibleObservations = useMemo(
 		() =>
 			snapshot.observations.filter(
 				(o) =>
 					o.status !== "archived" &&
-					(subjectFilter === "all" || !o.subject || o.subject === subjectFilter),
+					(!o.subject || matchesSubject(o.subject)),
 			),
-		[snapshot.observations, subjectFilter],
+		[snapshot.observations, matchesSubject],
 	);
 
 	const counts = useMemo(() => {
@@ -298,11 +311,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			withHints: subjectCompetencies.filter((c) => c.state.masteryStatus === "with_hints").length,
 			needsPracticeTopics: subjectCompetencies.filter((c) => c.state.masteryStatus === "watchpoint").length,
 			needsPractice: snapshot.watchpoints.filter(
-				(w) => w.status === "active" && (subjectFilter === "all" || w.subject === subjectFilter),
+				(w) => w.status === "active" && matchesSubject(w.subject),
 			).length,
 			dueForReview: dueCompetencies.length,
 		};
-	}, [subjectCompetencies, snapshot.watchpoints, subjectFilter, dueCompetencies.length]);
+	}, [subjectCompetencies, snapshot.watchpoints, matchesSubject, dueCompetencies.length]);
 
 	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
 	const [busyMutationId, setBusyMutationId] = useState<string | null>(null);
@@ -637,7 +650,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-4 py-2.5 text-xs">
 									<span className="text-muted-foreground">
 										Viewing context for <strong className="text-foreground">{focusTopicQuery}</strong>
-										{subjectFilter !== "all" ? ` in ${subjectFilter}` : ""}.
+										{subjectFilter ? ` in ${subjectOptions.get(subjectFilter) ?? subjectFilter}` : ""}.
 									</span>
 									<button
 										type="button"
@@ -808,7 +821,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 										<div />
 									)}
 
-									{snapshot.subjects.length > 0 && (
+									{subjectOptions.size > 0 && (
 										<div className="flex flex-wrap items-center gap-1.5">
 											<span className="text-xs font-medium text-muted-foreground sm:hidden">Subject:</span>
 											<select
@@ -817,39 +830,39 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												onChange={(e) => setSubjectFilter(e.target.value)}
 												className="sm:hidden min-h-11 rounded-lg border border-border bg-card px-2.5 py-1 text-xs text-foreground"
 											>
-												<option value="all">All Subjects</option>
-												{snapshot.subjects.map((subj) => (
-													<option key={subj} value={subj}>
-														{subj}
+												<option value="">All Subjects</option>
+												{[...subjectOptions].map(([key, label]) => (
+													<option key={key} value={key}>
+														{label}
 													</option>
 												))}
 											</select>
 											<div className="hidden sm:flex flex-wrap items-center gap-1.5">
 												<button
 													type="button"
-													onClick={() => setSubjectFilter("all")}
+													onClick={() => setSubjectFilter("")}
 													className={cn(
 														"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-9 [@media(pointer:coarse)]:min-h-11",
-														subjectFilter === "all"
+														!subjectFilter
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/70 text-muted-foreground hover:text-foreground",
 													)}
 												>
 													All Subjects
 												</button>
-												{snapshot.subjects.map((subject) => (
+												{[...subjectOptions].map(([key, label]) => (
 													<button
-														key={subject}
+														key={key}
 														type="button"
-														onClick={() => setSubjectFilter(subject)}
+														onClick={() => setSubjectFilter(key)}
 														className={cn(
 															"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-9 [@media(pointer:coarse)]:min-h-11",
-															subjectFilter === subject
+															subjectFilter === key
 																? "border-foreground/50 bg-accent text-foreground"
 																: "border-border/70 text-muted-foreground hover:text-foreground",
 														)}
 													>
-														{subject}
+														{label}
 													</button>
 												))}
 											</div>

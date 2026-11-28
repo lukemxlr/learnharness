@@ -95,6 +95,10 @@ it("resumes the same topic lesson without replaying its opening prompt", async (
 	assert.equal(interrupted.openingPrompt, first.openingPrompt);
 	const messages = [newUserMessage("Let's start with average velocity.")];
 	stores.chatStore.saveMessages(first.chatId, messages);
+	const original = stores.chatStore.getChat(first.chatId)!;
+	const duplicate = stores.chatStore.createChat(original.title, undefined, original.learningContext);
+	const savedGoal = stores.goalsStore.getGoal(goal.id)!;
+	stores.goalsStore.saveGoal({ ...savedGoal, linkedSessionIds: [duplicate.id, ...savedGoal.linkedSessionIds] });
 	const resumed = launchGoalSession(goal.id, { nodeId, mode: "teach" });
 	assert.equal(resumed.chatId, first.chatId);
 	assert.equal(resumed.openingPrompt, "");
@@ -102,6 +106,8 @@ it("resumes the same topic lesson without replaying its opening prompt", async (
 	assert.deepEqual(getGoalWithReadiness(goal.id)?.resumableTopicIds, [nodeId]);
 	assert.notEqual(launchGoalSession(goal.id, { nodeId, mode: "practice" }).chatId, first.chatId);
 	assert.ok(stores.chatStore.deleteChat(first.chatId));
+	assert.equal(launchGoalSession(goal.id, { nodeId, mode: "teach" }).chatId, duplicate.id);
+	assert.ok(stores.chatStore.deleteChat(duplicate.id));
 	assert.deepEqual(getGoalWithReadiness(goal.id)?.resumableTopicIds, []);
 	assert.notEqual(launchGoalSession(goal.id, { nodeId, mode: "teach" }).chatId, first.chatId);
 });

@@ -32,9 +32,9 @@ import {
 import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts/attachments.ts";
 import { sanitizeUserSettings } from "../core/settings.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
-import { packTarGz, unpackTarGz, type TarEntry } from "./backup-archive.ts";
+import { unpackTarGz, writeTarGzFile, type TarEntry } from "./backup-archive.ts";
 import { importProfile } from "./migration.ts";
-import { applyLibraryRestore, collectLibraryArchive, inspectLibraryStorageStats, isLibraryArchivePath, LIBRARY_ARCHIVE_CATALOG, planLibraryRestore, resolveLibraryQuotaBytes } from "./library.ts";
+import { applyLibraryRestore, iterateLibraryArchive, inspectLibraryStorageStats, isLibraryArchivePath, LIBRARY_ARCHIVE_CATALOG, planLibraryRestore, resolveLibraryQuotaBytes } from "./library.ts";
 
 function resolveDataDir(): string {
 	return PATHS.data;
@@ -62,8 +62,8 @@ function writeBytesAtomicSync(file: string, bytes: Buffer, mode?: number): void 
 
 const BACKUPS_SUBDIR = ".backups";
 const MAX_STORED_BACKUPS = 12;
-// shortcut: snapshot packing holds multiple copies, so larger profiles need streaming.
-const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
+const MAX_CORE_SNAPSHOT_BYTES = 256 * 1024 * 1024;
+const MAX_SNAPSHOT_ENTRIES = 100_000 - 1; // one entry is reserved for the manifest
 const MANIFEST_FILENAME = "backup-manifest.json";
 
 const MANAGED_TOP_DIRS = new Set([
@@ -257,11 +257,11 @@ function countFlashcardsJson(bytes: Buffer | undefined): number {
 	return 0;
 }
 
-function computeCountsFromEntries(entries: readonly TarEntry[]): BackupCounts {
+function backupCounter() {
 	const counts = emptyCounts();
 	counts.coreBytes = 0;
 	const seenAttachmentIds = new Set<string>();
-	for (const entry of entries) {
+	function add(entry: TarEntry) {
 		const p = entry.path;
 		if (p === LIBRARY_ARCHIVE_CATALOG) {
 			const catalog = JSON.parse(entry.bytes.toString("utf8"));
@@ -269,14 +269,14 @@ function computeCountsFromEntries(entries: readonly TarEntry[]): BackupCounts {
 			counts.libraryFolders = catalog.entries.filter((item: { kind?: string } | null) => item?.kind === "folder").length;
 			counts.libraryFiles ??= 0;
 			counts.libraryBytes ??= 0;
-			continue;
+			return;
 		}
 		if (p.startsWith("library/files/")) {
 			counts.libraryFiles = (counts.libraryFiles ?? 0) + 1;
 			counts.libraryBytes = (counts.libraryBytes ?? 0) + entry.bytes.length;
-			continue;
+			return;
 		}
-		counts.coreBytes += entry.bytes.length;
+		counts.coreBytes = (counts.coreBytes ?? 0) + entry.bytes.length;
 		if (p.startsWith("chats/") && p.endsWith(".json")) counts.chats++;
 		else if (p.startsWith("jobs/") && p.endsWith(".json")) counts.jobs++;
 		else if (p.startsWith("prompts/") && p.endsWith(".md")) counts.prompts++;
@@ -297,24 +297,31 @@ function computeCountsFromEntries(entries: readonly TarEntry[]): BackupCounts {
 			const parts = p.split("/");
 			if (parts.length === 3 && isAttachmentSha256(parts[1]!)) {
 				seenAttachmentIds.add(parts[1]!);
+				counts.attachments = seenAttachmentIds.size;
 			}
 		}
 	}
-	counts.attachments = seenAttachmentIds.size;
+	return { counts, add };
+}
+
+function computeCountsFromEntries(entries: Iterable<TarEntry>): BackupCounts {
+	const { counts, add } = backupCounter();
+	for (const entry of entries) add(entry);
 	return counts;
 }
 
 /** Collect all allowed managed files under `dataDir` strictly read-only, skipping symlinks & secrets. */
-export function collectManagedDataEntries(dataDir: string, includeLibrary = true, checkSize?: (bytes: number) => void): TarEntry[] {
+function* iterateManagedDataEntries(dataDir: string, forBackup = false): Generator<TarEntry> {
 	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir);
-	if (!fs.existsSync(/* turbopackIgnore: true */ resolved)) return [];
+	if (!fs.existsSync(/* turbopackIgnore: true */ resolved)) return;
 	const files: Array<{ path: string; absolutePath: string; size: number; mtimeMs: number }> = [];
 
 	const walk = (absDir: string, relPrefix: string): void => {
 		let dirents: fs.Dirent[];
 		try {
 			dirents = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
-		} catch {
+		} catch (error) {
+			if (forBackup) throw error;
 			return;
 		}
 		dirents.sort((a, b) => a.name.localeCompare(b.name));
@@ -334,7 +341,8 @@ export function collectManagedDataEntries(dataDir: string, includeLibrary = true
 					const stat = fs.lstatSync(/* turbopackIgnore: true */ abs);
 					if (stat.isSymbolicLink() || !stat.isFile()) continue;
 					files.push({ path: rel, absolutePath: abs, size: stat.size, mtimeMs: stat.mtimeMs });
-				} catch {
+				} catch (error) {
+					if (forBackup) throw error;
 					/* skip unreadable file */
 				}
 			}
@@ -342,33 +350,24 @@ export function collectManagedDataEntries(dataDir: string, includeLibrary = true
 	};
 
 	walk(resolved, "");
-	const coreBytes = files.reduce((sum, file) => sum + file.size, 0);
-	checkSize?.(coreBytes);
-	const library = includeLibrary
-		? collectLibraryArchive(resolved, true, true, checkSize && ((bytes) => checkSize(coreBytes + bytes)))
-		: undefined;
-
-	const entries: TarEntry[] = [];
+	if (forBackup && files.reduce((sum, file) => sum + file.size, 0) > MAX_CORE_SNAPSHOT_BYTES) {
+		throw new Error("Backup exceeds the 256 MiB limit for profile data outside Study Library.");
+	}
 	for (const file of files) {
 		try {
-			entries.push({
-				path: file.path,
-				bytes: fs.readFileSync(/* turbopackIgnore: true */ file.absolutePath),
-				mtimeMs: file.mtimeMs,
-			});
-		} catch {
+			const bytes = fs.readFileSync(/* turbopackIgnore: true */ file.absolutePath);
+			if (forBackup && bytes.length !== file.size) throw new Error(`Profile file changed during backup: ${file.path}`);
+			yield { path: file.path, bytes, mtimeMs: file.mtimeMs };
+		} catch (error) {
+			if (forBackup) throw error;
 			/* skip unreadable file */
 		}
 	}
-	if (library) {
-		for (const [file, bytes] of library) entries.push({ path: file, bytes });
-	}
-	return entries;
 }
 
 /** Fast read-only summary counts of a LearnHarness data directory. */
 export function inspectDataDirCounts(dataDir: string = resolveDataDir()): BackupCounts {
-	const entries = collectManagedDataEntries(dataDir, false);
+	const entries = iterateManagedDataEntries(dataDir);
 	return { ...computeCountsFromEntries(entries), ...inspectLibraryStorageStats(dataDir) };
 }
 
@@ -382,7 +381,7 @@ function makeBackupId(reason: BackupReason, now: Date): string {
 	return `${reason}_${stamp}_${suffix}`;
 }
 
-function pruneOldBackups(dir: string): void {
+function pruneOldBackups(dir: string, keepId: string): void {
 	const metas = listBackupSnapshotsInDir(dir);
 	if (metas.length <= MAX_STORED_BACKUPS) return;
 	// Prefer pruning oldest auto snapshots first, then oldest manual snapshots
@@ -394,6 +393,7 @@ function pruneOldBackups(dir: string): void {
 	let excess = metas.length - MAX_STORED_BACKUPS;
 	for (const item of autoFirst) {
 		if (excess <= 0) break;
+		if (item.id === keepId) continue;
 		try {
 			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, `${item.id}.tar.gz`), { force: true });
 			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, `${item.id}.meta.json`), { force: true });
@@ -447,28 +447,9 @@ export function createBackupSnapshot(options: {
 	const now = options.now ?? new Date();
 	const id = makeBackupId(options.reason, now);
 	const includesLibrary = options.includeLibrary !== false;
-	const checkSize = (bytes: number) => {
-		if (bytes > MAX_SNAPSHOT_BYTES) {
-			const hint = options.reason === "manual" && includesLibrary
-				? ' Try again with "Include Study Library" unchecked.'
-				: "";
-			throw new Error(`Backup exceeds the 256 MiB uncompressed limit.${hint}`);
-		}
-	};
-	const entries = collectManagedDataEntries(dataDir, includesLibrary, checkSize);
-	if (includesLibrary && !entries.some((entry) => entry.path === LIBRARY_ARCHIVE_CATALOG)) {
-		const bytes = Buffer.from(JSON.stringify({ version: 1, updatedAt: now.toISOString(), entries: [] }));
-		entries.push({ path: LIBRARY_ARCHIVE_CATALOG, bytes });
-	}
-	checkSize(entries.reduce((sum, entry) => sum + entry.bytes.length, 0));
-	if (entries.length > 100_000 - 1) {
-		throw new Error("Backup exceeds the supported archive size. Exclude Study Library or reduce the profile size.");
-	}
-	const counts = computeCountsFromEntries(entries);
+	const { counts, add } = backupCounter();
 	const fileChecksums: Record<string, string> = {};
-	for (const entry of entries) {
-		fileChecksums[entry.path] = sha256Hex(entry.bytes);
-	}
+	let fileCount = 0;
 	const manifest: BackupArchiveManifest = {
 		formatVersion: BACKUP_ARCHIVE_FORMAT_VERSION,
 		createdAt: now.toISOString(),
@@ -479,35 +460,53 @@ export function createBackupSnapshot(options: {
 		fileChecksums,
 		includesLibrary,
 	};
-	const archiveEntries: TarEntry[] = [
-		{
+	function* profileEntries(): Generator<TarEntry> {
+		yield* iterateManagedDataEntries(dataDir, true);
+		if (includesLibrary) {
+			for (const [file, bytes] of iterateLibraryArchive(dataDir, true, true, (size) => {
+				if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
+			})) yield { path: file, bytes };
+		}
+	}
+	function* archiveEntries(): Generator<TarEntry> {
+		for (const entry of profileEntries()) {
+			if (++fileCount > MAX_SNAPSHOT_ENTRIES) throw new Error("Backup exceeds the supported archive entry limit.");
+			add(entry);
+			fileChecksums[entry.path] = sha256Hex(entry.bytes);
+			yield entry;
+		}
+		// Readers locate the manifest by name. Write it after computing the file checksums.
+		yield {
 			path: MANIFEST_FILENAME,
 			bytes: Buffer.from(`${JSON.stringify(manifest, null, "\t")}\n`, "utf8"),
 			mtimeMs: now.getTime(),
-		},
-		...entries,
-	];
-	const gzBytes = packTarGz(archiveEntries);
+		};
+	}
 	const dir = backupsDirFor(dataDir);
 	fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true, mode: 0o700 });
 
-	const meta: BackupSnapshotMeta = {
-		id,
-		createdAt: now.toISOString(),
-		reason: options.reason,
-		...(options.label ? { label: options.label } : {}),
-		sizeBytes: gzBytes.byteLength,
-		counts,
-		fileCount: entries.length,
-		includesLibrary,
-	};
-
 	const archivePath = path.join(/* turbopackIgnore: true */ dir, `${id}.tar.gz`);
 	const metaPath = path.join(/* turbopackIgnore: true */ dir, `${id}.meta.json`);
-	writeBytesAtomicSync(archivePath, gzBytes, 0o600);
-	writeFileAtomicSync(metaPath, `${JSON.stringify(meta, null, "\t")}\n`, { allowInPlaceFallback: true, mode: 0o600 });
-	pruneOldBackups(dir);
-	return meta;
+	const tempPath = `${archivePath}.tmp-${randomUUID()}`;
+	try {
+		const sizeBytes = writeTarGzFile(tempPath, archiveEntries());
+		const meta: BackupSnapshotMeta = {
+			id, createdAt: manifest.createdAt, reason: options.reason,
+			...(options.label ? { label: options.label } : {}),
+			sizeBytes, counts, fileCount, includesLibrary,
+		};
+		fs.renameSync(/* turbopackIgnore: true */ tempPath, /* turbopackIgnore: true */ archivePath);
+		try {
+			writeFileAtomicSync(metaPath, `${JSON.stringify(meta, null, "\t")}\n`, { mode: 0o600 });
+		} catch (error) {
+			fs.rmSync(/* turbopackIgnore: true */ archivePath, { force: true });
+			throw error;
+		}
+		pruneOldBackups(dir, id);
+		return meta;
+	} finally {
+		fs.rmSync(/* turbopackIgnore: true */ tempPath, { force: true });
+	}
 }
 
 export function readBackupArchive(id: string, dataDir: string = resolveDataDir()): { meta: BackupSnapshotMeta; bytes: Buffer } | null {

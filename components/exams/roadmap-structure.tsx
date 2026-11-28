@@ -29,11 +29,10 @@ export function recommendedActionForTopic(
 	dueState: DueState,
 	canResume = false,
 ): { mode: TopicLaunchMode; label: string } {
-	if (canResume) return { mode: "teach", label: "Continue Learning" };
 	if (dueState === "blind_retest_due") return { mode: "blind_retest", label: "Check Without Hints" };
 	if (status === "watchpoint") return { mode: "contrast_drill", label: "Practice Weak Spots" };
-	if (status === "untested") return { mode: "teach", label: "Learn Topic" };
 	if (dueState === "refresh_due") return { mode: "blind_retest", label: "Quick Review" };
+	if (status === "untested") return { mode: "teach", label: canResume ? "Continue Learning" : "Learn Topic" };
 	if (status === "provisional_independent") return { mode: "blind_retest", label: "Check Without Hints" };
 	if (status === "consolidated") return { mode: "practice", label: "Refresh Topic" };
 	return { mode: "practice", label: "Practice" };
@@ -158,7 +157,8 @@ export function RoadmapStructure({
 									const visual = MASTERY_VISUALS[status];
 									const selected = selectedNodeId === node.id;
 									const isRecommended = recommendedNodeId === node.id;
-									const primaryAction = recommendedActionForTopic(status, dueState, resumableTopicIds?.includes(node.id));
+									const canResume = resumableTopicIds?.includes(node.id);
+									const primaryAction = recommendedActionForTopic(status, dueState, canResume);
 									const prereqs = node.prerequisites
 										.map((pid) => titleById.get(pid))
 										.filter((t): t is string => Boolean(t));
@@ -209,7 +209,7 @@ export function RoadmapStructure({
 												</p>
 											</button>
 
-											<div className="flex items-center gap-2">
+											<div className="flex flex-wrap items-center justify-end gap-2">
 												<Button
 													type="button"
 													size="sm"
@@ -231,6 +231,14 @@ export function RoadmapStructure({
 														{launchingNodeId === node.id ? "Starting…" : primaryAction.label}
 													</span>
 												</Button>
+												{canResume && primaryAction.mode !== "teach" && (
+													<Button type="button" size="sm" variant="ghost"
+														disabled={launchingNodeId === node.id}
+														onClick={() => onLaunchNode(node.id, "teach")}
+														className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
+														Continue Learning
+													</Button>
+												)}
 											</div>
 										</div>
 									);

@@ -594,10 +594,10 @@ function topicTeachingChats(goal: LearningGoal) {
 		const chat = stores.chatStore.getChat(id);
 		const context = chat?.learningContext;
 		const nodeId = context?.roadmapNodeId;
-		if (chat && context?.goalId === goal.id && context.sessionIntent === "teach" &&
-			nodeId && nodeIds.has(nodeId) && !chats.has(nodeId)) {
-			chats.set(nodeId, { id: chat.id, title: chat.title, hasMessages: chat.messages.length > 0 });
-		}
+		if (!chat || context?.goalId !== goal.id || context.sessionIntent !== "teach" || !nodeId || !nodeIds.has(nodeId)) continue;
+		const existing = chats.get(nodeId);
+		const hasMessages = chat.messages.length > 0;
+		if (!existing || (!existing.hasMessages && hasMessages)) chats.set(nodeId, { id: chat.id, title: chat.title, hasMessages });
 	}
 	return chats;
 }

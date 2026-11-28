@@ -230,7 +230,7 @@ export function NodeInspector({
 	const secondary: { mode: TopicLaunchMode; label: string } =
 		primary.mode === "teach"
 			? { mode: "practice", label: "Practice" }
-			: { mode: "teach", label: "Learn Topic" };
+			: { mode: "teach", label: canResume ? "Continue Learning" : "Learn Topic" };
 
 	const extraModes: Array<{ mode: TopicLaunchMode; label: string; hint: string }> = (
 		[

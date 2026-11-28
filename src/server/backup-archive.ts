@@ -1,13 +1,15 @@
 /**
- * Zero-dependency POSIX ustar + PAX `.tar.gz` archiver/extractor.
+ * POSIX ustar + PAX `.tar.gz` archiver/extractor.
  *
- * Uses only Node's built-in `node:zlib` and `Buffer`, works identically on
- * Windows, Linux, and macOS, supports UTF-8 and long paths via PAX extended
+ * Works identically on Windows, Linux, and macOS, supports UTF-8 and long paths via PAX extended
  * headers, and enforces strict safety bounds on extraction (no symlinks,
  * no absolute paths, no `..` traversal, bounded entry count and byte size).
  */
 
 import zlib from "node:zlib";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { Gzip } from "fflate";
 import { isValidBundleRelativePath } from "../core/contracts/migration.ts";
 
 export interface TarEntry {
@@ -119,8 +121,7 @@ function padToBlock(size: number): Buffer | null {
 	return rem === 0 ? null : Buffer.alloc(BLOCK_SIZE - rem, 0);
 }
 
-export function packTarGz(entries: readonly TarEntry[]): Buffer {
-	const chunks: Buffer[] = [];
+function* tarChunks(entries: Iterable<TarEntry>): Generator<Buffer> {
 	const seen = new Set<string>();
 
 	for (const entry of entries) {
@@ -139,23 +140,65 @@ export function packTarGz(entries: readonly TarEntry[]): Buffer {
 
 		if (needsPax) {
 			const paxData = encodePaxRecord("path", relPath);
-			chunks.push(buildHeaderBlock(`PaxHeader/${seen.size}`, paxData.length, mtimeSec, "x"));
-			chunks.push(paxData);
+			yield buildHeaderBlock(`PaxHeader/${seen.size}`, paxData.length, mtimeSec, "x");
+			yield paxData;
 			const paxPad = padToBlock(paxData.length);
-			if (paxPad) chunks.push(paxPad);
+			if (paxPad) yield paxPad;
 		}
 
 		// Fallback ASCII-safe short name in ustar header (overridden by PAX when needed)
 		const fallbackName = needsPax ? `entry_${seen.size}` : relPath;
-		chunks.push(buildHeaderBlock(fallbackName, bytes.length, mtimeSec, "0"));
-		chunks.push(bytes);
+		yield buildHeaderBlock(fallbackName, bytes.length, mtimeSec, "0");
+		yield bytes;
 		const pad = padToBlock(bytes.length);
-		if (pad) chunks.push(pad);
+		if (pad) yield pad;
 	}
 
 	// Two 512-byte zero blocks terminate a tar archive.
-	chunks.push(Buffer.alloc(BLOCK_SIZE * 2, 0));
-	return zlib.gzipSync(Buffer.concat(chunks), { level: 6 });
+	yield Buffer.alloc(BLOCK_SIZE * 2, 0);
+}
+
+export function packTarGz(entries: readonly TarEntry[]): Buffer {
+	return zlib.gzipSync(Buffer.concat([...tarChunks(entries)]), { level: 6 });
+}
+
+/** Write a new temporary archive and verify its bytes on disk before publication. */
+export function writeTarGzFile(file: string, entries: Iterable<TarEntry>): number {
+	const fd = fs.openSync(/* turbopackIgnore: true */ file, "wx+", 0o600);
+	try {
+		const written = createHash("sha256");
+		const buffer = Buffer.alloc(64 * 1024);
+		let size = 0;
+		const gzip = new Gzip({ level: 6 }, (chunk) => {
+			let offset = 0;
+			while (offset < chunk.length) {
+				const count = fs.writeSync(fd, chunk, offset, chunk.length - offset);
+				if (!count) throw new Error("Could not write backup archive.");
+				offset += count;
+			}
+			written.update(chunk);
+			size += chunk.length;
+		});
+		for (const chunk of tarChunks(entries)) {
+			for (let offset = 0; offset < chunk.length; offset += buffer.length) {
+				gzip.push(chunk.subarray(offset, offset + buffer.length));
+			}
+		}
+		gzip.push(Buffer.alloc(0), true);
+		fs.fsyncSync(fd);
+
+		const saved = createHash("sha256");
+		for (let offset = 0; offset < size;) {
+			const count = fs.readSync(fd, buffer, 0, buffer.length, offset);
+			if (!count) throw new Error("Backup archive was truncated on disk.");
+			saved.update(buffer.subarray(0, count));
+			offset += count;
+		}
+		if (saved.digest("hex") !== written.digest("hex")) throw new Error("Backup archive verification failed.");
+		return size;
+	} finally {
+		fs.closeSync(fd);
+	}
 }
 
 export function unpackTarGz(gzBytes: Buffer, opts: UnpackTarOptions = {}): TarEntry[] {

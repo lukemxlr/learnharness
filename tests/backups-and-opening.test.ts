@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { after, describe, it } from "node:test";
-import { packTarGz, unpackTarGz } from "../src/server/backup-archive.ts";
-import { uploadToLibrary } from "../src/server/library.ts";
+import { packTarGz, unpackTarGz, writeTarGzFile } from "../src/server/backup-archive.ts";
 import {
 	createBackupSnapshot,
 	deleteBackupSnapshot,
@@ -103,31 +102,29 @@ function seedProfile(dataDir: string, opts: { chatTitle: string; chatUpdatedAt: 
 	fs.writeFileSync(path.join(dataDir, "user-auth.json"), JSON.stringify({ passwordHash: "secret" }), "utf8");
 }
 
-describe("backup-archive.ts pure-Node .tar.gz", () => {
+describe("backup-archive.ts .tar.gz", () => {
 	it("round-trips ASCII, UTF-8 umlaut, and long (>100 char) paths and rejects unsafe paths", () => {
 		const longPath = `prompts/${"nested-segment-".repeat(8)}Übung_ÄÖÜ.md`;
-		const gz = packTarGz([
+		const entries = [
 			{ path: "chats/c1.json", bytes: Buffer.from('{"id":"c1"}', "utf8") },
 			{ path: longPath, bytes: Buffer.from("Hallo Welt äöüß", "utf8") },
-		]);
-		const unpacked = unpackTarGz(gz);
-		assert.equal(unpacked.length, 2);
-		assert.equal(unpacked[0]!.path, "chats/c1.json");
-		assert.equal(unpacked[1]!.path, longPath);
-		assert.equal(unpacked[1]!.bytes.toString("utf8"), "Hallo Welt äöüß");
+		];
+		const file = path.join(mkTemp("lh-backup-pax-"), "archive.tar.gz");
+		writeTarGzFile(file, entries);
+		for (const archive of [packTarGz(entries), fs.readFileSync(file)]) {
+			assert.deepEqual(unpackTarGz(archive).map(({ path, bytes }) => ({ path, bytes })), entries);
+		}
 
 		assert.throws(() => packTarGz([{ path: "../escape.txt", bytes: Buffer.from("x") }]), /Invalid archive entry path/);
 	});
 });
 
 describe("backups.ts snapshots, safety rollback, merge & replace restore", () => {
-	it("rejects an oversized snapshot before reading managed files", async (context) => {
+	it("rejects oversized core data before reading managed files", (context) => {
 		const dataDir = mkTemp("lh-backup-limit-");
 		const settings = path.join(dataDir, "settings.json");
 		fs.writeFileSync(settings, "{}");
-		await uploadToLibrary({ dataDir, files: [{ relativePath: "notes.md", bytes: Buffer.from("Study notes") }] });
-		const notes = path.join(dataDir, "library", "files", "notes.md");
-		let settingsSize = 257 * 1024 * 1024;
+		const settingsSize = 257 * 1024 * 1024;
 		const stat = fs.lstatSync;
 		context.mock.method(fs, "lstatSync", (...args: Parameters<typeof fs.lstatSync>) => {
 			const result = stat(...args);
@@ -136,15 +133,52 @@ describe("backups.ts snapshots, safety rollback, merge & replace restore", () =>
 		const read = fs.readFileSync;
 		const readPayloads: string[] = [];
 		context.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
-			if (args[0] === settings || args[0] === notes) readPayloads.push(args[0]);
+			if (args[0] === settings) readPayloads.push(args[0]);
 			return read(...args);
 		});
 		assert.throws(() => createBackupSnapshot({ dataDir, reason: "manual", includeLibrary: false }), /256 MiB/);
 		assert.deepEqual(readPayloads, []);
-		settingsSize = 256 * 1024 * 1024 - 1;
-		assert.throws(() => createBackupSnapshot({ dataDir, reason: "manual" }), /Include Study Library/);
-		assert.deepEqual(readPayloads, []);
 		assert.deepEqual(listBackupSnapshots(dataDir), []);
+	});
+
+	it("saves a full safety snapshot before merge and replace with a 260 MiB destination Library", () => {
+		const dataDir = mkTemp("lh-large-library-restore-");
+		const baseline = createBackupSnapshot({ dataDir, reason: "manual", includeLibrary: false });
+		const materials = path.join(dataDir, "library", "files");
+		fs.mkdirSync(materials, { recursive: true });
+		const materialBytes = 20 * 1024 * 1024;
+		for (let i = 0; i < 13; i++) {
+			const file = path.join(materials, `document-${i}.pdf`);
+			fs.writeFileSync(file, `%PDF-1.7\n% fixture ${i}\n`);
+			fs.truncateSync(file, materialBytes);
+		}
+		for (const mode of ["merge", "replace"] as const) {
+			const options = { id: baseline.id, dataDir, mode };
+			assert.equal(restoreBackupSnapshot({ ...options, dryRun: true }).dryRun, true);
+			const result = restoreBackupSnapshot(options);
+			assert.equal(result.safetyBackup?.counts.libraryBytes, 13 * materialBytes);
+			assert.equal(result.safetyBackup?.includesLibrary, true);
+		}
+		const safety = listBackupSnapshots(dataDir).find((snapshot) => snapshot.reason === "pre-restore")!;
+		const preview = restoreBackupSnapshot({ id: safety.id, dataDir, dryRun: true });
+		assert.equal(preview.counts.libraryFiles, 13);
+		assert.equal(preview.counts.libraryBytes, 13 * materialBytes);
+	});
+
+	it("leaves the profile intact if the safety archive cannot be published", (context) => {
+		const dataDir = mkTemp("lh-failed-safety-backup-");
+		const baseline = createBackupSnapshot({ dataDir, reason: "manual", includeLibrary: false });
+		const settings = path.join(dataDir, "settings.json");
+		fs.writeFileSync(settings, "{}");
+		const rename = fs.renameSync;
+		context.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+			if (String(to).endsWith(".tar.gz")) throw new Error("Safety archive could not be published");
+			rename(from, to);
+		});
+		assert.throws(() => restoreBackupSnapshot({ id: baseline.id, dataDir }), /Safety archive could not be published/);
+		assert.equal(fs.readFileSync(settings, "utf8"), "{}");
+		assert.deepEqual(listBackupSnapshots(dataDir).map((backup) => backup.id), [baseline.id]);
+		assert.equal(fs.readdirSync(path.join(dataDir, ".backups")).some((name) => name.includes(".tmp-")), false);
 	});
 
 	it("creates verified backups excluding secrets, auto-saves pre-restore safety snapshot, and rolls back cleanly", () => {
