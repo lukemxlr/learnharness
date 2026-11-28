@@ -930,7 +930,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 										<strong className="font-medium text-foreground/85">Getting There</strong> (1 solo check) →{" "}
 										<strong className="font-medium text-foreground/85">Confident</strong> (2 spaced solo checks)
 									</p>
-									{groupedCompetencies.length === 0 ? (
+									{filteredCompetencies.length === 0 ? (
 										<p className="rounded-xl border border-border/60 bg-card/80 p-5 text-center text-sm text-muted-foreground">
 											No topics match this filter yet.
 										</p>

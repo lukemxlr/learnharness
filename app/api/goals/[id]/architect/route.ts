@@ -94,9 +94,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		if (err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) {
 			return Response.json(err.envelope, { status: 503 });
 		}
-		return Response.json(
-			{ error: err instanceof Error ? err.message : "Could not run Study Plan setup" },
-			{ status: 500 },
-		);
+		const message = err instanceof Error ? err.message : "Could not run Study Plan setup";
+		return Response.json({ error: message }, { status: message === "Goal not found." ? 404 : 500 });
 	}
 }

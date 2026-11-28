@@ -5,6 +5,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { after, describe, it } from "node:test";
 import { packTarGz, unpackTarGz } from "../src/server/backup-archive.ts";
+import { uploadToLibrary } from "../src/server/library.ts";
 import {
 	createBackupSnapshot,
 	deleteBackupSnapshot,
@@ -120,6 +121,32 @@ describe("backup-archive.ts pure-Node .tar.gz", () => {
 });
 
 describe("backups.ts snapshots, safety rollback, merge & replace restore", () => {
+	it("rejects an oversized snapshot before reading managed files", async (context) => {
+		const dataDir = mkTemp("lh-backup-limit-");
+		const settings = path.join(dataDir, "settings.json");
+		fs.writeFileSync(settings, "{}");
+		await uploadToLibrary({ dataDir, files: [{ relativePath: "notes.md", bytes: Buffer.from("Study notes") }] });
+		const notes = path.join(dataDir, "library", "files", "notes.md");
+		let settingsSize = 257 * 1024 * 1024;
+		const stat = fs.lstatSync;
+		context.mock.method(fs, "lstatSync", (...args: Parameters<typeof fs.lstatSync>) => {
+			const result = stat(...args);
+			return args[0] === settings && result ? Object.assign(result, { size: settingsSize }) : result;
+		});
+		const read = fs.readFileSync;
+		const readPayloads: string[] = [];
+		context.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+			if (args[0] === settings || args[0] === notes) readPayloads.push(args[0]);
+			return read(...args);
+		});
+		assert.throws(() => createBackupSnapshot({ dataDir, reason: "manual", includeLibrary: false }), /256 MiB/);
+		assert.deepEqual(readPayloads, []);
+		settingsSize = 256 * 1024 * 1024 - 1;
+		assert.throws(() => createBackupSnapshot({ dataDir, reason: "manual" }), /Include Study Library/);
+		assert.deepEqual(readPayloads, []);
+		assert.deepEqual(listBackupSnapshots(dataDir), []);
+	});
+
 	it("creates verified backups excluding secrets, auto-saves pre-restore safety snapshot, and rolls back cleanly", () => {
 		const dataDir = mkTemp("lh-backups-");
 		seedProfile(dataDir, { chatTitle: "Chemie V1", chatUpdatedAt: "2026-11-20T10:00:00.000Z", cardFront: "Card V1" });

@@ -440,8 +440,8 @@ export function ExamsOverview({
 				);
 				return;
 			}
-			const launched = (await res.json()) as { chatId: string; openingPrompt: string };
-			stashOpeningPrompt(launched.chatId, launched.openingPrompt);
+			const launched = (await res.json()) as { chatId: string; openingPrompt: string; resumed?: boolean };
+			if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt, launched.resumed);
 			router.push(`/chat/${launched.chatId}`);
 		} catch {
 			setFailedStudyItem(item);

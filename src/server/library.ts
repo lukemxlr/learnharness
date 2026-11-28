@@ -299,7 +299,11 @@ function newEntryId(kind: "file" | "folder"): string {
  * Self-healing disk reconciliation: keeps catalog.json consistent if files/folders were
  * added, moved, or removed directly on disk, preserving folder IDs via filesystem identity and file IDs via path or (sha256 + size).
  */
-export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = true): LibraryCatalog {
+export function reconcileLibraryCatalog(
+	dataDir: string = PATHS.data,
+	persist = true,
+	checkSize?: (bytes: number) => void,
+): LibraryCatalog {
 	const filesRoot = libraryFilesDir(dataDir);
 	if (persist) recoverLibraryRestore(dataDir);
 	assertWithinRootNoSymlinks(dataDir, filesRoot);
@@ -346,6 +350,11 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 		}
 	};
 	walk(filesRoot, "", 0);
+	if (checkSize) {
+		let bytes = 0;
+		for (const file of diskFiles.values()) bytes += file.sizeBytes;
+		checkSize(bytes);
+	}
 
 	const oldByPath = new Map<string, LibraryEntry>();
 	const oldFoldersByIdentity = new Map<string, LibraryEntry | null>();
@@ -1418,14 +1427,21 @@ function sha256Of(bytes: Uint8Array): string {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function collectLibraryArchive(dataDir: string, includeEmpty = false, persist = true): Map<string, Buffer> {
+export function collectLibraryArchive(
+	dataDir: string,
+	includeEmpty = false,
+	persist = true,
+	checkSize?: (bytes: number) => void,
+): Map<string, Buffer> {
 	if (!persist && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
 		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
 	}
-	const catalog = reconcileLibraryCatalog(dataDir, persist);
+	const catalog = reconcileLibraryCatalog(dataDir, persist, checkSize);
 	const archive = new Map<string, Buffer>();
 	if (!includeEmpty && !catalog.entries.length) return archive;
-	archive.set(LIBRARY_ARCHIVE_CATALOG, Buffer.from(JSON.stringify(catalog)));
+	const catalogBytes = Buffer.from(JSON.stringify(catalog));
+	checkSize?.(catalog.entries.reduce((sum, entry) => sum + (entry.sizeBytes ?? 0), catalogBytes.length));
+	archive.set(LIBRARY_ARCHIVE_CATALOG, catalogBytes);
 	for (const entry of catalog.entries) {
 		if (entry.kind !== "file") continue;
 		const target = assertWithinRootNoSymlinks(dataDir, path.join(libraryFilesDir(dataDir), entry.relPath));

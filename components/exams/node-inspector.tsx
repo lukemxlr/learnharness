@@ -47,6 +47,7 @@ export function NodeInspector({
 	modules,
 	meta,
 	isRecommended = false,
+	canResume,
 	competencies,
 	canonicalIdMap,
 	watchpoints,
@@ -64,6 +65,7 @@ export function NodeInspector({
 	modules: readonly RoadmapModule[];
 	meta: RoadmapNodeDisplayMeta | undefined;
 	isRecommended?: boolean;
+	canResume?: boolean;
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	canonicalIdMap?: ReadonlyMap<string, string>;
 	watchpoints: readonly Watchpoint[];
@@ -224,7 +226,7 @@ export function NodeInspector({
 	const visual = MASTERY_VISUALS[status];
 
 	// Status-matched primary & secondary CTA — consistent with RoadmapStructure!
-	const primary = recommendedActionForTopic(status, dueState);
+	const primary = recommendedActionForTopic(status, dueState, canResume);
 	const secondary: { mode: TopicLaunchMode; label: string } =
 		primary.mode === "teach"
 			? { mode: "practice", label: "Practice" }

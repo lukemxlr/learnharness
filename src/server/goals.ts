@@ -89,6 +89,7 @@ export function getGoalWithReadiness(id: string, now = new Date()): GoalWithRead
 	const examSims = stores.examSimStore.listFullSimulations();
 	return {
 		goal,
+		resumableTopicIds: [...topicTeachingChats(goal).keys()],
 		readiness: computeExamReadiness({
 			goal,
 			stateByCompetencyId: stateMap,
@@ -315,11 +316,13 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 		throw new Error(`Unsupported study material format: ${loaded.meta.mimeType}`);
 	}
 
+	const fresh = stores.goalsStore.getGoal(goalId);
+	if (!fresh) return null;
 	const materials = [
-		...goal.materials.filter((m) => m.attachmentId !== attachmentId),
+		...fresh.materials.filter((m) => m.attachmentId !== attachmentId),
 		coverage,
 	];
-	const updated: LearningGoal = { ...goal, materials, updatedAt: nowIso };
+	const updated: LearningGoal = { ...fresh, materials, updatedAt: new Date().toISOString() };
 	stores.goalsStore.saveGoal(updated);
 	emit("goals-changed", { goalId });
 	return { goal: updated, coverage };
@@ -490,7 +493,8 @@ export async function runGoalArchitect(
 				: {}),
 		};
 		return enqueueGoalWork(() => {
-			const fresh = stores.goalsStore.getGoal(goalId) ?? goal;
+			const fresh = stores.goalsStore.getGoal(goalId);
+			if (!fresh) throw new Error("Goal not found.");
 			const nextMessages = [...(fresh.coachMessages ?? []), userMsg, assistantMsg];
 			const updated: LearningGoal = {
 				...fresh,
@@ -523,7 +527,8 @@ export async function runGoalArchitect(
 		});
 		if (!res.readyToGenerate && res.questions.length > 0) {
 			return enqueueGoalWork(() => {
-				const fresh = stores.goalsStore.getGoal(goalId) ?? goal;
+				const fresh = stores.goalsStore.getGoal(goalId);
+				if (!fresh) throw new Error("Goal not found.");
 				const nextRound = fresh.architectRounds.length + 1;
 				const updated: LearningGoal = {
 					...fresh,
@@ -560,7 +565,8 @@ export async function runGoalArchitect(
 		existingCompetencies,
 	});
 	return enqueueGoalWork(() => {
-		const fresh = stores.goalsStore.getGoal(goalId) ?? goal;
+		const fresh = stores.goalsStore.getGoal(goalId);
+		if (!fresh) throw new Error("Goal not found.");
 		const linkedNodes = linkCompetenciesForNodes(fresh, plan.nodes);
 		const updated: LearningGoal = {
 			...fresh,
@@ -581,6 +587,21 @@ export async function runGoalArchitect(
 	});
 }
 
+function topicTeachingChats(goal: LearningGoal) {
+	const chats = new Map<string, { id: string; title: string; hasMessages: boolean }>();
+	const nodeIds = new Set(goal.nodes.map((node) => node.id));
+	for (const id of goal.linkedSessionIds) {
+		const chat = stores.chatStore.getChat(id);
+		const context = chat?.learningContext;
+		const nodeId = context?.roadmapNodeId;
+		if (chat && context?.goalId === goal.id && context.sessionIntent === "teach" &&
+			nodeId && nodeIds.has(nodeId) && !chats.has(nodeId)) {
+			chats.set(nodeId, { id: chat.id, title: chat.title, hasMessages: chat.messages.length > 0 });
+		}
+	}
+	return chats;
+}
+
 /** Direct core session launch for a goal / roadmap node (replaces private sessionStorage hacks). */
 export function launchGoalSession(
 	goalId: string,
@@ -588,7 +609,7 @@ export function launchGoalSession(
 		nodeId?: string;
 		mode: "teach" | "practice" | "blind_retest" | "contrast_drill";
 	},
-): { chatId: string; title: string; openingPrompt: string } {
+): { chatId: string; title: string; openingPrompt: string; resumed?: true } {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) throw new Error("Goal not found.");
 	const node = options.nodeId ? goal.nodes.find((n) => n.id === options.nodeId) : undefined;
@@ -630,6 +651,20 @@ export function launchGoalSession(
 		...(hiddenWatchpointIds?.length ? { hiddenWatchpointIds } : {}),
 	};
 
+	const openingPrompt =
+		options.mode === "blind_retest"
+			? `Let's check my knowledge on "${topicTitle}" (${goal.subject}). Give me a fresh problem to solve without hints first.`
+			: options.mode === "contrast_drill"
+				? `Let's practice weak spots around "${topicTitle}" (${goal.subject}) with mixed problems where I have to decide which method to use.`
+				: options.mode === "practice"
+					? `Let's practice "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.operators?.length ? ` Skills to test: ${node.operators.join(", ")}.` : ""}`
+					: `Teach me "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.description ? ` Focus: ${node.description}` : ""}${goal.scopeContract.excludedTopics.length ? ` Exclude: ${goal.scopeContract.excludedTopics.join(", ")}.` : ""}`;
+
+	const existing = node && options.mode === "teach" ? topicTeachingChats(goal).get(node.id) : undefined;
+	if (existing) {
+		return { chatId: existing.id, title: existing.title, openingPrompt: existing.hasMessages ? "" : openingPrompt, resumed: true };
+	}
+
 	const chat = stores.chatStore.createChat(title, kind, learningContext);
 	const strong = stores.settingsStore.readSettings()?.models?.strong;
 	const allowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
@@ -647,15 +682,6 @@ export function launchGoalSession(
 	};
 	stores.goalsStore.saveGoal(updatedGoal);
 	emit("goals-changed", { goalId: goal.id });
-
-	const openingPrompt =
-		options.mode === "blind_retest"
-			? `Let's check my knowledge on "${topicTitle}" (${goal.subject}). Give me a fresh problem to solve without hints first.`
-			: options.mode === "contrast_drill"
-				? `Let's practice weak spots around "${topicTitle}" (${goal.subject}) with mixed problems where I have to decide which method to use.`
-				: options.mode === "practice"
-					? `Let's practice "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.operators?.length ? ` Skills to test: ${node.operators.join(", ")}.` : ""}`
-					: `Teach me "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.description ? ` Focus: ${node.description}` : ""}${goal.scopeContract.excludedTopics.length ? ` Exclude: ${goal.scopeContract.excludedTopics.join(", ")}.` : ""}`;
 
 	return { chatId: chat.id, title: chat.title, openingPrompt };
 }

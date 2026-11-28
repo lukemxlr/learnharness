@@ -256,4 +256,5 @@ export interface ExamReadinessBreakdown {
 export interface GoalWithReadiness {
 	goal: LearningGoal;
 	readiness: ExamReadinessBreakdown;
+	resumableTopicIds?: string[];
 }

@@ -27,7 +27,9 @@ export type TopicLaunchMode = "teach" | "practice" | "blind_retest" | "contrast_
 export function recommendedActionForTopic(
 	status: MasteryStatus,
 	dueState: DueState,
+	canResume = false,
 ): { mode: TopicLaunchMode; label: string } {
+	if (canResume) return { mode: "teach", label: "Continue Learning" };
 	if (dueState === "blind_retest_due") return { mode: "blind_retest", label: "Check Without Hints" };
 	if (status === "watchpoint") return { mode: "contrast_drill", label: "Practice Weak Spots" };
 	if (status === "untested") return { mode: "teach", label: "Learn Topic" };
@@ -44,6 +46,7 @@ export function RoadmapStructure({
 	selectedNodeId,
 	recommendedNodeId,
 	launchingNodeId,
+	resumableTopicIds,
 	onSelectNode,
 	onLaunchNode,
 }: {
@@ -53,6 +56,7 @@ export function RoadmapStructure({
 	selectedNodeId: string | null;
 	recommendedNodeId?: string | null;
 	launchingNodeId: string | null;
+	resumableTopicIds?: readonly string[];
 	onSelectNode: (nodeId: string) => void;
 	onLaunchNode: (nodeId: string, mode: TopicLaunchMode) => void;
 }) {
@@ -154,7 +158,7 @@ export function RoadmapStructure({
 									const visual = MASTERY_VISUALS[status];
 									const selected = selectedNodeId === node.id;
 									const isRecommended = recommendedNodeId === node.id;
-									const primaryAction = recommendedActionForTopic(status, dueState);
+									const primaryAction = recommendedActionForTopic(status, dueState, resumableTopicIds?.includes(node.id));
 									const prereqs = node.prerequisites
 										.map((pid) => titleById.get(pid))
 										.filter((t): t is string => Boolean(t));

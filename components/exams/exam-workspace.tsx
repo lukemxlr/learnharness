@@ -272,13 +272,13 @@ export function ExamWorkspace({
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode }),
 			});
-			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; error?: string };
+			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
 			if (!res.ok || !payload.chatId) {
 				setBanner(payload.error ?? "Could not start study session. Check your AI provider in Settings or retry.");
 				setBannerRetry(() => () => void launchSession(nodeId, mode));
 				return;
 			}
-			stashOpeningPrompt(payload.chatId, payload.openingPrompt ?? "");
+			if (payload.openingPrompt) stashOpeningPrompt(payload.chatId, payload.openingPrompt, payload.resumed);
 			router.push(`/chat/${payload.chatId}`);
 		} catch {
 			setBanner("Network error while starting study session. Please try again.");
@@ -477,11 +477,14 @@ export function ExamWorkspace({
 		}
 	}
 
-	const nextRecommendedMeta = data.readiness.nextRecommendedNodeId
-		? metaByNodeId.get(data.readiness.nextRecommendedNodeId)
-		: undefined;
-	const nextRecommendedAction = nextRecommendedMeta
-		? recommendedActionForTopic(nextRecommendedMeta.status, nextRecommendedMeta.dueState)
+	const recommendedNodeId = data.readiness.nextRecommendedNodeId;
+	const nextRecommendedMeta = recommendedNodeId ? metaByNodeId.get(recommendedNodeId) : undefined;
+	const nextRecommendedAction = recommendedNodeId && nextRecommendedMeta
+		? recommendedActionForTopic(
+			nextRecommendedMeta.status,
+			nextRecommendedMeta.dueState,
+			data.resumableTopicIds?.includes(recommendedNodeId),
+		)
 		: { mode: "teach" as TopicLaunchMode, label: "Learn Topic" };
 	const nextRecommendedMode: TopicLaunchMode = nextRecommendedAction.mode;
 	const nextRecommendedNode = data.readiness.nextRecommendedNodeId
@@ -847,6 +850,7 @@ export function ExamWorkspace({
 												selectedNodeId={selectedNodeId}
 												recommendedNodeId={data.readiness.nextRecommendedNodeId}
 												launchingNodeId={launchingNodeId}
+												resumableTopicIds={data.resumableTopicIds}
 												onSelectNode={(id) => setSelectedNodeId(id)}
 												onLaunchNode={(id, mode) => void launchSession(id, mode)}
 											/>
@@ -1066,6 +1070,7 @@ export function ExamWorkspace({
 						modules={data.goal.modules}
 						meta={metaByNodeId.get(selectedNode.id)}
 						isRecommended={data.readiness.nextRecommendedNodeId === selectedNode.id}
+						canResume={data.resumableTopicIds?.includes(selectedNode.id)}
 						competencies={competencies}
 						canonicalIdMap={canonicalIdMap}
 						watchpoints={watchpoints}

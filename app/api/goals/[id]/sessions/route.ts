@@ -14,7 +14,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			...(typeof body.nodeId === "string" && body.nodeId.trim() ? { nodeId: body.nodeId.trim() } : {}),
 			mode,
 		});
-		return Response.json(launched, { status: 201 });
+		return Response.json(launched, { status: launched.resumed ? 200 : 201 });
 	} catch (err) {
 		const message = err instanceof Error ? err.message : "Could not start session";
 		return Response.json({ error: message }, { status: message.includes("not found") ? 404 : 400 });

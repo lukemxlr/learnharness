@@ -3,7 +3,33 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseHTML } from "linkedom";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import { computeUserAdjustmentStats } from "../src/core/index.ts";
 import type { LearningGoal, SessionMemoryPanelView } from "../src/core/index.ts";
+
+it("does not show an empty Topics list when its only topic is in the due banner", async () => {
+	const { MemoryPage } = await import("../components/memory/memory-page.tsx");
+	const { ServerEventsProvider } = await import("../components/server-events.tsx");
+	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
+	const at = "2026-11-28T00:00:00Z";
+	const html = renderToStaticMarkup(
+		<AppRouterContext.Provider value={router}>
+			<ServerEventsProvider><MemoryPage initialSnapshot={{
+				competencies: [{
+					id: "networks", subject: "Informatik", topic: "TCP/UDP", title: "TCP/UDP",
+					aliases: [], goalIds: [], roadmapNodeIds: [], createdAt: at, updatedAt: at,
+					state: { competencyId: "networks", masteryStatus: "with_hints", dueState: "blind_retest_due",
+						independentProofCount: 0, totalEvidenceCount: 1, excludedEvidenceCount: 0, activeWatchpointCount: 0, explanation: "" },
+				}],
+				evidence: [], watchpoints: [], observations: [], curatorState: {},
+				adjustmentStats: computeUserAdjustmentStats([]), subjects: ["Informatik"], topicsBySubject: { Informatik: ["TCP/UDP"] },
+			}} /></ServerEventsProvider>
+		</AppRouterContext.Provider>,
+	);
+	assert.match(html, /Up next: TCP\/UDP/);
+	assert.doesNotMatch(html, /No topics match this filter yet/);
+});
 
 function createMemoryStorage(): Storage {
 	const map = new Map<string, string>();

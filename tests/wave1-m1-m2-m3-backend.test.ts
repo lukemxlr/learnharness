@@ -10,6 +10,7 @@ import {
 	buildRecommendationsByBudget,
 	buildSessionPanelView,
 	buildTutorMemoryBrief,
+	newUserMessage,
 	computeExamReadiness,
 	computeUserAdjustmentStats,
 	deriveCompetencyState,
@@ -50,7 +51,7 @@ function fakeModel(id = "mock-strong"): Model<any> {
 	};
 }
 
-function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<string, unknown> }>): PiEngine {
+function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<string, unknown> }>, beforeReply?: () => Promise<void>): PiEngine {
 	let idx = 0;
 	const model = fakeModel();
 	return {
@@ -69,7 +70,8 @@ function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<strin
 				stopReason: "toolUse",
 				timestamp: Date.now(),
 			};
-			queueMicrotask(() => {
+			queueMicrotask(async () => {
+				await beforeReply?.();
 				stream.push({ type: "done", reason: "toolUse", message });
 				stream.end(message);
 			});
@@ -77,6 +79,49 @@ function scriptedToolEngine(calls: Array<{ name: string; arguments: Record<strin
 		},
 	};
 }
+
+
+it("resumes the same topic lesson without replaying its opening prompt", async () => {
+	const { createGoal, getGoalWithReadiness, launchGoalSession, runGoalArchitect } = await import("../src/server/goals.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const goal = createGoal({ kind: "learning_goal", title: "Audit lesson", subject: "Physics" });
+	const plan = await runGoalArchitect(goal.id, { type: "generate_manual", topics: ["Velocity"] });
+	const nodeId = plan.goal.nodes[0]!.id;
+	const first = launchGoalSession(goal.id, { nodeId, mode: "teach" });
+	assert.ok(first.openingPrompt);
+	const interrupted = launchGoalSession(goal.id, { nodeId, mode: "teach" });
+	assert.equal(interrupted.chatId, first.chatId);
+	assert.equal(interrupted.resumed, true);
+	assert.equal(interrupted.openingPrompt, first.openingPrompt);
+	const messages = [newUserMessage("Let's start with average velocity.")];
+	stores.chatStore.saveMessages(first.chatId, messages);
+	const resumed = launchGoalSession(goal.id, { nodeId, mode: "teach" });
+	assert.equal(resumed.chatId, first.chatId);
+	assert.equal(resumed.openingPrompt, "");
+	assert.deepEqual(stores.chatStore.getChat(first.chatId)?.messages, messages);
+	assert.deepEqual(getGoalWithReadiness(goal.id)?.resumableTopicIds, [nodeId]);
+	assert.notEqual(launchGoalSession(goal.id, { nodeId, mode: "practice" }).chatId, first.chatId);
+	assert.ok(stores.chatStore.deleteChat(first.chatId));
+	assert.deepEqual(getGoalWithReadiness(goal.id)?.resumableTopicIds, []);
+	assert.notEqual(launchGoalSession(goal.id, { nodeId, mode: "teach" }).chatId, first.chatId);
+});
+
+it("does not recreate a plan deleted during a coach reply", async () => {
+	const { createGoal, deleteGoal, getGoalWithReadiness, runGoalArchitect } = await import("../src/server/goals.ts");
+	const goal = createGoal({ kind: "learning_goal", title: "Coach race", subject: "Physics" });
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const engine = scriptedToolEngine(
+		[{ name: "submit_coach_reply", arguments: { reply: "What should we cover first?" } }],
+		() => { started.resolve(); return release.promise; },
+	);
+	const turn = runGoalArchitect(goal.id, { type: "coach_chat", message: "Plan my review", engine });
+	await Promise.race([started.promise, turn]);
+	assert.ok(deleteGoal(goal.id));
+	release.resolve();
+	await assert.rejects(turn, /Goal not found/);
+	assert.equal(getGoalWithReadiness(goal.id), null);
+});
 
 function makeComp(id: string, title = "Integration by Parts", subject = "Calculus"): CompetencyRecord {
 	return {
