@@ -580,16 +580,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						)}
 					</div>
 
-					{/* Study Calendar + Side-by-Side Selected Day Detail on Desktop (zero dead black space!) */}
 					<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
-						<div>
-							<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
-							<p className="text-xs text-muted-foreground">
-								Active minutes spent in lessons, practice, and practice exams.
-							</p>
-						</div>
+						<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
 
-						<div className="grid grid-cols-1 gap-4 lg:grid-cols-[auto_1fr] lg:items-start">
+						<div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
 							<ActivityHeatmapGrid
 								days={insights.heatmapDays}
 								rangeLabel={activeRangeCaption}
@@ -600,7 +594,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							{selectedDay && (
 								<div
 									data-testid="activity-day-detail"
-									className="rounded-xl border border-border/60 bg-background/70 p-4 text-xs space-y-3"
+									className="min-w-0 rounded-xl border border-border/60 bg-background/70 p-4 text-xs space-y-3"
 								>
 									<div className="flex flex-wrap items-start justify-between gap-2">
 										<div className="space-y-0.5 min-w-0">
@@ -641,7 +635,6 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										)}
 									</div>
 
-									{/* Quick active-day jump dropdown on Desktop (hidden on coarse touch screens where Weekly Summary + Day Picker + Prev/Next sit right above!) */}
 									{activeDays.length > 1 && (
 										<div className="flex [@media(pointer:coarse)]:hidden flex-wrap items-center justify-between gap-2.5 border-t border-border/50 pt-2.5">
 											<label
@@ -658,7 +651,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													const match = activeDays.find((d) => d.date === e.target.value);
 													if (match) setSelectedDay(match);
 												}}
-												className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full sm:w-auto sm:min-w-52 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
+												className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full max-w-full sm:w-auto rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
 											>
 												<option value="" disabled>
 													Choose a study day…
@@ -773,12 +766,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
 							<div className="space-y-2">
 								<div className="flex flex-wrap items-start justify-between gap-2">
-									<div>
-										<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
-										<p className="text-xs text-muted-foreground">
-											Weekly study minutes by subject (last 12 weeks) and when you usually study.
-										</p>
-									</div>
+									<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
 									{visibleWeeks.some((w) => w.totalMinutes > 0) && (
 										<div
 											role="group"

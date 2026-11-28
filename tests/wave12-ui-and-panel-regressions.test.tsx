@@ -180,6 +180,56 @@ async function withDom(
 }
 
 describe("Wave 12 UI & workflow regressions", () => {
+	it("puts weak spots above a collapsed log with every recorded answer", async () => {
+		const recentSessionEvidence = Array.from({ length: 51 }, (_, i) => ({
+			id: `answer-${i + 1}`, at: "2026-11-28T00:00:00Z", topic: `Answer ${i + 1}`,
+			outcome: "solved", helpLabel: "", summaryLabel: "Solved", verdict: "", excluded: false,
+		}));
+		const panelPayload: SessionMemoryPanelView = {
+			spoilerProtected: false, memoryDisabled: false, subject: "Mathematics", topic: "Series",
+			competencies: [], hiddenImproveCount: 0, activeTutorContextSummary: [], recentSessionEvidence,
+			topicsToImprove: [{ id: "spot", title: "Check endpoints", pattern: "Convergence can differ at the boundary." }],
+		};
+		const actions: string[] = [];
+		const fetcher: typeof fetch = async (url, init) => {
+			if (String(url) === "/api/learner/evidence/answer-51/adjust") {
+				const { action } = JSON.parse(String(init?.body));
+				actions.push(action);
+				recentSessionEvidence[50]!.excluded = action === "exclude";
+				return Response.json({});
+			}
+			return Response.json(panelPayload);
+		};
+
+		await withDom(fetcher, async (env) => {
+			const { ServerEventsProvider } = await import("../components/server-events.tsx");
+			const { SessionMemoryPanel } = await import("../components/memory/session-memory-panel.tsx");
+			await env.render(<ServerEventsProvider>
+				<SessionMemoryPanel chatId="chat-log" open onClose={() => {}} activeProblem={false} />
+			</ServerEventsProvider>);
+			const panel = env.document.querySelector('[data-testid="session-memory-panel"]')!;
+			const summary = Array.from(panel.querySelectorAll("summary")).find((node) => node.textContent?.includes("Recorded answers (51)"));
+			assert.ok(summary);
+			const log = summary.parentElement!;
+			assert.equal(log.tagName, "DETAILS");
+			assert.equal(log.hasAttribute("open"), false);
+			assert.ok(panel.textContent!.indexOf("Check endpoints") < panel.textContent!.indexOf("Recorded answers (51)"));
+			log.setAttribute("open", "");
+			assert.equal(log.querySelectorAll("li").length, 51);
+			const lastEntry = log.querySelectorAll("li")[50]!;
+			assert.match(lastEntry.textContent ?? "", /Answer 51/);
+			await act(async () => lastEntry.querySelector("button")!.dispatchEvent(new env.domWindow.Event("click", { bubbles: true })));
+			const showExcluded = Array.from(log.querySelectorAll("button")).find((button) => button.textContent?.includes("Show excluded (1)"));
+			assert.ok(showExcluded);
+			await act(async () => showExcluded.dispatchEvent(new env.domWindow.Event("click", { bubbles: true })));
+			const restore = Array.from(log.querySelectorAll("button")).find((button) => button.textContent?.includes("Include in progress again"));
+			assert.ok(restore);
+			await act(async () => restore.dispatchEvent(new env.domWindow.Event("click", { bubbles: true })));
+			assert.deepEqual(actions, ["exclude", "restore"]);
+			assert.equal(log.querySelectorAll("li").length, 51);
+		});
+	});
+
 	it("SessionMemoryPanel toggles open false->true->false cleanly without React hook order errors and keeps Cancel clickable to abort in-flight save", async () => {
 		const patchDeferred = deferred<Response>();
 		let abortSignal: AbortSignal | null | undefined = null;

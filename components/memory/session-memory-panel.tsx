@@ -8,7 +8,7 @@
  * Focuses strictly on THIS session first:
  * 1. Current Topic Focus (clean chip with inline Change editor & topic picker)
  * 2. Active Topic Status + Spoiler-Protected Weak Spots
- * 3. Recorded in This Session
+ * 3. Collapsible recorded answers
  * 4. Collapsible "All topics in this subject" & "What your tutor sees"
  */
 
@@ -410,9 +410,7 @@ export function SessionMemoryPanel({
 	const extraCurrentTopics = currentTopics.slice(1);
 	const allSessionEvidence = panel?.recentSessionEvidence ?? [];
 	const excludedSessionCount = allSessionEvidence.filter((e) => e.excluded).length;
-	const visibleSessionEvidence = (
-		showExcluded ? allSessionEvidence : allSessionEvidence.filter((e) => !e.excluded)
-	).slice(0, 5);
+	const visibleSessionEvidence = showExcluded ? allSessionEvidence : allSessionEvidence.filter((e) => !e.excluded);
 
 	return (
 		<>
@@ -700,12 +698,33 @@ export function SessionMemoryPanel({
 						</div>
 					</section>
 
-					{/* 2. Recorded in This Session (flat single-card divider list, single subtitle explaining exclude!) */}
-					{allSessionEvidence.length > 0 && (
+					{/* Weak spots stay hidden while solving a spoiler-protected task. */}
+					{!spoilerProtected && (
 						<section className="space-y-2">
+							<h3 className="text-xs font-semibold text-foreground/90">Weak spots to watch</h3>
+							{panel && panel.topicsToImprove.length > 0 ? (
+								<ul className="space-y-2">
+									{panel.topicsToImprove.map((wp) => (
+										<li key={wp.id} className="rounded-xl border border-border/50 bg-card/70 px-3 py-2.5 space-y-0.5">
+											<p className="text-xs font-semibold text-foreground">{wp.title}</p>
+											<p className="text-xs text-muted-foreground leading-relaxed">{wp.pattern}</p>
+										</li>
+									))}
+								</ul>
+							) : (
+								<p className="text-xs text-muted-foreground">No open weak spots for this topic.</p>
+							)}
+						</section>
+					)}
+
+					{allSessionEvidence.length > 0 && (
+						<details className="group space-y-2 rounded-xl border border-border/50 bg-card/45 px-3 py-1.5">
+							<summary className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-foreground [&::-webkit-details-marker]:hidden">
+								<span>Recorded answers ({allSessionEvidence.length})</span>
+								<ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open:rotate-180" />
+							</summary>
 							<div className="flex items-start justify-between gap-2">
 								<div className="space-y-0.5">
-									<h3 className="text-xs font-semibold text-foreground/90">Recorded in this session</h3>
 									<p className="text-xs text-muted-foreground">
 										Excluding an item keeps the chat but ignores it in mastery.
 									</p>
@@ -788,26 +807,7 @@ export function SessionMemoryPanel({
 									All recorded items in this session are currently excluded.
 								</p>
 							)}
-						</section>
-					)}
-
-					{/* 3. Weak Spots — Concise when spoiler-protected (full explanation shown once in banner above!) */}
-					{!spoilerProtected && (
-						<section className="space-y-2">
-							<h3 className="text-xs font-semibold text-foreground/90">Weak spots to watch</h3>
-							{panel && panel.topicsToImprove.length > 0 ? (
-								<ul className="space-y-2">
-									{panel.topicsToImprove.map((wp) => (
-										<li key={wp.id} className="rounded-xl border border-border/50 bg-card/70 px-3 py-2.5 space-y-0.5">
-											<p className="text-xs font-semibold text-foreground">{wp.title}</p>
-											<p className="text-xs text-muted-foreground leading-relaxed">{wp.pattern}</p>
-										</li>
-									))}
-								</ul>
-							) : (
-								<p className="text-xs text-muted-foreground">No open weak spots for this topic.</p>
-							)}
-						</section>
+						</details>
 					)}
 
 					{/* 4. Collapsible Other Subject Topics (keeps panel lean!) */}
