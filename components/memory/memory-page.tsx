@@ -24,7 +24,6 @@ import {
 	DumbbellIcon,
 	MergeIcon,
 	MoreHorizontalIcon,
-	PlayIcon,
 	RefreshCwIcon,
 	SlidersHorizontalIcon,
 	SparklesIcon,
@@ -236,28 +235,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		[subjectCompetencies],
 	);
 
-	const firstDue = dueCompetencies[0] ?? null;
-	const showTopDueHero = Boolean(firstDue && tab === "topics" && statusFilter === "all");
-
 	const groupedCompetencies = useMemo(() => {
 		const groups: Array<{ key: string; title: string; items: typeof filteredCompetencies }> = [];
-		const dueItems =
-			statusFilter === "all"
-				? filteredCompetencies.filter(
-						(c) => c.state.dueState !== "none" && (!showTopDueHero || c.id !== firstDue?.id),
-					)
-				: [];
-		const dueIds = new Set(
-			statusFilter === "all"
-				? filteredCompetencies.filter((c) => c.state.dueState !== "none").map((c) => c.id)
-				: [],
-		);
+		const dueItems = statusFilter === "all" ? dueCompetencies : [];
+		const dueIds = new Set(dueItems.map((c) => c.id));
 		if (dueItems.length > 0) {
 			groups.push({
 				key: "__due__",
-				title: showTopDueHero
-					? `More Due for Review (${dueItems.length})`
-					: `Due for Review (${dueItems.length})`,
+				title: `Due for Review (${dueItems.length})`,
 				items: dueItems,
 			});
 		}
@@ -272,7 +257,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			groups.push({ key: subject, title: subject, items });
 		}
 		return groups;
-	}, [filteredCompetencies, statusFilter, showTopDueHero, firstDue?.id]);
+	}, [filteredCompetencies, statusFilter, dueCompetencies]);
 
 	const filteredWatchpoints = useMemo(
 		() =>
@@ -594,6 +579,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
+					{curatorBusy && !banner && (
+						<p role="status" className="rounded-xl border border-border bg-card px-4 py-2.5 text-sm">
+							Updating study notes…
+						</p>
+					)}
 					{banner && (
 						<div
 							role={bannerRetry ? "alert" : "status"}
@@ -663,51 +653,6 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								</div>
 							)}
 
-							{/* Action-First Review Banner — action verb and launch mode match the top due topic 1:1 */}
-							{firstDue && tab === "topics" && statusFilter === "all" && (() => {
-								const isQuickRefresher = firstDue.state.dueState === "refresh_due";
-								const ctaLabel = isQuickRefresher ? "Start Quick Review" : "Check Without Hints";
-								const actionHint = isQuickRefresher
-									? "1 short refresher problem to keep this topic fresh"
-									: "1 fresh problem without help to confirm mastery";
-								return (
-									<section className="rounded-2xl border border-foreground/20 bg-card/90 p-4 flex flex-wrap items-center justify-between gap-3">
-										<div className="min-w-0 flex-1 space-y-0.5">
-											<p className="text-xs font-semibold text-muted-foreground">
-												Ready for review today ({dueCompetencies.length} topic{dueCompetencies.length === 1 ? "" : "s"})
-											</p>
-											<p className="text-sm font-semibold text-foreground truncate">
-												Up next: {firstDue.title}
-												<span className="ml-1.5 font-normal text-muted-foreground">· {firstDue.subject}</span>
-											</p>
-											<p className="text-xs text-muted-foreground">{actionHint}</p>
-										</div>
-										<Button
-											type="button"
-											size="sm"
-											disabled={launchingId === firstDue.id}
-											onClick={() =>
-												void launchTargetedPractice({
-													key: firstDue.id,
-													title: `${isQuickRefresher ? "Review" : "Check"}: ${firstDue.title}`,
-													subject: firstDue.subject,
-													topic: firstDue.topic,
-													competencyIds: [firstDue.id],
-													intent: isQuickRefresher ? "refresh_check" : "blind_retest",
-													openingPrompt: isQuickRefresher
-														? `Give me a quick refresher problem on "${firstDue.title}" in ${firstDue.subject} to keep it fresh.`
-														: `Please test my independent understanding of "${firstDue.title}" in ${firstDue.subject} with a fresh problem without hints.`,
-												})
-											}
-											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 gap-1.5"
-										>
-											<PlayIcon className="size-3.5" />
-											<span>{launchingId === firstDue.id ? "Starting…" : ctaLabel}</span>
-										</Button>
-									</section>
-								);
-							})()}
-
 							{/* Clean Two-Level Navigation: Row 1 = Single-Row Underlined Tabs, Row 2 = Compact Status Filters + Subject Filter */}
 							<div className="space-y-2.5">
 								<div
@@ -719,7 +664,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 										[
 											{
 												id: "topics",
-												label: `Topics (${subjectCompetencies.length})`,
+												label: `Topics (${filteredCompetencies.length})`,
 												title: "All tracked topics and their mastery stage",
 											},
 											{
@@ -779,7 +724,6 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 									{tab === "topics" ? (
 										<div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter topics by mastery stage">
 											<span className="text-xs font-medium text-muted-foreground pr-0.5">Topic stage:</span>
-											{(!firstDue || statusFilter !== "all") && (
 												<button
 													type="button"
 													aria-pressed={statusFilter === "due"}
@@ -795,7 +739,6 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													<span>Due</span>
 													<span className="font-mono font-semibold text-foreground tabular-nums">{counts.dueForReview}</span>
 												</button>
-											)}
 											{(
 												[
 													{
@@ -947,23 +890,22 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														const actionLabel =
 															comp.state.dueState === "blind_retest_due"
 																? "Check Without Hints"
-																: comp.state.masteryStatus === "watchpoint"
-																	? "Practice Weak Spots"
-																	: comp.state.dueState === "refresh_due"
-																		? "Quick Review"
+																: comp.state.dueState === "refresh_due"
+																	? "Quick Review"
+																	: comp.state.masteryStatus === "watchpoint"
+																		? "Practice Weak Spots"
 																		: comp.state.masteryStatus === "provisional_independent"
 																			? "Check Without Hints"
 																			: comp.state.masteryStatus === "consolidated"
 																				? "Refresh Topic"
 																				: "Practice";
 														const intent: SessionIntent =
-															comp.state.dueState === "blind_retest_due" ||
-															comp.state.masteryStatus === "provisional_independent"
-																? "blind_retest"
-																: comp.state.masteryStatus === "watchpoint"
-																	? "contrast_drill"
-																	: comp.state.dueState === "refresh_due"
-																		? "refresh_check"
+															comp.state.dueState === "refresh_due"
+																? "refresh_check"
+																: comp.state.dueState === "blind_retest_due" || comp.state.masteryStatus === "provisional_independent"
+																	? "blind_retest"
+																	: comp.state.masteryStatus === "watchpoint"
+																		? "contrast_drill"
 																		: "practice";
 														return (
 															<div
@@ -1031,7 +973,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				openingPrompt:
 																					intent === "blind_retest"
 																						? `Please test my independent understanding of "${comp.title}" in ${comp.subject} with a fresh problem without hints.`
-																						: `Let's practice "${comp.title}" in ${comp.subject}.`,
+																						: intent === "refresh_check"
+																							? `Give me a quick refresher problem on "${comp.title}" in ${comp.subject} to keep it fresh.`
+																							: `Let's practice "${comp.title}" in ${comp.subject}.`,
 																			})
 																		}
 																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 max-sm:self-start shrink-0 gap-1.5"
@@ -1520,6 +1464,8 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														<p className="text-xs font-medium text-muted-foreground">
 															{obs.subject ?? "General"}
 															{obs.status === "confirmed" ? " · Confirmed" : " · Suggested"}
+															{" · Updated "}
+															<time dateTime={obs.updatedAt}>{formatShortDate(obs.updatedAt)}</time>
 														</p>
 														<p className="text-sm text-foreground leading-relaxed">{obs.statement}</p>
 													</div>

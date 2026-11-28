@@ -123,6 +123,27 @@ it("does not recreate a plan deleted during a coach reply", async () => {
 	assert.equal(getGoalWithReadiness(goal.id), null);
 });
 
+it("asks the coach to use the student's language for replies and plan contents", async () => {
+	const { createGoal, runGoalArchitect } = await import("../src/server/goals.ts");
+	const goal = createGoal({ kind: "learning_goal", title: "Netzwerke", subject: "Informatik" });
+	const fixture = scriptedToolEngine([{ name: "submit_coach_reply", arguments: { reply: "Gern!" } }]);
+	const result = await runGoalArchitect(goal.id, {
+		type: "coach_chat",
+		message: "Ich möchte TCP und UDP wiederholen.",
+		engine: {
+			...fixture,
+			streamFn: (model, context, options) => {
+				const instructions = context.messages.find((message) => message.role === "system")?.content;
+				assert.equal(typeof instructions, "string");
+				assert.match(instructions as string, /Use the language of the student's latest message .*suggested replies and all learner-facing draft plan text/);
+				assert.doesNotMatch(instructions as string, /encouraging English/);
+				return fixture.streamFn(model, context, options);
+			},
+		},
+	});
+	assert.equal(result.goal.coachMessages?.at(-1)?.content, "Gern!");
+});
+
 function makeComp(id: string, title = "Integration by Parts", subject = "Calculus"): CompetencyRecord {
 	return {
 		id,

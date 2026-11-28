@@ -84,6 +84,19 @@ export async function exerciseStudyLibrary(page, origin) {
 	await page.getByRole("button", { name: zipName, exact: true }).waitFor();
 	await page.getByRole("button", { name: zipName, exact: true }).click();
 	await page.getByRole("link", { name: "lesson.md" }).waitFor();
+	const zipFolder = (await readLibrary()).find((entry) => entry.name === zipName);
+	assert.ok(zipFolder);
+	const nested = await page.request.post(`${origin}/api/library`, {
+		headers: headed, data: { name: "Nested", parentId: zipFolder.id },
+	});
+	assert.equal(nested.status(), 201);
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await page.getByRole("button", { name: zipName, exact: true }).click();
+	await page.getByRole("button", { name: "Nested", exact: true }).click();
+	await page.getByRole("button", { name: "Back to parent folder" }).click();
+	await page.getByRole("link", { name: "lesson.md" }).waitFor();
+	await page.getByRole("button", { name: "Back to parent folder" }).click();
+	await page.getByRole("link", { name: filename, exact: true }).waitFor();
 
 	const chat = await page.request.post(`${origin}/api/chats`, { headers: headed, data: { title: `Review ${suffix}` } });
 	assert.equal(chat.status(), 200);
@@ -116,11 +129,22 @@ export async function exerciseStudyLibrary(page, origin) {
 	const { goal } = await goalResponse.json();
 	await page.goto(`${origin}/exams/${goal.id}`, { waitUntil: "domcontentloaded" });
 	await page.getByRole("button", { name: "From Library", exact: true }).click();
+	const picker = page.getByRole("dialog", { name: "Choose study materials" });
 	await page.getByRole("checkbox", { name: filename, exact: true }).check();
-	await page.getByRole("button", { name: "Use selection (1)" }).click();
-	await page.getByRole("button", { name: "From Library (1)" }).waitFor();
+	assert.equal(await picker.getByRole("checkbox", { name: /lesson\.md/ }).count(), 0);
+	await picker.getByRole("button", { name: zipName, exact: true }).click();
+	await picker.getByRole("checkbox", { name: "lesson.md", exact: true }).check();
+	assert.equal(await picker.getByRole("checkbox", { name: filename, exact: true }).count(), 0);
+	await picker.getByRole("button", { name: "Nested", exact: true }).click();
+	assert.equal(await picker.getByRole("checkbox", { name: "lesson.md", exact: true }).count(), 0);
+	await picker.getByRole("button", { name: "Back to parent folder" }).click();
+	assert.equal(await picker.getByRole("checkbox", { name: "lesson.md", exact: true }).isChecked(), true);
+	await picker.getByRole("button", { name: "Back to parent folder" }).click();
+	assert.equal(await picker.getByRole("checkbox", { name: filename, exact: true }).isChecked(), true);
+	await page.getByRole("button", { name: "Use selection (2)" }).click();
+	await page.getByRole("button", { name: "From Library (2)" }).waitFor();
 	const savedGoal = await (await page.request.get(`${origin}/api/goals/${goal.id}`)).json();
-	assert.equal(savedGoal.goal.libraryRefs[0].id, fileId);
+	assert.deepEqual(savedGoal.goal.libraryRefs.map((ref) => ref.labelSnapshot), [filename, `${zipName}/lesson.md`]);
 
 	await page.goto(`${origin}/library`, { waitUntil: "domcontentloaded" });
 	await page.getByRole("button", { name: `Actions for ${filename}` }).click();

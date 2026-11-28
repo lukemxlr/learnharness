@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FolderOpenIcon } from "lucide-react";
+import { ArrowLeftIcon, FolderOpenIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -54,6 +54,7 @@ function Selection({ value, onChange, onClose }: {
 	onClose: () => void;
 }) {
 	const [items, setItems] = useState<LibraryEntry[] | null>(null);
+	const [folderId, setFolderId] = useState<string | null>(null);
 	const [selected, setSelected] = useState(() => new Map(value.map((ref) => [ref.id, ref])));
 	const [search, setSearch] = useState("");
 	const [saving, setSaving] = useState(false);
@@ -66,8 +67,14 @@ function Selection({ value, onChange, onClose }: {
 		return () => controller.abort();
 	}, []);
 	const byId = new Map(items?.map((item) => [item.id, item]));
+	const folder = folderId ? byId.get(folderId) : undefined;
 	const missing = items ? [...selected.values()].filter((ref) => !byId.has(ref.id)) : [];
-	const filtered = items?.filter((item) => item.relPath.toLowerCase().includes(search.trim().toLowerCase()));
+	const query = search.trim().toLowerCase();
+	const filtered = items?.filter((item) => item.parentId === folderId && item.name.toLowerCase().includes(query));
+	function openFolder(id: string | null) {
+		setFolderId(id);
+		setSearch("");
+	}
 	function toggle(ref: LibraryRef) {
 		setSelected((previous) => {
 			const next = new Map(previous);
@@ -78,14 +85,35 @@ function Selection({ value, onChange, onClose }: {
 	}
 	return (
 		<LibraryDialog title="Choose study materials" onClose={() => { if (!saving) onClose(); }}>
+			{folder && (
+				<div className="mb-2 flex items-center gap-2 text-sm">
+					<Button type="button" variant="ghost" size="icon" className="size-11 shrink-0"
+						aria-label="Back to parent folder" onClick={() => openFolder(folder.parentId)}>
+						<ArrowLeftIcon className="size-4" />
+					</Button>
+					<span className="break-all">{folder.relPath}</span>
+				</div>
+			)}
 			<Input type="search" aria-label="Filter study materials" placeholder="Filter study materials…" value={search} onChange={(e) => setSearch(e.target.value)} />
 			<div className="my-3 max-h-[44dvh] overflow-y-auto">
 				{!items && !error && <p role="status" className="py-3 text-sm text-muted-foreground">Loading materials…</p>}
-				{filtered?.length === 0 && <p className="py-3 text-sm text-muted-foreground">{search ? "No matching materials." : "Your Study Library is empty."}</p>}
-				{filtered?.map((item) => (
-					<label key={item.id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 text-sm hover:bg-accent">
+				{filtered?.length === 0 && <p className="py-3 text-sm text-muted-foreground">{query ? "No matching materials." : folder ? "This folder is empty." : "Your Study Library is empty."}</p>}
+				{filtered?.map((item) => item.kind === "folder" ? (
+					<div key={item.id} className="flex items-center gap-1 text-sm">
+						<label className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-accent">
+							<input type="checkbox" aria-label={`Select folder ${item.name}`} checked={selected.has(item.id)}
+								onChange={() => toggle(toLibraryRef(item))} className="size-4 accent-primary" />
+						</label>
+						<button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left hover:bg-accent"
+							onClick={() => openFolder(item.id)}>
+							<FolderOpenIcon className="size-4 shrink-0" />
+							<span className="break-all">{item.name}</span>
+						</button>
+					</div>
+				) : (
+					<label key={item.id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-3.5 py-1.5 text-sm hover:bg-accent">
 						<input type="checkbox" checked={selected.has(item.id)} onChange={() => toggle(toLibraryRef(item))} className="size-4 shrink-0 accent-primary" />
-						<span className="break-all">{item.relPath}{item.kind === "folder" ? "/" : ""}</span>
+						<span className="break-all">{item.name}</span>
 					</label>
 				))}
 				{missing.map((ref) => (

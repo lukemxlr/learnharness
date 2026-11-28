@@ -8,7 +8,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { computeUserAdjustmentStats } from "../src/core/index.ts";
 import type { LearningGoal, SessionMemoryPanelView } from "../src/core/index.ts";
 
-it("does not show an empty Topics list when its only topic is in the due banner", async () => {
+it("lists due topics as full topic cards with their mastery stage", async () => {
 	const { MemoryPage } = await import("../components/memory/memory-page.tsx");
 	const { ServerEventsProvider } = await import("../components/server-events.tsx");
 	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
@@ -27,7 +27,8 @@ it("does not show an empty Topics list when its only topic is in the due banner"
 			}} /></ServerEventsProvider>
 		</AppRouterContext.Provider>,
 	);
-	assert.match(html, /Up next: TCP\/UDP/);
+	assert.match(html, /Due for Review \(1\)/);
+	assert.match(html, /<h3[^>]*>TCP\/UDP<\/h3>/);
 	assert.doesNotMatch(html, /No topics match this filter yet/);
 });
 

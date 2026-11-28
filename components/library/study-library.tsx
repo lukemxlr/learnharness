@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { EllipsisIcon, FileTextIcon, FolderIcon, UploadIcon } from "lucide-react";
+import { ArrowLeftIcon, EllipsisIcon, FileTextIcon, FolderIcon, UploadIcon } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -146,6 +146,12 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 					}}>
 					<div className="flex flex-wrap items-center justify-between gap-3">
 						<nav aria-label="Library folders" className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
+							{folder && (
+								<Button type="button" variant="ghost" size="icon" className="size-11 shrink-0"
+									aria-label="Back to parent folder" onClick={() => { setFolderId(folder.parentId); setSearch(""); }}>
+									<ArrowLeftIcon className="size-4" />
+								</Button>
+							)}
 							<button type="button" className="min-h-11 rounded px-2 hover:bg-accent" onClick={() => { setFolderId(null); setSearch(""); }}>Library</button>
 							{ancestors.map((entry) => (
 								<div key={entry.id} className="flex min-w-0 items-center gap-1">
