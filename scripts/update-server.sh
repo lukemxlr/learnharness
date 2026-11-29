@@ -19,7 +19,15 @@ STAGE_DIR="${INSTALL_ROOT}/standalone.new"
 PREV_DIR="${INSTALL_ROOT}/standalone.prev"
 SERVICE_NAME="${LH_SERVICE_NAME:-learnharness}"
 SERVICE_USER="${LH_SERVICE_USER:-learnharness}"
-HEALTH_URL="${LH_HEALTH_URL:-http://127.0.0.1:3000/api/health}"
+ENV_FILE="${LH_ENV_FILE:-/etc/learnharness/learnharness.env}"
+DETECTED_PORT="3000"
+if [ -f "$ENV_FILE" ]; then
+  PORT_LINE="$(grep -E '^PORT=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]\"'\'')" || true
+  if [[ "$PORT_LINE" =~ ^[0-9]+$ ]]; then
+    DETECTED_PORT="$PORT_LINE"
+  fi
+fi
+HEALTH_URL="${LH_HEALTH_URL:-http://127.0.0.1:${DETECTED_PORT}/api/health}"
 REQUESTED_TAG="${1:-}"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -69,6 +77,26 @@ fi
 
 echo "Downloading ${DOWNLOAD_URL}..."
 curl -fL --retry 3 -o "$TMP_TAR" "$DOWNLOAD_URL"
+
+SHA_URL="${DOWNLOAD_URL}.sha256"
+TMP_SHA="$(mktemp "/tmp/learnharness-${VERSION}-XXXXXX.sha256")"
+if curl -fsSL --retry 2 -o "$TMP_SHA" "$SHA_URL" 2>/dev/null; then
+  EXPECTED_SHA="$(awk '{print $1}' "$TMP_SHA" | tr -d '[:space:]')"
+  ACTUAL_SHA="$(sha256sum "$TMP_TAR" | awk '{print $1}')"
+  rm -f "$TMP_SHA"
+  if [ -z "$EXPECTED_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+    echo "ERROR: SHA-256 checksum mismatch for ${TARBALL_NAME}! Expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}." >&2
+    exit 1
+  fi
+  echo "Verified SHA-256 checksum (${ACTUAL_SHA})."
+else
+  rm -f "$TMP_SHA"
+  if [ "${LH_REQUIRE_SHA256:-0}" = "1" ]; then
+    echo "ERROR: Required checksum file ${SHA_URL} not available. Aborting." >&2
+    exit 1
+  fi
+  echo "Note: No .sha256 sidecar found at ${SHA_URL}; continuing with bundle structure checks."
+fi
 
 echo "Extracting and verifying bundle..."
 rm -rf "$STAGE_DIR"

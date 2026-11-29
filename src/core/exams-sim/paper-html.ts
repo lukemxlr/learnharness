@@ -90,9 +90,8 @@ export function renderExamPaperHtml(
 		<div class="print-toolbar no-print">
 			<div>
 				<strong>Printable Exam Sheet</strong>
-				<span>Use your browser's Print → Save as PDF (A4) to import into GoodNotes.</span>
+				<span>Use your browser's Print (Ctrl+P / ⌘P) → Save as PDF (A4) to import into GoodNotes.</span>
 			</div>
-			<button type="button" onclick="window.print()">Print / Save as PDF</button>
 		</div>`
 		: "";
 

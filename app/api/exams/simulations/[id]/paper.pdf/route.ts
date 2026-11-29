@@ -44,6 +44,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 		headers: {
 			"Content-Type": "text/html; charset=utf-8",
 			"Cache-Control": "no-store",
+			"X-Content-Type-Options": "nosniff",
+			"Content-Security-Policy":
+				"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
 			"X-LH-PDF-Fallback": "html",
 			...(exported.fallbackReason
 				? { "X-LH-PDF-Fallback-Reason": sanitizeAsciiHeader(exported.fallbackReason) }

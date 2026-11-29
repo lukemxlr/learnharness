@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { AUTH_FILE } from "../../config.ts";
@@ -13,6 +13,100 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 const DUMMY_HASH = hashPassword("learnharness-constant-work-placeholder");
+
+// Bounded concurrency semaphore for async scrypt password checks so burst login floods
+// never saturate the libuv threadpool or block the event loop.
+const MAX_CONCURRENT_SCRYPT = 4;
+let activeScryptOps = 0;
+const scryptWaitQueue: Array<() => void> = [];
+
+async function withScryptPermit<T>(fn: () => Promise<T>): Promise<T> {
+	if (activeScryptOps >= MAX_CONCURRENT_SCRYPT) {
+		await new Promise<void>((resolve) => scryptWaitQueue.push(resolve));
+	}
+	activeScryptOps++;
+	try {
+		return await fn();
+	} finally {
+		activeScryptOps--;
+		const next = scryptWaitQueue.shift();
+		if (next) next();
+	}
+}
+
+// Sliding-window brute-force rate limiter (per-IP + global ceiling).
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_PER_IP = 10;
+const LOGIN_MAX_GLOBAL = 60;
+const failedLoginsByIp = new Map<string, number[]>();
+let failedLoginsGlobal: number[] = [];
+
+function pruneTimestamps(list: number[], nowMs: number): number[] {
+	const cutoff = nowMs - LOGIN_WINDOW_MS;
+	let firstValid = 0;
+	while (firstValid < list.length && list[firstValid]! <= cutoff) firstValid++;
+	return firstValid > 0 ? list.slice(firstValid) : list;
+}
+
+export function extractLoginClientKey(
+	request: Request,
+	env: Record<string, string | undefined> = process.env,
+): string {
+	if (env.LH_TRUST_PROXY === "1") {
+		const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+		if (cfIp) return cfIp.slice(0, 128);
+		const xff = request.headers.get("x-forwarded-for");
+		if (xff) {
+			const first = xff.split(",")[0]?.trim();
+			if (first) return first.slice(0, 128);
+		}
+	}
+	const realIp = request.headers.get("x-real-ip")?.trim();
+	if (realIp) return realIp.slice(0, 128);
+	return "local-client";
+}
+
+export function checkLoginRateLimit(
+	clientKey: string,
+	nowMs = Date.now(),
+): { allowed: true } | { allowed: false; retryAfterSeconds: number } {
+	failedLoginsGlobal = pruneTimestamps(failedLoginsGlobal, nowMs);
+	const ipList = pruneTimestamps(failedLoginsByIp.get(clientKey) ?? [], nowMs);
+	if (ipList.length === 0) failedLoginsByIp.delete(clientKey);
+	else failedLoginsByIp.set(clientKey, ipList);
+
+	if (ipList.length >= LOGIN_MAX_PER_IP) {
+		const retryAfterMs = Math.max(1000, ipList[0]! + LOGIN_WINDOW_MS - nowMs);
+		return { allowed: false, retryAfterSeconds: Math.ceil(retryAfterMs / 1000) };
+	}
+	if (failedLoginsGlobal.length >= LOGIN_MAX_GLOBAL) {
+		const retryAfterMs = Math.max(1000, failedLoginsGlobal[0]! + LOGIN_WINDOW_MS - nowMs);
+		return { allowed: false, retryAfterSeconds: Math.ceil(retryAfterMs / 1000) };
+	}
+	return { allowed: true };
+}
+
+export function recordLoginFailure(clientKey: string, nowMs = Date.now()): void {
+	const ipList = pruneTimestamps(failedLoginsByIp.get(clientKey) ?? [], nowMs);
+	ipList.push(nowMs);
+	// Cap tracked IPs defensively so an attacker rotating spoofed headers cannot grow memory unboundedly
+	if (failedLoginsByIp.size > 2048 && !failedLoginsByIp.has(clientKey)) {
+		const oldestKey = failedLoginsByIp.keys().next().value;
+		if (oldestKey !== undefined) failedLoginsByIp.delete(oldestKey);
+	}
+	failedLoginsByIp.set(clientKey, ipList);
+	failedLoginsGlobal = pruneTimestamps(failedLoginsGlobal, nowMs);
+	failedLoginsGlobal.push(nowMs);
+}
+
+export function clearLoginFailures(clientKey: string): void {
+	failedLoginsByIp.delete(clientKey);
+}
+
+export function resetLoginRateLimitForTests(): void {
+	failedLoginsByIp.clear();
+	failedLoginsGlobal = [];
+}
 
 export interface UserAuthRecord {
 	version: 1;
@@ -68,6 +162,36 @@ export function verifyPassword(password: string, encoded: string): boolean {
 	}
 	if (expected.length === 0) return false;
 	const actual = scryptSync(password, salt, expected.length, { N, r, p });
+	return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export async function verifyPasswordAsync(password: string, encoded: string): Promise<boolean> {
+	const parts = encoded.split("$");
+	if (parts.length !== 6 || parts[0] !== "scrypt") return false;
+	const N = Number(parts[1]);
+	const r = Number(parts[2]);
+	const p = Number(parts[3]);
+	const salt = parts[4];
+	const expectedHex = parts[5];
+	if (!Number.isSafeInteger(N) || N < 1024 || !Number.isSafeInteger(r) || r < 1 || !Number.isSafeInteger(p) || p < 1 || !salt || !expectedHex) {
+		return false;
+	}
+	let expected: Buffer;
+	try {
+		expected = Buffer.from(expectedHex, "hex");
+	} catch {
+		return false;
+	}
+	if (expected.length === 0) return false;
+	const actual = await withScryptPermit(
+		() =>
+			new Promise<Buffer>((resolve, reject) => {
+				scrypt(password, salt, expected.length, { N, r, p }, (err, derived) => {
+					if (err) reject(err);
+					else resolve(derived);
+				});
+			}),
+	);
 	return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
@@ -137,6 +261,41 @@ export function verifyUserCredentials(
 		return { ok: false, configured: true };
 	}
 	return { ok: true, record };
+}
+
+export async function verifyUserCredentialsAsync(
+	username: string,
+	password: string,
+	env: Record<string, string | undefined> = process.env,
+): Promise<{ ok: true; record: UserAuthRecord } | { ok: false; configured: boolean }> {
+	const record = readUserAuthRecord(env);
+	if (!record) {
+		await verifyPasswordAsync(password, DUMMY_HASH);
+		return { ok: false, configured: false };
+	}
+	const passwordMatch = await verifyPasswordAsync(password, record.passwordHash);
+	const userMatch = timingSafeStringEqual(username, record.username);
+	if (!passwordMatch || !userMatch) {
+		return { ok: false, configured: true };
+	}
+	return { ok: true, record };
+}
+
+/** Rotate sessionSecret server-side so all previously issued session cookies are immediately revoked. */
+export function revokeUserSessions(
+	env: Record<string, string | undefined> = process.env,
+): boolean {
+	const record = readUserAuthRecord(env);
+	if (!record) return false;
+	writeUserAuthRecord(
+		{
+			...record,
+			sessionSecret: randomBytes(32).toString("hex"),
+			updatedAt: new Date().toISOString(),
+		},
+		env,
+	);
+	return true;
 }
 
 interface SessionPayload {

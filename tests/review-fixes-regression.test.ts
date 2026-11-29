@@ -824,9 +824,14 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 		const { config: proxyConfig } = await import("../proxy.ts");
 		const { readFlashcardsDueSummary } = await import("../src/server/flashcards-summary.ts");
 
-		// 7a. Proxy matcher covers every M1-M5 page route
-		for (const required of ["/dashboard", "/graph", "/memory", "/activity", "/exams", "/exams/:path*"]) {
-			assert.ok(proxyConfig.matcher.includes(required), `proxy.ts matcher must cover ${required}`);
+		// 7a. Proxy matcher covers every M1-M5 page route (via negative catch-all matcher)
+		const { unstable_doesMiddlewareMatch: doesProxyMatch } = await import("next/experimental/testing/server");
+		for (const required of ["/dashboard", "/graph", "/memory", "/activity", "/exams", "/exams/abc", "/future-route"]) {
+			assert.equal(
+				doesProxyMatch({ config: proxyConfig, nextConfig: {}, url: `http://localhost${required}` }),
+				true,
+				`proxy.ts matcher must cover ${required}`,
+			);
 		}
 
 		// 7b. Flashcards FSRS-6 excludes archived cards and state === 0 (new) cards from dueNow/overdueCount
