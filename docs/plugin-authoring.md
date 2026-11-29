@@ -186,7 +186,8 @@ Keep the same project layout and build locally. Either copy the completed `dist/
    ```json
    {
      "scripts": {
-       "install:local": "npm run build && node scripts/install-plugin-local.mjs"
+       "preinstall:local": "npm run build",
+       "install:local": "node scripts/install-plugin-local.mjs"
      }
    }
    ```
