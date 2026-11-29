@@ -31,8 +31,11 @@ import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
 import { ActivityHeatmapGrid } from "@/components/activity/heatmap-grid";
 import { StatusSegmentBar, StatusSegmentLegend } from "@/components/exams/status-segment-bar";
+import { useModelCatalog } from "@/components/model-catalog";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
+import { savedSlotsConfigured } from "@/components/setup-cta";
+import { SetupDialog } from "@/components/setup-dialog";
 import { formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import type { DashboardSnapshot, RecommendedAction, TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -49,6 +52,9 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	const [failedAction, setFailedAction] = useState<RecommendedAction | null>(null);
 	const [refreshError, setRefreshError] = useState<string | null>(null);
 	const [refreshing, setRefreshing] = useState(false);
+	const [setupOpen, setSetupOpen] = useState(false);
+	const { catalog: modelCatalog } = useModelCatalog();
+	const needsAiSetup = modelCatalog !== null && !savedSlotsConfigured(modelCatalog.slots);
 
 	const refresh = useCallback(async () => {
 		setRefreshing(true);
@@ -290,6 +296,28 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									Dismiss
 								</Button>
 							</div>
+						</div>
+					)}
+
+					{needsAiSetup && (
+						<div
+							data-testid="dashboard-ai-setup-banner"
+							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-foreground/20 bg-card px-4 py-3 text-sm"
+						>
+							<div className="space-y-0.5">
+								<p className="font-medium text-foreground">Connect an AI provider to get started</p>
+								<p className="text-xs text-muted-foreground">
+									Connect ChatGPT, Claude, or an API key once so your tutor, practice coach, and study planner are ready.
+								</p>
+							</div>
+							<Button
+								type="button"
+								size="sm"
+								onClick={() => setSetupOpen(true)}
+								className="min-h-10 [@media(pointer:coarse)]:min-h-11 shrink-0"
+							>
+								Set up AI provider
+							</Button>
 						</div>
 					)}
 
@@ -772,6 +800,11 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 					)}
 				</div>
 			</main>
+			<SetupDialog
+				open={setupOpen}
+				onClose={() => setSetupOpen(false)}
+				onDone={() => setSetupOpen(false)}
+			/>
 		</div>
 	);
 }

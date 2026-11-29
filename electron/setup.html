@@ -3,7 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-sq6kbGe2UYI+TchA2G52IjwsyqjHOzIQcAtJurMB1do='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none';">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-wJyWHFzagU6kMGXcjfHMWEpOlCvETh+tD6crqGzp+v8='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none';">
 	<title>Choose how to run LearnHarness</title>
 	<style>
 		:root {
@@ -338,7 +338,11 @@
 		} catch (err) {
 			setError(err && err.message ? err.message : "Could not load server settings.");
 		}
-		input.focus();
+		if (input.value) {
+			input.focus();
+		} else {
+			useLocalBtn.focus();
+		}
 	}
 
 	input.addEventListener("input", updateLanMicVisibility);

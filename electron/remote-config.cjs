@@ -380,10 +380,51 @@ function probeServerHealth(serverUrl, opts = {}) {
 	});
 }
 
+function hasExistingLocalProfile(userDataDir) {
+	if (typeof userDataDir !== "string" || !userDataDir) return false;
+	try {
+		if (fs.existsSync(path.join(userDataDir, "auth.json"))) return true;
+		const dataDir = path.join(userDataDir, "data");
+		if (!fs.existsSync(dataDir)) return false;
+		const markers = ["settings.json", "chats", "learner", "goals", "graph", "library", "exams-sim"];
+		for (const name of markers) {
+			const target = path.join(dataDir, name);
+			if (!fs.existsSync(target)) continue;
+			const stat = fs.statSync(target);
+			if (stat.isFile()) return true;
+			if (stat.isDirectory() && fs.readdirSync(target).length > 0) return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Resolve startup config with automatic v0.7 -> v0.8 local-profile preservation:
+ * when remote-config.json does not yet exist and an existing local desktop profile
+ * (auth.json or non-empty data/) is present, persist `{ mode: "local" }` automatically
+ * so upgrading desktop users never hit the remote-server setup modal.
+ */
+function resolveInitialRemoteConfig(userDataDir) {
+	const current = readRemoteConfig(userDataDir);
+	if (current.mode !== "unset") return current;
+	if (typeof userDataDir === "string" && userDataDir && !fs.existsSync(configPath(userDataDir)) && hasExistingLocalProfile(userDataDir)) {
+		try {
+			return writeRemoteConfig(userDataDir, { mode: "local" });
+		} catch {
+			return { mode: "local", serverUrl: null, allowInsecureLanMic: false, autoUpdate: true };
+		}
+	}
+	return current;
+}
+
 module.exports = {
 	CONFIG_FILENAME,
 	readRemoteConfig,
 	writeRemoteConfig,
+	hasExistingLocalProfile,
+	resolveInitialRemoteConfig,
 	allowedOriginForConfig,
 	shouldUseLocalDataDir,
 	validateServerUrl,

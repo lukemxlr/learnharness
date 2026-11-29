@@ -119,7 +119,7 @@ curl -fsS http://127.0.0.1:3000/api/health   # -> {"ok":true}
 
 ### 3. Connect ChatGPT Plus &amp; Enable Drawing Pad
 
-- **ChatGPT Plus (headless):** Open **Settings → Providers → Subscriptions → ChatGPT → Connect → Get sign-in link**, sign in using your local browser, paste the resulting `http://127.0.0.1:<port>/auth/callback?...` URL back into **Complete sign-in**, and click **Refresh models** anytime new models roll out.
+- **ChatGPT Plus (headless):** Open **Settings → AI Providers → Subscriptions → ChatGPT → Connect → Get sign-in link**, sign in using your local browser, paste the resulting `http://127.0.0.1:<port>/auth/callback?...` URL back into **Complete sign-in**, and click **Refresh models** anytime new models roll out.
 - **Drawing Pad:** Open **Settings → Core plugins** and enable **Drawing Pad** (applies to both Desktop and iPad).
 - **HTTPS, Tailscale &amp; Dictation note:** Chat, attachments, and Drawing Pad work over both HTTPS and trusted LAN/Tailscale HTTP. Browser microphone **Dictation** requires HTTPS — Tailscale users can enable automatic private HTTPS in one command (`tailscale serve --bg http://127.0.0.1:3000` + `LH_ALLOWED_HOSTS=<machine>.<tailnet>.ts.net` + `LH_TRUST_PROXY=1`), and the Electron desktop app also offers an explicit opt-in checkbox for trusted LAN/Tailscale HTTP.
 - **Cloudflare Access:** Supported natively inside the desktop app via an isolated Cloudflare Access sign-in window (including automatic re-authentication when your Cloudflare session expires) — no `/api/health` bypass required.

@@ -490,9 +490,9 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 
 function ContinueButton({ onClick, disabled, testid = "chatgpt-login" }: { onClick: () => void; disabled: boolean; testid?: string }) {
 	return <Button type="button" variant="outline" size="sm" data-testid={testid} onClick={onClick} disabled={disabled} className="cursor-pointer disabled:cursor-not-allowed">
-		{/* Official unmodified mark; existing secondary button hover/focus treatment. */}
+		{/* Official unmodified mark; inverted in light mode so white mark stays legible on light surfaces. */}
 		{/* eslint-disable-next-line @next/next/no-img-element */}
-		<img src="/siwc/chatgpt-logo-white.svg" width="16" height="16" alt="" aria-hidden="true" />
+		<img src="/siwc/chatgpt-logo-white.svg" width="16" height="16" alt="" aria-hidden="true" className="invert dark:invert-0" />
 		Continue with ChatGPT
 	</Button>;
 }

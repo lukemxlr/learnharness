@@ -35,6 +35,7 @@ const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs")
 const {
 	readRemoteConfig,
 	writeRemoteConfig,
+	resolveInitialRemoteConfig,
 	allowedOriginForConfig,
 	shouldUseLocalDataDir,
 	validateServerUrl,
@@ -1291,7 +1292,7 @@ async function main() {
 
 	const devUrl = process.env.LH_DEV_URL;
 	const forceLocal = process.argv.includes("--local") || process.env.LH_LOCAL_MODE === "1";
-	const initialConfig = !devUrl && !forceLocal ? readRemoteConfig(app.getPath("userData")) : null;
+	const initialConfig = !devUrl && !forceLocal ? resolveInitialRemoteConfig(app.getPath("userData")) : null;
 	const isLocalMode = Boolean(devUrl || forceLocal || shouldUseLocalDataDir(initialConfig));
 	remoteModeActive = !isLocalMode;
 

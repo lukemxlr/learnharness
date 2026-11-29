@@ -86,7 +86,9 @@ describe("Single-account auth contracts & CLI (F4)", () => {
 			{ input: "correct-horse-battery-staple\n", encoding: "utf8" },
 		);
 		assert.match(initOut, /Initialized LearnHarness account 'learner'/);
-		assert.equal(fs.statSync(userAuthFile).mode & 0o777, 0o600);
+		if (process.platform !== "win32") {
+			assert.equal(fs.statSync(userAuthFile).mode & 0o777, 0o600);
+		}
 
 		const record1 = readUserAuthRecord({ LH_AUTH_FILE: authFile })!;
 		assert(record1);
@@ -102,7 +104,9 @@ describe("Single-account auth contracts & CLI (F4)", () => {
 		const parsedStatus = JSON.parse(statusOut);
 		assert.equal(parsedStatus.configured, true);
 		assert.equal(parsedStatus.username, "learner");
-		assert.equal(parsedStatus.mode, "0600");
+		if (process.platform !== "win32") {
+			assert.equal(parsedStatus.mode, "0600");
+		}
 		assert(!statusOut.includes(record1.passwordHash));
 		assert(!statusOut.includes(record1.sessionSecret));
 
