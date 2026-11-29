@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isValidBackupId, type BackupRestoreMode } from "@/src/core";
-import { reloadPluginsAfterDataChange, restoreBackupSnapshot } from "@/src/server";
+import { BackupConflictError, reloadPluginsAfterDataChange, restoreBackupSnapshotAsync } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -19,13 +19,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 		/* default replace, apply */
 	}
 	try {
-		const result = restoreBackupSnapshot({ id, mode, dryRun });
+		const result = await restoreBackupSnapshotAsync({ id, mode, dryRun });
 		if (!dryRun) await reloadPluginsAfterDataChange();
 		return NextResponse.json(result);
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Backup restore failed." },
-			{ status: 400 },
+			{ status: err instanceof BackupConflictError ? 409 : 400 },
 		);
 	}
 }

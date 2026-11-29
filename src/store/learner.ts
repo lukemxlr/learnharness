@@ -106,6 +106,25 @@ export function createLearnerStore(dir: string = PATHS.learner): LearnerStore {
 		return { entry, created: true };
 	};
 
+	const appendEvidenceBatch = (entries: readonly EvidenceEntry[]): { created: EvidenceEntry[]; total: number } => {
+		if (entries.length === 0) return { created: [], total: 0 };
+		const all = readEvidence();
+		const seen = new Set(all.map((e) => e.dedupeKey));
+		const created: EvidenceEntry[] = [];
+		for (const entry of entries) {
+			if (seen.has(entry.dedupeKey)) continue;
+			seen.add(entry.dedupeKey);
+			all.push(entry);
+			created.push(entry);
+		}
+		if (created.length > 0) writeJsonlAtomic(files.evidence, all);
+		return { created, total: all.length };
+	};
+
+	const saveEvidenceAll = (entries: readonly EvidenceEntry[]): void => {
+		writeJsonlAtomic(files.evidence, entries);
+	};
+
 	const appendEvidenceAdjustment = (
 		evidenceId: string,
 		adjustment: EvidenceAdjustment,
@@ -161,6 +180,8 @@ export function createLearnerStore(dir: string = PATHS.learner): LearnerStore {
 		readEvidence,
 		getEvidence,
 		appendEvidence,
+		appendEvidenceBatch,
+		saveEvidenceAll,
 		appendEvidenceAdjustment,
 		listWatchpoints,
 		saveWatchpoints,

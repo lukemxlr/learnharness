@@ -583,7 +583,12 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 	const rawObs = stores.learnerStore.listObservations();
 	const ttlResult = enforceObservationTtl(rawObs, now);
 	if (ttlResult.changed) {
-		stores.learnerStore.saveObservations(ttlResult.items);
+		// Persist expired observations asynchronously through the serial queue (never unlocked write-on-read)
+		void enqueueLearnerWork(() => {
+			const freshObs = stores.learnerStore.listObservations();
+			const freshTtl = enforceObservationTtl(freshObs, now);
+			if (freshTtl.changed) stores.learnerStore.saveObservations(freshTtl.items);
+		});
 	}
 	const observations = ttlResult.items;
 	const curatorState = stores.learnerStore.readCuratorState();
@@ -934,6 +939,11 @@ function applyCuratorDiff(diff: CuratorDiffProposal, now = new Date()): { watchp
 
 let curatorInFlight = false;
 let lazyCuratorTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** True while a Memory Curator LLM run is currently executing. */
+export function isMemoryCuratorRunning(): boolean {
+	return curatorInFlight;
+}
 
 /** Quiet inactivity window after the last chat turn before lazy background curation runs. */
 export const DEFAULT_LAZY_CURATOR_IDLE_MS = 90_000;

@@ -307,6 +307,10 @@ export interface LearnerStore {
 	getEvidence(id: string): EvidenceEntry | null;
 	/** Idempotent by dedupeKey: returns existing entry if dedupeKey already recorded. */
 	appendEvidence(entry: EvidenceEntry): { entry: EvidenceEntry; created: boolean };
+	/** Atomic batch append by dedupeKey (avoids O(N^2) rewrites for multi-entry turns). */
+	appendEvidenceBatch?(entries: readonly EvidenceEntry[]): { created: EvidenceEntry[]; total: number };
+	/** Atomic full-ledger write used only by idempotent schema/legacy repair migrations. */
+	saveEvidenceAll?(entries: readonly EvidenceEntry[]): void;
 	/** Append an immutable audit adjustment to an existing evidence entry without modifying `original`. */
 	appendEvidenceAdjustment(evidenceId: string, adjustment: EvidenceAdjustment): EvidenceEntry | null;
 

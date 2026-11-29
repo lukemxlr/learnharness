@@ -396,16 +396,18 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 		throw new Error(`Unsupported study material format: ${loaded.meta.mimeType}`);
 	}
 
-	const fresh = stores.goalsStore.getGoal(goalId);
-	if (!fresh) return null;
-	const materials = [
-		...fresh.materials.filter((m) => m.attachmentId !== attachmentId),
-		coverage,
-	];
-	const updated: LearningGoal = { ...fresh, materials, updatedAt: new Date().toISOString() };
-	stores.goalsStore.saveGoal(updated);
-	emit("goals-changed", { goalId });
-	return { goal: updated, coverage };
+	return enqueueGoalWork(() => {
+		const fresh = stores.goalsStore.getGoal(goalId);
+		if (!fresh) return null;
+		const materials = [
+			...fresh.materials.filter((m) => m.attachmentId !== attachmentId),
+			coverage,
+		];
+		const updated: LearningGoal = { ...fresh, materials, updatedAt: new Date().toISOString() };
+		stores.goalsStore.saveGoal(updated);
+		emit("goals-changed", { goalId });
+		return { goal: updated, coverage };
+	});
 }
 
 async function gatherGoalMaterials(

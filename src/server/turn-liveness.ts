@@ -110,3 +110,11 @@ export function isTurnRunning(chatId: string): boolean {
 	}
 	return true;
 }
+
+/** True when any chat turn is currently running in this process (after evicting stale entries). */
+export function hasAnyRunningTurn(): boolean {
+	for (const chatId of [...inFlight.keys()]) {
+		if (isTurnRunning(chatId)) return true;
+	}
+	return false;
+}

@@ -8,6 +8,8 @@
 
 import zlib from "node:zlib";
 import fs from "node:fs";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { Gzip } from "fflate";
 import { isValidBundleRelativePath } from "../core/contracts/migration.ts";
@@ -296,4 +298,239 @@ export function unpackTarGz(gzBytes: Buffer, opts: UnpackTarOptions = {}): TarEn
 	}
 
 	return entries;
+}
+
+export interface StagedTarEntryMeta {
+	path: string;
+	diskPath: string;
+	size: number;
+	sha256: string;
+	mtimeMs?: number;
+}
+
+/**
+ * Stream-extract a `.tar.gz` archive (file path or Buffer) directly into `destDir`
+ * with constant memory usage — never loads the full uncompressed archive into RAM.
+ * Enforces identical checksum, path-traversal, symlink, duplicate, entry-count, and
+ * uncompressed byte-size bounds as `unpackTarGz`.
+ */
+export async function extractTarGzToDir(
+	source: string | Buffer,
+	destDir: string,
+	opts: UnpackTarOptions = {},
+): Promise<StagedTarEntryMeta[]> {
+	const maxEntries = opts.maxEntries ?? DEFAULT_MAX_ENTRIES;
+	const maxTotalBytes = opts.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
+	const rootDir = path.resolve(/* turbopackIgnore: true */ destDir);
+	fs.mkdirSync(/* turbopackIgnore: true */ rootDir, { recursive: true });
+
+	const rawStream = typeof source === "string"
+		? fs.createReadStream(/* turbopackIgnore: true */ source, { highWaterMark: 256 * 1024 })
+		: Readable.from([source]);
+	const gunzip = zlib.createGunzip({ chunkSize: 256 * 1024 });
+	rawStream.pipe(gunzip);
+
+	const entries: StagedTarEntryMeta[] = [];
+	const seen = new Set<string>();
+	let totalBytes = 0;
+	let nextPax: Record<string, string> | null = null;
+	let done = false;
+
+	// State machine over the uncompressed tar byte stream
+	type State =
+		| { kind: "header" }
+		| { kind: "pax"; remaining: number; pad: number; chunks: Buffer[] }
+		| { kind: "skip"; remaining: number }
+		| {
+				kind: "file";
+				relPath: string;
+				diskPath: string;
+				size: number;
+				remaining: number;
+				pad: number;
+				mtimeMs?: number;
+				fd: number;
+				hash: ReturnType<typeof createHash>;
+		  };
+
+	let state: State = { kind: "header" };
+	let pending = Buffer.alloc(0);
+
+	const closeCurrentFd = () => {
+		if (state.kind === "file") {
+			try { fs.closeSync(state.fd); } catch { /* ignore */ }
+		}
+	};
+
+	try {
+		for await (const rawChunk of gunzip) {
+			if (done) break;
+			const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+			let buf = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+			pending = Buffer.alloc(0);
+			let pos = 0;
+
+			while (pos < buf.length && !done) {
+				if (state.kind === "header") {
+					if (buf.length - pos < BLOCK_SIZE) {
+						pending = Buffer.from(buf.subarray(pos));
+						pos = buf.length;
+						break;
+					}
+					const header = buf.subarray(pos, pos + BLOCK_SIZE);
+					pos += BLOCK_SIZE;
+
+					let allZero = true;
+					for (let i = 0; i < BLOCK_SIZE; i++) {
+						if (header[i] !== 0) {
+							allZero = false;
+							break;
+						}
+					}
+					if (allZero) {
+						done = true;
+						break;
+					}
+
+					const storedChecksum = parseOctal(header, 148, 8);
+					let computed = 0;
+					for (let i = 0; i < BLOCK_SIZE; i++) {
+						computed += i >= 148 && i < 156 ? 0x20 : header[i]!;
+					}
+					if (!Number.isFinite(storedChecksum) || storedChecksum !== computed) {
+						throw new Error("Corrupt backup archive header checksum.");
+					}
+
+					const size = parseOctal(header, 124, 12);
+					if (!Number.isFinite(size) || size < 0) {
+						throw new Error("Corrupt backup archive entry size.");
+					}
+					const pad = (BLOCK_SIZE - (size % BLOCK_SIZE)) % BLOCK_SIZE;
+					const mtimeSec = parseOctal(header, 136, 12);
+					const typeflag = String.fromCharCode(header[156] || 0x30);
+
+					if (typeflag === "x") {
+						if (size > 64 * 1024) throw new Error("Oversized PAX header in backup archive.");
+						state = { kind: "pax", remaining: size, pad, chunks: [] };
+						continue;
+					}
+					if (typeflag === "g") {
+						state = { kind: "skip", remaining: size + pad };
+						continue;
+					}
+					if (typeflag === "5") {
+						nextPax = null;
+						state = { kind: "skip", remaining: size + pad };
+						continue;
+					}
+					if (typeflag !== "0" && typeflag !== "\0") {
+						throw new Error(`Unsupported tar entry type "${typeflag}" in backup archive (symlinks/special files are rejected).`);
+					}
+
+					const rawName = readCString(header, 0, 100);
+					const rawPrefix = readCString(header, 345, 155);
+					const combined = nextPax?.path ?? (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
+					nextPax = null;
+
+					const normalized = combined.replace(/^\.\//, "");
+					if (!isValidBundleRelativePath(normalized)) {
+						throw new Error(`Unsafe path in backup archive: ${combined}`);
+					}
+					if (seen.has(normalized)) {
+						throw new Error(`Duplicate path in backup archive: ${normalized}`);
+					}
+					seen.add(normalized);
+
+					totalBytes += size;
+					if (entries.length + 1 > maxEntries) {
+						throw new Error(`Backup archive exceeds maximum entry limit (${maxEntries}).`);
+					}
+					if (totalBytes > maxTotalBytes) {
+						throw new Error(`Backup archive exceeds maximum uncompressed size (${Math.round(maxTotalBytes / (1024 * 1024))} MiB).`);
+					}
+
+					const diskPath = path.resolve(/* turbopackIgnore: true */ rootDir, ...normalized.split("/"));
+					if (!diskPath.startsWith(`${rootDir}${path.sep}`)) {
+						throw new Error(`Unsafe path in backup archive: ${combined}`);
+					}
+					fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(diskPath), { recursive: true });
+					const fd = fs.openSync(/* turbopackIgnore: true */ diskPath, "w");
+					const mtimeMs = Number.isFinite(mtimeSec) && mtimeSec > 0 ? mtimeSec * 1000 : undefined;
+					if (size === 0) {
+						fs.closeSync(fd);
+						entries.push({
+							path: normalized,
+							diskPath,
+							size: 0,
+							sha256: createHash("sha256").digest("hex"),
+							mtimeMs,
+						});
+						state = pad > 0 ? { kind: "skip", remaining: pad } : { kind: "header" };
+					} else {
+						state = {
+							kind: "file",
+							relPath: normalized,
+							diskPath,
+							size,
+							remaining: size,
+							pad,
+							mtimeMs,
+							fd,
+							hash: createHash("sha256"),
+						};
+					}
+				} else if (state.kind === "pax") {
+					const take = Math.min(state.remaining, buf.length - pos);
+					if (take > 0) {
+						state.chunks.push(Buffer.from(buf.subarray(pos, pos + take)));
+						pos += take;
+						state.remaining -= take;
+					}
+					if (state.remaining === 0) {
+						nextPax = parsePaxRecords(Buffer.concat(state.chunks));
+						state = state.pad > 0 ? { kind: "skip", remaining: state.pad } : { kind: "header" };
+					}
+				} else if (state.kind === "skip") {
+					const take = Math.min(state.remaining, buf.length - pos);
+					pos += take;
+					state.remaining -= take;
+					if (state.remaining === 0) state = { kind: "header" };
+				} else if (state.kind === "file") {
+					const take = Math.min(state.remaining, buf.length - pos);
+					if (take > 0) {
+						const slice = buf.subarray(pos, pos + take);
+						fs.writeSync(state.fd, slice);
+						state.hash.update(slice);
+						pos += take;
+						state.remaining -= take;
+					}
+					if (state.remaining === 0) {
+						const finished = state;
+						fs.closeSync(finished.fd);
+						entries.push({
+							path: finished.relPath,
+							diskPath: finished.diskPath,
+							size: finished.size,
+							sha256: finished.hash.digest("hex"),
+							mtimeMs: finished.mtimeMs,
+						});
+						state = finished.pad > 0 ? { kind: "skip", remaining: finished.pad } : { kind: "header" };
+					}
+				}
+			}
+		}
+
+		if (state.kind === "file" || state.kind === "pax") {
+			throw new Error("Corrupt backup archive: unexpected end of stream.");
+		}
+		return entries;
+	} catch (err) {
+		closeCurrentFd();
+		rawStream.destroy();
+		gunzip.destroy();
+		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
+			throw err;
+		}
+		throw new Error(`Invalid or oversized backup archive: ${err instanceof Error ? err.message : String(err)}`);
+	}
 }

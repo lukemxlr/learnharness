@@ -15,6 +15,7 @@ import type { PluginAgentService } from "../core/plugin-agents.ts";
 import type { PluginWorkerService } from "../core/plugin-workers.ts";
 import type { ServerEvent } from "../core/events.ts";
 import { safePluginDataDirectory } from "../store/plugin-data-paths.ts";
+import { renameRetryingSync } from "../store/atomic-write.ts";
 
 /** Expected host/transport failure. Exceptions thrown by plugin handlers stay ordinary 500 errors. */
 export class PluginHostError extends Error {
@@ -124,7 +125,7 @@ function writeState(filename: string, state: State): void {
 	try {
 		const fd = fs.openSync(temp, "wx", 0o600);
 		try { fs.writeFileSync(fd, JSON.stringify(state)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-		fs.renameSync(temp, filename);
+		renameRetryingSync(temp, filename, false);
 	} finally { if (exists(temp)) fs.unlinkSync(temp); }
 }
 function regularFile(root: string, relative: string): string {

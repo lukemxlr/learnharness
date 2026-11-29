@@ -4,14 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DownloadIcon, HardDriveUploadIcon, RotateCcwIcon, ShieldCheckIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SettingsRow } from "./controls.tsx";
-import type {
-	BackupCounts,
-	BackupImportPreview,
-	BackupListResponse,
-	BackupRestoreMode,
-	BackupSnapshotMeta,
-	LocalMigrationResult,
-	LocalMigrationSummary,
+import {
+	randomUuid,
+	type BackupCounts,
+	type BackupImportPreview,
+	type BackupListResponse,
+	type BackupRestoreMode,
+	type BackupSnapshotMeta,
+	type LocalMigrationResult,
+	type LocalMigrationSummary,
 } from "@/src/core";
 
 function formatBytes(bytes: number): string {
@@ -167,7 +168,7 @@ export function BackupsAndMigrationSection() {
 	const stageArchive = async (file: File) => {
 		if (stagedArchive.current?.file === file) return stagedArchive.current;
 		await clearStagedArchive();
-		const id = crypto.randomUUID();
+		const id = randomUuid();
 		const endpoint = `/api/backups/import/library?id=${id}`;
 		const partSize = 16 * 1024 * 1024;
 		const partCount = Math.ceil(file.size / partSize);

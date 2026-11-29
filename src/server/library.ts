@@ -34,7 +34,7 @@ import {
 	type SessionLibraryAccess,
 } from "../core/contracts/library.ts";
 import { emit } from "../core/events.ts";
-import { writeFileAtomicSync } from "../store/atomic-write.ts";
+import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
@@ -99,23 +99,7 @@ function libraryExtractedCachePath(sha256: string, dataDir: string = PATHS.data)
 }
 
 function writeBinaryAtomicSync(file: string, bytes: Uint8Array, mode = 0o644): void {
-	const tmp = `${file}.tmp-${randomUUID()}`;
-	let fd: number | undefined;
-	try {
-		fd = fs.openSync(/* turbopackIgnore: true */ tmp, "wx", mode);
-		if (process.platform !== "win32") fs.fchmodSync(fd, mode);
-		fs.writeFileSync(fd, bytes);
-		fs.fsyncSync(fd);
-		fs.closeSync(fd);
-		fd = undefined;
-		fs.renameSync(/* turbopackIgnore: true */ tmp, /* turbopackIgnore: true */ file);
-	} catch (error) {
-		if (fd !== undefined) {
-			try { fs.closeSync(fd); } catch { /* ignore */ }
-		}
-		try { fs.unlinkSync(/* turbopackIgnore: true */ tmp); } catch { /* ignore */ }
-		throw error;
-	}
+	writeBytesAtomicSync(file, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), { mode });
 }
 
 function assertWithinRootNoSymlinks(root: string, target: string): string {
@@ -778,12 +762,21 @@ export function deleteLibraryEntry(
 		const absTarget = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...entry.relPath.split("/")));
 
 		const remaining = catalog.entries.filter((e) => !toRemove.has(e.id));
+		const remainingHashes = new Set(remaining.map((e) => e.sha256).filter(Boolean));
+		const removedHashes = new Set(
+			catalog.entries.filter((e) => toRemove.has(e.id) && e.sha256).map((e) => e.sha256!),
+		);
 		commitLibraryMove({
 			from: path.relative(libraryRootDir(dataDir), absTarget),
 			to: `.deleted-${randomUUID()}`,
 			removeDestination: true,
 			catalog: { ...catalog, entries: remaining },
 		}, dataDir);
+		for (const sha of removedHashes) {
+			if (!remainingHashes.has(sha)) {
+				try { fs.rmSync(/* turbopackIgnore: true */ libraryExtractedCachePath(sha, dataDir), { force: true }); } catch { /* ignore */ }
+			}
+		}
 		emit("library-changed", {});
 		return { deletedCount: toRemove.size, usage };
 	});
@@ -1398,6 +1391,51 @@ export function readBackupTransfer(transferId: string, partCount: number, dataDi
 		}
 		return fs.readFileSync(path.join(directory, part.name));
 	}));
+}
+
+/** Stream-assemble uploaded backup transfer parts directly to a file on disk without Buffer.concat OOM. */
+export async function assembleBackupTransferToFile(
+	transferId: string,
+	partCount: number,
+	destPath: string,
+	dataDir = PATHS.data,
+): Promise<number> {
+	if (!Number.isInteger(partCount) || partCount < 1 || partCount > 2_048) throw new LibraryValidationError("Invalid backup transfer part count.");
+	const directory = transferDirectory(dataDir, transferId);
+	const parts = fs.readdirSync(directory, { withFileTypes: true });
+	if (parts.length !== partCount) throw new LibraryValidationError("Backup transfer is incomplete.");
+	parts.sort((a, b) => a.name.localeCompare(b.name));
+	fs.mkdirSync(path.dirname(destPath), { recursive: true });
+	const out = fs.createWriteStream(destPath);
+	let totalBytes = 0;
+	try {
+		for (let index = 0; index < parts.length; index++) {
+			const part = parts[index]!;
+			if (!part.isFile() || part.name !== `part_${String(index).padStart(6, "0")}`) {
+				throw new LibraryValidationError("Invalid backup transfer order.");
+			}
+			const partPath = path.join(directory, part.name);
+			for await (const chunk of fs.createReadStream(partPath, { highWaterMark: 256 * 1024 })) {
+				const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+				totalBytes += buf.length;
+				if (!out.write(buf)) {
+					await new Promise<void>((resolve, reject) => {
+						out.once("drain", resolve);
+						out.once("error", reject);
+					});
+				}
+			}
+		}
+		await new Promise<void>((resolve, reject) => {
+			out.end(() => resolve());
+			out.once("error", reject);
+		});
+		return totalBytes;
+	} catch (err) {
+		out.destroy();
+		try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
+		throw err;
+	}
 }
 
 export function clearLibraryTransfer(transferId: string, dataDir = PATHS.data): void {

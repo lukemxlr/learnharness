@@ -20,7 +20,7 @@ import {
 	type AttachmentMimeType,
 	type AttachmentRef,
 } from "../core/contracts/attachments.ts";
-import { writeFileAtomicSync } from "../store/atomic-write.ts";
+import { writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
 
 const PDF_MAGIC = Buffer.from("%PDF-", "ascii");
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -231,21 +231,7 @@ function attachmentsRoot(dataDir: string): string {
 }
 
 function writeBinaryAtomicSync(file: string, bytes: Uint8Array, mode = 0o644): void {
-	const tmp = `${file}.tmp-${randomUUID()}`;
-	try {
-		const fd = fs.openSync(tmp, "wx", mode);
-		try {
-			fs.fchmodSync(fd, mode);
-			fs.writeFileSync(fd, bytes);
-			fs.fsyncSync(fd);
-		} finally {
-			fs.closeSync(fd);
-		}
-		fs.renameSync(tmp, file);
-	} catch (error) {
-		try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-		throw error;
-	}
+	writeBytesAtomicSync(file, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), { mode });
 }
 
 function toRef(meta: AttachmentMetaRecord): AttachmentRef {

@@ -180,8 +180,27 @@ function writeRemoteConfig(userDataDir, next) {
 	fs.mkdirSync(userDataDir, { recursive: true });
 	const target = configPath(userDataDir);
 	const tmp = path.join(userDataDir, `.${CONFIG_FILENAME}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-	fs.writeFileSync(tmp, `${JSON.stringify(record, null, "\t")}\n`, { encoding: "utf8", mode: 0o600 });
-	fs.renameSync(tmp, target);
+	const fd = fs.openSync(tmp, "wx", 0o600);
+	try {
+		fs.writeFileSync(fd, `${JSON.stringify(record, null, "\t")}\n`, "utf8");
+		fs.fsyncSync(fd);
+	} finally {
+		fs.closeSync(fd);
+	}
+	const deadline = Date.now() + 500;
+	for (let delay = 5; ; delay = Math.min(delay * 2, 40)) {
+		try {
+			fs.renameSync(tmp, target);
+			break;
+		} catch (err) {
+			const retryable = process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES" || err?.code === "EBUSY");
+			if (!retryable || Date.now() >= deadline) {
+				try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+				throw err;
+			}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+		}
+	}
 	try { fs.chmodSync(target, 0o600); } catch { /* best-effort on Windows */ }
 	return record;
 }

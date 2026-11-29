@@ -201,7 +201,14 @@ if (process.argv.includes("--browser-service")) {
 				win.focus();
 			}
 		});
-		main();
+		main().catch((err) => {
+			const message = err instanceof Error ? err.message : String(err);
+			log(`fatal startup error: ${message}`);
+			try {
+				dialog.showErrorBox("LearnHarness could not start", `${message}\n\nDetails were written to userData/logs/main.log.`);
+			} catch { /* ignore if app not ready */ }
+			app.exit(1);
+		});
 	}
 }
 
@@ -310,7 +317,15 @@ function log(line) {
 	try {
 		const dir = path.join(app.getPath("userData"), "logs");
 		fs.mkdirSync(dir, { recursive: true });
-		fs.appendFileSync(path.join(dir, "main.log"), `[${stamp}] ${line}\n`);
+		const logFile = path.join(dir, "main.log");
+		try {
+			const stat = fs.statSync(logFile);
+			if (stat.size >= 5 * 1024 * 1024) {
+				try { fs.rmSync(path.join(dir, "main.log.1"), { force: true }); } catch { /* ignore */ }
+				fs.renameSync(logFile, path.join(dir, "main.log.1"));
+			}
+		} catch { /* file does not exist yet */ }
+		fs.appendFileSync(logFile, `[${stamp}] ${line}\n`);
 	} catch {
 		/* best effort */
 	}
