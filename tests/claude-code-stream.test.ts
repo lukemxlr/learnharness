@@ -969,7 +969,10 @@ function offlineWorkerTool(execute: () => Promise<string>) {
 
 const HELD_READ = { id: "toolu_worker_held", name: "read", arguments: { path: "offline" } };
 
-test("worker releases its only permit before tools but continues in the same Claude child through Pi lazy forwarding", { timeout: 8000 }, async t => {
+// Leave room for process startup on loaded CI hosts. The runtime deadlines are unchanged.
+const PROCESS_FIXTURE_TIMEOUT_MS = 30_000;
+
+test("worker releases its only permit before tools but continues in the same Claude child through Pi lazy forwarding", { timeout: PROCESS_FIXTURE_TIMEOUT_MS }, async t => {
 	singleWorkerSlot(t);
 	const second = { ...HELD_READ, id: "toolu_worker_second" };
 	const source = toToolUseMessage([HELD_READ, second]);
@@ -997,9 +1000,6 @@ test("worker releases its only permit before tools but continues in the same Cla
 	assert.equal(result.text, "evidence 1 | evidence 2");
 	await assertCleanedUp(getOnlyCall(calls));
 });
-
-// Leave room for process startup on loaded CI hosts. The runtime deadlines are unchanged.
-const PROCESS_FIXTURE_TIMEOUT_MS = 30_000;
 
 test("uncapped research through normal admission delivers a brief after thirteen Claude tool-use responses", { timeout: PROCESS_FIXTURE_TIMEOUT_MS }, async t => {
 	const scenario: string[] = [];
@@ -1081,7 +1081,7 @@ for (const outcome of ["stop", "cancel", "error"] as const) {
 	});
 }
 
-test("a worker continuation waits for admission; cancellation retires the parked child without invoking transport", { timeout: 8000 }, async t => {
+test("a worker continuation waits for admission; cancellation retires the parked child without invoking transport", { timeout: PROCESS_FIXTURE_TIMEOUT_MS }, async t => {
 	singleWorkerSlot(t);
 	const { runClaude, calls } = createFakeRun(t, [...toToolUseMessage([HELD_READ]), callTool(HELD_READ), HOLD]);
 	const controller = new AbortController();
@@ -1113,7 +1113,7 @@ test("a worker continuation waits for admission; cancellation retires the parked
 	assert.equal(dispatches, 1, "cancelled queued continuation did not reach transport");
 });
 
-test("abandoning the worker iterator before consuming the tool slice retires the child", { timeout: 8000 }, async t => {
+test("abandoning the worker iterator before consuming the tool slice retires the child", { timeout: PROCESS_FIXTURE_TIMEOUT_MS }, async t => {
 	const { runClaude, calls } = createFakeRun(t, [...toToolUseMessage([HELD_READ]), callTool(HELD_READ), HOLD]);
 	const scope = createWorkerRequestScope(admittedClaude(runClaude));
 	t.after(() => scope.close());
