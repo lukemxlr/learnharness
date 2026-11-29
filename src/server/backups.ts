@@ -33,6 +33,7 @@ import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts
 import { sanitizeUserSettings } from "../core/settings.ts";
 import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
 import { extractTarGzToDir, unpackTarGz, writeTarGzFile, type StagedTarEntryMeta, type TarEntry } from "./backup-archive.ts";
+import { MANAGED_TOP_DIRS, MANAGED_TOP_FILES, RESTORE_TARGETS, recoverInterruptedBackupRestore, rollBackReplace } from "./backup-recovery.ts";
 import { importProfile } from "./migration.ts";
 import { applyLibraryRestore, enqueueLibraryWork, iterateLibraryArchive, inspectLibraryStorageStats, isLibraryArchivePath, LIBRARY_ARCHIVE_CATALOG, planLibraryRestore, resolveLibraryQuotaBytes } from "./library.ts";
 import { hasAnyRunningTurn } from "./turn-liveness.ts";
@@ -41,6 +42,7 @@ import { extractionStatuses } from "../agent/subagents/extraction.ts";
 import { isMemoryCuratorRunning } from "./learner-memory.ts";
 import { enqueueLearnerWork } from "../store/learner.ts";
 import { enqueueGoalWork } from "../store/goals.ts";
+import { enqueueExamSimWork } from "../store/exam-sim.ts";
 
 export class BackupConflictError extends Error {
 	readonly status = 409;
@@ -57,6 +59,10 @@ export function assertNoActiveWorkForRestore(): void {
 	if (restoreInFlight) {
 		throw new BackupConflictError("Another backup restore or import is already in progress.");
 	}
+	assertNoActiveLearningWork();
+}
+
+function assertNoActiveLearningWork(): void {
 	if (hasAnyRunningTurn()) {
 		throw new BackupConflictError("Cannot restore a backup while a study session is actively generating a reply. Wait for it to finish or stop it first.");
 	}
@@ -80,20 +86,6 @@ const MAX_STORED_BACKUPS = 12;
 const MAX_CORE_SNAPSHOT_BYTES = 256 * 1024 * 1024;
 const MAX_SNAPSHOT_ENTRIES = 100_000 - 1; // one entry is reserved for the manifest
 const MANIFEST_FILENAME = "backup-manifest.json";
-
-const MANAGED_TOP_DIRS = new Set([
-	"chats",
-	"jobs",
-	"graph",
-	"prompts",
-	"themes",
-	"attachments",
-	"core-plugin-data",
-	"learner",
-	"goals",
-	"exams-sim",
-]);
-const MANAGED_TOP_FILES = new Set(["settings.json", "plugins-state.json"]);
 
 interface BackupArchiveManifest {
 	formatVersion: typeof BACKUP_ARCHIVE_FORMAT_VERSION;
@@ -857,6 +849,8 @@ function writeTempMigrationBundle(dataEntries: readonly TarEntry[], nowIso: stri
 
 export function restoreFromEntries(options: {
 	entries: readonly TarEntry[];
+	stagedLibrary?: ReadonlyMap<string, string>;
+	stagedLibraryCounts?: Pick<BackupCounts, "libraryFiles" | "libraryBytes">;
 	targetDir?: string;
 	mode: BackupRestoreMode;
 	dryRun: boolean;
@@ -865,14 +859,15 @@ export function restoreFromEntries(options: {
 }): BackupImportPreview {
 	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? resolveDataDir());
 	const { dataEntries, warnings } = validateAndSplitArchiveEntries(options.entries);
-	const counts = computeCountsFromEntries(dataEntries);
+	const counts = { ...computeCountsFromEntries(dataEntries), ...options.stagedLibraryCounts };
 	const nowIso = new Date().toISOString();
-	const library = new Map(dataEntries.filter((entry) => entry.path.startsWith("library/")).map((entry) => [entry.path, entry.bytes]));
+	const library = options.stagedLibrary ?? new Map(dataEntries.filter((entry) => entry.path.startsWith("library/")).map((entry) => [entry.path, entry.bytes]));
 	const replacement = options.mode === "replace" ? planLibraryRestore(library, targetDir, "replace", !options.dryRun) : null;
 	if (!library.has(LIBRARY_ARCHIVE_CATALOG)) warnings.push("This backup excludes Study Library. The current Library will be kept.");
 
 	if (options.mode === "merge") {
-		if (!options.dryRun && library.size > 0) {
+		const stagedMerge = options.stagedLibrary && planLibraryRestore(library, targetDir, "merge", !options.dryRun);
+		if (!options.stagedLibrary && !options.dryRun && library.size > 0) {
 			planLibraryRestore(library, targetDir, "merge", true);
 		}
 		const tmpBundle = writeTempMigrationBundle(dataEntries, nowIso);
@@ -930,7 +925,8 @@ export function restoreFromEntries(options: {
 				targetDir,
 				dryRun: false,
 			});
-			let extraBytes = 0;
+			if (!applied.integrity.valid) throw new Error(`Backup verification failed: ${applied.integrity.errors.join("; ")}`);
+			let extraBytes = applyLibraryRestore(stagedMerge ?? null, targetDir);
 
 			// Merge core-plugin-data (including Flashcards)
 			for (const entry of pluginEntries) {
@@ -1220,6 +1216,7 @@ function validateStagedArchiveEntries(staged: readonly StagedTarEntryMeta[]): {
 function computeCountsFromStaged(dataEntries: readonly StagedTarEntryMeta[], manifest: BackupArchiveManifest | null): BackupCounts {
 	if (manifest?.counts) return manifest.counts;
 	let chats = 0;
+	let jobs = 0;
 	let attachments = 0;
 	let libraryFiles = 0;
 	let libraryBytes = 0;
@@ -1232,10 +1229,12 @@ function computeCountsFromStaged(dataEntries: readonly StagedTarEntryMeta[], man
 		}
 		coreBytes += entry.size;
 		if (entry.path.startsWith("chats/") && entry.path.endsWith(".json")) chats++;
+		else if (entry.path.startsWith("jobs/") && entry.path.endsWith(".json")) jobs++;
 		else if (entry.path.startsWith("attachments/") && entry.path.endsWith("/meta.json")) attachments++;
 	}
 	return {
 		chats,
+		jobs,
 		graphNodes: 0,
 		graphChains: 0,
 		attachments,
@@ -1254,7 +1253,7 @@ function computeCountsFromStaged(dataEntries: readonly StagedTarEntryMeta[], man
  * - Serializes against store work queues (`enqueueLearnerWork`, `enqueueGoalWork`, `enqueueLibraryWork`).
  * - Extracts `.tar.gz` via constant-memory streaming directly into a sibling staging dir.
  * - On `replace`, moves live directories to `.restore-rollback-<uuid>` first and automatically rolls back
- *   if any error or simulated crash occurs mid-swap.
+ *   if any error or process exit occurs mid-swap.
  */
 export async function restoreFromArchiveSourceAsync(options: {
 	source: string | Buffer;
@@ -1273,8 +1272,11 @@ export async function restoreFromArchiveSourceAsync(options: {
 	}
 	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? resolveDataDir());
 	const runGuarded = async (): Promise<BackupImportPreview> => {
-		const stageDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-stage-${randomUUID()}`);
-		const rollbackDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-rollback-${randomUUID()}`);
+		if (!options.dryRun) recoverInterruptedBackupRestore(targetDir);
+		const restoreId = randomUUID();
+		const stageDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-stage-${restoreId}`);
+		const rollbackDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-rollback-${restoreId}`);
+		const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
 		fs.mkdirSync(/* turbopackIgnore: true */ targetDir, { recursive: true });
 		try {
 			const maxTotalBytes = options.maxTotalBytes ?? (resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES);
@@ -1282,23 +1284,32 @@ export async function restoreFromArchiveSourceAsync(options: {
 				maxTotalBytes,
 				maxEntries: options.maxEntries ?? 100_000,
 			});
+			if (!options.dryRun) assertNoActiveLearningWork();
 			const { dataEntries, warnings, manifest } = validateStagedArchiveEntries(staged);
 			const counts = computeCountsFromStaged(dataEntries, manifest);
 			const nowIso = new Date().toISOString();
-			const hasLibrary = dataEntries.some((e) => e.path === LIBRARY_ARCHIVE_CATALOG);
+			const libraryEntries = new Map(
+				dataEntries.filter((entry) => entry.path.startsWith("library/")).map((entry) => [entry.path, entry.diskPath]),
+			);
+			const hasLibrary = libraryEntries.has(LIBRARY_ARCHIVE_CATALOG);
 			if (!hasLibrary) {
 				warnings.push("This backup excludes Study Library. The current Library will be kept.");
 			}
 
-			// For merge mode, delegate non-library entries + library entries safely (constant-RAM streaming already completed)
 			if (options.mode === "merge") {
-				const memEntries: TarEntry[] = dataEntries.map((e) => ({
+				const coreEntries = dataEntries.filter((entry) => !entry.path.startsWith("library/"));
+				if (coreEntries.reduce((bytes, entry) => bytes + entry.size, 0) > MAX_CORE_SNAPSHOT_BYTES) {
+					throw new Error("Backup core data exceeds the supported size.");
+				}
+				const memEntries: TarEntry[] = coreEntries.map((e) => ({
 					path: e.path,
 					bytes: fs.readFileSync(/* turbopackIgnore: true */ e.diskPath),
 					mtimeMs: e.mtimeMs,
 				}));
 				return restoreFromEntries({
 					entries: memEntries,
+					stagedLibrary: libraryEntries,
+					stagedLibraryCounts: { libraryFiles: counts.libraryFiles, libraryBytes: counts.libraryBytes },
 					targetDir,
 					mode: "merge",
 					dryRun: options.dryRun,
@@ -1307,21 +1318,7 @@ export async function restoreFromArchiveSourceAsync(options: {
 				});
 			}
 
-			// Validate Study Library catalog before touching live data (without reading huge library binary payloads into RAM)
-			const stagedLibCatalog = dataEntries.find((e) => e.path === LIBRARY_ARCHIVE_CATALOG);
-			let parsedLibCatalog: { entries?: Array<{ id?: string; kind?: string; relPath?: string }> } | null = null;
-			if (stagedLibCatalog) {
-				try {
-					parsedLibCatalog = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ stagedLibCatalog.diskPath, "utf8")) as {
-						entries?: Array<{ id?: string; kind?: string; relPath?: string }>;
-					};
-					if (!parsedLibCatalog || !Array.isArray(parsedLibCatalog.entries)) {
-						throw new Error("Invalid Study Library catalog.");
-					}
-				} catch (err) {
-					throw new Error(`Invalid Study Library catalog in backup: ${err instanceof Error ? err.message : String(err)}`);
-				}
-			}
+			const library = planLibraryRestore(libraryEntries, targetDir, "replace", !options.dryRun);
 
 			if (options.dryRun) {
 				return {
@@ -1348,34 +1345,18 @@ export async function restoreFromArchiveSourceAsync(options: {
 
 			// Phase 1: Move existing managed dirs/files into sibling rollback dir (never rmSync before swap!)
 			fs.mkdirSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true });
-			const movedBackups: Array<{ live: string; saved: string }> = [];
-			const topTargets = [
-				...Array.from(MANAGED_TOP_DIRS),
-				...Array.from(MANAGED_TOP_FILES),
-				"activity-index.json",
-				...(hasLibrary ? ["library"] : []),
-			];
-			const rollbackLive = () => {
-				for (const item of topTargets) {
-					const live = path.join(/* turbopackIgnore: true */ targetDir, item);
-					try { fs.rmSync(/* turbopackIgnore: true */ live, { recursive: true, force: true }); } catch { /* ignore */ }
-				}
-				for (const moved of movedBackups) {
-					try {
-						if (fs.existsSync(/* turbopackIgnore: true */ moved.saved)) {
-							renameRetryingSync(/* turbopackIgnore: true */ moved.saved, /* turbopackIgnore: true */ moved.live, false);
-						}
-					} catch { /* best-effort rollback */ }
-				}
-			};
+			const targets = RESTORE_TARGETS.filter((item) => item !== "library" || hasLibrary);
+			const originals = targets.filter((item) => fs.lstatSync(
+				/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item),
+				{ throwIfNoEntry: false },
+			));
+			writeFileAtomicSync(journalPath, JSON.stringify({ targets, originals }));
 
 			try {
-				for (const item of topTargets) {
+				for (const item of originals) {
 					const live = path.join(/* turbopackIgnore: true */ targetDir, item);
-					if (!fs.existsSync(/* turbopackIgnore: true */ live)) continue;
 					const saved = path.join(/* turbopackIgnore: true */ rollbackDir, item);
 					renameRetryingSync(/* turbopackIgnore: true */ live, /* turbopackIgnore: true */ saved, false);
-					movedBackups.push({ live, saved });
 				}
 
 				// Sanitize settings.json in staging on ALL platforms (including Windows)
@@ -1393,8 +1374,6 @@ export async function restoreFromArchiveSourceAsync(options: {
 					} catch { /* fall through to staged bytes */ }
 				}
 
-				if (options.onBeforeCommitForTest) options.onBeforeCommitForTest();
-
 				// Phase 2: Move staged non-library top-level items directly into live targetDir (zero extra RAM copy!)
 				let bytesWritten = 0;
 				for (const topDir of MANAGED_TOP_DIRS) {
@@ -1411,19 +1390,18 @@ export async function restoreFromArchiveSourceAsync(options: {
 				}
 
 				// Phase 3: Reconstruct Study Library directly from staged files on disk (constant RAM!)
-				if (hasLibrary && parsedLibCatalog && Array.isArray(parsedLibCatalog.entries)) {
+				if (library) {
 					const libRoot = path.join(/* turbopackIgnore: true */ targetDir, "library");
 					const libFilesRoot = path.join(/* turbopackIgnore: true */ libRoot, "files");
 					fs.mkdirSync(/* turbopackIgnore: true */ libFilesRoot, { recursive: true });
-					for (const item of parsedLibCatalog.entries) {
-						if (!item || typeof item.relPath !== "string" || !isValidBundleRelativePath(item.relPath)) continue;
+					for (const item of library.catalog.entries) {
 						const dest = path.resolve(/* turbopackIgnore: true */ libFilesRoot, ...item.relPath.split("/"));
 						if (!dest.startsWith(`${libFilesRoot}${path.sep}`)) {
 							throw new Error(`Unsafe library path in backup: ${item.relPath}`);
 						}
 						if (item.kind === "folder") {
 							fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
-						} else if (item.kind === "file" && typeof item.id === "string") {
+						} else {
 							const stagedFile = path.join(/* turbopackIgnore: true */ stageDir, "library", "files", item.id);
 							if (!fs.existsSync(/* turbopackIgnore: true */ stagedFile)) {
 								throw new Error(`Missing Study Library file in backup: ${item.id}`);
@@ -1433,13 +1411,15 @@ export async function restoreFromArchiveSourceAsync(options: {
 						}
 					}
 					renameRetryingSync(
-						/* turbopackIgnore: true */ stagedLibCatalog!.diskPath,
+						/* turbopackIgnore: true */ libraryEntries.get(LIBRARY_ARCHIVE_CATALOG)!,
 						path.join(/* turbopackIgnore: true */ libRoot, "catalog.json"),
 						false,
 					);
 				}
 
 				for (const e of dataEntries) bytesWritten += e.size;
+				options.onBeforeCommitForTest?.();
+				fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
 				return {
 					dryRun: false,
 					mode: "replace",
@@ -1456,12 +1436,14 @@ export async function restoreFromArchiveSourceAsync(options: {
 					warnings,
 				};
 			} catch (swapErr) {
-				rollbackLive();
+				rollBackReplace(targetDir, rollbackDir, journalPath);
 				throw swapErr;
 			}
 		} finally {
-			try { fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
-			try { fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true }); } catch { /* ignore */ }
+			if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) {
+				try { fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
+				try { fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true }); } catch { /* ignore */ }
+			}
 		}
 	};
 
@@ -1473,7 +1455,7 @@ export async function restoreFromArchiveSourceAsync(options: {
 	try {
 		return await enqueueLibraryWork(() =>
 			enqueueGoalWork(() =>
-				enqueueLearnerWork(() => runGuarded()),
+				enqueueLearnerWork(() => enqueueExamSimWork(runGuarded)),
 			),
 		);
 	} finally {

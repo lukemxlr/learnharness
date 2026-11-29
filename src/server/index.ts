@@ -83,7 +83,7 @@ export * from "./exam-sim.ts";
 export * from "./user-auth.ts";
 export * from "./backups.ts";
 export {
-	clearLibraryTransfer, createLibraryFolder, deleteLibraryEntry, libraryFileResponseHeaders, LibraryValidationError,
+	assembleBackupTransferToFile, clearLibraryTransfer, createLibraryFolder, deleteLibraryEntry, libraryFileResponseHeaders, LibraryValidationError,
 	listLibrary, MAX_LIBRARY_TRANSFER_FILE_BYTES, MAX_LIBRARY_UPLOAD_FILES, MAX_LIBRARY_ZIP_UPLOAD_BYTES,
 	moveOrRenameLibraryEntry, readBackupTransfer, readLibraryDocumentExtracted, readLibraryTransfer,
 	resolveLibraryEntryById, stageLibraryTransferFile, uploadToLibrary,

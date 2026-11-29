@@ -505,7 +505,7 @@ export async function extractTarGzToDir(
 						state.remaining -= take;
 					}
 					if (state.remaining === 0) {
-						const finished = state;
+						const finished: Extract<State, { kind: "file" }> = state;
 						fs.closeSync(finished.fd);
 						entries.push({
 							path: finished.relPath,

@@ -1485,16 +1485,17 @@ export function collectLibraryArchive(dataDir: string, includeEmpty = false, per
 
 type LibraryRestore = { catalog: LibraryCatalog; files: Map<string, Buffer | string> };
 
-function parseLibraryArchive(archive: ReadonlyMap<string, Buffer>): LibraryRestore | null {
+function parseLibraryArchive(archive: ReadonlyMap<string, Buffer | string>): LibraryRestore | null {
 	const libraryEntries = [...archive.keys()].filter((key) => key.startsWith("library/"));
 	if (!libraryEntries.length) return null;
 	const encoded = archive.get(LIBRARY_ARCHIVE_CATALOG);
 	if (!encoded || libraryEntries.some((key) => !isLibraryArchivePath(key))) throw new Error("Invalid Study Library archive layout.");
-	const catalog = JSON.parse(encoded.toString("utf8")) as LibraryCatalog;
+	const catalog = JSON.parse(typeof encoded === "string" ? fs.readFileSync(encoded, "utf8") : encoded.toString("utf8")) as LibraryCatalog;
 	if (!catalog || catalog.version !== 1 || !Array.isArray(catalog.entries)) throw new Error("Invalid Study Library catalog.");
 	const known = new Map<string, LibraryEntry>();
 	const paths = new Set<string>();
 	const files = new Map<string, Buffer | string>();
+	let scratch = Buffer.alloc(0);
 	for (const entry of catalog.entries) {
 		if (!entry || (entry.kind !== "file" && entry.kind !== "folder") ||
 			!isValidLibraryEntryId(entry.id) || known.has(entry.id) ||
@@ -1509,14 +1510,36 @@ function parseLibraryArchive(archive: ReadonlyMap<string, Buffer>): LibraryResto
 		known.set(entry.id, entry);
 		paths.add(entry.relPath.toLowerCase());
 		if (entry.kind === "folder") continue;
-		const bytes = archive.get(archiveFilePath(entry.id));
+		const source = archive.get(archiveFilePath(entry.id));
+		let bytes: Buffer | undefined;
+		if (typeof source === "string") {
+			const declaredKind = entry.mimeType && attachmentKindForMime(entry.mimeType);
+			const size = fs.statSync(source).size;
+			if (!declaredKind || size !== entry.sizeBytes || size > attachmentMaxBytesForKind(declaredKind)) {
+				throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
+			}
+			if (scratch.length < size) scratch = Buffer.allocUnsafe(size);
+			const fd = fs.openSync(source, "r");
+			try {
+				for (let offset = 0; offset < size;) {
+					const read = fs.readSync(fd, scratch, offset, size - offset, offset);
+					if (!read) throw new Error(`Study Library file ended during validation: ${entry.name}`);
+					offset += read;
+				}
+			} finally {
+				fs.closeSync(fd);
+			}
+			bytes = scratch.subarray(0, size);
+		} else {
+			bytes = source;
+		}
 		const mime = bytes && detectAttachmentMimeType(bytes, { filename: entry.name, declaredMimeType: entry.mimeType });
 		const kind = mime && attachmentKindForMime(mime);
 		if (!bytes || !kind || mime !== entry.mimeType || kind !== entry.attachmentKind ||
 			bytes.length !== entry.sizeBytes || bytes.length > attachmentMaxBytesForKind(kind) || sha256Of(bytes) !== entry.sha256) {
 			throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
 		}
-		files.set(entry.id, bytes);
+		files.set(entry.id, source!);
 	}
 	if (libraryEntries.length !== files.size + 1) throw new Error("Unreferenced Study Library file in archive.");
 	for (const entry of catalog.entries) {
@@ -1527,7 +1550,7 @@ function parseLibraryArchive(archive: ReadonlyMap<string, Buffer>): LibraryResto
 	return { catalog, files };
 }
 
-export function planLibraryRestore(archive: ReadonlyMap<string, Buffer>, dataDir: string, mode: "merge" | "replace", recover = false): LibraryRestore | null {
+export function planLibraryRestore(archive: ReadonlyMap<string, Buffer | string>, dataDir: string, mode: "merge" | "replace", recover = false): LibraryRestore | null {
 	const incoming = parseLibraryArchive(archive);
 	if (!incoming) return null;
 	assertWithinRootNoSymlinks(dataDir, libraryRootDir(dataDir));

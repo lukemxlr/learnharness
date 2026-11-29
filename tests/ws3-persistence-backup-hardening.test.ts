@@ -6,8 +6,10 @@ import { describe, it } from "node:test";
 import {
 	BackupConflictError,
 	createBackupSnapshot,
+	importBackupArchiveAsync,
 	restoreBackupSnapshotAsync,
 } from "../src/server/backups.ts";
+import { packTarGz } from "../src/server/backup-archive.ts";
 import { reconcileLibraryCatalog } from "../src/server/library.ts";
 import { beginTurn, endTurn } from "../src/server/turn-liveness.ts";
 import { AUTH_FILE } from "../config.ts";
@@ -55,6 +57,41 @@ function seedProfile(dataDir: string, marker: string, largeLibraryMiB = 0): void
 }
 
 describe("WS-3: persistence, concurrency, and streaming backup/restore hardening", () => {
+	it("merges staged Study Library files alongside existing local files", async () => {
+		const dir = makeTempProfile("lh-ws3-merge-");
+		try {
+			const files = path.join(dir, "library", "files");
+			fs.mkdirSync(files, { recursive: true });
+			fs.writeFileSync(path.join(files, "incoming.txt"), "incoming");
+			const snapshot = createBackupSnapshot({ dataDir: dir, reason: "manual", includeLibrary: true });
+			fs.unlinkSync(path.join(files, "incoming.txt"));
+			fs.writeFileSync(path.join(files, "local.txt"), "local");
+			const preview = await restoreBackupSnapshotAsync({ id: snapshot.id, mode: "merge", dryRun: true, dataDir: dir });
+			assert.equal(preview.counts.libraryFiles, 1);
+			assert.deepEqual(fs.readdirSync(files), ["local.txt"]);
+			await restoreBackupSnapshotAsync({ id: snapshot.id, mode: "merge", dataDir: dir });
+			assert.equal(fs.readFileSync(path.join(files, "incoming.txt"), "utf8"), "incoming");
+			assert.equal(fs.readFileSync(path.join(files, "local.txt"), "utf8"), "local");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("checks the Study Library catalog even for a legacy replace preview", async () => {
+		const dir = makeTempProfile("lh-ws3-invalid-library-");
+		try {
+			const source = packTarGz([{
+				path: "library/catalog.json", bytes: Buffer.from('{"version":0,"entries":[]}'), mtimeMs: 0,
+			}]);
+			await assert.rejects(
+				importBackupArchiveAsync({ source, mode: "replace", dryRun: true, dataDir: dir }),
+				/Invalid Study Library catalog/,
+			);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("rejects backup restore with 409 BackupConflictError while a chat turn is running", async () => {
 		const dir = makeTempProfile("lh-ws3-conflict-");
 		try {
@@ -68,6 +105,25 @@ describe("WS-3: persistence, concurrency, and streaming backup/restore hardening
 				);
 			} finally {
 				endTurn("active-chat-ws3");
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects replacement when a turn starts during archive extraction", async () => {
+		const dir = makeTempProfile("lh-ws3-late-turn-");
+		try {
+			seedProfile(dir, "backup");
+			const snap = createBackupSnapshot({ dataDir: dir, reason: "manual" });
+			seedProfile(dir, "live");
+			const restore = restoreBackupSnapshotAsync({ id: snap.id, dataDir: dir });
+			beginTurn("late-chat-ws3");
+			try {
+				await assert.rejects(restore, BackupConflictError);
+				assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8")).unknownMarker, "live");
+			} finally {
+				endTurn("late-chat-ws3");
 			}
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
