@@ -147,6 +147,8 @@ export async function startTestProvider(initial?: {
 		const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
 
 		if (req.method === "GET" && (reqUrl.pathname === "/v1/models" || reqUrl.pathname === "/models")) {
+			// Keep the discovery probe's idle socket out of later streaming requests.
+			res.setHeader("Connection", "close");
 			modelsRequests.push({
 				url: reqUrl.pathname + reqUrl.search,
 				authorization: req.headers.authorization ?? null,
