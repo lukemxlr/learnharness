@@ -27,4 +27,6 @@ const result = spawnSync(
 	},
 );
 
-process.exit(result.status ?? (result.error ? 1 : 0));
+if (result.error) console.error(result.error);
+if (result.signal) console.error(`Test runner stopped by ${result.signal}.`);
+process.exit(result.status ?? 1);
