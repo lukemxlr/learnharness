@@ -150,6 +150,122 @@ export function ensureCompetency(params: {
 	return stores.learnerStore.upsertCompetency(created);
 }
 
+/** Match a practice problem's `target` tokens against candidate session competencies. */
+function resolveProblemCompetencyIds(
+	targetTokens: readonly string[] | undefined,
+	candidateCompIds: readonly string[],
+	allComps: readonly CompetencyRecord[],
+	isContrastDrill: boolean,
+): string[] {
+	if (candidateCompIds.length <= 1) return [...candidateCompIds];
+	const byId = new Map(allComps.map((c) => [c.id, c]));
+	const candidates = candidateCompIds
+		.map((id) => byId.get(id))
+		.filter((c): c is CompetencyRecord => Boolean(c));
+
+	if (targetTokens && targetTokens.length > 0 && candidates.length > 0) {
+		const matched = new Set<string>();
+		for (const rawToken of targetTokens) {
+			const token = rawToken.trim().toLowerCase();
+			if (!token) continue;
+			// Exact match on id, title, topic, or alias first
+			const exact = candidates.filter(
+				(c) =>
+					c.id.toLowerCase() === token ||
+					c.title.toLowerCase() === token ||
+					c.topic.toLowerCase() === token ||
+					c.aliases.some((a) => a.toLowerCase() === token),
+			);
+			if (exact.length === 1) {
+				matched.add(exact[0]!.id);
+				continue;
+			}
+			// Fallback: unique substring match on title/topic/alias
+			const sub = candidates.filter(
+				(c) =>
+					c.title.toLowerCase().includes(token) ||
+					token.includes(c.title.toLowerCase()) ||
+					c.topic.toLowerCase().includes(token) ||
+					c.aliases.some((a) => a.toLowerCase().includes(token)),
+			);
+			if (sub.length === 1) {
+				matched.add(sub[0]!.id);
+			}
+		}
+		if (matched.size > 0) return [...matched];
+	}
+
+	// Fail closed for multi-competency contrast drills when target is missing or ambiguous:
+	// never broadcast one problem outcome onto unrelated watchpoints.
+	if (isContrastDrill) return [];
+	return [...candidateCompIds];
+}
+
+/** Extract committed model solution and hint trace from the original chat for fair re-evaluation. */
+function extractReevalOriginalContext(
+	entry: EvidenceEntry,
+): { modelSolution?: string; hintHistory: string[] } | null {
+	if (!entry.chatId) return null;
+	const chat = stores.chatStore.getChat(entry.chatId);
+	if (!chat) return null;
+
+	let latestModelSolution: string | undefined;
+	let hintHistory: string[] = [];
+	let matched = false;
+
+	for (const msg of chat.messages) {
+		if (msg.role === "assistant" && Array.isArray(msg.content)) {
+			const textChunks: string[] = [];
+			for (const part of msg.content) {
+				if (!part || typeof part !== "object") continue;
+				const p = part as { type?: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> };
+				if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
+					textChunks.push(p.text.trim());
+				}
+				if (p.type === "toolCall") {
+					if (p.name === "problem") {
+						latestModelSolution =
+							typeof p.arguments?.modelSolution === "string" ? p.arguments.modelSolution.trim() : undefined;
+						hintHistory = [];
+					} else if (p.id && entry.toolCallId && p.id === entry.toolCallId) {
+						if ((p.name === "explain" || p.name === "quiz") && typeof p.arguments?.answer === "string") {
+							latestModelSolution = p.arguments.answer.trim();
+						} else if (p.name === "quiz" && typeof p.arguments?.explanation === "string") {
+							latestModelSolution = p.arguments.explanation.trim();
+						}
+						matched = true;
+						break;
+					}
+				}
+			}
+			if (matched) break;
+			if (textChunks.length > 0 && latestModelSolution !== undefined) {
+				hintHistory.push(textChunks.join(" ").slice(0, 400));
+			}
+		}
+		if (
+			msg.role === "toolResult" &&
+			entry.toolCallId &&
+			(msg as { toolCallId?: string }).toolCallId === entry.toolCallId
+		) {
+			const details = msg.details as Partial<QuestionAnswerData> | undefined;
+			if (!latestModelSolution && typeof details?.committed === "string" && details.committed.trim()) {
+				latestModelSolution = details.committed.trim();
+			} else if (!latestModelSolution && typeof details?.explanation === "string" && details.explanation.trim()) {
+				latestModelSolution = details.explanation.trim();
+			}
+			matched = true;
+			break;
+		}
+	}
+
+	if (!matched && !latestModelSolution) return null;
+	return {
+		...(latestModelSolution ? { modelSolution: latestModelSolution.slice(0, 1200) } : {}),
+		hintHistory: hintHistory.slice(-6),
+	};
+}
+
 /**
  * Deterministic, idempotent Layer-1 evidence capture after `persistTurn(...)`.
  * Runs for BOTH `teach` and `practice` sessions without touching any LLM.
@@ -187,8 +303,39 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		return targetCompIds;
 	};
 
-	let recordedCount = 0;
-	const newlyCreatedEntries: EvidenceEntry[] = [];
+	// Pre-scan errored tool results and posed question metadata so aborted/errored calls
+	// never pollute the evidence ledger and diagnostic probe/predict checks are flagged.
+	const erroredToolCallIds = new Set<string>();
+	const posedCallMeta = new Map<string, { name: string; questionType?: string; questionText?: string }>();
+	for (const msg of chat.messages) {
+		if (msg.role === "toolResult") {
+			const tcId = (msg as { toolCallId?: string }).toolCallId;
+			if (tcId && (msg as { isError?: boolean }).isError === true) {
+				erroredToolCallIds.add(tcId);
+			}
+		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
+			for (const part of msg.content) {
+				if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
+				const call = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
+				if (!call.id || !call.name) continue;
+				posedCallMeta.set(call.id, {
+					name: call.name,
+					questionType: typeof call.arguments?.type === "string" ? call.arguments.type : undefined,
+					questionText: typeof call.arguments?.question === "string" ? call.arguments.question : undefined,
+				});
+			}
+		}
+	}
+
+	const pendingEntries: EvidenceEntry[] = [];
+	const pendingRecallGrades: Array<{
+		callId: string;
+		targetToolCallId?: string;
+		outcome: "solved" | "partial" | "incorrect";
+		verdict: string;
+		missClass: MissClass | null;
+		at: string;
+	}> = [];
 
 	// Track the most recently posed practice problem so `conclude` inherits its statement/mode
 	let latestProblem: { statement: string; mode?: string; target?: string[] } | null = null;
@@ -207,14 +354,18 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 			}
 		}
 
-		// 1. Practice problem pose & conclude tool calls
+		// 1. Practice problem pose, conclude, and teach grade_recall tool calls
 		if (msg.role === "assistant" && Array.isArray(msg.content)) {
+			const stopReason = (msg as { stopReason?: string }).stopReason;
+			const turnAbortedOrErrored = stopReason === "error" || stopReason === "aborted";
 			for (const part of msg.content) {
 				if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
 				const call = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
 				if (!call.id || !call.name) continue;
+				if (erroredToolCallIds.has(call.id)) continue;
 
 				if (call.name === "problem") {
+					if (turnAbortedOrErrored) continue;
 					const args = call.arguments ?? {};
 					latestProblem = {
 						statement: typeof args.statement === "string" ? args.statement.trim() : topic,
@@ -223,18 +374,38 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					};
 					latestThinkingText = "";
 				} else if (call.name === "conclude") {
+					if (turnAbortedOrErrored) continue;
 					const args = call.arguments ?? {};
-					const outcome = mapPracticeOutcome(args.outcome);
+					let outcome = mapPracticeOutcome(args.outcome);
 					if (outcome === "dismissed") {
 						latestProblem = null;
 						continue;
 					}
-					const rung = normalizeRung(args.rung);
+					// Fail-closed rung validation: missing/invalid/hinted rung on "solved" NEVER counts as unassisted R0!
+					let rung: PracticeRung | null;
+					if (outcome === "solved") {
+						if (args.rung === null) {
+							rung = null;
+						} else if (args.rung === "R0") {
+							rung = "R0";
+						} else {
+							outcome = "solved_with_hints";
+							rung = normalizeRung(args.rung) ?? "R1";
+						}
+					} else {
+						rung = normalizeRung(args.rung);
+					}
 					const missClass = normalizeMissClass(args.missClass);
 					const verdict = typeof args.verdict === "string" && args.verdict.trim()
 						? args.verdict.trim()
 						: `Practice concluded (${outcome}).`;
-					const compIds = ensureTargetCompIds(topic);
+					const candidateCompIds = ensureTargetCompIds(topic);
+					const compIds = resolveProblemCompetencyIds(
+						latestProblem?.target,
+						candidateCompIds,
+						allCompsAtStart,
+						ctx?.sessionIntent === "contrast_drill",
+					);
 					const dedupeKey = `chat:${chat.id}:conclude:${call.id}`;
 
 					const modeRaw = latestProblem?.mode;
@@ -243,7 +414,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 							? modeRaw
 							: "recall";
 
-					const entry: EvidenceEntry = {
+					pendingEntries.push({
 						id: `ev_${randomUUID().slice(0, 12)}`,
 						dedupeKey,
 						at: msgTs,
@@ -268,25 +439,118 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 							gradingMethod: "ai_assessment",
 						},
 						adjustments: [],
-					};
-
-					const res = stores.learnerStore.appendEvidence(entry);
-					if (res.created) {
-						recordedCount++;
-						newlyCreatedEntries.push(res.entry);
-					}
+					});
 					latestProblem = null;
+				} else if (call.name === "grade_recall") {
+					if (turnAbortedOrErrored) continue;
+					const args = call.arguments ?? {};
+					const rawOutcome = args.outcome;
+					if (rawOutcome !== "solved" && rawOutcome !== "partial" && rawOutcome !== "incorrect") continue;
+					const verdict = typeof args.verdict === "string" && args.verdict.trim()
+						? args.verdict.trim()
+						: `Free-recall graded (${rawOutcome}).`;
+					pendingRecallGrades.push({
+						callId: call.id,
+						targetToolCallId: typeof args.toolCallId === "string" && args.toolCallId.trim() ? args.toolCallId.trim() : undefined,
+						outcome: rawOutcome,
+						verdict,
+						missClass: normalizeMissClass(args.missClass),
+						at: msgTs,
+					});
 				}
 			}
 		}
 
-		// 2. Teach/Probe question answers (`quiz`, `probe`, `explain`, `recall`)
+		// 2. Teach/Probe question answers (`quiz`, `probe`, `explain`, `recall`, `plugin-question`)
 		if (msg.role === "toolResult" && msg.details && typeof msg.details === "object") {
+			if ((msg as { isError?: boolean }).isError === true) continue;
+			const toolCallId = (msg as { toolCallId?: string }).toolCallId;
+			if (!toolCallId) continue;
+			const posedMeta = posedCallMeta.get(toolCallId);
+
+			const rawDetails = msg.details as Record<string, unknown>;
+			if (rawDetails.kind === "plugin-question") {
+				const isDiagnostic =
+					posedMeta?.name === "probe" ||
+					posedMeta?.name === "recall" ||
+					posedMeta?.questionType === "predict";
+				const grading = rawDetails.grading as { result?: unknown; error?: string } | undefined;
+				let outcome: EvidenceOutcome = "ungraded";
+				let missClass: MissClass | null = null;
+				let verdict = "Submitted plugin check (not auto-graded).";
+				let gradingMethod: EvidenceAssessment["gradingMethod"] = "deterministic";
+
+				if (grading && typeof grading === "object" && "result" in grading && grading.result && typeof grading.result === "object") {
+					const r = grading.result as Record<string, unknown>;
+					if (r.status === "passed" || r.correct === true || r.passed === true) {
+						outcome = "solved";
+						verdict = "Passed automated plugin check.";
+					} else if (r.status === "failed" || r.correct === false || r.passed === false) {
+						outcome = "incorrect";
+						missClass = "execution";
+						verdict =
+							typeof r.message === "string" && r.message.trim()
+								? `Failed automated plugin check: ${r.message.trim()}`
+								: "Failed automated plugin check.";
+					} else {
+						outcome = "ungraded";
+						verdict = "Plugin check runner returned an error — not counted against mastery.";
+					}
+				} else if (grading && "error" in grading) {
+					outcome = "ungraded";
+					verdict = "Plugin check grading failed — not counted against mastery.";
+				} else {
+					gradingMethod = "ai_assessment";
+				}
+
+				const compIds = ensureTargetCompIds(topic);
+				const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
+				const answerSummary =
+					typeof rawDetails.answer === "string"
+						? rawDetails.answer.trim()
+						: typeof rawDetails.thinking === "string"
+							? rawDetails.thinking.trim()
+							: undefined;
+
+				pendingEntries.push({
+					id: `ev_${randomUUID().slice(0, 12)}`,
+					dedupeKey,
+					at: typeof rawDetails.answeredAt === "string" ? rawDetails.answeredAt : msgTs,
+					sourceKind: "practice",
+					chatId: chat.id,
+					toolCallId,
+					...(ctx?.goalId ? { goalId: ctx.goalId } : {}),
+					...(ctx?.roadmapNodeId ? { roadmapNodeId: ctx.roadmapNodeId } : {}),
+					subject,
+					topic,
+					competencyIds: compIds,
+					questionMode: "composition",
+					...(isDiagnostic ? { isDiagnostic: true } : {}),
+					promptSummary: (posedMeta?.questionText || topic).slice(0, 280),
+					...(answerSummary ? { learnerAnswerSummary: answerSummary.slice(0, 400) } : {}),
+					original: {
+						outcome,
+						rung: outcome === "solved" ? "R0" : null,
+						missClass,
+						verdict,
+						gradingMethod,
+					},
+					adjustments: [],
+				});
+				continue;
+			}
+
 			const details = msg.details as Partial<QuestionAnswerData>;
 			if (details.dismissed) continue;
 			if (details.kind !== "quiz" && details.kind !== "explain") continue;
-			const toolCallId = (msg as { toolCallId?: string }).toolCallId;
-			if (!toolCallId) continue;
+
+			const isDiagnostic =
+				details.tool === "probe" ||
+				details.tool === "recall" ||
+				details.questionType === "predict" ||
+				posedMeta?.name === "probe" ||
+				posedMeta?.name === "recall" ||
+				posedMeta?.questionType === "predict";
 
 			const compIds = ensureTargetCompIds(topic);
 			const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
@@ -317,7 +581,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				details.thinking?.trim() ||
 				(Array.isArray(details.answers) ? details.answers.map((a) => a.label).join(", ") : undefined);
 
-			const entry: EvidenceEntry = {
+			pendingEntries.push({
 				id: `ev_${randomUUID().slice(0, 12)}`,
 				dedupeKey,
 				at: details.answeredAt || msgTs,
@@ -330,36 +594,83 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				topic,
 				competencyIds: compIds,
 				questionMode: isQuiz ? "multiple_choice" : "free_recall",
+				...(isDiagnostic ? { isDiagnostic: true } : {}),
 				...(details.confidence !== undefined ? { confidence: details.confidence } : {}),
 				...(details.confidenceTouched !== undefined ? { confidenceTouched: details.confidenceTouched } : {}),
 				promptSummary: (details.questionText || topic).slice(0, 280),
 				...(answerSummary ? { learnerAnswerSummary: answerSummary.slice(0, 400) } : {}),
 				original: {
 					outcome,
-					rung: isQuiz ? null : null,
+					rung: null,
 					missClass: outcome === "incorrect" || outcome === "surrendered" ? "cue" : null,
 					verdict,
 					gradingMethod: isQuiz ? "deterministic" : "ai_assessment",
 				},
 				adjustments: [],
-			};
+			});
+		}
+	}
 
-			const res = stores.learnerStore.appendEvidence(entry);
-			if (res.created) {
-				recordedCount++;
-				newlyCreatedEntries.push(res.entry);
+	const batchResult =
+		pendingEntries.length > 0
+			? stores.learnerStore.appendEvidenceBatch(pendingEntries)
+			: { created: [] as EvidenceEntry[], total: 0 };
+	const recordedCount = batchResult.created.length;
+	const newlyCreatedEntries: EvidenceEntry[] = batchResult.created;
+
+	// Apply structured `grade_recall` assessments onto matching free-recall `explain` evidence entries
+	let recallGradesApplied = 0;
+	if (pendingRecallGrades.length > 0) {
+		const chatExplainEntries = stores.learnerStore
+			.readEvidence()
+			.filter((e) => e.chatId === chat.id && e.sourceKind === "explain" && !e.isDiagnostic)
+			.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+
+		for (const gr of pendingRecallGrades) {
+			const adjId = `adj_gr_${gr.callId}`;
+			const target =
+				(gr.targetToolCallId
+					? chatExplainEntries.find((e) => e.toolCallId === gr.targetToolCallId)
+					: undefined) ??
+				[...chatExplainEntries]
+					.reverse()
+					.find((e) => Date.parse(e.at) <= Date.parse(gr.at) + 5_000) ??
+				chatExplainEntries.at(-1);
+			if (!target) continue;
+			if (target.adjustments.some((a) => a.id === adjId)) continue;
+
+			const updated = stores.learnerStore.appendEvidenceAdjustment(target.id, {
+				id: adjId,
+				at: gr.at,
+				action: "re_evaluate",
+				reasonCategory: "other",
+				actor: "ai_reevaluator",
+				isManualOverride: false,
+				newAssessment: {
+					outcome: gr.outcome,
+					rung: gr.outcome === "solved" ? "R0" : null,
+					missClass: gr.outcome === "incorrect" ? (gr.missClass ?? "cue") : gr.missClass,
+					verdict: gr.verdict,
+					gradingMethod: "ai_assessment",
+				},
+			});
+			if (updated) {
+				recallGradesApplied++;
+				const idx = chatExplainEntries.findIndex((e) => e.id === updated.id);
+				if (idx >= 0) chatExplainEntries[idx] = updated;
 			}
 		}
 	}
 
 	// Deterministic watchpoint creation & auto-resolution for newly added evidence
 	let resolvedWatchpoints = 0;
-	if (newlyCreatedEntries.length > 0) {
+	if (newlyCreatedEntries.length > 0 || recallGradesApplied > 0) {
 		const watchpoints = stores.learnerStore.listWatchpoints();
 		let wpDirty = false;
 
 		const latestCanonicalMap = buildCanonicalCompetencyMap(stores.learnerStore.listCompetencies());
 		for (const entry of newlyCreatedEntries) {
+			if (entry.isDiagnostic || entry.competencyIds.length === 0) continue;
 			// Check auto-resolution first
 			for (const wp of watchpoints) {
 				if (shouldAutoResolveWatchpoint(wp, entry, latestCanonicalMap)) {
@@ -416,6 +727,9 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 
 		if (wpDirty) {
 			stores.learnerStore.saveWatchpoints(watchpoints);
+		}
+		if (recallGradesApplied > 0) {
+			reconcileWatchpointsSync();
 		}
 		emit("learner-memory-changed", { chatId: chat.id });
 	}
@@ -519,9 +833,7 @@ export function reconcileWatchpointsSync(now = new Date()): { resolved: number; 
 			const resolver = evidenceById.get(wp.resolvedByEvidenceId);
 			const resolverStillValid =
 				Boolean(resolver) &&
-				!isEvidenceExcluded(resolver!) &&
-				isIndependentUnassistedProof(resolver!) &&
-				Date.parse(resolver!.at) >= Date.parse(wp.createdAt);
+				shouldAutoResolveWatchpoint({ ...wp, status: "active" }, resolver!, canonicalMap);
 			if (!resolverStillValid) {
 				const altProof = findResolvingProof(wp);
 				if (altProof) {
@@ -576,6 +888,240 @@ function enforceObservationTtl(observations: LearnerObservation[], now = new Dat
 	return { items: next, changed };
 }
 
+export interface LegacyEvidenceRepairResult {
+	ran: boolean;
+	diagnosticExcluded: number;
+	erroredConcludeExcluded: number;
+	contrastNarrowed: number;
+	contrastUnverifiableExcluded: number;
+	watchpointsReopened: number;
+	watchpointsResolved: number;
+}
+
+/**
+ * Conservative, idempotent v0.8.0 legacy evidence repair.
+ * - Excludes historical entries ONLY when unambiguous evidence exists in the backing chat transcript
+ *   (diagnostic probe/predict setbacks, errored/aborted conclude calls).
+ * - For multi-competency `contrast_drill` broadcasts: narrows `competencyIds` when `problem.target`
+ *   unambiguously resolves to a strict subset; otherwise conservatively excludes unverifiable evidence
+ *   so it can never grant unearned mastery.
+ * - Reconciles watchpoints afterward so falsely auto-resolved watchpoints are reopened cleanly.
+ */
+export async function repairLegacyLearnerEvidence(options?: {
+	force?: boolean;
+	now?: Date;
+}): Promise<LegacyEvidenceRepairResult> {
+	return enqueueLearnerWork(() => {
+		const now = options?.now ?? new Date();
+		const nowIso = now.toISOString();
+		const curatorState = stores.learnerStore.readCuratorState();
+		if (curatorState.legacyRepairV080At && !options?.force) {
+			return {
+				ran: false,
+				diagnosticExcluded: 0,
+				erroredConcludeExcluded: 0,
+				contrastNarrowed: 0,
+				contrastUnverifiableExcluded: 0,
+				watchpointsReopened: 0,
+				watchpointsResolved: 0,
+			};
+		}
+
+		const evidence = stores.learnerStore.readEvidence();
+		const allComps = stores.learnerStore.listCompetencies();
+		const chatCache = new Map<string, ChatRecord | null>();
+		const loadChat = (chatId?: string): ChatRecord | null => {
+			if (!chatId) return null;
+			if (!chatCache.has(chatId)) chatCache.set(chatId, stores.chatStore.getChat(chatId));
+			return chatCache.get(chatId) ?? null;
+		};
+
+		let dirty = false;
+		let diagnosticExcluded = 0;
+		let erroredConcludeExcluded = 0;
+		let contrastNarrowed = 0;
+		let contrastUnverifiableExcluded = 0;
+
+		const updated = evidence.map((entry): EvidenceEntry => {
+			if (isEvidenceExcluded(entry)) return entry;
+			const chat = loadChat(entry.chatId);
+
+			// 1. Unambiguous diagnostic probe/predict entries stored before v0.8.0
+			if (!entry.isDiagnostic && entry.toolCallId && chat) {
+				let isDiag = false;
+				for (const msg of chat.messages) {
+					if (msg.role === "toolResult" && (msg as { toolCallId?: string }).toolCallId === entry.toolCallId) {
+						const d = msg.details as Partial<QuestionAnswerData> | undefined;
+						if (d?.tool === "probe" || d?.tool === "recall" || d?.questionType === "predict") {
+							isDiag = true;
+							break;
+						}
+					} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
+						for (const part of msg.content) {
+							if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
+							const c = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
+							if (c.id === entry.toolCallId) {
+								if (c.name === "probe" || c.name === "recall" || c.arguments?.type === "predict") {
+									isDiag = true;
+									break;
+								}
+							}
+						}
+					}
+					if (isDiag) break;
+				}
+				if (isDiag) {
+					dirty = true;
+					diagnosticExcluded++;
+					return {
+						...entry,
+						isDiagnostic: true,
+						adjustments: [
+							...entry.adjustments,
+							{
+								id: `adj_legacy_v080_diag_${entry.id}`,
+								at: nowIso,
+								action: "exclude",
+								reasonCategory: "other",
+								note: "v0.8.0 repair: diagnostic probe/predict check excluded from mastery penalties.",
+								actor: "ai_reevaluator",
+								isManualOverride: false,
+							},
+						],
+					};
+				}
+			}
+
+			// 2. Unambiguous errored/aborted practice conclude entries stored before v0.8.0
+			if (entry.sourceKind === "practice" && entry.toolCallId && chat) {
+				let errored = false;
+				for (const msg of chat.messages) {
+					if (
+						msg.role === "toolResult" &&
+						(msg as { toolCallId?: string }).toolCallId === entry.toolCallId &&
+						(msg as { isError?: boolean }).isError === true
+					) {
+						errored = true;
+						break;
+					}
+					if (msg.role === "assistant" && Array.isArray(msg.content)) {
+						const sr = (msg as { stopReason?: string }).stopReason;
+						if (sr === "error" || sr === "aborted") {
+							const hasCall = msg.content.some(
+								(p) =>
+									p &&
+									typeof p === "object" &&
+									(p as { type?: string; id?: string }).type === "toolCall" &&
+									(p as { id?: string }).id === entry.toolCallId,
+							);
+							if (hasCall) {
+								errored = true;
+								break;
+							}
+						}
+					}
+				}
+				if (errored) {
+					dirty = true;
+					erroredConcludeExcluded++;
+					return {
+						...entry,
+						adjustments: [
+							...entry.adjustments,
+							{
+								id: `adj_legacy_v080_err_${entry.id}`,
+								at: nowIso,
+								action: "exclude",
+								reasonCategory: "ui_issue",
+								note: "v0.8.0 repair: errored or aborted practice conclude call excluded.",
+								actor: "ai_reevaluator",
+								isManualOverride: false,
+							},
+						],
+					};
+				}
+			}
+
+			// 3. Multi-competency contrast_drill broadcasts: narrow only on unambiguous target match,
+			// otherwise conservatively exclude so unverifiable evidence never grants mastery.
+			if (entry.isContrastDrill && entry.competencyIds.length > 1) {
+				let resolvedIds: string[] = [];
+				if (chat && entry.toolCallId) {
+					let precedingTarget: string[] | undefined;
+					for (const msg of chat.messages) {
+						if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+						let found = false;
+						for (const part of msg.content) {
+							if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
+							const c = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
+							if (c.name === "problem") {
+								precedingTarget = Array.isArray(c.arguments?.target) ? c.arguments.target.map(String) : undefined;
+							} else if (c.name === "conclude" && c.id === entry.toolCallId) {
+								found = true;
+								break;
+							}
+						}
+						if (found) break;
+					}
+					if (precedingTarget && precedingTarget.length > 0) {
+						resolvedIds = resolveProblemCompetencyIds(precedingTarget, entry.competencyIds, allComps, true);
+					}
+				}
+				if (resolvedIds.length > 0 && resolvedIds.length < entry.competencyIds.length) {
+					dirty = true;
+					contrastNarrowed++;
+					return {
+						...entry,
+						competencyIds: resolvedIds,
+					};
+				}
+				dirty = true;
+				contrastUnverifiableExcluded++;
+				return {
+					...entry,
+					adjustments: [
+						...entry.adjustments,
+						{
+							id: `adj_legacy_v080_cd_${entry.id}`,
+							at: nowIso,
+							action: "exclude",
+							reasonCategory: "other",
+							note: "v0.8.0 repair: unverifiable multi-topic contrast_drill broadcast excluded to prevent unearned mastery.",
+							actor: "ai_reevaluator",
+							isManualOverride: false,
+						},
+					],
+				};
+			}
+
+			return entry;
+		});
+
+		if (dirty) {
+			stores.learnerStore.saveEvidenceAll(updated);
+		}
+		const rec = reconcileWatchpointsSync(now);
+		stores.learnerStore.writeCuratorState({
+			...curatorState,
+			legacyRepairV080At: nowIso,
+		});
+		if (dirty || rec.reopened > 0 || rec.resolved > 0) {
+			emit("learner-memory-changed", {});
+		}
+		return {
+			ran: true,
+			diagnosticExcluded,
+			erroredConcludeExcluded,
+			contrastNarrowed,
+			contrastUnverifiableExcluded,
+			watchpointsReopened: rec.reopened,
+			watchpointsResolved: rec.resolved,
+		};
+	});
+}
+
+let legacyRepairInFlight = false;
+
 export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapshot {
 	const competenciesRaw = stores.learnerStore.listCompetencies();
 	const evidence = stores.learnerStore.readEvidence();
@@ -588,10 +1134,18 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 			const freshObs = stores.learnerStore.listObservations();
 			const freshTtl = enforceObservationTtl(freshObs, now);
 			if (freshTtl.changed) stores.learnerStore.saveObservations(freshTtl.items);
-		});
+		}).catch(() => {});
 	}
 	const observations = ttlResult.items;
 	const curatorState = stores.learnerStore.readCuratorState();
+	if (!curatorState.legacyRepairV080At && evidence.length > 0 && !legacyRepairInFlight) {
+		legacyRepairInFlight = true;
+		void repairLegacyLearnerEvidence({ now })
+			.catch(() => {})
+			.finally(() => {
+				legacyRepairInFlight = false;
+			});
+	}
 	const settings = effectiveSettings().learner;
 	const examDaysMap = buildExamDaysByCompetency(now);
 
@@ -656,18 +1210,21 @@ export async function adjustEvidenceEntry(
 	if (!initialEntry) return null;
 
 	// Run any slow LLM re-evaluation OUTSIDE the serial store lock so concurrent turns never block.
-	let precomputedReeval: { assessment: EvidenceAssessment; model: string } | null = null;
+	let precomputedReeval: { assessment: EvidenceAssessment; model: string; hasVerifiedContext: boolean } | null = null;
 	if (input.action === "re_evaluate") {
+		const originalContext = extractReevalOriginalContext(initialEntry);
 		const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
 		const assessment = await runEvidenceReevaluator({
 			engine,
 			entry: initialEntry,
 			learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
 			reasonCategory: input.reasonCategory,
+			...(originalContext ? { originalContext } : {}),
 		});
 		precomputedReeval = {
 			assessment,
 			model: `${engine.model.provider}:${engine.model.id}`,
+			hasVerifiedContext: Boolean(originalContext),
 		};
 	}
 
@@ -717,7 +1274,8 @@ export async function adjustEvidenceEntry(
 				reasonCategory: input.reasonCategory,
 				...(input.note?.trim() ? { note: input.note.trim() } : {}),
 				actor: "ai_reevaluator",
-				isManualOverride: false,
+				// Without verifiable original task/hint context, re-evaluation cannot manufacture an unassisted R0 proof.
+				isManualOverride: !precomputedReeval!.hasVerifiedContext,
 				newAssessment: precomputedReeval!.assessment,
 				model: precomputedReeval!.model,
 			};

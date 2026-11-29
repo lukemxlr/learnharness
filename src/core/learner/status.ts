@@ -86,12 +86,31 @@ export function resolveLearnerSettings(settings?: LearnerMemorySettings): Requir
 
 /** True when an evidence entry counts as an independent, unassisted proof eligible for Provisional / Consolidated. */
 export function isIndependentUnassistedProof(entry: EvidenceEntry): boolean {
-	if (isEvidenceExcluded(entry)) return false;
+	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
 	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
 	// Manual overrides NEVER count as independent spaced R0 proofs (Addendum v1.1).
 	if (isManualOverride || assessment.gradingMethod === "manual") return false;
-	// Pure multiple-choice quizzes alone cannot establish independent mastery.
-	if (entry.sourceKind === "quiz" || entry.questionMode === "multiple_choice") return false;
+	// Pure multiple-choice quizzes and free-recall explanations alone cannot establish consolidated mastery.
+	if (
+		entry.sourceKind === "quiz" ||
+		entry.questionMode === "multiple_choice" ||
+		entry.sourceKind === "explain" ||
+		entry.questionMode === "free_recall"
+	) {
+		return false;
+	}
+	if (assessment.outcome !== "solved") return false;
+	if (assessment.rung !== null && assessment.rung !== "R0") return false;
+	if (assessment.score !== undefined && assessment.score < 0.85) return false;
+	return true;
+}
+
+/** True when a graded free-recall explanation demonstrates independent recall (counts for Provisional, never Consolidated alone). */
+export function isIndependentFreeRecallProof(entry: EvidenceEntry): boolean {
+	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
+	if (entry.sourceKind !== "explain" && entry.questionMode !== "free_recall") return false;
+	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
+	if (isManualOverride || assessment.gradingMethod === "manual") return false;
 	if (assessment.outcome !== "solved") return false;
 	if (assessment.rung !== null && assessment.rung !== "R0") return false;
 	if (assessment.score !== undefined && assessment.score < 0.85) return false;
@@ -99,7 +118,7 @@ export function isIndependentUnassistedProof(entry: EvidenceEntry): boolean {
 }
 
 function isSetbackEvidence(entry: EvidenceEntry): boolean {
-	if (isEvidenceExcluded(entry)) return false;
+	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
 	const { assessment } = effectiveAssessmentOf(entry);
 	if (
 		assessment.outcome === "incorrect" ||
@@ -184,7 +203,7 @@ export function deriveCompetencyState(
 		.filter((e) => matchesCompetency(e.competencyIds))
 		.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 	const activeEvidence = relatedEvidence.filter((e) => !isEvidenceExcluded(e));
-	const assessedEvidence = activeEvidence.filter((e) => !isUngradedEvidence(e));
+	const assessedEvidence = activeEvidence.filter((e) => !isUngradedEvidence(e) && !e.isDiagnostic);
 	const excludedEvidenceCount = relatedEvidence.length - activeEvidence.length;
 	const activeWatchpoints = allWatchpoints.filter(
 		(w) => w.status === "active" && matchesCompetency(w.competencyIds),
@@ -231,6 +250,13 @@ export function deriveCompetencyState(
 		settings.consolidationMinGapHours,
 	);
 
+	const freeRecallProofsAfterSetback = assessedEvidence.filter((entry) => {
+		if (!isIndependentFreeRecallProof(entry)) return false;
+		const ts = Date.parse(entry.at);
+		return Number.isFinite(ts) && ts > lastSetbackMs;
+	});
+	const lastFreeRecallProofAt = freeRecallProofsAfterSetback.at(-1)?.at;
+
 	const lastEffective = lastAssessedEvidence ? effectiveAssessmentOf(lastAssessedEvidence) : null;
 	const latestWasSetback = lastAssessedEvidence ? isSetbackEvidence(lastAssessedEvidence) : false;
 	const latestWasHinted = lastAssessedEvidence ? isHintedOrAssistedEvidence(lastAssessedEvidence) : false;
@@ -248,9 +274,12 @@ export function deriveCompetencyState(
 	} else if (independentProofCount >= 2 && !latestWasHinted) {
 		masteryStatus = "consolidated";
 		explanation = `Solved without help ${independentProofCount} times spaced at least ${settings.consolidationMinGapHours}h apart.`;
-	} else if (independentProofCount === 1 && !latestWasHinted) {
+	} else if ((independentProofCount === 1 || freeRecallProofsAfterSetback.length >= 1) && !latestWasHinted) {
 		masteryStatus = "provisional_independent";
-		explanation = `Solved without help once (1 of 2 checks). One more unassisted check after ${settings.consolidationMinGapHours}h reaches Confident.`;
+		explanation =
+			independentProofCount === 1
+				? `Solved without help once (1 of 2 checks). One more unassisted check after ${settings.consolidationMinGapHours}h reaches Confident.`
+				: `Explained independently without hints — complete spaced unassisted application checks to reach Confident.`;
 	} else {
 		masteryStatus = "with_hints";
 		if (lastEffective?.isManualOverride) {
@@ -273,13 +302,14 @@ export function deriveCompetencyState(
 		latestWasHinted ||
 		(masteryStatus === "with_hints" && independentProofCount === 0);
 
+	const refreshAnchorAt = lastIndependentProofAt ?? lastFreeRecallProofAt;
 	if (hasUnverifiedHintedOrWatchpoint) {
 		dueState = "blind_retest_due";
 		dueReason =
 			activeWatchpoints.length > 0
 				? "Check without hints to verify you fixed a previous mistake."
 				: "You solved this with help — check if you can solve a fresh version on your own.";
-	} else if (lastIndependentProofAt) {
+	} else if (refreshAnchorAt) {
 		const baseDays =
 			masteryStatus === "consolidated"
 				? settings.consolidatedRefreshDays
@@ -291,7 +321,7 @@ export function deriveCompetencyState(
 			options.nearestExamDays <= settings.examSprintDays;
 		const effectiveRefreshDays = inSprint ? Math.min(baseDays, settings.examSprintRefreshDays) : baseDays;
 
-		const lastProofMs = Date.parse(lastIndependentProofAt);
+		const lastProofMs = Date.parse(refreshAnchorAt);
 		const dueAtMs = lastProofMs + effectiveRefreshDays * DAY_MS;
 		nextDueAt = new Date(dueAtMs).toISOString();
 

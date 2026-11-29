@@ -84,7 +84,7 @@ describe("Wave 0 — Shared Contracts, Settings & Roles", () => {
 		assert.equal(defaults.learner.provisionalRefreshDays, 4);
 		assert.equal(defaults.learner.consolidatedRefreshDays, 12);
 		assert.equal(defaults.learner.examSprintDays, 3);
-		assert.equal(defaults.learner.examSprintRefreshDays, 5);
+		assert.equal(defaults.learner.examSprintRefreshDays, 2);
 
 		const parsedGeneral = parseGeneralSettingsBody({ autoUpdate: false, startPage: "graph" });
 		assert.ok(parsedGeneral.ok);

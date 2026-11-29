@@ -430,6 +430,49 @@ function withoutMechanics(enabled?: EnabledTools): EnabledTools | undefined {
 	return rest;
 }
 
+const gradeRecallInputSchema = Type.Object({
+	toolCallId: Type.Optional(
+		Type.String({ description: "Optional toolCallId of the explain check being graded (defaults to the most recent explain answer)." }),
+	),
+	outcome: Type.Union([Type.Literal("solved"), Type.Literal("partial"), Type.Literal("incorrect")], {
+		description: "REQUIRED — solved (independent accurate explanation), partial (partially right / missing key idea), or incorrect.",
+	}),
+	verdict: Type.String({
+		minLength: 2,
+		description: "REQUIRED — concise plain-language summary of what was accurate and what was missing or wrong.",
+	}),
+	missClass: Type.Optional(
+		Type.Union([
+			Type.Literal("cue"),
+			Type.Literal("discrimination"),
+			Type.Literal("execution"),
+			Type.Literal("careless"),
+			Type.Literal("structural"),
+			Type.Null(),
+		]),
+	),
+});
+
+export const gradeRecallTool: AgentTool<typeof gradeRecallInputSchema> = {
+	name: "grade_recall",
+	label: "grade_recall",
+	description:
+		"Record a structured grade for the learner's latest free-recall `explain` answer (`solved`, `partial`, or `incorrect`). Call after evaluating a free-recall response before moving on.",
+	parameters: gradeRecallInputSchema,
+	executionMode: "sequential",
+	execute: async (_toolCallId, input) => {
+		const verdict = input.verdict.trim();
+		if (!verdict) return invalidInputResult("grade_recall", ["verdict must be non-empty"]);
+		return serverExecute(() => ({
+			recorded: true,
+			toolCallId: input.toolCallId ?? null,
+			outcome: input.outcome,
+			missClass: input.missClass ?? null,
+			verdict,
+		}));
+	},
+};
+
 export function createTeacherTools(
 	ctx: TeacherToolContext,
 	enabled?: EnabledTools,
@@ -441,7 +484,9 @@ export function createTeacherTools(
 	// Same widening as the prober's (see above) — the conditional spread of
 	// two differently-typed literals collapses into an unusable union type.
 	const quizzing: Record<string, AgentTool<any>> =
-		mechanics === "free" ? { explain: teachExplainToolFor(ctx) } : { quiz: teachQuizToolFor(ctx) };
+		mechanics === "free"
+			? { explain: teachExplainToolFor(ctx), grade_recall: gradeRecallTool }
+			: { quiz: teachQuizToolFor(ctx) };
 	// healToolRecord — same standard as the prober's registry (above).
 	return healToolRecord(
 		filterEnabledTools(

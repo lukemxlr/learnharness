@@ -625,7 +625,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		provisionalRefreshDays: 4,
 		consolidatedRefreshDays: 12,
 		examSprintDays: 3,
-		examSprintRefreshDays: 5,
+		examSprintRefreshDays: 2,
 		defaultPaperStyle: "squared",
 		defaultExamTimerVisibility: "visible",
 	},

@@ -96,6 +96,8 @@ export interface EvidenceEntry {
 	questionMode?: EvidenceQuestionMode;
 	isBlindRetest?: boolean;
 	isContrastDrill?: boolean;
+	/** Diagnostic warm-up / untaught prediction checks (probe/predict) never cause setbacks or watchpoints. */
+	isDiagnostic?: boolean;
 	confidence?: number;
 	/** Explicit slider interaction flag so untouched default 50 is never treated as deliberate uncertainty. */
 	confidenceTouched?: boolean;
@@ -189,6 +191,8 @@ export interface CuratorRunState {
 	lastStatus?: "ok" | "skipped" | "error";
 	lastError?: string;
 	lastSummary?: string;
+	/** ISO timestamp when conservative v0.8.0 legacy evidence repair completed. */
+	legacyRepairV080At?: string;
 }
 
 /** Learner correction telemetry — explicitly named User Adjustment Rate (never Grading Accuracy). */
@@ -217,7 +221,7 @@ export interface LearnerMemorySettings {
 	consolidatedRefreshDays?: number;
 	/** Days before an exam date when sprint refresh tightening activates (default 3). */
 	examSprintDays?: number;
-	/** Tightened refresh interval during exam sprint window (default 5). */
+	/** Tightened refresh interval during exam sprint window (default 2). */
 	examSprintRefreshDays?: number;
 	/** Preferred A4 paper grid style for GoodNotes practice exam exports (default "squared"). */
 	defaultPaperStyle?: DefaultPaperStyle;

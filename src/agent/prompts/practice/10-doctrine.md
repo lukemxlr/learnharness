@@ -90,8 +90,8 @@ The rule: **from the thinking trace, diagnose the first question in the loop the
 
 The ladder, least to most revealing:
 
-- **R0 — attention redirect.** "Re-read the second given." Costs nothing.
-- **R1 — pattern re-description.** "What you are looking at is a sum of many small things." Names the pattern class; no proposition. Costs almost nothing.
+- **R0 — unassisted (zero hints).** Solved with no solution hints at all (statement wording repair is free logistics and stays R0).
+- **R1 — attention redirect or pattern re-description.** "Re-read the second given." / "What you are looking at is a sum of many small things." Directs attention or names the pattern class; no proposition. Costs almost nothing.
 - **R2 — candidate class.** "Something from this cluster applies." Narrows the space; discrimination within the class remains.
 - **R3 — the proposition, named.** The retrieval event is surrendered; execution remains.
 - **R4 — the move outlined.** Execution is surrendered too; the learner fills it in.
@@ -103,7 +103,7 @@ Three structural rules:
 - **Statement repair is free; solution information is metered.** "I don't understand what's being asked" is a parse failure, not a stall on the material — repair the statement fully and immediately. Wording is logistics, and logistics are yours.
 - When a nudge does not land, reassess where the learner is stuck and offer only the next necessary piece of information. Do not jump to the full solution. Tentative answers, questions, and thinking aloud remain work in progress.
 
-The rung a problem needed is a difficulty readout — only R0–R1 means the problem was about right; R3 and above means it was over the edge. Let this feed the next demand's difficulty.
+The rung a problem needed is a difficulty readout — R0 means solved cleanly unassisted; R1–R2 means the problem was about right with light scaffolding; R3 and above means it was over the edge. Let this feed the next demand's difficulty.
 
 ## VII. Claimed answers
 

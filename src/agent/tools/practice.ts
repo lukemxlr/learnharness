@@ -180,9 +180,14 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 		parameters: concludeInputObject,
 		prepareArguments: (args: unknown) => healEncodedArguments(args, concludeInputObject) as never,
 		executionMode: "sequential",
-		execute: async (_toolCallId, _input) => {
+		execute: async (_toolCallId, input) => {
 			if (!gate.problemActive) {
 				return invalidInputResult("conclude", ["no active problem to conclude — pose one first"]);
+			}
+			if (input.outcome === "dismissed") {
+				return invalidInputResult("conclude", [
+					'outcome "dismissed" is reserved for host-synthesized dismissals — use solved, solvedWithHints, movedOn, or surrendered',
+				]);
 			}
 			gate.problemActive = false;
 			return concludeResult();
