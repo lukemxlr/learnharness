@@ -67,6 +67,7 @@ const STATUS_PRIORITY: Record<MasteryStatus, number> = {
 
 export function ExamWorkspace({
 	initialData,
+	initialTopicId,
 	initialCompetencies,
 	initialCanonicalCompetencyIds = {},
 	initialWatchpoints,
@@ -75,6 +76,7 @@ export function ExamWorkspace({
 	initialSessions,
 }: {
 	initialData: GoalWithReadiness;
+	initialTopicId?: string;
 	initialCompetencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
 	initialCanonicalCompetencyIds?: Record<string, string>;
 	initialWatchpoints: Watchpoint[];
@@ -93,10 +95,11 @@ export function ExamWorkspace({
 	const [evidence, setEvidence] = useState(initialEvidence);
 	const [simulations, setSimulations] = useState(initialSimulations);
 	const [tab, setTab] = useState<WorkspaceTab>(initialData.goal.nodes.length === 0 ? "setup" : "plan");
+	const [coachOpened, setCoachOpened] = useState(initialData.goal.nodes.length === 0);
 	const [roadmapMode, setRoadmapMode] = useState<"graph" | "structure">("structure");
 	const [mapExpanded, setMapExpanded] = useState(false);
 	const [addTopicOpen, setAddTopicOpen] = useState(false);
-	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialTopicId ?? null);
 	const [launchingNodeId, setLaunchingNodeId] = useState<string | null>(null);
 	const [savingNode, setSavingNode] = useState(false);
 	const [creatingSim, setCreatingSim] = useState(false);
@@ -120,6 +123,7 @@ export function ExamWorkspace({
 
 	const selectTab = useCallback((nextTab: WorkspaceTab) => {
 		setTab(nextTab);
+		if (nextTab === "setup") setCoachOpened(true);
 		if (nextTab !== "plan") setMapExpanded(false);
 		if (typeof window !== "undefined") {
 			const url = new URL(window.location.href);
@@ -180,6 +184,7 @@ export function ExamWorkspace({
 		if (rawTab === "mock-exams" || rawTab === "practice-exams") setTab("practice-exams");
 		else if (rawTab === "plan" || rawTab === "preparation" || rawTab === "setup" || rawTab === "sessions") {
 			setTab(rawTab);
+			if (rawTab === "setup") setCoachOpened(true);
 		}
 		if (window.innerWidth >= 1280) {
 			setRoadmapMode("graph");
@@ -633,7 +638,7 @@ export function ExamWorkspace({
 					aria-labelledby={`workspace-tab-${tab}`}
 					className="flex-1 overflow-y-auto px-5 py-5 sm:px-6"
 				>
-					<div className="mx-auto max-w-5xl space-y-5">
+					<div className={cn("mx-auto space-y-5", mapExpanded && roadmapMode === "graph" && tab === "plan" ? "max-w-none" : "max-w-5xl")}>
 						{banner && (
 							<div
 								role={bannerRetry ? "alert" : "status"}
@@ -803,39 +808,9 @@ export function ExamWorkspace({
 											</div>
 										</div>
 
-										{/* Compact Up Next Strip directly above Visual Map (hidden when that topic is already open in the Inspector so there is only one primary CTA) */}
-										{roadmapMode === "graph" && nextRecommendedNode && selectedNodeId !== nextRecommendedNode.id && (
-											<div className="flex items-center justify-between gap-3 rounded-xl border border-foreground/20 bg-card/85 px-4 py-2.5">
-												<div className="min-w-0 flex-1 flex items-center gap-2.5 text-xs">
-													<span className="shrink-0 rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-semibold text-background">
-														Up next
-													</span>
-													<span className="shrink-0 text-sm font-semibold text-foreground">
-														{nextRecommendedNode.title}
-													</span>
-													<span className="hidden md:inline min-w-0 truncate text-muted-foreground">
-														· {data.readiness.nextRecommendedReason}
-													</span>
-												</div>
-												<Button
-													type="button"
-													size="xs"
-													variant={selectedNodeId ? "outline" : "default"}
-													disabled={launchingNodeId !== null}
-													onClick={() => void launchSession(nextRecommendedNode.id, nextRecommendedMode)}
-													className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 gap-1.5 px-3"
-												>
-													<PlayIcon className="size-3" />
-													<span>{nextRecommendedAction.label}</span>
-												</Button>
-											</div>
-										)}
-
 										{roadmapMode === "graph" ? (
 											<RoadmapGraph
 												nodes={data.goal.nodes}
-												modules={data.goal.modules}
-												metaByNodeId={metaByNodeId}
 												selectedNodeId={selectedNodeId}
 												recommendedNodeId={data.readiness.nextRecommendedNodeId}
 												onSelectNode={(id) => setSelectedNodeId(id)}
@@ -882,12 +857,14 @@ export function ExamWorkspace({
 						)}
 
 						{/* TAB 3: INTERACTIVE AI STUDY PLAN COACH */}
-						{tab === "setup" && (
-							<ScopeArchitectPanel
-								goal={data.goal}
-								onUpdated={(next) => setData(next)}
-								onPlanSaved={() => selectTab("plan")}
-							/>
+						{coachOpened && (
+							<div hidden={tab !== "setup"}>
+								<ScopeArchitectPanel
+									goal={data.goal}
+									onUpdated={(next) => setData(next)}
+									onPlanSaved={() => selectTab("plan")}
+								/>
+							</div>
 						)}
 
 						{/* TAB 4: SESSIONS */}

@@ -59,7 +59,7 @@ export async function POST(req: Request) {
 				...(typeof rawCtx.memoryDisabled === "boolean" ? { memoryDisabled: rawCtx.memoryDisabled } : {}),
 			}
 		: undefined;
-	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, learningContext);
+	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, learningContext, true);
 	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
 	// thinking level from birth — stamped verbatim from the STRONG slot,
 	// the new-session default. From here the strong slot never reaches

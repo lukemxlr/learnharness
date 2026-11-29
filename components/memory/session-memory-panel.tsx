@@ -72,6 +72,7 @@ export function SessionMemoryPanel({
 	const editingFocusRef = useRef(false);
 	editingFocusRef.current = editingFocus;
 	const focusDraftDirtyRef = useRef(false);
+	const topicDraftTouchedRef = useRef(false);
 	const focusDraftRevisionRef = useRef(0);
 	const [savingFocus, setSavingFocus] = useState(false);
 	const [togglingMemory, setTogglingMemory] = useState(false);
@@ -201,10 +202,7 @@ export function SessionMemoryPanel({
 		if (!panel) return { currentTopics: [], otherTopics: [] };
 		const focusLower = (panel.topic ?? "").trim().toLowerCase();
 		if (!focusLower) {
-			return {
-				currentTopics: panel.competencies.slice(0, 2),
-				otherTopics: panel.competencies.slice(2),
-			};
+			return { currentTopics: [], otherTopics: panel.competencies };
 		}
 		const matched = panel.competencies.filter(
 			(item) =>
@@ -213,8 +211,8 @@ export function SessionMemoryPanel({
 		const matchedIds = new Set(matched.map((m) => m.id));
 		const rest = panel.competencies.filter((item) => !matchedIds.has(item.id));
 		return {
-			currentTopics: matched.length > 0 ? matched : panel.competencies.slice(0, 1),
-			otherTopics: matched.length > 0 ? rest : panel.competencies.slice(1),
+			currentTopics: matched,
+			otherTopics: rest,
 		};
 	}, [panel]);
 
@@ -241,7 +239,7 @@ export function SessionMemoryPanel({
 					kind: "session_context",
 					chatId,
 					subject: nextSubject.trim(),
-					topic: nextTopic.trim(),
+					...(topicDraftTouchedRef.current || explicitTopic !== undefined ? { topic: nextTopic.trim() } : {}),
 				}),
 			});
 			if (controller.signal.aborted) return;
@@ -257,6 +255,7 @@ export function SessionMemoryPanel({
 			if (data.panel) setPanel(data.panel);
 			if (focusDraftRevisionRef.current === sentRevision) {
 				focusDraftDirtyRef.current = false;
+				topicDraftTouchedRef.current = false;
 				setEditingFocus(false);
 			}
 			setStatusMessage("Session topic updated.");
@@ -485,10 +484,10 @@ export function SessionMemoryPanel({
 						<div className="flex items-start justify-between gap-2">
 							<div className="min-w-0 space-y-1.5">
 								<p className="text-xs font-medium text-muted-foreground">Current topic</p>
-								{panel?.topic || panel?.subject || primaryTopic ? (
+								{panel?.topic ? (
 									<p className="text-sm font-semibold leading-snug text-foreground break-words">
-										{panel?.topic || primaryTopic?.title || panel?.subject}
-										{panel?.subject && (panel.topic || primaryTopic) && (
+										{panel.topic}
+										{panel.subject && (
 											<span className="ml-1.5 font-normal text-muted-foreground">· {panel.subject}</span>
 										)}
 									</p>
@@ -497,7 +496,9 @@ export function SessionMemoryPanel({
 								) : loadError && !panel ? (
 									<p className="text-xs text-muted-foreground">Unable to load topic right now</p>
 								) : (
-									<p className="text-xs text-muted-foreground">Not set yet</p>
+									<p className="text-xs text-muted-foreground">
+										Not set yet{panel?.subject && ` · ${panel.subject}`}
+									</p>
 								)}
 								{primaryTopic && primaryVisual && (
 									<div className="flex flex-wrap items-center gap-1.5">
@@ -532,6 +533,7 @@ export function SessionMemoryPanel({
 									setEditingFocus((v) => {
 										const next = !v;
 										focusDraftDirtyRef.current = false;
+										topicDraftTouchedRef.current = false;
 										if (!next) {
 											setActionError(null);
 											if (panel) {
@@ -586,7 +588,8 @@ export function SessionMemoryPanel({
 																setSubjectDraft(pairedSubject);
 															}
 															topicDraftRef.current = item.title;
-															setTopicDraft(item.title);
+																topicDraftTouchedRef.current = true;
+																setTopicDraft(item.title);
 														}}
 														className={cn(
 															"min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-full border px-3 py-1 text-xs transition-colors disabled:opacity-50",
@@ -639,7 +642,8 @@ export function SessionMemoryPanel({
 											onChange={(e) => {
 												focusDraftDirtyRef.current = true;
 												focusDraftRevisionRef.current += 1;
-												setTopicDraft(e.target.value);
+														topicDraftTouchedRef.current = true;
+														setTopicDraft(e.target.value);
 											}}
 											placeholder="e.g. Improper Integrals"
 											className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground/60 disabled:opacity-60"

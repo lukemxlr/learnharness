@@ -89,6 +89,13 @@ it("resumes the same topic lesson without replaying its opening prompt", async (
 	const nodeId = plan.goal.nodes[0]!.id;
 	const first = launchGoalSession(goal.id, { nodeId, mode: "teach" });
 	assert.ok(first.openingPrompt);
+	assert.equal(stores.chatStore.getChat(first.chatId)?.learningContext?.topic, "Velocity");
+	const unscoped = launchGoalSession(goal.id, { mode: "teach" });
+	assert.equal(stores.chatStore.getChat(unscoped.chatId)?.learningContext?.subject, "Physics");
+	assert.equal(stores.chatStore.getChat(unscoped.chatId)?.learningContext?.topic, undefined);
+	assert.equal(stores.chatStore.getChat(unscoped.chatId)?.autoTitlePending, true);
+	stores.chatStore.renameChat(unscoped.chatId, "My physics session");
+	assert.equal(stores.chatStore.getChat(unscoped.chatId)?.autoTitlePending, undefined);
 	const interrupted = launchGoalSession(goal.id, { nodeId, mode: "teach" });
 	assert.equal(interrupted.chatId, first.chatId);
 	assert.equal(interrupted.resumed, true);
@@ -127,6 +134,38 @@ it("does not recreate a plan deleted during a coach reply", async () => {
 	release.resolve();
 	await assert.rejects(turn, /Goal not found/);
 	assert.equal(getGoalWithReadiness(goal.id), null);
+});
+
+it("saves an early model-generated title and focus, and accounts for the metadata call", async () => {
+	const { inferSessionMetadata } = await import("../src/server/session-metadata.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const chat = stores.chatStore.createChat("Please help me with oxidation numbers", undefined, undefined, true);
+	const opening = newUserMessage("Ich möchte Oxidationszahlen verstehen.");
+	const model = scriptedToolEngine([{ name: "submit_session_metadata", arguments: { title: "Oxidationszahlen bestimmen", topic: "Oxidationszahlen" } }]);
+	stores.chatStore.saveMessages(chat.id, [opening]);
+	await inferSessionMetadata(stores.chatStore, stores.chatStore.getChat(chat.id)!, () => model, { id: "metadata:first", messageId: opening.id });
+	const updated = stores.chatStore.getChat(chat.id)!;
+	assert.equal(updated.title, "Oxidationszahlen bestimmen");
+	assert.equal(updated.autoTitlePending, undefined);
+	assert.equal(updated.learningContext?.topic, "Oxidationszahlen");
+	assert.equal(updated.turns?.find((entry) => entry.id === "metadata:first")?.steps[0]?.inputTokens, 100);
+});
+
+it("coalesces a pending coach retry and reuses a saved reply after completion", async () => {
+	const { createGoal, runGoalArchitect } = await import("../src/server/goals.ts");
+	const goal = createGoal({ kind: "exam", title: "Physics exam", subject: "Physics" });
+	const release = Promise.withResolvers<void>();
+	const engine = scriptedToolEngine([{ name: "submit_coach_reply", arguments: { reply: "Let's start with velocity." } }], () => release.promise);
+	const action = { type: "coach_chat", message: "Help me prepare.", sendId: "one-send", engine } as const;
+	const original = runGoalArchitect(goal.id, action);
+	const retry = runGoalArchitect(goal.id, action);
+	assert.equal(retry, original);
+	release.resolve();
+	const saved = await original;
+	assert.equal(saved.goal.coachMessages?.length, 2);
+	const recovered = await runGoalArchitect(goal.id, { ...action, engine: undefined });
+	assert.equal(recovered.coachMessage?.id, saved.coachMessage?.id);
+	assert.equal(recovered.goal.coachMessages?.length, 2);
 });
 
 it("asks the coach to use the student's language for replies and plan contents", async () => {

@@ -29,18 +29,19 @@ export function LibraryDialog({ title, children, onClose }: { title: string; chi
 	);
 }
 
-export function LibraryPicker({ value, onChange, label = "From Library", showSelection = true }: {
+export function LibraryPicker({ value, onChange, label = "From Library", showSelection = true, disabled = false }: {
 	value: readonly LibraryRef[];
 	onChange: (refs: LibraryRef[]) => void | Promise<void>;
 	label?: string;
 	showSelection?: boolean;
+	disabled?: boolean;
 }) {
 	const [open, setOpen] = useState(false);
 	const [ready, setReady] = useState(false);
 	useEffect(() => setReady(true), []);
 	return (
 		<>
-			<Button type="button" variant="outline" size="sm" disabled={!ready} className="min-h-11 gap-2" onClick={() => setOpen(true)}>
+			<Button type="button" variant="outline" size="sm" disabled={!ready || disabled} className="min-h-11 gap-2" onClick={() => setOpen(true)}>
 				<FolderOpenIcon className="size-4" /> {label}{showSelection && value.length > 0 ? ` (${value.length})` : ""}
 			</Button>
 			{open && <Selection value={value} onChange={onChange} onClose={() => setOpen(false)} />}

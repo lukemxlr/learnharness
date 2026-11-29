@@ -66,7 +66,7 @@ export interface PluginTaskRecordStore {
 export interface ChatStore {
 	/** Create a session record; kind "practice" marks a practice session
 	 *  (absent = teach, the default). Optional learningContext attaches exam/goal/memory metadata. */
-	createChat(title: string, kind?: "practice", learningContext?: SessionLearningContext): ChatRecord;
+	createChat(title: string, kind?: "practice", learningContext?: SessionLearningContext, autoTitlePending?: boolean): ChatRecord;
 	/** Persist updated session learningContext (topic, goal link, Test Fresh toggle) without churning updatedAt. */
 	saveLearningContext?(id: string, learningContext: SessionLearningContext): void;
 	/** The full record, or null if unknown id / corrupt file. */

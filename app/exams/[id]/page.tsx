@@ -10,11 +10,15 @@ import { requirePageAuth } from "../../_lib/auth.ts";
 
 export const dynamic = "force-dynamic";
 
-export default async function ExamDetailPage({ params }: { params: Promise<{ id: string }> }) {
-	const { id } = await params;
+export default async function ExamDetailPage({ params, searchParams }: {
+	params: Promise<{ id: string }>;
+	searchParams: Promise<{ tab?: string; topic?: string }>;
+}) {
+	const [{ id }, query] = await Promise.all([params, searchParams]);
 	await requirePageAuth(`/exams/${id}`);
 	const data = getGoalWithReadiness(id);
 	if (!data) notFound();
+	const initialTopic = query.tab === "plan" ? data.goal.nodes.find((node) => node.id === query.topic)?.id : undefined;
 
 	const memory = getLearnerMemorySnapshot();
 	const simulations = listExamSimulations(id);
@@ -31,6 +35,8 @@ export default async function ExamDetailPage({ params }: { params: Promise<{ id:
 
 	return (
 		<ExamWorkspace
+			key={JSON.stringify([id, initialTopic])}
+			initialTopicId={initialTopic}
 			initialData={data}
 			initialCompetencies={memory.competencies}
 			initialCanonicalCompetencyIds={memory.canonicalCompetencyIds}

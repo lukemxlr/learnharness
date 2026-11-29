@@ -58,7 +58,7 @@ export async function PATCH(req: Request) {
 		const next: SessionLearningContext = {
 			...prev,
 			...(typeof body.subject === "string" ? { subject: body.subject.trim() || undefined } : {}),
-			...(typeof body.topic === "string" ? { topic: body.topic.trim() || undefined } : {}),
+			...(typeof body.topic === "string" ? { topic: body.topic.trim() || undefined, topicSource: "manual" as const } : {}),
 			...(typeof body.memoryDisabled === "boolean" ? { memoryDisabled: body.memoryDisabled } : {}),
 		};
 		stores.chatStore.saveLearningContext?.(body.chatId, next);

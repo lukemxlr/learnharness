@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { ArrowRightIcon, CornerDownLeftIcon, SquareIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AttachmentRef } from "@/src/core";
@@ -145,6 +146,7 @@ export function Composer({
 	onUploadFiles,
 	onRemoveAttachment,
 	onDismissUploadError,
+	actions,
 }: {
 	busy: boolean;
 	value: string;
@@ -179,6 +181,7 @@ export function Composer({
 	onUploadFiles?: (files: File[]) => void;
 	onRemoveAttachment?: (id: string, index: number) => void;
 	onDismissUploadError?: () => void;
+	actions?: ReactNode;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const act = () => {
@@ -209,6 +212,7 @@ export function Composer({
 				}
 			}}
 		>
+			{actions}
 			<StagedAttachments
 				attachments={attachments}
 				uploadingCount={uploading ? 1 : 0}

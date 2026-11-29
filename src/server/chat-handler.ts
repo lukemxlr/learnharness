@@ -57,6 +57,7 @@ import { sideChats, type SideChatService } from "./side-chat.ts";
 import { SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
+import { inferSessionMetadata } from "./session-metadata.ts";
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf } from "../core/native-messages.ts";
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
@@ -934,6 +935,18 @@ export async function handleChatInput(
 						at: new Date().toISOString(),
 						model: modelId,
 						steps,
+					});
+				}
+				const completedReply = stamped.findLast((message) => message.role === "assistant");
+				if (process.env.NODE_ENV !== "test" && !isAborted && completedReply &&
+					completedReply.stopReason !== "error" && completedReply.stopReason !== "aborted" &&
+					connectionBackgroundAllowed(conversation.provider)) {
+					const settled = stores.chatStore.getChat(chatId);
+					if (settled) void inferSessionMetadata(stores.chatStore, settled,
+						() => piEngineForSpec({ ...conversation, thinkingLevel: "off" }, true, undefined, retentionForSlot("strong")),
+						{ id: `metadata:${turnUsageId}`, messageId: completedReply.id },
+					).catch((error: unknown) => {
+						console.warn(`[chat ${chatId}] session metadata unavailable:`, error instanceof Error ? error.name : "Unknown error");
 					});
 				}
 				// M1 + M2 deterministic post-turn settlement (runs for BOTH teach and practice, idempotent).

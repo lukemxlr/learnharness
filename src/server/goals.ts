@@ -26,7 +26,7 @@ import { emit } from "../core/events.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
 import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/learner/status.ts";
-import type { PiEngine } from "../agent/models.ts";
+import type { PiEngine, ResolvedModelSpec } from "../agent/models.ts";
 import {
 	buildManualStudyPlan,
 	coachStudyPlanTurn,
@@ -355,22 +355,43 @@ async function gatherGoalMaterials(
 	};
 }
 
-export async function runGoalArchitect(
-	goalId: string,
-	action:
-		| { type: "ask_questions"; extraContext?: string; engine?: PiEngine }
-		| { type: "submit_answers"; round: number; answers: Record<string, { text?: string; selectedOptions?: string[] }> }
-		| { type: "generate_plan"; extraContext?: string; engine?: PiEngine }
-		| { type: "generate_manual"; topics: string[]; excludedTopics?: string[]; permittedAids?: string[] }
-		| { type: "coach_chat"; message: string; forceDraft?: boolean; attachments?: string[]; engine?: PiEngine }
-		| { type: "apply_draft"; draft?: ScopeCoachDraftPlan },
-): Promise<{
+type GoalArchitectAction =
+	| { type: "ask_questions"; extraContext?: string; engine?: PiEngine }
+	| { type: "submit_answers"; round: number; answers: Record<string, { text?: string; selectedOptions?: string[] }> }
+	| { type: "generate_plan"; extraContext?: string; engine?: PiEngine }
+	| { type: "generate_manual"; topics: string[]; excludedTopics?: string[]; permittedAids?: string[] }
+	| {
+		type: "coach_chat";
+		message: string;
+		forceDraft?: boolean;
+		attachments?: string[];
+		sendId?: string;
+		model?: ResolvedModelSpec;
+		engine?: PiEngine;
+	}
+	| { type: "apply_draft"; draft?: ScopeCoachDraftPlan };
+
+type GoalArchitectResult = {
 	goal: LearningGoal;
 	readyToGenerate?: boolean;
 	rationale?: string;
 	warnings?: string[];
 	coachMessage?: ScopeCoachMessage;
-}> {
+};
+
+const activeCoachSends = new Map<string, Promise<GoalArchitectResult>>();
+
+export function runGoalArchitect(goalId: string, action: GoalArchitectAction): Promise<GoalArchitectResult> {
+	if (action.type !== "coach_chat" || !action.sendId) return runGoalArchitectAction(goalId, action);
+	const key = JSON.stringify([goalId, action.sendId]);
+	const active = activeCoachSends.get(key);
+	if (active) return active;
+	const pending = runGoalArchitectAction(goalId, action).finally(() => { activeCoachSends.delete(key); });
+	activeCoachSends.set(key, pending);
+	return pending;
+}
+
+async function runGoalArchitectAction(goalId: string, action: GoalArchitectAction): Promise<GoalArchitectResult> {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) throw new Error("Goal not found.");
 	const nowIso = new Date().toISOString();
@@ -453,14 +474,22 @@ export async function runGoalArchitect(
 		});
 	}
 
-	const engine = action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", { background: false });
+	const coachReplyId = action.type === "coach_chat" && action.sendId ? `reply_${action.sendId}` : undefined;
+	if (coachReplyId) {
+		const savedReply = goal.coachMessages?.find((message) => message.id === coachReplyId && message.role === "assistant");
+		if (savedReply) return { goal, coachMessage: savedReply, readyToGenerate: Boolean(savedReply.proposedPlan) };
+	}
+	const engine = action.engine ?? resolveConfiguredRoleEngine("scopeArchitect", {
+		background: false,
+		...(action.type === "coach_chat" ? { model: action.model } : {}),
+	});
 	const supportsVision = engine.model.input?.includes("image") ?? false;
 	const gathered = await gatherGoalMaterials(goal, supportsVision);
 
 	if (action.type === "coach_chat") {
 		const existingCompetencies = stores.learnerStore.listCompetencies();
 		const userMsg: ScopeCoachMessage = {
-			id: `cm_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`,
+			id: action.sendId ? `user_${action.sendId}` : `cm_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`,
 			role: "user",
 			content: action.message.trim(),
 			at: nowIso,
@@ -478,7 +507,7 @@ export async function runGoalArchitect(
 			forceDraft: action.forceDraft,
 		});
 		const assistantMsg: ScopeCoachMessage = {
-			id: `cm_${(Date.now() + 1).toString(36)}_${randomUUID().slice(0, 6)}`,
+			id: coachReplyId ?? `cm_${(Date.now() + 1).toString(36)}_${randomUUID().slice(0, 6)}`,
 			role: "assistant",
 			content: turn.reply,
 			at: new Date().toISOString(),
@@ -645,7 +674,7 @@ export function launchGoalSession(
 		goalId: goal.id,
 		...(node ? { roadmapNodeId: node.id } : {}),
 		subject: goal.subject,
-		topic: topicTitle,
+		...(node ? { topic: node.title } : {}),
 		competencyIds: compIds,
 		sessionIntent: intent,
 		...(hiddenWatchpointIds?.length ? { hiddenWatchpointIds } : {}),
@@ -665,7 +694,7 @@ export function launchGoalSession(
 		return { chatId: existing.id, title: existing.title, openingPrompt: existing.hasMessages ? "" : openingPrompt, resumed: true };
 	}
 
-	const chat = stores.chatStore.createChat(title, kind, learningContext);
+	const chat = stores.chatStore.createChat(title, kind, learningContext, true);
 	const strong = stores.settingsStore.readSettings()?.models?.strong;
 	const allowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
 	if (strong?.model || allowedIds.length) {

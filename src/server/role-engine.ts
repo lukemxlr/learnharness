@@ -7,7 +7,7 @@
  */
 
 import type { ModelRole } from "../../config.ts";
-import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { piEngineForSpec, type PiEngine, type ResolvedModelSpec } from "../agent/models.ts";
 import {
 	ModelsNotConfiguredError,
 	ProviderKeyMissingError,
@@ -34,12 +34,12 @@ export class VisionCapabilityRequiredError extends Error {
 
 export function resolveConfiguredRoleEngine(
 	role: ModelRole,
-	options: { requireVision?: boolean; background?: boolean } = {},
+	options: { requireVision?: boolean; background?: boolean; model?: ResolvedModelSpec } = {},
 ): PiEngine {
 	const record = stores.settingsStore.readSettings();
 	const override = record?.agent?.models?.[role as BackgroundModelRole];
 	const effectiveSlot: ModelSlotName = override?.slot ?? ROLE_SLOT[role];
-	const spec = resolveRoleSpec(role, record);
+	const spec = options.model ?? resolveRoleSpec(role, record);
 	if (!spec) {
 		throw new ModelsNotConfiguredError([effectiveSlot]);
 	}

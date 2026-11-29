@@ -88,7 +88,7 @@ export function NodeInspector({
 	const [isOverlay, setIsOverlay] = useState(false);
 	const asideRef = useRef<HTMLElement>(null);
 	const headingRef = useRef<HTMLHeadingElement>(null);
-	const previousFocusRef = useRef<HTMLElement | null>(null);
+	const previousFocusRef = useRef<HTMLElement | SVGElement | null>(null);
 	const lastModalNodeIdRef = useRef<string | null>(null);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
@@ -113,7 +113,8 @@ export function NodeInspector({
 			lastModalNodeIdRef.current = null;
 			return;
 		}
-		previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		const opener = document.activeElement;
+		previousFocusRef.current = opener instanceof HTMLElement || opener instanceof SVGElement ? opener : null;
 		const asideEl = asideRef.current;
 		const inertTargets: HTMLElement[] = [];
 		const markSiblingsInert = (container: HTMLElement | null, keepChild: HTMLElement | null) => {

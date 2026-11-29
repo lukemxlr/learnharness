@@ -36,11 +36,12 @@ function chatFile(id: string): string {
  *  phase, busy, pendingQuestion) is already announced by turn-started /
  *  turn-settled, which the sidebar refetches on. Silence here is law,
  *  not oversight. */
-function createChat(title: string, kind?: "practice", learningContext?: SessionLearningContext): ChatRecord {
+function createChat(title: string, kind?: "practice", learningContext?: SessionLearningContext, autoTitlePending = false): ChatRecord {
 	const now = new Date().toISOString();
 	const record: PersistedChatRecord = {
 		id: `chat_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
 		title: title.trim() || "Untitled session",
+		...(autoTitlePending ? { autoTitlePending: true as const } : {}),
 		createdAt: now,
 		updatedAt: now,
 		modifiedAt: now,
@@ -218,6 +219,7 @@ function renameChat(id: string, title: string): ChatRecord {
 	const record = getChat(id) as PersistedChatRecord | null;
 	if (!record) throw new Error(`Chat not found: ${id}`);
 	record.title = title.trim() || "Untitled session";
+	delete record.autoTitlePending;
 	record.modifiedAt = new Date().toISOString();
 	writeChat(record);
 	emit("chats-changed", {});

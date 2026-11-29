@@ -2,6 +2,7 @@
 
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import Link from "next/link";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
@@ -278,6 +279,7 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	initialLibraryAccess,
+	studyPlanTopic,
 	kind = "teach",
 }: {
 	chatId: string;
@@ -303,6 +305,7 @@ export function Chat({
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
 	initialLibraryAccess?: SessionLibraryAccess;
+	studyPlanTopic?: { goalId: string; id: string; title: string };
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
@@ -1338,6 +1341,7 @@ export function Chat({
 	const syncFromServer = useCallback(async () => {
 		const record = await readRecord().catch(() => undefined);
 		if (!record) return;
+		if (typeof record.title === "string") setTitleText(record.title);
 		if (Array.isArray(record.turns)) setTurns(record.turns);
 		setPricing(record.pricing);
 		if (typeof record.compacting === "boolean") setCompacting(record.compacting);
@@ -2085,6 +2089,14 @@ export function Chat({
 					</Hint>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
+				{studyPlanTopic && (
+					<div className="min-w-0 shrink-0 border-b border-border px-4 py-1.5 sm:px-6">
+						<Link href={`/exams/${encodeURIComponent(studyPlanTopic.goalId)}?tab=plan&topic=${encodeURIComponent(studyPlanTopic.id)}`}
+							className="block w-fit max-w-full truncate rounded-sm text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2">
+							↖ Study Plan · {studyPlanTopic.title}
+						</Link>
+					</div>
+				)}
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">

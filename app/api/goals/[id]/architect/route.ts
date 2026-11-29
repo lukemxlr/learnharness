@@ -1,5 +1,5 @@
-import { ModelsNotConfiguredError, ProviderKeyMissingError } from "@/src/core";
-import { attachMaterialToGoal, getGoalWithReadiness, runGoalArchitect } from "@/src/server";
+import { ModelsNotConfiguredError, ProviderKeyMissingError, type EffectiveModelSpec } from "@/src/core";
+import { attachMaterialToGoal, getGoalWithReadiness, parseSettingsBody, runGoalArchitect, validateChatSettings } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -60,11 +60,25 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 				return Response.json({ error: "message is required" }, { status: 400 });
 			}
 			const attachments = Array.isArray(body.attachments) ? body.attachments.map(String) : undefined;
+			const sendId = typeof body.sendId === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(body.sendId) ? body.sendId : undefined;
+			if (body.sendId !== undefined && !sendId) return Response.json({ error: "Invalid coach send id." }, { status: 400 });
+			let model: EffectiveModelSpec | undefined;
+			if (body.modelSettings !== undefined) {
+				const selection = parseSettingsBody(body.modelSettings);
+				if (!selection.ok || !selection.settings.model) {
+					return Response.json({ error: selection.ok ? "A coach model is required." : selection.error }, { status: 400 });
+				}
+				const validation = validateChatSettings(selection.settings);
+				if (!validation.ok) return Response.json({ error: validation.error }, { status: 400 });
+				model = { ...selection.settings.model, thinkingLevel: selection.settings.thinkingLevel };
+			}
 			const res = await runGoalArchitect(id, {
 				type: "coach_chat",
 				message,
 				forceDraft: body.forceDraft === true,
 				...(attachments?.length ? { attachments } : {}),
+				model,
+				sendId,
 			});
 			return Response.json({
 				...getGoalWithReadiness(id),

@@ -43,6 +43,25 @@ it("keeps a due review primary when the topic has a lesson to resume", async () 
 	});
 });
 
+it("renders the visual roadmap at readable scale with keyboard-selectable topics", async () => {
+	const { RoadmapGraph } = await import("../components/exams/roadmap-graph.tsx");
+	const nodes = [
+		{ id: "hardware", title: "Computer Hardware and System Components", prerequisites: [] },
+		{ id: "network", title: "Networking", prerequisites: ["hardware"] },
+	] as LearningGoal["nodes"];
+	const { document } = parseHTML(renderToStaticMarkup(
+		<RoadmapGraph nodes={nodes} selectedNodeId="network" recommendedNodeId="hardware"
+			onSelectNode={() => {}} expanded={false} onToggleExpand={() => {}} />,
+	));
+	const hardware = document.querySelector('[data-testid="plan-node-hardware"]');
+	assert.equal(hardware?.getAttribute("role"), "button");
+	assert.equal(hardware?.getAttribute("tabindex"), "0");
+	assert.match(hardware?.getAttribute("aria-label") ?? "", /Computer Hardware and System Components.*Up next/);
+	assert.equal(document.querySelector('[data-testid="plan-node-network"]')?.getAttribute("aria-pressed"), "true");
+	assert.match(document.querySelector('svg[aria-label="Visual Map"]')?.getAttribute("style") ?? "", /width:\s*\d+px/);
+	assert.ok(document.querySelector('svg[aria-label="Visual Map"] path[marker-end]'));
+});
+
 function createMemoryStorage(): Storage {
 	const map = new Map<string, string>();
 	return {
@@ -245,11 +264,12 @@ describe("Wave 12 UI & workflow regressions", () => {
 	it("SessionMemoryPanel toggles open false->true->false cleanly without React hook order errors and keeps Cancel clickable to abort in-flight save", async () => {
 		const patchDeferred = deferred<Response>();
 		let abortSignal: AbortSignal | null | undefined = null;
+		let savedFocus: Record<string, unknown> | undefined;
 		const panelPayload: SessionMemoryPanelView = {
 			spoilerProtected: false,
 			memoryDisabled: false,
 			subject: "Mathematics",
-			topic: "Series Convergence",
+			topic: "",
 			competencies: [
 				{ id: "c1", subject: "Mathematics", title: "Series Convergence", statusLabel: "Getting There", independentProofCount: 1 },
 				{ id: "c2", subject: "Mathematics", title: "Improper Integrals", statusLabel: "Needs Practice", independentProofCount: 0 },
@@ -266,6 +286,7 @@ describe("Wave 12 UI & workflow regressions", () => {
 			}
 			if (s.startsWith("/api/learner/memory") && init?.method === "PATCH") {
 				abortSignal = init.signal;
+				savedFocus = JSON.parse(String(init.body)) as Record<string, unknown>;
 				return patchDeferred.promise;
 			}
 			return Response.json({});
@@ -283,6 +304,7 @@ describe("Wave 12 UI & workflow regressions", () => {
 			await env.render(wrap(false));
 			assert.equal(env.document.querySelector('[data-testid="session-memory-panel"]'), null);
 			await env.render(wrap(true));
+			assert.match(env.document.body.textContent ?? "", /Not set yet · Mathematics/);
 			assert.ok(env.document.querySelector('[data-testid="session-memory-panel"]'));
 			await env.render(wrap(false));
 			assert.equal(env.document.querySelector('[data-testid="session-memory-panel"]'), null);
@@ -308,6 +330,8 @@ describe("Wave 12 UI & workflow regressions", () => {
 			await act(async () => {
 				saveBtn!.dispatchEvent(new env.domWindow.Event("click", { bubbles: true }));
 			});
+			assert.ok(savedFocus);
+			assert.ok(!("topic" in savedFocus), "Saving the subject alone must keep automatic focus available");
 			const cancelBtn = Array.from(env.document.querySelectorAll("button")).find((b) =>
 				b.textContent?.includes("Cancel"),
 			);
@@ -334,6 +358,8 @@ describe("Wave 12 UI & workflow regressions", () => {
 	it("ScopeArchitectPanel preserves an outgoing coach message when unmounted (tab switch) before the request fails", async () => {
 		const coachReq = deferred<Response>();
 		const fetcher: typeof fetch = async (url, init) => {
+			if (String(url) === "/api/models") return Response.json({ models: [], providers: [] });
+			if (String(url) === "/api/settings") return Response.json({ settings: null });
 			if (String(url).includes("/architect") && init?.method === "POST") {
 				return coachReq.promise;
 			}
@@ -358,25 +384,25 @@ describe("Wave 12 UI & workflow regressions", () => {
 		};
 
 		await withDom(fetcher, async (env) => {
+			env.domWindow.HTMLElement.prototype.scrollIntoView = () => {};
 			const { ScopeArchitectPanel } = await import("../components/exams/scope-architect-panel.tsx");
-			await env.render(<ScopeArchitectPanel goal={goal} onUpdated={() => {}} onPlanSaved={() => {}} />);
+			const { InteractionLayersProvider } = await import("../components/interaction-layers.tsx");
+			const panel = <InteractionLayersProvider><ScopeArchitectPanel goal={goal} onUpdated={() => {}} onPlanSaved={() => {}} /></InteractionLayersProvider>;
+			await env.render(panel);
 
-			const textarea = env.document.querySelector("textarea");
-			assert.ok(textarea, "Coach composer textarea must render");
-			await act(async () => {
-				const setter = Object.getOwnPropertyDescriptor(env.domWindow.HTMLTextAreaElement.prototype, "value")?.set;
-				setter?.call(textarea, "Focus on Thermodynamics and Electromagnetism");
-				textarea.dispatchEvent(new env.domWindow.Event("input", { bubbles: true }));
-				textarea.dispatchEvent(new env.domWindow.Event("change", { bubbles: true }));
-			});
-
-			const sendBtn = Array.from(env.document.querySelectorAll("button")).find((b) =>
-				b.textContent?.includes("Send"),
+			const composer = env.document.querySelector('[data-testid="composer"]');
+			assert.ok(composer);
+			assert.ok(composer.querySelector('[data-testid="model-control"]'), "Model control belongs in the shared composer");
+			assert.ok(Array.from(composer.querySelectorAll("button")).some((button) => button.textContent?.includes("From Library")));
+			const quickReply = Array.from(env.document.querySelectorAll("button")).find((button) =>
+				button.textContent?.includes("Focus on problem-solving and exam-style questions"),
 			);
-			assert.ok(sendBtn, "Send button must render");
+			assert.ok(quickReply);
 			await act(async () => {
-				sendBtn!.dispatchEvent(new env.domWindow.Event("click", { bubbles: true }));
+				quickReply.dispatchEvent(new env.domWindow.Event("click", { bubbles: true }));
 			});
+			assert.equal(env.document.querySelector('[data-testid="pending-coach-message"]')?.textContent,
+				"Focus on problem-solving and exam-style questions");
 
 			// Simulate switching to another Exam tab (unmounting ScopeArchitectPanel) BEFORE the request fails
 			await env.render(<div>Other tab</div>);
@@ -388,10 +414,10 @@ describe("Wave 12 UI & workflow regressions", () => {
 			});
 
 			// Switch back to Coach tab (remount ScopeArchitectPanel) -> message MUST be recovered!
-			await env.render(<ScopeArchitectPanel goal={goal} onUpdated={() => {}} onPlanSaved={() => {}} />);
+			await env.render(panel);
 			const bodyText = env.document.body.textContent ?? "";
 			assert.ok(
-				bodyText.includes("Focus on Thermodynamics and Electromagnetism"),
+				bodyText.includes("Focus on problem-solving and exam-style questions"),
 				"Failed outgoing coach message must survive a tab switch unmount and reappear on return",
 			);
 		});

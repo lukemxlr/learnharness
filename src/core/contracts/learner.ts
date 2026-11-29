@@ -239,6 +239,7 @@ export interface SessionLearningContext {
 	roadmapNodeId?: string;
 	subject?: string;
 	topic?: string;
+	topicSource?: "manual" | "inferred";
 	competencyIds?: string[];
 	sessionIntent?: SessionIntent;
 	/** Diagnostic watchpoint IDs targeted by a blind retest or contrast drill. MUST NOT be shown to the student while a problem is active. */

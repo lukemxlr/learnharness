@@ -26,6 +26,7 @@ export type ChatKind = "teach" | "practice";
 export interface ChatRecord {
 	id: string;
 	title: string;
+	autoTitlePending?: true;
 	createdAt: string;
 	updatedAt: string;
 	messages: LhMessage[];

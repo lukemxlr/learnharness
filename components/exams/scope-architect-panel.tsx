@@ -16,22 +16,24 @@ import {
 	CheckCircle2Icon,
 	ChevronDownIcon,
 	FileTextIcon,
-	PaperclipIcon,
 	PlusIcon,
-	SendIcon,
 	SettingsIcon,
 	SparklesIcon,
 	XIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
+import { Composer } from "@/components/composer";
+import { ComposerActions } from "@/components/composer-actions";
+import { ModelControl } from "@/components/model-picker";
+import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { LibraryPicker, libraryRequest } from "@/components/library/library-picker";
 import { formatDateKey } from "@/components/ui/study-format";
 import {
-	ATTACHMENT_INPUT_ACCEPT,
 	attachmentKindForFile,
+	type ChatSettings,
 	type GoalWithReadiness,
 	type LearningGoal,
 	type ScopeCoachDraftPlan,
@@ -86,18 +88,21 @@ export function ScopeArchitectPanel({
 	onPlanSaved?: () => void;
 }) {
 	const { open: openSettings } = useSettingsDialog();
-	const fileInputRef = useRef<HTMLInputElement>(null);
 	const chatEndRef = useRef<HTMLDivElement>(null);
 	const draftHeadingRef = useRef<HTMLHeadingElement>(null);
 
 	const draftStorageKey = `lh:draft-plan:${goal.id}`;
 	const coachStateStorageKey = `lh:coach-state:${goal.id}`;
+	const coachModelStorageKey = `lh:coach-model:${goal.id}`;
 	const coachHydratedRef = useRef(false);
 
 	const [uploading, setUploading] = useState(false);
+	const [savingLibrary, setSavingLibrary] = useState(false);
 	const [dragOver, setDragOver] = useState(false);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [composerText, setComposerText] = useState("");
+	const [coachModel, setCoachModel] = useState<ChatSettings>();
+	const [pendingCoachMessage, setPendingCoachMessage] = useState<ScopeCoachMessage | null>(null);
 	const [pendingNotes, setPendingNotes] = useState<string[]>([]);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [failedCoachSends, setFailedCoachSends] = useState<
@@ -112,6 +117,22 @@ export function ScopeArchitectPanel({
 	const [saveRetryAction, setSaveRetryAction] = useState<(() => void) | null>(null);
 	const [needsAiSetup, setNeedsAiSetup] = useState(false);
 	const [warnings, setWarnings] = useState<string[]>([]);
+	const visibleFailedSends = failedCoachSends.filter((entry) => entry.id !== pendingCoachMessage?.id);
+
+	useEffect(() => {
+		try {
+			const stored = sessionStorage.getItem(coachModelStorageKey);
+			setCoachModel(stored ? JSON.parse(stored) as ChatSettings : undefined);
+		} catch {
+			setCoachModel(undefined);
+		}
+	}, [coachModelStorageKey]);
+
+	function pickCoachModel(settings: ChatSettings) {
+		setCoachModel(settings);
+		try { sessionStorage.setItem(coachModelStorageKey, JSON.stringify(settings)); }
+		catch { /* the current view still uses the selection */ }
+	}
 
 	// Editable draft plan (persisted in sessionStorage while dirty so tab changes never discard edits).
 	// Initialize deterministically from props so SSR and client hydration always match; restore sessionStorage & ?view=draft in effects.
@@ -214,6 +235,7 @@ export function ScopeArchitectPanel({
 				const restoredFailed = Array.isArray(parsed.failedCoachSends) ? [...parsed.failedCoachSends] : [];
 				if (
 					parsed.inFlightSend &&
+					!goal.coachMessages?.some((message) => message.id === `reply_${parsed.inFlightSend?.id}`) &&
 					!restoredFailed.some((item) => item.id === parsed.inFlightSend!.id)
 				) {
 					// If an earlier send did not finish before a reload/tab switch, restore it so the student never loses it
@@ -331,8 +353,8 @@ export function ScopeArchitectPanel({
 		return last.suggestedReplies ?? [];
 	}, [messages]);
 
-	async function handleFileUpload(files: FileList | null) {
-		if (!files || files.length === 0) return;
+	async function handleFileUpload(files: FileList | File[]) {
+		if (uploading || savingLibrary || busy || files.length === 0) return;
 		setUploading(true);
 		setStatusMessage(null);
 		setSaveRetryAction(null);
@@ -373,7 +395,6 @@ export function ScopeArchitectPanel({
 			setStatusMessage(err instanceof Error ? err.message : "Could not upload file.");
 		} finally {
 			setUploading(false);
-			if (fileInputRef.current) fileInputRef.current.value = "";
 		}
 	}
 
@@ -382,6 +403,7 @@ export function ScopeArchitectPanel({
 		forceDraft = false,
 		retryMeta?: { id: string; notes: string[] },
 	) {
+		if (busy || uploading || savingLibrary) return;
 		const notesToSend = retryMeta ? retryMeta.notes : pendingNotes;
 		const combined = [text.trim(), ...notesToSend].filter(Boolean).join("\n\n");
 		if (!combined) return;
@@ -447,6 +469,8 @@ export function ScopeArchitectPanel({
 			setPendingNotes([]);
 		}
 		setBusy(forceDraft ? "draft" : "chat");
+		setPendingCoachMessage({ id: entryId, role: "user", content: combined, at: new Date().toISOString() });
+		requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
 		setStatusMessage(null);
 		setNeedsAiSetup(false);
 		setWarnings([]);
@@ -479,9 +503,11 @@ export function ScopeArchitectPanel({
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
 					action: "coach_chat",
+					sendId: entryId,
 					message: combined,
 					forceDraft,
 					attachments: goal.materials.map((m) => m.filename),
+					...(coachModel ? { modelSettings: coachModel } : {}),
 				}),
 			});
 			const data = (await res.json().catch(() => ({}))) as GoalWithReadiness & {
@@ -526,6 +552,7 @@ export function ScopeArchitectPanel({
 		} catch {
 			recordFailure("Network error reaching the Study Plan Coach.");
 		} finally {
+			setPendingCoachMessage(null);
 			setBusy(null);
 		}
 	}
@@ -984,33 +1011,6 @@ export function ScopeArchitectPanel({
 							</div>
 						</div>
 
-						<div className="flex flex-wrap items-center gap-2">
-							<input
-								ref={fileInputRef}
-								type="file"
-								multiple
-								accept={ATTACHMENT_INPUT_ACCEPT}
-								onChange={(e) => void handleFileUpload(e.target.files)}
-								className="hidden"
-							/>
-							<Button
-								type="button"
-								size="xs"
-								variant="outline"
-								disabled={uploading}
-								onClick={() => fileInputRef.current?.click()}
-								className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5"
-							>
-								<PaperclipIcon className="size-3.5" />
-								<span>{uploading ? "Reading file…" : "Add study materials"}</span>
-							</Button>
-							<LibraryPicker value={goal.libraryRefs ?? []} onChange={async (libraryRefs) => {
-								const data = await libraryRequest<GoalWithReadiness>(`/api/goals/${encodeURIComponent(goal.id)}`, {
-									method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ libraryRefs }),
-								});
-								onUpdated(data);
-							}} />
-						</div>
 					</div>
 
 					{/* Attached Material Chips + Transparent Coverage (shown cleanly inline when present) */}
@@ -1055,18 +1055,8 @@ export function ScopeArchitectPanel({
 						{messages.map((msg) => {
 							const isUser = msg.role === "user";
 							return (
-								<div
-									key={msg.id}
-									className={cn("flex", isUser ? "justify-end" : "justify-start")}
-								>
-									<div
-										className={cn(
-											"max-w-[92%] rounded-2xl px-4 py-3 text-sm leading-relaxed space-y-2",
-											isUser
-												? "bg-accent text-foreground"
-												: "border border-border/50 bg-background/70 text-foreground",
-										)}
-									>
+								<Message key={msg.id} from={msg.role}>
+									<MessageContent className="font-prose text-base leading-relaxed">
 										{(() => {
 											const uniqueInline = (msg.attachments ?? []).filter((name) => !attachedNamesSet.has(name));
 											if (!isUser || uniqueInline.length === 0) return null;
@@ -1084,7 +1074,7 @@ export function ScopeArchitectPanel({
 												</div>
 											);
 										})()}
-										<p className="whitespace-pre-wrap">{msg.content.replace(/\*\*/g, "")}</p>
+										{isUser ? <p className="whitespace-pre-wrap">{msg.content}</p> : <MessageResponse>{msg.content}</MessageResponse>}
 										{msg.proposedPlan && (
 											<button
 												type="button"
@@ -1099,10 +1089,20 @@ export function ScopeArchitectPanel({
 												</span>
 											</button>
 										)}
-									</div>
-								</div>
+									</MessageContent>
+								</Message>
 							);
 						})}
+						{pendingCoachMessage && (
+							<Message from="user" data-testid="pending-coach-message">
+								<MessageContent className="whitespace-pre-wrap font-prose text-base leading-relaxed">
+									{pendingCoachMessage.content}
+								</MessageContent>
+							</Message>
+						)}
+						{(busy === "chat" || busy === "draft") && <p role="status" className="text-sm text-muted-foreground">
+							{busy === "draft" ? "Drafting plan…" : "Thinking…"}
+						</p>}
 
 						{/* 1-Tap Quick Replies from Coach (filter out duplicate Save chip whenever Draft card is active) */}
 						{(() => {
@@ -1147,9 +1147,9 @@ export function ScopeArchitectPanel({
 					)}
 
 					{/* Preserved Failed Messages (kept across ALL failures including AI setup & never cleared by unrelated sends) */}
-					{failedCoachSends.length > 0 && (
+					{visibleFailedSends.length > 0 && (
 						<div className="border-t border-destructive/40 bg-destructive/10 divide-y divide-destructive/20">
-							{failedCoachSends.map((entry) => (
+							{visibleFailedSends.map((entry) => (
 								<div
 									key={entry.id}
 									role="alert"
@@ -1214,62 +1214,47 @@ export function ScopeArchitectPanel({
 						</div>
 					)}
 
-					{/* Natural Chat Composer */}
-					<form
-						onSubmit={(e) => {
-							e.preventDefault();
-							void sendCoachMessage(composerText);
-						}}
-						className="border-t border-border/50 bg-background/50 p-3.5 space-y-2.5"
-					>
-						<div className="flex items-end gap-2">
-							<textarea
-								rows={2}
+					<div className="border-t border-border/50 p-3">
+						<div className="rounded-2xl border border-border bg-card">
+							<Composer
+								busy={false}
+								canSend={busy === null && !savingLibrary && Boolean(composerText.trim() || pendingNotes.length)}
 								value={composerText}
-								onChange={(e) => setComposerText(e.target.value)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter" && !e.shiftKey) {
-										e.preventDefault();
-										if (composerText.trim() && busy === null) void sendCoachMessage(composerText);
-									}
-								}}
-								placeholder="Tell the coach what's on the exam, what's excluded, or ask it to build a draft plan…"
-								aria-label="Message Study Plan Coach"
-								className="min-w-0 flex-1 resize-none rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/70"
+								onChange={setComposerText}
+								onSend={() => void sendCoachMessage(composerText)}
+								onStop={() => {}}
+								placeholder="Message Study Plan Coach"
+								defaultDropTarget={false}
+								onUploadFiles={busy === null ? (files) => void handleFileUpload(files) : undefined}
+								uploading={uploading}
+								actions={
+									<ComposerActions picker={<>
+										<ModelControl coach={{ settings: coachModel, onChange: pickCoachModel }} />
+										<LibraryPicker value={goal.libraryRefs ?? []} disabled={busy !== null || uploading}
+											onChange={async (libraryRefs) => {
+												setSavingLibrary(true);
+												try {
+													const data = await libraryRequest<GoalWithReadiness>(`/api/goals/${encodeURIComponent(goal.id)}`, {
+														method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ libraryRefs }),
+													});
+													onUpdated(data);
+												} finally {
+													setSavingLibrary(false);
+												}
+											}} />
+										{!draft && (
+											<Button type="button" size="sm" variant="outline" disabled={busy !== null || uploading || savingLibrary}
+												onClick={() => void sendCoachMessage(composerText.trim() ||
+													`Please draft a complete study plan for ${goal.title} based on our conversation and attached materials.`, true)}>
+												<SparklesIcon className="size-3.5" />
+												{busy === "draft" ? "Drafting plan…" : "Draft Study Plan"}
+											</Button>
+										)}
+									</>} />
+								}
 							/>
-							<Button
-								type="submit"
-								size="sm"
-								disabled={busy !== null || (!composerText.trim() && pendingNotes.length === 0)}
-								className="min-h-11 shrink-0 gap-1.5 px-4"
-							>
-								<SendIcon className="size-3.5" />
-								<span>{busy === "chat" ? "Thinking…" : "Send"}</span>
-							</Button>
 						</div>
-						<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-							<span>Drop PDFs, photos, or text/Markdown notes here (export slides to PDF first).</span>
-							{!draft && (
-								<Button
-									type="button"
-									size="sm"
-									variant="outline"
-									disabled={busy !== null}
-									onClick={() =>
-										void sendCoachMessage(
-											composerText.trim() ||
-												`Please draft a complete study plan for ${goal.title} based on our conversation and attached materials.`,
-											true,
-										)
-									}
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-foreground"
-								>
-									<SparklesIcon className="size-3.5" />
-									<span>{busy === "draft" ? "Drafting plan…" : "Draft Study Plan"}</span>
-								</Button>
-							)}
-						</div>
-					</form>
+					</div>
 				</section>
 
 				{/* RIGHT: Live Editable Draft Study Plan Preview (flows cleanly in outer page scroll — zero sliced boxes!) */}
