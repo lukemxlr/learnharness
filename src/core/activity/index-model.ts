@@ -219,6 +219,11 @@ export function recomputeAggregatesFromWatermarks(index: ActivityIndex, nowIso =
 		const simIds = (bucket.examSimIds ??= []);
 		if (!simIds.includes(simId)) simIds.push(simId);
 		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
+		const simTs = Date.parse(simWm.updatedAt);
+		if (Number.isFinite(simTs)) {
+			const h = new Date(simTs).getHours();
+			if (h >= 0 && h < 24) hourMinutes[h]! += simWm.minutes;
+		}
 	}
 
 	if (index.flashcardsWatermark?.byDay) {
@@ -376,15 +381,25 @@ export function projectActivityInsights(params: {
 	const now = params.now ?? new Date();
 	const rangeDays = Math.max(7, Math.min(365, params.rangeDays ?? 84));
 	const subjectFilter = params.subjectFilter?.trim() || null;
+	const subjectFilterLower = subjectFilter ? subjectFilter.toLowerCase() : null;
+	const sameSubject = (candidate?: string | null): boolean =>
+		Boolean(subjectFilterLower && candidate && candidate.trim().toLowerCase() === subjectFilterLower);
 	const allWatchpoints = params.watchpoints ?? [];
 
-	const subjectsSet = new Set<string>();
+	const subjectsByLower = new Map<string, string>();
+	const registerSubject = (raw?: string | null) => {
+		const trimmed = raw?.trim();
+		if (!trimmed) return;
+		const key = trimmed.toLowerCase();
+		if (!subjectsByLower.has(key)) subjectsByLower.set(key, trimmed);
+	};
 	for (const bucket of Object.values(params.index.days)) {
-		for (const subj of Object.keys(bucket.bySubjectMinutes)) subjectsSet.add(subj);
+		for (const subj of Object.keys(bucket.bySubjectMinutes)) registerSubject(subj);
 	}
 	for (const comp of params.competencies) {
-		if (!comp.archived && !comp.mergedIntoId && comp.subject) subjectsSet.add(comp.subject);
+		if (!comp.archived && !comp.mergedIntoId && comp.subject) registerSubject(comp.subject);
 	}
+	const subjectsSet = new Set(subjectsByLower.values());
 
 	const heatmapDays: ActivityDayBucket[] = [];
 	const weeklyMap = new Map<string, WeeklyEffortBucket>();
@@ -407,7 +422,7 @@ export function projectActivityInsights(params: {
 	const capturedPracticeSolvedTotalByDay = new Map<string, number>();
 	for (const ev of params.evidence) {
 		const wmSubject = ev.chatId ? params.index.sessionWatermarks[ev.chatId]?.subject : undefined;
-		const matchesSubject = !subjectFilter || ev.subject === subjectFilter || wmSubject === subjectFilter;
+		const matchesSubject = !subjectFilter || sameSubject(ev.subject) || sameSubject(wmSubject);
 		if (!matchesSubject) continue;
 		const dk = toDateKey(ev.at);
 		const isPracticeChatEvidence = ev.sourceKind === "practice" && Boolean(ev.chatId);
@@ -419,7 +434,7 @@ export function projectActivityInsights(params: {
 			capturedPracticeSolvedTotalByDay.set(dk, (capturedPracticeSolvedTotalByDay.get(dk) ?? 0) + 1);
 		}
 		if (isEvidenceExcluded(ev)) continue;
-		if (subjectFilter && ev.subject !== subjectFilter) continue;
+		if (subjectFilter && !sameSubject(ev.subject)) continue;
 		const eff = effectiveAssessmentOf(ev).assessment;
 		if (eff.outcome !== "solved" && eff.outcome !== "solved_with_hints") continue;
 		if (isPracticeChatEvidence) {
@@ -440,7 +455,7 @@ export function projectActivityInsights(params: {
 	const filteredAttemptsByDay = new Map<string, number>();
 	const hasSessionWatermarks = Object.keys(params.index.sessionWatermarks).length > 0;
 	for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
-		if (subjectFilter && wm.subject !== subjectFilter) continue;
+		if (subjectFilter && !sameSubject(wm.subject)) continue;
 		for (const [dk, contrib] of Object.entries(wm.dayContributions)) {
 			if (contrib.practiceSolved > 0) {
 				const capturedCount = capturedPracticeSolvedByChatDay.get(`${chatId}\u0000${dk}`) ?? 0;
@@ -460,7 +475,7 @@ export function projectActivityInsights(params: {
 	}
 	if (subjectFilter) {
 		for (const [simId, simWm] of Object.entries(params.index.examSimWatermarks)) {
-			if (simWm.minutes <= 0 || simWm.subject !== subjectFilter) continue;
+			if (simWm.minutes <= 0 || !sameSubject(simWm.subject)) continue;
 			const list = filteredExamSimIdsByDay.get(simWm.date) ?? [];
 			if (!list.includes(simId)) list.push(simId);
 			filteredExamSimIdsByDay.set(simWm.date, list);
@@ -472,7 +487,12 @@ export function projectActivityInsights(params: {
 		const dateKey = shiftDateKey(startKey, offset);
 		rangeDateKeys.add(dateKey);
 		const raw = params.index.days[dateKey] ?? emptyDayBucket(dateKey);
-		const focusedMinutes = subjectFilter ? (raw.bySubjectMinutes[subjectFilter] ?? 0) : raw.focusedMinutes;
+		const focusedMinutes = subjectFilter
+			? Object.entries(raw.bySubjectMinutes).reduce(
+					(sum, [subj, mins]) => (sameSubject(subj) ? sum + mins : sum),
+					0,
+				)
+			: raw.focusedMinutes;
 		const filteredBySubject: Record<string, number> = subjectFilter
 			? focusedMinutes > 0
 				? { [subjectFilter]: focusedMinutes }

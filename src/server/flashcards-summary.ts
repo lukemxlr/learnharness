@@ -23,6 +23,7 @@ interface FlashcardCue {
 
 interface FlashcardProposition {
 	id?: string;
+	origin?: string;
 	archived?: boolean;
 	cues?: FlashcardCue[];
 	schedule?: FlashcardSchedule;
@@ -86,6 +87,30 @@ function isFlashcardsPluginEnabled(dataDir: string): boolean {
 	}
 }
 
+function readLiveGraphNodeIds(dataDir: string): Set<string> | null {
+	const nodesFile = path.join(/* turbopackIgnore: true */ dataDir, "graph", "nodes.jsonl");
+	if (!fs.existsSync(/* turbopackIgnore: true */ nodesFile)) return null;
+	try {
+		const raw = fs.readFileSync(/* turbopackIgnore: true */ nodesFile, "utf8");
+		const ids = new Set<string>();
+		for (const line of raw.split(/\r?\n/)) {
+			const trimmed = line.trim();
+			if (!trimmed) continue;
+			try {
+				const parsed = JSON.parse(trimmed) as { id?: unknown; archived?: unknown };
+				if (typeof parsed.id === "string" && parsed.archived !== true) {
+					ids.add(parsed.id);
+				}
+			} catch {
+				/* ignore malformed line */
+			}
+		}
+		return ids;
+	} catch {
+		return null;
+	}
+}
+
 export function readFlashcardsDueSummary(
 	dataDir: string = PATHS.data,
 	nowMs: number = Date.now(),
@@ -107,6 +132,7 @@ export function readFlashcardsDueSummary(
 			typeof raw.settings?.dayStart === "number" && Number.isInteger(raw.settings.dayStart)
 				? Math.max(0, Math.min(23, raw.settings.dayStart))
 				: 4;
+		const liveGraphNodeIds = readLiveGraphNodeIds(dataDir);
 
 		let totalCards = 0;
 		let dueNow = 0;
@@ -115,6 +141,9 @@ export function readFlashcardsDueSummary(
 		const propDue = new Map<string, boolean>();
 		for (const [id, prop] of Object.entries(raw.propositions)) {
 			if (!prop || typeof prop !== "object" || prop.archived === true) continue;
+			// Graph-origin cards whose underlying graph node was deleted/archived must not inflate due counts
+			const isLocalOrigin = prop.origin === "file" || prop.origin === "manual";
+			if (!isLocalOrigin && liveGraphNodeIds !== null && !liveGraphNodeIds.has(id)) continue;
 			const activeCues = Array.isArray(prop.cues) ? prop.cues.filter((c) => c && !c.deleted) : [];
 			if (activeCues.length === 0) continue;
 			totalCards++;

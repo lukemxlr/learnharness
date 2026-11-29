@@ -1361,12 +1361,48 @@ export async function archiveCompetency(id: string): Promise<CompetencyRecord | 
 	return enqueueLearnerWork(() => {
 		const existing = stores.learnerStore.getCompetency(id);
 		if (!existing) return null;
+		const nowIso = new Date().toISOString();
 		const updated: CompetencyRecord = {
 			...existing,
 			archived: true,
-			updatedAt: new Date().toISOString(),
+			updatedAt: nowIso,
 		};
 		stores.learnerStore.upsertCompetency(updated);
+
+		// Cascade 1: dismiss active watchpoints exclusively tied to the archived topic (or strip its ID)
+		const watchpoints = stores.learnerStore.listWatchpoints();
+		let wpDirty = false;
+		const nextWps = watchpoints.map((w) => {
+			if (!w.competencyIds.includes(id)) return w;
+			wpDirty = true;
+			const remaining = w.competencyIds.filter((cid) => cid !== id);
+			if (remaining.length === 0 && w.status === "active") {
+				return { ...w, competencyIds: remaining, status: "dismissed" as const, updatedAt: nowIso };
+			}
+			return { ...w, competencyIds: remaining, updatedAt: nowIso };
+		});
+		if (wpDirty) {
+			stores.learnerStore.saveWatchpoints(nextWps);
+		}
+
+		// Cascade 2: remove archived competencyId from active LearningGoal roadmap nodes
+		let goalsDirty = false;
+		for (const goal of stores.goalsStore.listGoals()) {
+			let goalChanged = false;
+			const nodes = goal.nodes.map((n) => {
+				if (!n.competencyIds.includes(id)) return n;
+				goalChanged = true;
+				return { ...n, competencyIds: n.competencyIds.filter((cid) => cid !== id) };
+			});
+			if (goalChanged) {
+				stores.goalsStore.saveGoal({ ...goal, nodes, updatedAt: nowIso });
+				goalsDirty = true;
+			}
+		}
+		if (goalsDirty) {
+			emit("goals-changed", {});
+		}
+
 		emit("learner-memory-changed", { competencyId: updated.id });
 		return updated;
 	});

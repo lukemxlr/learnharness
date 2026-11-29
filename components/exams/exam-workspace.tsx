@@ -32,15 +32,14 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { formatDaysCountdown, formatShortDate } from "@/components/ui/study-format";
 import {
 	buildCanonicalCompetencyMap,
+	nodeMasteryStatus,
 	randomUuid,
-	resolveCanonicalCompetencyId,
 	type ChatListItem,
 	type CompetencyDerivedState,
 	type CompetencyRecord,
 	type DueState,
 	type EvidenceEntry,
 	type GoalWithReadiness,
-	type MasteryStatus,
 	type MockExamSimulationSummary,
 	type RoadmapNode,
 	type Watchpoint,
@@ -56,14 +55,6 @@ import type { AttachmentRef } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 type WorkspaceTab = "plan" | "preparation" | "setup" | "sessions" | "practice-exams";
-
-const STATUS_PRIORITY: Record<MasteryStatus, number> = {
-	watchpoint: 0,
-	untested: 1,
-	with_hints: 2,
-	provisional_independent: 3,
-	consolidated: 4,
-};
 
 export function ExamWorkspace({
 	initialData,
@@ -223,6 +214,7 @@ export function ExamWorkspace({
 	useServerEvent("goals-changed", () => void refresh());
 	useServerEvent("learner-memory-changed", () => void refresh());
 	useServerEvent("exam-sim-changed", () => void refresh());
+	useServerEvent("chats-changed", () => void refresh());
 	useServerResync(() => void refresh());
 
 	const canonicalIdMap = useMemo(() => {
@@ -234,27 +226,18 @@ export function ExamWorkspace({
 	}, [competencies, canonicalCompetencyIds]);
 
 	const metaByNodeId = useMemo(() => {
-		const compMap = new Map(competencies.map((c) => [c.id, c]));
+		const stateByCompId = new Map(competencies.map((c) => [c.id, c.state]));
 		const modMap = new Map(data.goal.modules.map((m) => [m.id, m.title]));
 		const out = new Map<string, RoadmapNodeDisplayMeta>();
 		for (const node of data.goal.nodes) {
-			let worstStatus: MasteryStatus = "untested";
-			let dueState: DueState = "none";
-			const linked = node.competencyIds
-				.map((id) => compMap.get(resolveCanonicalCompetencyId(id, canonicalIdMap)))
-				.filter((c): c is CompetencyRecord & { state: CompetencyDerivedState } => Boolean(c));
-			if (linked.length > 0) {
-				worstStatus = linked[0]!.state.masteryStatus;
-				for (const c of linked) {
-					if (STATUS_PRIORITY[c.state.masteryStatus] < STATUS_PRIORITY[worstStatus]) {
-						worstStatus = c.state.masteryStatus;
-					}
-					if (c.state.dueState === "blind_retest_due") dueState = "blind_retest_due";
-					else if (c.state.dueState === "refresh_due" && dueState === "none") dueState = "refresh_due";
-				}
-			}
+			const agg = nodeMasteryStatus(node, stateByCompId, canonicalIdMap);
+			const dueState: DueState = agg.dueBlindRetest
+				? "blind_retest_due"
+				: agg.dueRefresh
+					? "refresh_due"
+					: "none";
 			out.set(node.id, {
-				status: worstStatus,
+				status: agg.status,
 				dueState,
 				moduleTitle: modMap.get(node.moduleId),
 			});

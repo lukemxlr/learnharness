@@ -688,7 +688,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 										type="button"
 										onClick={() => {
 											setFocusTopicQuery(null);
-											setSubjectFilter("all");
+											setSubjectFilter("");
 											setStatusFilter("all");
 										}}
 										className="text-foreground underline underline-offset-2"

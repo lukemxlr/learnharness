@@ -174,6 +174,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 
 	useServerEvent("activity-index-changed", () => void fetchInsights(rangeDays, subjectFilter));
 	useServerEvent("learner-memory-changed", () => void fetchInsights(rangeDays, subjectFilter));
+	useServerEvent("plugin-message", () => void fetchInsights(rangeDays, subjectFilter));
 	useServerResync(() => void fetchInsights(rangeDays, subjectFilter));
 
 	async function rebuildIndex() {
@@ -451,13 +452,19 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
 							<Link
 								href={
-									loadedSubject
-										? `/memory?due=1&subject=${encodeURIComponent(loadedSubject)}`
-										: "/memory?due=1"
+									loadedSubject && loadedSubject.toLowerCase() === "flashcards"
+										? "/plugins/flashcards/library"
+										: loadedSubject
+											? `/memory?due=1&subject=${encodeURIComponent(loadedSubject)}`
+											: "/memory?due=1"
 								}
 							>
 								<span>
-									{loadedSubject ? `Review Due in ${loadedSubject}` : "Review Due Topics"}
+									{loadedSubject && loadedSubject.toLowerCase() === "flashcards"
+										? "Review Due Flashcards"
+										: loadedSubject
+											? `Review Due in ${loadedSubject}`
+											: "Review Due Topics"}
 								</span>
 								<ArrowRightIcon className="size-3.5" />
 							</Link>

@@ -71,6 +71,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	useServerEvent("goals-changed", () => void refresh());
 	useServerEvent("activity-index-changed", () => void refresh());
 	useServerEvent("chats-changed", () => void refresh());
+	useServerEvent("exam-sim-changed", () => void refresh());
+	useServerEvent("plugin-message", () => void refresh());
 	useServerResync(() => void refresh());
 
 	const [skipping, setSkipping] = useState(false);
@@ -135,6 +137,47 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 			if (action.launch.type === "navigate") {
 				router.push(action.launch.href);
 				return;
+			}
+			const goalId = action.launch.learningContext?.goalId ?? action.goalId;
+			if (goalId) {
+				const intent = action.launch.learningContext?.sessionIntent;
+				const mode =
+					intent === "practice" ||
+					intent === "blind_retest" ||
+					intent === "contrast_drill" ||
+					intent === "refresh_check"
+						? intent
+						: action.launch.kind === "practice"
+							? "practice"
+							: "teach";
+				const goalRes = await fetch(`/api/goals/${encodeURIComponent(goalId)}/sessions`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						...(action.launch.learningContext?.roadmapNodeId
+							? { nodeId: action.launch.learningContext.roadmapNodeId }
+							: action.roadmapNodeId
+								? { nodeId: action.roadmapNodeId }
+								: {}),
+						mode,
+						title: action.launch.title,
+						openingPrompt: action.launch.openingPrompt,
+						competencyIds: action.launch.learningContext?.competencyIds,
+						hiddenWatchpointIds: action.launch.learningContext?.hiddenWatchpointIds,
+					}),
+				});
+				if (goalRes.ok) {
+					const launched = (await goalRes.json()) as { chatId: string; openingPrompt?: string };
+					if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt);
+					router.push(`/chat/${launched.chatId}`);
+					return;
+				}
+				if (goalRes.status !== 404) {
+					const payload = (await goalRes.json().catch(() => ({}))) as { error?: string };
+					setFailedAction(action);
+					setError(payload.error ?? `Could not start "${action.title}" (HTTP ${goalRes.status}). Please try again.`);
+					return;
+				}
 			}
 			const res = await fetch("/api/chats", {
 				method: "POST",

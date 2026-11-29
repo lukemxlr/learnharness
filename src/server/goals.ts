@@ -301,9 +301,47 @@ export function updateGoal(
 }
 
 export function deleteGoal(id: string): boolean {
+	const existing = stores.goalsStore.getGoal(id);
 	const deleted = stores.goalsStore.deleteGoal(id);
-	if (deleted) emit("goals-changed", { goalId: id });
-	return deleted;
+	if (!deleted) return false;
+
+	const deletedNodeIds = new Set((existing?.nodes ?? []).map((n) => n.id));
+	const nowIso = new Date().toISOString();
+
+	// Cascade 1: scrub deleted goalId & roadmapNodeIds from competencies so recommendations/memory never point to a dead goal
+	const comps = stores.learnerStore.listCompetencies();
+	let compsDirty = false;
+	const nextComps = comps.map((c) => {
+		const hasGoal = c.goalIds.includes(id);
+		const hasNode = deletedNodeIds.size > 0 && c.roadmapNodeIds.some((nid) => deletedNodeIds.has(nid));
+		if (!hasGoal && !hasNode) return c;
+		compsDirty = true;
+		return {
+			...c,
+			goalIds: c.goalIds.filter((gid) => gid !== id),
+			roadmapNodeIds: c.roadmapNodeIds.filter((nid) => !deletedNodeIds.has(nid)),
+			updatedAt: nowIso,
+		};
+	});
+	if (compsDirty) {
+		stores.learnerStore.saveCompetencies(nextComps);
+		emit("learner-memory-changed", {});
+	}
+
+	// Cascade 2: detach deleted goalId from any linked MockExamSimulations so back-links never 404
+	let simsDirty = false;
+	for (const sim of stores.examSimStore.listSimulations()) {
+		if (sim.goalId !== id) continue;
+		const { goalId: _drop, ...rest } = sim;
+		stores.examSimStore.saveSimulation({ ...rest, updatedAt: nowIso });
+		simsDirty = true;
+	}
+	if (simsDirty) {
+		emit("exam-sim-changed", {});
+	}
+
+	emit("goals-changed", { goalId: id });
+	return true;
 }
 
 /** Attach an uploaded study file (PDF, image, text/Markdown/LaTeX/code, HTML, notebook, Office/EPUB) and inspect it for transparent coverage. */
@@ -730,7 +768,11 @@ export function launchGoalSession(
 	goalId: string,
 	options: {
 		nodeId?: string;
-		mode: "teach" | "practice" | "blind_retest" | "contrast_drill";
+		mode: "teach" | "practice" | "blind_retest" | "contrast_drill" | "refresh_check";
+		title?: string;
+		openingPrompt?: string;
+		competencyIds?: string[];
+		hiddenWatchpointIds?: string[];
 	},
 ): { chatId: string; title: string; openingPrompt: string; resumed?: true } {
 	const goal = stores.goalsStore.getGoal(goalId);
@@ -745,24 +787,28 @@ export function launchGoalSession(
 			? "Check"
 			: options.mode === "contrast_drill"
 				? "Weak Spots"
-				: options.mode === "practice"
-					? "Practice"
-					: goal.subject;
-	const title = `${titlePrefix}: ${topicTitle}`;
+				: options.mode === "refresh_check"
+					? "Review"
+					: options.mode === "practice"
+						? "Practice"
+						: goal.subject;
+	const title = options.title?.trim() || `${titlePrefix}: ${topicTitle}`;
 
-	const compIds = node?.competencyIds ?? [];
+	const compIds = options.competencyIds?.length ? options.competencyIds : (node?.competencyIds ?? []);
 	const hiddenWatchpointIds =
-		options.mode === "blind_retest" || options.mode === "contrast_drill"
-			? stores.learnerStore
-					.listWatchpoints()
-					.filter(
-						(w) =>
-							w.status === "active" &&
-							(w.competencyIds.some((id) => compIds.includes(id)) ||
-								w.subject.toLowerCase() === goal.subject.toLowerCase()),
-					)
-					.map((w) => w.id)
-			: undefined;
+		options.hiddenWatchpointIds?.length
+			? options.hiddenWatchpointIds
+			: options.mode === "blind_retest" || options.mode === "contrast_drill"
+				? stores.learnerStore
+						.listWatchpoints()
+						.filter(
+							(w) =>
+								w.status === "active" &&
+								(w.competencyIds.some((id) => compIds.includes(id)) ||
+									w.subject.toLowerCase() === goal.subject.toLowerCase()),
+						)
+						.map((w) => w.id)
+				: undefined;
 
 	const learningContext: SessionLearningContext = {
 		goalId: goal.id,
@@ -774,16 +820,25 @@ export function launchGoalSession(
 		...(hiddenWatchpointIds?.length ? { hiddenWatchpointIds } : {}),
 	};
 
+	const materialNames = (goal.materials ?? []).map((m) => m.filename).filter(Boolean).slice(0, 6);
+	const materialHint =
+		materialNames.length > 0 && !(goal.libraryRefs?.length)
+			? ` Goal study materials: ${materialNames.join(", ")}.`
+			: "";
+
 	const openingPrompt =
-		options.mode === "blind_retest"
+		options.openingPrompt?.trim() ||
+		(options.mode === "blind_retest"
 			? `Let's check my knowledge on "${topicTitle}" (${goal.subject}). Give me a fresh problem to solve without hints first.`
 			: options.mode === "contrast_drill"
 				? `Let's practice weak spots around "${topicTitle}" (${goal.subject}) with mixed problems where I have to decide which method to use.`
-				: options.mode === "practice"
-					? `Let's practice "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.operators?.length ? ` Skills to test: ${node.operators.join(", ")}.` : ""}`
-					: `Teach me "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.description ? ` Focus: ${node.description}` : ""}${goal.scopeContract.excludedTopics.length ? ` Exclude: ${goal.scopeContract.excludedTopics.join(", ")}.` : ""}`;
+				: options.mode === "refresh_check"
+					? `Let's do a quick review check on "${topicTitle}" (${goal.subject}). Pose one unassisted problem to make sure it's still fresh.`
+					: options.mode === "practice"
+						? `Let's practice "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.operators?.length ? ` Skills to test: ${node.operators.join(", ")}.` : ""}${materialHint}`
+						: `Teach me "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.description ? ` Focus: ${node.description}` : ""}${goal.scopeContract.excludedTopics.length ? ` Exclude: ${goal.scopeContract.excludedTopics.join(", ")}.` : ""}${materialHint}`);
 
-	const existing = node && options.mode === "teach" ? topicTeachingChats(goal).get(node.id) : undefined;
+	const existing = node && options.mode === "teach" && !options.openingPrompt ? topicTeachingChats(goal).get(node.id) : undefined;
 	if (existing) {
 		return { chatId: existing.id, title: existing.title, openingPrompt: existing.hasMessages ? "" : openingPrompt, resumed: true };
 	}

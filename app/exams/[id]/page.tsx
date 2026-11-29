@@ -28,7 +28,7 @@ export default async function ExamDetailPage({ params, searchParams }: {
 		.filter(
 			(c) =>
 				linkedSet.has(c.id) ||
-				c.title.toLowerCase().includes(data.goal.subject.toLowerCase()) ||
+				c.learningContext?.goalId === data.goal.id ||
 				c.title.toLowerCase().includes(data.goal.title.toLowerCase()),
 		)
 		.map((c) => ({ ...c, busy: false, compacting: false }));

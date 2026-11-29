@@ -637,6 +637,27 @@ export function ExamResultsView({
 			const primaryTopic =
 				missedTasks.length === 1 ? missedTasks[0]!.task.title : `${missedTasks.length} Missed Topics`;
 			const openingPrompt = `Help me practice the topics I lost points on in "${simulation.title}" (${simulation.subject}): ${topicList}. Walk through them one focused problem at a time without giving away the method first.`;
+			if (simulation.goalId) {
+				const goalRes = await fetch(`/api/goals/${encodeURIComponent(simulation.goalId)}/sessions`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						...(missedTasks[0]?.task.roadmapNodeId ? { nodeId: missedTasks[0]!.task.roadmapNodeId } : {}),
+						mode: "practice",
+						title: `Practice: ${primaryTopic}`,
+						openingPrompt,
+						competencyIds: missedCompIds,
+					}),
+				});
+				if (goalRes.ok) {
+					const launched = (await goalRes.json()) as { chatId?: string; openingPrompt?: string };
+					if (launched.chatId) {
+						if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt);
+						router.push(`/chat/${launched.chatId}`);
+						return;
+					}
+				}
+			}
 			const res = await fetch("/api/chats", {
 				method: "POST",
 				headers: { "content-type": "application/json" },

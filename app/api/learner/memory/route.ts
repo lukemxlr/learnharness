@@ -1,11 +1,13 @@
 import {
+	ensureCompetency,
 	getLearnerMemorySnapshot,
 	getSessionMemoryPanel,
 	stores,
+	updateActivityIndexForChat,
 	updateObservation,
 	updateWatchpointStatus,
 } from "@/src/server";
-import type { SessionLearningContext } from "@/src/core";
+import { emit, type SessionLearningContext } from "@/src/core";
 
 export const dynamic = "force-dynamic";
 
@@ -55,13 +57,35 @@ export async function PATCH(req: Request) {
 		const chat = stores.chatStore.getChat(body.chatId);
 		if (!chat) return Response.json({ error: "Session not found" }, { status: 404 });
 		const prev = chat.learningContext ?? {};
+		const nextSubject = typeof body.subject === "string" ? (body.subject.trim() || undefined) : prev.subject;
+		const nextTopic = typeof body.topic === "string" ? (body.topic.trim() || undefined) : prev.topic;
+		const subjectOrTopicChanged = nextSubject !== prev.subject || nextTopic !== prev.topic;
+
+		let nextCompIds = prev.competencyIds;
+		if (subjectOrTopicChanged && (nextSubject || nextTopic)) {
+			const resolved = ensureCompetency({
+				subject: nextSubject || "General",
+				topic: nextTopic || chat.title || "General",
+				goalId: prev.goalId,
+				roadmapNodeId: prev.roadmapNodeId,
+			});
+			nextCompIds = [resolved.id];
+		}
+
 		const next: SessionLearningContext = {
 			...prev,
-			...(typeof body.subject === "string" ? { subject: body.subject.trim() || undefined } : {}),
-			...(typeof body.topic === "string" ? { topic: body.topic.trim() || undefined, topicSource: "manual" as const } : {}),
+			...(typeof body.subject === "string" ? { subject: nextSubject } : {}),
+			...(typeof body.topic === "string" ? { topic: nextTopic, topicSource: "manual" as const } : {}),
+			...(nextCompIds ? { competencyIds: nextCompIds } : {}),
 			...(typeof body.memoryDisabled === "boolean" ? { memoryDisabled: body.memoryDisabled } : {}),
 		};
 		stores.chatStore.saveLearningContext?.(body.chatId, next);
+		const updatedChat = stores.chatStore.getChat(body.chatId);
+		if (updatedChat && subjectOrTopicChanged) {
+			updateActivityIndexForChat(updatedChat);
+			emit("activity-index-changed", { chatId: body.chatId });
+		}
+		emit("learner-memory-changed", { chatId: body.chatId });
 		return Response.json({ panel: getSessionMemoryPanel(body.chatId) });
 	}
 
