@@ -279,6 +279,7 @@ export interface CuratorRunState {
     lastStatus?: "ok" | "skipped" | "error";
     lastError?: string;
     lastSummary?: string;
+    legacyRepairV080At?: string;
 }
 ```
 
@@ -289,6 +290,7 @@ export interface CuratorRunState {
 - [lastStatus](#curatorrunstate-laststatus)
 - [lastError](#curatorrunstate-lasterror)
 - [lastSummary](#curatorrunstate-lastsummary)
+- [legacyRepairV080At](#curatorrunstate-legacyrepairv080at)
 
 ### CuratorRunState lastRunAt
 
@@ -318,6 +320,14 @@ lastError?: string;
 
 ```ts
 lastSummary?: string;
+```
+
+### CuratorRunState legacyRepairV080At
+
+ISO timestamp when conservative v0.8.0 legacy evidence repair completed.
+
+```ts
+legacyRepairV080At?: string;
 ```
 
 ## DueState
@@ -502,6 +512,7 @@ export interface EvidenceEntry {
     questionMode?: EvidenceQuestionMode;
     isBlindRetest?: boolean;
     isContrastDrill?: boolean;
+    isDiagnostic?: boolean;
     confidence?: number;
     confidenceTouched?: boolean;
     promptSummary: string;
@@ -531,6 +542,7 @@ export interface EvidenceEntry {
 - [questionMode](#evidenceentry-questionmode)
 - [isBlindRetest](#evidenceentry-isblindretest)
 - [isContrastDrill](#evidenceentry-iscontrastdrill)
+- [isDiagnostic](#evidenceentry-isdiagnostic)
 - [confidence](#evidenceentry-confidence)
 - [confidenceTouched](#evidenceentry-confidencetouched)
 - [promptSummary](#evidenceentry-promptsummary)
@@ -634,6 +646,14 @@ isBlindRetest?: boolean;
 
 ```ts
 isContrastDrill?: boolean;
+```
+
+### EvidenceEntry isDiagnostic
+
+Diagnostic warm-up / untaught prediction checks (probe/predict) never cause setbacks or watchpoints.
+
+```ts
+isDiagnostic?: boolean;
 ```
 
 ### EvidenceEntry confidence
@@ -1013,6 +1033,7 @@ export interface SessionLearningContext {
     roadmapNodeId?: string;
     subject?: string;
     topic?: string;
+    topicSource?: "manual" | "inferred";
     competencyIds?: string[];
     sessionIntent?: SessionIntent;
     hiddenWatchpointIds?: string[];
@@ -1028,6 +1049,7 @@ export interface SessionLearningContext {
 - [roadmapNodeId](#sessionlearningcontext-roadmapnodeid)
 - [subject](#sessionlearningcontext-subject)
 - [topic](#sessionlearningcontext-topic)
+- [topicSource](#sessionlearningcontext-topicsource)
 - [competencyIds](#sessionlearningcontext-competencyids)
 - [sessionIntent](#sessionlearningcontext-sessionintent)
 - [hiddenWatchpointIds](#sessionlearningcontext-hiddenwatchpointids)
@@ -1055,6 +1077,12 @@ subject?: string;
 
 ```ts
 topic?: string;
+```
+
+### SessionLearningContext topicSource
+
+```ts
+topicSource?: "manual" | "inferred";
 ```
 
 ### SessionLearningContext competencyIds

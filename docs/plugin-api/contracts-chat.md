@@ -153,6 +153,7 @@ Usage, images, plan state and side conversations are session-owned records.
 export interface ChatRecord {
     id: string;
     title: string;
+    autoTitlePending?: true;
     createdAt: string;
     updatedAt: string;
     messages: LhMessage[];
@@ -174,6 +175,7 @@ export interface ChatRecord {
 
 - [id](#chatrecord-id)
 - [title](#chatrecord-title)
+- [autoTitlePending](#chatrecord-autotitlepending)
 - [createdAt](#chatrecord-createdat)
 - [updatedAt](#chatrecord-updatedat)
 - [messages](#chatrecord-messages)
@@ -197,6 +199,12 @@ id: string;
 
 ```ts
 title: string;
+```
+
+### ChatRecord autoTitlePending
+
+```ts
+autoTitlePending?: true;
 ```
 
 ### ChatRecord createdAt

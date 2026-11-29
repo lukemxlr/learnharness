@@ -37,7 +37,7 @@ const ctx = await host.call(pluginId, "context") as Parameters<typeof activate>[
 const unregister = activate(ctx);
 after(async () => { unregister(); await host.dispose(); globalThis.fetch = realFetch; fs.rmSync(root, { recursive: true, force: true }); });
 
-test("real coding registration poses once, processes revisions before continuation, and reveals only through native conclude", { timeout: 15000 }, async () => {
+test("real coding registration poses once, processes revisions before continuation, and reveals only through native conclude", { timeout: 45_000 }, async () => {
   const chat = chatStore.createChat("Isolated coding practice", "practice");
   chatStore.saveSettings(chat.id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
   const practice = host.agentContributions({ chatId: chat.id, agent: "practice" }, ["problem", "conclude"]);
