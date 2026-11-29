@@ -229,7 +229,9 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 		examPdfRendererOverride.current = async () => null;
 		const fallbackResult = await exportExamPaper(clientView, { gridStyle: "squared" });
 		assert.equal(fallbackResult.mode, "html_fallback");
-		assert.ok(fallbackResult.html.includes("Print / Save as PDF"));
+		assert.ok(fallbackResult.html.includes("Use your browser's Print"));
+		assert.ok(!fallbackResult.html.includes(raw.tasks[0]!.modelSolution!));
+		assert.ok(!fallbackResult.html.includes(raw.tasks[0]!.hiddenRubric![0]!.description));
 		examPdfRendererOverride.current = undefined;
 	});
 
@@ -726,6 +728,7 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 							taskId: targetTask.id,
 							awardedPoints: pts,
 							errorSplit: { conceptual: 0, execution: targetTask.maxPoints - pts, careless: 0, omitted: 0 },
+							...(pts > 0 ? { recognizedWork: "The solution shows the intermediate steps and the final result." } : {}),
 							needsReview,
 							criteria: (targetTask.hiddenRubric ?? []).map((c) => ({
 								criterionId: c.id,

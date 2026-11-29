@@ -501,7 +501,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 															(fits your {budget} min slot)
 														</span>
 													) : (
-														<span className="text-amber-600 dark:text-amber-400">
+														<span className="text-warning">
 															(shortest option · over your {budget} min slot)
 														</span>
 													)}
@@ -554,7 +554,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																<span>·</span>
 																<span className="font-mono">~{action.estimatedMinutes} min</span>
 																{action.estimatedMinutes > budget && (
-																	<span className="text-amber-600 dark:text-amber-400">
+															<span className="text-warning">
 																		· over {budget} min
 																	</span>
 																)}

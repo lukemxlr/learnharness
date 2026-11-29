@@ -1298,10 +1298,10 @@ export function ScopeArchitectPanel({
 								<div
 									role="alert"
 									data-testid="draft-progress-warning"
-									className="rounded-xl border border-amber-500/45 bg-amber-500/10 p-3 text-xs space-y-2"
+									className="rounded-xl border border-warning/45 bg-warning/10 p-3 text-xs space-y-2"
 								>
 									<div className="flex items-start gap-2">
-										<AlertTriangleIcon className="size-4 shrink-0 text-amber-400 mt-0.5" />
+										<AlertTriangleIcon className="size-4 shrink-0 text-warning mt-0.5" />
 										<div className="space-y-1 min-w-0">
 											<p className="font-semibold text-foreground">
 												This draft removes {removedProgressNodes.length} studied{" "}
@@ -1327,7 +1327,7 @@ export function ScopeArchitectPanel({
 							{incomingCoachDraft && (
 								<div
 									role="status"
-									className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+									className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
 								>
 									<span>Your Coach proposed an updated draft ({incomingCoachDraft.nodes.length} topics).</span>
 									<div className="flex items-center gap-1.5">
