@@ -63,6 +63,7 @@ Create realistic, rigorous, fair practice exam tasks matching the learner's scop
 
 Rules:
 1. Every task MUST have clear, self-contained instructions, explicit point value, and a hidden grading rubric whose criterion points sum cleanly to the task's maxPoints.
+2. Match the language of the learner's goal, prompt, or uploaded study materials across titles, instructions, task prompts, rubric descriptions, and model solutions.
 2. Include alternativeValidApproaches on rubric criteria wherever multiple valid mathematical, conceptual, or algorithmic methods exist.
 3. Include a concise, accurate modelSolution for every task.
 4. Respect excluded topics strictly — NEVER create tasks testing excluded topics.

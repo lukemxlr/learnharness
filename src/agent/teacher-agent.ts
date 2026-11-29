@@ -184,6 +184,40 @@ export interface AgentBuildOptions {
  * (owner ruling 2026-09-25: no maximum-agent-turns net on the teaching
  * turn).
  */
+export const MAX_CONSECUTIVE_TOOL_ERRORS = 5;
+export const MAX_AGENT_TURN_STEPS = 40;
+
+/**
+ * Safety loop breaker for conversation turns (WS-6):
+ * Prevents weak/BYOK models from spinning indefinitely on repeated semantic tool
+ * validation errors (e.g. malformed quiz/problem/conclude calls) while leaving
+ * legitimate multi-step tutoring turns unaffected.
+ */
+export function makeLoopSafetyBreaker(
+	maxConsecutiveErrors = MAX_CONSECUTIVE_TOOL_ERRORS,
+	maxSteps = MAX_AGENT_TURN_STEPS,
+) {
+	let consecutiveErrorTurns = 0;
+	let totalSteps = 0;
+	return (context: { toolResults: Array<{ isError?: boolean }> }): { stop: boolean; reason?: string } => {
+		totalSteps++;
+		const hasTools = context.toolResults.length > 0;
+		const allErrored = hasTools && context.toolResults.every((r) => r.isError === true);
+		if (allErrored) {
+			consecutiveErrorTurns++;
+		} else {
+			consecutiveErrorTurns = 0;
+		}
+		if (consecutiveErrorTurns >= maxConsecutiveErrors) {
+			return { stop: true, reason: `aborted after ${consecutiveErrorTurns} consecutive tool-error turns` };
+		}
+		if (totalSteps >= maxSteps) {
+			return { stop: true, reason: `aborted after reaching safety cap of ${maxSteps} turn steps` };
+		}
+		return { stop: false };
+	};
+}
+
 function makeQuestionStopper(kind: AgentKind) {
 	return (context: {
 		message: { content: Array<{ type: string; id?: string; name?: string }> };
@@ -214,6 +248,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// ("practice" is not a ModelRole) honest about that.
 	const engine = opts.engine ?? piEngineFor(kind as "prober" | "teacher");
 	const stopper = makeQuestionStopper(kind);
+	const loopBreaker = makeLoopSafetyBreaker();
 	const narrationGuard = narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
 	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
 	const composedPrompt = opts.promptSwitches
@@ -278,7 +313,24 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		// exits BEFORE the steering poll — the parked-marker stranding our
 		// Wave C registerLiveAgent-before-runPiTurn design depends on.
 		// undefined preserves normal scheduling (the old boolean false).
-		finishTurn: (turn) => (turn.toolResults.some(result => questionLedger?.isAcknowledgment(result) || (kind === "practice" && isPluginProblemPoseAcknowledgment(result))) || stopper(turn) ? { action: "end" } : undefined),
+		finishTurn: (turn) => {
+			if (
+				turn.toolResults.some(
+					(result) =>
+						questionLedger?.isAcknowledgment(result) ||
+						(kind === "practice" && isPluginProblemPoseAcknowledgment(result)),
+				) ||
+				stopper(turn)
+			) {
+				return { action: "end" };
+			}
+			const broken = loopBreaker(turn);
+			if (broken.stop) {
+				console.warn(`[agent:${kind}${opts.chatId ? ` chat=${opts.chatId}` : ""}] loop breaker stopped turn: ${broken.reason}`);
+				return { action: "end" };
+			}
+			return undefined;
+		},
 		// Wave C (2026-09-26, owner correction same day): markers handed to a
 		// live run drain from pi's STEERING queue — the lesson loop is one
 		// continuous teach→quiz→teach run, so delivery must inject at turn

@@ -156,7 +156,7 @@ export async function runMemoryCurator(params: {
 		"2. NEVER store personality labels, intelligence judgments, mental-health labels, or learning-style myths (e.g. 'visual learner', 'perfectionist', 'anxious').",
 		"3. Only use the 3 observation kinds: observed_pattern, effective_scaffold, open_check.",
 		"4. Every observation MUST specify a concrete falsificationCondition (what future evidence disproves it).",
-		"5. Write clear, student-friendly English titles and statements without engineering jargon.",
+		"5. Write clear, student-friendly titles and statements matching the learner's language without engineering jargon.",
 		"6. If nothing meaningful needs updating, submit empty arrays.",
 	].join("\n");
 

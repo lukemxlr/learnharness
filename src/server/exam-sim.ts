@@ -379,7 +379,7 @@ export async function attachGoodNotesPdfToSimulation(
 			p.annotationCount === 0 &&
 			p.imageCount === 0 &&
 			matchedIds.length > 0 &&
-			/practice exam|learnharness|points|write your/i.test(text) &&
+			/practice exam|übungsklausur|klausur|learnharness|points|punkte|aufgabe|write your/i.test(text) &&
 			text.trim().length <= matchedPromptLen + 140;
 		if (looksLikeExportedExamTemplate) {
 			effectiveClassification = "empty";

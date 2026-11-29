@@ -5,6 +5,7 @@ import type { CallUsage, ChatRecord } from "../core/contracts/chat.ts";
 import { emit } from "../core/events.ts";
 import { failedOutputCallIds, userFacingTextOf, type LhMessage } from "../core/native-messages.ts";
 import type { ChatStore } from "../core/ports.ts";
+import { rebindInferredChatEvidence } from "./learner-memory.ts";
 
 interface SessionMetadata {
 	title?: string;
@@ -97,6 +98,13 @@ export async function inferSessionMetadata(
 	}
 	if (updates.learningContext) {
 		store.saveLearningContext?.(chat.id, updates.learningContext);
+		if (updates.learningContext.topic) {
+			await rebindInferredChatEvidence(
+				chat.id,
+				updates.learningContext.subject || "General",
+				updates.learningContext.topic,
+			).catch(() => {});
+		}
 		emit("learner-memory-changed", { chatId: chat.id });
 	}
 }

@@ -1356,6 +1356,66 @@ export async function mergeCompetencies(sourceIds: readonly string[], targetId: 
 	});
 }
 
+/**
+ * Rebind early ad-hoc Turn-1 evidence captured under a placeholder topic ("General" / "Untitled session" / "New session")
+ * onto the real competency once background `inferSessionMetadata` determines the session's actual topic.
+ */
+export async function rebindInferredChatEvidence(
+	chatId: string,
+	subject: string,
+	topic: string,
+): Promise<{ reboundCount: number; targetCompetencyId: string }> {
+	return enqueueLearnerWork(() => {
+		const target = ensureCompetency({ subject, topic, title: topic });
+		const evidence = stores.learnerStore.readEvidence();
+		const PLACEHOLDER_TOPICS = new Set(["general", "untitled session", "new session", "new lesson", "practice session"]);
+		const allComps = stores.learnerStore.listCompetencies();
+		const compById = new Map(allComps.map((c) => [c.id, c]));
+		const oldPlaceholderCompIds = new Set<string>();
+
+		let reboundCount = 0;
+		const nextEvidence = evidence.map((entry) => {
+			if (entry.chatId !== chatId) return entry;
+			const isPlaceholderEntry =
+				PLACEHOLDER_TOPICS.has(entry.topic.trim().toLowerCase()) ||
+				entry.competencyIds.every((cid) => {
+					const c = compById.get(cid);
+					return c ? PLACEHOLDER_TOPICS.has(c.topic.trim().toLowerCase()) : false;
+				});
+			if (!isPlaceholderEntry) return entry;
+			for (const cid of entry.competencyIds) {
+				if (cid !== target.id) oldPlaceholderCompIds.add(cid);
+			}
+			reboundCount++;
+			return {
+				...entry,
+				subject: target.subject,
+				topic: target.topic,
+				competencyIds: [target.id],
+			};
+		});
+
+		if (reboundCount > 0) {
+			stores.learnerStore.saveEvidenceAll(nextEvidence);
+			// Archive now-empty placeholder competencies so Learning Profile doesn't show ghost "Untitled session" rows
+			const remainingReferenced = new Set(nextEvidence.flatMap((e) => e.competencyIds));
+			const nowIso = new Date().toISOString();
+			let compsDirty = false;
+			const nextComps = stores.learnerStore.listCompetencies().map((c) => {
+				if (oldPlaceholderCompIds.has(c.id) && !remainingReferenced.has(c.id) && !c.archived) {
+					compsDirty = true;
+					return { ...c, archived: true, updatedAt: nowIso };
+				}
+				return c;
+			});
+			if (compsDirty) stores.learnerStore.saveCompetencies(nextComps);
+			reconcileWatchpointsSync();
+			emit("learner-memory-changed", { chatId });
+		}
+		return { reboundCount, targetCompetencyId: target.id };
+	});
+}
+
 /** Archive (soft-delete) a topic from the Learning Profile while keeping underlying history safe. */
 export async function archiveCompetency(id: string): Promise<CompetencyRecord | null> {
 	return enqueueLearnerWork(() => {

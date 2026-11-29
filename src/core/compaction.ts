@@ -61,6 +61,7 @@ export const DEFAULT_COMPACTION_THRESHOLD_TOKENS = 150_000;
  * (pi's mirror: long job/research results don't need verbatim inclusion
  * in the SUMMARY INPUT — the kept tail carries them whole). */
 const SUMMARY_TOOL_RESULT_TRUNCATE = 2_000;
+const SUMMARY_TOOL_CALL_ARGS_TRUNCATE = 1_500;
 
 // ─── token estimation (pi's law: usage-anchored, chars/4 only for the tail) ─
 
@@ -263,6 +264,21 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 		if ((before.role === "custom" && before.customType === "compaction") || cutMessage(before)) break;
 		cut--;
 	}
+	// Pin any still-active (unconcluded) practice `problem` pose inside the retained tail
+	// so its hidden `modelSolution` is never dropped before the learner finishes the problem.
+	let activeProblemIdx = -1;
+	for (let i = start; i < messages.length; i++) {
+		const m = messages[i]!;
+		if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+		for (const b of m.content as Array<{ type?: string; name?: string }>) {
+			if (b?.type !== "toolCall") continue;
+			if (b.name === "problem") activeProblemIdx = i;
+			else if (b.name === "conclude") activeProblemIdx = -1;
+		}
+	}
+	if (activeProblemIdx >= start && activeProblemIdx < cut) {
+		cut = activeProblemIdx;
+	}
 	return cut;
 }
 
@@ -365,7 +381,14 @@ export function serializeForSummary(messages: readonly LhMessage[]): string {
 			const blocks: string[] = [];
 			for (const b of assistant.content) {
 				if (b.type === "text") blocks.push(b.text);
-				else if (b.type === "toolCall") blocks.push(`(tool call ${b.name}: ${JSON.stringify(b.arguments)})`);
+				else if (b.type === "toolCall") {
+					const rawArgs = JSON.stringify(b.arguments ?? {});
+					const trimmedArgs =
+						rawArgs.length > SUMMARY_TOOL_CALL_ARGS_TRUNCATE
+							? `${rawArgs.slice(0, SUMMARY_TOOL_CALL_ARGS_TRUNCATE)}…[truncated]`
+							: rawArgs;
+					blocks.push(`(tool call ${b.name}: ${trimmedArgs})`);
+				}
 				// thinking blocks: the model's private scratch — its
 				// conclusions land in text; skip the noise
 			}
@@ -428,9 +451,29 @@ export function buildCompactionPrompt(input: {
 	/** The session kind (wording: tutor vs practice agent). */
 	kind: "teach" | "practice" | "probe";
 }): string {
+	if (input.kind === "practice") {
+		return `You are compacting the earlier part of an adaptive practice session — writing the summary your future self will read INSTEAD of that transcript. Everything before the cut is replaced by what you write; everything after stays verbatim. Match the language used in the transcript.
+
+Write the summary with EXACTLY these sections, in this order:
+
+## Problems & mastery outcomes
+For each problem concluded before the cut: target proposition/topic, mode (recall/discrimination/composition), outcome (solved, solvedWithHints, movedOn, surrendered), highest hint rung used (R0–R5), missClass (if any), and whether a fresh-surface retest is still owed.
+
+## Error patterns & hints that worked
+Recurring misconceptions, discrimination confusions, execution slips, and which specific cues or verification nudges unblocked the learner.
+
+## The current moment
+Whether a problem is currently active or we are in the pause between problems, any active commitments or pending retests, and the immediate next step.
+
+Rules: no praise, no filler, no speculation beyond the transcript. Every claim must trace to what the learner actually attempted. Keep every identifier (proposition ids, file paths, mathematical expressions) exact.
+
+TRANSCRIPT TO SUMMARIZE:
+
+${input.spanText}`;
+	}
 	const planSection =
 		input.planTreeText ?? "No plan tree exists in this session (nothing was persisted).";
-	return `You are compacting the earlier part of a tutoring session — writing the summary your future self will read INSTEAD of that transcript. Everything before the cut is replaced by what you write; everything after stays verbatim. The learner's transcript below labels the learner as [LEARNER], the tutoring agent as [TUTOR], tool traffic as [RESULT …]/[SYSTEM NOTE].
+	return `You are compacting the earlier part of a tutoring session — writing the summary your future self will read INSTEAD of that transcript. Everything before the cut is replaced by what you write; everything after stays verbatim. The learner's transcript below labels the learner as [LEARNER], the tutoring agent as [TUTOR], tool traffic as [RESULT …]/[SYSTEM NOTE]. Match the language used in the transcript.
 
 Write the summary with EXACTLY these sections, in this order:
 
