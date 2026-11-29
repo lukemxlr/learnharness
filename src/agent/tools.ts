@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { invalidInputResult, questionResult, serverExecute } from "./tool-execute.ts";
+import { invalidInputResult, questionResult, toToolResult } from "./tool-execute.ts";
 import {
 	askInputSchema,
 	askOptionProblems,
@@ -463,13 +463,13 @@ export const gradeRecallTool: AgentTool<typeof gradeRecallInputSchema> = {
 	execute: async (_toolCallId, input) => {
 		const verdict = input.verdict.trim();
 		if (!verdict) return invalidInputResult("grade_recall", ["verdict must be non-empty"]);
-		return serverExecute(() => ({
+		return toToolResult({
 			recorded: true,
 			toolCallId: input.toolCallId ?? null,
 			outcome: input.outcome,
 			missClass: input.missClass ?? null,
 			verdict,
-		}));
+		});
 	},
 };
 

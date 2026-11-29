@@ -330,8 +330,10 @@ export function deleteGoal(id: string): boolean {
 
 	// Cascade 2: detach deleted goalId from any linked MockExamSimulations so back-links never 404
 	let simsDirty = false;
-	for (const sim of stores.examSimStore.listSimulations()) {
-		if (sim.goalId !== id) continue;
+	for (const summary of stores.examSimStore.listSimulations()) {
+		if (summary.goalId !== id) continue;
+		const sim = stores.examSimStore.getSimulation(summary.id);
+		if (sim?.goalId !== id) continue;
 		const { goalId: _drop, ...rest } = sim;
 		stores.examSimStore.saveSimulation({ ...rest, updatedAt: nowIso });
 		simsDirty = true;

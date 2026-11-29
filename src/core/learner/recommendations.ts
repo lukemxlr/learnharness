@@ -225,19 +225,15 @@ export function buildRecommendationsByBudget(
 				const titlePrefix =
 					recMode === "blind_retest"
 						? "Check next"
-						: recMode === "contrast_drill"
-							? "Practice weak spots"
-							: recMode === "practice"
-								? "Practice next"
-								: "Study next";
+						: recMode === "practice"
+							? "Practice next"
+							: "Study next";
 				const openingPrompt =
 					recMode === "blind_retest"
 						? `Let's do a quick knowledge check on "${node.title}" for ${goal.title} (${goal.subject}). Give me one fresh problem to solve without hints first.`
-						: recMode === "contrast_drill"
-							? `Let's practice mixed problems around "${node.title}" for ${goal.title} (${goal.subject}) so I have to choose the right method myself.`
-							: recMode === "practice"
-								? `Let's practice "${node.title}" for ${goal.title} (${goal.subject}).${node.description ? ` Focus: ${node.description}` : ""}`
-								: `Help me learn "${node.title}" for ${goal.title} (${goal.subject}).${node.description ? ` Focus: ${node.description}` : ""}`;
+						: recMode === "practice"
+							? `Let's practice "${node.title}" for ${goal.title} (${goal.subject}).${node.description ? ` Focus: ${node.description}` : ""}`
+							: `Help me learn "${node.title}" for ${goal.title} (${goal.subject}).${node.description ? ` Focus: ${node.description}` : ""}`;
 				candidates.push({
 					id,
 					kind: "roadmap_node",

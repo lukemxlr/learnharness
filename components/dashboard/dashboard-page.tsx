@@ -54,7 +54,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	const [refreshing, setRefreshing] = useState(false);
 	const [setupOpen, setSetupOpen] = useState(false);
 	const { catalog: modelCatalog } = useModelCatalog();
-	const needsAiSetup = modelCatalog !== null && !savedSlotsConfigured(modelCatalog.slots);
+	const needsAiSetup = !!modelCatalog && !savedSlotsConfigured(modelCatalog.slots);
 
 	const refresh = useCallback(async () => {
 		setRefreshing(true);

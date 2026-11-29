@@ -122,6 +122,10 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 		const freeTools = createTeacherTools(dummyCtx, { explain: true });
 		assert.equal("grade_recall" in freeTools, true);
 		assert.equal("explain" in freeTools, true);
+		const grade = await freeTools.grade_recall!.execute("tc_grade", { outcome: "solved", verdict: "  Accurate explanation.  " });
+		assert.deepEqual(grade.details, {
+			recorded: true, toolCallId: null, outcome: "solved", missClass: null, verdict: "Accurate explanation.",
+		});
 	});
 
 	it("sets default examSprintRefreshDays to 2 (strictly tighter than provisionalRefreshDays)", () => {
@@ -141,7 +145,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 
 			// 1. Diagnostic probe / predict immunity
 			const compDiag = ensureCompetency({ subject: "Math", topic: "Derivatives", title: "Derivatives" });
-			const diagChat = stores.chatStore.createChat("Derivatives", "teach", {
+			const diagChat = stores.chatStore.createChat("Derivatives", undefined, {
 				subject: "Math",
 				topic: "Derivatives",
 				competencyIds: [compDiag.id],
@@ -319,7 +323,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 
 			// 4. grade_recall + deterministic plugin-question
 			const compCode = ensureCompetency({ subject: "CS", topic: "Recursion", title: "Recursion" });
-			const teachChat = stores.chatStore.createChat("Recursion", "teach", {
+			const teachChat = stores.chatStore.createChat("Recursion", undefined, {
 				subject: "CS",
 				topic: "Recursion",
 				competencyIds: [compCode.id],

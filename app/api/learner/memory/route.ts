@@ -83,7 +83,7 @@ export async function PATCH(req: Request) {
 		const updatedChat = stores.chatStore.getChat(body.chatId);
 		if (updatedChat && subjectOrTopicChanged) {
 			updateActivityIndexForChat(updatedChat);
-			emit("activity-index-changed", { chatId: body.chatId });
+			emit("activity-index-changed", {});
 		}
 		emit("learner-memory-changed", { chatId: body.chatId });
 		return Response.json({ panel: getSessionMemoryPanel(body.chatId) });

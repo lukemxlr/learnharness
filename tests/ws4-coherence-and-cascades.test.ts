@@ -62,11 +62,11 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 					addedAt: new Date().toISOString(),
 					pageCount: 2,
 					textPages: 2,
-					visualPages: 0,
+					scannedPages: 0,
+					annotatedPages: 0,
 					emptyPages: 0,
 					unreadablePages: 0,
-					ocrApplied: false,
-					summary: "Redox syllabus",
+					warnings: [],
 				},
 			],
 		});
@@ -120,6 +120,8 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 			sourceMode: "goal_scope",
 			status: "draft",
 			durationMinutes: 60,
+			elapsedSeconds: 0,
+			instructions: "Show the calculations.",
 			permittedAids: [],
 			tasks: [],
 			answers: {},
@@ -134,6 +136,10 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 		assert.equal(compAfterDelete.roadmapNodeIds.includes("node_redox"), false, "deleteGoal must scrub roadmapNodeId from competencies");
 		const simAfterDelete = stores.examSimStore.getSimulation("sim_cascade_1")!;
 		assert.equal(simAfterDelete.goalId, undefined, "deleteGoal must detach goalId from linked simulations");
+		assert.equal(simAfterDelete.instructions, sim.instructions);
+		assert.deepEqual(simAfterDelete.answers, sim.answers);
+		assert.deepEqual(simAfterDelete.tasks, sim.tasks);
+		assert.equal(simAfterDelete.sourceMode, sim.sourceMode);
 	});
 
 	it("honors nextRecommendedMode, deduplicates overlapping roadmap/competency recommendations, and ignores deleted goalIds", () => {
@@ -190,8 +196,11 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 				{ id: "n2", moduleId: "m1", title: "Limits", description: "", estimatedMinutes: 20, operators: [], prerequisites: [], competencyIds: ["comp_rec_2"] },
 			],
 			materials: [],
-			scopeContract: { includedTopics: [], excludedTopics: [], sourceProvenance: [], uncertainties: [] },
+			scopeContract: { summary: "", includedTopics: [], excludedTopics: [], permittedAids: [], sourceAnchors: [] },
+			architectRounds: [],
+			advisoryPivots: [],
 			linkedSessionIds: [],
+			linkedExamSimIds: [],
 			createdAt: "2026-11-01T10:00:00Z",
 			updatedAt: "2026-11-01T10:00:00Z",
 		};
@@ -200,19 +209,19 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 			readiness: {
 				goalId: goal.id,
 				daysRemaining: 5,
-				overallScore: 60,
-				headline: "Getting close",
 				nextRecommendedNodeId: "n2",
 				nextRecommendedMode: "practice",
 				nextRecommendedReason: "Build unassisted fluency on Limits",
 				dimensions: {
-					scopeCoverage: { tested: 1, total: 1, score: 100 },
-					independentMastery: { consolidated: 0, provisional: 1, total: 1, score: 50 },
-					activeErrorPatterns: { activeWatchpoints: 0, score: 100 },
-					retentionFreshness: { refreshDue: 0, total: 1, score: 100 },
-					examSimulationProof: { completedCount: 0, latestRatio: null, score: 0 },
-					confidenceCalibration: { calibratedCount: 0, overconfidentMisses: 0, score: 100 },
+					scopeCoverage: { tested: 1, total: 1, untestedTitles: [] },
+					independentMastery: { consolidated: 0, provisional: 1, total: 1, withHints: 0, watchpoint: 0, untested: 0 },
+					activeWatchpoints: { count: 0, criticalTitles: [] },
+					retentionHealth: { dueBlindRetests: 0, dueRefreshChecks: 0, upToDate: 1 },
+					examSimulationProof: { completedCount: 0, latestScoreRatio: null, lastSimAt: null },
+					evidenceConfidence: { level: "low", totalEvidenceCount: 1, independentProofs: 1, reason: "One proof" },
 				},
+				statusCounts: { untested: 0, with_hints: 0, provisional_independent: 1, consolidated: 0, watchpoint: 0 },
+				dueCounts: { blindRetest: 0, refresh: 0 },
 			},
 		};
 
@@ -277,6 +286,7 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 			sourceMode: "prompt",
 			status: "graded",
 			durationMinutes: 60,
+			instructions: "Show the calculations.",
 			elapsedSeconds: 1800,
 			permittedAids: [],
 			tasks: [],

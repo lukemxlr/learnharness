@@ -61,7 +61,7 @@ describe("WS-6 AI Loop Breaker, Language Consistency, Practice Compaction & Turn
 		];
 
 		// Even with a tiny keepRecentTokens budget, the unconcluded `problem` message (index 1) MUST be kept!
-		const cut = compactionCutIndex(messages, 0, 1_000);
+		const cut = compactionCutIndex(messages, 1_000);
 		assert.ok(cut <= 1, `Expected cut <= 1 to keep active problem pose, got ${cut}`);
 
 		// serializeForSummary must truncate huge toolCall arguments cleanly

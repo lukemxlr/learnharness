@@ -71,7 +71,7 @@ function writeJsonlAtomic<T>(file: string, items: readonly T[]): void {
 	writeFileAtomicSync(file, body, { allowInPlaceFallback: true });
 }
 
-export function createLearnerStore(dir: string = PATHS.learner): LearnerStore {
+export function createLearnerStore(dir: string = PATHS.learner) {
 	const files = filesIn(dir);
 
 	const listCompetencies = (): CompetencyRecord[] => readJsonArray<CompetencyRecord>(files.competencies);
@@ -189,7 +189,7 @@ export function createLearnerStore(dir: string = PATHS.learner): LearnerStore {
 		saveObservations,
 		readCuratorState,
 		writeCuratorState,
-	};
+	} satisfies LearnerStore;
 }
 
 let learnerSerialQueue: Promise<unknown> = Promise.resolve();
@@ -201,4 +201,4 @@ export function enqueueLearnerWork<T>(fn: () => Promise<T> | T): Promise<T> {
 	return next;
 }
 
-export const learnerStore: LearnerStore = createLearnerStore();
+export const learnerStore = createLearnerStore();

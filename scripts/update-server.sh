@@ -22,7 +22,7 @@ SERVICE_USER="${LH_SERVICE_USER:-learnharness}"
 ENV_FILE="${LH_ENV_FILE:-/etc/learnharness/learnharness.env}"
 DETECTED_PORT="3000"
 if [ -f "$ENV_FILE" ]; then
-  PORT_LINE="$(grep -E '^PORT=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]\"'\'')" || true
+  PORT_LINE="$(grep -E '^PORT=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d "[:space:]\"'")" || true
   if [[ "$PORT_LINE" =~ ^[0-9]+$ ]]; then
     DETECTED_PORT="$PORT_LINE"
   fi
