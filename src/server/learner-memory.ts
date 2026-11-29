@@ -793,6 +793,22 @@ export async function mergeCompetencies(sourceIds: readonly string[], targetId: 
 	});
 }
 
+/** Archive (soft-delete) a topic from the Learning Profile while keeping underlying history safe. */
+export async function archiveCompetency(id: string): Promise<CompetencyRecord | null> {
+	return enqueueLearnerWork(() => {
+		const existing = stores.learnerStore.getCompetency(id);
+		if (!existing) return null;
+		const updated: CompetencyRecord = {
+			...existing,
+			archived: true,
+			updatedAt: new Date().toISOString(),
+		};
+		stores.learnerStore.upsertCompetency(updated);
+		emit("learner-memory-changed", { competencyId: updated.id });
+		return updated;
+	});
+}
+
 function computeCuratorFingerprint(evidence: readonly EvidenceEntry[], watchpoints: readonly Watchpoint[]): string {
 	const hash = createHash("sha256");
 	for (const e of evidence) {

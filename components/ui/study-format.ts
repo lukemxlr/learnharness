@@ -33,6 +33,20 @@ export function formatDateKey(dateKey: string | undefined | null): string {
 	return `${month} ${day}, ${year}`;
 }
 
+/** Local calendar date key (YYYY-MM-DD) for `<input type="date" min={...}>` and past-date checks. */
+export function todayDateKey(now: Date = new Date()): string {
+	const y = now.getFullYear();
+	const m = String(now.getMonth() + 1).padStart(2, "0");
+	const d = String(now.getDate()).padStart(2, "0");
+	return `${y}-${m}-${d}`;
+}
+
+/** True when a YYYY-MM-DD date key is strictly before today (today itself is allowed). */
+export function isPastDateKey(dateKey: string | undefined | null, now: Date = new Date()): boolean {
+	if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return false;
+	return dateKey < todayDateKey(now);
+}
+
 /** Unified exam countdown format across Dashboard, Exams Overview, and Exam Workspace. */
 export function formatDaysCountdown(
 	days: number | null | undefined,

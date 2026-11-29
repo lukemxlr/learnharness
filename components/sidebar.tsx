@@ -28,7 +28,7 @@ import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { PluginWidgets } from "@/components/plugins";
-import { PluginSidebarActions } from "@/components/plugin-chrome";
+import { PluginSidebarNavItems } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
@@ -1186,7 +1186,9 @@ function SessionsSidebar() {
 					)}
 				</div>
 
-				{/* Group 1: Learning Workspace (clean mixed-case Sans-Serif with generous touch height) */}
+				{/* Unified scrollable body between fixed header and fixed Settings footer */}
+				<OverlayScrollArea scrollRef={listRef} data-testid="sidebar-scroll-body" className="flex flex-1 min-h-0 flex-col">
+				{/* Group 1: Learning Workspace (clean single-line nav + activated sidebar plugins) */}
 				<nav aria-label="Learning workspace" className="flex flex-col gap-0.5 px-3 pb-3">
 					{[
 						{
@@ -1209,8 +1211,7 @@ function SessionsSidebar() {
 							href: "/library",
 							testid: "nav-study-library",
 							label: "Study Library",
-							subtitle: "Books, folders & study files",
-							tooltip: "Manage your study materials",
+							tooltip: "Books, folders & study files",
 							icon: FolderOpenIcon,
 							active: pathname === "/library",
 						},
@@ -1218,8 +1219,7 @@ function SessionsSidebar() {
 							href: "/memory",
 							testid: "nav-learning-profile",
 							label: "Learning Profile",
-							subtitle: "Mastery, weak spots & due reviews",
-							tooltip: "Track mastered topics, reviews due, and weak spots",
+							tooltip: "Mastery, weak spots & due reviews",
 							icon: BookOpenCheckIcon,
 							active: pathname === "/memory",
 						},
@@ -1235,7 +1235,6 @@ function SessionsSidebar() {
 							href: "/graph",
 							testid: "nav-knowledge-graph",
 							label: "Knowledge Graph",
-							subtitle: "Visual map of your lesson notes",
 							tooltip: "Visual concept map built from your notes and lessons",
 							icon: Share2Icon,
 							active: pathname === "/graph",
@@ -1256,24 +1255,15 @@ function SessionsSidebar() {
 							)}
 						>
 							<item.icon className="size-4 shrink-0" />
-							<span className="min-w-0 flex-1">
-								<span className="block truncate leading-tight">{item.label}</span>
-								{"subtitle" in item && item.subtitle && (
-									<span className="block truncate text-[11px] font-normal text-muted-foreground/80 leading-tight mt-0.5">
-										{item.subtitle}
-									</span>
-								)}
-							</span>
+							<span className="min-w-0 flex-1 truncate leading-tight">{item.label}</span>
 						</Link>
 					))}
+					<PluginSidebarNavItems onRun={() => dismissDrawerForNav()} />
 				</nav>
 
-				{/* Group 2: Start a New Session (visually distinct creation actions, clearly separate from filters below) */}
-				<div className="border-t border-border/50 pt-3">
-					<p className="mx-3 mb-1.5 px-1 text-[11px] font-medium text-muted-foreground/80">
-						Start something new
-					</p>
-					<PluginSidebarActions>
+				{/* Group 2: Start a New Session (always a clean 2-button row, unaffected by plugins) */}
+				<div className="border-t border-border/50 px-3 py-2.5">
+					<div data-testid="sidebar-actions" className="grid grid-cols-2 gap-1.5">
 						<button
 							type="button"
 							data-testid="new-session"
@@ -1299,7 +1289,7 @@ function SessionsSidebar() {
 							<span className="truncate">Practice Problems</span>
 							<span className="sr-only">create a new practice problem session</span>
 						</button>
-					</PluginSidebarActions>
+					</div>
 				</div>
 
 				{/* Group 3: Recent & Saved Sessions (collapsible so workspace nav stays calm) */}
@@ -1424,10 +1414,8 @@ function SessionsSidebar() {
 					</div>
 				)}
 
-				{/* The bar overlays the rows (owner polish round): rules and
-				    highlights run to the edge; it shows while scrolling/hovering. */}
 				{sessionsExpanded ? (
-				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
+				<div data-testid="session-list" className="flex flex-1 flex-col" {...folderDrop.containerProps}>
 					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
 						<div data-testid="session-rows">
 							{creatingFolder?.parentId === null && (
@@ -1454,10 +1442,11 @@ function SessionsSidebar() {
 							className={cn("min-h-16 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-accent/30")}
 							{...folderDrop.dropProps(null)} />
 					)}
-				</OverlayScrollArea>
+				</div>
 				) : (
 					<div className="flex-1" />
 				)}
+				</OverlayScrollArea>
 
 					{/* Background agents (owner, sidebar round): the section is
 					    ALWAYS here — empty means empty (the header sits alone); it

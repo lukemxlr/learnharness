@@ -37,7 +37,7 @@ import type { LibraryRef } from "@/src/core";
 import type { AttachmentRef } from "@/src/core";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { formatDaysCountdown } from "@/components/ui/study-format";
+import { formatDaysCountdown, isPastDateKey, todayDateKey } from "@/components/ui/study-format";
 import type { GoalKind, GoalWithReadiness, MockExamSimulationSummary } from "@/src/core";
 import { StatusSegmentBar, StatusSegmentLegend } from "./status-segment-bar";
 import { cn } from "@/lib/utils";
@@ -222,6 +222,11 @@ export function ExamsOverview({
 	async function submitCreateGoal(preferManual = false) {
 		if (!title.trim()) {
 			setError("Please enter a title for your exam or learning goal.");
+			setErrorRetry(null);
+			return;
+		}
+		if (kind === "exam" && examDate && isPastDateKey(examDate)) {
+			setError("Exam date cannot be in the past. Pick today or a future date.");
 			setErrorRetry(null);
 			return;
 		}
@@ -997,6 +1002,7 @@ export function ExamsOverview({
 										<span className="font-medium text-muted-foreground">Exam Date (leave blank if unsure)</span>
 										<input
 											type="date"
+											min={todayDateKey()}
 											value={examDate}
 											onChange={(e) => setExamDate(e.target.value)}
 											className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"

@@ -27,6 +27,7 @@ import {
 	RefreshCwIcon,
 	SlidersHorizontalIcon,
 	SparklesIcon,
+	Trash2Icon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
@@ -195,6 +196,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	// Merge duplicate topic state
 	const [mergeSourceId, setMergeSourceId] = useState<string | null>(null);
 	const [mergeTargetId, setMergeTargetId] = useState<string>("");
+	const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
 	const refresh = useCallback(async (): Promise<boolean> => {
 		try {
@@ -535,6 +537,36 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			setBusyMutationId(null);
 		}
 		if (saved) await refreshAfterSave("Topics merged cleanly.");
+	}
+
+	async function deleteTopic(id: string, title: string) {
+		setBusyMutationId(id);
+		setBanner(null);
+		setBannerRetry(null);
+		let saved = false;
+		try {
+			const res = await fetch(`/api/learner/competencies?id=${encodeURIComponent(id)}`, {
+				method: "DELETE",
+			});
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(data.error ?? "Could not delete this topic. Please try again.");
+				setBannerRetry(() => () => void deleteTopic(id, title));
+				return;
+			}
+			saved = true;
+			setDeleteConfirmId(null);
+			setBanner(`Removed "${title}" from your Learning Profile.`);
+		} catch {
+			if (!saved) {
+				setBanner("Network error deleting topic. Please try again.");
+				setBannerRetry(() => () => void deleteTopic(id, title));
+			}
+			return;
+		} finally {
+			setBusyMutationId(null);
+		}
+		if (saved) await refreshAfterSave(`Removed "${title}" from your Learning Profile.`);
 	}
 
 	const isEmpty = snapshot.competencies.length === 0 && snapshot.evidence.length === 0;
@@ -1012,9 +1044,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				? ` · Last practiced: ${formatShortDate(comp.state.lastEvidenceAt)}`
 																				: ""}
 																		</p>
-																		{subjectCompetencies.length > 1 && (
-																			<div className="pt-1">
-																				{mergeSourceId === comp.id ? (
+																		<div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
+																			{subjectCompetencies.length > 1 && (
+																				mergeSourceId === comp.id ? (
 																					<div className="flex flex-wrap items-center gap-2">
 																						<select
 																							value={mergeTargetId}
@@ -1052,6 +1084,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																					<button
 																						type="button"
 																						onClick={() => {
+																							setDeleteConfirmId(null);
 																							setMergeSourceId(comp.id);
 																							setMergeTargetId("");
 																						}}
@@ -1060,9 +1093,45 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																						<MergeIcon className="size-3" />
 																						<span>Combine with a duplicate topic</span>
 																					</button>
-																				)}
-																			</div>
-																		)}
+																				)
+																			)}
+
+																			{deleteConfirmId === comp.id ? (
+																				<div className="flex flex-wrap items-center gap-2">
+																					<span className="text-xs text-destructive">Delete this topic?</span>
+																					<Button
+																						type="button"
+																						size="xs"
+																						variant="destructive"
+																						disabled={busyMutationId === comp.id}
+																						onClick={() => void deleteTopic(comp.id, comp.title)}
+																						className="[@media(pointer:coarse)]:min-h-11"
+																					>
+																						{busyMutationId === comp.id ? "Deleting…" : "Yes, Delete"}
+																					</Button>
+																					<button
+																						type="button"
+																						onClick={() => setDeleteConfirmId(null)}
+																						className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 text-xs hover:text-foreground"
+																					>
+																						Cancel
+																					</button>
+																				</div>
+																			) : (
+																				<button
+																					type="button"
+																					data-testid={`delete-topic-${comp.id}`}
+																					onClick={() => {
+																						setMergeSourceId(null);
+																						setDeleteConfirmId(comp.id);
+																					}}
+																					className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-destructive underline"
+																				>
+																					<Trash2Icon className="size-3" />
+																					<span>Delete topic</span>
+																				</button>
+																			)}
+																		</div>
 																	</div>
 																</details>
 															</div>

@@ -89,8 +89,8 @@ function describeDayTotals(day: ActivityDayBucket): string {
 
 export function ActivityInsightsPage({ initialInsights }: { initialInsights: ActivityInsightsPayload }) {
 	const [insights, setInsights] = useState<ActivityInsightsPayload>(initialInsights);
-	const [rangeDays, setRangeDays] = useState<number>(initialInsights.rangeDays || 84);
-	const [loadedRangeDays, setLoadedRangeDays] = useState<number>(initialInsights.rangeDays || 84);
+	const [rangeDays, setRangeDays] = useState<number>(initialInsights.rangeDays || 365);
+	const [loadedRangeDays, setLoadedRangeDays] = useState<number>(initialInsights.rangeDays || 365);
 	const [subjectFilter, setSubjectFilter] = useState<string>("");
 	const [loadedSubject, setLoadedSubject] = useState<string>("");
 	const [loadingFilter, setLoadingFilter] = useState(false);
@@ -529,235 +529,204 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						</div>
 					)}
 
-					{/* Filter Row */}
-					<div className="flex flex-wrap items-center justify-between gap-3">
-						<div className="flex items-center gap-2">
-							<div className="inline-flex rounded-xl border border-border/70 bg-card p-1">
-								{RANGE_OPTIONS.map((opt) => (
-									<button
-										key={opt.days}
-										type="button"
-										aria-pressed={rangeDays === opt.days}
-										onClick={() => {
-											setRangeDays(opt.days);
-											void fetchInsights(opt.days, subjectFilter);
-										}}
-										className={cn(
-											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3.5 py-1 text-xs font-medium transition-colors",
-											rangeDays === opt.days
-												? "bg-accent text-foreground"
-												: "text-muted-foreground hover:text-foreground",
-										)}
-									>
-										{opt.label}
-									</button>
-								))}
+					<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
+						<div className="flex flex-wrap items-center justify-between gap-3">
+							<div className="flex items-center gap-2.5">
+								<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
+								{loadingFilter && (
+									<span role="status" className="text-xs text-muted-foreground">
+										Updating…
+									</span>
+								)}
 							</div>
-							{loadingFilter && (
-								<span role="status" className="text-xs text-muted-foreground">
-									Updating…
-								</span>
-							)}
+
+							<div className="flex flex-wrap items-center gap-2">
+								<div className="inline-flex rounded-xl border border-border/70 bg-background/70 p-0.5">
+									{RANGE_OPTIONS.map((opt) => (
+										<button
+											key={opt.days}
+											type="button"
+											aria-pressed={rangeDays === opt.days}
+											onClick={() => {
+												setRangeDays(opt.days);
+												void fetchInsights(opt.days, subjectFilter);
+											}}
+											className={cn(
+												"min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+												rangeDays === opt.days
+													? "bg-accent text-foreground"
+													: "text-muted-foreground hover:text-foreground",
+											)}
+										>
+											{opt.label}
+										</button>
+									))}
+								</div>
+
+								{insights.subjects.length > 0 && (
+									<select
+										value={subjectFilter}
+										aria-label="Filter activity by subject"
+										onChange={(e) => {
+											setSubjectFilter(e.target.value);
+											void fetchInsights(rangeDays, e.target.value);
+										}}
+										className="min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background/70 px-3 py-1 text-xs text-foreground"
+									>
+										<option value="">All Subjects</option>
+										{insights.subjects.map((subj) => (
+											<option key={subj} value={subj}>
+												{subj}
+											</option>
+										))}
+									</select>
+								)}
+							</div>
 						</div>
 
-						{insights.subjects.length > 0 && (
-							<select
-								value={subjectFilter}
-								aria-label="Filter activity by subject"
-								onChange={(e) => {
-									setSubjectFilter(e.target.value);
-									void fetchInsights(rangeDays, e.target.value);
-								}}
-								className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground"
+						<ActivityHeatmapGrid
+							days={insights.heatmapDays}
+							rangeLabel={activeRangeCaption}
+							selectedDate={selectedDay?.date ?? null}
+							onSelectDate={(bucket) => setSelectedDay(bucket)}
+						/>
+
+						{selectedDay && (
+							<div
+								data-testid="activity-day-detail"
+								className="min-w-0 border-t border-border/50 pt-4 text-xs space-y-3"
 							>
-								<option value="">All Subjects</option>
-								{insights.subjects.map((subj) => (
-									<option key={subj} value={subj}>
-										{subj}
-									</option>
-								))}
-							</select>
-						)}
-					</div>
-
-					<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
-						<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
-
-						<div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
-							<ActivityHeatmapGrid
-								days={insights.heatmapDays}
-								rangeLabel={activeRangeCaption}
-								selectedDate={selectedDay?.date ?? null}
-								onSelectDate={(bucket) => setSelectedDay(bucket)}
-							/>
-
-							{selectedDay && (
-								<div
-									data-testid="activity-day-detail"
-									className="min-w-0 rounded-xl border border-border/60 bg-background/70 p-4 text-xs space-y-3"
-								>
-									<div className="flex flex-wrap items-start justify-between gap-2">
-										<div className="space-y-0.5 min-w-0">
-											<span className="block text-sm font-semibold text-foreground">
-												{formatDateKey(selectedDay.date)}
-											</span>
-											<p className="text-muted-foreground leading-relaxed">
-												{selectedDay.focusedMinutes > 0
-													? describeDayTotals(selectedDay)
-													: "No recorded study activity on this day."}
-											</p>
-										</div>
-										{activeDays.length > 0 && (
-											<div className="flex shrink-0 items-center gap-1.5">
-												<button
-													type="button"
-													aria-label="Previous study day"
-													title="Jump to previous day with study activity"
-													disabled={!prevActiveDay}
-													onClick={() => stepActiveDay(-1)}
-													className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-												>
-													<ChevronLeftIcon className="size-3.5" />
-													<span>Prev study day</span>
-												</button>
-												<button
-													type="button"
-													aria-label="Next study day"
-													title="Jump to next day with study activity"
-													disabled={!nextActiveDay}
-													onClick={() => stepActiveDay(1)}
-													className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-												>
-													<span>Next</span>
-													<ChevronRightIcon className="size-3.5" />
-												</button>
-											</div>
-										)}
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+										<span className="text-sm font-semibold text-foreground">
+											{formatDateKey(selectedDay.date)}
+										</span>
+										<span className="text-muted-foreground">
+											{selectedDay.focusedMinutes > 0
+												? describeDayTotals(selectedDay)
+												: "No recorded study activity on this day."}
+										</span>
 									</div>
-
 									{activeDays.length > 1 && (
-										<div className="flex [@media(pointer:coarse)]:hidden flex-wrap items-center justify-between gap-2.5 border-t border-border/50 pt-2.5">
-											<label
-												htmlFor="activity-study-day-select"
-												className="text-xs font-medium text-muted-foreground"
+										<div className="flex shrink-0 items-center gap-1.5">
+											<button
+												type="button"
+												aria-label="Previous study day"
+												title="Jump to previous day with study activity"
+												disabled={!prevActiveDay}
+												onClick={() => stepActiveDay(-1)}
+												className="inline-flex min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 											>
-												Inspect another study day ({activeDays.length} active)
-											</label>
-											<select
-												id="activity-study-day-select"
-												aria-label="Inspect another study day"
-												value={activeDays.some((d) => d.date === selectedDay.date) ? selectedDay.date : ""}
-												onChange={(e) => {
-													const match = activeDays.find((d) => d.date === e.target.value);
-													if (match) setSelectedDay(match);
-												}}
-												className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full max-w-full sm:w-auto rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground"
+												<ChevronLeftIcon className="size-3.5" />
+												<span>Prev</span>
+											</button>
+											<button
+												type="button"
+												aria-label="Next study day"
+												title="Jump to next day with study activity"
+												disabled={!nextActiveDay}
+												onClick={() => stepActiveDay(1)}
+												className="inline-flex min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 											>
-												<option value="" disabled>
-													Choose a study day…
-												</option>
-												{[...activeDays].reverse().map((d) => (
-													<option key={d.date} value={d.date}>
-														{formatDateKey(d.date)} · {formatMinutes(d.focusedMinutes)}
-													</option>
-												))}
-											</select>
-										</div>
-									)}
-
-									{(Object.keys(selectedDay.bySubjectMinutes).length > 1 ||
-										selectedDay.sessionIds[0] ||
-										selectedDay.examSimMinutes > 0) && (
-										<div className="space-y-2.5 border-t border-border/50 pt-2.5">
-											{Object.keys(selectedDay.bySubjectMinutes).length > 1 && (
-												<div className="flex flex-wrap gap-1.5">
-													{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
-														<span
-															key={subj}
-															className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-[11px] text-foreground"
-														>
-															<span
-																className="size-2 rounded-full"
-																style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
-															/>
-															{subj}: {formatMinutes(mins)}
-														</span>
-													))}
-												</div>
-											)}
-											{(() => {
-												const dayItems: Array<{ key: string; href: string; label: string; kind: "Session" | "Practice exam" }> = [
-													...selectedDay.sessionIds.map((sid, idx) => ({
-														key: `chat:${sid}`,
-														href: `/chat/${sid}`,
-														label: insights.sessionTitles?.[sid] || `Study session ${idx + 1}`,
-														kind: "Session" as const,
-													})),
-													...(selectedDay.examSimIds ?? []).map((eid, idx) => ({
-														key: `exam:${eid}`,
-														href: `/exams/sim/${eid}`,
-														label: insights.examSimTitles?.[eid] || `Practice exam ${idx + 1}`,
-														kind: "Practice exam" as const,
-													})),
-												];
-												if (dayItems.length === 0 && selectedDay.examSimMinutes > 0) {
-													dayItems.push({
-														key: "exams-fallback",
-														href: "/exams",
-														label: "Practice exams",
-														kind: "Practice exam",
-													});
-												}
-												if (dayItems.length === 0) return null;
-												const visibleItems = dayItems.slice(0, 3);
-												const extraItems = dayItems.slice(3);
-												return (
-													<div className="space-y-1.5">
-														<div className="flex flex-wrap items-center gap-2">
-															{visibleItems.map((item) => (
-																<Link
-																	key={item.key}
-																	href={item.href}
-																	className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-																>
-																	<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
-																		{item.kind}
-																	</span>
-																	<span className="truncate max-w-52">{item.label}</span>
-																	<ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
-																</Link>
-															))}
-														</div>
-														{extraItems.length > 0 && (
-															<details className="text-xs">
-																<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-																	<span>Show {extraItems.length} more from this day</span>
-																</summary>
-																<div className="mt-1.5 flex flex-wrap items-center gap-2">
-																	{extraItems.map((item) => (
-																		<Link
-																			key={item.key}
-																			href={item.href}
-																			className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-																		>
-																			<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
-																				{item.kind}
-																			</span>
-																			<span className="truncate max-w-52">{item.label}</span>
-																			<ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
-																		</Link>
-																	))}
-																</div>
-															</details>
-														)}
-													</div>
-												);
-											})()}
+												<span>Next</span>
+												<ChevronRightIcon className="size-3.5" />
+											</button>
 										</div>
 									)}
 								</div>
-							)}
-						</div>
+
+								{(Object.keys(selectedDay.bySubjectMinutes).length > 1 ||
+									selectedDay.sessionIds[0] ||
+									selectedDay.examSimMinutes > 0) && (
+									<div className="space-y-2.5">
+										{Object.keys(selectedDay.bySubjectMinutes).length > 1 && (
+											<div className="flex flex-wrap gap-1.5">
+												{Object.entries(selectedDay.bySubjectMinutes).map(([subj, mins]) => (
+													<span
+														key={subj}
+														className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-[11px] text-foreground"
+													>
+														<span
+															className="size-2 rounded-full"
+															style={{ backgroundColor: subjectColorMap.get(subj) ?? "#22c55e" }}
+														/>
+														{subj}: {formatMinutes(mins)}
+													</span>
+												))}
+											</div>
+										)}
+										{(() => {
+											const dayItems: Array<{ key: string; href: string; label: string; kind: "Session" | "Practice exam" }> = [
+												...selectedDay.sessionIds.map((sid, idx) => ({
+													key: `chat:${sid}`,
+													href: `/chat/${sid}`,
+													label: insights.sessionTitles?.[sid] || `Study session ${idx + 1}`,
+													kind: "Session" as const,
+												})),
+												...(selectedDay.examSimIds ?? []).map((eid, idx) => ({
+													key: `exam:${eid}`,
+													href: `/exams/sim/${eid}`,
+													label: insights.examSimTitles?.[eid] || `Practice exam ${idx + 1}`,
+													kind: "Practice exam" as const,
+												})),
+											];
+											if (dayItems.length === 0 && selectedDay.examSimMinutes > 0) {
+												dayItems.push({
+													key: "exams-fallback",
+													href: "/exams",
+													label: "Practice exams",
+													kind: "Practice exam",
+												});
+											}
+											if (dayItems.length === 0) return null;
+											const visibleItems = dayItems.slice(0, 4);
+											const extraItems = dayItems.slice(4);
+											return (
+												<div className="space-y-1.5">
+													<div className="flex flex-wrap items-center gap-2">
+														{visibleItems.map((item) => (
+															<Link
+																key={item.key}
+																href={item.href}
+																className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+															>
+																<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
+																	{item.kind}
+																</span>
+																<span className="truncate max-w-60">{item.label}</span>
+																<ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
+															</Link>
+														))}
+													</div>
+													{extraItems.length > 0 && (
+														<details className="text-xs">
+															<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+																<span>Show {extraItems.length} more from this day</span>
+															</summary>
+															<div className="mt-1.5 flex flex-wrap items-center gap-2">
+																{extraItems.map((item) => (
+																	<Link
+																		key={item.key}
+																		href={item.href}
+																		className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+																	>
+																		<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
+																			{item.kind}
+																		</span>
+																		<span className="truncate max-w-60">{item.label}</span>
+																		<ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
+																	</Link>
+																))}
+															</div>
+														</details>
+													)}
+												</div>
+											);
+										})()}
+									</div>
+								)}
+							</div>
+						)}
 					</section>
 
 					{/* Two-Track Trend Charts: Study Time & Rhythm vs. Topics Mastered Without Help */}

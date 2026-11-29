@@ -13,8 +13,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	AlertTriangleIcon,
 	CheckCircle2Icon,
-	ChevronDownIcon,
 	FileTextIcon,
 	PlusIcon,
 	SettingsIcon,
@@ -24,7 +24,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import { Composer } from "@/components/composer";
-import { ComposerActions } from "@/components/composer-actions";
+import { DictationBar, finishDictation, joinDictation, useDictation } from "@/components/dictation";
 import { ModelControl } from "@/components/model-picker";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
@@ -34,6 +34,7 @@ import { formatDateKey } from "@/components/ui/study-format";
 import {
 	attachmentKindForFile,
 	type ChatSettings,
+	type ExamReadinessBreakdown,
 	type GoalWithReadiness,
 	type LearningGoal,
 	type ScopeCoachDraftPlan,
@@ -80,10 +81,14 @@ function buildStarterGreeting(goal: LearningGoal): ScopeCoachMessage {
 
 export function ScopeArchitectPanel({
 	goal,
+	readiness,
+	resumableTopicIds,
 	onUpdated,
 	onPlanSaved,
 }: {
 	goal: LearningGoal;
+	readiness?: ExamReadinessBreakdown;
+	resumableTopicIds?: string[];
 	onUpdated: (next: GoalWithReadiness) => void;
 	onPlanSaved?: () => void;
 }) {
@@ -101,6 +106,15 @@ export function ScopeArchitectPanel({
 	const [dragOver, setDragOver] = useState(false);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [composerText, setComposerText] = useState("");
+	const composerTextRef = useRef(composerText);
+	composerTextRef.current = composerText;
+	const dictation = useDictation({
+		append: (t) => {
+			const next = joinDictation(composerTextRef.current, t);
+			composerTextRef.current = next;
+			setComposerText(next);
+		},
+	});
 	const [coachModel, setCoachModel] = useState<ChatSettings>();
 	const [pendingCoachMessage, setPendingCoachMessage] = useState<ScopeCoachMessage | null>(null);
 	const [pendingNotes, setPendingNotes] = useState<string[]>([]);
@@ -404,11 +418,16 @@ export function ScopeArchitectPanel({
 		retryMeta?: { id: string; notes: string[] },
 	) {
 		if (busy || uploading || savingLibrary) return;
+		let effectiveText = text;
+		if (!retryMeta && dictation.active) {
+			await finishDictation();
+			effectiveText = composerTextRef.current;
+		}
 		const notesToSend = retryMeta ? retryMeta.notes : pendingNotes;
-		const combined = [text.trim(), ...notesToSend].filter(Boolean).join("\n\n");
-		if (!combined) return;
+		const combined = [effectiveText.trim(), ...notesToSend].filter(Boolean).join("\n\n");
+		if (!combined && !forceDraft) return;
 		const sentRevision = draftRevisionRef.current;
-		const submittedText = text;
+		const submittedText = effectiveText;
 		const submittedNotes = [...notesToSend];
 		const entryId = retryMeta?.id ?? `failed-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -469,7 +488,9 @@ export function ScopeArchitectPanel({
 			setPendingNotes([]);
 		}
 		setBusy(forceDraft ? "draft" : "chat");
-		setPendingCoachMessage({ id: entryId, role: "user", content: combined, at: new Date().toISOString() });
+		if (combined) {
+			setPendingCoachMessage({ id: entryId, role: "user", content: combined, at: new Date().toISOString() });
+		}
 		requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
 		setStatusMessage(null);
 		setNeedsAiSetup(false);
@@ -610,7 +631,7 @@ export function ScopeArchitectPanel({
 				updateDraft(null, false);
 				setIncomingCoachDraft(null);
 				onUpdated({ goal: data.goal, readiness: data.readiness });
-				setStatusMessage("Study plan saved! Opening your roadmap…");
+				setStatusMessage(onPlanSaved ? null : "Study plan saved!");
 				onPlanSaved?.();
 			} else {
 				onUpdated({ goal: data.goal, readiness: data.readiness });
@@ -813,37 +834,63 @@ export function ScopeArchitectPanel({
 		setNewAidInput("");
 	}
 
-	function handleQuickReply(reply: string) {
-		if (draft && draft.nodes.length > 0 && /^\s*save study plan\s*$/i.test(reply)) {
-			void saveDraftPlan();
-			return;
-		}
-		void sendCoachMessage(reply, reply.toLowerCase().includes("draft my study plan"));
-	}
-
-	const hasExistingPlan = goal.nodes.length > 0;
 	const attachedNamesSet = useMemo(() => new Set(goal.materials.map((m) => m.filename)), [goal.materials]);
-	const hasProposedPlanChip = useMemo(() => messages.some((m) => Boolean(m.proposedPlan)), [messages]);
 	const displayPermittedAids = useMemo(
 		() => (draft?.scopeContract.permittedAids ?? []).filter((a) => !/closed[- ]book/i.test(a)),
 		[draft],
 	);
 
-	const [isDesktopViewport, setIsDesktopViewport] = useState(false);
-	const coachHeadingRef = useRef<HTMLHeadingElement>(null);
+	// Detect existing topics with study progress/sessions that the current draft would drop
+	const removedProgressNodes = useMemo(() => {
+		if (!draft || goal.nodes.length === 0) return [];
+		const untestedSet = new Set(
+			(readiness?.dimensions.scopeCoverage.untestedTitles ?? []).map((t) => t.trim().toLowerCase()),
+		);
+		const resumableSet = new Set(resumableTopicIds ?? []);
+		const draftIds = new Set(draft.nodes.map((n) => n.id));
+		const draftTitles = new Set(draft.nodes.map((n) => n.title.trim().toLowerCase()));
+		return goal.nodes.filter((existing) => {
+			const normTitle = existing.title.trim().toLowerCase();
+			const hasProgress =
+				resumableSet.has(existing.id) ||
+				(readiness !== undefined && !untestedSet.has(normTitle));
+			if (!hasProgress) return false;
+			return !draftIds.has(existing.id) && !draftTitles.has(normTitle);
+		});
+	}, [draft, goal.nodes, readiness, resumableTopicIds]);
 
-	useEffect(() => {
-		if (typeof window === "undefined") return;
-		const mq = window.matchMedia("(min-width: 1024px)");
-		const sync = () => setIsDesktopViewport(mq.matches);
-		sync();
-		mq.addEventListener("change", sync);
-		return () => mq.removeEventListener("change", sync);
-	}, []);
-
-	function focusCoachPane() {
-		setMobilePane("chat");
-		requestAnimationFrame(() => coachHeadingRef.current?.focus({ preventScroll: false }));
+	function restoreRemovedProgressNodes() {
+		if (!draft || removedProgressNodes.length === 0) return;
+		const existingModIds = new Set(draft.modules.map((m) => m.id));
+		const fallbackModId = draft.modules[0]?.id ?? "core";
+		const addedModules = [...draft.modules];
+		if (addedModules.length === 0) {
+			addedModules.push({ id: fallbackModId, title: "1. Core Topics", order: 0 });
+			existingModIds.add(fallbackModId);
+		}
+		const restored = removedProgressNodes.map((node) => {
+			const origMod = goal.modules.find((m) => m.id === node.moduleId);
+			let moduleId = node.moduleId;
+			if (!existingModIds.has(moduleId)) {
+				if (origMod) {
+					addedModules.push({ ...origMod, order: addedModules.length });
+					existingModIds.add(origMod.id);
+				} else {
+					moduleId = fallbackModId;
+				}
+			}
+			return { ...node, moduleId };
+		});
+		const nextNodes = [...draft.nodes, ...restored];
+		updateDraft({
+			...draft,
+			modules: addedModules,
+			nodes: nextNodes,
+			scopeContract: {
+				...draft.scopeContract,
+				includedTopics: nextNodes.map((n) => n.title),
+			},
+		});
 	}
 
 	function focusDraftPane() {
@@ -851,77 +898,45 @@ export function ScopeArchitectPanel({
 		requestAnimationFrame(() => draftHeadingRef.current?.focus({ preventScroll: false }));
 	}
 
-	const step2Current = draft ? (!isDesktopViewport && mobilePane === "chat") : true;
-	const step3Current = Boolean(draft) && (isDesktopViewport || mobilePane === "draft");
-
 	return (
-		<div className="space-y-4 font-sans" data-testid="study-plan-coach">
-			{/* Single Unified 3-Step Strip — on <lg Steps 2 & 3 double as the active view switcher, and on Desktop they focus their respective pane headings */}
-			<div className="flex flex-wrap items-center justify-between gap-3">
-				<ol aria-label="Study plan setup steps" className="flex flex-wrap items-center gap-1.5 text-xs">
-					<li className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-border/60 bg-card px-2.5 py-1 text-muted-foreground">
-						<CheckCircle2Icon className="size-3.5 text-[#22c55e]" />
-						<span>1. Exam details</span>
-					</li>
-					<li aria-hidden="true" className="text-muted-foreground/50">→</li>
-					<li>
-						{draft ? (
-							<button
-								type="button"
-								onClick={focusCoachPane}
-								aria-current={step2Current ? "step" : undefined}
-								className={cn(
-									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors",
-									mobilePane === "chat"
-										? "max-lg:border-foreground/60 max-lg:bg-accent max-lg:text-foreground lg:border-border/60 lg:bg-card lg:text-muted-foreground lg:hover:text-foreground"
-										: "border-border/60 bg-card text-muted-foreground hover:text-foreground",
-								)}
-							>
-								<CheckCircle2Icon className="size-3.5 text-[#22c55e] hidden lg:inline" />
-								<span>2. Shape with Coach</span>
-							</button>
-						) : (
-							<span
-								aria-current="step"
-								className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-foreground/50 bg-accent px-2.5 py-1 font-medium text-foreground"
-							>
-								<span>2. Shape with Coach</span>
-							</span>
-						)}
-					</li>
-					<li aria-hidden="true" className="text-muted-foreground/50">→</li>
-					<li>
-						{draft ? (
-							<button
-								type="button"
-								onClick={focusDraftPane}
-								aria-current={step3Current ? "step" : undefined}
-								className={cn(
-									"inline-flex min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition-colors",
-									mobilePane === "draft"
-										? "border-foreground/60 bg-accent text-foreground"
-										: "max-lg:border-border/70 max-lg:bg-card max-lg:text-foreground max-lg:hover:bg-accent lg:border-foreground/50 lg:bg-accent lg:text-foreground",
-								)}
-							>
-								<span>
-									3. Review Draft ({draft.nodes.length})
-									<span className="hidden lg:inline"> &amp; Save</span>
-								</span>
-							</button>
-						) : (
-							<span className="inline-flex min-h-9 lg:min-h-7 items-center gap-1.5 rounded-full border border-border/60 bg-card px-2.5 py-1 font-medium text-muted-foreground">
-								<span>3. Review &amp; Save Plan</span>
-							</span>
-						)}
-					</li>
-				</ol>
-			</div>
+		<div
+			className="flex flex-1 min-h-0 flex-col overflow-hidden font-sans"
+			data-testid="study-plan-coach"
+		>
+			{/* Compact mobile pane toggle only when a draft exists on <lg */}
+			{draft && (
+				<div className="flex items-center justify-between gap-2 border-b border-border/50 px-4 py-2 lg:hidden shrink-0">
+					<div className="inline-flex rounded-lg border border-border/70 bg-card p-0.5 text-xs">
+						<button
+							type="button"
+							onClick={() => setMobilePane("chat")}
+							className={cn(
+								"min-h-9 rounded-md px-3 py-1 font-medium transition-colors",
+								mobilePane === "chat" ? "bg-accent text-foreground" : "text-muted-foreground",
+							)}
+						>
+							Coach Chat
+						</button>
+						<button
+							type="button"
+							onClick={focusDraftPane}
+							className={cn(
+								"min-h-9 rounded-md px-3 py-1 font-medium transition-colors",
+								mobilePane === "draft" ? "bg-accent text-foreground" : "text-muted-foreground",
+							)}
+						>
+							Draft Plan ({draft.nodes.length})
+						</button>
+					</div>
+				</div>
+			)}
+
 			{/* Status / AI Setup Banner */}
 			{statusMessage && (
 				<div
 					role={saveRetryAction ? "alert" : "status"}
 					className={cn(
-						"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-sm",
+						"mx-5 mt-3 shrink-0 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5 text-sm",
 						saveRetryAction ? "border-destructive/40 text-destructive" : "border-border/70 text-foreground",
 					)}
 				>
@@ -949,17 +964,15 @@ export function ScopeArchitectPanel({
 								Edit Draft Plan
 							</Button>
 						)}
-						{needsAiSetup && !draft && !manualOpen && (
-							<Button type="button" size="xs" onClick={() => setManualOpen(true)}>
-								Enter Topics Manually
-							</Button>
-						)}
 					</div>
 				</div>
 			)}
 
 			{warnings.length > 0 && (
-				<div role="status" className="rounded-xl border border-border/70 bg-card px-4 py-3 text-xs text-muted-foreground space-y-1">
+				<div
+					role="status"
+					className="mx-5 mt-3 shrink-0 rounded-xl border border-border/70 bg-card px-4 py-2.5 text-xs text-muted-foreground space-y-1"
+				>
 					<p className="font-medium text-foreground">Notes about your uploaded files:</p>
 					<ul className="space-y-0.5">
 						{warnings.map((w, i) => (
@@ -969,9 +982,14 @@ export function ScopeArchitectPanel({
 				</div>
 			)}
 
-			{/* Main 2-Column Coach Layout on Desktop (clean single-pane switcher on iPad <lg, zero nested scroll clash!) */}
-			<div className={cn("grid grid-cols-1 gap-5 items-start", draft ? "lg:grid-cols-[1.08fr_1fr]" : "")}>
-				{/* LEFT / PRIMARY: Interactive AI Study Plan Coach Chat */}
+			{/* Native full-height Chat canvas; splits cleanly with Draft panel once a draft exists */}
+			<div
+				className={cn(
+					"flex-1 min-h-0 overflow-hidden",
+					draft ? "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(340px,440px)]" : "flex flex-col",
+				)}
+			>
+				{/* LEFT / PRIMARY: Native Chat Canvas (identical rhythm to Teach/Practice sessions) */}
 				<section
 					onDragOver={(e) => {
 						e.preventDefault();
@@ -984,84 +1002,66 @@ export function ScopeArchitectPanel({
 						void handleFileUpload(e.dataTransfer.files);
 					}}
 					className={cn(
-						"flex flex-col rounded-2xl border bg-card/90 overflow-hidden transition-colors",
-						dragOver ? "border-foreground bg-accent/20" : "border-border/60",
+						"flex flex-1 min-h-0 flex-col overflow-hidden transition-colors",
+						dragOver && "bg-accent/15",
 						draft && mobilePane === "draft" && "max-lg:hidden",
 					)}
 				>
-					{/* Coach Header + Uploaded Material Chips */}
-					<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-5 py-3.5">
-						<div className="flex flex-1 items-center gap-2.5 min-w-0">
-							<div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-foreground">
-								<SparklesIcon className="size-4" />
-							</div>
-							<div className="min-w-0">
-								<h2
-									ref={coachHeadingRef}
-									tabIndex={-1}
-									className="text-sm font-semibold text-foreground focus:outline-none"
-								>
-									AI Study Plan Coach
-								</h2>
-								<p className="text-xs text-muted-foreground leading-snug">
-									{hasExistingPlan
-										? "Chat anytime to refine topics, add slides, or adjust exam rules."
-										: "Chat together or drop in your syllabus to shape a tailored study plan."}
-								</p>
-							</div>
-						</div>
-
-					</div>
-
-					{/* Attached Material Chips + Transparent Coverage (shown cleanly inline when present) */}
+					{/* Attached Material Chips + Transparent Coverage (compact strip when present) */}
 					{(goal.materials.length > 0 || (goal.latestMaterialCoverage?.length ?? 0) > 0) && (
-						<div className="space-y-2 border-b border-border/40 bg-background/40 px-5 py-2.5">
-							{goal.materials.length > 0 && (
-								<div className="flex flex-wrap items-center gap-2">
-									<span className="text-xs text-muted-foreground">Attached:</span>
-									{goal.materials.map((mat) => {
-										const unitLabel =
-											mat.unitKind && typeof mat.unitsTotal === "number"
-												? `${mat.unitsTotal} ${mat.unitsTotal === 1 ? mat.unitKind.replace(/s$/, "") : mat.unitKind}`
-												: `${mat.pageCount}p`;
-										return (
-											<span
-												key={mat.attachmentId}
-												className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 text-xs text-foreground"
-											>
-												<FileTextIcon className="size-3 text-muted-foreground shrink-0" />
-												<span className="max-w-[14rem] truncate font-medium">{mat.filename}</span>
-												<span className="text-muted-foreground">({unitLabel})</span>
-											</span>
-										);
-									})}
-								</div>
-							)}
-							<MaterialCoverageStrip
-								coverage={goal.latestMaterialCoverage}
-								title="Document coverage"
-							/>
+						<div className="shrink-0 border-b border-border/40 px-6 py-2.5">
+							<div className={cn("mx-auto w-full space-y-2", !draft && "lh-transcript-column")}>
+								{goal.materials.length > 0 && (
+									<div className="flex flex-wrap items-center gap-2">
+										<span className="text-xs text-muted-foreground">Attached:</span>
+										{goal.materials.map((mat) => {
+											const unitLabel =
+												mat.unitKind && typeof mat.unitsTotal === "number"
+													? `${mat.unitsTotal} ${mat.unitsTotal === 1 ? mat.unitKind.replace(/s$/, "") : mat.unitKind}`
+													: `${mat.pageCount}p`;
+											return (
+												<span
+													key={mat.attachmentId}
+													className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2.5 py-1 text-xs text-foreground"
+												>
+													<FileTextIcon className="size-3 text-muted-foreground shrink-0" />
+													<span className="max-w-[14rem] truncate font-medium">{mat.filename}</span>
+													<span className="text-muted-foreground">({unitLabel})</span>
+												</span>
+											);
+										})}
+									</div>
+								)}
+								<MaterialCoverageStrip
+									coverage={goal.latestMaterialCoverage}
+									title="Document coverage"
+								/>
+							</div>
 						</div>
 					)}
 
-					{/* Conversation Thread (page scrolls naturally on iPad; bounded scroll only on Desktop side-by-side) */}
+					{/* Scrollable Conversation Thread — matches normal Teach/Practice session transcript */}
 					<div
 						role="log"
 						aria-live="polite"
 						aria-relevant="additions"
 						aria-label="Study Plan Coach conversation"
-						className="lg:max-h-[480px] flex-1 lg:overflow-y-auto px-5 py-4 space-y-3.5"
+						className="flex-1 min-h-0 overflow-y-auto py-6"
 					>
-						{messages.map((msg) => {
-							const isUser = msg.role === "user";
-							return (
-								<Message key={msg.id} from={msg.role}>
-									<MessageContent className="font-prose text-base leading-relaxed">
-										{(() => {
-											const uniqueInline = (msg.attachments ?? []).filter((name) => !attachedNamesSet.has(name));
-											if (!isUser || uniqueInline.length === 0) return null;
-											return (
-												<div className="flex flex-wrap gap-1.5">
+						<div className={cn("mx-auto flex w-full flex-col gap-6 px-6", !draft && "lh-transcript-column")}>
+							{messages.map((msg) => {
+								const isUser = msg.role === "user";
+								if (isUser) {
+									const uniqueInline = (msg.attachments ?? []).filter((name) => !attachedNamesSet.has(name));
+									return (
+										<div
+											key={msg.id}
+											data-testid="user-message"
+											className="my-2 w-full border-l-[calc(3ch-14px)] border-muted-foreground/30 bg-card py-1 pl-[14px] pr-4 font-ui text-xs"
+										>
+											<div className="font-medium uppercase tracking-wide text-muted-foreground">You</div>
+											{uniqueInline.length > 0 && (
+												<div className="my-1 flex flex-wrap gap-1.5">
 													{uniqueInline.map((name) => (
 														<span
 															key={name}
@@ -1072,97 +1072,72 @@ export function ScopeArchitectPanel({
 														</span>
 													))}
 												</div>
-											);
-										})()}
-										{isUser ? <p className="whitespace-pre-wrap">{msg.content}</p> : <MessageResponse>{msg.content}</MessageResponse>}
-										{msg.proposedPlan && (
-											<button
-												type="button"
-												onClick={focusDraftPane}
-												className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-accent/70 px-3 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
-											>
-												<CheckCircle2Icon className="size-3.5 shrink-0 text-[#22c55e]" />
-												<span>
-													Draft ready: {msg.proposedPlan.nodes.length} topics across{" "}
-													{msg.proposedPlan.modules.length} sections
-													<span className="lg:hidden"> — Review Draft →</span>
-												</span>
-											</button>
-										)}
-									</MessageContent>
-								</Message>
-							);
-						})}
-						{pendingCoachMessage && (
-							<Message from="user" data-testid="pending-coach-message">
-								<MessageContent className="whitespace-pre-wrap font-prose text-base leading-relaxed">
-									{pendingCoachMessage.content}
-								</MessageContent>
-							</Message>
-						)}
-						{(busy === "chat" || busy === "draft") && <p role="status" className="text-sm text-muted-foreground">
-							{busy === "draft" ? "Drafting plan…" : "Thinking…"}
-						</p>}
-
-						{/* 1-Tap Quick Replies from Coach (filter out duplicate Save chip whenever Draft card is active) */}
-						{(() => {
-							const visibleReplies = latestAssistantReplies.filter(
-								(r) => !(draft && draft.nodes.length > 0 && /^\s*save study plan\s*$/i.test(r)),
-							);
-							if (visibleReplies.length === 0 || busy !== null) return null;
-							return (
-								<div className="flex flex-wrap gap-2 pt-1">
-									{visibleReplies.map((reply) => (
-										<button
-											key={reply}
-											type="button"
-											onClick={() => handleQuickReply(reply)}
-											className="inline-flex items-center gap-1.5 min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-full border border-border/80 bg-background/70 px-3.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent"
-										>
-											<span>{reply}</span>
-										</button>
-									))}
+											)}
+											<div className="lh-prose whitespace-pre-wrap text-foreground">{msg.content}</div>
+										</div>
+									);
+								}
+								return (
+									<Message key={msg.id} from="assistant" className="max-w-full">
+										<MessageContent className="w-full">
+											<MessageResponse>{msg.content}</MessageResponse>
+											{msg.proposedPlan && (
+												<button
+													type="button"
+													onClick={focusDraftPane}
+													className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-accent/70 px-3 py-1.5 text-left font-sans text-xs font-medium text-foreground transition-colors hover:bg-accent"
+												>
+													<CheckCircle2Icon className="size-3.5 shrink-0 text-[#22c55e]" />
+													<span>
+														Draft ready: {msg.proposedPlan.nodes.length} topics across{" "}
+														{msg.proposedPlan.modules.length} sections
+														<span className="lg:hidden"> — Review Draft →</span>
+													</span>
+												</button>
+											)}
+										</MessageContent>
+									</Message>
+								);
+							})}
+							{pendingCoachMessage && (
+								<div
+									data-testid="pending-coach-message"
+									className="my-2 w-full border-l-[calc(3ch-14px)] border-muted-foreground/30 bg-card py-1 pl-[14px] pr-4 font-ui text-xs"
+								>
+									<div className="font-medium uppercase tracking-wide text-muted-foreground">You</div>
+									<div className="lh-prose whitespace-pre-wrap text-foreground">
+										{pendingCoachMessage.content}
+									</div>
 								</div>
-							);
-						})()}
-						<div ref={chatEndRef} />
+							)}
+							{(busy === "chat" || busy === "draft") && (
+								<p role="status" className="font-ui text-xs text-muted-foreground">
+									{busy === "draft" ? "Drafting plan…" : "Thinking…"}
+								</p>
+							)}
+							<div ref={chatEndRef} />
+						</div>
 					</div>
 
-					{/* Single calm Review Draft bar on <lg only when no inline draft chip exists in messages */}
-					{draft && !hasProposedPlanChip && (
-						<div className="border-t border-border/50 bg-background/60 px-4 py-2.5 flex items-center justify-between gap-2 lg:hidden">
-							<span className="text-xs text-muted-foreground">
-								Your {draft.nodes.length}-topic draft is ready to inspect
-							</span>
-							<Button
-								type="button"
-								size="xs"
-								variant="outline"
-								onClick={focusDraftPane}
-								className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1"
-							>
-								<span>Review Draft →</span>
-							</Button>
-						</div>
-					)}
-
-					{/* Preserved Failed Messages (kept across ALL failures including AI setup & never cleared by unrelated sends) */}
+					{/* Preserved Failed Messages */}
 					{visibleFailedSends.length > 0 && (
-						<div className="border-t border-destructive/40 bg-destructive/10 divide-y divide-destructive/20">
+						<div className="shrink-0 border-t border-destructive/40 bg-destructive/10 divide-y divide-destructive/20">
 							{visibleFailedSends.map((entry) => (
 								<div
 									key={entry.id}
 									role="alert"
 									data-testid="coach-failed-message"
-									className="px-4 py-2.5 text-xs space-y-2"
+									className={cn("mx-auto w-full px-6 py-2.5 text-xs space-y-2", !draft && "max-w-[46rem]")}
 								>
 									<div className="space-y-0.5">
 										<p className="font-semibold text-destructive">{entry.reason}</p>
-										<p className="text-foreground/85 line-clamp-2">
-											Not sent: &ldquo;
-											{[entry.text.trim(), ...entry.notes].filter(Boolean).join(" · ")}
-											&rdquo;
-										</p>
+										{(entry.text.trim() || entry.notes.length > 0) && (
+											<p className="text-foreground/85 line-clamp-2">
+												Not sent: &ldquo;
+												{[entry.text.trim(), ...entry.notes].filter(Boolean).join(" · ")}
+												&rdquo;
+											</p>
+										)}
 									</div>
 									<div className="flex flex-wrap items-center gap-2">
 										<Button
@@ -1180,23 +1155,25 @@ export function ScopeArchitectPanel({
 										>
 											Retry send
 										</Button>
-										<Button
-											type="button"
-											size="xs"
-											variant="ghost"
-											onClick={() => {
-												setComposerText((cur) =>
-													cur.trim() ? `${entry.text}\n${cur}` : entry.text,
-												);
-												if (entry.notes.length > 0) {
-													setPendingNotes((cur) => [...entry.notes, ...cur]);
-												}
-												setFailedCoachSends((prev) => prev.filter((x) => x.id !== entry.id));
-											}}
-											className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
-										>
-											Move back to box
-										</Button>
+										{entry.text.trim() && (
+											<Button
+												type="button"
+												size="xs"
+												variant="ghost"
+												onClick={() => {
+													setComposerText((cur) =>
+														cur.trim() ? `${entry.text}\n${cur}` : entry.text,
+													);
+													if (entry.notes.length > 0) {
+														setPendingNotes((cur) => [...entry.notes, ...cur]);
+													}
+													setFailedCoachSends((prev) => prev.filter((x) => x.id !== entry.id));
+												}}
+												className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+											>
+												Move back to box
+											</Button>
+										)}
 										<Button
 											type="button"
 											size="xs"
@@ -1214,76 +1191,137 @@ export function ScopeArchitectPanel({
 						</div>
 					)}
 
-					<div className="border-t border-border/50 p-3">
-						<div className="rounded-2xl border border-border bg-card">
-							<Composer
-								busy={false}
-								canSend={busy === null && !savingLibrary && Boolean(composerText.trim() || pendingNotes.length)}
-								value={composerText}
-								onChange={setComposerText}
-								onSend={() => void sendCoachMessage(composerText)}
-								onStop={() => {}}
-								placeholder="Message Study Plan Coach"
-								defaultDropTarget={false}
-								onUploadFiles={busy === null ? (files) => void handleFileUpload(files) : undefined}
-								uploading={uploading}
-								actions={
-									<ComposerActions picker={<>
-										<ModelControl coach={{ settings: coachModel, onChange: pickCoachModel }} />
-										<LibraryPicker value={goal.libraryRefs ?? []} disabled={busy !== null || uploading}
-											onChange={async (libraryRefs) => {
-												setSavingLibrary(true);
-												try {
-													const data = await libraryRequest<GoalWithReadiness>(`/api/goals/${encodeURIComponent(goal.id)}`, {
-														method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ libraryRefs }),
-													});
-													onUpdated(data);
-												} finally {
-													setSavingLibrary(false);
-												}
-											}} />
-										{!draft && (
-											<Button type="button" size="sm" variant="outline" disabled={busy !== null || uploading || savingLibrary}
-												onClick={() => void sendCoachMessage(composerText.trim() ||
-													`Please draft a complete study plan for ${goal.title} based on our conversation and attached materials.`, true)}>
-												<SparklesIcon className="size-3.5" />
-												{busy === "draft" ? "Drafting plan…" : "Draft Study Plan"}
-											</Button>
-										)}
-									</>} />
-								}
-							/>
+					{/* Docked Native Chat Composer — identical structure to Teach/Practice sessions */}
+					<div className="shrink-0 pb-4 pt-2">
+						<div className="mx-auto w-full max-w-[46rem] px-4">
+							<div className="rounded-2xl border border-border bg-card shadow-lg">
+								<Composer
+									busy={false}
+									canSend={
+										busy === null &&
+										!savingLibrary &&
+										Boolean(composerText.trim() || pendingNotes.length || dictation.active)
+									}
+									value={composerText}
+									onChange={setComposerText}
+									onSend={() => void sendCoachMessage(composerText)}
+									onStop={() => {}}
+									onEscape={dictation.active ? dictation.cancel : undefined}
+									placeholder="Message Study Plan Coach"
+									defaultDropTarget={false}
+									onUploadFiles={busy === null ? (files) => void handleFileUpload(files) : undefined}
+									uploading={uploading}
+								/>
+							</div>
+							{/* Below-composer bar: Leading actions | Dictate (middle) | ModelControl (right) — exact StatsBar layout */}
+							<div
+								data-testid="stats-bar"
+								className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 sm:gap-3 px-1 sm:px-3 pt-2 text-xs text-muted-foreground"
+							>
+								<div className="flex shrink-0 items-center gap-1.5">
+									<LibraryPicker
+										value={goal.libraryRefs ?? []}
+										disabled={busy !== null || uploading}
+										onChange={async (libraryRefs) => {
+											setSavingLibrary(true);
+											try {
+												const data = await libraryRequest<GoalWithReadiness>(
+													`/api/goals/${encodeURIComponent(goal.id)}`,
+													{
+														method: "PUT",
+														headers: { "Content-Type": "application/json" },
+														body: JSON.stringify({ libraryRefs }),
+													},
+												);
+												onUpdated(data);
+											} finally {
+												setSavingLibrary(false);
+											}
+										}}
+									/>
+									{!draft && (
+										<Button
+											type="button"
+											size="xs"
+											variant="outline"
+											disabled={busy !== null || uploading || savingLibrary}
+											onClick={() => void sendCoachMessage(composerText.trim(), true)}
+											className="gap-1"
+										>
+											<SparklesIcon className="size-3" />
+											<span>{busy === "draft" ? "Drafting…" : "Draft Plan"}</span>
+										</Button>
+									)}
+								</div>
+								<div className="flex min-w-0 flex-1 items-center justify-center">
+									<DictationBar dictation={dictation} disabled={busy !== null} />
+								</div>
+								<ModelControl coach={{ settings: coachModel, onChange: pickCoachModel }} />
+							</div>
 						</div>
 					</div>
 				</section>
 
-				{/* RIGHT: Live Editable Draft Study Plan Preview (flows cleanly in outer page scroll — zero sliced boxes!) */}
+				{/* RIGHT: Independent-scroll Draft Study Plan Side Panel with non-overlapping footer */}
 				{draft && (
 					<section
 						data-testid="study-plan-draft-preview"
 						className={cn(
-							"flex flex-col rounded-2xl border border-foreground/25 bg-card overflow-clip",
+							"flex min-h-0 flex-col overflow-hidden border-t border-border/60 bg-card/60 lg:border-t-0 lg:border-l",
 							mobilePane === "chat" && "max-lg:hidden",
 						)}
 					>
-						<div className="p-4 sm:p-5 space-y-4">
-							<div className="space-y-1.5">
-								<div className="flex items-center justify-between gap-2">
-									<h2
-										ref={draftHeadingRef}
-										tabIndex={-1}
-										className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-foreground focus:outline-none"
-									>
-										Draft Study Plan
-									</h2>
-									<span className="text-xs text-muted-foreground">
-										{draft.nodes.length} topics · {draft.modules.length} sections
-									</span>
-								</div>
-								<p className="text-sm text-muted-foreground leading-relaxed">
+						{/* Clean Panel Header */}
+						<div className="shrink-0 flex items-center justify-between gap-2 border-b border-border/50 px-5 py-3">
+							<h2
+								ref={draftHeadingRef}
+								tabIndex={-1}
+								className="text-sm font-semibold text-foreground focus:outline-none"
+							>
+								Draft Study Plan
+							</h2>
+							<span className="text-xs text-muted-foreground">
+								{draft.nodes.length} topics · {draft.modules.length} sections
+							</span>
+						</div>
+
+						{/* Independently Scrollable Draft Body (zero overlap with footer!) */}
+						<div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+							{draft.scopeContract.summary && (
+								<p className="text-xs text-muted-foreground leading-relaxed">
 									{draft.scopeContract.summary}
 								</p>
-							</div>
+							)}
+
+							{/* Progress Protection Warning when draft drops already-studied topics */}
+							{removedProgressNodes.length > 0 && (
+								<div
+									role="alert"
+									data-testid="draft-progress-warning"
+									className="rounded-xl border border-amber-500/45 bg-amber-500/10 p-3 text-xs space-y-2"
+								>
+									<div className="flex items-start gap-2">
+										<AlertTriangleIcon className="size-4 shrink-0 text-amber-400 mt-0.5" />
+										<div className="space-y-1 min-w-0">
+											<p className="font-semibold text-foreground">
+												This draft removes {removedProgressNodes.length} studied{" "}
+												{removedProgressNodes.length === 1 ? "topic" : "topics"}
+											</p>
+											<p className="text-muted-foreground leading-relaxed">
+												{removedProgressNodes.map((n) => n.title).join(", ")}
+											</p>
+										</div>
+									</div>
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										onClick={restoreRemovedProgressNodes}
+									>
+										Keep studied topics
+									</Button>
+								</div>
+							)}
 
 							{/* Opt-in prompt when Coach proposes a newer draft while the student has unsaved manual edits */}
 							{incomingCoachDraft && (
@@ -1335,7 +1373,7 @@ export function ScopeArchitectPanel({
 								</div>
 							)}
 
-							{/* Full Proposed Modules & Removable/Core-Optional-Toggleable Topics (zero max-h clipping!) */}
+							{/* Modules & Topics */}
 							<div className="space-y-3.5">
 								{draft.modules.map((mod) => {
 									const modNodes = draft.nodes.filter((n) => n.moduleId === mod.id);
@@ -1353,7 +1391,7 @@ export function ScopeArchitectPanel({
 												{modNodes.map((node) => (
 													<li
 														key={node.id}
-														className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl border border-border/50 bg-background/60 px-3 py-2.5 text-xs"
+														className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl border border-border/50 bg-background/60 px-3 py-2 text-xs"
 													>
 														<div className="min-w-0 flex-1 space-y-0.5">
 															<p className="font-medium text-foreground">{node.title}</p>
@@ -1373,7 +1411,7 @@ export function ScopeArchitectPanel({
 																	onClick={() => toggleDraftOptional(node.id, false)}
 																	aria-pressed={!node.optional}
 																	className={cn(
-																		"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+																		"min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
 																		!node.optional
 																			? "bg-accent text-foreground"
 																			: "text-muted-foreground hover:text-foreground",
@@ -1386,7 +1424,7 @@ export function ScopeArchitectPanel({
 																	onClick={() => toggleDraftOptional(node.id, true)}
 																	aria-pressed={Boolean(node.optional)}
 																	className={cn(
-																		"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+																		"min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
 																		node.optional
 																			? "bg-accent text-foreground"
 																			: "text-muted-foreground hover:text-foreground",
@@ -1395,13 +1433,13 @@ export function ScopeArchitectPanel({
 																	Optional
 																</button>
 															</div>
-															<div className="ml-2.5 pl-2 border-l border-border/50">
+															<div className="ml-2 pl-1.5 border-l border-border/50">
 																<button
 																	type="button"
 																	aria-label={`Remove ${node.title}`}
 																	title={`Remove ${node.title}`}
 																	onClick={() => removeDraftNode(node.id)}
-																	className="flex size-11 lg:size-9 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-destructive"
+																	className="flex size-9 lg:size-8 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-destructive"
 																>
 																	<XIcon className="size-3.5" />
 																</button>
@@ -1444,36 +1482,38 @@ export function ScopeArchitectPanel({
 								</div>
 							</div>
 
-							{/* Excluded Topics & Allowed Aids as Interactive Chips (Enter-key + touch-friendly) */}
-							<div className="grid grid-cols-1 gap-3 border-t border-border/50 pt-3 text-xs sm:grid-cols-2">
+							{/* Excluded Topics & Allowed Aids */}
+							<div className="space-y-3 border-t border-border/50 pt-3 text-xs">
 								<div className="space-y-1.5">
 									<p className="font-medium text-muted-foreground">Excluded topics</p>
-									<div className="flex flex-wrap gap-1.5">
-										{draft.scopeContract.excludedTopics.map((ex) => (
-											<span
-												key={ex}
-												className="inline-flex min-h-11 lg:min-h-8 items-center gap-1 rounded-full border border-border/70 bg-background pl-3 pr-1 text-foreground"
-											>
-												<span>{ex}</span>
-												<button
-													type="button"
-													aria-label={`Remove excluded topic ${ex}`}
-													onClick={() =>
-														updateDraft({
-															...draft,
-															scopeContract: {
-																...draft.scopeContract,
-																excludedTopics: draft.scopeContract.excludedTopics.filter((t) => t !== ex),
-															},
-														})
-													}
-													className="flex size-9 lg:size-6 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+									{draft.scopeContract.excludedTopics.length > 0 && (
+										<div className="flex flex-wrap gap-1.5">
+											{draft.scopeContract.excludedTopics.map((ex) => (
+												<span
+													key={ex}
+													className="inline-flex min-h-8 items-center gap-1 rounded-full border border-border/70 bg-background pl-3 pr-1 text-foreground"
 												>
-													<XIcon className="size-3.5" />
-												</button>
-											</span>
-										))}
-									</div>
+													<span>{ex}</span>
+													<button
+														type="button"
+														aria-label={`Remove excluded topic ${ex}`}
+														onClick={() =>
+															updateDraft({
+																...draft,
+																scopeContract: {
+																	...draft.scopeContract,
+																	excludedTopics: draft.scopeContract.excludedTopics.filter((t) => t !== ex),
+																},
+															})
+														}
+														className="flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+													>
+														<XIcon className="size-3" />
+													</button>
+												</span>
+											))}
+										</div>
+									)}
 									<div className="flex gap-1.5">
 										<input
 											type="text"
@@ -1486,13 +1526,13 @@ export function ScopeArchitectPanel({
 												}
 											}}
 											placeholder="Add excluded topic…"
-											className="min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+											className="min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
 										/>
 										<button
 											type="button"
 											onClick={addDraftExcluded}
 											aria-label="Add excluded topic"
-											className="flex size-11 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+											className="flex size-9 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
 										>
 											<PlusIcon className="size-3.5" />
 										</button>
@@ -1502,47 +1542,44 @@ export function ScopeArchitectPanel({
 								<div className="space-y-1.5">
 									<div className="flex flex-wrap items-center justify-between gap-2">
 										<p className="font-medium text-muted-foreground">Allowed tools &amp; aids</p>
-										<label className="inline-flex min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-lg px-2 text-xs text-foreground cursor-pointer hover:bg-accent/50">
+										<label className="inline-flex min-h-8 items-center gap-2 rounded-lg px-1.5 text-xs text-foreground cursor-pointer hover:bg-accent/50">
 											<input
 												type="checkbox"
 												checked={closedBookDraft}
 												onChange={(e) => toggleClosedBook(e.target.checked)}
-												className="size-4 accent-foreground"
+												className="size-3.5 accent-foreground"
 											/>
 											<span>Closed book</span>
 										</label>
 									</div>
-									{closedBookDraft && (
-										<p className="rounded-lg border border-border/60 bg-background/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-											Closed book (no textbook or notes). Add any specifically allowed tools below (e.g., scientific calculator).
-										</p>
-									)}
-									<div className="flex flex-wrap gap-1.5">
-										{displayPermittedAids.map((aid) => (
-											<span
-												key={aid}
-												className="inline-flex min-h-11 lg:min-h-8 items-center gap-1 rounded-full border border-border/70 bg-background pl-3 pr-1 text-foreground"
-											>
-												<span>{aid}</span>
-												<button
-													type="button"
-													aria-label={`Remove aid ${aid}`}
-													onClick={() =>
-														updateDraft({
-															...draft,
-															scopeContract: {
-																...draft.scopeContract,
-																permittedAids: draft.scopeContract.permittedAids.filter((a) => a !== aid),
-															},
-														})
-													}
-													className="flex size-9 lg:size-6 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+									{displayPermittedAids.length > 0 && (
+										<div className="flex flex-wrap gap-1.5">
+											{displayPermittedAids.map((aid) => (
+												<span
+													key={aid}
+													className="inline-flex min-h-8 items-center gap-1 rounded-full border border-border/70 bg-background pl-3 pr-1 text-foreground"
 												>
-													<XIcon className="size-3.5" />
-												</button>
-											</span>
-										))}
-									</div>
+													<span>{aid}</span>
+													<button
+														type="button"
+														aria-label={`Remove aid ${aid}`}
+														onClick={() =>
+															updateDraft({
+																...draft,
+																scopeContract: {
+																	...draft.scopeContract,
+																	permittedAids: draft.scopeContract.permittedAids.filter((a) => a !== aid),
+																},
+															})
+														}
+														className="flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+													>
+														<XIcon className="size-3" />
+													</button>
+												</span>
+											))}
+										</div>
+									)}
 									<div className="flex gap-1.5">
 										<input
 											type="text"
@@ -1555,13 +1592,13 @@ export function ScopeArchitectPanel({
 												}
 											}}
 											placeholder="e.g. Scientific calculator"
-											className="min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+											className="min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
 										/>
 										<button
 											type="button"
 											onClick={addDraftAid}
 											aria-label="Add allowed aid"
-											className="flex size-11 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+											className="flex size-9 lg:size-8 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
 										>
 											<PlusIcon className="size-3.5" />
 										</button>
@@ -1570,14 +1607,14 @@ export function ScopeArchitectPanel({
 							</div>
 						</div>
 
-						{/* ONE unmistakable sticky primary CTA — always reachable without clipping the draft above */}
-						<div className="sticky bottom-0 z-10 shrink-0 border-t border-border/75 bg-card/95 shadow-[0_-8px_18px_-12px_rgba(0,0,0,0.45)] backdrop-blur px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+						{/* Clean, Non-Overlapping Footer CTA */}
+						<div className="shrink-0 border-t border-border/60 bg-card px-4 py-3 flex items-center gap-2">
 							<Button
 								type="button"
 								size="sm"
 								disabled={busy !== null || draft.nodes.length === 0}
 								onClick={() => void saveDraftPlan()}
-								className="min-h-11 flex-1 gap-1.5"
+								className="min-h-10 flex-1 gap-1.5"
 							>
 								<CheckCircle2Icon className="size-4" />
 								<span>{busy === "apply_draft" ? "Saving…" : "Save Study Plan"}</span>
@@ -1586,153 +1623,6 @@ export function ScopeArchitectPanel({
 					</section>
 				)}
 			</div>
-
-			{/* Manual Topic-List Editor — only shown when no live Draft card is active (avoids two competing topic/rules editors!) */}
-			{!draft && (
-			<section className="rounded-2xl border border-border/60 bg-card/70 overflow-hidden">
-				<button
-					type="button"
-					onClick={() => setManualOpen((v) => !v)}
-					aria-expanded={manualOpen}
-					className="flex min-h-12 w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-accent/40"
-				>
-					<div>
-						<p className="text-sm font-medium text-foreground">
-							Edit topics &amp; exam rules directly
-						</p>
-						<p className="text-xs text-muted-foreground">
-							Paste your own topic list, update excluded topics, allowed aids, or the exam date anytime without AI.
-						</p>
-					</div>
-					<ChevronDownIcon className={cn("size-4 shrink-0 text-muted-foreground transition-transform", manualOpen && "rotate-180")} />
-				</button>
-
-				{manualOpen && (
-					<div className="border-t border-border/50 p-5 space-y-4">
-						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-							<label className="space-y-1.5 text-xs">
-								<span className="font-medium text-muted-foreground">Topics to study (one per line)</span>
-								<textarea
-									rows={5}
-									value={manualTopics}
-									onChange={(e) => {
-										manualDirtyRef.current = true;
-										setManualTopics(e.target.value);
-									}}
-									placeholder={subjectTopicPlaceholders(goal.subject)}
-									className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-								/>
-							</label>
-							<div className="space-y-3.5">
-								<label className="block space-y-1.5 text-xs">
-									<span className="font-medium text-muted-foreground">Excluded topics (one per line)</span>
-									<textarea
-										rows={2}
-										value={excludedText}
-										onChange={(e) => {
-											manualDirtyRef.current = true;
-											setExcludedText(e.target.value);
-										}}
-										placeholder="Topics NOT covered on the exam…"
-										className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-									/>
-								</label>
-
-								<div className="space-y-1.5 text-xs">
-									<span className="block font-medium text-muted-foreground">Allowed exam aids</span>
-									{aidsChips.length > 0 && (
-										<div className="flex flex-wrap gap-1.5">
-											{aidsChips.map((aid) => (
-												<span
-													key={aid}
-													className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-foreground"
-												>
-													<span>{aid}</span>
-													<button
-														type="button"
-														aria-label={`Remove ${aid}`}
-														onClick={() => {
-															manualDirtyRef.current = true;
-															setAidsChips((prev) => prev.filter((a) => a !== aid));
-														}}
-														className="text-muted-foreground hover:text-foreground"
-													>
-														<XIcon className="size-3" />
-													</button>
-												</span>
-											))}
-										</div>
-									)}
-									<div className="flex gap-1.5">
-										<input
-											type="text"
-											value={manualAidInput}
-											onChange={(e) => setManualAidInput(e.target.value)}
-											onKeyDown={(e) => {
-												if (e.key === "Enter") {
-													e.preventDefault();
-													const v = manualAidInput.trim();
-													if (v && !aidsChips.includes(v)) {
-														manualDirtyRef.current = true;
-														setAidsChips((p) => [...p, v]);
-													}
-													setManualAidInput("");
-												}
-											}}
-											placeholder="e.g. Scientific calculator, formula sheet"
-											className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground"
-										/>
-										<Button
-											type="button"
-											size="sm"
-											variant="outline"
-											onClick={() => {
-												const v = manualAidInput.trim();
-												if (v && !aidsChips.includes(v)) {
-													manualDirtyRef.current = true;
-													setAidsChips((p) => [...p, v]);
-												}
-												setManualAidInput("");
-											}}
-										>
-											Add
-										</Button>
-									</div>
-								</div>
-
-								{goal.kind === "exam" && (
-									<label className="block space-y-1.5 text-xs">
-										<span className="font-medium text-muted-foreground">Exam Date</span>
-										<input
-											type="date"
-											value={examDateDraft}
-											onChange={(e) => {
-												manualDirtyRef.current = true;
-												setExamDateDraft(e.target.value);
-											}}
-											className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
-										/>
-									</label>
-								)}
-							</div>
-						</div>
-
-						<div className="flex flex-wrap items-center gap-2">
-							<Button
-								type="button"
-								size="sm"
-								variant="outline"
-								disabled={busy !== null}
-								onClick={() => void saveManualPlan()}
-								className="min-h-11 lg:min-h-9"
-							>
-								{busy === "generate_manual" ? "Saving…" : "Save Topics & Rules"}
-							</Button>
-						</div>
-					</div>
-				)}
-			</section>
-			)}
 		</div>
 	);
 }

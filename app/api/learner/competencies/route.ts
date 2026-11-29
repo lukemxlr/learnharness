@@ -1,4 +1,4 @@
-import { ensureCompetency, getLearnerMemorySnapshot, stores } from "@/src/server";
+import { archiveCompetency, ensureCompetency, getLearnerMemorySnapshot, stores } from "@/src/server";
 import { emit } from "@/src/core";
 
 export const dynamic = "force-dynamic";
@@ -38,4 +38,21 @@ export async function POST(req: Request) {
 	});
 	emit("learner-memory-changed", { competencyId: created.id });
 	return Response.json({ competency: created }, { status: 201 });
+}
+
+export async function DELETE(req: Request) {
+	const url = new URL(req.url);
+	let id = url.searchParams.get("id")?.trim() ?? "";
+	if (!id) {
+		const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+		if (body && typeof body.id === "string") id = body.id.trim();
+	}
+	if (!id) {
+		return Response.json({ error: "id is required" }, { status: 400 });
+	}
+	const archived = await archiveCompetency(id);
+	if (!archived) {
+		return Response.json({ error: "Topic not found" }, { status: 404 });
+	}
+	return Response.json({ ok: true, competency: archived });
 }

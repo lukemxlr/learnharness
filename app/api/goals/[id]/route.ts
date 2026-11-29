@@ -105,21 +105,25 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 		nodes = validated;
 	}
 
-	const updated = updateGoal(id, {
-		...(typeof body.title === "string" ? { title: body.title } : {}),
-		...(typeof body.subject === "string" ? { subject: body.subject } : {}),
-		...(typeof body.description === "string" ? { description: body.description } : {}),
-		...(body.examDate === null || typeof body.examDate === "string" ? { examDate: body.examDate as string | null } : {}),
-		...(body.status === "active" || body.status === "completed" || body.status === "archived"
-			? { status: body.status as GoalStatus }
-			: {}),
-		...(scopeContract !== undefined ? { scopeContract } : {}),
-		...(modules !== undefined ? { modules } : {}),
-		...(nodes !== undefined ? { nodes } : {}),
-		...(Array.isArray(body.libraryRefs) ? { libraryRefs: parseLibraryRefArray(body.libraryRefs) } : {}),
-	});
-	if (!updated) return Response.json({ error: "Goal not found" }, { status: 404 });
-	return Response.json(getGoalWithReadiness(id));
+	try {
+		const updated = updateGoal(id, {
+			...(typeof body.title === "string" ? { title: body.title } : {}),
+			...(typeof body.subject === "string" ? { subject: body.subject } : {}),
+			...(typeof body.description === "string" ? { description: body.description } : {}),
+			...(body.examDate === null || typeof body.examDate === "string" ? { examDate: body.examDate as string | null } : {}),
+			...(body.status === "active" || body.status === "completed" || body.status === "archived"
+				? { status: body.status as GoalStatus }
+				: {}),
+			...(scopeContract !== undefined ? { scopeContract } : {}),
+			...(modules !== undefined ? { modules } : {}),
+			...(nodes !== undefined ? { nodes } : {}),
+			...(Array.isArray(body.libraryRefs) ? { libraryRefs: parseLibraryRefArray(body.libraryRefs) } : {}),
+		});
+		if (!updated) return Response.json({ error: "Goal not found" }, { status: 404 });
+		return Response.json(getGoalWithReadiness(id));
+	} catch (err) {
+		return Response.json({ error: err instanceof Error ? err.message : "Could not update goal" }, { status: 400 });
+	}
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {

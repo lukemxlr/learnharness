@@ -70,6 +70,7 @@ function ActionButton({ item, context, captureContext, className, iconOnly = fal
 const SIDEBAR_CONTEXT = { placement: "sidebar", surface: "sidebar" } as const;
 const GRAPH_CONTEXT = { placement: "graph", surface: "graph" } as const;
 const SIDEBAR_BUTTON = "flex min-h-10 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-sans text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
+const SIDEBAR_NAV_ITEM = "flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground";
 const TOP_BUTTON = "flex min-h-11 min-w-11 max-w-48 shrink-0 items-center gap-1.5 rounded-md px-2.5 font-sans text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-[420px]:justify-center max-[420px]:px-0";
 
 /** Core teaching/practice children lead the same row-major grid as placed actions. */
@@ -81,6 +82,20 @@ export function PluginSidebarActions({ children }: { children: ReactNode }) {
 		{children}
 		{actions.map(item => <ActionButton key={item.key} item={item} context={SIDEBAR_CONTEXT} className={SIDEBAR_BUTTON} />)}
 	</div>;
+}
+
+/** Placed sidebar plugin entries rendered inside the primary top navigation list. */
+export function PluginSidebarNavItems({ onRun }: { onRun?: () => void }) {
+	const { snapshot } = usePlugins();
+	const actions = placedPluginActions(snapshot.plugins, SIDEBAR_CONTEXT);
+	if (!actions.length) return null;
+	return (
+		<div data-testid="sidebar-plugin-nav" className="mt-1 flex flex-col gap-0.5 border-t border-border/40 pt-1.5">
+			{actions.map(item => (
+				<ActionButton key={item.key} item={item} context={SIDEBAR_CONTEXT} className={SIDEBAR_NAV_ITEM} onRun={onRun} />
+			))}
+		</div>
+	);
 }
 
 export function PluginGraphActions() {

@@ -102,6 +102,18 @@ export function getGoalWithReadiness(id: string, now = new Date()): GoalWithRead
 	};
 }
 
+function localTodayKey(now: Date = new Date()): string {
+	const y = now.getFullYear();
+	const m = String(now.getMonth() + 1).padStart(2, "0");
+	const d = String(now.getDate()).padStart(2, "0");
+	return `${y}-${m}-${d}`;
+}
+
+export function isPastExamDate(dateKey: string | undefined | null, now: Date = new Date()): boolean {
+	if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return false;
+	return dateKey < localTodayKey(now);
+}
+
 export function createGoal(input: {
 	kind: GoalKind;
 	title: string;
@@ -112,6 +124,9 @@ export function createGoal(input: {
 	excludedTopics?: string[];
 	permittedAids?: string[];
 }): LearningGoal {
+	if (input.kind === "exam" && input.examDate && isPastExamDate(input.examDate)) {
+		throw new Error("Exam date cannot be in the past.");
+	}
 	const nowIso = new Date().toISOString();
 	const id = `goal_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
 	const title = input.title.trim() || (input.kind === "exam" ? "Upcoming Exam" : "Learning Goal");
@@ -162,6 +177,68 @@ export function createGoal(input: {
 	return goal;
 }
 
+function normalizeTopicKey(title: string): string {
+	return title.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * Reconcile incoming study-plan nodes against existing saved nodes so revising a
+ * plan with the Coach preserves existing node IDs, linked competencies, and
+ * session progress instead of orphaning them.
+ */
+export function reconcileNodesPreservingProgress(
+	existingNodes: readonly RoadmapNode[],
+	incomingNodes: readonly RoadmapNode[],
+): RoadmapNode[] {
+	if (existingNodes.length === 0) return [...incomingNodes];
+	const byId = new Map(existingNodes.map((n) => [n.id, n]));
+	const byTitle = new Map<string, RoadmapNode>();
+	for (const node of existingNodes) {
+		const key = normalizeTopicKey(node.title);
+		if (key && !byTitle.has(key)) byTitle.set(key, node);
+	}
+	const claimedExistingIds = new Set<string>();
+	const idRemap = new Map<string, string>();
+
+	const merged = incomingNodes.map((incoming) => {
+		let match: RoadmapNode | undefined;
+		const idMatch = byId.get(incoming.id);
+		if (idMatch && !claimedExistingIds.has(idMatch.id)) {
+			match = idMatch;
+		} else {
+			const titleMatch = byTitle.get(normalizeTopicKey(incoming.title));
+			if (titleMatch && !claimedExistingIds.has(titleMatch.id)) {
+				match = titleMatch;
+			}
+		}
+		if (!match) return incoming;
+		claimedExistingIds.add(match.id);
+		if (incoming.id !== match.id) {
+			idRemap.set(incoming.id, match.id);
+		}
+		const mergedCompetencyIds = Array.from(
+			new Set([...match.competencyIds, ...incoming.competencyIds]),
+		);
+		return {
+			...incoming,
+			id: match.id,
+			competencyIds: mergedCompetencyIds,
+		};
+	});
+
+	if (idRemap.size === 0) return merged;
+	return merged.map((node) => ({
+		...node,
+		prerequisites: Array.from(
+			new Set(
+				node.prerequisites
+					.map((prereq) => idRemap.get(prereq) ?? prereq)
+					.filter((prereq) => prereq !== node.id),
+			),
+		),
+	}));
+}
+
 function linkCompetenciesForNodes(goal: LearningGoal, nodes: RoadmapNode[]): RoadmapNode[] {
 	return nodes.map((node) => {
 		if (node.competencyIds.length > 0) return node;
@@ -208,6 +285,9 @@ export function updateGoal(
 	if (patch.examDate === null) {
 		delete next.examDate;
 	} else if (typeof patch.examDate === "string" && next.kind === "exam") {
+		if (patch.examDate !== existing.examDate && isPastExamDate(patch.examDate)) {
+			throw new Error("Exam date cannot be in the past.");
+		}
 		next.examDate = patch.examDate;
 	}
 
@@ -405,7 +485,8 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				throw new Error("No study plan draft to save yet.");
 			}
 			const sanitizedNodes = sanitizeRoadmapNodes(draft.nodes);
-			const linkedNodes = linkCompetenciesForNodes(fresh, sanitizedNodes);
+			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, sanitizedNodes);
+			const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 			const updated: LearningGoal = {
 				...fresh,
 				scopeContract: { ...draft.scopeContract, confirmedAt: nowIso },
@@ -459,7 +540,8 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				excludedTopics: action.excludedTopics,
 				permittedAids: action.permittedAids,
 			});
-			const linkedNodes = linkCompetenciesForNodes(fresh, plan.nodes);
+			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
+			const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 			const updated: LearningGoal = {
 				...fresh,
 				scopeContract: { ...plan.scopeContract, confirmedAt: nowIso },
@@ -488,19 +570,24 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 
 	if (action.type === "coach_chat") {
 		const existingCompetencies = stores.learnerStore.listCompetencies();
-		const userMsg: ScopeCoachMessage = {
-			id: action.sendId ? `user_${action.sendId}` : `cm_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`,
-			role: "user",
-			content: action.message.trim(),
-			at: nowIso,
-			...(action.attachments?.length ? { attachments: action.attachments } : {}),
-		};
+		const trimmedUserText = action.message.trim();
+		const userMsg: ScopeCoachMessage | null = trimmedUserText
+			? {
+					id: action.sendId ? `user_${action.sendId}` : `cm_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`,
+					role: "user",
+					content: trimmedUserText,
+					at: nowIso,
+					...(action.attachments?.length ? { attachments: action.attachments } : {}),
+				}
+			: null;
 		const priorHistory = goal.coachMessages ?? [];
 		const turn = await coachStudyPlanTurn({
 			engine,
 			goal,
 			history: priorHistory,
-			userMessage: userMsg.content,
+			userMessage:
+				trimmedUserText ||
+				`Draft a complete study plan for ${goal.title} based on our conversation and attached materials, matching the student's language.`,
 			materialsText: gathered.text,
 			materialImages: gathered.images,
 			existingCompetencies,
@@ -524,7 +611,11 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		return enqueueGoalWork(() => {
 			const fresh = stores.goalsStore.getGoal(goalId);
 			if (!fresh) throw new Error("Goal not found.");
-			const nextMessages = [...(fresh.coachMessages ?? []), userMsg, assistantMsg];
+			const nextMessages = [
+				...(fresh.coachMessages ?? []),
+				...(userMsg ? [userMsg] : []),
+				assistantMsg,
+			];
 			const updated: LearningGoal = {
 				...fresh,
 				coachMessages: nextMessages,
@@ -596,7 +687,8 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 	return enqueueGoalWork(() => {
 		const fresh = stores.goalsStore.getGoal(goalId);
 		if (!fresh) throw new Error("Goal not found.");
-		const linkedNodes = linkCompetenciesForNodes(fresh, plan.nodes);
+		const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
+		const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 		const updated: LearningGoal = {
 			...fresh,
 			scopeContract: plan.scopeContract,

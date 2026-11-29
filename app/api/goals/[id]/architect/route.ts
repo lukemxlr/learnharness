@@ -56,7 +56,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
 		if (body.action === "coach_chat") {
 			const message = typeof body.message === "string" ? body.message.trim() : "";
-			if (!message) {
+			const forceDraft = body.forceDraft === true;
+			if (!message && !forceDraft) {
 				return Response.json({ error: "message is required" }, { status: 400 });
 			}
 			const attachments = Array.isArray(body.attachments) ? body.attachments.map(String) : undefined;

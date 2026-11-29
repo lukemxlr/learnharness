@@ -148,24 +148,31 @@ export function ActivityHeatmapGrid({
 			? `${summaryStats.activeDays} active ${summaryStats.activeDays === 1 ? "day" : "days"} · ${formatCompactMinutes(summaryStats.totalMinutes)}`
 			: "No study logged yet";
 
+	const isYearRange = columns.length > 32;
 	const isLongRange = columns.length > 20;
 	const dailyScrollRef = useRef<HTMLDivElement>(null);
 	const cellSize = compact
 		? "size-3.5 sm:size-4"
-		: isLongRange
-			? "size-5 [@media(pointer:coarse)]:size-11"
-			: "size-5 sm:size-6 [@media(pointer:coarse)]:size-11";
+		: isYearRange
+			? "size-3.5 sm:size-[15px] [@media(pointer:coarse)]:size-7"
+			: isLongRange
+				? "size-5 [@media(pointer:coarse)]:size-9"
+				: "size-5 sm:size-6 [@media(pointer:coarse)]:size-10";
 	const cellWidthClass = compact
 		? "w-3.5 sm:w-4"
-		: isLongRange
-			? "w-5 [@media(pointer:coarse)]:w-11"
-			: "w-5 sm:w-6 [@media(pointer:coarse)]:w-11";
+		: isYearRange
+			? "w-3.5 sm:w-[15px] [@media(pointer:coarse)]:w-7"
+			: isLongRange
+				? "w-5 [@media(pointer:coarse)]:w-9"
+				: "w-5 sm:w-6 [@media(pointer:coarse)]:w-10";
 	const rowHeightClass = compact
 		? "h-3.5 sm:h-4"
-		: isLongRange
-			? "h-5 [@media(pointer:coarse)]:h-11"
-			: "h-5 sm:h-6 [@media(pointer:coarse)]:h-11";
-	const gapClass = compact ? "gap-1" : "gap-1.5";
+		: isYearRange
+			? "h-3.5 sm:h-[15px] [@media(pointer:coarse)]:h-7"
+			: isLongRange
+				? "h-5 [@media(pointer:coarse)]:h-9"
+				: "h-5 sm:h-6 [@media(pointer:coarse)]:h-10";
+	const gapClass = compact || isYearRange ? "gap-1" : "gap-1.5";
 
 	// Reveal the selected date without scrolling the surrounding Activity page.
 	useEffect(() => {

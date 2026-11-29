@@ -1,4 +1,4 @@
-import { createGoal, listGoalsWithReadiness } from "@/src/server";
+import { createGoal, isPastExamDate, listGoalsWithReadiness } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +17,9 @@ export async function POST(req: Request) {
 		kind === "exam" && typeof body.examDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.examDate)
 			? body.examDate
 			: undefined;
+	if (examDate && isPastExamDate(examDate)) {
+		return Response.json({ error: "Exam date cannot be in the past." }, { status: 400 });
+	}
 
 	const goal = createGoal({
 		kind,

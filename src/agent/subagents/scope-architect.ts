@@ -378,10 +378,23 @@ export async function coachStudyPlanTurn(params: {
 				examDate: params.goal.examDate,
 			},
 			currentScope: params.goal.scopeContract,
+			existingSavedPlan:
+				params.goal.nodes.length > 0
+					? {
+							modules: params.goal.modules.map((m) => ({ id: m.id, title: m.title })),
+							topics: params.goal.nodes.map((n) => ({
+								id: n.id,
+								moduleId: n.moduleId,
+								title: n.title,
+								optional: Boolean(n.optional),
+								estimatedMinutes: n.estimatedMinutes,
+							})),
+						}
+					: undefined,
 			existingDraft: params.goal.draftPlan
 				? {
 						modules: params.goal.draftPlan.modules.map((m) => m.title),
-						topics: params.goal.draftPlan.nodes.map((n) => ({ title: n.title, optional: n.optional })),
+						topics: params.goal.draftPlan.nodes.map((n) => ({ id: n.id, title: n.title, optional: n.optional })),
 						excludedTopics: params.goal.draftPlan.scopeContract.excludedTopics,
 						permittedAids: params.goal.draftPlan.scopeContract.permittedAids,
 					}
@@ -440,7 +453,7 @@ export async function coachStudyPlanTurn(params: {
 			"- Offer 2–3 short suggestedReplies the student can tap quickly (especially helpful on iPad).",
 			"- As soon as the student shares enough topics/materials (or asks to build/update the plan, or forceDraft is true), include `proposedPlan` with 2–5 logical modules, 4–14 clear full-title topics, realistic estimatedMinutes (15–45), acyclic prerequisites, optional bonus topics marked optional=true, and explicit excludedTopics/permittedAids.",
 			"- Refer to the generated plan as the student's draft study plan in their language. Avoid referring to its position on screen since the layout adapts.",
-			"- If the student asks to tweak an existing draft (add/remove/reorder topics, change exclusions or allowed aids), update `proposedPlan` directly and confirm the change briefly.",
+			"- If the student asks to tweak an existing draft or an already saved plan (`existingSavedPlan`), keep all existing topics (preserving their exact `id` values so study progress is never lost!) and only add, reorder, or modify what the student asked for. Never drop existing topics unless the student explicitly asks to remove them.",
 		].join("\n"),
 		prompt: `Respond to the student's latest message as their Study Plan Coach and call submit_coach_reply:\n\n${prompt}`,
 		images: usableImages,

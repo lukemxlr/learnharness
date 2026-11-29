@@ -392,17 +392,22 @@ describe("Wave 12 UI & workflow regressions", () => {
 
 			const composer = env.document.querySelector('[data-testid="composer"]');
 			assert.ok(composer);
-			assert.ok(composer.querySelector('[data-testid="model-control"]'), "Model control belongs in the shared composer");
-			assert.ok(Array.from(composer.querySelectorAll("button")).some((button) => button.textContent?.includes("From Library")));
-			const quickReply = Array.from(env.document.querySelectorAll("button")).find((button) =>
-				button.textContent?.includes("Focus on problem-solving and exam-style questions"),
-			);
-			assert.ok(quickReply);
+			const statsBar = env.document.querySelector('[data-testid="stats-bar"]');
+			assert.ok(statsBar, "Below-composer stats bar should match normal sessions");
+			assert.ok(statsBar.querySelector('[data-testid="model-control"]'), "Model control belongs in the below-composer stats bar");
+			assert.ok(Array.from(statsBar.querySelectorAll("button")).some((button) => button.textContent?.includes("From Library")));
+			const input = composer.querySelector<HTMLElement>('[contenteditable="true"]');
+			assert.ok(input, "Composer input should exist");
 			await act(async () => {
-				quickReply.dispatchEvent(new env.domWindow.Event("click", { bubbles: true }));
+				input.textContent = "Focus on problem-solving and exam-style questions";
+				input.dispatchEvent(new env.domWindow.Event("input", { bubbles: true }));
 			});
-			assert.equal(env.document.querySelector('[data-testid="pending-coach-message"]')?.textContent,
-				"Focus on problem-solving and exam-style questions");
+			await act(async () => {
+				composer.dispatchEvent(new env.domWindow.Event("submit", { bubbles: true, cancelable: true }));
+			});
+			assert.ok(
+				env.document.querySelector('[data-testid="pending-coach-message"]')?.textContent?.includes("Focus on problem-solving and exam-style questions"),
+			);
 
 			// Simulate switching to another Exam tab (unmounting ScopeArchitectPanel) BEFORE the request fails
 			await env.render(<div>Other tab</div>);

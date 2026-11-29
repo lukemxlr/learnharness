@@ -6,6 +6,6 @@ export const dynamic = "force-dynamic";
 
 export default async function ActivityPage() {
 	await requirePageAuth("/activity");
-	const initialInsights = getActivityInsights({ rangeDays: 84 });
+	const initialInsights = getActivityInsights({ rangeDays: 365 });
 	return <ActivityInsightsPage initialInsights={initialInsights} />;
 }

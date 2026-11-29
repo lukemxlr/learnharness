@@ -636,14 +636,24 @@ export function ExamWorkspace({
 					id="workspace-tabpanel"
 					role="tabpanel"
 					aria-labelledby={`workspace-tab-${tab}`}
-					className="flex-1 overflow-y-auto px-5 py-5 sm:px-6"
+					className={cn(
+						"flex-1 min-h-0",
+						tab === "setup" ? "flex flex-col overflow-hidden" : "overflow-y-auto px-5 py-5 sm:px-6",
+					)}
 				>
-					<div className={cn("mx-auto space-y-5", mapExpanded && roadmapMode === "graph" && tab === "plan" ? "max-w-none" : "max-w-5xl")}>
+					<div
+						className={cn(
+							tab === "setup"
+								? "flex flex-1 min-h-0 flex-col"
+								: cn("mx-auto space-y-5", mapExpanded && roadmapMode === "graph" && tab === "plan" ? "max-w-none" : "max-w-5xl"),
+						)}
+					>
 						{banner && (
 							<div
 								role={bannerRetry ? "alert" : "status"}
 								className={cn(
 									"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5 text-sm",
+									tab === "setup" && "mx-5 mt-3 shrink-0",
 									bannerRetry ? "border-destructive/40 text-destructive" : "border-border text-foreground",
 								)}
 							>
@@ -858,9 +868,14 @@ export function ExamWorkspace({
 
 						{/* TAB 3: INTERACTIVE AI STUDY PLAN COACH */}
 						{coachOpened && (
-							<div hidden={tab !== "setup"}>
+							<div
+								hidden={tab !== "setup"}
+								className={cn(tab === "setup" && "flex flex-1 min-h-0 flex-col")}
+							>
 								<ScopeArchitectPanel
 									goal={data.goal}
+									readiness={data.readiness}
+									resumableTopicIds={data.resumableTopicIds}
 									onUpdated={(next) => setData(next)}
 									onPlanSaved={() => selectTab("plan")}
 								/>
