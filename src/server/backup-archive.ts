@@ -324,8 +324,9 @@ export async function extractTarGzToDir(
 	const rootDir = path.resolve(/* turbopackIgnore: true */ destDir);
 	fs.mkdirSync(/* turbopackIgnore: true */ rootDir, { recursive: true });
 
+	// Bound the amount gunzip can expand before the extractor consumes its output.
 	const rawStream = typeof source === "string"
-		? fs.createReadStream(/* turbopackIgnore: true */ source, { highWaterMark: 256 * 1024 })
+		? fs.createReadStream(/* turbopackIgnore: true */ source, { highWaterMark: 64 * 1024 })
 		: Readable.from([source]);
 	const gunzip = zlib.createGunzip({ chunkSize: 256 * 1024 });
 	rawStream.pipe(gunzip);
