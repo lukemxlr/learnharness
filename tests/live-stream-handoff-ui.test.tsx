@@ -77,6 +77,7 @@ test("Chat resyncs on EventSource reconnect, visibilitychange, focus, and online
 					const saved = [
 						[dom.window, "location"],
 						[dom.window, "localStorage"],
+						[dom.window, "matchMedia"],
 						[prototype, "getAnimations"],
 						[prototype, "offsetWidth"],
 					].map(([object, key]) => ({
@@ -93,6 +94,10 @@ test("Chat resyncs on EventSource reconnect, visibilitychange, focus, and online
 							setItem: (k: string, v: string) => values.set(k, v),
 							removeItem: (k: string) => values.delete(k),
 						},
+					});
+					Object.defineProperty(dom.window, "matchMedia", {
+						configurable: true,
+						value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 					});
 					Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
 					Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });
@@ -304,6 +309,7 @@ test("Chat recovers stale hung streaming/submitted sockets, preserves pre-turn c
 					const saved = [
 						[dom.window, "location"],
 						[dom.window, "localStorage"],
+						[dom.window, "matchMedia"],
 						[prototype, "getAnimations"],
 						[prototype, "offsetWidth"],
 					].map(([object, key]) => ({
@@ -320,6 +326,10 @@ test("Chat recovers stale hung streaming/submitted sockets, preserves pre-turn c
 							setItem: (k: string, v: string) => values.set(k, v),
 							removeItem: (k: string) => values.delete(k),
 						},
+					});
+					Object.defineProperty(dom.window, "matchMedia", {
+						configurable: true,
+						value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 					});
 					Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
 					Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });
@@ -612,6 +622,7 @@ test("Probe 1C: submitted stream delivering message_start while readRecord(adopt
 					const saved = [
 						[dom.window, "location"],
 						[dom.window, "localStorage"],
+						[dom.window, "matchMedia"],
 						[prototype, "getAnimations"],
 						[prototype, "offsetWidth"],
 					].map(([object, key]) => ({
@@ -628,6 +639,10 @@ test("Probe 1C: submitted stream delivering message_start while readRecord(adopt
 							setItem: (k: string, v: string) => values.set(k, v),
 							removeItem: (k: string) => values.delete(k),
 						},
+					});
+					Object.defineProperty(dom.window, "matchMedia", {
+						configurable: true,
+						value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 					});
 					Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
 					Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });

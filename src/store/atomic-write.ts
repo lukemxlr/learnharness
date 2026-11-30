@@ -84,7 +84,7 @@ export function removeLeftoverTemps(file: string): void {
 
 /** True when the rename landed. False only when the caller allows the
  *  Windows compatibility fallback and sharing violations outlast the retry. */
-function renameRetryingSync(tmp: string, file: string, allowInPlaceFallback: boolean): boolean {
+export function renameRetryingSync(tmp: string, file: string, allowInPlaceFallback = false): boolean {
 	const deadline = Date.now() + RENAME_RETRY_MS;
 	for (let delay = 5; ; delay = Math.min(delay * 2, 40)) {
 		try {
@@ -124,5 +124,26 @@ function removeTemp(tmp: string): void {
 		fs.unlinkSync(tmp); // not rmSync: on Node 25 for Windows it silently skips paths with non-ASCII characters
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn(`[store] could not remove temp file ${tmp}:`, error); // harmless: listings skip it
+	}
+}
+
+/** Atomic binary file write with fsync and Windows sharing-violation rename retries. */
+export function writeBytesAtomicSync(file: string, bytes: Buffer, options: { mode?: number } = {}): void {
+	const tmp = `${file}.tmp-${randomUUID()}`;
+	let fd: number | undefined;
+	try {
+		fd = fs.openSync(tmp, "wx", options.mode ?? 0o666);
+		if (options.mode !== undefined && process.platform !== "win32") fs.fchmodSync(fd, options.mode);
+		fs.writeFileSync(fd, bytes);
+		fs.fsyncSync(fd);
+		fs.closeSync(fd);
+		fd = undefined;
+		renameRetryingSync(tmp, file, false);
+	} catch (err) {
+		if (fd !== undefined) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		removeTemp(tmp);
+		throw err;
 	}
 }

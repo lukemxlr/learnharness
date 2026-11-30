@@ -1,15 +1,11 @@
 "use client";
 
-import { FileTextIcon, Loader2Icon, XIcon } from "lucide-react";
-import { parseAttachmentRef, type AttachmentRef } from "@/src/core";
+import { FileCode2Icon, FileSpreadsheetIcon, FileTextIcon, Loader2Icon, XIcon } from "lucide-react";
+import { attachmentKindForFile, parseAttachmentRef, type AttachmentRef } from "@/src/core";
 import { cn } from "@/lib/utils";
 
-const ATTACHMENT_EXT_RE = /\.(png|jpe?g|webp|gif|pdf)$/i;
-
 export function isSupportedAttachmentFile(file: File): boolean {
-	if (file.type.startsWith("image/") || file.type === "application/pdf") return true;
-	if (!file.type && ATTACHMENT_EXT_RE.test(file.name)) return true;
-	return false;
+	return attachmentKindForFile(file) !== null;
 }
 
 export function extractPastedAttachmentFiles(clipboardData: DataTransfer | null | undefined): File[] {
@@ -24,7 +20,7 @@ export function extractPastedAttachmentFiles(clipboardData: DataTransfer | null 
 		for (const item of Array.from(clipboardData.items)) {
 			if (item.kind !== "file") continue;
 			const file = item.getAsFile?.();
-			if (file && (isSupportedAttachmentFile(file) || item.type.startsWith("image/") || item.type === "application/pdf")) {
+			if (file && (isSupportedAttachmentFile(file) || attachmentKindForFile({ name: file.name, type: item.type }) !== null)) {
 				files.push(file);
 			}
 		}
@@ -116,6 +112,10 @@ export function StagedAttachments({
 									alt={att.filename}
 									className="size-10 shrink-0 rounded object-cover"
 								/>
+							) : att.kind === "text" ? (
+								<FileCode2Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+							) : att.kind === "document" ? (
+								<FileSpreadsheetIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
 							) : (
 								<FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
 							)}

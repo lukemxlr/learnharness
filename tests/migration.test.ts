@@ -241,7 +241,9 @@ describe("M2 Store Hardening (chats modifiedAt & settings Linux fileAccess)", ()
 		assert.ok(getMod() > prevMod, "saveMessages bumps modifiedAt");
 	});
 
-	it("settingsStore strips Windows drive/UNC fileAccess.folders on Linux while failing closed on relative paths", () => {
+	it("settingsStore applies platform path rules while failing closed on relative folders", () => {
+		const folders = ["C:\\Users\\Synth\\Notes", "\\\\nas\\study", "/srv/synth/notes"];
+		const expectedFolders = process.platform === "win32" ? folders : ["/srv/synth/notes"];
 		fs.writeFileSync(
 			SETTINGS_FILE,
 			JSON.stringify({
@@ -249,7 +251,7 @@ describe("M2 Store Hardening (chats modifiedAt & settings Linux fileAccess)", ()
 				agent: {
 					fileAccess: {
 						restricted: true,
-						folders: ["C:\\Users\\Synth\\Notes", "\\\\nas\\study", "/srv/synth/notes"],
+						folders,
 					},
 				},
 			}),
@@ -258,10 +260,10 @@ describe("M2 Store Hardening (chats modifiedAt & settings Linux fileAccess)", ()
 		const fa = readFileAccessSettings();
 		assert.equal(fa.ok, true);
 		if (fa.ok) {
-			assert.deepEqual(fa.settings, { restricted: true, folders: ["/srv/synth/notes"] });
+			assert.deepEqual(fa.settings, { restricted: true, folders: expectedFolders });
 		}
 		const settings = readSettings();
-		assert.deepEqual(settings?.agent?.fileAccess, { restricted: true, folders: ["/srv/synth/notes"] });
+		assert.deepEqual(settings?.agent?.fileAccess, { restricted: true, folders: expectedFolders });
 
 		// Genuinely relative paths must still fail closed!
 		fs.writeFileSync(

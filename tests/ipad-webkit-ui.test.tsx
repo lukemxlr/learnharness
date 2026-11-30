@@ -71,6 +71,10 @@ function setupDom(viewport = { width: 820, height: 1180 }) {
 		MouseEvent: dom.window.MouseEvent,
 		KeyboardEvent: dom.window.KeyboardEvent,
 		CustomEvent: dom.window.CustomEvent,
+		CSS: { escape: (id: string) => {
+			assert.match(id, /^[\w-]+$/);
+			return id;
+		} },
 		ResizeObserver: class ResizeObserver {
 			observe() {}
 			unobserve() {}
@@ -88,10 +92,15 @@ function setupDom(viewport = { width: 820, height: 1180 }) {
 		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: val });
 	}
 	const restoreModal = installModalDom(dom);
+	const elementPrototype = dom.window.HTMLElement.prototype;
+	const scrollDescriptor = Object.getOwnPropertyDescriptor(elementPrototype, "scrollIntoView");
+	Object.defineProperty(elementPrototype, "scrollIntoView", { configurable: true, value() {} });
 	Object.defineProperty(dom.window, "innerWidth", { configurable: true, writable: true, value: viewport.width });
 	Object.defineProperty(dom.window, "innerHeight", { configurable: true, writable: true, value: viewport.height });
 	cleanupDom = () => {
 		restoreModal();
+		if (scrollDescriptor) Object.defineProperty(elementPrototype, "scrollIntoView", scrollDescriptor);
+		else Reflect.deleteProperty(elementPrototype, "scrollIntoView");
 		for (const [key, desc] of saved) {
 			if (desc) Object.defineProperty(globalThis, key, desc);
 			else Reflect.deleteProperty(globalThis, key);
@@ -294,9 +303,9 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 		assert.ok(aside.classList.contains("hidden"), "closed overlay drawer stays display:none instead of an offscreen fixed box");
 		assert.equal(document.querySelector('[data-testid="sidebar-backdrop"]'), null);
 
-		// Open drawer via Open sidebar button -> backdrop + dialog semantics + session-row-more touch button
-		const openBtn = document.querySelector<HTMLButtonElement>('[aria-label="Open sidebar"]')!;
-		assert.ok(openBtn, "Open sidebar toggle button renders");
+		// Open the drawer and check its backdrop, semantics, and touch controls.
+		const openBtn = document.querySelector<HTMLButtonElement>('[aria-label="Open menu"]')!;
+		assert.ok(openBtn, "Open menu toggle button renders");
 		await act(async () => {
 			openBtn.click();
 		});
@@ -419,7 +428,7 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 		assert.ok(composerHtml.includes("size-10") && composerHtml.includes("min-h-11") && composerHtml.includes("rounded-[10px]"));
 	});
 
-	it("renders session-search without native HTML placeholder (WebKit mobile scale guard) and defers sidebar mount transitions", async () => {
+	it("renders session-search without native HTML placeholder and only animates after a sidebar toggle", async () => {
 		setupDom({ width: 1440, height: 900 });
 		globalThis.fetch = (async (input: RequestInfo | URL) => {
 			const url = String(input);
@@ -428,58 +437,46 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 			if (url.startsWith("/api/settings")) return Response.json({ settings: { version: 1 } });
 			return Response.json({});
 		}) as typeof fetch;
-		let rafCb: FrameRequestCallback | null = null;
-		const origRaf = globalThis.requestAnimationFrame;
-		const origCaf = globalThis.cancelAnimationFrame;
-		globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-			rafCb = cb;
-			return 42;
-		}) as typeof requestAnimationFrame;
-		globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
-		try {
-			const router = {
-				bfcacheId: "test",
-				back() {},
-				forward() {},
-				refresh() {},
-				hmrRefresh() {},
-				push() {},
-				replace() {},
-				async prefetch() {},
-			};
-			const connect = (): NotifySource => ({ close() {}, onOpen() {}, onEvent() {} });
-			await act(async () => {
-				root!.render(
-					<AppRouterContext.Provider value={router}>
-						<PathnameContext.Provider value="/">
-							<ServerEventsProvider connect={connect}>
-								<PluginsProvider>
-									<SidebarProvider>
-										<AppShell>
-											<div>content</div>
-										</AppShell>
-									</SidebarProvider>
-								</PluginsProvider>
-							</ServerEventsProvider>
-						</PathnameContext.Provider>
-					</AppRouterContext.Provider>,
-				);
-			});
-			const searchInput = document.querySelector<HTMLInputElement>('[data-testid="session-search"]');
-			assert.ok(searchInput, "session-search input rendered");
-			assert.equal(searchInput.getAttribute("placeholder"), null, "must avoid native HTML placeholder on persistent sidebar search");
-			assert.equal(searchInput.getAttribute("aria-placeholder"), "Search…");
-			const shell = document.querySelector(".overscroll-none");
-			assert.ok(shell && !shell.className.includes("transition-[width"), "no slide-in transition before first paint frame");
-			assert.ok(rafCb, "deferred mount transition scheduled via requestAnimationFrame");
-			await act(async () => {
-				rafCb!(16);
-			});
-			assert.ok(shell.className.includes("transition-[width"), "sidebar motion transition enabled after first paint frame");
-		} finally {
-			globalThis.requestAnimationFrame = origRaf;
-			globalThis.cancelAnimationFrame = origCaf;
-		}
+		const router = {
+			bfcacheId: "test",
+			back() {},
+			forward() {},
+			refresh() {},
+			hmrRefresh() {},
+			push() {},
+			replace() {},
+			async prefetch() {},
+		};
+		const connect = (): NotifySource => ({ close() {}, onOpen() {}, onEvent() {} });
+		await act(async () => {
+			root!.render(
+				<AppRouterContext.Provider value={router}>
+					<PathnameContext.Provider value="/">
+						<ServerEventsProvider connect={connect}>
+							<PluginsProvider>
+								<SidebarProvider>
+									<AppShell>
+										<div>content</div>
+									</AppShell>
+								</SidebarProvider>
+							</PluginsProvider>
+						</ServerEventsProvider>
+					</PathnameContext.Provider>
+				</AppRouterContext.Provider>,
+			);
+		});
+		const searchInput = document.querySelector<HTMLInputElement>('[data-testid="session-search"]');
+		assert.ok(searchInput, "session-search input rendered");
+		assert.equal(searchInput.getAttribute("placeholder"), null, "must avoid native HTML placeholder on persistent sidebar search");
+		assert.equal(searchInput.getAttribute("aria-placeholder"), "Search…");
+		const shell = document.querySelector(".overscroll-none");
+		assert.ok(shell && !shell.className.includes("transition-[width"), "no slide-in transition on initial mount");
+		const closeSidebar = document.querySelector<HTMLButtonElement>('[aria-label="Close sidebar"]');
+		assert.ok(closeSidebar);
+		await act(async () => {
+			closeSidebar.click();
+		});
+		assert.ok(shell.className.includes("transition-[width"), "sidebar motion transition enabled after toggling");
 	});
 
 	it("locks html/body against iPadOS document rubber-banding while containing inner scrollers", async () => {

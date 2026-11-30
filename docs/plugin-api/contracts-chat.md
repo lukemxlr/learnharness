@@ -153,6 +153,7 @@ Usage, images, plan state and side conversations are session-owned records.
 export interface ChatRecord {
     id: string;
     title: string;
+    autoTitlePending?: true;
     createdAt: string;
     updatedAt: string;
     messages: LhMessage[];
@@ -162,17 +163,19 @@ export interface ChatRecord {
     turns?: TurnUsage[];
     extractions?: ExtractionRunUsage[];
     settings?: ChatSettings;
+    learningContext?: SessionLearningContext;
     sideChats?: SideChatThread[];
     version?: number;
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SessionLearningContext](contracts-learner.md#sessionlearningcontext), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [id](#chatrecord-id)
 - [title](#chatrecord-title)
+- [autoTitlePending](#chatrecord-autotitlepending)
 - [createdAt](#chatrecord-createdat)
 - [updatedAt](#chatrecord-updatedat)
 - [messages](#chatrecord-messages)
@@ -182,6 +185,7 @@ export interface ChatRecord {
 - [turns](#chatrecord-turns)
 - [extractions](#chatrecord-extractions)
 - [settings](#chatrecord-settings)
+- [learningContext](#chatrecord-learningcontext)
 - [sideChats](#chatrecord-sidechats)
 - [version](#chatrecord-version)
 
@@ -195,6 +199,12 @@ id: string;
 
 ```ts
 title: string;
+```
+
+### ChatRecord autoTitlePending
+
+```ts
+autoTitlePending?: true;
 ```
 
 ### ChatRecord createdAt
@@ -267,6 +277,14 @@ Per-chat model/thinking overrides for the conversation agents.
 settings?: ChatSettings;
 ```
 
+### ChatRecord learningContext
+
+Optional exam/goal/memory launch metadata (M1–M4).
+
+```ts
+learningContext?: SessionLearningContext;
+```
+
 ### ChatRecord sideChats
 
 Durable clarification threads. Each explanation and associated check
@@ -304,8 +322,11 @@ export interface ChatSettings {
         id: string;
     };
     thinkingLevel?: ThinkingLevel;
+    libraryAccess?: SessionLibraryAccess;
 }
 ```
+
+**Related types:** [SessionLibraryAccess](contracts-library.md#sessionlibraryaccess).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -313,6 +334,7 @@ export interface ChatSettings {
 - [model.provider](#chatsettings-modelprovider)
 - [model.id](#chatsettings-modelid)
 - [thinkingLevel](#chatsettings-thinkinglevel)
+- [libraryAccess](#chatsettings-libraryaccess)
 
 ### ChatSettings model
 
@@ -346,6 +368,14 @@ pi thinking level — must be in the chosen model's supported list
 thinkingLevel?: ThinkingLevel;
 ```
 
+### ChatSettings libraryAccess
+
+Per-session Study Library read access restriction (`selected` | `all` | `off`).
+
+```ts
+libraryAccess?: SessionLibraryAccess;
+```
+
 ## ChatSummary
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
@@ -367,10 +397,11 @@ export interface ChatSummary {
     pendingQuestion: boolean;
     pendingProblem: boolean;
     settings?: ChatSettings;
+    learningContext?: SessionLearningContext;
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [Phase3](phases.md#phase3).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [Phase3](phases.md#phase3), [SessionLearningContext](contracts-learner.md#sessionlearningcontext).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -384,6 +415,7 @@ export interface ChatSummary {
 - [pendingQuestion](#chatsummary-pendingquestion)
 - [pendingProblem](#chatsummary-pendingproblem)
 - [settings](#chatsummary-settings)
+- [learningContext](#chatsummary-learningcontext)
 
 ### ChatSummary id
 
@@ -454,6 +486,14 @@ Saved per-session model/thinking choices included in the list payload.
 
 ```ts
 settings?: ChatSettings;
+```
+
+### ChatSummary learningContext
+
+Optional exam/goal/memory launch metadata.
+
+```ts
+learningContext?: SessionLearningContext;
 ```
 
 ## ExtractionRunUsage

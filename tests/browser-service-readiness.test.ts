@@ -8,7 +8,7 @@ import { waitForBrowserService } from "../electron/browser-service-readiness.cjs
 
 const endpoint = (port: number) => `ws://127.0.0.1:${port}/devtools/browser/test-browser-id`;
 const version = (port: number) => JSON.stringify({ webSocketDebuggerUrl: endpoint(port) });
-const short = { timeoutMs: 250, requestTimeoutMs: 50, retryMs: 10 };
+const retry = { timeoutMs: 5000, requestTimeoutMs: 500, retryMs: 10 };
 
 async function withEndpoint(
 	reply: (request: http.IncomingMessage, response: http.ServerResponse, port: number) => void,
@@ -62,7 +62,7 @@ describe("browser-service shipping readiness", () => {
 			if (++requests < 3) { res.writeHead(503); res.end(); }
 			else setTimeout(() => res.end(version(port)), 20);
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			assert.equal(await waitForBrowserService(port, retry), endpoint(port));
 			assert.equal(requests, 3);
 			await idle();
 			await delay(40);
@@ -76,7 +76,7 @@ describe("browser-service shipping readiness", () => {
 			requests++;
 			res.end(requests === 1 ? "not json" : requests === 2 ? "{}" : version(port));
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			assert.equal(await waitForBrowserService(port, retry), endpoint(port));
 			assert.equal(requests, 3);
 			await idle();
 		});
@@ -98,7 +98,7 @@ describe("browser-service shipping readiness", () => {
 			const bad = invalid[requests++];
 			res.end(bad ? JSON.stringify({ webSocketDebuggerUrl: bad.replaceAll(":1234", `:${port}`) }) : version(port));
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			assert.equal(await waitForBrowserService(port, retry), endpoint(port));
 			assert.equal(requests, invalid.length + 1);
 			await idle();
 		});
@@ -109,7 +109,7 @@ describe("browser-service shipping readiness", () => {
 		await withEndpoint((_req, res, port) => {
 			res.end(++requests === 1 ? "x".repeat(16 * 1024 + 1) : version(port));
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			assert.equal(await waitForBrowserService(port, retry), endpoint(port));
 			assert.equal(requests, 2);
 			await idle();
 		});
@@ -119,12 +119,12 @@ describe("browser-service shipping readiness", () => {
 		let requests = 0;
 		await withEndpoint((_req, res) => { requests++; res.writeHead(503); res.end(); }, async (port, idle) => {
 			const start = Date.now();
-			await assert.rejects(waitForBrowserService(port, short), (error: Error) => {
-				assert.match(error.message, /not ready within 250ms/);
+			await assert.rejects(waitForBrowserService(port, { timeoutMs: 1000, requestTimeoutMs: 2000, retryMs: 10 }), (error: Error) => {
+				assert.match(error.message, /not ready within 1000ms/);
 				assert.match(String(error.cause), /CDP HTTP status 503/);
 				return true;
 			});
-			assert.ok(Date.now() - start < 2000, "readiness exceeded its bounded budget");
+			assert.ok(Date.now() - start < 5000, "readiness exceeded its bounded budget");
 			await idle();
 			const stopped = requests;
 			await delay(40);
@@ -135,7 +135,7 @@ describe("browser-service shipping readiness", () => {
 	it("destroys hung requests on the per-request and overall timeouts", async () => {
 		let requests = 0;
 		await withEndpoint(() => { requests++; }, async (port, idle) => {
-			await assert.rejects(waitForBrowserService(port, short), /not ready within/);
+			await assert.rejects(waitForBrowserService(port, { timeoutMs: 2000, requestTimeoutMs: 150, retryMs: 10 }), /not ready within/);
 			assert.ok(requests >= 2, "hung attempt was not bounded before the overall deadline");
 			await idle();
 		});

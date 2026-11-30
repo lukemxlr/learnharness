@@ -75,9 +75,9 @@ it("edits one segment with recoverable Settings writes and refreshes without Pro
 				agent = { ...agent, prompts };
 				return replyJson({ path, deleted: true, switchCleared });
 			}
-			if (url === "/api/keys") return replyJson({ keys: [] });
+			if (url === "/api/keys") return replyJson({ keys: [{ id: "TAVILY_API_KEY", present: true }] });
 			if (url === "/api/models") return replyJson({ models: [], slots: {} });
-			if (url === "/api/search") return replyJson({ available: false });
+			if (url === "/api/search") return replyJson({ available: true, engine: "tavily", reason: "Using Tavily." });
 			throw new Error(`Unexpected fetch: ${url}`);
 		},
 	};

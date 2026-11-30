@@ -121,7 +121,7 @@ export class ServerController {
 		this.node26Bin = options.node26Bin || DEFAULT_NODE26_BIN;
 		this.repoDir = options.repoDir || resolveRepoDir();
 		this.standaloneDir = options.standaloneDir || resolveStandaloneDir(this.repoDir);
-		this.rootDir = options.rootDir || `/tmp/lh-e2e-${this.id}`;
+		this.rootDir = path.resolve(options.rootDir || `/tmp/lh-e2e-${this.id}`);
 		this.dataDir = path.join(this.rootDir, "data");
 		this.authDir = path.join(this.rootDir, "auth");
 		this.authFile = path.join(this.authDir, "auth.json");
@@ -423,7 +423,10 @@ export class ServerController {
 		});
 		this._exitPromise = exitPromise;
 
-		const timeoutMs = options.bootTimeoutMs ?? 30_000;
+		const configuredBootTimeout = Number(process.env.LH_TEST_BOOT_TIMEOUT_MS);
+		const timeoutMs = options.bootTimeoutMs ?? (
+			Number.isFinite(configuredBootTimeout) && configuredBootTimeout > 0 ? configuredBootTimeout : 30_000
+		);
 		const deadline = Date.now() + timeoutMs;
 		const healthUrl = `${this.baseUrl}/api/health`;
 		let lastErr = null;

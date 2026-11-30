@@ -247,7 +247,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 					/>
 					<button
 						type="button"
-						aria-label="Attach image or PDF"
+						aria-label="Attach files"
 						data-testid="practice-attach-button"
 						disabled={uploading || !onUploadFiles}
 						onClick={() => fileInputRef.current?.click()}

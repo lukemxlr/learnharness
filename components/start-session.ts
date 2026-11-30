@@ -1,4 +1,5 @@
 import type { AttachmentRef } from "@/src/core";
+import type { SessionLibraryAccess } from "@/src/core";
 import { clearOpeningPrompt, OPENING_PROMPT_FAILURE, stashOpeningPrompt } from "./opening-prompt";
 
 interface SessionCreation {
@@ -9,6 +10,7 @@ interface SessionCreation {
 	openingText?: string;
 	/** Optional attachments staged before session creation. */
 	attachments?: readonly AttachmentRef[];
+	libraryAccess?: SessionLibraryAccess;
 }
 
 /** Per source-composer instance. Retain a successful creation if storage

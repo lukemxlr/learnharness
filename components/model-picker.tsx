@@ -40,7 +40,11 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
  * changing the new-session default. Unpicked reads "—" (the
  * no-factory-fallback language: the UI never presents a default model).
  */
-export function ModelControl({ chatId, onModelChange }: { chatId?: string; onModelChange?: (model: string | undefined) => void }) {
+export function ModelControl({ chatId, onModelChange, coach }: {
+	chatId?: string;
+	onModelChange?: (model: string | undefined) => void;
+	coach?: { settings?: ChatSettings; onChange: (settings: ChatSettings) => void };
+}) {
 	const { catalog, refresh } = useModelCatalog();
 	const [models, setModels] = useState<ModelsSettings | undefined>();
 	// A successful read with no settings is a legacy session; undefined
@@ -69,7 +73,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 		}
 		fetch("/api/settings")
 			.then((r) => r.json() as Promise<{ settings: { models?: ModelsSettings } | null }>)
-			.then((body) => setModels(body.settings?.models ?? undefined))
+			.then((body) => setModels(body.settings?.models))
 			.catch(() => {
 				/* the record fetch failing leaves the control read-only
 				   ("—" triggers, closed menus) — same posture as a
@@ -92,7 +96,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// this session's identity (including to the Send guard). Draft mode is
 	// the strong slot itself.
 	const strong = models?.strong;
-	const override: ChatSettings | undefined = chatId
+	const override: ChatSettings | undefined = coach ? coach.settings ?? catalog?.rolePins?.scopeArchitect ?? undefined : chatId
 		? session ? {
 				model: session.settings?.model ?? strong?.model,
 				thinkingLevel: session.settings?.thinkingLevel ?? strong?.thinkingLevel,
@@ -113,6 +117,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// — because that is exactly what the engine build would run. Display-
 	// only: the record stays unset until a fresh pick populates it.
 	const effectiveLevel = storedLevel ?? (entry ? defaultOrderLevel(levels) : undefined);
+	const changeCoachModel = coach?.onChange;
 
 	// The intuitive dropdown contract (owner, stats-control round 1): any
 	// click outside the open menu — or an Esc keypress — closes it. The
@@ -207,14 +212,17 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// replace-whole-section discipline).
 	const apply = useCallback(
 		(provider: string, id: string, level: ThinkingLevel | undefined) => {
-			if (chatId) {
+			if (changeCoachModel) {
+				changeCoachModel({ model: { provider, id }, thinkingLevel: level });
+				setOpen(null);
+			} else if (chatId) {
 				void saveChat({ model: { provider, id }, thinkingLevel: level });
 			} else {
 				// composeSlotModel's empty-string convention: no level = unset.
 				void save(composeSlotModel(models, "strong", provider, id, level ?? ""));
 			}
 		},
-		[chatId, models, save, saveChat],
+		[changeCoachModel, chatId, models, save, saveChat],
 	);
 
 	// Shortcut seams (keyboard wave A): ⌘K opens the model menu (the

@@ -20,6 +20,7 @@ import { createPluginTransport } from "./plugin-transport.ts";
 import { createPluginDocumentConverter } from "./plugin-documents.ts";
 import type { AgentBuildOptions } from "../agent/teacher-agent.ts";
 import { stores } from "./stores.ts";
+import { getLearnerMemorySnapshot } from "./learner-memory.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 import { compactionInFlight } from "./compaction.ts";
 
@@ -71,7 +72,36 @@ function runtime(): Runtime {
 				engineFor: inference.engineFor, onUsage: inference.onUsage, signal,
 				onChange: workerActivity,
 			});
+			const requireLive = () => {
+				if (signal.aborted) {
+					throw new Error(`Plugin "${manifest.id}" is no longer active.`);
+				}
+			};
 			return { learning, inference: inference.inference, agents, workers,
+				sessions: {
+					create(input) {
+						requireLive();
+						const created = stores.chatStore.createChat(
+							input.title,
+							input.kind === "practice" ? "practice" : undefined,
+							input.learningContext,
+						);
+						const strong = stores.settingsStore.readSettings()?.models?.strong;
+						if (strong?.model) {
+							stores.chatStore.saveSettings(created.id, {
+								model: { provider: strong.model.provider, id: strong.model.id },
+								thinkingLevel: strong.thinkingLevel,
+							});
+						}
+						return { id: created.id, title: created.title };
+					},
+				},
+				learnerMemory: {
+					snapshot: () => {
+						requireLive();
+						return getLearnerMemorySnapshot();
+					},
+				},
 				createBackgroundTool(context, definition) {
 					return createPluginBackgroundTool({
 						pluginId: manifest.id, context, definition, workers, signal, jobStore: stores.jobStore,

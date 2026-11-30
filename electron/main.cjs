@@ -35,6 +35,7 @@ const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs")
 const {
 	readRemoteConfig,
 	writeRemoteConfig,
+	resolveInitialRemoteConfig,
 	allowedOriginForConfig,
 	shouldUseLocalDataDir,
 	validateServerUrl,
@@ -201,7 +202,14 @@ if (process.argv.includes("--browser-service")) {
 				win.focus();
 			}
 		});
-		main();
+		main().catch((err) => {
+			const message = err instanceof Error ? err.message : String(err);
+			log(`fatal startup error: ${message}`);
+			try {
+				dialog.showErrorBox("LearnHarness could not start", `${message}\n\nDetails were written to userData/logs/main.log.`);
+			} catch { /* ignore if app not ready */ }
+			app.exit(1);
+		});
 	}
 }
 
@@ -310,7 +318,15 @@ function log(line) {
 	try {
 		const dir = path.join(app.getPath("userData"), "logs");
 		fs.mkdirSync(dir, { recursive: true });
-		fs.appendFileSync(path.join(dir, "main.log"), `[${stamp}] ${line}\n`);
+		const logFile = path.join(dir, "main.log");
+		try {
+			const stat = fs.statSync(logFile);
+			if (stat.size >= 5 * 1024 * 1024) {
+				try { fs.rmSync(path.join(dir, "main.log.1"), { force: true }); } catch { /* ignore */ }
+				fs.renameSync(logFile, path.join(dir, "main.log.1"));
+			}
+		} catch { /* file does not exist yet */ }
+		fs.appendFileSync(logFile, `[${stamp}] ${line}\n`);
 	} catch {
 		/* best effort */
 	}
@@ -1086,14 +1102,33 @@ function isUnsignedMacAppBundle() {
 	}
 }
 
+function isUnsignedUpdateBuild() {
+	if (process.platform === "darwin") return isUnsignedMacAppBundle();
+	// Windows & Linux builds currently ship unsigned (electron-builder.yml: signExecutable: false,
+	// verifyUpdateCodeSignature: false). Unless explicitly flagged signed, never silently download
+	// or auto-install unsigned binaries — keep update notifications active instead.
+	if (process.platform === "win32" || process.platform === "linux") {
+		return process.env.LH_SIGNED_UPDATE !== "1";
+	}
+	return false;
+}
+
+function isAllowedUpdateFeedUrl(rawUrl) {
+	try {
+		const parsed = new URL(String(rawUrl));
+		if (parsed.protocol === "https:") return true;
+		if (parsed.protocol === "http:" && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")) {
+			return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
 function setupAutoUpdater() {
 	if (!app.isPackaged) {
 		log("auto-update: dev build — updater disabled");
-		reportUpdateStatus("disabled");
-		return;
-	}
-	if (isUnsignedMacAppBundle()) {
-		log("auto-update: unsigned macOS build — updates install manually via .dmg");
 		reportUpdateStatus("disabled");
 		return;
 	}
@@ -1106,11 +1141,21 @@ function setupAutoUpdater() {
 	}
 	const feed = process.env.LH_UPDATE_FEED;
 	if (feed) {
-		autoUpdater.setFeedURL({ provider: "generic", url: feed });
-		log(`auto-update: LH_UPDATE_FEED override → ${feed}`);
+		if (app.isPackaged && process.env.LH_ALLOW_TEST_UPDATE_FEED !== "1") {
+			log("auto-update: ignoring LH_UPDATE_FEED in packaged production build");
+		} else if (!isAllowedUpdateFeedUrl(feed)) {
+			log(`auto-update: rejecting insecure LH_UPDATE_FEED (${feed})`);
+		} else {
+			autoUpdater.setFeedURL({ provider: "generic", url: feed });
+			log(`auto-update: LH_UPDATE_FEED override → ${feed}`);
+		}
 	}
-	autoUpdater.autoDownload = true;
-	autoUpdater.autoInstallOnAppQuit = true;
+	const unsignedBuild = isUnsignedUpdateBuild();
+	autoUpdater.autoDownload = !unsignedBuild;
+	autoUpdater.autoInstallOnAppQuit = !unsignedBuild;
+	if (unsignedBuild) {
+		log("auto-update: unsigned build — update notifications enabled, silent auto-download and auto-install disabled");
+	}
 	// Route every updater log line through the shell's own log (userData/
 	// logs/main.log) — feed failures must be diagnosable after the fact.
 	autoUpdater.logger = {
@@ -1120,7 +1165,9 @@ function setupAutoUpdater() {
 		error: (m) => log(`updater error: ${m}`),
 	};
 	autoUpdater.on("checking-for-update", () => reportUpdateStatus("checking"));
-	autoUpdater.on("update-available", (info) => reportUpdateStatus("downloading", info?.version));
+	autoUpdater.on("update-available", (info) =>
+		reportUpdateStatus(autoUpdater.autoDownload ? "downloading" : "available", info?.version),
+	);
 	autoUpdater.on("update-not-available", () => reportUpdateStatus("up-to-date"));
 	autoUpdater.on("update-downloaded", (info) => {
 		log(`update downloaded: ${info?.version} — banner shown`);
@@ -1245,7 +1292,7 @@ async function main() {
 
 	const devUrl = process.env.LH_DEV_URL;
 	const forceLocal = process.argv.includes("--local") || process.env.LH_LOCAL_MODE === "1";
-	const initialConfig = !devUrl && !forceLocal ? readRemoteConfig(app.getPath("userData")) : null;
+	const initialConfig = !devUrl && !forceLocal ? resolveInitialRemoteConfig(app.getPath("userData")) : null;
 	const isLocalMode = Boolean(devUrl || forceLocal || shouldUseLocalDataDir(initialConfig));
 	remoteModeActive = !isLocalMode;
 
@@ -1480,6 +1527,30 @@ async function main() {
 			if (!activeRemoteOrigin) {
 				return { ok: false, error: "Not connected to a remote server." };
 			}
+			const dryRun = Boolean(opts?.dryRun);
+			if (!dryRun) {
+				const preview = inspectLocalDataDir(DATA_DIR());
+				const counts = preview?.counts ?? {};
+				const summary = [
+					`Target server: ${activeRemoteOrigin}`,
+					`Local chats: ${counts.chats ?? 0}, attachments: ${counts.attachments ?? 0}, flashcards: ${counts.flashcards ?? 0}`,
+					"",
+					"Your local data will be uploaded and merged into the remote server. Secrets (API keys and credentials) are never uploaded.",
+				].join("\n");
+				const confirm = await dialog.showMessageBox(win, {
+					type: "warning",
+					buttons: ["Cancel", "Migrate Local Data"],
+					defaultId: 0,
+					cancelId: 0,
+					noLink: true,
+					title: "Confirm Local Data Migration",
+					message: `Upload local study data to ${activeRemoteOrigin}?`,
+					detail: summary,
+				});
+				if (confirm?.response !== 1) {
+					return { ok: false, cancelled: true, error: "Migration cancelled by user." };
+				}
+			}
 			const fetchImpl = typeof electronNet?.fetch === "function"
 				? (...args) => electronNet.fetch(...args)
 				: globalThis.fetch;
@@ -1487,7 +1558,7 @@ async function main() {
 				dataDir: DATA_DIR(),
 				userDataDir: app.getPath("userData"),
 				serverOrigin: activeRemoteOrigin,
-				dryRun: Boolean(opts?.dryRun),
+				dryRun,
 				fetchImpl,
 			});
 		});

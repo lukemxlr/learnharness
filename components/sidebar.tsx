@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, EllipsisIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon } from "lucide-react";
+import { BookOpenCheckIcon, CalendarDaysIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderOpenIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -28,7 +28,7 @@ import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { PluginWidgets } from "@/components/plugins";
-import { PluginSidebarActions } from "@/components/plugin-chrome";
+import { PluginSidebarNavItems } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
@@ -120,11 +120,17 @@ declare global {
 const SidebarContext = createContext<{
 	open: boolean;
 	isDrawer: boolean;
+	isElectron: boolean;
+	focusMode: boolean;
+	setFocusMode: (active: boolean) => void;
 	toggle: () => void;
 	closeDrawer: () => void;
 }>({
 	open: false,
 	isDrawer: false,
+	isElectron: false,
+	focusMode: false,
+	setFocusMode: () => {},
 	toggle: () => {},
 	closeDrawer: () => {},
 });
@@ -156,21 +162,19 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			offResync();
 		};
 	}, [hub]);
-	// Start closed so server and client first-render agree (no hydration
-	// mismatch); the stored value is applied after mount.
+	// Start closed & non-Electron so server and client first-render ALWAYS agree (zero hydration mismatch).
 	const [desktopOpen, setDesktopOpen] = useState(false);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
 	const [isDrawer, setIsDrawer] = useState(false);
-	const [mounted, setMounted] = useState(false);
+	const [isElectron, setIsElectron] = useState(false);
+	const [focusMode, setFocusMode] = useState(false);
+	const [motionEnabled, setMotionEnabled] = useState(false);
 
 	useEffect(() => {
-		// Electron shell detection (merged chrome, 2026-09-17): keys the
-		// .lh-electron CSS (app/globals.css) that turns the header bands
-		// into the window's drag surface. Post-mount only — server HTML
-		// and first client render must agree (no hydration mismatch),
-		// and in the plain browser the class never appears.
-		if (IS_ELECTRON) {
+		const hasElectronBridge = IS_ELECTRON && typeof window.lh?.expandWindow === "function";
+		setIsElectron(hasElectronBridge);
+		if (hasElectronBridge) {
 			document.documentElement.classList.add("lh-electron");
 			document.documentElement.dataset.lhPlatform = window.lh?.platform ?? "";
 		}
@@ -188,7 +192,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		const stored = localStorage.getItem(STORAGE_KEY);
 		// Default: open on desktop/landscape; overlay drawer on narrow/tablet starts closed.
 		setDesktopOpen(stored === null ? true : stored === "1");
-		if (IS_ELECTRON && typeof window.lh?.expandWindow === "function") {
+		if (hasElectronBridge) {
 			setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
 			setIsDrawer(false);
 		} else {
@@ -198,12 +202,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			setIsDrawer(drawer);
 			if (drawer) setDrawerOpen(false);
 		}
-		const frame = typeof requestAnimationFrame === "function"
-			? requestAnimationFrame(() => setMounted(true))
-			: 0;
-		if (!frame) setMounted(true);
 		return () => {
-			if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
 			off?.();
 		};
 	}, []);
@@ -238,18 +237,22 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		};
 	}, []);
 
-	const effectiveOpen = IS_ELECTRON && typeof window !== "undefined" && typeof window.lh?.expandWindow === "function"
-		? desktopOpen && !narrow
-		: isDrawer
-			? drawerOpen
-			: desktopOpen;
+	const effectiveOpen = focusMode
+		? false
+		: isElectron
+			? desktopOpen && !narrow
+			: isDrawer
+				? drawerOpen
+				: desktopOpen;
 
 	const closeDrawer = useCallback(() => {
 		setDrawerOpen(false);
 	}, []);
 
 	const toggle = useCallback(() => {
-		if (IS_ELECTRON && typeof window.lh?.expandWindow === "function") {
+		if (focusMode) return;
+		setMotionEnabled(true);
+		if (isElectron && typeof window.lh?.expandWindow === "function") {
 			if (narrow && !desktopOpen) {
 				localStorage.setItem(STORAGE_KEY, "0");
 				setDesktopOpen(true);
@@ -270,7 +273,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
 			return !v;
 		});
-	}, [narrow, desktopOpen, isDrawer]);
+	}, [focusMode, isElectron, narrow, desktopOpen, isDrawer]);
 
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
@@ -286,14 +289,14 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	const sidebarContextValue = useMemo(
-		() => ({ open: effectiveOpen, isDrawer, toggle, closeDrawer }),
-		[effectiveOpen, isDrawer, toggle, closeDrawer],
+		() => ({ open: effectiveOpen, isDrawer, isElectron, focusMode, setFocusMode, toggle, closeDrawer }),
+		[effectiveOpen, isDrawer, isElectron, focusMode, toggle, closeDrawer],
 	);
 
 	return (
 		<SidebarContext.Provider value={sidebarContextValue}>
-			{/* transitions gated on mount: no slide-in flash on page load */}
-			<div className={cn("flex h-dvh w-full overflow-hidden overscroll-none", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform]")}>{children}</div>
+			{/* Transitions only enable after an explicit user toggle — guarantees zero slide-in clipping on initial load or resize */}
+			<div className={cn("flex h-dvh w-full overflow-hidden overscroll-none", motionEnabled && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform]")}>{children}</div>
 		</SidebarContext.Provider>
 	);
 }
@@ -311,28 +314,32 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
  *  The icon fades with the slot and is clipped by it as it collapses —
  *  no popping in either direction. */
 export function SidebarToggle() {
-	const { open, toggle } = useSidebar();
+	const { open, isDrawer, focusMode, toggle } = useSidebar();
+	if (focusMode) return null;
 	return (
 		<span
 			className={cn(
 				"sidebar-motion lh-no-drag relative flex h-11 shrink-0 items-center justify-center overflow-hidden duration-200",
-				open ? "w-0 -mr-3" : "w-11 mr-0 lh-closed-toggle",
+				open ? "w-0 -mr-3" : isDrawer ? "w-auto mr-0 lh-closed-toggle" : "w-11 mr-0 lh-closed-toggle",
 			)}
 		>
-			<Hint label="Open sidebar" action="toggle-sidebar">
+			<Hint label={isDrawer ? "Open menu" : "Open sidebar"} action="toggle-sidebar">
 			<Button
 				variant="ghost"
-				size="icon"
-				aria-label="Open sidebar"
+				size={isDrawer ? "sm" : "icon"}
+				data-testid="sidebar-menu-trigger"
+				aria-label={isDrawer ? "Open menu" : "Open sidebar"}
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
-				className={cn("sidebar-motion size-11 duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
+				className={cn(
+					"sidebar-motion min-h-11 duration-200 font-sans",
+					isDrawer ? "gap-1.5 px-2.5 text-sm font-medium text-muted-foreground hover:text-foreground" : "size-11",
+					open ? "pointer-events-none opacity-0" : "opacity-100",
+				)}
 			>
-				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle
-				    must not grow when the sidebar is closed (it did: size-5 here).
-				    The small look is the standard, both directions. */}
-				<PanelLeftOpenIcon className="size-4" />
+				<PanelLeftOpenIcon className="size-4 shrink-0" />
+				{isDrawer && <span>Menu</span>}
 			</Button>
 			</Hint>
 		</span>
@@ -424,9 +431,9 @@ export function SessionRow({
 	const inner = (
 		<>
 			<SessionStatus busy={chat.busy || chat.compacting} />
-			<span className="min-w-0 flex-1">
-				<span className={cn("block truncate", sidebarNameFont(compact))}>{chat.title}</span>
-				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+			<span className="min-w-0 flex-1 font-sans">
+				<span className={cn("block leading-snug", compact ? cn("truncate", sidebarNameFont(true)) : "line-clamp-2 text-[13.5px] text-foreground")}>{chat.title}</span>
+				{!compact && <span className="mt-0.5 block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
 			    was left of the name; right-aligned keeps the titles flush with
@@ -442,6 +449,7 @@ export function SessionRow({
 				type="button"
 				onClick={onOpen}
 				onContextMenu={onContextMenu}
+				aria-current={active ? "page" : undefined}
 				data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 				data-session-id={chat.id}
 				className={cn(
@@ -468,6 +476,7 @@ export function SessionRow({
 				type="button"
 				onClick={onOpen}
 				onContextMenu={onContextMenu}
+				aria-current={active ? "page" : undefined}
 				data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 				data-session-id={chat.id}
 				className={cn(
@@ -487,7 +496,7 @@ export function SessionRow({
 					e.stopPropagation();
 					onOpenMenu(e.currentTarget);
 				}}
-				className="mr-1 flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-background/60 hover:text-foreground lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover/row:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100"
+				className="mr-1 flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 opacity-100 transition-opacity hover:bg-background/60 hover:text-foreground lg:opacity-45 lg:focus-visible:opacity-100 lg:group-hover/row:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100"
 			>
 				<EllipsisIcon className="size-4" aria-hidden="true" />
 			</button>
@@ -558,10 +567,11 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, isDrawer, toggle, closeDrawer } = useSidebar();
+	const { open, isDrawer, isElectron, focusMode, toggle, closeDrawer } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
+	const [sessionsExpanded, setSessionsExpanded] = useState(true);
 	useEffect(() => {
 		const stored = window.localStorage?.getItem(KIND_FILTER_KEY);
 		if (stored === "teach" || stored === "all" || stored === "practice") setKindFilter(stored);
@@ -704,12 +714,18 @@ function SessionsSidebar() {
 	useServerEvent("turn-settled", scheduleEventRefresh);
 	useServerEvent("compaction-changed", scheduleEventRefresh);
 	useServerResync(() => void refreshRef.current());
-	useEffect(
-		() => () => {
-			if (eventDebounceRef.current) clearTimeout(eventDebounceRef.current);
-		},
-		[],
-	);
+	useEffect(() => {
+		// A full navigation can hide the document before React unmounts the sidebar.
+		const cancelRefresh = () => {
+			clearTimeout(eventDebounceRef.current);
+			eventDebounceRef.current = undefined;
+		};
+		window.addEventListener("pagehide", cancelRefresh);
+		return () => {
+			window.removeEventListener("pagehide", cancelRefresh);
+			cancelRefresh();
+		};
+	}, []);
 
 	/* ── Keyboard seams (shortcut wave A, 2026-09-17; search-walk round
 	   2026-10-10) ── ⌘⇧F focuses the search field — and THE SEARCH OWNS THE
@@ -724,6 +740,7 @@ function SessionsSidebar() {
 	const [kbdIndex, setKbdIndex] = useState<number | null>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
+	const drawerRef = useRef<HTMLElement>(null);
 	const closeBtnRef = useRef<HTMLButtonElement>(null);
 
 	/* ── Wave 6 chunk A: context menu + inline rename + deletion ──
@@ -838,29 +855,137 @@ function SessionsSidebar() {
 	const [creatingFolder, setCreatingFolder] = useState<{ parentId: string | null } | null>(null);
 	const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
 	const [ctxFolderId, setCtxFolderId] = useState<string | null>(null);
+	const [moveFolderOpen, setMoveFolderOpen] = useState(false);
 	const [deletingFolder, setDeletingFolder] = useState<{ id: string; name: string; copy: DeleteDialogCopy; scope: FolderDeletionScope } | null>(null);
 	const folderAnchorRef = useRef<HTMLElement | null>(null);
 
-	// Overlay drawer accessibility & scroll lock: lock background scroll,
-	// focus the close button without scrolling, and allow Escape to dismiss.
+	// Keep active session visible in drawer/sidebar when opened on a chat route
+	useEffect(() => {
+		if (!open || !pathname?.startsWith("/chat/")) return;
+		const activeId = pathname.slice("/chat/".length);
+		if (!activeId || activeId === "new") return;
+		requestAnimationFrame(() => {
+			listRef.current?.querySelector(`[data-session-id="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" });
+		});
+	}, [open, pathname, chats]);
+
+	const contentRoot = useContext(HostContentRootContext);
+	const drawerNavigatedRef = useRef(false);
+
+	const dismissDrawerToTrigger = useCallback(() => {
+		drawerNavigatedRef.current = false;
+		closeDrawer();
+		requestAnimationFrame(() => {
+			document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]')?.focus({ preventScroll: true });
+		});
+	}, [closeDrawer]);
+
+	const dismissDrawerForNav = useCallback(
+		(targetHref?: string) => {
+			if (!isDrawer) return;
+			const targetPath = targetHref?.split("?")[0];
+			if (targetPath && (targetPath === pathname || (targetPath === "/dashboard" && pathname === "/"))) {
+				dismissDrawerToTrigger();
+				return;
+			}
+			drawerNavigatedRef.current = true;
+			closeDrawer();
+		},
+		[isDrawer, pathname, closeDrawer, dismissDrawerToTrigger],
+	);
+
+	// After navigating via the mobile/iPad drawer, move focus cleanly to the destination heading
+	useEffect(() => {
+		if (!drawerNavigatedRef.current) return;
+		drawerNavigatedRef.current = false;
+		requestAnimationFrame(() => {
+			const target = contentRoot?.querySelector<HTMLElement>("h1, main") ?? document.querySelector<HTMLElement>("h1, main");
+			if (!target) return;
+			if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+			target.focus({ preventScroll: true });
+		});
+	}, [pathname, contentRoot]);
+
+	const drawerSubStateRef = useRef({
+		renamingId: null as string | null,
+		ctxChatId: null as string | null,
+		ctxFolderId: null as string | null,
+		renamingFolderId: null as string | null,
+		creatingFolder: null as { parentId: string | null } | null,
+	});
+	drawerSubStateRef.current = { renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder };
+
+	// Deterministic inert + focus ordering: ALWAYS clear `inert` BEFORE focusing the close button / drawer
+	// on open transition, and set `inert` when collapsed so Tab focus never wanders into a 0-width sidebar!
+	useEffect(() => {
+		const el = drawerRef.current;
+		if (!el) return;
+		if (!open || focusMode) {
+			el.setAttribute("inert", "");
+			return;
+		}
+		el.removeAttribute("inert");
+		if (isDrawer) {
+			const target = closeBtnRef.current ?? el;
+			target.focus({ preventScroll: true });
+		}
+	}, [isDrawer, open, focusMode]);
+
+	// Overlay drawer modal accessibility: inert background content, lock scroll, trap Tab focus,
+	// and reliably return focus to the Menu trigger on Escape or dismiss.
 	useEffect(() => {
 		if (!isDrawer || !open) return;
 		const prevOverflow = document.body.style.overflow;
 		document.body.style.overflow = "hidden";
-		closeBtnRef.current?.focus({ preventScroll: true });
+		contentRoot?.setAttribute("inert", "");
+		const drawerEl = drawerRef.current;
+
+		const focusableSelector =
+			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || e.defaultPrevented) return;
+			if (e.defaultPrevented) return;
 			if (interactions.getActiveModal() || interactions.getTopLayer()) return;
-			if (renamingId !== null || ctxChatId !== null || ctxFolderId !== null || renamingFolderId !== null || creatingFolder !== null) return;
+			const sub = drawerSubStateRef.current;
+			const subActive =
+				sub.renamingId !== null ||
+				sub.ctxChatId !== null ||
+				sub.ctxFolderId !== null ||
+				sub.renamingFolderId !== null ||
+				sub.creatingFolder !== null;
+
+			if (e.key === "Tab" && drawerEl && !subActive) {
+				const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+					(el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
+				);
+				if (items.length === 0) return;
+				const first = items[0]!;
+				const last = items[items.length - 1]!;
+				const active = document.activeElement as HTMLElement | null;
+				if (e.shiftKey) {
+					if (!active || active === first || !drawerEl.contains(active)) {
+						e.preventDefault();
+						last.focus();
+					}
+				} else if (!active || active === last || !drawerEl.contains(active)) {
+					e.preventDefault();
+					first.focus();
+				}
+				return;
+			}
+
+			if (e.key !== "Escape") return;
+			if (subActive) return;
 			e.preventDefault();
-			closeDrawer();
+			dismissDrawerToTrigger();
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => {
 			document.body.style.overflow = prevOverflow;
+			contentRoot?.removeAttribute("inert");
 			window.removeEventListener("keydown", onKeyDown);
 		};
-	}, [isDrawer, open, interactions, renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder, closeDrawer]);
+	}, [isDrawer, open, contentRoot, interactions, dismissDrawerToTrigger]);
 	const openFolderContext = (e: React.MouseEvent<HTMLButtonElement>, id: string) => {
 		e.preventDefault();
 		folderAnchorRef.current = e.currentTarget;
@@ -944,7 +1069,7 @@ function SessionsSidebar() {
 							kbdSelected={kbdId === c.id}
 							onOpen={() => {
 								setKbdIndex(null);
-								closeDrawer();
+								dismissDrawerForNav(`/chat/${c.id}`);
 								router.push(`/chat/${c.id}`);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
@@ -994,228 +1119,293 @@ function SessionsSidebar() {
 	return (
 		<>
 		<aside
+			ref={drawerRef}
+			tabIndex={isDrawer && open ? -1 : undefined}
 			data-drawer={isDrawer ? "true" : undefined}
 			role={isDrawer && open ? "dialog" : undefined}
-			aria-label={isDrawer && open ? "Sessions navigation" : undefined}
+			aria-label={isDrawer && open ? "Navigation menu" : undefined}
 			aria-modal={isDrawer && open ? true : undefined}
 			className={cn(
-				"sidebar-motion duration-200",
-				isDrawer
-					? open
-						? "fixed inset-y-0 left-0 z-50 w-[min(18rem,calc(100vw-3rem))] max-w-full overflow-hidden shadow-2xl visible translate-x-0 opacity-100"
-						: "hidden"
-					: cn("shrink-0 overflow-hidden", !IS_ELECTRON && "max-lg:hidden", open ? "w-72" : "w-0"),
+				"sidebar-motion duration-200 font-sans",
+				focusMode
+					? "hidden"
+					: isDrawer
+						? open
+							? "fixed inset-y-0 left-0 z-50 w-[min(19rem,calc(100vw-2.5rem))] max-w-full overflow-hidden shadow-2xl visible translate-x-0 opacity-100"
+							: "hidden"
+						: cn("shrink-0 overflow-hidden", !isElectron && "max-lg:hidden", open ? "w-72" : "w-0"),
 			)}
 			aria-hidden={!open}
 		>
-			<div className={cn("flex h-full flex-col border-r bg-background pt-[var(--lh-safe-top)] pb-[var(--lh-safe-bottom)] pl-[var(--lh-safe-left)]", isDrawer ? "w-full" : "w-72")}>
-				{/* LH wordmark — the owner's header; close toggle sits at the edge.
-				    Merged chrome (2026-09-17): in Electron this band is the
-				    window's drag surface and starts after the traffic lights
-				    (.lh-lights-gutter); in the browser those classes are inert. */}
+			<div className={cn("flex h-full w-full min-w-0 flex-col bg-background pt-[var(--lh-safe-top)] pb-[var(--lh-safe-bottom)] pl-[var(--lh-safe-left)]", open && "border-r border-border/70")}>
+				{/* LH wordmark — the owner's header; close toggle sits at the edge. */}
 				<div className="lh-drag lh-lights-gutter flex items-center justify-between px-3 py-2">
-					{/* The owner's mark (2026-09-17) replaces the "LH" text — still the
-					    home link, still vertically centered by the band's items-center.
-					    The 92px .lh-lights-gutter keeps it clear of the traffic lights
-					    with the lights' own edge-inset as the gap. */}
-					{/* Hover mirrors the ghost toggle buttons (owner ask, 2026-09-17):
-					    same chip geometry, same hover:bg-accent treatment. */}
-					<Hint
-						// Kept (owner, subtlety round 2026-09-25) but to the RIGHT
-						// of the logo, carrying its real shortcut: ⌘G jumps to
-						// the graph view (keyboard-shortcuts routes it to "/",
-						// the same destination as this logo).
-						label="Home"
-						action="jump-graph"
-						side="right"
-					>
+					<Hint label="Home" action="jump-graph" side="right">
 						<Link
 							href="/"
 							aria-label="Home"
-							onClick={() => closeDrawer()}
-							className="lh-no-drag flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
+							onClick={() => dismissDrawerForNav("/")}
+							className="lh-no-drag flex min-h-11 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
 						>
-							<LhMark className="size-6" />
+							<LhMark className="size-6 shrink-0" />
+							<span className="font-title text-lg tracking-tight text-foreground">LearnHarness</span>
 						</Link>
 					</Hint>
-					<Hint label="Close sidebar" action="toggle-sidebar">
+					{isDrawer ? (
 						<Button
 							ref={closeBtnRef}
 							variant="ghost"
-							size="icon"
-							aria-label="Close sidebar"
-							onClick={toggle}
-							className="lh-no-drag size-11 min-h-11 min-w-11"
+							size="sm"
+							aria-label="Close menu"
+							onClick={dismissDrawerToTrigger}
+							className="lh-no-drag min-h-11 gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
 						>
-							<PanelLeftCloseIcon className="size-4" />
+							<XIcon className="size-4" />
+							<span>Close</span>
 						</Button>
-					</Hint>
-				</div>
-
-				{/* Always-visible link back to the Knowledge Graph (also accessible via logo & Mod+G). */}
-				<div className="px-3 pb-1">
-					<Link
-						href="/"
-						data-testid="nav-knowledge-graph"
-						title="Knowledge Graph"
-						onClick={() => closeDrawer()}
-						className={cn(
-							"flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider transition-colors",
-							pathname === "/"
-								? "bg-accent text-foreground"
-								: "text-muted-foreground hover:bg-accent hover:text-foreground",
-						)}
-					>
-						<Share2Icon className="size-3 shrink-0" />
-						<span className="min-w-0 truncate">Knowledge Graph</span>
-					</Link>
-				</div>
-
-				{/* Core doors always lead explicit plugin sidebar placements. */}
-				<PluginSidebarActions>
-					<button
-						type="button"
-						data-testid="new-session"
-						title="Teaching"
-						onClick={() => void newSession()}
-						className="flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					>
-						<PlusIcon className="size-3 shrink-0" />
-						<span className="min-w-0 truncate">Teaching</span>
-						<span className="sr-only">create a new teaching session</span>
-					</button>
-					<button
-						type="button"
-						data-testid="new-session-practice"
-						title="Practice"
-						onClick={() => {
-							closeDrawer();
-							router.push("/chat/new?mode=practice");
-						}}
-						className="flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					>
-						<DumbbellIcon className="size-3 shrink-0" />
-						<span className="min-w-0 truncate">Practice</span>
-						<span className="sr-only">create a new practice session</span>
-					</button>
-				</PluginSidebarActions>
-
-				<div className="mx-3 mb-2 flex items-center gap-2">
-					<span className="text-xs uppercase tracking-widest text-muted-foreground/70">Sessions</span>
-					<Hint label="Search sessions" action="sessions-search" side="bottom">
-					<span className="relative min-w-0 flex-1">
-						<Input
-							ref={searchRef}
-							data-testid="session-search"
-							value={query}
-							onChange={(e) => {
-								setQuery(e.target.value);
-								// The list reorders under the query every keystroke —
-								// a stale walk index would point at the wrong row.
-								setKbdIndex(null);
-							}}
-							// THE SEARCH OWNS THE WALK (owner, 2026-10-10 — the
-							// retired Alt+↑/↓/↵ cycle's successor): ↑/↓ cycle the
-							// filtered rows (wrap), Enter opens the walked row —
-							// or the FIRST match when nothing is walked (the
-							// quick-open pattern) — then blurs (focus returns to
-							// the app per the Enter law; the query stays for
-							// re-searching). Esc leaves the search (owner,
-							// keyboard wave): blur back to normal, and claim the
-							// key so the window Esc chain (dictation / abort)
-							// doesn't also fire.
-							onKeyDown={(e) => {
-								if (e.key === "Escape") {
-									if (!interactions.isElementEligible(e.currentTarget)) return;
-									interactions.claimEscape(e);
-									e.stopPropagation();
-									e.currentTarget.blur();
-									return;
-								}
-								// Modified keys belong to the surface (⇧↵ etc.).
-								if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-								const n = shown?.length ?? 0;
-								if (n === 0) return;
-								if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-									// The rows move, not the caret.
-									e.preventDefault();
-									const dir = e.key === "ArrowDown" ? 1 : -1;
-									setKbdIndex((i) =>
-										i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
-										);
-									return;
-								}
-								if (e.key === "Enter") {
-									const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
-									if (!target) return;
-									e.preventDefault();
-									closeDrawer();
-									router.push(`/chat/${target.id}`);
-									setKbdIndex(null);
-									e.currentTarget.blur();
-								}
-							}}
-							// Avoid native HTML placeholder on the persistent sidebar search input:
-							// in mobile WebKit (`isMobile`), its UA shadow placeholder triggers a
-							// viewport shrink-to-fit scale explosion (e.g. 3312x2070, scale 0.66)
-							// across orientation and Split-View resizes.
-							aria-placeholder="Search…"
-							aria-label="Search sessions"
-							className="h-6 max-lg:h-10 [@media(pointer:coarse)]:h-10 rounded-sm border-border bg-background pl-6 text-xs max-lg:text-[16px]"
-						/>
-						{query === "" && (
-							<span
-								aria-hidden="true"
-								className="pointer-events-none absolute inset-y-0 left-6 right-2 flex items-center truncate text-xs max-lg:text-[16px] text-muted-foreground/60"
+					) : (
+						<Hint label="Close sidebar" action="toggle-sidebar">
+							<Button
+								ref={closeBtnRef}
+								variant="ghost"
+								size="icon"
+								aria-label="Close sidebar"
+								onClick={() => {
+									toggle();
+									requestAnimationFrame(() => {
+										document
+											.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]')
+											?.focus({ preventScroll: true });
+									});
+								}}
+								className="lh-no-drag size-11 min-h-11 min-w-11"
 							>
-								Search…
-							</span>
+								<PanelLeftCloseIcon className="size-4" />
+							</Button>
+						</Hint>
+					)}
+				</div>
+
+				{/* Unified scrollable body between fixed header and fixed Settings footer */}
+				<OverlayScrollArea scrollRef={listRef} data-testid="sidebar-scroll-body" className="flex flex-1 min-h-0 flex-col">
+				{/* Group 1: Learning Workspace (clean single-line nav + activated sidebar plugins) */}
+				<nav aria-label="Learning workspace" className="flex flex-col gap-0.5 px-3 pb-3">
+					{[
+						{
+							href: "/dashboard",
+							testid: "nav-dashboard",
+							label: "Dashboard",
+							tooltip: "Today's study recommendations and active goals",
+							icon: LayoutDashboardIcon,
+							active: pathname === "/dashboard" || pathname === "/",
+						},
+						{
+							href: "/exams",
+							testid: "nav-exams",
+							label: "Exams & Goals",
+							tooltip: "Study plans, roadmaps, and practice exams",
+							icon: GraduationCapIcon,
+							active: Boolean(pathname?.startsWith("/exams")),
+						},
+						{
+							href: "/library",
+							testid: "nav-study-library",
+							label: "Study Library",
+							tooltip: "Books, folders & study files",
+							icon: FolderOpenIcon,
+							active: pathname === "/library",
+						},
+						{
+							href: "/memory",
+							testid: "nav-learning-profile",
+							label: "Learning Profile",
+							tooltip: "Mastery, weak spots & due reviews",
+							icon: BookOpenCheckIcon,
+							active: pathname === "/memory",
+						},
+						{
+							href: "/activity",
+							testid: "nav-activity",
+							label: "Activity",
+							tooltip: "Study calendar, weekly hours, and progress over time",
+							icon: CalendarDaysIcon,
+							active: pathname === "/activity",
+						},
+						{
+							href: "/graph",
+							testid: "nav-knowledge-graph",
+							label: "Knowledge Graph",
+							tooltip: "Visual concept map built from your notes and lessons",
+							icon: Share2Icon,
+							active: pathname === "/graph",
+						},
+					].map((item) => (
+						<Link
+							key={item.href}
+							href={item.href}
+							data-testid={item.testid}
+							aria-current={item.active ? "page" : undefined}
+							title={item.tooltip}
+							onClick={() => dismissDrawerForNav(item.href)}
+							className={cn(
+								"flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
+								item.active
+									? "bg-accent text-foreground"
+									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+							)}
+						>
+							<item.icon className="size-4 shrink-0" />
+							<span className="min-w-0 flex-1 truncate leading-tight">{item.label}</span>
+						</Link>
+					))}
+					<PluginSidebarNavItems onRun={() => dismissDrawerForNav()} />
+				</nav>
+
+				{/* Group 2: Start a New Session (always a clean 2-button row, unaffected by plugins) */}
+				<div className="border-t border-border/50 px-3 py-2.5">
+					<div data-testid="sidebar-actions" className="grid grid-cols-2 gap-1.5">
+						<button
+							type="button"
+							data-testid="new-session"
+							title="Start a guided AI lesson on a new topic"
+							onClick={() => void newSession()}
+							className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+						>
+							<PlusIcon className="size-3.5 shrink-0" />
+							<span className="truncate">New Lesson</span>
+							<span className="sr-only">create a new teaching session</span>
+						</button>
+						<button
+							type="button"
+							data-testid="new-session-practice"
+							title="Solve guided practice problems step-by-step with your AI tutor"
+							onClick={() => {
+								dismissDrawerForNav();
+								router.push("/chat/new?mode=practice");
+							}}
+							className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+						>
+							<DumbbellIcon className="size-3.5 shrink-0" />
+							<span className="truncate">Practice Problems</span>
+							<span className="sr-only">create a new practice problem session</span>
+						</button>
+					</div>
+				</div>
+
+				{/* Group 3: Recent & Saved Sessions (collapsible so workspace nav stays calm) */}
+				<div className="mx-3 mb-2 mt-2 flex items-center gap-1.5 border-t border-border/50 pt-3">
+					<button
+						type="button"
+						onClick={() => setSessionsExpanded((v) => !v)}
+						aria-expanded={sessionsExpanded}
+						className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+					>
+						<ChevronDownIcon className={cn("size-3.5 transition-transform", !sessionsExpanded && "-rotate-90")} />
+						<span>Sessions</span>
+						{chats && chats.length > 0 && (
+							<span className="font-mono text-[10px] text-muted-foreground/75">({chats.length})</span>
 						)}
-						<SearchIcon className="pointer-events-none absolute left-1.5 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
-					</span>
-					</Hint>
-					{organization && (
-						<Hint label="Add folder" side="bottom">
+					</button>
+					{sessionsExpanded && (
+						<Hint label="Search sessions" action="sessions-search" side="bottom">
+						<span className="relative min-w-0 flex-1">
+							<Input
+								ref={searchRef}
+								data-testid="session-search"
+								value={query}
+								onChange={(e) => {
+									setQuery(e.target.value);
+									setKbdIndex(null);
+								}}
+								onKeyDown={(e) => {
+									if (e.key === "Escape") {
+										if (!interactions.isElementEligible(e.currentTarget)) return;
+										interactions.claimEscape(e);
+										e.stopPropagation();
+										e.currentTarget.blur();
+										return;
+									}
+									if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+									const n = shown?.length ?? 0;
+									if (n === 0) return;
+									if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+										e.preventDefault();
+										const dir = e.key === "ArrowDown" ? 1 : -1;
+										setKbdIndex((i) =>
+											i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
+											);
+										return;
+									}
+									if (e.key === "Enter") {
+										const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
+										if (!target) return;
+										e.preventDefault();
+										dismissDrawerForNav(`/chat/${target.id}`);
+										router.push(`/chat/${target.id}`);
+										setKbdIndex(null);
+										e.currentTarget.blur();
+									}
+								}}
+								aria-placeholder="Search…"
+								aria-label="Search sessions"
+								className="h-7 max-lg:h-10 [@media(pointer:coarse)]:h-10 rounded-md border-border/70 bg-card/70 pl-6 text-xs max-lg:text-[16px]"
+							/>
+							{query === "" && (
+								<span
+									aria-hidden="true"
+									className="pointer-events-none absolute inset-y-0 left-6 right-2 flex items-center truncate text-xs max-lg:text-[16px] text-muted-foreground/60"
+								>
+									Search…
+								</span>
+							)}
+							<SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
+						</span>
+						</Hint>
+					)}
+					{sessionsExpanded && organization && (
+						<Hint label="New folder" side="bottom">
 							<button
 								type="button"
 								aria-label="Add folder"
 								data-testid="sidebar-add-folder"
 								onClick={() => setCreatingFolder({ parentId: null })}
-								className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex size-7 max-lg:size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
-								<FolderPlusIcon className="size-3.5" />
+								<FolderPlusIcon className="size-3.5 shrink-0" />
 							</button>
 						</Hint>
 					)}
 				</div>
 
-				{/* The three-way filter, HEADING THE LIST (owner round 8b,
-				    2026-10-05 — moved below the search): it scopes what the
-				    list shows, so it sits directly above it as a caption row;
-				    search stays the top muscle-memory target. Order: Teaching /
-				    Practice / All — the real modes first, "All" as the escape
-				    hatch on the right, mirroring the create-buttons above.
-				    Persisted client-side. */}
+				{/* Session list filter — clearly scoped to filtering the list below */}
+				{sessionsExpanded && (
 				<div data-testid="session-kind-filter-band" className="pb-2">
-				<div className="mx-3 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="session-kind-filter">
-					{(["teach", "practice", "all"] as const).map((f) => (
+				<div
+					role="group"
+					aria-label="Filter sessions by type"
+					className="mx-3 flex items-center gap-0.5 rounded-lg border border-border/50 bg-card/50 p-0.5"
+					data-testid="session-kind-filter"
+				>
+					{(["all", "teach", "practice"] as const).map((f) => (
 						<button
 							key={f}
 							type="button"
+							aria-pressed={kindFilter === f}
 							data-testid={`kind-filter-${f}`}
 							onClick={() => setFilter(f)}
 							className={cn(
-								"flex-1 min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 rounded-sm px-2 py-1 text-[11px] uppercase tracking-wider transition-colors",
+								"flex-1 min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 py-1 text-xs font-medium transition-colors",
 								kindFilter === f
 									? "bg-accent text-foreground"
 									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
-							{f === "teach" ? "Teaching" : f === "all" ? "All" : "Practice"}
+							{f === "all" ? "All" : f === "teach" ? "Lessons" : "Practice"}
 						</button>
 					))}
 				</div>
 				</div>
+				)}
 
 				{folderFailure && (
 					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-2 flex items-start gap-2 text-xs text-error">
@@ -1224,9 +1414,8 @@ function SessionsSidebar() {
 					</div>
 				)}
 
-				{/* The bar overlays the rows (owner polish round): rules and
-				    highlights run to the edge; it shows while scrolling/hovering. */}
-				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
+				{sessionsExpanded ? (
+				<div data-testid="session-list" className="flex flex-1 flex-col" {...folderDrop.containerProps}>
 					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
 						<div data-testid="session-rows">
 							{creatingFolder?.parentId === null && (
@@ -1237,7 +1426,11 @@ function SessionsSidebar() {
 						</div>
 					)}
 					{rows === null ? (
-						<div className="px-4 py-4 text-xs text-muted-foreground">Loading…</div>
+						<div role="status" aria-label="Loading sessions" className="space-y-2.5 px-3 py-3">
+							<div className="h-3.5 w-3/4 animate-pulse rounded bg-accent/60" />
+							<div className="h-3.5 w-1/2 animate-pulse rounded bg-accent/45" />
+							<div className="h-3.5 w-2/3 animate-pulse rounded bg-accent/35" />
+						</div>
 					) : rows.length === 0 && (
 						<div className="px-4 py-4 text-xs text-muted-foreground">
 							{query.trim() ? "No sessions match." : "No sessions yet."}
@@ -1249,6 +1442,10 @@ function SessionsSidebar() {
 							className={cn("min-h-16 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-accent/30")}
 							{...folderDrop.dropProps(null)} />
 					)}
+				</div>
+				) : (
+					<div className="flex-1" />
+				)}
 				</OverlayScrollArea>
 
 					{/* Background agents (owner, sidebar round): the section is
@@ -1258,10 +1455,8 @@ function SessionsSidebar() {
 					    learner opted out (no ambient signal, user decision). */}
 					<ActivitySection />
 
-					{/* Settings entry (settings-app wave): same row language as
-					    New session — quiet, bottom-pinned, opens the centered
-					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
+					{/* Settings entry — clean, anchored footer button with comfortable bottom breathing room */}
+					<div className="border-t border-border/60 px-3 pt-2.5 pb-3.5">
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
@@ -1270,10 +1465,10 @@ function SessionsSidebar() {
 									openSettings();
 								}}
 								data-testid="settings-entry"
-								className="flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
-								<SettingsIcon className="size-3" />
-								Settings
+								<SettingsIcon className="size-4 shrink-0" />
+								<span>Settings</span>
 							</button>
 						</Hint>
 					</div>
@@ -1284,29 +1479,91 @@ function SessionsSidebar() {
 				    (owner ruling — no more). MenuShell owns placement/focus/arrow
 				    cycling; the dismissal effect above owns the contract. */}
 				{ctxChatId !== null && (
-					<MenuShell onClose={() => { setCtxChatId(null); return "closed"; }}
+					<MenuShell onClose={() => { setCtxChatId(null); setMoveFolderOpen(false); return "closed"; }}
 						anchorRef={ctxAnchorRef}
 						testid="session-context-menu"
 						preferredSide="down"
-						menuClass="flex w-[min(14rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+						menuClass="flex w-[min(14.5rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
 					>
-						{/* The two management actions first, then the extraction block
-						    (owner refinement round, 2026-09-24): Rename/Delete stay at the
-						    top, the coverage numbers + Extract affordance sit below the
-						    hairline — the block is info + a stateful affordance, the
-						    actions above it. Fetched on menu open (the block mounts WITH
-						    the menu); 409 = benign. Renders nothing on a failed read. */}
+						{/* The management actions first, then the extraction block below the hairline. */}
 						<button
 							type="button"
 							data-testid="ctx-rename"
 							onClick={() => {
 								setRenamingId(ctxChatId);
 								setCtxChatId(null);
+								setMoveFolderOpen(false);
 							}}
 							className="flex min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
 							Rename
 						</button>
+						{organization && organization.folders.length > 0 && (() => {
+							const currentFolderId = placementOf(organization, ctxChatId)?.folderId ?? null;
+							return (
+								<div className="flex flex-col gap-0.5">
+									<button
+										type="button"
+										data-testid="ctx-move-folder"
+										aria-expanded={moveFolderOpen}
+										onClick={() => setMoveFolderOpen((v) => !v)}
+										className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+									>
+										<span>Move to folder…</span>
+										<span className="text-[11px] text-muted-foreground">{moveFolderOpen ? "−" : "+"}</span>
+									</button>
+									{moveFolderOpen && (
+										<div
+											role="group"
+											aria-label="Choose destination folder"
+											className="ml-2 flex max-h-44 flex-col gap-0.5 overflow-y-auto border-l border-border/60 pl-2 py-0.5"
+										>
+											{currentFolderId !== null && (
+												<button
+													type="button"
+													data-testid="ctx-move-folder-root"
+													onClick={() => {
+														const id = ctxChatId;
+														setCtxChatId(null);
+														setMoveFolderOpen(false);
+														void changeFolders({ action: "move", kind: "source", id, parentId: null });
+													}}
+													className="flex min-h-10 lg:min-h-8 items-center rounded-md px-2 py-1 text-left text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+												>
+													No folder (top level)
+												</button>
+											)}
+											{organization.folders.map((folder) => {
+												const isHere = currentFolderId === folder.id;
+												return (
+													<button
+														key={folder.id}
+														type="button"
+														data-testid={`ctx-move-folder-${folder.id}`}
+														disabled={isHere}
+														onClick={() => {
+															const id = ctxChatId;
+															setCtxChatId(null);
+															setMoveFolderOpen(false);
+															void changeFolders({ action: "move", kind: "source", id, parentId: folder.id });
+														}}
+														className={cn(
+															"flex min-h-10 lg:min-h-8 items-center justify-between gap-2 rounded-md px-2 py-1 text-left transition-colors",
+															isHere
+																? "bg-accent/70 font-medium text-foreground"
+																: "text-foreground hover:bg-accent",
+														)}
+													>
+														<span className="truncate">{folder.name}</span>
+														{isHere && <span className="shrink-0 text-[10px] text-muted-foreground">Current</span>}
+													</button>
+												);
+											})}
+										</div>
+									)}
+								</div>
+							);
+						})()}
 						{/* Export as Markdown (owner, release polish 2026-10-06): the
 					    session-markdown engine's user-facing debut — same-origin
 						    anchor download; the route's Content-Disposition names the
@@ -1318,6 +1575,7 @@ function SessionsSidebar() {
 							onClick={() => {
 								const chatId = ctxChatId;
 								setCtxChatId(null);
+								setMoveFolderOpen(false);
 								const a = document.createElement("a");
 								a.href = `/api/chats/${chatId}/markdown`;
 								a.download = ""; // the route's filename wins
@@ -1336,6 +1594,7 @@ function SessionsSidebar() {
 								const target = chats?.find((c) => c.id === ctxChatId);
 								if (target) setDeleting(target);
 								setCtxChatId(null);
+								setMoveFolderOpen(false);
 							}}
 							className="flex min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 						>
@@ -1360,7 +1619,7 @@ function SessionsSidebar() {
 							type="button"
 							data-testid="folder-ctx-rename"
 							onClick={() => { setRenamingFolderId(ctxFolderId); setCtxFolderId(null); }}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
 							Rename
 						</button>
@@ -1374,7 +1633,7 @@ function SessionsSidebar() {
 								else setFolderOpen(id, true);
 								setCreatingFolder({ parentId: id });
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 						>
 							New subfolder
 						</button>
@@ -1382,7 +1641,7 @@ function SessionsSidebar() {
 							type="button"
 							data-testid="folder-ctx-delete"
 							onClick={() => deleteFolder(ctxFolderId)}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+							className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
 						>
 							Delete
 						</button>
@@ -1410,7 +1669,7 @@ function SessionsSidebar() {
 				<div
 					data-testid="sidebar-backdrop"
 					aria-hidden="true"
-					onClick={closeDrawer}
+					onClick={dismissDrawerToTrigger}
 					className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px]"
 				/>
 			)}

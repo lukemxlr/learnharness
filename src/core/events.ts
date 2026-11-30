@@ -40,6 +40,16 @@ export interface ServerEvents {
 	"plugins-changed": Record<string, never>;
 	/** Live-only, plugin-scoped notifications. Reconnect requires snapshot resync. */
 	"plugin-message": { pluginId: string; topic: string; data?: unknown };
+	/** M1 Learner Memory changed (evidence recorded/adjusted, watchpoints/observations updated). */
+	"learner-memory-changed": { chatId?: string; competencyId?: string };
+	/** M3 Exams or Learning Goals changed (created, edited, roadmap updated). */
+	"goals-changed": { goalId?: string };
+	/** M2 Activity Index updated or rebuilt. */
+	"activity-index-changed": Record<string, never>;
+	/** M5 Mock Exam Simulation created, autosaved, submitted, graded, or committed. */
+	"exam-sim-changed": { simId?: string };
+	/** Persistent Study Library entries added, renamed, moved, or deleted. */
+	"library-changed": Record<string, never>;
 }
 
 export type ServerEventType = keyof ServerEvents;
@@ -60,6 +70,11 @@ export const SERVER_EVENT_TYPES = [
 	"side-chats-changed",
 	"plugins-changed",
 	"plugin-message",
+	"learner-memory-changed",
+	"goals-changed",
+	"activity-index-changed",
+	"exam-sim-changed",
+	"library-changed",
 ] as const satisfies readonly ServerEventType[];
 
 /** One notification: distribute over the vocabulary so narrowing `type`

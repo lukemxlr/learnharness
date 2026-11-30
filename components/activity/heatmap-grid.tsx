@@ -1,0 +1,345 @@
+"use client";
+
+/**
+ * Reusable Classic 7-Row Weekday Calendar Activity Heatmap (Mon–Sun rows).
+ * Shared between /activity (12w / 26w / 52w) and the Dashboard (compact 12w).
+ * Uses theme-aware CSS variables (`--lh-success`, `--card`, `--border`) for Dark & Light modes,
+ * clean Sans-Serif labels, accurate time-range caption, and proportional cell sizing.
+ */
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ActivityDayBucket } from "@/src/core";
+import { formatDateKey } from "@/components/ui/study-format";
+import { cn } from "@/lib/utils";
+
+export interface ActivityHeatmapGridProps {
+	days: readonly ActivityDayBucket[];
+	compact?: boolean;
+	rangeLabel?: string;
+	selectedDate?: string | null;
+	onSelectDate?: (bucket: ActivityDayBucket) => void;
+	className?: string;
+}
+
+const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+function intensityLevel(minutes: number): 0 | 1 | 2 | 3 | 4 {
+	if (minutes <= 0) return 0;
+	if (minutes < 20) return 1;
+	if (minutes < 45) return 2;
+	if (minutes < 90) return 3;
+	return 4;
+}
+
+function cellBackground(level: 0 | 1 | 2 | 3 | 4): string {
+	switch (level) {
+		case 0:
+			return "color-mix(in srgb, var(--border) 38%, var(--card))";
+		case 1:
+			return "color-mix(in srgb, var(--lh-success) 26%, var(--card))";
+		case 2:
+			return "color-mix(in srgb, var(--lh-success) 50%, var(--card))";
+		case 3:
+			return "color-mix(in srgb, var(--lh-success) 76%, var(--card))";
+		case 4:
+			return "var(--lh-success)";
+	}
+}
+
+function formatCompactMinutes(minutes: number): string {
+	const rounded = Math.max(0, Math.round(minutes));
+	if (rounded < 60) return `${rounded}m`;
+	const h = Math.floor(rounded / 60);
+	const m = rounded % 60;
+	return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function mondayIndex(isoDate: string): number {
+	const d = new Date(`${isoDate}T12:00:00Z`);
+	const jsDay = d.getUTCDay(); // 0=Sun..6=Sat
+	return (jsDay + 6) % 7; // 0=Mon..6=Sun
+}
+
+export function ActivityHeatmapGrid({
+	days,
+	compact = false,
+	rangeLabel,
+	selectedDate,
+	onSelectDate,
+	className,
+}: ActivityHeatmapGridProps) {
+	const { columns, monthHeaders, inferredRangeLabel, sortedDays } = useMemo(() => {
+		if (days.length === 0) {
+			return {
+				columns: [] as Array<Array<ActivityDayBucket | null>>,
+				monthHeaders: [] as string[],
+				inferredRangeLabel: "Study calendar",
+				sortedDays: [],
+			};
+		}
+		const sorted = [...days].sort((a, b) => a.date.localeCompare(b.date));
+		const firstWeekday = mondayIndex(sorted[0]!.date);
+		const padded: Array<ActivityDayBucket | null> = [];
+		for (let i = 0; i < firstWeekday; i++) padded.push(null);
+		for (const bucket of sorted) padded.push(bucket);
+		while (padded.length % 7 !== 0) padded.push(null);
+
+		const cols: Array<Array<ActivityDayBucket | null>> = [];
+		const months: string[] = [];
+		let lastMonth = -1;
+
+		for (let c = 0; c < padded.length; c += 7) {
+			const week = padded.slice(c, c + 7);
+			cols.push(week);
+			const realDays = week.filter((d): d is ActivityDayBucket => d !== null);
+			// Stamp a month header on the column containing the 1st of a new month,
+			// or on the first full column when starting mid-month (avoiding leading padding columns).
+			const firstOfMonth = realDays.find((d) => d.date.endsWith("-01"));
+			const anchor = firstOfMonth ?? (c === 0 && realDays.length >= 4 ? realDays[0] : c === 7 && lastMonth === -1 ? realDays[0] : null);
+			if (anchor) {
+				const m = Number(anchor.date.slice(5, 7)) - 1;
+				if (m !== lastMonth) {
+					months.push(MONTHS[m] ?? "");
+					lastMonth = m;
+				} else {
+					months.push("");
+				}
+			} else {
+				months.push("");
+			}
+		}
+
+		const weeks = Math.max(1, Math.round(sorted.length / 7));
+		const label = weeks >= 50 ? "Last 12 months" : `Last ${weeks} weeks`;
+		return { columns: cols, monthHeaders: months, inferredRangeLabel: label, sortedDays: sorted };
+	}, [days]);
+
+	const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const [focusedDate, setFocusedDate] = useState<string | null>(null);
+	const activeTabDate = useMemo(() => {
+		if (focusedDate && sortedDays.some((d) => d.date === focusedDate)) return focusedDate;
+		if (selectedDate && sortedDays.some((d) => d.date === selectedDate)) return selectedDate;
+		return sortedDays[sortedDays.length - 1]?.date ?? null;
+	}, [focusedDate, selectedDate, sortedDays]);
+
+	const moveFocusToDate = (nextBucket: ActivityDayBucket | undefined) => {
+		if (!nextBucket) return;
+		setFocusedDate(nextBucket.date);
+		onSelectDate?.(nextBucket);
+		requestAnimationFrame(() => {
+			cellRefs.current.get(nextBucket.date)?.focus({ preventScroll: true });
+		});
+	};
+
+	const summaryStats = useMemo(() => {
+		let activeDays = 0;
+		let totalMinutes = 0;
+		for (const d of days) {
+			if (d.focusedMinutes > 0) {
+				activeDays += 1;
+				totalMinutes += d.focusedMinutes;
+			}
+		}
+		return { activeDays, totalMinutes };
+	}, [days]);
+	const compactSummaryText =
+		summaryStats.activeDays > 0
+			? `${summaryStats.activeDays} active ${summaryStats.activeDays === 1 ? "day" : "days"} · ${formatCompactMinutes(summaryStats.totalMinutes)}`
+			: "No study logged yet";
+
+	const isYearRange = columns.length > 32;
+	const isLongRange = columns.length > 20;
+	const dailyScrollRef = useRef<HTMLDivElement>(null);
+	const cellSize = compact
+		? "size-3.5 sm:size-4"
+		: isYearRange
+			? "size-3.5 sm:size-[15px] [@media(pointer:coarse)]:size-7"
+			: isLongRange
+				? "size-5 [@media(pointer:coarse)]:size-9"
+				: "size-5 sm:size-6 [@media(pointer:coarse)]:size-10";
+	const cellWidthClass = compact
+		? "w-3.5 sm:w-4"
+		: isYearRange
+			? "w-3.5 sm:w-[15px] [@media(pointer:coarse)]:w-7"
+			: isLongRange
+				? "w-5 [@media(pointer:coarse)]:w-9"
+				: "w-5 sm:w-6 [@media(pointer:coarse)]:w-10";
+	const rowHeightClass = compact
+		? "h-3.5 sm:h-4"
+		: isYearRange
+			? "h-3.5 sm:h-[15px] [@media(pointer:coarse)]:h-7"
+			: isLongRange
+				? "h-5 [@media(pointer:coarse)]:h-9"
+				: "h-5 sm:h-6 [@media(pointer:coarse)]:h-10";
+	const gapClass = compact || isYearRange ? "gap-1" : "gap-1.5";
+
+	// Reveal the selected date without scrolling the surrounding Activity page.
+	useEffect(() => {
+		const el = dailyScrollRef.current;
+		if (!el || el.scrollWidth <= el.clientWidth) return;
+		const selected = selectedDate ? cellRefs.current.get(selectedDate) : undefined;
+		if (!selected) {
+			el.scrollLeft = el.scrollWidth;
+			return;
+		}
+		const viewport = el.getBoundingClientRect();
+		const cell = selected.getBoundingClientRect();
+		if (cell.left < viewport.left) el.scrollLeft += cell.left - viewport.left - 4;
+		else if (cell.right > viewport.right) el.scrollLeft += cell.right - viewport.right + 4;
+	}, [selectedDate, columns.length]);
+
+	return (
+		<div className={cn("min-w-0 space-y-3 font-sans", className)} data-testid="activity-heatmap-grid">
+			<div ref={dailyScrollRef} className="w-full overflow-x-auto p-1">
+				<div className={cn("inline-flex flex-col", gapClass)}>
+					{/* Month labels row */}
+					<div className={cn("flex items-center pl-8", gapClass)}>
+						{monthHeaders.map((label, idx) => (
+							<span
+								key={idx}
+								className={cn(
+									"shrink-0 text-[11px] font-medium leading-none text-muted-foreground",
+									cellWidthClass,
+								)}
+							>
+								{label}
+							</span>
+						))}
+					</div>
+
+					{/* 7 visual weekday rows (Mon–Sun) aligned 1:1 with ARIA grid rows & week columns */}
+					<div
+						role={onSelectDate ? "grid" : "img"}
+						aria-label={
+							onSelectDate
+								? `${rangeLabel ?? inferredRangeLabel} study calendar (${compactSummaryText}) — use arrow keys to move across weekdays and weeks`
+								: `${rangeLabel ?? inferredRangeLabel} study activity: ${compactSummaryText}`
+						}
+						className={cn("flex flex-col", gapClass)}
+					>
+						{WEEKDAY_LABELS.map((dayName, rowIdx) => (
+							<div
+								key={dayName}
+								role={onSelectDate ? "row" : undefined}
+								className={cn("flex items-center", gapClass)}
+							>
+								<span
+									role={onSelectDate ? "rowheader" : undefined}
+									className={cn(
+										"mr-1 flex w-6 shrink-0 items-center justify-end text-[11px] leading-none text-muted-foreground",
+										rowHeightClass,
+										rowIdx % 2 === 1 && "opacity-0",
+									)}
+								>
+									{dayName}
+								</span>
+								{columns.map((week, colIdx) => {
+									const bucket = week[rowIdx] ?? null;
+									if (!bucket) {
+										return (
+											<span
+												key={`${rowIdx}-${colIdx}`}
+												role={onSelectDate ? "gridcell" : undefined}
+												aria-hidden={!onSelectDate ? "true" : undefined}
+												className={cn(cellSize, "shrink-0 rounded-[4px]")}
+											/>
+										);
+									}
+									const level = intensityLevel(bucket.focusedMinutes);
+									const isSelected = selectedDate === bucket.date;
+									const title = `${formatDateKey(bucket.date)}: ${bucket.focusedMinutes} min`;
+									if (!onSelectDate) {
+										return (
+											<div
+												key={bucket.date}
+												aria-hidden="true"
+												title={title}
+												data-date={bucket.date}
+												data-level={level}
+												style={{ backgroundColor: cellBackground(level) }}
+												className={cn(cellSize, "shrink-0 rounded-[4px]")}
+											/>
+										);
+									}
+									const isTabStop = activeTabDate === bucket.date;
+									return (
+										<button
+											key={bucket.date}
+											ref={(el) => {
+												if (el) cellRefs.current.set(bucket.date, el);
+												else cellRefs.current.delete(bucket.date);
+											}}
+											type="button"
+											role="gridcell"
+											tabIndex={isTabStop ? 0 : -1}
+											aria-selected={isSelected}
+											title={title}
+											aria-label={title}
+											data-date={bucket.date}
+											data-level={level}
+											onFocus={() => setFocusedDate(bucket.date)}
+											onClick={() => {
+												setFocusedDate(bucket.date);
+												onSelectDate(bucket);
+											}}
+											onKeyDown={(e) => {
+												const dayIndex = sortedDays.findIndex((d) => d.date === bucket.date);
+												if (dayIndex < 0) return;
+												if (e.key === "ArrowDown") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.min(sortedDays.length - 1, dayIndex + 1)]);
+												} else if (e.key === "ArrowUp") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.max(0, dayIndex - 1)]);
+												} else if (e.key === "ArrowRight") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.min(sortedDays.length - 1, dayIndex + 7)]);
+												} else if (e.key === "ArrowLeft") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[Math.max(0, dayIndex - 7)]);
+												} else if (e.key === "Home") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[0]);
+												} else if (e.key === "End") {
+													e.preventDefault();
+													moveFocusToDate(sortedDays[sortedDays.length - 1]);
+												}
+											}}
+											style={{ backgroundColor: cellBackground(level) }}
+											className={cn(
+												cellSize,
+												"shrink-0 rounded-[4px] cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground",
+												isSelected && "ring-2 ring-foreground ring-offset-1 ring-offset-background",
+											)}
+										/>
+									);
+								})}
+							</div>
+						))}
+					</div>
+				</div>
+			</div>
+
+			{/* Clear range label + compact summary stats + adjacent color scale legend */}
+			<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+				<span>
+					{rangeLabel ?? inferredRangeLabel}
+					{compact ? ` · ${compactSummaryText}` : ""}
+				</span>
+				<div className="flex items-center gap-1.5">
+					<span>Less</span>
+					{([0, 1, 2, 3, 4] as const).map((lvl) => (
+						<span
+							key={lvl}
+							aria-hidden="true"
+							style={{ backgroundColor: cellBackground(lvl) }}
+							className="size-3 rounded-[3px] border border-border/30"
+						/>
+					))}
+					<span>90m+/day</span>
+				</div>
+			</div>
+		</div>
+	);
+}

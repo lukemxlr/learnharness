@@ -1,7 +1,7 @@
 "use client";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { FileTextIcon } from "lucide-react";
+import { FileCode2Icon, FileSpreadsheetIcon, FileTextIcon } from "lucide-react";
 import type { AttachmentRef } from "@/src/core";
 import { useSessionMermaid } from "./session-overlay";
 
@@ -19,20 +19,26 @@ export function SubmittedImages({
 	const viewer = useSessionMermaid();
 	if (!images?.length && !attachments?.length) return null;
 	const imageAttachments = attachments?.filter((att) => att.kind === "image") ?? [];
-	const pdfAttachments = attachments?.filter((att) => att.kind === "pdf") ?? [];
+	const fileAttachments = attachments?.filter((att) => att.kind !== "image") ?? [];
 	return <div className="w-full space-y-3" data-testid="submitted-images">
-		{pdfAttachments.length > 0 && (
+		{fileAttachments.length > 0 && (
 			<div className="mt-2 flex flex-wrap gap-2">
-				{pdfAttachments.map((att, index) => (
+				{fileAttachments.map((att, index) => (
 					<a
 						key={`${att.id}-${index}`}
 						href={att.url}
 						target="_blank"
 						rel="noopener noreferrer"
-						data-testid="submitted-pdf-attachment"
+						data-testid={att.kind === "pdf" ? "submitted-pdf-attachment" : "submitted-file-attachment"}
 						className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/70 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 					>
-						<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+						{att.kind === "text" ? (
+							<FileCode2Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+						) : att.kind === "document" ? (
+							<FileSpreadsheetIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+						) : (
+							<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+						)}
 						<span>{att.filename}</span>
 					</a>
 				))}

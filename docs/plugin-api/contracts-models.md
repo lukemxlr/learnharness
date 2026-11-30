@@ -9,6 +9,7 @@
 - [ModelCatalogEntry](#modelcatalogentry) — supporting declaration
 - [ModelCatalogResponse](#modelcatalogresponse)
 - [RolePins](#rolepins) — supporting declaration
+- [RolePinValue](#rolepinvalue) — supporting declaration
 - [SlotPins](#slotpins) — supporting declaration
 
 ## CatalogDefaults
@@ -321,21 +322,63 @@ catalogErrors?: Record<string, string>;
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
 
+```ts
+export type RolePins = Record<CoreBackgroundModelRole, RolePinValue> & Partial<Record<ExamPlatformModelRole, RolePinValue>>;
+```
+
+**Related types:** [CoreBackgroundModelRole](settings.md#corebackgroundmodelrole), [ExamPlatformModelRole](settings.md#examplatformmodelrole), [RolePinValue](contracts-models.md#rolepinvalue).
+
+## RolePinValue
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
 Resolved model choice per background role: role override, then its assigned
 tier slot. Null means no model is configured and work requiring that role
 is unavailable; there is no implicit factory model fallback.
 
 ```ts
-export type RolePins = Record<BackgroundModelRole, {
+export type RolePinValue = {
     model: {
         provider: string;
         id: string;
     };
     thinkingLevel?: ThinkingLevel;
-} | null>;
+} | null;
 ```
 
-**Related types:** [BackgroundModelRole](settings.md#backgroundmodelrole).
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [model](#rolepinvalue-model)
+- [model.provider](#rolepinvalue-modelprovider)
+- [model.id](#rolepinvalue-modelid)
+- [thinkingLevel](#rolepinvalue-thinkinglevel)
+
+### RolePinValue model
+
+```ts
+model: {
+    provider: string;
+    id: string;
+};
+```
+
+### RolePinValue model.provider
+
+```ts
+provider: string;
+```
+
+### RolePinValue model.id
+
+```ts
+id: string;
+```
+
+### RolePinValue thinkingLevel
+
+```ts
+thinkingLevel?: ThinkingLevel;
+```
 
 ## SlotPins
 

@@ -10,6 +10,8 @@ import type { LhMessage } from "../native-messages.ts";
 import type { Phase3 } from "../phases.ts";
 import type { PlanNodeStatus, PlanTree } from "./plan.ts";
 import type { EmissionStats } from "./graph.ts";
+import type { SessionLearningContext } from "./learner.ts";
+import type { SessionLibraryAccess } from "./library.ts";
 
 // ─── Chat records (the session store's on-disk format) ───────────────────────
 
@@ -24,6 +26,7 @@ export type ChatKind = "teach" | "practice";
 export interface ChatRecord {
 	id: string;
 	title: string;
+	autoTitlePending?: true;
 	createdAt: string;
 	updatedAt: string;
 	messages: LhMessage[];
@@ -43,6 +46,8 @@ export interface ChatRecord {
 	extractions?: ExtractionRunUsage[];
 	/** Per-chat model/thinking overrides for the conversation agents. */
 	settings?: ChatSettings;
+	/** Optional exam/goal/memory launch metadata (M1–M4). */
+	learningContext?: SessionLearningContext;
 	/** Durable clarification threads. Each explanation and associated check
 	 * shares one thread. Every main request appends new raw exchanges across
 	 * all threads; already-recorded teacher history is never rewritten. */
@@ -67,6 +72,8 @@ export interface ChatSettings {
 	/** pi thinking level — must be in the chosen model's supported list
 	 *  (getSupportedThinkingLevels; enforced by the settings route). */
 	thinkingLevel?: ThinkingLevel;
+	/** Per-session Study Library read access restriction (`selected` | `all` | `off`). */
+	libraryAccess?: SessionLibraryAccess;
 }
 
 
@@ -310,6 +317,8 @@ export interface ChatSummary {
 	pendingProblem: boolean;
 	/** Saved per-session model/thinking choices included in the list payload. */
 	settings?: ChatSettings;
+	/** Optional exam/goal/memory launch metadata. */
+	learningContext?: SessionLearningContext;
 }
 
 /** Session-list row combining a saved summary with live server state.

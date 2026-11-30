@@ -52,13 +52,14 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 		assert.ok(!html.includes("settings-dialog"));
 	});
 
-	it("built-in navigation uses the agreed decorative Lucide icons without changing labels or selection", () => {
+	it("built-in navigation uses the agreed decorative Lucide icons with Study & Reviews first", () => {
 		const { document } = parseHTML(renderToStaticMarkup(<SettingsDialogBody onClose={() => {}} />));
 		const expected = [
-			["keys", "Providers", "key"],
-			["agent", "Agent", "bot"],
+			["study", "Study & Reviews", "book-open-check"],
 			["appearance", "Appearance", "palette"],
-			["graph", "Graph", "waypoints"],
+			["keys", "AI Providers", "key"],
+			["agent", "AI & Tools", "bot"],
+			["graph", "Knowledge Graph", "waypoints"],
 			["keyboard", "Keyboard", "keyboard"],
 			["general", "General", "settings"],
 			["core-plugins", "Core plugins", "plug"],
@@ -71,7 +72,7 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 		for (const [id, label, iconName] of expected) {
 			const button = document.querySelector(`[data-testid="settings-nav-${id}"]`)!;
 			assert.equal(button.textContent, label);
-			assert.equal(button.getAttribute("aria-current"), String(id === "keys"));
+			assert.equal(button.getAttribute("aria-current"), String(id === "study"));
 			const icons = button.querySelectorAll("svg");
 			assert.equal(icons.length, 1);
 			const icon = icons[0]!;
@@ -85,17 +86,17 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 		}
 	});
 
-	it("the dialog frame: role=dialog + the ✕ + the six-section nav, Providers first and General last", () => {
+	it("the dialog frame: role=dialog + the ✕ + the student-friendly nav, Study & Reviews first and General last", () => {
 		const html = renderToStaticMarkup(<SettingsDialogBody onClose={() => {}} />);
 		assert.ok(html.includes('role="dialog"'));
 		assert.ok(html.includes('aria-modal="true"'));
 		assert.ok(html.includes('aria-label="Close settings"'));
-		for (const id of ["general", "keys", "agent", "appearance", "graph", "keyboard"]) {
+		for (const id of ["study", "general", "keys", "agent", "appearance", "graph", "keyboard"]) {
 			assert.ok(html.includes(`data-testid="settings-nav-${id}"`), id);
 		}
-		// Providers is the first landing section; internal keys deep links survive.
-		assert.ok(tagOf(html, "settings-nav-keys").includes('aria-current="true"'));
-		assert.ok(html.indexOf('data-testid="settings-nav-keys"') < html.indexOf('data-testid="settings-nav-general"'));
+		// Study & Reviews is the first landing section; internal keys deep links survive.
+		assert.ok(tagOf(html, "settings-nav-study").includes('aria-current="true"'));
+		assert.ok(html.indexOf('data-testid="settings-nav-study"') < html.indexOf('data-testid="settings-nav-general"'));
 		assert.ok(tagOf(html, "settings-nav-keyboard").includes('aria-current="false"'));
 		// Fetches don't run under SSR — the loading state IS the SSR state.
 		assert.ok(html.includes("Loading settings…"));
@@ -179,7 +180,7 @@ describe("AgentSection (thin SSR)", () => {
 		const input = tagOf(html, "input-worker-request-concurrency");
 		for (const attribute of ['type="number"', 'min="1"', 'step="1"', 'placeholder="8"', 'value=""']) assert.ok(input.includes(attribute), attribute);
 		assert.ok(!input.includes('max="'), "no arbitrary ceiling");
-		assert.ok(html.indexOf('data-testid="worker-request-concurrency-row"') < html.indexOf('data-testid="group-tools"'), "row belongs to Models");
+		assert.ok((html.split('data-testid="group-models"')[1] ?? "").includes('data-testid="worker-request-concurrency-row"'), "row belongs to Models");
 		assert.ok(tagOf(render({ workerRequestConcurrency: 23 }), "input-worker-request-concurrency").includes('value="23"'));
 	});
 
@@ -194,12 +195,11 @@ describe("AgentSection (thin SSR)", () => {
 			// the roster hint rides every row
 			assert.ok(html.includes("The main model for your sessions") || slot !== "strong", "strong roster");
 		}
-		// Fix wave: no Default anywhere — an unpicked slot reads "—"
-		// (the owner's no-factory-fallback language), and no menu
-		// carries a Default row (menu-default testid is retired).
+		// Student-friendly slot triggers read "Choose model" and "Auto" when unpicked (no factory fallback label).
 		assert.equal((html.match(/>Default<\/span>/g) ?? []).length, 0, "no Default trigger");
 		assert.ok(!html.includes('data-testid="menu-default"'), "no Default row");
-		assert.equal((html.match(/>—<\/span>/g) ?? []).length, 6, "three slots × two — triggers");
+		assert.equal((html.match(/>Choose model<\/span>/g) ?? []).length, 3, "three slots × Choose model trigger");
+		assert.equal((html.match(/>Auto<\/span>/g) ?? []).length, 3, "three slots × Auto thinking trigger");
 		// the per-role rows are GONE (slots-only)
 		for (const role of ["researcher", "demoBuilder", "visualMaker"]) {
 			assert.ok(!html.includes(`data-testid="role-row-${role}"`), `${role} retired`);
@@ -242,7 +242,7 @@ describe("AgentSection (thin SSR)", () => {
 		const rows = [...toolsGroup.matchAll(/data-testid="(graph-tools-row|tool-row-\w+)"/g)].map((m) => m[1]);
 		assert.equal(rows[0], "graph-tools-row", "graph tools is the FIRST row of the Tools group");
 		// (the apostrophe in "sessions'" HTML-escapes — match up to it)
-		assert.ok(html.includes("Lets the tutor consult your knowledge map between sessions"), "the describing hint");
+		assert.ok(html.includes("Lets the tutor consult your Knowledge Graph between sessions"), "the describing hint");
 		assert.ok((html.split('data-testid="graph-tools-row"')[1] ?? "").includes('aria-checked="true"'), "absent = on");
 		const rowHtml = html.split('data-testid="graph-tools-row"')[1]?.split('data-testid="tool-row-')[0] ?? "";
 		assert.ok(!rowHtml.includes("opacity-40"), "lit while the graph is on (the search row may dim — no keys in SSR)");

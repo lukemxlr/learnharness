@@ -471,6 +471,8 @@ export interface QuestionAnswerData {
 	/** Persisted attachment references (images) for this answer. */
 	attachments?: AttachmentRef[];
 	confidence?: number; // quiz only: the learner's stated probability (0-100, raw) that his selected answer is correct — never sent on "I don't know" (owner, 2026-10-01)
+	/** Explicit slider interaction flag (M1): distinguishes deliberate 50 from untouched resting default. */
+	confidenceTouched?: boolean;
 	correct?: boolean; // quiz only
 	correctIndices?: number[]; // quiz only (rendering)
 	committed?: string; // explain only (rendering): the model's committed answer
@@ -499,6 +501,7 @@ export interface AnswerRequest {
 	readingThinking?: string; // the thinking-while-reading channel (check answers)
 	attachments?: AttachmentRef[];
 	confidence?: number; // quiz only: 0-100 raw probability — 50 is a real coin flip, always sent (owner, 2026-10-01)
+	confidenceTouched?: boolean;
 }
 
 /** The confidence slider's snap stops (owner, 2026-10-01): raw probability
@@ -528,6 +531,7 @@ export interface QuestionFormDraft {
 	other: string;
 	text: string;
 	confidenceIndex: number;
+	confidenceTouched?: boolean;
 	attachments?: AttachmentRef[];
 }
 
@@ -785,6 +789,9 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 		// the dock snaps to the grid, the record accepts any integer.
 		if (!base.dontKnow && req.confidence !== undefined) {
 			base.confidence = Math.max(0, Math.min(100, Math.round(req.confidence)));
+			if (typeof req.confidenceTouched === "boolean") {
+				base.confidenceTouched = req.confidenceTouched;
+			}
 		}
 	}
 	if (qd.kind === "explain") {

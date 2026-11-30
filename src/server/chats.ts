@@ -2,6 +2,7 @@ import { abortExtraction, extractionStatuses } from "../agent/subagents/extracti
 import { isJobLive } from "../agent/subagents/aborts.ts";
 import { coverageOf } from "../core/coverage.ts";
 import { deleteChatTraces, type ChatDeleteMode, type ChatDeletionStats } from "../core/graph-deletion.ts";
+import { emit } from "../core/events.ts";
 import { titleFromPrompt } from "../core/contracts.ts";
 import { graphRevision } from "./graph.ts";
 import { stores } from "./stores.ts";
@@ -9,6 +10,7 @@ import { isTurnRunning } from "./turn-liveness.ts";
 import { clearTurnFailure } from "./turn-runs.ts";
 import { discardChatDeliveries } from "./jobs.ts";
 import { sideChats } from "./side-chat.ts";
+import { removeChatFromActivityIndexNow } from "./activity-index.ts";
 
 /**
  * Server-side chat entries for the transport layer (app/api/chats*,
@@ -178,6 +180,22 @@ function finishChatRecordDeletion(chatId: string): number {
 		discardChatDeliveries(chatId);
 		clearTurnFailure(chatId);
 		sideChats.stopAll(chatId); // a running side answer has nowhere left to land
+		removeChatFromActivityIndexNow(chatId);
+		// Prune deleted chatId from any LearningGoal.linkedSessionIds so no dead session refs linger
+		const nowIso = new Date().toISOString();
+		let goalsDirty = false;
+		for (const goal of stores.goalsStore.listGoals()) {
+			if (!goal.linkedSessionIds.includes(chatId)) continue;
+			stores.goalsStore.saveGoal({
+				...goal,
+				linkedSessionIds: goal.linkedSessionIds.filter((id) => id !== chatId),
+				updatedAt: nowIso,
+			});
+			goalsDirty = true;
+		}
+		if (goalsDirty) {
+			emit("goals-changed", {});
+		}
 	}
 	return jobsRemoved;
 }

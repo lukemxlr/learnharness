@@ -57,7 +57,7 @@ export interface MigrationDiagnostic {
 }
 
 export interface MigrationAttachmentOriginRef {
-	sourceType: "chat" | "job" | "source" | "attachments_dir";
+	sourceType: "chat" | "job" | "source" | "attachments_dir" | "goal" | "exam_sim";
 	sourceId: string;
 	location: string;
 	originalPath?: string;
@@ -86,6 +86,12 @@ export interface MigrationBundleCounts {
 	jobs: number;
 	prompts: number;
 	themes: number;
+	competencies?: number;
+	evidenceEntries?: number;
+	watchpoints?: number;
+	observations?: number;
+	goals?: number;
+	examSims?: number;
 }
 
 export interface MigrationBundleManifest {
@@ -172,6 +178,24 @@ export interface MigrationImportReport {
 	themes: {
 		create: string[];
 		skipExisting: string[];
+	};
+	learner?: {
+		competenciesMerged: number;
+		evidenceMerged: number;
+		watchpointsMerged: number;
+		observationsMerged: number;
+	};
+	goals?: {
+		create: string[];
+		update: string[];
+		skipServerNewer: string[];
+		skipUnchanged: string[];
+	};
+	examSims?: {
+		create: string[];
+		update: string[];
+		skipServerNewer: string[];
+		skipUnchanged: string[];
 	};
 	diagnostics: MigrationDiagnostic[];
 }
@@ -336,7 +360,14 @@ function parseDiagnostic(raw: unknown, idx: number): MigrationDiagnostic {
 
 function parseAttachmentOriginRef(raw: unknown, label: string): MigrationAttachmentOriginRef {
 	if (!isPlainRecord(raw)) throw new Error(`${label} must be an object`);
-	if (raw.sourceType !== "chat" && raw.sourceType !== "job" && raw.sourceType !== "source" && raw.sourceType !== "attachments_dir") {
+	if (
+		raw.sourceType !== "chat" &&
+		raw.sourceType !== "job" &&
+		raw.sourceType !== "source" &&
+		raw.sourceType !== "attachments_dir" &&
+		raw.sourceType !== "goal" &&
+		raw.sourceType !== "exam_sim"
+	) {
 		throw new Error(`${label}.sourceType is invalid`);
 	}
 	if (typeof raw.sourceId !== "string" || typeof raw.location !== "string") {
@@ -435,6 +466,22 @@ export function parseMigrationBundleManifest(raw: unknown): MigrationBundleManif
 			throw new Error(`manifest.counts.${key} must be a non-negative integer`);
 		}
 		counts[key] = c[key];
+	}
+	const optionalCountKeys = [
+		"competencies",
+		"evidenceEntries",
+		"watchpoints",
+		"observations",
+		"goals",
+		"examSims",
+	] as const;
+	for (const key of optionalCountKeys) {
+		if (c[key] !== undefined) {
+			if (!isNonNegativeInt(c[key])) {
+				throw new Error(`manifest.counts.${key} must be a non-negative integer`);
+			}
+			counts[key] = c[key];
+		}
 	}
 	if (raw.settingsUpdatedAt !== undefined && (typeof raw.settingsUpdatedAt !== "string" || Number.isNaN(Date.parse(raw.settingsUpdatedAt)))) {
 		throw new Error("manifest.settingsUpdatedAt must be a valid ISO timestamp");

@@ -1,7 +1,14 @@
+import { PHASE_PRODUCTION_BUILD } from "next/constants";
+
 /** Plugins use the documented per-server initialization hook. A plugin failure
  * must not prevent access to existing learning data or teaching/practice. */
 export async function register() {
 	if (process.env.NEXT_RUNTIME === "nodejs") {
+		if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
+			const { PATHS } = await import("./config.ts");
+			const { recoverInterruptedBackupRestore } = await import("./src/server/backup-recovery.ts");
+			recoverInterruptedBackupRestore(PATHS.data);
+		}
 		const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
 		initializeModelCatalog();
 		const { initializePlugins } = await import("./src/server/plugins.ts");

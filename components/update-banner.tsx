@@ -18,23 +18,41 @@ import { useUpdateState } from "@/components/settings/update-settings.tsx";
 export default function UpdateBanner() {
 	const { state: ready } = useUpdateState();
 	const [dismissedVersion, setDismissedVersion] = useState<string | null>();
-	if (ready?.status !== "downloaded" || ready.version === dismissedVersion) return null;
+	const isDownloaded = ready?.status === "downloaded";
+	const isAvailable = ready?.status === "available";
+	if ((!isDownloaded && !isAvailable) || ready.version === dismissedVersion) return null;
+	const releasesUrl = `${process.env.LH_HOMEPAGE ?? "https://github.com/lukemxlr/learnharness"}/releases`;
 	return (
 		<div
 			data-testid="update-banner"
 			className="fixed right-[max(1rem,var(--lh-safe-right))] bottom-[max(1rem,var(--lh-safe-bottom))] z-50 flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-border bg-popover px-4 py-3 shadow-lg"
 		>
 			<div className="min-w-0 text-sm">
-				<span className="font-medium">LearnHarness {ready.version ?? "update"} is ready</span>
-				<span className="text-muted-foreground"> — restart to finish installing.</span>
+				<span className="font-medium">
+					LearnHarness {ready.version ?? "update"} {isDownloaded ? "is ready" : "is available"}
+				</span>
+				<span className="text-muted-foreground">
+					{isDownloaded ? " — restart to finish installing." : " — download manually from Releases."}
+				</span>
 			</div>
-			<button
-				type="button"
-				onClick={() => window.lh?.installUpdate?.()}
-				className="min-h-11 shrink-0 rounded-md bg-accent px-3 py-1.5 text-sm font-medium transition-colors hover:bg-accent/80"
-			>
-				Restart
-			</button>
+			{isDownloaded ? (
+				<button
+					type="button"
+					onClick={() => window.lh?.installUpdate?.()}
+					className="min-h-11 shrink-0 rounded-md bg-accent px-3 py-1.5 text-sm font-medium transition-colors hover:bg-accent/80"
+				>
+					Restart
+				</button>
+			) : (
+				<a
+					href={releasesUrl}
+					target="_blank"
+					rel="noreferrer"
+					className="inline-flex min-h-11 shrink-0 items-center rounded-md bg-accent px-3 py-1.5 text-sm font-medium transition-colors hover:bg-accent/80"
+				>
+					View release
+				</a>
+			)}
 			<button
 				type="button"
 				aria-label="Dismiss update notification"

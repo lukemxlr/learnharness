@@ -67,14 +67,10 @@ export function proxy(request: NextRequest) {
 
 export const config = {
 	// Keep /api itself covered while exempting only the streamed document endpoint;
-	// also cover all app page routes for Host and single-account auth gating.
+	// use a negative catch-all for all app page routes so future pages cannot accidentally bypass Host/auth gating.
 	matcher: [
 		"/",
-		"/login",
-		"/chat/:path*",
-		"/settings",
-		"/settings/:path*",
-		"/plugins/:path*",
+		"/((?!api(?:/|$)|_next/static|_next/image|favicon\\.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|woff2?)$).*)",
 		"/api",
 		"/api/((?!plugins/[^/]+/documents/markdown/?$).*)",
 	],

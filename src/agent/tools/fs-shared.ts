@@ -3,7 +3,18 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AUTH_FILE } from "../../../config.ts";
-import { comparisonPath, guardSourcePath, isWithin, realSourcePath as realOrMissing, resolvePolicy, type ResolvedFileAccessPolicy } from "./file-access.ts";
+import {
+	activeSessionLibraryPolicy,
+	comparisonPath,
+	guardSourcePath,
+	isAllowedLibraryPath,
+	isManagedLibraryPath,
+	isWithin,
+	managedLibraryRoot,
+	realSourcePath as realOrMissing,
+	resolvePolicy,
+	type ResolvedFileAccessPolicy,
+} from "./file-access.ts";
 
 /**
  * Shared plumbing for the learner-filesystem tools (ls / find / grep) —
@@ -176,20 +187,83 @@ function checkedSourcePath(absolute: string, denied: (absolute: string) => boole
 	return real;
 }
 
-/** Relative/absent → home; leading ~ expands, ~user stays literal. Return
+const LIBRARY_PREFIX_RE = /^library:\/\//i;
+
+export function isLibraryVirtualPath(p?: string): boolean {
+	return typeof p === "string" && LIBRARY_PREFIX_RE.test(p.trim());
+}
+
+export function sourceToolPolicy(path?: string): ResolvedFileAccessPolicy {
+	return isLibraryVirtualPath(path) ? { restricted: true, folders: [], unavailable: [] } : resolvePolicy();
+}
+
+/** Resolve a `library://...` path strictly inside the active session's Study Library scope. */
+function resolveLibraryVirtualPath(raw: string): string {
+	const lib = activeSessionLibraryPolicy();
+	if (!lib) {
+		throw new Error("Study Library is not available in this context.");
+	}
+	if (lib.mode === "off") {
+		throw new Error("Access denied: Study Library access is disabled for this session. Enable it from the Library button in the session top bar.");
+	}
+	const realLibRoot = realOrMissing(lib.libraryRoot);
+	const stripped = raw.trim().replace(LIBRARY_PREFIX_RE, "").replace(/^\/+/, "");
+	if (/[\\:\0]/.test(stripped) || stripped.split("/").some((segment) => segment === ".." || segment === ".")) {
+		throw new Error("Access denied: invalid Study Library path.");
+	}
+	const candidate = stripped ? path.resolve(/* turbopackIgnore: true */ realLibRoot, stripped) : realLibRoot;
+	const real = checkedSourcePath(candidate, sourcePathCheck());
+	if (path.relative(candidate, real) !== "") {
+		throw new Error("Access denied: symbolic links are unavailable in Study Library paths.");
+	}
+	if (!isWithin(real, realLibRoot)) {
+		throw new Error("Access denied: path escapes the Study Library root.");
+	}
+	if (!isAllowedLibraryPath(real, lib)) {
+		throw new Error(
+			"Access denied: this Study Library item is not shared with the current session. Add it or switch to Entire Library from the Library button in the session top bar.",
+		);
+	}
+	return real;
+}
+
+/** Relative/absent → home; leading ~ expands, ~user stays literal; library:// resolves against Study Library. Return
  *  the CHECKED canonical location for IO, not an unchecked symlink alias.
  *  These path checks are not protection against a hostile concurrent OS user. */
 export function resolveSourcePath(p?: string, policy?: ResolvedFileAccessPolicy): string {
+	if (isLibraryVirtualPath(p)) {
+		return resolveLibraryVirtualPath(p!);
+	}
 	const home = os.homedir();
 	const resolved = !p ? home : p === "~" || p.startsWith("~/") || p.startsWith(`~${path.sep}`)
 		? path.join(home, p.slice(1))
 		: path.resolve(home, p);
-	return guardSourcePath(checkedSourcePath(resolved, sourcePathCheck(home)), policy);
+	checkedSourcePath(resolved, sourcePathCheck(home));
+	return guardSourcePath(resolved, policy);
 }
 
-/** Explicit paths retain their HOME meaning. Only an omitted directory in
- * restricted mode selects the union of available roots, never home. */
+/** Explicit paths retain their HOME or library:// meaning. Only an omitted directory in
+ * restricted mode selects the union of available roots (including allowed Study Library roots), never home. */
 export function sourceSearchRoots(p?: string, policy: ResolvedFileAccessPolicy = resolvePolicy()): { roots: string[]; notices: string[]; multiRoot: boolean } {
+	if (isLibraryVirtualPath(p)) {
+		const lib = activeSessionLibraryPolicy();
+		if (!lib || lib.mode === "off") {
+			throw new Error("Access denied: Study Library access is disabled for this session.");
+		}
+		const stripped = p!.trim().replace(LIBRARY_PREFIX_RE, "").replace(/^\/+/, "");
+		if (!stripped && lib.mode === "selected") {
+			if (lib.allowedPaths.length === 0) {
+				throw new Error("No Study Library files or folders are shared with this session yet.");
+			}
+			const validRoots = lib.allowedPaths.filter((ap) => fsSync.existsSync(/* turbopackIgnore: true */ ap));
+			if (validRoots.length === 0) {
+				throw new Error("No accessible Study Library items were found for this session.");
+			}
+			return { roots: validRoots, notices: [], multiRoot: true };
+		}
+		return { roots: [resolveLibraryVirtualPath(p!)], notices: [], multiRoot: false };
+	}
+
 	if (p || !policy.restricted) return { roots: [resolveSourcePath(p, policy)], notices: [], multiRoot: false };
 	const notices = policy.unavailable.length ? [`Skipped ${policy.unavailable.length} unavailable allowed folder(s). Check File access settings`] : [];
 	const roots: string[] = [];
@@ -198,8 +272,18 @@ export function sourceSearchRoots(p?: string, policy: ResolvedFileAccessPolicy =
 		try { roots.push(resolveSourcePath(folder, policy)); }
 		catch { protectedRoots++; }
 	}
+	// Also expose session-permitted Study Library roots when host fileAccess is restricted
+	const lib = activeSessionLibraryPolicy();
+	if (lib && lib.mode !== "off") {
+		const libRoots = lib.mode === "all"
+			? (fsSync.existsSync(/* turbopackIgnore: true */ lib.libraryRoot) ? [realOrMissing(lib.libraryRoot)] : [])
+			: lib.allowedPaths.filter((ap) => fsSync.existsSync(/* turbopackIgnore: true */ ap));
+		for (const lr of libRoots) {
+			if (!roots.includes(lr)) roots.push(lr);
+		}
+	}
 	if (protectedRoots) notices.push(`Skipped ${protectedRoots} protected allowed folder(s); sensitive-location denials cannot be overridden`);
-	if (!roots.length) throw new Error("Access denied: no accessible allowed folders. Add or repair folders in Settings → Agent → Tools → File access.");
+	if (!roots.length) throw new Error("Access denied: no accessible allowed folders. Add or repair folders in Settings → Agent → Tools → File access, or share files from your Study Library.");
 	return { roots, notices, multiRoot: true };
 }
 
@@ -307,6 +391,7 @@ export async function walkFiles(
 	// A caller may supply an alias of home as its root. Start from the real
 	// root and compare descendants against the same canonical protected roots.
 	const realRoot = guardSourcePath(checkedSourcePath(path.resolve(root), denied), options.policy);
+	const libraryRoot = realOrMissing(managedLibraryRoot());
 
 	const walkDir = async (dir: string): Promise<boolean> => {
 		if (Date.now() > deadline) {
@@ -333,6 +418,9 @@ export async function walkFiles(
 				return true;
 			}
 			const full = path.join(dir, entry.name);
+			if (isManagedLibraryPath(full) || isWithin(full, libraryRoot)) {
+				try { guardSourcePath(full, options.policy); } catch { continue; }
+			}
 			if (entry.isDirectory()) {
 				if (EXCLUDED_DIR_NAMES.has(entry.name) || denied(full)) continue;
 				if (await walkDir(full)) return true;

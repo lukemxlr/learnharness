@@ -317,6 +317,7 @@ export function PlanDiagram({
 	naturalSize,
 	monochrome,
 	fill,
+	nodeSelection,
 }: {
 	/** usePlanLayout's result for these same nodes + edges. */
 	layout: PlanLayout;
@@ -346,6 +347,11 @@ export function PlanDiagram({
 	 *  dock band's marginalia mode, where the diagram must fit BOTH the
 	 *  flank's width and the band's height rather than run width-first. */
 	fill?: boolean;
+	nodeSelection?: {
+		selectedId: string | null;
+		recommendedId?: string | null;
+		onSelect: (id: string) => void;
+	};
 }) {
 	// Pad only the full-extent render — the plan window's override viewBox is
 	// a deliberate viewport crop, and the popup keeps its own fit margins.
@@ -373,8 +379,8 @@ export function PlanDiagram({
 						? { width: `${vbW}px` }
 						: {}),
 			}}
-			role="img"
-			aria-label="Plan diagram"
+			role={nodeSelection ? "group" : "img"}
+			aria-label={nodeSelection ? "Visual Map" : "Plan diagram"}
 		>
 			<defs>
 				<marker
@@ -461,13 +467,24 @@ export function PlanDiagram({
 						transform={`translate(${layout.x.get(n.id) ?? 0}, ${layout.y.get(n.id) ?? 0})`}
 						data-testid={`plan-node-${n.id}`}
 						data-status={status}
+						role={nodeSelection ? "button" : undefined}
+						tabIndex={nodeSelection ? 0 : undefined}
+						aria-label={nodeSelection && (nodeSelection.recommendedId === n.id ? `${n.title} · Up next` : n.title)}
+						aria-pressed={nodeSelection && nodeSelection.selectedId === n.id}
+						className={nodeSelection && "cursor-pointer outline-none [&:focus-visible>rect:first-child]:stroke-[3px]"}
+						onClick={nodeSelection && (() => nodeSelection.onSelect(n.id))}
+						onKeyDown={nodeSelection && ((event) => {
+							if (event.key !== "Enter" && event.key !== " ") return;
+							event.preventDefault();
+							nodeSelection.onSelect(n.id);
+						})}
 					>
 						{/* Rectangular — no corner rounding (owner). */}
 						<rect
 							width={w}
 							height={h}
 							className={monochrome ? MONO_BOX : BOX[status]}
-							strokeWidth={STROKE_W}
+							strokeWidth={nodeSelection?.selectedId === n.id ? 3 : STROKE_W}
 						/>
 						{glow && (
 							// The current node's highlight: faint yellow, blurred so it

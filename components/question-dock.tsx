@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-readers";
-import { ArrowDownIcon, ChevronRightIcon, ImagePlusIcon, PlayIcon } from "lucide-react";
+import { ArrowDownIcon, ChevronRightIcon, PaperclipIcon, PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { finishDictation, isDictationActive, joinDictation, useDictationTarget } from "@/components/dictation";
 import { useEnterSubmits } from "@/components/enter-submits";
@@ -507,6 +507,7 @@ function QuestionDockForm({
 	// deliberate (the same number, the same meaning). The dock unmounts
 	// between questions, so each question starts fresh at 50.
 	const [confIdx, setConfIdx] = useState<number>(initialDraft?.confidenceIndex ?? DEFAULT_CONFIDENCE_INDEX);
+	const [confTouched, setConfTouched] = useState<boolean>(initialDraft?.confidenceTouched ?? false);
 	const selectMode: SelectMode = qd.mode === "multi-select" ? "multi-select" : "single-select";
 
 	// The PRIMARY dictation input (owner, STT round 1): while a question
@@ -549,7 +550,7 @@ function QuestionDockForm({
 	const currentQuestion = useRef(qd); currentQuestion.current = qd;
 	const mounted = useRef(true);
 	useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-	const formValues = useRef({ sel, other, confIdx }); formValues.current = { sel, other, confIdx };
+	const formValues = useRef({ sel, other, confIdx, confTouched }); formValues.current = { sel, other, confIdx, confTouched };
 	useLayoutEffect(() => {
 		if (!viewReader) return;
 		const read = (): NativeQuestionViewState => {
@@ -584,7 +585,7 @@ function QuestionDockForm({
 	};
 	const attachmentsRef = useRef(attachments); attachmentsRef.current = attachments;
 	const captureRequest = (): AnswerRequest => {
-		const { sel, other, confIdx } = formValues.current;
+		const { sel, other, confIdx, confTouched } = formValues.current;
 		const req: AnswerRequest = {
 			dontKnow: sel.dontKnow,
 			values: [...sel.selected].map((i) => qd.options[i]!.value),
@@ -595,6 +596,7 @@ function QuestionDockForm({
 			// Always sent on quiz answers (owner: 50 must mean 50, never
 			// "untouched"); buildAnswer drops it on "I don't know".
 			confidence: kind === "quiz" ? CONFIDENCE_STOPS[confIdx] : undefined,
+			confidenceTouched: kind === "quiz" ? confTouched : undefined,
 		};
 		// Snapshot before optimistic submission unmounts the form. Ref values
 		// include the dictation finals that just landed, unlike stale closures.
@@ -604,6 +606,7 @@ function QuestionDockForm({
 			other,
 			text: answerTextRef.current,
 			confidenceIndex: confIdx,
+			confidenceTouched: confTouched,
 			attachments: attachmentsRef.current.length ? attachmentsRef.current.map((a) => ({ ...a })) : undefined,
 		});
 		return req;
@@ -733,6 +736,7 @@ function QuestionDockForm({
 				// (the slider grays out and nothing is sent).
 				if (kind !== "quiz" || sel.dontKnow) return;
 				e.preventDefault();
+				setConfTouched(true);
 				setConfIdx((i) =>
 					Math.min(
 						CONFIDENCE_STOPS.length - 1,
@@ -892,6 +896,7 @@ function QuestionDockForm({
 								for (let i = 1; i < CONFIDENCE_STOPS.length; i++) {
 									if (Math.abs(CONFIDENCE_STOPS[i]! - v) < Math.abs(CONFIDENCE_STOPS[best]! - v)) best = i;
 								}
+								setConfTouched(true);
 								setConfIdx(best);
 							}}
 							style={{ color: CONFIDENCE_COLORS[confIdx] }}
@@ -1267,13 +1272,13 @@ function QuestionDockForm({
 						/>
 						<button
 							type="button"
-							aria-label="Attach image"
+							aria-label="Attach file"
 							data-testid="question-attach-button"
 							disabled={uploading || !onUploadFiles}
 							onClick={() => fileInputRef.current?.click()}
 							className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
 						>
-							<ImagePlusIcon className="size-4" />
+							<PaperclipIcon className="size-4" />
 						</button>
 						<span aria-hidden className={cn("pl-1 text-xs text-muted-foreground", !compactionRunning && "hidden sm:inline")}>
 								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}

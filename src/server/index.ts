@@ -67,8 +67,26 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
 export * from "./attachments.ts";
+export * from "./document-extract.ts";
+export * from "./office-extract.ts";
+export * from "./material-bundle.ts";
 export * from "./attachment-delivery.ts";
+export * from "./pdf-page-inspector.ts";
+export * from "./role-engine.ts";
+export * from "./learner-memory.ts";
+export * from "./activity-index.ts";
+export * from "./goals.ts";
+export * from "./flashcards-summary.ts";
+export * from "./dashboard.ts";
+export * from "./exam-pdf-export.ts";
+export * from "./exam-sim.ts";
 export * from "./user-auth.ts";
 export * from "./backups.ts";
+export {
+	assembleBackupTransferToFile, clearLibraryTransfer, createLibraryFolder, deleteLibraryEntry, libraryFileResponseHeaders, LibraryValidationError,
+	listLibrary, MAX_LIBRARY_TRANSFER_FILE_BYTES, MAX_LIBRARY_UPLOAD_FILES, MAX_LIBRARY_ZIP_UPLOAD_BYTES,
+	moveOrRenameLibraryEntry, readBackupTransfer, readLibraryDocumentExtracted, readLibraryTransfer,
+	resolveLibraryEntryById, stageLibraryTransferFile, uploadToLibrary,
+} from "./library.ts";
 export * from "./version-check.ts";
 export { isHttpsRequest, effectiveRequestHost, effectiveRequestProto } from "./desktop-access.ts";

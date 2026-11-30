@@ -1,0 +1,1065 @@
+"use client";
+
+/**
+ * M3 Exam & Learning Goal Workspace (/exams/[id]).
+ *
+ * Calm tabs: Study Plan | Exam Preparation | Study Plan Coach | Sessions | Practice Exams
+ * - Archive & Delete moved out of the TopBar into a safe `...` menu so the full exam title
+ *   stays crisp and unclipped on iPad Portrait & Split View.
+ * - Hybrid Roadmap defaults to Structured List on iPad (<1024px) and Visual Map on Desktop (>=1024px).
+ */
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+	ArchiveIcon,
+	ArrowLeftIcon,
+	FileTextIcon,
+	ListIcon,
+	MapIcon,
+	MoreHorizontalIcon,
+	PlayIcon,
+	PlusIcon,
+	SparklesIcon,
+	Trash2Icon,
+} from "lucide-react";
+import { TopBar } from "@/components/top-bar";
+import { useSidebar } from "@/components/sidebar";
+import { Button } from "@/components/ui/button";
+import { stashOpeningPrompt } from "@/components/opening-prompt";
+import { useServerEvent, useServerResync } from "@/components/server-events";
+import { formatDaysCountdown, formatShortDate } from "@/components/ui/study-format";
+import {
+	buildCanonicalCompetencyMap,
+	nodeMasteryStatus,
+	randomUuid,
+	type ChatListItem,
+	type CompetencyDerivedState,
+	type CompetencyRecord,
+	type DueState,
+	type EvidenceEntry,
+	type GoalWithReadiness,
+	type MockExamSimulationSummary,
+	type RoadmapNode,
+	type Watchpoint,
+} from "@/src/core";
+import { RoadmapGraph, type RoadmapNodeDisplayMeta } from "./roadmap-graph";
+import { recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
+import { NodeInspector } from "./node-inspector";
+import { ReadinessPanel } from "./readiness-panel";
+import { ScopeArchitectPanel } from "./scope-architect-panel";
+import { ExamMaterialPicker } from "@/components/library/exam-material-picker";
+import type { LibraryRef } from "@/src/core";
+import type { AttachmentRef } from "@/src/core";
+import { cn } from "@/lib/utils";
+
+type WorkspaceTab = "plan" | "preparation" | "setup" | "sessions" | "practice-exams";
+
+export function ExamWorkspace({
+	initialData,
+	initialTopicId,
+	initialCompetencies,
+	initialCanonicalCompetencyIds = {},
+	initialWatchpoints,
+	initialEvidence = [],
+	initialSimulations,
+	initialSessions,
+}: {
+	initialData: GoalWithReadiness;
+	initialTopicId?: string;
+	initialCompetencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
+	initialCanonicalCompetencyIds?: Record<string, string>;
+	initialWatchpoints: Watchpoint[];
+	initialEvidence?: EvidenceEntry[];
+	initialSimulations: MockExamSimulationSummary[];
+	initialSessions: ChatListItem[];
+}) {
+	const router = useRouter();
+	const { setFocusMode } = useSidebar();
+	const [data, setData] = useState<GoalWithReadiness>(initialData);
+	const [competencies, setCompetencies] = useState(initialCompetencies);
+	const [canonicalCompetencyIds, setCanonicalCompetencyIds] = useState<Record<string, string>>(
+		initialCanonicalCompetencyIds,
+	);
+	const [watchpoints, setWatchpoints] = useState(initialWatchpoints);
+	const [evidence, setEvidence] = useState(initialEvidence);
+	const [simulations, setSimulations] = useState(initialSimulations);
+	const [tab, setTab] = useState<WorkspaceTab>(initialData.goal.nodes.length === 0 ? "setup" : "plan");
+	const [coachOpened, setCoachOpened] = useState(initialData.goal.nodes.length === 0);
+	const [roadmapMode, setRoadmapMode] = useState<"graph" | "structure">("structure");
+	const [mapExpanded, setMapExpanded] = useState(false);
+	const [addTopicOpen, setAddTopicOpen] = useState(false);
+	const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialTopicId ?? null);
+	const [launchingNodeId, setLaunchingNodeId] = useState<string | null>(null);
+	const [savingNode, setSavingNode] = useState(false);
+	const [creatingSim, setCreatingSim] = useState(false);
+	const [simDuration, setSimDuration] = useState<number | null>(45);
+	const [defaultTimerIsUntimed, setDefaultTimerIsUntimed] = useState(false);
+	const [simTaskCount, setSimTaskCount] = useState<number>(4);
+	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>([]);
+	const [sourceAttachments, setSourceAttachments] = useState<AttachmentRef[]>([]);
+	const [uploadingMaterials, setUploadingMaterials] = useState(false);
+	const [banner, setBanner] = useState<string | null>(null);
+	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
+	const [addingTopic, setAddingTopic] = useState(false);
+	const [newTopicTitle, setNewTopicTitle] = useState("");
+	const [newTopicModuleId, setNewTopicModuleId] = useState<string>(initialData.goal.modules[0]?.id ?? "");
+	const [goalMenuOpen, setGoalMenuOpen] = useState(false);
+	const [confirmGoalAction, setConfirmGoalAction] = useState<"archive" | "delete" | null>(null);
+	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
+	const [mutatingGoal, setMutatingGoal] = useState(false);
+
+	const handleCloseInspector = useCallback(() => setSelectedNodeId(null), []);
+
+	const selectTab = useCallback((nextTab: WorkspaceTab) => {
+		setTab(nextTab);
+		if (nextTab === "setup") setCoachOpened(true);
+		if (nextTab !== "plan") setMapExpanded(false);
+		if (typeof window !== "undefined") {
+			const url = new URL(window.location.href);
+			url.searchParams.set("tab", nextTab);
+			window.history.replaceState(null, "", url.pathname + url.search);
+		}
+	}, []);
+
+	// Release sidebar focus mode when leaving Full Width Visual Map or unmounting
+	useEffect(() => {
+		setFocusMode(mapExpanded && tab === "plan" && roadmapMode === "graph");
+		return () => setFocusMode(false);
+	}, [mapExpanded, tab, roadmapMode, setFocusMode]);
+
+	// Honor Study & Reviews default Practice Exam timer setting (e.g. Untimed)
+	useEffect(() => {
+		let alive = true;
+		fetch("/api/settings")
+			.then((r) => (r.ok ? (r.json() as Promise<{ settings?: { learner?: { defaultExamTimerVisibility?: string } } | null }>) : null))
+			.then((body) => {
+				if (!alive) return;
+				if (body?.settings?.learner?.defaultExamTimerVisibility === "untimed") {
+					setSimDuration(null);
+					setDefaultTimerIsUntimed(true);
+				}
+			})
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, []);
+
+	// Dismiss Exam "..." options menu on outside tap/click or Escape
+	useEffect(() => {
+		if (!goalMenuOpen) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const el = e.target as HTMLElement | null;
+			if (el?.closest("[data-goal-options-menu]")) return;
+			setGoalMenuOpen(false);
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setGoalMenuOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [goalMenuOpen]);
+
+	// Honor deep links (?tab=practice-exams | ?tab=preparation | ?tab=setup | ?tab=sessions | legacy ?tab=mock-exams)
+	// Default iPad (<1280px) to scannable Topic List, Desktop (>=1280px) to Visual Map
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		const rawTab = params.get("tab");
+		if (rawTab === "mock-exams" || rawTab === "practice-exams") setTab("practice-exams");
+		else if (rawTab === "plan" || rawTab === "preparation" || rawTab === "setup" || rawTab === "sessions") {
+			setTab(rawTab);
+			if (rawTab === "setup") setCoachOpened(true);
+		}
+		if (window.innerWidth >= 1280) {
+			setRoadmapMode("graph");
+		}
+	}, []);
+
+	const refresh = useCallback(async () => {
+		try {
+			const [gRes, mRes, sRes] = await Promise.all([
+				fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
+				fetch("/api/learner/memory", { cache: "no-store" }),
+				fetch(`/api/exams/simulations?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
+			]);
+			if (gRes.ok) setData((await gRes.json()) as GoalWithReadiness);
+			if (mRes.ok) {
+				const mem = (await mRes.json()) as {
+					competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
+					canonicalCompetencyIds?: Record<string, string>;
+					watchpoints: Watchpoint[];
+					evidence?: EvidenceEntry[];
+				};
+				setCompetencies(mem.competencies);
+				if (mem.canonicalCompetencyIds) setCanonicalCompetencyIds(mem.canonicalCompetencyIds);
+				setWatchpoints(mem.watchpoints);
+				if (Array.isArray(mem.evidence)) setEvidence(mem.evidence);
+			}
+			if (sRes.ok) {
+				const sims = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
+				setSimulations(sims.simulations);
+			}
+		} catch {
+			// Keep last loaded workspace state if a background refresh fails transiently
+		}
+	}, [data.goal.id]);
+
+	useServerEvent("goals-changed", () => void refresh());
+	useServerEvent("learner-memory-changed", () => void refresh());
+	useServerEvent("exam-sim-changed", () => void refresh());
+	useServerEvent("chats-changed", () => void refresh());
+	useServerResync(() => void refresh());
+
+	const canonicalIdMap = useMemo(() => {
+		const map = buildCanonicalCompetencyMap(competencies);
+		for (const [src, dst] of Object.entries(canonicalCompetencyIds)) {
+			map.set(src, dst);
+		}
+		return map;
+	}, [competencies, canonicalCompetencyIds]);
+
+	const metaByNodeId = useMemo(() => {
+		const stateByCompId = new Map(competencies.map((c) => [c.id, c.state]));
+		const modMap = new Map(data.goal.modules.map((m) => [m.id, m.title]));
+		const out = new Map<string, RoadmapNodeDisplayMeta>();
+		for (const node of data.goal.nodes) {
+			const agg = nodeMasteryStatus(node, stateByCompId, canonicalIdMap);
+			const dueState: DueState = agg.dueBlindRetest
+				? "blind_retest_due"
+				: agg.dueRefresh
+					? "refresh_due"
+					: "none";
+			out.set(node.id, {
+				status: agg.status,
+				dueState,
+				moduleTitle: modMap.get(node.moduleId),
+			});
+		}
+		return out;
+	}, [data.goal.nodes, data.goal.modules, competencies, canonicalIdMap]);
+
+	const selectedNode = useMemo(
+		() => data.goal.nodes.find((n) => n.id === selectedNodeId) ?? null,
+		[data.goal.nodes, selectedNodeId],
+	);
+
+	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode) {
+		setLaunchingNodeId(nodeId ?? "__next");
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}/sessions`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode }),
+			});
+			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
+			if (!res.ok || !payload.chatId) {
+				setBanner(payload.error ?? "Could not start study session. Check your AI provider in Settings or retry.");
+				setBannerRetry(() => () => void launchSession(nodeId, mode));
+				return;
+			}
+			if (payload.openingPrompt) stashOpeningPrompt(payload.chatId, payload.openingPrompt, payload.resumed);
+			router.push(`/chat/${payload.chatId}`);
+		} catch {
+			setBanner("Network error while starting study session. Please try again.");
+			setBannerRetry(() => () => void launchSession(nodeId, mode));
+		} finally {
+			setLaunchingNodeId(null);
+		}
+	}
+
+	async function saveNode(updated: RoadmapNode) {
+		setSavingNode(true);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const nextNodes = data.goal.nodes.map((n) => (n.id === updated.id ? updated : n));
+			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ nodes: nextNodes }),
+			});
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(err.error ?? `Could not save "${updated.title}". Your edits are still here.`);
+				setBannerRetry(() => () => void saveNode(updated));
+				return;
+			}
+			setData((await res.json()) as GoalWithReadiness);
+			setBanner(`Saved changes to "${updated.title}".`);
+		} catch {
+			setBanner(`Network error while saving "${updated.title}". Please try again.`);
+			setBannerRetry(() => () => void saveNode(updated));
+		} finally {
+			setSavingNode(false);
+		}
+	}
+
+	async function deleteNode(nodeId: string) {
+		const target = data.goal.nodes.find((n) => n.id === nodeId);
+		setSavingNode(true);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const nextNodes = data.goal.nodes
+				.filter((n) => n.id !== nodeId)
+				.map((n) => ({ ...n, prerequisites: n.prerequisites.filter((p) => p !== nodeId) }));
+			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ nodes: nextNodes }),
+			});
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(err.error ?? `Could not remove "${target?.title ?? "topic"}".`);
+				setBannerRetry(() => () => void deleteNode(nodeId));
+				return;
+			}
+			setData((await res.json()) as GoalWithReadiness);
+			setSelectedNodeId(null);
+			setBanner(`Removed "${target?.title ?? "topic"}" from this study plan.`);
+		} catch {
+			setBanner(`Network error while removing "${target?.title ?? "topic"}". Please try again.`);
+			setBannerRetry(() => () => void deleteNode(nodeId));
+		} finally {
+			setSavingNode(false);
+		}
+	}
+
+	async function quickAddTopic(e?: React.FormEvent, explicitTitle?: string, explicitModuleId?: string) {
+		e?.preventDefault();
+		const titleToAdd = (explicitTitle ?? newTopicTitle).trim();
+		if (!titleToAdd) return;
+		const chosenMod = explicitModuleId ?? newTopicModuleId;
+		setAddingTopic(true);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const moduleId =
+				(chosenMod && data.goal.modules.some((m) => m.id === chosenMod)
+					? chosenMod
+					: data.goal.modules[0]?.id) ?? "core";
+			const modules =
+				data.goal.modules.length > 0
+					? data.goal.modules
+					: [{ id: "core", title: "Core Topics", order: 0 }];
+			const added: RoadmapNode = {
+				id: randomUuid(),
+				moduleId,
+				title: titleToAdd,
+				description: `Study and practice ${titleToAdd}.`,
+				operators: ["explain", "apply"],
+				prerequisites: [],
+				competencyIds: [],
+				estimatedMinutes: 25,
+			};
+			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ modules, nodes: [...data.goal.nodes, added] }),
+			});
+			if (!res.ok) {
+				const err = (await res.json().catch(() => ({}))) as { error?: string };
+				setBanner(err.error ?? `Could not add "${titleToAdd}". Your input is still here.`);
+				setBannerRetry(() => () => void quickAddTopic(undefined, titleToAdd, chosenMod));
+				return;
+			}
+			setData((await res.json()) as GoalWithReadiness);
+			setNewTopicTitle("");
+			setAddTopicOpen(false);
+			setSelectedNodeId(added.id);
+		} catch {
+			setBanner(`Network error while adding "${titleToAdd}". Please try again.`);
+			setBannerRetry(() => () => void quickAddTopic(undefined, titleToAdd, chosenMod));
+		} finally {
+			setAddingTopic(false);
+		}
+	}
+
+	async function createPracticeExam(templateOnly: boolean) {
+		setCreatingSim(true);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch("/api/exams/simulations", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					goalId: data.goal.id,
+					subject: data.goal.subject,
+					sourceMode: "goal_scope",
+					durationMinutes: simDuration,
+					taskCount: simTaskCount,
+					...(!templateOnly ? { sourceLibraryRefs: libraryRefs, sourceAttachmentIds: sourceAttachments.map((file) => file.id) } : {}),
+					templateOnly,
+				}),
+			});
+			const payload = (await res.json().catch(() => ({}))) as { simulation?: { id: string }; error?: string };
+			if (!res.ok || !payload.simulation) {
+				setBanner(
+					payload.error ?? "Connect an AI model in Settings to generate a custom practice exam, or try Instant Starter Exam.",
+				);
+				setBannerRetry(() => () => void createPracticeExam(templateOnly));
+				return;
+			}
+			router.push(`/exams/sim/${payload.simulation.id}`);
+		} catch {
+			setBanner("Network error while creating practice exam. Please try again.");
+			setBannerRetry(() => () => void createPracticeExam(templateOnly));
+		} finally {
+			setCreatingSim(false);
+		}
+	}
+
+	async function handleGoalArchiveOrDelete(action: "archive" | "delete") {
+		setMutatingGoal(true);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res =
+				action === "archive"
+					? await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
+							method: "PUT",
+							headers: { "content-type": "application/json" },
+							body: JSON.stringify({ status: "archived" }),
+						})
+					: await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { method: "DELETE" });
+			if (!res.ok) {
+				setBanner(action === "archive" ? "Could not archive this goal." : "Could not delete this goal.");
+				setBannerRetry(() => () => void handleGoalArchiveOrDelete(action));
+				return;
+			}
+			router.push("/exams");
+		} catch {
+			setBanner(`Network error while trying to ${action} this goal. Please try again.`);
+			setBannerRetry(() => () => void handleGoalArchiveOrDelete(action));
+		} finally {
+			setMutatingGoal(false);
+			setConfirmGoalAction(null);
+		}
+	}
+
+	async function handleDeleteSimulation(simId: string) {
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simId)}`, { method: "DELETE" });
+			if (!res.ok) {
+				setBanner("Could not delete practice exam.");
+				setBannerRetry(() => () => void handleDeleteSimulation(simId));
+				return;
+			}
+			setSimulations((prev) => prev.filter((s) => s.id !== simId));
+			setConfirmDeleteSimId(null);
+		} catch {
+			setBanner("Network error while deleting practice exam. Please try again.");
+			setBannerRetry(() => () => void handleDeleteSimulation(simId));
+		}
+	}
+
+	const recommendedNodeId = data.readiness.nextRecommendedNodeId;
+	const nextRecommendedMeta = recommendedNodeId ? metaByNodeId.get(recommendedNodeId) : undefined;
+	const nextRecommendedAction = recommendedNodeId && nextRecommendedMeta
+		? recommendedActionForTopic(
+			nextRecommendedMeta.status,
+			nextRecommendedMeta.dueState,
+			data.resumableTopicIds?.includes(recommendedNodeId),
+		)
+		: { mode: "teach" as TopicLaunchMode, label: "Learn Topic" };
+	const nextRecommendedMode: TopicLaunchMode = nextRecommendedAction.mode;
+	const nextRecommendedNode = data.readiness.nextRecommendedNodeId
+		? data.goal.nodes.find((n) => n.id === data.readiness.nextRecommendedNodeId)
+		: null;
+
+	return (
+		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
+			<TopBar>
+				<Link
+					href="/exams"
+					aria-label="Back to Exams and Goals"
+					className="flex size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+				>
+					<ArrowLeftIcon className="size-4" />
+				</Link>
+				<h1 className="font-title text-xl sm:text-2xl lg:text-3xl tracking-tight truncate">
+					{data.goal.title}
+				</h1>
+				{data.readiness.daysRemaining !== null && (
+					<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground max-md:hidden">
+						{formatDaysCountdown(data.readiness.daysRemaining)}
+					</span>
+				)}
+				<div className="flex-1" aria-hidden="true" />
+				<div className="relative flex shrink-0 items-center gap-1.5">
+					{data.goal.nodes.length > 0 && tab !== "plan" && tab !== "preparation" && tab !== "setup" && (
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							disabled={launchingNodeId !== null}
+							onClick={() => void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, nextRecommendedMode)}
+							className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						>
+							<PlayIcon className="size-3.5 shrink-0" />
+							<span className="max-sm:hidden">
+								{nextRecommendedNode
+									? `${nextRecommendedAction.label}: ${nextRecommendedNode.title}`
+									: nextRecommendedAction.label}
+							</span>
+							<span className="sm:hidden">Study</span>
+						</Button>
+					)}
+					<button
+						type="button"
+						data-goal-options-menu
+						aria-label="Exam options"
+						aria-expanded={goalMenuOpen}
+						onClick={() => setGoalMenuOpen((v) => !v)}
+						className="flex size-10 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<MoreHorizontalIcon className="size-4" />
+					</button>
+					{goalMenuOpen && (
+						<div
+							data-goal-options-menu
+							className="absolute right-0 top-12 z-30 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs"
+						>
+							<button
+								type="button"
+								onClick={() => {
+									setGoalMenuOpen(false);
+									setConfirmGoalAction("archive");
+								}}
+								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
+							>
+								<ArchiveIcon className="size-3.5" />
+								<span>Archive plan</span>
+							</button>
+							<button
+								type="button"
+								onClick={() => {
+									setGoalMenuOpen(false);
+									setConfirmGoalAction("delete");
+								}}
+								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+							>
+								<Trash2Icon className="size-3.5" />
+								<span>Delete plan…</span>
+							</button>
+						</div>
+					)}
+				</div>
+			</TopBar>
+
+			{/* Clean Workspace Sub-Tabs (full ARIA tablist with keyboard navigation) */}
+			{(() => {
+				const workspaceTabs = [
+					{ id: "plan" as const, label: "Study Plan" },
+					{ id: "preparation" as const, label: "Readiness & Gaps" },
+					{ id: "setup" as const, label: "Study Plan Coach" },
+					{ id: "sessions" as const, label: `Sessions (${initialSessions.length})` },
+					{ id: "practice-exams" as const, label: `Practice Exams (${simulations.length})` },
+				];
+				return (
+					<div
+						role="tablist"
+						aria-label="Exam workspace sections"
+						className="flex items-center gap-1 overflow-x-auto border-b border-border/70 px-5 sm:px-6"
+					>
+						{workspaceTabs.map((t, idx) => {
+							const active = tab === t.id;
+							return (
+								<button
+									key={t.id}
+									id={`workspace-tab-${t.id}`}
+									type="button"
+									role="tab"
+									aria-selected={active}
+									aria-controls="workspace-tabpanel"
+									tabIndex={active ? 0 : -1}
+									onClick={() => selectTab(t.id)}
+									onKeyDown={(e) => {
+										let nextIdx = -1;
+										if (e.key === "ArrowRight") nextIdx = (idx + 1) % workspaceTabs.length;
+										else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + workspaceTabs.length) % workspaceTabs.length;
+										else if (e.key === "Home") nextIdx = 0;
+										else if (e.key === "End") nextIdx = workspaceTabs.length - 1;
+										if (nextIdx >= 0) {
+											e.preventDefault();
+											const nextTab = workspaceTabs[nextIdx]!;
+											selectTab(nextTab.id);
+											document.getElementById(`workspace-tab-${nextTab.id}`)?.focus();
+										}
+									}}
+									className={cn(
+										"min-h-11 shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors",
+										active
+											? "border-foreground text-foreground"
+											: "border-transparent text-muted-foreground hover:text-foreground",
+									)}
+								>
+									{t.label}
+								</button>
+							);
+						})}
+					</div>
+				);
+			})()}
+
+			<div className="relative flex min-h-0 flex-1">
+				<main
+					id="workspace-tabpanel"
+					role="tabpanel"
+					aria-labelledby={`workspace-tab-${tab}`}
+					className={cn(
+						"flex-1 min-h-0",
+						tab === "setup" ? "flex flex-col overflow-hidden" : "overflow-y-auto px-5 py-5 sm:px-6",
+					)}
+				>
+					<div
+						className={cn(
+							tab === "setup"
+								? "flex flex-1 min-h-0 flex-col"
+								: cn("mx-auto space-y-5", mapExpanded && roadmapMode === "graph" && tab === "plan" ? "max-w-none" : "max-w-5xl"),
+						)}
+					>
+						{banner && (
+							<div
+								role={bannerRetry ? "alert" : "status"}
+								className={cn(
+									"flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-2.5 text-sm",
+									tab === "setup" && "mx-5 mt-3 shrink-0",
+									bannerRetry ? "border-destructive/40 text-destructive" : "border-border text-foreground",
+								)}
+							>
+								<span>{banner}</span>
+								<div className="flex items-center gap-2">
+									{bannerRetry && (
+										<Button type="button" size="xs" variant="outline" onClick={bannerRetry}>
+											Retry
+										</Button>
+									)}
+									<button
+										type="button"
+										onClick={() => {
+											setBanner(null);
+											setBannerRetry(null);
+										}}
+										className="text-xs text-muted-foreground hover:text-foreground"
+									>
+										Dismiss
+									</button>
+								</div>
+							</div>
+						)}
+
+						{confirmGoalAction && (
+							<div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+								<p className="text-foreground">
+									{confirmGoalAction === "archive"
+										? "Archive this exam/goal? Your study history stays safely saved in your Learning Profile."
+										: "Delete this exam/goal permanently? Your recorded learning history stays in your Learning Profile."}
+								</p>
+								<div className="flex items-center gap-2">
+									<Button
+										type="button"
+										size="xs"
+										variant={confirmGoalAction === "delete" ? "destructive" : "default"}
+										disabled={mutatingGoal}
+										onClick={() => void handleGoalArchiveOrDelete(confirmGoalAction)}
+									>
+										{mutatingGoal
+											? "Working…"
+											: confirmGoalAction === "archive"
+												? "Yes, Archive"
+												: "Yes, Delete"}
+									</Button>
+									<Button type="button" size="xs" variant="outline" onClick={() => setConfirmGoalAction(null)}>
+										Cancel
+									</Button>
+								</div>
+							</div>
+						)}
+
+						{/* TAB 1: HYBRID STUDY PLAN */}
+						{tab === "plan" && (
+							<div className="space-y-4">
+								{data.goal.nodes.length === 0 ? (
+									<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-3">
+										<h2 className="text-base font-semibold text-foreground">No topics in this study plan yet</h2>
+										<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
+											Chat with your AI Study Plan Coach, attach your syllabus or slides, or paste a topic list to build your interactive roadmap.
+										</p>
+										<Button type="button" size="sm" onClick={() => selectTab("setup")} className="min-h-11 gap-1.5">
+											<SparklesIcon className="size-3.5" />
+											<span>Open Study Plan Coach</span>
+										</Button>
+									</div>
+								) : (
+									<>
+										<div className="flex flex-wrap items-center justify-between gap-3">
+											<div
+												role="group"
+												aria-label="Study plan view mode"
+												className="inline-flex rounded-xl border border-border/70 bg-card p-1"
+											>
+												<button
+													type="button"
+													aria-pressed={roadmapMode === "structure"}
+													onClick={() => setRoadmapMode("structure")}
+													className={cn(
+														"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+														roadmapMode === "structure"
+															? "bg-accent text-foreground"
+															: "text-muted-foreground hover:text-foreground",
+													)}
+												>
+													<ListIcon className="size-3.5" />
+													<span>Topic List</span>
+												</button>
+												<button
+													type="button"
+													aria-pressed={roadmapMode === "graph"}
+													onClick={() => setRoadmapMode("graph")}
+													className={cn(
+														"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+														roadmapMode === "graph"
+															? "bg-accent text-foreground"
+															: "text-muted-foreground hover:text-foreground",
+													)}
+												>
+													<MapIcon className="size-3.5" />
+													<span>Visual Map</span>
+												</button>
+											</div>
+
+											<div className="flex items-center gap-2">
+												{!addTopicOpen ? (
+													<Button
+														type="button"
+														size="xs"
+														variant="outline"
+														onClick={() => setAddTopicOpen(true)}
+														className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3"
+													>
+														<PlusIcon className="size-3.5" />
+														<span>Add Topic</span>
+													</Button>
+												) : (
+													<form
+														onSubmit={(e) => {
+															void quickAddTopic(e);
+														}}
+														className="flex flex-wrap items-center gap-1.5"
+													>
+														<input
+															type="text"
+															autoFocus
+															value={newTopicTitle}
+															onChange={(e) => setNewTopicTitle(e.target.value)}
+															placeholder="New topic name…"
+															aria-label="Add a topic"
+															className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs text-foreground"
+														/>
+														{data.goal.modules.length > 1 && (
+															<select
+																value={newTopicModuleId || data.goal.modules[0]?.id || ""}
+																onChange={(e) => setNewTopicModuleId(e.target.value)}
+																aria-label="Section for new topic"
+																className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 max-w-[11rem] rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs text-foreground"
+															>
+																{data.goal.modules.map((m) => (
+																	<option key={m.id} value={m.id}>
+																		{m.title}
+																	</option>
+																))}
+															</select>
+														)}
+														<Button type="submit" size="xs" disabled={!newTopicTitle.trim() || addingTopic} className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1">
+															<PlusIcon className="size-3.5" />
+															<span>{addingTopic ? "Adding…" : "Add"}</span>
+														</Button>
+														<Button
+															type="button"
+															size="xs"
+															variant="ghost"
+															onClick={() => setAddTopicOpen(false)}
+															className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11"
+														>
+															Cancel
+														</Button>
+													</form>
+												)}
+											</div>
+										</div>
+
+										{roadmapMode === "graph" ? (
+											<RoadmapGraph
+												nodes={data.goal.nodes}
+												selectedNodeId={selectedNodeId}
+												recommendedNodeId={data.readiness.nextRecommendedNodeId}
+												onSelectNode={(id) => setSelectedNodeId(id)}
+												expanded={mapExpanded}
+												onToggleExpand={() => setMapExpanded((v) => !v)}
+											/>
+										) : (
+											<RoadmapStructure
+												nodes={data.goal.nodes}
+												modules={data.goal.modules}
+												metaByNodeId={metaByNodeId}
+												selectedNodeId={selectedNodeId}
+												recommendedNodeId={data.readiness.nextRecommendedNodeId}
+												launchingNodeId={launchingNodeId}
+												resumableTopicIds={data.resumableTopicIds}
+												onSelectNode={(id) => setSelectedNodeId(id)}
+												onLaunchNode={(id, mode) => void launchSession(id, mode)}
+											/>
+										)}
+									</>
+								)}
+							</div>
+						)}
+
+						{/* TAB 2: READINESS & GAPS */}
+						{tab === "preparation" && (
+							<ReadinessPanel
+								goal={data.goal}
+								readiness={data.readiness}
+								nodes={data.goal.nodes}
+								competencies={competencies}
+								canonicalIdMap={canonicalIdMap}
+								recommendedActionLabel={nextRecommendedAction.label}
+								launching={launchingNodeId !== null}
+								onJumpToNode={(id) => {
+									setSelectedNodeId(id);
+									selectTab("plan");
+								}}
+								onStartRecommended={() =>
+									void launchSession(data.readiness.nextRecommendedNodeId ?? undefined, nextRecommendedMode)
+								}
+								onOpenPracticeExams={() => selectTab("practice-exams")}
+							/>
+						)}
+
+						{/* TAB 3: INTERACTIVE AI STUDY PLAN COACH */}
+						{coachOpened && (
+							<div
+								hidden={tab !== "setup"}
+								className={cn(tab === "setup" && "flex flex-1 min-h-0 flex-col")}
+							>
+								<ScopeArchitectPanel
+									goal={data.goal}
+									readiness={data.readiness}
+									resumableTopicIds={data.resumableTopicIds}
+									onUpdated={(next) => setData(next)}
+									onPlanSaved={() => selectTab("plan")}
+								/>
+							</div>
+						)}
+
+						{/* TAB 4: SESSIONS */}
+						{tab === "sessions" && (
+							<div className="space-y-4">
+								<div className="flex flex-wrap items-center gap-2">
+									<Button type="button" size="sm" onClick={() => void launchSession(undefined, "teach")} className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
+										Learn a Topic
+									</Button>
+									<Button type="button" size="sm" variant="outline" onClick={() => void launchSession(undefined, "practice")} className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
+										Practice Problems
+									</Button>
+								</div>
+								{initialSessions.length === 0 ? (
+									<p className="rounded-xl border border-border/60 bg-card/80 p-6 text-center text-sm text-muted-foreground">
+										No study sessions linked to this goal yet.
+									</p>
+								) : (
+									<div className="space-y-2">
+										{initialSessions.map((chat) => (
+											<Link
+												key={chat.id}
+												href={`/chat/${chat.id}`}
+												className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/85 px-4 py-3.5 transition-colors hover:border-border"
+											>
+												<span className="font-medium text-sm text-foreground">{chat.title}</span>
+												<span className="text-xs text-muted-foreground">
+													{chat.kind === "practice" ? "Practice" : "Lesson"} ·{" "}
+													{formatShortDate(chat.updatedAt)}
+												</span>
+											</Link>
+										))}
+									</div>
+								)}
+							</div>
+						)}
+
+						{/* TAB 5: PRACTICE EXAMS */}
+						{tab === "practice-exams" && (
+							<div className="space-y-5">
+								<div className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
+									<div className="space-y-1">
+										<h2 className="text-base font-semibold text-foreground">Start a Practice Exam</h2>
+										<p className="text-sm text-muted-foreground">
+											Test yourself with AI hints locked — solve on screen or export a clean A4 PDF for GoodNotes on your iPad.
+										</p>
+									</div>
+									<div className="flex flex-wrap items-center gap-4 text-xs">
+										<label className="flex items-center gap-2">
+											<span className="font-medium text-muted-foreground">Timer:</span>
+											<select
+												value={simDuration === null ? "untimed" : String(simDuration)}
+												onChange={(e) =>
+													setSimDuration(e.target.value === "untimed" ? null : Number(e.target.value))
+												}
+												className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
+											>
+												<option value="untimed">Untimed{defaultTimerIsUntimed ? " (Default)" : ""}</option>
+												<option value="30">30 minutes</option>
+												<option value="45">45 minutes</option>
+												<option value="60">60 minutes</option>
+												<option value="90">90 minutes</option>
+											</select>
+										</label>
+										<label className="flex items-center gap-2">
+											<span className="font-medium text-muted-foreground">Tasks:</span>
+											<select
+												value={String(simTaskCount)}
+												onChange={(e) => setSimTaskCount(Number(e.target.value))}
+												className="min-h-10 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
+											>
+												<option value="3">3 tasks</option>
+												<option value="4">4 tasks</option>
+												<option value="6">6 tasks</option>
+												<option value="8">8 tasks</option>
+											</select>
+										</label>
+									</div>
+									<ExamMaterialPicker refs={libraryRefs} setRefs={setLibraryRefs} attachments={sourceAttachments} setAttachments={setSourceAttachments} onUploading={setUploadingMaterials} disabled={uploadingMaterials || creatingSim} />
+									<div className="flex flex-wrap gap-2">
+										<Button
+											type="button"
+											size="sm"
+											disabled={creatingSim || uploadingMaterials}
+											onClick={() => void createPracticeExam(false)}
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+										>
+											<SparklesIcon className="size-3.5" />
+											<span>{creatingSim ? "Generating…" : "Generate Practice Exam"}</span>
+										</Button>
+										<Button
+											type="button"
+											size="sm"
+											variant="outline"
+											disabled={creatingSim || uploadingMaterials}
+											onClick={() => void createPracticeExam(true)}
+											className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+										>
+											<FileTextIcon className="size-3.5" />
+											<span>Instant Starter Exam</span>
+										</Button>
+									</div>
+								</div>
+
+								{simulations.length > 0 && (
+									<div className="space-y-2.5">
+										{simulations.map((sim) => (
+											<div
+												key={sim.id}
+												className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/85 px-4 py-3.5 hover:border-border"
+											>
+												<Link href={`/exams/sim/${sim.id}`} className="min-w-0 flex-1">
+													<p className="font-semibold text-sm text-foreground hover:underline">{sim.title}</p>
+													<p className="text-xs text-muted-foreground">
+														{sim.taskCount} tasks · {sim.totalPoints} pts · {formatShortDate(sim.createdAt)}
+													</p>
+												</Link>
+												<div className="flex items-center gap-2 text-xs">
+													<span className="rounded-full border border-border/70 bg-background px-2.5 py-0.5 text-muted-foreground">
+														{sim.status === "graded" && sim.scoreRatio !== null
+															? sim.needsReviewCount > 0
+																? `Needs review · ${Math.round(sim.scoreRatio * 100)}%`
+																: sim.committedToMemory
+																	? `Saved to Profile · ${Math.round(sim.scoreRatio * 100)}%`
+																	: `Graded · ${Math.round(sim.scoreRatio * 100)}%`
+															: sim.status === "in_progress"
+																? "In Progress"
+																: sim.status}
+													</span>
+													<Button asChild size="sm" variant="outline" className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-xs">
+														<Link href={`/exams/sim/${sim.id}`}>
+															{sim.status === "graded" ? "View Results" : "Resume"}
+														</Link>
+													</Button>
+													{confirmDeleteSimId === sim.id ? (
+														<span className="inline-flex items-center gap-1">
+															<Button
+																type="button"
+																size="sm"
+																variant="destructive"
+																onClick={() => void handleDeleteSimulation(sim.id)}
+																className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
+															>
+																Delete
+															</Button>
+															<Button
+																type="button"
+																size="sm"
+																variant="outline"
+																onClick={() => setConfirmDeleteSimId(null)}
+																className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
+															>
+																Cancel
+															</Button>
+														</span>
+													) : (
+														<button
+															type="button"
+															aria-label={`Delete ${sim.title}`}
+															onClick={() => setConfirmDeleteSimId(sim.id)}
+															className="flex size-9 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
+														>
+															<Trash2Icon className="size-3.5" />
+														</button>
+													)}
+												</div>
+											</div>
+										))}
+									</div>
+								)}
+							</div>
+						)}
+					</div>
+				</main>
+
+				{tab === "plan" && selectedNode && (
+					<NodeInspector
+						node={selectedNode}
+						allNodes={data.goal.nodes}
+						modules={data.goal.modules}
+						meta={metaByNodeId.get(selectedNode.id)}
+						isRecommended={data.readiness.nextRecommendedNodeId === selectedNode.id}
+						canResume={data.resumableTopicIds?.includes(selectedNode.id)}
+						competencies={competencies}
+						canonicalIdMap={canonicalIdMap}
+						watchpoints={watchpoints}
+						evidence={evidence}
+						launching={launchingNodeId !== null}
+						saving={savingNode}
+						onClose={handleCloseInspector}
+						onSelectNode={(id) => setSelectedNodeId(id)}
+						onLaunch={(mode) => void launchSession(selectedNode.id, mode)}
+						onSaveNode={saveNode}
+						onDeleteNode={deleteNode}
+					/>
+				)}
+			</div>
+		</div>
+	);
+}

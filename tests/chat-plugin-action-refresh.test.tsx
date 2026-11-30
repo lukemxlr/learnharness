@@ -42,11 +42,14 @@ for (const thinking of [false, true]) for (const overflow of [false, true]) test
       strictMode: true, pathname: "/chat/one", prepareDom(dom) {
         const prototype = dom.window.HTMLElement.prototype;
         const saved = [
-          [dom.window, "location"], [dom.window, "localStorage"], [prototype, "getAnimations"], [prototype, "offsetWidth"],
+          [dom.window, "location"], [dom.window, "localStorage"], [dom.window, "matchMedia"], [prototype, "getAnimations"], [prototype, "offsetWidth"],
         ].map(([object, key]) => ({ object: object as object, key: key as string, descriptor: Object.getOwnPropertyDescriptor(object, key as string) }));
         const values = new Map<string, string>();
         Object.defineProperty(dom.window, "location", { configurable: true, value: new URL("http://fixture/chat/one") });
         Object.defineProperty(dom.window, "localStorage", { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } });
+        Object.defineProperty(dom.window, "matchMedia", { configurable: true, value: () => ({
+          matches: false, addEventListener() {}, removeEventListener() {},
+        }) });
         Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
         Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });
         return () => { for (const { object, key, descriptor } of saved) { if (descriptor) Object.defineProperty(object, key, descriptor); else Reflect.deleteProperty(object, key); } };

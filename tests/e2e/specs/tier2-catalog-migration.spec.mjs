@@ -216,9 +216,11 @@ test.describe("Tier 2 — F5: Headless OAuth Boundaries & Model Catalog Resilien
 			// Settings refresh and Model Picker stay functional without wiping catalog
 			await loginBrowser(page, stack.baseUrl);
 			await page.getByTestId("settings-entry").click();
+			await page.getByTestId("settings-nav-keys").click();
 			await page.getByTestId("refresh-models-btn").click();
 			await page.getByTestId("settings-close").click();
 
+			await page.goto(`${stack.baseUrl}/chat/new`);
 			await page.getByTestId("stats-model").click();
 			await expect(page.getByTestId("model-menu")).toBeVisible();
 			await expect(page.getByTestId("model-menu").getByTestId("model-option-gpt-test-7-pro")).toBeVisible();
@@ -370,6 +372,7 @@ test.describe("Tier 2 — F5: Headless OAuth Boundaries & Model Catalog Resilien
 			expect(bare.reasoning).toBe(false);
 
 			await loginBrowser(page, stack.baseUrl);
+			await page.goto(`${stack.baseUrl}/chat/new`);
 			await page.getByTestId("stats-model").click();
 			await page.getByTestId("model-search").fill("gpt-test-bare");
 			await expect(page.getByTestId("model-menu").getByTestId("model-option-gpt-test-bare")).toBeVisible();

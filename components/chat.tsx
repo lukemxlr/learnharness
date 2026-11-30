@@ -2,6 +2,7 @@
 
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import Link from "next/link";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
@@ -11,7 +12,8 @@ import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary, registerSurfaceStaging } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
-import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentKind, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
+import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -71,7 +73,8 @@ import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookOpenCheckIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { SessionMemoryPanel } from "@/components/memory/session-memory-panel";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -99,6 +102,8 @@ import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
 import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
 import { TopBar } from "@/components/top-bar";
+import { SessionLibraryControl } from "@/components/library/session-library-access";
+import type { SessionLibraryAccess } from "@/src/core";
 import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { createPluginSessionActionContext, type PluginSessionViewInput } from "@/src/core";
@@ -273,6 +278,8 @@ export function Chat({
 	initiallyInFlight,
 	initiallyCompacting = false,
 	initialConfigured = false,
+	initialLibraryAccess,
+	studyPlanTopic,
 	kind = "teach",
 }: {
 	chatId: string;
@@ -297,6 +304,8 @@ export function Chat({
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
+	initialLibraryAccess?: SessionLibraryAccess;
+	studyPlanTopic?: { goalId: string; id: string; title: string };
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
@@ -672,7 +681,7 @@ export function Chat({
 		});
 	}, []);
 
-	const uploadFilesForTarget = useCallback(async (targetKey: string, files: File[], allowedKinds?: readonly AttachmentKind[]) => {
+	const uploadFilesForTarget = useCallback(async (targetKey: string, files: File[]) => {
 		if (!files.length) return;
 		setStagedByTarget((prev) => {
 			const cur = prev[targetKey] ?? { items: [], uploadingCount: 0, error: null };
@@ -681,16 +690,8 @@ export function Chat({
 		const uploaded: AttachmentRef[] = [];
 		let lastError: string | null = null;
 		for (const file of files) {
-			if (allowedKinds && file.type && !allowedKinds.includes(file.type === "application/pdf" ? "pdf" : "image")) {
-				lastError = "Only image attachments are supported for question answers.";
-				continue;
-			}
 			try {
 				const ref = await uploadAttachmentFile(file);
-				if (allowedKinds && !allowedKinds.includes(ref.kind)) {
-					lastError = "Only image attachments are supported for question answers.";
-					continue;
-				}
 				uploaded.push(ref);
 			} catch (err) {
 				lastError = formatAttachmentUploadError(err);
@@ -712,6 +713,13 @@ export function Chat({
 			};
 		});
 	}, []);
+
+	// Claim browser drag-and-drop files onto the chat surface (self-hosted/iPad browser mode).
+	useEffect(() => {
+		return registerBrowserFileDropHandler((files) => {
+			void uploadFilesForTarget("composer", files);
+		});
+	}, [uploadFilesForTarget]);
 
 	useEffect(() => {
 		if (!surfaceTarget) return;
@@ -1170,6 +1178,12 @@ export function Chat({
 		if (activeProblem?.pluginProblem) return pluginProblemDraft(activeProblem.pluginProblem).thinking;
 		return workingRef.current;
 	});
+	const [memoryPanelOpen, setMemoryPanelOpen] = useState(false);
+	const memoryToggleRef = useRef<HTMLButtonElement>(null);
+	const handleCloseMemoryPanel = useCallback(() => {
+		setMemoryPanelOpen(false);
+		requestAnimationFrame(() => memoryToggleRef.current?.focus());
+	}, []);
 	const sideNavigation = useRef(0);
 	const closeSideThread = useCallback(() => {
 		const id = sideThread.state?.threadId;
@@ -1180,6 +1194,9 @@ export function Chat({
 		});
 	}, [recording.finishFor, sideThread.state?.threadId, sideThread.close]);
 	const openSideThread = useCallback((args: SideThreadOpenArgs) => {
+		if (typeof window !== "undefined" && window.innerWidth < 1280) {
+			setMemoryPanelOpen(false);
+		}
 		const navigation = ++sideNavigation.current;
 		const current = sideThread.state;
 		const source = args.sourceMessageId ?? args.passage?.sourceMessageId ?? (args.questionCallId ? nativeMessages.find((message) => message.role === "assistant" &&
@@ -1324,6 +1341,7 @@ export function Chat({
 	const syncFromServer = useCallback(async () => {
 		const record = await readRecord().catch(() => undefined);
 		if (!record) return;
+		if (typeof record.title === "string") setTitleText(record.title);
 		if (Array.isArray(record.turns)) setTurns(record.turns);
 		setPricing(record.pricing);
 		if (typeof record.compacting === "boolean") setCompacting(record.compacting);
@@ -2032,16 +2050,53 @@ export function Chat({
 							data-testid="phase-chip"
 							data-phase="practice"
 							aria-hidden="true"
-							className="pointer-events-none flex max-[420px]:hidden shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+							className="pointer-events-none flex max-[420px]:hidden shrink-0 select-none items-center gap-1.5 rounded-full border border-border/60 bg-card/60 px-2.5 py-0.5 font-sans text-xs font-medium text-muted-foreground"
 						>
 							<DumbbellIcon className="size-3" />
-							Practice
+							<span>Practice</span>
 						</span>
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
+					<SessionLibraryControl chatId={chatId} initialAccess={initialLibraryAccess} />
+					<Hint label="Study Progress for this session" side="bottom">
+						<button
+							ref={memoryToggleRef}
+							type="button"
+							data-testid="session-memory-toggle"
+							aria-label="Toggle Study Progress panel"
+							aria-pressed={memoryPanelOpen}
+							onClick={(e) => {
+								blurAfterPointerClick(e);
+								setMemoryPanelOpen((open) => {
+									const next = !open;
+									if (next && typeof window !== "undefined" && window.innerWidth < 1280) {
+										closeSideThread();
+									}
+									return next;
+								});
+							}}
+							className={cn(
+								"lh-no-drag flex min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-sans text-xs font-medium transition-colors",
+								memoryPanelOpen
+									? "border-foreground/50 bg-accent text-foreground"
+									: "border-border/70 bg-card/70 text-muted-foreground hover:border-border hover:text-foreground",
+							)}
+						>
+							<BookOpenCheckIcon className="size-3.5 shrink-0" aria-hidden />
+							<span className="max-[420px]:sr-only">Study Progress</span>
+						</button>
+					</Hint>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
+				{studyPlanTopic && (
+					<div className="min-w-0 shrink-0 border-b border-border px-4 py-1.5 sm:px-6">
+						<Link href={`/exams/${encodeURIComponent(studyPlanTopic.goalId)}?tab=plan&topic=${encodeURIComponent(studyPlanTopic.id)}`}
+							className="block w-fit max-w-full truncate rounded-sm text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2">
+							↖ Study Plan · {studyPlanTopic.title}
+						</Link>
+					</div>
+				)}
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
@@ -2374,7 +2429,7 @@ export function Chat({
 					questionAttachments={questionBucket.items}
 					questionUploading={questionBucket.uploadingCount > 0}
 					questionUploadError={questionBucket.error}
-					onUploadQuestionFiles={questionTargetKey ? (files) => { void uploadFilesForTarget(questionTargetKey, files, ["image"]); } : undefined}
+					onUploadQuestionFiles={questionTargetKey ? (files) => { void uploadFilesForTarget(questionTargetKey, files); } : undefined}
 					onRemoveQuestionAttachment={questionTargetKey ? (id, index) => removeTargetAttachment(questionTargetKey, id, index) : undefined}
 					onDismissQuestionUploadError={questionTargetKey ? () => dismissTargetError(questionTargetKey) : undefined}
 					practiceAttachments={practiceBucket.items}
@@ -2415,12 +2470,12 @@ export function Chat({
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
 						) : (
 							!configured && (
-								<div className="pointer-events-auto mb-2 flex justify-center">
+								<div className="pointer-events-auto mb-3 flex justify-center">
 									<button
 										type="button"
 										data-testid="setup-cta"
 										onClick={() => setSetupOpen(true)}
-										className="min-h-11 rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+										className="min-h-10 rounded-lg border border-border bg-card/95 px-3.5 py-1.5 font-sans text-xs font-medium text-foreground shadow-sm transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
 									>
 										Set up your models
 									</button>
@@ -2502,6 +2557,13 @@ export function Chat({
 						/>
 					</SideThreadPanel>
 				)}
+
+				<SessionMemoryPanel
+					chatId={chatId}
+					open={memoryPanelOpen}
+					onClose={handleCloseMemoryPanel}
+					activeProblem={Boolean(activeProblem)}
+				/>
 
 				{sideThread.state?.mode === "popover" && (
 					<SideThreadPopover

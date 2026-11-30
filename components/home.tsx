@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
-import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
+import { CornerDownLeftIcon, DumbbellIcon, LayoutDashboardIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
 import { MinimalHome } from "@/components/minimal-home";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -18,12 +19,15 @@ import { StatsBar } from "@/components/stats-bar";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
+import { LibraryPicker } from "@/components/library/library-picker";
+import type { LibraryRef } from "@/src/core";
 import {
 	extractPastedAttachmentFiles,
 	formatAttachmentUploadError,
 	StagedAttachments,
 	uploadAttachmentFile,
 } from "@/components/attachment-staging";
+import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
 import { SessionStarter } from "@/components/start-session";
 import type { AttachmentRef, TurnUsage } from "@/src/core";
 
@@ -106,6 +110,11 @@ export function Home({
 		setUploadingCount((c) => Math.max(0, c - files.length));
 		if (lastError) setUploadError(lastError);
 	}, []);
+	useEffect(() => {
+		return registerBrowserFileDropHandler((files) => {
+			void handleUploadFiles(files);
+		});
+	}, [handleUploadFiles]);
 	const handleRemoveAttachment = useCallback((id: string, index: number) => {
 		setAttachments((prev) => {
 			const next = prev.filter((item, idx) => !(item.id === id && idx === index));
@@ -143,6 +152,7 @@ export function Home({
 	 *  the composer opens the picker; the picks seed the opening prompt).
 	 *  Not enforcing any input format — the picks are a convenience. */
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
+	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>([]);
 	const [practiceProps, setPracticeProps] = useState<{ id: string; name: string; statement: string }[]>([]);
 	const [chainSelectOpen, setChainSelectOpen] = useState(false);
 	// The chain table is CONTROLLED off this id set (the lifted pick).
@@ -200,6 +210,7 @@ export function Home({
 				title: sessionTitle,
 				...(t ? {} : { openingText: "" }),
 				...(staged.length > 0 ? { attachments: staged } : {}),
+				...(libraryRefs.length ? { libraryAccess: { mode: "selected", allowedIds: libraryRefs.map((ref) => ref.id) } } : {}),
 				...(mode === "practice" ? { kind: "practice" } : {}),
 				...(practiceProps.length > 0 ? { graphContext: { propositions: practiceProps } } : {}),
 			}, fetch, JSON.stringify(catalog?.slots.strong));
@@ -349,6 +360,7 @@ export function Home({
 								onUploadFiles={(files) => { void handleUploadFiles(files); }}
 								disabled={busy || uploadingCount > 0}
 							/>
+							<LibraryPicker value={libraryRefs} onChange={setLibraryRefs} />
 							{/* No tooltip on the start square — the ↵ glyph is the
 							    affordance (owner, subtlety round 2026-09-25). */}
 							<button
@@ -405,6 +417,14 @@ export function Home({
 				<div className="pointer-events-auto contents">
 					<SidebarToggle />
 				</div>
+				<Link
+					href="/dashboard"
+					data-testid="graph-open-dashboard"
+					className="pointer-events-auto lh-no-drag inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:border-border hover:text-foreground"
+				>
+					<LayoutDashboardIcon className="size-3.5" />
+					<span>Dashboard</span>
+				</Link>
 				{/* The graph's folder filter portals here (view only; graph
 				    rendering on). Empty when GraphView renders no control. */}
 				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="pointer-events-auto empty:hidden" />

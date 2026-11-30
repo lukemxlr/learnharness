@@ -1,3 +1,4 @@
+import { ATTACHMENT_INPUT_ACCEPT } from "../src/core/contracts/attachments.ts";
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
@@ -99,7 +100,7 @@ describe("QuestionDock, PracticeDock, transcript attachments & host staging", ()
 		assert.equal(submitBtn.disabled, true, "blank FR with no attachments cannot submit");
 		assert.match(attachBtn.className, /min-h-11/);
 		assert.match(submitBtn.className, /min-h-11/);
-		assert.equal(fileInput.getAttribute("accept"), "image/*,application/pdf");
+		assert.equal(fileInput.getAttribute("accept"), ATTACHMENT_INPUT_ACCEPT);
 
 		// Ctrl+V paste of image anywhere on question-dock forwards file to onUploadFiles.
 		const dockEl = doc.querySelector<HTMLElement>('[data-testid="question-dock"]')!;

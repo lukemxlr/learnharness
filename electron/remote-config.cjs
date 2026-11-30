@@ -180,8 +180,27 @@ function writeRemoteConfig(userDataDir, next) {
 	fs.mkdirSync(userDataDir, { recursive: true });
 	const target = configPath(userDataDir);
 	const tmp = path.join(userDataDir, `.${CONFIG_FILENAME}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-	fs.writeFileSync(tmp, `${JSON.stringify(record, null, "\t")}\n`, { encoding: "utf8", mode: 0o600 });
-	fs.renameSync(tmp, target);
+	const fd = fs.openSync(tmp, "wx", 0o600);
+	try {
+		fs.writeFileSync(fd, `${JSON.stringify(record, null, "\t")}\n`, "utf8");
+		fs.fsyncSync(fd);
+	} finally {
+		fs.closeSync(fd);
+	}
+	const deadline = Date.now() + 500;
+	for (let delay = 5; ; delay = Math.min(delay * 2, 40)) {
+		try {
+			fs.renameSync(tmp, target);
+			break;
+		} catch (err) {
+			const retryable = process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES" || err?.code === "EBUSY");
+			if (!retryable || Date.now() >= deadline) {
+				try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+				throw err;
+			}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+		}
+	}
 	try { fs.chmodSync(target, 0o600); } catch { /* best-effort on Windows */ }
 	return record;
 }
@@ -361,10 +380,51 @@ function probeServerHealth(serverUrl, opts = {}) {
 	});
 }
 
+function hasExistingLocalProfile(userDataDir) {
+	if (typeof userDataDir !== "string" || !userDataDir) return false;
+	try {
+		if (fs.existsSync(path.join(userDataDir, "auth.json"))) return true;
+		const dataDir = path.join(userDataDir, "data");
+		if (!fs.existsSync(dataDir)) return false;
+		const markers = ["settings.json", "chats", "learner", "goals", "graph", "library", "exams-sim"];
+		for (const name of markers) {
+			const target = path.join(dataDir, name);
+			if (!fs.existsSync(target)) continue;
+			const stat = fs.statSync(target);
+			if (stat.isFile()) return true;
+			if (stat.isDirectory() && fs.readdirSync(target).length > 0) return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Resolve startup config with automatic v0.7 -> v0.8 local-profile preservation:
+ * when remote-config.json does not yet exist and an existing local desktop profile
+ * (auth.json or non-empty data/) is present, persist `{ mode: "local" }` automatically
+ * so upgrading desktop users never hit the remote-server setup modal.
+ */
+function resolveInitialRemoteConfig(userDataDir) {
+	const current = readRemoteConfig(userDataDir);
+	if (current.mode !== "unset") return current;
+	if (typeof userDataDir === "string" && userDataDir && !fs.existsSync(configPath(userDataDir)) && hasExistingLocalProfile(userDataDir)) {
+		try {
+			return writeRemoteConfig(userDataDir, { mode: "local" });
+		} catch {
+			return { mode: "local", serverUrl: null, allowInsecureLanMic: false, autoUpdate: true };
+		}
+	}
+	return current;
+}
+
 module.exports = {
 	CONFIG_FILENAME,
 	readRemoteConfig,
 	writeRemoteConfig,
+	hasExistingLocalProfile,
+	resolveInitialRemoteConfig,
 	allowedOriginForConfig,
 	shouldUseLocalDataDir,
 	validateServerUrl,

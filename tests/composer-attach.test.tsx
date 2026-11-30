@@ -14,6 +14,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Composer } from "../components/composer.tsx";
 import { attachmentPopupPlacement, pathsForFiles } from "../components/attach-files-button.tsx";
 import { restorePathSelection } from "../components/path-input-dom.ts";
+import { ATTACHMENT_INPUT_ACCEPT } from "../src/core/contracts/attachments.ts";
 import { quoteFilePath } from "../src/core/file-paths.ts";
 import { InteractionLayersProvider, useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
 
@@ -181,7 +182,7 @@ describe("composer attach button", () => {
 		const attach = html.indexOf('data-testid="attach-files"');
 		const send = html.indexOf('aria-label="Send"');
 		assert.ok(editor >= 0 && editor < attach && attach < send, "the paperclip follows the input and precedes Send");
-		assert.ok(html.includes('type="file"') && html.includes('accept="image/*,application/pdf"'), "image and PDF accept filter");
+		assert.ok(html.includes('type="file"') && html.includes(`accept="${ATTACHMENT_INPUT_ACCEPT}"`), "browser attachment format filter");
 	});
 
 	it("desktop: the button offers Files/Folder, and Files keeps multi-file any-type chips at the caret", async () => {

@@ -263,6 +263,7 @@ test.describe("Tier 1 — F5: Headless ChatGPT Plus OAuth & Dynamic Model Catalo
 			expect((await stack.mock.getRequests()).modelsRequests.length).toBeGreaterThanOrEqual(1);
 
 			await loginBrowser(page, stack.baseUrl);
+			await page.goto(`${stack.baseUrl}/chat/new`);
 			await page.getByTestId("stats-model").click();
 			await expect(page.getByTestId("model-menu")).toBeVisible();
 			await page.getByTestId("model-search").fill("gpt-test-7-pro");
@@ -345,6 +346,7 @@ test.describe("Tier 1 — F5: Headless ChatGPT Plus OAuth & Dynamic Model Catalo
 			expect(afterChat.settings.model).toEqual(beforeChat.settings.model);
 
 			await loginBrowser(page, stack.baseUrl);
+			await page.goto(`${stack.baseUrl}/chat/new`);
 			await page.getByTestId("stats-model").click();
 			await page.getByTestId("model-search").fill("gpt-test-8-mini");
 			await expect(page.getByTestId("model-menu").getByTestId("model-option-gpt-test-8-mini")).toBeVisible();
@@ -376,6 +378,7 @@ test.describe("Tier 1 — F5: Headless ChatGPT Plus OAuth & Dynamic Model Catalo
 
 			await loginBrowser(page, stack.baseUrl);
 			await page.getByTestId("settings-entry").click();
+			await page.getByTestId("settings-nav-keys").click();
 			await expect(page.getByTestId("refresh-models-btn")).toBeVisible();
 			await page.getByTestId("refresh-models-btn").click();
 			await expect(page.getByTestId("refresh-models-ok")).toBeVisible();

@@ -4,14 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DownloadIcon, HardDriveUploadIcon, RotateCcwIcon, ShieldCheckIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SettingsRow } from "./controls.tsx";
-import type {
-	BackupCounts,
-	BackupImportPreview,
-	BackupListResponse,
-	BackupRestoreMode,
-	BackupSnapshotMeta,
-	LocalMigrationResult,
-	LocalMigrationSummary,
+import {
+	randomUuid,
+	type BackupCounts,
+	type BackupImportPreview,
+	type BackupListResponse,
+	type BackupRestoreMode,
+	type BackupSnapshotMeta,
+	type LocalMigrationResult,
+	type LocalMigrationSummary,
 } from "@/src/core";
 
 function formatBytes(bytes: number): string {
@@ -25,6 +26,7 @@ function formatCounts(c?: BackupCounts | null): string {
 	const parts = [`${c.chats ?? 0} chats`, `${c.graphNodes ?? 0} graph nodes`];
 	if ((c.attachments ?? 0) > 0) parts.push(`${c.attachments} attachments`);
 	if ((c.flashcards ?? 0) > 0) parts.push(`${c.flashcards} flashcards`);
+	if (c.libraryFiles !== undefined) parts.push(`Study Library: ${c.libraryFiles} files (${formatBytes(c.libraryBytes ?? 0)})`);
 	return parts.join(" · ");
 }
 
@@ -46,9 +48,11 @@ export function BackupsAndMigrationSection() {
 	const [busy, setBusy] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
+	const [includeLibrary, setIncludeLibrary] = useState(true);
 
 	// File restore state
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
+	const stagedArchive = useRef<{ file: File; id: string; partCount: number } | null>(null);
 	const [selectedFile, setSelectedFile] = useState<File | null>(null);
 	const [restoreMode, setRestoreMode] = useState<BackupRestoreMode>("merge");
 	const [filePreview, setFilePreview] = useState<BackupImportPreview | null>(null);
@@ -94,7 +98,7 @@ export function BackupsAndMigrationSection() {
 			const res = await fetch("/api/backups", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({}),
+				body: JSON.stringify({ includeLibrary }),
 			});
 			const body = (await res.json()) as { backup?: BackupSnapshotMeta; error?: string };
 			if (!res.ok || !body.backup) throw new Error(body.error || "Could not create backup.");
@@ -155,21 +159,61 @@ export function BackupsAndMigrationSection() {
 		}
 	};
 
+	const clearStagedArchive = async () => {
+		const staged = stagedArchive.current;
+		stagedArchive.current = null;
+		if (staged) await fetch(`/api/backups/import/library?id=${staged.id}`, { method: "DELETE" }).catch(() => undefined);
+	};
+
+	const stageArchive = async (file: File) => {
+		if (stagedArchive.current?.file === file) return stagedArchive.current;
+		await clearStagedArchive();
+		const id = randomUuid();
+		const endpoint = `/api/backups/import/library?id=${id}`;
+		const partSize = 16 * 1024 * 1024;
+		const partCount = Math.ceil(file.size / partSize);
+		try {
+			for (let index = 0; index < partCount; index++) {
+				const form = new FormData();
+				form.append("fileId", `part_${String(index).padStart(6, "0")}`);
+				form.append("file", file.slice(index * partSize, (index + 1) * partSize), "backup-part");
+				const response = await fetch(endpoint, { method: "PUT", body: form });
+				if (!response.ok) {
+					const body = await response.json().catch(() => null);
+					throw new Error(body?.error ?? "Backup upload failed.");
+				}
+			}
+			return stagedArchive.current = { file, id, partCount };
+		} catch (error) {
+			await fetch(endpoint, { method: "DELETE" }).catch(() => undefined);
+			throw error;
+		}
+	};
+
 	const runFileImport = async (file: File, mode: BackupRestoreMode, dryRun: boolean) => {
 		setBusy(dryRun ? "preview-file" : "apply-file");
 		setError(null);
 		setNotice(null);
 		try {
-			const form = new FormData();
-			form.append("file", file);
-			form.append("mode", mode);
-			form.append("dryRun", dryRun ? "true" : "false");
-			const res = await fetch("/api/backups/import", { method: "POST", body: form });
+			let request: RequestInit;
+			if (file.size > 64 * 1024 * 1024) {
+				const { id, partCount } = await stageArchive(file);
+				request = { method: "POST", headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ archiveTransferId: id, partCount, mode, dryRun }) };
+			} else {
+				const form = new FormData();
+				form.append("file", file);
+				form.append("mode", mode);
+				form.append("dryRun", dryRun ? "true" : "false");
+				request = { method: "POST", body: form };
+			}
+			const res = await fetch("/api/backups/import", request);
 			const body = (await res.json()) as BackupImportPreview & { error?: string };
 			if (!res.ok) throw new Error(body.error || "Backup import failed.");
 			if (dryRun) {
 				setFilePreview(body);
 			} else {
+				await clearStagedArchive();
 				setSelectedFile(null);
 				setFilePreview(null);
 				await loadBackups();
@@ -186,6 +230,7 @@ export function BackupsAndMigrationSection() {
 	};
 
 	const handleFilePicked = async (file: File | null) => {
+		await clearStagedArchive();
 		setSelectedFile(file);
 		setFilePreview(null);
 		if (!file) return;
@@ -298,6 +343,11 @@ export function BackupsAndMigrationSection() {
 				testid="row-backups"
 			>
 				<div className="flex flex-wrap items-center gap-2">
+					<label className="flex min-h-11 w-full flex-wrap items-center gap-2 text-xs">
+						<input type="checkbox" checked={includeLibrary} disabled={busy !== null} onChange={(event) => setIncludeLibrary(event.target.checked)} className="accent-primary" />
+						Include Study Library{data ? ` (${formatBytes(data.current.libraryBytes ?? 0)})` : ""}
+						{data && <span className="text-muted-foreground">Estimated uncompressed size {formatBytes((data.current.coreBytes ?? 0) + (includeLibrary ? data.current.libraryBytes ?? 0 : 0))}</span>}
+					</label>
 					<Button
 						type="button"
 						size="xs"
@@ -353,6 +403,7 @@ export function BackupsAndMigrationSection() {
 					<div className="mt-1 text-muted-foreground">
 						Archive contains: {formatCounts(filePreview.counts)}
 					</div>
+					{filePreview.warnings.length > 0 && <ul className="mt-1 list-inside list-disc text-muted-foreground">{filePreview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
 					<div className="mt-2 flex flex-wrap items-center gap-3">
 						<label className="flex cursor-pointer items-center gap-1.5">
 							<input
@@ -399,6 +450,7 @@ export function BackupsAndMigrationSection() {
 							onClick={() => {
 								setSelectedFile(null);
 								setFilePreview(null);
+								void clearStagedArchive();
 							}}
 						>
 							Cancel
@@ -424,7 +476,7 @@ export function BackupsAndMigrationSection() {
 									{formatReason(snap.reason)} · {formatTimestamp(snap.createdAt)}
 								</div>
 								<div className="text-muted-foreground">
-									{formatCounts(snap.counts)} · {formatBytes(snap.sizeBytes)}
+									{formatCounts(snap.counts)} · {formatBytes(snap.sizeBytes)}{snap.includesLibrary === false ? " · Library excluded" : ""}
 								</div>
 							</div>
 							<div className="flex items-center gap-1.5">

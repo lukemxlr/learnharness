@@ -88,27 +88,46 @@ export async function dispatchClipboardPaste(
 	await locator.evaluate(
 		(el, { base64, plainText, htmlText, fileName }) => {
 			el.focus();
-			const dt = new DataTransfer();
+			let file = null;
 			if (base64) {
 				const bin = atob(base64);
 				const bytes = new Uint8Array(bin.length);
 				for (let i = 0; i < bin.length; i++) {
 					bytes[i] = bin.charCodeAt(i);
 				}
-				const file = new File([bytes], fileName, { type: "image/png" });
-				dt.items.add(file);
+				file = new File([bytes], fileName, { type: "image/png" });
 			}
-			if (plainText !== undefined) {
-				dt.setData("text/plain", plainText);
+			const dt = typeof DataTransfer !== "undefined" ? new DataTransfer() : null;
+			if (dt && dt.items && typeof dt.items.add === "function") {
+				if (file) dt.items.add(file);
+				if (plainText !== undefined) dt.setData("text/plain", plainText);
+				if (htmlText !== undefined) dt.setData("text/html", htmlText);
+				const evt = new ClipboardEvent("paste", {
+					clipboardData: dt,
+					bubbles: true,
+					cancelable: true,
+				});
+				el.dispatchEvent(evt);
+				return;
 			}
-			if (htmlText !== undefined) {
-				dt.setData("text/html", htmlText);
-			}
-			const evt = new ClipboardEvent("paste", {
-				clipboardData: dt,
-				bubbles: true,
-				cancelable: true,
-			});
+			// WebKit constructs DataTransfer without .items; provide a compliant clipboardData shim.
+			const types = [];
+			if (file) types.push("Files");
+			if (plainText !== undefined) types.push("text/plain");
+			if (htmlText !== undefined) types.push("text/html");
+			const mockClipboard = {
+				files: file ? [file] : [],
+				items: file ? [{ kind: "file", type: "image/png", getAsFile: () => file }] : [],
+				types,
+				getData: (type) => {
+					if (type === "text/plain") return plainText ?? "";
+					if (type === "text/html") return htmlText ?? "";
+					return "";
+				},
+				setData: () => {},
+			};
+			const evt = new Event("paste", { bubbles: true, cancelable: true });
+			Object.defineProperty(evt, "clipboardData", { value: mockClipboard });
 			el.dispatchEvent(evt);
 		},
 		{ base64: b64, plainText: text, htmlText: html, fileName: filename },
@@ -162,7 +181,18 @@ export async function openDrawingPad(page) {
 		.locator('[data-plugin-action="drawing-pad/draw"]')
 		.or(page.getByRole("button", { name: /^Draw(\s*\(unsent\))?$/i }))
 		.first();
-	await trigger.click();
+	const moreBtn = page.getByRole("button", { name: /More plugin actions/i }).first();
+	await trigger.or(moreBtn).first().waitFor({ state: "visible", timeout: 15_000 });
+	if (await trigger.isVisible().catch(() => false)) {
+		await trigger.click();
+	} else {
+		await moreBtn.click();
+		const menuItem = page
+			.getByTestId("plugin-top-bar-menu")
+			.locator('[data-plugin-action="drawing-pad/draw"]')
+			.first();
+		await menuItem.click();
+	}
 	const canvas = drawingCanvas(page);
 	await expect(canvas).toBeVisible();
 	return canvas;

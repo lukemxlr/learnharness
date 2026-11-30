@@ -1,0 +1,232 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { ArrowLeftIcon, EllipsisIcon, FileTextIcon, FolderIcon, UploadIcon } from "lucide-react";
+import { TopBar } from "@/components/top-bar";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useServerEvent } from "@/components/server-events";
+import { ATTACHMENT_INPUT_ACCEPT } from "@/src/core";
+import type { LibraryEntry, LibraryListResponse, LibraryUploadResult } from "@/src/core";
+import { LibraryDialog, libraryRequest } from "./library-picker";
+
+function storageSize(bytes: number): string {
+	if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+	if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+	return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+}
+
+type Upload = { file: File; path: string };
+type Action = { type: "new" } | { type: "actions" | "rename" | "move" | "delete"; entry: LibraryEntry };
+
+async function collectDroppedFiles(entries: FileSystemEntry[]): Promise<Upload[]> {
+	const files: Upload[] = [];
+	async function visit(entry: FileSystemEntry, depth: number) {
+		if (depth > 10 || files.length >= 500) throw new Error("Upload a maximum of 500 files across 10 folder levels.");
+		if (entry.isFile) {
+			const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
+			files.push({ file, path: entry.fullPath.slice(1) });
+		} else if (entry.isDirectory) {
+			const reader = (entry as FileSystemDirectoryEntry).createReader();
+			for (;;) {
+				const children = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+				if (!children.length) break;
+				for (const child of children) await visit(child, depth + 1);
+			}
+		}
+	}
+	for (const entry of entries) await visit(entry, 1);
+	return files;
+}
+
+export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
+	const [data, setData] = useState(initial);
+	const [folderId, setFolderId] = useState<string | null>(null);
+	const [search, setSearch] = useState("");
+	const [error, setError] = useState("");
+	const [report, setReport] = useState<LibraryUploadResult>();
+	const [busy, setBusy] = useState(false);
+	const [action, setAction] = useState<Action>();
+	const [name, setName] = useState("");
+	const [target, setTarget] = useState("");
+	const filesInput = useRef<HTMLInputElement>(null);
+	const folderInput = useRef<HTMLInputElement>(null);
+	const zipInput = useRef<HTMLInputElement>(null);
+	const [platform, setPlatform] = useState<"touch" | "desktop">();
+	useEffect(() => {
+		const touch = /iPad|iPhone/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+		setPlatform(touch ? "touch" : "desktop");
+	}, []);
+	const folder = data.entries.find((entry) => entry.id === folderId);
+	const activeFolderId = folder?.id ?? null;
+	const byId = new Map(data.entries.map((entry) => [entry.id, entry]));
+	const ancestors: LibraryEntry[] = [];
+	for (let entry = folder; entry && ancestors.length <= 10; entry = byId.get(entry.parentId ?? "")) ancestors.unshift(entry);
+	const visible = data.entries.filter((entry) => {
+		if (!search.trim()) return entry.parentId === activeFolderId;
+		return (!folder || entry.relPath.startsWith(`${folder.relPath}/`)) && entry.relPath.toLowerCase().includes(search.trim().toLowerCase());
+	});
+
+	async function refresh() {
+		setData(await libraryRequest<LibraryListResponse>("/api/library?usage=1", { cache: "no-store" }));
+	}
+	useServerEvent("library-changed", () => void refresh().catch(() => undefined));
+
+	async function upload(entries: Upload[]) {
+		if (busy || entries.length === 0) return;
+		setBusy(true);
+		setError("");
+		setReport(undefined);
+		try {
+			const form = new FormData();
+			if (activeFolderId) form.append("parentId", activeFolderId);
+			for (const { file, path } of entries) {
+				form.append("file", file);
+				form.append("path", path);
+			}
+			setReport(await libraryRequest<LibraryUploadResult>("/api/library/upload", { method: "POST", body: form }));
+			await refresh();
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not upload files.");
+		} finally {
+			setBusy(false);
+		}
+	}
+	function onInput(event: React.ChangeEvent<HTMLInputElement>) {
+		void upload(Array.from(event.target.files ?? [], (file) => ({ file, path: file.webkitRelativePath || file.name })));
+		event.target.value = "";
+	}
+	function showAction(next: Action) {
+		setError("");
+		setName(next.type === "rename" ? next.entry.name : "");
+		setTarget(next.type === "move" ? next.entry.parentId ?? "" : "");
+		setAction(next);
+	}
+	async function mutate(event: React.FormEvent) {
+		event.preventDefault();
+		if (!action || action.type === "actions") return;
+		setBusy(true);
+		setError("");
+		try {
+			const url = action.type === "new" ? "/api/library" : `/api/library/${action.entry.id}`;
+			const body = action.type === "new" ? { name, parentId: activeFolderId }
+				: action.type === "rename" ? { name }
+					: action.type === "move" ? { parentId: target || null } : undefined;
+			await libraryRequest(url, {
+				method: action.type === "new" ? "POST" : action.type === "delete" ? "DELETE" : "PATCH",
+				...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+			});
+			setAction(undefined);
+			await refresh();
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not update Study Library.");
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	return (
+		<div className="flex h-full min-h-0 flex-col">
+			<TopBar>
+				<h1 className="min-w-0 flex-1 truncate font-title text-2xl sm:text-3xl">Study Library</h1>
+				<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{storageSize(data.totalBytes)} / {storageSize(data.quotaBytes)}</span>
+			</TopBar>
+			<div className="min-h-0 overflow-y-auto">
+				<main className="mx-auto max-w-5xl space-y-4 px-4 py-5 sm:px-7"
+					onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+					onDrop={(event) => {
+						if (!event.dataTransfer.types.includes("Files")) return;
+						event.preventDefault();
+						event.stopPropagation();
+						const flat = Array.from(event.dataTransfer.files, (file) => ({ file, path: file.name }));
+						const entries = Array.from(event.dataTransfer.items, (item) => item.webkitGetAsEntry?.()).filter((entry): entry is FileSystemEntry => Boolean(entry));
+						void (entries.length ? collectDroppedFiles(entries) : Promise.resolve(flat))
+							.then(upload).catch((err: Error) => setError(err.message));
+					}}>
+					<div className="flex flex-wrap items-center justify-between gap-3">
+						<nav aria-label="Library folders" className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
+							{folder && (
+								<Button type="button" variant="ghost" size="icon" className="size-11 shrink-0"
+									aria-label="Back to parent folder" onClick={() => { setFolderId(folder.parentId); setSearch(""); }}>
+									<ArrowLeftIcon className="size-4" />
+								</Button>
+							)}
+							<button type="button" className="min-h-11 rounded px-2 hover:bg-accent" onClick={() => { setFolderId(null); setSearch(""); }}>Library</button>
+							{ancestors.map((entry) => (
+								<div key={entry.id} className="flex min-w-0 items-center gap-1">
+									<span aria-hidden="true" className="text-muted-foreground">/</span>
+									<button type="button" className="min-h-11 rounded px-2 text-left break-all hover:bg-accent" aria-current={entry.id === activeFolderId ? "location" : undefined} onClick={() => { setFolderId(entry.id); setSearch(""); }}>{entry.name}</button>
+								</div>
+							))}
+						</nav>
+						<Button type="button" variant="outline" className="min-h-11" disabled={busy || !platform} onClick={() => showAction({ type: "new" })}>New folder</Button>
+					</div>
+					<div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-4">
+						<div className="flex flex-wrap gap-2">
+							<Button type="button" className="min-h-11 gap-2" disabled={busy || !platform} onClick={() => filesInput.current?.click()}><UploadIcon className="size-4" />Upload files</Button>
+							{platform === "desktop" && <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => folderInput.current?.click()}>Upload folder</Button>}
+							<Button type="button" variant="outline" className="min-h-11" disabled={busy || !platform} onClick={() => zipInput.current?.click()}>Upload ZIP</Button>
+						</div>
+						<input hidden ref={filesInput} type="file" aria-label="Files to upload" multiple accept={ATTACHMENT_INPUT_ACCEPT} onChange={onInput} />
+						<input hidden ref={folderInput} type="file" aria-label="Folder to upload" multiple {...{ webkitdirectory: "" }} onChange={onInput} />
+						<input hidden ref={zipInput} type="file" aria-label="ZIP to upload" accept=".zip" onChange={onInput} />
+						<p className="mt-2 text-sm text-muted-foreground">{busy ? "Working…" : platform === "touch" ? "To upload a folder, touch and hold it in Files, choose Compress, then upload the ZIP." : "Drop files, folders, or ZIPs here."}</p>
+					</div>
+					{error && !action && <p role="alert" className="text-sm text-destructive">{error}</p>}
+					{report && <div role="status" className="rounded-lg border px-4 py-3 text-sm">
+						<p>Added {report.added.length} files · Updated {report.updated.length} · Created {report.foldersCreated} folders</p>
+						{report.skipped.length > 0 && <details className="mt-2"><summary className="cursor-pointer">{report.skipped.length} skipped</summary>
+							<ul className="mt-1 space-y-1 text-muted-foreground">{report.skipped.map((item, index) => <li key={index}>{item.path} · {item.reason}</li>)}</ul>
+						</details>}
+					</div>}
+					<Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Filter Library" placeholder="Filter files and folders…" />
+					{visible.length === 0 ? <p className="rounded-xl border py-8 text-center text-sm text-muted-foreground">{search ? "No matching items." : "This folder is empty."}</p> :
+						<ul className="divide-y rounded-xl border bg-card/50">
+							{visible.map((entry) => {
+								const Icon = entry.kind === "folder" ? FolderIcon : FileTextIcon;
+								const label = search ? entry.relPath : entry.name;
+								const usage = data.usageById?.[entry.id]?.totalRefs ?? 0;
+								const row = <><Icon className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-all text-sm font-medium">{label}</span></>;
+								return (
+									<li key={entry.id} className="flex min-h-12 items-center gap-2 px-2 sm:px-3">
+										{entry.kind === "folder"
+											? <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left hover:bg-accent" onClick={() => { setFolderId(entry.id); setSearch(""); }}>{row}</button>
+											: <a className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 hover:bg-accent" href={`/api/library/${entry.id}/content?preview=1`} target="_blank" rel="noreferrer">{row}</a>}
+										<span className="shrink-0 text-xs text-muted-foreground">{entry.kind === "file" ? storageSize(entry.sizeBytes ?? 0) : `${data.entries.filter((child) => child.parentId === entry.id).length} items`}</span>
+										{usage > 0 && <span className="hidden text-xs text-muted-foreground sm:inline">Used in {usage}</span>}
+										<Button type="button" variant="ghost" className="min-h-11 min-w-11 px-2" disabled={busy || !platform} aria-label={`Actions for ${entry.name}`} onClick={() => showAction({ type: "actions", entry })}><EllipsisIcon className="size-4" /></Button>
+									</li>
+								);
+							})}
+						</ul>}
+				</main>
+			</div>
+			{action && <LibraryDialog title={action.type === "new" ? "New folder" : action.type === "actions" ? action.entry.name : `${action.type[0]!.toUpperCase()}${action.type.slice(1)} ${action.entry.name}`} onClose={() => { if (!busy) setAction(undefined); }}>
+				{action.type === "actions" ? <div className="flex flex-col gap-2">
+					<Link className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/chat/new?library=${action.entry.id}`}>Start new lesson with this</Link>
+					<Link className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/exams?library=${action.entry.id}`}>Practice exam from this</Link>
+					{action.entry.kind === "file" && <a className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/api/library/${action.entry.id}/content?download=1`}>Download</a>}
+					{(["rename", "move", "delete"] as const).map((type) => <Button key={type} type="button" variant="outline" className="min-h-11 justify-start" onClick={() => showAction({ type, entry: action.entry })}>{type === "move" ? "Move to folder…" : type === "rename" ? "Rename" : "Delete"}</Button>)}
+				</div> : <form onSubmit={mutate} className="space-y-4">
+					{(action.type === "new" || action.type === "rename") && <label className="block space-y-1 text-sm">Name<Input required value={name} onChange={(event) => setName(event.target.value)} /></label>}
+					{action.type === "move" && <label className="block space-y-1 text-sm">Destination folder
+						<select className="block min-h-11 w-full rounded-md border bg-background px-3" value={target} onChange={(event) => setTarget(event.target.value)}>
+							<option value="">Library</option>
+							{data.entries.filter((entry) => entry.kind === "folder" && entry.id !== action.entry.id && !entry.relPath.startsWith(`${action.entry.relPath}/`)).map((entry) => <option key={entry.id} value={entry.id}>{entry.relPath}</option>)}
+						</select>
+					</label>}
+					{action.type === "delete" && <p className="text-sm text-muted-foreground">
+						{action.entry.kind === "folder" ? "The folder and all its files will be deleted." : "This file will be deleted."}
+						{(data.usageById?.[action.entry.id]?.totalRefs ?? 0) > 0 ? ` Linked in ${data.usageById?.[action.entry.id]?.totalRefs} sessions, goals, or exams.` : ""}
+					</p>}
+					{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+					<div className="flex justify-end gap-2">
+						<Button type="button" variant="outline" disabled={busy} onClick={() => setAction(undefined)}>Cancel</Button>
+						<Button type="submit" variant={action.type === "delete" ? "destructive" : "default"} disabled={busy}>{busy ? "Working…" : action.type === "delete" ? "Delete" : "Save"}</Button>
+					</div>
+				</form>}
+			</LibraryDialog>}
+		</div>
+	);
+}

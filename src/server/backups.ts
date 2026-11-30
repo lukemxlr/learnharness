@@ -31,48 +31,61 @@ import {
 } from "../core/contracts/migration.ts";
 import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts/attachments.ts";
 import { sanitizeUserSettings } from "../core/settings.ts";
-import { writeFileAtomicSync } from "../store/atomic-write.ts";
-import { packTarGz, unpackTarGz, type TarEntry } from "./backup-archive.ts";
+import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
+import { extractTarGzToDir, unpackTarGz, writeTarGzFile, type StagedTarEntryMeta, type TarEntry } from "./backup-archive.ts";
+import { MANAGED_TOP_DIRS, MANAGED_TOP_FILES, RESTORE_TARGETS, recoverInterruptedBackupRestore, rollBackReplace } from "./backup-recovery.ts";
 import { importProfile } from "./migration.ts";
+import { applyLibraryRestore, enqueueLibraryWork, iterateLibraryArchive, inspectLibraryStorageStats, isLibraryArchivePath, LIBRARY_ARCHIVE_CATALOG, planLibraryRestore, resolveLibraryQuotaBytes } from "./library.ts";
+import { hasAnyRunningTurn } from "./turn-liveness.ts";
+import { hasAnyLiveJob } from "../agent/subagents/aborts.ts";
+import { extractionStatuses } from "../agent/subagents/extraction.ts";
+import { isMemoryCuratorRunning } from "./learner-memory.ts";
+import { enqueueLearnerWork } from "../store/learner.ts";
+import { enqueueGoalWork } from "../store/goals.ts";
+import { enqueueExamSimWork } from "../store/exam-sim.ts";
+
+export class BackupConflictError extends Error {
+	readonly status = 409;
+	constructor(message: string) {
+		super(message);
+		this.name = "BackupConflictError";
+	}
+}
+
+let restoreInFlight = false;
+
+/** Refuse destructive restore/import while turns, jobs, extractions, curator, or another restore are active. */
+export function assertNoActiveWorkForRestore(): void {
+	if (restoreInFlight) {
+		throw new BackupConflictError("Another backup restore or import is already in progress.");
+	}
+	assertNoActiveLearningWork();
+}
+
+function assertNoActiveLearningWork(): void {
+	if (hasAnyRunningTurn()) {
+		throw new BackupConflictError("Cannot restore a backup while a study session is actively generating a reply. Wait for it to finish or stop it first.");
+	}
+	if (hasAnyLiveJob()) {
+		throw new BackupConflictError("Cannot restore a backup while a background assistant job is running. Wait for it to finish or cancel it first.");
+	}
+	if (extractionStatuses().length > 0) {
+		throw new BackupConflictError("Cannot restore a backup while knowledge graph extraction is running. Try again in a moment.");
+	}
+	if (isMemoryCuratorRunning()) {
+		throw new BackupConflictError("Cannot restore a backup while the Learning Profile update is running. Try again in a moment.");
+	}
+}
 
 function resolveDataDir(): string {
 	return PATHS.data;
 }
 
-function writeBytesAtomicSync(file: string, bytes: Buffer, mode?: number): void {
-	const tmp = `${file}.tmp-${randomUUID()}`;
-	let fd: number | undefined;
-	try {
-		fd = fs.openSync(/* turbopackIgnore: true */ tmp, "wx", mode ?? 0o666);
-		if (mode !== undefined && process.platform !== "win32") fs.fchmodSync(fd, mode);
-		fs.writeFileSync(fd, bytes);
-		fs.fsyncSync(fd);
-		fs.closeSync(fd);
-		fd = undefined;
-		fs.renameSync(/* turbopackIgnore: true */ tmp, /* turbopackIgnore: true */ file);
-	} catch (err) {
-		if (fd !== undefined) {
-			try { fs.closeSync(fd); } catch { /* ignore */ }
-		}
-		try { fs.unlinkSync(/* turbopackIgnore: true */ tmp); } catch { /* ignore */ }
-		throw err;
-	}
-}
-
 const BACKUPS_SUBDIR = ".backups";
 const MAX_STORED_BACKUPS = 12;
+const MAX_CORE_SNAPSHOT_BYTES = 256 * 1024 * 1024;
+const MAX_SNAPSHOT_ENTRIES = 100_000 - 1; // one entry is reserved for the manifest
 const MANIFEST_FILENAME = "backup-manifest.json";
-
-const MANAGED_TOP_DIRS = new Set([
-	"chats",
-	"jobs",
-	"graph",
-	"prompts",
-	"themes",
-	"attachments",
-	"core-plugin-data",
-]);
-const MANAGED_TOP_FILES = new Set(["settings.json", "plugins-state.json"]);
 
 interface BackupArchiveManifest {
 	formatVersion: typeof BACKUP_ARCHIVE_FORMAT_VERSION;
@@ -82,6 +95,7 @@ interface BackupArchiveManifest {
 	label?: string;
 	counts: BackupCounts;
 	fileChecksums: Record<string, string>;
+	includesLibrary?: boolean;
 }
 
 function sha256Hex(bytes: Buffer | string): string {
@@ -102,6 +116,7 @@ function isAllowedDataRelativePath(relPath: string): boolean {
 	const parts = relPath.split("/");
 	if (parts.some((p) => isSecretName(p))) return false;
 	const top = parts[0]!;
+	if (top === "library") return isLibraryArchivePath(relPath);
 	if (top === BACKUPS_SUBDIR || top === "debug") return false;
 	if (parts.length === 1) return MANAGED_TOP_FILES.has(top);
 	return MANAGED_TOP_DIRS.has(top);
@@ -117,6 +132,10 @@ function emptyCounts(): BackupCounts {
 		prompts: 0,
 		themes: 0,
 		flashcards: 0,
+		competencies: 0,
+		evidenceEntries: 0,
+		goals: 0,
+		examSims: 0,
 	};
 }
 
@@ -127,6 +146,94 @@ function countJsonlLines(bytes: Buffer | undefined): number {
 		if (line.trim().length > 0) count++;
 	}
 	return count;
+}
+
+function parseUpdatedAtMs(value: unknown): number {
+	if (typeof value !== "string" || !value) return -Infinity;
+	const ms = Date.parse(value);
+	return Number.isFinite(ms) ? ms : -Infinity;
+}
+
+function mergeJsonArrayById(
+	existingBytes: Buffer | null,
+	incomingBytes: Buffer,
+	unionArrayFields: readonly string[] = [],
+): string | null {
+	try {
+		const existingRaw = existingBytes ? (JSON.parse(existingBytes.toString("utf8")) as unknown) : [];
+		const incomingRaw = JSON.parse(incomingBytes.toString("utf8")) as unknown;
+		if (!Array.isArray(incomingRaw)) return null;
+		const byId = new Map<string, Record<string, unknown>>();
+		for (const item of Array.isArray(existingRaw) ? existingRaw : []) {
+			if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
+				byId.set((item as { id: string }).id, item as Record<string, unknown>);
+			}
+		}
+		for (const item of incomingRaw) {
+			if (!item || typeof item !== "object" || typeof (item as { id?: unknown }).id !== "string") continue;
+			const rec = item as Record<string, unknown>;
+			const id = rec.id as string;
+			const prev = byId.get(id);
+			if (!prev) {
+				byId.set(id, rec);
+				continue;
+			}
+			const incomingNewer = parseUpdatedAtMs(rec.updatedAt) > parseUpdatedAtMs(prev.updatedAt);
+			const base: Record<string, unknown> = incomingNewer ? { ...prev, ...rec } : { ...rec, ...prev };
+			for (const field of unionArrayFields) {
+				const a = Array.isArray(prev[field]) ? (prev[field] as unknown[]) : [];
+				const b = Array.isArray(rec[field]) ? (rec[field] as unknown[]) : [];
+				const merged: unknown[] = [];
+				const seen = new Set<string>();
+				for (const v of [...a, ...b]) {
+					const k = typeof v === "string" ? v : JSON.stringify(v);
+					if (!seen.has(k)) {
+						seen.add(k);
+						merged.push(v);
+					}
+				}
+				base[field] = merged;
+			}
+			byId.set(id, base);
+		}
+		return `${JSON.stringify([...byId.values()], null, "\t")}\n`;
+	} catch {
+		return null;
+	}
+}
+
+const EXAM_STATUS_RANK: Record<string, number> = {
+	draft: 0,
+	in_progress: 1,
+	submitted: 2,
+	graded: 3,
+};
+
+function shouldIncomingRecordReplace(
+	existingBytes: Buffer,
+	incomingBytes: Buffer,
+	preferHigherExamStatus = false,
+): boolean {
+	try {
+		const existing = JSON.parse(existingBytes.toString("utf8")) as Record<string, unknown>;
+		const incoming = JSON.parse(incomingBytes.toString("utf8")) as Record<string, unknown>;
+		if (preferHigherExamStatus) {
+			const exRank = EXAM_STATUS_RANK[String(existing.status ?? "")] ?? -1;
+			const inRank = EXAM_STATUS_RANK[String(incoming.status ?? "")] ?? -1;
+			if (inRank !== exRank) return inRank > exRank;
+		}
+		return parseUpdatedAtMs(incoming.updatedAt) > parseUpdatedAtMs(existing.updatedAt);
+	} catch {
+		return false;
+	}
+}
+
+function invalidateActivityIndexFile(targetDir: string): void {
+	try {
+		fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
+	} catch {
+		/* ignore */
+	}
 }
 
 function countFlashcardsJson(bytes: Buffer | undefined): number {
@@ -157,11 +264,26 @@ function countFlashcardsJson(bytes: Buffer | undefined): number {
 	return 0;
 }
 
-function computeCountsFromEntries(entries: readonly TarEntry[]): BackupCounts {
+function backupCounter() {
 	const counts = emptyCounts();
+	counts.coreBytes = 0;
 	const seenAttachmentIds = new Set<string>();
-	for (const entry of entries) {
+	function add(entry: TarEntry) {
 		const p = entry.path;
+		if (p === LIBRARY_ARCHIVE_CATALOG) {
+			const catalog = JSON.parse(entry.bytes.toString("utf8"));
+			if (!Array.isArray(catalog?.entries)) throw new Error("Invalid Study Library archive catalog.");
+			counts.libraryFolders = catalog.entries.filter((item: { kind?: string } | null) => item?.kind === "folder").length;
+			counts.libraryFiles ??= 0;
+			counts.libraryBytes ??= 0;
+			return;
+		}
+		if (p.startsWith("library/files/")) {
+			counts.libraryFiles = (counts.libraryFiles ?? 0) + 1;
+			counts.libraryBytes = (counts.libraryBytes ?? 0) + entry.bytes.length;
+			return;
+		}
+		counts.coreBytes = (counts.coreBytes ?? 0) + entry.bytes.length;
 		if (p.startsWith("chats/") && p.endsWith(".json")) counts.chats++;
 		else if (p.startsWith("jobs/") && p.endsWith(".json")) counts.jobs++;
 		else if (p.startsWith("prompts/") && p.endsWith(".md")) counts.prompts++;
@@ -169,28 +291,44 @@ function computeCountsFromEntries(entries: readonly TarEntry[]): BackupCounts {
 		else if (p === "graph/nodes.jsonl") counts.graphNodes = countJsonlLines(entry.bytes);
 		else if (p === "graph/chains.jsonl") counts.graphChains = countJsonlLines(entry.bytes);
 		else if (p === "core-plugin-data/flashcards/flashcards.json") counts.flashcards = countFlashcardsJson(entry.bytes);
+		else if (p === "learner/evidence.jsonl") counts.evidenceEntries = countJsonlLines(entry.bytes);
+		else if (p === "learner/competencies.json") {
+			try {
+				const parsed = JSON.parse(entry.bytes.toString("utf8")) as unknown;
+				counts.competencies = Array.isArray(parsed) ? parsed.length : 0;
+			} catch { /* ignore */ }
+		}
+		else if (p.startsWith("goals/") && p.endsWith(".json")) counts.goals = (counts.goals ?? 0) + 1;
+		else if (p.startsWith("exams-sim/") && p.endsWith(".json")) counts.examSims = (counts.examSims ?? 0) + 1;
 		else if (p.startsWith("attachments/")) {
 			const parts = p.split("/");
 			if (parts.length === 3 && isAttachmentSha256(parts[1]!)) {
 				seenAttachmentIds.add(parts[1]!);
+				counts.attachments = seenAttachmentIds.size;
 			}
 		}
 	}
-	counts.attachments = seenAttachmentIds.size;
+	return { counts, add };
+}
+
+function computeCountsFromEntries(entries: Iterable<TarEntry>): BackupCounts {
+	const { counts, add } = backupCounter();
+	for (const entry of entries) add(entry);
 	return counts;
 }
 
 /** Collect all allowed managed files under `dataDir` strictly read-only, skipping symlinks & secrets. */
-export function collectManagedDataEntries(dataDir: string): TarEntry[] {
+function* iterateManagedDataEntries(dataDir: string, forBackup = false): Generator<TarEntry> {
 	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir);
-	if (!fs.existsSync(/* turbopackIgnore: true */ resolved)) return [];
-	const entries: TarEntry[] = [];
+	if (!fs.existsSync(/* turbopackIgnore: true */ resolved)) return;
+	const files: Array<{ path: string; absolutePath: string; size: number; mtimeMs: number }> = [];
 
 	const walk = (absDir: string, relPrefix: string): void => {
 		let dirents: fs.Dirent[];
 		try {
 			dirents = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
-		} catch {
+		} catch (error) {
+			if (forBackup) throw error;
 			return;
 		}
 		dirents.sort((a, b) => a.name.localeCompare(b.name));
@@ -209,12 +347,9 @@ export function collectManagedDataEntries(dataDir: string): TarEntry[] {
 				try {
 					const stat = fs.lstatSync(/* turbopackIgnore: true */ abs);
 					if (stat.isSymbolicLink() || !stat.isFile()) continue;
-					entries.push({
-						path: rel,
-						bytes: fs.readFileSync(/* turbopackIgnore: true */ abs),
-						mtimeMs: stat.mtimeMs,
-					});
-				} catch {
+					files.push({ path: rel, absolutePath: abs, size: stat.size, mtimeMs: stat.mtimeMs });
+				} catch (error) {
+					if (forBackup) throw error;
 					/* skip unreadable file */
 				}
 			}
@@ -222,13 +357,25 @@ export function collectManagedDataEntries(dataDir: string): TarEntry[] {
 	};
 
 	walk(resolved, "");
-	return entries;
+	if (forBackup && files.reduce((sum, file) => sum + file.size, 0) > MAX_CORE_SNAPSHOT_BYTES) {
+		throw new Error("Backup exceeds the 256 MiB limit for profile data outside Study Library.");
+	}
+	for (const file of files) {
+		try {
+			const bytes = fs.readFileSync(/* turbopackIgnore: true */ file.absolutePath);
+			if (forBackup && bytes.length !== file.size) throw new Error(`Profile file changed during backup: ${file.path}`);
+			yield { path: file.path, bytes, mtimeMs: file.mtimeMs };
+		} catch (error) {
+			if (forBackup) throw error;
+			/* skip unreadable file */
+		}
+	}
 }
 
 /** Fast read-only summary counts of a LearnHarness data directory. */
 export function inspectDataDirCounts(dataDir: string = resolveDataDir()): BackupCounts {
-	const entries = collectManagedDataEntries(dataDir);
-	return computeCountsFromEntries(entries);
+	const entries = iterateManagedDataEntries(dataDir);
+	return { ...computeCountsFromEntries(entries), ...inspectLibraryStorageStats(dataDir) };
 }
 
 function backupsDirFor(dataDir: string): string {
@@ -241,7 +388,7 @@ function makeBackupId(reason: BackupReason, now: Date): string {
 	return `${reason}_${stamp}_${suffix}`;
 }
 
-function pruneOldBackups(dir: string): void {
+function pruneOldBackups(dir: string, keepId: string): void {
 	const metas = listBackupSnapshotsInDir(dir);
 	if (metas.length <= MAX_STORED_BACKUPS) return;
 	// Prefer pruning oldest auto snapshots first, then oldest manual snapshots
@@ -253,6 +400,7 @@ function pruneOldBackups(dir: string): void {
 	let excess = metas.length - MAX_STORED_BACKUPS;
 	for (const item of autoFirst) {
 		if (excess <= 0) break;
+		if (item.id === keepId) continue;
 		try {
 			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, `${item.id}.tar.gz`), { force: true });
 			fs.rmSync(/* turbopackIgnore: true */ path.join(dir, `${item.id}.meta.json`), { force: true });
@@ -300,16 +448,15 @@ export function createBackupSnapshot(options: {
 	reason: BackupReason;
 	label?: string;
 	now?: Date;
+	includeLibrary?: boolean;
 }): BackupSnapshotMeta {
 	const dataDir = options.dataDir ?? resolveDataDir();
 	const now = options.now ?? new Date();
 	const id = makeBackupId(options.reason, now);
-	const entries = collectManagedDataEntries(dataDir);
-	const counts = computeCountsFromEntries(entries);
+	const includesLibrary = options.includeLibrary !== false;
+	const { counts, add } = backupCounter();
 	const fileChecksums: Record<string, string> = {};
-	for (const entry of entries) {
-		fileChecksums[entry.path] = sha256Hex(entry.bytes);
-	}
+	let fileCount = 0;
 	const manifest: BackupArchiveManifest = {
 		formatVersion: BACKUP_ARCHIVE_FORMAT_VERSION,
 		createdAt: now.toISOString(),
@@ -318,35 +465,55 @@ export function createBackupSnapshot(options: {
 		...(options.label ? { label: options.label } : {}),
 		counts,
 		fileChecksums,
+		includesLibrary,
 	};
-	const archiveEntries: TarEntry[] = [
-		{
+	function* profileEntries(): Generator<TarEntry> {
+		yield* iterateManagedDataEntries(dataDir, true);
+		if (includesLibrary) {
+			for (const [file, bytes] of iterateLibraryArchive(dataDir, true, true, (size) => {
+				if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
+			})) yield { path: file, bytes };
+		}
+	}
+	function* archiveEntries(): Generator<TarEntry> {
+		for (const entry of profileEntries()) {
+			if (++fileCount > MAX_SNAPSHOT_ENTRIES) throw new Error("Backup exceeds the supported archive entry limit.");
+			add(entry);
+			fileChecksums[entry.path] = sha256Hex(entry.bytes);
+			yield entry;
+		}
+		// Readers locate the manifest by name. Write it after computing the file checksums.
+		yield {
 			path: MANIFEST_FILENAME,
 			bytes: Buffer.from(`${JSON.stringify(manifest, null, "\t")}\n`, "utf8"),
 			mtimeMs: now.getTime(),
-		},
-		...entries,
-	];
-	const gzBytes = packTarGz(archiveEntries);
+		};
+	}
 	const dir = backupsDirFor(dataDir);
 	fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true, mode: 0o700 });
 
-	const meta: BackupSnapshotMeta = {
-		id,
-		createdAt: now.toISOString(),
-		reason: options.reason,
-		...(options.label ? { label: options.label } : {}),
-		sizeBytes: gzBytes.byteLength,
-		counts,
-		fileCount: entries.length,
-	};
-
 	const archivePath = path.join(/* turbopackIgnore: true */ dir, `${id}.tar.gz`);
 	const metaPath = path.join(/* turbopackIgnore: true */ dir, `${id}.meta.json`);
-	writeBytesAtomicSync(archivePath, gzBytes, 0o600);
-	writeFileAtomicSync(metaPath, `${JSON.stringify(meta, null, "\t")}\n`, { allowInPlaceFallback: true, mode: 0o600 });
-	pruneOldBackups(dir);
-	return meta;
+	const tempPath = `${archivePath}.tmp-${randomUUID()}`;
+	try {
+		const sizeBytes = writeTarGzFile(tempPath, archiveEntries());
+		const meta: BackupSnapshotMeta = {
+			id, createdAt: manifest.createdAt, reason: options.reason,
+			...(options.label ? { label: options.label } : {}),
+			sizeBytes, counts, fileCount, includesLibrary,
+		};
+		renameRetryingSync(/* turbopackIgnore: true */ tempPath, /* turbopackIgnore: true */ archivePath, false);
+		try {
+			writeFileAtomicSync(metaPath, `${JSON.stringify(meta, null, "\t")}\n`, { mode: 0o600 });
+		} catch (error) {
+			fs.rmSync(/* turbopackIgnore: true */ archivePath, { force: true });
+			throw error;
+		}
+		pruneOldBackups(dir, id);
+		return meta;
+	} finally {
+		fs.rmSync(/* turbopackIgnore: true */ tempPath, { force: true });
+	}
 }
 
 export function readBackupArchive(id: string, dataDir: string = resolveDataDir()): { meta: BackupSnapshotMeta; bytes: Buffer } | null {
@@ -401,6 +568,7 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
 			continue;
 		}
+		if (byPath.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
 		dataEntries.push(entry);
 		byPath.set(entry.path, entry);
 	}
@@ -408,6 +576,9 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 	if (manifest) {
 		if (manifest.formatVersion !== BACKUP_ARCHIVE_FORMAT_VERSION) {
 			throw new Error(`Unsupported backup archive format version: ${String(manifest.formatVersion)}`);
+		}
+		if (typeof manifest.includesLibrary === "boolean" && manifest.includesLibrary !== byPath.has(LIBRARY_ARCHIVE_CATALOG)) {
+			throw new Error("Backup manifest and Study Library contents do not match.");
 		}
 		if (manifest.fileChecksums && typeof manifest.fileChecksums === "object") {
 			for (const [relPath, expectedHash] of Object.entries(manifest.fileChecksums)) {
@@ -608,8 +779,14 @@ function writeTempMigrationBundle(dataEntries: readonly TarEntry[], nowIso: stri
 	for (const entry of dataEntries) byPath.set(entry.path, entry);
 
 	for (const entry of dataEntries) {
-		// core-plugin-data & plugins-state are handled separately alongside importProfile
-		if (entry.path.startsWith("core-plugin-data/") || entry.path === "plugins-state.json") continue;
+		// core-plugin-data, plugins-state, and M1–M5 dirs are merged separately alongside importProfile
+		if (
+			entry.path.startsWith("core-plugin-data/") ||
+			entry.path === "plugins-state.json" ||
+			entry.path.startsWith("learner/") ||
+			entry.path.startsWith("goals/") ||
+			entry.path.startsWith("exams-sim/")
+		) continue;
 		const dest = path.join(/* turbopackIgnore: true */ tmpDir, ...entry.path.split("/"));
 		fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
 		fs.writeFileSync(/* turbopackIgnore: true */ dest, entry.bytes);
@@ -672,6 +849,8 @@ function writeTempMigrationBundle(dataEntries: readonly TarEntry[], nowIso: stri
 
 export function restoreFromEntries(options: {
 	entries: readonly TarEntry[];
+	stagedLibrary?: ReadonlyMap<string, string>;
+	stagedLibraryCounts?: Pick<BackupCounts, "libraryFiles" | "libraryBytes">;
 	targetDir?: string;
 	mode: BackupRestoreMode;
 	dryRun: boolean;
@@ -680,10 +859,17 @@ export function restoreFromEntries(options: {
 }): BackupImportPreview {
 	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? resolveDataDir());
 	const { dataEntries, warnings } = validateAndSplitArchiveEntries(options.entries);
-	const counts = computeCountsFromEntries(dataEntries);
+	const counts = { ...computeCountsFromEntries(dataEntries), ...options.stagedLibraryCounts };
 	const nowIso = new Date().toISOString();
+	const library = options.stagedLibrary ?? new Map(dataEntries.filter((entry) => entry.path.startsWith("library/")).map((entry) => [entry.path, entry.bytes]));
+	const replacement = options.mode === "replace" ? planLibraryRestore(library, targetDir, "replace", !options.dryRun) : null;
+	if (!library.has(LIBRARY_ARCHIVE_CATALOG)) warnings.push("This backup excludes Study Library. The current Library will be kept.");
 
 	if (options.mode === "merge") {
+		const stagedMerge = options.stagedLibrary && planLibraryRestore(library, targetDir, "merge", !options.dryRun);
+		if (!options.stagedLibrary && !options.dryRun && library.size > 0) {
+			planLibraryRestore(library, targetDir, "merge", true);
+		}
 		const tmpBundle = writeTempMigrationBundle(dataEntries, nowIso);
 		try {
 			const planReport = importProfile({
@@ -739,7 +925,8 @@ export function restoreFromEntries(options: {
 				targetDir,
 				dryRun: false,
 			});
-			let extraBytes = 0;
+			if (!applied.integrity.valid) throw new Error(`Backup verification failed: ${applied.integrity.errors.join("; ")}`);
+			let extraBytes = applyLibraryRestore(stagedMerge ?? null, targetDir);
 
 			// Merge core-plugin-data (including Flashcards)
 			for (const entry of pluginEntries) {
@@ -760,6 +947,91 @@ export function restoreFromEntries(options: {
 					extraBytes += entry.bytes.byteLength;
 				}
 			}
+
+			// Merge M1–M5 directories (learner/, goals/, exams-sim/) preserving existing entries and unioning all stores cleanly
+			const platformEntries = dataEntries.filter(
+				(e) => e.path.startsWith("learner/") || e.path.startsWith("goals/") || e.path.startsWith("exams-sim/"),
+			);
+			for (const entry of platformEntries) {
+				const dest = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
+				fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+				const exists = fs.existsSync(/* turbopackIgnore: true */ dest);
+				if (entry.path === "learner/evidence.jsonl" && exists) {
+					try {
+						const parseLines = (raw: string) =>
+							raw.split(/\r?\n/).filter((l) => l.trim().length > 0).map((l) => JSON.parse(l) as { id?: string; dedupeKey?: string; adjustments?: unknown[] });
+						const existing = parseLines(fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8"));
+						const incoming = parseLines(entry.bytes.toString("utf8"));
+						const byKey = new Map<string, { id?: string; dedupeKey?: string; adjustments?: unknown[] }>();
+						for (const item of existing) byKey.set(item.dedupeKey ?? item.id ?? JSON.stringify(item), item);
+						for (const item of incoming) {
+							const k = item.dedupeKey ?? item.id ?? JSON.stringify(item);
+							const prev = byKey.get(k);
+							if (!prev || ((item.adjustments?.length ?? 0) > (prev.adjustments?.length ?? 0))) {
+								byKey.set(k, item);
+							}
+						}
+						const mergedText = [...byKey.values()].map((item) => JSON.stringify(item)).join("\n") + "\n";
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					} catch {
+						/* ignore malformed evidence merge */
+					}
+				} else if (entry.path === "learner/competencies.json" && exists) {
+					const mergedText = mergeJsonArrayById(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, [
+						"aliases",
+						"goalIds",
+						"roadmapNodeIds",
+					]);
+					if (mergedText) {
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					}
+				} else if (entry.path === "learner/watchpoints.json" && exists) {
+					const mergedText = mergeJsonArrayById(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, [
+						"competencyIds",
+						"evidenceIds",
+					]);
+					if (mergedText) {
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					}
+				} else if (entry.path === "learner/observations.json" && exists) {
+					const mergedText = mergeJsonArrayById(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, [
+						"competencyIds",
+						"evidenceIds",
+					]);
+					if (mergedText) {
+						writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+						extraBytes += Buffer.byteLength(mergedText, "utf8");
+					}
+				} else if (entry.path === "learner/curator-state.json" && exists) {
+					try {
+						const cur = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8")) as { lastRunAt?: string };
+						const inc = JSON.parse(entry.bytes.toString("utf8")) as { lastRunAt?: string };
+						if (parseUpdatedAtMs(inc.lastRunAt) > parseUpdatedAtMs(cur.lastRunAt)) {
+							writeBytesAtomicSync(dest, entry.bytes);
+							extraBytes += entry.bytes.byteLength;
+						}
+					} catch {
+						/* ignore malformed curator state */
+					}
+				} else if (entry.path.startsWith("goals/") && entry.path.endsWith(".json") && exists) {
+					if (shouldIncomingRecordReplace(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, false)) {
+						writeBytesAtomicSync(dest, entry.bytes);
+						extraBytes += entry.bytes.byteLength;
+					}
+				} else if (entry.path.startsWith("exams-sim/") && entry.path.endsWith(".json") && exists) {
+					if (shouldIncomingRecordReplace(fs.readFileSync(/* turbopackIgnore: true */ dest), entry.bytes, true)) {
+						writeBytesAtomicSync(dest, entry.bytes);
+						extraBytes += entry.bytes.byteLength;
+					}
+				} else if (!exists) {
+					writeBytesAtomicSync(dest, entry.bytes);
+					extraBytes += entry.bytes.byteLength;
+				}
+			}
+			invalidateActivityIndexFile(targetDir);
 
 			// Merge plugins-state.json (preserve server-enabled plugins, enable incoming enabled plugins)
 			const pluginStateEntry = dataEntries.find((e) => e.path === "plugins-state.json");
@@ -833,12 +1105,15 @@ export function restoreFromEntries(options: {
 	for (const topFile of MANAGED_TOP_FILES) {
 		fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, topFile), { force: true });
 	}
+	// Always clear rebuildable activity-index.json so /activity reflects restored state immediately.
+	fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
 
 	let bytesWritten = 0;
 	for (const entry of dataEntries) {
+		if (entry.path.startsWith("library/")) continue;
 		const dest = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
 		fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-		if (entry.path === "settings.json" && process.platform !== "win32") {
+		if (entry.path === "settings.json") {
 			try {
 				const parsed = sanitizeUserSettings(JSON.parse(entry.bytes.toString("utf8")));
 				if (parsed) {
@@ -858,6 +1133,7 @@ export function restoreFromEntries(options: {
 		writeBytesAtomicSync(dest, entry.bytes);
 		bytesWritten += entry.bytes.byteLength;
 	}
+	bytesWritten += applyLibraryRestore(replacement, targetDir);
 
 	return {
 		dryRun: false,
@@ -876,6 +1152,373 @@ export function restoreFromEntries(options: {
 	};
 }
 
+function validateStagedArchiveEntries(staged: readonly StagedTarEntryMeta[]): {
+	dataEntries: StagedTarEntryMeta[];
+	warnings: string[];
+	manifest: BackupArchiveManifest | null;
+} {
+	const warnings: string[] = [];
+	const manifestMeta = staged.find((e) => e.path === MANIFEST_FILENAME);
+	let manifest: BackupArchiveManifest | null = null;
+	if (manifestMeta) {
+		try {
+			const parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ manifestMeta.diskPath, "utf8")) as BackupArchiveManifest;
+			if (!parsed || typeof parsed !== "object" || parsed.formatVersion !== BACKUP_ARCHIVE_FORMAT_VERSION) {
+				throw new Error("Unsupported backup manifest formatVersion.");
+			}
+			manifest = parsed;
+		} catch (err) {
+			throw new Error(`Invalid backup manifest: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	} else {
+		warnings.push("Backup archive did not include a manifest checksum file; importing entries directly.");
+	}
+
+	const dataEntries: StagedTarEntryMeta[] = [];
+	const byPath = new Map<string, StagedTarEntryMeta>();
+	for (const entry of staged) {
+		if (entry.path === MANIFEST_FILENAME) continue;
+		if (!isAllowedDataRelativePath(entry.path)) {
+			warnings.push(`Skipped disallowed entry: ${entry.path}`);
+			continue;
+		}
+		if (entry.path.startsWith("attachments/")) {
+			const parts = entry.path.split("/");
+			if (parts.length !== 3 || !isAttachmentSha256(parts[1] ?? "")) {
+				throw new Error(`Invalid attachment path in backup: ${entry.path}`);
+			}
+			if (parts[2] === "meta.json") {
+				try {
+					if (!parseAttachmentMetaRecord(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")))) {
+						throw new Error("invalid metadata");
+					}
+				} catch {
+					throw new Error(`Invalid attachment metadata in backup: ${entry.path}`);
+				}
+			}
+		}
+		dataEntries.push(entry);
+		byPath.set(entry.path, entry);
+	}
+
+	if (manifest?.fileChecksums) {
+		for (const [relPath, expectedHash] of Object.entries(manifest.fileChecksums)) {
+			const entry = byPath.get(relPath);
+			if (!entry) throw new Error(`Backup integrity check failed: missing file ${relPath}`);
+			if (entry.sha256 !== expectedHash) {
+				throw new Error(`Backup integrity check failed: checksum mismatch for ${relPath}`);
+			}
+		}
+	}
+	return { dataEntries, warnings, manifest };
+}
+
+function computeCountsFromStaged(dataEntries: readonly StagedTarEntryMeta[], manifest: BackupArchiveManifest | null): BackupCounts {
+	if (manifest?.counts) return manifest.counts;
+	let chats = 0;
+	let jobs = 0;
+	let attachments = 0;
+	let libraryFiles = 0;
+	let libraryBytes = 0;
+	let coreBytes = 0;
+	for (const entry of dataEntries) {
+		if (entry.path.startsWith("library/")) {
+			libraryBytes += entry.size;
+			if (entry.path.startsWith("library/files/")) libraryFiles++;
+			continue;
+		}
+		coreBytes += entry.size;
+		if (entry.path.startsWith("chats/") && entry.path.endsWith(".json")) chats++;
+		else if (entry.path.startsWith("jobs/") && entry.path.endsWith(".json")) jobs++;
+		else if (entry.path.startsWith("attachments/") && entry.path.endsWith("/meta.json")) attachments++;
+	}
+	return {
+		chats,
+		jobs,
+		graphNodes: 0,
+		graphChains: 0,
+		attachments,
+		flashcards: 0,
+		prompts: 0,
+		themes: 0,
+		libraryFiles,
+		libraryBytes,
+		coreBytes,
+	};
+}
+
+/**
+ * Streaming, crash-safe backup restore/import from an archive file path or Buffer.
+ * - Rejects with `BackupConflictError` (HTTP 409) when turns/jobs/extractions/curator/restore are active.
+ * - Serializes against store work queues (`enqueueLearnerWork`, `enqueueGoalWork`, `enqueueLibraryWork`).
+ * - Extracts `.tar.gz` via constant-memory streaming directly into a sibling staging dir.
+ * - On `replace`, moves live directories to `.restore-rollback-<uuid>` first and automatically rolls back
+ *   if any error or process exit occurs mid-swap.
+ */
+export async function restoreFromArchiveSourceAsync(options: {
+	source: string | Buffer;
+	targetDir?: string;
+	mode: BackupRestoreMode;
+	dryRun: boolean;
+	safetyReason: BackupReason;
+	safetyLabel?: string;
+	maxTotalBytes?: number;
+	maxEntries?: number;
+	/** Test-only fault-injection hook invoked after live files are moved to rollback dir, before commit completes. */
+	onBeforeCommitForTest?: () => void;
+}): Promise<BackupImportPreview> {
+	if (!options.dryRun) {
+		assertNoActiveWorkForRestore();
+	}
+	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? resolveDataDir());
+	const runGuarded = async (): Promise<BackupImportPreview> => {
+		if (!options.dryRun) recoverInterruptedBackupRestore(targetDir);
+		const restoreId = randomUUID();
+		const stageDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-stage-${restoreId}`);
+		const rollbackDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-rollback-${restoreId}`);
+		const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
+		fs.mkdirSync(/* turbopackIgnore: true */ targetDir, { recursive: true });
+		try {
+			const maxTotalBytes = options.maxTotalBytes ?? (resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES);
+			const staged = await extractTarGzToDir(options.source, stageDir, {
+				maxTotalBytes,
+				maxEntries: options.maxEntries ?? 100_000,
+			});
+			if (!options.dryRun) assertNoActiveLearningWork();
+			const { dataEntries, warnings, manifest } = validateStagedArchiveEntries(staged);
+			const counts = computeCountsFromStaged(dataEntries, manifest);
+			const nowIso = new Date().toISOString();
+			const libraryEntries = new Map(
+				dataEntries.filter((entry) => entry.path.startsWith("library/")).map((entry) => [entry.path, entry.diskPath]),
+			);
+			const hasLibrary = libraryEntries.has(LIBRARY_ARCHIVE_CATALOG);
+			if (!hasLibrary) {
+				warnings.push("This backup excludes Study Library. The current Library will be kept.");
+			}
+
+			if (options.mode === "merge") {
+				const coreEntries = dataEntries.filter((entry) => !entry.path.startsWith("library/"));
+				if (coreEntries.reduce((bytes, entry) => bytes + entry.size, 0) > MAX_CORE_SNAPSHOT_BYTES) {
+					throw new Error("Backup core data exceeds the supported size.");
+				}
+				const memEntries: TarEntry[] = coreEntries.map((e) => ({
+					path: e.path,
+					bytes: fs.readFileSync(/* turbopackIgnore: true */ e.diskPath),
+					mtimeMs: e.mtimeMs,
+				}));
+				return restoreFromEntries({
+					entries: memEntries,
+					stagedLibrary: libraryEntries,
+					stagedLibraryCounts: { libraryFiles: counts.libraryFiles, libraryBytes: counts.libraryBytes },
+					targetDir,
+					mode: "merge",
+					dryRun: options.dryRun,
+					safetyReason: options.safetyReason,
+					safetyLabel: options.safetyLabel,
+				});
+			}
+
+			const library = planLibraryRestore(libraryEntries, targetDir, "replace", !options.dryRun);
+
+			if (options.dryRun) {
+				return {
+					dryRun: true,
+					mode: "replace",
+					counts,
+					chatsCreated: counts.chats,
+					chatsUpdated: 0,
+					chatsSkipped: 0,
+					attachmentsIngested: counts.attachments,
+					graphNodesAdded: counts.graphNodes,
+					graphChainsAdded: counts.graphChains,
+					flashcardsRestored: counts.flashcards,
+					bytesWritten: 0,
+					warnings,
+				};
+			}
+
+			const safetyBackup = createBackupSnapshot({
+				dataDir: targetDir,
+				reason: options.safetyReason,
+				label: options.safetyLabel ?? `Before replace restore (${nowIso})`,
+			});
+
+			// Phase 1: Move existing managed dirs/files into sibling rollback dir (never rmSync before swap!)
+			fs.mkdirSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true });
+			const targets = RESTORE_TARGETS.filter((item) => item !== "library" || hasLibrary);
+			const originals = targets.filter((item) => fs.lstatSync(
+				/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item),
+				{ throwIfNoEntry: false },
+			));
+			writeFileAtomicSync(journalPath, JSON.stringify({ targets, originals }));
+
+			try {
+				for (const item of originals) {
+					const live = path.join(/* turbopackIgnore: true */ targetDir, item);
+					const saved = path.join(/* turbopackIgnore: true */ rollbackDir, item);
+					renameRetryingSync(/* turbopackIgnore: true */ live, /* turbopackIgnore: true */ saved, false);
+				}
+
+				// Sanitize settings.json in staging on ALL platforms (including Windows)
+				const stagedSettings = dataEntries.find((e) => e.path === "settings.json");
+				if (stagedSettings) {
+					try {
+						const parsed = sanitizeUserSettings(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ stagedSettings.diskPath, "utf8")));
+						if (parsed) {
+							if (parsed.agent?.fileAccess) {
+								const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(parsed.agent.fileAccess, process.platform);
+								parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
+							}
+							writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`, { allowInPlaceFallback: true });
+						}
+					} catch { /* fall through to staged bytes */ }
+				}
+
+				// Phase 2: Move staged non-library top-level items directly into live targetDir (zero extra RAM copy!)
+				let bytesWritten = 0;
+				for (const topDir of MANAGED_TOP_DIRS) {
+					const src = path.join(/* turbopackIgnore: true */ stageDir, topDir);
+					if (fs.existsSync(/* turbopackIgnore: true */ src)) {
+						renameRetryingSync(/* turbopackIgnore: true */ src, path.join(/* turbopackIgnore: true */ targetDir, topDir), false);
+					}
+				}
+				for (const topFile of MANAGED_TOP_FILES) {
+					const src = path.join(/* turbopackIgnore: true */ stageDir, topFile);
+					if (fs.existsSync(/* turbopackIgnore: true */ src)) {
+						renameRetryingSync(/* turbopackIgnore: true */ src, path.join(/* turbopackIgnore: true */ targetDir, topFile), false);
+					}
+				}
+
+				// Phase 3: Reconstruct Study Library directly from staged files on disk (constant RAM!)
+				if (library) {
+					const libRoot = path.join(/* turbopackIgnore: true */ targetDir, "library");
+					const libFilesRoot = path.join(/* turbopackIgnore: true */ libRoot, "files");
+					fs.mkdirSync(/* turbopackIgnore: true */ libFilesRoot, { recursive: true });
+					for (const item of library.catalog.entries) {
+						const dest = path.resolve(/* turbopackIgnore: true */ libFilesRoot, ...item.relPath.split("/"));
+						if (!dest.startsWith(`${libFilesRoot}${path.sep}`)) {
+							throw new Error(`Unsafe library path in backup: ${item.relPath}`);
+						}
+						if (item.kind === "folder") {
+							fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
+						} else {
+							const stagedFile = path.join(/* turbopackIgnore: true */ stageDir, "library", "files", item.id);
+							if (!fs.existsSync(/* turbopackIgnore: true */ stagedFile)) {
+								throw new Error(`Missing Study Library file in backup: ${item.id}`);
+							}
+							fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+							renameRetryingSync(/* turbopackIgnore: true */ stagedFile, /* turbopackIgnore: true */ dest, false);
+						}
+					}
+					renameRetryingSync(
+						/* turbopackIgnore: true */ libraryEntries.get(LIBRARY_ARCHIVE_CATALOG)!,
+						path.join(/* turbopackIgnore: true */ libRoot, "catalog.json"),
+						false,
+					);
+				}
+
+				for (const e of dataEntries) bytesWritten += e.size;
+				options.onBeforeCommitForTest?.();
+				fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
+				return {
+					dryRun: false,
+					mode: "replace",
+					safetyBackup,
+					counts,
+					chatsCreated: counts.chats,
+					chatsUpdated: 0,
+					chatsSkipped: 0,
+					attachmentsIngested: counts.attachments,
+					graphNodesAdded: counts.graphNodes,
+					graphChainsAdded: counts.graphChains,
+					flashcardsRestored: counts.flashcards,
+					bytesWritten,
+					warnings,
+				};
+			} catch (swapErr) {
+				rollBackReplace(targetDir, rollbackDir, journalPath);
+				throw swapErr;
+			}
+		} finally {
+			if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) {
+				try { fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
+				try { fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true }); } catch { /* ignore */ }
+			}
+		}
+	};
+
+	if (options.dryRun) {
+		return runGuarded();
+	}
+
+	restoreInFlight = true;
+	try {
+		return await enqueueLibraryWork(() =>
+			enqueueGoalWork(() =>
+				enqueueLearnerWork(() => enqueueExamSimWork(runGuarded)),
+			),
+		);
+	} finally {
+		restoreInFlight = false;
+	}
+}
+
+export async function restoreBackupSnapshotAsync(options: {
+	id: string;
+	mode?: BackupRestoreMode;
+	dryRun?: boolean;
+	dataDir?: string;
+	onBeforeCommitForTest?: () => void;
+}): Promise<BackupImportPreview> {
+	const dataDir = options.dataDir ?? resolveDataDir();
+	if (!isValidBackupId(options.id)) throw new Error(`Backup snapshot "${options.id}" was not found.`);
+	const dir = backupsDirFor(dataDir);
+	const archivePath = path.join(/* turbopackIgnore: true */ dir, `${options.id}.tar.gz`);
+	const metaPath = path.join(/* turbopackIgnore: true */ dir, `${options.id}.meta.json`);
+	if (!fs.existsSync(/* turbopackIgnore: true */ archivePath) || !fs.existsSync(/* turbopackIgnore: true */ metaPath)) {
+		throw new Error(`Backup snapshot "${options.id}" was not found.`);
+	}
+	const meta = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ metaPath, "utf8")) as BackupSnapshotMeta;
+	const legacyLimit = 256 * 1024 * 1024;
+	const totalBytes = (meta.counts.libraryBytes ?? 0) + (meta.counts.coreBytes ?? 0);
+	return restoreFromArchiveSourceAsync({
+		source: archivePath,
+		targetDir: dataDir,
+		mode: options.mode ?? "replace",
+		dryRun: options.dryRun ?? false,
+		safetyReason: "pre-restore",
+		safetyLabel: `Auto safety backup before restoring ${options.id}`,
+		maxTotalBytes: Math.max(legacyLimit, Math.min(totalBytes + 16 * 1024 * 1024, resolveLibraryQuotaBytes() + legacyLimit)),
+		maxEntries: Math.max(20_000, meta.fileCount + 1),
+		onBeforeCommitForTest: options.onBeforeCommitForTest,
+	});
+}
+
+export async function importBackupArchiveAsync(options: {
+	source: string | Buffer;
+	mode?: BackupRestoreMode;
+	dryRun?: boolean;
+	dataDir?: string;
+	reason?: BackupReason;
+	onBeforeCommitForTest?: () => void;
+}): Promise<BackupImportPreview> {
+	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
+	if (Buffer.isBuffer(options.source) && options.source.length > maxTotalBytes) {
+		throw new Error("Backup archive exceeds the maximum profile size.");
+	}
+	return restoreFromArchiveSourceAsync({
+		source: options.source,
+		targetDir: options.dataDir ?? resolveDataDir(),
+		mode: options.mode ?? "merge",
+		dryRun: options.dryRun ?? false,
+		safetyReason: options.reason ?? "pre-restore",
+		safetyLabel: "Auto safety backup before archive import",
+		maxTotalBytes,
+		maxEntries: 100_000,
+		onBeforeCommitForTest: options.onBeforeCommitForTest,
+	});
+}
+
 export function restoreBackupSnapshot(options: {
 	id: string;
 	mode?: BackupRestoreMode;
@@ -887,7 +1530,12 @@ export function restoreBackupSnapshot(options: {
 	if (!loaded) {
 		throw new Error(`Backup snapshot "${options.id}" was not found.`);
 	}
-	const entries = unpackTarGz(loaded.bytes);
+	const legacyLimit = 256 * 1024 * 1024;
+	const totalBytes = (loaded.meta.counts.libraryBytes ?? 0) + (loaded.meta.counts.coreBytes ?? 0);
+	const entries = unpackTarGz(loaded.bytes, {
+		maxTotalBytes: Math.max(legacyLimit, Math.min(totalBytes + 16 * 1024 * 1024, resolveLibraryQuotaBytes() + legacyLimit)),
+		maxEntries: Math.max(20_000, loaded.meta.fileCount + 1),
+	});
 	return restoreFromEntries({
 		entries,
 		targetDir: dataDir,
@@ -905,7 +1553,9 @@ export function importBackupArchive(options: {
 	dataDir?: string;
 	reason?: BackupReason;
 }): BackupImportPreview {
-	const entries = unpackTarGz(options.archiveBytes);
+	const maxTotalBytes = resolveLibraryQuotaBytes() + 256 * 1024 * 1024;
+	if (options.archiveBytes.length > maxTotalBytes) throw new Error("Backup archive exceeds the maximum profile size.");
+	const entries = unpackTarGz(options.archiveBytes, { maxTotalBytes, maxEntries: 100_000 });
 	return restoreFromEntries({
 		entries,
 		targetDir: options.dataDir ?? resolveDataDir(),
@@ -921,6 +1571,7 @@ export function importChunkedProfile(options: {
 	mode?: BackupRestoreMode;
 	dryRun?: boolean;
 	dataDir?: string;
+	libraryFiles?: ReadonlyMap<string, Buffer>;
 }): BackupImportPreview {
 	const entries: TarEntry[] = [];
 	for (const file of options.files) {
@@ -932,6 +1583,7 @@ export function importChunkedProfile(options: {
 			bytes: Buffer.from(file.contentBase64, "base64"),
 		});
 	}
+	for (const [file, bytes] of options.libraryFiles ?? []) entries.push({ path: file, bytes });
 	return restoreFromEntries({
 		entries,
 		targetDir: options.dataDir ?? resolveDataDir(),

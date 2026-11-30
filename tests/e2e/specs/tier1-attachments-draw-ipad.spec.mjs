@@ -30,22 +30,28 @@ async function dispatchClipboardPaste(locator, { pngBuffer, text } = {}) {
 	await locator.evaluate(
 		(el, { base64, plainText }) => {
 			el.focus();
-			const dt = new DataTransfer();
+			let file;
 			if (base64) {
 				const bin = atob(base64);
 				const bytes = new Uint8Array(bin.length);
 				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-				const file = new File([bytes], "clipboard-screenshot.png", { type: "image/png" });
-				dt.items.add(file);
+				file = new File([bytes], "clipboard-screenshot.png", { type: "image/png" });
 			}
-			if (plainText !== undefined) {
-				dt.setData("text/plain", plainText);
+			const dt = new DataTransfer();
+			let evt;
+			if (dt.items?.add) {
+				if (file) dt.items.add(file);
+				if (plainText !== undefined) dt.setData("text/plain", plainText);
+				evt = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+			} else {
+				// Some WebKit test hosts cannot construct a writable DataTransferItemList.
+				evt = new Event("paste", { bubbles: true, cancelable: true });
+				Object.defineProperty(evt, "clipboardData", { value: {
+					files: file ? [file] : [],
+					types: [...(file ? ["Files"] : []), ...(plainText !== undefined ? ["text/plain"] : [])],
+					getData: (type) => type === "text/plain" ? plainText ?? "" : "",
+				} });
 			}
-			const evt = new ClipboardEvent("paste", {
-				clipboardData: dt,
-				bubbles: true,
-				cancelable: true,
-			});
 			el.dispatchEvent(evt);
 		},
 		{ base64: b64, plainText: text },
@@ -475,13 +481,13 @@ test.describe("Tier 1 — F10: Overhauled Drawing Pad (Bild 3 -> Bild 1)", () =>
 			const drawnSnapshot = await canvas.evaluate((c) => c.toDataURL("image/png"));
 			expect(drawnSnapshot).not.toBe(blankSnapshot);
 
-			await page.getByRole("button", { name: /Close|×/i }).first().click();
+			await closeDrawingPad(page);
 			await openDrawingPad(page);
 			const reopenedSnapshot = await canvas.evaluate((c) => c.toDataURL("image/png"));
 			expect(reopenedSnapshot).toBe(drawnSnapshot);
 
 			// Close Draw, answer Q1, and trigger Q2 in the same chat: Q2 Drawing Pad must open clean (zero Q1 draft leak)
-			await page.getByRole("button", { name: /Close|×/i }).first().click();
+			await closeDrawingPad(page);
 			await questionInput(page, "answer").fill("Q1 completed text answer");
 			await page.getByRole("button", { name: /Submit answer/i }).click();
 			await expect(page.getByText(/Synthetic tutor response/i).last()).toBeVisible({ timeout: 15_000 });
@@ -576,7 +582,7 @@ test.describe("Tier 1 — F11: iPadOS Safari / WebKit Responsive Shell & Touch E
 			await page.goto(`${stack.baseUrl}/chat/chat_synth_teach_01`);
 			await assertNoHorizontalOverflow(page);
 
-			const openBtn = page.getByRole("button", { name: /Open sidebar/i });
+			const openBtn = page.getByRole("button", { name: /Open (?:menu|sidebar)/i });
 			if (await openBtn.isVisible()) {
 				await openBtn.tap();
 			}

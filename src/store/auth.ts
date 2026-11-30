@@ -45,19 +45,40 @@ function writeMap(map: Record<string, unknown>): void {
 	writeFileAtomicSync(AUTH_FILE, `${JSON.stringify(map, null, "\t")}\n`, { mode: 0o600 });
 }
 
+/** Strict write-path reader: absent file is {}, but transient read/parse errors throw instead of wiping all keys. */
+function readMapForWrite(): Record<string, unknown> {
+	let text: string;
+	try {
+		text = fs.readFileSync(AUTH_FILE, "utf-8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+		throw new Error(`Auth storage unavailable: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	let raw: unknown;
+	try {
+		raw = JSON.parse(text);
+	} catch {
+		throw new Error("Auth storage is corrupt and was not overwritten.");
+	}
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		throw new Error("Auth storage is corrupt and was not overwritten.");
+	}
+	return { ...(raw as Record<string, unknown>) };
+}
+
 export const authStore: AuthStore = {
 	authVars() {
 		return readMap();
 	},
 	setAuthVar(name, value) {
 		assertOrdinaryVar(name);
-		const map = readMap();
+		const map = readMapForWrite();
 		map[name] = value;
 		writeMap(map);
 	},
 	deleteAuthVar(name) {
 		assertOrdinaryVar(name);
-		const map = readMap();
+		const map = readMapForWrite();
 		if (!(name in map)) return; // absent = silent success, idempotent
 		delete map[name];
 		writeMap(map);

@@ -1,0 +1,133 @@
+import { deleteGoal, getGoalWithReadiness, updateGoal } from "@/src/server";
+import type { GoalStatus, RoadmapModule, RoadmapNode, ScopeContract } from "@/src/core";
+import { parseLibraryRefArray } from "@/src/core";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	const item = getGoalWithReadiness(id);
+	if (!item) return Response.json({ error: "Goal not found" }, { status: 404 });
+	return Response.json(item, { headers: { "Cache-Control": "no-store" } });
+}
+
+function isStringArray(v: unknown): v is string[] {
+	return Array.isArray(v) && v.every((x) => typeof x === "string");
+}
+
+function validateScopeContract(raw: unknown): ScopeContract | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const obj = raw as Record<string, unknown>;
+	if (typeof obj.summary !== "string") return null;
+	if (!isStringArray(obj.includedTopics) || !isStringArray(obj.excludedTopics) || !isStringArray(obj.permittedAids)) {
+		return null;
+	}
+	return {
+		summary: obj.summary,
+		includedTopics: obj.includedTopics,
+		excludedTopics: obj.excludedTopics,
+		permittedAids: obj.permittedAids,
+		sourceAnchors: Array.isArray(obj.sourceAnchors) ? (obj.sourceAnchors as ScopeContract["sourceAnchors"]) : [],
+		...(typeof obj.examFormat === "string" ? { examFormat: obj.examFormat } : {}),
+		...(typeof obj.durationMinutes === "number" && Number.isFinite(obj.durationMinutes)
+			? { durationMinutes: obj.durationMinutes }
+			: {}),
+		...(typeof obj.gradingNotes === "string" ? { gradingNotes: obj.gradingNotes } : {}),
+		...(typeof obj.confirmedAt === "string" ? { confirmedAt: obj.confirmedAt } : {}),
+	};
+}
+
+function validateModules(raw: unknown): RoadmapModule[] | null {
+	if (!Array.isArray(raw)) return null;
+	const out: RoadmapModule[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+		const m = item as Record<string, unknown>;
+		if (typeof m.id !== "string" || !m.id.trim() || typeof m.title !== "string" || !m.title.trim()) return null;
+		out.push({
+			id: m.id.trim(),
+			title: m.title.trim(),
+			...(typeof m.description === "string" ? { description: m.description } : {}),
+			order: typeof m.order === "number" && Number.isFinite(m.order) ? m.order : out.length,
+		});
+	}
+	return out;
+}
+
+function validateNodes(raw: unknown): RoadmapNode[] | null {
+	if (!Array.isArray(raw)) return null;
+	const out: RoadmapNode[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+		const n = item as Record<string, unknown>;
+		if (typeof n.id !== "string" || !n.id.trim() || typeof n.title !== "string" || !n.title.trim()) return null;
+		out.push({
+			id: n.id.trim(),
+			moduleId: typeof n.moduleId === "string" && n.moduleId.trim() ? n.moduleId.trim() : "core",
+			title: n.title.trim(),
+			description: typeof n.description === "string" ? n.description : "",
+			operators: isStringArray(n.operators) ? n.operators : [],
+			prerequisites: isStringArray(n.prerequisites) ? n.prerequisites : [],
+			competencyIds: isStringArray(n.competencyIds) ? n.competencyIds : [],
+			...(n.optional === true ? { optional: true } : {}),
+			...(n.integrativeCheckpoint === true ? { integrativeCheckpoint: true } : {}),
+			estimatedMinutes:
+				typeof n.estimatedMinutes === "number" && Number.isFinite(n.estimatedMinutes) && n.estimatedMinutes > 0
+					? Math.round(n.estimatedMinutes)
+					: 25,
+			...(typeof n.sourceRef === "string" ? { sourceRef: n.sourceRef } : {}),
+		});
+	}
+	return out;
+}
+
+export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!body || Array.isArray(body)) return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+
+	let scopeContract: ScopeContract | undefined;
+	if (body.scopeContract !== undefined) {
+		const validated = validateScopeContract(body.scopeContract);
+		if (!validated) return Response.json({ error: "Invalid scopeContract shape" }, { status: 400 });
+		scopeContract = validated;
+	}
+	let modules: RoadmapModule[] | undefined;
+	if (body.modules !== undefined) {
+		const validated = validateModules(body.modules);
+		if (!validated) return Response.json({ error: "Invalid modules array" }, { status: 400 });
+		modules = validated;
+	}
+	let nodes: RoadmapNode[] | undefined;
+	if (body.nodes !== undefined) {
+		const validated = validateNodes(body.nodes);
+		if (!validated) return Response.json({ error: "Invalid nodes array" }, { status: 400 });
+		nodes = validated;
+	}
+
+	try {
+		const updated = updateGoal(id, {
+			...(typeof body.title === "string" ? { title: body.title } : {}),
+			...(typeof body.subject === "string" ? { subject: body.subject } : {}),
+			...(typeof body.description === "string" ? { description: body.description } : {}),
+			...(body.examDate === null || typeof body.examDate === "string" ? { examDate: body.examDate as string | null } : {}),
+			...(body.status === "active" || body.status === "completed" || body.status === "archived"
+				? { status: body.status as GoalStatus }
+				: {}),
+			...(scopeContract !== undefined ? { scopeContract } : {}),
+			...(modules !== undefined ? { modules } : {}),
+			...(nodes !== undefined ? { nodes } : {}),
+			...(Array.isArray(body.libraryRefs) ? { libraryRefs: parseLibraryRefArray(body.libraryRefs) } : {}),
+		});
+		if (!updated) return Response.json({ error: "Goal not found" }, { status: 404 });
+		return Response.json(getGoalWithReadiness(id));
+	} catch (err) {
+		return Response.json({ error: err instanceof Error ? err.message : "Could not update goal" }, { status: 400 });
+	}
+}
+
+export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+	const { id } = await params;
+	if (!deleteGoal(id)) return Response.json({ error: "Goal not found" }, { status: 404 });
+	return Response.json({ ok: true });
+}

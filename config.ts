@@ -29,10 +29,21 @@ export const PATHS = {
 	/** Chat sessions (AI SDK UIMessage transcripts, one JSON file per chat). */
 	chats: path.join(/* turbopackIgnore: true */ DATA_ROOT, "chats"),
 	graph: path.join(/* turbopackIgnore: true */ DATA_ROOT, "graph"),
+	/** M1 Learner Memory (competencies, append-only evidence ledger, watchpoints, observations). */
+	learner: path.join(/* turbopackIgnore: true */ DATA_ROOT, "learner"),
+	/** M3 Exams & Free Learning Goals (one JSON file per goal). */
+	goals: path.join(/* turbopackIgnore: true */ DATA_ROOT, "goals"),
+	/** M5 Mock Exam Simulations & GoodNotes workflow records. */
+	examsSim: path.join(/* turbopackIgnore: true */ DATA_ROOT, "exams-sim"),
+	/** Persistent server-side Study Library (files, folders, stable ID catalog, extraction cache). */
+	library: path.join(/* turbopackIgnore: true */ DATA_ROOT, "library"),
 	/** Debug artifacts (env-gated): data/debug/provider-events/<chatId>.jsonl
 	 * raw provider stream recordings (src/agent/provider-events.ts). */
 	debug: path.join(/* turbopackIgnore: true */ DATA_ROOT, "debug"),
 } as const;
+
+/** M2 Incremental, rebuildable Activity Index (focused minutes, 7-weekday heatmap, mastery curve). */
+export const ACTIVITY_INDEX_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "activity-index.json");
 
 // ─── Models ────────────────────────────────────────────────────────────────
 // BYOK ALL THE WAY DOWN (owner, 2026-09-22): there are NO factory default
@@ -56,7 +67,12 @@ export type ModelRole =
 	| "pdfReader"
 	| "extractor"
 	| "auditor"
-	| "sideQuestion";
+	| "sideQuestion"
+	| "memoryCurator"
+	| "memoryReevaluator"
+	| "scopeArchitect"
+	| "examGenerator"
+	| "examGrader";
 
 /**
  * The LIVE graph store (src/store/graph.ts) — owned by the app's extraction

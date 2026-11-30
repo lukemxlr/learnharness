@@ -1,0 +1,1671 @@
+/**
+ * Phase 3: Persistent Study Library Store & Secure Upload Engine (Zone-4 server layer).
+ *
+ * Guarantees:
+ * - Recoverable file and catalog operations (atomic writes, serialization, and a move journal)
+ * - Stable immutable IDs (`lib_d_<uuid>` / `lib_f_<uuid>`) preserved across renames, moves, and in-place updates
+ * - Strict technical security for file, folder, and ZIP uploads:
+ *   ZIP bomb limits (size, uncompressed cap, compression ratio, entry count, depth, no recursive ZIP),
+ *   Zip-Slip path traversal guards, symlink rejection, #421 credential-file rejection, and library quota enforcement
+ * - Self-healing reconciliation against disk changes under `LH_DATA_DIR/library/files/`
+ */
+
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { zipEntries } from "./bounded-zip.ts";
+import { PATHS } from "../../config.ts";
+import {
+	attachmentKindForMime,
+	attachmentMaxBytesForKind,
+	isDocumentAttachmentMime,
+	isTextAttachmentMime,
+	type AttachmentMimeType,
+} from "../core/contracts/attachments.ts";
+import {
+	isValidLibraryEntryId,
+	type LibraryCatalog,
+	type LibraryEntry,
+	type LibraryListResponse,
+	type LibraryRef,
+	type LibraryUploadResult,
+	type LibraryUploadSkippedItem,
+	type LibraryUsageSummary,
+	type SessionLibraryAccess,
+} from "../core/contracts/library.ts";
+import { emit } from "../core/events.ts";
+import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
+import { attachmentResponseHeaders, detectAttachmentMimeType } from "./attachments.ts";
+import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
+import type { MaterialBundleSource } from "./material-bundle.ts";
+import { guardSourcePath, type LibraryAssetReader, type SessionLibraryPolicy } from "../agent/tools/file-access.ts";
+
+export const DEFAULT_LIBRARY_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+export const MAX_LIBRARY_ZIP_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB compressed
+export const MAX_LIBRARY_ZIP_UNCOMPRESSED_BYTES = 250 * 1024 * 1024; // 250 MiB uncompressed
+export const MAX_LIBRARY_ZIP_RATIO = 100;
+export const MAX_LIBRARY_UPLOAD_FILES = 500;
+export const MAX_LIBRARY_PATH_DEPTH = 10;
+
+const WIN32_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const SENSITIVE_NAME_RE = /^(?:\.env(?:\..+)?|auth\.json|user-auth\.json(?:\..+)?|.*-credentials\.json(?:\..+)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|.*\.pem|.*\.key|.*\.p12|.*\.pfx)$/i;
+const SENSITIVE_DIR_NAMES = new Set([".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".git", ".claude", ".codex", ".cursor", ".gemini"]);
+const IGNORED_OS_JUNK_NAMES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
+const ATOMIC_TEMP_FILE_RE = /\.tmp-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export class LibraryValidationError extends Error {
+	readonly statusCode: 400 | 404 | 409 | 413 | 415;
+	constructor(message: string, statusCode: 400 | 404 | 409 | 413 | 415 = 400) {
+		super(message);
+		this.name = "LibraryValidationError";
+		this.statusCode = statusCode;
+	}
+}
+
+// Per-process serial write queue so concurrent mutations never race on catalog.json or files/.
+let libraryQueue: Promise<unknown> = Promise.resolve();
+export function enqueueLibraryWork<T>(fn: () => Promise<T> | T): Promise<T> {
+	const run = libraryQueue.then(fn, fn);
+	libraryQueue = run.then(
+		() => undefined,
+		() => undefined,
+	);
+	return run;
+}
+
+export function resolveLibraryQuotaBytes(): number {
+	const raw = process.env.LH_LIBRARY_QUOTA_BYTES;
+	if (raw) {
+		const n = Number(raw);
+		if (Number.isFinite(n) && n >= 1024 * 1024) return Math.floor(n);
+	}
+	return DEFAULT_LIBRARY_QUOTA_BYTES;
+}
+
+export function libraryRootDir(dataDir: string = PATHS.data): string {
+	return path.join(/* turbopackIgnore: true */ path.resolve(/* turbopackIgnore: true */ dataDir), "library");
+}
+
+export function libraryFilesDir(dataDir: string = PATHS.data): string {
+	return path.join(/* turbopackIgnore: true */ libraryRootDir(dataDir), "files");
+}
+
+function libraryCatalogPath(dataDir: string = PATHS.data): string {
+	return path.join(/* turbopackIgnore: true */ libraryRootDir(dataDir), "catalog.json");
+}
+
+function libraryExtractedCachePath(sha256: string, dataDir: string = PATHS.data): string {
+	return path.join(/* turbopackIgnore: true */ libraryRootDir(dataDir), ".meta", "extracted", `${sha256}.json`);
+}
+
+function writeBinaryAtomicSync(file: string, bytes: Uint8Array, mode = 0o644): void {
+	writeBytesAtomicSync(file, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), { mode });
+}
+
+function assertWithinRootNoSymlinks(root: string, target: string): string {
+	const resolvedRoot = path.resolve(/* turbopackIgnore: true */ root);
+	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ target);
+	const rel = path.relative(resolvedRoot, resolvedTarget);
+	if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+		throw new LibraryValidationError("Path escapes Study Library root", 400);
+	}
+	// Walk existing prefix segments to ensure no symlink traversal
+	const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
+	let cur = resolvedRoot;
+	for (const part of parts) {
+		cur = path.join(/* turbopackIgnore: true */ cur, part);
+		const st = fs.lstatSync(/* turbopackIgnore: true */ cur, { throwIfNoEntry: false });
+		if (st && st.isSymbolicLink()) {
+			throw new LibraryValidationError("Symbolic links are not permitted in Study Library", 400);
+		}
+	}
+	return resolvedTarget;
+}
+
+export function sanitizeLibrarySegment(raw: string): string | null {
+	const cleaned = raw
+		.normalize("NFC")
+		.replace(/[\x00-\x1f\x7f]/g, "")
+		.replace(/[<>:"/\\|?*]/g, "_")
+		.replace(/\s+/g, " ")
+		.trim()
+		.replace(/[. ]+$/, "");
+	if (!cleaned || cleaned === "." || cleaned === "..") return null;
+	if (cleaned.length > 160) return cleaned.slice(0, 160).trim() || null;
+	if (WIN32_RESERVED_RE.test(cleaned)) return `_${cleaned}`;
+	return cleaned;
+}
+
+function isSensitiveOrJunkSegment(segment: string, isDir: boolean): "junk" | "sensitive" | null {
+	const lower = segment.toLowerCase();
+	if (lower === "__macosx" || IGNORED_OS_JUNK_NAMES.has(lower) || lower.startsWith("._") || ATOMIC_TEMP_FILE_RE.test(segment)) {
+		return "junk";
+	}
+	if (isDir && SENSITIVE_DIR_NAMES.has(lower)) return "sensitive";
+	if (SENSITIVE_NAME_RE.test(segment)) return "sensitive";
+	return null;
+}
+
+function parseSafeRelativeSegments(rawRelPath: string): { segments: string[]; skipReason?: string } {
+	const normalized = rawRelPath.normalize("NFC").replace(/\\/g, "/");
+	if (!normalized || normalized.startsWith("/") || normalized.includes("\0") || /^[A-Za-z]:/.test(normalized)) {
+		return { segments: [], skipReason: "Unsafe or empty path" };
+	}
+	const rawParts = normalized.split("/");
+	if (rawParts.some((segment) => !segment) || rawParts.length > MAX_LIBRARY_PATH_DEPTH) {
+		return { segments: [], skipReason: `Path exceeds max folder depth (${MAX_LIBRARY_PATH_DEPTH})` };
+	}
+	const out: string[] = [];
+	for (let i = 0; i < rawParts.length; i++) {
+		const part = rawParts[i]!;
+		if (part === "." || part === "..") {
+			return { segments: [], skipReason: "Path traversal segment is not allowed" };
+		}
+		const isDir = i < rawParts.length - 1;
+		const flagged = isSensitiveOrJunkSegment(part, isDir);
+		if (flagged === "junk") return { segments: [], skipReason: "__junk__" };
+		if (flagged === "sensitive") {
+			return { segments: [], skipReason: "Protected credential or sensitive config path rejected" };
+		}
+		const safe = sanitizeLibrarySegment(part);
+		if (!safe) return { segments: [], skipReason: "Invalid filename segment" };
+		out.push(safe);
+	}
+	return { segments: out };
+}
+
+function emptyCatalog(): LibraryCatalog {
+	return { version: 1, updatedAt: new Date().toISOString(), entries: [] };
+}
+
+function ensureLibraryDirs(dataDir: string): void {
+	assertWithinRootNoSymlinks(dataDir, libraryFilesDir(dataDir));
+	fs.mkdirSync(/* turbopackIgnore: true */ libraryFilesDir(dataDir), { recursive: true });
+}
+
+export function readLibraryCatalogRaw(dataDir: string = PATHS.data): LibraryCatalog {
+	const catPath = assertWithinRootNoSymlinks(dataDir, libraryCatalogPath(dataDir));
+	try {
+		const raw = fs.readFileSync(/* turbopackIgnore: true */ catPath, "utf8");
+		const parsed = JSON.parse(raw) as Partial<LibraryCatalog> | null;
+		if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
+			throw new Error("Invalid Study Library catalog.");
+		}
+		const entries: LibraryEntry[] = [];
+		const seenIds = new Set<string>();
+		for (const item of parsed.entries) {
+			if (!item || typeof item !== "object" || !isValidLibraryEntryId(item.id) || seenIds.has(item.id) ||
+				(item.kind !== "file" && item.kind !== "folder") || typeof item.name !== "string" ||
+				!item.name || typeof item.relPath !== "string" || !item.relPath) throw new Error("Invalid Study Library catalog entry.");
+			seenIds.add(item.id);
+			entries.push(item as LibraryEntry);
+		}
+		return {
+			version: 1,
+			updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
+			entries,
+		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyCatalog();
+		throw error;
+	}
+}
+
+function folderDiskIdentity(absolute: string): string | undefined {
+	const stat = fs.lstatSync(/* turbopackIgnore: true */ absolute, { bigint: true, throwIfNoEntry: false });
+	if (!stat?.isDirectory() || stat.ino === 0n || stat.birthtimeNs <= 0n) return undefined;
+	return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+function withLocalFolderIdentities(catalog: LibraryCatalog, filesRoot: string, refresh = false): LibraryCatalog {
+	return {
+		...catalog,
+		entries: catalog.entries.map((entry) => entry.kind === "folder" && (refresh || !entry.diskIdentity)
+			? { ...entry, diskIdentity: folderDiskIdentity(path.join(/* turbopackIgnore: true */ filesRoot, entry.relPath)) }
+			: entry),
+	};
+}
+
+function writeLibraryCatalogSync(catalog: LibraryCatalog, dataDir: string = PATHS.data): void {
+	ensureLibraryDirs(dataDir);
+	const normalized: LibraryCatalog = {
+		version: 1,
+		updatedAt: new Date().toISOString(),
+		entries: [...catalog.entries].sort((a, b) => {
+			if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
+			return a.relPath.localeCompare(b.relPath);
+		}),
+	};
+	writeFileAtomicSync(
+		libraryCatalogPath(dataDir),
+		`${JSON.stringify(withLocalFolderIdentities(normalized, libraryFilesDir(dataDir)), null, "\t")}\n`,
+	);
+}
+
+interface LibraryMove {
+	from: string;
+	to: string;
+	removeDestination?: boolean;
+	catalog: LibraryCatalog;
+}
+
+function recoverLibraryMove(dataDir: string): void {
+	const root = libraryRootDir(dataDir);
+	const journal = assertWithinRootNoSymlinks(dataDir, path.join(root, "pending-move.json"));
+	if (!fs.existsSync(journal)) return;
+	const move = JSON.parse(fs.readFileSync(journal, "utf8")) as LibraryMove;
+	const from = assertWithinRootNoSymlinks(root, path.join(root, move.from));
+	const to = assertWithinRootNoSymlinks(root, path.join(root, move.to));
+	const fromExists = fs.readdirSync(path.dirname(from)).includes(path.basename(from));
+	const toExists = fs.readdirSync(path.dirname(to)).includes(path.basename(to));
+	if (fromExists) {
+		if (toExists) throw new Error("Study Library recovery found two copies of a pending move.");
+		fs.renameSync(from, to);
+	} else if (!toExists && !move.removeDestination) {
+		throw new Error("Study Library recovery could not locate a pending move.");
+	}
+	writeLibraryCatalogSync(move.catalog, dataDir);
+	if (move.removeDestination) fs.rmSync(to, { recursive: true, force: true });
+	fs.unlinkSync(journal);
+}
+
+function commitLibraryMove(move: LibraryMove, dataDir: string): void {
+	const journal = path.join(libraryRootDir(dataDir), "pending-move.json");
+	writeFileAtomicSync(journal, JSON.stringify(move));
+	recoverLibraryMove(dataDir);
+}
+
+function newEntryId(kind: "file" | "folder"): string {
+	return `lib_${kind === "folder" ? "d" : "f"}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+}
+
+/**
+ * Self-healing disk reconciliation: keeps catalog.json consistent if files/folders were
+ * added, moved, or removed directly on disk, preserving folder IDs via filesystem identity and file IDs via path or (sha256 + size).
+ */
+export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = true): LibraryCatalog {
+	const filesRoot = libraryFilesDir(dataDir);
+	if (persist) recoverLibraryRestore(dataDir);
+	assertWithinRootNoSymlinks(dataDir, filesRoot);
+	if (persist) recoverLibraryMove(dataDir);
+	const catalog = readLibraryCatalogRaw(dataDir);
+	if (!fs.existsSync(/* turbopackIgnore: true */ filesRoot)) {
+		if (catalog.entries.length === 0) return catalog;
+		const cleared = emptyCatalog();
+		if (persist) writeLibraryCatalogSync(cleared, dataDir);
+		return cleared;
+	}
+
+	const diskFolders = new Map<string, string | undefined>();
+	const diskFiles = new Map<string, { sizeBytes: number; mtimeMs: number; absPath: string }>();
+
+	const walk = (absDir: string, relPrefix: string, depth: number) => {
+		if (depth > MAX_LIBRARY_PATH_DEPTH) return;
+		let dirents: fs.Dirent[];
+		try {
+			dirents = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const d of dirents) {
+			if (d.isSymbolicLink()) continue;
+			if (sanitizeLibrarySegment(d.name) !== d.name) continue;
+			const flagged = isSensitiveOrJunkSegment(d.name, d.isDirectory());
+			if (flagged) continue;
+			const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+			const abs = path.join(/* turbopackIgnore: true */ absDir, d.name);
+			if (d.isDirectory()) {
+				diskFolders.set(rel, folderDiskIdentity(abs));
+				walk(abs, rel, depth + 1);
+			} else if (d.isFile()) {
+				try {
+					const st = fs.lstatSync(/* turbopackIgnore: true */ abs);
+					if (!st.isSymbolicLink() && st.isFile() && st.size > 0) {
+						diskFiles.set(rel, { sizeBytes: st.size, mtimeMs: st.mtimeMs, absPath: abs });
+					}
+				} catch {
+					/* skip unreadable */
+				}
+			}
+		}
+	};
+	walk(filesRoot, "", 0);
+
+	const oldByPath = new Map<string, LibraryEntry>();
+	const oldFoldersByIdentity = new Map<string, LibraryEntry | null>();
+	const missingFileCandidates: LibraryEntry[] = [];
+	let changed = false;
+
+	for (const e of catalog.entries) {
+		oldByPath.set(e.relPath, e);
+		if (e.kind === "folder" && e.diskIdentity) {
+			oldFoldersByIdentity.set(e.diskIdentity, oldFoldersByIdentity.has(e.diskIdentity) ? null : e);
+		}
+		if (e.kind === "file" && !diskFiles.has(e.relPath)) {
+			missingFileCandidates.push(e);
+			changed = true;
+		} else if (e.kind === "folder" && !diskFolders.has(e.relPath)) {
+			changed = true;
+		}
+	}
+
+	const nextEntries: LibraryEntry[] = [];
+	const folderIdByPath = new Map<string, string>();
+	const nowIso = new Date().toISOString();
+
+	// 1. Folders top-down
+	const sortedFolders = Array.from(diskFolders.keys()).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+	for (const rel of sortedFolders) {
+		const parts = rel.split("/");
+		const name = parts.at(-1)!;
+		const parentRel = parts.length > 1 ? parts.slice(0, -1).join("/") : null;
+		const parentId = parentRel ? (folderIdByPath.get(parentRel) ?? null) : null;
+		const onPath = oldByPath.get(rel);
+		const diskIdentity = diskFolders.get(rel);
+		const existing = (diskIdentity ? oldFoldersByIdentity.get(diskIdentity) : undefined)
+			?? (onPath?.kind === "folder" && (!onPath.diskIdentity || onPath.diskIdentity === diskIdentity) ? onPath : undefined);
+		if (existing) {
+			folderIdByPath.set(rel, existing.id);
+			const moved = existing.relPath !== rel || existing.parentId !== parentId;
+			const updated = moved || existing.diskIdentity !== diskIdentity
+				? { ...existing, parentId, name, relPath: rel, diskIdentity, updatedAt: moved ? nowIso : existing.updatedAt }
+				: existing;
+			if (updated !== existing) changed = true;
+			nextEntries.push(updated);
+		} else {
+			const id = newEntryId("folder");
+			folderIdByPath.set(rel, id);
+			nextEntries.push({
+				id,
+				kind: "folder",
+				diskIdentity,
+				parentId,
+				name,
+				relPath: rel,
+				createdAt: nowIso,
+				updatedAt: nowIso,
+			});
+			changed = true;
+		}
+	}
+
+	// 2. Files (preserving IDs on untouched path OR sha256+size move)
+	const usedMigratedIds = new Set<string>();
+	for (const [rel, info] of Array.from(diskFiles.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+		const parts = rel.split("/");
+		const name = parts.at(-1)!;
+		const parentRel = parts.length > 1 ? parts.slice(0, -1).join("/") : null;
+		const parentId = parentRel ? (folderIdByPath.get(parentRel) ?? null) : null;
+		const existing = oldByPath.get(rel);
+
+		if (existing && existing.kind === "file" && existing.sizeBytes === info.sizeBytes && existing.mimeType &&
+			Math.floor(info.mtimeMs) <= Date.parse(existing.updatedAt)) {
+			const updated = existing.parentId !== parentId || existing.name !== name
+				? { ...existing, parentId, name, updatedAt: nowIso }
+				: existing;
+			if (updated !== existing) changed = true;
+			nextEntries.push(updated);
+			continue;
+		}
+
+		// Read bytes to sniff + hash
+		let bytes: Buffer;
+		try {
+			bytes = fs.readFileSync(/* turbopackIgnore: true */ info.absPath);
+		} catch {
+			continue;
+		}
+		const mime = detectAttachmentMimeType(bytes, { filename: name });
+		if (!mime) continue;
+		const kind = attachmentKindForMime(mime);
+		if (!kind || bytes.byteLength > attachmentMaxBytesForKind(kind)) continue;
+		const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+		// Preserve ID if exact file existed at same path (updated content) or moved on disk
+		let id: string;
+		let createdAt = nowIso;
+		if (existing && existing.kind === "file") {
+			id = existing.id;
+			createdAt = existing.createdAt;
+		} else {
+			const matches = missingFileCandidates.filter(
+				(c) => !usedMigratedIds.has(c.id) && c.sha256 === sha256 && c.sizeBytes === bytes.byteLength,
+			);
+			const moved = matches.length === 1 ? matches[0] : undefined;
+			if (moved) {
+				id = moved.id;
+				createdAt = moved.createdAt;
+				usedMigratedIds.add(moved.id);
+			} else {
+				id = newEntryId("file");
+			}
+		}
+
+		nextEntries.push({
+			id,
+			kind: "file",
+			parentId,
+			name,
+			relPath: rel,
+			createdAt,
+			updatedAt: nowIso,
+			sha256,
+			sizeBytes: bytes.byteLength,
+			mimeType: mime,
+			attachmentKind: kind,
+		});
+		changed = true;
+	}
+
+	const next: LibraryCatalog = { version: 1, updatedAt: nowIso, entries: nextEntries };
+	if (changed && persist) {
+		writeLibraryCatalogSync(next, dataDir);
+	}
+	return next;
+}
+
+/**
+ * Scans Chats, Goals, and Exam Simulations read-only to report where each Library ID is linked.
+ */
+export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<string, LibraryUsageSummary> {
+	const map: Record<string, LibraryUsageSummary> = {};
+	const touch = (id: string) => {
+		if (!map[id]) map[id] = { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
+		return map[id]!;
+	};
+
+	const readJsonFiles = (sub: string): Array<{ id: string; data: Record<string, unknown> }> => {
+		const dir = path.join(/* turbopackIgnore: true */ path.resolve(/* turbopackIgnore: true */ dataDir), sub);
+		if (!fs.existsSync(/* turbopackIgnore: true */ dir)) return [];
+		const out: Array<{ id: string; data: Record<string, unknown> }> = [];
+		for (const f of fs.readdirSync(/* turbopackIgnore: true */ dir)) {
+			if (!f.endsWith(".json")) continue;
+			try {
+				const parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ path.join(dir, f), "utf8"));
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					out.push({ id: f.slice(0, -5), data: parsed as Record<string, unknown> });
+				}
+			} catch {
+				/* ignore malformed */
+			}
+		}
+		return out;
+	};
+
+	for (const chat of readJsonFiles("chats")) {
+		const settings = chat.data.settings as { libraryAccess?: { allowedIds?: unknown[] } } | undefined;
+		const ids = Array.isArray(settings?.libraryAccess?.allowedIds) ? settings!.libraryAccess!.allowedIds : [];
+		for (const rawId of ids) {
+			if (!isValidLibraryEntryId(rawId)) continue;
+			const u = touch(rawId);
+			if (!u.chatIds.includes(chat.id)) {
+				u.chatIds.push(chat.id);
+				u.totalRefs++;
+			}
+		}
+	}
+	for (const goal of readJsonFiles("goals")) {
+		const refs = Array.isArray(goal.data.libraryRefs) ? (goal.data.libraryRefs as Array<{ id?: unknown }>) : [];
+		for (const ref of refs) {
+			if (!isValidLibraryEntryId(ref?.id)) continue;
+			const u = touch(ref.id);
+			if (!u.goalIds.includes(goal.id)) {
+				u.goalIds.push(goal.id);
+				u.totalRefs++;
+			}
+		}
+	}
+	for (const sim of readJsonFiles("exams-sim")) {
+		const refs = Array.isArray(sim.data.sourceLibraryRefs)
+			? (sim.data.sourceLibraryRefs as Array<{ id?: unknown }>)
+			: [];
+		for (const ref of refs) {
+			if (!isValidLibraryEntryId(ref?.id)) continue;
+			const u = touch(ref.id);
+			if (!u.examSimIds.includes(sim.id)) {
+				u.examSimIds.push(sim.id);
+				u.totalRefs++;
+			}
+		}
+	}
+
+	return map;
+}
+
+export function listLibrary(
+	opts: { dataDir?: string; includeUsage?: boolean } = {},
+): LibraryListResponse {
+	const dataDir = opts.dataDir ?? PATHS.data;
+	const catalog = reconcileLibraryCatalog(dataDir);
+	let totalFiles = 0;
+	let totalFolders = 0;
+	let totalBytes = 0;
+	for (const e of catalog.entries) {
+		if (e.kind === "folder") totalFolders++;
+		else {
+			totalFiles++;
+			totalBytes += e.sizeBytes ?? 0;
+		}
+	}
+	return {
+		entries: catalog.entries,
+		totalFiles,
+		totalFolders,
+		totalBytes,
+		quotaBytes: resolveLibraryQuotaBytes(),
+		...(opts.includeUsage ? { usageById: computeLibraryUsageMap(dataDir) } : {}),
+	};
+}
+
+export function resolveLibraryEntryById(
+	id: string,
+	dataDir: string = PATHS.data,
+): { entry: LibraryEntry; absPath: string } | null {
+	if (!isValidLibraryEntryId(id)) return null;
+	const catalog = reconcileLibraryCatalog(dataDir);
+	const entry = catalog.entries.find((e) => e.id === id);
+	if (!entry) return null;
+	const filesRoot = libraryFilesDir(dataDir);
+	const absPath = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...entry.relPath.split("/")));
+	if (!fs.existsSync(/* turbopackIgnore: true */ absPath)) return null;
+	return { entry, absPath };
+}
+
+export function resolveLibraryEntryByRelPath(
+	relPath: string,
+	dataDir: string = PATHS.data,
+): { entry: LibraryEntry; absPath: string } | null {
+	const clean = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+	const catalog = reconcileLibraryCatalog(dataDir);
+	const entry = catalog.entries.find((e) => e.relPath === clean);
+	if (!entry) return null;
+	const filesRoot = libraryFilesDir(dataDir);
+	const absPath = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...entry.relPath.split("/")));
+	if (!fs.existsSync(/* turbopackIgnore: true */ absPath)) return null;
+	return { entry, absPath };
+}
+
+export function createLibraryFolder(
+	input: { name: string; parentId?: string | null; dataDir?: string },
+): Promise<LibraryEntry> {
+	return enqueueLibraryWork(() => {
+		const dataDir = input.dataDir ?? PATHS.data;
+		ensureLibraryDirs(dataDir);
+		const catalog = reconcileLibraryCatalog(dataDir);
+		const safeName = sanitizeLibrarySegment(input.name);
+		if (!safeName) throw new LibraryValidationError("Folder name is invalid.", 400);
+		if (isSensitiveOrJunkSegment(safeName, true)) {
+			throw new LibraryValidationError("That folder name is reserved or not allowed.", 400);
+		}
+
+		let parentRel = "";
+		let parentId: string | null = null;
+		if (input.parentId) {
+			const parent = catalog.entries.find((e) => e.id === input.parentId && e.kind === "folder");
+			if (!parent) throw new LibraryValidationError("Parent folder not found.", 404);
+			parentRel = parent.relPath;
+			parentId = parent.id;
+			if (parentRel.split("/").length >= MAX_LIBRARY_PATH_DEPTH) {
+				throw new LibraryValidationError(`Maximum folder depth (${MAX_LIBRARY_PATH_DEPTH}) reached.`, 400);
+			}
+		}
+
+		const relPath = parentRel ? `${parentRel}/${safeName}` : safeName;
+		if (catalog.entries.some((e) => e.relPath.toLowerCase() === relPath.toLowerCase())) {
+			throw new LibraryValidationError(`An item named "${safeName}" already exists here.`, 409);
+		}
+
+		const filesRoot = libraryFilesDir(dataDir);
+		const absDir = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...relPath.split("/")));
+		fs.mkdirSync(/* turbopackIgnore: true */ absDir, { recursive: true });
+
+		const nowIso = new Date().toISOString();
+		const entry: LibraryEntry = {
+			id: newEntryId("folder"),
+			kind: "folder",
+			parentId,
+			name: safeName,
+			relPath,
+			createdAt: nowIso,
+			updatedAt: nowIso,
+		};
+		catalog.entries.push(entry);
+		writeLibraryCatalogSync(catalog, dataDir);
+		emit("library-changed", {});
+		return entry;
+	});
+}
+
+/**
+ * Crash-safe rename / move preserving stable IDs for the entry and every descendant.
+ */
+export function moveOrRenameLibraryEntry(
+	id: string,
+	patch: { name?: string; parentId?: string | null; dataDir?: string },
+): Promise<LibraryEntry> {
+	return enqueueLibraryWork(() => {
+		const dataDir = patch.dataDir ?? PATHS.data;
+		const catalog = reconcileLibraryCatalog(dataDir);
+		const entry = catalog.entries.find((e) => e.id === id);
+		if (!entry) throw new LibraryValidationError("Library entry not found.", 404);
+
+		const nextName = patch.name !== undefined ? sanitizeLibrarySegment(patch.name) : entry.name;
+		if (!nextName) throw new LibraryValidationError("Invalid name.", 400);
+		if (isSensitiveOrJunkSegment(nextName, entry.kind === "folder")) {
+			throw new LibraryValidationError("That name is reserved or not allowed.", 400);
+		}
+
+		const nextParentId = patch.parentId !== undefined ? patch.parentId : entry.parentId;
+		let nextParentRel = "";
+		if (nextParentId !== null) {
+			const targetParent = catalog.entries.find((e) => e.id === nextParentId && e.kind === "folder");
+			if (!targetParent) throw new LibraryValidationError("Destination folder not found.", 404);
+			if (entry.kind === "folder") {
+				if (targetParent.id === entry.id || targetParent.relPath.startsWith(`${entry.relPath}/`)) {
+					throw new LibraryValidationError("Cannot move a folder into itself.", 400);
+				}
+			}
+			nextParentRel = targetParent.relPath;
+		}
+
+		const nextRelPath = nextParentRel ? `${nextParentRel}/${nextName}` : nextName;
+		if (nextRelPath === entry.relPath) return entry;
+
+		// Check depth limit for folder subtree
+		const oldPrefix = `${entry.relPath}/`;
+		const descendants = entry.kind === "folder"
+			? catalog.entries.filter((e) => e.relPath.startsWith(oldPrefix))
+			: [];
+		const maxSubDepth = descendants.reduce(
+			(max, d) => Math.max(max, d.relPath.slice(oldPrefix.length).split("/").length),
+			0,
+		);
+		if (nextRelPath.split("/").length + maxSubDepth > MAX_LIBRARY_PATH_DEPTH) {
+			throw new LibraryValidationError(`Move exceeds maximum folder depth (${MAX_LIBRARY_PATH_DEPTH}).`, 400);
+		}
+
+		if (
+			catalog.entries.some(
+				(e) => e.id !== entry.id && e.relPath.toLowerCase() === nextRelPath.toLowerCase(),
+			)
+		) {
+			throw new LibraryValidationError(`An item named "${nextName}" already exists in the destination.`, 409);
+		}
+
+		const filesRoot = libraryFilesDir(dataDir);
+		const oldAbs = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...entry.relPath.split("/")));
+		const newAbs = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...nextRelPath.split("/")));
+		if (fs.readdirSync(path.dirname(newAbs)).includes(path.basename(newAbs))) {
+			throw new LibraryValidationError(`An item named "${nextName}" already exists on the server.`, 409);
+		}
+		let mimeType = entry.mimeType;
+		if (entry.kind === "file" && path.extname(entry.name).toLowerCase() !== path.extname(nextName).toLowerCase()) {
+			mimeType = detectAttachmentMimeType(fs.readFileSync(oldAbs), { filename: nextName }) ?? undefined;
+			if (!mimeType) throw new LibraryValidationError("This filename extension does not match a supported study file.", 415);
+		}
+		fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(newAbs), { recursive: true });
+
+		const nowIso = new Date().toISOString();
+		const updatedEntries = catalog.entries.map((item) => {
+			if (item.id === entry.id) {
+				return {
+					...item,
+					parentId: nextParentId,
+					name: nextName,
+					relPath: nextRelPath,
+					...(mimeType ? { mimeType, attachmentKind: attachmentKindForMime(mimeType) ?? undefined } : {}),
+					updatedAt: nowIso,
+				};
+			}
+			if (entry.kind === "folder" && item.relPath.startsWith(oldPrefix)) {
+				return {
+					...item,
+					relPath: `${nextRelPath}/${item.relPath.slice(oldPrefix.length)}`,
+					updatedAt: nowIso,
+				};
+			}
+			return item;
+		});
+		const root = libraryRootDir(dataDir);
+		commitLibraryMove({
+			from: path.relative(root, oldAbs),
+			to: path.relative(root, newAbs),
+			catalog: { ...catalog, entries: updatedEntries },
+		}, dataDir);
+		emit("library-changed", {});
+		return updatedEntries.find((e) => e.id === entry.id)!;
+	});
+}
+
+export function deleteLibraryEntry(
+	id: string,
+	opts: { dataDir?: string } = {},
+): Promise<{ deletedCount: number; usage: LibraryUsageSummary }> {
+	return enqueueLibraryWork(() => {
+		const dataDir = opts.dataDir ?? PATHS.data;
+		const catalog = reconcileLibraryCatalog(dataDir);
+		const entry = catalog.entries.find((e) => e.id === id);
+		if (!entry) throw new LibraryValidationError("Library entry not found.", 404);
+
+		const usageMap = computeLibraryUsageMap(dataDir);
+		const usage = usageMap[id] ?? { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
+
+		const prefix = `${entry.relPath}/`;
+		const toRemove = new Set<string>([entry.id]);
+		if (entry.kind === "folder") {
+			for (const e of catalog.entries) {
+				if (e.relPath.startsWith(prefix)) toRemove.add(e.id);
+			}
+		}
+
+		const filesRoot = libraryFilesDir(dataDir);
+		const absTarget = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...entry.relPath.split("/")));
+
+		const remaining = catalog.entries.filter((e) => !toRemove.has(e.id));
+		const remainingHashes = new Set(remaining.map((e) => e.sha256).filter(Boolean));
+		const removedHashes = new Set(
+			catalog.entries.filter((e) => toRemove.has(e.id) && e.sha256).map((e) => e.sha256!),
+		);
+		commitLibraryMove({
+			from: path.relative(libraryRootDir(dataDir), absTarget),
+			to: `.deleted-${randomUUID()}`,
+			removeDestination: true,
+			catalog: { ...catalog, entries: remaining },
+		}, dataDir);
+		for (const sha of removedHashes) {
+			if (!remainingHashes.has(sha)) {
+				try { fs.rmSync(/* turbopackIgnore: true */ libraryExtractedCachePath(sha, dataDir), { force: true }); } catch { /* ignore */ }
+			}
+		}
+		emit("library-changed", {});
+		return { deletedCount: toRemove.size, usage };
+	});
+}
+
+function readLibraryZip(bytes: Uint8Array, remainingBytes: number, skipped: LibraryUploadSkippedItem[]): Map<string, Uint8Array> {
+	const files = new Map<string, Uint8Array>();
+	for (const entry of zipEntries(bytes, MAX_LIBRARY_UPLOAD_FILES)) {
+		const { name, size } = entry;
+		if (entry.symlink) {
+			skipped.push({ path: name, reason: "Symbolic links inside ZIP archives are not allowed." });
+			continue;
+		}
+		if (name.endsWith("/")) continue;
+		const parsed = parseSafeRelativeSegments(name);
+		if (parsed.skipReason) {
+			if (parsed.skipReason !== "__junk__") skipped.push({ path: name, reason: parsed.skipReason });
+			continue;
+		}
+		if (!entry.compressionSupported) {
+			skipped.push({ path: name, reason: "Encrypted or unsupported ZIP compression." });
+			continue;
+		}
+		if (!size || size > MAX_LIBRARY_TRANSFER_FILE_BYTES) {
+			skipped.push({ path: name, reason: size ? "Exceeds 25 MB per-file limit." : "File is empty." });
+			continue;
+		}
+		const normalized = parsed.segments.join("/");
+		if (files.has(normalized)) {
+			skipped.push({ path: name, reason: "Duplicate ZIP path." });
+			continue;
+		}
+		if (size > remainingBytes || size > entry.compressedSize * MAX_LIBRARY_ZIP_RATIO) {
+			throw new LibraryValidationError("ZIP archive exceeds its expansion limit.", 413);
+		}
+		files.set(normalized, entry.read(remainingBytes));
+		remainingBytes -= size;
+	}
+	return files;
+}
+
+export interface LibraryUploadFileInput {
+	relativePath: string;
+	bytes: Uint8Array;
+	declaredMimeType?: string;
+}
+
+export function uploadToLibrary(input: {
+	files: LibraryUploadFileInput[];
+	parentId?: string | null;
+	dataDir?: string;
+}): Promise<LibraryUploadResult> {
+	return enqueueLibraryWork(() => {
+		const dataDir = input.dataDir ?? PATHS.data;
+		ensureLibraryDirs(dataDir);
+		const catalog = reconcileLibraryCatalog(dataDir);
+		const quotaBytes = resolveLibraryQuotaBytes();
+		let currentTotalBytes = catalog.entries.reduce((s, e) => s + (e.kind === "file" ? (e.sizeBytes ?? 0) : 0), 0);
+
+		let baseParentRel = "";
+		if (input.parentId) {
+			const parent = catalog.entries.find((e) => e.id === input.parentId && e.kind === "folder");
+			if (!parent) throw new LibraryValidationError("Destination folder not found.", 404);
+			baseParentRel = parent.relPath;
+		}
+
+		// Expand any top-level .zip archives into flat validated file candidates (no recursive ZIP unpacking!)
+		const candidates: LibraryUploadFileInput[] = [];
+		const skipped: LibraryUploadSkippedItem[] = [];
+		let totalExpandedBytes = 0;
+
+		for (const item of input.files) {
+			const lowerName = item.relativePath.toLowerCase();
+			if (lowerName.endsWith(".zip")) {
+				if (item.bytes.byteLength > MAX_LIBRARY_ZIP_UPLOAD_BYTES) {
+					throw new LibraryValidationError(
+						`ZIP archive "${path.posix.basename(item.relativePath)}" exceeds the ${Math.round(MAX_LIBRARY_ZIP_UPLOAD_BYTES / (1024 * 1024))} MB limit.`,
+						413,
+					);
+				}
+				const zipBaseFolder = sanitizeLibrarySegment(path.posix.basename(item.relativePath, path.posix.extname(item.relativePath))) ?? "Archive";
+				let entries: [string, Uint8Array][];
+				try {
+					const storageBudget = MAX_LIBRARY_ZIP_UNCOMPRESSED_BYTES - totalExpandedBytes;
+					const ratioBudget = item.bytes.length * MAX_LIBRARY_ZIP_RATIO;
+					entries = [...readLibraryZip(item.bytes, Math.min(storageBudget, ratioBudget), skipped)];
+				} catch (error) {
+					if (error instanceof LibraryValidationError) throw error;
+					throw new LibraryValidationError("Could not unpack the ZIP archive.");
+				}
+				for (const [, bytes] of entries) totalExpandedBytes += bytes.length;
+
+				// If ZIP already wraps everything inside one top-level directory, avoid double-nesting
+				const nonJunkNames = entries
+					.map(([n]) => n.replace(/\\/g, "/").replace(/^\/+/, ""))
+					.filter((n) => !n.startsWith("__MACOSX/") && !IGNORED_OS_JUNK_NAMES.has(path.posix.basename(n).toLowerCase()));
+				const topRoots = new Set(nonJunkNames.map((n) => n.split("/")[0]!));
+				const hasSingleRootDir = topRoots.size === 1 && nonJunkNames.every((n) => n.includes("/"));
+
+				for (const [entryName, entryBytes] of entries) {
+					const cleanEntry = entryName.replace(/\\/g, "/").replace(/^\/+/, "");
+					if (cleanEntry.toLowerCase().endsWith(".zip")) {
+						skipped.push({ path: cleanEntry, reason: "Nested ZIP archives are not extracted recursively." });
+						continue;
+					}
+					const targetRel = hasSingleRootDir ? cleanEntry : `${zipBaseFolder}/${cleanEntry}`;
+					candidates.push({ relativePath: targetRel, bytes: entryBytes });
+				}
+			} else {
+				candidates.push(item);
+			}
+		}
+
+		if (candidates.length > MAX_LIBRARY_UPLOAD_FILES) {
+			throw new LibraryValidationError(`Upload exceeds maximum ${MAX_LIBRARY_UPLOAD_FILES} files per batch.`, 413);
+		}
+
+		const filesRoot = libraryFilesDir(dataDir);
+		const nowIso = new Date().toISOString();
+		const byPath = new Map(catalog.entries.map((e) => [e.relPath.toLowerCase(), e]));
+		const added: LibraryEntry[] = [];
+		const updated: LibraryEntry[] = [];
+		let foldersCreated = 0;
+
+		const ensureFolderChain = (dirSegments: string[]): string | null => {
+			let curParentId: string | null = null;
+			let curRel = "";
+			for (const seg of dirSegments) {
+				curRel = curRel ? `${curRel}/${seg}` : seg;
+				const existing = byPath.get(curRel.toLowerCase());
+				if (existing) {
+					if (existing.kind !== "folder") {
+						throw new LibraryValidationError(`Cannot create folder "${curRel}" because a file already exists there.`, 409);
+					}
+					curParentId = existing.id;
+				} else {
+					const absDir = assertWithinRootNoSymlinks(filesRoot, path.join(/* turbopackIgnore: true */ filesRoot, ...curRel.split("/")));
+					fs.mkdirSync(/* turbopackIgnore: true */ absDir, { recursive: true });
+					const folderEntry: LibraryEntry = {
+						id: newEntryId("folder"),
+						kind: "folder",
+						parentId: curParentId,
+						name: seg,
+						relPath: curRel,
+						createdAt: nowIso,
+						updatedAt: nowIso,
+					};
+					catalog.entries.push(folderEntry);
+					byPath.set(curRel.toLowerCase(), folderEntry);
+					curParentId = folderEntry.id;
+					foldersCreated++;
+				}
+			}
+			return curParentId;
+		};
+
+		for (const cand of candidates) {
+			const combinedRaw = baseParentRel ? `${baseParentRel}/${cand.relativePath}` : cand.relativePath;
+			const parsed = parseSafeRelativeSegments(combinedRaw);
+			if (parsed.skipReason === "__junk__") continue;
+			if (parsed.skipReason || parsed.segments.length === 0) {
+				skipped.push({ path: cand.relativePath, reason: parsed.skipReason ?? "Invalid path" });
+				continue;
+			}
+			if (cand.bytes.byteLength === 0) {
+				skipped.push({ path: cand.relativePath, reason: "File is empty." });
+				continue;
+			}
+
+			const fileName = parsed.segments.at(-1)!;
+			const sniffed = detectAttachmentMimeType(cand.bytes, {
+				filename: fileName,
+				declaredMimeType: cand.declaredMimeType,
+			});
+			if (!sniffed) {
+				skipped.push({ path: cand.relativePath, reason: "Unsupported or unrecognized file format." });
+				continue;
+			}
+			const kind = attachmentKindForMime(sniffed)!;
+			const maxFileBytes = attachmentMaxBytesForKind(kind);
+			if (cand.bytes.byteLength > maxFileBytes) {
+				skipped.push({
+					path: cand.relativePath,
+					reason: `Exceeds ${Math.round(maxFileBytes / (1024 * 1024))} MB limit for this file type.`,
+				});
+				continue;
+			}
+
+			const relPath = parsed.segments.join("/");
+			const existing = byPath.get(relPath.toLowerCase());
+			const conflicts = parsed.segments.some((_, index) => {
+				const candidate = parsed.segments.slice(0, index + 1).join("/");
+				const entry = byPath.get(candidate.toLowerCase());
+				return Boolean(entry && (entry.relPath !== candidate || entry.kind !== (index === parsed.segments.length - 1 ? "file" : "folder")));
+			});
+			if (conflicts) {
+				skipped.push({ path: cand.relativePath, reason: "Conflicts with an existing file or folder name." });
+				continue;
+			}
+			const absFile = assertWithinRootNoSymlinks(filesRoot, path.join(filesRoot, relPath));
+			if (!existing && fs.existsSync(absFile)) {
+				skipped.push({ path: cand.relativePath, reason: "A server file with this name already exists." });
+				continue;
+			}
+
+			const prevSize = existing?.sizeBytes ?? 0;
+			const deltaBytes = cand.bytes.byteLength - prevSize;
+			if (currentTotalBytes + deltaBytes > quotaBytes) {
+				skipped.push({ path: cand.relativePath, reason: "Study Library storage quota reached." });
+				continue;
+			}
+
+			const dirSegments = parsed.segments.slice(0, -1);
+			const parentId = ensureFolderChain(dirSegments);
+			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(absFile), { recursive: true });
+			writeBinaryAtomicSync(absFile, cand.bytes);
+			const sha256 = createHash("sha256").update(cand.bytes).digest("hex");
+			currentTotalBytes += deltaBytes;
+
+			if (existing && existing.kind === "file") {
+				// Preserve stable ID on in-place file update!
+				const nextEntry: LibraryEntry = {
+					...existing,
+					parentId,
+					name: fileName,
+					relPath,
+					updatedAt: nowIso,
+					sha256,
+					sizeBytes: cand.bytes.byteLength,
+					mimeType: sniffed,
+					attachmentKind: kind,
+				};
+				const idx = catalog.entries.findIndex((e) => e.id === existing.id);
+				if (idx >= 0) catalog.entries[idx] = nextEntry;
+				byPath.set(relPath.toLowerCase(), nextEntry);
+				updated.push(nextEntry);
+			} else {
+				const newEntry: LibraryEntry = {
+					id: newEntryId("file"),
+					kind: "file",
+					parentId,
+					name: fileName,
+					relPath,
+					createdAt: nowIso,
+					updatedAt: nowIso,
+					sha256,
+					sizeBytes: cand.bytes.byteLength,
+					mimeType: sniffed,
+					attachmentKind: kind,
+				};
+				catalog.entries.push(newEntry);
+				byPath.set(relPath.toLowerCase(), newEntry);
+				added.push(newEntry);
+			}
+		}
+
+		if (added.length > 0 || updated.length > 0 || foldersCreated > 0) {
+			writeLibraryCatalogSync(catalog, dataDir);
+			emit("library-changed", {});
+		}
+
+		return {
+			added,
+			updated,
+			foldersCreated,
+			skipped,
+			totalBytes: currentTotalBytes,
+		};
+	});
+}
+
+/**
+ * Lazy cached document extraction for Office/EPUB/HTML/Notebook files in the Study Library.
+ * Enables `read` and `grep` tools to inspect binary study documents seamlessly.
+ */
+export async function readLibraryDocumentExtracted(
+	entry: LibraryEntry,
+	absPath: string,
+	dataDir: string = PATHS.data,
+): Promise<ExtractedDocument | null> {
+	if (entry.kind !== "file" || !entry.mimeType) return null;
+	if (!isDocumentAttachmentMime(entry.mimeType) && entry.mimeType !== "text/html") return null;
+
+	const cacheFile = entry.sha256 ? libraryExtractedCachePath(entry.sha256, dataDir) : null;
+	if (cacheFile) {
+		try {
+			const cached = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ cacheFile, "utf8")) as ExtractedDocument;
+			if (cached && typeof cached.text === "string") return cached;
+		} catch {
+			/* cache miss */
+		}
+	}
+
+	const bytes = fs.readFileSync(/* turbopackIgnore: true */ absPath);
+	const extracted = await extractDocumentFromBytes(bytes, entry.mimeType, entry.name);
+	if (cacheFile) {
+		try {
+			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(cacheFile), { recursive: true });
+			writeFileAtomicSync(cacheFile, `${JSON.stringify(extracted)}\n`, { allowInPlaceFallback: true });
+		} catch {
+			/* best-effort cache */
+		}
+	}
+	return extracted;
+}
+
+/**
+ * Expands stable LibraryRef[] (files & folders) into MaterialBundleSource[] for Study Plan Coach & Exam Generator.
+ * Preserves transparent reporting when a referenced file was deleted from the Library.
+ */
+export function expandLibraryRefsToMaterialSources(
+	refs: readonly LibraryRef[] | undefined,
+	dataDir: string = PATHS.data,
+): MaterialBundleSource[] {
+	if (!refs || refs.length === 0) return [];
+	const catalog = reconcileLibraryCatalog(dataDir);
+	const byId = new Map(catalog.entries.map((e) => [e.id, e]));
+	const filesRoot = libraryFilesDir(dataDir);
+	const seenFileIds = new Set<string>();
+	const out: MaterialBundleSource[] = [];
+
+	const addFile = (entry: LibraryEntry) => {
+		if (seenFileIds.has(entry.id) || entry.kind !== "file" || !entry.mimeType) return;
+		seenFileIds.add(entry.id);
+		out.push({
+				sourceKind: "library_file",
+				sourceId: entry.id,
+				displayName: `library://${entry.relPath}`,
+				mimeType: entry.mimeType,
+				readBytes: () => {
+					const current = readLibraryCatalogRaw(dataDir).entries.find((item) => item.id === entry.id);
+					if (!current || current.sha256 !== entry.sha256) throw new Error("The Library file changed before it could be read.");
+					return fs.readFileSync(assertWithinRootNoSymlinks(filesRoot, path.join(filesRoot, current.relPath)));
+				},
+		});
+	};
+
+	for (const ref of refs) {
+		const found = byId.get(ref.id);
+		if (!found) {
+			out.push({
+				sourceKind: ref.kind === "folder" ? "library_folder" : "library_file",
+				sourceId: ref.id,
+				displayName: ref.labelSnapshot ? `${ref.labelSnapshot} (removed from Library)` : `Removed Library item (${ref.id})`,
+			});
+			continue;
+		}
+		if (found.kind === "file") {
+			addFile(found);
+		} else {
+			const prefix = `${found.relPath}/`;
+			const children = catalog.entries
+				.filter((e) => e.kind === "file" && e.relPath.startsWith(prefix))
+				.sort((a, b) => a.relPath.localeCompare(b.relPath));
+			if (!children.length) out.push({
+				sourceKind: "library_folder", sourceId: found.id, displayName: found.relPath,
+				unavailableReason: "This Library folder contains no supported files.",
+			});
+			for (const child of children) addFile(child);
+		}
+	}
+	return out;
+}
+
+/**
+ * Resolves a ChatSettings.libraryAccess object (using stable IDs!) into concrete filesystem paths
+ * for the active turn's `AsyncLocalStorage` session policy.
+ */
+export function resolveSessionLibraryPolicy(
+	access: SessionLibraryAccess | undefined,
+	dataDir: string = PATHS.data,
+): SessionLibraryPolicy {
+	const filesRoot = path.resolve(/* turbopackIgnore: true */ libraryFilesDir(dataDir));
+	const mode = access?.mode ?? "selected";
+	if (mode === "off") {
+		return { libraryRoot: filesRoot, mode: "off", allowedPaths: [] };
+	}
+	const root = assertWithinRootNoSymlinks(dataDir, filesRoot);
+	const ids = access?.allowedIds ?? [];
+	if (mode === "selected" && ids.length === 0) {
+		return { libraryRoot: filesRoot, mode: "selected", allowedPaths: [] };
+	}
+	reconcileLibraryCatalog(dataDir);
+	let catalogStamp: string | undefined;
+	let entriesById = new Map<string, LibraryEntry>();
+	let knownPaths = new Set<string>();
+	function refreshCatalog() {
+		const stat = fs.statSync(libraryCatalogPath(dataDir), { bigint: true, throwIfNoEntry: false });
+		const stamp = stat ? `${stat.ino}:${stat.mtimeNs}:${stat.size}` : "";
+		if (stamp === catalogStamp) return;
+		const entries = readLibraryCatalogRaw(dataDir).entries;
+		entriesById = new Map(entries.map((entry) => [entry.id, entry]));
+		knownPaths = new Set(entries.map((entry) => entry.relPath));
+		catalogStamp = stamp;
+	}
+	return {
+		libraryRoot: root,
+		mode,
+		acceptsPath(real) {
+			const relative = path.relative(root, real).split(path.sep).join("/");
+			refreshCatalog();
+			return relative === "" || knownPaths.has(relative);
+		},
+		get allowedPaths() {
+			if (mode === "all") return [root];
+			refreshCatalog();
+			return ids.flatMap((id) => {
+				const entry = entriesById.get(id);
+				if (!entry) return [];
+				try {
+					const target = assertWithinRootNoSymlinks(dataDir, path.join(filesRoot, entry.relPath));
+					return fs.existsSync(target) ? [fs.realpathSync.native(target)] : [];
+				} catch {
+					return [];
+				}
+			});
+		},
+	};
+}
+
+/**
+ * Compact prompt manifest telling the teacher/prober which Study Library items are enabled
+ * for this session (without dumping whole books into the prompt!).
+ */
+export function buildSessionLibraryPromptBrief(
+	access: SessionLibraryAccess | undefined,
+	dataDir: string = PATHS.data,
+): string {
+	const mode = access?.mode ?? "selected";
+	if (mode === "off") return "";
+	if (mode === "selected" && !access?.allowedIds.length) return "";
+	const catalog = reconcileLibraryCatalog(dataDir);
+	const files = catalog.entries.filter((e) => e.kind === "file");
+	if (files.length === 0) return "";
+
+	if (mode === "all") {
+		const topFolders = catalog.entries.filter((e) => e.kind === "folder" && e.parentId === null);
+		const rootFiles = catalog.entries.filter((e) => e.kind === "file" && e.parentId === null);
+		const lines = [
+			`Study Library access for this session: ENTIRE LIBRARY (${files.length} files available read-only under library://).`,
+			"Use ls(\"library://\"), find(pattern, \"library://\"), grep(pattern, \"library://\"), read(\"library://...\"), or pdf(\"library://...\", question) to inspect materials on demand.",
+		];
+		if (topFolders.length > 0) {
+			lines.push(`Top-level folders: ${topFolders.slice(0, 15).map((f) => `library://${f.relPath}/`).join(", ")}`);
+		}
+		if (rootFiles.length > 0) {
+			lines.push(`Root files: ${rootFiles.slice(0, 10).map((f) => `library://${f.relPath}`).join(", ")}`);
+		}
+		return lines.join("\n");
+	}
+
+	const allowedIds = access?.allowedIds ?? [];
+	if (allowedIds.length === 0) return "";
+	const byId = new Map(catalog.entries.map((e) => [e.id, e]));
+	const lines: string[] = [
+		"Study Library materials pinned to this session (read-only under library:// — use read/grep/find/ls/pdf to inspect on demand):",
+	];
+	let count = 0;
+	for (const id of allowedIds) {
+		const entry = byId.get(id);
+		if (!entry) continue;
+		if (entry.kind === "folder") {
+			const children = files.filter((f) => f.relPath.startsWith(`${entry.relPath}/`));
+			lines.push(`- Folder: library://${entry.relPath}/ (${children.length} files)`);
+			for (const child of children.slice(0, 12)) {
+				lines.push(`  - library://${child.relPath} (${child.mimeType ?? "file"}, ${Math.max(1, Math.round((child.sizeBytes ?? 0) / 1024))} KB)`);
+				count++;
+			}
+			if (children.length > 12) lines.push(`  - … (+${children.length - 12} more files; use ls/find)`);
+		} else {
+			lines.push(`- File: library://${entry.relPath} (${entry.mimeType ?? "file"}, ${Math.max(1, Math.round((entry.sizeBytes ?? 0) / 1024))} KB)`);
+			count++;
+		}
+		if (count >= 40) break;
+	}
+	return lines.length > 1 ? lines.join("\n") : "";
+}
+
+/**
+ * Helper used by read/grep tools (registered via seam so agent layer never imports server layer directly).
+ */
+export async function extractReadableTextForLibraryPath(
+	absPath: string,
+	dataDir: string = PATHS.data,
+): Promise<{ text: string; header?: string } | null> {
+	const filesRoot = path.resolve(/* turbopackIgnore: true */ libraryFilesDir(dataDir));
+	const resolved = path.resolve(/* turbopackIgnore: true */ absPath);
+	const rel = path.relative(filesRoot, resolved);
+	if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+	const posixRel = rel.split(path.sep).join("/");
+	const catalog = readLibraryCatalogRaw(dataDir);
+	const entry = catalog.entries.find((e) => e.kind === "file" && e.relPath === posixRel);
+	if (!entry || !entry.mimeType) return null;
+	if (!isDocumentAttachmentMime(entry.mimeType) && entry.mimeType !== "text/html") return null;
+	const extracted = await readLibraryDocumentExtracted(entry, resolved, dataDir);
+	if (!extracted) return null;
+	return {
+		header: [
+			formatDocumentOutlineHeader(extracted, `library://${entry.relPath}`),
+			...extracted.visualAssets.map((asset) => `- ${asset.label}: read("library-asset://${entry.id}/${asset.id}")`),
+			...extracted.warnings,
+		].join("\n"),
+		text: extracted.text,
+	};
+}
+
+export const readLibraryAsset: LibraryAssetReader = async (id, assetId) => {
+	const found = resolveLibraryEntryById(id);
+	if (!found) throw new Error("Study Library document is unavailable.");
+	const safePath = guardSourcePath(found.absPath);
+	const extracted = await readLibraryDocumentExtracted(found.entry, safePath);
+	const image = extracted?.visualAssets.find((asset) => asset.id === assetId);
+	if (!image) throw new Error("This document image is unavailable.");
+	return { data: image.dataBase64, mimeType: image.mimeType, label: image.label };
+};
+
+export function libraryFileResponseHeaders(entry: LibraryEntry): Record<string, string> {
+	if (entry.kind !== "file" || !entry.mimeType || !entry.sizeBytes) {
+		throw new LibraryValidationError("Not a downloadable file.", 400);
+	}
+	return attachmentResponseHeaders({
+		id: entry.sha256 ?? "0".repeat(64),
+		filename: entry.name,
+		mimeType: entry.mimeType,
+		sizeBytes: entry.sizeBytes,
+		createdAt: entry.createdAt,
+	});
+}
+
+export function inspectLibraryStorageStats(dataDir: string = PATHS.data): {
+	libraryFiles: number;
+	libraryFolders: number;
+	libraryBytes: number;
+} {
+	const catalog = reconcileLibraryCatalog(dataDir);
+	let libraryFiles = 0;
+	let libraryFolders = 0;
+	let libraryBytes = 0;
+	for (const e of catalog.entries) {
+		if (e.kind === "folder") libraryFolders++;
+		else {
+			libraryFiles++;
+			libraryBytes += e.sizeBytes ?? 0;
+		}
+	}
+	return { libraryFiles, libraryFolders, libraryBytes };
+}
+
+/** Check if a file under library is plain text/code (non-extracted). */
+export function isPlainTextLibraryEntry(entry: LibraryEntry): boolean {
+	return entry.kind === "file" && Boolean(entry.mimeType && isTextAttachmentMime(entry.mimeType));
+}
+
+export const LIBRARY_ARCHIVE_CATALOG = "library/catalog.json";
+const TRANSFER_ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const ARCHIVE_PART_RE = /^part_\d{6}$/;
+const TRANSFER_EXPIRATION_MS = 24 * 60 * 60 * 1000;
+export const MAX_LIBRARY_TRANSFER_FILE_BYTES = 25 * 1024 * 1024;
+
+function transferDirectory(dataDir: string, id: string): string {
+	if (!TRANSFER_ID_RE.test(id)) throw new LibraryValidationError("Invalid profile transfer ID.");
+	return assertWithinRootNoSymlinks(dataDir, path.join(dataDir, ".library-transfers", id));
+}
+
+export function stageLibraryTransferFile(transferId: string, fileId: string, bytes: Uint8Array, dataDir = PATHS.data): void {
+	const validId = ARCHIVE_PART_RE.test(fileId) || (isValidLibraryEntryId(fileId) && fileId.startsWith("lib_f_"));
+	if (!validId || !bytes.length || bytes.length > MAX_LIBRARY_TRANSFER_FILE_BYTES) {
+		throw new LibraryValidationError("Invalid profile transfer file.");
+	}
+	const directory = transferDirectory(dataDir, transferId);
+	const root = path.dirname(directory);
+	fs.mkdirSync(root, { recursive: true });
+	let stagedBytes = 0;
+	for (const session of fs.readdirSync(root, { withFileTypes: true })) {
+		if (!session.isDirectory() || !TRANSFER_ID_RE.test(session.name)) continue;
+		const target = transferDirectory(dataDir, session.name);
+		const stat = fs.statSync(target);
+		if (Date.now() - stat.mtimeMs > TRANSFER_EXPIRATION_MS) {
+			fs.rmSync(target, { recursive: true, force: true });
+			continue;
+		}
+		for (const file of fs.readdirSync(target, { withFileTypes: true })) {
+			if (!file.isFile() || (session.name === transferId && file.name === fileId)) continue;
+			stagedBytes += fs.statSync(path.join(target, file.name)).size;
+		}
+	}
+	if (stagedBytes + bytes.length > resolveLibraryQuotaBytes() + 256 * 1024 * 1024) throw new LibraryValidationError("Profile transfer storage quota reached.", 413);
+	fs.mkdirSync(directory, { recursive: true });
+	writeBinaryAtomicSync(assertWithinRootNoSymlinks(dataDir, path.join(directory, fileId)), bytes);
+}
+
+export function readLibraryTransfer(transferId: string, dataDir = PATHS.data): Map<string, Buffer> {
+	const directory = transferDirectory(dataDir, transferId);
+	if (!fs.existsSync(directory)) throw new LibraryValidationError("Study Library transfer has expired or is missing.");
+	const files = new Map<string, Buffer>();
+	for (const file of fs.readdirSync(directory, { withFileTypes: true })) {
+		if (!file.isFile() || !isValidLibraryEntryId(file.name) || !file.name.startsWith("lib_f_")) continue;
+		files.set(archiveFilePath(file.name), fs.readFileSync(path.join(directory, file.name)));
+	}
+	return files;
+}
+
+export function readBackupTransfer(transferId: string, partCount: number, dataDir = PATHS.data): Buffer {
+	if (!Number.isInteger(partCount) || partCount < 1 || partCount > 2_048) throw new LibraryValidationError("Invalid backup transfer part count.");
+	const directory = transferDirectory(dataDir, transferId);
+	const parts = fs.readdirSync(directory, { withFileTypes: true });
+	if (parts.length !== partCount) throw new LibraryValidationError("Backup transfer is incomplete.");
+	parts.sort((a, b) => a.name.localeCompare(b.name));
+	return Buffer.concat(parts.map((part, index) => {
+		if (!part.isFile() || part.name !== `part_${String(index).padStart(6, "0")}`) {
+			throw new LibraryValidationError("Invalid backup transfer order.");
+		}
+		return fs.readFileSync(path.join(directory, part.name));
+	}));
+}
+
+/** Stream-assemble uploaded backup transfer parts directly to a file on disk without Buffer.concat OOM. */
+export async function assembleBackupTransferToFile(
+	transferId: string,
+	partCount: number,
+	destPath: string,
+	dataDir = PATHS.data,
+): Promise<number> {
+	if (!Number.isInteger(partCount) || partCount < 1 || partCount > 2_048) throw new LibraryValidationError("Invalid backup transfer part count.");
+	const directory = transferDirectory(dataDir, transferId);
+	const parts = fs.readdirSync(directory, { withFileTypes: true });
+	if (parts.length !== partCount) throw new LibraryValidationError("Backup transfer is incomplete.");
+	parts.sort((a, b) => a.name.localeCompare(b.name));
+	fs.mkdirSync(path.dirname(destPath), { recursive: true });
+	const out = fs.createWriteStream(destPath);
+	let totalBytes = 0;
+	try {
+		for (let index = 0; index < parts.length; index++) {
+			const part = parts[index]!;
+			if (!part.isFile() || part.name !== `part_${String(index).padStart(6, "0")}`) {
+				throw new LibraryValidationError("Invalid backup transfer order.");
+			}
+			const partPath = path.join(directory, part.name);
+			for await (const chunk of fs.createReadStream(partPath, { highWaterMark: 256 * 1024 })) {
+				const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+				totalBytes += buf.length;
+				if (!out.write(buf)) {
+					await new Promise<void>((resolve, reject) => {
+						out.once("drain", resolve);
+						out.once("error", reject);
+					});
+				}
+			}
+		}
+		await new Promise<void>((resolve, reject) => {
+			out.end(() => resolve());
+			out.once("error", reject);
+		});
+		return totalBytes;
+	} catch (err) {
+		out.destroy();
+		try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
+		throw err;
+	}
+}
+
+export function clearLibraryTransfer(transferId: string, dataDir = PATHS.data): void {
+	fs.rmSync(transferDirectory(dataDir, transferId), { recursive: true, force: true });
+}
+
+function archiveFilePath(id: string): string {
+	return `library/files/${id}`;
+}
+
+export function isLibraryArchivePath(relativePath: string): boolean {
+	return relativePath === LIBRARY_ARCHIVE_CATALOG ||
+		(relativePath.startsWith("library/files/") && isValidLibraryEntryId(relativePath.slice("library/files/".length)) &&
+			relativePath.startsWith("library/files/lib_f_"));
+}
+
+function sha256Of(bytes: Uint8Array): string {
+	return createHash("sha256").update(bytes).digest("hex");
+}
+
+export function* iterateLibraryArchive(
+	dataDir: string,
+	includeEmpty = false,
+	persist = true,
+	checkSize?: (bytes: number) => void,
+): Generator<[string, Buffer]> {
+	if (!persist && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
+		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
+	}
+	const catalog = reconcileLibraryCatalog(dataDir, persist);
+	if (!includeEmpty && !catalog.entries.length) return;
+	const catalogBytes = Buffer.from(JSON.stringify(catalog));
+	checkSize?.(catalog.entries.reduce((sum, entry) => sum + (entry.sizeBytes ?? 0), 0));
+	yield [LIBRARY_ARCHIVE_CATALOG, catalogBytes];
+	for (const entry of catalog.entries) {
+		if (entry.kind !== "file") continue;
+		const target = assertWithinRootNoSymlinks(dataDir, path.join(libraryFilesDir(dataDir), entry.relPath));
+		const bytes = fs.readFileSync(target);
+		if (entry.sha256 !== sha256Of(bytes)) throw new Error(`Study Library file changed during backup: ${entry.relPath}`);
+		yield [archiveFilePath(entry.id), bytes];
+	}
+}
+
+export function collectLibraryArchive(dataDir: string, includeEmpty = false, persist = true): Map<string, Buffer> {
+	return new Map(iterateLibraryArchive(dataDir, includeEmpty, persist));
+}
+
+type LibraryRestore = { catalog: LibraryCatalog; files: Map<string, Buffer | string> };
+
+function parseLibraryArchive(archive: ReadonlyMap<string, Buffer | string>): LibraryRestore | null {
+	const libraryEntries = [...archive.keys()].filter((key) => key.startsWith("library/"));
+	if (!libraryEntries.length) return null;
+	const encoded = archive.get(LIBRARY_ARCHIVE_CATALOG);
+	if (!encoded || libraryEntries.some((key) => !isLibraryArchivePath(key))) throw new Error("Invalid Study Library archive layout.");
+	const catalog = JSON.parse(typeof encoded === "string" ? fs.readFileSync(encoded, "utf8") : encoded.toString("utf8")) as LibraryCatalog;
+	if (!catalog || catalog.version !== 1 || !Array.isArray(catalog.entries)) throw new Error("Invalid Study Library catalog.");
+	const known = new Map<string, LibraryEntry>();
+	const paths = new Set<string>();
+	const files = new Map<string, Buffer | string>();
+	let scratch = Buffer.alloc(0);
+	for (const entry of catalog.entries) {
+		if (!entry || (entry.kind !== "file" && entry.kind !== "folder") ||
+			!isValidLibraryEntryId(entry.id) || known.has(entry.id) ||
+			entry.id[4] !== (entry.kind === "file" ? "f" : "d") ||
+			typeof entry.name !== "string" || sanitizeLibrarySegment(entry.name) !== entry.name ||
+			isSensitiveOrJunkSegment(entry.name, entry.kind === "folder") ||
+			typeof entry.relPath !== "string" || entry.relPath.split("/").length > MAX_LIBRARY_PATH_DEPTH ||
+			paths.has(entry.relPath.toLowerCase()) ||
+			!Number.isFinite(Date.parse(entry.createdAt)) || !Number.isFinite(Date.parse(entry.updatedAt))) {
+			throw new Error("Invalid or duplicate Study Library catalog entry.");
+		}
+		known.set(entry.id, entry);
+		paths.add(entry.relPath.toLowerCase());
+		if (entry.kind === "folder") continue;
+		const source = archive.get(archiveFilePath(entry.id));
+		let bytes: Buffer | undefined;
+		if (typeof source === "string") {
+			const declaredKind = entry.mimeType && attachmentKindForMime(entry.mimeType);
+			const size = fs.statSync(source).size;
+			if (!declaredKind || size !== entry.sizeBytes || size > attachmentMaxBytesForKind(declaredKind)) {
+				throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
+			}
+			if (scratch.length < size) scratch = Buffer.allocUnsafe(size);
+			const fd = fs.openSync(source, "r");
+			try {
+				for (let offset = 0; offset < size;) {
+					const read = fs.readSync(fd, scratch, offset, size - offset, offset);
+					if (!read) throw new Error(`Study Library file ended during validation: ${entry.name}`);
+					offset += read;
+				}
+			} finally {
+				fs.closeSync(fd);
+			}
+			bytes = scratch.subarray(0, size);
+		} else {
+			bytes = source;
+		}
+		const mime = bytes && detectAttachmentMimeType(bytes, { filename: entry.name, declaredMimeType: entry.mimeType });
+		const kind = mime && attachmentKindForMime(mime);
+		if (!bytes || !kind || mime !== entry.mimeType || kind !== entry.attachmentKind ||
+			bytes.length !== entry.sizeBytes || bytes.length > attachmentMaxBytesForKind(kind) || sha256Of(bytes) !== entry.sha256) {
+			throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
+		}
+		files.set(entry.id, source!);
+	}
+	if (libraryEntries.length !== files.size + 1) throw new Error("Unreferenced Study Library file in archive.");
+	for (const entry of catalog.entries) {
+		const parent = entry.parentId === null ? null : known.get(entry.parentId);
+		if (entry.parentId !== null && parent?.kind !== "folder") throw new Error("Missing Study Library parent folder.");
+		if (entry.relPath !== (parent ? `${parent.relPath}/${entry.name}` : entry.name)) throw new Error("Invalid Study Library catalog path.");
+	}
+	return { catalog, files };
+}
+
+export function planLibraryRestore(archive: ReadonlyMap<string, Buffer | string>, dataDir: string, mode: "merge" | "replace", recover = false): LibraryRestore | null {
+	const incoming = parseLibraryArchive(archive);
+	if (!incoming) return null;
+	assertWithinRootNoSymlinks(dataDir, libraryRootDir(dataDir));
+	if (recover) {
+		recoverLibraryRestore(dataDir);
+		recoverLibraryMove(dataDir);
+	} else if (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json"))) {
+		throw new Error("Open Study Library to finish the interrupted file operation before previewing the restore.");
+	}
+	const verifyQuota = (entries: readonly LibraryEntry[]) => {
+		const bytes = entries.reduce((total, item) => total + (item.kind === "file" ? item.sizeBytes ?? 0 : 0), 0);
+		if (bytes > resolveLibraryQuotaBytes()) throw new Error("Restoring this backup would exceed the Study Library storage quota.");
+	};
+	if (mode === "replace") {
+		verifyQuota(incoming.catalog.entries);
+		return incoming;
+	}
+	const existing = reconcileLibraryCatalog(dataDir, false);
+	const candidates = new Map(existing.entries.map((entry) => [entry.id, entry]));
+	const files = new Map<string, Buffer | string>();
+	for (const entry of existing.entries) {
+		if (entry.kind !== "file") continue;
+		const source = assertWithinRootNoSymlinks(dataDir, path.join(libraryFilesDir(dataDir), entry.relPath));
+		if (!fs.lstatSync(source, { throwIfNoEntry: false })?.isFile()) throw new Error(`Missing Study Library file: ${entry.relPath}`);
+		files.set(entry.id, source);
+	}
+	const currentIds = new Set(candidates.keys());
+	for (const entry of incoming.catalog.entries) {
+		const current = candidates.get(entry.id);
+		if (current && Date.parse(current.updatedAt) >= Date.parse(entry.updatedAt)) continue;
+		candidates.set(entry.id, entry);
+		if (entry.kind === "file") files.set(entry.id, incoming.files.get(entry.id)!);
+	}
+	const resolved = new Map<string, LibraryEntry>();
+	const usedPaths = new Set<string>();
+	const ordering = [...candidates.values()].sort((a, b) => Number(currentIds.has(b.id)) - Number(currentIds.has(a.id)) || a.relPath.localeCompare(b.relPath));
+	function resolveEntry(entry: LibraryEntry, stack = new Set<string>()): LibraryEntry {
+		const done = resolved.get(entry.id);
+		if (done) return done;
+		if (stack.has(entry.id) || stack.size >= MAX_LIBRARY_PATH_DEPTH) throw new Error("Study Library folder moves conflict across profiles.");
+		stack.add(entry.id);
+		const parentEntry = entry.parentId ? candidates.get(entry.parentId) : undefined;
+		if (entry.parentId && parentEntry?.kind !== "folder") throw new Error("Study Library folder is missing during merge.");
+		const parent = parentEntry ? resolveEntry(parentEntry, stack) : undefined;
+		const prefix = parent ? `${parent.relPath}/` : "";
+		if (prefix.split("/").length > MAX_LIBRARY_PATH_DEPTH) throw new Error("Study Library merge exceeds maximum folder depth.");
+		const extension = entry.kind === "file" ? path.posix.extname(entry.name) : "";
+		const stem = entry.name.slice(0, entry.name.length - extension.length);
+		let name = entry.name;
+		for (let n = 1; usedPaths.has((prefix + name).toLowerCase()); n++) {
+			const suffix = n === 1 ? " (restored)" : ` (restored ${n})`;
+			name = stem.slice(0, Math.max(1, 160 - suffix.length - extension.length)) + suffix + extension;
+		}
+		const relPath = prefix + name;
+		const next = { ...entry, name, relPath };
+		usedPaths.add(relPath.toLowerCase());
+		resolved.set(entry.id, next);
+		return next;
+	}
+	for (const entry of ordering) resolveEntry(entry);
+	const entries = [...resolved.values()];
+	verifyQuota(entries);
+	return { catalog: { ...incoming.catalog, entries }, files };
+}
+
+const RESTORE_JOURNAL = ".library-restore.json";
+
+function recoverLibraryRestore(dataDir: string): void {
+	const journal = assertWithinRootNoSymlinks(dataDir, path.join(dataDir, RESTORE_JOURNAL));
+	if (!fs.existsSync(journal)) return;
+	const id = JSON.parse(fs.readFileSync(journal, "utf8")) as unknown;
+	if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid Study Library restore journal.");
+	const current = assertWithinRootNoSymlinks(dataDir, libraryRootDir(dataDir));
+	const stage = assertWithinRootNoSymlinks(dataDir, path.join(dataDir, `.library-stage-${id}`));
+	const previous = assertWithinRootNoSymlinks(dataDir, path.join(dataDir, `.library-previous-${id}`));
+	if (fs.existsSync(stage)) {
+		if (fs.existsSync(current)) fs.renameSync(current, previous);
+		fs.renameSync(stage, current);
+	}
+	if (!fs.existsSync(current)) throw new Error("Study Library restore could not locate the staged catalog.");
+	fs.rmSync(previous, { recursive: true, force: true });
+	fs.unlinkSync(journal);
+}
+
+export function applyLibraryRestore(plan: LibraryRestore | null, dataDir: string): number {
+	if (!plan) return 0;
+	recoverLibraryRestore(dataDir);
+	recoverLibraryMove(dataDir);
+	const id = randomUUID();
+	const stage = path.join(dataDir, `.library-stage-${id}`);
+	const journal = path.join(dataDir, RESTORE_JOURNAL);
+	fs.mkdirSync(path.join(stage, "files"), { recursive: true });
+	let written = 0;
+	try {
+		for (const entry of plan.catalog.entries) {
+			const dest = assertWithinRootNoSymlinks(stage, path.join(stage, "files", entry.relPath));
+			if (entry.kind === "folder") {
+				fs.mkdirSync(dest, { recursive: true });
+			} else {
+				const source = plan.files.get(entry.id)!;
+				const bytes = typeof source === "string" ? fs.readFileSync(source) : source;
+				if (sha256Of(bytes) !== entry.sha256) throw new Error(`Study Library file changed during restore: ${entry.relPath}`);
+				fs.mkdirSync(path.dirname(dest), { recursive: true });
+				writeBinaryAtomicSync(dest, bytes);
+				written += bytes.length;
+			}
+		}
+		const json = JSON.stringify(withLocalFolderIdentities(plan.catalog, path.join(stage, "files"), true));
+		writeFileAtomicSync(path.join(stage, "catalog.json"), json);
+		written += Buffer.byteLength(json);
+		writeFileAtomicSync(journal, JSON.stringify(id));
+		recoverLibraryRestore(dataDir);
+	} finally {
+		if (!fs.existsSync(journal)) fs.rmSync(stage, { recursive: true, force: true });
+	}
+	emit("library-changed", {});
+	return written;
+}

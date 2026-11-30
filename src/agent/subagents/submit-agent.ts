@@ -7,7 +7,7 @@
  * defaults) applies at the capture.
  */
 
-import type { Usage } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent, Usage, UserMessage } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { TSchema } from "typebox";
 import { invalidInputResult, toToolResult } from "../tool-execute.ts";
@@ -55,6 +55,8 @@ export async function runSubmitAgent<T>(opts: {
 	fill: (input: any) => T;
 	systemPrompt: string;
 	prompt: string;
+	/** Optional multimodal image attachments (e.g., scanned syllabus PDF pages or uploaded photos). */
+	images?: Array<{ label?: string; data: string; mimeType: string }>;
 	engine: PiEngine | undefined;
 	signal: AbortSignal | undefined;
 	onStep: (usage: Usage, model: string, step: number, finishReason: string, tools: string) => void;
@@ -77,6 +79,23 @@ export async function runSubmitAgent<T>(opts: {
 	validate?: (value: T) => string | null;
 }): Promise<T> {
 	let submitted: T | undefined;
+	const multimodalMessages: UserMessage[] | undefined =
+		opts.images && opts.images.length > 0
+			? [
+					{
+						role: "user",
+						timestamp: Date.now(),
+						content: [
+							{ type: "text", text: opts.prompt } satisfies TextContent,
+							...opts.images.flatMap((img): Array<TextContent | ImageContent> => [
+								...(img.label ? [{ type: "text", text: `\n--- ${img.label} ---` } satisfies TextContent] : []),
+								{ type: "image", data: img.data, mimeType: img.mimeType } satisfies ImageContent,
+							]),
+						],
+					},
+				]
+			: undefined;
+
 	const result = await runSubagent(
 		[
 			// healToolRecord (owner, 2026-10-09): the standard argument heal
@@ -109,7 +128,7 @@ export async function runSubmitAgent<T>(opts: {
 			role: opts.role,
 			engine: opts.engine,
 			systemPrompt: opts.systemPrompt,
-			prompt: opts.prompt,
+			...(multimodalMessages ? { messages: multimodalMessages } : { prompt: opts.prompt }),
 			maxTurns: opts.maxTurns,
 			abortSignal: opts.signal,
 			chatId: opts.chatId,

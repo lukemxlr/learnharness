@@ -192,7 +192,7 @@ Because the Proxmox LXC server has no graphical browser, LearnHarness includes a
 
 ### 4.1 Connect ChatGPT Plus on the headless server
 
-1. Sign in to LearnHarness from any browser (Windows or iPad) and open **Settings → Providers → Subscriptions**.
+1. Sign in to LearnHarness from any browser (Windows or iPad) and open **Settings → AI Providers → Subscriptions**.
 2. Next to **ChatGPT**, click **Connect**.
 3. Optionally toggle **Allow background use for all ChatGPT accounts** (controls whether helper/background agents may use your ChatGPT Plus plan).
 4. In the **Running on a headless/remote server?** box, click **Get sign-in link**.
@@ -207,7 +207,7 @@ Because the Proxmox LXC server has no graphical browser, LearnHarness includes a
 ### 4.2 Model catalog discovery and refresh
 
 - On connection and via `GET /api/models` (with a 5-minute server TTL cache), LearnHarness queries OpenAI's `/models` endpoint with your server-side OAuth token and merges newly released ChatGPT models (`visibility === "list"`) with known `pi-ai` metadata.
-- To fetch newly released models immediately without waiting for cache expiry, open **Settings → Providers → Subscriptions** and click **Refresh models** (`POST /api/models/refresh`).
+- To fetch newly released models immediately without waiting for cache expiry, open **Settings → AI Providers → Subscriptions** and click **Refresh models** (`POST /api/models/refresh`).
 - If a catalog refresh encounters a transient network or upstream error, LearnHarness keeps the last-known-good model list visible and displays a non-fatal error notice.
 - Refreshing the model catalog **never silently changes the model pinned to existing chat sessions**; each session retains its own selected model.
 

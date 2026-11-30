@@ -127,9 +127,20 @@ describe("Attachment contracts & server storage", () => {
 		const dataDir = mkTempDir();
 		assert.throws(() => storeAttachment({ bytes: Buffer.alloc(0), filename: "empty.png", dataDir }), /empty/i);
 		assert.throws(
-			() => storeAttachment({ bytes: Buffer.from("<html><script>alert(1)</script></html>"), filename: "xss.html", dataDir }),
+			() => storeAttachment({ bytes: Buffer.from("MZ\x90\x00\x03\x00\x00\x00"), filename: "malware.exe", dataDir }),
 			/Unsupported/i,
 		);
+		// HTML is supported for study notes but must ALWAYS be served safely as text/plain + sandbox CSP
+		const htmlStored = storeAttachment({
+			bytes: Buffer.from("<html><script>alert(1)</script><p>Notes</p></html>"),
+			filename: "lecture.html",
+			dataDir,
+		});
+		assert.equal(htmlStored.ref.mimeType, "text/html");
+		assert.equal(htmlStored.ref.kind, "text");
+		const htmlHeaders = attachmentResponseHeaders(htmlStored.meta);
+		assert.equal(htmlHeaders["Content-Type"], "text/plain; charset=utf-8");
+		assert.equal(htmlHeaders["Content-Security-Policy"], "default-src 'none'; sandbox");
 		assert.throws(
 			() => storeAttachment({ bytes: PNG_1X1, filename: "fake.pdf", mimeType: "application/pdf", dataDir }),
 			/do not match/i,

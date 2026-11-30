@@ -257,6 +257,19 @@ export interface PluginBackendContext {
     readonly signal: AbortSignal;
     cleanup(dispose: PluginCleanup): void;
     learning: PluginLearningData;
+    sessions?: {
+        create(input: {
+            title: string;
+            kind?: "teach" | "practice";
+            learningContext?: SessionLearningContext;
+        }): {
+            id: string;
+            title: string;
+        };
+    };
+    learnerMemory?: {
+        snapshot(): LearnerMemorySnapshot;
+    };
     inference: PluginInference;
     agents: PluginAgentService;
     workers: PluginWorkerService;
@@ -273,7 +286,7 @@ export interface PluginBackendContext {
 }
 ```
 
-**Related types:** [PluginAgentService](plugin-agents.md#pluginagentservice), [PluginBackgroundTool](plugin-workers.md#pluginbackgroundtool), [PluginCleanup](plugins.md#plugincleanup), [PluginInference](plugins.md#plugininference), [PluginInstructions](plugins.md#plugininstructions), [PluginLearningData](plugins.md#pluginlearningdata), [PluginManifest](plugins.md#pluginmanifest), [PluginProblemTypeDefinition](plugin-problems.md#pluginproblemtypedefinition), [PluginQuestionTypeDefinition](plugin-questions.md#pluginquestiontypedefinition), [PluginToolContext](plugins.md#plugintoolcontext), [PluginTools](plugins.md#plugintools), [PluginWorkerService](plugin-workers.md#pluginworkerservice), [ServerEvent](events.md#serverevent).
+**Related types:** [LearnerMemorySnapshot](contracts-learner.md#learnermemorysnapshot), [PluginAgentService](plugin-agents.md#pluginagentservice), [PluginBackgroundTool](plugin-workers.md#pluginbackgroundtool), [PluginCleanup](plugins.md#plugincleanup), [PluginInference](plugins.md#plugininference), [PluginInstructions](plugins.md#plugininstructions), [PluginLearningData](plugins.md#pluginlearningdata), [PluginManifest](plugins.md#pluginmanifest), [PluginProblemTypeDefinition](plugin-problems.md#pluginproblemtypedefinition), [PluginQuestionTypeDefinition](plugin-questions.md#pluginquestiontypedefinition), [PluginToolContext](plugins.md#plugintoolcontext), [PluginTools](plugins.md#plugintools), [PluginWorkerService](plugin-workers.md#pluginworkerservice), [ServerEvent](events.md#serverevent), [SessionLearningContext](contracts-learner.md#sessionlearningcontext).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -283,6 +296,12 @@ export interface PluginBackendContext {
 - [signal](#pluginbackendcontext-signal)
 - [cleanup](#pluginbackendcontext-cleanup)
 - [learning](#pluginbackendcontext-learning)
+- [sessions](#pluginbackendcontext-sessions)
+- [sessions.create](#pluginbackendcontext-sessionscreate)
+- [sessions.create.id](#pluginbackendcontext-sessionscreateid)
+- [sessions.create.title](#pluginbackendcontext-sessionscreatetitle)
+- [learnerMemory](#pluginbackendcontext-learnermemory)
+- [learnerMemory.snapshot](#pluginbackendcontext-learnermemorysnapshot)
 - [inference](#pluginbackendcontext-inference)
 - [agents](#pluginbackendcontext-agents)
 - [workers](#pluginbackendcontext-workers)
@@ -349,6 +368,72 @@ Read-only native learning records; not a programmable core-data write API.
 ```ts
 learning: PluginLearningData;
 ```
+
+### PluginBackendContext sessions
+
+Additive Plugin API v1.x: clean host-owned session launch without private UI hacks.
+
+```ts
+sessions?: {
+    create(input: {
+        title: string;
+        kind?: "teach" | "practice";
+        learningContext?: SessionLearningContext;
+    }): {
+        id: string;
+        title: string;
+    };
+};
+```
+
+### PluginBackendContext sessions.create
+
+```ts
+create(input: {
+    title: string;
+    kind?: "teach" | "practice";
+    learningContext?: SessionLearningContext;
+}): {
+    id: string;
+    title: string;
+};
+```
+
+| Parameter | Type |
+| --- | --- |
+| `input` | `{             title: string;             kind?: "teach" \| "practice";             learningContext?: SessionLearningContext;         }` |
+
+**Returns:** `{             id: string;             title: string;         }`.
+
+### PluginBackendContext sessions.create.id
+
+```ts
+id: string;
+```
+
+### PluginBackendContext sessions.create.title
+
+```ts
+title: string;
+```
+
+### PluginBackendContext learnerMemory
+
+Additive Plugin API v1.x: fresh read-only view of M1 Learner Memory.
+
+```ts
+learnerMemory?: {
+    snapshot(): LearnerMemorySnapshot;
+};
+```
+
+### PluginBackendContext learnerMemory.snapshot
+
+```ts
+snapshot(): LearnerMemorySnapshot;
+```
+
+**Returns:** `LearnerMemorySnapshot`.
 
 ### PluginBackendContext inference
 

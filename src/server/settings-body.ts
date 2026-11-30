@@ -13,7 +13,7 @@
 
 import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { isHexColor, type ChatSettings } from "../core";
+import { isHexColor, type ChatSettings, type LearnerMemorySettings } from "../core";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides, type ColorOverrideKey } from "../core/themes.ts";
 import type {
 	AgentSettings,
@@ -83,7 +83,7 @@ function asRecord(body: unknown): Record<string, unknown> | null {
 	return body as Record<string, unknown>;
 }
 
-/** general: { autoUpdate?: boolean } */
+/** general: { autoUpdate?: boolean, startPage?: "dashboard" | "graph" } */
 export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<GeneralSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
@@ -93,6 +93,12 @@ export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<Gene
 			return { ok: false, error: "autoUpdate must be a boolean" };
 		}
 		settings.autoUpdate = raw.autoUpdate;
+	}
+	if (raw.startPage !== undefined) {
+		if (raw.startPage !== "dashboard" && raw.startPage !== "graph") {
+			return { ok: false, error: 'startPage must be "dashboard" or "graph"' };
+		}
+		settings.startPage = raw.startPage;
 	}
 	return { ok: true, settings };
 }
@@ -108,10 +114,16 @@ export function parseClaudeCodeSettingsBody(body: unknown): SettingsBodyResult<{
 
 /** agent.models: only the six known background roles; each override's
  *  fields mirror ChatSettings (model pair + independent thinkingLevel). */
-function parseRoleOverride(value: unknown, role: string): { ok: true; override: RoleModelOverride } | { ok: false; error: string } {
+function parseRoleOverride(value: unknown, role: string, allowSlot = true): { ok: true; override: RoleModelOverride } | { ok: false; error: string } {
 	const raw = asRecord(value);
 	if (!raw) return { ok: false, error: `${role} must be an object` };
 	const override: RoleModelOverride = {};
+	if (allowSlot && raw.slot !== undefined) {
+		if (typeof raw.slot !== "string" || !(MODEL_SLOTS as readonly string[]).includes(raw.slot)) {
+			return { ok: false, error: `${role}.slot must be one of ${MODEL_SLOTS.join(", ")}` };
+		}
+		override.slot = raw.slot as (typeof MODEL_SLOTS)[number];
+	}
 	if (raw.model !== undefined) {
 		if (
 			typeof raw.model !== "object" ||
@@ -221,7 +233,18 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	if (raw.fileAccess !== undefined) {
 		const parsed = parseFileAccessSettings(raw.fileAccess);
 		if (!parsed.ok) return parsed;
-		if (parsed.settings.folders.some((folder) => folder !== "~" && !folder.startsWith("~/") && !path.isAbsolute(folder))) {
+		const invalidFolder = parsed.settings.folders.find(
+			(folder) => folder !== "~" && !folder.startsWith("~/") && !path.isAbsolute(folder),
+		);
+		if (invalidFolder) {
+			const looksWindows = /^[A-Za-z]:[\\/]/.test(invalidFolder) || /^\\\\[^\\]/.test(invalidFolder);
+			if (looksWindows && process.platform !== "win32") {
+				const serverOs = process.platform === "darwin" ? "macOS" : "Linux";
+				return {
+					ok: false,
+					error: `Server folder paths must exist on the ${serverOs} server filesystem (e.g. /path/to/folder or ~/folder) — Windows paths like "${invalidFolder}" cannot be read from a remote ${serverOs} server. Upload files directly or add them to the Study Library instead.`,
+				};
+			}
 			return { ok: false, error: "fileAccess.folders must be absolute on the server filesystem (or start with ~/)" };
 		}
 		settings.fileAccess = parsed.settings;
@@ -404,7 +427,7 @@ export function parseModelsSettingsBody(body: unknown): SettingsBodyResult<Model
 		if (!known.includes(key)) {
 			return { ok: false, error: `unknown slot "${key}" (supported: ${known.join(", ")})` };
 		}
-		const parsed = parseRoleOverride(raw[key], key);
+		const parsed = parseRoleOverride(raw[key], key, false);
 		if (!parsed.ok) return { ok: false, error: parsed.error };
 		// BYOK (owner, 2026-09-22): a slot IS a model choice — no factory
 		// floor exists, so a thinkingLevel alone can never run; every slot
@@ -508,6 +531,50 @@ export function parseCustomModelOverridesBody(
 	return { ok: true, settings: out };
 }
 
+/** learner: M1–M2 Learner Memory spacing, refresh decay, and curator settings. */
+export function parseLearnerSettingsBody(body: unknown): SettingsBodyResult<LearnerMemorySettings> {
+	const raw = asRecord(body);
+	if (!raw) return { ok: false, error: "Invalid JSON body" };
+	const settings: LearnerMemorySettings = {};
+	if (raw.curatorEnabled !== undefined) {
+		if (typeof raw.curatorEnabled !== "boolean") return { ok: false, error: "curatorEnabled must be a boolean" };
+		settings.curatorEnabled = raw.curatorEnabled;
+	}
+	const intRanges: Array<[keyof LearnerMemorySettings, number, number]> = [
+		["curatorCooldownMinutes", 1, 1440],
+		["consolidationMinGapHours", 1, 720],
+		["provisionalRefreshDays", 1, 90],
+		["consolidatedRefreshDays", 1, 180],
+		["examSprintDays", 1, 30],
+		["examSprintRefreshDays", 1, 30],
+	];
+	for (const [key, min, max] of intRanges) {
+		const v = raw[key];
+		if (v === undefined) continue;
+		if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
+			return { ok: false, error: `${key} must be an integer between ${min} and ${max}` };
+		}
+		(settings as Record<string, number>)[key] = v;
+	}
+	if (raw.defaultPaperStyle !== undefined) {
+		if (raw.defaultPaperStyle !== "squared" && raw.defaultPaperStyle !== "lined" && raw.defaultPaperStyle !== "blank") {
+			return { ok: false, error: 'defaultPaperStyle must be "squared", "lined", or "blank"' };
+		}
+		settings.defaultPaperStyle = raw.defaultPaperStyle;
+	}
+	if (raw.defaultExamTimerVisibility !== undefined) {
+		if (
+			raw.defaultExamTimerVisibility !== "visible" &&
+			raw.defaultExamTimerVisibility !== "hidden" &&
+			raw.defaultExamTimerVisibility !== "untimed"
+		) {
+			return { ok: false, error: 'defaultExamTimerVisibility must be "visible", "hidden", or "untimed"' };
+		}
+		settings.defaultExamTimerVisibility = raw.defaultExamTimerVisibility;
+	}
+	return { ok: true, settings };
+}
+
 /** The section→parser map for PUT /api/settings/[section]. The custom endpoint
  *  is NOT a section — it connects via POST /api/custom-provider. */
 export const SETTINGS_SECTIONS = {
@@ -520,6 +587,7 @@ export const SETTINGS_SECTIONS = {
 	models: parseModelsSettingsBody,
 	dictation: parseDictationSettingsBody,
 	claudeCode: parseClaudeCodeSettingsBody,
+	learner: parseLearnerSettingsBody,
 } as const;
 
 export type SettingsSectionName = keyof typeof SETTINGS_SECTIONS;

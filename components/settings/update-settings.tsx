@@ -7,7 +7,7 @@ import { SettingsRow, Toggle } from "./controls.tsx";
 
 /** Observational snapshot from electron/main.cjs; never updater permission. */
 export type UpdateState = {
-	status: "idle" | "checking" | "downloading" | "up-to-date" | "downloaded" | "error" | "disabled";
+	status: "idle" | "checking" | "available" | "downloading" | "up-to-date" | "downloaded" | "error" | "disabled";
 	version: string | null;
 	revision: number;
 };
@@ -47,6 +47,7 @@ export function useUpdateState() {
 export function updateStatusText(state: UpdateState | null): string | null {
 	switch (state?.status) {
 		case "checking": return "Checking for updates…";
+		case "available": return `${state.version ? `Version ${state.version}` : "A newer version"} is available. Download the installer from Releases to update.`;
 		case "downloading": return state.version ? `Downloading version ${state.version}…` : "Downloading an update…";
 		case "up-to-date": return "No newer version was found at the last check.";
 		case "downloaded": return `${state.version ? `Version ${state.version}` : "An update"} is ready. It will install when you quit the app.`;

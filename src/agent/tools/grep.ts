@@ -11,11 +11,13 @@ import {
 	matchGlob,
 	MAX_OUTPUT_BYTES,
 	sourceSearchRoots,
+	sourceToolPolicy,
+	resolveSourcePath,
 	truncateGrepLine,
 	walkFiles,
 	WALK_TIMEOUT_MS,
 } from "./fs-shared.ts";
-import { resolvePolicy } from "./file-access.ts";
+import { getLibraryDocumentTextReader } from "./file-access.ts";
 
 /**
  * The grep tool — sources v1 (2026-09-19): pi's dist/core/tools/grep.js
@@ -54,7 +56,7 @@ export const grepTool: AgentTool<typeof grepInput> = {
 	parameters: grepInput,
 	execute: serverExecute("grep", grepInput, async (input, ctx) => {
 		if (ctx?.signal?.aborted) return "Operation aborted";
-		const policy = resolvePolicy();
+		const policy = sourceToolPolicy(input.path);
 		const { roots, notices, multiRoot } = sourceSearchRoots(input.path, policy);
 
 		const regex = new RegExp(
@@ -113,18 +115,25 @@ export const grepTool: AgentTool<typeof grepInput> = {
 			}
 			let fileStat;
 			try {
+				resolveSourcePath(filePath, policy);
 				fileStat = await fs.stat(filePath);
 			} catch {
 				continue;
 			}
-			if (fileStat.size > MAX_FILE_BYTES) continue; // rg-style silent skip of huge files
-			if (await isBinaryFile(filePath).catch(() => true)) continue;
-
-			let content: string;
-			try {
-				content = await fs.readFile(filePath, "utf-8");
-			} catch {
-				continue;
+			let content: string | null = null;
+			const docReader = getLibraryDocumentTextReader();
+			if (docReader) {
+				const extracted = await docReader(filePath).catch(() => null);
+				if (extracted) content = extracted.text;
+			}
+			if (content === null) {
+				if (fileStat.size > MAX_FILE_BYTES) continue; // rg-style silent skip of huge files
+				if (await isBinaryFile(filePath).catch(() => true)) continue;
+				try {
+					content = await fs.readFile(filePath, "utf-8");
+				} catch {
+					continue;
+				}
 			}
 			const lines = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
 			const rel = multiRoot ? filePath : isDirectory

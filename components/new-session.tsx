@@ -18,7 +18,10 @@ import { ComposerActions, NodePickerControl } from "@/components/composer-action
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { SessionStarter } from "@/components/start-session";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "@/components/attachment-staging";
+import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
 import type { AttachmentRef, ChatSettings, GraphSnapshot } from "@/src/core";
+import type { LibraryRef } from "@/src/core";
+import { LibraryPicker } from "@/components/library/library-picker";
 
 /** The draft's pick set (owner round 10): the SAME shape the home pick
  *  bar lifts — resolved nodes as the learner SAW them at pick time. */
@@ -52,6 +55,7 @@ export async function startDraftSession(
 	starter = new SessionStarter(),
 	settingsIdentity?: string,
 	attachments?: readonly AttachmentRef[],
+	libraryRefs?: readonly LibraryRef[],
 ): Promise<string | null> {
 	const t = text.trim();
 	const hasAttachments = Boolean(attachments && attachments.length > 0);
@@ -66,6 +70,7 @@ export async function startDraftSession(
 			title,
 			...(t ? {} : { openingText: "" }),
 			...(hasAttachments ? { attachments } : {}),
+			...(libraryRefs?.length ? { libraryAccess: { mode: "selected", allowedIds: libraryRefs.map((ref) => ref.id) } } : {}),
 			...(mode === "practice" ? { kind: "practice" as const } : {}),
 			...(mode === "practice" && picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}),
 		},
@@ -97,6 +102,7 @@ export function DraftShell({
 	onUploadFiles,
 	onRemoveAttachment,
 	onDismissUploadError,
+	libraryControl,
 }: {
 	busy: boolean;
 	text: string;
@@ -130,6 +136,7 @@ export function DraftShell({
 	onUploadFiles?: (files: File[]) => void;
 	onRemoveAttachment?: (id: string, index: number) => void;
 	onDismissUploadError?: () => void;
+	libraryControl?: ReactNode;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const pathname = usePathname();
@@ -217,6 +224,7 @@ export function DraftShell({
 									setup={setupCta}
 								/>
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+								{libraryControl && <div className="pointer-events-auto mb-2">{libraryControl}</div>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 									<Composer
 										busy={busy}
@@ -265,8 +273,9 @@ export function DraftShell({
 	);
 }
 
-export function NewSession({ initialConfigured, mode = "teach" }: { initialConfigured: boolean; mode?: "teach" | "practice" }) {
+export function NewSession({ initialConfigured, mode = "teach", initialLibraryRef }: { initialConfigured: boolean; mode?: "teach" | "practice"; initialLibraryRef?: LibraryRef }) {
 	const router = useRouter();
+	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>(initialLibraryRef ? [initialLibraryRef] : []);
 	const [text, setText] = useState("");
 	/* The draft MIRROR ("nothing gets lost" round, 2026-10-01): the shell's
 	 * finish-first send calls THIS send after the dictation flush — which
@@ -309,6 +318,11 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 		setUploadingCount((c) => Math.max(0, c - files.length));
 		if (lastError) setUploadError(lastError);
 	}, []);
+	useEffect(() => {
+		return registerBrowserFileDropHandler((files) => {
+			void handleUploadFiles(files);
+		});
+	}, [handleUploadFiles]);
 	const handleRemoveAttachment = useCallback((id: string, index: number) => {
 		setAttachments((prev) => {
 			const next = prev.filter((item, idx) => !(item.id === id && idx === index));
@@ -385,6 +399,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 			starterRef.current,
 			JSON.stringify(catalog?.slots.strong),
 			staged.length > 0 ? staged : undefined,
+			libraryRefs,
 		)
 			.then((target) => {
 				if (target) router.push(target);
@@ -395,7 +410,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				setBusy(false);
 				setStartError(true);
 			});
-	}, [router, configured, zeroKeys, catalog, mode, uploadingCount]);
+	}, [router, configured, zeroKeys, catalog, mode, uploadingCount, libraryRefs]);
 
 	return (
 		<>
@@ -415,6 +430,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 				onUploadFiles={(files) => { void handleUploadFiles(files); }}
 				onRemoveAttachment={handleRemoveAttachment}
 				onDismissUploadError={() => setUploadError(null)}
+				libraryControl={<LibraryPicker value={libraryRefs} onChange={setLibraryRefs} />}
 				overlay={
 					// THE PICKER (owner round 10b): hosted INSIDE the content
 					// column — absolute inset-0 resolves to the column's relative

@@ -12,7 +12,7 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/** A section block: pronounced mono heading + content. */
+/** A section block: readable heading + content. */
 export function SettingsSection({
 	title,
 	hint,
@@ -26,10 +26,10 @@ export function SettingsSection({
 	testid?: string;
 }) {
 	return (
-		<section data-testid={testid} className="px-6 max-sm:px-3 py-5">
-			<h2 className="text-sm uppercase tracking-widest text-foreground">{title}</h2>
+		<section data-testid={testid} className="px-6 max-sm:px-4 py-5 max-md:pt-4 font-sans">
+			<h2 className="hidden md:block font-title text-xl tracking-tight text-foreground">{title}</h2>
 			{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
-			<div className="mt-4 flex flex-col gap-3">{children}</div>
+			<div className="mt-4 max-md:mt-0 flex flex-col gap-3">{children}</div>
 		</section>
 	);
 }
@@ -47,8 +47,8 @@ export function SettingsGroup({
 }) {
 	return (
 		<div data-testid={testid} className="mt-5 border-t border-border/60 pt-4 first:mt-0 first:border-t-0 first:pt-0">
-			<p className="mb-2 text-xs uppercase tracking-widest text-muted-foreground">{label}</p>
-			<div className="flex flex-col gap-2">{children}</div>
+			<p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
+			<div className="flex flex-col gap-2.5">{children}</div>
 		</div>
 	);
 }
@@ -74,7 +74,7 @@ export function SettingsRow({
 		<div data-testid={testid} className={cn("flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-2 py-1", dimmed && "opacity-40")}>
 			<span className="min-w-0">
 				<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
-				{hint && <span className="block text-xs text-muted-foreground/70">{hint}</span>}
+				{hint && <span className="block text-xs text-muted-foreground leading-relaxed">{hint}</span>}
 			</span>
 			{children}
 		</div>
@@ -113,21 +113,59 @@ export function SettingsSegmentedControl<T extends string>({ label, options, val
 	testidPrefix?: string;
 	onChange: (value: T) => void;
 }) {
-	return <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-border/60 bg-muted/30 p-0.5">
-		{options.map(option => <button key={option.value} type="button" role="radio" aria-checked={option.value === value}
-			data-testid={testidPrefix ? `${testidPrefix}-${option.value}` : undefined}
-			disabled={disabled} onClick={() => onChange(option.value)}
-			className={cn("h-8 rounded-md px-3 text-sm font-medium transition-colors",
-				option.value === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
-			{option.label}
-		</button>)}
+	const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+	const selectedIndex = Math.max(0, options.findIndex((o) => o.value === value));
+
+	function moveSelection(nextIndex: number) {
+		const wrapped = ((nextIndex % options.length) + options.length) % options.length;
+		const next = options[wrapped];
+		if (!next || disabled) return;
+		onChange(next.value);
+		requestAnimationFrame(() => btnRefs.current[wrapped]?.focus());
+	}
+
+	return <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap rounded-lg border border-border/60 bg-muted/30 p-0.5">
+		{options.map((option, idx) => {
+			const isSelected = option.value === value;
+			return <button
+				key={option.value}
+				ref={(el) => { btnRefs.current[idx] = el; }}
+				type="button"
+				role="radio"
+				aria-checked={isSelected}
+				tabIndex={idx === selectedIndex ? 0 : -1}
+				data-testid={testidPrefix ? `${testidPrefix}-${option.value}` : undefined}
+				disabled={disabled}
+				onClick={() => onChange(option.value)}
+				onKeyDown={(e) => {
+					if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+						e.preventDefault();
+						moveSelection(idx + 1);
+					} else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+						e.preventDefault();
+						moveSelection(idx - 1);
+					} else if (e.key === "Home") {
+						e.preventDefault();
+						moveSelection(0);
+					} else if (e.key === "End") {
+						e.preventDefault();
+						moveSelection(options.length - 1);
+					}
+				}}
+				className={cn("h-8 [@media(pointer:coarse)]:min-h-11 max-md:min-h-10 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+					isSelected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+			>
+				{option.label}
+			</button>;
+		})}
 	</div>;
 }
 
-/** The on/off switch — a plain button in the switch role. */
+/** The on/off switch — a 44×44 touch-target button in the switch role wrapping a crisp pill track. */
 export function Toggle({
 	checked,
 	disabled,
+	muted,
 	onChange,
 	label,
 	discIcon,
@@ -135,6 +173,8 @@ export function Toggle({
 }: {
 	checked: boolean;
 	disabled?: boolean;
+	/** Mutes the ON color (e.g. when a feature is toggled on in config but still needs an API key). */
+	muted?: boolean;
 	onChange: (next: boolean) => void;
 	/** Accessible name for the switch role. */
 	label: string;
@@ -156,35 +196,39 @@ export function Toggle({
 			data-testid={`toggle-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
 			onClick={() => onChange(!checked)}
 			className={cn(
-				"relative h-4.5 w-8 shrink-0 rounded-full border border-border transition-colors",
-				// Owner (2026-09-20): on is a gray track with a WHITE disc (a full-white
-				// track was too loud); off stays the muted track. Theme wave: the on
-				// track is the theme accent (Default's accent IS that gray).
-				checked ? "bg-(--lh-accent)" : "bg-muted",
-				disabled && "cursor-not-allowed",
+				"inline-flex min-h-11 min-w-11 -my-2 -mr-1 shrink-0 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+				disabled && "cursor-not-allowed opacity-60",
 			)}
 		>
-			{discIcon ? (
-				// The icon IS the disc: same size, same slide, same state colors —
-				// only the knob's face changes (the invert affordance).
-				<span
-					className={cn(
-						"absolute left-0 top-0.5 flex size-3 items-center justify-center rounded-full transition-transform",
-						checked ? "translate-x-4 text-foreground" : "translate-x-0.5 text-muted-foreground",
-					)}
-				>
-					{discIcon}
-				</span>
-			) : (
-				<span
-					className={cn(
-						"absolute left-0 top-0.5 size-3 rounded-full transition-transform",
-						// 2px inset from each inner edge, both states (owner round: the on
-						// disc used to touch the pill's right edge).
-						checked ? "translate-x-4 bg-foreground" : "translate-x-0.5 bg-muted-foreground",
-					)}
-				/>
-			)}
+			<span
+				aria-hidden="true"
+				className={cn(
+					"relative block h-5 w-9 rounded-full border transition-colors",
+					checked
+						? muted
+							? "border-border bg-muted-foreground/35"
+							: "border-[#22c55e]/70 bg-[#22c55e]/85"
+						: "border-border bg-muted",
+				)}
+			>
+				{discIcon ? (
+					<span
+						className={cn(
+							"absolute left-0 top-0.5 flex size-3.5 items-center justify-center rounded-full transition-transform",
+							checked ? "translate-x-4.5 text-white" : "translate-x-0.5 text-muted-foreground",
+						)}
+					>
+						{discIcon}
+					</span>
+				) : (
+					<span
+						className={cn(
+							"absolute left-0 top-0.5 size-3.5 rounded-full shadow-xs transition-transform",
+							checked ? "translate-x-4.5 bg-white" : "translate-x-0.5 bg-muted-foreground",
+						)}
+					/>
+				)}
+			</span>
 		</button>
 	);
 }
@@ -260,6 +304,7 @@ export function CommitInput({
 	min,
 	max,
 	step,
+	cancelOnEscape = false,
 }: {
 	/** "" = unset (the factory default). Mirrors the STORED record —
 	 *  after a clamped/normalized commit this flows back and the field
@@ -275,6 +320,7 @@ export function CommitInput({
 	min?: number;
 	max?: number;
 	step?: number;
+	cancelOnEscape?: boolean;
 }) {
 	// Keep the native editing buffer: number inputs can display an incomplete
 	// token while exposing value="" and badInput=true. Writing a controlled
@@ -283,6 +329,7 @@ export function CommitInput({
 	const [, renderAcknowledgement] = useState(0);
 	const input = useRef<HTMLInputElement>(null);
 	const dirty = useRef(false);
+	const cancelling = useRef(false);
 	const revision = useRef(0);
 	const latestCommit = useRef(0);
 	const pending = useRef(new Set<number>());
@@ -293,6 +340,10 @@ export function CommitInput({
 	});
 
 	const commit = async (element: HTMLInputElement) => {
+		if (cancelling.current) {
+			cancelling.current = false;
+			return;
+		}
 		if (disabled || !dirty.current || element.validity?.badInput) return;
 		const version = revision.current;
 		if (pending.current.has(version)) return;
@@ -330,6 +381,7 @@ export function CommitInput({
 			max={max}
 			step={step}
 			onInput={() => {
+				cancelling.current = false;
 				dirty.current = true;
 				revision.current++;
 			}}
@@ -339,6 +391,14 @@ export function CommitInput({
 				if (e.key === "Escape") {
 					e.preventDefault();
 					e.stopPropagation();
+					if (cancelOnEscape) {
+						cancelling.current = true;
+						dirty.current = false;
+						revision.current++;
+						if (!e.currentTarget.validity?.badInput) {
+							e.currentTarget.value = value;
+						}
+					}
 					e.currentTarget.blur();
 				}
 			}}

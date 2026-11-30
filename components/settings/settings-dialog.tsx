@@ -33,7 +33,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BookOpenCheckIcon, BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
@@ -41,16 +41,18 @@ import {
 	type AppearanceSettings,
 	type CompactionSettings,
 	type GraphSettings,
+	type LearnerMemorySettings,
 	type UserSettings,
 } from "@/src/core";
 import { useAppearance } from "./appearance.tsx";
-import { SettingsRow, SettingsSection } from "./controls.tsx";
+import { SettingsRow, SettingsSection, SettingsSegmentedControl } from "./controls.tsx";
 import { Button } from "@/components/ui/button";
 import type { SessionStatusResponse } from "@/src/core";
 import { UpdateSettings } from "./update-settings.tsx";
 import { BackupsAndMigrationSection } from "./backups-section.tsx";
 import { useCanChangeServerUrl, useCanSwitchFromLocalToServer } from "@/components/remote-server";
 import { AgentSection, composePromptSwitch } from "./agent-section.tsx";
+import { StudySection } from "./study-section.tsx";
 import type { ModelsSettings } from "@/src/core";
 import { MENU_CLOSE_EVENT, MENU_OPEN_EVENT } from "@/components/menu-shell";
 import { notifySettingsSaved } from "@/components/settings-signal";
@@ -68,10 +70,11 @@ import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
  *  prose is out; only the keyboard note stays (storage location is a
  *  real question users ask). */
 const SECTIONS = [
-	{ id: "keys", label: "Providers", icon: KeyIcon },
-	{ id: "agent", label: "Agent", icon: BotIcon },
+	{ id: "study", label: "Study & Reviews", icon: BookOpenCheckIcon },
 	{ id: "appearance", label: "Appearance", icon: PaletteIcon },
-	{ id: "graph", label: "Graph", icon: WaypointsIcon },
+	{ id: "keys", label: "AI Providers", icon: KeyIcon },
+	{ id: "agent", label: "AI & Tools", icon: BotIcon },
+	{ id: "graph", label: "Knowledge Graph", icon: WaypointsIcon },
 	{ id: "keyboard", label: "Keyboard", icon: KeyboardIcon, hint: "Stored on this device" },
 	{ id: "general", label: "General", icon: SettingsIcon },
 ] as const;
@@ -115,7 +118,7 @@ export function SettingsDialogProvider({
 	const layerId = useId();
 	const writeOrder = useRef(newWriteOrder());
 	const [show, setShow] = useState(false);
-	const [landOn, setLandOn] = useState<SectionId>("keys");
+	const [landOn, setLandOn] = useState<SectionId>("study");
 	const [landOnRow, setLandOnRow] = useState<string | null>(null);
 	const [navigationRequest, setNavigationRequest] = useState(0);
 	const open = useCallback((section?: string, row?: string) => {
@@ -124,7 +127,7 @@ export function SettingsDialogProvider({
 		if (interactions.getLayer(layerId) && interactions.popTo(layerId) !== "closed") return;
 		interactions.invalidateOpening();
 		setNavigationRequest(request => request + 1);
-		setLandOn(section ? section as SectionId : "keys");
+		setLandOn(section ? section as SectionId : "study");
 		setLandOnRow(row ?? null);
 		setShow(true);
 	}, [interactions, layerId]);
@@ -182,7 +185,7 @@ function SettingsDialog({
  *  (portals render nothing under renderToStaticMarkup). */
 export function SettingsDialogBody({
 	onClose,
-	initialSection = "keys",
+	initialSection = "study",
 	initialRow = null,
 	navigationRequest = 0,
 	renderFrame,
@@ -207,6 +210,7 @@ export function SettingsDialogBody({
 	);
 	const [error, setError] = useState<string | null>(null);
 	const [fileAccessError, setFileAccessError] = useState<string | null>(null);
+	const [serverPlatform, setServerPlatform] = useState<string | null>(null);
 	// MenuShell open-count — drives the content column's scroll lock.
 	const [openMenus, setOpenMenus] = useState(0);
 	const contentRef = useRef<HTMLDivElement | null>(null);
@@ -279,7 +283,9 @@ export function SettingsDialogBody({
 		return () => { authority.listeners.delete(apply); };
 	}, [writeOrder]);
 
-	// Fetch once per dialog mount. 200 {settings: null} is FIRST BOOT.
+	const [reloadNonce, setReloadNonce] = useState(0);
+
+	// Fetch on dialog mount or explicit in-dialog Retry (preserves selected section!). 200 {settings: null} is FIRST BOOT.
 	// A GET started before a newer acknowledged save cannot roll it back.
 	useEffect(() => {
 		const authority = writeOrder.current;
@@ -299,19 +305,20 @@ export function SettingsDialogBody({
 			.then((r) =>
 				r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`)),
 			)
-			.then((body: { settings: UserSettings | null; fileAccessError?: string }) =>
-				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null),
-			)
+			.then((body: { settings: UserSettings | null; fileAccessError?: string; serverPlatform?: string }) => {
+				if (typeof body.serverPlatform === "string") setServerPlatform(body.serverPlatform);
+				applyLoaded(body.settings ?? { version: CURRENT_SETTINGS_VERSION }, body.fileAccessError ?? null);
+			})
 			.catch(() => applyLoaded(null));
 		return () => { alive = false; };
-	}, [writeOrder]);
+	}, [writeOrder, reloadNonce]);
 
 	/** ONE writer for the whole dialog: PUT the whole section, keep the
 	 *  record mirror in sync, surface route errors inline (a 400 is a
 	 *  schema mistake caught by the validation surface). */
 	const write = useCallback(
 		async (
-			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction",
+			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction" | "learner",
 			body: object,
 			confirms?: (stored: UserSettings) => boolean,
 		): Promise<boolean> => {
@@ -363,6 +370,32 @@ export function SettingsDialogBody({
 		[onAppearanceChange, writeOrder],
 	);
 
+	// Serialized field-level patch queue for learner settings so rapid clicks
+	// across Review Preset, Paper Style, and Exam Timer never overwrite one another.
+	const learnerQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+	const latestLearnerDraftRef = useRef<LearnerMemorySettings>({});
+	useEffect(() => {
+		if (record && record.learner) {
+			latestLearnerDraftRef.current = { ...record.learner };
+		}
+	}, [record]);
+	const patchLearner = useCallback(
+		(patch: Partial<LearnerMemorySettings>): Promise<boolean> => {
+			const run = async (): Promise<boolean> => {
+				const base = {
+					...(writeOrder.current.record?.learner ?? latestLearnerDraftRef.current),
+				};
+				const merged: LearnerMemorySettings = { ...base, ...patch };
+				latestLearnerDraftRef.current = merged;
+				return write("learner", merged);
+			};
+			const chained = learnerQueueRef.current.then(run, run);
+			learnerQueueRef.current = chained;
+			return chained;
+		},
+		[write, writeOrder],
+	);
+
 	async function deletePromptOverride(path: string, remove: () => Promise<boolean>) {
 		const authority = writeOrder.current;
 		// DELETE only acknowledges a key removal. Don't patch a mirror that
@@ -393,7 +426,7 @@ export function SettingsDialogBody({
 			aria-modal="true"
 			aria-label="Settings"
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[620px] max-h-[calc(100dvh-1.5rem)] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			className="settings-dialog-pop flex h-[640px] max-md:h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border bg-card font-sans shadow-xl"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language. */}
@@ -426,32 +459,56 @@ export function SettingsDialogBody({
 			</header>
 
 			<div className="flex min-h-0 flex-1 flex-col md:flex-row">
-				{/* Left nav — mono labels and theme-inherited decorative icons,
-					    active = bg-accent. Stacks horizontally on <md so Split-View
-					    viewports give full width to settings-content while retaining w-48. */}
+				{/* Narrow Split-View Category Picker (zero clipped horizontal scrollbars on 540px!) */}
+				<div className="md:hidden shrink-0 border-b border-border bg-background/40 px-4 py-2.5">
+					<label className="flex items-center justify-between gap-3 text-xs font-medium text-muted-foreground">
+						<span className="shrink-0">Section</span>
+						<select
+							aria-label="Settings section"
+							value={selected}
+							onChange={(e) => setActive(e.target.value as SectionId)}
+							className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground"
+						>
+							{navSections.map((s) => (
+								<option key={s.id} value={s.id}>
+									{s.label}
+								</option>
+							))}
+						</select>
+					</label>
+				</div>
+
+				{/* Desktop & iPad Landscape Left Sidebar Nav */}
 				<nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="flex min-h-0 w-48 max-md:w-full shrink-0 flex-row md:flex-col gap-1 overflow-x-auto md:overflow-y-auto border-b md:border-b-0 md:border-r border-border p-2"
+					className="hidden md:flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2"
 				>
 					{navSections.map((s, index) => (
 						<div key={s.id} className="shrink-0">
-							{index === SECTIONS.length && <hr className="my-2 hidden md:block border-border" />}
+							{index === SECTIONS.length && (
+								<>
+									<hr className="my-2 border-border/70" />
+									<p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/75">
+										Extensions
+									</p>
+								</>
+							)}
 							<button
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
 								aria-current={selected === s.id}
-								className={`flex min-h-11 md:min-h-0 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 whitespace-nowrap md:whitespace-normal break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
+								className={`flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 whitespace-normal break-words rounded-lg px-3 py-1.5 text-left font-sans text-sm font-medium transition-colors ${
 									selected === s.id
 										? "bg-accent text-foreground"
-										: "text-muted-foreground hover:bg-accent hover:text-foreground"
+										: "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
 								}`}
 								onClick={() => setActive(s.id)}
 							>
 								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
 								<span className="min-w-0">{s.label}</span>
 							</button>
-							{s.id === "plugins" && <hr className="my-2 hidden md:block border-border" />}
+							{s.id === "plugins" && <hr className="my-2 border-border/70" />}
 						</div>
 					))}
 				</nav>
@@ -484,16 +541,60 @@ export function SettingsDialogBody({
 							Loading settings…
 						</p>
 					) : record === null ? (
-						<p className="px-6 py-5 text-xs text-muted-foreground/70">
-							Settings could not be loaded — refresh to retry.
-						</p>
+						<div role="alert" data-testid="settings-load-error" className="px-6 py-5 space-y-3 text-xs text-muted-foreground">
+							<p>Settings could not be loaded right now.</p>
+							<button
+								type="button"
+								data-testid="settings-retry-load"
+								onClick={() => {
+									setRecord(undefined);
+									setError(null);
+									setReloadNonce((n) => n + 1);
+								}}
+								className="inline-flex min-h-9 items-center rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+							>
+								Retry loading settings
+							</button>
+						</div>
 					) : (
 						<div>
+							{active === "study" && (
+								<SettingsSection
+									title="Study & Reviews"
+									testid="section-study"
+								>
+									<StudySection
+										learner={record.learner}
+										onLearnerChange={(next: LearnerMemorySettings) =>
+											write("learner", next)
+										}
+										onLearnerPatch={patchLearner}
+									/>
+								</SettingsSection>
+							)}
 							{active === "general" && (
 								<SettingsSection
 									title="General"
 									testid="section-general"
 								>
+									<SettingsRow
+										label="Start page"
+										hint="Choose what opens when you visit Home. The Knowledge Graph is always available in the sidebar."
+										testid="row-start-page"
+									>
+										<SettingsSegmentedControl<"dashboard" | "graph">
+											label="Start page"
+											testidPrefix="start-page"
+											value={record.general?.startPage ?? "dashboard"}
+											options={[
+												{ value: "dashboard", label: "Dashboard" },
+												{ value: "graph", label: "Knowledge Graph" },
+											]}
+											onChange={(startPage) =>
+												void write("general", { ...record.general, startPage })
+											}
+										/>
+									</SettingsRow>
 									<UpdateSettings
 										autoUpdate={record.general?.autoUpdate ?? true}
 										onAutoUpdateChange={(on) =>
@@ -506,21 +607,24 @@ export function SettingsDialogBody({
 								</SettingsSection>
 							)}
 							{active === "keys" && (
-								<SettingsSection title="Providers" testid="section-keys">
+								<SettingsSection title="AI Providers" testid="section-keys">
 									<KeysSection initialRow={initialRow ?? undefined} />
 								</SettingsSection>
 							)}
 							{active === "agent" && (
 								<SettingsSection
-									title="Agent"
+									title="AI & Tools"
 									testid="section-agent"
 								>
 									<AgentSection
 										agent={record.agent}
 										fileAccessError={fileAccessError}
+										serverPlatform={serverPlatform}
 										models={record.models}
 										graph={record.graph}
 										compaction={record.compaction}
+										learner={record.learner}
+										onOpenProviders={() => setActive("keys")}
 										onModelsChange={(next: ModelsSettings) =>
 											void write("models", next)
 										}
@@ -530,6 +634,9 @@ export function SettingsDialogBody({
 										onDeletePromptOverride={deletePromptOverride}
 										onCompactionChange={(next: CompactionSettings) =>
 											write("compaction", next)
+										}
+										onLearnerChange={(next: LearnerMemorySettings) =>
+											write("learner", next)
 										}
 									/>
 								</SettingsSection>
@@ -549,7 +656,7 @@ export function SettingsDialogBody({
 							)}
 							{active === "graph" && (
 								<SettingsSection
-									title="Graph"
+									title="Knowledge Graph"
 									testid="section-graph"
 								>
 									<GraphSection

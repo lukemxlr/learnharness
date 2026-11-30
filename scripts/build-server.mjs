@@ -96,6 +96,17 @@ for (const secret of ["auth.json", "user-auth.json", ...subscriptionSecrets, ".e
 	}
 }
 
+// Turbopack relocates Shiki out of @streamdown/code's nested dependency tree.
+// Restore the scoped packages beside the relocated copy for native ESM resolution.
+const tracedExternals = path.join(STANDALONE, ".next", "node_modules");
+const shikiScope = path.join(ROOT, "node_modules", "@streamdown", "code", "node_modules", "@shikijs");
+if (exists(tracedExternals) && exists(shikiScope)) {
+	for (const external of fs.readdirSync(tracedExternals)) {
+		if (!/^shiki-[a-f0-9]+$/.test(external)) continue;
+		copyTree(shikiScope, path.join(tracedExternals, external, "node_modules", "@shikijs"));
+	}
+}
+
 // Assemble plugin assets only after refusing unsafe traced data/credentials.
 // Runtime native plugin loader is deliberately outside Next's module graph.
 // Copy it explicitly: external plugin entries must be loaded by native Node,

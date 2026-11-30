@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { applyLibraryRestore, collectLibraryArchive, planLibraryRestore } from "./library.ts";
 import path from "node:path";
 import {
 	attachmentKindForMime,
@@ -322,7 +323,7 @@ function addAttachmentOrigin(
 
 function walkObjectForAttachmentRefs(
 	value: unknown,
-	sourceType: "chat" | "job",
+	sourceType: "chat" | "job" | "goal" | "exam_sim",
 	sourceId: string,
 	location: string,
 	out: Map<string, MigrationAttachmentOriginRef[]>,
@@ -523,6 +524,118 @@ function scanChatReferences(
 	}
 }
 
+function scanGoalReferences(goal: Record<string, unknown>, goalId: string, refs: ScannedReferences): void {
+	const loc = `goals/${goalId}.json`;
+	walkObjectForAttachmentRefs(goal, "goal", goalId, loc, refs.attachmentIds);
+	if (Array.isArray(goal.materials)) {
+		for (let i = 0; i < goal.materials.length; i++) {
+			const mat = goal.materials[i];
+			if (!isPlainRecord(mat)) continue;
+			if (isAttachmentSha256(mat.attachmentId)) {
+				addAttachmentOrigin(refs.attachmentIds, mat.attachmentId, {
+					sourceType: "goal",
+					sourceId: goalId,
+					location: `${loc}:materials[${i}].attachmentId`,
+					originalPath: typeof mat.filename === "string" ? mat.filename : undefined,
+				});
+			}
+		}
+	}
+}
+
+function scanExamSimReferences(sim: Record<string, unknown>, simId: string, refs: ScannedReferences): void {
+	const loc = `exams-sim/${simId}.json`;
+	walkObjectForAttachmentRefs(sim, "exam_sim", simId, loc, refs.attachmentIds);
+	if (Array.isArray(sim.sourceAttachmentIds)) {
+		for (let i = 0; i < sim.sourceAttachmentIds.length; i++) {
+			const attId = sim.sourceAttachmentIds[i];
+			if (isAttachmentSha256(attId)) {
+				addAttachmentOrigin(refs.attachmentIds, attId, {
+					sourceType: "exam_sim",
+					sourceId: simId,
+					location: `${loc}:sourceAttachmentIds[${i}]`,
+				});
+			}
+		}
+	}
+	if (isPlainRecord(sim.goodNotesUpload) && isAttachmentSha256(sim.goodNotesUpload.attachmentId)) {
+		addAttachmentOrigin(refs.attachmentIds, sim.goodNotesUpload.attachmentId, {
+			sourceType: "exam_sim",
+			sourceId: simId,
+			location: `${loc}:goodNotesUpload.attachmentId`,
+			originalPath: typeof sim.goodNotesUpload.filename === "string" ? sim.goodNotesUpload.filename : undefined,
+		});
+	}
+	if (isPlainRecord(sim.answers)) {
+		for (const [taskId, ans] of Object.entries(sim.answers)) {
+			if (!isPlainRecord(ans) || !Array.isArray(ans.attachmentIds)) continue;
+			for (let i = 0; i < ans.attachmentIds.length; i++) {
+				const attId = ans.attachmentIds[i];
+				if (isAttachmentSha256(attId)) {
+					addAttachmentOrigin(refs.attachmentIds, attId, {
+						sourceType: "exam_sim",
+						sourceId: simId,
+						location: `${loc}:answers.${taskId}.attachmentIds[${i}]`,
+					});
+				}
+			}
+		}
+	}
+}
+
+function mergeMigrationJsonArrayById(
+	existing: unknown[],
+	incoming: unknown[],
+	unionArrayFields: readonly string[] = [],
+): { merged: Record<string, unknown>[]; addedOrUpdated: number; changed: boolean } {
+	const byId = new Map<string, Record<string, unknown>>();
+	for (const item of existing) {
+		if (isPlainRecord(item) && typeof item.id === "string") {
+			byId.set(item.id, item);
+		}
+	}
+	let addedOrUpdated = 0;
+	for (const item of incoming) {
+		if (!isPlainRecord(item) || typeof item.id !== "string") continue;
+		const prev = byId.get(item.id);
+		if (!prev) {
+			byId.set(item.id, item);
+			addedOrUpdated++;
+			continue;
+		}
+		const incomingNewer = parseTimestampOrNegInf(item.updatedAt) > parseTimestampOrNegInf(prev.updatedAt);
+		const next: Record<string, unknown> = incomingNewer ? { ...prev, ...item } : { ...item, ...prev };
+		for (const field of unionArrayFields) {
+			const a = Array.isArray(prev[field]) ? (prev[field] as unknown[]) : [];
+			const b = Array.isArray(item[field]) ? (item[field] as unknown[]) : [];
+			const union: unknown[] = [];
+			const seen = new Set<string>();
+			for (const v of [...a, ...b]) {
+				const k = typeof v === "string" ? v : canonicalJsonString(v);
+				if (!seen.has(k)) {
+					seen.add(k);
+					union.push(v);
+				}
+			}
+			next[field] = union;
+		}
+		if (canonicalJsonString(next) !== canonicalJsonString(prev)) {
+			byId.set(item.id, next);
+			addedOrUpdated++;
+		}
+	}
+	const merged = [...byId.values()];
+	const changed = addedOrUpdated > 0 || (existing.length === 0 && merged.length > 0);
+	return { merged, addedOrUpdated, changed };
+}
+
+const MIGRATION_EXAM_STATUS_RANK: Record<string, number> = {
+	draft: 0,
+	in_progress: 1,
+	submitted: 2,
+	graded: 3,
+};
+
 function scanJobReferences(job: JobRecord, refs: ScannedReferences): void {
 	const loc = `jobs/${job.id}.json`;
 	walkObjectForAttachmentRefs(job, "job", job.id, loc, refs.attachmentIds);
@@ -681,6 +794,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const diagnostics: MigrationDiagnostic[] = [];
 	const excludedSecrets: string[] = [];
 	const bundleFiles = new Map<string, Buffer>();
+	for (const [file, bytes] of collectLibraryArchive(realSourceDir, false, false)) bundleFiles.set(file, bytes);
 
 	// Detect top-level secrets / debug dir without reading them
 	for (const entry of listDirSafe(realSourceDir, realSourceDir)) {
@@ -1115,6 +1229,185 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	}
 
+	// 6b. M1–M5 Platform Data: Learner Memory (learner/), Goals (goals/), Mock Exams (exams-sim/)
+	let competenciesCount = 0;
+	let evidenceEntriesCount = 0;
+	let watchpointsCount = 0;
+	let observationsCount = 0;
+	let goalsCount = 0;
+	let examSimsCount = 0;
+
+	const learnerDir = path.join(/* turbopackIgnore: true */ realSourceDir, "learner");
+	const learnerJsonArrays: Array<{ file: string; countSetter: (n: number) => void }> = [
+		{ file: "competencies.json", countSetter: (n) => { competenciesCount = n; } },
+		{ file: "watchpoints.json", countSetter: (n) => { watchpointsCount = n; } },
+		{ file: "observations.json", countSetter: (n) => { observationsCount = n; } },
+	];
+	for (const item of learnerJsonArrays) {
+		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ learnerDir, item.file));
+		if (!read.ok) {
+			if (read.reason === "symlink") {
+				diagnostics.push({
+					code: "symlink_skipped",
+					severity: "warning",
+					location: `learner/${item.file}`,
+					path: `learner/${item.file}`,
+					message: `Skipped symlinked learner file learner/${item.file}.`,
+				});
+			}
+			continue;
+		}
+		try {
+			const parsed = JSON.parse(read.bytes.toString("utf8")) as unknown;
+			if (!Array.isArray(parsed)) {
+				diagnostics.push({
+					code: "corrupt_record",
+					severity: "warning",
+					location: `learner/${item.file}`,
+					message: `Skipped non-array learner file learner/${item.file}.`,
+				});
+				continue;
+			}
+			item.countSetter(parsed.length);
+			bundleFiles.set(`learner/${item.file}`, Buffer.from(`${JSON.stringify(parsed, null, "\t")}\n`, "utf8"));
+		} catch {
+			diagnostics.push({
+				code: "corrupt_record",
+				severity: "warning",
+				location: `learner/${item.file}`,
+				message: `Skipped invalid JSON in learner/${item.file}.`,
+			});
+		}
+	}
+
+	const evidenceRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ learnerDir, "evidence.jsonl"));
+	if (evidenceRead.ok) {
+		const { lines, corruptCount } = parseJsonlLines(evidenceRead.bytes.toString("utf8"));
+		if (corruptCount > 0) {
+			diagnostics.push({
+				code: "corrupt_record",
+				severity: "warning",
+				location: "learner/evidence.jsonl",
+				message: `Skipped ${corruptCount} malformed JSONL line(s) in learner/evidence.jsonl.`,
+			});
+		}
+		const valid = lines.filter((l) => isPlainRecord(l) && typeof l.id === "string");
+		evidenceEntriesCount = valid.length;
+		bundleFiles.set(
+			"learner/evidence.jsonl",
+			Buffer.from(valid.map((r) => JSON.stringify(r)).join("\n") + (valid.length ? "\n" : ""), "utf8"),
+		);
+	} else if (evidenceRead.reason === "symlink") {
+		diagnostics.push({
+			code: "symlink_skipped",
+			severity: "warning",
+			location: "learner/evidence.jsonl",
+			path: "learner/evidence.jsonl",
+			message: "Skipped symlinked learner/evidence.jsonl.",
+		});
+	}
+
+	const curatorRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ learnerDir, "curator-state.json"));
+	if (curatorRead.ok) {
+		try {
+			const parsed = JSON.parse(curatorRead.bytes.toString("utf8")) as unknown;
+			if (isPlainRecord(parsed)) {
+				bundleFiles.set("learner/curator-state.json", Buffer.from(`${JSON.stringify(parsed, null, "\t")}\n`, "utf8"));
+			}
+		} catch {
+			diagnostics.push({
+				code: "corrupt_record",
+				severity: "warning",
+				location: "learner/curator-state.json",
+				message: "Skipped invalid JSON in learner/curator-state.json.",
+			});
+		}
+	}
+
+	const goalsDir = path.join(/* turbopackIgnore: true */ realSourceDir, "goals");
+	for (const entry of listDirSafe(realSourceDir, goalsDir).sort((a, b) => a.name.localeCompare(b.name))) {
+		if (!entry.name.endsWith(".json")) continue;
+		const id = entry.name.slice(0, -5);
+		if (!SAFE_RECORD_ID_RE.test(id)) continue;
+		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ goalsDir, entry.name));
+		if (!read.ok) {
+			if (read.reason === "symlink") {
+				diagnostics.push({
+					code: "symlink_skipped",
+					severity: "warning",
+					location: `goals/${entry.name}`,
+					path: `goals/${entry.name}`,
+					message: `Skipped symlinked goal file goals/${entry.name}.`,
+				});
+			}
+			continue;
+		}
+		try {
+			const parsed = JSON.parse(read.bytes.toString("utf8")) as unknown;
+			if (!isPlainRecord(parsed) || parsed.id !== id) {
+				diagnostics.push({
+					code: "corrupt_record",
+					severity: "warning",
+					location: `goals/${entry.name}`,
+					message: `Skipped malformed goal record goals/${entry.name}.`,
+				});
+				continue;
+			}
+			scanGoalReferences(parsed, id, refs);
+			bundleFiles.set(`goals/${entry.name}`, read.bytes);
+			goalsCount++;
+		} catch {
+			diagnostics.push({
+				code: "corrupt_record",
+				severity: "warning",
+				location: `goals/${entry.name}`,
+				message: `Skipped invalid JSON in goals/${entry.name}.`,
+			});
+		}
+	}
+
+	const examsSimDir = path.join(/* turbopackIgnore: true */ realSourceDir, "exams-sim");
+	for (const entry of listDirSafe(realSourceDir, examsSimDir).sort((a, b) => a.name.localeCompare(b.name))) {
+		if (!entry.name.endsWith(".json")) continue;
+		const id = entry.name.slice(0, -5);
+		if (!SAFE_RECORD_ID_RE.test(id)) continue;
+		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ examsSimDir, entry.name));
+		if (!read.ok) {
+			if (read.reason === "symlink") {
+				diagnostics.push({
+					code: "symlink_skipped",
+					severity: "warning",
+					location: `exams-sim/${entry.name}`,
+					path: `exams-sim/${entry.name}`,
+					message: `Skipped symlinked exam simulation file exams-sim/${entry.name}.`,
+				});
+			}
+			continue;
+		}
+		try {
+			const parsed = JSON.parse(read.bytes.toString("utf8")) as unknown;
+			if (!isPlainRecord(parsed) || parsed.id !== id) {
+				diagnostics.push({
+					code: "corrupt_record",
+					severity: "warning",
+					location: `exams-sim/${entry.name}`,
+					message: `Skipped malformed exam simulation record exams-sim/${entry.name}.`,
+				});
+				continue;
+			}
+			scanExamSimReferences(parsed, id, refs);
+			bundleFiles.set(`exams-sim/${entry.name}`, read.bytes);
+			examSimsCount++;
+		} catch {
+			diagnostics.push({
+				code: "corrupt_record",
+				severity: "warning",
+				location: `exams-sim/${entry.name}`,
+				message: `Skipped invalid JSON in exams-sim/${entry.name}.`,
+			});
+		}
+	}
+
 	// 7. Reachability-filtered attachments & referenced local files
 	const bundledAttachments = new Map<string, MigrationBundleAttachmentEntry>();
 	const chatSnapshotIds = new Set<string>();
@@ -1146,7 +1439,10 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 		const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.filePath);
 		const actualSha = sha256Hex(bytes);
-		const sniffed = detectAttachmentMimeType(bytes);
+		const sniffed = detectAttachmentMimeType(bytes, {
+			filename: resolved.meta.filename,
+			declaredMimeType: resolved.meta.mimeType,
+		});
 		const kind = sniffed ? attachmentKindForMime(sniffed) : null;
 		if (actualSha !== id || !sniffed || sniffed !== resolved.meta.mimeType || !kind || bytes.byteLength > attachmentMaxBytesForKind(kind)) {
 			diagnostics.push({
@@ -1212,7 +1508,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		if (resolved) {
 			matchedFilesReal.add(fs.realpathSync(/* turbopackIgnore: true */ resolved.resolvedPath));
 			const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.resolvedPath);
-			const sniffed = detectAttachmentMimeType(bytes);
+			const sniffed = detectAttachmentMimeType(bytes, { filename: path.basename(resolved.resolvedPath) });
 			if (!sniffed) {
 				if (ref.origin.sourceType !== "source" || /\.(?:png|jpe?g|webp|gif|pdf)$/i.test(resolved.resolvedPath)) {
 					const rejectKey = `${ref.origin.location}::${ref.path}`;
@@ -1362,6 +1658,12 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 			jobs: jobsCount,
 			prompts: promptsCount,
 			themes: themesCount,
+			...(competenciesCount > 0 ? { competencies: competenciesCount } : {}),
+			...(evidenceEntriesCount > 0 ? { evidenceEntries: evidenceEntriesCount } : {}),
+			...(watchpointsCount > 0 ? { watchpoints: watchpointsCount } : {}),
+			...(observationsCount > 0 ? { observations: observationsCount } : {}),
+			...(goalsCount > 0 ? { goals: goalsCount } : {}),
+			...(examSimsCount > 0 ? { examSims: examSimsCount } : {}),
 		},
 		...(settingsUpdatedAt ? { settingsUpdatedAt } : {}),
 		legacyLedgers,
@@ -1483,6 +1785,7 @@ function createEmptyImportReport(
 
 interface InternalApplyPlan {
 	report: MigrationImportReport;
+	library: ReturnType<typeof planLibraryRestore>;
 	attachmentsToIngest: Array<{ entry: MigrationBundleAttachmentEntry; bytes: Buffer }>;
 	chatsToWrite: Array<{ id: string; jsonText: string }>;
 	settingsToWrite: { jsonText: string } | null;
@@ -1501,6 +1804,15 @@ interface InternalApplyPlan {
 	jobsToWrite: Array<{ id: string; record: JobRecord; jsonText: string }>;
 	promptsToWrite: Array<{ segmentPath: string; text: string }>;
 	themesToWrite: Array<{ id: string; jsonText: string }>;
+	learnerWrites: {
+		competenciesJson: string | null;
+		evidenceJsonl: string | null;
+		watchpointsJson: string | null;
+		observationsJson: string | null;
+		curatorStateJson: string | null;
+	};
+	goalsToWrite: Array<{ id: string; jsonText: string }>;
+	examSimsToWrite: Array<{ id: string; jsonText: string }>;
 }
 
 function inspectBundleTreeForSecurity(
@@ -1540,6 +1852,7 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 
 	const emptyPlan = (): InternalApplyPlan => ({
 		report,
+		library: null,
 		attachmentsToIngest: [],
 		chatsToWrite: [],
 		settingsToWrite: null,
@@ -1558,6 +1871,15 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 		jobsToWrite: [],
 		promptsToWrite: [],
 		themesToWrite: [],
+		learnerWrites: {
+			competenciesJson: null,
+			evidenceJsonl: null,
+			watchpointsJson: null,
+			observationsJson: null,
+			curatorStateJson: null,
+		},
+		goalsToWrite: [],
+		examSimsToWrite: [],
 	});
 
 	const bundleStat = fs.lstatSync(/* turbopackIgnore: true */ resolvedBundle, { throwIfNoEntry: false });
@@ -1580,8 +1902,17 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 		realTargetDir = fs.realpathSync(/* turbopackIgnore: true */ resolvedTarget);
 
 		validateTargetSubpath(realTargetDir, ["settings.json"], "file", report.integrity.errors);
-		for (const dirName of ["chats", "jobs", "prompts", "themes", "graph", "attachments"] as const) {
+		for (const dirName of ["chats", "jobs", "prompts", "themes", "graph", "attachments", "learner", "goals", "exams-sim"] as const) {
 			validateTargetSubpath(realTargetDir, [dirName], "dir", report.integrity.errors);
+		}
+		for (const learnerFile of [
+			"competencies.json",
+			"evidence.jsonl",
+			"watchpoints.json",
+			"observations.json",
+			"curator-state.json",
+		] as const) {
+			validateTargetSubpath(realTargetDir, ["learner", learnerFile], "file", report.integrity.errors);
 		}
 		for (const graphFile of [
 			"format.json",
@@ -1666,7 +1997,10 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 			report.integrity.errors.push(`Attachment ${entry.id} byte length mismatch`);
 			continue;
 		}
-		const sniffed = detectAttachmentMimeType(bytes);
+		const sniffed = detectAttachmentMimeType(bytes, {
+			filename: entry.filename,
+			declaredMimeType: entry.mimeType,
+		});
 		if (!sniffed || sniffed !== entry.mimeType) {
 			report.integrity.errors.push(`Attachment ${entry.id} failed MIME sniffing (declared ${entry.mimeType}, detected ${sniffed ?? "none"})`);
 			continue;
@@ -1784,6 +2118,13 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 	}
 
 	const plan = emptyPlan();
+	try {
+		plan.library = planLibraryRestore(bundleBuffers, resolvedTarget, "merge", !dryRun);
+	} catch (error) {
+		report.integrity.valid = false;
+		report.integrity.errors.push(error instanceof Error ? error.message : "Could not validate Study Library.");
+		return emptyPlan();
+	}
 	plan.attachmentsToIngest = attachmentsToIngest;
 
 	// Plan Chats
@@ -2450,6 +2791,241 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 		}
 	}
 
+	// Plan M1–M5: Learner Memory, Goals, and Exam Simulations
+	const hasLearnerInBundle = [...bundleBuffers.keys()].some((k) => k.startsWith("learner/"));
+	if (hasLearnerInBundle) {
+		const learnerSummary = {
+			competenciesMerged: 0,
+			evidenceMerged: 0,
+			watchpointsMerged: 0,
+			observationsMerged: 0,
+		};
+
+		const planLearnerArray = (
+			filename: "competencies.json" | "watchpoints.json" | "observations.json",
+			unionFields: readonly string[],
+		): { jsonText: string | null; count: number } => {
+			const bundleBytes = bundleBuffers.get(`learner/${filename}`);
+			if (!bundleBytes) return { jsonText: null, count: 0 };
+			let incoming: unknown[] = [];
+			try {
+				const parsed = JSON.parse(bundleBytes.toString("utf8")) as unknown;
+				if (Array.isArray(parsed)) incoming = parsed;
+			} catch {
+				return { jsonText: null, count: 0 };
+			}
+			const targetRead = realTargetDir
+				? readFileNoSymlink(realTargetDir, path.join(/* turbopackIgnore: true */ realTargetDir, "learner", filename))
+				: { ok: false as const, reason: "missing" as const };
+			if (!targetRead.ok && (targetRead.reason === "symlink" || targetRead.reason === "not_file")) {
+				pushUniqueError(report.integrity.errors, `Target learner/${filename} is invalid (${targetRead.reason})`);
+				return { jsonText: null, count: 0 };
+			}
+			let existing: unknown[] = [];
+			if (targetRead.ok) {
+				try {
+					const parsed = JSON.parse(targetRead.bytes.toString("utf8")) as unknown;
+					if (Array.isArray(parsed)) existing = parsed;
+				} catch {
+					existing = [];
+				}
+			}
+			const res = mergeMigrationJsonArrayById(existing, incoming, unionFields);
+			if (!res.changed) return { jsonText: null, count: 0 };
+			return { jsonText: `${JSON.stringify(res.merged, null, "\t")}\n`, count: res.addedOrUpdated };
+		};
+
+		const compPlan = planLearnerArray("competencies.json", ["aliases", "goalIds", "roadmapNodeIds"]);
+		plan.learnerWrites.competenciesJson = compPlan.jsonText;
+		learnerSummary.competenciesMerged = compPlan.count;
+
+		const wpPlan = planLearnerArray("watchpoints.json", ["competencyIds", "evidenceIds"]);
+		plan.learnerWrites.watchpointsJson = wpPlan.jsonText;
+		learnerSummary.watchpointsMerged = wpPlan.count;
+
+		const obsPlan = planLearnerArray("observations.json", ["competencyIds", "evidenceIds"]);
+		plan.learnerWrites.observationsJson = obsPlan.jsonText;
+		learnerSummary.observationsMerged = obsPlan.count;
+
+		const bundleEvidenceBytes = bundleBuffers.get("learner/evidence.jsonl");
+		if (bundleEvidenceBytes) {
+			const targetEvRead = realTargetDir
+				? readFileNoSymlink(realTargetDir, path.join(/* turbopackIgnore: true */ realTargetDir, "learner", "evidence.jsonl"))
+				: { ok: false as const, reason: "missing" as const };
+			if (!targetEvRead.ok && (targetEvRead.reason === "symlink" || targetEvRead.reason === "not_file")) {
+				pushUniqueError(report.integrity.errors, `Target learner/evidence.jsonl is invalid (${targetEvRead.reason})`);
+			} else {
+				const existingLines = targetEvRead.ok
+					? parseJsonlLines(targetEvRead.bytes.toString("utf8")).lines.filter((l): l is Record<string, unknown> => isPlainRecord(l))
+					: [];
+				const incomingLines = parseJsonlLines(bundleEvidenceBytes.toString("utf8")).lines.filter(
+					(l): l is Record<string, unknown> => isPlainRecord(l),
+				);
+				const byKey = new Map<string, Record<string, unknown>>();
+				for (const item of existingLines) {
+					const k = typeof item.dedupeKey === "string" ? item.dedupeKey : typeof item.id === "string" ? item.id : canonicalJsonString(item);
+					byKey.set(k, item);
+				}
+				let mergedCount = 0;
+				for (const item of incomingLines) {
+					const k = typeof item.dedupeKey === "string" ? item.dedupeKey : typeof item.id === "string" ? item.id : canonicalJsonString(item);
+					const prev = byKey.get(k);
+					const prevAdj = Array.isArray(prev?.adjustments) ? prev.adjustments.length : 0;
+					const incAdj = Array.isArray(item.adjustments) ? item.adjustments.length : 0;
+					if (!prev || incAdj > prevAdj) {
+						byKey.set(k, item);
+						mergedCount++;
+					}
+				}
+				if (mergedCount > 0 || (!targetEvRead.ok && byKey.size > 0)) {
+					const allEntries = [...byKey.values()];
+					plan.learnerWrites.evidenceJsonl =
+						allEntries.map((r) => JSON.stringify(r)).join("\n") + (allEntries.length ? "\n" : "");
+					learnerSummary.evidenceMerged = mergedCount;
+				}
+			}
+		}
+
+		const bundleCuratorBytes = bundleBuffers.get("learner/curator-state.json");
+		if (bundleCuratorBytes) {
+			const targetCurRead = realTargetDir
+				? readFileNoSymlink(realTargetDir, path.join(/* turbopackIgnore: true */ realTargetDir, "learner", "curator-state.json"))
+				: { ok: false as const, reason: "missing" as const };
+			if (!targetCurRead.ok) {
+				if (targetCurRead.reason === "symlink" || targetCurRead.reason === "not_file") {
+					pushUniqueError(report.integrity.errors, `Target learner/curator-state.json is invalid (${targetCurRead.reason})`);
+				} else {
+					plan.learnerWrites.curatorStateJson = bundleCuratorBytes.toString("utf8");
+				}
+			} else {
+				try {
+					const inc = JSON.parse(bundleCuratorBytes.toString("utf8")) as { lastRunAt?: string };
+					const cur = JSON.parse(targetCurRead.bytes.toString("utf8")) as { lastRunAt?: string };
+					if (parseTimestampOrNegInf(inc.lastRunAt) > parseTimestampOrNegInf(cur.lastRunAt)) {
+						plan.learnerWrites.curatorStateJson = bundleCuratorBytes.toString("utf8");
+					}
+				} catch {
+					plan.learnerWrites.curatorStateJson = bundleCuratorBytes.toString("utf8");
+				}
+			}
+		}
+
+		report.learner = learnerSummary;
+	}
+
+	const goalBundleKeys = [...bundleBuffers.keys()].filter((k) => k.startsWith("goals/") && k.endsWith(".json")).sort();
+	if (goalBundleKeys.length > 0) {
+		report.goals = { create: [], update: [], skipServerNewer: [], skipUnchanged: [] };
+		for (const rel of goalBundleKeys) {
+			const id = rel.slice("goals/".length, -".json".length);
+			if (!SAFE_RECORD_ID_RE.test(id)) continue;
+			if (realTargetDir && !validateTargetSubpath(realTargetDir, ["goals", `${id}.json`], "file", report.integrity.errors)) {
+				continue;
+			}
+			const bytes = bundleBuffers.get(rel)!;
+			let incoming: Record<string, unknown>;
+			try {
+				const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
+				if (!isPlainRecord(parsed)) continue;
+				incoming = parsed;
+			} catch {
+				continue;
+			}
+			const targetRead = realTargetDir
+				? readFileNoSymlink(realTargetDir, path.join(/* turbopackIgnore: true */ realTargetDir, "goals", `${id}.json`))
+				: { ok: false as const, reason: "missing" as const };
+			if (!targetRead.ok) {
+				if (targetRead.reason === "symlink" || targetRead.reason === "not_file") {
+					pushUniqueError(report.integrity.errors, `Target goal path is invalid (${targetRead.reason}): goals/${id}.json`);
+					continue;
+				}
+				report.goals.create.push(id);
+				plan.goalsToWrite.push({ id, jsonText: bytes.toString("utf8") });
+				continue;
+			}
+			try {
+				const existing = JSON.parse(targetRead.bytes.toString("utf8")) as Record<string, unknown>;
+				const incomingMs = parseTimestampOrNegInf(incoming.updatedAt);
+				const existingMs = parseTimestampOrNegInf(existing.updatedAt);
+				if (existingMs > incomingMs) {
+					report.goals.skipServerNewer.push(id);
+				} else if (existingMs === incomingMs) {
+					if (canonicalJsonString(existing) === canonicalJsonString(incoming)) {
+						report.goals.skipUnchanged.push(id);
+					} else {
+						report.goals.skipServerNewer.push(id);
+					}
+				} else {
+					report.goals.update.push(id);
+					plan.goalsToWrite.push({ id, jsonText: bytes.toString("utf8") });
+				}
+			} catch {
+				report.goals.update.push(id);
+				plan.goalsToWrite.push({ id, jsonText: bytes.toString("utf8") });
+			}
+		}
+	}
+
+	const examSimBundleKeys = [...bundleBuffers.keys()].filter((k) => k.startsWith("exams-sim/") && k.endsWith(".json")).sort();
+	if (examSimBundleKeys.length > 0) {
+		report.examSims = { create: [], update: [], skipServerNewer: [], skipUnchanged: [] };
+		for (const rel of examSimBundleKeys) {
+			const id = rel.slice("exams-sim/".length, -".json".length);
+			if (!SAFE_RECORD_ID_RE.test(id)) continue;
+			if (realTargetDir && !validateTargetSubpath(realTargetDir, ["exams-sim", `${id}.json`], "file", report.integrity.errors)) {
+				continue;
+			}
+			const bytes = bundleBuffers.get(rel)!;
+			let incoming: Record<string, unknown>;
+			try {
+				const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
+				if (!isPlainRecord(parsed)) continue;
+				incoming = parsed;
+			} catch {
+				continue;
+			}
+			const targetRead = realTargetDir
+				? readFileNoSymlink(realTargetDir, path.join(/* turbopackIgnore: true */ realTargetDir, "exams-sim", `${id}.json`))
+				: { ok: false as const, reason: "missing" as const };
+			if (!targetRead.ok) {
+				if (targetRead.reason === "symlink" || targetRead.reason === "not_file") {
+					pushUniqueError(report.integrity.errors, `Target exam simulation path is invalid (${targetRead.reason}): exams-sim/${id}.json`);
+					continue;
+				}
+				report.examSims.create.push(id);
+				plan.examSimsToWrite.push({ id, jsonText: bytes.toString("utf8") });
+				continue;
+			}
+			try {
+				const existing = JSON.parse(targetRead.bytes.toString("utf8")) as Record<string, unknown>;
+				const exRank = MIGRATION_EXAM_STATUS_RANK[String(existing.status ?? "")] ?? -1;
+				const inRank = MIGRATION_EXAM_STATUS_RANK[String(incoming.status ?? "")] ?? -1;
+				const incomingMs = parseTimestampOrNegInf(incoming.updatedAt);
+				const existingMs = parseTimestampOrNegInf(existing.updatedAt);
+				if (inRank > exRank) {
+					report.examSims.update.push(id);
+					plan.examSimsToWrite.push({ id, jsonText: bytes.toString("utf8") });
+				} else if (exRank > inRank) {
+					report.examSims.skipServerNewer.push(id);
+				} else if (existingMs > incomingMs) {
+					report.examSims.skipServerNewer.push(id);
+				} else if (existingMs === incomingMs) {
+					if (canonicalJsonString(existing) === canonicalJsonString(incoming)) {
+						report.examSims.skipUnchanged.push(id);
+					} else {
+						report.examSims.skipServerNewer.push(id);
+					}
+				} else {
+					report.examSims.update.push(id);
+					plan.examSimsToWrite.push({ id, jsonText: bytes.toString("utf8") });
+				}
+			} catch {
+				report.examSims.update.push(id);
+				plan.examSimsToWrite.push({ id, jsonText: bytes.toString("utf8") });
+			}
+		}
+	}
+
 	if (report.integrity.errors.length > 0) {
 		report.integrity.valid = false;
 		return emptyPlan();
@@ -2482,7 +3058,7 @@ export function importProfile(options: ImportProfileOptions): MigrationImportRep
 	}
 
 	const targetDir = report.targetDir;
-	let bytesWritten = 0;
+	let bytesWritten = applyLibraryRestore(plan.library, targetDir);
 
 	const ensureDir = (dir: string): void => {
 		fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true });
@@ -2633,6 +3209,55 @@ export function importProfile(options: ImportProfileOptions): MigrationImportRep
 			writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: false });
 			removeLeftoverTemps(dest);
 			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+		}
+	}
+
+	// 8. M1–M5 Platform Data (learner/, goals/, exams-sim/)
+	let anyActivityRelevantWrite = plan.chatsToWrite.length > 0;
+	const learnerTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "learner");
+	const learnerFileWrites: Array<[string, string | null]> = [
+		["competencies.json", plan.learnerWrites.competenciesJson],
+		["evidence.jsonl", plan.learnerWrites.evidenceJsonl],
+		["watchpoints.json", plan.learnerWrites.watchpointsJson],
+		["observations.json", plan.learnerWrites.observationsJson],
+		["curator-state.json", plan.learnerWrites.curatorStateJson],
+	];
+	for (const [filename, text] of learnerFileWrites) {
+		if (text === null) continue;
+		ensureDir(learnerTargetDir);
+		const dest = path.join(/* turbopackIgnore: true */ learnerTargetDir, filename);
+		writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
+		bytesWritten += Buffer.byteLength(text, "utf8");
+		anyActivityRelevantWrite = true;
+	}
+
+	if (plan.goalsToWrite.length > 0) {
+		const goalsTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "goals");
+		ensureDir(goalsTargetDir);
+		for (const item of plan.goalsToWrite) {
+			const dest = path.join(/* turbopackIgnore: true */ goalsTargetDir, `${item.id}.json`);
+			writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
+			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+			anyActivityRelevantWrite = true;
+		}
+	}
+
+	if (plan.examSimsToWrite.length > 0) {
+		const examsTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "exams-sim");
+		ensureDir(examsTargetDir);
+		for (const item of plan.examSimsToWrite) {
+			const dest = path.join(/* turbopackIgnore: true */ examsTargetDir, `${item.id}.json`);
+			writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
+			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+			anyActivityRelevantWrite = true;
+		}
+	}
+
+	if (anyActivityRelevantWrite) {
+		try {
+			fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
+		} catch {
+			/* ignore */
 		}
 	}
 

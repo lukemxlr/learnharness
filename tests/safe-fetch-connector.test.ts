@@ -11,8 +11,12 @@ import { createAddressCheckedAgent, isPublicAddress, safeFetch } from "../src/ag
 function lookup(next: () => string): LookupFunction {
 	return (_hostname, options, callback) => {
 		const address = next(), family = address.includes(":") ? 6 : 4;
-		if (options.all) callback(null, [{ address, family }]);
-		else callback(null, address, family);
+		// Match Node's asynchronous DNS lookup. A synchronous result on Windows
+		// can leave the peer address unavailable after Undici configures the socket.
+		queueMicrotask(() => {
+			if (options.all) callback(null, [{ address, family }]);
+			else callback(null, address, family);
+		});
 	};
 }
 

@@ -29,7 +29,8 @@ import {
 	unregisterLiveAgent,
 } from "./jobs.ts";
 import { runPiTurn } from "./pi/ui-stream.ts";
-import { setFileAccessPolicy } from "../agent/tools/file-access.ts";
+import { runWithSessionFilePolicy, setFileAccessPolicy, setLibraryAssetReader, setLibraryDocumentTextReader } from "../agent/tools/file-access.ts";
+import { buildSessionLibraryPromptBrief, extractReadableTextForLibraryPath, readLibraryAsset, resolveSessionLibraryPolicy } from "./library.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { providerEventNote } from "../agent/provider-events.ts";
@@ -56,6 +57,7 @@ import { sideChats, type SideChatService } from "./side-chat.ts";
 import { SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
 import { registerTurn, rememberTurnFailure, unregisterTurn } from "./turn-runs.ts";
 import { persistTurn, triggerExtraction, TurnPersistenceError } from "./turn-service.ts";
+import { inferSessionMetadata } from "./session-metadata.ts";
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf } from "../core/native-messages.ts";
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
@@ -65,7 +67,14 @@ import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
-import { clearLiveTurnAttachments, hydrateMessagesSync, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
+import { clearLiveTurnAttachments, hydrateMessagesSync, readChatAttachment, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
+import {
+	buildTutorMemoryBriefForChat,
+	cancelPendingLazyMemoryCurator,
+	recordTurnEvidence,
+	scheduleLazyMemoryCurator,
+} from "./learner-memory.ts";
+import { updateActivityIndexForChat } from "./activity-index.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
@@ -176,11 +185,17 @@ function retentionForSlot(slot: ModelSlotName) {
 	return () => stores.settingsStore.readSettings()?.models?.[slot]?.cacheRetention;
 }
 
-setJobRespawn((jobId) => void jobRunner.runJob(jobId));
+setJobRespawn((jobId) => {
+	const job = stores.jobStore.getJob(jobId);
+	const access = job ? stores.chatStore.getChat(job.chatId)?.settings?.libraryAccess : undefined;
+	void runWithSessionFilePolicy({ library: resolveSessionLibraryPolicy(access) }, () => jobRunner.runJob(jobId));
+});
 // The learner-filesystem policy (file-access wave): every tool registry is
 // built in this composition root, so the seam is installed here — the
 // tools read it fresh per call (allowed folders + the app's private paths).
 setFileAccessPolicy(fileAccessPolicy);
+setLibraryDocumentTextReader(extractReadableTextForLibraryPath);
+setLibraryAssetReader(readLibraryAsset);
 
 /** The route-facing entry: parse {chatId, input} and run one turn. */
 export async function handleChatRequest(
@@ -219,6 +234,8 @@ export async function handleChatInput(
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
 ): Promise<Response> {
+	// Active learner turn resets/defers any pending idle lazy-curator timer until the session goes quiet.
+	cancelPendingLazyMemoryCurator();
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
 	if (!initialRecord) {
@@ -698,7 +715,9 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	let pendingSideBudgetError: Error | undefined;
+	const libraryAccess = record.settings?.libraryAccess;
 	const agentOpts: AgentBuildOptions = {
+		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess),
 		pluginContributions,
 		engine,
 		callPurpose,
@@ -752,6 +771,15 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
+		// M1 Silent-diagnostic Learner Memory context (suppressed when Fresh Practice is on).
+		...(record.learningContext?.memoryDisabled ? {} : (() => {
+			try {
+				const brief = buildTutorMemoryBriefForChat(record);
+				return brief ? { memoryBrief: brief } : {};
+			} catch {
+				return {};
+			}
+		})()),
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -840,7 +868,10 @@ export async function handleChatInput(
 		// JSONL event stream with the record's turns; no-op unless
 		// LH_PROVIDER_EVENTS=1.
 		providerEventNote(chatId, "turn", `run start (base: ${agentMessages.length} messages)`);
-		const handle = runPiTurn({
+		const handle = runWithSessionFilePolicy({
+			library: resolveSessionLibraryPolicy(libraryAccess),
+			readAttachment: (id) => readChatAttachment(id, [...merged, ...(stores.chatStore.getChat(chatId)?.messages ?? []), ...pendingUserSteerMessages(chatId)]),
+		}, () => runPiTurn({
 			agent: constructed,
 			requestCycle,
 			// The next-turn SDK hook covers internal calls. The steering poll
@@ -894,9 +925,8 @@ export async function handleChatInput(
 				const admittedMessages = turnMessages.filter((message) => !tentativeSideIds.has((message as LhMessage).id) || admittedSideIds.has((message as LhMessage).id));
 				const stamped = persistTurn(stores.chatStore, chatId, persistBaseCount, admittedMessages, isAborted);
 				noteSteersDurable(chatId, stores.chatStore.getChat(chatId)?.messages ?? stamped);
-				// usage log append (idempotent per turn id) — the stats bar
-				// refolds this on the client after the turn settles. The
-				// provenance message is the turn's FIRST new assistant message.
+				// usage log append (idempotent per turn id) — runs BEFORE activity/memory settlement
+				// so the persisted record read below already includes this turn's usage entry.
 				const response = stamped.find((m) => (m as { role?: string }).role === "assistant");
 				if (response && steps.length > 0) {
 					stores.chatStore.appendTurnUsage(chatId, {
@@ -906,6 +936,31 @@ export async function handleChatInput(
 						model: modelId,
 						steps,
 					});
+				}
+				const completedReply = stamped.findLast((message) => message.role === "assistant");
+				if (process.env.NODE_ENV !== "test" && !isAborted && completedReply &&
+					completedReply.stopReason !== "error" && completedReply.stopReason !== "aborted" &&
+					connectionBackgroundAllowed(conversation.provider)) {
+					const settled = stores.chatStore.getChat(chatId);
+					if (settled) void inferSessionMetadata(stores.chatStore, settled,
+						() => piEngineForSpec({ ...conversation, thinkingLevel: "off" }, true, undefined, retentionForSlot("strong")),
+						{ id: `metadata:${turnUsageId}`, messageId: completedReply.id },
+					).catch((error: unknown) => {
+						console.warn(`[chat ${chatId}] session metadata unavailable:`, error instanceof Error ? error.name : "Unknown error");
+					});
+				}
+				// M1 + M2 deterministic post-turn settlement (runs for BOTH teach and practice, idempotent).
+				try {
+					const settledChat = stores.chatStore.getChat(chatId);
+					if (settledChat) {
+						const evResult = recordTurnEvidence(settledChat);
+						updateActivityIndexForChat(settledChat);
+						if (evResult.recordedCount > 0) {
+							scheduleLazyMemoryCurator();
+						}
+					}
+				} catch (err) {
+					console.error(`[chat ${chatId}] learner/activity post-turn update failed:`, err);
 				}
 				// GRAPH GATE (settings-storage wave, 2026-09-19): the write channel —
 				// extraction, its auditor — dies with the master switch.
@@ -976,7 +1031,7 @@ export async function handleChatInput(
 						};
 					}, chatId);
 			},
-		});
+		}));
 		// The turn is now a live background object: register it so any view
 		// can reattach (GET /api/chats/[id]/stream) or remotely abort it
 		// (POST /api/activity/abort, kind "turn"). Registration after the
