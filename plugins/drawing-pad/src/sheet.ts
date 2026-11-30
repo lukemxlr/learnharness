@@ -374,8 +374,12 @@ export function mountSheet(
 
   viewport.append(inkCanvas, gridCanvas);
 
-  // Order in DOM: pillWrap -> topbar -> errorBanner -> questionDrawer -> viewport
-  root.append(pillWrap, topbar, errorBanner, questionDrawer, viewport);
+  const main = document.createElement("div");
+  main.className = "drawing-pad-main";
+  main.append(questionDrawer, viewport);
+
+  // Order in DOM: pillWrap -> topbar -> errorBanner -> main (questionDrawer + viewport)
+  root.append(pillWrap, topbar, errorBanner, main);
   container.append(root);
 
   const renderChrome = () => {
@@ -391,6 +395,7 @@ export function mountSheet(
     const chevron = questionBtn.querySelector(".drawing-pad-chevron");
     if (chevron) chevron.innerHTML = questionExpanded ? CHEVRON_UP : CHEVRON_DOWN;
     questionDrawer.hidden = !questionExpanded;
+    root.dataset.questionExpanded = String(questionExpanded);
 
     gridBtn.setAttribute("aria-pressed", String(draft.grid));
     stylusBtn.setAttribute("aria-pressed", String(state.stylusOnly));
