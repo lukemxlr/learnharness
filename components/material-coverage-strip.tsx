@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangleIcon, CheckCircle2Icon, ChevronDownIcon, EyeOffIcon, FileTextIcon } from "lucide-react";
 import type { MaterialCoverageEntry } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -45,16 +45,20 @@ export function MaterialCoverageStrip({
 	coverage,
 	title = "Source coverage",
 	className,
+	autoExpandOnAttention = false,
 }: {
 	coverage?: readonly MaterialCoverageEntry[] | null;
 	title?: string;
 	className?: string;
+	autoExpandOnAttention?: boolean;
 }) {
-	const [expanded, setExpanded] = useState(false);
+	const fullCount = coverage ? coverage.filter((c) => c.status === "full").length : 0;
+	const attentionCount = coverage ? coverage.length - fullCount : 0;
+	const [expanded, setExpanded] = useState(autoExpandOnAttention && attentionCount > 0);
+	useEffect(() => {
+		if (autoExpandOnAttention && attentionCount > 0) setExpanded(true);
+	}, [autoExpandOnAttention, attentionCount]);
 	if (!coverage || coverage.length === 0) return null;
-
-	const fullCount = coverage.filter((c) => c.status === "full").length;
-	const attentionCount = coverage.length - fullCount;
 
 	return (
 		<div

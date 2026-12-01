@@ -6,6 +6,7 @@
  * 2. Generates a source-anchored, editable Scope Contract + acyclic Roadmap DAG (`modules[]` & `nodes[]`).
  */
 
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import type {
 	ArchitectQuestion,
@@ -361,12 +362,14 @@ export async function coachStudyPlanTurn(params: {
 	userMessage: string;
 	materialsText: string;
 	materialImages?: ArchitectMaterialImage[];
+	materialTools?: Record<string, AgentTool<any>>;
 	existingCompetencies: readonly CompetencyRecord[];
 	forceDraft?: boolean;
 	signal?: AbortSignal;
 }): Promise<StudyPlanCoachTurnResult> {
 	const supportsVision = params.engine.model.input?.includes("image") ?? false;
 	const usableImages = supportsVision ? (params.materialImages ?? []).slice(0, 10) : [];
+	const hasMaterialTools = Boolean(params.materialTools && Object.keys(params.materialTools).length > 0);
 
 	const prompt = JSON.stringify(
 		{
@@ -410,13 +413,21 @@ export async function coachStudyPlanTurn(params: {
 				.filter((c) => !c.archived && !c.mergedIntoId && c.subject.toLowerCase() === params.goal.subject.toLowerCase())
 				.slice(0, 25)
 				.map((c) => c.title),
-			attachedFiles: params.goal.materials.map((m) => ({
-				filename: m.filename,
-				format: m.format ?? "pdf",
-				units: m.unitsTotal ?? m.pageCount,
-				unitKind: m.unitKind ?? "pages",
-			})),
-			materialsExcerpt: params.materialsText.slice(0, 50000),
+			attachedFiles: [
+				...params.goal.materials.map((m) => ({
+					id: m.attachmentId,
+					filename: m.filename,
+					format: m.format ?? "pdf",
+					units: m.unitsTotal ?? m.pageCount,
+					unitKind: m.unitKind ?? "pages",
+				})),
+				...(params.goal.libraryRefs ?? []).map((ref) => ({
+					id: ref.id,
+					filename: ref.labelSnapshot ? `library://${ref.labelSnapshot}` : `library://${ref.id}`,
+					format: ref.kind === "folder" ? "library_folder" : "library_file",
+				})),
+			],
+			materialsExcerpt: params.materialsText.slice(0, 64_000),
 		},
 		null,
 		2,
@@ -448,6 +459,14 @@ export async function coachStudyPlanTurn(params: {
 			"Speak warmly and plainly. Use the language of the student's latest message for your reply, suggested replies and all learner-facing draft plan text, including titles, descriptions, modules and topics.",
 			"If the latest message is the Study Plan button's standard request ('Please draft a complete study plan for … based on our conversation and attached materials.') or its language is unclear, follow the most recent substantive student message. With no such message, use the goal language if clear.",
 			"Never mention internal software terms, JSON, schemas, or prompts.",
+			...(hasMaterialTools
+				? [
+						"You have controlled material-reading tools (`read_material_pages` and `search_study_material`) for the student's attached and Study Library files.",
+						"When the coverage summary shows a PDF or document is partial or has additional pages (e.g. a multi-page exam review PDF or a textbook), use `read_material_pages` or `search_study_material` to inspect the needed pages before answering or drafting the study plan.",
+						"Prioritize exam-specific review sheets, syllabi, and midterm problems over bulky reference textbooks; use `search_study_material` for targeted lookups inside large textbooks rather than reading them cover-to-cover.",
+						"If a file is genuinely unreadable or only partially inspected, tell the student clearly which parts you saw.",
+					]
+				: []),
 			"Your job is to collaborate naturally with the student:",
 			"- If the scope is still vague and forceDraft is false, ask 1–2 concise, high-value questions (e.g. which chapters/lectures are on the exam, what is excluded, whether formulas/calculators are allowed, or what feels toughest).",
 			"- Offer 2–3 short suggestedReplies the student can tap quickly (especially helpful on iPad).",
@@ -457,9 +476,10 @@ export async function coachStudyPlanTurn(params: {
 		].join("\n"),
 		prompt: `Respond to the student's latest message as their Study Plan Coach and call submit_coach_reply:\n\n${prompt}`,
 		images: usableImages,
+		extraTools: params.materialTools,
 		engine: params.engine,
 		signal: params.signal,
-		maxTurns: 3,
+		maxTurns: hasMaterialTools ? 7 : 3,
 		onStep: () => {},
 		neverSubmitted: "Study Plan Coach did not produce a response.",
 	});

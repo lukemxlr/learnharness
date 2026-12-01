@@ -16,6 +16,7 @@ import {
 	AlertTriangleIcon,
 	CheckCircle2Icon,
 	FileTextIcon,
+	FolderOpenIcon,
 	PlusIcon,
 	SettingsIcon,
 	SparklesIcon,
@@ -57,16 +58,20 @@ function buildStarterGreeting(goal: LearningGoal): ScopeCoachMessage {
 		goal.kind === "exam" && goal.examDate
 			? ` Your exam date is set for ${formatDateKey(goal.examDate)}, so I'll pace everything to fit.`
 			: "";
+	const attachedLabels = [
+		...goal.materials.map((m) => m.filename),
+		...(goal.libraryRefs ?? []).map((ref) => ref.labelSnapshot ?? ref.id),
+	];
 	return {
 		id: "coach_welcome",
 		role: "assistant",
 		at: goal.createdAt,
 		content:
-			goal.materials.length > 0
-				? `I see you've attached ${goal.materials.map((m) => m.filename).join(", ")} for **${goal.title}**.${dateLine} Tell me if any chapters are excluded, what aids are allowed, or click "Draft Study Plan" whenever you're ready.`
+			attachedLabels.length > 0
+				? `I see you've attached ${attachedLabels.join(", ")} for **${goal.title}**.${dateLine} Tell me if any chapters are excluded, what aids are allowed, or click "Draft Study Plan" whenever you're ready.`
 				: `Let's build your study plan for **${goal.title}** (${goal.subject}).${dateLine} You can drop in a syllabus, lecture slides, or photos of your notes — or just tell me roughly what chapters and question types will be on the exam.`,
 		suggestedReplies:
-			goal.materials.length > 0
+			attachedLabels.length > 0
 				? [
 						"Let's clarify excluded chapters & allowed aids first",
 						"Suggest a realistic weekly study pace before my exam",
@@ -104,6 +109,7 @@ export function ScopeArchitectPanel({
 	const [uploading, setUploading] = useState(false);
 	const [savingLibrary, setSavingLibrary] = useState(false);
 	const [dragOver, setDragOver] = useState(false);
+	const dragDepthRef = useRef(0);
 	const [busy, setBusy] = useState<string | null>(null);
 	const [composerText, setComposerText] = useState("");
 	const composerTextRef = useRef(composerText);
@@ -367,6 +373,26 @@ export function ScopeArchitectPanel({
 		return last.suggestedReplies ?? [];
 	}, [messages]);
 
+	async function updateLibraryRefs(libraryRefs: NonNullable<LearningGoal["libraryRefs"]>) {
+		setSavingLibrary(true);
+		setStatusMessage(null);
+		try {
+			const data = await libraryRequest<GoalWithReadiness>(
+				`/api/goals/${encodeURIComponent(goal.id)}`,
+				{
+					method: "PUT",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ libraryRefs }),
+				},
+			);
+			onUpdated(data);
+		} catch (err) {
+			setStatusMessage(err instanceof Error ? err.message : "Could not update Study Library links.");
+		} finally {
+			setSavingLibrary(false);
+		}
+	}
+
 	async function handleFileUpload(files: FileList | File[]) {
 		if (uploading || savingLibrary || busy || files.length === 0) return;
 		setUploading(true);
@@ -376,7 +402,12 @@ export function ScopeArchitectPanel({
 		try {
 			const uploadedNames: string[] = [];
 			const rejected: string[] = [];
+			const unavailableCloud: string[] = [];
 			for (const file of Array.from(files)) {
+				if (file.name.toLowerCase().endsWith(".icloud") || file.size === 0) {
+					unavailableCloud.push(file.name);
+					continue;
+				}
 				const kind = attachmentKindForFile(file);
 				if (!kind) {
 					const extMatch = /\.[^.]+$/.exec(file.name.toLowerCase());
@@ -398,13 +429,21 @@ export function ScopeArchitectPanel({
 				onUpdated(data);
 				uploadedNames.push(file.name);
 			}
+			const notices: string[] = [];
+			if (uploadedNames.length > 0) {
+				notices.push(`Added ${uploadedNames.join(", ")}. Ask the coach to build your plan whenever you're ready.`);
+			}
+			if (unavailableCloud.length > 0) {
+				notices.push(
+					`Could not read ${unavailableCloud.join(", ")} (empty or not downloaded locally yet — if stored in iCloud Drive, download the file first and try again).`,
+				);
+			}
 			if (rejected.length > 0) {
-				setStatusMessage(
+				notices.push(
 					`Unsupported file type: ${rejected.join(", ")}. Supported formats: PDF, images, Markdown, text, LaTeX, HTML, code, Jupyter notebooks, Office (.docx, .pptx, .xlsx, .odt, .odp), and EPUB.`,
 				);
-			} else if (uploadedNames.length > 0) {
-				setStatusMessage(`Added ${uploadedNames.join(", ")}. Ask the coach to build your plan whenever you're ready.`);
 			}
+			if (notices.length > 0) setStatusMessage(notices.join(" "));
 		} catch (err) {
 			setStatusMessage(err instanceof Error ? err.message : "Could not upload file.");
 		} finally {
@@ -991,13 +1030,32 @@ export function ScopeArchitectPanel({
 			>
 				{/* LEFT / PRIMARY: Native Chat Canvas (identical rhythm to Teach/Practice sessions) */}
 				<section
-					onDragOver={(e) => {
+					data-testid="study-plan-coach-dropzone"
+					onDragEnter={(e) => {
+						if (!Array.from(e.dataTransfer.types).includes("Files")) return;
 						e.preventDefault();
+						e.stopPropagation();
+						dragDepthRef.current += 1;
 						setDragOver(true);
 					}}
-					onDragLeave={() => setDragOver(false)}
-					onDrop={(e) => {
+					onDragOver={(e) => {
+						if (!Array.from(e.dataTransfer.types).includes("Files")) return;
 						e.preventDefault();
+						e.stopPropagation();
+						e.dataTransfer.dropEffect = "copy";
+						setDragOver(true);
+					}}
+					onDragLeave={(e) => {
+						if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+						e.stopPropagation();
+						dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+						if (dragDepthRef.current === 0) setDragOver(false);
+					}}
+					onDrop={(e) => {
+						if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+						e.preventDefault();
+						e.stopPropagation();
+						dragDepthRef.current = 0;
 						setDragOver(false);
 						void handleFileUpload(e.dataTransfer.files);
 					}}
@@ -1007,12 +1065,12 @@ export function ScopeArchitectPanel({
 						draft && mobilePane === "draft" && "max-lg:hidden",
 					)}
 				>
-					{/* Attached Material Chips + Transparent Coverage (compact strip when present) */}
-					{(goal.materials.length > 0 || (goal.latestMaterialCoverage?.length ?? 0) > 0) && (
+					{/* Attached Material Chips + Library Links + Transparent Coverage (compact strip when present) */}
+					{(goal.materials.length > 0 || (goal.libraryRefs?.length ?? 0) > 0 || (goal.latestMaterialCoverage?.length ?? 0) > 0) && (
 						<div className="shrink-0 border-b border-border/40 px-6 py-2.5">
 							<div className={cn("mx-auto w-full space-y-2", !draft && "lh-transcript-column")}>
-								{goal.materials.length > 0 && (
-									<div className="flex flex-wrap items-center gap-2">
+								{(goal.materials.length > 0 || (goal.libraryRefs?.length ?? 0) > 0) && (
+									<div className="flex flex-wrap items-center gap-2" data-testid="coach-attached-materials">
 										<span className="text-xs text-muted-foreground">Attached:</span>
 										{goal.materials.map((mat) => {
 											const unitLabel =
@@ -1030,11 +1088,37 @@ export function ScopeArchitectPanel({
 												</span>
 											);
 										})}
+										{(goal.libraryRefs ?? []).map((ref) => {
+											const label = ref.labelSnapshot ?? ref.id;
+											return (
+												<span
+													key={`lib:${ref.id}`}
+													data-testid="coach-library-ref-chip"
+													className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card pl-2.5 pr-1.5 py-1 text-xs text-foreground"
+												>
+													<FolderOpenIcon className="size-3 text-muted-foreground shrink-0" aria-hidden />
+													<span className="max-w-[14rem] truncate font-medium">{label}</span>
+													<span className="text-muted-foreground">(Library)</span>
+													<button
+														type="button"
+														aria-label={`Unlink ${label} from Study Library`}
+														disabled={savingLibrary || busy !== null}
+														onClick={() =>
+															void updateLibraryRefs((goal.libraryRefs ?? []).filter((item) => item.id !== ref.id))
+														}
+														className="ml-0.5 rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+													>
+														<XIcon className="size-3" aria-hidden />
+													</button>
+												</span>
+											);
+										})}
 									</div>
 								)}
 								<MaterialCoverageStrip
 									coverage={goal.latestMaterialCoverage}
 									title="Document coverage"
+									autoExpandOnAttention
 								/>
 							</div>
 						</div>
@@ -1209,6 +1293,7 @@ export function ScopeArchitectPanel({
 									onEscape={dictation.active ? dictation.cancel : undefined}
 									placeholder="Message Study Plan Coach"
 									defaultDropTarget={false}
+									fileInsertion={false}
 									onUploadFiles={busy === null ? (files) => void handleFileUpload(files) : undefined}
 									uploading={uploading}
 								/>
@@ -1222,22 +1307,7 @@ export function ScopeArchitectPanel({
 									<LibraryPicker
 										value={goal.libraryRefs ?? []}
 										disabled={busy !== null || uploading}
-										onChange={async (libraryRefs) => {
-											setSavingLibrary(true);
-											try {
-												const data = await libraryRequest<GoalWithReadiness>(
-													`/api/goals/${encodeURIComponent(goal.id)}`,
-													{
-														method: "PUT",
-														headers: { "Content-Type": "application/json" },
-														body: JSON.stringify({ libraryRefs }),
-													},
-												);
-												onUpdated(data);
-											} finally {
-												setSavingLibrary(false);
-											}
-										}}
+										onChange={(libraryRefs) => updateLibraryRefs(libraryRefs)}
 									/>
 									{!draft && (
 										<Button

@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
 	ArchiveIcon,
+	ArchiveRestoreIcon,
 	ArrowLeftIcon,
 	FileTextIcon,
 	ListIcon,
@@ -419,6 +420,33 @@ export function ExamWorkspace({
 		}
 	}
 
+	async function handleRestoreGoal() {
+		setMutatingGoal(true);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ status: "active" }),
+			});
+			if (!res.ok) {
+				setBanner("Could not restore this goal.");
+				setBannerRetry(() => () => void handleRestoreGoal());
+				return;
+			}
+			const updated = (await res.json().catch(() => null)) as GoalWithReadiness | null;
+			if (updated) setData(updated);
+			else setData((prev) => ({ ...prev, goal: { ...prev.goal, status: "active" } }));
+			setBanner("Plan restored to active Exams & Goals.");
+		} catch {
+			setBanner("Network error while restoring this goal. Please try again.");
+			setBannerRetry(() => () => void handleRestoreGoal());
+		} finally {
+			setMutatingGoal(false);
+		}
+	}
+
 	async function handleGoalArchiveOrDelete(action: "archive" | "delete") {
 		setMutatingGoal(true);
 		setBanner(null);
@@ -532,17 +560,32 @@ export function ExamWorkspace({
 							data-goal-options-menu
 							className="absolute right-0 top-12 z-30 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs"
 						>
-							<button
-								type="button"
-								onClick={() => {
-									setGoalMenuOpen(false);
-									setConfirmGoalAction("archive");
-								}}
-								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
-							>
-								<ArchiveIcon className="size-3.5" />
-								<span>Archive plan</span>
-							</button>
+							{data.goal.status === "archived" ? (
+								<button
+									type="button"
+									disabled={mutatingGoal}
+									onClick={() => {
+										setGoalMenuOpen(false);
+										void handleRestoreGoal();
+									}}
+									className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
+								>
+									<ArchiveRestoreIcon className="size-3.5" />
+									<span>{mutatingGoal ? "Restoring…" : "Restore plan"}</span>
+								</button>
+							) : (
+								<button
+									type="button"
+									onClick={() => {
+										setGoalMenuOpen(false);
+										setConfirmGoalAction("archive");
+									}}
+									className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
+								>
+									<ArchiveIcon className="size-3.5" />
+									<span>Archive plan</span>
+								</button>
+							)}
 							<button
 								type="button"
 								onClick={() => {
@@ -631,6 +674,32 @@ export function ExamWorkspace({
 								: cn("mx-auto space-y-5", mapExpanded && roadmapMode === "graph" && tab === "plan" ? "max-w-none" : "max-w-5xl"),
 						)}
 					>
+						{data.goal.status === "archived" && (
+							<div
+								role="status"
+								data-testid="workspace-archived-banner"
+								className={cn(
+									"flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm text-foreground",
+									tab === "setup" && "mx-5 mt-3 shrink-0",
+								)}
+							>
+								<span>
+									This plan is archived. All topics, study progress, and linked sessions are preserved.
+								</span>
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									disabled={mutatingGoal}
+									onClick={() => void handleRestoreGoal()}
+									className="gap-1.5"
+								>
+									<ArchiveRestoreIcon className="size-3.5" />
+									<span>{mutatingGoal ? "Restoring…" : "Restore plan"}</span>
+								</Button>
+							</div>
+						)}
+
 						{banner && (
 							<div
 								role={bannerRetry ? "alert" : "status"}

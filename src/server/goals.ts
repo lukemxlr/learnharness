@@ -38,6 +38,7 @@ import { enqueueGoalWork } from "../store/goals.ts";
 import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
+import { createGoalMaterialTools } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
 import { expandLibraryRefsToMaterialSources } from "./library.ts";
 import type { LibraryRef } from "../core/contracts/library.ts";
@@ -454,22 +455,25 @@ async function gatherGoalMaterials(
 	goal: LearningGoal,
 	allowVision: boolean,
 ): Promise<{
+	sources: MaterialBundleSource[];
 	text: string;
 	images: ArchitectMaterialImage[];
 	coverage: MaterialCoverageEntry[];
 	warnings: string[];
 }> {
-	const sources: MaterialBundleSource[] = goal.materials.map((mat) => ({
+	const attachmentSources: MaterialBundleSource[] = goal.materials.map((mat) => ({
 		sourceKind: "attachment",
 		sourceId: mat.attachmentId,
 		displayName: mat.filename,
 	}));
-	const bundle = await assembleMaterialBundle([...sources, ...expandLibraryRefsToMaterialSources(goal.libraryRefs)], {
+	const allSources = [...attachmentSources, ...expandLibraryRefsToMaterialSources(goal.libraryRefs)];
+	const bundle = await assembleMaterialBundle(allSources, {
 		maxTextChars: 48_000,
 		maxImages: 10,
 		supportsVision: allowVision,
 	});
 	return {
+		sources: allSources,
 		text: bundle.text,
 		images: bundle.images,
 		coverage: bundle.coverage,
@@ -623,6 +627,25 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				}
 			: null;
 		const priorHistory = goal.coachMessages ?? [];
+		const onDemandPages = new Map<string, Set<number>>();
+		const onDemandVisuals = new Map<string, number>();
+		const materialTools =
+			gathered.sources.length > 0
+				? createGoalMaterialTools(gathered.sources, {
+						supportsVision,
+						imageResizeOptions: engine.model.inputLimits?.images?.resize,
+						onMaterialInspected: ({ sourceId, pagesRead, visualsInspected }) => {
+							if (pagesRead.length > 0) {
+								const set = onDemandPages.get(sourceId) ?? new Set<number>();
+								for (const p of pagesRead) set.add(p);
+								onDemandPages.set(sourceId, set);
+							}
+							if (visualsInspected > 0) {
+								onDemandVisuals.set(sourceId, (onDemandVisuals.get(sourceId) ?? 0) + visualsInspected);
+							}
+						},
+					})
+				: undefined;
 		const turn = await coachStudyPlanTurn({
 			engine,
 			goal,
@@ -632,8 +655,29 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				`Draft a complete study plan for ${goal.title} based on our conversation and attached materials, matching the student's language.`,
 			materialsText: gathered.text,
 			materialImages: gathered.images,
+			materialTools,
 			existingCompetencies,
 			forceDraft: action.forceDraft,
+		});
+		const finalCoverage = gathered.coverage.map((entry) => {
+			const extraPages = onDemandPages.get(entry.sourceId);
+			const extraVisuals = onDemandVisuals.get(entry.sourceId) ?? 0;
+			if (!extraPages?.size && extraVisuals === 0) return entry;
+			const nextVisuals = Math.min(entry.visualAssetsTotal, entry.visualAssetsInspected + extraVisuals);
+			const nextUnits =
+				extraPages && extraPages.size > 0
+					? Math.min(entry.unitsTotal, Math.max(entry.unitsIncluded, extraPages.size))
+					: entry.unitsIncluded;
+			const note =
+				extraPages && extraPages.size > 0
+					? `Coach also inspected page${extraPages.size === 1 ? "" : "s"} ${[...extraPages].sort((a, b) => a - b).join(", ")} on demand.`
+					: `Coach also inspected ${extraVisuals} additional visual item${extraVisuals === 1 ? "" : "s"} on demand.`;
+			return {
+				...entry,
+				unitsIncluded: nextUnits,
+				visualAssetsInspected: nextVisuals,
+				warnings: [...entry.warnings, note],
+			};
 		});
 		const assistantMsg: ScopeCoachMessage = {
 			id: coachReplyId ?? `cm_${(Date.now() + 1).toString(36)}_${randomUUID().slice(0, 6)}`,
@@ -661,7 +705,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			const updated: LearningGoal = {
 				...fresh,
 				coachMessages: nextMessages,
-				...(gathered.coverage.length > 0 ? { latestMaterialCoverage: gathered.coverage } : {}),
+				...(finalCoverage.length > 0 ? { latestMaterialCoverage: finalCoverage } : {}),
 				...(assistantMsg.proposedPlan ? { draftPlan: assistantMsg.proposedPlan } : {}),
 				updatedAt: assistantMsg.at,
 			};

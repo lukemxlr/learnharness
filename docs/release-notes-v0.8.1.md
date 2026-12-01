@@ -1,0 +1,7 @@
+# LearnHarness v0.8.1
+
+- **Study Plan Coach uploads & macOS Desktop:** Attaching or dropping files in the Study Plan Coach on Desktop now uploads real files instead of inserting unreadable local file paths, prevents outer drop zones from intercepting drops, shows linked Study Library items directly as chips, and explains when an empty or un-downloaded `.icloud` file needs to be downloaded locally first.
+- **Fair multi-document budgeting & on-demand material reading:** Exam-specific review PDFs are no longer crowded out to page 1 when paired with multiple midterm images or a full textbook. The Study Plan Coach now uses relevance-oriented text and vision budgeting plus goal-scoped on-demand tools (`read_material_pages` and `search_study_material`) with per-turn safety caps, and automatically expands document coverage details whenever a file is partially budgeted or unreadable.
+- **Archived Exams & Goals view with Restore:** Archived exams and learning goals are now accessible under **Archived** in Exams & Goals (including an immediate **Undo** banner after archiving and a **Restore plan** banner when opening an archived plan directly), without generating active study recommendations while archived or losing any topics, progress, materials, or linked sessions on restore.
+
+> **Installers & Updates:** Desktop builds for v0.8.1 are currently unsigned. Automatic update notifications remain enabled, while silent background downloads and automatic installs of unsigned updates are disabled.

@@ -91,15 +91,19 @@ export function AttachFilesButton({
 	onUploadFiles,
 	accept = ATTACHMENT_INPUT_ACCEPT,
 	disabled = false,
+	uploadOnly = false,
 }: {
 	editorRef: React.RefObject<HTMLDivElement | null>;
 	onUploadFiles?: (files: File[]) => void;
 	accept?: string;
 	disabled?: boolean;
+	/** When true (e.g. Study Plan Coach), always upload real files instead of inserting desktop local-path chips. */
+	uploadOnly?: boolean;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const pickerRef = useRef<HTMLInputElement>(null);
-	const desktop = useDesktopPaths();
+	const desktopPaths = useDesktopPaths();
+	const desktop = desktopPaths && !uploadOnly;
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const popupRef = useRef<HTMLDivElement>(null);
 	const choosingFolder = useRef(false);

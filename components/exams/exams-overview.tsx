@@ -16,6 +16,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
 	ArchiveIcon,
+	ArchiveRestoreIcon,
 	ArrowRightIcon,
 	CalendarIcon,
 	ChevronDownIcon,
@@ -117,7 +118,9 @@ export function ExamsOverview({
 	const [confirmGoalDeleteId, setConfirmGoalDeleteId] = useState<string | null>(null);
 	const [openMenuSimId, setOpenMenuSimId] = useState<string | null>(null);
 	const [confirmSimDeleteId, setConfirmSimDeleteId] = useState<string | null>(null);
-	const [sectionFilter, setSectionFilter] = useState<"all" | "plans" | "practice">("all");
+	const [sectionFilter, setSectionFilter] = useState<"all" | "plans" | "practice" | "archived">("all");
+	const [archivedExpanded, setArchivedExpanded] = useState(false);
+	const [archivedBanner, setArchivedBanner] = useState<{ id: string; title: string } | null>(null);
 	const [simVisibleCount, setSimVisibleCount] = useState(9);
 	const [error, setError] = useState<string | null>(null);
 	const [aiCoachReady, setAiCoachReady] = useState<boolean | null>(null);
@@ -212,6 +215,7 @@ export function ExamsOverview({
 	useServerResync(() => void refresh());
 
 	const activeGoals = goals.filter((g) => g.goal.status === "active");
+	const archivedGoals = goals.filter((g) => g.goal.status === "archived");
 	const exams = activeGoals.filter((g) => g.goal.kind === "exam");
 	const learningGoals = activeGoals.filter((g) => g.goal.kind === "learning_goal");
 	const inProgressSims = simulations.filter((s) => s.status === "in_progress");
@@ -337,6 +341,7 @@ export function ExamsOverview({
 	const [busyManageId, setBusyManageId] = useState<string | null>(null);
 
 	async function handleArchiveGoal(goalId: string) {
+		const target = goals.find((g) => g.goal.id === goalId);
 		setBusyManageId(goalId);
 		setError(null);
 		setErrorRetry(null);
@@ -354,10 +359,57 @@ export function ExamsOverview({
 				setErrorRetry(() => () => void handleArchiveGoal(goalId));
 				return;
 			}
-			setGoals((prev) => prev.filter((g) => g.goal.id !== goalId));
+			const updated = (await res.json().catch(() => null)) as GoalWithReadiness | null;
+			setGoals((prev) =>
+				prev.map((g) =>
+					g.goal.id === goalId
+						? (updated ?? { ...g, goal: { ...g.goal, status: "archived" as const } })
+						: g,
+				),
+			);
+			setArchivedBanner({ id: goalId, title: target?.goal.title ?? "Plan" });
 		} catch {
 			setError("Network error while archiving this goal. Check your connection and retry.");
 			setErrorRetry(() => () => void handleArchiveGoal(goalId));
+		} finally {
+			setBusyManageId(null);
+		}
+	}
+
+	async function handleRestoreGoal(goalId: string) {
+		setBusyManageId(goalId);
+		setError(null);
+		setErrorRetry(null);
+		setFailedStudyItem(null);
+		setOpenMenuGoalId(null);
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(goalId)}`, {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ status: "active" }),
+			});
+			if (!res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { error?: string };
+				setError(data.error ?? "Could not restore this goal. Please try again.");
+				setErrorRetry(() => () => void handleRestoreGoal(goalId));
+				return;
+			}
+			const updated = (await res.json().catch(() => null)) as GoalWithReadiness | null;
+			setGoals((prev) => {
+				const next = prev.map((g) =>
+					g.goal.id === goalId
+						? (updated ?? { ...g, goal: { ...g.goal, status: "active" as const } })
+						: g,
+				);
+				if (sectionFilter === "archived" && next.every((g) => g.goal.status !== "archived")) {
+					setSectionFilter("all");
+				}
+				return next;
+			});
+			setArchivedBanner((cur) => (cur?.id === goalId ? null : cur));
+		} catch {
+			setError("Network error while restoring this goal. Check your connection and retry.");
+			setErrorRetry(() => () => void handleRestoreGoal(goalId));
 		} finally {
 			setBusyManageId(null);
 		}
@@ -671,6 +723,134 @@ export function ExamsOverview({
 		);
 	}
 
+	function renderArchivedGoalCard(item: GoalWithReadiness) {
+		const { goal, readiness } = item;
+		const coreTotal = readiness.dimensions.independentMastery.total;
+		const menuOpen = openMenuGoalId === goal.id;
+		const busy = busyManageId === goal.id;
+		return (
+			<div
+				key={goal.id}
+				data-testid="archived-goal-card"
+				className="relative flex flex-col justify-between gap-3.5 rounded-2xl border border-border/50 bg-card/60 p-5 transition-colors hover:border-border"
+			>
+				<div className="space-y-2.5">
+					<div className="flex items-start justify-between gap-2">
+						<div className="min-w-0 flex-1 space-y-0.5">
+							<p className="text-xs font-medium text-muted-foreground">{goal.subject}</p>
+							<h3 className="text-base font-semibold leading-snug text-foreground">
+								{goal.title}
+							</h3>
+						</div>
+						<div className="flex shrink-0 items-center gap-1.5">
+							<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+								Archived
+							</span>
+							<div className="relative" data-exams-popover>
+								<button
+									type="button"
+									aria-label={`More options for ${goal.title}`}
+									aria-expanded={menuOpen}
+									onClick={() => {
+										setOpenMenuGoalId(menuOpen ? null : goal.id);
+										setConfirmGoalDeleteId(null);
+									}}
+									className="flex size-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<MoreHorizontalIcon className="size-4" />
+								</button>
+								{menuOpen && (
+									<div className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-xl space-y-0.5 text-xs">
+										<button
+											type="button"
+											disabled={busy}
+											onClick={() => void handleRestoreGoal(goal.id)}
+											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
+										>
+											<ArchiveRestoreIcon className="size-3.5" />
+											<span>{busy ? "Restoring…" : "Restore plan"}</span>
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												setConfirmGoalDeleteId(goal.id);
+												setOpenMenuGoalId(null);
+											}}
+											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+										>
+											<Trash2Icon className="size-3.5" />
+											<span>Delete plan…</span>
+										</button>
+									</div>
+								)}
+							</div>
+						</div>
+					</div>
+					{goal.nodes.length > 0 ? (
+						<div className="space-y-1.5">
+							<StatusSegmentBar statusCounts={readiness.statusCounts} />
+							<p className="text-[11px] text-muted-foreground">
+								{coreTotal} core topic{coreTotal === 1 ? "" : "s"} · progress preserved
+							</p>
+						</div>
+					) : (
+						<p className="text-xs text-muted-foreground">
+							Archived before study plan topics were saved.
+						</p>
+					)}
+				</div>
+
+				{confirmGoalDeleteId === goal.id ? (
+					<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/40 bg-background/80 px-3 py-2 text-xs">
+						<span className="text-foreground">Delete this plan? Learning history stays safe.</span>
+						<div className="flex items-center gap-1.5">
+							<Button
+								type="button"
+								size="xs"
+								variant="destructive"
+								disabled={busy}
+								onClick={() => void handleDeleteGoal(goal.id)}
+								className="[@media(pointer:coarse)]:min-h-11"
+							>
+								{busy ? "Deleting…" : "Delete"}
+							</Button>
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								onClick={() => setConfirmGoalDeleteId(null)}
+								className="[@media(pointer:coarse)]:min-h-11"
+							>
+								Cancel
+							</Button>
+						</div>
+					</div>
+				) : (
+					<div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3">
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							disabled={busy}
+							onClick={() => void handleRestoreGoal(goal.id)}
+							className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						>
+							<ArchiveRestoreIcon className="size-3.5" />
+							<span>{busy ? "Restoring…" : "Restore"}</span>
+						</Button>
+						<Link
+							href={`/exams/${goal.id}`}
+							className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+						>
+							<span>View Plan</span>
+							<ArrowRightIcon className="size-3.5" />
+						</Link>
+					</div>
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
@@ -751,6 +931,48 @@ export function ExamsOverview({
 										setFailedStudyItem(null);
 										setErrorRetry(null);
 									}}
+								>
+									Dismiss
+								</Button>
+							</div>
+						</div>
+					)}
+
+					{archivedBanner && (
+						<div
+							role="status"
+							data-testid="archived-goal-banner"
+							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card px-4 py-3 text-sm text-foreground"
+						>
+							<span>
+								Archived <strong className="font-semibold">{archivedBanner.title}</strong>. Your progress is preserved in Archived.
+							</span>
+							<div className="flex items-center gap-2">
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									disabled={busyManageId === archivedBanner.id}
+									onClick={() => void handleRestoreGoal(archivedBanner.id)}
+								>
+									Undo
+								</Button>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => {
+										setSectionFilter("archived");
+										setArchivedBanner(null);
+									}}
+								>
+									View Archived
+								</Button>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => setArchivedBanner(null)}
 								>
 									Dismiss
 								</Button>
@@ -1092,7 +1314,7 @@ export function ExamsOverview({
 					)}
 
 					{/* Top-Level Section Filter — semantic pressed filter buttons for one unified overview */}
-					{!createOpen && !quickExamOpen && (activeGoals.length > 0 || simulations.length > 0) && (
+					{!createOpen && !quickExamOpen && (activeGoals.length > 0 || simulations.length > 0 || archivedGoals.length > 0) && (
 						<div className="space-y-3">
 							<p className="text-xs text-muted-foreground">
 								<strong className="font-medium text-foreground">Plan for an Exam</strong> builds a multi-week topic roadmap and review schedule ·{" "}
@@ -1106,10 +1328,13 @@ export function ExamsOverview({
 							>
 								{(
 									[
-										{ id: "all", label: "All" },
-										{ id: "plans", label: `Plans & Goals (${activeGoals.length})` },
-										{ id: "practice", label: `Practice Exams (${simulations.length})` },
-									] as const
+										{ id: "all" as const, label: "All" },
+										{ id: "plans" as const, label: `Plans & Goals (${activeGoals.length})` },
+										{ id: "practice" as const, label: `Practice Exams (${simulations.length})` },
+										...(archivedGoals.length > 0
+											? [{ id: "archived" as const, label: `Archived (${archivedGoals.length})` }]
+											: []),
+									]
 								).map((tabOption) => (
 									<button
 										key={tabOption.id}
@@ -1127,13 +1352,13 @@ export function ExamsOverview({
 									</button>
 								))}
 							</div>
-							{sectionFilter !== "practice" && activeGoals.length > 0 && <StatusSegmentLegend />}
+							{sectionFilter !== "practice" && sectionFilter !== "archived" && activeGoals.length > 0 && <StatusSegmentLegend />}
 						</div>
 						</div>
 					)}
 
-					{/* Empty State */}
-					{activeGoals.length === 0 && simulations.length === 0 && !createOpen && !quickExamOpen ? (
+					{/* Empty State (only when there are no active plans, practice exams, OR archived plans) */}
+					{activeGoals.length === 0 && simulations.length === 0 && archivedGoals.length === 0 && !createOpen && !quickExamOpen ? (
 						<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-4">
 							<GraduationCapIcon className="mx-auto size-8 text-muted-foreground" />
 							<div className="space-y-1.5">
@@ -1150,7 +1375,7 @@ export function ExamsOverview({
 					) : (
 						<>
 							{/* Upcoming Exams */}
-							{sectionFilter !== "practice" && exams.length > 0 && (
+							{sectionFilter !== "practice" && sectionFilter !== "archived" && exams.length > 0 && (
 								<section className="space-y-3">
 									<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 										<CalendarIcon className="size-3.5" />
@@ -1165,7 +1390,7 @@ export function ExamsOverview({
 							)}
 
 							{/* Self-Paced Learning Goals */}
-							{sectionFilter !== "practice" && learningGoals.length > 0 && (
+							{sectionFilter !== "practice" && sectionFilter !== "archived" && learningGoals.length > 0 && (
 								<section className="space-y-3">
 									<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 										<TargetIcon className="size-3.5" />
@@ -1193,7 +1418,7 @@ export function ExamsOverview({
 						const listedSimulations = bannerFeaturedSimId
 							? simulations.filter((s) => s.id !== bannerFeaturedSimId)
 							: simulations;
-						if (sectionFilter === "plans" || listedSimulations.length === 0) return null;
+						if (sectionFilter === "plans" || sectionFilter === "archived" || listedSimulations.length === 0) return null;
 						return (
 						<section
 							id="practice-exams-section"
@@ -1372,6 +1597,58 @@ export function ExamsOverview({
 						</section>
 						);
 					})()}
+
+					{/* Archived Exams & Goals — dedicated view when "Archived" filter is active, or collapsible section in "All" (auto-expanded if nothing else is active) */}
+					{archivedGoals.length > 0 && (sectionFilter === "archived" || sectionFilter === "all") && (
+						<section
+							id="archived-goals-section"
+							data-testid="archived-goals-section"
+							className={cn(
+								"space-y-3",
+								sectionFilter === "all" && (activeGoals.length > 0 || simulations.length > 0) && "border-t border-border/50 pt-5",
+							)}
+						>
+							{sectionFilter === "archived" ? (
+								<>
+									<div className="flex items-center justify-between gap-2">
+										<div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+											<ArchiveIcon className="size-3.5" />
+											<h2>Archived Exams &amp; Goals ({archivedGoals.length})</h2>
+										</div>
+										<span className="text-xs text-muted-foreground">
+											Restore any plan to continue where you left off.
+										</span>
+									</div>
+									<div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
+										{archivedGoals.map((item) => renderArchivedGoalCard(item))}
+									</div>
+								</>
+							) : (
+								<>
+									<button
+										type="button"
+										aria-expanded={archivedExpanded || (activeGoals.length === 0 && simulations.length === 0)}
+										onClick={() => setArchivedExpanded((v) => !v)}
+										className="flex min-h-10 items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
+									>
+										<ArchiveIcon className="size-3.5" />
+										<span>Archived ({archivedGoals.length})</span>
+										<ChevronDownIcon
+											className={cn(
+												"size-3.5 transition-transform",
+												(archivedExpanded || (activeGoals.length === 0 && simulations.length === 0)) && "rotate-180",
+											)}
+										/>
+									</button>
+									{(archivedExpanded || (activeGoals.length === 0 && simulations.length === 0)) && (
+										<div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
+											{archivedGoals.map((item) => renderArchivedGoalCard(item))}
+										</div>
+									)}
+								</>
+							)}
+						</section>
+					)}
 				</div>
 			</main>
 		</div>
