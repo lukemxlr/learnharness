@@ -41,24 +41,67 @@ function statusBadge(status: MaterialCoverageEntry["status"]): {
 	}
 }
 
+export function deduplicateMaterialNotes(
+	coverage: readonly MaterialCoverageEntry[] | null | undefined,
+	notes: readonly string[] | null | undefined,
+): string[] {
+	if (!notes || notes.length === 0) return [];
+	const covered = new Set<string>();
+	for (const entry of coverage ?? []) {
+		const name = entry.displayName.trim();
+		if (entry.status === "unreadable" && name) {
+			covered.add(`"${name}" could not be found and was skipped.`);
+		}
+		for (const w of entry.warnings) {
+			const trimmed = w.trim();
+			if (!trimmed) continue;
+			covered.add(trimmed);
+			if (name) covered.add(`${name}: ${trimmed}`);
+		}
+	}
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const raw of notes) {
+		const trimmed = raw.trim();
+		if (!trimmed || covered.has(trimmed) || seen.has(trimmed)) continue;
+		seen.add(trimmed);
+		out.push(trimmed);
+	}
+	return out;
+}
+
 export function MaterialCoverageStrip({
 	coverage,
+	notes,
 	title = "Source coverage",
 	className,
 	autoExpandOnAttention = false,
 }: {
 	coverage?: readonly MaterialCoverageEntry[] | null;
+	notes?: readonly string[] | null;
 	title?: string;
 	className?: string;
 	autoExpandOnAttention?: boolean;
 }) {
-	const fullCount = coverage ? coverage.filter((c) => c.status === "full").length : 0;
-	const attentionCount = coverage ? coverage.length - fullCount : 0;
-	const [expanded, setExpanded] = useState(autoExpandOnAttention && attentionCount > 0);
+	const entries = coverage ?? [];
+	const extraNotes = deduplicateMaterialNotes(entries, notes);
+	const fullCount = entries.filter((c) => c.status === "full").length;
+	const attentionCount = entries.length - fullCount;
+	const hasAttention = attentionCount > 0 || extraNotes.length > 0;
+	const [expanded, setExpanded] = useState(autoExpandOnAttention && hasAttention);
 	useEffect(() => {
-		if (autoExpandOnAttention && attentionCount > 0) setExpanded(true);
-	}, [autoExpandOnAttention, attentionCount]);
-	if (!coverage || coverage.length === 0) return null;
+		if (autoExpandOnAttention && hasAttention) setExpanded(true);
+	}, [autoExpandOnAttention, hasAttention]);
+	if (entries.length === 0 && extraNotes.length === 0) return null;
+
+	const summaryText =
+		entries.length === 0
+			? `${extraNotes.length} ${extraNotes.length === 1 ? "note" : "notes"}`
+			: attentionCount === 0
+				? extraNotes.length > 0
+					? `${fullCount}/${entries.length} read in full · ${extraNotes.length} ${extraNotes.length === 1 ? "note" : "notes"}`
+					: `${fullCount}/${entries.length} read in full`
+				: `${fullCount} full · ${attentionCount} partial or limited`;
 
 	return (
 		<div
@@ -72,17 +115,13 @@ export function MaterialCoverageStrip({
 				className="flex min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-accent/40"
 			>
 				<div className="flex min-w-0 items-center gap-2">
-					{attentionCount > 0 ? (
+					{hasAttention ? (
 						<AlertTriangleIcon className="size-3.5 shrink-0 text-[var(--lh-warning)]" aria-hidden />
 					) : (
 						<CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--lh-success)]" aria-hidden />
 					)}
-					<span className="font-medium text-foreground">{title}:</span>
-					<span className="truncate text-muted-foreground">
-						{attentionCount === 0
-							? `${fullCount}/${coverage.length} read in full`
-							: `${fullCount} full · ${attentionCount} partial or limited`}
-					</span>
+					<span className="shrink-0 font-medium text-foreground">{title}:</span>
+					<span className="truncate text-muted-foreground">{summaryText}</span>
 				</div>
 				<ChevronDownIcon
 					className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-180")}
@@ -91,11 +130,25 @@ export function MaterialCoverageStrip({
 			</button>
 
 			{expanded && (
-				<div className="border-t border-border/50 divide-y divide-border/40 px-3.5 py-2 space-y-2">
-					{coverage.map((entry) => {
+				<div
+					data-testid="material-coverage-details"
+					className="max-h-[min(32dvh,14rem)] overflow-y-auto overscroll-contain border-t border-border/50 divide-y divide-border/40 px-3.5 py-2 space-y-2"
+				>
+					{extraNotes.length > 0 && (
+						<ul
+							data-testid="material-coverage-notes"
+							className="list-disc pl-5 text-[11px] text-muted-foreground space-y-0.5 pb-1"
+						>
+							{extraNotes.map((note, idx) => (
+								<li key={idx}>{note}</li>
+							))}
+						</ul>
+					)}
+					{entries.map((entry) => {
 						const badge = statusBadge(entry.status);
 						const pct =
 							entry.charsTotal > 0 ? Math.min(100, Math.round((entry.charsIncluded / entry.charsTotal) * 100)) : null;
+						const uniqueWarnings = Array.from(new Set(entry.warnings.map((w) => w.trim()).filter(Boolean)));
 						return (
 							<div key={`${entry.sourceKind}:${entry.sourceId}`} className="pt-2 first:pt-0 space-y-1">
 								<div className="flex flex-wrap items-center justify-between gap-2">
@@ -134,9 +187,9 @@ export function MaterialCoverageStrip({
 										</span>
 									</div>
 								</div>
-								{entry.warnings.length > 0 && (
+								{uniqueWarnings.length > 0 && (
 									<ul className="list-disc pl-5 text-[11px] text-muted-foreground space-y-0.5">
-										{entry.warnings.map((w, idx) => (
+										{uniqueWarnings.map((w, idx) => (
 											<li key={idx}>{w}</li>
 										))}
 									</ul>

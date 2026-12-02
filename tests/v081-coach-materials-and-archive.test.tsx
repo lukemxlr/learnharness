@@ -531,9 +531,17 @@ describe("v0.8.1 Study Plan Coach UI: desktop uploads, DnD, macOS iCloud, librar
 			assert.ok(libChip, "Linked Study Library file must be visibly displayed in Coach");
 			assert.ok(libChip.textContent?.includes("Midterm/Review_Notes.pdf"));
 
-			// 2. Partial coverage strip auto-expands so truncation warning is transparent immediately
+			// 2. Partial coverage strip stays collapsed by default and reveals truncation warning on expand
 			const strip = doc.querySelector('[data-testid="material-coverage-strip"]');
-			assert.ok(strip?.textContent?.includes("Text budgeted to 16,000 of 40,000 chars"), "Partial coverage should auto-expand");
+			assert.ok(strip, "Coverage strip must be rendered");
+			const stripToggle = strip.querySelector<HTMLButtonElement>("button[aria-expanded]");
+			assert.equal(stripToggle?.getAttribute("aria-expanded"), "false", "Partial coverage should start collapsed by default");
+			assert.equal(doc.querySelector('[data-testid="material-coverage-details"]'), null);
+			await act(async () => {
+				stripToggle?.click();
+			});
+			assert.equal(stripToggle?.getAttribute("aria-expanded"), "true");
+			assert.ok(strip.textContent?.includes("Text budgeted to 16,000 of 40,000 chars"), "Expanding coverage should reveal truncation warning");
 
 			// 3. On Desktop (Electron), clicking paperclip opens direct upload picker (NOT local-path Files/Folder menu!)
 			const attachBtn = doc.querySelector<HTMLButtonElement>('[data-testid="attach-files"]')!;

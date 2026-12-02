@@ -1007,20 +1007,6 @@ export function ScopeArchitectPanel({
 				</div>
 			)}
 
-			{warnings.length > 0 && (
-				<div
-					role="status"
-					className="mx-5 mt-3 shrink-0 rounded-xl border border-border/70 bg-card px-4 py-2.5 text-xs text-muted-foreground space-y-1"
-				>
-					<p className="font-medium text-foreground">Notes about your uploaded files:</p>
-					<ul className="space-y-0.5">
-						{warnings.map((w, i) => (
-							<li key={i}>• {w}</li>
-						))}
-					</ul>
-				</div>
-			)}
-
 			{/* Native full-height Chat canvas; splits cleanly with Draft panel once a draft exists */}
 			<div
 				className={cn(
@@ -1066,11 +1052,17 @@ export function ScopeArchitectPanel({
 					)}
 				>
 					{/* Attached Material Chips + Library Links + Transparent Coverage (compact strip when present) */}
-					{(goal.materials.length > 0 || (goal.libraryRefs?.length ?? 0) > 0 || (goal.latestMaterialCoverage?.length ?? 0) > 0) && (
-						<div className="shrink-0 border-b border-border/40 px-6 py-2.5">
+					{(goal.materials.length > 0 ||
+						(goal.libraryRefs?.length ?? 0) > 0 ||
+						(goal.latestMaterialCoverage?.length ?? 0) > 0 ||
+						warnings.length > 0) && (
+						<div className="shrink-0 border-b border-border/40 px-4 py-2 sm:px-6">
 							<div className={cn("mx-auto w-full space-y-2", !draft && "lh-transcript-column")}>
 								{(goal.materials.length > 0 || (goal.libraryRefs?.length ?? 0) > 0) && (
-									<div className="flex flex-wrap items-center gap-2" data-testid="coach-attached-materials">
+									<div
+										className="flex max-h-20 flex-wrap items-center gap-2 overflow-y-auto overscroll-contain"
+										data-testid="coach-attached-materials"
+									>
 										<span className="text-xs text-muted-foreground">Attached:</span>
 										{goal.materials.map((mat) => {
 											const unitLabel =
@@ -1117,8 +1109,8 @@ export function ScopeArchitectPanel({
 								)}
 								<MaterialCoverageStrip
 									coverage={goal.latestMaterialCoverage}
+									notes={warnings}
 									title="Document coverage"
-									autoExpandOnAttention
 								/>
 							</div>
 						</div>
