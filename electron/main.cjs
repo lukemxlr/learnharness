@@ -1014,10 +1014,68 @@ const ZOOM_LADDER = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
  * inside the .app bundle Squirrel is about to replace (extraResources),
  * and before-quit alone would race the swap. */
 const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/lukemxlr/learnharness/releases/latest";
 let autoUpdater = null; // electron-updater's, packaged builds only
+let useGithubReleaseCheck = false; // unsigned macOS .dmg builds have no latest-mac.yml feed
 // Observational only: this snapshot NEVER gates a check, download or install.
 // The revision lets late subscribers reject an older in-flight IPC snapshot.
 let updateState = { status: "idle", version: null, revision: 0 };
+
+function parseSemverTuple(raw) {
+	const clean = String(raw || "").trim().replace(/^v/i, "").split("-")[0];
+	const parts = clean.split(".").map((p) => Number.parseInt(p, 10));
+	if (parts.length < 2 || parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+	return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function isNewerVersion(candidate, current) {
+	const a = parseSemverTuple(candidate);
+	const b = parseSemverTuple(current);
+	if (!a || !b) return false;
+	for (let i = 0; i < 3; i++) {
+		if (a[i] !== b[i]) return a[i] > b[i];
+	}
+	return false;
+}
+
+function checkGithubReleaseUpdate() {
+	const currentVersion = typeof app.getVersion === "function" ? app.getVersion() : "";
+	const fetchImpl = typeof globalThis.fetch === "function" ? globalThis.fetch : null;
+	if (!fetchImpl) {
+		log("update check failed: fetch unavailable");
+		reportUpdateStatus("error");
+		return;
+	}
+	reportUpdateStatus("checking");
+	const controller = typeof AbortController === "function" ? new AbortController() : null;
+	const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
+	fetchImpl(GITHUB_LATEST_RELEASE_URL, {
+		headers: {
+			Accept: "application/vnd.github+json",
+			"User-Agent": `LearnHarness/${currentVersion || "desktop"}`,
+		},
+		...(controller ? { signal: controller.signal } : {}),
+	})
+		.then(async (res) => {
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const data = await res.json();
+			const tag = typeof data?.tag_name === "string" ? data.tag_name.trim() : "";
+			const latest = tag.replace(/^v/i, "");
+			if (!parseSemverTuple(latest)) throw new Error(`invalid release tag: ${tag || "(empty)"}`);
+			if (isNewerVersion(latest, currentVersion)) {
+				reportUpdateStatus("available", latest);
+			} else {
+				reportUpdateStatus("up-to-date");
+			}
+		})
+		.catch((err) => {
+			log(`update check failed: ${err?.message ?? err}`);
+			reportUpdateStatus("error");
+		})
+		.finally(() => {
+			if (timer) clearTimeout(timer);
+		});
+}
 
 function reportUpdateStatus(status, version = null) {
 	try {
@@ -1056,9 +1114,13 @@ function automaticUpdatesEnabled() {
 }
 
 function checkForUpdates({ manual = false } = {}) {
-	if (!autoUpdater) return;
+	if (!autoUpdater && !useGithubReleaseCheck) return;
 	if (!manual && !automaticUpdatesEnabled()) {
 		log("auto-update: automatic check skipped (turned off in Settings)");
+		return;
+	}
+	if (useGithubReleaseCheck) {
+		checkGithubReleaseUpdate();
 		return;
 	}
 	// Do not gate on display state: a stale spinner/error must never disable
@@ -1130,6 +1192,13 @@ function setupAutoUpdater() {
 	if (!app.isPackaged) {
 		log("auto-update: dev build — updater disabled");
 		reportUpdateStatus("disabled");
+		return;
+	}
+	if (isUnsignedMacAppBundle()) {
+		// Unsigned macOS builds ship as .dmg only (no Squirrel.Mac .zip / latest-mac.yml).
+		// Check GitHub Releases directly so users get accurate update notifications instead of a 404.
+		useGithubReleaseCheck = true;
+		log("auto-update: unsigned macOS bundle — checking GitHub Releases for update notifications");
 		return;
 	}
 	try {

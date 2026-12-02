@@ -109,6 +109,10 @@ export function UpdateSettings({
 		: failed || checkFailed ? UPDATE_ERROR : updateStatusText(state);
 	const releaseTagVersion = (isRemoteDesktop ? desktopVersion : null) || version;
 	const releaseNotes = releaseTagVersion && homepage ? `${homepage}/releases/tag/v${releaseTagVersion}` : null;
+	const downloadReleaseUrl =
+		state?.status === "available" && state.version && homepage
+			? `${homepage}/releases/tag/v${state.version}`
+			: null;
 
 	const checkServerVersion = () => {
 		setServerCheckBusy(true);
@@ -176,6 +180,17 @@ export function UpdateSettings({
 							<span className="block" data-testid="mac-manual-update-hint">
 								Unsigned macOS builds update manually by downloading the latest .dmg from GitHub Releases.
 							</span>
+						)}
+						{downloadReleaseUrl && (
+							<a
+								href={downloadReleaseUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								className="mr-3 inline-block font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+								data-testid="update-download-link"
+							>
+								Download v{state?.version}
+							</a>
 						)}
 						{releaseNotes && <a href={releaseNotes} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:text-foreground hover:underline" data-testid="release-notes">Release notes</a>}
 					</>

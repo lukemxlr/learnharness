@@ -74,6 +74,7 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		name: "LearnHarness",
 		setName() {},
 		getPath: () => userData,
+		getVersion: () => "0.8.0",
 		setPath: (_: string, value: string) => { userData = value; },
 		requestSingleInstanceLock: () => false,
 		quit() {},
@@ -327,5 +328,29 @@ describe("startup, timer, trusted IPC and menu wiring", () => {
 		const f = fixture(); f.setSettings({ general: { autoUpdate: false } }); await f.run("main()");
 		f.windows[0]!.webContents.fails = true; f.windows[0]!.webContents.loading = false;
 		f.menuCheck(); assert.equal(f.updater.checks, 1);
+	});
+
+	it("unsigned macOS bundles check GitHub Releases instead of 404ing on latest-mac.yml", async () => {
+		const f = fixture();
+		f.app.getVersion = () => "0.8.0";
+		let latestTag = "v0.8.1";
+		const fetchedUrls: string[] = [];
+		f.run("isUnsignedMacAppBundle = () => true;");
+		(f.run("globalThis") as Record<string, unknown>).fetch = async (url: string) => {
+			fetchedUrls.push(String(url));
+			return { ok: true, status: 200, json: async () => ({ tag_name: latestTag }) };
+		};
+		f.run("setupAutoUpdater()");
+		await f.check(true);
+		await new Promise((r) => setImmediate(r));
+		assert.equal(f.updater.checks, 0, "must not call electron-updater on unsigned macOS .dmg");
+		assert.equal(fetchedUrls.length, 1);
+		assert.equal(f.state().status, "available");
+		assert.equal(f.state().version, "0.8.1");
+
+		latestTag = "v0.8.0";
+		await f.check(true);
+		await new Promise((r) => setImmediate(r));
+		assert.equal(f.state().status, "up-to-date");
 	});
 });
