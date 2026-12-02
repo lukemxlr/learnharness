@@ -161,9 +161,19 @@ async function stopServer() {
 	clearTimeout(timer);
 }
 
-/** Two frames + a beat: the ResizeObserver re-measure commits before paint. */
+/** Commit style changes first so Chrome starts loading newly referenced fonts,
+ *  then wait for document.fonts.ready and two frames + a beat for ResizeObserver. */
 async function settle(page) {
-	await page.evaluate(() => document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))));
+	await page.evaluate(
+		() =>
+			new Promise((r) =>
+				requestAnimationFrame(() =>
+					document.fonts.ready.then(() =>
+						requestAnimationFrame(() => requestAnimationFrame(r)),
+					),
+				),
+			),
+	);
 	await new Promise((r) => setTimeout(r, 150));
 }
 
