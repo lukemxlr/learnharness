@@ -1041,7 +1041,7 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 		closeAppDb(dir);
 	});
 
-	it("rejects replace-restore when active learning work is running and rejects merge mode (deferred to M0-06b)", async () => {
+	it("rejects replace-restore and merge-restore when active learning work is running", async () => {
 		const dir = makeTempDir("lh-m0-06a-guards-");
 		seedSqliteProfile(dir, "guards");
 		const snap = await createBackupSnapshotV2Async({ dataDir: dir, reason: "manual", includeLibrary: false });
@@ -1052,14 +1052,13 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 				() => restoreBackupSnapshotV2Async({ id: snap.id, dataDir: dir, mode: "replace", dryRun: false }),
 				(err: unknown) => err instanceof BackupConflictError && err.status === 409,
 			);
+			await assert.rejects(
+				() => restoreBackupSnapshotV2Async({ id: snap.id, dataDir: dir, mode: "merge", dryRun: false }),
+				(err: unknown) => err instanceof BackupConflictError && err.status === 409,
+			);
 		} finally {
 			endTurn("active-turn-m0-06a");
 		}
-
-		await assert.rejects(
-			() => restoreBackupSnapshotV2Async({ id: snap.id, dataDir: dir, mode: "merge", dryRun: false }),
-			/merge.*M0-06b|not supported/i,
-		);
 
 		closeAppDb(dir);
 	});

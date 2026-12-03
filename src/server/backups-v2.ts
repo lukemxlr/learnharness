@@ -1,13 +1,14 @@
 /**
- * v2 SQLite-Backed Profile Backup Export, Streaming Replace-Restore (v2 & v0.8/v1),
- * and Crash-Safe Recovery (M0-06a).
+ * v2 SQLite-Backed Profile Backup Export, Streaming Replace & Merge Restore (v2 & v0.8/v1),
+ * Crash-Safe Recovery, and Chunked Desktop->Server Import (M0-06a + M0-06b).
  *
  * Strictly isolated from live v0.8.2 JSON backup routes (`src/server/backups.ts`) until
- * M0-08 live cutover. Merge restore and `electron/local-migrate.cjs` stay for M0-06b.
+ * M0-08 live cutover.
  */
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PATHS } from "../../config.ts";
@@ -20,12 +21,29 @@ import {
 	type BackupRestoreMode,
 	type BackupSnapshotMeta,
 } from "../core/contracts/backups.ts";
-import { isValidBundleRelativePath, sanitizeFileAccessSettingsForPlatform } from "../core/contracts/migration.ts";
+import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
+import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
+import type { LearningGoal } from "../core/contracts/goals.ts";
+import type {
+	CompetencyRecord,
+	CuratorRunState,
+	EvidenceAdjustment,
+	EvidenceEntry,
+	LearnerObservation,
+	Watchpoint,
+} from "../core/contracts/learner.ts";
+import type { LibraryCatalog, LibraryEntry } from "../core/contracts/library.ts";
+import {
+	canonicalJsonString,
+	isValidBundleRelativePath,
+	sanitizeFileAccessSettingsForPlatform,
+} from "../core/contracts/migration.ts";
 import { sanitizeUserSettings } from "../core/settings.ts";
+import { sanitizeThemeFile } from "../core/themes.ts";
 import { renameRetryingSync, writeFileAtomicSync } from "../store/atomic-write.ts";
 import { closeAppDb, CURRENT_DB_SCHEMA_VERSION, resolveAppDbPath, snapshotAppDb, verifyDbIntegrity } from "../store/sqlite/db.ts";
 import { enqueueSqliteActivityWork } from "../store/sqlite/activity-index.ts";
-import { enqueueSqliteExamSimWork } from "../store/sqlite/exam-sim.ts";
+import { enqueueSqliteExamSimWork, toExamSimulationSummary } from "../store/sqlite/exam-sim.ts";
 import { enqueueSqliteGoalWork } from "../store/sqlite/goals.ts";
 import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
 import { hasLegacyJsonData, migrateLegacyProfileToSqlite } from "../store/sqlite/migrate-legacy.ts";
@@ -954,16 +972,1197 @@ function computeRestoredCounts(stagedDbPath: string, dataEntries: readonly Stage
 	return counts;
 }
 
+const EXAM_STATUS_RANK: Readonly<Record<string, number>> = {
+	draft: 0,
+	in_progress: 1,
+	submitted: 2,
+	graded: 3,
+};
+
+function parseTimestampMs(value: unknown): number {
+	if (typeof value !== "string" || !value) return -Infinity;
+	const ms = Date.parse(value);
+	return Number.isFinite(ms) ? ms : -Infinity;
+}
+
+function unionStringArray(existing: unknown, incoming: unknown): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const list of [existing, incoming]) {
+		if (!Array.isArray(list)) continue;
+		for (const item of list) {
+			if (typeof item !== "string" || !item || seen.has(item)) continue;
+			seen.add(item);
+			out.push(item);
+		}
+	}
+	return out;
+}
+
+function mergeRecordByUpdatedAtWithUnions<T extends { updatedAt?: string }>(
+	existing: T,
+	incoming: T,
+	unionFields: readonly string[],
+): T {
+	const incomingNewer = parseTimestampMs(incoming.updatedAt) > parseTimestampMs(existing.updatedAt);
+	const merged: Record<string, unknown> = incomingNewer
+		? { ...(existing as Record<string, unknown>), ...(incoming as Record<string, unknown>) }
+		: { ...(incoming as Record<string, unknown>), ...(existing as Record<string, unknown>) };
+	for (const field of unionFields) {
+		merged[field] = unionStringArray(
+			(existing as Record<string, unknown>)[field],
+			(incoming as Record<string, unknown>)[field],
+		);
+	}
+	return merged as T;
+}
+
+function mergeEvidenceAdjustments(
+	existing: readonly EvidenceAdjustment[],
+	incoming: readonly EvidenceAdjustment[],
+): EvidenceAdjustment[] {
+	const byKey = new Map<string, { adj: EvidenceAdjustment; order: number }>();
+	let seq = 0;
+	for (const adj of [...existing, ...incoming]) {
+		const key = typeof adj.id === "string" && adj.id.length > 0 ? adj.id : canonicalJsonString(adj);
+		if (!byKey.has(key)) {
+			byKey.set(key, { adj, order: seq++ });
+		}
+	}
+	return [...byKey.values()]
+		.sort((a, b) => {
+			const atA = parseTimestampMs(a.adj.at);
+			const atB = parseTimestampMs(b.adj.at);
+			if (atA !== atB) return atA - atB;
+			return a.order - b.order;
+		})
+		.map((x) => x.adj);
+}
+
+interface SqliteMergeStats {
+	chatsCreated: number;
+	chatsUpdated: number;
+	chatsSkipped: number;
+}
+
+interface FullChatDbRow {
+	id: string;
+	version: number;
+	title: string;
+	kind: string;
+	auto_title_pending: number;
+	created_at: string;
+	updated_at: string;
+	modified_at: string;
+	message_count: number;
+	phase: string;
+	pending_question: number;
+	pending_problem: number;
+	goal_id: string | null;
+	roadmap_node_id: string | null;
+	subject: string | null;
+	topic: string | null;
+	learning_context_json: string | null;
+	settings_json: string | null;
+	tree_json: string | null;
+	turns_json: string | null;
+	extractions_json: string | null;
+	side_chats_json: string | null;
+}
+
 /**
- * Streaming, crash-safe Replace-Restore of a v2 SQLite backup OR a v0.8 (v1) legacy JSON backup.
+ * Atomically merges `incomingDbPath` into `mergedDbPath` inside ONE SQLite transaction,
+ * respecting every per-domain conflict rule and preserving all evidence & adjustments losslessly.
+ * Flushes WAL to `DELETE` mode, closes handle, and verifies DB + FK integrity before returning.
+ */
+function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: string): SqliteMergeStats {
+	const stats: SqliteMergeStats = { chatsCreated: 0, chatsUpdated: 0, chatsSkipped: 0 };
+	const targetDb = new DatabaseSync(mergedDbPath);
+	const incomingDb = new DatabaseSync(incomingDbPath, { readOnly: true });
+	try {
+		targetDb.exec("PRAGMA journal_mode = WAL;");
+		targetDb.exec("PRAGMA foreign_keys = ON;");
+		targetDb.exec("PRAGMA busy_timeout = 5000;");
+		targetDb.exec("PRAGMA synchronous = FULL;");
+		ensureAppDbSchema(targetDb);
+
+		targetDb.exec("BEGIN IMMEDIATE;");
+		try {
+			// 1. Chats (+ chat_messages + chat_image_snapshots)
+			const incomingChats = incomingDb.prepare("SELECT * FROM chats").all() as unknown as FullChatDbRow[];
+			const selectTargetChat = targetDb.prepare("SELECT * FROM chats WHERE id = ?");
+			const upsertChat = targetDb.prepare(
+				`INSERT INTO chats (
+					id, version, title, kind, auto_title_pending,
+					created_at, updated_at, modified_at,
+					message_count, phase, pending_question, pending_problem,
+					goal_id, roadmap_node_id, subject, topic,
+					learning_context_json, settings_json, tree_json,
+					turns_json, extractions_json, side_chats_json
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					version = excluded.version,
+					title = excluded.title,
+					kind = excluded.kind,
+					auto_title_pending = excluded.auto_title_pending,
+					created_at = excluded.created_at,
+					updated_at = excluded.updated_at,
+					modified_at = excluded.modified_at,
+					message_count = excluded.message_count,
+					phase = excluded.phase,
+					pending_question = excluded.pending_question,
+					pending_problem = excluded.pending_problem,
+					goal_id = excluded.goal_id,
+					roadmap_node_id = excluded.roadmap_node_id,
+					subject = excluded.subject,
+					topic = excluded.topic,
+					learning_context_json = excluded.learning_context_json,
+					settings_json = excluded.settings_json,
+					tree_json = excluded.tree_json,
+					turns_json = excluded.turns_json,
+					extractions_json = excluded.extractions_json,
+					side_chats_json = excluded.side_chats_json`,
+			);
+			const selectIncomingMsg = incomingDb.prepare("SELECT messages_json FROM chat_messages WHERE chat_id = ?");
+			const upsertMsg = targetDb.prepare(
+				`INSERT INTO chat_messages (chat_id, messages_json) VALUES (?, ?)
+				ON CONFLICT(chat_id) DO UPDATE SET messages_json = excluded.messages_json`,
+			);
+			const selectIncomingSnaps = incomingDb.prepare(
+				"SELECT snapshot_id, mime_type, data, width, height FROM chat_image_snapshots WHERE chat_id = ?",
+			);
+			const upsertSnap = targetDb.prepare(
+				`INSERT OR REPLACE INTO chat_image_snapshots (chat_id, snapshot_id, mime_type, data, width, height)
+				VALUES (?, ?, ?, ?, ?, ?)`,
+			);
+
+			for (const inc of incomingChats) {
+				const existing = selectTargetChat.get(inc.id) as FullChatDbRow | undefined;
+				let shouldWrite = false;
+				if (!existing) {
+					shouldWrite = true;
+					stats.chatsCreated++;
+				} else if (existing.version > CURRENT_CHAT_VERSION) {
+					stats.chatsSkipped++;
+				} else {
+					const incMs = parseTimestampMs(inc.modified_at || inc.updated_at);
+					const exMs = parseTimestampMs(existing.modified_at || existing.updated_at);
+					if (incMs > exMs) {
+						shouldWrite = true;
+						stats.chatsUpdated++;
+					} else {
+						stats.chatsSkipped++;
+					}
+				}
+				if (shouldWrite) {
+					upsertChat.run(
+						inc.id,
+						inc.version,
+						inc.title,
+						inc.kind,
+						inc.auto_title_pending,
+						inc.created_at,
+						inc.updated_at,
+						inc.modified_at,
+						inc.message_count,
+						inc.phase,
+						inc.pending_question,
+						inc.pending_problem,
+						inc.goal_id,
+						inc.roadmap_node_id,
+						inc.subject,
+						inc.topic,
+						inc.learning_context_json,
+						inc.settings_json,
+						inc.tree_json,
+						inc.turns_json,
+						inc.extractions_json,
+						inc.side_chats_json,
+					);
+					const msgRow = selectIncomingMsg.get(inc.id) as { messages_json: string } | undefined;
+					upsertMsg.run(inc.id, msgRow?.messages_json ?? "[]");
+					const snaps = selectIncomingSnaps.all(inc.id) as Array<{
+						snapshot_id: string;
+						mime_type: string;
+						data: string;
+						width: number | null;
+						height: number | null;
+					}>;
+					for (const s of snaps) {
+						upsertSnap.run(inc.id, s.snapshot_id, s.mime_type, s.data, s.width, s.height);
+					}
+				}
+			}
+
+			// 2. Jobs (newer updated_at wins; equal preserves target)
+			const incomingJobs = incomingDb
+				.prepare("SELECT id, chat_id, tool_call_id, kind, status, created_at, updated_at, payload_json FROM jobs")
+				.all() as Array<{
+				id: string;
+				chat_id: string;
+				tool_call_id: string;
+				kind: string;
+				status: string;
+				created_at: string;
+				updated_at: string;
+				payload_json: string;
+			}>;
+			const selectTargetJob = targetDb.prepare("SELECT updated_at FROM jobs WHERE id = ?");
+			const upsertJob = targetDb.prepare(
+				`INSERT INTO jobs (id, chat_id, tool_call_id, kind, status, created_at, updated_at, payload_json)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					chat_id = excluded.chat_id,
+					tool_call_id = excluded.tool_call_id,
+					kind = excluded.kind,
+					status = excluded.status,
+					created_at = excluded.created_at,
+					updated_at = excluded.updated_at,
+					payload_json = excluded.payload_json`,
+			);
+			for (const job of incomingJobs) {
+				const existing = selectTargetJob.get(job.id) as { updated_at: string } | undefined;
+				if (!existing || parseTimestampMs(job.updated_at) > parseTimestampMs(existing.updated_at)) {
+					upsertJob.run(
+						job.id,
+						job.chat_id,
+						job.tool_call_id,
+						job.kind,
+						job.status,
+						job.created_at,
+						job.updated_at,
+						job.payload_json,
+					);
+				}
+			}
+
+			// 3. Competencies (updatedAt + union aliases, goalIds, roadmapNodeIds)
+			const incomingComps = incomingDb
+				.prepare("SELECT payload_json FROM competencies ORDER BY rowid ASC")
+				.all() as Array<{ payload_json: string }>;
+			const selectTargetComp = targetDb.prepare("SELECT payload_json FROM competencies WHERE id = ?");
+			const upsertComp = targetDb.prepare(
+				`INSERT INTO competencies (id, subject, topic, title, archived, merged_into_id, updated_at, payload_json)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					subject = excluded.subject,
+					topic = excluded.topic,
+					title = excluded.title,
+					archived = excluded.archived,
+					merged_into_id = excluded.merged_into_id,
+					updated_at = excluded.updated_at,
+					payload_json = excluded.payload_json`,
+			);
+			for (const row of incomingComps) {
+				const inc = JSON.parse(row.payload_json) as CompetencyRecord;
+				const exRow = selectTargetComp.get(inc.id) as { payload_json: string } | undefined;
+				const next = exRow
+					? mergeRecordByUpdatedAtWithUnions(JSON.parse(exRow.payload_json) as CompetencyRecord, inc, [
+							"aliases",
+							"goalIds",
+							"roadmapNodeIds",
+						])
+					: inc;
+				upsertComp.run(
+					next.id,
+					next.subject,
+					next.topic,
+					next.title,
+					next.archived ? 1 : 0,
+					next.mergedIntoId ?? null,
+					next.updatedAt,
+					JSON.stringify(next),
+				);
+			}
+
+			// 4. Evidence (+ evidence_competencies): dedupe_key match, immutable original, FULL union of adjustments[] & competencyIds[]!
+			const incomingEvidence = incomingDb
+				.prepare("SELECT payload_json FROM evidence ORDER BY rowid ASC")
+				.all() as Array<{ payload_json: string }>;
+			const selectTargetEvByKey = targetDb.prepare("SELECT id, payload_json FROM evidence WHERE dedupe_key = ?");
+			const selectTargetEvById = targetDb.prepare("SELECT id, payload_json FROM evidence WHERE id = ?");
+			const insertEv = targetDb.prepare(
+				`INSERT INTO evidence (
+					id, dedupe_key, at, source_kind, chat_id, exam_sim_id, goal_id, roadmap_node_id, subject, payload_json
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			);
+			const updateEvPayload = targetDb.prepare("UPDATE evidence SET payload_json = ? WHERE id = ?");
+			const insertEvComp = targetDb.prepare(
+				"INSERT OR IGNORE INTO evidence_competencies (evidence_id, competency_id) VALUES (?, ?)",
+			);
+			for (const row of incomingEvidence) {
+				const inc = JSON.parse(row.payload_json) as EvidenceEntry;
+				const exRow =
+					(selectTargetEvByKey.get(inc.dedupeKey) as { id: string; payload_json: string } | undefined) ??
+					(selectTargetEvById.get(inc.id) as { id: string; payload_json: string } | undefined);
+				if (!exRow) {
+					insertEv.run(
+						inc.id,
+						inc.dedupeKey,
+						inc.at,
+						inc.sourceKind,
+						inc.chatId ?? null,
+						inc.examSimId ?? null,
+						inc.goalId ?? null,
+						inc.roadmapNodeId ?? null,
+						inc.subject,
+						JSON.stringify(inc),
+					);
+					for (const cid of inc.competencyIds) {
+						insertEvComp.run(inc.id, cid);
+					}
+				} else {
+					const existing = JSON.parse(exRow.payload_json) as EvidenceEntry;
+					const mergedAdjustments = mergeEvidenceAdjustments(existing.adjustments ?? [], inc.adjustments ?? []);
+					const mergedCompIds = unionStringArray(existing.competencyIds, inc.competencyIds);
+					const updated: EvidenceEntry = {
+						...existing,
+						// Immutable audit rule: original assessment is NEVER overwritten.
+						original: existing.original,
+						competencyIds: mergedCompIds,
+						adjustments: mergedAdjustments,
+					};
+					updateEvPayload.run(JSON.stringify(updated), existing.id);
+					for (const cid of mergedCompIds) {
+						insertEvComp.run(existing.id, cid);
+					}
+				}
+			}
+
+			// 5. Watchpoints (updatedAt + union competencyIds, evidenceIds)
+			const incomingWps = incomingDb
+				.prepare("SELECT payload_json FROM watchpoints ORDER BY rowid ASC")
+				.all() as Array<{ payload_json: string }>;
+			const selectTargetWp = targetDb.prepare("SELECT payload_json FROM watchpoints WHERE id = ?");
+			const upsertWp = targetDb.prepare(
+				`INSERT INTO watchpoints (id, subject, status, updated_at, payload_json)
+				VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					subject = excluded.subject,
+					status = excluded.status,
+					updated_at = excluded.updated_at,
+					payload_json = excluded.payload_json`,
+			);
+			for (const row of incomingWps) {
+				const inc = JSON.parse(row.payload_json) as Watchpoint;
+				const exRow = selectTargetWp.get(inc.id) as { payload_json: string } | undefined;
+				const next = exRow
+					? mergeRecordByUpdatedAtWithUnions(JSON.parse(exRow.payload_json) as Watchpoint, inc, [
+							"competencyIds",
+							"evidenceIds",
+						])
+					: inc;
+				upsertWp.run(next.id, next.subject, next.status, next.updatedAt, JSON.stringify(next));
+			}
+
+			// 6. Observations (updatedAt + union competencyIds, evidenceIds)
+			const incomingObs = incomingDb
+				.prepare("SELECT payload_json FROM observations ORDER BY rowid ASC")
+				.all() as Array<{ payload_json: string }>;
+			const selectTargetObs = targetDb.prepare("SELECT payload_json FROM observations WHERE id = ?");
+			const upsertObs = targetDb.prepare(
+				`INSERT INTO observations (id, status, updated_at, payload_json)
+				VALUES (?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					status = excluded.status,
+					updated_at = excluded.updated_at,
+					payload_json = excluded.payload_json`,
+			);
+			for (const row of incomingObs) {
+				const inc = JSON.parse(row.payload_json) as LearnerObservation;
+				const exRow = selectTargetObs.get(inc.id) as { payload_json: string } | undefined;
+				const next = exRow
+					? mergeRecordByUpdatedAtWithUnions(JSON.parse(exRow.payload_json) as LearnerObservation, inc, [
+							"competencyIds",
+							"evidenceIds",
+						])
+					: inc;
+				upsertObs.run(next.id, next.status, next.updatedAt, JSON.stringify(next));
+			}
+
+			// 7. kv_state: curator_state (newer lastRunAt + preserve legacyRepairV080At) & invalidate activity_index
+			const incCuratorRow = incomingDb
+				.prepare("SELECT payload_json FROM kv_state WHERE key = 'curator_state'")
+				.get() as { payload_json: string } | undefined;
+			if (incCuratorRow) {
+				const incCurator = JSON.parse(incCuratorRow.payload_json) as CuratorRunState;
+				const exCuratorRow = targetDb
+					.prepare("SELECT payload_json FROM kv_state WHERE key = 'curator_state'")
+					.get() as { payload_json: string } | undefined;
+				let mergedCurator: CuratorRunState;
+				if (!exCuratorRow) {
+					mergedCurator = incCurator;
+				} else {
+					const exCurator = JSON.parse(exCuratorRow.payload_json) as CuratorRunState;
+					const base =
+						parseTimestampMs(incCurator.lastRunAt) > parseTimestampMs(exCurator.lastRunAt)
+							? { ...exCurator, ...incCurator }
+							: { ...incCurator, ...exCurator };
+					const repairAt = exCurator.legacyRepairV080At ?? incCurator.legacyRepairV080At;
+					mergedCurator = repairAt ? { ...base, legacyRepairV080At: repairAt } : base;
+				}
+				targetDb
+					.prepare(
+						`INSERT INTO kv_state (key, updated_at, payload_json) VALUES ('curator_state', ?, ?)
+						ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
+					)
+					.run(new Date().toISOString(), JSON.stringify(mergedCurator));
+			}
+			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.
+			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();
+
+			// 8. Goals (strict incoming updatedAt > existing updatedAt)
+			const incomingGoals = incomingDb
+				.prepare("SELECT payload_json FROM goals ORDER BY rowid ASC")
+				.all() as Array<{ payload_json: string }>;
+			const selectTargetGoal = targetDb.prepare("SELECT updated_at FROM goals WHERE id = ?");
+			const upsertGoal = targetDb.prepare(
+				`INSERT INTO goals (id, kind, status, subject, exam_date, updated_at, payload_json)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					kind = excluded.kind,
+					status = excluded.status,
+					subject = excluded.subject,
+					exam_date = excluded.exam_date,
+					updated_at = excluded.updated_at,
+					payload_json = excluded.payload_json`,
+			);
+			for (const row of incomingGoals) {
+				const inc = JSON.parse(row.payload_json) as LearningGoal;
+				const ex = selectTargetGoal.get(inc.id) as { updated_at: string } | undefined;
+				if (!ex || parseTimestampMs(inc.updatedAt) > parseTimestampMs(ex.updated_at)) {
+					const examDateCol = inc.examDate && inc.examDate.length > 0 ? inc.examDate : null;
+					upsertGoal.run(inc.id, inc.kind, inc.status, inc.subject, examDateCol, inc.updatedAt, JSON.stringify(inc));
+				}
+			}
+
+			// 9. Exam Simulations (higher status rank beats updatedAt; same rank -> newer updatedAt wins; always recompute summary_json!)
+			const incomingSims = incomingDb
+				.prepare("SELECT payload_json FROM exam_simulations ORDER BY rowid ASC")
+				.all() as Array<{ payload_json: string }>;
+			const selectTargetSim = targetDb.prepare("SELECT status, updated_at FROM exam_simulations WHERE id = ?");
+			const upsertSim = targetDb.prepare(
+				`INSERT INTO exam_simulations (id, goal_id, status, subject, created_at, updated_at, summary_json, payload_json)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					goal_id = excluded.goal_id,
+					status = excluded.status,
+					subject = excluded.subject,
+					created_at = excluded.created_at,
+					updated_at = excluded.updated_at,
+					summary_json = excluded.summary_json,
+					payload_json = excluded.payload_json`,
+			);
+			for (const row of incomingSims) {
+				const inc = JSON.parse(row.payload_json) as MockExamSimulation;
+				const ex = selectTargetSim.get(inc.id) as { status: string; updated_at: string } | undefined;
+				let shouldWrite = false;
+				if (!ex) {
+					shouldWrite = true;
+				} else {
+					const exRank = EXAM_STATUS_RANK[ex.status] ?? -1;
+					const inRank = EXAM_STATUS_RANK[inc.status] ?? -1;
+					if (inRank !== exRank) {
+						shouldWrite = inRank > exRank;
+					} else {
+						shouldWrite = parseTimestampMs(inc.updatedAt) > parseTimestampMs(ex.updated_at);
+					}
+				}
+				if (shouldWrite) {
+					upsertSim.run(
+						inc.id,
+						inc.goalId ?? null,
+						inc.status,
+						inc.subject,
+						inc.createdAt,
+						inc.updatedAt,
+						JSON.stringify(toExamSimulationSummary(inc)),
+						JSON.stringify(inc),
+					);
+				}
+			}
+
+			const fkViolations = targetDb.prepare("PRAGMA foreign_key_check").all();
+			if (fkViolations.length > 0) {
+				throw new Error(`Merged database failed foreign key check (${fkViolations.length} violation(s)).`);
+			}
+
+			targetDb.exec("COMMIT;");
+		} catch (err) {
+			try {
+				targetDb.exec("ROLLBACK;");
+			} catch {
+				/* ignore rollback error */
+			}
+			throw err;
+		}
+
+		// Flush WAL completely and exit WAL mode so merged learnharness.db is a clean standalone single file.
+		const ckpt = targetDb.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as
+			| { busy?: unknown; log?: unknown; checkpointed?: unknown }
+			| undefined;
+		const busy = Number(ckpt?.busy ?? -1);
+		const logFrames = Number(ckpt?.log ?? -1);
+		const checkpointedFrames = Number(ckpt?.checkpointed ?? -1);
+		if (busy !== 0 || logFrames < 0 || checkpointedFrames !== logFrames) {
+			throw new Error(
+				`WAL checkpoint after SQLite merge was incomplete (busy=${busy}, log=${logFrames}, checkpointed=${checkpointedFrames}).`,
+			);
+		}
+		targetDb.exec("PRAGMA journal_mode = DELETE;");
+	} finally {
+		try { incomingDb.close(); } catch { /* ignore */ }
+		try { targetDb.close(); } catch { /* ignore */ }
+	}
+	removeSqliteSidecars(mergedDbPath);
+	verifyStagedSqliteDb(mergedDbPath);
+	return stats;
+}
+
+function linkOrCopyFile(src: string, dest: string): void {
+	fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+	try {
+		fs.linkSync(/* turbopackIgnore: true */ src, /* turbopackIgnore: true */ dest);
+	} catch {
+		fs.copyFileSync(/* turbopackIgnore: true */ src, /* turbopackIgnore: true */ dest);
+	}
+}
+
+function cloneTreeLinkOrCopy(srcDir: string, destDir: string): void {
+	if (!fs.existsSync(/* turbopackIgnore: true */ srcDir)) return;
+	fs.mkdirSync(/* turbopackIgnore: true */ destDir, { recursive: true });
+	for (const entry of fs.readdirSync(/* turbopackIgnore: true */ srcDir, { withFileTypes: true })) {
+		if (entry.isSymbolicLink()) continue;
+		const src = path.join(/* turbopackIgnore: true */ srcDir, entry.name);
+		const dest = path.join(/* turbopackIgnore: true */ destDir, entry.name);
+		if (entry.isDirectory()) {
+			cloneTreeLinkOrCopy(src, dest);
+		} else if (entry.isFile()) {
+			linkOrCopyFile(src, dest);
+		}
+	}
+}
+
+function mergeFlashcardsJsonV2(
+	existingBytes: Buffer | null,
+	incomingBytes: Buffer,
+): { mergedText: string; addedOrUpdated: number } {
+	if (!existingBytes) {
+		return {
+			mergedText: incomingBytes.toString("utf8"),
+			addedOrUpdated: countFlashcardsJson(incomingBytes),
+		};
+	}
+	try {
+		const existing = JSON.parse(existingBytes.toString("utf8")) as Record<string, unknown>;
+		const incoming = JSON.parse(incomingBytes.toString("utf8")) as Record<string, unknown>;
+
+		if (
+			existing.version === 1 &&
+			incoming.version === 1 &&
+			existing.propositions &&
+			typeof existing.propositions === "object" &&
+			incoming.propositions &&
+			typeof incoming.propositions === "object" &&
+			Array.isArray(existing.decks) &&
+			Array.isArray(incoming.decks)
+		) {
+			const mergedProps: Record<string, Record<string, unknown>> = {
+				...(existing.propositions as Record<string, Record<string, unknown>>),
+			};
+			let addedOrUpdated = 0;
+			const activeCueCount = (p: Record<string, unknown>): number =>
+				Array.isArray(p.cues)
+					? Math.max(1, (p.cues as Array<{ deleted?: boolean }>).filter((c) => c && !c.deleted).length)
+					: 1;
+
+			for (const [id, rawInc] of Object.entries(incoming.propositions as Record<string, Record<string, unknown>>)) {
+				if (!rawInc || typeof rawInc !== "object") continue;
+				const prev = mergedProps[id];
+				if (!prev) {
+					mergedProps[id] = rawInc;
+					addedOrUpdated += activeCueCount(rawInc);
+				} else {
+					const prevVer = typeof prev.version === "number" ? prev.version : 0;
+					const incVer = typeof rawInc.version === "number" ? rawInc.version : 0;
+					const prevCues = Array.isArray(prev.cues) ? (prev.cues as Array<Record<string, unknown>>) : [];
+					const incCues = Array.isArray(rawInc.cues) ? (rawInc.cues as Array<Record<string, unknown>>) : [];
+					if (incVer > prevVer) {
+						mergedProps[id] = rawInc;
+						addedOrUpdated += activeCueCount(rawInc);
+					} else {
+						const prevCueIds = new Set(prevCues.map((c) => String(c.id ?? "")));
+						const extraCues = incCues.filter((c) => !c.deleted && typeof c.id === "string" && !prevCueIds.has(c.id));
+						if (extraCues.length > 0) {
+							mergedProps[id] = {
+								...prev,
+								version: Math.max(prevVer, incVer) + 1,
+								cues: [...prevCues, ...extraCues],
+							};
+							addedOrUpdated += extraCues.length;
+						}
+					}
+				}
+			}
+
+			const mergedDecks: Array<Record<string, unknown> & { propositionIds: string[] }> = (
+				existing.decks as Array<Record<string, unknown>>
+			).map((d) => ({
+				...d,
+				propositionIds: Array.isArray(d.propositionIds) ? [...(d.propositionIds as string[])] : [],
+			}));
+			const deckById = new Map<string, Record<string, unknown> & { propositionIds: string[] }>(
+				mergedDecks.map((d) => [String(d.id ?? ""), d]),
+			);
+			for (const rawDeck of incoming.decks as Array<Record<string, unknown>>) {
+				if (!rawDeck || typeof rawDeck !== "object" || typeof rawDeck.id !== "string") continue;
+				const existingDeck = deckById.get(rawDeck.id);
+				const incPropIds = Array.isArray(rawDeck.propositionIds) ? (rawDeck.propositionIds as string[]) : [];
+				if (!existingDeck) {
+					const copy = { ...rawDeck, propositionIds: [...incPropIds] };
+					mergedDecks.push(copy);
+					deckById.set(rawDeck.id, copy);
+				} else {
+					const seen = new Set(existingDeck.propositionIds);
+					for (const pid of incPropIds) {
+						if (!seen.has(pid)) {
+							existingDeck.propositionIds.push(pid);
+							seen.add(pid);
+						}
+					}
+				}
+			}
+
+			const reviewKey = (r: Record<string, unknown>) =>
+				typeof r.id === "string" ? r.id : `${String(r.at ?? "")}:${String(r.propositionId ?? "")}:${String(r.cueId ?? "")}`;
+			const existingReviews = Array.isArray(existing.reviews) ? (existing.reviews as Array<Record<string, unknown>>) : [];
+			const incomingReviews = Array.isArray(incoming.reviews) ? (incoming.reviews as Array<Record<string, unknown>>) : [];
+			const seenReviews = new Set(existingReviews.map(reviewKey));
+			const mergedReviews = [...existingReviews];
+			for (const r of incomingReviews) {
+				if (!r || typeof r !== "object") continue;
+				const key = reviewKey(r);
+				if (!seenReviews.has(key)) {
+					seenReviews.add(key);
+					mergedReviews.push(r);
+				}
+			}
+
+			const existingBatches = Array.isArray(existing.batches) ? (existing.batches as Array<Record<string, unknown>>) : [];
+			const incomingBatches = Array.isArray(incoming.batches) ? (incoming.batches as Array<Record<string, unknown>>) : [];
+			const seenBatches = new Set(existingBatches.map((b) => String(b.id ?? "")));
+			const mergedBatches = [...existingBatches];
+			for (const b of incomingBatches) {
+				if (!b || typeof b !== "object" || typeof b.id !== "string") continue;
+				if (!seenBatches.has(b.id)) {
+					seenBatches.add(b.id);
+					mergedBatches.push(b);
+				}
+			}
+
+			const mergedFileSources = {
+				...(incoming.fileSources && typeof incoming.fileSources === "object"
+					? (incoming.fileSources as Record<string, unknown>)
+					: {}),
+				...(existing.fileSources && typeof existing.fileSources === "object"
+					? (existing.fileSources as Record<string, unknown>)
+					: {}),
+			};
+			const existingRev = typeof existing.revision === "number" ? existing.revision : 0;
+			const incomingRev = typeof incoming.revision === "number" ? incoming.revision : 0;
+			const merged = {
+				...existing,
+				revision: Math.max(existingRev, incomingRev) + (addedOrUpdated > 0 ? 1 : 0),
+				decks: mergedDecks,
+				propositions: mergedProps,
+				reviews: mergedReviews,
+				batches: mergedBatches,
+				...(Object.keys(mergedFileSources).length > 0 ? { fileSources: mergedFileSources } : {}),
+			};
+			return { mergedText: JSON.stringify(merged), addedOrUpdated };
+		}
+
+		if (Array.isArray(existing.cards) && Array.isArray(incoming.cards)) {
+			const byId = new Map<string, Record<string, unknown>>();
+			const order: string[] = [];
+			for (const c of existing.cards) {
+				if (c && typeof c === "object" && typeof (c as Record<string, unknown>).id === "string") {
+					const id = (c as Record<string, unknown>).id as string;
+					byId.set(id, c as Record<string, unknown>);
+					order.push(id);
+				}
+			}
+			let addedOrUpdated = 0;
+			for (const c of incoming.cards) {
+				if (!c || typeof c !== "object" || typeof (c as Record<string, unknown>).id !== "string") continue;
+				const card = c as Record<string, unknown>;
+				const id = card.id as string;
+				const prev = byId.get(id);
+				if (!prev) {
+					byId.set(id, card);
+					order.push(id);
+					addedOrUpdated++;
+				} else {
+					const prevAt = Date.parse(String(prev.updatedAt ?? prev.lastReviewedAt ?? prev.createdAt ?? ""));
+					const nextAt = Date.parse(String(card.updatedAt ?? card.lastReviewedAt ?? card.createdAt ?? ""));
+					if (Number.isFinite(nextAt) && (!Number.isFinite(prevAt) || nextAt > prevAt)) {
+						byId.set(id, card);
+						addedOrUpdated++;
+					}
+				}
+			}
+			const merged = { ...existing, cards: order.map((id) => byId.get(id)!) };
+			return { mergedText: `${JSON.stringify(merged, null, "\t")}\n`, addedOrUpdated };
+		}
+	} catch {
+		/* fall through */
+	}
+	return { mergedText: existingBytes.toString("utf8"), addedOrUpdated: 0 };
+}
+
+function parseJsonlRecords(raw: string): Record<string, unknown>[] {
+	const out: Record<string, unknown>[] = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const parsed = JSON.parse(trimmed) as unknown;
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				out.push(parsed as Record<string, unknown>);
+			}
+		} catch {
+			/* ignore malformed line */
+		}
+	}
+	return out;
+}
+
+function provenanceKey(pt: unknown): string {
+	return canonicalJsonString(pt);
+}
+
+interface StagedFileMergeResult {
+	mergedTopItems: string[];
+	attachmentsIngested: number;
+	graphNodesAdded: number;
+	graphChainsAdded: number;
+	flashcardsRestored: number;
+}
+
+/**
+ * Merges all incoming file-based managed domains (`attachments`, `graph`, `core-plugin-data`,
+ * `plugins-state.json`, `settings.json`, `prompts`, `themes`, `library`) into `mergedOutDir`
+ * WITHOUT mutating any live file in `targetDir` yet. Uses hardlinks for existing large blobs
+ * (`attachments/` and `library/files/`) so merge staging stays O(1) disk & constant RAM.
+ */
+function prepareMergedFilesInStaging(opts: {
+	targetDir: string;
+	stageDir: string;
+	mergedOutDir: string;
+	dataEntries: readonly StagedTarEntryMeta[];
+	libraryPlan: { catalog: LibraryCatalog } | null;
+}): StagedFileMergeResult {
+	const { targetDir, stageDir, mergedOutDir, dataEntries, libraryPlan } = opts;
+	const mergedTopItems = new Set<string>();
+	let attachmentsIngested = 0;
+	let graphNodesAdded = 0;
+	let graphChainsAdded = 0;
+	let flashcardsRestored = 0;
+
+	// 1. Attachments (content-addressed union via hardlink/copy)
+	const incomingAttEntries = dataEntries.filter((e) => e.path.startsWith("attachments/"));
+	if (incomingAttEntries.length > 0) {
+		const targetAttRoot = path.join(/* turbopackIgnore: true */ targetDir, "attachments");
+		const outAttRoot = path.join(/* turbopackIgnore: true */ mergedOutDir, "attachments");
+		cloneTreeLinkOrCopy(targetAttRoot, outAttRoot);
+		const newlyIngestedIds = new Set<string>();
+		for (const entry of incomingAttEntries) {
+			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
+			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				linkOrCopyFile(entry.diskPath, dest);
+				const parts = entry.path.split("/");
+				if (parts.length === 3 && isAttachmentSha256(parts[1]!) && parts[2] !== "meta.json") {
+					newlyIngestedIds.add(parts[1]!);
+				}
+			}
+		}
+		attachmentsIngested = newlyIngestedIds.size;
+		if (fs.existsSync(/* turbopackIgnore: true */ outAttRoot)) mergedTopItems.add("attachments");
+	}
+
+	// 2. Graph (deduplicated append/merge into mergedOutDir/graph)
+	const incomingGraphEntries = dataEntries.filter((e) => e.path.startsWith("graph/"));
+	if (incomingGraphEntries.length > 0) {
+		const targetGraphDir = path.join(/* turbopackIgnore: true */ targetDir, "graph");
+		const outGraphDir = path.join(/* turbopackIgnore: true */ mergedOutDir, "graph");
+		cloneTreeLinkOrCopy(targetGraphDir, outGraphDir);
+		fs.mkdirSync(/* turbopackIgnore: true */ outGraphDir, { recursive: true });
+		let graphChanged = false;
+
+		const incByRel = new Map(incomingGraphEntries.map((e) => [e.path, e]));
+
+		// graph/nodes.jsonl
+		const incNodesEntry = incByRel.get("graph/nodes.jsonl");
+		if (incNodesEntry) {
+			const outNodesPath = path.join(/* turbopackIgnore: true */ outGraphDir, "nodes.jsonl");
+			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outNodesPath)
+				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outNodesPath, "utf8"))
+				: [];
+			const byId = new Map<string, { phrasings: Set<string>; prov: Set<string> }>();
+			for (const node of existingLines) {
+				if (typeof node.id !== "string") continue;
+				const rec = byId.get(node.id) ?? { phrasings: new Set<string>(), prov: new Set<string>() };
+				if (typeof node.statement === "string" && node.statement) rec.phrasings.add(node.statement);
+				if (Array.isArray(node.aliases)) {
+					for (const a of node.aliases) if (typeof a === "string" && a) rec.phrasings.add(a);
+				}
+				if (Array.isArray(node.provenance)) {
+					for (const p of node.provenance) rec.prov.add(provenanceKey(p));
+				}
+				byId.set(node.id, rec);
+			}
+			const incomingLines = parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incNodesEntry.diskPath, "utf8"));
+			const toAppend: Record<string, unknown>[] = [];
+			for (const node of incomingLines) {
+				if (typeof node.id !== "string") continue;
+				const ex = byId.get(node.id);
+				const stmt = typeof node.statement === "string" ? node.statement : "";
+				const aliases = Array.isArray(node.aliases) ? node.aliases.filter((a): a is string => typeof a === "string") : [];
+				const provList = Array.isArray(node.provenance) ? node.provenance : [];
+				if (!ex) {
+					toAppend.push(node);
+					graphNodesAdded++;
+					const rec = { phrasings: new Set<string>(), prov: new Set<string>() };
+					if (stmt) rec.phrasings.add(stmt);
+					for (const a of aliases) if (a) rec.phrasings.add(a);
+					for (const p of provList) rec.prov.add(provenanceKey(p));
+					byId.set(node.id, rec);
+				} else {
+					const hasNewPhrasing =
+						(stmt.length > 0 && !ex.phrasings.has(stmt)) || aliases.some((a) => a.length > 0 && !ex.phrasings.has(a));
+					const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
+					if (hasNewPhrasing || hasNewProv) {
+						toAppend.push(node);
+						graphNodesAdded++;
+						if (stmt) ex.phrasings.add(stmt);
+						for (const a of aliases) if (a) ex.phrasings.add(a);
+						for (const p of provList) ex.prov.add(provenanceKey(p));
+					}
+				}
+			}
+			if (toAppend.length > 0) {
+				const mergedLines = [...existingLines, ...toAppend];
+				writeFileAtomicSync(outNodesPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`, {
+					allowInPlaceFallback: true,
+				});
+				graphChanged = true;
+			}
+		}
+
+		// graph/chains.jsonl
+		const incChainsEntry = incByRel.get("graph/chains.jsonl");
+		if (incChainsEntry) {
+			const outChainsPath = path.join(/* turbopackIgnore: true */ outGraphDir, "chains.jsonl");
+			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outChainsPath)
+				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outChainsPath, "utf8"))
+				: [];
+			const makeChainKey = (c: Record<string, unknown>) => {
+				const premises = Array.isArray(c.premises) ? [...c.premises.map(String)].sort() : [];
+				return `${premises.join("\0")}=>${String(c.conclusion ?? "")}`;
+			};
+			const byKey = new Map<string, { id: string; prov: Set<string> }>();
+			for (const chain of existingLines) {
+				const k = makeChainKey(chain);
+				const rec = byKey.get(k) ?? { id: String(chain.id ?? ""), prov: new Set<string>() };
+				if (Array.isArray(chain.provenance)) {
+					for (const p of chain.provenance) rec.prov.add(provenanceKey(p));
+				}
+				byKey.set(k, rec);
+			}
+			const incomingLines = parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incChainsEntry.diskPath, "utf8"));
+			const toAppend: Record<string, unknown>[] = [];
+			for (const chain of incomingLines) {
+				const k = makeChainKey(chain);
+				const ex = byKey.get(k);
+				const provList = Array.isArray(chain.provenance) ? chain.provenance : [];
+				if (!ex) {
+					toAppend.push(chain);
+					graphChainsAdded++;
+					byKey.set(k, { id: String(chain.id ?? ""), prov: new Set(provList.map(provenanceKey)) });
+				} else {
+					const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
+					if (hasNewProv) {
+						toAppend.push({ ...chain, id: ex.id });
+						graphChainsAdded++;
+						for (const p of provList) ex.prov.add(provenanceKey(p));
+					}
+				}
+			}
+			if (toAppend.length > 0) {
+				const mergedLines = [...existingLines, ...toAppend];
+				writeFileAtomicSync(outChainsPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`, {
+					allowInPlaceFallback: true,
+				});
+				graphChanged = true;
+			}
+		}
+
+		// graph/sessions.jsonl
+		const incSessionsEntry = incByRel.get("graph/sessions.jsonl");
+		if (incSessionsEntry) {
+			const outSessionsPath = path.join(/* turbopackIgnore: true */ outGraphDir, "sessions.jsonl");
+			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outSessionsPath)
+				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outSessionsPath, "utf8"))
+				: [];
+			const seen = new Set(existingLines.map((s) => `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`));
+			const incomingLines = parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incSessionsEntry.diskPath, "utf8"));
+			const added = incomingLines.filter((s) => {
+				const k = `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`;
+				if (seen.has(k)) return false;
+				seen.add(k);
+				return true;
+			});
+			if (added.length > 0) {
+				writeFileAtomicSync(outSessionsPath, `${[...existingLines, ...added].map((l) => JSON.stringify(l)).join("\n")}\n`, {
+					allowInPlaceFallback: true,
+				});
+				graphChanged = true;
+			}
+		}
+
+		// graph/coverage.jsonl
+		const incCovEntry = incByRel.get("graph/coverage.jsonl");
+		if (incCovEntry) {
+			const outCovPath = path.join(/* turbopackIgnore: true */ outGraphDir, "coverage.jsonl");
+			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outCovPath)
+				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outCovPath, "utf8"))
+				: [];
+			const byKey = new Map<string, Record<string, unknown>>();
+			for (const c of existingLines) byKey.set(`${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`, c);
+			let covChanged = false;
+			for (const c of parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incCovEntry.diskPath, "utf8"))) {
+				const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+				const prev = byKey.get(k);
+				if (!prev || parseTimestampMs(c.foldedAt) > parseTimestampMs(prev.foldedAt)) {
+					byKey.set(k, c);
+					covChanged = true;
+				}
+			}
+			if (covChanged) {
+				writeFileAtomicSync(outCovPath, `${[...byKey.values()].map((l) => JSON.stringify(l)).join("\n")}\n`, {
+					allowInPlaceFallback: true,
+				});
+				graphChanged = true;
+			}
+		}
+
+		// Other graph files (sources.json, format.json, positions.json, render-settings.json, source-organization.json): keep existing or add missing
+		for (const entry of incomingGraphEntries) {
+			if (
+				entry.path === "graph/nodes.jsonl" ||
+				entry.path === "graph/chains.jsonl" ||
+				entry.path === "graph/sessions.jsonl" ||
+				entry.path === "graph/coverage.jsonl"
+			) {
+				continue;
+			}
+			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
+			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				linkOrCopyFile(entry.diskPath, dest);
+				graphChanged = true;
+			}
+		}
+		if (graphChanged && !fs.existsSync(/* turbopackIgnore: true */ path.join(outGraphDir, "format.json"))) {
+			writeFileAtomicSync(path.join(outGraphDir, "format.json"), `${JSON.stringify({ version: 1 })}\n`, {
+				allowInPlaceFallback: true,
+			});
+		}
+		if (fs.existsSync(/* turbopackIgnore: true */ outGraphDir)) mergedTopItems.add("graph");
+	}
+
+	// 3. core-plugin-data (including Flashcards v1 merge)
+	const incomingPluginEntries = dataEntries.filter((e) => e.path.startsWith("core-plugin-data/"));
+	if (incomingPluginEntries.length > 0) {
+		const targetPluginDir = path.join(/* turbopackIgnore: true */ targetDir, "core-plugin-data");
+		const outPluginDir = path.join(/* turbopackIgnore: true */ mergedOutDir, "core-plugin-data");
+		cloneTreeLinkOrCopy(targetPluginDir, outPluginDir);
+		for (const entry of incomingPluginEntries) {
+			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
+			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+			if (entry.path === "core-plugin-data/flashcards/flashcards.json") {
+				const existingBytes = fs.existsSync(/* turbopackIgnore: true */ dest)
+					? fs.readFileSync(/* turbopackIgnore: true */ dest)
+					: null;
+				const incomingBytes = fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath);
+				const { mergedText, addedOrUpdated } = mergeFlashcardsJsonV2(existingBytes, incomingBytes);
+				flashcardsRestored = addedOrUpdated;
+				if (addedOrUpdated > 0 || !existingBytes) {
+					writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+				}
+			} else if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				linkOrCopyFile(entry.diskPath, dest);
+			}
+		}
+		if (fs.existsSync(/* turbopackIgnore: true */ outPluginDir)) mergedTopItems.add("core-plugin-data");
+	}
+
+	// 4. plugins-state.json ({ ...incoming, ...existing })
+	const incPluginState = dataEntries.find((e) => e.path === "plugins-state.json");
+	if (incPluginState) {
+		try {
+			const incomingState = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ incPluginState.diskPath, "utf8")) as Record<string, unknown>;
+			const existingPath = path.join(/* turbopackIgnore: true */ targetDir, "plugins-state.json");
+			const existingState = fs.existsSync(/* turbopackIgnore: true */ existingPath)
+				? (JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ existingPath, "utf8")) as Record<string, unknown>)
+				: {};
+			const mergedState = { ...incomingState, ...existingState };
+			writeFileAtomicSync(
+				path.join(/* turbopackIgnore: true */ mergedOutDir, "plugins-state.json"),
+				`${JSON.stringify(mergedState, null, "\t")}\n`,
+				{ allowInPlaceFallback: true },
+			);
+			mergedTopItems.add("plugins-state.json");
+		} catch {
+			/* ignore malformed plugins-state.json */
+		}
+	}
+
+	// 5. settings.json (preserve existing server settings; sanitize & create only if absent on server)
+	const incSettings = dataEntries.find((e) => e.path === "settings.json");
+	if (incSettings && !fs.existsSync(/* turbopackIgnore: true */ path.join(targetDir, "settings.json"))) {
+		try {
+			const parsed = sanitizeUserSettings(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ incSettings.diskPath, "utf8")));
+			if (parsed) {
+				if (parsed.agent?.fileAccess) {
+					const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(parsed.agent.fileAccess, process.platform);
+					parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
+				}
+				writeFileAtomicSync(
+					path.join(/* turbopackIgnore: true */ mergedOutDir, "settings.json"),
+					`${JSON.stringify(parsed, null, "\t")}\n`,
+					{ allowInPlaceFallback: true },
+				);
+				mergedTopItems.add("settings.json");
+			}
+		} catch {
+			/* ignore malformed settings.json */
+		}
+	}
+
+	// 6. prompts/ & themes/ (preserve existing, add missing)
+	const incPrompts = dataEntries.filter((e) => e.path.startsWith("prompts/"));
+	if (incPrompts.length > 0) {
+		cloneTreeLinkOrCopy(
+			path.join(/* turbopackIgnore: true */ targetDir, "prompts"),
+			path.join(/* turbopackIgnore: true */ mergedOutDir, "prompts"),
+		);
+		for (const entry of incPrompts) {
+			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
+			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				linkOrCopyFile(entry.diskPath, dest);
+			}
+		}
+		mergedTopItems.add("prompts");
+	}
+	const incThemes = dataEntries.filter((e) => e.path.startsWith("themes/"));
+	if (incThemes.length > 0) {
+		cloneTreeLinkOrCopy(
+			path.join(/* turbopackIgnore: true */ targetDir, "themes"),
+			path.join(/* turbopackIgnore: true */ mergedOutDir, "themes"),
+		);
+		for (const entry of incThemes) {
+			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
+			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				try {
+					const sanitized = sanitizeThemeFile(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")));
+					if (sanitized) {
+						fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+						writeFileAtomicSync(dest, `${JSON.stringify(sanitized, null, "\t")}\n`, { allowInPlaceFallback: true });
+					}
+				} catch {
+					/* ignore malformed theme */
+				}
+			}
+		}
+		mergedTopItems.add("themes");
+	}
+
+	// 7. Study Library merge (hardlink existing files + add non-conflicting incoming files into mergedOutDir/library)
+	if (libraryPlan) {
+		const targetLibRoot = path.join(/* turbopackIgnore: true */ targetDir, "library");
+		const targetLibFiles = path.join(/* turbopackIgnore: true */ targetLibRoot, "files");
+		const outLibRoot = path.join(/* turbopackIgnore: true */ mergedOutDir, "library");
+		const outLibFiles = path.join(/* turbopackIgnore: true */ outLibRoot, "files");
+		fs.mkdirSync(/* turbopackIgnore: true */ outLibFiles, { recursive: true });
+		cloneTreeLinkOrCopy(targetLibFiles, outLibFiles);
+
+		const existingCatalogPath = path.join(/* turbopackIgnore: true */ targetLibRoot, "catalog.json");
+		let mergedEntries: LibraryEntry[] = [];
+		if (fs.existsSync(/* turbopackIgnore: true */ existingCatalogPath)) {
+			try {
+				const existingCatalog = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ existingCatalogPath, "utf8")) as LibraryCatalog;
+				if (existingCatalog?.version === 1 && Array.isArray(existingCatalog.entries)) {
+					mergedEntries = [...existingCatalog.entries];
+				}
+			} catch {
+				mergedEntries = [];
+			}
+		}
+		const seenIds = new Set(mergedEntries.map((e) => e.id));
+		const seenRelPaths = new Set(mergedEntries.map((e) => e.relPath));
+
+		for (const item of libraryPlan.catalog.entries) {
+			const dest = path.resolve(/* turbopackIgnore: true */ outLibFiles, ...item.relPath.split("/"));
+			if (!dest.startsWith(`${outLibFiles}${path.sep}`)) {
+				throw new Error(`Unsafe library path in backup: ${item.relPath}`);
+			}
+			if (seenIds.has(item.id) || seenRelPaths.has(item.relPath)) continue;
+			if (item.kind === "folder") {
+				fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
+			} else {
+				const stagedFile = path.join(/* turbopackIgnore: true */ stageDir, "library", "files", item.id);
+				if (!fs.existsSync(/* turbopackIgnore: true */ stagedFile)) {
+					throw new Error(`Missing Study Library file in backup: ${item.id}`);
+				}
+				linkOrCopyFile(stagedFile, dest);
+			}
+			mergedEntries.push(item);
+			seenIds.add(item.id);
+			seenRelPaths.add(item.relPath);
+		}
+
+		const mergedCatalog: LibraryCatalog = {
+			version: 1,
+			updatedAt: new Date().toISOString(),
+			entries: mergedEntries,
+		};
+		writeFileAtomicSync(
+			path.join(/* turbopackIgnore: true */ outLibRoot, "catalog.json"),
+			`${JSON.stringify(mergedCatalog, null, "\t")}\n`,
+			{ allowInPlaceFallback: true },
+		);
+		mergedTopItems.add("library");
+	}
+
+	return {
+		mergedTopItems: [...mergedTopItems],
+		attachmentsIngested,
+		graphNodesAdded,
+		graphChainsAdded,
+		flashcardsRestored,
+	};
+}
+
+/**
+ * Streaming, crash-safe Replace-Restore AND Merge-Restore of a v2 SQLite backup OR a v0.8 (v1) legacy JSON backup.
  *
  * - Constant-memory `.tar.gz` extraction to `.restore-stage-<uuid>` (preserves 2 GiB Study Library budget).
  * - v1 archives are converted inside staging via M0-05 `migrateLegacyProfileToSqlite()` (strict validation;
  *   any corrupt JSON/JSONL or unsupported version aborts cleanly before live data is touched).
- * - Journaled swap moves live targets (including flushed single-file `learnharness.db`) into
- *   `.restore-rollback-<uuid>` BEFORE moving staged DB and files into place.
- * - Crash at ANY point before journal deletion recovers to 100% consistent old state via
- *   `recoverInterruptedBackupRestoreV2()`.
+ * - Both `replace` and `merge` compute the full target DB + file set inside staging BEFORE touching
+ *   live `targetDir`, then perform a single journaled swap (`.restore-rollback-<uuid>/.replace-journal.json`).
+ * - Crash at ANY point before journal deletion recovers to 100% consistent pre-operation state via
+ *   `recoverInterruptedBackupRestoreV2()` (zero half-imported DB rows or files).
  */
 export async function restoreFromArchiveSourceV2Async(options: {
 	source: string | Buffer;
@@ -979,9 +2178,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	/** Test-only fault-injection seam fired right after all files are swapped and BEFORE journal commit. */
 	onBeforeCommitForTest?: () => void;
 }): Promise<BackupImportPreview> {
-	if (options.mode === "merge") {
-		throw new Error("SQLite backup merge restore is deferred to M0-06b (only replace mode is supported in M0-06a).");
-	}
 	if (!options.dryRun) {
 		if (v2RestoreInFlight) {
 			throw new BackupConflictError("Another backup restore or import is already in progress.");
@@ -1016,7 +2212,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				warnings.push("This backup excludes Study Library. The current Library will be kept.");
 			}
 
-			const library = planLibraryRestore(libraryEntries, targetDir, "replace", !options.dryRun);
+			const library = planLibraryRestore(libraryEntries, targetDir, options.mode, !options.dryRun);
 
 			// Prepare & strictly verify <stageDir>/learnharness.db BEFORE touching live targetDir!
 			const stagedDbPath = resolveAppDbPath(stageDir);
@@ -1032,6 +2228,128 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			const counts = computeRestoredCounts(stagedDbPath, dataEntries);
 			const nowIso = new Date().toISOString();
 
+			// ─── MERGE MODE (atomic transactional SQLite + staged file merge with crash-safe journaled swap) ───
+			if (options.mode === "merge") {
+				const mergedOutDir = path.join(/* turbopackIgnore: true */ stageDir, ".merged-out");
+				fs.mkdirSync(/* turbopackIgnore: true */ mergedOutDir, { recursive: true });
+				const mergedDbPath = resolveAppDbPath(mergedOutDir);
+
+				// Snapshot live target DB into staging, merge incoming DB in ONE SQLite transaction,
+				// and prepare merged file-based domains inside mergedOutDir WITHOUT touching live targetDir!
+				createConsistentDbSnapshot(targetDir, mergedDbPath);
+				const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
+				const fileStats = prepareMergedFilesInStaging({
+					targetDir,
+					stageDir,
+					mergedOutDir,
+					dataEntries,
+					libraryPlan: library,
+				});
+
+				if (options.dryRun) {
+					return {
+						dryRun: true,
+						mode: "merge",
+						counts,
+						chatsCreated: dbStats.chatsCreated,
+						chatsUpdated: dbStats.chatsUpdated,
+						chatsSkipped: dbStats.chatsSkipped,
+						attachmentsIngested: fileStats.attachmentsIngested,
+						graphNodesAdded: fileStats.graphNodesAdded,
+						graphChainsAdded: fileStats.graphChainsAdded,
+						flashcardsRestored: fileStats.flashcardsRestored,
+						bytesWritten: 0,
+						warnings,
+					};
+				}
+
+				const safetyBackup = createBackupSnapshotV2({
+					dataDir: targetDir,
+					reason: options.safetyReason,
+					label: options.safetyLabel ?? `Before merge (${nowIso})`,
+				});
+
+				closeAndFlushLiveDb(targetDir);
+
+				// Journaled swap of merged learnharness.db + every merged file-based top item
+				fs.mkdirSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true });
+				const targets = [APP_DB_ARCHIVE_PATH, ...fileStats.mergedTopItems];
+				const originals = targets.filter((item) =>
+					fs.lstatSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item), {
+						throwIfNoEntry: false,
+					}),
+				);
+				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals }));
+
+				try {
+					for (const item of originals) {
+						renameRetryingSync(
+							/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item),
+							/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ rollbackDir, item),
+							false,
+						);
+					}
+
+					removeSqliteSidecars(resolveAppDbPath(targetDir));
+					for (const derived of V2_DERIVED_CLEANUP_FILES) {
+						const derivedPath = path.join(/* turbopackIgnore: true */ targetDir, derived);
+						removeFileQuietly(derivedPath);
+						removeSqliteSidecars(derivedPath);
+					}
+
+					// Phase 2a: Swap merged learnharness.db first
+					renameRetryingSync(
+						/* turbopackIgnore: true */ mergedDbPath,
+						/* turbopackIgnore: true */ resolveAppDbPath(targetDir),
+						false,
+					);
+
+					options.onAfterDbSwapForTest?.();
+
+					// Phase 2b: Swap merged file-based dirs/files
+					for (const item of fileStats.mergedTopItems) {
+						const src = path.join(/* turbopackIgnore: true */ mergedOutDir, item);
+						if (fs.existsSync(/* turbopackIgnore: true */ src)) {
+							renameRetryingSync(
+								/* turbopackIgnore: true */ src,
+								/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item),
+								false,
+							);
+						}
+					}
+
+					options.onBeforeCommitForTest?.();
+
+					// Commit point: delete journal
+					fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
+
+					let bytesWritten = fs.statSync(/* turbopackIgnore: true */ resolveAppDbPath(targetDir)).size;
+					for (const e of dataEntries) {
+						if (e.path !== APP_DB_ARCHIVE_PATH) bytesWritten += e.size;
+					}
+
+					return {
+						dryRun: false,
+						mode: "merge",
+						safetyBackup,
+						counts,
+						chatsCreated: dbStats.chatsCreated,
+						chatsUpdated: dbStats.chatsUpdated,
+						chatsSkipped: dbStats.chatsSkipped,
+						attachmentsIngested: fileStats.attachmentsIngested,
+						graphNodesAdded: fileStats.graphNodesAdded,
+						graphChainsAdded: fileStats.graphChainsAdded,
+						flashcardsRestored: fileStats.flashcardsRestored,
+						bytesWritten,
+						warnings,
+					};
+				} catch (swapErr) {
+					rollBackReplaceV2(targetDir, rollbackDir, journalPath);
+					throw swapErr;
+				}
+			}
+
+			// ─── REPLACE MODE ───
 			if (options.dryRun) {
 				return {
 					dryRun: true,
@@ -1266,4 +2584,55 @@ export async function restoreBackupSnapshotV2Async(options: {
 		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 		onBeforeCommitForTest: options.onBeforeCommitForTest,
 	});
+}
+
+/**
+ * Chunked profile import entrypoint used by Desktop -> Server 1-Click Migration (`electron/local-migrate-v2.cjs`).
+ * Supports BOTH v0.8 JSON payloads and v0.9 `learnharness.db` payloads, routing directly through the
+ * crash-safe `restoreFromArchiveSourceV2Async` engine.
+ */
+export async function importChunkedProfileV2Async(options: {
+	files: ReadonlyArray<{ path: string; contentBase64: string }>;
+	mode?: BackupRestoreMode;
+	dryRun?: boolean;
+	dataDir?: string;
+	libraryFiles?: ReadonlyMap<string, Buffer>;
+	reason?: BackupReason;
+	onAfterDbSwapForTest?: () => void;
+	onBeforeCommitForTest?: () => void;
+}): Promise<BackupImportPreview> {
+	const entries: TarEntry[] = [];
+	for (const file of options.files) {
+		if (!file || typeof file.path !== "string" || typeof file.contentBase64 !== "string") {
+			throw new Error("Invalid file entry in migration payload.");
+		}
+		entries.push({
+			path: file.path,
+			bytes: Buffer.from(file.contentBase64, "base64"),
+		});
+	}
+	for (const [file, bytes] of options.libraryFiles ?? []) {
+		entries.push({ path: file, bytes });
+	}
+
+	const tmpArchive = path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-chunked-import-v2-${randomUUID()}.tar.gz`);
+	try {
+		writeTarGzFile(tmpArchive, entries);
+		return await restoreFromArchiveSourceV2Async({
+			source: tmpArchive,
+			targetDir: options.dataDir ?? PATHS.data,
+			mode: options.mode ?? "merge",
+			dryRun: options.dryRun ?? false,
+			safetyReason: options.reason ?? "pre-migration",
+			safetyLabel: "Auto safety backup before local-to-server migration",
+			onAfterDbSwapForTest: options.onAfterDbSwapForTest,
+			onBeforeCommitForTest: options.onBeforeCommitForTest,
+		});
+	} finally {
+		try {
+			fs.rmSync(/* turbopackIgnore: true */ tmpArchive, { force: true });
+		} catch {
+			/* ignore */
+		}
+	}
 }
