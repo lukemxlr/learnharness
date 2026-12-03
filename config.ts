@@ -45,6 +45,9 @@ export const PATHS = {
 /** M2 Incremental, rebuildable Activity Index (focused minutes, 7-weekday heatmap, mastery curve). */
 export const ACTIVITY_INDEX_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "activity-index.json");
 
+/** v0.9 Primary SQLite database for connected core stores (chats, jobs, learner, goals, exam_simulations, kv_state). */
+export const APP_DB_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "learnharness.db");
+
 // ─── Models ────────────────────────────────────────────────────────────────
 // BYOK ALL THE WAY DOWN (owner, 2026-09-22): there are NO factory default
 // models. Every engine resolves from the user's model slots (settings.json
