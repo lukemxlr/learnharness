@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS chats (
 	updated_at TEXT NOT NULL,
 	modified_at TEXT NOT NULL,
 	message_count INTEGER NOT NULL DEFAULT 0,
-	phase TEXT NOT NULL DEFAULT 'probing',
+	phase TEXT NOT NULL DEFAULT 'probe',
 	pending_question INTEGER NOT NULL DEFAULT 0,
 	pending_problem INTEGER NOT NULL DEFAULT 0,
 	goal_id TEXT,
