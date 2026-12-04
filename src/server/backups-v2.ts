@@ -2831,6 +2831,8 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	onAfterDryRunExtractForTest?: () => void | Promise<void>;
 	/** Internal hook used by `restoreBackupSnapshotV2Async` to verify the selected backup ID was not deleted or replaced during dry-run. */
 	_verifyArchiveSourceForDryRun?: () => void;
+	/** Internal hook used ONLY by pre-T11 `importChunkedProfileV2Async` where attachments may already be pre-uploaded to `targetDir`. */
+	_allowPreUploadedTargetAttachments?: boolean;
 	/** Test-only seam fired in dry-run merge right AFTER main DB copy and BEFORE WAL copy. */
 	onDuringDryRunDbCopyForTest?: () => void;
 	/** Test-only seam fired right AFTER merge staging copy is built and BEFORE swap begins. */
@@ -2946,12 +2948,12 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						dryRun: true,
 					});
 					verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
-						fallbackDir: targetDir,
+						fallbackDir: options._allowPreUploadedTargetAttachments ? targetDir : undefined,
 						knownSha256ByRelPath: stagedSha256ByRelPath,
 					});
-					verifyReferencedAttachmentsResolvable(mergedDbPath, stageDir, {
-						fallbackDir: targetDir,
-						knownSha256ByRelPath: stagedSha256ByRelPath,
+					verifyReferencedAttachmentsResolvable(mergedDbPath, targetDir, {
+						fallbackDir: stageDir,
+						knownSha256ByRelPath: undefined,
 					});
 					// Re-verify ownership, absence of concurrent maintenance, selected backup identity, DB/WAL stability, and file stability AFTER all live reads.
 					assertDryRunProfileAccess(targetDir);
@@ -2985,7 +2987,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 				// Fail fast on incomplete/unresolvable incoming DB attachment references BEFORE taking safety backup.
 				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
-					fallbackDir: targetDir,
+					fallbackDir: options._allowPreUploadedTargetAttachments ? targetDir : undefined,
 					knownSha256ByRelPath: stagedSha256ByRelPath,
 				});
 
@@ -3455,6 +3457,7 @@ export async function importChunkedProfileV2Async(options: {
 			dryRun: options.dryRun ?? false,
 			safetyReason: options.reason ?? "pre-migration",
 			safetyLabel: "Auto safety backup before local-to-server migration",
+			_allowPreUploadedTargetAttachments: true,
 			onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 			onBeforeCommitForTest: options.onBeforeCommitForTest,
 		});

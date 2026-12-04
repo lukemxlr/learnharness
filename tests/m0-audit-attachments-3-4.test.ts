@@ -359,6 +359,41 @@ describe("M0 Audit 3.4: Attachment integrity on V2 export & restore activation",
 			}
 		}
 
+		// Even when targetDir already contains a valid copy of attId, merge-restore must reject an incomplete archive.
+		for (const dryRun of [true, false]) {
+			const prePopulatedTarget = makeTempDir(`lh-audit-3-4-prepop-merge-${dryRun ? "dry" : "live"}-`);
+			storeAttachment({
+				bytes: attBytes,
+				filename: "proof.txt",
+				mimeType: "text/plain",
+				dataDir: prePopulatedTarget,
+			});
+			await assert.rejects(
+				() =>
+					restoreFromArchiveSourceV2Async({
+						source: missingMetaArchive,
+						targetDir: prePopulatedTarget,
+						mode: "merge",
+						dryRun,
+						safetyReason: "pre-restore",
+					}),
+				/attachment|meta\.json|resolveAttachmentFile|integrity/i,
+				`merge (dryRun=${dryRun}) must reject incomplete archive missing <id>.meta.json even when targetDir has attId`,
+			);
+			await assert.rejects(
+				() =>
+					restoreFromArchiveSourceV2Async({
+						source: missingBothArchive,
+						targetDir: prePopulatedTarget,
+						mode: "merge",
+						dryRun,
+						safetyReason: "pre-restore",
+					}),
+				/attachment|resolveAttachmentFile|missing|integrity/i,
+				`merge (dryRun=${dryRun}) must reject incomplete archive missing attachment even when targetDir has attId`,
+			);
+		}
+
 		// Happy path: valid archive restores cleanly in both replace and merge modes, and resolves via resolveAttachmentFile().
 		for (const mode of ["replace", "merge"] as const) {
 			const targetDir = makeTempDir(`lh-audit-3-4-ok-${mode}-`);
