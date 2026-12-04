@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, it } from "node:test";
+import { packTarGz, unpackTarGz } from "../src/server/backup-archive.ts";
+
+// Isolate LH_DATA_DIR BEFORE dynamic store imports so real profiles are never touched.
+const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-11-server-boot-"));
+process.env.LH_DATA_DIR = BOOT_DATA_DIR;
+
+const { closeAllAppDbs, closeAppDb } = await import("../src/store/sqlite/db.ts");
+const {
+	BACKUP_ARCHIVE_FORMAT_VERSION_V1,
+	BACKUP_ARCHIVE_FORMAT_VERSION_V2,
+	createBackupSnapshotV2,
+	restoreFromArchiveSourceV2Async,
+} = await import("../src/server/backups-v2.ts");
+
+const createdDirs: string[] = [BOOT_DATA_DIR];
+
+function makeTempDir(prefix: string): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	createdDirs.push(dir);
+	return dir;
+}
+
+function sha256Hex(bytes: Buffer | string): string {
+	return createHash("sha256").update(bytes).digest("hex");
+}
+
+function writeFileAt(dataDir: string, rel: string, content: string | Buffer): void {
+	const abs = path.join(dataDir, ...rel.split("/"));
+	fs.mkdirSync(path.dirname(abs), { recursive: true });
+	fs.writeFileSync(abs, content);
+}
+
+function writeAttachment(dataDir: string, filename: string, content: Buffer): string {
+	const id = sha256Hex(content);
+	const attachmentDir = path.join(dataDir, "attachments", id);
+	fs.mkdirSync(attachmentDir, { recursive: true });
+	fs.writeFileSync(path.join(attachmentDir, filename), content);
+	fs.writeFileSync(
+		path.join(dataDir, "attachments", `${id}.meta.json`),
+		JSON.stringify({
+			id,
+			filename,
+			mimeType: "application/pdf",
+			sizeBytes: content.length,
+			createdAt: "2026-05-01T00:00:00.000Z",
+		}),
+		"utf8",
+	);
+	return id;
+}
+
+/** Builds an independent historical V1 archive (no learnharness.db) with manifest checksums. */
+function buildV1Archive(
+	entries: ReadonlyArray<{ path: string; bytes: Buffer }>,
+	checksumOverrides: Record<string, string> = {},
+	extraManifestChecksums: Record<string, string> = {},
+): Buffer {
+	const fileChecksums: Record<string, string> = { ...checksumOverrides };
+	for (const entry of entries) {
+		if (!(entry.path in fileChecksums)) fileChecksums[entry.path] = sha256Hex(entry.bytes);
+	}
+	Object.assign(fileChecksums, extraManifestChecksums);
+	return packTarGz([
+		...entries,
+		{
+			path: "backup-manifest.json",
+			bytes: Buffer.from(JSON.stringify({ formatVersion: BACKUP_ARCHIVE_FORMAT_VERSION_V1, fileChecksums }, null, "\t")),
+		},
+	]);
+}
+
+function archivePaths(archive: Buffer): string[] {
+	return unpackTarGz(archive).map((entry) => entry.path);
+}
+
+after(() => {
+	closeAllAppDbs();
+	for (const dir of createdDirs.reverse()) {
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {
+			/* ignore */
+		}
+	}
+});
+
+const SECRET_AND_INDEX_PATHS = [
+	// .env* prefix variants across allowed directories
+	"prompts/.env",
+	"prompts/.envlocal",
+	"graph/.env-bak",
+	"themes/.ENV2",
+	"prompts/nested/.env.backup",
+	// user-auth.json* variants
+	"prompts/user-auth.json",
+	"graph/user-auth.json-bak",
+	"themes/user-auth.json2",
+	"core-plugin-data/user-auth.json.bak",
+	// *-credentials.json* variants
+	"prompts/google-credentials.json",
+	"graph/custom-credentials.json2",
+	"themes/api-credentials.json-bak",
+	"core-plugin-data/sub/custom-credentials.json.old",
+	// existing exact secret
+	"core-plugin-data/auth.json",
+	// search.db* / library-search.db* variants
+	"prompts/search.db",
+	"graph/search.db-extra",
+	"themes/search.db.tmp",
+	"core-plugin-data/search.db2",
+	"prompts/library-search.db",
+	"graph/library-search.db.tmp",
+	"themes/library-search.db-extra",
+	// existing derived index rules
+	"core-plugin-data/fts.db",
+	"graph/custom-search.db",
+	"themes/custom.fts.db",
+	"core-plugin-data/search-index.bin",
+	// *.extracted.json outside attachments/ (case-insensitive)
+	"prompts/foo.extracted.json",
+	"graph/bar.extracted.json",
+	"core-plugin-data/baz.extracted.json",
+	"themes/UPPER.Extracted.JSON",
+	"prompts/nested/caches/deep.extracted.json",
+];
+
+const INCLUDED_PATHS = [
+	"settings.json",
+	"prompts/keep.md",
+	"graph/nodes.jsonl",
+	"themes/theme.json",
+	"core-plugin-data/flashcards/flashcards.json",
+];
+
+function seedExportProfile(dataDir: string): string {
+	for (const rel of SECRET_AND_INDEX_PATHS) writeFileAt(dataDir, rel, `excluded ${rel}`);
+	for (const rel of INCLUDED_PATHS) writeFileAt(dataDir, rel, `included ${rel}`);
+	return writeAttachment(dataDir, "notes.extracted.json", Buffer.from("%PDF canonical extracted attachment", "utf8"));
+}
+
+describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
+	it("V2 export excludes every secret/index/extracted variant but keeps a canonical notes.extracted.json attachment", async () => {
+		const dataDir = makeTempDir("lh-m0-3-11-server-export-");
+		const attachmentId = seedExportProfile(dataDir);
+
+		const meta = createBackupSnapshotV2({ dataDir, reason: "manual", includeLibrary: false });
+		const archive = fs.readFileSync(path.join(dataDir, ".backups", `${meta.id}.tar.gz`));
+		const paths = archivePaths(archive);
+
+		for (const rel of SECRET_AND_INDEX_PATHS) {
+			assert.equal(paths.includes(rel), false, `${rel} must not be exported in V2 archive`);
+		}
+		for (const rel of INCLUDED_PATHS) {
+			assert.ok(paths.includes(rel), `${rel} must stay in V2 archive`);
+		}
+		assert.ok(paths.includes("learnharness.db"), "learnharness.db must be exported");
+		assert.ok(paths.includes(`attachments/${attachmentId}/notes.extracted.json`), "canonical attachment must be exported");
+		assert.ok(paths.includes(`attachments/${attachmentId}.meta.json`), "canonical attachment metadata must be exported");
+
+		const targetDir = makeTempDir("lh-m0-3-11-server-restore-");
+		await restoreFromArchiveSourceV2Async({
+			source: archive,
+			targetDir,
+			mode: "replace",
+			dryRun: false,
+			safetyReason: "pre-restore",
+		});
+		assert.equal(
+			fs.readFileSync(path.join(targetDir, "attachments", attachmentId, "notes.extracted.json"), "utf8"),
+			"%PDF canonical extracted attachment",
+			"canonical attachment must restore cleanly",
+		);
+		assert.equal(fs.existsSync(path.join(targetDir, "prompts", "foo.extracted.json")), false);
+		assert.equal(fs.existsSync(path.join(targetDir, "graph", "bar.extracted.json")), false);
+		assert.equal(fs.existsSync(path.join(targetDir, "core-plugin-data", "baz.extracted.json")), false);
+		closeAppDb(targetDir);
+		closeAppDb(dataDir);
+	});
+
+	it("V2 restore skips injected disallowed entries without a manifest bypass and stays strict on genuinely missing files", async () => {
+		const dataDir = makeTempDir("lh-m0-3-11-server-inject-src-");
+		writeFileAt(dataDir, "settings.json", JSON.stringify({ version: 1 }));
+		writeFileAt(dataDir, "prompts/keep.md", "keep\n");
+		const meta = createBackupSnapshotV2({ dataDir, reason: "manual", includeLibrary: false });
+		const archivePath = path.join(dataDir, ".backups", `${meta.id}.tar.gz`);
+		const entries = unpackTarGz(fs.readFileSync(archivePath));
+
+		const poisoned = [
+			...entries,
+			{ path: "prompts/injected.extracted.json", bytes: Buffer.from("injected cache") },
+			{ path: "prompts/search.db-extra", bytes: Buffer.from("injected index") },
+			{ path: "attachments/orphan.extracted.json", bytes: Buffer.from("injected orphan cache") },
+		];
+		const targetDir = makeTempDir("lh-m0-3-11-server-inject-dst-");
+		const result = await restoreFromArchiveSourceV2Async({
+			source: packTarGz(poisoned),
+			targetDir,
+			mode: "replace",
+			dryRun: false,
+			safetyReason: "pre-restore",
+		});
+		for (const rel of ["prompts/injected.extracted.json", "prompts/search.db-extra", "attachments/orphan.extracted.json"]) {
+			assert.ok(result.warnings.some((w) => w.includes(rel)), `${rel} must be reported as skipped`);
+			assert.equal(fs.existsSync(path.join(targetDir, ...rel.split("/"))), false, `${rel} must not be written`);
+		}
+		assert.equal(fs.existsSync(path.join(targetDir, "prompts", "keep.md")), true);
+
+		// V2 manifests stay strict: a missing normal file listed in fileChecksums must fail.
+		const manifestEntry = entries.find((e) => e.path === "backup-manifest.json");
+		assert.ok(manifestEntry);
+		const manifest = JSON.parse(manifestEntry.bytes.toString("utf8")) as {
+			formatVersion: number;
+			fileChecksums: Record<string, string>;
+		};
+		assert.equal(manifest.formatVersion, BACKUP_ARCHIVE_FORMAT_VERSION_V2);
+		manifest.fileChecksums["prompts/missing.md"] = sha256Hex("missing");
+		const strictEntries = entries.map((e) =>
+			e.path === "backup-manifest.json" ? { path: e.path, bytes: Buffer.from(JSON.stringify(manifest, null, "\t")) } : e,
+		);
+		const strictTarget = makeTempDir("lh-m0-3-11-server-v2-strict-");
+		await assert.rejects(
+			() =>
+				restoreFromArchiveSourceV2Async({
+					source: packTarGz(strictEntries),
+					targetDir: strictTarget,
+					mode: "replace",
+					dryRun: false,
+					safetyReason: "pre-restore",
+				}),
+			/missing file/i,
+			"V2 restore must not tolerate a missing normal file listed in the manifest",
+		);
+
+		closeAppDb(targetDir);
+		closeAppDb(strictTarget);
+		closeAppDb(dataDir);
+	});
+
+	it("historical V1 archives import cleanly when manifest lists now-excluded derived paths, but still reject tampering and genuinely missing data", async () => {
+		const v1Entries = [
+			{ path: "settings.json", bytes: Buffer.from(JSON.stringify({ version: 1, marker: "v1" })) },
+			{ path: "prompts/keep.md", bytes: Buffer.from("v1 keep\n") },
+			{ path: "prompts/foo.extracted.json", bytes: Buffer.from('{"cached":"prompt"}') },
+			{ path: "search.db-extra", bytes: Buffer.from("derived index variant") },
+			{ path: "attachments/cache.extracted.json", bytes: Buffer.from('{"cached":"attachment"}') },
+			{ path: "library/.meta/x.json", bytes: Buffer.from('{"cached":"library"}') },
+		];
+		const archive = buildV1Archive(v1Entries);
+
+		for (const mode of ["replace", "merge"] as const) {
+			const targetDir = makeTempDir(`lh-m0-3-11-server-v1-${mode}-`);
+			await restoreFromArchiveSourceV2Async({
+				source: archive,
+				targetDir,
+				mode,
+				dryRun: false,
+				safetyReason: "pre-restore",
+			});
+			assert.equal(
+				JSON.parse(fs.readFileSync(path.join(targetDir, "settings.json"), "utf8")).marker,
+				"v1",
+				`${mode}: valid V1 data must restore`,
+			);
+			assert.equal(fs.readFileSync(path.join(targetDir, "prompts", "keep.md"), "utf8"), "v1 keep\n");
+			for (const rel of ["prompts/foo.extracted.json", "search.db-extra", "attachments/cache.extracted.json", "library/.meta/x.json"]) {
+				assert.equal(fs.existsSync(path.join(targetDir, ...rel.split("/"))), false, `${mode}: ${rel} must not be written`);
+			}
+			closeAppDb(targetDir);
+		}
+
+		// Tampering with a skipped V1 entry's checksum must still fail.
+		const tamperedArchive = buildV1Archive(v1Entries, {
+			"prompts/foo.extracted.json": sha256Hex("tampered content"),
+		});
+		const tamperedTarget = makeTempDir("lh-m0-3-11-server-v1-tampered-");
+		await assert.rejects(
+			() =>
+				restoreFromArchiveSourceV2Async({
+					source: tamperedArchive,
+					targetDir: tamperedTarget,
+					mode: "replace",
+					dryRun: false,
+					safetyReason: "pre-restore",
+				}),
+			/checksum mismatch/i,
+			"V1 tolerance must still verify the checksum of a skipped disallowed entry",
+		);
+
+		// A genuinely missing normal V1 file must never be tolerated.
+		const missingArchive = buildV1Archive(
+			[{ path: "settings.json", bytes: Buffer.from(JSON.stringify({ version: 1 })) }],
+			{},
+			{ "prompts/missing.md": sha256Hex("missing") },
+		);
+		const missingTarget = makeTempDir("lh-m0-3-11-server-v1-missing-");
+		await assert.rejects(
+			() =>
+				restoreFromArchiveSourceV2Async({
+					source: missingArchive,
+					targetDir: missingTarget,
+					mode: "replace",
+					dryRun: false,
+					safetyReason: "pre-restore",
+				}),
+			/missing file/i,
+			"V1 tolerance must never hide a missing normal data file",
+		);
+
+		closeAppDb(tamperedTarget);
+		closeAppDb(missingTarget);
+	});
+});

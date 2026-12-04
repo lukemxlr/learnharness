@@ -136,9 +136,9 @@ function sha256Hex(bytes: Buffer | string): string {
 function isSecretName(name: string): boolean {
 	const lower = name.toLowerCase();
 	if (lower === "auth.json") return true;
-	if (lower === "user-auth.json" || lower.startsWith("user-auth.json.")) return true;
-	if (lower.endsWith("-credentials.json") || /-credentials\.json\./.test(lower)) return true;
-	if (lower === ".env" || lower.startsWith(".env.")) return true;
+	if (lower.startsWith("user-auth.json")) return true;
+	if (lower.includes("-credentials.json")) return true;
+	if (lower.startsWith(".env")) return true;
 	return false;
 }
 
@@ -161,8 +161,8 @@ function isSqliteSidecarOrTempName(name: string): boolean {
 function isDerivedSearchIndexName(name: string): boolean {
 	const lower = name.toLowerCase();
 	if (
-		lower === "search.db" ||
-		lower === "library-search.db" ||
+		lower.startsWith("search.db") ||
+		lower.startsWith("library-search.db") ||
 		lower === "fts.db" ||
 		lower.endsWith("-search.db") ||
 		lower.endsWith(".fts.db") ||
@@ -180,7 +180,7 @@ function isDerivedOrForbiddenPath(relPath: string): boolean {
 	}
 	const top = parts[0]!;
 	if (top === BACKUPS_SUBDIR || top === "debug" || top.startsWith(".restore-")) return true;
-	if (relPath.startsWith("attachments/") && relPath.endsWith(".extracted.json")) return true;
+	if (relPath.toLowerCase().endsWith(".extracted.json")) return true;
 	if (relPath.startsWith("library/.meta/") || relPath.startsWith("library/search/") || relPath.startsWith("library/cache/")) {
 		return true;
 	}
@@ -513,7 +513,7 @@ function* iterateManagedV2FileEntries(dataDir: string, dbSnapshotSizeBytes: numb
 			} else if (d.isFile()) {
 				const isCanonicalExtractedAttachment =
 					rel.startsWith("attachments/") &&
-					rel.endsWith(".extracted.json") &&
+					rel.toLowerCase().endsWith(".extracted.json") &&
 					(() => {
 						const parts = rel.split("/");
 						return parts.length === 3 && isAttachmentSha256(parts[1]!) && readAttachmentMeta(parts[1]!, resolved)?.filename === parts[2];
@@ -1032,12 +1032,14 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 	const isAllowed = formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V2 ? isAllowedV2RestorePath : isAllowedV1RestorePath;
 	const dataEntries: StagedTarEntryMeta[] = [];
 	const byPath = new Map<string, StagedTarEntryMeta>();
+	/** V1 manifests may list now-excluded derived/cache entries; keep their staged hashes for tolerance checks. */
+	const skippedDisallowedByPath = new Map<string, StagedTarEntryMeta>();
 	const stagedRootAttachmentMeta = new Map<string, { filename: string; sizeBytes: number }>();
 	const stagedAttachmentBinaries = new Map<string, Map<string, number>>();
 
 	const stagedByPath = new Map(staged.map((e) => [e.path, e]));
 	const isCanonicalExtractedAttachmentEntry = (entry: StagedTarEntryMeta): boolean => {
-		if (!entry.path.startsWith("attachments/") || !entry.path.endsWith(".extracted.json")) return false;
+		if (!entry.path.startsWith("attachments/") || !entry.path.toLowerCase().endsWith(".extracted.json")) return false;
 		const parts = entry.path.split("/");
 		if (parts.length !== 3 || !isAttachmentSha256(parts[1]!) || entry.sha256 !== parts[1]) return false;
 		const metaEntry = stagedByPath.get(`attachments/${parts[1]}.meta.json`);
@@ -1056,6 +1058,7 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 		if (entry.path === MANIFEST_FILENAME) continue;
 		if (!isCanonicalExtractedAttachmentEntry(entry) && !isAllowed(entry.path)) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
+			skippedDisallowedByPath.set(entry.path, entry);
 			// Delete disallowed file from staging so it can never accidentally move into targetDir
 			removeFileQuietly(entry.diskPath);
 			continue;
@@ -1139,7 +1142,21 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 			}
 			for (const [relPath, expectedHash] of Object.entries(manifest.fileChecksums)) {
 				const entry = byPath.get(relPath);
-				if (!entry) throw new Error(`Backup integrity check failed: missing file ${relPath}`);
+				if (!entry) {
+					// Historical V1 archives list derived/cache paths that are now excluded. The staged
+					// disallowed entry is deleted before restore, but its checksum must still verify.
+					if (formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V1) {
+						const skipped = skippedDisallowedByPath.get(relPath);
+						if (skipped) {
+							if (skipped.sha256 !== expectedHash) {
+								throw new Error(`Backup integrity check failed: checksum mismatch for ${relPath}`);
+							}
+							continue;
+						}
+						if (isDerivedOrForbiddenPath(relPath)) continue;
+					}
+					throw new Error(`Backup integrity check failed: missing file ${relPath}`);
+				}
 				if (entry.sha256 !== expectedHash) {
 					throw new Error(`Backup integrity check failed: checksum mismatch for ${relPath}`);
 				}
