@@ -147,6 +147,69 @@ function seedExportProfile(dataDir: string): string {
 }
 
 describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
+	for (const transport of ["json", "multipart", "sync"] as const) {
+		for (const cachePath of ["search.db-extra", "core-plugin-data/search.db-extra"]) {
+			it(`wired V1 ${transport} verifies and omits historical ${cachePath}`, async () => {
+				const { POST } = await import("../app/api/backups/import/route.ts");
+				for (const mode of ["merge", "replace"] as const) {
+					for (const dryRun of [true, false]) {
+						for (const corruption of ["none", "tampered-cache", "missing-cache", "tampered-data", "missing-data"]) {
+							// The HTTP handler uses the isolated boot profile fixed before any imports.
+							fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+							writeFileAt(BOOT_DATA_DIR, "core-plugin-data/local.txt", "local");
+							const before = fs.readdirSync(BOOT_DATA_DIR, { recursive: true });
+							const entries = [
+								{ path: "core-plugin-data/incoming.txt", bytes: Buffer.from("incoming") },
+								{ path: cachePath, bytes: Buffer.from("historical cache") },
+								...SECRET_AND_INDEX_PATHS.map((rel) => ({ path: rel, bytes: Buffer.from("excluded") })),
+							];
+							const affected = corruption.endsWith("cache") ? cachePath : "core-plugin-data/incoming.txt";
+							const archive = buildV1Archive(
+								entries.filter((e) => !corruption.startsWith("missing") || e.path !== affected),
+								corruption.startsWith("tampered") ? { [affected]: "0".repeat(64) } : {},
+								corruption.startsWith("missing") ? { [affected]: sha256Hex("missing bytes") } : {},
+							);
+							const label = `${mode}/${dryRun}/${corruption}`;
+							if (transport === "sync") {
+								const run = () => importBackupArchive({ archiveBytes: archive, dataDir: BOOT_DATA_DIR, mode, dryRun });
+								if (corruption === "none") run();
+								else assert.throws(run, /missing file|checksum mismatch/, label);
+							} else {
+								let request: Request;
+								if (transport === "json") {
+									request = new Request("http://localhost/api/backups/import", {
+										method: "POST", headers: { "content-type": "application/json" },
+										body: JSON.stringify({ mode, dryRun, files: unpackTarGz(archive).map((e) => ({ path: e.path, contentBase64: e.bytes.toString("base64") })) }),
+									});
+								} else {
+									const form = new FormData();
+									form.set("file", new File([new Uint8Array(archive)], "historical.tar.gz"));
+									form.set("mode", mode);
+									form.set("dryRun", String(dryRun));
+									request = new Request("http://localhost/api/backups/import", { method: "POST", body: form });
+								}
+								const response = await POST(request);
+								const body = await response.json();
+								assert.equal(response.status, corruption === "none" ? 200 : 400, `${label}: ${JSON.stringify(body)}`);
+								if (corruption !== "none") assert.match(body.error, /missing file|checksum mismatch/);
+							}
+							assert.equal(fs.existsSync(path.join(BOOT_DATA_DIR, cachePath)), false, label);
+							for (const rel of SECRET_AND_INDEX_PATHS) assert.equal(fs.existsSync(path.join(BOOT_DATA_DIR, rel)), false, `${label}: ${rel}`);
+							if (dryRun || corruption !== "none") {
+								assert.deepEqual(fs.readdirSync(BOOT_DATA_DIR, { recursive: true }), before, label);
+								assert.equal(fs.readFileSync(path.join(BOOT_DATA_DIR, "core-plugin-data/local.txt"), "utf8"), "local");
+							} else {
+								assert.equal(fs.readFileSync(path.join(BOOT_DATA_DIR, "core-plugin-data/incoming.txt"), "utf8"), "incoming");
+								if (mode === "merge") assert.equal(fs.readFileSync(path.join(BOOT_DATA_DIR, "core-plugin-data/local.txt"), "utf8"), "local");
+								assert.equal(fs.readdirSync(path.join(BOOT_DATA_DIR, ".backups")).some((f) => f.endsWith(".tar.gz")), true);
+							}
+						}
+					}
+				}
+			});
+		}
+	}
+
 	it("V2 export excludes every secret/index/extracted variant but keeps a canonical notes.extracted.json attachment", async () => {
 		const dataDir = makeTempDir("lh-m0-3-11-server-export-");
 		const attachmentId = seedExportProfile(dataDir);

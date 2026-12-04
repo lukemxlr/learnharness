@@ -104,10 +104,10 @@ function sha256Hex(bytes: Buffer | string): string {
 
 function isSecretName(name: string): boolean {
 	const lower = name.toLowerCase();
-	if (lower === "auth.json") return true;
-	if (lower === "user-auth.json" || lower.startsWith("user-auth.json.")) return true;
-	if (lower.endsWith("-credentials.json") || /-credentials\.json\./.test(lower)) return true;
-	if (lower === ".env" || lower.startsWith(".env.")) return true;
+	if (lower.startsWith("auth.json")) return true;
+	if (lower.startsWith("user-auth.json")) return true;
+	if (lower.includes("-credentials.json")) return true;
+	if (lower.startsWith(".env")) return true;
 	return false;
 }
 
@@ -115,6 +115,15 @@ function isAllowedDataRelativePath(relPath: string): boolean {
 	if (!isValidBundleRelativePath(relPath)) return false;
 	const parts = relPath.split("/");
 	if (parts.some((p) => isSecretName(p))) return false;
+	if (parts.some((p) => {
+		const lower = p.toLowerCase();
+		return lower.startsWith("search.db") || lower.startsWith("library-search.db") ||
+			lower === "fts.db" || lower.endsWith("-search.db") || lower.endsWith(".fts.db") ||
+			lower.startsWith("search-index.");
+	})) return false;
+	// Canonical attachments can have an extracted-looking original filename (T1/T2).
+	if (relPath.toLowerCase().endsWith(".extracted.json") &&
+		!(parts[0] === "attachments" && parts.length === 3 && isAttachmentSha256(parts[1] ?? ""))) return false;
 	const top = parts[0]!;
 	if (top === "library") return isLibraryArchivePath(relPath);
 	if (top === BACKUPS_SUBDIR || top === "debug") return false;
@@ -554,6 +563,7 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 	let manifest: BackupArchiveManifest | null = null;
 	const dataEntries: TarEntry[] = [];
 	const byPath = new Map<string, TarEntry>();
+	const rawByPath = new Map<string, TarEntry>();
 
 	for (const entry of rawEntries) {
 		if (entry.path === MANIFEST_FILENAME) {
@@ -564,11 +574,12 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 			}
 			continue;
 		}
+		if (rawByPath.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
+		rawByPath.set(entry.path, entry);
 		if (!isAllowedDataRelativePath(entry.path)) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
 			continue;
 		}
-		if (byPath.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
 		dataEntries.push(entry);
 		byPath.set(entry.path, entry);
 	}
@@ -582,7 +593,8 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 		}
 		if (manifest.fileChecksums && typeof manifest.fileChecksums === "object") {
 			for (const [relPath, expectedHash] of Object.entries(manifest.fileChecksums)) {
-				const found = byPath.get(relPath);
+				// Verify historical excluded entries too, without restoring them.
+				const found = rawByPath.get(relPath);
 				if (!found) {
 					throw new Error(`Backup archive integrity error: missing file ${relPath}`);
 				}
@@ -1173,9 +1185,11 @@ function validateStagedArchiveEntries(staged: readonly StagedTarEntryMeta[]): {
 	}
 
 	const dataEntries: StagedTarEntryMeta[] = [];
-	const byPath = new Map<string, StagedTarEntryMeta>();
+	const stagedByPath = new Map<string, StagedTarEntryMeta>();
 	for (const entry of staged) {
 		if (entry.path === MANIFEST_FILENAME) continue;
+		if (stagedByPath.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
+		stagedByPath.set(entry.path, entry);
 		if (!isAllowedDataRelativePath(entry.path)) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
 			continue;
@@ -1196,12 +1210,12 @@ function validateStagedArchiveEntries(staged: readonly StagedTarEntryMeta[]): {
 			}
 		}
 		dataEntries.push(entry);
-		byPath.set(entry.path, entry);
 	}
 
 	if (manifest?.fileChecksums) {
 		for (const [relPath, expectedHash] of Object.entries(manifest.fileChecksums)) {
-			const entry = byPath.get(relPath);
+			// Verify historical excluded entries too, without restoring them.
+			const entry = stagedByPath.get(relPath);
 			if (!entry) throw new Error(`Backup integrity check failed: missing file ${relPath}`);
 			if (entry.sha256 !== expectedHash) {
 				throw new Error(`Backup integrity check failed: checksum mismatch for ${relPath}`);
@@ -1284,6 +1298,11 @@ export async function restoreFromArchiveSourceAsync(options: {
 			});
 			if (!options.dryRun) assertNoActiveLearningWork();
 			const { dataEntries, warnings, manifest } = validateStagedArchiveEntries(staged);
+			// Replace moves whole staged directories, so prune only after all checksums pass.
+			const allowedPaths = new Set(dataEntries.map((entry) => entry.path));
+			for (const entry of staged) {
+				if (!allowedPaths.has(entry.path)) fs.unlinkSync(/* turbopackIgnore: true */ entry.diskPath);
+			}
 			const counts = computeCountsFromStaged(dataEntries, manifest);
 			const nowIso = new Date().toISOString();
 			const libraryEntries = new Map(
