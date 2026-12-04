@@ -353,7 +353,9 @@ export function useDictation({ append, destination = "primary", disabled = false
 }): Dictation {
 	const primary = destination === "primary";
 	const owner = useRef(Symbol("dictation")).current;
-	const { getLanguage } = useDictationLanguage();
+	const { getLanguage, getLiveInsert } = useDictationLanguage();
+	/** This run inserts each final as it arrives (settings.dictation.liveInsert). */
+	const liveRef = useRef(false);
 	const [phase, setPhaseState] = useState<DictationPhase>("idle");
 	const phaseRef = useRef<DictationPhase>("idle");
 	const setPhase = useCallback((next: DictationPhase) => {
@@ -506,8 +508,20 @@ export function useDictation({ append, destination = "primary", disabled = false
 					const text: string | undefined = msg.channel?.alternatives?.[0]?.transcript;
 					// Only finals stream (interim_results=false). DEFERRED (owner
 					// round 2): they buffer here and reach the input once, at
-					// teardown — the meter is the only live feedback.
-					if (msg.is_final && text) bufferRef.current.push(text);
+					// teardown — the meter is the only live feedback. With the
+					// live-insert setting each final is appended as it arrives.
+					if (msg.is_final && text) {
+						bufferRef.current.push(text);
+						if (liveRef.current) {
+							try {
+								void Promise.resolve(flush()).catch((error: unknown) => {
+									if (gen === genRef.current) setError(error instanceof Error ? error.message : "Dictation transcript could not be applied");
+								});
+							} catch (error) {
+								setError(error instanceof Error ? error.message : "Dictation transcript could not be applied");
+							}
+						}
+					}
 				}
 			});
 			ws.addEventListener("close", (ev) => {
@@ -538,7 +552,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 				}
 			});
 		},
-		[cleanup, setPhase],
+		[cleanup, flush, setPhase],
 	);
 
 	const start = useCallback(async (destination?: DictationDestination) => {
@@ -547,7 +561,10 @@ export function useDictation({ append, destination = "primary", disabled = false
 			setError(DICTATION_ACTIVE_ELSEWHERE);
 			return;
 		}
-		const target = destination ?? { id: "main", append: primary ? questionTarget ?? appendRef.current : (text: string) => appendRef.current(text) };
+		// Always the composer's CURRENT append: with live insertion a run appends
+		// several times, and an append captured at start would rewrite the draft
+		// as it was then, replacing the previous phrase.
+		const target = destination ?? { id: "main", append: primary ? questionTarget ?? ((text: string) => appendRef.current(text)) : (text: string) => appendRef.current(text) };
 		destinationRef.current = target;
 		setDestinationId(target.id);
 		recordingOwner = owner;
@@ -563,6 +580,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		let language: DictationLanguage;
 		try {
 			language = await getLanguage();
+			liveRef.current = getLiveInsert();
 		} catch (e) {
 			if (gen !== genRef.current) return;
 			setError(e instanceof Error ? e.message : "Dictation language unavailable");
@@ -660,7 +678,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// Mitigation B: the handshake fires the moment the graph is live,
 		// overlapping any remaining token wait — mic-gated, never before it.
 		openSocket(gen, token, language);
-	}, [openSocket, cleanup, getLanguage, owner, primary, setPhase]);
+	}, [openSocket, cleanup, getLanguage, getLiveInsert, owner, primary, setPhase]);
 
 	const stop = useCallback(() => {
 		const gen = genRef.current;

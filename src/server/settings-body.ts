@@ -484,7 +484,8 @@ export function parseCompactionSettingsBody(body: unknown): SettingsBodyResult<C
 }
 
 /** dictation: { language?: one of Nova-3's supported language codes,
- *  serverUrl?: an http(s) base URL of a Deepgram-compatible server ("" = Deepgram) } */
+ *  serverUrl?: an http(s) base URL of a Deepgram-compatible server ("" = Deepgram),
+ *  liveInsert?: boolean (false = insert everything when dictation stops) } */
 export function parseDictationSettingsBody(body: unknown): SettingsBodyResult<DictationSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
@@ -497,6 +498,10 @@ export function parseDictationSettingsBody(body: unknown): SettingsBodyResult<Di
 		const serverUrl = normalizeDictationServerUrl(raw.serverUrl);
 		if (!serverUrl) return { ok: false, error: "Dictation server must be an http:// or https:// URL" };
 		settings.serverUrl = serverUrl;
+	}
+	if (raw.liveInsert !== undefined) {
+		if (typeof raw.liveInsert !== "boolean") return { ok: false, error: "liveInsert must be a boolean" };
+		if (raw.liveInsert) settings.liveInsert = true;
 	}
 	return { ok: true, settings };
 }

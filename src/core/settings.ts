@@ -377,6 +377,9 @@ export interface DictationSettings {
 	/** A Deepgram-compatible server (http/https base URL, normalized by
 	 *  normalizeDictationServerUrl). Absent = Deepgram itself. */
 	serverUrl?: string;
+	/** Insert each finished phrase into the input as it arrives, instead of
+	 *  all at once when dictation stops. Default false. */
+	liveInsert?: boolean;
 }
 
 /** Agent settings — everything about the non-conversation machinery. */
@@ -1003,6 +1006,7 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 			if (isDictationLanguage(record.language)) dictation.language = record.language;
 			const serverUrl = normalizeDictationServerUrl(record.serverUrl);
 			if (serverUrl) dictation.serverUrl = serverUrl;
+			if (record.liveInsert === true) dictation.liveInsert = true;
 		}
 		out.dictation = dictation;
 	}

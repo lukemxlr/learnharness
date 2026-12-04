@@ -376,6 +376,30 @@ test("microphone permission resolving after unmount immediately stops the late s
 	assert.equal(isDictationActive(), false);
 });
 
+test("live insertion appends each final as it arrives, and nothing twice at the end", async () => {
+	const f = await fixture("en"); f.state.record.dictation = { language: "en", liveInsert: true }; await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const socket = Socket.all[0]!;
+	await act(async () => { socket.open(); socket.final("First phrase."); });
+	assert.deepEqual(f.state.appends, ["First phrase."]);
+	await act(async () => { socket.final("Second phrase."); });
+	assert.deepEqual(f.state.appends, ["First phrase.", "Second phrase."]);
+	await act(async () => { f.dictation.stop(); });
+	await act(async () => { socket.final("Tail."); socket.end(); });
+	assert.deepEqual(f.state.appends, ["First phrase.", "Second phrase.", "Tail."]);
+	assert.equal(f.dictation.phase, "idle");
+});
+
+test("without live insertion finals still wait for the end of the run", async () => {
+	const f = await fixture("en"); await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const socket = Socket.all[0]!;
+	await act(async () => { socket.open(); socket.final("One"); socket.final("two"); });
+	assert.deepEqual(f.state.appends, []);
+	await act(async () => { f.dictation.stop(); socket.end(); });
+	assert.deepEqual(f.state.appends, ["One two"]);
+});
+
 test("the socket opens on the server the token was minted for", async () => {
 	const f = await fixture("en"); f.state.server = "http://127.0.0.1:8765"; await f.mount();
 	await act(async () => { f.dictation.toggle(); });
