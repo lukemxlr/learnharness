@@ -42,9 +42,9 @@ const APP_DB_NAME = "learnharness.db";
 function isSecretName(name) {
 	const lower = String(name).toLowerCase();
 	if (lower === "auth.json") return true;
-	if (lower === "user-auth.json" || lower.startsWith("user-auth.json.")) return true;
-	if (lower.endsWith("-credentials.json") || /-credentials\.json\./.test(lower)) return true;
-	if (lower === ".env" || lower.startsWith(".env.")) return true;
+	if (lower.startsWith("user-auth.json")) return true;
+	if (lower.includes("-credentials.json")) return true;
+	if (lower.startsWith(".env")) return true;
 	return false;
 }
 
@@ -63,8 +63,8 @@ function isSqliteSidecarOrTempName(name) {
 function isDerivedSearchIndexName(name) {
 	const lower = String(name).toLowerCase();
 	return (
-		lower === "search.db" ||
-		lower === "library-search.db" ||
+		lower.startsWith("search.db") ||
+		lower.startsWith("library-search.db") ||
 		lower === "fts.db" ||
 		lower.endsWith("-search.db") ||
 		lower.endsWith(".fts.db") ||
@@ -231,8 +231,7 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 			} else if (d.isFile()) {
 				if (!relPrefix && !allowedTopFiles.has(d.name)) continue;
 				if (
-					rel.startsWith("attachments/") &&
-					rel.endsWith(".extracted.json") &&
+					rel.toLowerCase().endsWith(".extracted.json") &&
 					!isRegularAttachmentFile(resolved, rel)
 				) {
 					continue;
