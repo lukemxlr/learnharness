@@ -23,6 +23,7 @@ import {
 	attachImpToCommunities,
 	birthSessionOf,
 	birthSessionPartition,
+	groupBirthSessions,
 	impClusterKey,
 } from "../src/core/session-clusters.ts";
 
@@ -44,7 +45,7 @@ const node = (id: string, name: string, provenance: Array<{ chatId: string; mess
 function fakeStores(
 	nodes: GraphNode[],
 	over: {
-		chats?: Array<Pick<ChatSummary, "id" | "title" | "createdAt" | "updatedAt">>;
+		chats?: Array<Pick<ChatSummary, "id" | "title" | "createdAt" | "updatedAt"> & { learningContext?: { subject?: string } }>;
 		sources?: Array<Pick<NotesSource, "id" | "filePath" | "importedAt">>;
 		chains?: GraphChain[];
 	} = {},
@@ -351,5 +352,56 @@ describe("graphSnapshot imp-node cluster assignment (physics arc, 2026-09-30)", 
 			),
 		);
 		assert.equal(snap.clusters.length, 0, "two propositions + a bundle is still not a hull");
+	});
+});
+
+describe("group by subject (graph display setting)", () => {
+	const chat = (id: string, title: string, subject?: string) => ({
+		id, title, createdAt: "", updatedAt: "", ...(subject ? { learningContext: { subject } } : {}),
+	});
+	const twoEach = [
+		node("a1", "A1", [pt("monday")]), node("a2", "A2", [pt("monday")]),
+		node("b1", "B1", [pt("tuesday")]), node("b2", "B2", [pt("tuesday")]),
+		node("c1", "C1", [pt("Algebra")]), node("c2", "C2", [pt("Algebra")]),
+		node("f1", "F1", [pt("src_notes")]), node("f2", "F2", [pt("src_notes")]), node("f3", "F3", [pt("src_notes")]),
+	];
+	const chats = [chat("monday", "Locks and semaphores", "Concurrency"), chat("tuesday", "Monitors", "concurrency "), chat("Algebra", "algebra")];
+
+	it("is off by default: one region per birth session", () => {
+		const snap = graphSnapshot(fakeStores(twoEach, { chats, sources: [{ id: "src_notes", filePath: "/vault/notes.md", importedAt: "" }] }));
+		assert.deepEqual(snap.clusters.map((c) => c.id), ["src_notes"], "2-proposition sessions render no hull");
+	});
+
+	it("merges chats by study-plan subject (case-insensitive), keeps files apart, and counts the merged region for the hull rule", () => {
+		const snap = graphSnapshot(
+			fakeStores(twoEach, { chats, sources: [{ id: "src_notes", filePath: "/vault/notes.md", importedAt: "" }] }),
+			{},
+			{ groupBySubject: true },
+		);
+		assert.deepEqual(snap.clusters, [
+			{ id: "group:concurrency", label: "Concurrency", members: ["a1", "a2", "b1", "b2"] },
+			{ id: "src_notes", label: "notes", members: ["f1", "f2", "f3"] },
+		]);
+		assert.deepEqual(snap.sessions, { monday: "Locks and semaphores", tuesday: "Monitors", Algebra: "algebra" }, "sessions keep their own titles");
+	});
+
+	it("falls back to the chat title when a chat has no subject", () => {
+		const { communities } = groupBirthSessions(
+			[{ id: "x", members: ["1"] }, { id: "y", members: ["2"] }, { id: "z", members: ["3"] }],
+			(id) => ({ x: "PSCD", y: "pscd", z: null } as Record<string, string | null>)[id]!,
+		);
+		assert.deepEqual(communities, [
+			{ id: "group:pscd", label: "PSCD", members: ["1", "2"] },
+			{ id: "z", label: null, members: ["3"] },
+		]);
+	});
+
+	it("derived implication nodes follow their birth session into the merged region", () => {
+		const props = [node("p1", "P1", [pt("monday")]), node("p2", "P2", [pt("monday")]), node("p3", "P3", [pt("tuesday")])];
+		const { communities, communityOf } = groupBirthSessions(birthSessionPartition(props), () => "Concurrency");
+		attachImpToCommunities(communities, props, [
+			attachable({ id: "arg_t", premises: ["p1", "p2"], conclusion: "p3", provenance: [pt("monday")], createdAt: "2026-09-30T00:00:00.000Z" }),
+		], communityOf);
+		assert.deepEqual(communities, [{ id: "group:concurrency", label: "Concurrency", members: ["arg_t", "p1", "p2", "p3"] }]);
 	});
 });
