@@ -448,6 +448,10 @@ export interface AppearanceSettings {
 	codeLigatures?: boolean;
 	/** Session names in CMU Serif (default true — today's look). */
 	sessionNameSerif?: boolean;
+	/** Balanced line breaks in rendered prose, closer to TeX: paragraphs
+	 *  avoid a lone last word (CSS text-wrap: pretty) and headings split
+	 *  evenly (balance). Never justified. Default true. */
+	balancedLineBreaks?: boolean;
 	/** Single-line monospace rows in the session sidebar. Default false. */
 	compactSessionList?: boolean;
 	/** Session transcript maximum width in rem (TRANSCRIPT_WIDTH_MIN_REM–
@@ -583,6 +587,7 @@ export interface FactorySettings {
 		proseFontSize: number;
 		codeLigatures: boolean;
 		sessionNameSerif: boolean;
+		balancedLineBreaks: boolean;
 		compactSessionList: boolean;
 		/** null = Full (no transcript cap). */
 		transcriptMaxWidth: number | null;
@@ -611,6 +616,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		proseFontSize: 16,
 		codeLigatures: false,
 		sessionNameSerif: true,
+		balancedLineBreaks: true,
 		compactSessionList: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
@@ -889,6 +895,8 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	if (codeLigatures !== undefined) out.codeLigatures = codeLigatures;
 	const sessionNameSerif = boolOrDrop(raw.sessionNameSerif);
 	if (sessionNameSerif !== undefined) out.sessionNameSerif = sessionNameSerif;
+	const balancedLineBreaks = boolOrDrop(raw.balancedLineBreaks);
+	if (balancedLineBreaks !== undefined) out.balancedLineBreaks = balancedLineBreaks;
 	const compactSessionList = boolOrDrop(raw.compactSessionList);
 	if (compactSessionList !== undefined) out.compactSessionList = compactSessionList;
 	// Invalid widths drop on read (= Full); the PUT parser rejects them.

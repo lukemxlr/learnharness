@@ -465,6 +465,17 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, codeLigatures: on })}
 				/>
 			</SettingsRow>
+			<SettingsRow
+				label="Balanced line breaks"
+				hint="Paragraphs avoid a lone last word and headings split evenly, as in TeX"
+				testid="row-balanced-line-breaks"
+			>
+				<Toggle
+					checked={resolved.balancedLineBreaks}
+					label="Balanced line breaks"
+					onChange={(on) => onSectionChange({ ...appearance, balancedLineBreaks: on })}
+				/>
+			</SettingsRow>
 			<SettingsRow label="Session names in serif" testid="row-session-serif">
 				<Toggle
 					checked={appearance?.sessionNameSerif ?? true}
