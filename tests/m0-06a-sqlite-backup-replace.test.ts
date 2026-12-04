@@ -51,11 +51,12 @@ function sha256Hex(bytes: Buffer | string): string {
 
 function writeAttachment(dataDir: string, filename: string, content: Buffer, mimeType = "application/pdf"): { id: string; relPath: string } {
 	const id = sha256Hex(content);
-	const attDir = path.join(dataDir, "attachments", id);
+	const attRoot = path.join(dataDir, "attachments");
+	const attDir = path.join(attRoot, id);
 	fs.mkdirSync(attDir, { recursive: true });
 	fs.writeFileSync(path.join(attDir, filename), content);
 	fs.writeFileSync(
-		path.join(attDir, "meta.json"),
+		path.join(attRoot, `${id}.meta.json`),
 		JSON.stringify({
 			id,
 			filename,
@@ -365,17 +366,18 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 			for (let i = 0; i < 40; i++) {
 				const body = Buffer.from("concurrent-attachment-" + i, "utf8");
 				const attId = createHash("sha256").update(body).digest("hex");
-				const attDir = path.join(dir, "attachments", attId);
+				const attRoot = path.join(dir, "attachments");
+				const attDir = path.join(attRoot, attId);
 				fs.mkdirSync(attDir, { recursive: true });
 				const filename = "cw_" + i + ".pdf";
 				const tmpBin = path.join(attDir, filename + ".tmp-" + i);
 				fs.writeFileSync(tmpBin, body);
 				fs.renameSync(tmpBin, path.join(attDir, filename));
-				const tmpMeta = path.join(attDir, "meta.json.tmp-" + i);
+				const tmpMeta = path.join(attRoot, attId + ".meta.json.tmp-" + i);
 				fs.writeFileSync(tmpMeta, JSON.stringify({
 					id: attId, filename, mimeType: "application/pdf", sizeBytes: body.length, createdAt: "2026-05-02T00:00:00.000Z"
 				}));
-				fs.renameSync(tmpMeta, path.join(attDir, "meta.json"));
+				fs.renameSync(tmpMeta, path.join(attRoot, attId + ".meta.json"));
 
 				const chatId = "chat_cw_" + i;
 				const evId = "ev_cw_" + i;
@@ -827,10 +829,11 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 			function writeAtt(name, text) {
 				const buf = Buffer.from(text, "utf8");
 				const id = createHash("sha256").update(buf).digest("hex");
-				const d = path.join(dir, "attachments", id);
+				const attRoot = path.join(dir, "attachments");
+				const d = path.join(attRoot, id);
 				fs.mkdirSync(d, { recursive: true });
 				fs.writeFileSync(path.join(d, name), buf);
-				fs.writeFileSync(path.join(d, "meta.json"), JSON.stringify({ id, filename: name, mimeType: "text/plain", sizeBytes: buf.length, createdAt: "2026-05-01T00:00:00.000Z" }));
+				fs.writeFileSync(path.join(attRoot, id + ".meta.json"), JSON.stringify({ id, filename: name, mimeType: "text/plain", sizeBytes: buf.length, createdAt: "2026-05-01T00:00:00.000Z" }));
 				return id;
 			}
 

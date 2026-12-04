@@ -438,3 +438,57 @@ export function attachmentResponseHeaders(meta: AttachmentMetaRecord): Record<st
 		"Cache-Control": "private, no-store",
 	};
 }
+
+export const ATTACHMENT_URL_RE = /\/api\/attachments\/([a-f0-9]{64})\b/g;
+
+/**
+ * Recursively collect all SHA-256 attachment IDs referenced anywhere in a JSON-compatible value:
+ * - `/api/attachments/<sha256>` URLs inside any string (e.g. markdown links, text fields, serialized content)
+ * - `{ id, url: "/api/attachments/<id>" }` attachment refs
+ * - `attachmentId`, `attachmentIds`, and `sourceAttachmentIds` structured fields
+ */
+export function collectAttachmentIdsFromValue(
+	value: unknown,
+	out: Set<string>,
+	visited: Set<unknown> = new Set(),
+): void {
+	if (value === null || value === undefined) return;
+	if (typeof value === "string") {
+		ATTACHMENT_URL_RE.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = ATTACHMENT_URL_RE.exec(value)) !== null) {
+			const id = match[1];
+			if (id && isAttachmentSha256(id)) out.add(id);
+		}
+		return;
+	}
+	if (typeof value !== "object") return;
+	if (visited.has(value)) return;
+	visited.add(value);
+	if (Array.isArray(value)) {
+		for (const item of value) collectAttachmentIdsFromValue(item, out, visited);
+		return;
+	}
+	const rec = value as Record<string, unknown>;
+	if (isAttachmentSha256(rec.id) && typeof rec.url === "string" && rec.url === `/api/attachments/${rec.id}`) {
+		out.add(rec.id);
+	}
+	if (isAttachmentSha256(rec.attachmentId)) {
+		out.add(rec.attachmentId);
+	}
+	if (Array.isArray(rec.attachmentIds)) {
+		for (const item of rec.attachmentIds) {
+			if (isAttachmentSha256(item)) out.add(item);
+		}
+	}
+	if (Array.isArray(rec.sourceAttachmentIds)) {
+		for (const item of rec.sourceAttachmentIds) {
+			if (isAttachmentSha256(item)) out.add(item);
+		}
+	}
+	for (const child of Object.values(rec)) {
+		if (child !== null && child !== undefined) {
+			collectAttachmentIdsFromValue(child, out, visited);
+		}
+	}
+}

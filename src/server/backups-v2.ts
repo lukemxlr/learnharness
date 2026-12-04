@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PATHS } from "../../config.ts";
+import { collectAttachmentIdsFromValue, resolveAttachmentFile } from "./attachments.ts";
 import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts/attachments.ts";
 import {
 	isValidBackupId,
@@ -337,53 +338,53 @@ function readDbCountsReadOnly(dbPath: string): Pick<
 	}
 }
 
-function walkValueForAttachmentIds(value: unknown, out: Set<string>): void {
-	if (!value || typeof value !== "object") return;
-	if (Array.isArray(value)) {
-		for (const item of value) walkValueForAttachmentIds(item, out);
-		return;
-	}
-	const rec = value as Record<string, unknown>;
-	if (isAttachmentSha256(rec.id) && typeof rec.url === "string" && rec.url === `/api/attachments/${rec.id}`) {
-		out.add(rec.id);
-	}
-	if (isAttachmentSha256(rec.attachmentId)) {
-		out.add(rec.attachmentId);
-	}
-	if (Array.isArray(rec.attachmentIds)) {
-		for (const item of rec.attachmentIds) {
-			if (isAttachmentSha256(item)) out.add(item);
-		}
-	}
-	if (Array.isArray(rec.sourceAttachmentIds)) {
-		for (const item of rec.sourceAttachmentIds) {
-			if (isAttachmentSha256(item)) out.add(item);
-		}
-	}
-	for (const child of Object.values(rec)) {
-		if (child && typeof child === "object") walkValueForAttachmentIds(child, out);
-	}
-}
-
 function collectReferencedAttachmentIdsFromDb(dbPath: string): Set<string> {
 	const ids = new Set<string>();
 	const db = new DatabaseSync(dbPath, { readOnly: true });
 	try {
-		const scanJsonColumn = (sql: string, col: string): void => {
+		const scanColumns = (sql: string, cols: readonly { name: string; json: boolean }[]): void => {
 			const rows = db.prepare(sql).all() as Array<Record<string, unknown>>;
 			for (const row of rows) {
-				const raw = row[col];
-				if (typeof raw !== "string" || raw.length === 0) continue;
-				try {
-					walkValueForAttachmentIds(JSON.parse(raw), ids);
-				} catch {
-					/* ignore unparseable JSON */
+				for (const col of cols) {
+					const raw = row[col.name];
+					if (typeof raw !== "string" || raw.length === 0) continue;
+					if (col.json) {
+						try {
+							collectAttachmentIdsFromValue(JSON.parse(raw), ids);
+						} catch {
+							// Fall back to scanning raw text for /api/attachments/<id> URLs if JSON is malformed.
+							collectAttachmentIdsFromValue(raw, ids);
+						}
+					} else {
+						collectAttachmentIdsFromValue(raw, ids);
+					}
 				}
 			}
 		};
-		scanJsonColumn("SELECT messages_json FROM chat_messages", "messages_json");
-		scanJsonColumn("SELECT payload_json FROM goals", "payload_json");
-		scanJsonColumn("SELECT payload_json FROM exam_simulations", "payload_json");
+		scanColumns(
+			"SELECT title, learning_context_json, settings_json, tree_json, turns_json, extractions_json, side_chats_json FROM chats",
+			[
+				{ name: "title", json: false },
+				{ name: "learning_context_json", json: true },
+				{ name: "settings_json", json: true },
+				{ name: "tree_json", json: true },
+				{ name: "turns_json", json: true },
+				{ name: "extractions_json", json: true },
+				{ name: "side_chats_json", json: true },
+			],
+		);
+		scanColumns("SELECT messages_json FROM chat_messages", [{ name: "messages_json", json: true }]);
+		scanColumns("SELECT payload_json FROM jobs", [{ name: "payload_json", json: true }]);
+		scanColumns("SELECT payload_json FROM competencies", [{ name: "payload_json", json: true }]);
+		scanColumns("SELECT payload_json FROM evidence", [{ name: "payload_json", json: true }]);
+		scanColumns("SELECT payload_json FROM watchpoints", [{ name: "payload_json", json: true }]);
+		scanColumns("SELECT payload_json FROM observations", [{ name: "payload_json", json: true }]);
+		scanColumns("SELECT payload_json FROM goals", [{ name: "payload_json", json: true }]);
+		scanColumns("SELECT summary_json, payload_json FROM exam_simulations", [
+			{ name: "summary_json", json: true },
+			{ name: "payload_json", json: true },
+		]);
+		scanColumns("SELECT payload_json FROM kv_state", [{ name: "payload_json", json: true }]);
 	} finally {
 		db.close();
 	}
@@ -627,7 +628,8 @@ export function createBackupSnapshotV2(options: {
 		const { counts, addEntry } = createV2FileCounter(dbCounts);
 		const fileChecksums: Record<string, string> = {};
 		const packedAttachmentBinaries = new Map<string, Map<string, number>>();
-		const packedAttachmentMeta = new Map<string, { filename: string; sizeBytes: number }>();
+		const packedRootAttachmentMeta = new Map<string, { filename: string; sizeBytes: number }>();
+		const packedNestedAttachmentMeta = new Map<string, { filename: string; sizeBytes: number }>();
 		let fileCount = 0;
 		const manifest: BackupArchiveManifestAny = {
 			formatVersion: BACKUP_ARCHIVE_FORMAT_VERSION_V2,
@@ -665,7 +667,7 @@ export function createBackupSnapshotV2(options: {
 				if (!parsed || parsed.id !== attId) {
 					throw new Error(`Backup consistency error: invalid attachment metadata for ${attId}`);
 				}
-				packedAttachmentMeta.set(attId, { filename: parsed.filename, sizeBytes: parsed.sizeBytes });
+				packedRootAttachmentMeta.set(attId, { filename: parsed.filename, sizeBytes: parsed.sizeBytes });
 				return;
 			}
 			if (parts.length === 3 && isAttachmentSha256(parts[1]!)) {
@@ -676,7 +678,7 @@ export function createBackupSnapshotV2(options: {
 					if (!parsed || parsed.id !== attId) {
 						throw new Error(`Backup consistency error: invalid attachment metadata for ${attId}`);
 					}
-					packedAttachmentMeta.set(attId, { filename: parsed.filename, sizeBytes: parsed.sizeBytes });
+					packedNestedAttachmentMeta.set(attId, { filename: parsed.filename, sizeBytes: parsed.sizeBytes });
 					return;
 				}
 				if (digest !== attId) {
@@ -694,7 +696,7 @@ export function createBackupSnapshotV2(options: {
 		}
 
 		function verifyReferencedAttachmentsPacked(): void {
-			for (const [attId, meta] of packedAttachmentMeta.entries()) {
+			for (const [attId, meta] of [...packedRootAttachmentMeta.entries(), ...packedNestedAttachmentMeta.entries()]) {
 				const files = packedAttachmentBinaries.get(attId);
 				const actualSize = files?.get(meta.filename);
 				if (actualSize === undefined || actualSize !== meta.sizeBytes) {
@@ -704,16 +706,16 @@ export function createBackupSnapshotV2(options: {
 				}
 			}
 			for (const attId of referencedAttachmentIds) {
-				const files = packedAttachmentBinaries.get(attId);
-				if (!files || files.size === 0) {
+				const meta = packedRootAttachmentMeta.get(attId);
+				if (!meta) {
 					throw new Error(
-						`Backup consistency error: database snapshot references attachment ${attId}, which is missing or deleted before packing.`,
+						`Backup consistency error: database snapshot references attachment ${attId}, whose metadata file attachments/${attId}.meta.json is missing or deleted before packing.`,
 					);
 				}
-				const meta = packedAttachmentMeta.get(attId);
-				if (meta && files.get(meta.filename) !== meta.sizeBytes) {
+				const files = packedAttachmentBinaries.get(attId);
+				if (!files || files.get(meta.filename) !== meta.sizeBytes) {
 					throw new Error(
-						`Backup consistency error: database snapshot references attachment ${attId} (${meta.filename}), which changed before packing.`,
+						`Backup consistency error: database snapshot references attachment ${attId} (${meta.filename}), whose binary is missing or changed before packing.`,
 					);
 				}
 			}
@@ -1022,6 +1024,8 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 	const isAllowed = formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V2 ? isAllowedV2RestorePath : isAllowedV1RestorePath;
 	const dataEntries: StagedTarEntryMeta[] = [];
 	const byPath = new Map<string, StagedTarEntryMeta>();
+	const stagedRootAttachmentMeta = new Map<string, { filename: string; sizeBytes: number }>();
+	const stagedAttachmentBinaries = new Map<string, Map<string, number>>();
 
 	for (const entry of staged) {
 		if (entry.path === MANIFEST_FILENAME) continue;
@@ -1043,19 +1047,34 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 						JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")),
 					);
 					if (!parsed || parsed.id !== attId) throw new Error("invalid metadata");
+					stagedRootAttachmentMeta.set(attId, { filename: parsed.filename, sizeBytes: parsed.sizeBytes });
 				} catch {
 					throw new Error(`Invalid attachment metadata in backup: ${entry.path}`);
 				}
 			} else if (parts.length === 3 && isAttachmentSha256(parts[1] ?? "")) {
-				if (parts[2] === "meta.json") {
+				const attId = parts[1]!;
+				const filename = parts[2]!;
+				if (filename === "meta.json") {
 					try {
 						const parsed = parseAttachmentMetaRecord(
 							JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")),
 						);
-						if (!parsed || parsed.id !== parts[1]) throw new Error("invalid metadata");
+						if (!parsed || parsed.id !== attId) throw new Error("invalid metadata");
 					} catch {
 						throw new Error(`Invalid attachment metadata in backup: ${entry.path}`);
 					}
+				} else {
+					if (entry.sha256 !== attId) {
+						throw new Error(
+							`Backup attachment integrity check failed: binary ${entry.path} SHA-256 (${entry.sha256}) does not match attachment ID ${attId}.`,
+						);
+					}
+					let files = stagedAttachmentBinaries.get(attId);
+					if (!files) {
+						files = new Map<string, number>();
+						stagedAttachmentBinaries.set(attId, files);
+					}
+					files.set(filename, entry.size);
 				}
 			} else {
 				throw new Error(`Invalid attachment path in backup: ${entry.path}`);
@@ -1063,6 +1082,15 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 		}
 		dataEntries.push(entry);
 		byPath.set(entry.path, entry);
+	}
+
+	for (const [attId, meta] of stagedRootAttachmentMeta.entries()) {
+		const files = stagedAttachmentBinaries.get(attId);
+		if (!files || files.get(meta.filename) !== meta.sizeBytes) {
+			throw new Error(
+				`Backup attachment integrity check failed: metadata attachments/${attId}.meta.json references ${meta.filename} (${meta.sizeBytes} bytes), which is missing or size-mismatched in archive.`,
+			);
+		}
 	}
 
 	if (manifest) {
@@ -1081,6 +1109,39 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 	}
 
 	return { formatVersion, dataEntries, warnings, manifest };
+}
+
+function verifyReferencedAttachmentsResolvable(
+	dbPath: string,
+	primaryDir: string,
+	options?: {
+		fallbackDir?: string;
+		knownSha256ByRelPath?: ReadonlyMap<string, string>;
+	},
+): void {
+	const referencedIds = collectReferencedAttachmentIdsFromDb(dbPath);
+	for (const attId of referencedIds) {
+		let resolved = resolveAttachmentFile(attId, primaryDir);
+		let fromPrimary = true;
+		if (!resolved && options?.fallbackDir) {
+			resolved = resolveAttachmentFile(attId, options.fallbackDir);
+			fromPrimary = false;
+		}
+		if (!resolved) {
+			throw new Error(
+				`Backup attachment integrity check failed: database references attachment ${attId}, which cannot be resolved via resolveAttachmentFile() (missing binary or attachments/${attId}.meta.json).`,
+			);
+		}
+		const relPath = `attachments/${attId}/${resolved.meta.filename}`;
+		const actualSha =
+			(fromPrimary ? options?.knownSha256ByRelPath?.get(relPath) : undefined) ??
+			hashFileStreamedSha256(resolved.filePath);
+		if (actualSha !== attId) {
+			throw new Error(
+				`Backup attachment integrity check failed: binary for referenced attachment ${attId} (${resolved.meta.filename}) SHA-256 (${actualSha}) does not match attachment ID.`,
+			);
+		}
+	}
 }
 
 function computeRestoredCounts(stagedDbPath: string, dataEntries: readonly StagedTarEntryMeta[]): BackupCounts {
@@ -2834,6 +2895,12 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				}
 			}
 			verifyStagedSqliteDb(stagedDbPath);
+			const stagedSha256ByRelPath = new Map(dataEntries.map((e) => [e.path, e.sha256]));
+			if (options.mode === "replace") {
+				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
+					knownSha256ByRelPath: stagedSha256ByRelPath,
+				});
+			}
 
 			const counts = computeRestoredCounts(stagedDbPath, dataEntries);
 			const nowIso = new Date().toISOString();
@@ -2878,6 +2945,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						libraryPlan: library,
 						dryRun: true,
 					});
+					verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
+						fallbackDir: targetDir,
+						knownSha256ByRelPath: stagedSha256ByRelPath,
+					});
+					verifyReferencedAttachmentsResolvable(mergedDbPath, stageDir, {
+						fallbackDir: targetDir,
+						knownSha256ByRelPath: stagedSha256ByRelPath,
+					});
 					// Re-verify ownership, absence of concurrent maintenance, selected backup identity, DB/WAL stability, and file stability AFTER all live reads.
 					assertDryRunProfileAccess(targetDir);
 					options._verifyArchiveSourceForDryRun?.();
@@ -2908,6 +2983,12 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					};
 				}
 
+				// Fail fast on incomplete/unresolvable incoming DB attachment references BEFORE taking safety backup.
+				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
+					fallbackDir: targetDir,
+					knownSha256ByRelPath: stagedSha256ByRelPath,
+				});
+
 				// Step 1: Take verified pre-merge safety backup while holding the exclusive profile lock.
 				const safetyBackup = createBackupSnapshotV2({
 					dataDir: targetDir,
@@ -2937,6 +3018,8 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					dataEntries,
 					libraryPlan: library,
 				});
+				const effectiveMergedAttDir = fileStats.mergedTopItems.includes("attachments") ? mergedOutDir : targetDir;
+				verifyReferencedAttachmentsResolvable(mergedDbPath, effectiveMergedAttDir);
 
 				await options.onAfterMergeStagingForTest?.();
 

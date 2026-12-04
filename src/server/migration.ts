@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { ATTACHMENT_URL_RE } from "./attachments.ts";
 import { applyLibraryRestore, collectLibraryArchive, planLibraryRestore } from "./library.ts";
 import path from "node:path";
 import {
@@ -72,7 +73,6 @@ export interface ImportProfileOptions extends PlanProfileImportOptions {
 }
 
 const SAFE_RECORD_ID_RE = /^[A-Za-z0-9_-]+$/;
-const ATTACHMENT_URL_RE = /\/api\/attachments\/([a-f0-9]{64})\b/g;
 const UNQUOTED_WIN_DRIVE_RE = /(?:^|[\s([{"'])([A-Za-z]:[\\/][^\s`"'<>|*?\r\n]+)/g;
 const UNQUOTED_UNC_RE = /(?:^|[\s([{"'])(\\\\[^\\/\s]+[\\/][^\\/\s]+(?:[\\/][^\s`"'<>|*?\r\n]+)+)/g;
 
