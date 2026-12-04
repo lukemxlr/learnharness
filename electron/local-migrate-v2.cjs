@@ -263,48 +263,38 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 		if (catalog.version !== 1 || !Array.isArray(catalog.entries)) {
 			throw new Error("Invalid local Study Library catalog.");
 		}
-		const folders = catalog.entries.filter((entry) => entry.kind === "folder");
-		const folderPaths = folders.map((entry) => {
-			const segments = String(entry.relPath).split("/");
-			if (
-				segments.some(
-					(segment) =>
-						!segment ||
-						segment === "." ||
-						segment === ".." ||
-						/[\\:\x00-\x1f]/.test(segment) ||
-						isSecretName(segment) ||
-						isDerivedSearchIndexName(segment) ||
-						segment.toLowerCase().endsWith(".extracted.json"),
-				)
-			) {
-				throw new Error("Unsafe local Study Library folder path.");
-			}
-			return segments;
-		});
-		files.push({ rel: "library/catalog.json", abs: catalogPath, size: fs.statSync(catalogPath).size, folderPaths });
+		const isExcludedLibrarySegment = (segment) =>
+			isSecretName(segment) ||
+			isDerivedSearchIndexName(segment) ||
+			segment.toLowerCase().endsWith(".extracted.json");
+		const keptEntries = [];
+		const folderPaths = [];
+		const libraryFileRecords = [];
 		for (const entry of catalog.entries) {
+			if (entry.kind === "folder") {
+				const segments = String(entry.relPath).split("/");
+				if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[\\:\x00-\x1f]/.test(segment))) {
+					throw new Error("Unsafe local Study Library folder path.");
+				}
+				if (segments.some(isExcludedLibrarySegment)) continue;
+				keptEntries.push(entry);
+				folderPaths.push(segments);
+				continue;
+			}
 			if (entry.kind !== "file") continue;
 			if (!LIBRARY_FILE_ID_RE.test(entry.id) || typeof entry.relPath !== "string") {
 				throw new Error("Invalid local Study Library file entry.");
 			}
 			const segments = entry.relPath.split("/");
+			if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[\\:\x00-\x1f]/.test(segment))) {
+				throw new Error("Unsafe local Study Library path.");
+			}
+			if (segments.some(isExcludedLibrarySegment)) continue;
 			let current = path.join(library, "files");
 			if (!fs.lstatSync(current, { throwIfNoEntry: false })?.isDirectory()) {
 				throw new Error("Local Study Library files are unavailable.");
 			}
 			for (const segment of segments) {
-				if (
-					!segment ||
-					segment === "." ||
-					segment === ".." ||
-					/[\\:\x00-\x1f]/.test(segment) ||
-					isSecretName(segment) ||
-					isDerivedSearchIndexName(segment) ||
-					segment.toLowerCase().endsWith(".extracted.json")
-				) {
-					throw new Error("Unsafe local Study Library path.");
-				}
 				current = path.join(current, segment);
 				if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
 					throw new Error("Symbolic links are unavailable in local Study Library.");
@@ -314,12 +304,27 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 			if (!stat?.isFile() || stat.size !== entry.sizeBytes) {
 				throw new Error(`Local Study Library file changed: ${entry.name}`);
 			}
-			files.push({
+			keptEntries.push(entry);
+			libraryFileRecords.push({
 				rel: `library/files/${entry.id}`,
 				abs: current,
 				size: stat.size,
 				localRel: `library/files/${entry.relPath}`,
 			});
+		}
+		if (keptEntries.length > 0 || catalog.entries.length === 0) {
+			const filteredBytes =
+				keptEntries.length === catalog.entries.length
+					? undefined
+					: Buffer.from(JSON.stringify({ ...catalog, entries: keptEntries }), "utf8");
+			files.push({
+				rel: "library/catalog.json",
+				abs: catalogPath,
+				bytes: filteredBytes,
+				size: filteredBytes ? filteredBytes.length : fs.statSync(catalogPath).size,
+				folderPaths,
+			});
+			files.push(...libraryFileRecords);
 		}
 	}
 
@@ -430,7 +435,8 @@ function createLocalSafetyCopy(dataDir, userDataDir) {
 	for (const f of files) {
 		const dest = path.join(backupRoot, ...(f.localRel || f.rel).split("/"));
 		fs.mkdirSync(path.dirname(dest), { recursive: true });
-		fs.copyFileSync(f.abs, dest);
+		if (f.bytes) fs.writeFileSync(dest, f.bytes);
+		else fs.copyFileSync(f.abs, dest);
 		if (f.folderPaths) {
 			fs.mkdirSync(path.join(backupRoot, "library", "files"), { recursive: true });
 			for (const segments of f.folderPaths) {
@@ -614,7 +620,7 @@ async function migrateLocalDataToServer({
 
 		const payloadFiles = metadataFiles.map((f) => ({
 			path: f.rel,
-			contentBase64: fs.readFileSync(f.abs).toString("base64"),
+			contentBase64: (f.bytes ?? fs.readFileSync(f.abs)).toString("base64"),
 		}));
 
 		if (isSqlite && tmpSqliteSnapshot) {

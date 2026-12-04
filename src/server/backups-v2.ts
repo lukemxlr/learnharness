@@ -655,7 +655,7 @@ export function createBackupSnapshotV2(options: {
 			yield { path: APP_DB_ARCHIVE_PATH, bytes: dbBytes, mtimeMs: now.getTime() };
 			yield* iterateManagedV2FileEntries(dataDir, dbBytes.length);
 			if (includesLibrary) {
-				for (const [file, bytes] of iterateLibraryArchive(dataDir, true, true, (size) => {
+				for (const [file, bytes] of iterateLibraryArchive(dataDir, true, false, (size) => {
 					if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
 				})) {
 					yield { path: file, bytes };

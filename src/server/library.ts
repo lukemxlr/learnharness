@@ -145,6 +145,10 @@ function isSensitiveOrJunkSegment(segment: string, isDir: boolean): "junk" | "se
 		ATOMIC_TEMP_FILE_RE.test(segment) ||
 		lower.startsWith("search.db") ||
 		lower.startsWith("library-search.db") ||
+		lower === "fts.db" ||
+		lower.endsWith("-search.db") ||
+		lower.endsWith(".fts.db") ||
+		lower.startsWith("search-index.") ||
 		lower.endsWith(".extracted.json")
 	) {
 		return "junk";

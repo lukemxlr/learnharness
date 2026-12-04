@@ -129,40 +129,50 @@ type TarPathConflict = "duplicate" | "file-dir" | null;
  * Track case/Unicode-folded file paths and their implied ancestor directories so
  * Windows-style aliases and file-vs-directory prefix collisions are rejected on every platform.
  */
-function trackTarPath(seenFiles: Set<string>, seenDirs: Set<string>, relPath: string): TarPathConflict {
+function trackTarPath(seenFiles: Set<string>, seenDirs: Map<string, string>, relPath: string): TarPathConflict {
 	const key = canonicalBundlePathKey(relPath);
 	if (seenFiles.has(key)) return "duplicate";
 	if (seenDirs.has(key)) return "file-dir";
-	const segments = key.split("/");
-	for (let i = 1; i < segments.length; i++) {
-		const ancestor = segments.slice(0, i).join("/");
+	const rawSegments = relPath.split("/");
+	for (let i = 1; i < rawSegments.length; i++) {
+		const exactDir = rawSegments.slice(0, i).join("/");
+		const ancestor = canonicalBundlePathKey(exactDir);
 		if (seenFiles.has(ancestor)) return "file-dir";
-		seenDirs.add(ancestor);
+		const existingDir = seenDirs.get(ancestor);
+		if (existingDir !== undefined && existingDir !== exactDir) return "duplicate";
+		seenDirs.set(ancestor, exactDir);
 	}
 	seenFiles.add(key);
 	return null;
 }
 
-function trackTarDirectoryEntry(seenFiles: Set<string>, seenDirs: Set<string>, combined: string): void {
-	const normalized = combined.replace(/^\.\//, "").replace(/\/+$/, "");
-	if (normalized.length === 0 || normalized === ".") return;
-	if (!isValidBundleRelativePath(normalized)) {
+function trackTarDirectoryEntry(seenFiles: Set<string>, seenDirs: Map<string, string>, combined: string): void {
+	if (combined === "." || combined === "./") return;
+	if (combined.startsWith("/")) {
 		throw new Error(`Unsafe path in backup archive: ${combined}`);
 	}
-	const key = canonicalBundlePathKey(normalized);
-	const segments = key.split("/");
-	for (let i = 1; i <= segments.length; i++) {
-		const dirKey = segments.slice(0, i).join("/");
+	const normalized = combined.replace(/^\.\//, "").replace(/\/+$/, "");
+	if (normalized.length === 0 || !isValidBundleRelativePath(normalized)) {
+		throw new Error(`Unsafe path in backup archive: ${combined}`);
+	}
+	const rawSegments = normalized.split("/");
+	for (let i = 1; i <= rawSegments.length; i++) {
+		const exactDir = rawSegments.slice(0, i).join("/");
+		const dirKey = canonicalBundlePathKey(exactDir);
 		if (seenFiles.has(dirKey)) {
 			throw new Error(`Conflicting path in backup archive: ${normalized}`);
 		}
-		seenDirs.add(dirKey);
+		const existingDir = seenDirs.get(dirKey);
+		if (existingDir !== undefined && existingDir !== exactDir) {
+			throw new Error(`Duplicate path in backup archive: ${normalized}`);
+		}
+		seenDirs.set(dirKey, exactDir);
 	}
 }
 
 function* tarChunks(entries: Iterable<TarEntry>): Generator<Buffer> {
 	const seen = new Set<string>();
-	const seenDirs = new Set<string>();
+	const seenDirs = new Map<string, string>();
 
 	for (const entry of entries) {
 		const relPath = entry.path.replace(/\\/g, "/");
@@ -257,7 +267,7 @@ export function unpackTarGz(gzBytes: Buffer, opts: UnpackTarOptions = {}): TarEn
 
 	const entries: TarEntry[] = [];
 	const seen = new Set<string>();
-	const seenDirs = new Set<string>();
+	const seenDirs = new Map<string, string>();
 	let totalBytes = 0;
 	let offset = 0;
 	let nextPax: Record<string, string> | null = null;
@@ -379,7 +389,7 @@ async function validateTarFilePaths(
 	rawStream.pipe(gunzip);
 
 	const seen = new Set<string>();
-	const seenDirs = new Set<string>();
+	const seenDirs = new Map<string, string>();
 	let totalBytes = 0;
 	let entryCount = 0;
 	let nextPax: Record<string, string> | null = null;
@@ -555,7 +565,7 @@ export async function extractTarGzToDir(
 
 	const entries: StagedTarEntryMeta[] = [];
 	const seen = new Set<string>();
-	const seenDirs = new Set<string>();
+	const seenDirs = new Map<string, string>();
 	let totalBytes = 0;
 	let nextPax: Record<string, string> | null = null;
 	let done = false;

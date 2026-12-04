@@ -431,5 +431,54 @@ describe("M0 Audit 4.2: TAR path validation against Windows case-folding, aliase
 		const stagingDir = makeTempDir("lh-audit-4-2-dir-conflict-");
 		await assert.rejects(() => extractTarGzToDir(combinedGz, stagingDir), /Conflicting path/i);
 		assert.deepEqual(fs.readdirSync(stagingDir), []);
+
+		// Directory case-aliases across distinct filenames (prompts/Folder/a.md vs prompts/folder/b.md)
+		assert.throws(
+			() =>
+				packTarGz([
+					{ path: "prompts/Folder/a.md", bytes: Buffer.from("a") },
+					{ path: "prompts/folder/b.md", bytes: Buffer.from("b") },
+				]),
+			/Duplicate archive entry path/i,
+		);
+		const dirAliasArchive = buildRawTarGz([
+			{ path: "prompts/Folder/a.md", bytes: Buffer.from("a") },
+			{ path: "prompts/folder/b.md", bytes: Buffer.from("b") },
+		]);
+		assert.throws(() => unpackTarGz(dirAliasArchive), /Duplicate path/i);
+		const dirAliasStaging = makeTempDir("lh-audit-4-2-dir-alias-");
+		await assert.rejects(() => extractTarGzToDir(dirAliasArchive, dirAliasStaging), /Duplicate path/i);
+		assert.deepEqual(fs.readdirSync(dirAliasStaging), []);
+
+		// Explicit root slash TAR directory entries ('/' and '///') must be rejected, while './' stays allowed
+		const makeDirBlock = (name: string): Buffer => {
+			const hdr = Buffer.alloc(512, 0);
+			hdr.write(name, 0, 100, "utf8");
+			hdr.write("0000755\0", 100, 8, "ascii");
+			hdr.write("0000000\0", 108, 8, "ascii");
+			hdr.write("0000000\0", 116, 8, "ascii");
+			hdr.write("00000000000\0", 124, 12, "ascii");
+			hdr.write("00000000000\0", 136, 12, "ascii");
+			hdr.fill(0x20, 148, 156);
+			hdr.write("5", 156, 1, "ascii");
+			hdr.write("ustar\0", 257, 6, "ascii");
+			hdr.write("00", 263, 2, "ascii");
+			let c = 0;
+			for (let i = 0; i < 512; i++) c += hdr[i]!;
+			hdr.write(c.toString(8).padStart(6, "0"), 148, 6, "ascii");
+			hdr[154] = 0;
+			hdr[155] = 0x20;
+			return hdr;
+		};
+		const okFileTar = zlib.gunzipSync(buildRawTarGz([{ path: "prompts/ok.md", bytes: Buffer.from("ok") }]));
+		for (const badDir of ["/", "///"]) {
+			const badGz = zlib.gzipSync(Buffer.concat([makeDirBlock(badDir), okFileTar]));
+			assert.throws(() => unpackTarGz(badGz), /Unsafe path/i);
+			const s = makeTempDir("lh-audit-4-2-slash-dir-");
+			await assert.rejects(() => extractTarGzToDir(badGz, s), /Unsafe path/i);
+			assert.deepEqual(fs.readdirSync(s), []);
+		}
+		const dotSlashGz = zlib.gzipSync(Buffer.concat([makeDirBlock("./"), okFileTar]));
+		assert.equal(unpackTarGz(dotSlashGz).length, 1);
 	});
 });

@@ -10,7 +10,7 @@ import { packTarGz, unpackTarGz } from "../src/server/backup-archive.ts";
 const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-11-server-boot-"));
 process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 
-const { closeAllAppDbs, closeAppDb } = await import("../src/store/sqlite/db.ts");
+const { closeAllAppDbs, closeAppDb, getAppDb } = await import("../src/store/sqlite/db.ts");
 const {
 	BACKUP_ARCHIVE_FORMAT_VERSION_V1,
 	BACKUP_ARCHIVE_FORMAT_VERSION_V2,
@@ -335,5 +335,76 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 		closeAppDb(tamperedTarget);
 		closeAppDb(missingTarget);
 		closeAppDb(absentTarget);
+	});
+
+	it("Study Library export excludes search-index.* and *.extracted.json without mutating the source catalog", async () => {
+		const dataDir = makeTempDir("lh-m0-3-11-library-export-");
+		getAppDb(dataDir);
+		const libFiles = path.join(dataDir, "library", "files");
+		fs.mkdirSync(libFiles, { recursive: true });
+		const keepBytes = Buffer.from("regular study note\n", "utf8");
+		const extractedBytes = Buffer.from('{"text":"legacy"}\n', "utf8");
+		const indexBytes = Buffer.from("search index junk\n", "utf8");
+		fs.writeFileSync(path.join(libFiles, "chapter1.txt"), keepBytes);
+		fs.writeFileSync(path.join(libFiles, "notes.extracted.json"), extractedBytes);
+		fs.writeFileSync(path.join(libFiles, "search-index.db.txt"), indexBytes);
+
+		const now = "2026-04-01T00:00:00.000Z";
+		const initialCatalog = {
+			version: 1,
+			updatedAt: now,
+			entries: [
+				{
+					id: "lib_f_keep12345678",
+					kind: "file",
+					name: "chapter1.txt",
+					relPath: "chapter1.txt",
+					parentId: null,
+					mimeType: "text/plain",
+					sizeBytes: keepBytes.length,
+					sha256: sha256Hex(keepBytes),
+					createdAt: now,
+					updatedAt: now,
+				},
+				{
+					id: "lib_f_extr12345678",
+					kind: "file",
+					name: "notes.extracted.json",
+					relPath: "notes.extracted.json",
+					parentId: null,
+					mimeType: "application/json",
+					sizeBytes: extractedBytes.length,
+					sha256: sha256Hex(extractedBytes),
+					createdAt: now,
+					updatedAt: now,
+				},
+				{
+					id: "lib_f_idx112345678",
+					kind: "file",
+					name: "search-index.db.txt",
+					relPath: "search-index.db.txt",
+					parentId: null,
+					mimeType: "text/plain",
+					sizeBytes: indexBytes.length,
+					sha256: sha256Hex(indexBytes),
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+		};
+		const catalogPath = path.join(dataDir, "library", "catalog.json");
+		const originalCatalogRaw = JSON.stringify(initialCatalog, null, "\t");
+		fs.writeFileSync(catalogPath, originalCatalogRaw, "utf8");
+
+		const exported = createBackupSnapshotV2({ dataDir, reason: "manual", includeLibrary: true });
+		const archiveEntries = unpackTarGz(fs.readFileSync(path.join(dataDir, ".backups", `${exported.id}.tar.gz`)));
+		const archivePaths = new Set(archiveEntries.map((e) => e.path));
+		assert.equal(archivePaths.has("library/files/lib_f_keep12345678"), true, "regular library file must export");
+		assert.equal(archivePaths.has("library/files/lib_f_extr12345678"), false, "notes.extracted.json must not export");
+		assert.equal(archivePaths.has("library/files/lib_f_idx112345678"), false, "search-index.db.txt must not export");
+
+		// Source catalog on disk must remain byte-for-byte untouched with all legacy IDs intact.
+		assert.equal(fs.readFileSync(catalogPath, "utf8"), originalCatalogRaw);
+		closeAppDb(dataDir);
 	});
 });

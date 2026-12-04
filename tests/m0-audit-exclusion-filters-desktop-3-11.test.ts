@@ -216,4 +216,80 @@ describe("M0 audit 3.11 (Desktop): strict exclusion filters in electron/local-mi
 			assert.equal(payloadPaths.includes("settings.json"), true);
 		});
 	}
+
+	it("skips excluded Study Library entries cleanly without aborting inspection or mutating source catalog.json", async () => {
+		const dataDir = makeTempDir("lh-m0-3-11-desktop-lib-");
+		const userDataDir = makeTempDir("lh-m0-3-11-desktop-lib-ud-");
+		const libFiles = path.join(dataDir, "library", "files");
+		fs.mkdirSync(libFiles, { recursive: true });
+		const keepBytes = Buffer.from("regular note\n", "utf8");
+		const extractedBytes = Buffer.from('{"text":"legacy"}\n', "utf8");
+		const indexBytes = Buffer.from("search index\n", "utf8");
+		fs.writeFileSync(path.join(libFiles, "chapter1.txt"), keepBytes);
+		fs.writeFileSync(path.join(libFiles, "notes.extracted.json"), extractedBytes);
+		fs.writeFileSync(path.join(libFiles, "search-index.db.txt"), indexBytes);
+		const now = "2026-04-01T00:00:00.000Z";
+		const catalogRaw = JSON.stringify(
+			{
+				version: 1,
+				updatedAt: now,
+				entries: [
+					{
+						id: "lib_f_keep12345678",
+						kind: "file",
+						name: "chapter1.txt",
+						relPath: "chapter1.txt",
+						parentId: null,
+						mimeType: "text/plain",
+						sizeBytes: keepBytes.length,
+						sha256: "a".repeat(64),
+						createdAt: now,
+						updatedAt: now,
+					},
+					{
+						id: "lib_f_extr12345678",
+						kind: "file",
+						name: "notes.extracted.json",
+						relPath: "notes.extracted.json",
+						parentId: null,
+						mimeType: "application/json",
+						sizeBytes: extractedBytes.length,
+						sha256: "b".repeat(64),
+						createdAt: now,
+						updatedAt: now,
+					},
+					{
+						id: "lib_f_idx112345678",
+						kind: "file",
+						name: "search-index.db.txt",
+						relPath: "search-index.db.txt",
+						parentId: null,
+						mimeType: "text/plain",
+						sizeBytes: indexBytes.length,
+						sha256: "c".repeat(64),
+						createdAt: now,
+						updatedAt: now,
+					},
+				],
+			},
+			null,
+			"\t",
+		);
+		const catalogPath = path.join(dataDir, "library", "catalog.json");
+		fs.writeFileSync(catalogPath, catalogRaw, "utf8");
+
+		const inspected = localMigrateV2.inspectLocalDataDir(dataDir);
+		assert.equal(inspected.hasData, true);
+		assert.equal(fs.readFileSync(catalogPath, "utf8"), catalogRaw, "inspection must not mutate source catalog.json");
+
+		const backupRoot = localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir);
+		assert.equal(fs.existsSync(path.join(backupRoot, "library", "files", "chapter1.txt")), true);
+		assert.equal(fs.existsSync(path.join(backupRoot, "library", "files", "notes.extracted.json")), false);
+		assert.equal(fs.existsSync(path.join(backupRoot, "library", "files", "search-index.db.txt")), false);
+		const copiedCatalog = JSON.parse(fs.readFileSync(path.join(backupRoot, "library", "catalog.json"), "utf8"));
+		assert.deepEqual(
+			copiedCatalog.entries.map((e: { id: string }) => e.id),
+			["lib_f_keep12345678"],
+		);
+	});
 });
