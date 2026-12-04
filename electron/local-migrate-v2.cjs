@@ -72,6 +72,19 @@ function isDerivedSearchIndexName(name) {
 	);
 }
 
+function isRegularAttachmentFile(dataDir, rel) {
+	const parts = String(rel).split("/");
+	if (parts.length !== 3 || parts[0] !== "attachments" || !SHA256_RE.test(parts[1])) return false;
+	try {
+		const meta = JSON.parse(
+			fs.readFileSync(path.join(path.resolve(dataDir), "attachments", `${parts[1]}.meta.json`), "utf8"),
+		);
+		return Boolean(meta && typeof meta === "object" && meta.filename === parts[2]);
+	} catch {
+		return false;
+	}
+}
+
 function emptyCounts() {
 	return {
 		chats: 0,
@@ -217,7 +230,13 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 				walk(abs, rel);
 			} else if (d.isFile()) {
 				if (!relPrefix && !allowedTopFiles.has(d.name)) continue;
-				if (rel.startsWith("attachments/") && rel.endsWith(".extracted.json")) continue;
+				if (
+					rel.startsWith("attachments/") &&
+					rel.endsWith(".extracted.json") &&
+					!isRegularAttachmentFile(resolved, rel)
+				) {
+					continue;
+				}
 				try {
 					const stat = fs.lstatSync(abs);
 					if (stat.isSymbolicLink() || !stat.isFile()) continue;
@@ -360,7 +379,11 @@ function inspectLocalDataDir(dataDir) {
 			try { counts.flashcards = countFlashcards(fs.readFileSync(f.abs)); } catch { /* ignore */ }
 		} else if (p.startsWith("attachments/")) {
 			const parts = p.split("/");
-			if (parts.length === 3 && SHA256_RE.test(parts[1]) && parts[2] !== "meta.json") {
+			if (
+				parts.length === 3 &&
+				SHA256_RE.test(parts[1]) &&
+				(parts[2] !== "meta.json" || isRegularAttachmentFile(resolved, p))
+			) {
 				attIds.add(parts[1]);
 			}
 		}
@@ -514,7 +537,11 @@ async function migrateLocalDataToServer({
 	for (const f of files) {
 		if (f.rel.startsWith("attachments/")) {
 			const parts = f.rel.split("/");
-			if (parts.length === 3 && SHA256_RE.test(parts[1]) && parts[2] !== "meta.json") {
+			if (
+				parts.length === 3 &&
+				SHA256_RE.test(parts[1]) &&
+				(parts[2] !== "meta.json" || isRegularAttachmentFile(resolved, f.rel))
+			) {
 				attachmentFiles.push({ id: parts[1], filename: parts[2], abs: f.abs, rel: f.rel });
 			}
 		} else if (f.rel.startsWith("library/files/")) {

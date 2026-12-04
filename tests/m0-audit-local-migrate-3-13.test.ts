@@ -406,4 +406,65 @@ describe("M0 audit 3.13: small-profile detection and legacy activity-index prese
 		assert.equal(fs.existsSync(path.join(backupRoot, "activity-index.json")), false);
 		assert.equal(fs.existsSync(path.join(backupRoot, "learnharness.db")), true);
 	});
+
+	for (const storageFormat of ["legacy_json", "sqlite"] as const) {
+		for (const filename of ["notes.extracted.json", "meta.json"]) {
+			it(`treats ${filename} as a regular attachment in a ${storageFormat} profile`, async () => {
+				const dataDir = makeTempDir(`lh-m0-3-13-special-att-${storageFormat}-`);
+				const userDataDir = makeTempDir("lh-m0-3-13-special-att-user-");
+				if (storageFormat === "sqlite") createEmptySqliteProfile(dataDir);
+				const content = Buffer.from(`%PDF regular ${storageFormat} ${filename}`, "utf8");
+				const id = writeAttachment(dataDir, filename, content);
+				const canonicalMetaPath = path.join(dataDir, "attachments", `${id}.meta.json`);
+				const canonicalMeta = fs.readFileSync(canonicalMetaPath);
+
+				const summary = localMigrateV2.inspectLocalDataDir(dataDir);
+				assert.equal(summary.hasData, true);
+				assert.equal(summary.storageFormat, storageFormat);
+				assert.equal(summary.counts.attachments, 1);
+
+				const captured: Array<{ files: Array<{ path: string }> }> = [];
+				const preview = await localMigrateV2.migrateLocalDataToServer({
+					dataDir,
+					userDataDir,
+					serverOrigin: "https://server.example.test",
+					dryRun: true,
+					fetchImpl: createPreviewFetch(captured),
+				});
+				assert.equal(preview.ok, true, preview.error);
+				assert.equal(preview.dryRun, true);
+				assert.equal(captured.length, 1);
+
+				const backupRoot = localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir);
+				assert.deepEqual(
+					fs.readFileSync(path.join(backupRoot, "attachments", `${id}.meta.json`)),
+					canonicalMeta,
+				);
+				assert.deepEqual(
+					fs.readFileSync(path.join(backupRoot, "attachments", id, filename)),
+					content,
+				);
+			});
+		}
+
+		it(`keeps a real PDF extraction cache excluded for a ${storageFormat} profile`, async () => {
+			const dataDir = makeTempDir(`lh-m0-3-13-cache-${storageFormat}-`);
+			const userDataDir = makeTempDir("lh-m0-3-13-cache-user-");
+			if (storageFormat === "sqlite") createEmptySqliteProfile(dataDir);
+			const content = Buffer.from(`%PDF cached ${storageFormat}`, "utf8");
+			const id = writeAttachment(dataDir, "source.pdf", content);
+			const cachePath = path.join(dataDir, "attachments", id, `${id}.extracted.json`);
+			fs.writeFileSync(cachePath, JSON.stringify({ version: 1, id, kind: "text", pageCount: 1 }), "utf8");
+
+			const summary = localMigrateV2.inspectLocalDataDir(dataDir);
+			assert.equal(summary.hasData, true);
+			assert.equal(summary.storageFormat, storageFormat);
+			assert.equal(summary.counts.attachments, 1);
+
+			const backupRoot = localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir);
+			assert.equal(fs.existsSync(path.join(backupRoot, "attachments", id, `${id}.extracted.json`)), false);
+			assert.deepEqual(fs.readFileSync(path.join(backupRoot, "attachments", id, "source.pdf")), content);
+			assert.equal(fs.existsSync(path.join(backupRoot, "attachments", `${id}.meta.json`)), true);
+		});
+	}
 });
