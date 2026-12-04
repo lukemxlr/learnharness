@@ -7,7 +7,18 @@ import {
 } from "@/src/core";
 import { notifySettingsSaved, onSettingsSaved } from "@/components/settings-signal";
 
-const INITIAL = { language: undefined as DictationLanguage | undefined, saving: false, error: null as string | null };
+const INITIAL = {
+	language: undefined as DictationLanguage | undefined,
+	/** The dictation server ("" = Deepgram). The section is written whole,
+	 *  so a language change must carry it along, and vice versa. */
+	serverUrl: "",
+	/** Insert phrases as they arrive (see DictationSettings.liveInsert). */
+	liveInsert: false,
+	saving: false,
+	error: null as string | null,
+	/** Which field the last failed save was for. */
+	errorFor: null as "language" | "server" | "live" | null,
+};
 
 /** One confirmed preference and one write in flight, shared by every surface.
  * The factory keeps transport tests isolated without a second persistence path.
@@ -41,7 +52,7 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 				if (version !== revision) return getLanguage();
 				const language = record?.dictation?.language ?? FACTORY_SETTINGS.dictation.language;
 				needsRead = false;
-				publish({ language, error: null });
+				publish({ language, serverUrl: record?.dictation?.serverUrl ?? "", liveInsert: record?.dictation?.liveInsert ?? false, error: null });
 				return language;
 			} catch {
 				if (version !== revision) return getLanguage();
@@ -56,6 +67,20 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 	}
 
 	function save(language: DictationLanguage): Promise<boolean> {
+		return write({ language, serverUrl: snapshot.serverUrl, liveInsert: snapshot.liveInsert }, "language", "Could not save dictation language. Try again.");
+	}
+
+	function saveServerUrl(serverUrl: string): Promise<boolean> {
+		if (snapshot.language === undefined) return Promise.resolve(false);
+		return write({ language: snapshot.language, serverUrl: serverUrl.trim(), liveInsert: snapshot.liveInsert }, "server", "Could not save the dictation server. Use an http:// or https:// URL.");
+	}
+
+	function saveLiveInsert(liveInsert: boolean): Promise<boolean> {
+		if (snapshot.language === undefined) return Promise.resolve(false);
+		return write({ language: snapshot.language, serverUrl: snapshot.serverUrl, liveInsert }, "live", "Could not save the live dictation setting. Try again.");
+	}
+
+	function write(section: { language: DictationLanguage; serverUrl: string; liveInsert: boolean }, field: "language" | "server" | "live", failure: string): Promise<boolean> {
 		// A different selection must never inherit the previous write's success.
 		if (writing || snapshot.language === undefined) return Promise.resolve(false);
 		revision++;
@@ -64,18 +89,22 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 			try {
 				const res = await request("/api/settings/dictation", {
 					method: "PUT", headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ language }),
+					body: JSON.stringify({
+						language: section.language,
+						...(section.serverUrl ? { serverUrl: section.serverUrl } : {}),
+						...(section.liveInsert ? { liveInsert: true } : {}),
+					}),
 				});
 				if (!res.ok) throw new Error();
 				const body = await res.json() as { settings: UserSettings };
 				const confirmed = body.settings?.dictation?.language;
 				if (!isDictationLanguage(confirmed)) throw new Error();
 				needsRead = false;
-				publish({ language: confirmed, error: null });
+				publish({ language: confirmed, serverUrl: body.settings?.dictation?.serverUrl ?? "", liveInsert: body.settings?.dictation?.liveInsert ?? false, error: null });
 				saved();
 				return true;
 			} catch {
-				publish({ error: "Could not save dictation language. Try again." });
+				publish({ error: failure, errorFor: field });
 				return false;
 			} finally {
 				writing = null;
@@ -96,7 +125,7 @@ export function createDictationLanguageStore(request: typeof fetch, saved: () =>
 	}
 
 	return {
-		load, save, getLanguage,
+		load, save, saveServerUrl, saveLiveInsert, getLanguage,
 		getSnapshot: () => snapshot,
 		getServerSnapshot: () => INITIAL,
 		subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -126,7 +155,10 @@ function subscribe(listener: () => void) {
 	return () => { off(); if (--readers === 0) { stopSignals?.(); stopSignals = undefined; } };
 }
 
+/** The confirmed live-insert preference (read after getLanguage() resolves). */
+const getLiveInsert = () => store.getSnapshot().liveInsert;
+
 export function useDictationLanguage() {
 	const snapshot = useSyncExternalStore(subscribe, store.getSnapshot, store.getServerSnapshot);
-	return { ...snapshot, load: store.load, save: store.save, getLanguage: store.getLanguage };
+	return { ...snapshot, load: store.load, save: store.save, saveServerUrl: store.saveServerUrl, saveLiveInsert: store.saveLiveInsert, getLanguage: store.getLanguage, getLiveInsert };
 }
