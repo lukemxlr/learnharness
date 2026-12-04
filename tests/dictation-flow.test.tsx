@@ -59,6 +59,7 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		stops: 0,
 		appends: [] as string[],
 		claimed: undefined as ((text: string) => void) | undefined,
+		server: undefined as string | undefined,
 	};
 	Socket.all = [];
 	const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -72,7 +73,7 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		WebSocket: Socket, AudioContext: AudioGraph, AudioWorkletNode: Worklet,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string, init?: RequestInit) => {
-			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
+			if (url === "/api/stt/token") return Response.json({ token: "test-token", ...(state.server ? { server: state.server } : {}) });
 			if (url === "/api/settings") {
 				state.reads++;
 				if (state.nextRead) { const response = state.nextRead; state.nextRead = undefined; return response; }
@@ -373,4 +374,10 @@ test("microphone permission resolving after unmount immediately stops the late s
 	assert.equal(f.state.stops, 1);
 	assert.equal(Socket.all.length, 0);
 	assert.equal(isDictationActive(), false);
+});
+
+test("the socket opens on the server the token was minted for", async () => {
+	const f = await fixture("en"); f.state.server = "http://127.0.0.1:8765"; await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	assert.ok(Socket.all[0]!.url.startsWith("ws://127.0.0.1:8765/v1/listen?"), Socket.all[0]!.url);
 });

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2Icon, MicIcon } from "lucide-react";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
-import { deepgramListenUrl, type DictationLanguage } from "@/src/core";
+import { DEEPGRAM_SERVER_URL, deepgramListenUrl, type DictationLanguage } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
 import { setDictationActive } from "@/components/dictation-state";
 import { dispatchFocusedPluginShortcut } from "@/components/plugin-input-focus";
@@ -151,14 +151,18 @@ function registerController(id: symbol, controller: { primary: boolean; toggle: 
  *  DEEPGRAM_API_KEY) is the route's ONLY 503 — the raw message is
  *  dev-speak, so the error becomes the short client-authored line
  *  (zero-keys wave, owner 2026-09-25). */
-async function mintFreshToken(): Promise<string> {
+/** A minted token and the server it belongs to (Deepgram unless the
+ *  dictation server setting names another one). */
+export type DictationToken = { token: string; server: string };
+
+async function mintFreshToken(): Promise<DictationToken> {
 	const res = await fetch("/api/stt/token");
-	const data = (await res.json()) as { token?: string; message?: string };
+	const data = (await res.json()) as { token?: string; server?: string; message?: string };
 	if (!res.ok || !data.token) {
 		if (res.status === 503) throw new Error(DICTATION_KEYLESS);
 		throw new Error(data.message ?? `token route ${res.status}`);
 	}
-	return data.token;
+	return { token: data.token, server: data.server ?? DEEPGRAM_SERVER_URL };
 }
 
 /** Warm-token cache (mitigation D, owner 2026-09-27): the click path takes
@@ -170,15 +174,15 @@ async function mintFreshToken(): Promise<string> {
  *  failures are silently tolerated (a keyless pre-mint just doesn't warm). */
 export const WARM_TOKEN_TTL_MS = 3 * 60_000;
 
-export type WarmMinter = { mint: () => Promise<string>; refresh: () => void };
+export type WarmMinter<T = string> = { mint: () => Promise<T>; refresh: () => void };
 
-export function createWarmMinter(
-	mint: () => Promise<string>,
+export function createWarmMinter<T = string>(
+	mint: () => Promise<T>,
 	now: () => number = Date.now,
 	ttlMs: number = WARM_TOKEN_TTL_MS,
-): WarmMinter {
-	let warm: { p: Promise<string>; at: number } | null = null;
-	const m: WarmMinter = {
+): WarmMinter<T> {
+	let warm: { p: Promise<T>; at: number } | null = null;
+	const m: WarmMinter<T> = {
 		mint: () => {
 			if (!warm || now() - warm.at > ttlMs) {
 				const p = mint().catch((e: unknown) => {
@@ -198,6 +202,9 @@ export function createWarmMinter(
 }
 
 const warmTokens = createWarmMinter(mintFreshToken);
+
+/** How long Stop waits for a custom dictation server's last finals. */
+export const CUSTOM_SERVER_FLUSH_MS = 60_000;
 
 /* Persistent capture graph (mitigation C, owner 2026-09-27): one
  * app-lifetime AudioContext + a module-load memo. Created under the
@@ -386,6 +393,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 	const pendingRef = useRef<ArrayBuffer[]>([]);
 	const genRef = useRef(0); // stale-handler guard (dictate pattern)
 	const safetyRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	/** The server the current socket talks to (sets how long Stop waits). */
+	const serverRef = useRef<string>(DEEPGRAM_SERVER_URL);
 	const reconnectsRef = useRef(0);
 	/** The deferred transcript (owner round 2): finals land here during the
 	 *  run and flush into the primary input once, at teardown. */
@@ -468,12 +477,13 @@ export function useDictation({ append, destination = "primary", disabled = false
 
 	/** Open the Deepgram socket and wire its messages. `gen` guards staleness. */
 	const openSocket = useCallback(
-		(gen: number, token: string, language: DictationLanguage) => {
+		(gen: number, { token, server }: DictationToken, language: DictationLanguage) => {
 			// Minted JWTs authenticate via the "bearer" subprotocol — ["token",
 			// jwt] is rejected at the handshake (verified live; "token" is for
 			// raw API keys only, as in the owner's pi dictate extension).
-			const ws = new WebSocket(deepgramListenUrl(language), ["bearer", token]);
+			const ws = new WebSocket(deepgramListenUrl(language, server), ["bearer", token]);
 			wsRef.current = ws;
+			serverRef.current = server;
 
 			ws.addEventListener("open", () => {
 				if (gen !== genRef.current) return;
@@ -637,7 +647,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 			return;
 		}
 		if (gen !== genRef.current) return;
-		let token: string;
+		let token: DictationToken;
 		try {
 			token = await tokenPromise;
 		} catch (e) {
@@ -676,9 +686,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 			}
 			// Deepgram flushes remaining finals then closes; if it never
 			// does, the safety net ends the run anyway (dictate pattern).
+			// A self-hosted server may transcribe slower than real time (e.g. on
+			// CPU), so it gets longer to deliver the last finals.
 			safetyRef.current = setTimeout(() => {
 				if (gen === genRef.current) cleanup();
-			}, 3000);
+			}, serverRef.current === DEEPGRAM_SERVER_URL ? 3000 : CUSTOM_SERVER_FLUSH_MS);
 		} else {
 			cleanup();
 		}

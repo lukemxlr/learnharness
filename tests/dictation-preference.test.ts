@@ -108,3 +108,33 @@ test("capture also waits for a write initiated as a pending read publishes its r
 	assert.equal(await store.getLanguage(), "multi");
 	off();
 });
+
+test("a language change keeps the dictation server, and a server change keeps the language", async () => {
+	const puts: unknown[] = [];
+	const store = createDictationLanguageStore(async (_url, init) => {
+		if (init?.method === "PUT") {
+			const body = JSON.parse(init.body as string);
+			puts.push(body);
+			return Response.json({ settings: { version: 1, dictation: body } });
+		}
+		return Response.json({ settings: { version: 1, dictation: { language: "es", serverUrl: "http://127.0.0.1:8765" } } });
+	});
+	assert.equal(await store.load(), "es");
+	assert.equal(store.getSnapshot().serverUrl, "http://127.0.0.1:8765");
+	assert.equal(await store.save("fr"), true);
+	assert.deepEqual(puts.at(-1), { language: "fr", serverUrl: "http://127.0.0.1:8765" });
+	assert.equal(await store.saveServerUrl("  "), true);
+	assert.deepEqual(puts.at(-1), { language: "fr" }, "an empty server goes back to Deepgram");
+	assert.equal(store.getSnapshot().serverUrl, "");
+});
+
+test("a rejected server URL reports an error for the server field", async () => {
+	const store = createDictationLanguageStore(async (_url, init) => {
+		if (init?.method === "PUT") return Response.json({ error: "Dictation server must be an http:// or https:// URL" }, { status: 400 });
+		return Response.json({ settings: null });
+	});
+	await store.load();
+	assert.equal(await store.saveServerUrl("ftp://example.test"), false);
+	assert.equal(store.getSnapshot().errorFor, "server");
+	assert.equal(store.getSnapshot().language, "en");
+});

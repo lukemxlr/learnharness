@@ -12,8 +12,14 @@
  * NOTE: the key needs ≥ Member permission in the Deepgram console to call
  * /auth/grant (their docs, token-based auth FAQ) — plain read/transcribe
  * keys return FORBIDDEN here.
+ *
+ * A dictation server setting (settings.dictation.serverUrl) points both the
+ * grant and the renderer's WebSocket at a Deepgram-compatible server instead,
+ * e.g. a self-hosted speech-to-text model. The response names the server the
+ * token belongs to, so the socket always opens where the token was minted.
  */
-import { keyValue } from "@/src/server";
+import { DEEPGRAM_SERVER_URL, normalizeDictationServerUrl } from "@/src/core";
+import { keyValue, readSettingsRecord } from "@/src/server";
 
 export async function GET() {
 	const key = keyValue("DEEPGRAM_API_KEY");
@@ -24,8 +30,10 @@ export async function GET() {
 		);
 	}
 
+	const server = normalizeDictationServerUrl(readSettingsRecord()?.dictation?.serverUrl) ?? DEEPGRAM_SERVER_URL;
+	const name = server === DEEPGRAM_SERVER_URL ? "Deepgram" : "Dictation server";
 	try {
-		const res = await fetch("https://api.deepgram.com/v1/auth/grant", {
+		const res = await fetch(`${server}/v1/auth/grant`, {
 			method: "POST",
 			headers: { Authorization: `Token ${key}`, "Content-Type": "application/json" },
 			body: JSON.stringify({ ttl_seconds: 300 }),
@@ -33,16 +41,16 @@ export async function GET() {
 		if (!res.ok) {
 			const detail = await res.text();
 			return Response.json(
-				{ message: `Deepgram token grant failed (${res.status}): ${detail.slice(0, 200)}` },
+				{ message: `${name} token grant failed (${res.status}): ${detail.slice(0, 200)}` },
 				{ status: 502 },
 			);
 		}
 		const data = (await res.json()) as { access_token?: string };
 		if (!data.access_token) {
-			return Response.json({ message: "Deepgram grant returned no token" }, { status: 502 });
+			return Response.json({ message: `${name} grant returned no token` }, { status: 502 });
 		}
-		return Response.json({ token: data.access_token });
+		return Response.json({ token: data.access_token, server });
 	} catch {
-		return Response.json({ message: "Deepgram unreachable" }, { status: 502 });
+		return Response.json({ message: `${name} unreachable` }, { status: 502 });
 	}
 }
