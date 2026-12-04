@@ -1147,6 +1147,9 @@ export function restoreFromEntries(options: {
 	));
 	writeFileAtomicSync(journalPath, JSON.stringify({ targets, originals }));
 	try {
+		// Keep Library recovery private to staging; it must never replay a failed profile replace.
+		const preparedDir = path.join(/* turbopackIgnore: true */ rollbackDir, ".library-prepared");
+		let bytesWritten = applyLibraryRestore(replacement, preparedDir);
 		// Preserve every original until replacement succeeds, including excluded caches.
 		for (const item of originals) {
 			renameRetryingSync(
@@ -1155,7 +1158,6 @@ export function restoreFromEntries(options: {
 			);
 		}
 
-		let bytesWritten = 0;
 		for (const entry of dataEntries) {
 			if (entry.path.startsWith("library/")) continue;
 			const dest = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
@@ -1180,7 +1182,12 @@ export function restoreFromEntries(options: {
 			writeBytesAtomicSync(dest, entry.bytes);
 			bytesWritten += entry.bytes.byteLength;
 		}
-		bytesWritten += applyLibraryRestore(replacement, targetDir);
+		if (replacement) {
+			renameRetryingSync(
+				/* turbopackIgnore: true */ path.join(preparedDir, "library"),
+				/* turbopackIgnore: true */ path.join(targetDir, "library"), false,
+			);
+		}
 		fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
 
 		return {

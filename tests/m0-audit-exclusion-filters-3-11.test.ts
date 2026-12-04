@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import * as fs from "node:fs";
+import fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
@@ -149,6 +149,50 @@ function seedExportProfile(dataDir: string): string {
 }
 
 describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
+	for (const transport of ["sync", "json"] as const) {
+		for (const phase of ["preparation", "installation"] as const) {
+			it(`V1 ${transport} failed Library activation during ${phase} cannot resume after profile rollback`, async (t) => {
+				const targetDir = makeTempDir("lh-v1-library-rollback-");
+				writeFileAt(targetDir, "library/files/original.txt", "original library");
+				writeFileAt(targetDir, "chats/keep.json", "original chat");
+				listLibrary({ dataDir: targetDir });
+				const bytes = Buffer.from("incoming library");
+				const now = "2026-04-01T00:00:00.000Z";
+				const entries = [
+					{ path: "prompts/incoming.md", bytes: Buffer.from("incoming prompt") },
+					{ path: "library/catalog.json", bytes: Buffer.from(JSON.stringify({ version: 1, updatedAt: now, entries: [{
+						id: "lib_f_keep12345678", kind: "file", name: "incoming.txt", relPath: "incoming.txt", parentId: null,
+						mimeType: "text/plain", attachmentKind: "text", sizeBytes: bytes.length, sha256: sha256Hex(bytes), createdAt: now, updatedAt: now,
+					}] })) },
+					{ path: "library/files/lib_f_keep12345678", bytes },
+				];
+				const rename = fs.renameSync;
+				let injected = false;
+				const fault = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+					if (phase === "preparation"
+						? path.basename(String(from)).startsWith(".library-stage-")
+						: path.basename(String(from)) === "library" && String(from).includes(".library-prepared")) {
+						injected = true;
+						throw Object.assign(new Error("Library activation locked"), { code: "EPERM" });
+					}
+					return rename(from, to);
+				});
+				try {
+					assert.throws(() => transport === "sync"
+						? importBackupArchive({ archiveBytes: buildV1Archive(entries), dataDir: targetDir, mode: "replace" })
+						: importChunkedProfile({ files: entries.map((entry) => ({ path: entry.path, contentBase64: entry.bytes.toString("base64") })), dataDir: targetDir, mode: "replace" }), /Library activation locked/);
+				} finally {
+					fault.mock.restore();
+				}
+				assert.equal(injected, true);
+				// Reopening invokes recovery, so checking only the files immediately after failure misses data loss.
+				assert.deepEqual(listLibrary({ dataDir: targetDir }).entries.map((entry) => entry.name), ["original.txt"]);
+				assert.equal(fs.readFileSync(path.join(targetDir, "library/files/original.txt"), "utf8"), "original library");
+				assert.equal(fs.readFileSync(path.join(targetDir, "chats/keep.json"), "utf8"), "original chat");
+				assert.equal(fs.existsSync(path.join(targetDir, "prompts/incoming.md")), false);
+			});
+		}
+	}
 	for (const transport of ["sync", "json"] as const) {
 		it(`V1 ${transport} replace preserves the live profile when an extraction cache is locked`, { skip: process.platform !== "win32" }, async () => {
 			fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
