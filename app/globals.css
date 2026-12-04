@@ -206,6 +206,26 @@ body {
 	max-width: calc(var(--lh-transcript-max) + 1rem);
 }
 
+/* Split view (chat.tsx, Appearance → splitView; wide windows only): the
+   transcript keeps the left half, centered in it at the transcript width
+   (46rem when Full), and the bottom region takes the right half at full
+   height, its dock pinned to the bottom. A rule down the middle separates
+   reading from answering. */
+.lh-split-transcript {
+	--lh-split-column: min(calc(var(--lh-transcript-max, 45rem) + 1rem), 50%);
+	max-width: var(--lh-split-column);
+	margin-left: max(0px, calc(25% - var(--lh-split-column) / 2));
+	margin-right: auto;
+}
+.lh-split-dock {
+	left: 50%;
+	top: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+	border-left: 2px solid color-mix(in srgb, var(--foreground) 30%, transparent);
+}
+
 /* Session-name weight (owner, fix wave round 3): with the serif toggle
    OFF, --font-title resolves to the prose font — Source Sans 3 is loaded
    as a VARIABLE font, and without an explicit weight the titles render at
