@@ -413,4 +413,177 @@ describe("M0 Audit 3.4: Attachment integrity on V2 export & restore activation",
 			closeAppDb(targetDir);
 		}
 	});
+
+	it("export and restore handle regular attachments named notes.extracted.json and meta.json while still excluding real extraction caches", async () => {
+		const srcDir = makeTempDir("lh-audit-3-4-special-names-src-");
+		const extractedBytes = Buffer.from('{"kind":"user-notes","ok":true}\n', "utf8");
+		const metaNamedBytes = Buffer.from('{"kind":"user-meta-upload","value":42}\n', "utf8");
+		const pdfBytes = Buffer.from("%PDF-1.4\n% regular pdf payload\n", "utf8");
+
+		const extractedAtt = storeAttachment({
+			bytes: extractedBytes,
+			filename: "notes.extracted.json",
+			mimeType: "application/json",
+			dataDir: srcDir,
+		});
+		const metaNamedAtt = storeAttachment({
+			bytes: metaNamedBytes,
+			filename: "meta.json",
+			mimeType: "application/json",
+			dataDir: srcDir,
+		});
+		const pdfAtt = storeAttachment({
+			bytes: pdfBytes,
+			filename: "slides.pdf",
+			mimeType: "application/pdf",
+			dataDir: srcDir,
+		});
+		// Real derived PDF extraction cache (must still be excluded from backup archive).
+		fs.writeFileSync(
+			path.join(srcDir, "attachments", pdfAtt.meta.id, `${pdfAtt.meta.id}.extracted.json`),
+			JSON.stringify({ version: 1, id: pdfAtt.meta.id, kind: "text", pageCount: 1 }),
+			"utf8",
+		);
+
+		assert.ok(resolveAttachmentFile(extractedAtt.meta.id, srcDir));
+		assert.ok(resolveAttachmentFile(metaNamedAtt.meta.id, srcDir));
+
+		const db = getAppDb(srcDir);
+		const now = new Date().toISOString();
+		db.prepare(
+			`INSERT INTO chats (
+				id, version, title, kind, auto_title_pending,
+				created_at, updated_at, modified_at,
+				message_count, phase, pending_question, pending_problem
+			) VALUES (?, ?, ?, 'teach', 0, ?, ?, ?, 1, 'probe', 0, 0)`,
+		).run("chat-special-names", CURRENT_CHAT_VERSION, "Special Names", now, now, now);
+		db.prepare("INSERT INTO chat_messages (chat_id, messages_json) VALUES (?, ?)").run(
+			"chat-special-names",
+			JSON.stringify([
+				{
+					id: "m1",
+					role: "user",
+					content: `Refs: /api/attachments/${extractedAtt.meta.id} and /api/attachments/${metaNamedAtt.meta.id} and /api/attachments/${pdfAtt.meta.id}`,
+				},
+			]),
+		);
+
+		const snap = createBackupSnapshotV2({ dataDir: srcDir, reason: "manual" });
+		const archivePath = path.join(srcDir, ".backups", `${snap.id}.tar.gz`);
+		const entryPaths = new Set(unpackTarGz(fs.readFileSync(archivePath)).map((e) => e.path));
+
+		assert.ok(entryPaths.has(`attachments/${extractedAtt.meta.id}.meta.json`));
+		assert.ok(entryPaths.has(`attachments/${extractedAtt.meta.id}/notes.extracted.json`));
+		assert.ok(entryPaths.has(`attachments/${metaNamedAtt.meta.id}.meta.json`));
+		assert.ok(entryPaths.has(`attachments/${metaNamedAtt.meta.id}/meta.json`));
+		assert.ok(entryPaths.has(`attachments/${pdfAtt.meta.id}/slides.pdf`));
+		assert.equal(
+			entryPaths.has(`attachments/${pdfAtt.meta.id}/${pdfAtt.meta.id}.extracted.json`),
+			false,
+			"Real PDF extraction cache must remain excluded",
+		);
+
+		for (const mode of ["replace", "merge"] as const) {
+			const targetDir = makeTempDir(`lh-audit-3-4-special-names-${mode}-`);
+			const dry = await restoreFromArchiveSourceV2Async({
+				source: archivePath,
+				targetDir,
+				mode,
+				dryRun: true,
+				safetyReason: "pre-restore",
+			});
+			assert.equal(dry.dryRun, true);
+
+			const live = await restoreFromArchiveSourceV2Async({
+				source: archivePath,
+				targetDir,
+				mode,
+				dryRun: false,
+				safetyReason: "pre-restore",
+			});
+			assert.equal(live.dryRun, false);
+
+			const resolvedExtracted = resolveAttachmentFile(extractedAtt.meta.id, targetDir);
+			assert.ok(resolvedExtracted);
+			assert.equal(resolvedExtracted.meta.filename, "notes.extracted.json");
+			assert.deepEqual(fs.readFileSync(resolvedExtracted.filePath), extractedBytes);
+
+			const resolvedMetaNamed = resolveAttachmentFile(metaNamedAtt.meta.id, targetDir);
+			assert.ok(resolvedMetaNamed);
+			assert.equal(resolvedMetaNamed.meta.filename, "meta.json");
+			assert.deepEqual(fs.readFileSync(resolvedMetaNamed.filePath), metaNamedBytes);
+
+			closeAppDb(targetDir);
+		}
+	});
+
+	it("dry-run merge and live merge both reject when target has a directory colliding at an incoming attachment path", async () => {
+		const srcDir = makeTempDir("lh-audit-3-4-dir-collision-src-");
+		const attBytes = Buffer.from("collision-test-attachment-bytes", "utf8");
+		const stored = storeAttachment({
+			bytes: attBytes,
+			filename: "proof.txt",
+			mimeType: "text/plain",
+			dataDir: srcDir,
+		});
+		const attId = stored.meta.id;
+		const db = getAppDb(srcDir);
+		const now = new Date().toISOString();
+		db.prepare(
+			`INSERT INTO chats (
+				id, version, title, kind, auto_title_pending,
+				created_at, updated_at, modified_at,
+				message_count, phase, pending_question, pending_problem
+			) VALUES (?, ?, ?, 'teach', 0, ?, ?, ?, 1, 'probe', 0, 0)`,
+		).run("chat-collision", CURRENT_CHAT_VERSION, "Collision", now, now, now);
+		db.prepare("INSERT INTO chat_messages (chat_id, messages_json) VALUES (?, ?)").run(
+			"chat-collision",
+			JSON.stringify([
+				{
+					id: "m1",
+					role: "user",
+					content: `Collision ref /api/attachments/${attId}`,
+				},
+			]),
+		);
+
+		const snap = createBackupSnapshotV2({ dataDir: srcDir, reason: "manual" });
+		const archivePath = path.join(srcDir, ".backups", `${snap.id}.tar.gz`);
+
+		// Case 1: Empty directory in targetDir at exact binary path attachments/<attId>/proof.txt
+		for (const dryRun of [true, false]) {
+			const targetDir = makeTempDir(`lh-audit-3-4-dir-bin-${dryRun ? "dry" : "live"}-`);
+			fs.mkdirSync(path.join(targetDir, "attachments", attId, "proof.txt"), { recursive: true });
+			await assert.rejects(
+				() =>
+					restoreFromArchiveSourceV2Async({
+						source: archivePath,
+						targetDir,
+						mode: "merge",
+						dryRun,
+						safetyReason: "pre-restore",
+					}),
+				/attachment|resolveAttachmentFile|integrity|collision/i,
+				`merge (dryRun=${dryRun}) must reject directory collision at binary path`,
+			);
+		}
+
+		// Case 2: Empty directory in targetDir at exact metadata path attachments/<attId>.meta.json
+		for (const dryRun of [true, false]) {
+			const targetDir = makeTempDir(`lh-audit-3-4-dir-meta-${dryRun ? "dry" : "live"}-`);
+			fs.mkdirSync(path.join(targetDir, "attachments", `${attId}.meta.json`), { recursive: true });
+			await assert.rejects(
+				() =>
+					restoreFromArchiveSourceV2Async({
+						source: archivePath,
+						targetDir,
+						mode: "merge",
+						dryRun,
+						safetyReason: "pre-restore",
+					}),
+				/attachment|resolveAttachmentFile|integrity|collision/i,
+				`merge (dryRun=${dryRun}) must reject directory collision at metadata path`,
+			);
+		}
+	});
 });

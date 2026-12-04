@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PATHS } from "../../config.ts";
-import { collectAttachmentIdsFromValue, resolveAttachmentFile } from "./attachments.ts";
+import { collectAttachmentIdsFromValue, readAttachmentMeta, resolveAttachmentFile } from "./attachments.ts";
 import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts/attachments.ts";
 import {
 	isValidBackupId,
@@ -510,7 +510,14 @@ function* iterateManagedV2FileEntries(dataDir: string, dbSnapshotSizeBytes: numb
 				if (!relPrefix && !V2_FILE_MANAGED_TOP_DIRS.has(d.name)) continue;
 				walk(abs, rel);
 			} else if (d.isFile()) {
-				if (!isAllowedV2ExportFilePath(rel)) continue;
+				const isCanonicalExtractedAttachment =
+					rel.startsWith("attachments/") &&
+					rel.endsWith(".extracted.json") &&
+					(() => {
+						const parts = rel.split("/");
+						return parts.length === 3 && isAttachmentSha256(parts[1]!) && readAttachmentMeta(parts[1]!, resolved)?.filename === parts[2];
+					})();
+				if (!isCanonicalExtractedAttachment && !isAllowedV2ExportFilePath(rel)) continue;
 				const stat = fs.lstatSync(/* turbopackIgnore: true */ abs);
 				if (stat.isSymbolicLink() || !stat.isFile()) continue;
 				files.push({ path: rel, absolutePath: abs, size: stat.size, mtimeMs: stat.mtimeMs });
@@ -673,7 +680,7 @@ export function createBackupSnapshotV2(options: {
 			if (parts.length === 3 && isAttachmentSha256(parts[1]!)) {
 				const attId = parts[1]!;
 				const filename = parts[2]!;
-				if (filename === "meta.json") {
+				if (filename === "meta.json" && digest !== attId) {
 					const parsed = parseAttachmentMetaRecord(JSON.parse(entry.bytes.toString("utf8")));
 					if (!parsed || parsed.id !== attId) {
 						throw new Error(`Backup consistency error: invalid attachment metadata for ${attId}`);
@@ -1027,9 +1034,26 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 	const stagedRootAttachmentMeta = new Map<string, { filename: string; sizeBytes: number }>();
 	const stagedAttachmentBinaries = new Map<string, Map<string, number>>();
 
+	const stagedByPath = new Map(staged.map((e) => [e.path, e]));
+	const isCanonicalExtractedAttachmentEntry = (entry: StagedTarEntryMeta): boolean => {
+		if (!entry.path.startsWith("attachments/") || !entry.path.endsWith(".extracted.json")) return false;
+		const parts = entry.path.split("/");
+		if (parts.length !== 3 || !isAttachmentSha256(parts[1]!) || entry.sha256 !== parts[1]) return false;
+		const metaEntry = stagedByPath.get(`attachments/${parts[1]}.meta.json`);
+		if (!metaEntry) return false;
+		try {
+			const parsed = parseAttachmentMetaRecord(
+				JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ metaEntry.diskPath, "utf8")),
+			);
+			return parsed.id === parts[1] && parsed.filename === parts[2];
+		} catch {
+			return false;
+		}
+	};
+
 	for (const entry of staged) {
 		if (entry.path === MANIFEST_FILENAME) continue;
-		if (!isAllowed(entry.path)) {
+		if (!isCanonicalExtractedAttachmentEntry(entry) && !isAllowed(entry.path)) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
 			// Delete disallowed file from staging so it can never accidentally move into targetDir
 			removeFileQuietly(entry.diskPath);
@@ -1054,7 +1078,7 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 			} else if (parts.length === 3 && isAttachmentSha256(parts[1] ?? "")) {
 				const attId = parts[1]!;
 				const filename = parts[2]!;
-				if (filename === "meta.json") {
+				if (filename === "meta.json" && entry.sha256 !== attId) {
 					try {
 						const parsed = parseAttachmentMetaRecord(
 							JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")),
@@ -1139,6 +1163,66 @@ function verifyReferencedAttachmentsResolvable(
 		if (actualSha !== attId) {
 			throw new Error(
 				`Backup attachment integrity check failed: binary for referenced attachment ${attId} (${resolved.meta.filename}) SHA-256 (${actualSha}) does not match attachment ID.`,
+			);
+		}
+	}
+}
+
+/**
+ * Dry-run merge attachment integrity check with exact per-path precedence matching
+ * `prepareMergedFilesInStaging()` (existing target path wins, even if it is a colliding directory or corrupt file).
+ */
+function verifyDryRunMergedAttachmentsResolvable(
+	dbPath: string,
+	targetDir: string,
+	stageDir: string,
+	stagedSha256ByRelPath: ReadonlyMap<string, string>,
+): void {
+	const referencedIds = collectReferencedAttachmentIdsFromDb(dbPath);
+	for (const attId of referencedIds) {
+		const targetMetaPath = path.join(/* turbopackIgnore: true */ targetDir, "attachments", `${attId}.meta.json`);
+		const hasTargetMeta = fs.lstatSync(/* turbopackIgnore: true */ targetMetaPath, { throwIfNoEntry: false }) !== undefined;
+		const meta = hasTargetMeta ? readAttachmentMeta(attId, targetDir) : readAttachmentMeta(attId, stageDir);
+		if (!meta) {
+			throw new Error(
+				`Backup attachment integrity check failed: database references attachment ${attId}, whose metadata attachments/${attId}.meta.json cannot be resolved in merged profile.`,
+			);
+		}
+		const targetAttDir = path.join(/* turbopackIgnore: true */ targetDir, "attachments", attId);
+		const targetAttDirStat = fs.lstatSync(/* turbopackIgnore: true */ targetAttDir, { throwIfNoEntry: false });
+		if (targetAttDirStat && (!targetAttDirStat.isDirectory() || targetAttDirStat.isSymbolicLink())) {
+			throw new Error(
+				`Backup attachment integrity check failed: target path attachments/${attId} collides with attachment directory.`,
+			);
+		}
+		const targetBinPath = path.join(/* turbopackIgnore: true */ targetAttDir, meta.filename);
+		const targetBinStat = fs.lstatSync(/* turbopackIgnore: true */ targetBinPath, { throwIfNoEntry: false });
+		if (targetBinStat !== undefined) {
+			if (!targetBinStat.isFile() || targetBinStat.isSymbolicLink() || targetBinStat.size !== meta.sizeBytes) {
+				throw new Error(
+					`Backup attachment integrity check failed: target path attachments/${attId}/${meta.filename} cannot be resolved as a valid attachment file.`,
+				);
+			}
+			const actualSha = hashFileStreamedSha256(targetBinPath);
+			if (actualSha !== attId) {
+				throw new Error(
+					`Backup attachment integrity check failed: binary for referenced attachment ${attId} (${meta.filename}) SHA-256 (${actualSha}) does not match attachment ID.`,
+				);
+			}
+			continue;
+		}
+		const stageBinPath = path.join(/* turbopackIgnore: true */ stageDir, "attachments", attId, meta.filename);
+		const stageBinStat = fs.lstatSync(/* turbopackIgnore: true */ stageBinPath, { throwIfNoEntry: false });
+		if (!stageBinStat || !stageBinStat.isFile() || stageBinStat.isSymbolicLink() || stageBinStat.size !== meta.sizeBytes) {
+			throw new Error(
+				`Backup attachment integrity check failed: database references attachment ${attId}, which cannot be resolved via resolveAttachmentFile() (missing binary or attachments/${attId}.meta.json).`,
+			);
+		}
+		const relPath = `attachments/${attId}/${meta.filename}`;
+		const actualSha = stagedSha256ByRelPath.get(relPath) ?? hashFileStreamedSha256(stageBinPath);
+		if (actualSha !== attId) {
+			throw new Error(
+				`Backup attachment integrity check failed: binary for referenced attachment ${attId} (${meta.filename}) SHA-256 (${actualSha}) does not match attachment ID.`,
 			);
 		}
 	}
@@ -2269,7 +2353,7 @@ function prepareMergedFilesInStaging(opts: {
 				} else {
 					linkOrCopyFile(entry.diskPath, checkPath);
 				}
-				if (relParts.length === 3 && isAttachmentSha256(relParts[1]!) && relParts[2] !== "meta.json") {
+				if (relParts.length === 3 && isAttachmentSha256(relParts[1]!) && (relParts[2] !== "meta.json" || entry.sha256 === relParts[1])) {
 					newlyIngestedIds.add(relParts[1]!);
 				}
 			}
@@ -2951,10 +3035,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						fallbackDir: options._allowPreUploadedTargetAttachments ? targetDir : undefined,
 						knownSha256ByRelPath: stagedSha256ByRelPath,
 					});
-					verifyReferencedAttachmentsResolvable(mergedDbPath, targetDir, {
-						fallbackDir: stageDir,
-						knownSha256ByRelPath: undefined,
-					});
+					verifyDryRunMergedAttachmentsResolvable(mergedDbPath, targetDir, stageDir, stagedSha256ByRelPath);
 					// Re-verify ownership, absence of concurrent maintenance, selected backup identity, DB/WAL stability, and file stability AFTER all live reads.
 					assertDryRunProfileAccess(targetDir);
 					options._verifyArchiveSourceForDryRun?.();
