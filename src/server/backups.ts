@@ -862,13 +862,13 @@ export function restoreFromEntries(options: {
 	const counts = { ...computeCountsFromEntries(dataEntries), ...options.stagedLibraryCounts };
 	const nowIso = new Date().toISOString();
 	const library = options.stagedLibrary ?? new Map(dataEntries.filter((entry) => entry.path.startsWith("library/")).map((entry) => [entry.path, entry.bytes]));
-	const replacement = options.mode === "replace" ? planLibraryRestore(library, targetDir, "replace", !options.dryRun) : null;
+	const replacement = options.mode === "replace" ? planLibraryRestore(library, targetDir, "replace", !options.dryRun, { skipExcludedEntries: true }) : null;
 	if (!library.has(LIBRARY_ARCHIVE_CATALOG)) warnings.push("This backup excludes Study Library. The current Library will be kept.");
 
 	if (options.mode === "merge") {
-		const stagedMerge = options.stagedLibrary && planLibraryRestore(library, targetDir, "merge", !options.dryRun);
+		const stagedMerge = options.stagedLibrary && planLibraryRestore(library, targetDir, "merge", !options.dryRun, { skipExcludedEntries: true });
 		if (!options.stagedLibrary && !options.dryRun && library.size > 0) {
-			planLibraryRestore(library, targetDir, "merge", true);
+			planLibraryRestore(library, targetDir, "merge", true, { skipExcludedEntries: true });
 		}
 		const tmpBundle = writeTempMigrationBundle(dataEntries, nowIso);
 		try {
@@ -1318,7 +1318,7 @@ export async function restoreFromArchiveSourceAsync(options: {
 				});
 			}
 
-			const library = planLibraryRestore(libraryEntries, targetDir, "replace", !options.dryRun);
+			const library = planLibraryRestore(libraryEntries, targetDir, "replace", !options.dryRun, { skipExcludedEntries: true });
 
 			if (options.dryRun) {
 				return {
@@ -1410,10 +1410,10 @@ export async function restoreFromArchiveSourceAsync(options: {
 							renameRetryingSync(/* turbopackIgnore: true */ stagedFile, /* turbopackIgnore: true */ dest, false);
 						}
 					}
-					renameRetryingSync(
-						/* turbopackIgnore: true */ libraryEntries.get(LIBRARY_ARCHIVE_CATALOG)!,
-						path.join(/* turbopackIgnore: true */ libRoot, "catalog.json"),
-						false,
+					fs.writeFileSync(
+						/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ libRoot, "catalog.json"),
+						`${JSON.stringify(library.catalog, null, "\t")}\n`,
+						"utf8",
 					);
 				}
 

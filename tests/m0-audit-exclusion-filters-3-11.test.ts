@@ -12,6 +12,7 @@ process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 
 const { closeAllAppDbs, closeAppDb, getAppDb } = await import("../src/store/sqlite/db.ts");
 const { listLibrary, resolveLibraryEntryById } = await import("../src/server/library.ts");
+const { restoreFromArchiveSourceAsync } = await import("../src/server/backups.ts");
 const {
 	BACKUP_ARCHIVE_FORMAT_VERSION_V1,
 	BACKUP_ARCHIVE_FORMAT_VERSION_V2,
@@ -346,11 +347,13 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 		const keepBytes = Buffer.from("regular study note\n", "utf8");
 		const extractedBytes = Buffer.from('{"text":"legacy"}\n', "utf8");
 		const indexBytes = Buffer.from("search index junk\n", "utf8");
+		const credBytes = Buffer.from("practice credentials\n", "utf8");
 		fs.writeFileSync(path.join(libFiles, "chapter1.txt"), keepBytes);
 		fs.writeFileSync(path.join(libFiles, "notes.extracted.json"), extractedBytes);
 		fs.writeFileSync(path.join(libFiles, "search-index.db.txt"), indexBytes);
+		fs.writeFileSync(path.join(libFiles, "practice-credentials.json2"), credBytes);
 
-		const now = "2026-04-01T00:00:00.000Z";
+		const now = new Date(Date.now() + 60_000).toISOString();
 		const initialCatalog = {
 			version: 1,
 			updatedAt: now,
@@ -391,6 +394,18 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 					createdAt: now,
 					updatedAt: now,
 				},
+				{
+					id: "lib_f_cred12345678",
+					kind: "file",
+					name: "practice-credentials.json2",
+					relPath: "practice-credentials.json2",
+					parentId: null,
+					mimeType: "text/plain",
+					sizeBytes: credBytes.length,
+					sha256: sha256Hex(credBytes),
+					createdAt: now,
+					updatedAt: now,
+				},
 			],
 		};
 		const catalogPath = path.join(dataDir, "library", "catalog.json");
@@ -403,6 +418,7 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 		assert.equal(archivePaths.has("library/files/lib_f_keep12345678"), true, "regular library file must export");
 		assert.equal(archivePaths.has("library/files/lib_f_extr12345678"), false, "notes.extracted.json must not export");
 		assert.equal(archivePaths.has("library/files/lib_f_idx112345678"), false, "search-index.db.txt must not export");
+		assert.equal(archivePaths.has("library/files/lib_f_cred12345678"), false, "practice-credentials.json2 must not export");
 
 		// Source catalog on disk must remain byte-for-byte untouched with all legacy IDs intact.
 		assert.equal(fs.readFileSync(catalogPath, "utf8"), originalCatalogRaw);
@@ -410,8 +426,9 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 		// Normal Library listing and ID lookup on the same legacy profile must NOT drop legacy IDs.
 		const listed = listLibrary({ dataDir });
 		assert.ok(listed.entries.some((e) => e.id === "lib_f_extr12345678"), "listLibrary must keep legacy notes.extracted.json ID");
-		const resolved = resolveLibraryEntryById("lib_f_extr12345678", dataDir);
-		assert.equal(resolved?.entry.name, "notes.extracted.json");
+		assert.ok(listed.entries.some((e) => e.id === "lib_f_cred12345678"), "listLibrary must keep legacy practice-credentials.json2 ID");
+		assert.equal(resolveLibraryEntryById("lib_f_extr12345678", dataDir)?.entry.name, "notes.extracted.json");
+		assert.equal(resolveLibraryEntryById("lib_f_cred12345678", dataDir)?.entry.name, "practice-credentials.json2");
 		closeAppDb(dataDir);
 	});
 
@@ -492,6 +509,24 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 				["chapter1.txt"],
 			);
 			closeAppDb(targetDir);
+
+			// Currently wired V1 import (src/server/backups.ts) must also restore only regular entries in both modes.
+			const v1TargetDir = makeTempDir(`lh-m0-3-11-v1-live-import-${mode}-`);
+			await restoreFromArchiveSourceAsync({
+				source: v1MixedArchive,
+				targetDir: v1TargetDir,
+				mode,
+				dryRun: false,
+				safetyReason: "pre-restore",
+			});
+			assert.equal(fs.existsSync(path.join(v1TargetDir, "library", "files", "chapter1.txt")), true);
+			assert.equal(fs.existsSync(path.join(v1TargetDir, "library", "files", "notes.extracted.json")), false);
+			assert.equal(fs.existsSync(path.join(v1TargetDir, "library", "files", "search-index.db.txt")), false);
+			const v1RestoredCatalog = JSON.parse(fs.readFileSync(path.join(v1TargetDir, "library", "catalog.json"), "utf8"));
+			assert.deepEqual(
+				v1RestoredCatalog.entries.map((e: { name: string }) => e.name),
+				["chapter1.txt"],
+			);
 		}
 	});
 });
