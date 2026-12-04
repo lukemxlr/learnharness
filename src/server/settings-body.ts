@@ -341,6 +341,12 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 		}
 		settings.adaptiveQuestions = raw.adaptiveQuestions;
 	}
+	if (raw.splitView !== undefined) {
+		if (typeof raw.splitView !== "boolean") {
+			return { ok: false, error: "splitView must be a boolean" };
+		}
+		settings.splitView = raw.splitView;
+	}
 	if (raw.mdRendering !== undefined) {
 		const md = asRecord(raw.mdRendering);
 		if (!md) return { ok: false, error: "mdRendering must be an object" };

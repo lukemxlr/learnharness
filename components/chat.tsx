@@ -14,7 +14,7 @@ import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
 import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
 import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
-import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
+import { SPLIT_VIEW_MIN_WIDTH_PX, validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
 import { Hint } from "@/components/ui/hint";
@@ -73,7 +73,8 @@ import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, BookOpenCheckIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookOpenCheckIcon, Columns2Icon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { useMediaQuery } from "@/components/use-media-query";
 import { SessionMemoryPanel } from "@/components/memory/session-memory-panel";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
@@ -146,6 +147,8 @@ import { currentUserThinkingOpen, setAllUserThinkingOpen } from "@/components/th
  */
 const COLUMN = "lh-transcript-column mx-auto w-full px-6";
 const DOCK = "mx-auto w-full max-w-[46rem] px-4";
+/** The transcript's bottom gap in split view (the dock is beside it). */
+const SPLIT_DOCK_RESERVE_PX = 32;
 // The DOCK container's fixed width (46rem, questionCardGeometry at the
 // root font size — with its horizontal chrome, px-4 + the shell's 1px
 // borders: an adapted card's content width plus that chrome is the
@@ -593,6 +596,47 @@ export function Chat({
 	// replaces the composer. Computed from the NATIVE record (the fold is
 	// the gate the tools themselves read), not the projected view.
 	const activeProblem = activeProblemOf(nativeMessages);
+
+	// SPLIT VIEW (Appearance → splitView, toggled from the top bar): on wide
+	// windows the explanation keeps the left half and the question or problem
+	// docks on the right half, full height — reading and answering side by
+	// side. It starts when the visit's first question docks and then stays for
+	// the rest of the visit (also while the next question is generated), so
+	// the dock never jumps back to the center between questions.
+	const { appearance: splitAppearance, delta: appearanceDelta, onAppearanceChange } = useAppearance();
+	const splitWide = useMediaQuery(`(min-width: ${SPLIT_VIEW_MIN_WIDTH_PX}px)`);
+	const questionDocked = !!(pending || pendingPlugin || activeProblem);
+	const [splitStarted, setSplitStarted] = useState(false);
+	useEffect(() => { setSplitStarted(false); }, [chatId]);
+	useEffect(() => { if (questionDocked) setSplitStarted(true); }, [questionDocked]);
+	const split = splitAppearance.splitView && splitWide && splitStarted;
+	// Quick repeated clicks: writes go out in order, each from the latest
+	// delta, and only the last click's outcome is applied.
+	const appearanceDeltaRef = useRef(appearanceDelta);
+	appearanceDeltaRef.current = appearanceDelta;
+	const splitWrites = useRef({ chain: Promise.resolve(), seq: 0 });
+	const toggleSplitView = useCallback(() => {
+		const previous = appearanceDeltaRef.current;
+		const next = { ...previous, splitView: !(previous?.splitView ?? false) };
+		appearanceDeltaRef.current = next;
+		onAppearanceChange(next);
+		const seq = ++splitWrites.current.seq;
+		splitWrites.current.chain = splitWrites.current.chain.then(async () => {
+			try {
+				const res = await fetch("/api/settings/appearance", {
+					method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+				});
+				if (!res.ok) throw new Error(`settings ${res.status}`);
+				const body = await res.json() as { settings?: { appearance?: typeof next } };
+				if (seq === splitWrites.current.seq) onAppearanceChange(body.settings?.appearance ?? next);
+			} catch {
+				if (seq === splitWrites.current.seq) {
+					appearanceDeltaRef.current = previous;
+					onAppearanceChange(previous);
+				}
+			}
+		});
+	}, [onAppearanceChange]);
 	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
 	const activeProblemRef = useRef(activeProblem);
 	activeProblemRef.current = activeProblem;
@@ -2087,6 +2131,24 @@ export function Chat({
 							<span className="max-[420px]:sr-only">Study Progress</span>
 						</button>
 					</Hint>
+					<Hint label={splitAppearance.splitView ? "Split view on: explanation left, question right" : "Split view: explanation left, question right"} side="bottom">
+						<button
+							type="button"
+							data-testid="split-view-toggle"
+							aria-label="Toggle split view"
+							aria-pressed={splitAppearance.splitView}
+							onClick={(e) => { blurAfterPointerClick(e); toggleSplitView(); }}
+							className={cn(
+								"lh-no-drag hidden min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-sans text-xs font-medium transition-colors min-[1100px]:flex",
+								splitAppearance.splitView
+									? "border-foreground/50 bg-accent text-foreground"
+									: "border-border/70 bg-card/70 text-muted-foreground hover:border-border hover:text-foreground",
+							)}
+						>
+							<Columns2Icon className="size-3.5 shrink-0" aria-hidden />
+							<span>Split</span>
+						</button>
+					</Hint>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 				{studyPlanTopic && (
@@ -2104,7 +2166,7 @@ export function Chat({
 					<SessionMessageNavigation />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<ConversationContent className="min-h-full gap-0 p-0">
-						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
+						<div data-session-find-root="" data-split={split ? "" : undefined} className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4${split ? " lh-split-transcript" : ""}`}>
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="New session"
@@ -2392,7 +2454,8 @@ export function Chat({
 						    the overlay — the flow-space replacement for the old
 						    sticky dock. Zero only pre-measurement (the first layout
 						    effect reports before paint). */}
-						<div aria-hidden data-testid="dock-spacer" style={{ height: dockReserve }} />
+						{/* In split view the dock sits beside the transcript, not over it. */}
+						<div aria-hidden data-testid="dock-spacer" style={{ height: split ? SPLIT_DOCK_RESERVE_PX : dockReserve }} />
 				</ConversationContent>
 				{/* The dock: an overlay sibling of the scroller (the
 				    use-stick-to-bottom pattern). The scroll-down button lives
@@ -2401,6 +2464,7 @@ export function Chat({
 				    height morph (typing, a question growing the band, the
 				    fold) and NEVER overlaps the composer. */}
 				<DockOverlay
+					split={split}
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
@@ -2813,7 +2877,10 @@ export function DockOverlay({
 	dictationCancel,
 	setupCta,
 	queuedSteers,
+	split = false,
 }: {
+	/** Split view: the region takes the right half, full height (chat.tsx). */
+	split?: boolean;
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
@@ -3374,8 +3441,8 @@ export function DockOverlay({
 	});
 
 	return (
-		<div className="pointer-events-none absolute inset-x-0" style={{ right: sbInset, bottom: keyboardInset }}>
-			<div className={cn("bg-gradient-to-t from-background via-background/85 to-transparent", keyboardInset > 40 ? "h-6" : "h-10")} />
+		<div className={cn("pointer-events-none absolute inset-x-0", split && "lh-split-dock")} data-split={split ? "" : undefined} style={{ right: sbInset, bottom: keyboardInset }}>
+			{!split && <div className={cn("bg-gradient-to-t from-background via-background/85 to-transparent", keyboardInset > 40 ? "h-6" : "h-10")} />}
 			<div ref={blockRef} className={cn("relative bg-background pl-[var(--lh-safe-left)] pr-[var(--lh-safe-right)]", keyboardInset > 40 ? "pb-2" : "pb-[max(1.25rem,var(--lh-safe-bottom))]")}>
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
