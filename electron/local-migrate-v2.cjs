@@ -34,6 +34,7 @@ const LEGACY_TOP_DIRS = new Set([
 	"exams-sim",
 ]);
 const MANAGED_TOP_FILES = new Set(["settings.json", "plugins-state.json"]);
+const LEGACY_ROOT_FILES = new Set(["activity-index.json"]);
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const LIBRARY_FILE_ID_RE = /^lib_f_[a-zA-Z0-9_-]{8,64}$/;
 const APP_DB_NAME = "learnharness.db";
@@ -85,6 +86,7 @@ function emptyCounts() {
 		evidenceEntries: 0,
 		goals: 0,
 		examSims: 0,
+		watchpoints: 0,
 	};
 }
 
@@ -144,6 +146,7 @@ function readSqliteDbCounts(dbPath) {
 			evidenceEntries: countOf("evidence"),
 			goals: countOf("goals"),
 			examSims: countOf("exam_simulations"),
+			watchpoints: countOf("watchpoints"),
 		};
 	} finally {
 		db.close();
@@ -184,6 +187,9 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 	const allowedTopDirs = isSqlite
 		? V2_FILE_MANAGED_TOP_DIRS
 		: new Set([...V2_FILE_MANAGED_TOP_DIRS, ...LEGACY_TOP_DIRS]);
+	const allowedTopFiles = isSqlite
+		? MANAGED_TOP_FILES
+		: new Set([...MANAGED_TOP_FILES, ...LEGACY_ROOT_FILES]);
 	const files = [];
 
 	const walk = (absDir, relPrefix) => {
@@ -210,7 +216,7 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 				if (d.name === ".backups" || d.name === "debug" || d.name.startsWith(".restore-")) continue;
 				walk(abs, rel);
 			} else if (d.isFile()) {
-				if (!relPrefix && !MANAGED_TOP_FILES.has(d.name)) continue;
+				if (!relPrefix && !allowedTopFiles.has(d.name)) continue;
 				if (rel.startsWith("attachments/") && rel.endsWith(".extracted.json")) continue;
 				try {
 					const stat = fs.lstatSync(abs);
@@ -304,6 +310,8 @@ function inspectLocalDataDir(dataDir) {
 	const files = collectLocalFiles(resolved, { isSqlite });
 	const counts = emptyCounts();
 	const attIds = new Set();
+	let hasManagedTopFile = false;
+	let hasActivityIndex = false;
 
 	if (isSqlite) {
 		Object.assign(counts, readSqliteDbCounts(path.join(resolved, APP_DB_NAME)));
@@ -332,8 +340,16 @@ function inspectLocalDataDir(dataDir) {
 					const parsed = JSON.parse(fs.readFileSync(f.abs, "utf8"));
 					if (Array.isArray(parsed)) counts.competencies = parsed.length;
 				} catch { /* ignore */ }
+			} else if (p === "learner/watchpoints.json") {
+				try {
+					const parsed = JSON.parse(fs.readFileSync(f.abs, "utf8"));
+					if (Array.isArray(parsed)) counts.watchpoints = parsed.length;
+				} catch { /* ignore */ }
+			} else if (p === "activity-index.json") {
+				hasActivityIndex = true;
 			}
 		}
+		if (p === "settings.json" || p === "plugins-state.json") hasManagedTopFile = true;
 		if (p.startsWith("prompts/") && p.endsWith(".md")) counts.prompts++;
 		else if (p.startsWith("themes/") && p.endsWith(".json")) counts.themes++;
 		else if (p === "graph/nodes.jsonl") {
@@ -353,14 +369,20 @@ function inspectLocalDataDir(dataDir) {
 
 	const hasData =
 		counts.chats > 0 ||
+		counts.jobs > 0 ||
+		counts.attachments > 0 ||
 		counts.evidenceEntries > 0 ||
 		counts.competencies > 0 ||
+		counts.watchpoints > 0 ||
 		counts.goals > 0 ||
 		counts.examSims > 0 ||
 		counts.graphNodes > 0 ||
+		counts.graphChains > 0 ||
 		counts.flashcards > 0 ||
 		counts.prompts > 0 ||
 		counts.themes > 0 ||
+		hasManagedTopFile ||
+		hasActivityIndex ||
 		(counts.libraryFiles || 0) + (counts.libraryFolders || 0) > 0;
 
 	const storageFormat = isSqlite ? "sqlite" : hasData ? "legacy_json" : "empty";
