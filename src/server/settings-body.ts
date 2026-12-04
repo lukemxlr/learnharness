@@ -262,7 +262,7 @@ function parseHexOrNull(value: unknown, field: string): { color?: string | null;
 }
 
 /** appearance: { theme?, background?, colors?, fontFamily?,
- *  proseFontSize?, codeLigatures?, sessionNameSerif?, compactSessionList?, mdRendering? } —
+ *  proseFontSize?, codeLigatures?, balancedLineBreaks?, sessionNameSerif?, compactSessionList?, mdRendering? } —
  *  `theme` is shape-checked here (slug); whether it EXISTS is the route's check. */
 export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<AppearanceSettings> {
 	const raw = asRecord(body);
@@ -313,6 +313,12 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 			return { ok: false, error: "codeLigatures must be a boolean" };
 		}
 		settings.codeLigatures = raw.codeLigatures;
+	}
+	if (raw.balancedLineBreaks !== undefined) {
+		if (typeof raw.balancedLineBreaks !== "boolean") {
+			return { ok: false, error: "balancedLineBreaks must be a boolean" };
+		}
+		settings.balancedLineBreaks = raw.balancedLineBreaks;
 	}
 	if (raw.sessionNameSerif !== undefined) {
 		if (typeof raw.sessionNameSerif !== "boolean") {

@@ -245,6 +245,18 @@ body {
 	font-weight: var(--lh-heading-weight, 900);
 }
 
+/* Balanced line breaks (Appearance → Balanced line breaks, default on):
+   closer to TeX's paragraph builder — paragraphs and list items avoid a
+   lone last word (pretty), headings split into even lines (balance).
+   Text stays ragged-right: justification leaves rivers on screen. The
+   setting sets both variables to "wrap" (the browser's greedy default). */
+.lh-prose :where(p, li, blockquote, td, th) {
+	text-wrap: var(--lh-prose-wrap, pretty);
+}
+.lh-prose :where(h1, h2, h3, h4, h5, h6) {
+	text-wrap: var(--lh-heading-wrap, balance);
+}
+
 /* lh-input (owner, typography round 2): lh-prose's 1.5 READING leading
    makes typing carets tower over the glyphs — the caret fills the line
    box (24px at 16px text, ~2× the glyph height). Inputs are not
