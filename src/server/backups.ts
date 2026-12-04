@@ -111,7 +111,7 @@ function isSecretName(name: string): boolean {
 	return false;
 }
 
-function isAllowedDataRelativePath(relPath: string): boolean {
+function isAllowedDataRelativePath(relPath: string, canonicalExtractedAttachment = false): boolean {
 	if (!isValidBundleRelativePath(relPath)) return false;
 	const parts = relPath.split("/");
 	if (parts.some((p) => isSecretName(p))) return false;
@@ -121,14 +121,30 @@ function isAllowedDataRelativePath(relPath: string): boolean {
 			lower === "fts.db" || lower.endsWith("-search.db") || lower.endsWith(".fts.db") ||
 			lower.startsWith("search-index.");
 	})) return false;
-	// Canonical attachments can have an extracted-looking original filename (T1/T2).
-	if (relPath.toLowerCase().endsWith(".extracted.json") &&
-		!(parts[0] === "attachments" && parts.length === 3 && isAttachmentSha256(parts[1] ?? ""))) return false;
+	if (relPath.toLowerCase().endsWith(".extracted.json") && !canonicalExtractedAttachment) return false;
 	const top = parts[0]!;
 	if (top === "library") return isLibraryArchivePath(relPath);
 	if (top === BACKUPS_SUBDIR || top === "debug") return false;
 	if (parts.length === 1) return MANAGED_TOP_FILES.has(top);
 	return MANAGED_TOP_DIRS.has(top);
+}
+
+function isCanonicalExtractedAttachment(
+	relPath: string,
+	contentHash: string,
+	readEntry: (relPath: string) => Buffer | undefined,
+): boolean {
+	if (!relPath.startsWith("attachments/") || !relPath.toLowerCase().endsWith(".extracted.json")) return false;
+	const parts = relPath.split("/");
+	if (parts.length !== 3 || !isAttachmentSha256(parts[1] ?? "") || contentHash !== parts[1]) return false;
+	try {
+		const bytes = readEntry(`attachments/${parts[1]}.meta.json`);
+		if (!bytes) return false;
+		const meta = parseAttachmentMetaRecord(JSON.parse(bytes.toString("utf8")));
+		return meta.id === parts[1] && meta.filename === parts[2];
+	} catch {
+		return false;
+	}
 }
 
 function emptyCounts(): BackupCounts {
@@ -350,12 +366,18 @@ function* iterateManagedDataEntries(dataDir: string, forBackup = false): Generat
 				if (!relPrefix && !MANAGED_TOP_DIRS.has(d.name)) continue;
 				walk(abs, rel);
 			} else if (d.isFile()) {
-				if (!isAllowedDataRelativePath(rel)) continue;
-				// Skip cached PDF extractions so backups stay lean and self-regenerating
-				if (rel.startsWith("attachments/") && rel.endsWith(".extracted.json")) continue;
 				try {
 					const stat = fs.lstatSync(/* turbopackIgnore: true */ abs);
 					if (stat.isSymbolicLink() || !stat.isFile()) continue;
+					if (!isAllowedDataRelativePath(rel)) {
+						if (!isAllowedDataRelativePath(rel, true)) continue;
+						const canonical = isCanonicalExtractedAttachment(rel, sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ abs)), (metaRel) => {
+							const metaPath = path.join(/* turbopackIgnore: true */ resolved, metaRel);
+							if (!fs.lstatSync(/* turbopackIgnore: true */ metaPath).isFile()) return undefined;
+							return fs.readFileSync(/* turbopackIgnore: true */ metaPath);
+						});
+						if (!canonical) continue;
+					}
 					files.push({ path: rel, absolutePath: abs, size: stat.size, mtimeMs: stat.mtimeMs });
 				} catch (error) {
 					if (forBackup) throw error;
@@ -564,6 +586,7 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 	const dataEntries: TarEntry[] = [];
 	const byPath = new Map<string, TarEntry>();
 	const rawByPath = new Map<string, TarEntry>();
+	const allEntriesByPath = new Map(rawEntries.map((entry) => [entry.path, entry]));
 
 	for (const entry of rawEntries) {
 		if (entry.path === MANIFEST_FILENAME) {
@@ -576,7 +599,10 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 		}
 		if (rawByPath.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
 		rawByPath.set(entry.path, entry);
-		if (!isAllowedDataRelativePath(entry.path)) {
+		const canonical = !isAllowedDataRelativePath(entry.path) && isCanonicalExtractedAttachment(
+			entry.path, sha256Hex(entry.bytes), (rel) => allEntriesByPath.get(rel)?.bytes,
+		);
+		if (!isAllowedDataRelativePath(entry.path, canonical)) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
 			continue;
 		}
@@ -1185,23 +1211,29 @@ function validateStagedArchiveEntries(staged: readonly StagedTarEntryMeta[]): {
 	}
 
 	const dataEntries: StagedTarEntryMeta[] = [];
-	const stagedByPath = new Map<string, StagedTarEntryMeta>();
+	const stagedByPath = new Map(staged.map((entry) => [entry.path, entry]));
+	const seenPaths = new Set<string>();
 	for (const entry of staged) {
 		if (entry.path === MANIFEST_FILENAME) continue;
-		if (stagedByPath.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
-		stagedByPath.set(entry.path, entry);
-		if (!isAllowedDataRelativePath(entry.path)) {
+		if (seenPaths.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
+		seenPaths.add(entry.path);
+		if (!isAllowedDataRelativePath(entry.path, isCanonicalExtractedAttachment(entry.path, entry.sha256, (rel) => {
+			const meta = stagedByPath.get(rel);
+			return meta ? fs.readFileSync(/* turbopackIgnore: true */ meta.diskPath) : undefined;
+		}))) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
 			continue;
 		}
 		if (entry.path.startsWith("attachments/")) {
 			const parts = entry.path.split("/");
-			if (parts.length !== 3 || !isAttachmentSha256(parts[1] ?? "")) {
+			const rootMetaId = parts.length === 2 && parts[1]!.endsWith(".meta.json") ? parts[1]!.slice(0, -".meta.json".length) : null;
+			if (!(rootMetaId && isAttachmentSha256(rootMetaId)) && (parts.length !== 3 || !isAttachmentSha256(parts[1] ?? ""))) {
 				throw new Error(`Invalid attachment path in backup: ${entry.path}`);
 			}
-			if (parts[2] === "meta.json") {
+			if (rootMetaId || (parts[2] === "meta.json" && entry.sha256 !== parts[1])) {
 				try {
-					if (!parseAttachmentMetaRecord(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")))) {
+					const meta = parseAttachmentMetaRecord(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")));
+					if (meta.id !== (rootMetaId ?? parts[1])) {
 						throw new Error("invalid metadata");
 					}
 				} catch {

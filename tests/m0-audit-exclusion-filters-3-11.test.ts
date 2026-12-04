@@ -148,6 +148,51 @@ function seedExportProfile(dataDir: string): string {
 
 describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
 	for (const transport of ["json", "multipart", "sync"] as const) {
+		for (const fixture of ["cache", "original"] as const) {
+			it(`wired V1 ${transport} preserves ${fixture === "original" ? "canonical extracted-looking originals and safety copies" : "originals but omits actual extraction caches"}`, async () => {
+				fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+				const oldId = writeAttachment(BOOT_DATA_DIR, "notes.extracted.json", Buffer.from("old canonical original"));
+				const source = makeTempDir("lh-v1-attachment-source-");
+				const filename = fixture === "original" ? "notes.extracted.json" : "document.pdf";
+				const bytes = Buffer.from("incoming canonical original");
+				const id = writeAttachment(source, filename, bytes);
+				const cachePath = `attachments/${id}/${id}.extracted.json`;
+				const entries = [
+					{ path: `attachments/${id}/${filename}`, bytes },
+					{ path: cachePath, bytes: Buffer.from('{"pages":["derived text"]}') },
+					// Put metadata last to ensure archive ordering cannot change the exception.
+					{ path: `attachments/${id}.meta.json`, bytes: fs.readFileSync(path.join(source, "attachments", `${id}.meta.json`)) },
+				];
+				const archive = buildV1Archive(entries);
+				if (transport === "sync") {
+					importBackupArchive({ archiveBytes: archive, dataDir: BOOT_DATA_DIR, mode: "replace", dryRun: false });
+				} else {
+					const { POST } = await import("../app/api/backups/import/route.ts");
+					let request: Request;
+					if (transport === "json") {
+						request = new Request("http://localhost/api/backups/import", {
+							method: "POST", headers: { "content-type": "application/json" },
+							body: JSON.stringify({ mode: "replace", dryRun: false, files: unpackTarGz(archive).map((e) => ({ path: e.path, contentBase64: e.bytes.toString("base64") })) }),
+						});
+					} else {
+						const form = new FormData();
+						form.set("file", new File([new Uint8Array(archive)], "attachments.tar.gz"));
+						form.set("mode", "replace");
+						form.set("dryRun", "false");
+						request = new Request("http://localhost/api/backups/import", { method: "POST", body: form });
+					}
+					const response = await POST(request);
+					assert.equal(response.status, 200, await response.text());
+				}
+				assert.deepEqual(fs.readFileSync(path.join(BOOT_DATA_DIR, "attachments", id, filename)), bytes);
+				assert.equal(fs.existsSync(path.join(BOOT_DATA_DIR, cachePath)), false, "actual PDF extraction cache must be omitted");
+				const safetyFile = fs.readdirSync(path.join(BOOT_DATA_DIR, ".backups")).find((f) => f.endsWith(".tar.gz"))!;
+				const safetyEntries = unpackTarGz(fs.readFileSync(path.join(BOOT_DATA_DIR, ".backups", safetyFile)));
+				assert.equal(safetyEntries.find((e) => e.path === `attachments/${oldId}/notes.extracted.json`)?.bytes.toString(), "old canonical original", "safety backup must retain original bytes");
+			});
+		}
+	}
+	for (const transport of ["json", "multipart", "sync"] as const) {
 		for (const cachePath of ["search.db-extra", "core-plugin-data/search.db-extra"]) {
 			it(`wired V1 ${transport} verifies and omits historical ${cachePath}`, async () => {
 				const { POST } = await import("../app/api/backups/import/route.ts");
