@@ -131,20 +131,22 @@ function isAllowedDataRelativePath(relPath: string, canonicalExtractedAttachment
 
 function isCanonicalExtractedAttachment(
 	relPath: string,
-	contentHash: string,
+	contentHash: () => string,
 	readEntry: (relPath: string) => Buffer | undefined,
 ): boolean {
 	if (!relPath.startsWith("attachments/") || !relPath.toLowerCase().endsWith(".extracted.json")) return false;
 	const parts = relPath.split("/");
-	if (parts.length !== 3 || !isAttachmentSha256(parts[1] ?? "") || contentHash !== parts[1]) return false;
+	if (parts.length !== 3 || !isAttachmentSha256(parts[1] ?? "")) return false;
 	try {
 		const bytes = readEntry(`attachments/${parts[1]}.meta.json`);
 		if (!bytes) return false;
 		const meta = parseAttachmentMetaRecord(JSON.parse(bytes.toString("utf8")));
-		return meta.id === parts[1] && meta.filename === parts[2];
+		if (meta.id !== parts[1] || meta.filename !== parts[2]) return false;
 	} catch {
 		return false;
 	}
+	// Exclude derived caches before reading their bytes; original read failures must still propagate.
+	return contentHash() === parts[1];
 }
 
 function emptyCounts(): BackupCounts {
@@ -371,7 +373,7 @@ function* iterateManagedDataEntries(dataDir: string, forBackup = false): Generat
 					if (stat.isSymbolicLink() || !stat.isFile()) continue;
 					if (!isAllowedDataRelativePath(rel)) {
 						if (!isAllowedDataRelativePath(rel, true)) continue;
-						const canonical = isCanonicalExtractedAttachment(rel, sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ abs)), (metaRel) => {
+						const canonical = isCanonicalExtractedAttachment(rel, () => sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ abs)), (metaRel) => {
 							const metaPath = path.join(/* turbopackIgnore: true */ resolved, metaRel);
 							if (!fs.lstatSync(/* turbopackIgnore: true */ metaPath).isFile()) return undefined;
 							return fs.readFileSync(/* turbopackIgnore: true */ metaPath);
@@ -600,7 +602,7 @@ function validateAndSplitArchiveEntries(rawEntries: readonly TarEntry[]): {
 		if (rawByPath.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
 		rawByPath.set(entry.path, entry);
 		const canonical = !isAllowedDataRelativePath(entry.path) && isCanonicalExtractedAttachment(
-			entry.path, sha256Hex(entry.bytes), (rel) => allEntriesByPath.get(rel)?.bytes,
+			entry.path, () => sha256Hex(entry.bytes), (rel) => allEntriesByPath.get(rel)?.bytes,
 		);
 		if (!isAllowedDataRelativePath(entry.path, canonical)) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
@@ -1217,7 +1219,7 @@ function validateStagedArchiveEntries(staged: readonly StagedTarEntryMeta[]): {
 		if (entry.path === MANIFEST_FILENAME) continue;
 		if (seenPaths.has(entry.path)) throw new Error(`Duplicate backup entry: ${entry.path}`);
 		seenPaths.add(entry.path);
-		if (!isAllowedDataRelativePath(entry.path, isCanonicalExtractedAttachment(entry.path, entry.sha256, (rel) => {
+		if (!isAllowedDataRelativePath(entry.path, isCanonicalExtractedAttachment(entry.path, () => entry.sha256, (rel) => {
 			const meta = stagedByPath.get(rel);
 			return meta ? fs.readFileSync(/* turbopackIgnore: true */ meta.diskPath) : undefined;
 		}))) {

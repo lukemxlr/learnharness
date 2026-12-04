@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -147,6 +149,55 @@ function seedExportProfile(dataDir: string): string {
 }
 
 describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
+	for (const lockedKind of ["cache", "original"] as const) {
+		it(`V1 merge ${lockedKind === "cache" ? "skips a read-locked PDF extraction cache in its safety backup" : "rejects a read-locked canonical extracted-looking original before writing"}`, { skip: process.platform !== "win32" }, async () => {
+			fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+			const target = BOOT_DATA_DIR;
+			const original = Buffer.from("%PDF-1.7\noriginal retained in safety backup\n%%EOF");
+			const filename = lockedKind === "cache" ? "test.pdf" : "notes.extracted.json";
+			const id = writeAttachment(target, filename, original);
+			const cachePath = `attachments/${id}/${id}.extracted.json`;
+			const lockedPath = path.join(target, lockedKind === "cache" ? cachePath : `attachments/${id}/${filename}`);
+			writeFileAt(target, cachePath, '{"pages":["derived text"]}');
+			const source = makeTempDir("lh-v1-locked-cache-source-");
+			const incoming = Buffer.from("%PDF-1.7\nincoming original\n%%EOF");
+			const incomingId = writeAttachment(source, "incoming.pdf", incoming);
+			const lock = spawn("powershell.exe", ["-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $stream=[System.IO.File]::Open($env:LH_TEST_LOCK_PATH, 'Open', 'ReadWrite', 'None'); try { [Console]::WriteLine('locked'); [Console]::ReadLine() | Out-Null } finally { $stream.Dispose() }"], {
+				env: { ...process.env, LH_TEST_LOCK_PATH: lockedPath }, windowsHide: true,
+			});
+			const exited = once(lock, "exit");
+			try {
+				const [ready] = await Promise.race([
+					once(lock.stdout, "data"),
+					exited.then(() => { throw new Error("File lock process exited before acquiring the lock"); }),
+				]);
+				assert.equal(ready.toString().trim(), "locked");
+				assert.throws(() => fs.readFileSync(lockedPath), { code: "EBUSY" }, "fixture must deny reads");
+				const run = () => importBackupArchive({
+					archiveBytes: buildV1Archive([
+						{ path: `attachments/${incomingId}/incoming.pdf`, bytes: incoming },
+						{ path: `attachments/${incomingId}.meta.json`, bytes: fs.readFileSync(path.join(source, "attachments", `${incomingId}.meta.json`)) },
+					]),
+					dataDir: target, mode: "merge", dryRun: false,
+				});
+				if (lockedKind === "original") {
+					assert.throws(run, { code: "EBUSY" });
+					assert.equal(fs.existsSync(path.join(target, "attachments", incomingId)), false, "restore must not write before a successful safety backup");
+					return;
+				}
+				const result = run();
+				assert.equal(result.dryRun, false);
+				assert.deepEqual(fs.readFileSync(path.join(target, "attachments", incomingId, "incoming.pdf")), incoming);
+				const safetyFile = fs.readdirSync(path.join(target, ".backups")).find((f) => f.endsWith(".tar.gz"))!;
+				const entries = unpackTarGz(fs.readFileSync(path.join(target, ".backups", safetyFile)));
+				assert.deepEqual(entries.find((e) => e.path === `attachments/${id}/test.pdf`)?.bytes, original);
+				assert.equal(entries.some((e) => e.path === cachePath), false);
+			} finally {
+				lock.stdin.end("\n");
+				await exited;
+			}
+		});
+	}
 	for (const transport of ["json", "multipart", "sync"] as const) {
 		for (const fixture of ["cache", "original"] as const) {
 			it(`wired V1 ${transport} preserves ${fixture === "original" ? "canonical extracted-looking originals and safety copies" : "originals but omits actual extraction caches"}`, async () => {
