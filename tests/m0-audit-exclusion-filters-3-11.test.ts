@@ -12,7 +12,7 @@ process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 
 const { closeAllAppDbs, closeAppDb, getAppDb } = await import("../src/store/sqlite/db.ts");
 const { listLibrary, resolveLibraryEntryById } = await import("../src/server/library.ts");
-const { restoreFromArchiveSourceAsync } = await import("../src/server/backups.ts");
+const { importBackupArchive, importChunkedProfile, restoreFromArchiveSourceAsync } = await import("../src/server/backups.ts");
 const {
 	BACKUP_ARCHIVE_FORMAT_VERSION_V1,
 	BACKUP_ARCHIVE_FORMAT_VERSION_V2,
@@ -490,6 +490,31 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 			{ path: "library/files/lib_f_extr12345678", bytes: extractedBytes },
 			{ path: "library/files/lib_f_idx112345678", bytes: indexBytes },
 		]);
+
+		// JSON/chunked and synchronous archive imports must apply the same filtered merge.
+		for (const transport of ["json", "archive"] as const) {
+			const targetDir = makeTempDir(`lh-m0-3-11-legacy-${transport}-`);
+			writeFileAt(targetDir, "library/files/existing.txt", "existing library content");
+			const files = unpackTarGz(v1MixedArchive).map((entry) => ({
+				path: entry.path, contentBase64: entry.bytes.toString("base64"),
+			}));
+			for (const dryRun of [true, false]) {
+				const result = transport === "json"
+					? importChunkedProfile({ files, dataDir: targetDir, mode: "merge", dryRun })
+					: importBackupArchive({ archiveBytes: v1MixedArchive, dataDir: targetDir, mode: "merge", dryRun });
+				assert.equal(result.dryRun, dryRun);
+				assert.equal(fs.readFileSync(path.join(targetDir, "library/files/existing.txt"), "utf8"), "existing library content");
+				assert.equal(fs.existsSync(path.join(targetDir, "library/files/chapter1.txt")), !dryRun);
+				assert.equal(fs.existsSync(path.join(targetDir, "library/files/notes.extracted.json")), false);
+				assert.equal(fs.existsSync(path.join(targetDir, "library/files/search-index.db.txt")), false);
+				if (dryRun) {
+					assert.equal(fs.existsSync(path.join(targetDir, "library/catalog.json")), false);
+					assert.equal(fs.existsSync(path.join(targetDir, ".backups")), false);
+				} else {
+					assert.deepEqual(listLibrary({ dataDir: targetDir }).entries.map((entry) => entry.name).sort(), ["chapter1.txt", "existing.txt"]);
+				}
+			}
+		}
 
 		for (const mode of ["replace", "merge"] as const) {
 			const targetDir = makeTempDir(`lh-m0-3-11-v1-mixed-lib-${mode}-`);

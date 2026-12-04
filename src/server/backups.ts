@@ -866,11 +866,9 @@ export function restoreFromEntries(options: {
 	if (!library.has(LIBRARY_ARCHIVE_CATALOG)) warnings.push("This backup excludes Study Library. The current Library will be kept.");
 
 	if (options.mode === "merge") {
-		const stagedMerge = options.stagedLibrary && planLibraryRestore(library, targetDir, "merge", !options.dryRun, { skipExcludedEntries: true });
-		if (!options.stagedLibrary && !options.dryRun && library.size > 0) {
-			planLibraryRestore(library, targetDir, "merge", true, { skipExcludedEntries: true });
-		}
-		const tmpBundle = writeTempMigrationBundle(dataEntries, nowIso);
+		const stagedMerge = planLibraryRestore(library, targetDir, "merge", !options.dryRun, { skipExcludedEntries: true });
+		// Apply Library through the filtered plan for every transport, outside the strict migration importer.
+		const tmpBundle = writeTempMigrationBundle(dataEntries.filter((entry) => !entry.path.startsWith("library/")), nowIso);
 		try {
 			const planReport = importProfile({
 				bundleDir: tmpBundle,
