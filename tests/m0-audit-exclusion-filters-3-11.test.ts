@@ -149,6 +149,44 @@ function seedExportProfile(dataDir: string): string {
 }
 
 describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
+	for (const transport of ["sync", "json"] as const) {
+		it(`V1 ${transport} replace preserves the live profile when an extraction cache is locked`, { skip: process.platform !== "win32" }, async () => {
+			fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+			const original = Buffer.from("%PDF original retained on failed replace");
+			const id = writeAttachment(BOOT_DATA_DIR, "document.pdf", original);
+			const cachePath = `attachments/${id}/${id}.extracted.json`;
+			writeFileAt(BOOT_DATA_DIR, cachePath, '{"pages":["cached"]}');
+			const retained = ["chats/keep.json", "jobs/keep.json", "settings.json", "library/keep.txt", "activity-index.json"];
+			for (const rel of retained) writeFileAt(BOOT_DATA_DIR, rel, `original ${rel}`);
+			const entries = [{ path: "prompts/incoming.md", bytes: Buffer.from("incoming") }];
+			const { POST } = await import("../app/api/backups/import/route.ts");
+			const lock = spawn("powershell.exe", ["-NoProfile", "-Command", "$ErrorActionPreference='Stop'; $stream=[System.IO.File]::Open($env:LH_TEST_LOCK_PATH, 'Open', 'ReadWrite', 'None'); try { [Console]::WriteLine('locked'); [Console]::ReadLine() | Out-Null } finally { $stream.Dispose() }"], {
+				env: { ...process.env, LH_TEST_LOCK_PATH: path.join(BOOT_DATA_DIR, cachePath) }, windowsHide: true,
+			});
+			const exited = once(lock, "exit");
+			try {
+				const [ready] = await Promise.race([once(lock.stdout, "data"), exited.then(() => { throw new Error("Lock process exited before acquiring the lock"); })]);
+				assert.equal(ready.toString().trim(), "locked");
+				assert.throws(() => fs.readFileSync(path.join(BOOT_DATA_DIR, cachePath)), { code: "EBUSY" });
+				if (transport === "sync") {
+					assert.throws(() => importBackupArchive({ archiveBytes: buildV1Archive(entries), dataDir: BOOT_DATA_DIR, mode: "replace" }));
+				} else {
+					const response = await POST(new Request("http://localhost/api/backups/import", {
+						method: "POST", headers: { "content-type": "application/json" },
+						body: JSON.stringify({ mode: "replace", files: entries.map((e) => ({ path: e.path, contentBase64: e.bytes.toString("base64") })) }),
+					}));
+					assert.equal(response.status, 400, await response.text());
+				}
+				for (const rel of retained) assert.equal(fs.readFileSync(path.join(BOOT_DATA_DIR, rel), "utf8"), `original ${rel}`);
+				assert.deepEqual(fs.readFileSync(path.join(BOOT_DATA_DIR, "attachments", id, "document.pdf")), original);
+				assert.equal(fs.existsSync(path.join(BOOT_DATA_DIR, "prompts/incoming.md")), false);
+			} finally {
+				lock.stdin.end("\n");
+				await exited;
+			}
+			assert.equal(fs.readFileSync(path.join(BOOT_DATA_DIR, cachePath), "utf8"), '{"pages":["cached"]}');
+		});
+	}
 	for (const lockedKind of ["cache", "original"] as const) {
 		it(`V1 merge ${lockedKind === "cache" ? "skips a read-locked PDF extraction cache in its safety backup" : "rejects a read-locked canonical extracted-looking original before writing"}`, { skip: process.platform !== "win32" }, async () => {
 			fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });

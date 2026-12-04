@@ -898,6 +898,7 @@ export function restoreFromEntries(options: {
 	safetyLabel?: string;
 }): BackupImportPreview {
 	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? resolveDataDir());
+	if (options.mode === "replace" && !options.dryRun) recoverInterruptedBackupRestore(targetDir);
 	const { dataEntries, warnings } = validateAndSplitArchiveEntries(options.entries);
 	const counts = { ...computeCountsFromEntries(dataEntries), ...options.stagedLibraryCounts };
 	const nowIso = new Date().toISOString();
@@ -1136,58 +1137,75 @@ export function restoreFromEntries(options: {
 		label: options.safetyLabel ?? `Before replace restore (${nowIso})`,
 	});
 
-	fs.mkdirSync(/* turbopackIgnore: true */ targetDir, { recursive: true });
-	for (const topDir of MANAGED_TOP_DIRS) {
-		fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, topDir), { recursive: true, force: true });
-	}
-	for (const topFile of MANAGED_TOP_FILES) {
-		fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, topFile), { force: true });
-	}
-	// Always clear rebuildable activity-index.json so /activity reflects restored state immediately.
-	fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
-
-	let bytesWritten = 0;
-	for (const entry of dataEntries) {
-		if (entry.path.startsWith("library/")) continue;
-		const dest = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
-		fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-		if (entry.path === "settings.json") {
-			try {
-				const parsed = sanitizeUserSettings(JSON.parse(entry.bytes.toString("utf8")));
-				if (parsed) {
-					if (parsed.agent?.fileAccess) {
-						const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(parsed.agent.fileAccess, process.platform);
-						parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
-					}
-					const text = `${JSON.stringify(parsed, null, "\t")}\n`;
-					writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
-					bytesWritten += Buffer.byteLength(text, "utf8");
-					continue;
-				}
-			} catch {
-				/* fall through to raw write */
-			}
+	const rollbackDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-rollback-${randomUUID()}`);
+	const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
+	fs.mkdirSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true });
+	const targets = RESTORE_TARGETS.filter((item) => item !== "library" || replacement !== null);
+	const originals = targets.filter((item) => fs.lstatSync(
+		/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item),
+		{ throwIfNoEntry: false },
+	));
+	writeFileAtomicSync(journalPath, JSON.stringify({ targets, originals }));
+	try {
+		// Preserve every original until replacement succeeds, including excluded caches.
+		for (const item of originals) {
+			renameRetryingSync(
+				/* turbopackIgnore: true */ path.join(targetDir, item),
+				/* turbopackIgnore: true */ path.join(rollbackDir, item), false,
+			);
 		}
-		writeBytesAtomicSync(dest, entry.bytes);
-		bytesWritten += entry.bytes.byteLength;
-	}
-	bytesWritten += applyLibraryRestore(replacement, targetDir);
 
-	return {
-		dryRun: false,
-		mode: "replace",
-		safetyBackup,
-		counts,
-		chatsCreated: counts.chats,
-		chatsUpdated: 0,
-		chatsSkipped: 0,
-		attachmentsIngested: counts.attachments,
-		graphNodesAdded: counts.graphNodes,
-		graphChainsAdded: counts.graphChains,
-		flashcardsRestored: counts.flashcards,
-		bytesWritten,
-		warnings,
-	};
+		let bytesWritten = 0;
+		for (const entry of dataEntries) {
+			if (entry.path.startsWith("library/")) continue;
+			const dest = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
+			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+			if (entry.path === "settings.json") {
+				try {
+					const parsed = sanitizeUserSettings(JSON.parse(entry.bytes.toString("utf8")));
+					if (parsed) {
+						if (parsed.agent?.fileAccess) {
+							const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(parsed.agent.fileAccess, process.platform);
+							parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
+						}
+						const text = `${JSON.stringify(parsed, null, "\t")}\n`;
+						writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
+						bytesWritten += Buffer.byteLength(text, "utf8");
+						continue;
+					}
+				} catch {
+					/* fall through to raw write */
+				}
+			}
+			writeBytesAtomicSync(dest, entry.bytes);
+			bytesWritten += entry.bytes.byteLength;
+		}
+		bytesWritten += applyLibraryRestore(replacement, targetDir);
+		fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
+
+		return {
+			dryRun: false,
+			mode: "replace",
+			safetyBackup,
+			counts,
+			chatsCreated: counts.chats,
+			chatsUpdated: 0,
+			chatsSkipped: 0,
+			attachmentsIngested: counts.attachments,
+			graphNodesAdded: counts.graphNodes,
+			graphChainsAdded: counts.graphChains,
+			flashcardsRestored: counts.flashcards,
+			bytesWritten,
+			warnings,
+		};
+	} catch (swapErr) {
+		rollBackReplace(targetDir, rollbackDir, journalPath);
+		throw swapErr;
+	} finally {
+		if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) {
+			try { fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true }); } catch { /* ignore */ }
+		}
+	}
 }
 
 function validateStagedArchiveEntries(staged: readonly StagedTarEntryMeta[]): {
