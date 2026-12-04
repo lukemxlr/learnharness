@@ -115,16 +115,63 @@ export function attachImpToCommunities(
 	communities: Array<{ id: string; members: string[] }>,
 	propositions: ReadonlyArray<Pick<GraphNode, "id" | "provenance">>,
 	chains: ReadonlyArray<Pick<GraphChain, "id" | "premises" | "conclusion" | "provenance">>,
+	/** Birth session → community id, when communities were merged
+	 *  (groupBirthSessions). Absent = communities are birth sessions. */
+	communityOf?: ReadonlyMap<string, string>,
 ): void {
 	const birthById = new Map(propositions.map((node) => [node.id, birthSessionOf(node)]));
 	const live = new Set(propositions.map((node) => node.id));
 	for (const chain of chains) {
 		if (chain.premises.length < 2) continue;
 		if (!live.has(chain.conclusion) || !chain.premises.every((p) => live.has(p))) continue;
-		const key = impClusterKey(chain, (id) => birthById.get(id) ?? null);
+		const birth = impClusterKey(chain, (id) => birthById.get(id) ?? null);
+		const key = birth === null ? null : communityOf?.get(birth) ?? birth;
 		const community = key === null ? undefined : communities.find((c) => c.id === key);
 		if (!community) continue;
 		community.members.push(chain.id);
 	}
 	for (const community of communities) community.members.sort();
+}
+
+/** One merged region: birth sessions that share a group (see
+ *  groupBirthSessions). `label` is the group's name as first written. */
+export interface GroupedCluster extends BirthSessionCluster {
+	label: string | null;
+}
+
+/**
+ * Merge birth-session communities by a group name (display-only; the
+ * "group by subject" graph setting). `groupOf` names a session's group, or
+ * null to leave it alone. Names compare trimmed and case-insensitively; the
+ * merged community's id is "group:" + the lowercased name, its label the
+ * name as spelled by its largest session. Output keeps the partition's
+ * contract: members sorted, communities size-desc, ties by id. `communityOf`
+ * maps every merged birth session to its new id (for attachImpToCommunities).
+ */
+export function groupBirthSessions(
+	communities: readonly BirthSessionCluster[],
+	groupOf: (sessionId: string) => string | null,
+): { communities: GroupedCluster[]; communityOf: Map<string, string> } {
+	const out: GroupedCluster[] = [];
+	const groups = new Map<string, GroupedCluster>();
+	const communityOf = new Map<string, string>();
+	for (const community of communities) {
+		const name = groupOf(community.id)?.trim();
+		if (!name) {
+			out.push({ ...community, members: [...community.members], label: null });
+			continue;
+		}
+		const id = `group:${name.toLowerCase()}`;
+		communityOf.set(community.id, id);
+		let group = groups.get(id);
+		if (!group) {
+			group = { id, label: name, members: [] };
+			groups.set(id, group);
+			out.push(group);
+		}
+		group.members.push(...community.members);
+	}
+	for (const group of groups.values()) group.members = [...new Set(group.members)].sort();
+	out.sort((a, b) => b.members.length - a.members.length || (a.id < b.id ? -1 : 1));
+	return { communities: out, communityOf };
 }

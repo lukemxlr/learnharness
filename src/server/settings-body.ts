@@ -394,6 +394,10 @@ export function parseGraphSettingsBody(body: unknown): SettingsBodyResult<GraphS
 		if (typeof raw.rendering !== "boolean") return { ok: false, error: "rendering must be a boolean" };
 		settings.rendering = raw.rendering;
 	}
+	if (raw.groupBySubject !== undefined) {
+		if (typeof raw.groupBySubject !== "boolean") return { ok: false, error: "groupBySubject must be a boolean" };
+		settings.groupBySubject = raw.groupBySubject;
+	}
 	if (raw.extractionChunkTokens !== undefined) {
 		if (typeof raw.extractionChunkTokens !== "number" || !Number.isFinite(raw.extractionChunkTokens)) {
 			return { ok: false, error: "extractionChunkTokens must be a number" };
