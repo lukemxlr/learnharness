@@ -329,6 +329,13 @@ export async function extractTarGzToDir(
 		? fs.createReadStream(/* turbopackIgnore: true */ source, { highWaterMark: 64 * 1024 })
 		: Readable.from([source]);
 	const gunzip = zlib.createGunzip({ chunkSize: 256 * 1024 });
+	let rawStreamErr: unknown = null;
+	rawStream.on("error", (err: Error) => {
+		rawStreamErr = err;
+		if (!gunzip.destroyed) {
+			gunzip.destroy(err);
+		}
+	});
 	rawStream.pipe(gunzip);
 
 	const entries: StagedTarEntryMeta[] = [];
@@ -526,12 +533,16 @@ export async function extractTarGzToDir(
 		}
 		return entries;
 	} catch (err) {
-		closeCurrentFd();
-		rawStream.destroy();
-		gunzip.destroy();
+		if (rawStreamErr !== null && err === rawStreamErr) {
+			throw err;
+		}
 		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
 			throw err;
 		}
 		throw new Error(`Invalid or oversized backup archive: ${err instanceof Error ? err.message : String(err)}`);
+	} finally {
+		closeCurrentFd();
+		rawStream.destroy();
+		gunzip.destroy();
 	}
 }

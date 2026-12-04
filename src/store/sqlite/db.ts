@@ -2,12 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PATHS } from "../../../config.ts";
+import {
+	acquireImplicitDbProfileLock,
+	assertProfileWritable,
+	releaseImplicitDbProfileLock,
+} from "./profile-lock.ts";
 import { CURRENT_DB_SCHEMA_VERSION, ensureAppDbSchema } from "./schema.ts";
 
 export { CURRENT_DB_SCHEMA_VERSION };
 
 interface AppDbEntry {
 	db: DatabaseSync;
+	dataDir: string;
 	dbPath: string;
 	txDepth: number;
 	savepointSeq: number;
@@ -42,34 +48,61 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 	);
 }
 
-function getOrOpenEntry(dataDir?: string): AppDbEntry {
+function getOrOpenEntry(dataDir?: string, exclusiveToken?: symbol): AppDbEntry {
 	const registry = getRegistry();
-	const key = resolveDataDirKey(dataDir);
+	const resolvedDir = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
+	const key = resolveDataDirKey(resolvedDir);
 	const existing = registry.get(key);
-	if (existing) return existing;
+	if (existing) {
+		// Enforce single-writer ownership and in-process exclusive maintenance gate even on cached handles.
+		assertProfileWritable(resolvedDir, exclusiveToken);
+		return existing;
+	}
 
-	const dbPath = resolveAppDbPath(dataDir);
+	const dbPath = resolveAppDbPath(resolvedDir);
 	fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dbPath), { recursive: true });
 
-	const db = new DatabaseSync(dbPath);
+	acquireImplicitDbProfileLock(resolvedDir, exclusiveToken);
+	let db: DatabaseSync | null = null;
 	try {
+		db = new DatabaseSync(dbPath);
 		db.exec("PRAGMA journal_mode = WAL;");
 		db.exec("PRAGMA foreign_keys = ON;");
 		db.exec("PRAGMA busy_timeout = 5000;");
 		db.exec("PRAGMA synchronous = FULL;");
 		ensureAppDbSchema(db);
 	} catch (err) {
-		try {
-			db.close();
-		} catch {
-			/* ignore close error after init failure */
+		if (db) {
+			try {
+				db.close();
+			} catch {
+				/* ignore close error after init failure */
+			}
 		}
+		releaseImplicitDbProfileLock(resolvedDir);
 		throw err;
 	}
 
-	const entry: AppDbEntry = { db, dbPath, txDepth: 0, savepointSeq: 0 };
+	const entry: AppDbEntry = { db, dataDir: resolvedDir, dbPath, txDepth: 0, savepointSeq: 0 };
 	registry.set(key, entry);
 	return entry;
+}
+
+/**
+ * Report whether this process currently holds an open `DatabaseSync` handle for `dataDir`
+ * without opening one or creating any files.
+ */
+export function hasOpenAppDb(dataDir?: string): boolean {
+	return getRegistry().has(resolveDataDirKey(dataDir));
+}
+
+/**
+ * Report whether an uncommitted SQLite transaction is currently active on the cached handle
+ * for `dataDir` in this process.
+ */
+export function hasActiveAppTransaction(dataDir?: string): boolean {
+	const entry = getRegistry().get(resolveDataDirKey(dataDir));
+	return Boolean(entry && entry.txDepth > 0);
 }
 
 /**
@@ -153,7 +186,11 @@ export function closeAppDb(dataDir?: string): void {
 			/* best-effort checkpoint before close */
 		}
 	} finally {
-		entry.db.close();
+		try {
+			entry.db.close();
+		} finally {
+			releaseImplicitDbProfileLock(entry.dataDir);
+		}
 	}
 }
 
@@ -169,7 +206,11 @@ export function closeAllAppDbs(): void {
 				/* best-effort checkpoint before close */
 			}
 		} finally {
-			entry.db.close();
+			try {
+				entry.db.close();
+			} finally {
+				releaseImplicitDbProfileLock(entry.dataDir);
+			}
 		}
 	}
 }
@@ -177,12 +218,12 @@ export function closeAllAppDbs(): void {
 /**
  * Produce a consistent standalone single-file snapshot via parameterized `VACUUM INTO ?`.
  */
-export function snapshotAppDb(destPath: string, dataDir?: string): void {
+export function snapshotAppDb(destPath: string, dataDir?: string, exclusiveToken?: symbol): void {
 	const resolvedDest = path.resolve(/* turbopackIgnore: true */ destPath);
 	if (fs.existsSync(/* turbopackIgnore: true */ resolvedDest)) {
 		throw new Error(`Snapshot destination already exists: ${resolvedDest}`);
 	}
-	const entry = getOrOpenEntry(dataDir);
+	const entry = getOrOpenEntry(dataDir, exclusiveToken);
 	if (entry.txDepth > 0) {
 		throw new Error("Cannot create a database snapshot while a transaction is active.");
 	}

@@ -1,4 +1,5 @@
-import * as fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs"; // default import so fault-injection tests can patch fs.linkSync (cf. atomic-write.ts)
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -19,9 +20,9 @@ import type {
 } from "../../core/contracts/learner.ts";
 import { activeProblemOf, danglingQuestionOf, type LhMessage } from "../../core/native-messages.ts";
 import { phaseAt3Lh, type Phase3 } from "../../core/phases.ts";
-import { renameRetryingSync } from "../atomic-write.ts";
 import { resolveAppDbPath, verifyDbIntegrity } from "./db.ts";
 import { toExamSimulationSummary } from "./exam-sim.ts";
+import { withExclusiveProfileLockSync } from "./profile-lock.ts";
 import { ensureAppDbSchema } from "./schema.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -1153,18 +1154,63 @@ function removeDbArtifacts(dbPath: string): void {
 	removeFileQuietly(`${dbPath}-journal`);
 }
 
+function removeOrphanedMigratingArtifacts(dir: string, targetDbPath: string): void {
+	const baseName = `${path.basename(targetDbPath)}.migrating`;
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(/* turbopackIgnore: true */ dir, { withFileTypes: true });
+	} catch {
+		return;
+	}
+	for (const entry of entries) {
+		if (!entry.isFile()) continue;
+		if (
+			entry.name === baseName ||
+			entry.name.startsWith(`${baseName}-`) ||
+			entry.name.startsWith(`${baseName}.`)
+		) {
+			removeFileQuietly(path.join(/* turbopackIgnore: true */ dir, entry.name));
+		}
+	}
+}
+
+/**
+ * Atomically publish `stagingDbPath` at `targetDbPath` WITHOUT ever overwriting an existing target.
+ * Returns `true` if published, or `false` if `targetDbPath` already exists (leaving target untouched).
+ *
+ * Refuses non-atomic copy fallbacks (such as `COPYFILE_EXCL`), because a crash mid-copy would leave
+ * a corrupt partial `learnharness.db` at the final path that later startups treat as complete.
+ */
+function publishDbWithoutOverwrite(stagingDbPath: string, targetDbPath: string): boolean {
+	try {
+		fs.linkSync(/* turbopackIgnore: true */ stagingDbPath, /* turbopackIgnore: true */ targetDbPath);
+		return true;
+	} catch (linkErr) {
+		const err = linkErr as NodeJS.ErrnoException;
+		if (err.code === "EEXIST") return false;
+		const codeLabel = err.code ? `${err.code}` : "unknown error";
+		const wrapped = new Error(
+			`Cannot atomically publish learnharness.db without overwrite (hard link failed with ${codeLabel}: ${err.message}). Refusing non-atomic copy fallback; legacy JSON source files remain untouched.`,
+			{ cause: err },
+		) as NodeJS.ErrnoException;
+		if (err.code) wrapped.code = err.code;
+		throw wrapped;
+	}
+}
+
 /**
  * Crash-safe staging and activation of a v0.8.2 JSON profile into `<dataDir>/learnharness.db`:
  *
- * 1. Never overwrites an already-existing `learnharness.db`.
- * 2. Validates every legacy JSON/JSONL file strictly before writing anything (no silent skips).
- * 3. Cleans up any leftover `learnharness.db.migrating*` files from an earlier crashed run.
- * 4. Imports into `learnharness.db.migrating`, verifies counts + foreign keys + `PRAGMA integrity_check`.
- * 5. Flushes WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and switches journal mode to `DELETE` so
+ * 1. Acquires the single-writer exclusive profile lock so parallel migrations cannot collide.
+ * 2. Never overwrites an already-existing `learnharness.db` (enforced atomically via `linkSync` / `COPYFILE_EXCL`).
+ * 3. Validates every legacy JSON/JSONL file strictly before writing anything (no silent skips).
+ * 4. Cleans up orphaned `learnharness.db.migrating*` files from earlier crashed runs under the lock.
+ * 5. Imports into a per-run `learnharness.db.migrating-<uuid>`, verifies counts + foreign keys + `PRAGMA integrity_check`.
+ * 6. Flushes WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and switches journal mode to `DELETE` so
  *    zero data remains only in a WAL, then closes the SQLite handle cleanly.
- * 6. Runs a read-only `verifyDbIntegrity()` check on the closed standalone file and verifies
+ * 7. Runs a read-only `verifyDbIntegrity()` check on the closed standalone file and verifies
  *    no `-wal`/`-shm` sidecars remain.
- * 7. Atomically renames `learnharness.db.migrating` -> `learnharness.db`, leaving all legacy
+ * 8. Atomically publishes `stagingDbPath` -> `learnharness.db` without overwrite, leaving all legacy
  *    JSON source files byte-for-byte intact.
  */
 export function migrateLegacyProfileToSqlite(
@@ -1173,90 +1219,97 @@ export function migrateLegacyProfileToSqlite(
 ): MigrateLegacyProfileResult {
 	const resolvedDir = path.resolve(/* turbopackIgnore: true */ dataDir);
 	const targetDbPath = resolveAppDbPath(resolvedDir);
-	const stagingDbPath = `${targetDbPath}.migrating`;
 
-	if (fs.existsSync(/* turbopackIgnore: true */ targetDbPath)) {
-		return { status: "skipped_target_exists", targetDbPath, report: null };
-	}
-
-	if (!hasLegacyJsonData(resolvedDir)) {
-		removeDbArtifacts(stagingDbPath);
-		return { status: "skipped_no_legacy_data", targetDbPath, report: null };
-	}
-
-	// Strict full read-only validation BEFORE creating any SQLite file.
-	const validated = readAndValidateLegacyProfile(resolvedDir);
-
-	// Remove any orphaned staging artifacts from an earlier interrupted run so retries start clean.
-	removeDbArtifacts(stagingDbPath);
-
-	let stagingDb: DatabaseSync | null = null;
-	try {
-		stagingDb = new DatabaseSync(stagingDbPath);
-		stagingDb.exec("PRAGMA journal_mode = WAL;");
-		stagingDb.exec("PRAGMA foreign_keys = ON;");
-		stagingDb.exec("PRAGMA busy_timeout = 5000;");
-		stagingDb.exec("PRAGMA synchronous = FULL;");
-		ensureAppDbSchema(stagingDb);
-
-		const report = writeValidatedLegacyProfile(validated, stagingDb, resolvedDir);
-
-		// Flush all WAL frames into the main database file and exit WAL mode before closing.
-		const ckpt = stagingDb.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as
-			| { busy?: unknown; log?: unknown; checkpointed?: unknown }
-			| undefined;
-		const busy = Number(ckpt?.busy ?? -1);
-		const logFrames = Number(ckpt?.log ?? -1);
-		const checkpointedFrames = Number(ckpt?.checkpointed ?? -1);
-		if (busy !== 0 || logFrames < 0 || checkpointedFrames !== logFrames) {
-			throw new Error(
-				`WAL checkpoint before activation was incomplete (busy=${busy}, log=${logFrames}, checkpointed=${checkpointedFrames}).`,
-			);
-		}
-
-		const jm = stagingDb.prepare("PRAGMA journal_mode = DELETE").get() as { journal_mode?: unknown } | undefined;
-		if (String(jm?.journal_mode ?? "").toLowerCase() !== "delete") {
-			throw new Error(`Failed to switch staging database out of WAL mode (journal_mode=${String(jm?.journal_mode)}).`);
-		}
-
-		stagingDb.close();
-		if (stagingDb.isOpen) {
-			throw new Error("Staging database handle remained open after close().");
-		}
-		stagingDb = null;
-
-		if (
-			fs.existsSync(/* turbopackIgnore: true */ `${stagingDbPath}-wal`) ||
-			fs.existsSync(/* turbopackIgnore: true */ `${stagingDbPath}-shm`)
-		) {
-			throw new Error("WAL or SHM sidecar files remained after flushing and closing staging database.");
-		}
-
-		const integrity = verifyDbIntegrity(stagingDbPath);
-		if (!integrity.ok) {
-			throw new Error(`Staging database failed standalone integrity check: ${integrity.details.join("; ")}`);
-		}
-
-		// Final guard right before activation: never overwrite an existing target DB.
+	return withExclusiveProfileLockSync(resolvedDir, "legacy-migration", () => {
 		if (fs.existsSync(/* turbopackIgnore: true */ targetDbPath)) {
-			removeDbArtifacts(stagingDbPath);
+			removeOrphanedMigratingArtifacts(resolvedDir, targetDbPath);
 			return { status: "skipped_target_exists", targetDbPath, report: null };
 		}
 
-		options?.beforeActivate?.({ stagingDbPath, targetDbPath, report });
+		if (!hasLegacyJsonData(resolvedDir)) {
+			removeOrphanedMigratingArtifacts(resolvedDir, targetDbPath);
+			return { status: "skipped_no_legacy_data", targetDbPath, report: null };
+		}
 
-		renameRetryingSync(stagingDbPath, targetDbPath, false);
-		return { status: "migrated", targetDbPath, report };
-	} catch (err) {
-		if (stagingDb) {
-			try {
-				if (stagingDb.isOpen) stagingDb.close();
-			} catch {
-				/* ignore close error during cleanup */
+		// Strict full read-only validation BEFORE creating any SQLite file.
+		const validated = readAndValidateLegacyProfile(resolvedDir);
+
+		// Remove any orphaned staging artifacts from an earlier interrupted run (safe under exclusive lock).
+		removeOrphanedMigratingArtifacts(resolvedDir, targetDbPath);
+
+		const stagingDbPath = `${targetDbPath}.migrating-${randomUUID()}`;
+		let stagingDb: DatabaseSync | null = null;
+		try {
+			stagingDb = new DatabaseSync(stagingDbPath);
+			stagingDb.exec("PRAGMA journal_mode = WAL;");
+			stagingDb.exec("PRAGMA foreign_keys = ON;");
+			stagingDb.exec("PRAGMA busy_timeout = 5000;");
+			stagingDb.exec("PRAGMA synchronous = FULL;");
+			ensureAppDbSchema(stagingDb);
+
+			const report = writeValidatedLegacyProfile(validated, stagingDb, resolvedDir);
+
+			// Flush all WAL frames into the main database file and exit WAL mode before closing.
+			const ckpt = stagingDb.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as
+				| { busy?: unknown; log?: unknown; checkpointed?: unknown }
+				| undefined;
+			const busy = Number(ckpt?.busy ?? -1);
+			const logFrames = Number(ckpt?.log ?? -1);
+			const checkpointedFrames = Number(ckpt?.checkpointed ?? -1);
+			if (busy !== 0 || logFrames < 0 || checkpointedFrames !== logFrames) {
+				throw new Error(
+					`WAL checkpoint before activation was incomplete (busy=${busy}, log=${logFrames}, checkpointed=${checkpointedFrames}).`,
+				);
+			}
+
+			const jm = stagingDb.prepare("PRAGMA journal_mode = DELETE").get() as { journal_mode?: unknown } | undefined;
+			if (String(jm?.journal_mode ?? "").toLowerCase() !== "delete") {
+				throw new Error(`Failed to switch staging database out of WAL mode (journal_mode=${String(jm?.journal_mode)}).`);
+			}
+
+			stagingDb.close();
+			if (stagingDb.isOpen) {
+				throw new Error("Staging database handle remained open after close().");
 			}
 			stagingDb = null;
+
+			if (
+				fs.existsSync(/* turbopackIgnore: true */ `${stagingDbPath}-wal`) ||
+				fs.existsSync(/* turbopackIgnore: true */ `${stagingDbPath}-shm`)
+			) {
+				throw new Error("WAL or SHM sidecar files remained after flushing and closing staging database.");
+			}
+
+			const integrity = verifyDbIntegrity(stagingDbPath);
+			if (!integrity.ok) {
+				throw new Error(`Staging database failed standalone integrity check: ${integrity.details.join("; ")}`);
+			}
+
+			// Final guard right before activation: never overwrite an existing target DB.
+			if (fs.existsSync(/* turbopackIgnore: true */ targetDbPath)) {
+				removeDbArtifacts(stagingDbPath);
+				return { status: "skipped_target_exists", targetDbPath, report: null };
+			}
+
+			options?.beforeActivate?.({ stagingDbPath, targetDbPath, report });
+
+			const published = publishDbWithoutOverwrite(stagingDbPath, targetDbPath);
+			removeDbArtifacts(stagingDbPath);
+			if (!published) {
+				return { status: "skipped_target_exists", targetDbPath, report: null };
+			}
+			return { status: "migrated", targetDbPath, report };
+		} catch (err) {
+			if (stagingDb) {
+				try {
+					if (stagingDb.isOpen) stagingDb.close();
+				} catch {
+					/* ignore close error during cleanup */
+				}
+				stagingDb = null;
+			}
+			removeDbArtifacts(stagingDbPath);
+			throw err;
 		}
-		removeDbArtifacts(stagingDbPath);
-		throw err;
-	}
+	});
 }

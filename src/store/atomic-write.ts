@@ -93,9 +93,13 @@ export function renameRetryingSync(tmp: string, file: string, allowInPlaceFallba
 		} catch (error) {
 			if (!isSharingViolation(error, file)) throw error;
 			if (Date.now() >= deadline) {
-				// Opening a symlink with "w" would truncate its referent instead of
-				// replacing the named path. Retrying may succeed; fallback must not.
-				if (allowInPlaceFallback && !fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+				// Opening a symlink or hardlink with "w" would truncate/mutate the shared
+				// target inode instead of replacing the named path. Retrying may succeed;
+				// in-place fallback must NEVER touch symlinks or hardlinks (nlink > 1).
+				if (allowInPlaceFallback) {
+					const st = fs.lstatSync(file, { throwIfNoEntry: false });
+					if (!st || (!st.isSymbolicLink() && st.nlink <= 1)) return false;
+				}
 				throw error;
 			}
 			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay); // sleep without spinning

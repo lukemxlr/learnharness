@@ -41,12 +41,28 @@ import {
 import { sanitizeUserSettings } from "../core/settings.ts";
 import { sanitizeThemeFile } from "../core/themes.ts";
 import { renameRetryingSync, writeFileAtomicSync } from "../store/atomic-write.ts";
-import { closeAppDb, CURRENT_DB_SCHEMA_VERSION, resolveAppDbPath, snapshotAppDb, verifyDbIntegrity } from "../store/sqlite/db.ts";
+import {
+	closeAppDb,
+	CURRENT_DB_SCHEMA_VERSION,
+	hasActiveAppTransaction,
+	resolveAppDbPath,
+	snapshotAppDb,
+	verifyDbIntegrity,
+} from "../store/sqlite/db.ts";
 import { enqueueSqliteActivityWork } from "../store/sqlite/activity-index.ts";
 import { enqueueSqliteExamSimWork, toExamSimulationSummary } from "../store/sqlite/exam-sim.ts";
 import { enqueueSqliteGoalWork } from "../store/sqlite/goals.ts";
 import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
 import { hasLegacyJsonData, migrateLegacyProfileToSqlite } from "../store/sqlite/migrate-legacy.ts";
+import {
+	assertProfileAccessAllowedReadOnly,
+	assertProfileWritable,
+	isValidExclusiveToken,
+	PROFILE_LOCK_FILENAME,
+	ProfileExclusiveLockError,
+	withExclusiveProfileLock,
+	withExclusiveProfileLockSync,
+} from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
 import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarEntry } from "./backup-archive.ts";
@@ -127,6 +143,7 @@ function isSecretName(name: string): boolean {
 function isSqliteSidecarOrTempName(name: string): boolean {
 	const lower = name.toLowerCase();
 	if (
+		lower === PROFILE_LOCK_FILENAME ||
 		lower.endsWith("-wal") ||
 		lower.endsWith("-shm") ||
 		lower.endsWith("-journal") ||
@@ -248,10 +265,10 @@ function createEmptyStandaloneDb(dbPath: string): void {
 	removeSqliteSidecars(dbPath);
 }
 
-function createConsistentDbSnapshot(dataDir: string, tmpSnapshotPath: string): void {
+function createConsistentDbSnapshot(dataDir: string, tmpSnapshotPath: string, exclusiveToken?: symbol): void {
 	const liveDbPath = resolveAppDbPath(dataDir);
 	if (fs.existsSync(/* turbopackIgnore: true */ liveDbPath)) {
-		snapshotAppDb(tmpSnapshotPath, dataDir);
+		snapshotAppDb(tmpSnapshotPath, dataDir, exclusiveToken);
 	} else {
 		createEmptyStandaloneDb(tmpSnapshotPath);
 	}
@@ -581,8 +598,11 @@ export function createBackupSnapshotV2(options: {
 	includeLibrary?: boolean;
 	/** Test-only seam invoked right after the DB snapshot is taken and before file entries are packed. */
 	onAfterDbSnapshotForTest?: () => void;
+	/** Internal token passed when an exclusive maintenance holder takes a pre-swap safety snapshot. */
+	_exclusiveToken?: symbol;
 }): BackupSnapshotMeta {
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
+	assertProfileWritable(dataDir, options._exclusiveToken);
 	const now = options.now ?? new Date();
 	const id = makeBackupId(options.reason, now);
 	const includesLibrary = options.includeLibrary !== false;
@@ -597,7 +617,7 @@ export function createBackupSnapshotV2(options: {
 	try {
 		// Step 1: Capture atomic SQLite snapshot FIRST via VACUUM INTO so every file reference
 		// recorded in the DB snapshot is already present on disk when we stream files below.
-		createConsistentDbSnapshot(dataDir, tmpDbSnapshot);
+		createConsistentDbSnapshot(dataDir, tmpDbSnapshot, options._exclusiveToken);
 		const dbSnapshotStat = fs.statSync(/* turbopackIgnore: true */ tmpDbSnapshot);
 		const dbCounts = readDbCountsReadOnly(tmpDbSnapshot);
 		const referencedAttachmentIds = collectReferencedAttachmentIdsFromDb(tmpDbSnapshot);
@@ -773,33 +793,130 @@ export async function createBackupSnapshotV2Async(options: {
 	);
 }
 
+type V2RestoreJournalPhase = "pre_db_swap" | "db_swapped";
+
+const SQLITE_DB_MAGIC = Buffer.from("SQLite format 3\0", "ascii");
+const SQLITE_WAL_MAGIC_LE = 0x377f0682;
+const SQLITE_WAL_MAGIC_BE = 0x377f0683;
+const SQLITE_WAL_FORMAT_VERSION = 3007000;
+
+function readSqliteDbPageSize(dbPath: string): number {
+	const fd = fs.openSync(/* turbopackIgnore: true */ dbPath, "r");
+	try {
+		const header = Buffer.alloc(100);
+		const bytesRead = fs.readSync(fd, header, 0, 100, 0);
+		if (bytesRead < 100 || !header.subarray(0, 16).equals(SQLITE_DB_MAGIC)) {
+			throw new Error(`Inconsistent WAL recovery state: "${dbPath}" is not a valid SQLite database file.`);
+		}
+		const rawPageSize = header.readUInt16BE(16);
+		return rawPageSize === 1 ? 65536 : rawPageSize;
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+function validateWalMatchesSqliteDb(dbPath: string, walPath: string): void {
+	const dbPageSize = readSqliteDbPageSize(dbPath);
+	const fd = fs.openSync(/* turbopackIgnore: true */ walPath, "r");
+	try {
+		const header = Buffer.alloc(32);
+		const bytesRead = fs.readSync(fd, header, 0, 32, 0);
+		if (bytesRead < 32) {
+			throw new Error(
+				`Inconsistent WAL recovery state: "${walPath}" is truncated (${bytesRead} bytes); refusing to delete WAL on suspicion.`,
+			);
+		}
+		const magic = header.readUInt32BE(0);
+		const version = header.readUInt32BE(4);
+		const walPageSize = header.readUInt32BE(8);
+		if ((magic !== SQLITE_WAL_MAGIC_LE && magic !== SQLITE_WAL_MAGIC_BE) || version !== SQLITE_WAL_FORMAT_VERSION) {
+			throw new Error(
+				`Inconsistent WAL recovery state: "${walPath}" does not have a valid SQLite WAL header; refusing to delete WAL on suspicion.`,
+			);
+		}
+		if (walPageSize !== dbPageSize) {
+			throw new Error(
+				`Inconsistent WAL recovery state: WAL page size (${walPageSize}) mismatches original DB page size (${dbPageSize}); refusing to delete WAL on suspicion.`,
+			);
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
 /**
- * Roll back an interrupted v2 replace-restore using `.replace-journal.json`.
- * Always closes any cached SQLite handle and deletes stray `-wal`/`-shm`/`-journal`
- * sidecars before restoring original targets so old and new profile states can never mix.
+ * Roll back an interrupted v2 replace/merge restore using `.replace-journal.json`.
+ * Derives WAL preservation strictly from the persisted journal `phase` and actual on-disk state
+ * (never from in-memory state of a crashed process), keeping a matching WAL with its original DB
+ * on pre-DB-swap aborts and aborting clearly without deleting files if disk state is contradictory.
  */
-export function rollBackReplaceV2(targetDir: string, rollbackDir: string, journalPath: string): void {
+export function rollBackReplaceV2(
+	targetDir: string,
+	rollbackDir: string,
+	journalPath: string,
+): void {
 	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ targetDir);
 	closeAppDb(resolvedTarget);
 
 	const journal = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ journalPath, "utf8")) as {
 		targets?: unknown;
 		originals?: unknown;
+		phase?: unknown;
 	};
 	const rawTargets = journal?.targets;
 	const rawOriginals = journal?.originals;
+	const rawPhase = journal?.phase;
 	if (
 		!Array.isArray(rawTargets) ||
 		!Array.isArray(rawOriginals) ||
 		!rawTargets.every((item): item is string => typeof item === "string" && V2_RESTORE_TARGETS.includes(item)) ||
-		!rawOriginals.every((item): item is string => typeof item === "string" && rawTargets.includes(item))
+		!rawOriginals.every((item): item is string => typeof item === "string" && rawTargets.includes(item)) ||
+		(rawPhase !== undefined && rawPhase !== "pre_db_swap" && rawPhase !== "db_swapped")
 	) {
 		throw new Error("Invalid backup restore journal.");
 	}
 	const targets: string[] = rawTargets;
 	const originals = new Set<string>(rawOriginals);
+	const phase = rawPhase as V2RestoreJournalPhase | undefined;
 
-	removeSqliteSidecars(resolveAppDbPath(resolvedTarget));
+	const liveDbPath = resolveAppDbPath(resolvedTarget);
+	const savedDbPath = path.join(/* turbopackIgnore: true */ rollbackDir, APP_DB_ARCHIVE_PATH);
+	const hasLiveDb = fs.lstatSync(/* turbopackIgnore: true */ liveDbPath, { throwIfNoEntry: false }) !== undefined;
+	const hasSavedDb = fs.lstatSync(/* turbopackIgnore: true */ savedDbPath, { throwIfNoEntry: false }) !== undefined;
+	const liveWalPath = `${liveDbPath}-wal`;
+	const liveWalStat = fs.statSync(/* turbopackIgnore: true */ liveWalPath, { throwIfNoEntry: false });
+	const hasNonEmptyWal = Boolean(liveWalStat && liveWalStat.size > 0);
+	const hadOriginalDb = originals.has(APP_DB_ARCHIVE_PATH);
+
+	let preserveTargetWal = false;
+	if (phase === "pre_db_swap") {
+		if (hadOriginalDb && hasSavedDb && hasLiveDb) {
+			throw new Error(
+				"Contradictory restore recovery state: journal phase is pre_db_swap, but both live and rollback learnharness.db exist on disk; refusing to delete files on suspicion.",
+			);
+		}
+		if (!hadOriginalDb && (hasLiveDb || hasNonEmptyWal)) {
+			throw new Error(
+				"Contradictory restore recovery state: journal phase is pre_db_swap with no original DB, but learnharness.db or non-empty WAL exists on disk; refusing to delete files on suspicion.",
+			);
+		}
+		if (hadOriginalDb && !hasSavedDb && !hasLiveDb) {
+			throw new Error(`Backup rollback could not locate the original ${APP_DB_ARCHIVE_PATH}.`);
+		}
+		if (hasNonEmptyWal) {
+			const originalDbPath = hasSavedDb ? savedDbPath : liveDbPath;
+			validateWalMatchesSqliteDb(originalDbPath, liveWalPath);
+		}
+		preserveTargetWal = true;
+	} else if (phase === undefined && hasNonEmptyWal) {
+		throw new Error(
+			"Ambiguous restore recovery state: restore journal lacks persisted phase while a non-empty learnharness.db-wal exists on disk; refusing to delete WAL on suspicion.",
+		);
+	}
+
+	if (!preserveTargetWal) {
+		removeSqliteSidecars(liveDbPath);
+	}
 	for (const derived of V2_DERIVED_CLEANUP_FILES) {
 		const derivedPath = path.join(/* turbopackIgnore: true */ resolvedTarget, derived);
 		removeFileQuietly(derivedPath);
@@ -822,27 +939,40 @@ export function rollBackReplaceV2(targetDir: string, rollbackDir: string, journa
 		}
 	}
 
-	removeSqliteSidecars(resolveAppDbPath(resolvedTarget));
+	if (!preserveTargetWal) {
+		removeSqliteSidecars(liveDbPath);
+	}
 	fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
 }
 
 /**
  * Recover any interrupted v2 replace-restore on startup BEFORE opening `learnharness.db`.
  */
-export function recoverInterruptedBackupRestoreV2(targetDir: string): void {
+export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveToken?: symbol): void {
 	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ targetDir);
 	if (!fs.existsSync(/* turbopackIgnore: true */ resolvedTarget)) return;
-	for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
-		const match = RESTORE_ROLLBACK_RE.exec(entry.name);
-		if (!match || !entry.isDirectory()) continue;
-		const rollbackDir = path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name);
-		const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
-		if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) continue;
-		const stageDir = path.join(/* turbopackIgnore: true */ resolvedTarget, `.restore-stage-${match[1]}`);
-		rollBackReplaceV2(resolvedTarget, rollbackDir, journalPath);
-		fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
-		fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
+
+	const run = () => {
+		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
+			const match = RESTORE_ROLLBACK_RE.exec(entry.name);
+			if (!match || !entry.isDirectory()) continue;
+			const rollbackDir = path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name);
+			const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
+			if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) continue;
+			const stageDir = path.join(/* turbopackIgnore: true */ resolvedTarget, `.restore-stage-${match[1]}`);
+			rollBackReplaceV2(resolvedTarget, rollbackDir, journalPath);
+			fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
+			fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
+		}
+	};
+
+	if (isValidExclusiveToken(resolvedTarget, exclusiveToken)) {
+		run();
+		return;
 	}
+	withExclusiveProfileLockSync(resolvedTarget, "backup-recovery", () => {
+		run();
+	});
 }
 
 function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]): {
@@ -1519,8 +1649,197 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 	return stats;
 }
 
+function copyFileAndHashSha256(srcPath: string, destPath: string): string {
+	fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(destPath), { recursive: true });
+	const hash = createHash("sha256");
+	const buf = Buffer.allocUnsafe(64 * 1024);
+	const inFd = fs.openSync(/* turbopackIgnore: true */ srcPath, "r");
+	let outFd: number | null = null;
+	try {
+		outFd = fs.openSync(/* turbopackIgnore: true */ destPath, "wx", 0o600);
+		for (;;) {
+			const bytesRead = fs.readSync(inFd, buf, 0, buf.length, null);
+			if (bytesRead <= 0) break;
+			const slice = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
+			hash.update(slice);
+			fs.writeSync(outFd, slice);
+		}
+	} finally {
+		if (outFd !== null) {
+			try {
+				fs.closeSync(outFd);
+			} catch {
+				/* ignore */
+			}
+		}
+		try {
+			fs.closeSync(inFd);
+		} catch {
+			/* ignore */
+		}
+	}
+	return hash.digest("hex");
+}
+
+interface DryRunDbConsistencyToken {
+	dbExists: boolean;
+	mainSha: string | null;
+	walNonEmpty: boolean;
+	walSha: string | null;
+}
+
+function assertDryRunDbConsistencyUnchanged(dataDir: string, token: DryRunDbConsistencyToken): void {
+	const liveDbPath = resolveAppDbPath(dataDir);
+	const liveWalPath = `${liveDbPath}-wal`;
+	const liveJournalPath = `${liveDbPath}-journal`;
+	const journalStat = fs.statSync(/* turbopackIgnore: true */ liveJournalPath, { throwIfNoEntry: false });
+	if (journalStat && journalStat.size > 0) {
+		throw new BackupConflictError(
+			"Live database rollback journal appeared concurrently during dry-run preview; aborting inconsistent preview.",
+		);
+	}
+	const dbExistsNow = fs.existsSync(/* turbopackIgnore: true */ liveDbPath);
+	if (dbExistsNow !== token.dbExists) {
+		throw new BackupConflictError(
+			"Live database changed concurrently during dry-run preview; aborting inconsistent preview.",
+		);
+	}
+	if (dbExistsNow && hashFileStreamedSha256(liveDbPath) !== token.mainSha) {
+		throw new BackupConflictError(
+			"Live database changed concurrently during dry-run preview; aborting inconsistent preview.",
+		);
+	}
+	const walStatNow = fs.statSync(/* turbopackIgnore: true */ liveWalPath, { throwIfNoEntry: false });
+	const walNonEmptyNow = Boolean(walStatNow && walStatNow.size > 0);
+	if (walNonEmptyNow !== token.walNonEmpty) {
+		throw new BackupConflictError(
+			"Live database WAL changed concurrently during dry-run preview; aborting inconsistent preview.",
+		);
+	}
+	if (walNonEmptyNow && hashFileStreamedSha256(liveWalPath) !== token.walSha) {
+		throw new BackupConflictError(
+			"Live database WAL contents changed concurrently during dry-run preview; aborting inconsistent preview.",
+		);
+	}
+}
+
+function createReadOnlyDbSnapshotForDryRun(
+	dataDir: string,
+	destSnapshotPath: string,
+	dryRunWorkDir: string,
+	onDuringDbCopyForTest?: () => void,
+): DryRunDbConsistencyToken {
+	assertDryRunProfileAccess(dataDir);
+	if (hasActiveAppTransaction(dataDir)) {
+		throw new BackupConflictError(
+			"Cannot create a dry-run database snapshot while a database transaction is active.",
+		);
+	}
+
+	const liveDbPath = resolveAppDbPath(dataDir);
+	const liveWalPath = `${liveDbPath}-wal`;
+	const liveJournalPath = `${liveDbPath}-journal`;
+
+	const assertNoPendingRollbackJournal = (): void => {
+		const journalStat = fs.statSync(/* turbopackIgnore: true */ liveJournalPath, { throwIfNoEntry: false });
+		if (journalStat && journalStat.size > 0) {
+			throw new BackupConflictError(
+				"Live database has a pending rollback journal (-journal); cannot create a consistent read-only preview snapshot.",
+			);
+		}
+	};
+
+	assertNoPendingRollbackJournal();
+
+	if (!fs.existsSync(/* turbopackIgnore: true */ liveDbPath)) {
+		const walStat = fs.statSync(/* turbopackIgnore: true */ liveWalPath, { throwIfNoEntry: false });
+		if (walStat && walStat.size > 0) {
+			throw new BackupConflictError(
+				"Live database is missing while a non-empty WAL sidecar exists; cannot create a consistent preview snapshot.",
+			);
+		}
+		createEmptyStandaloneDb(destSnapshotPath);
+		return { dbExists: false, mainSha: null, walNonEmpty: false, walSha: null };
+	}
+
+	// NEVER open liveDbPath with SQLite during dry-run (not even via an already-open WAL handle,
+	// because VACUUM INTO updates live -shm bytes!). Instead, stream-copy liveDbPath (+ liveWalPath
+	// when non-empty) into a private temp directory in os.tmpdir() and verify SHA-256 stability
+	// across the entire copy window so any concurrent write or WAL checkpoint aborts cleanly.
+	const preWalStat = fs.statSync(/* turbopackIgnore: true */ liveWalPath, { throwIfNoEntry: false });
+	const preHadNonEmptyWal = Boolean(preWalStat && preWalStat.size > 0);
+
+	const walCopyDir = path.join(/* turbopackIgnore: true */ dryRunWorkDir, `.ro-db-copy-${randomUUID()}`);
+	fs.mkdirSync(/* turbopackIgnore: true */ walCopyDir, { recursive: true });
+	const walCopyDbPath = path.join(/* turbopackIgnore: true */ walCopyDir, APP_DB_ARCHIVE_PATH);
+
+	try {
+		const mainShaDuringCopy = copyFileAndHashSha256(liveDbPath, walCopyDbPath);
+
+		onDuringDbCopyForTest?.();
+
+		const midWalStat = fs.statSync(/* turbopackIgnore: true */ liveWalPath, { throwIfNoEntry: false });
+		const midHasNonEmptyWal = Boolean(midWalStat && midWalStat.size > 0);
+		if (midHasNonEmptyWal !== preHadNonEmptyWal) {
+			throw new BackupConflictError(
+				"Live database WAL changed concurrently during dry-run snapshot; aborting preview.",
+			);
+		}
+
+		let walShaDuringCopy: string | null = null;
+		if (preHadNonEmptyWal) {
+			try {
+				walShaDuringCopy = copyFileAndHashSha256(liveWalPath, `${walCopyDbPath}-wal`);
+			} catch (copyErr) {
+				throw new BackupConflictError(
+					`Live database WAL changed concurrently during dry-run snapshot (${copyErr instanceof Error ? copyErr.message : String(copyErr)}); aborting preview.`,
+				);
+			}
+		}
+
+		// Post-copy consistency verification: prove main DB and WAL did not drift during copy.
+		assertDryRunProfileAccess(dataDir);
+		const token: DryRunDbConsistencyToken = {
+			dbExists: true,
+			mainSha: mainShaDuringCopy,
+			walNonEmpty: preHadNonEmptyWal,
+			walSha: walShaDuringCopy,
+		};
+		assertDryRunDbConsistencyUnchanged(dataDir, token);
+
+		// Materialize verified standalone snapshot strictly from our private temp copy in os.tmpdir().
+		fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(destSnapshotPath), { recursive: true });
+		if (preHadNonEmptyWal) {
+			const db = new DatabaseSync(walCopyDbPath);
+			try {
+				db.exec("PRAGMA busy_timeout = 5000;");
+				db.prepare("VACUUM INTO ?").run(destSnapshotPath);
+			} finally {
+				db.close();
+			}
+		} else {
+			fs.renameSync(/* turbopackIgnore: true */ walCopyDbPath, /* turbopackIgnore: true */ destSnapshotPath);
+		}
+
+		const integrity = verifyDbIntegrity(destSnapshotPath);
+		if (!integrity.ok) {
+			throw new Error(`Database snapshot failed integrity check: ${integrity.details.join("; ")}`);
+		}
+		return token;
+	} finally {
+		try {
+			fs.rmSync(/* turbopackIgnore: true */ walCopyDir, { recursive: true, force: true });
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
 function linkOrCopyFile(src: string, dest: string): void {
 	fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+	// Always unlink any pre-existing staged path first so copyFileSync fallback can NEVER
+	// truncate/overwrite a hardlinked live inode!
+	removeFileQuietly(dest);
 	try {
 		fs.linkSync(/* turbopackIgnore: true */ src, /* turbopackIgnore: true */ dest);
 	} catch {
@@ -1539,6 +1858,25 @@ function cloneTreeLinkOrCopy(srcDir: string, destDir: string): void {
 			cloneTreeLinkOrCopy(src, dest);
 		} else if (entry.isFile()) {
 			linkOrCopyFile(src, dest);
+		}
+	}
+}
+
+/**
+ * Deep-copy a small/mutable directory tree into staging WITHOUT hardlinks so
+ * staged edits can never share an inode with live profile files.
+ */
+function cloneTreeCopy(srcDir: string, destDir: string): void {
+	if (!fs.existsSync(/* turbopackIgnore: true */ srcDir)) return;
+	fs.mkdirSync(/* turbopackIgnore: true */ destDir, { recursive: true });
+	for (const entry of fs.readdirSync(/* turbopackIgnore: true */ srcDir, { withFileTypes: true })) {
+		if (entry.isSymbolicLink()) continue;
+		const src = path.join(/* turbopackIgnore: true */ srcDir, entry.name);
+		const dest = path.join(/* turbopackIgnore: true */ destDir, entry.name);
+		if (entry.isDirectory()) {
+			cloneTreeCopy(src, dest);
+		} else if (entry.isFile()) {
+			fs.copyFileSync(/* turbopackIgnore: true */ src, /* turbopackIgnore: true */ dest);
 		}
 	}
 }
@@ -1755,39 +2093,128 @@ interface StagedFileMergeResult {
  * WITHOUT mutating any live file in `targetDir` yet. Uses hardlinks for existing large blobs
  * (`attachments/` and `library/files/`) so merge staging stays O(1) disk & constant RAM.
  */
+function normalizeTreeKindKey(relPath: string): string {
+	return process.platform === "win32" ? relPath.toLowerCase() : relPath;
+}
+
+/**
+ * Pure read-only walk of an existing directory tree returning `"file" | "dir"` per relative path.
+ * Used by merge dry-run to detect ancestor and target file/folder collisions without creating hardlinks.
+ */
+function collectReadOnlyTreeKinds(rootDir: string): Map<string, "file" | "dir"> {
+	const kinds = new Map<string, "file" | "dir">();
+	if (!fs.existsSync(/* turbopackIgnore: true */ rootDir)) return kinds;
+	const walk = (absDir: string, relPrefix: string): void => {
+		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true })) {
+			if (entry.isSymbolicLink()) continue;
+			const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+			const key = normalizeTreeKindKey(rel);
+			if (entry.isDirectory()) {
+				kinds.set(key, "dir");
+				walk(path.join(/* turbopackIgnore: true */ absDir, entry.name), rel);
+			} else if (entry.isFile()) {
+				kinds.set(key, "file");
+			}
+		}
+	};
+	walk(rootDir, "");
+	return kinds;
+}
+
+/**
+ * Mirror the filesystem path-collision constraints of `mkdirSync(..., { recursive: true })` and
+ * `linkOrCopyFile` without touching disk, catching both ancestor file-vs-dir collisions (e.g.
+ * existing file `topic.md` blocking `topic.md/child.md`) and direct file-vs-dir collisions.
+ */
+function reserveDryRunPathInTreeKinds(
+	kinds: Map<string, "file" | "dir">,
+	relPath: string,
+	itemKind: "file" | "folder",
+): void {
+	const parts = relPath.split("/");
+	for (let i = 1; i < parts.length; i++) {
+		const ancestor = parts.slice(0, i).join("/");
+		const ancestorKey = normalizeTreeKindKey(ancestor);
+		const existingAncestorKind = kinds.get(ancestorKey);
+		if (existingAncestorKind === "file") {
+			const err = new Error(
+				`EEXIST: Study Library path conflict during merge preview — cannot create "${relPath}" because "${ancestor}" already exists as a file.`,
+			) as NodeJS.ErrnoException;
+			err.code = "EEXIST";
+			throw err;
+		}
+		if (!existingAncestorKind) {
+			kinds.set(ancestorKey, "dir");
+		}
+	}
+
+	const targetKey = normalizeTreeKindKey(relPath);
+	const existingTargetKind = kinds.get(targetKey);
+	if (itemKind === "folder") {
+		if (existingTargetKind === "file") {
+			const err = new Error(
+				`EEXIST: Study Library path conflict during merge preview — cannot create folder "${relPath}" because a file already exists at that path.`,
+			) as NodeJS.ErrnoException;
+			err.code = "EEXIST";
+			throw err;
+		}
+		kinds.set(targetKey, "dir");
+		return;
+	}
+
+	if (existingTargetKind === "dir") {
+		const err = new Error(
+			`EISDIR: Study Library path conflict during merge preview — cannot create file "${relPath}" because a folder already exists at that path.`,
+		) as NodeJS.ErrnoException;
+		err.code = "EISDIR";
+		throw err;
+	}
+	kinds.set(targetKey, "file");
+}
+
 function prepareMergedFilesInStaging(opts: {
 	targetDir: string;
 	stageDir: string;
 	mergedOutDir: string;
 	dataEntries: readonly StagedTarEntryMeta[];
 	libraryPlan: { catalog: LibraryCatalog } | null;
+	dryRun?: boolean;
 }): StagedFileMergeResult {
-	const { targetDir, stageDir, mergedOutDir, dataEntries, libraryPlan } = opts;
+	const { targetDir, stageDir, mergedOutDir, dataEntries, libraryPlan, dryRun = false } = opts;
 	const mergedTopItems = new Set<string>();
 	let attachmentsIngested = 0;
 	let graphNodesAdded = 0;
 	let graphChainsAdded = 0;
 	let flashcardsRestored = 0;
 
-	// 1. Attachments (content-addressed union via hardlink/copy)
+	// 1. Attachments (content-addressed union; dry-run checks existence & path collisions strictly read-only with ZERO live hardlinks)
 	const incomingAttEntries = dataEntries.filter((e) => e.path.startsWith("attachments/"));
 	if (incomingAttEntries.length > 0) {
 		const targetAttRoot = path.join(/* turbopackIgnore: true */ targetDir, "attachments");
 		const outAttRoot = path.join(/* turbopackIgnore: true */ mergedOutDir, "attachments");
-		cloneTreeLinkOrCopy(targetAttRoot, outAttRoot);
+		const dryRunAttTreeKinds = dryRun ? collectReadOnlyTreeKinds(targetAttRoot) : null;
+		if (!dryRun) {
+			cloneTreeLinkOrCopy(targetAttRoot, outAttRoot);
+		}
 		const newlyIngestedIds = new Set<string>();
 		for (const entry of incomingAttEntries) {
-			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
-			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
-				linkOrCopyFile(entry.diskPath, dest);
-				const parts = entry.path.split("/");
-				if (parts.length === 3 && isAttachmentSha256(parts[1]!) && parts[2] !== "meta.json") {
-					newlyIngestedIds.add(parts[1]!);
+			const relParts = entry.path.split("/");
+			const checkPath = dryRun
+				? path.join(/* turbopackIgnore: true */ targetDir, ...relParts)
+				: path.join(/* turbopackIgnore: true */ mergedOutDir, ...relParts);
+			if (!fs.existsSync(/* turbopackIgnore: true */ checkPath)) {
+				if (dryRun) {
+					reserveDryRunPathInTreeKinds(dryRunAttTreeKinds!, relParts.slice(1).join("/"), "file");
+				} else {
+					linkOrCopyFile(entry.diskPath, checkPath);
+				}
+				if (relParts.length === 3 && isAttachmentSha256(relParts[1]!) && relParts[2] !== "meta.json") {
+					newlyIngestedIds.add(relParts[1]!);
 				}
 			}
 		}
 		attachmentsIngested = newlyIngestedIds.size;
-		if (fs.existsSync(/* turbopackIgnore: true */ outAttRoot)) mergedTopItems.add("attachments");
+		if (!dryRun && fs.existsSync(/* turbopackIgnore: true */ outAttRoot)) mergedTopItems.add("attachments");
 	}
 
 	// 2. Graph (deduplicated append/merge into mergedOutDir/graph)
@@ -1795,7 +2222,7 @@ function prepareMergedFilesInStaging(opts: {
 	if (incomingGraphEntries.length > 0) {
 		const targetGraphDir = path.join(/* turbopackIgnore: true */ targetDir, "graph");
 		const outGraphDir = path.join(/* turbopackIgnore: true */ mergedOutDir, "graph");
-		cloneTreeLinkOrCopy(targetGraphDir, outGraphDir);
+		cloneTreeCopy(targetGraphDir, outGraphDir);
 		fs.mkdirSync(/* turbopackIgnore: true */ outGraphDir, { recursive: true });
 		let graphChanged = false;
 
@@ -1852,9 +2279,7 @@ function prepareMergedFilesInStaging(opts: {
 			}
 			if (toAppend.length > 0) {
 				const mergedLines = [...existingLines, ...toAppend];
-				writeFileAtomicSync(outNodesPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`, {
-					allowInPlaceFallback: true,
-				});
+				writeFileAtomicSync(outNodesPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`);
 				graphChanged = true;
 			}
 		}
@@ -1900,9 +2325,7 @@ function prepareMergedFilesInStaging(opts: {
 			}
 			if (toAppend.length > 0) {
 				const mergedLines = [...existingLines, ...toAppend];
-				writeFileAtomicSync(outChainsPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`, {
-					allowInPlaceFallback: true,
-				});
+				writeFileAtomicSync(outChainsPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`);
 				graphChanged = true;
 			}
 		}
@@ -1923,9 +2346,7 @@ function prepareMergedFilesInStaging(opts: {
 				return true;
 			});
 			if (added.length > 0) {
-				writeFileAtomicSync(outSessionsPath, `${[...existingLines, ...added].map((l) => JSON.stringify(l)).join("\n")}\n`, {
-					allowInPlaceFallback: true,
-				});
+				writeFileAtomicSync(outSessionsPath, `${[...existingLines, ...added].map((l) => JSON.stringify(l)).join("\n")}\n`);
 				graphChanged = true;
 			}
 		}
@@ -1949,9 +2370,7 @@ function prepareMergedFilesInStaging(opts: {
 				}
 			}
 			if (covChanged) {
-				writeFileAtomicSync(outCovPath, `${[...byKey.values()].map((l) => JSON.stringify(l)).join("\n")}\n`, {
-					allowInPlaceFallback: true,
-				});
+				writeFileAtomicSync(outCovPath, `${[...byKey.values()].map((l) => JSON.stringify(l)).join("\n")}\n`);
 				graphChanged = true;
 			}
 		}
@@ -1973,9 +2392,7 @@ function prepareMergedFilesInStaging(opts: {
 			}
 		}
 		if (graphChanged && !fs.existsSync(/* turbopackIgnore: true */ path.join(outGraphDir, "format.json"))) {
-			writeFileAtomicSync(path.join(outGraphDir, "format.json"), `${JSON.stringify({ version: 1 })}\n`, {
-				allowInPlaceFallback: true,
-			});
+			writeFileAtomicSync(path.join(outGraphDir, "format.json"), `${JSON.stringify({ version: 1 })}\n`);
 		}
 		if (fs.existsSync(/* turbopackIgnore: true */ outGraphDir)) mergedTopItems.add("graph");
 	}
@@ -1985,7 +2402,7 @@ function prepareMergedFilesInStaging(opts: {
 	if (incomingPluginEntries.length > 0) {
 		const targetPluginDir = path.join(/* turbopackIgnore: true */ targetDir, "core-plugin-data");
 		const outPluginDir = path.join(/* turbopackIgnore: true */ mergedOutDir, "core-plugin-data");
-		cloneTreeLinkOrCopy(targetPluginDir, outPluginDir);
+		cloneTreeCopy(targetPluginDir, outPluginDir);
 		for (const entry of incomingPluginEntries) {
 			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
 			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
@@ -1997,7 +2414,7 @@ function prepareMergedFilesInStaging(opts: {
 				const { mergedText, addedOrUpdated } = mergeFlashcardsJsonV2(existingBytes, incomingBytes);
 				flashcardsRestored = addedOrUpdated;
 				if (addedOrUpdated > 0 || !existingBytes) {
-					writeFileAtomicSync(dest, mergedText, { allowInPlaceFallback: true });
+					writeFileAtomicSync(dest, mergedText);
 				}
 			} else if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
 				linkOrCopyFile(entry.diskPath, dest);
@@ -2019,7 +2436,6 @@ function prepareMergedFilesInStaging(opts: {
 			writeFileAtomicSync(
 				path.join(/* turbopackIgnore: true */ mergedOutDir, "plugins-state.json"),
 				`${JSON.stringify(mergedState, null, "\t")}\n`,
-				{ allowInPlaceFallback: true },
 			);
 			mergedTopItems.add("plugins-state.json");
 		} catch {
@@ -2040,7 +2456,6 @@ function prepareMergedFilesInStaging(opts: {
 				writeFileAtomicSync(
 					path.join(/* turbopackIgnore: true */ mergedOutDir, "settings.json"),
 					`${JSON.stringify(parsed, null, "\t")}\n`,
-					{ allowInPlaceFallback: true },
 				);
 				mergedTopItems.add("settings.json");
 			}
@@ -2052,21 +2467,22 @@ function prepareMergedFilesInStaging(opts: {
 	// 6. prompts/ & themes/ (preserve existing, add missing)
 	const incPrompts = dataEntries.filter((e) => e.path.startsWith("prompts/"));
 	if (incPrompts.length > 0) {
-		cloneTreeLinkOrCopy(
+		cloneTreeCopy(
 			path.join(/* turbopackIgnore: true */ targetDir, "prompts"),
 			path.join(/* turbopackIgnore: true */ mergedOutDir, "prompts"),
 		);
 		for (const entry of incPrompts) {
 			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
 			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
-				linkOrCopyFile(entry.diskPath, dest);
+				fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+				fs.copyFileSync(/* turbopackIgnore: true */ entry.diskPath, /* turbopackIgnore: true */ dest);
 			}
 		}
 		mergedTopItems.add("prompts");
 	}
 	const incThemes = dataEntries.filter((e) => e.path.startsWith("themes/"));
 	if (incThemes.length > 0) {
-		cloneTreeLinkOrCopy(
+		cloneTreeCopy(
 			path.join(/* turbopackIgnore: true */ targetDir, "themes"),
 			path.join(/* turbopackIgnore: true */ mergedOutDir, "themes"),
 		);
@@ -2077,7 +2493,7 @@ function prepareMergedFilesInStaging(opts: {
 					const sanitized = sanitizeThemeFile(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")));
 					if (sanitized) {
 						fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-						writeFileAtomicSync(dest, `${JSON.stringify(sanitized, null, "\t")}\n`, { allowInPlaceFallback: true });
+						writeFileAtomicSync(dest, `${JSON.stringify(sanitized, null, "\t")}\n`);
 					}
 				} catch {
 					/* ignore malformed theme */
@@ -2087,14 +2503,19 @@ function prepareMergedFilesInStaging(opts: {
 		mergedTopItems.add("themes");
 	}
 
-	// 7. Study Library merge (hardlink existing files + add non-conflicting incoming files into mergedOutDir/library)
+	// 7. Study Library merge (dry-run validates strictly read-only with ZERO live hardlinks; apply hardlinks into staging)
 	if (libraryPlan) {
 		const targetLibRoot = path.join(/* turbopackIgnore: true */ targetDir, "library");
 		const targetLibFiles = path.join(/* turbopackIgnore: true */ targetLibRoot, "files");
 		const outLibRoot = path.join(/* turbopackIgnore: true */ mergedOutDir, "library");
 		const outLibFiles = path.join(/* turbopackIgnore: true */ outLibRoot, "files");
-		fs.mkdirSync(/* turbopackIgnore: true */ outLibFiles, { recursive: true });
-		cloneTreeLinkOrCopy(targetLibFiles, outLibFiles);
+		let dryRunLibTreeKinds: Map<string, "file" | "dir"> | null = null;
+		if (dryRun) {
+			dryRunLibTreeKinds = collectReadOnlyTreeKinds(targetLibFiles);
+		} else {
+			fs.mkdirSync(/* turbopackIgnore: true */ outLibFiles, { recursive: true });
+			cloneTreeLinkOrCopy(targetLibFiles, outLibFiles);
+		}
 
 		const existingCatalogPath = path.join(/* turbopackIgnore: true */ targetLibRoot, "catalog.json");
 		let mergedEntries: LibraryEntry[] = [];
@@ -2118,30 +2539,39 @@ function prepareMergedFilesInStaging(opts: {
 			}
 			if (seenIds.has(item.id) || seenRelPaths.has(item.relPath)) continue;
 			if (item.kind === "folder") {
-				fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
+				if (dryRun) {
+					reserveDryRunPathInTreeKinds(dryRunLibTreeKinds!, item.relPath, "folder");
+				} else {
+					fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
+				}
 			} else {
 				const stagedFile = path.join(/* turbopackIgnore: true */ stageDir, "library", "files", item.id);
 				if (!fs.existsSync(/* turbopackIgnore: true */ stagedFile)) {
 					throw new Error(`Missing Study Library file in backup: ${item.id}`);
 				}
-				linkOrCopyFile(stagedFile, dest);
+				if (dryRun) {
+					reserveDryRunPathInTreeKinds(dryRunLibTreeKinds!, item.relPath, "file");
+				} else {
+					linkOrCopyFile(stagedFile, dest);
+				}
 			}
 			mergedEntries.push(item);
 			seenIds.add(item.id);
 			seenRelPaths.add(item.relPath);
 		}
 
-		const mergedCatalog: LibraryCatalog = {
-			version: 1,
-			updatedAt: new Date().toISOString(),
-			entries: mergedEntries,
-		};
-		writeFileAtomicSync(
-			path.join(/* turbopackIgnore: true */ outLibRoot, "catalog.json"),
-			`${JSON.stringify(mergedCatalog, null, "\t")}\n`,
-			{ allowInPlaceFallback: true },
-		);
-		mergedTopItems.add("library");
+		if (!dryRun) {
+			const mergedCatalog: LibraryCatalog = {
+				version: 1,
+				updatedAt: new Date().toISOString(),
+				entries: mergedEntries,
+			};
+			writeFileAtomicSync(
+				path.join(/* turbopackIgnore: true */ outLibRoot, "catalog.json"),
+				`${JSON.stringify(mergedCatalog, null, "\t")}\n`,
+			);
+			mergedTopItems.add("library");
+		}
 	}
 
 	return {
@@ -2153,9 +2583,172 @@ function prepareMergedFilesInStaging(opts: {
 	};
 }
 
+interface ManagedItemFingerprint {
+	exists: boolean;
+	kind: "none" | "file" | "dir";
+	files: Map<string, string>;
+}
+
+interface ManagedMergeBaseline {
+	dbExists: boolean;
+	dbSha256: string | null;
+	items: Map<string, ManagedItemFingerprint>;
+}
+
+function hashFileStreamedSha256(filePath: string): string {
+	const hash = createHash("sha256");
+	const buf = Buffer.allocUnsafe(64 * 1024);
+	const fd = fs.openSync(/* turbopackIgnore: true */ filePath, "r");
+	try {
+		for (;;) {
+			const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+			if (bytesRead <= 0) break;
+			hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	return hash.digest("hex");
+}
+
+function isLargeImmutableBlobPath(topItem: string, relPath: string): boolean {
+	if (topItem === "library" && relPath.startsWith("files/")) return true;
+	if (topItem === "attachments" && !relPath.endsWith(".meta.json")) return true;
+	return false;
+}
+
+function fingerprintManagedItem(rootDir: string, item: string): ManagedItemFingerprint {
+	const fullPath = path.join(/* turbopackIgnore: true */ rootDir, item);
+	const st = fs.lstatSync(/* turbopackIgnore: true */ fullPath, { throwIfNoEntry: false });
+	if (!st) {
+		return { exists: false, kind: "none", files: new Map() };
+	}
+	const files = new Map<string, string>();
+	if (st.isFile()) {
+		files.set(item, `sha256:${hashFileStreamedSha256(fullPath)}`);
+		return { exists: true, kind: "file", files };
+	}
+	if (!st.isDirectory()) {
+		files.set(item, `other:${st.mode}:${st.size}`);
+		return { exists: true, kind: "file", files };
+	}
+
+	const walk = (absDir: string, relPrefix: string): void => {
+		const entries = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
+		entries.sort((a, b) => a.name.localeCompare(b.name));
+		for (const entry of entries) {
+			if (entry.isSymbolicLink()) continue;
+			const absChild = path.join(/* turbopackIgnore: true */ absDir, entry.name);
+			const relChild = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+			if (entry.isDirectory()) {
+				walk(absChild, relChild);
+			} else if (entry.isFile()) {
+				if (isLargeImmutableBlobPath(item, relChild)) {
+					const fst = fs.statSync(/* turbopackIgnore: true */ absChild);
+					files.set(relChild, `blob:${fst.size}:${Math.trunc(fst.mtimeMs)}:${fst.ino}`);
+				} else {
+					files.set(relChild, `sha256:${hashFileStreamedSha256(absChild)}`);
+				}
+			}
+		}
+	};
+	walk(fullPath, "");
+	return { exists: true, kind: "dir", files };
+}
+
+function fingerprintsEqual(a: ManagedItemFingerprint, b: ManagedItemFingerprint): boolean {
+	if (a.exists !== b.exists || a.kind !== b.kind || a.files.size !== b.files.size) {
+		return false;
+	}
+	for (const [rel, fp] of a.files.entries()) {
+		if (b.files.get(rel) !== fp) return false;
+	}
+	return true;
+}
+
+function captureManagedMergeBaseline(targetDir: string): ManagedMergeBaseline {
+	const liveDbPath = resolveAppDbPath(targetDir);
+	const walPath = `${liveDbPath}-wal`;
+	const walStat = fs.statSync(/* turbopackIgnore: true */ walPath, { throwIfNoEntry: false });
+	if (walStat && walStat.size > 0) {
+		throw new BackupConflictError(
+			"Live database WAL is not empty after flush; concurrent database writer detected.",
+		);
+	}
+	const dbExists = fs.existsSync(/* turbopackIgnore: true */ liveDbPath);
+	const dbSha256 = dbExists ? hashFileStreamedSha256(liveDbPath) : null;
+
+	const items = new Map<string, ManagedItemFingerprint>();
+	const trackedTopItems = [
+		...V2_FILE_MANAGED_TOP_FILES,
+		...V2_FILE_MANAGED_TOP_DIRS,
+		"library",
+	];
+	for (const item of trackedTopItems) {
+		items.set(item, fingerprintManagedItem(targetDir, item));
+	}
+	return { dbExists, dbSha256, items };
+}
+
+function verifyManagedMergeBaselineAfterDetach(
+	baseline: ManagedMergeBaseline,
+	targetDir: string,
+	rollbackDir: string,
+	targets: readonly string[],
+): void {
+	// If a rogue external writer reopened WAL right after closeAndFlushLiveDb, abort & roll back.
+	const liveWalStat = fs.statSync(/* turbopackIgnore: true */ `${resolveAppDbPath(targetDir)}-wal`, {
+		throwIfNoEntry: false,
+	});
+	if (liveWalStat && liveWalStat.size > 0) {
+		throw new BackupConflictError(
+			"Live database WAL changed concurrently between merge snapshot and swap; aborting merge to prevent lost update.",
+		);
+	}
+
+	const detachedDbPath = path.join(/* turbopackIgnore: true */ rollbackDir, APP_DB_ARCHIVE_PATH);
+	const detachedDbExists = fs.existsSync(/* turbopackIgnore: true */ detachedDbPath);
+	if (detachedDbExists !== baseline.dbExists) {
+		throw new BackupConflictError(
+			"Live database changed concurrently between merge snapshot and swap; aborting merge to prevent lost update.",
+		);
+	}
+	if (detachedDbExists) {
+		const detachedSha = hashFileStreamedSha256(detachedDbPath);
+		if (detachedSha !== baseline.dbSha256) {
+			throw new BackupConflictError(
+				"Live database changed concurrently between merge snapshot and swap; aborting merge to prevent lost update.",
+			);
+		}
+	}
+
+	for (const item of targets) {
+		if (item === APP_DB_ARCHIVE_PATH) continue;
+		const expected = baseline.items.get(item) ?? { exists: false, kind: "none" as const, files: new Map<string, string>() };
+		const actual = fingerprintManagedItem(rollbackDir, item);
+		if (!fingerprintsEqual(expected, actual)) {
+			throw new BackupConflictError(
+				`Live profile item "${item}" changed concurrently between merge snapshot and swap; aborting merge to prevent lost update.`,
+			);
+		}
+	}
+}
+
+function assertDryRunProfileAccess(targetDir: string): void {
+	if (v2RestoreInFlight) {
+		throw new BackupConflictError("Another backup restore or import is already in progress.");
+	}
+	assertProfileAccessAllowedReadOnly(targetDir);
+}
+
 /**
  * Streaming, crash-safe Replace-Restore AND Merge-Restore of a v2 SQLite backup OR a v0.8 (v1) legacy JSON backup.
  *
+ * - Enforces single-writer OS process ownership (`.profile.lock`) and in-process exclusive access
+ *   for the entire non-dry-run restore lifecycle (from target read through commit or rollback).
+ * - In merge mode, captures a pre-merge baseline fingerprint of the flushed live DB and managed files
+ *   and re-verifies after detaching originals into `rollbackDir` before committing, preventing lost
+ *   updates even if an external process bypassed `.profile.lock`.
  * - Constant-memory `.tar.gz` extraction to `.restore-stage-<uuid>` (preserves 2 GiB Study Library budget).
  * - v1 archives are converted inside staging via M0-05 `migrateLegacyProfileToSqlite()` (strict validation;
  *   any corrupt JSON/JSONL or unsupported version aborts cleanly before live data is touched).
@@ -2173,6 +2766,16 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	safetyLabel?: string;
 	maxTotalBytes?: number;
 	maxEntries?: number;
+	/** Test-only seam fired right AFTER dry-run archive extraction/validation and BEFORE any live profile reads. */
+	onAfterDryRunExtractForTest?: () => void | Promise<void>;
+	/** Internal hook used by `restoreBackupSnapshotV2Async` to verify the selected backup ID was not deleted or replaced during dry-run. */
+	_verifyArchiveSourceForDryRun?: () => void;
+	/** Test-only seam fired in dry-run merge right AFTER main DB copy and BEFORE WAL copy. */
+	onDuringDryRunDbCopyForTest?: () => void;
+	/** Test-only seam fired right AFTER merge staging copy is built and BEFORE swap begins. */
+	onAfterMergeStagingForTest?: () => void | Promise<void>;
+	/** Test-only fault-injection seam fired right AFTER `.replace-journal.json` is written and BEFORE detaching originals or swapping DB. */
+	onAfterJournalWriteForTest?: () => void;
 	/** Test-only fault-injection seam fired right AFTER learnharness.db is swapped and BEFORE files are swapped. */
 	onAfterDbSwapForTest?: () => void;
 	/** Test-only fault-injection seam fired right after all files are swapped and BEFORE journal commit. */
@@ -2187,13 +2790,22 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? PATHS.data);
 
-	const runGuarded = async (): Promise<BackupImportPreview> => {
-		if (!options.dryRun) recoverInterruptedBackupRestoreV2(targetDir);
+	const runGuarded = async (exclusiveToken?: symbol): Promise<BackupImportPreview> => {
+		if (options.dryRun) {
+			assertDryRunProfileAccess(targetDir);
+		} else {
+			recoverInterruptedBackupRestoreV2(targetDir, exclusiveToken);
+		}
 		const restoreId = randomUUID();
-		const stageDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-stage-${restoreId}`);
+		// Dry-run stages strictly in os.tmpdir() so live targetDir is never written to (not even staging dirs).
+		const stageDir = options.dryRun
+			? path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-restore-dryrun-${restoreId}`)
+			: path.join(/* turbopackIgnore: true */ targetDir, `.restore-stage-${restoreId}`);
 		const rollbackDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-rollback-${restoreId}`);
 		const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
-		fs.mkdirSync(/* turbopackIgnore: true */ targetDir, { recursive: true });
+		if (!options.dryRun) {
+			fs.mkdirSync(/* turbopackIgnore: true */ targetDir, { recursive: true });
+		}
 
 		try {
 			const maxTotalBytes = options.maxTotalBytes ?? resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
@@ -2212,9 +2824,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				warnings.push("This backup excludes Study Library. The current Library will be kept.");
 			}
 
-			const library = planLibraryRestore(libraryEntries, targetDir, options.mode, !options.dryRun);
-
-			// Prepare & strictly verify <stageDir>/learnharness.db BEFORE touching live targetDir!
+			// Prepare & strictly verify <stageDir>/learnharness.db BEFORE any live targetDir reads!
 			const stagedDbPath = resolveAppDbPath(stageDir);
 			if (formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V1) {
 				if (hasLegacyJsonData(stageDir)) {
@@ -2228,25 +2838,60 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			const counts = computeRestoredCounts(stagedDbPath, dataEntries);
 			const nowIso = new Date().toISOString();
 
+			let dryRunPreReadFiles: Map<string, ManagedItemFingerprint> | null = null;
+			if (options.dryRun) {
+				await options.onAfterDryRunExtractForTest?.();
+				// Re-verify profile ownership, absence of in-process maintenance, and that any selected backup ID
+				// still matches the extracted archive right BEFORE first live targetDir read.
+				assertDryRunProfileAccess(targetDir);
+				options._verifyArchiveSourceForDryRun?.();
+				if (options.mode === "merge") {
+					dryRunPreReadFiles = new Map();
+					for (const item of [...V2_FILE_MANAGED_TOP_FILES, ...V2_FILE_MANAGED_TOP_DIRS, "library"]) {
+						dryRunPreReadFiles.set(item, fingerprintManagedItem(targetDir, item));
+					}
+				}
+			}
+
+			const library = planLibraryRestore(libraryEntries, targetDir, options.mode, !options.dryRun);
+
 			// ─── MERGE MODE (atomic transactional SQLite + staged file merge with crash-safe journaled swap) ───
 			if (options.mode === "merge") {
 				const mergedOutDir = path.join(/* turbopackIgnore: true */ stageDir, ".merged-out");
 				fs.mkdirSync(/* turbopackIgnore: true */ mergedOutDir, { recursive: true });
 				const mergedDbPath = resolveAppDbPath(mergedOutDir);
 
-				// Snapshot live target DB into staging, merge incoming DB in ONE SQLite transaction,
-				// and prepare merged file-based domains inside mergedOutDir WITHOUT touching live targetDir!
-				createConsistentDbSnapshot(targetDir, mergedDbPath);
-				const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
-				const fileStats = prepareMergedFilesInStaging({
-					targetDir,
-					stageDir,
-					mergedOutDir,
-					dataEntries,
-					libraryPlan: library,
-				});
-
 				if (options.dryRun) {
+					// Strictly read-only dry-run: never open live DB with SQLite, never hardlink or mutate live files/sidecars.
+					const dbConsistencyToken = createReadOnlyDbSnapshotForDryRun(
+						targetDir,
+						mergedDbPath,
+						stageDir,
+						options.onDuringDryRunDbCopyForTest,
+					);
+					const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
+					const fileStats = prepareMergedFilesInStaging({
+						targetDir,
+						stageDir,
+						mergedOutDir,
+						dataEntries,
+						libraryPlan: library,
+						dryRun: true,
+					});
+					// Re-verify ownership, absence of concurrent maintenance, selected backup identity, DB/WAL stability, and file stability AFTER all live reads.
+					assertDryRunProfileAccess(targetDir);
+					options._verifyArchiveSourceForDryRun?.();
+					assertDryRunDbConsistencyUnchanged(targetDir, dbConsistencyToken);
+					if (dryRunPreReadFiles) {
+						for (const [item, beforeFp] of dryRunPreReadFiles.entries()) {
+							const afterFp = fingerprintManagedItem(targetDir, item);
+							if (!fingerprintsEqual(beforeFp, afterFp)) {
+								throw new BackupConflictError(
+									`Live profile item "${item}" changed concurrently during dry-run preview; aborting inconsistent preview.`,
+								);
+							}
+						}
+					}
 					return {
 						dryRun: true,
 						mode: "merge",
@@ -2263,12 +2908,40 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					};
 				}
 
+				// Step 1: Take verified pre-merge safety backup while holding the exclusive profile lock.
 				const safetyBackup = createBackupSnapshotV2({
 					dataDir: targetDir,
 					reason: options.safetyReason,
 					label: options.safetyLabel ?? `Before merge (${nowIso})`,
+					_exclusiveToken: exclusiveToken,
 				});
 
+				// Step 2: Flush WAL, exit WAL mode, close live DB handle, and capture exact pre-merge baseline.
+				closeAndFlushLiveDb(targetDir);
+				const baseline = captureManagedMergeBaseline(targetDir);
+
+				// Step 3: Copy the flushed standalone live DB (never reopening live DB in WAL mode) into staging,
+				// merge incoming DB in ONE SQLite transaction, and stage merged file trees without touching live files.
+				const liveDbPath = resolveAppDbPath(targetDir);
+				if (baseline.dbExists) {
+					fs.copyFileSync(/* turbopackIgnore: true */ liveDbPath, /* turbopackIgnore: true */ mergedDbPath);
+					verifyStagedSqliteDb(mergedDbPath);
+				} else {
+					createEmptyStandaloneDb(mergedDbPath);
+				}
+				const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
+				const fileStats = prepareMergedFilesInStaging({
+					targetDir,
+					stageDir,
+					mergedOutDir,
+					dataEntries,
+					libraryPlan: library,
+				});
+
+				await options.onAfterMergeStagingForTest?.();
+
+				// Step 4: Flush again right before swap so any external WAL commit lands in liveDbPath
+				// (where post-detach baseline verification will deterministically catch and preserve it).
 				closeAndFlushLiveDb(targetDir);
 
 				// Journaled swap of merged learnharness.db + every merged file-based top item
@@ -2279,7 +2952,8 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						throwIfNoEntry: false,
 					}),
 				);
-				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals }));
+				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }));
+				options.onAfterJournalWriteForTest?.();
 
 				try {
 					for (const item of originals) {
@@ -2290,12 +2964,21 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						);
 					}
 
+					// Step 5: Verify detached originals in rollbackDir match our exact pre-merge baseline.
+					// If ANY concurrent DB or file write landed between merge-copy and detach, abort and roll back
+					// so every committed change survives intact.
+					verifyManagedMergeBaselineAfterDetach(baseline, targetDir, rollbackDir, targets);
+
 					removeSqliteSidecars(resolveAppDbPath(targetDir));
 					for (const derived of V2_DERIVED_CLEANUP_FILES) {
 						const derivedPath = path.join(/* turbopackIgnore: true */ targetDir, derived);
 						removeFileQuietly(derivedPath);
 						removeSqliteSidecars(derivedPath);
 					}
+
+					// Persist phase transition BEFORE placing the merged DB so startup recovery knows
+					// whether any live WAL belongs to the original DB or the swapped DB.
+					writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "db_swapped" }));
 
 					// Phase 2a: Swap merged learnharness.db first
 					renameRetryingSync(
@@ -2351,6 +3034,9 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 			// ─── REPLACE MODE ───
 			if (options.dryRun) {
+				// Re-verify ownership, absence of concurrent maintenance, and selected backup identity right AFTER live library check.
+				assertDryRunProfileAccess(targetDir);
+				options._verifyArchiveSourceForDryRun?.();
 				return {
 					dryRun: true,
 					mode: "replace",
@@ -2372,6 +3058,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				dataDir: targetDir,
 				reason: options.safetyReason,
 				label: options.safetyLabel ?? `Before replace restore (${nowIso})`,
+				_exclusiveToken: exclusiveToken,
 			});
 
 			// Checkpoint WAL, exit WAL mode, and release all handles on live learnharness.db before moving it.
@@ -2392,9 +3079,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 							);
 							parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
 						}
-						writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`, {
-							allowInPlaceFallback: true,
-						});
+						writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`);
 					}
 				} catch {
 					/* fall through to raw staged bytes */
@@ -2409,7 +3094,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					throwIfNoEntry: false,
 				}),
 			);
-			writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals }));
+			writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }));
 
 			try {
 				for (const item of originals) {
@@ -2425,6 +3110,8 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					removeFileQuietly(derivedPath);
 					removeSqliteSidecars(derivedPath);
 				}
+
+				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "db_swapped" }));
 
 				// Phase 2a: Move verified standalone learnharness.db into live targetDir.
 				renameRetryingSync(
@@ -2540,7 +3227,22 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			enqueueLibraryWork(() =>
 				enqueueSqliteGoalWork(() =>
 					enqueueSqliteLearnerWork(() =>
-						enqueueSqliteExamSimWork(() => enqueueSqliteActivityWork(runGuarded)),
+						enqueueSqliteExamSimWork(() =>
+							enqueueSqliteActivityWork(async () => {
+								try {
+									return await withExclusiveProfileLock(
+										targetDir,
+										options.mode === "merge" ? "backup-merge" : "backup-replace",
+										(exclusiveToken) => runGuarded(exclusiveToken),
+									);
+								} catch (err) {
+									if (err instanceof ProfileExclusiveLockError) {
+										throw new BackupConflictError(err.message);
+									}
+									throw err;
+								}
+							}),
+						),
 					),
 				),
 			),
@@ -2550,15 +3252,29 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	}
 }
 
+function isMissingArchiveOpenError(err: unknown, expectedArchivePath: string): boolean {
+	if (!err || typeof err !== "object") return false;
+	const errno = err as NodeJS.ErrnoException;
+	if (errno.code !== "ENOENT") return false;
+	if (errno.syscall !== undefined && errno.syscall !== "open") return false;
+	if (typeof errno.path !== "string") return false;
+	const actual = path.resolve(/* turbopackIgnore: true */ errno.path);
+	const expected = path.resolve(/* turbopackIgnore: true */ expectedArchivePath);
+	return process.platform === "win32" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
+}
+
 export async function restoreBackupSnapshotV2Async(options: {
 	id: string;
 	mode?: BackupRestoreMode;
 	dryRun?: boolean;
 	dataDir?: string;
+	onAfterDryRunExtractForTest?: () => void | Promise<void>;
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
 }): Promise<BackupImportPreview> {
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
+	// Enforce profile ownership & absence of active maintenance BEFORE reading `.backups` metadata or archive!
+	assertDryRunProfileAccess(dataDir);
 	if (!isValidBackupId(options.id)) throw new Error(`Backup snapshot "${options.id}" was not found.`);
 	const dir = backupsDirFor(dataDir);
 	const archivePath = path.join(/* turbopackIgnore: true */ dir, `${options.id}.tar.gz`);
@@ -2567,13 +3283,35 @@ export async function restoreBackupSnapshotV2Async(options: {
 		throw new Error(`Backup snapshot "${options.id}" was not found.`);
 	}
 	const meta = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ metaPath, "utf8")) as BackupSnapshotMeta;
+	const isDryRun = options.dryRun ?? false;
+	const verifySelectedBackupUnchanged = isDryRun
+		? (() => {
+				const initialMetaSha = hashFileStreamedSha256(metaPath);
+				const initialArchiveSha = hashFileStreamedSha256(archivePath);
+				return () => {
+					if (!fs.existsSync(/* turbopackIgnore: true */ archivePath) || !fs.existsSync(/* turbopackIgnore: true */ metaPath)) {
+						throw new BackupConflictError(
+							`Backup snapshot "${options.id}" was deleted or removed during preview; aborting.`,
+						);
+					}
+					if (
+						hashFileStreamedSha256(metaPath) !== initialMetaSha ||
+						hashFileStreamedSha256(archivePath) !== initialArchiveSha
+					) {
+						throw new BackupConflictError(
+							`Backup snapshot "${options.id}" was replaced or modified under the same ID during preview; aborting.`,
+						);
+					}
+				};
+			})()
+		: undefined;
 	const legacyLimit = MAX_CORE_SNAPSHOT_BYTES;
 	const totalBytes = (meta.counts.libraryBytes ?? 0) + (meta.counts.coreBytes ?? 0);
 	return restoreFromArchiveSourceV2Async({
 		source: archivePath,
 		targetDir: dataDir,
 		mode: options.mode ?? "replace",
-		dryRun: options.dryRun ?? false,
+		dryRun: isDryRun,
 		safetyReason: "pre-restore",
 		safetyLabel: `Auto safety backup before restoring ${options.id}`,
 		maxTotalBytes: Math.max(
@@ -2581,8 +3319,17 @@ export async function restoreBackupSnapshotV2Async(options: {
 			Math.min(totalBytes + 16 * 1024 * 1024, resolveLibraryQuotaBytes() + legacyLimit),
 		),
 		maxEntries: Math.max(20_000, meta.fileCount + 1),
+		onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
+		_verifyArchiveSourceForDryRun: verifySelectedBackupUnchanged,
 		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 		onBeforeCommitForTest: options.onBeforeCommitForTest,
+	}).catch((err: unknown) => {
+		if (isDryRun && isMissingArchiveOpenError(err, archivePath)) {
+			throw new BackupConflictError(
+				`Backup snapshot "${options.id}" was deleted or removed before preview could open it; aborting.`,
+			);
+		}
+		throw err;
 	});
 }
 

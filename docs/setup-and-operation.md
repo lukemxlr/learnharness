@@ -370,6 +370,98 @@ curl -fsS http://127.0.0.1:3000/api/health
 
 Your sessions, graph ledgers, attachments, `user-auth.json`, and provider credentials live in `/var/lib/learnharness` and persist across service restarts and upgrades.
 
+### 6.4 Offline Recovery for a Stale or Empty `.profile.lock`
+
+LearnHarness enforces single-writer ownership per profile directory (`LH_DATA_DIR`) using `<LH_DATA_DIR>/.profile.lock`. If a LearnHarness process terminates abruptly (for example, power loss, OS kill, or crash right after creating the lock file), an orphaned (stale PID) or empty (`0`-byte) `.profile.lock` can remain on disk and block subsequent startup with `ProfileLockError`.
+
+**Automatic lock takeover and force-unlock are intentionally disabled.** Follow these mandatory safety rules before touching any lock file:
+
+1. **Use only the confirmed absolute lock path:** The authoritative path is the exact absolute `.profile.lock` path reported by `ProfileLockError` or the startup log, cross-checked against your actually effective startup configuration. **Never** derive a deletion path from a guessed default or `WorkingDirectory`. If the path does not unambiguously belong to the affected profile, **delete nothing and leave `.profile.lock` untouched**.
+2. **Confirm offline state beyond process lists:** An empty process list, empty check output, or `0`-byte `.profile.lock` is **not** proof that the profile is offline — a supervisor, updater, scheduled task, startup item, timer, cron job, or another user/container can still respawn a process. Stop every process **and** every restart mechanism for the profile first. **If the offline state is unclear, delete nothing and leave `.profile.lock` untouched.**
+3. **Never delete database files, sidecars, or restore journals:** Remove **only** the confirmed `.profile.lock` file. Leave `learnharness.db`, `learnharness.db-wal`, `learnharness.db-shm`, `learnharness.db-journal`, `.restore-rollback-*/.replace-journal.json`, and `.restore-stage-*` completely untouched — SQLite and LearnHarness startup recovery need them to recover committed writes and interrupted restores cleanly.
+
+#### Windows: Packaged Electron vs. `desktop:dev` (and `--user-data-dir`)
+
+1. **Confirm the exact lock path from `ProfileLockError` or the startup log:**
+   - **Packaged Electron (local desktop mode, `electron/main.cjs`):** `LearnHarness.exe` spawns the bundled `server.js` child (`ELECTRON_RUN_AS_NODE=1`) with `LH_DATA_DIR = <userData>\data`, where `<userData>` is `%APPDATA%\LearnHarness` unless overridden via `--user-data-dir=<dir>`. `ProfileLockError` is logged in `<userData>\logs\main.log`.
+   - **`desktop:dev` (`package.json` → `concurrently -k "npm run dev" "LH_DEV_URL=http://localhost:3000 electron ."`):** Electron does **not** spawn `server.js` (its `<userData>-dev` directory holds only Electron shell logs/storage). The separate `next dev` server resolves `LH_DATA_DIR` from the shell environment **or Next.js `.env` files** (in precedence order: process environment, `.env.development.local`, `.env.local`, `.env.development`, `.env`), falling back to the application module's `data/` directory (`config.ts`) only if unset in all of them. `ProfileLockError` appears in the `desktop:dev` / `next dev` terminal output.
+   - Cross-check the absolute `.profile.lock` path from the error/log against your effective launch configuration (do not assume a default path). If it does not match unambiguously, **abort and leave `.profile.lock` untouched**.
+2. **Stop LearnHarness and check for running processes and restart triggers:**
+   - Quit LearnHarness cleanly. On signed builds, `electron-updater` can trigger install-on-quit (`autoInstallOnAppQuit`) and relaunch the app via its installer — wait for or stop any pending updater/installer before continuing.
+   - The commands below are **examples to help you inspect common places, not proof of an offline state** (also check any custom scripts, sync tools, or other user sessions):
+     ```powershell
+     # Example: running Electron, Node, or installer/updater processes
+     Get-CimInstance Win32_Process |
+       Where-Object {
+         $_.Name -in @("LearnHarness.exe", "electron.exe", "node.exe") -or
+         $_.Name -like "*LearnHarness*setup*" -or
+         $_.CommandLine -match "learnharness|migrate-profile|electron-updater"
+       } |
+       Select-Object ProcessId, Name, CommandLine | Format-List
+
+     # Example: scheduled tasks, Registry Run keys, and Windows Startup folders
+     Get-ScheduledTask | Select-Object TaskName, State, @{n="Actions";e={($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join "; "}} | Format-List
+     Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+     Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup" -ErrorAction SilentlyContinue
+     ```
+   - Stop every remaining process for this profile (e.g. `Stop-Process -Id <PID>`), pause any task/autostart/updater that could relaunch it, and re-verify. Remember: **empty check output or a `0`-byte `.profile.lock` alone is not proof that the profile is offline.** If you cannot guarantee offline state, **delete nothing and leave `.profile.lock` untouched**.
+3. **Remove ONLY the confirmed absolute `.profile.lock` path (guarded single statement):**
+   ```powershell
+   $LockPath = '<paste exact confirmed absolute .profile.lock path from ProfileLockError / log>'; if (($LockPath -match '^(?:[A-Za-z]:\\|\\\\)') -and (Split-Path -Leaf $LockPath) -eq '.profile.lock' -and ($item = Get-Item -LiteralPath $LockPath -Force -ErrorAction Stop) -and ($item -is [IO.FileInfo]) -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $LockPath } else { throw "Refusing to delete non-lock path: $LockPath" }
+   ```
+   Do **not** delete `learnharness.db`, `learnharness.db-wal`, `learnharness.db-shm`, `learnharness.db-journal`, or `.restore-rollback-*/.replace-journal.json`.
+4. **Start LearnHarness again** (and re-enable any scheduled task you paused). Existing profile data, SQLite WAL sidecars, and any restore journal are preserved and recovered automatically.
+
+#### Linux Server (`systemd` / Proxmox LXC and other supervisors)
+
+1. **Confirm the exact lock path from the log and cross-check the effective `LH_DATA_DIR`:**
+   - Read the exact absolute `.profile.lock` path from `ProfileLockError` in the service logs:
+     ```bash
+     sudo journalctl -u learnharness -n 100 --no-pager | grep -E "ProfileLockError|\.profile\.lock"
+     ```
+   - Cross-check that path against the actually effective unit/container configuration (`sudo systemctl cat learnharness` and `sudo systemctl show -p Environment,EnvironmentFiles,UnsetEnvironment learnharness`; for Docker, inspect `docker inspect` env vars and mounts):
+     - In `systemd`, `EnvironmentFile=` is applied **after** `Environment=`, so when both set `LH_DATA_DIR`, the value from `EnvironmentFile=` wins (even against a drop-in `Environment=LH_DATA_DIR=...`, unless cleared with an empty `EnvironmentFile=`). Within multiple `Environment=` lines or multiple `EnvironmentFile=` files, later entries win.
+     - A drop-in `UnsetEnvironment=` can clear `LH_DATA_DIR` after both `Environment=` and `EnvironmentFile=`.
+     - If `LH_DATA_DIR` is unset everywhere, `config.ts` resolves `data/` relative to the application module directory (`ROOT`), **not** `WorkingDirectory`. **Never** derive the deletion path from a guessed default or `WorkingDirectory`.
+   - If the confirmed log path does not unambiguously match the profile's effective `LH_DATA_DIR`, **abort and leave `.profile.lock` untouched**.
+2. **Stop the service and check for running processes and restart triggers:**
+   - Stop the `systemd` unit first so `Restart=on-failure` (`RestartSec=3` in `deploy/systemd/learnharness.service`) cannot respawn `node`:
+     ```bash
+     sudo systemctl stop learnharness
+     systemctl is-active learnharness
+     # Expected: inactive
+     ```
+     *(Under Docker or another supervisor such as `pm2`, stop the container/supervisor first — e.g. `docker stop <container>`, `docker compose stop`, or `pm2 stop learnharness` — so `restart: unless-stopped` / `always` cannot respawn the process.)*
+   - The commands below are **examples to inspect common process and restart sources, not proof of an offline state**. Note that timers, cron jobs, or wrapper scripts may have names unrelated to `learnharness` (for example, `maintenance.timer` invoking `update-server.sh` or a backup script), so review all active timers and scheduled jobs rather than relying on a name filter alone:
+     ```bash
+     # Example: running processes under the service user or matching common names
+     pgrep -a -u learnharness || true
+     ps -ef | grep -E "learnharness|migrate-profile|update-server" | grep -v grep || true
+
+     # Example: ALL systemd timers (inspect units even if their name does not mention learnharness)
+     systemctl list-timers --all
+
+     # Example: cron entries and host supervisors (also check custom wrapper scripts and docker ps / pm2 list)
+     sudo crontab -l 2>/dev/null || true
+     sudo ls -la /etc/crontab /etc/cron.* /var/spool/cron/crontabs 2>/dev/null || true
+     ```
+   - Stop or pause any active updater (`update-server.sh`, `migrate-profile.mjs`), timer, cron job, or supervisor targeting this profile, then re-verify. Remember: **empty command output, an empty process list, or a `0`-byte `.profile.lock` is not proof of an offline state.** If offline state cannot be confirmed, **delete nothing and leave `.profile.lock` untouched**.
+3. **Remove ONLY the confirmed absolute `.profile.lock` path (`rm` runs only if every guard succeeds, even when pasted into an interactive shell):**
+   ```bash
+   LOCK_PATH='<paste exact confirmed absolute .profile.lock path>' && \
+     test "${LOCK_PATH#/}" != "$LOCK_PATH" && \
+     test "$(basename -- "$LOCK_PATH")" = ".profile.lock" && \
+     test ! -L "$LOCK_PATH" && \
+     sudo -u learnharness rm -- "$LOCK_PATH"
+   ```
+   Do **not** delete `learnharness.db`, `learnharness.db-wal`, `learnharness.db-shm`, `learnharness.db-journal`, or `.restore-rollback-*/.replace-journal.json`.
+4. **Start the service again and verify `/api/health`:**
+   ```bash
+   sudo systemctl start learnharness
+   sudo systemctl status learnharness
+   curl -fsS http://127.0.0.1:3000/api/health
+   ```
+
 ---
 
 ## 7. Windows Desktop Remote Client & iPadOS Safari Usage
