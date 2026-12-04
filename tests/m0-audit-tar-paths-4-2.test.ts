@@ -400,4 +400,36 @@ describe("M0 Audit 4.2: TAR path validation against Windows case-folding, aliase
 		assert.deepEqual(snapshotTree(targetDir), before, "rejected manifest must not mutate live files");
 		assert.equal(fs.existsSync(path.join(targetDir, "prompts", "Safe.md")), false);
 	});
+
+	it("rejects superscript COM/LPT device names, uppercase-equivalent collisions, and unsafe explicit TAR directories", async () => {
+		assert.equal(isValidBundleRelativePath("prompts/COM\u00b9.txt"), false);
+		assert.equal(isValidBundleRelativePath("prompts/LPT\u00b2"), false);
+		assert.equal(canonicalBundlePathKey("prompts/stra\u00dfe.md"), canonicalBundlePathKey("prompts/STRASSE.md"));
+
+		// Explicit TAR directory entry (typeflag '5') colliding with a file
+		const dirHeader = Buffer.alloc(512, 0);
+		dirHeader.write("prompts/Note/", 0, 100, "utf8");
+		dirHeader.write("0000755\0", 100, 8, "ascii");
+		dirHeader.write("0000000\0", 108, 8, "ascii");
+		dirHeader.write("0000000\0", 116, 8, "ascii");
+		dirHeader.write("00000000000\0", 124, 12, "ascii");
+		dirHeader.write("00000000000\0", 136, 12, "ascii");
+		dirHeader.fill(0x20, 148, 156);
+		dirHeader.write("5", 156, 1, "ascii");
+		dirHeader.write("ustar\0", 257, 6, "ascii");
+		dirHeader.write("00", 263, 2, "ascii");
+		let chk = 0;
+		for (let i = 0; i < 512; i++) chk += dirHeader[i]!;
+		dirHeader.write(chk.toString(8).padStart(6, "0"), 148, 6, "ascii");
+		dirHeader[154] = 0;
+		dirHeader[155] = 0x20;
+
+		const fileArchive = buildRawTarGz([{ path: "prompts/note", bytes: Buffer.from("x") }]);
+		const rawTar = zlib.gunzipSync(fileArchive);
+		const combinedGz = zlib.gzipSync(Buffer.concat([dirHeader, rawTar]));
+		assert.throws(() => unpackTarGz(combinedGz), /Conflicting path/i);
+		const stagingDir = makeTempDir("lh-audit-4-2-dir-conflict-");
+		await assert.rejects(() => extractTarGzToDir(combinedGz, stagingDir), /Conflicting path/i);
+		assert.deepEqual(fs.readdirSync(stagingDir), []);
+	});
 });

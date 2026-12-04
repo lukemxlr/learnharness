@@ -135,7 +135,7 @@ function sha256Hex(bytes: Buffer | string): string {
 
 function isSecretName(name: string): boolean {
 	const lower = name.toLowerCase();
-	if (lower === "auth.json") return true;
+	if (lower.startsWith("auth.json")) return true;
 	if (lower.startsWith("user-auth.json")) return true;
 	if (lower.includes("-credentials.json")) return true;
 	if (lower.startsWith(".env")) return true;
@@ -1032,8 +1032,6 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 	const isAllowed = formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V2 ? isAllowedV2RestorePath : isAllowedV1RestorePath;
 	const dataEntries: StagedTarEntryMeta[] = [];
 	const byPath = new Map<string, StagedTarEntryMeta>();
-	/** V1 manifests may list now-excluded derived/cache entries; keep their staged hashes for tolerance checks. */
-	const skippedDisallowedByPath = new Map<string, StagedTarEntryMeta>();
 	const stagedRootAttachmentMeta = new Map<string, { filename: string; sizeBytes: number }>();
 	const stagedAttachmentBinaries = new Map<string, Map<string, number>>();
 
@@ -1058,7 +1056,6 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 		if (entry.path === MANIFEST_FILENAME) continue;
 		if (!isCanonicalExtractedAttachmentEntry(entry) && !isAllowed(entry.path)) {
 			warnings.push(`Skipped disallowed entry: ${entry.path}`);
-			skippedDisallowedByPath.set(entry.path, entry);
 			// Delete disallowed file from staging so it can never accidentally move into targetDir
 			removeFileQuietly(entry.diskPath);
 			continue;
@@ -1143,17 +1140,16 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 			for (const [relPath, expectedHash] of Object.entries(manifest.fileChecksums)) {
 				const entry = byPath.get(relPath);
 				if (!entry) {
-					// Historical V1 archives list derived/cache paths that are now excluded. The staged
-					// disallowed entry is deleted before restore, but its checksum must still verify.
+					// Historical V1 archives may include now-excluded derived/cache entries in their manifest.
+					// Only tolerate entries that were actually staged (and removed as disallowed) and match their hash.
 					if (formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V1) {
-						const skipped = skippedDisallowedByPath.get(relPath);
-						if (skipped) {
+						const skipped = stagedByPath.get(relPath);
+						if (skipped && skipped.path !== MANIFEST_FILENAME) {
 							if (skipped.sha256 !== expectedHash) {
 								throw new Error(`Backup integrity check failed: checksum mismatch for ${relPath}`);
 							}
 							continue;
 						}
-						if (isDerivedOrForbiddenPath(relPath)) continue;
 					}
 					throw new Error(`Backup integrity check failed: missing file ${relPath}`);
 				}

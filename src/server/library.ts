@@ -47,8 +47,8 @@ export const MAX_LIBRARY_ZIP_RATIO = 100;
 export const MAX_LIBRARY_UPLOAD_FILES = 500;
 export const MAX_LIBRARY_PATH_DEPTH = 10;
 
-const WIN32_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const SENSITIVE_NAME_RE = /^(?:\.env(?:\..+)?|auth\.json|user-auth\.json(?:\..+)?|.*-credentials\.json(?:\..+)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|.*\.pem|.*\.key|.*\.p12|.*\.pfx)$/i;
+const WIN32_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\.|$)/i;
+const SENSITIVE_NAME_RE = /^(?:\.env.*|auth\.json.*|user-auth\.json.*|.*-credentials\.json.*|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|.*\.pem|.*\.key|.*\.p12|.*\.pfx)$/i;
 const SENSITIVE_DIR_NAMES = new Set([".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".git", ".claude", ".codex", ".cursor", ".gemini"]);
 const IGNORED_OS_JUNK_NAMES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
 const ATOMIC_TEMP_FILE_RE = /\.tmp-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -138,7 +138,15 @@ export function sanitizeLibrarySegment(raw: string): string | null {
 
 function isSensitiveOrJunkSegment(segment: string, isDir: boolean): "junk" | "sensitive" | null {
 	const lower = segment.toLowerCase();
-	if (lower === "__macosx" || IGNORED_OS_JUNK_NAMES.has(lower) || lower.startsWith("._") || ATOMIC_TEMP_FILE_RE.test(segment)) {
+	if (
+		lower === "__macosx" ||
+		IGNORED_OS_JUNK_NAMES.has(lower) ||
+		lower.startsWith("._") ||
+		ATOMIC_TEMP_FILE_RE.test(segment) ||
+		lower.startsWith("search.db") ||
+		lower.startsWith("library-search.db") ||
+		lower.endsWith(".extracted.json")
+	) {
 		return "junk";
 	}
 	if (isDir && SENSITIVE_DIR_NAMES.has(lower)) return "sensitive";

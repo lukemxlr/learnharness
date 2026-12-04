@@ -312,7 +312,28 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 			"V1 tolerance must never hide a missing normal data file",
 		);
 
+		// An absent excluded path listed in a V1 manifest (not present in archive at all) must also fail.
+		const absentExcludedArchive = buildV1Archive(
+			[{ path: "settings.json", bytes: Buffer.from(JSON.stringify({ version: 1 })) }],
+			{},
+			{ "prompts/ghost.extracted.json": sha256Hex("never in archive") },
+		);
+		const absentTarget = makeTempDir("lh-m0-3-11-server-v1-absent-");
+		await assert.rejects(
+			() =>
+				restoreFromArchiveSourceV2Async({
+					source: absentExcludedArchive,
+					targetDir: absentTarget,
+					mode: "replace",
+					dryRun: false,
+					safetyReason: "pre-restore",
+				}),
+			/missing file/i,
+			"V1 tolerance must not silently accept absent entries missing from the archive",
+		);
+
 		closeAppDb(tamperedTarget);
 		closeAppDb(missingTarget);
+		closeAppDb(absentTarget);
 	});
 });

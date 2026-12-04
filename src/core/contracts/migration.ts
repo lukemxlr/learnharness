@@ -227,12 +227,12 @@ export function classifyMigrationPath(rawPath: string): MigrationPathKind {
 	return "relative";
 }
 
-const WINDOWS_RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const WINDOWS_RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\..*)?$/i;
 const WINDOWS_FORBIDDEN_FILENAME_CHARS = /[:<>"|?*]/;
 
-/** Platform-independent duplicate key: NFC normalization plus lowercasing. */
+/** Platform-independent duplicate key: NFC normalization plus Windows-compatible case folding. */
 export function canonicalBundlePathKey(relPath: string): string {
-	return relPath.normalize("NFC").toLowerCase();
+	return relPath.normalize("NFC").toUpperCase().toLowerCase();
 }
 
 /**

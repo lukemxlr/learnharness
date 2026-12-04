@@ -143,6 +143,23 @@ function trackTarPath(seenFiles: Set<string>, seenDirs: Set<string>, relPath: st
 	return null;
 }
 
+function trackTarDirectoryEntry(seenFiles: Set<string>, seenDirs: Set<string>, combined: string): void {
+	const normalized = combined.replace(/^\.\//, "").replace(/\/+$/, "");
+	if (normalized.length === 0 || normalized === ".") return;
+	if (!isValidBundleRelativePath(normalized)) {
+		throw new Error(`Unsafe path in backup archive: ${combined}`);
+	}
+	const key = canonicalBundlePathKey(normalized);
+	const segments = key.split("/");
+	for (let i = 1; i <= segments.length; i++) {
+		const dirKey = segments.slice(0, i).join("/");
+		if (seenFiles.has(dirKey)) {
+			throw new Error(`Conflicting path in backup archive: ${normalized}`);
+		}
+		seenDirs.add(dirKey);
+	}
+}
+
 function* tarChunks(entries: Iterable<TarEntry>): Generator<Buffer> {
 	const seen = new Set<string>();
 	const seenDirs = new Set<string>();
@@ -286,7 +303,11 @@ export function unpackTarGz(gzBytes: Buffer, opts: UnpackTarOptions = {}): TarEn
 			continue; // global PAX header
 		}
 		if (typeflag === "5") {
+			const rawName = readCString(header, 0, 100);
+			const rawPrefix = readCString(header, 345, 155);
+			const combined = nextPax?.path ?? (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
 			nextPax = null;
+			trackTarDirectoryEntry(seen, seenDirs, combined);
 			continue; // directory entry
 		}
 		if (typeflag !== "0" && typeflag !== "\0") {
@@ -438,8 +459,17 @@ async function validateTarFilePaths(
 					state = "pax";
 					continue;
 				}
-				if (typeflag === "g" || typeflag === "5") {
-					if (typeflag === "5") nextPax = null;
+				if (typeflag === "g") {
+					skipRemaining = size + pad;
+					state = skipRemaining > 0 ? "skip" : "header";
+					continue;
+				}
+				if (typeflag === "5") {
+					const rawName = readCString(header, 0, 100);
+					const rawPrefix = readCString(header, 345, 155);
+					const combined = nextPax?.path ?? (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
+					nextPax = null;
+					trackTarDirectoryEntry(seen, seenDirs, combined);
 					skipRemaining = size + pad;
 					state = skipRemaining > 0 ? "skip" : "header";
 					continue;
@@ -613,7 +643,11 @@ export async function extractTarGzToDir(
 						continue;
 					}
 					if (typeflag === "5") {
+						const rawName = readCString(header, 0, 100);
+						const rawPrefix = readCString(header, 345, 155);
+						const combined = nextPax?.path ?? (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
 						nextPax = null;
+						trackTarDirectoryEntry(seen, seenDirs, combined);
 						state = { kind: "skip", remaining: size + pad };
 						continue;
 					}

@@ -41,7 +41,7 @@ const APP_DB_NAME = "learnharness.db";
 
 function isSecretName(name) {
 	const lower = String(name).toLowerCase();
-	if (lower === "auth.json") return true;
+	if (lower.startsWith("auth.json")) return true;
 	if (lower.startsWith("user-auth.json")) return true;
 	if (lower.includes("-credentials.json")) return true;
 	if (lower.startsWith(".env")) return true;
@@ -273,7 +273,9 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 						segment === "." ||
 						segment === ".." ||
 						/[\\:\x00-\x1f]/.test(segment) ||
-						isSecretName(segment),
+						isSecretName(segment) ||
+						isDerivedSearchIndexName(segment) ||
+						segment.toLowerCase().endsWith(".extracted.json"),
 				)
 			) {
 				throw new Error("Unsafe local Study Library folder path.");
@@ -297,7 +299,9 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 					segment === "." ||
 					segment === ".." ||
 					/[\\:\x00-\x1f]/.test(segment) ||
-					isSecretName(segment)
+					isSecretName(segment) ||
+					isDerivedSearchIndexName(segment) ||
+					segment.toLowerCase().endsWith(".extracted.json")
 				) {
 					throw new Error("Unsafe local Study Library path.");
 				}
