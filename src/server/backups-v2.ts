@@ -35,6 +35,7 @@ import type {
 } from "../core/contracts/learner.ts";
 import type { LibraryCatalog, LibraryEntry } from "../core/contracts/library.ts";
 import {
+	canonicalBundlePathKey,
 	canonicalJsonString,
 	isValidBundleRelativePath,
 	sanitizeFileAccessSettingsForPlatform,
@@ -1122,6 +1123,20 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 			throw new Error("Backup manifest and Study Library contents do not match.");
 		}
 		if (manifest.fileChecksums && typeof manifest.fileChecksums === "object") {
+			const manifestPaths = new Map<string, string>();
+			for (const relPath of Object.keys(manifest.fileChecksums)) {
+				if (!isValidBundleRelativePath(relPath)) {
+					throw new Error(`Invalid bundle relative path in backup manifest: ${relPath}`);
+				}
+				const key = canonicalBundlePathKey(relPath);
+				const previous = manifestPaths.get(key);
+				if (previous !== undefined) {
+					throw new Error(
+						`Duplicate case-folded path in backup manifest: ${relPath} (collides with ${previous})`,
+					);
+				}
+				manifestPaths.set(key, relPath);
+			}
 			for (const [relPath, expectedHash] of Object.entries(manifest.fileChecksums)) {
 				const entry = byPath.get(relPath);
 				if (!entry) throw new Error(`Backup integrity check failed: missing file ${relPath}`);

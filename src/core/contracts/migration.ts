@@ -227,7 +227,18 @@ export function classifyMigrationPath(rawPath: string): MigrationPathKind {
 	return "relative";
 }
 
-/** Strict validation for bundle-relative POSIX file paths (blocks traversal, backslashes, drives, NUL). */
+const WINDOWS_RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const WINDOWS_FORBIDDEN_FILENAME_CHARS = /[:<>"|?*]/;
+
+/** Platform-independent duplicate key: NFC normalization plus lowercasing. */
+export function canonicalBundlePathKey(relPath: string): string {
+	return relPath.normalize("NFC").toLowerCase();
+}
+
+/**
+ * Strict validation for bundle-relative POSIX file paths (blocks traversal, backslashes, drives, NUL,
+ * Windows reserved device names, Windows trailing dot/space aliases, and Windows-forbidden characters).
+ */
 export function isValidBundleRelativePath(relPath: string): boolean {
 	if (typeof relPath !== "string" || relPath.length === 0 || relPath.length > 512) return false;
 	if (/[\x00-\x1f\x7f]/.test(relPath)) return false;
@@ -236,6 +247,9 @@ export function isValidBundleRelativePath(relPath: string): boolean {
 	const segments = relPath.split("/");
 	for (const segment of segments) {
 		if (segment.length === 0 || segment === "." || segment === "..") return false;
+		if (WINDOWS_RESERVED_DEVICE_NAME.test(segment)) return false;
+		if (/[. ]$/.test(segment)) return false;
+		if (WINDOWS_FORBIDDEN_FILENAME_CHARS.test(segment)) return false;
 	}
 	return true;
 }
@@ -496,10 +510,19 @@ export function parseMigrationBundleManifest(raw: unknown): MigrationBundleManif
 		throw new Error("manifest.fileChecksums must be an object");
 	}
 	const fileChecksums: Record<string, string> = {};
+	const canonicalPaths = new Map<string, string>();
 	for (const [relPath, sha] of Object.entries(raw.fileChecksums)) {
 		if (!isValidBundleRelativePath(relPath)) {
 			throw new Error(`Invalid bundle relative path in manifest.fileChecksums: ${relPath}`);
 		}
+		const canonical = canonicalBundlePathKey(relPath);
+		const previous = canonicalPaths.get(canonical);
+		if (previous !== undefined) {
+			throw new Error(
+				`Duplicate case-folded bundle relative path in manifest.fileChecksums: ${relPath} (collides with ${previous})`,
+			);
+		}
+		canonicalPaths.set(canonical, relPath);
 		if (!isAttachmentSha256(sha)) {
 			throw new Error(`Invalid SHA-256 checksum for ${relPath}`);
 		}

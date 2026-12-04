@@ -12,7 +12,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { Gzip } from "fflate";
-import { isValidBundleRelativePath } from "../core/contracts/migration.ts";
+import { canonicalBundlePathKey, isValidBundleRelativePath } from "../core/contracts/migration.ts";
 
 export interface TarEntry {
 	path: string;
@@ -123,18 +123,42 @@ function padToBlock(size: number): Buffer | null {
 	return rem === 0 ? null : Buffer.alloc(BLOCK_SIZE - rem, 0);
 }
 
+type TarPathConflict = "duplicate" | "file-dir" | null;
+
+/**
+ * Track case/Unicode-folded file paths and their implied ancestor directories so
+ * Windows-style aliases and file-vs-directory prefix collisions are rejected on every platform.
+ */
+function trackTarPath(seenFiles: Set<string>, seenDirs: Set<string>, relPath: string): TarPathConflict {
+	const key = canonicalBundlePathKey(relPath);
+	if (seenFiles.has(key)) return "duplicate";
+	if (seenDirs.has(key)) return "file-dir";
+	const segments = key.split("/");
+	for (let i = 1; i < segments.length; i++) {
+		const ancestor = segments.slice(0, i).join("/");
+		if (seenFiles.has(ancestor)) return "file-dir";
+		seenDirs.add(ancestor);
+	}
+	seenFiles.add(key);
+	return null;
+}
+
 function* tarChunks(entries: Iterable<TarEntry>): Generator<Buffer> {
 	const seen = new Set<string>();
+	const seenDirs = new Set<string>();
 
 	for (const entry of entries) {
 		const relPath = entry.path.replace(/\\/g, "/");
 		if (!isValidBundleRelativePath(relPath)) {
 			throw new Error(`Invalid archive entry path: ${entry.path}`);
 		}
-		if (seen.has(relPath)) {
+		const conflict = trackTarPath(seen, seenDirs, relPath);
+		if (conflict === "duplicate") {
 			throw new Error(`Duplicate archive entry path: ${relPath}`);
 		}
-		seen.add(relPath);
+		if (conflict === "file-dir") {
+			throw new Error(`Conflicting archive entry path: ${relPath}`);
+		}
 
 		const bytes = Buffer.isBuffer(entry.bytes) ? entry.bytes : Buffer.from(entry.bytes);
 		const mtimeSec = Math.floor((entry.mtimeMs ?? Date.now()) / 1000);
@@ -216,6 +240,7 @@ export function unpackTarGz(gzBytes: Buffer, opts: UnpackTarOptions = {}): TarEn
 
 	const entries: TarEntry[] = [];
 	const seen = new Set<string>();
+	const seenDirs = new Set<string>();
 	let totalBytes = 0;
 	let offset = 0;
 	let nextPax: Record<string, string> | null = null;
@@ -277,10 +302,13 @@ export function unpackTarGz(gzBytes: Buffer, opts: UnpackTarOptions = {}): TarEn
 		if (!isValidBundleRelativePath(normalized)) {
 			throw new Error(`Unsafe path in backup archive: ${combined}`);
 		}
-		if (seen.has(normalized)) {
+		const conflict = trackTarPath(seen, seenDirs, normalized);
+		if (conflict === "duplicate") {
 			throw new Error(`Duplicate path in backup archive: ${normalized}`);
 		}
-		seen.add(normalized);
+		if (conflict === "file-dir") {
+			throw new Error(`Conflicting path in backup archive: ${normalized}`);
+		}
 
 		totalBytes += data.length;
 		if (entries.length + 1 > maxEntries) {
@@ -309,6 +337,161 @@ export interface StagedTarEntryMeta {
 }
 
 /**
+ * Pre-pass over a `.tar.gz` that validates every entry path (aliases, reserved names,
+ * case-folded duplicates, file/directory prefix collisions) before the extractor creates
+ * any directory or opens any staging file. File bytes are skipped, never buffered.
+ */
+async function validateTarFilePaths(
+	source: string | Buffer,
+	maxEntries: number,
+	maxTotalBytes: number,
+): Promise<void> {
+	const rawStream = typeof source === "string"
+		? fs.createReadStream(/* turbopackIgnore: true */ source, { highWaterMark: 64 * 1024 })
+		: Readable.from([source]);
+	const gunzip = zlib.createGunzip({ chunkSize: 256 * 1024 });
+	let rawStreamErr: unknown = null;
+	rawStream.on("error", (err: Error) => {
+		rawStreamErr = err;
+		if (!gunzip.destroyed) gunzip.destroy(err);
+	});
+	rawStream.pipe(gunzip);
+
+	const seen = new Set<string>();
+	const seenDirs = new Set<string>();
+	let totalBytes = 0;
+	let entryCount = 0;
+	let nextPax: Record<string, string> | null = null;
+	let state: "header" | "skip" | "pax" = "header";
+	let skipRemaining = 0;
+	let paxChunks: Buffer[] = [];
+	let paxRemaining = 0;
+	let paxPad = 0;
+	let pending = Buffer.alloc(0);
+
+	try {
+		for await (const rawChunk of gunzip) {
+			const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+			let buf = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+			pending = Buffer.alloc(0);
+			let pos = 0;
+
+			while (pos < buf.length) {
+				if (skipRemaining > 0) {
+					const take = Math.min(skipRemaining, buf.length - pos);
+					pos += take;
+					skipRemaining -= take;
+					if (skipRemaining === 0) state = "header";
+					continue;
+				}
+				if (state === "pax") {
+					const take = Math.min(paxRemaining, buf.length - pos);
+					if (take > 0) {
+						paxChunks.push(Buffer.from(buf.subarray(pos, pos + take)));
+						pos += take;
+						paxRemaining -= take;
+					}
+					if (paxRemaining === 0) {
+						nextPax = parsePaxRecords(Buffer.concat(paxChunks));
+						state = paxPad > 0 ? "skip" : "header";
+						skipRemaining = paxPad;
+					}
+					continue;
+				}
+				if (buf.length - pos < BLOCK_SIZE) {
+					pending = Buffer.from(buf.subarray(pos));
+					pos = buf.length;
+					break;
+				}
+				const header = buf.subarray(pos, pos + BLOCK_SIZE);
+				pos += BLOCK_SIZE;
+
+				let allZero = true;
+				for (let i = 0; i < BLOCK_SIZE; i++) {
+					if (header[i] !== 0) {
+						allZero = false;
+						break;
+					}
+				}
+				if (allZero) return;
+
+				const storedChecksum = parseOctal(header, 148, 8);
+				let computed = 0;
+				for (let i = 0; i < BLOCK_SIZE; i++) {
+					computed += i >= 148 && i < 156 ? 0x20 : header[i]!;
+				}
+				if (!Number.isFinite(storedChecksum) || storedChecksum !== computed) {
+					throw new Error("Corrupt backup archive header checksum.");
+				}
+				const size = parseOctal(header, 124, 12);
+				if (!Number.isFinite(size) || size < 0) {
+					throw new Error("Corrupt backup archive entry size.");
+				}
+				const pad = (BLOCK_SIZE - (size % BLOCK_SIZE)) % BLOCK_SIZE;
+				const typeflag = String.fromCharCode(header[156] || 0x30);
+
+				if (typeflag === "x") {
+					if (size > 64 * 1024) throw new Error("Oversized PAX header in backup archive.");
+					paxChunks = [];
+					paxRemaining = size;
+					paxPad = pad;
+					state = "pax";
+					continue;
+				}
+				if (typeflag === "g" || typeflag === "5") {
+					if (typeflag === "5") nextPax = null;
+					skipRemaining = size + pad;
+					state = skipRemaining > 0 ? "skip" : "header";
+					continue;
+				}
+				if (typeflag !== "0" && typeflag !== "\0") {
+					throw new Error(`Unsupported tar entry type "${typeflag}" in backup archive (symlinks/special files are rejected).`);
+				}
+
+				const rawName = readCString(header, 0, 100);
+				const rawPrefix = readCString(header, 345, 155);
+				const combined = nextPax?.path ?? (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
+				nextPax = null;
+				const normalized = combined.replace(/^\.\//, "");
+				if (!isValidBundleRelativePath(normalized)) {
+					throw new Error(`Unsafe path in backup archive: ${combined}`);
+				}
+				const conflict = trackTarPath(seen, seenDirs, normalized);
+				if (conflict === "duplicate") {
+					throw new Error(`Duplicate path in backup archive: ${normalized}`);
+				}
+				if (conflict === "file-dir") {
+					throw new Error(`Conflicting path in backup archive: ${normalized}`);
+				}
+
+				totalBytes += size;
+				entryCount++;
+				if (entryCount > maxEntries) {
+					throw new Error(`Backup archive exceeds maximum entry limit (${maxEntries}).`);
+				}
+				if (totalBytes > maxTotalBytes) {
+					throw new Error(`Backup archive exceeds maximum uncompressed size (${Math.round(maxTotalBytes / (1024 * 1024))} MiB).`);
+				}
+
+				skipRemaining = size + pad;
+				state = skipRemaining > 0 ? "skip" : "header";
+			}
+		}
+	} catch (err) {
+		if (rawStreamErr !== null && err === rawStreamErr) {
+			throw err;
+		}
+		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
+			throw err;
+		}
+		throw new Error(`Invalid or oversized backup archive: ${err instanceof Error ? err.message : String(err)}`);
+	} finally {
+		rawStream.destroy();
+		gunzip.destroy();
+	}
+}
+
+/**
  * Stream-extract a `.tar.gz` archive (file path or Buffer) directly into `destDir`
  * with constant memory usage — never loads the full uncompressed archive into RAM.
  * Enforces identical checksum, path-traversal, symlink, duplicate, entry-count, and
@@ -321,6 +504,8 @@ export async function extractTarGzToDir(
 ): Promise<StagedTarEntryMeta[]> {
 	const maxEntries = opts.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const maxTotalBytes = opts.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
+	// Validate the whole archive before staging anything, so invalid paths can never leave partial files.
+	await validateTarFilePaths(source, maxEntries, maxTotalBytes);
 	const rootDir = path.resolve(/* turbopackIgnore: true */ destDir);
 	fs.mkdirSync(/* turbopackIgnore: true */ rootDir, { recursive: true });
 
@@ -340,6 +525,7 @@ export async function extractTarGzToDir(
 
 	const entries: StagedTarEntryMeta[] = [];
 	const seen = new Set<string>();
+	const seenDirs = new Set<string>();
 	let totalBytes = 0;
 	let nextPax: Record<string, string> | null = null;
 	let done = false;
@@ -444,10 +630,13 @@ export async function extractTarGzToDir(
 					if (!isValidBundleRelativePath(normalized)) {
 						throw new Error(`Unsafe path in backup archive: ${combined}`);
 					}
-					if (seen.has(normalized)) {
+					const conflict = trackTarPath(seen, seenDirs, normalized);
+					if (conflict === "duplicate") {
 						throw new Error(`Duplicate path in backup archive: ${normalized}`);
 					}
-					seen.add(normalized);
+					if (conflict === "file-dir") {
+						throw new Error(`Conflicting path in backup archive: ${normalized}`);
+					}
 
 					totalBytes += size;
 					if (entries.length + 1 > maxEntries) {
@@ -462,7 +651,15 @@ export async function extractTarGzToDir(
 						throw new Error(`Unsafe path in backup archive: ${combined}`);
 					}
 					fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(diskPath), { recursive: true });
-					const fd = fs.openSync(/* turbopackIgnore: true */ diskPath, "w");
+					let fd: number;
+					try {
+						fd = fs.openSync(/* turbopackIgnore: true */ diskPath, "wx");
+					} catch (err) {
+						if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+							throw new Error(`Conflicting path in backup archive: ${normalized}`);
+						}
+						throw err;
+					}
 					const mtimeMs = Number.isFinite(mtimeSec) && mtimeSec > 0 ? mtimeSec * 1000 : undefined;
 					if (size === 0) {
 						fs.closeSync(fd);
@@ -536,7 +733,7 @@ export async function extractTarGzToDir(
 		if (rawStreamErr !== null && err === rawStreamErr) {
 			throw err;
 		}
-		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
+		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
 			throw err;
 		}
 		throw new Error(`Invalid or oversized backup archive: ${err instanceof Error ? err.message : String(err)}`);
