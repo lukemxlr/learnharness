@@ -3034,7 +3034,9 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				}
 			}
 
-			const library = planLibraryRestore(libraryEntries, targetDir, options.mode, !options.dryRun);
+			const library = planLibraryRestore(libraryEntries, targetDir, options.mode, !options.dryRun, {
+				skipExcludedEntries: formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V1,
+			});
 
 			// ─── MERGE MODE (atomic transactional SQLite + staged file merge with crash-safe journaled swap) ───
 			if (options.mode === "merge") {
@@ -3359,10 +3361,10 @@ export async function restoreFromArchiveSourceV2Async(options: {
 							renameRetryingSync(/* turbopackIgnore: true */ stagedFile, /* turbopackIgnore: true */ dest, false);
 						}
 					}
-					renameRetryingSync(
-						/* turbopackIgnore: true */ libraryEntries.get(LIBRARY_ARCHIVE_CATALOG)!,
+					fs.writeFileSync(
 						/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ libRoot, "catalog.json"),
-						false,
+						`${JSON.stringify(library.catalog, null, "\t")}\n`,
+						"utf8",
 					);
 				}
 

@@ -136,13 +136,10 @@ export function sanitizeLibrarySegment(raw: string): string | null {
 	return cleaned;
 }
 
-function isSensitiveOrJunkSegment(segment: string, isDir: boolean): "junk" | "sensitive" | null {
+function isBackupExcludedLibrarySegment(segment: string): boolean {
 	const lower = segment.toLowerCase();
-	if (
-		lower === "__macosx" ||
-		IGNORED_OS_JUNK_NAMES.has(lower) ||
-		lower.startsWith("._") ||
-		ATOMIC_TEMP_FILE_RE.test(segment) ||
+	return (
+		SENSITIVE_NAME_RE.test(segment) ||
 		lower.startsWith("search.db") ||
 		lower.startsWith("library-search.db") ||
 		lower === "fts.db" ||
@@ -150,7 +147,12 @@ function isSensitiveOrJunkSegment(segment: string, isDir: boolean): "junk" | "se
 		lower.endsWith(".fts.db") ||
 		lower.startsWith("search-index.") ||
 		lower.endsWith(".extracted.json")
-	) {
+	);
+}
+
+function isSensitiveOrJunkSegment(segment: string, isDir: boolean): "junk" | "sensitive" | null {
+	const lower = segment.toLowerCase();
+	if (lower === "__macosx" || IGNORED_OS_JUNK_NAMES.has(lower) || lower.startsWith("._") || ATOMIC_TEMP_FILE_RE.test(segment)) {
 		return "junk";
 	}
 	if (isDir && SENSITIVE_DIR_NAMES.has(lower)) return "sensitive";
@@ -1478,11 +1480,13 @@ export function* iterateLibraryArchive(
 		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
 	}
 	const catalog = reconcileLibraryCatalog(dataDir, persist);
-	if (!includeEmpty && !catalog.entries.length) return;
-	const catalogBytes = Buffer.from(JSON.stringify(catalog));
-	checkSize?.(catalog.entries.reduce((sum, entry) => sum + (entry.sizeBytes ?? 0), 0));
+	const exportedEntries = catalog.entries.filter((entry) => !entry.relPath.split("/").some(isBackupExcludedLibrarySegment));
+	const exportedCatalog: LibraryCatalog = { ...catalog, entries: exportedEntries };
+	if (!includeEmpty && !exportedCatalog.entries.length) return;
+	const catalogBytes = Buffer.from(JSON.stringify(exportedCatalog));
+	checkSize?.(exportedCatalog.entries.reduce((sum, entry) => sum + (entry.sizeBytes ?? 0), 0));
 	yield [LIBRARY_ARCHIVE_CATALOG, catalogBytes];
-	for (const entry of catalog.entries) {
+	for (const entry of exportedCatalog.entries) {
 		if (entry.kind !== "file") continue;
 		const target = assertWithinRootNoSymlinks(dataDir, path.join(libraryFilesDir(dataDir), entry.relPath));
 		const bytes = fs.readFileSync(target);
@@ -1497,7 +1501,11 @@ export function collectLibraryArchive(dataDir: string, includeEmpty = false, per
 
 type LibraryRestore = { catalog: LibraryCatalog; files: Map<string, Buffer | string> };
 
-function parseLibraryArchive(archive: ReadonlyMap<string, Buffer | string>): LibraryRestore | null {
+function parseLibraryArchive(
+	archive: ReadonlyMap<string, Buffer | string>,
+	options?: { skipExcludedEntries?: boolean },
+): LibraryRestore | null {
+	const skipExcludedEntries = Boolean(options?.skipExcludedEntries);
 	const libraryEntries = [...archive.keys()].filter((key) => key.startsWith("library/"));
 	if (!libraryEntries.length) return null;
 	const encoded = archive.get(LIBRARY_ARCHIVE_CATALOG);
@@ -1507,20 +1515,35 @@ function parseLibraryArchive(archive: ReadonlyMap<string, Buffer | string>): Lib
 	const known = new Map<string, LibraryEntry>();
 	const paths = new Set<string>();
 	const files = new Map<string, Buffer | string>();
+	const keptEntries: LibraryEntry[] = [];
+	let skippedFileCount = 0;
 	let scratch = Buffer.alloc(0);
 	for (const entry of catalog.entries) {
 		if (!entry || (entry.kind !== "file" && entry.kind !== "folder") ||
 			!isValidLibraryEntryId(entry.id) || known.has(entry.id) ||
 			entry.id[4] !== (entry.kind === "file" ? "f" : "d") ||
 			typeof entry.name !== "string" || sanitizeLibrarySegment(entry.name) !== entry.name ||
-			isSensitiveOrJunkSegment(entry.name, entry.kind === "folder") ||
 			typeof entry.relPath !== "string" || entry.relPath.split("/").length > MAX_LIBRARY_PATH_DEPTH ||
 			paths.has(entry.relPath.toLowerCase()) ||
 			!Number.isFinite(Date.parse(entry.createdAt)) || !Number.isFinite(Date.parse(entry.updatedAt))) {
 			throw new Error("Invalid or duplicate Study Library catalog entry.");
 		}
+		const isExcluded = entry.relPath.split("/").some(isBackupExcludedLibrarySegment);
+		if (isExcluded) {
+			if (skipExcludedEntries) {
+				if (entry.kind === "file" && archive.has(archiveFilePath(entry.id))) {
+					skippedFileCount++;
+				}
+				continue;
+			}
+			throw new Error("Invalid or duplicate Study Library catalog entry.");
+		}
+		if (isSensitiveOrJunkSegment(entry.name, entry.kind === "folder")) {
+			throw new Error("Invalid or duplicate Study Library catalog entry.");
+		}
 		known.set(entry.id, entry);
 		paths.add(entry.relPath.toLowerCase());
+		keptEntries.push(entry);
 		if (entry.kind === "folder") continue;
 		const source = archive.get(archiveFilePath(entry.id));
 		let bytes: Buffer | undefined;
@@ -1553,17 +1576,23 @@ function parseLibraryArchive(archive: ReadonlyMap<string, Buffer | string>): Lib
 		}
 		files.set(entry.id, source!);
 	}
-	if (libraryEntries.length !== files.size + 1) throw new Error("Unreferenced Study Library file in archive.");
-	for (const entry of catalog.entries) {
+	if (libraryEntries.length !== files.size + skippedFileCount + 1) throw new Error("Unreferenced Study Library file in archive.");
+	for (const entry of keptEntries) {
 		const parent = entry.parentId === null ? null : known.get(entry.parentId);
 		if (entry.parentId !== null && parent?.kind !== "folder") throw new Error("Missing Study Library parent folder.");
 		if (entry.relPath !== (parent ? `${parent.relPath}/${entry.name}` : entry.name)) throw new Error("Invalid Study Library catalog path.");
 	}
-	return { catalog, files };
+	return { catalog: { ...catalog, entries: keptEntries }, files };
 }
 
-export function planLibraryRestore(archive: ReadonlyMap<string, Buffer | string>, dataDir: string, mode: "merge" | "replace", recover = false): LibraryRestore | null {
-	const incoming = parseLibraryArchive(archive);
+export function planLibraryRestore(
+	archive: ReadonlyMap<string, Buffer | string>,
+	dataDir: string,
+	mode: "merge" | "replace",
+	recover = false,
+	options?: { skipExcludedEntries?: boolean },
+): LibraryRestore | null {
+	const incoming = parseLibraryArchive(archive, options);
 	if (!incoming) return null;
 	assertWithinRootNoSymlinks(dataDir, libraryRootDir(dataDir));
 	if (recover) {

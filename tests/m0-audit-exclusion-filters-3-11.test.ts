@@ -11,6 +11,7 @@ const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-11-se
 process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 
 const { closeAllAppDbs, closeAppDb, getAppDb } = await import("../src/store/sqlite/db.ts");
+const { listLibrary, resolveLibraryEntryById } = await import("../src/server/library.ts");
 const {
 	BACKUP_ARCHIVE_FORMAT_VERSION_V1,
 	BACKUP_ARCHIVE_FORMAT_VERSION_V2,
@@ -405,6 +406,92 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 
 		// Source catalog on disk must remain byte-for-byte untouched with all legacy IDs intact.
 		assert.equal(fs.readFileSync(catalogPath, "utf8"), originalCatalogRaw);
+
+		// Normal Library listing and ID lookup on the same legacy profile must NOT drop legacy IDs.
+		const listed = listLibrary({ dataDir });
+		assert.ok(listed.entries.some((e) => e.id === "lib_f_extr12345678"), "listLibrary must keep legacy notes.extracted.json ID");
+		const resolved = resolveLibraryEntryById("lib_f_extr12345678", dataDir);
+		assert.equal(resolved?.entry.name, "notes.extracted.json");
 		closeAppDb(dataDir);
+	});
+
+	it("historical V1 archive with a mixed Study Library catalog restores only regular entries", async () => {
+		const keepBytes = Buffer.from("regular chapter text\n", "utf8");
+		const extractedBytes = Buffer.from('{"text":"legacy extracted"}\n', "utf8");
+		const indexBytes = Buffer.from("legacy search index\n", "utf8");
+		const now = "2026-04-01T00:00:00.000Z";
+		const mixedCatalog = {
+			version: 1,
+			updatedAt: now,
+			entries: [
+				{
+					id: "lib_f_keep12345678",
+					kind: "file",
+					name: "chapter1.txt",
+					relPath: "chapter1.txt",
+					parentId: null,
+					mimeType: "text/plain",
+					attachmentKind: "text",
+					sizeBytes: keepBytes.length,
+					sha256: sha256Hex(keepBytes),
+					createdAt: now,
+					updatedAt: now,
+				},
+				{
+					id: "lib_f_extr12345678",
+					kind: "file",
+					name: "notes.extracted.json",
+					relPath: "notes.extracted.json",
+					parentId: null,
+					mimeType: "application/json",
+					attachmentKind: "text",
+					sizeBytes: extractedBytes.length,
+					sha256: sha256Hex(extractedBytes),
+					createdAt: now,
+					updatedAt: now,
+				},
+				{
+					id: "lib_f_idx112345678",
+					kind: "file",
+					name: "search-index.db.txt",
+					relPath: "search-index.db.txt",
+					parentId: null,
+					mimeType: "text/plain",
+					attachmentKind: "text",
+					sizeBytes: indexBytes.length,
+					sha256: sha256Hex(indexBytes),
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+		};
+		const catalogBytes = Buffer.from(JSON.stringify(mixedCatalog), "utf8");
+		const v1MixedArchive = buildV1Archive([
+			{ path: "settings.json", bytes: Buffer.from(JSON.stringify({ version: 1, marker: "v1-lib" }), "utf8") },
+			{ path: "library/catalog.json", bytes: catalogBytes },
+			{ path: "library/files/lib_f_keep12345678", bytes: keepBytes },
+			{ path: "library/files/lib_f_extr12345678", bytes: extractedBytes },
+			{ path: "library/files/lib_f_idx112345678", bytes: indexBytes },
+		]);
+
+		for (const mode of ["replace", "merge"] as const) {
+			const targetDir = makeTempDir(`lh-m0-3-11-v1-mixed-lib-${mode}-`);
+			await restoreFromArchiveSourceV2Async({
+				source: v1MixedArchive,
+				targetDir,
+				mode,
+				dryRun: false,
+				safetyReason: "pre-restore",
+			});
+			assert.equal(fs.existsSync(path.join(targetDir, "library", "files", "chapter1.txt")), true);
+			assert.equal(fs.existsSync(path.join(targetDir, "library", "files", "notes.extracted.json")), false);
+			assert.equal(fs.existsSync(path.join(targetDir, "library", "files", "search-index.db.txt")), false);
+			const restoredCatalog = JSON.parse(fs.readFileSync(path.join(targetDir, "library", "catalog.json"), "utf8"));
+			assert.deepEqual(
+				restoredCatalog.entries.map((e: { name: string }) => e.name),
+				["chapter1.txt"],
+			);
+			closeAppDb(targetDir);
+		}
 	});
 });
