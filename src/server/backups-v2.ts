@@ -33,7 +33,7 @@ import type {
 	LearnerObservation,
 	Watchpoint,
 } from "../core/contracts/learner.ts";
-import type { LibraryCatalog, LibraryEntry } from "../core/contracts/library.ts";
+import type { LibraryCatalog } from "../core/contracts/library.ts";
 import {
 	canonicalBundlePathKey,
 	canonicalJsonString,
@@ -2355,13 +2355,12 @@ function reserveDryRunPathInTreeKinds(
 
 function prepareMergedFilesInStaging(opts: {
 	targetDir: string;
-	stageDir: string;
 	mergedOutDir: string;
 	dataEntries: readonly StagedTarEntryMeta[];
-	libraryPlan: { catalog: LibraryCatalog } | null;
+	libraryPlan: { catalog: LibraryCatalog; files: Map<string, Buffer | string> } | null;
 	dryRun?: boolean;
 }): StagedFileMergeResult {
-	const { targetDir, stageDir, mergedOutDir, dataEntries, libraryPlan, dryRun = false } = opts;
+	const { targetDir, mergedOutDir, dataEntries, libraryPlan, dryRun = false } = opts;
 	const mergedTopItems = new Set<string>();
 	let attachmentsIngested = 0;
 	let graphNodesAdded = 0;
@@ -2684,68 +2683,49 @@ function prepareMergedFilesInStaging(opts: {
 		mergedTopItems.add("themes");
 	}
 
-	// 7. Study Library merge (dry-run validates strictly read-only with ZERO live hardlinks; apply hardlinks into staging)
+	// 7. Study Library merge: apply the complete planLibraryRestore() tree (final paths, sources,
+	// newer bytes) instead of re-reading the target catalog and skipping existing ids/paths.
+	// Dry-run validates the same plan strictly read-only with ZERO live hardlinks.
 	if (libraryPlan) {
-		const targetLibRoot = path.join(/* turbopackIgnore: true */ targetDir, "library");
-		const targetLibFiles = path.join(/* turbopackIgnore: true */ targetLibRoot, "files");
 		const outLibRoot = path.join(/* turbopackIgnore: true */ mergedOutDir, "library");
 		const outLibFiles = path.join(/* turbopackIgnore: true */ outLibRoot, "files");
-		let dryRunLibTreeKinds: Map<string, "file" | "dir"> | null = null;
-		if (dryRun) {
-			dryRunLibTreeKinds = collectReadOnlyTreeKinds(targetLibFiles);
-		} else {
-			fs.mkdirSync(/* turbopackIgnore: true */ outLibFiles, { recursive: true });
-			cloneTreeLinkOrCopy(targetLibFiles, outLibFiles);
-		}
-
-		const existingCatalogPath = path.join(/* turbopackIgnore: true */ targetLibRoot, "catalog.json");
-		let mergedEntries: LibraryEntry[] = [];
-		if (fs.existsSync(/* turbopackIgnore: true */ existingCatalogPath)) {
-			try {
-				const existingCatalog = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ existingCatalogPath, "utf8")) as LibraryCatalog;
-				if (existingCatalog?.version === 1 && Array.isArray(existingCatalog.entries)) {
-					mergedEntries = [...existingCatalog.entries];
-				}
-			} catch {
-				mergedEntries = [];
-			}
-		}
-		const seenIds = new Set(mergedEntries.map((e) => e.id));
-		const seenRelPaths = new Set(mergedEntries.map((e) => e.relPath));
+		// Preserve the T2 path-collision protection as a read-only pre-check against the live tree,
+		// identical for dry-run and apply, before any staging file is created.
+		const existingLibTreeKinds = collectReadOnlyTreeKinds(
+			path.join(/* turbopackIgnore: true */ targetDir, "library", "files"),
+		);
+		if (!dryRun) fs.mkdirSync(/* turbopackIgnore: true */ outLibFiles, { recursive: true });
 
 		for (const item of libraryPlan.catalog.entries) {
 			const dest = path.resolve(/* turbopackIgnore: true */ outLibFiles, ...item.relPath.split("/"));
 			if (!dest.startsWith(`${outLibFiles}${path.sep}`)) {
 				throw new Error(`Unsafe library path in backup: ${item.relPath}`);
 			}
-			if (seenIds.has(item.id) || seenRelPaths.has(item.relPath)) continue;
+			reserveDryRunPathInTreeKinds(existingLibTreeKinds, item.relPath, item.kind);
 			if (item.kind === "folder") {
-				if (dryRun) {
-					reserveDryRunPathInTreeKinds(dryRunLibTreeKinds!, item.relPath, "folder");
-				} else {
-					fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
-				}
-			} else {
-				const stagedFile = path.join(/* turbopackIgnore: true */ stageDir, "library", "files", item.id);
-				if (!fs.existsSync(/* turbopackIgnore: true */ stagedFile)) {
-					throw new Error(`Missing Study Library file in backup: ${item.id}`);
-				}
-				if (dryRun) {
-					reserveDryRunPathInTreeKinds(dryRunLibTreeKinds!, item.relPath, "file");
-				} else {
-					linkOrCopyFile(stagedFile, dest);
-				}
+				if (!dryRun) fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
+				continue;
 			}
-			mergedEntries.push(item);
-			seenIds.add(item.id);
-			seenRelPaths.add(item.relPath);
+			const source = libraryPlan.files.get(item.id);
+			if (!source) throw new Error(`Missing Study Library file in backup: ${item.id}`);
+			if (dryRun) {
+				continue;
+			} else if (typeof source === "string") {
+				linkOrCopyFile(source, dest);
+			} else {
+				fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+				fs.writeFileSync(/* turbopackIgnore: true */ dest, source);
+			}
 		}
 
 		if (!dryRun) {
+			// The merged tree lives in a new staging directory, so inherited local disk identities from
+			// either profile are stale. Reconcile rebuilds them from the final target on first access.
 			const mergedCatalog: LibraryCatalog = {
-				version: 1,
-				updatedAt: new Date().toISOString(),
-				entries: mergedEntries,
+				...libraryPlan.catalog,
+				entries: libraryPlan.catalog.entries.map((entry) =>
+					entry.kind === "folder" ? { ...entry, diskIdentity: undefined } : entry,
+				),
 			};
 			writeFileAtomicSync(
 				path.join(/* turbopackIgnore: true */ outLibRoot, "catalog.json"),
@@ -3063,7 +3043,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
 					const fileStats = prepareMergedFilesInStaging({
 						targetDir,
-						stageDir,
 						mergedOutDir,
 						dataEntries,
 						libraryPlan: library,
@@ -3134,7 +3113,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
 				const fileStats = prepareMergedFilesInStaging({
 					targetDir,
-					stageDir,
 					mergedOutDir,
 					dataEntries,
 					libraryPlan: library,
