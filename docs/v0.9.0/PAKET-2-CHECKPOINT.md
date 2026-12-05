@@ -24,3 +24,18 @@ Stand: 2026-12-05. Branch: `m0/paket-2-sqlite-parity`, Basis `main` / `72f62de9`
 Naechster Schritt: unabhaengiger externer Review in frischer Codex-Session mit GPT 6.2 Sol auf genau dem finalen Commit, Diff gegen `main`. Bei NO-GO nur bestaetigte Blocker per TDD beheben und Befund plus beruehrte Pfade gezielt neu pruefen lassen. Bei externem GO stoppen: kein Merge nach main, kein Push, kein Folgepaket. Tickets und STATUS werden deshalb noch nicht als integriert/abgeschlossen markiert.
 
 Nur synthetische Temp-Profile; M0-07/08 bleiben UNVERIFIED. Vorbestehende Aenderungen in `AGENTS.md`, `.scratch/` und `docs/agents/` bleiben unberuehrt und ausserhalb des Paket-Commits. Keine laufenden Implementierungsworker.
+
+
+## Externes NO-GO und gezielte Nachbesserung (2026-12-05)
+
+Externer GPT-6.2-Sol-Review auf `6522703895367ec7d5621ac0a7abbb88cb2b28ad` gegen `main` (`72f62de9`) ergab drei reproduzierte Blocker:
+
+1. Rohes DB-Handle aus `withAppReadTransaction` sowie native `SQLTagStore`-Rueckgaben ermoeglichten Promise-Schreibfortsetzungen nach Rollback. Lesecallbacks erhalten jetzt ebenfalls ein zeitlich begrenztes Handle; TagStores, deren `db` und Iteratoren verwenden denselben Scope-Schutz.
+2. Alt-Chats ohne `modifiedAt` wurden mit synthetischem Zeitstempel hydriert. Migration bewahrt die Abwesenheit mit leerem Sentinel in der bestehenden NOT-NULL-Spalte; Hydration laesst das Feld dann aus. Die vorhandene Backup-Konfliktlogik verwendet bei leerem Wert bereits `updated_at` als Fallback. Ein spaeteres Rename setzt wieder einen echten Zeitstempel.
+3. Ein durch alten Leser blockierter TRUNCATE-Checkpoint wurde ignoriert. `snapshotAppDb` prueft jetzt das PRAGMA-Ergebnis und meldet Busy explizit, bevor eine Zieldatei erzeugt wird. Nach Freigabe des Lesers gelingt derselbe Snapshot.
+
+Alle acht neuen Regressionen zuerst rot (Feldanwesenheit, sechs Handle-/TagStore-Pfade, Busy-Checkpoint), danach gruen. Die Promise-Proben erwarten die tatsaechliche Fortsetzung und pruefen anschliessend die persistierten Zeilen und die weitere Nutzbarkeit der Verbindung. TagStore-Proben laufen in Kindprozessen: Node 24.22.1 haelt unter Windows auch ohne unseren Wrapper nach `SQLTagStore.clear()` und `db.close()` einen Datei-Handle bis Prozessende; minimal separat reproduziert. Das ist keine geaenderte Produkt-Zusage zur nativen Ressourcenfreigabe.
+
+Verifikation des finalen Nachbesserungsstands: **182/182 M0-Tests, 42 Suites, 0 Skips, Exit 0** (`paket-2-review-m0-final.log`); TypeScript und ESLint aller Paket-TS-Dateien Exit 0 (`paket-2-review-typecheck-final.log`, `paket-2-review-eslint-final.log`). M0 lief vor TypeScript/ESLint, nie parallel. `graphify update .`: Exit 0 (veraltete Community-Namen gemeldet; kein semantisches Relabeling), `git diff --check`: ohne Fehler. Eigener interner Review der drei Befunde und verbundenen Caller: keine weiteren bestaetigten Blocker; keine Wiederholung des allgemeinen Paketreviews.
+
+Naechster Schritt: neuer finaler Commit, dann **nur** gezielter externer Nachreview der drei Befunde und Fix-Pfade (`db.ts`, `chats.ts`, `migrate-legacy.ts`, Regressionstest und dieser Checkpoint). Kein erneuter allgemeiner Paketreview. Bei externem GO fuer genau diesen Commit stoppen; keine weitere Code-/Dokuaenderung, kein Merge, kein Push.

@@ -93,9 +93,13 @@ function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseS
 		}
 	};
 
-	const wrapStatement = (stmt: PreparedStatement): PreparedStatement => {
+	const wrapStatement = <T extends object>(stmt: T): T => {
 		return new Proxy(stmt, {
 			get(target, prop) {
+				if (prop === "db") {
+					assertActive();
+					return createScopedDb(db, scope);
+				}
 				const value = Reflect.get(target, prop, target);
 				if (typeof value === "function") {
 					return (...args: unknown[]) => {
@@ -124,7 +128,7 @@ function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseS
 				assertActive();
 				return value;
 			},
-		}) as PreparedStatement;
+		});
 	};
 
 	return new Proxy(db, {
@@ -133,6 +137,13 @@ function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseS
 				return (sql: string) => {
 					assertActive();
 					return wrapStatement(target.prepare(sql));
+				};
+			}
+			if (prop === "createTagStore") {
+				return (...args: Parameters<DatabaseSync["createTagStore"]>) => {
+					assertActive();
+					const tags = target.createTagStore(...args);
+					return wrapStatement(tags);
 				};
 			}
 			const value = Reflect.get(target, prop, target);
@@ -318,26 +329,25 @@ export function withAppReadTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?:
 		throw new TypeError("withAppReadTransaction requires a synchronous callback; async functions are not supported.");
 	}
 	const entry = getOrOpenEntry(dataDir);
-	if (entry.txDepth > 0) {
-		return fn(entry.db);
-	}
-
-	entry.db.exec("BEGIN DEFERRED;");
+	const isOuter = entry.txDepth === 0;
+	const scope = { active: true };
+	if (isOuter) entry.db.exec("BEGIN DEFERRED;");
 	try {
-		const result = fn(entry.db);
+		const result = fn(createScopedDb(entry.db, scope));
 		if (isPromiseLike(result)) {
 			Promise.resolve(result).catch(() => {});
 			throw new TypeError("withAppReadTransaction requires a synchronous callback; Promise/thenable return values are not supported.");
 		}
-		entry.db.exec("COMMIT;");
+		if (isOuter) entry.db.exec("COMMIT;");
 		return result;
 	} catch (err) {
-		try {
-			entry.db.exec("ROLLBACK;");
-		} catch {
-			/* ignore rollback error if SQLite already rolled back */
+		if (isOuter) {
+			try { entry.db.exec("ROLLBACK;"); }
+			catch { /* SQLite may already have rolled back. */ }
 		}
 		throw err;
+	} finally {
+		scope.active = false;
 	}
 }
 
@@ -403,7 +413,10 @@ export function snapshotAppDb(destPath: string, dataDir?: string, exclusiveToken
 	// The documented snapshot contract is a TRUNCATE checkpoint followed by
 	// VACUUM INTO: copy a compacted standalone DB, not a snapshot that still
 	// depends on the source profile's WAL frames.
-	entry.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+	const checkpoint = entry.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+	if (!checkpoint || checkpoint.busy !== 0) {
+		throw new Error("SQLite snapshot checkpoint blocked (busy); release active readers and retry.");
+	}
 	entry.db.prepare("VACUUM INTO ?").run(resolvedDest);
 }
 

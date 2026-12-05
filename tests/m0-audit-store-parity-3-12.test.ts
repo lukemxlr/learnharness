@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -21,6 +22,7 @@ const {
 	getAppDb,
 	snapshotAppDb,
 	withAppTransaction,
+	withAppReadTransaction,
 } = await import("../src/store/sqlite/db.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
@@ -66,6 +68,23 @@ after(() => {
 });
 
 describe("T9/3.12 chat modifiedAt parity", () => {
+	it("preserves absence of modifiedAt when migrating an old JSON chat", async () => {
+		resetJsonStores();
+		const original = jsonChatStore.createChat("Legacy without modifiedAt") as ObservableChatRecord;
+		delete original.modifiedAt;
+		fs.writeFileSync(path.join(PATHS.chats, `${original.id}.json`), JSON.stringify(original));
+		const before = jsonChatStore.getChat(original.id)!;
+		assert.equal(Object.hasOwn(before, "modifiedAt"), false);
+		const { importLegacyJsonToSqlite } = await import("../src/store/sqlite/migrate-legacy.ts");
+		const dir = makeTempDir();
+		importLegacyJsonToSqlite(PATHS.data, getAppDb(dir));
+		const chats = createSqliteChatStore(dir);
+		const migrated = chats.getChat(original.id)!;
+		assert.equal(Object.hasOwn(migrated, "modifiedAt"), false);
+		assert.deepEqual(migrated, before);
+		assert.equal(typeof (chats.renameChat(original.id, "Renamed") as ObservableChatRecord).modifiedAt, "string");
+	});
+
 	it("createChat, getChat, and renameChat expose the same observable modifiedAt as the JSON adapter", () => {
 		resetJsonStores();
 		const sqliteChats = createSqliteChatStore(makeTempDir());
@@ -166,6 +185,56 @@ describe("T9/3.12 transaction-scoped chat/job events", () => {
 });
 
 describe("T9/3.12 rejected Promise transaction handle protection", () => {
+	for (const mode of ["read-handle", "read-statement", "tag-run", "tag-iterate", "tag-db", "outer-read"] as const) {
+		it(`blocks Promise continuation writes via ${mode}`, async () => {
+			const dir = makeTempDir(`lh-p2-${mode}-`);
+			let continuation: Promise<unknown> | undefined;
+			const callback = (tx: DatabaseSync) => {
+				let write: () => unknown;
+				if (mode === "read-handle" || mode === "read-statement") {
+					write = withAppReadTransaction((read) => {
+						const stmt = read.prepare("INSERT INTO schema_meta VALUES ('late_read', 'leak')");
+						return mode === "read-handle" ? () => read.exec("INSERT INTO schema_meta VALUES ('late_read', 'leak')") : () => stmt.run();
+					}, dir);
+				} else if (mode === "outer-read") {
+					write = () => tx.exec("INSERT INTO schema_meta VALUES ('late_outer_read', 'leak')");
+				} else {
+					const tags = tx.createTagStore();
+					const tagDb = tags.db;
+					assert.equal(tags.get`SELECT 1 AS value`?.value, 1);
+					const iterator = mode === "tag-iterate" ? tags.iterate`INSERT INTO schema_meta VALUES ('late_tag_iterator', 'leak') RETURNING key` : undefined;
+					write = mode === "tag-run" ? () => tags.run`INSERT INTO schema_meta VALUES ('late_tag', 'leak')`
+						: mode === "tag-db" ? () => tagDb.exec("INSERT INTO schema_meta VALUES ('late_tag_db', 'leak')")
+						: () => iterator!.next();
+				}
+				continuation = Promise.resolve().then(write);
+				return continuation;
+			};
+			// Node 24 SQLTagStore retains a Windows file handle even after clear/close.
+			// Run native tag probes in a child so parent cleanup follows process exit.
+			if (mode.startsWith("tag-")) {
+				const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+					import assert from "node:assert/strict";
+					import { withAppReadTransaction, withAppTransaction, getAppDb, closeAllAppDbs } from "./src/store/sqlite/db.ts";
+					const mode = ${JSON.stringify(mode)}, dir = ${JSON.stringify(dir)};
+					let continuation;
+					const callback = ${callback.toString()};
+					assert.throws(() => withAppTransaction(callback, dir), /promise|synchronous/i);
+					await assert.rejects(continuation, /transaction scope|scope has ended/i);
+					assert.equal(getAppDb(dir).prepare("SELECT key FROM schema_meta WHERE key LIKE 'late_%'").get(), undefined);
+					withAppTransaction(tx => tx.exec("INSERT INTO schema_meta VALUES ('usable', 'yes')"), dir);
+					closeAllAppDbs();
+				`], { encoding: "utf8", timeout: 20_000 });
+				assert.equal(result.status, 0, result.stderr || String(result.error));
+			} else {
+				assert.throws(() => (mode === "outer-read" ? withAppReadTransaction : withAppTransaction)(callback, dir), /promise|synchronous/i);
+				await assert.rejects(continuation!, /transaction scope|scope has ended/i);
+				assert.equal(getAppDb(dir).prepare("SELECT key FROM schema_meta WHERE key LIKE 'late_%'").get(), undefined);
+				withAppTransaction((tx) => tx.exec("INSERT INTO schema_meta VALUES ('usable', 'yes')"), dir);
+			}
+		});
+	}
+
 	it("blocks deferred statement iteration after a rejected transaction", () => {
 		const dir = makeTempDir();
 		let iterator: Iterator<unknown> | undefined;
@@ -255,6 +324,26 @@ describe("T9/3.12 future-schema open parity", () => {
 });
 
 describe("T9/3.12 snapshot checkpoint contract", () => {
+	it("reports a blocked TRUNCATE checkpoint and succeeds after the reader releases WAL frames", () => {
+		const dir = makeTempDir();
+		const db = getAppDb(dir);
+		db.exec("PRAGMA busy_timeout = 1; INSERT INTO schema_meta VALUES ('snapshot_seed', 'old')");
+		const reader = new DatabaseSync(path.join(dir, "learnharness.db"));
+		const dest = path.join(makeTempDir(), "snapshot.db");
+		try {
+			reader.exec("BEGIN");
+			reader.prepare("SELECT * FROM schema_meta").all();
+			db.exec("INSERT INTO schema_meta VALUES ('snapshot_latest', 'new')");
+			assert.throws(() => snapshotAppDb(dest, dir), /checkpoint.*busy|checkpoint.*blocked/i);
+			assert.equal(fs.existsSync(dest), false);
+			reader.exec("ROLLBACK");
+			snapshotAppDb(dest, dir);
+			const snap = new DatabaseSync(dest, { readOnly: true });
+			try { assert.equal(snap.prepare("SELECT value FROM schema_meta WHERE key = 'snapshot_latest'").get()?.value, "new"); }
+			finally { snap.close(); }
+		} finally { reader.close(); }
+	});
+
 	it("checkpoints open WAL frames with TRUNCATE before VACUUM INTO and includes the latest commit", () => {
 		const dir = makeTempDir();
 		const db = getAppDb(dir);

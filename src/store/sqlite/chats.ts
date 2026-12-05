@@ -135,7 +135,7 @@ function hydrateChatRecord(db: DatabaseSync, row: ChatRow): PersistedChatRecord 
 		...(row.auto_title_pending === 1 ? { autoTitlePending: true as const } : {}),
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
-		modifiedAt: row.modified_at,
+		...(row.modified_at ? { modifiedAt: row.modified_at } : {}),
 		messages,
 		...(imageSnapshots ? { imageSnapshots } : {}),
 		...(row.kind === "practice" ? { kind: "practice" as const } : {}),

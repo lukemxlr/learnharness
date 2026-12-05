@@ -359,7 +359,8 @@ function readAndValidateLegacyProfile(sourceDir: string): ValidatedLegacyProfile
 			record: typed,
 			version,
 			kind: typed.kind === "practice" ? "practice" : "teach",
-			modifiedAt: isNonEmptyString(typed.modifiedAt) ? typed.modifiedAt : typed.updatedAt,
+			// Empty sentinel preserves absent legacy metadata in the NOT NULL column.
+			modifiedAt: isNonEmptyString(typed.modifiedAt) ? typed.modifiedAt : "",
 			phase,
 			pendingQuestion,
 			pendingProblem,
