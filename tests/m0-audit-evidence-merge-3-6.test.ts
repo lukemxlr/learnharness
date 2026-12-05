@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, it } from "node:test";
+import type { EvidenceEntry, LearnerObservation, Watchpoint } from "../src/core/contracts/learner.ts";
+import { effectiveAssessmentOf, isEvidenceExcluded } from "../src/core/contracts/learner.ts";
+
+// Isolate LH_DATA_DIR BEFORE dynamic store imports so real profiles are never touched.
+const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-6-boot-"));
+process.env.LH_DATA_DIR = BOOT_DATA_DIR;
+
+const { closeAllAppDbs, closeAppDb } = await import("../src/store/sqlite/db.ts");
+const { createSqliteLearnerStore } = await import("../src/store/sqlite/learner.ts");
+const { createBackupSnapshotV2Async, restoreFromArchiveSourceV2Async } = await import("../src/server/backups-v2.ts");
+
+const createdDirs: string[] = [BOOT_DATA_DIR];
+
+function makeTempDir(prefix: string): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	createdDirs.push(dir);
+	return dir;
+}
+
+function makeEvidence(overrides: Partial<EvidenceEntry> & Pick<EvidenceEntry, "id" | "dedupeKey">): EvidenceEntry {
+	return {
+		at: "2026-05-01T10:00:00.000Z",
+		sourceKind: "quiz",
+		subject: "Math",
+		topic: "Algebra",
+		competencyIds: [],
+		promptSummary: "Solve x",
+		original: {
+			outcome: "solved",
+			rung: "R0",
+			missClass: null,
+			score: 1,
+			verdict: "ok",
+			gradingMethod: "ai_assessment",
+		},
+		adjustments: [],
+		...overrides,
+	};
+}
+
+function makeWatchpoint(overrides: Partial<Watchpoint> & Pick<Watchpoint, "id">): Watchpoint {
+	return {
+		subject: "Math",
+		topic: "Algebra",
+		competencyIds: [],
+		title: "Sign errors",
+		pattern: "Drops negative root",
+		missClass: "execution",
+		status: "active",
+		evidenceIds: [],
+		createdAt: "2026-05-01T00:00:00.000Z",
+		updatedAt: "2026-05-01T00:00:00.000Z",
+		source: "deterministic",
+		...overrides,
+	};
+}
+
+function makeObservation(overrides: Partial<LearnerObservation> & Pick<LearnerObservation, "id">): LearnerObservation {
+	return {
+		kind: "effective_scaffold",
+		scope: "subject",
+		subject: "Math",
+		competencyIds: [],
+		statement: "Works better with a scaffold",
+		falsificationCondition: "Solves it unaided",
+		evidenceIds: [],
+		status: "unconfirmed",
+		createdAt: "2026-05-01T00:00:00.000Z",
+		updatedAt: "2026-05-01T00:00:00.000Z",
+		...overrides,
+	};
+}
+
+async function createArchive(dataDir: string): Promise<string> {
+	const snap = await createBackupSnapshotV2Async({ dataDir, reason: "manual", includeLibrary: false });
+	return path.join(dataDir, ".backups", `${snap.id}.tar.gz`);
+}
+
+async function mergeArchive(archivePath: string, targetDir: string): Promise<void> {
+	await restoreFromArchiveSourceV2Async({
+		source: archivePath,
+		targetDir,
+		mode: "merge",
+		dryRun: false,
+		safetyReason: "pre-restore",
+	});
+}
+
+after(() => {
+	closeAllAppDbs();
+	for (const dir of createdDirs) {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+describe("M0 Audit 3.6: evidence merge ID remapping and correction ordering", () => {
+	it("keeps the target evidence ID on dedupeKey matches and remaps every dependent evidenceId idempotently", async () => {
+		const targetDir = makeTempDir("lh-m0-audit-3-6-remap-target-");
+		const incomingDir = makeTempDir("lh-m0-audit-3-6-remap-incoming-");
+		const target = createSqliteLearnerStore(targetDir);
+		const incoming = createSqliteLearnerStore(incomingDir);
+
+		target.appendEvidence(makeEvidence({ id: "ev_target", dedupeKey: "shared:1" }));
+		target.appendEvidence(makeEvidence({ id: "ev_target_only", dedupeKey: "target-only:1" }));
+		// Simulates a dependent record left behind by a pre-fix merge: it still points at the source ID.
+		target.saveWatchpoints([makeWatchpoint({ id: "wp_shared", evidenceIds: ["ev_target", "ev_source"] })]);
+		target.saveObservations([makeObservation({ id: "obs_shared", evidenceIds: ["ev_target", "ev_source"] })]);
+
+		incoming.appendEvidence(
+			makeEvidence({
+				id: "ev_source",
+				dedupeKey: "shared:1",
+				original: {
+					outcome: "incorrect",
+					rung: "R1",
+					missClass: "execution",
+					score: 0,
+					verdict: "incoming",
+					gradingMethod: "ai_assessment",
+				},
+				adjustments: [
+					{
+						id: "adj_incoming",
+						at: "2026-05-02T10:05:00.000Z",
+						action: "re_evaluate",
+						reasonCategory: "misinterpreted",
+						actor: "ai_reevaluator",
+						isManualOverride: false,
+						newAssessment: {
+							outcome: "solved",
+							rung: "R0",
+							missClass: null,
+							score: 1,
+							verdict: "fixed",
+							gradingMethod: "ai_assessment",
+						},
+					},
+				],
+			}),
+		);
+		incoming.appendEvidence(makeEvidence({ id: "ev_source_only", dedupeKey: "incoming-only:1" }));
+		incoming.saveWatchpoints([
+			makeWatchpoint({
+				id: "wp_shared",
+				evidenceIds: ["ev_source", "ev_source_only"],
+				updatedAt: "2026-05-02T00:00:00.000Z",
+			}),
+		]);
+		incoming.saveObservations([
+			makeObservation({
+				id: "obs_shared",
+				evidenceIds: ["ev_source", "ev_source_only"],
+				updatedAt: "2026-05-02T00:00:00.000Z",
+			}),
+		]);
+
+		const archivePath = await createArchive(incomingDir);
+		await mergeArchive(archivePath, targetDir);
+
+		const merged = createSqliteLearnerStore(targetDir);
+		const resolvable = new Set(merged.readEvidence().map((entry) => entry.id));
+		assert.deepEqual([...resolvable].sort(), ["ev_source_only", "ev_target", "ev_target_only"]);
+		assert.equal(merged.getEvidence("ev_source"), null, "source evidence ID must not survive a dedupeKey match");
+
+		const mergedEvidence = merged.getEvidence("ev_target");
+		assert.equal(mergedEvidence?.original.outcome, "solved", "target original must stay immutable");
+		assert.deepEqual(mergedEvidence?.adjustments.map((adj) => adj.id), ["adj_incoming"]);
+
+		const mergedWatchpoint = merged.listWatchpoints().find((wp) => wp.id === "wp_shared");
+		assert.deepEqual(mergedWatchpoint?.evidenceIds, ["ev_target", "ev_source_only"]);
+		assert.ok(mergedWatchpoint?.evidenceIds.every((id) => resolvable.has(id)));
+
+		const mergedObservation = merged.listObservations().find((obs) => obs.id === "obs_shared");
+		assert.deepEqual(mergedObservation?.evidenceIds, ["ev_target", "ev_source_only"]);
+		assert.ok(mergedObservation?.evidenceIds.every((id) => resolvable.has(id)));
+
+		// Re-merging the exact same archive must be a no-op for evidence, adjustments, and remapped references.
+		await mergeArchive(archivePath, targetDir);
+		const mergedAgain = createSqliteLearnerStore(targetDir);
+		const resolvableAgain = new Set(mergedAgain.readEvidence().map((entry) => entry.id));
+		assert.deepEqual([...resolvableAgain].sort(), ["ev_source_only", "ev_target", "ev_target_only"]);
+		assert.deepEqual(mergedAgain.getEvidence("ev_target")?.adjustments.map((adj) => adj.id), ["adj_incoming"]);
+		assert.deepEqual(
+			mergedAgain.listWatchpoints().find((wp) => wp.id === "wp_shared")?.evidenceIds,
+			["ev_target", "ev_source_only"],
+		);
+		assert.deepEqual(
+			mergedAgain.listObservations().find((obs) => obs.id === "obs_shared")?.evidenceIds,
+			["ev_target", "ev_source_only"],
+		);
+
+		closeAppDb(targetDir);
+		closeAppDb(incomingDir);
+	});
+
+	it("keeps a backdated restore correction effective after an exclude instead of sorting corrections by at", async () => {
+		const targetDir = makeTempDir("lh-m0-audit-3-6-restore-target-");
+		const incomingDir = makeTempDir("lh-m0-audit-3-6-restore-incoming-");
+		const target = createSqliteLearnerStore(targetDir);
+		const incoming = createSqliteLearnerStore(incomingDir);
+
+		target.appendEvidence(
+			makeEvidence({
+				id: "ev_shared",
+				dedupeKey: "shared:2",
+				adjustments: [
+					{
+						id: "adj_exclude",
+						at: "2026-05-10T00:00:00.000Z",
+						action: "exclude",
+						reasonCategory: "off_topic",
+						actor: "learner",
+						isManualOverride: true,
+					},
+				],
+			}),
+		);
+		incoming.appendEvidence(
+			makeEvidence({
+				id: "ev_source",
+				dedupeKey: "shared:2",
+				adjustments: [
+					{
+						id: "adj_restore",
+						// Deliberately backdated: sorting by `at` would put it before the exclude.
+						at: "2026-05-01T00:00:00.000Z",
+						action: "restore",
+						reasonCategory: "other",
+						actor: "learner",
+						isManualOverride: true,
+					},
+				],
+			}),
+		);
+
+		const archivePath = await createArchive(incomingDir);
+		await mergeArchive(archivePath, targetDir);
+
+		const merged = createSqliteLearnerStore(targetDir).getEvidence("ev_shared");
+		assert.ok(merged);
+		assert.deepEqual(merged.adjustments.map((adj) => adj.id), ["adj_exclude", "adj_restore"]);
+		assert.equal(isEvidenceExcluded(merged), false, "restore must win over the preceding exclude");
+		const effective = effectiveAssessmentOf(merged);
+		assert.equal(effective.assessment.outcome, "solved");
+		assert.equal(effective.wasAdjusted, true);
+
+		await mergeArchive(archivePath, targetDir);
+		const mergedAgain = createSqliteLearnerStore(targetDir).getEvidence("ev_shared");
+		assert.ok(mergedAgain);
+		assert.deepEqual(mergedAgain.adjustments.map((adj) => adj.id), ["adj_exclude", "adj_restore"]);
+		assert.equal(isEvidenceExcluded(mergedAgain), false);
+
+		closeAppDb(targetDir);
+		closeAppDb(incomingDir);
+	});
+
+	it("rejects a same-ID correction with a different payload atomically and leaves the target profile unchanged", async () => {
+		const targetDir = makeTempDir("lh-m0-audit-3-6-conflict-target-");
+		const incomingDir = makeTempDir("lh-m0-audit-3-6-conflict-incoming-");
+		const target = createSqliteLearnerStore(targetDir);
+		const incoming = createSqliteLearnerStore(incomingDir);
+
+		target.appendEvidence(
+			makeEvidence({
+				id: "ev_shared",
+				dedupeKey: "shared:3",
+				adjustments: [
+					{
+						id: "adj_conflict",
+						at: "2026-05-10T00:00:00.000Z",
+						action: "exclude",
+						reasonCategory: "off_topic",
+						note: "target payload",
+						actor: "learner",
+						isManualOverride: true,
+					},
+				],
+			}),
+		);
+		target.saveWatchpoints([makeWatchpoint({ id: "wp_target", evidenceIds: ["ev_shared"] })]);
+		incoming.appendEvidence(
+			makeEvidence({
+				id: "ev_source",
+				dedupeKey: "shared:3",
+				adjustments: [
+					{
+						id: "adj_conflict",
+						at: "2026-05-10T00:00:00.000Z",
+						action: "restore",
+						reasonCategory: "other",
+						note: "incoming payload",
+						actor: "learner",
+						isManualOverride: true,
+					},
+				],
+			}),
+		);
+
+		const before = createSqliteLearnerStore(targetDir);
+		const beforeEvidence = before.getEvidence("ev_shared");
+		const beforeWatchpoints = before.listWatchpoints();
+
+		const archivePath = await createArchive(incomingDir);
+		await assert.rejects(
+			() => mergeArchive(archivePath, targetDir),
+			/adjustment.*conflict|conflict.*adjustment/i,
+			"same correction ID with a different payload must be rejected",
+		);
+
+		const after = createSqliteLearnerStore(targetDir);
+		assert.deepEqual(after.getEvidence("ev_shared"), beforeEvidence);
+		assert.deepEqual(after.listWatchpoints(), beforeWatchpoints);
+		assert.equal(after.readEvidence().length, 1);
+
+		closeAppDb(targetDir);
+		closeAppDb(incomingDir);
+	});
+});

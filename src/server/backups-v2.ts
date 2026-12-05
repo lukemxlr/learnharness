@@ -1325,22 +1325,17 @@ function mergeEvidenceAdjustments(
 	existing: readonly EvidenceAdjustment[],
 	incoming: readonly EvidenceAdjustment[],
 ): EvidenceAdjustment[] {
-	const byKey = new Map<string, { adj: EvidenceAdjustment; order: number }>();
-	let seq = 0;
+	const byKey = new Map<string, EvidenceAdjustment>();
 	for (const adj of [...existing, ...incoming]) {
 		const key = typeof adj.id === "string" && adj.id.length > 0 ? adj.id : canonicalJsonString(adj);
-		if (!byKey.has(key)) {
-			byKey.set(key, { adj, order: seq++ });
+		const previous = byKey.get(key);
+		if (!previous) {
+			byKey.set(key, adj);
+		} else if (canonicalJsonString(previous) !== canonicalJsonString(adj)) {
+			throw new Error(`Evidence adjustment ID conflict: "${key}" carries different payloads.`);
 		}
 	}
-	return [...byKey.values()]
-		.sort((a, b) => {
-			const atA = parseTimestampMs(a.adj.at);
-			const atB = parseTimestampMs(b.adj.at);
-			if (atA !== atB) return atA - atB;
-			return a.order - b.order;
-		})
-		.map((x) => x.adj);
+	return [...byKey.values()];
 }
 
 interface SqliteMergeStats {
@@ -1594,11 +1589,14 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			const insertEvComp = targetDb.prepare(
 				"INSERT OR IGNORE INTO evidence_competencies (evidence_id, competency_id) VALUES (?, ?)",
 			);
+			// Source -> target evidence ID mapping for every incoming row, so dependent records never keep dangling source IDs.
+			const evidenceIdRemap = new Map<string, string>();
 			for (const row of incomingEvidence) {
 				const inc = JSON.parse(row.payload_json) as EvidenceEntry;
 				const exRow =
 					(selectTargetEvByKey.get(inc.dedupeKey) as { id: string; payload_json: string } | undefined) ??
 					(selectTargetEvById.get(inc.id) as { id: string; payload_json: string } | undefined);
+				evidenceIdRemap.set(inc.id, exRow ? exRow.id : inc.id);
 				if (!exRow) {
 					insertEv.run(
 						inc.id,
@@ -1633,6 +1631,9 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				}
 			}
 
+			const remapEvidenceId = (id: string): string => evidenceIdRemap.get(id) ?? id;
+			const remapEvidenceIdList = (ids: readonly string[]): string[] => [...new Set(ids.map(remapEvidenceId))];
+
 			// 5. Watchpoints (updatedAt + union competencyIds, evidenceIds)
 			const incomingWps = incomingDb
 				.prepare("SELECT payload_json FROM watchpoints ORDER BY rowid ASC")
@@ -1649,12 +1650,18 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			);
 			for (const row of incomingWps) {
 				const inc = JSON.parse(row.payload_json) as Watchpoint;
+				inc.evidenceIds = remapEvidenceIdList(inc.evidenceIds);
+				if (inc.resolvedByEvidenceId) inc.resolvedByEvidenceId = remapEvidenceId(inc.resolvedByEvidenceId);
 				const exRow = selectTargetWp.get(inc.id) as { payload_json: string } | undefined;
-				const next = exRow
-					? mergeRecordByUpdatedAtWithUnions(JSON.parse(exRow.payload_json) as Watchpoint, inc, [
-							"competencyIds",
-							"evidenceIds",
-						])
+				const existing = exRow ? (JSON.parse(exRow.payload_json) as Watchpoint) : null;
+				if (existing) {
+					existing.evidenceIds = remapEvidenceIdList(existing.evidenceIds);
+					if (existing.resolvedByEvidenceId) {
+						existing.resolvedByEvidenceId = remapEvidenceId(existing.resolvedByEvidenceId);
+					}
+				}
+				const next = existing
+					? mergeRecordByUpdatedAtWithUnions(existing, inc, ["competencyIds", "evidenceIds"])
 					: inc;
 				upsertWp.run(next.id, next.subject, next.status, next.updatedAt, JSON.stringify(next));
 			}
@@ -1674,12 +1681,12 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			);
 			for (const row of incomingObs) {
 				const inc = JSON.parse(row.payload_json) as LearnerObservation;
+				inc.evidenceIds = remapEvidenceIdList(inc.evidenceIds);
 				const exRow = selectTargetObs.get(inc.id) as { payload_json: string } | undefined;
-				const next = exRow
-					? mergeRecordByUpdatedAtWithUnions(JSON.parse(exRow.payload_json) as LearnerObservation, inc, [
-							"competencyIds",
-							"evidenceIds",
-						])
+				const existing = exRow ? (JSON.parse(exRow.payload_json) as LearnerObservation) : null;
+				if (existing) existing.evidenceIds = remapEvidenceIdList(existing.evidenceIds);
+				const next = existing
+					? mergeRecordByUpdatedAtWithUnions(existing, inc, ["competencyIds", "evidenceIds"])
 					: inc;
 				upsertObs.run(next.id, next.status, next.updatedAt, JSON.stringify(next));
 			}
