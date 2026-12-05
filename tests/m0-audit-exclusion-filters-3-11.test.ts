@@ -149,6 +149,34 @@ function seedExportProfile(dataDir: string): string {
 }
 
 describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
+	it("V1 JSON merge rejects Library preparation failure before importing core data", (t) => {
+		const targetDir = makeTempDir("lh-v1-merge-library-order-");
+		const bytes = Buffer.from("incoming library");
+		const now = "2026-04-01T00:00:00.000Z";
+		const entries = [
+			{ path: "prompts/system-prompt.md", bytes: Buffer.from("incoming prompt") },
+			{ path: "library/catalog.json", bytes: Buffer.from(JSON.stringify({ version: 1, updatedAt: now, entries: [{
+				id: "lib_f_keep12345678", kind: "file", name: "incoming.txt", relPath: "incoming.txt", parentId: null,
+				mimeType: "text/plain", attachmentKind: "text", sizeBytes: bytes.length, sha256: sha256Hex(bytes), createdAt: now, updatedAt: now,
+			}] })) },
+			{ path: "library/files/lib_f_keep12345678", bytes },
+		];
+		const mkdir = fs.mkdirSync;
+		let injected = false;
+		t.mock.method(fs, "mkdirSync", (...args: Parameters<typeof fs.mkdirSync>) => {
+			if (String(args[0]).includes(`${path.sep}.library-stage-`)) {
+				injected = true;
+				throw Object.assign(new Error("Library preparation denied"), { code: "EACCES" });
+			}
+			return mkdir(...args);
+		});
+		assert.throws(() => importChunkedProfile({
+			files: entries.map((entry) => ({ path: entry.path, contentBase64: entry.bytes.toString("base64") })),
+			dataDir: targetDir, mode: "merge",
+		}), /Library preparation denied/);
+		assert.equal(injected, true);
+		assert.equal(fs.existsSync(path.join(targetDir, "prompts/system-prompt.md")), false);
+	});
 	for (const transport of ["sync", "json"] as const) {
 		for (const phase of ["preparation", "installation"] as const) {
 			it(`V1 ${transport} failed Library activation during ${phase} cannot resume after profile rollback`, async (t) => {

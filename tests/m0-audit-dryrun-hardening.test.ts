@@ -6,9 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
-import { after, describe, it } from "node:test";
+import { after, describe, it, mock } from "node:test";
 
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-dryrun-hardening-"));
+// Keep staging and leak assertions local to this test process during combined runs.
+mock.method(os, "tmpdir", () => ISOLATED_ROOT);
 process.env.LH_DATA_DIR = path.join(ISOLATED_ROOT, "default-data");
 process.env.LH_AUTH_FILE = path.join(ISOLATED_ROOT, "auth.json");
 
@@ -86,6 +88,7 @@ async function killAndWait(child: ChildProcess): Promise<void> {
 after(() => {
 	closeAllAppDbs();
 	releaseAllProfileLocks();
+	mock.restoreAll();
 	try {
 		fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
 	} catch {

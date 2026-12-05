@@ -959,13 +959,14 @@ export function restoreFromEntries(options: {
 				label: options.safetyLabel ?? `Before merge (${nowIso})`,
 			});
 
+			// Preserve the legacy importer order: Library failures precede core writes.
+			let extraBytes = applyLibraryRestore(stagedMerge ?? null, targetDir);
 			const applied = importProfile({
 				bundleDir: tmpBundle,
 				targetDir,
 				dryRun: false,
 			});
 			if (!applied.integrity.valid) throw new Error(`Backup verification failed: ${applied.integrity.errors.join("; ")}`);
-			let extraBytes = applyLibraryRestore(stagedMerge ?? null, targetDir);
 
 			// Merge core-plugin-data (including Flashcards)
 			for (const entry of pluginEntries) {

@@ -9,6 +9,8 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
+**Paket-1-Fortsetzung (2026-12-05):** T3/T8 auf `m0/paket-1-paths-and-filters` implementiert; abschließendes externes Paket-Gate noch offen. Fehler im kombinierten Testlauf als Temp-Isolationsfehler reproduziert und korrigiert; konkrete Legacy-Merge-Reihenfolge-Regression per Rot/Grün behoben. Scope und nächster Schritt: [`PAKET-1-CHECKPOINT.md`](./PAKET-1-CHECKPOINT.md). Kein Merge/Push; der folgende Tabellenstand beschreibt weiterhin `main`.
+
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
 | **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **5 von 16 Befunden geschlossen** (`3.1–3.3`, `T1`/`3.13`, `T2`/`3.4`), **11 Befunde in 10 Tickets (`T3`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
