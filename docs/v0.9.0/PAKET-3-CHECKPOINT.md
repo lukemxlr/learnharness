@@ -121,3 +121,4 @@ Nächster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise pr�
 - T6/T7-Pfade read-only bestaetigt: mergeGraphSourcesText parst defektes bestehendes JSON ohne lokalen Fallback; Grading-Validator liest errorSplit bisher nicht. Noch keine Aenderungen an diesen Pfaden.
 - Naechster Schritt: T5-Ergebnis lesen, Diff/Rot/Grün pruefen und integrieren. Danach kleine T6/T7-Blocker selbst seriell per TDD; gesamte M0-Suite getrennt vor Typecheck/ESLint, Graphify, exakter Fix-Commit und unabhaengiges GPT-6.2-Sol-Nachreview nur der vier Blocker/Fix-Pfade.
 - Paket bleibt NO-GO bis externem Paket-GO. Kein Main-Merge, kein Push; M0-07/08 UNVERIFIED. Vorbestehende AGENTS.md/.scratch/docs/agents unveraendert erhalten.
+- Abschluss T4-Integrationsgate: separat npx tsc --noEmit ebenfalls Exit 0. Vollstaendige M0-Neuabnahme folgt erst nach allen vier Blocker-Fixes.
