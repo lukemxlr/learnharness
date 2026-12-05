@@ -73,3 +73,22 @@ Nächster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise pr�
 - Nächster Schritt: T7-Server-Abschluss prüfen, integrieren und gezielt verifizieren. Danach bekannte T4-ID-Namensraumvermutung im internen Review reproduzieren (bestehende Zielreferenzen dürfen nicht mit Quell-ID-Remap umgelenkt werden), nur bestätigte Fehler beheben. Während T7-Server keine parallele Implementierung auf `backups-v2.ts`.
 - Abschließend vollständige M0-Suite getrennt vor Typecheck/ESLint, interne Standards-/Spec-Reviews, externer GPT-6.2-Sol-Paketreview auf exakt geprüftem Commit. Nachreviews ausschließlich bestätigte Blocker und betroffene Fix-Pfade. Bei externem Paket-GO stoppen. Kein Merge nach main, kein Push, M0-07/08 UNVERIFIED. Vorbestehende Änderungen in AGENTS.md/.scratch/docs/agents erhalten.
 - Graphify nach T6 gestartet, beim Checkpoint noch aktiv (Exec-Session `94795`), Log `.scratch/paket3-t6-graphify.log`. Abschluss/Exit beim nächsten Einstieg prüfen; noch kein Erfolg behauptet.
+
+## T7 integriert und interner Zwei-Achsen-Review
+
+- T7-Server integriert als `fbcb6859` (Worker `94c7f5c6`): semantische ReadOnly-Prüfung vor Aktivierung, T10-Summary-Marker-Kompatibilität. Alle Implementierungsworker abgeschlossen.
+- Interner Standards-Review auf `main...fbcb6859`: 0 harte Befunde; optional gemeinsame Graph-Merge-Helfer bei späterer Änderung, kein Paketblocker. Keine Erweiterung vorgenommen.
+- Interner Spec-Review auf demselben Commit: 2 bestätigte Blocker, T4-Zielreferenzen bei ID-Namensraumkollision und T7-Grading-Listen. Beide durch Orchestrator mit roten Regressionstests reproduziert; kleine Fixes auf betroffenen Pfaden umgesetzt. T4 erhält gültige Ziel-IDs einschließlich resolvedByEvidenceId, eingehende IDs werden weiter remappt. T7 prüft criteria/clarifications samt Einträgen.
+- T4-Rot: `.scratch/paket3-namespace-red.log`, 1/4 fehlgeschlagen (Ziel-ID collision verloren). T4+T7 vor Grading-Fix: 12/12 grün, `.scratch/paket3-t7-namespace-green.log`. T7-Rot: `.scratch/paket3-grading-red.log`, erwartete Ablehnung fehlte bei criteria=null.
+- Vollständige M0-Suite vor Grading-Fix: 203/203, 48 Suites, 0 Skip, Exit 0 (104 s), `.scratch/paket3-full-m0.log`. Nach Fix vollständiger Lauf erneut gestartet: `.scratch/paket3-final-m0.log`; Typecheck/ESLint erst nach dessen Ende.
+- T6-Graphify-Log endet mit erfolgreichem Graph-Update; alter Exec-Handle nach Kontextwechsel nicht verfügbar, daher kein nachträglicher Exit-Code behauptet. Graph wird am Paketende erneut verifiziert.
+- Sicherheitsbackup bei ungültiger Live-Merge-Ziel-DB bleibt bestehendes Verhalten; verwaltete Daten unverändert. Kein ungefragtes Umordnen des Backup-/Lock-Protokolls; externer Reviewer erhält diesen Prüfpunkt.
+- Nächster Schritt: aktuellen vollständigen M0-Lauf abschließen, separat Typecheck/ESLint, Fix-Commit und Graphify, dann genau ein unabhängiger GPT-6.2-Sol-Paketreview auf exakt geprüftem Commit. Nachreviews ausschließlich bestätigte Blocker/Fix-Pfade. Bei externem GO stoppen, kein Main-Merge/Push. M0-07/08 UNVERIFIED. Vorbestehende Änderungen erhalten.
+
+## Verifizierter Stand vor externem Paketreview
+
+- Vollständige M0-Suite mit beiden Produktionsfixes: **204/204**, 48 Suites, 0 Fail/Skip, Exit 0 (97,5 s), `.scratch/paket3-final-m0.log`.
+- Danach separat Typecheck: zunächst drei TS2532 ausschließlich im neuen Test; explizite assert.ok für Watchpoint/Observation ergänzt. Betroffene T4-Suite erneut **4/4**, Exit 0, `.scratch/paket3-namespace-final.log`. Produktionscode seit vollständigem M0-Lauf unverändert.
+- Erneut separat `npx tsc --noEmit`: **Exit 0**, `.scratch/paket3-final-typecheck.log`; ESLint aller sieben Paket-TS-Dateien **Exit 0**, `.scratch/paket3-final-eslint.log`. `git diff --check`: Exit 0.
+- `graphify update .`: **Exit 0**, 12539 Knoten, `.scratch/paket3-final-graphify.log`; Warnung veralteter Community-Namen ohne Einfluss auf Code-Gate.
+- T4–T7 umgesetzt, beide internen Spec-Blocker behoben; externe Paketakzeptanz steht aus. Keine laufenden Implementierungsworker. Nächster Schritt: unabhängiger GPT-6.2-Sol-Review auf dem nachfolgenden exakten Fix-Commit gegen main. Stop bei externem GO, kein Merge/Push.

@@ -99,6 +99,34 @@ after(() => {
 });
 
 describe("M0 Audit 3.6: evidence merge ID remapping and correction ordering", () => {
+	it("preserves target references when an incoming evidence ID names different target evidence", async () => {
+		const targetDir = makeTempDir("lh-m0-namespace-target-");
+		const incomingDir = makeTempDir("lh-m0-namespace-incoming-");
+		const target = createSqliteLearnerStore(targetDir);
+		const incoming = createSqliteLearnerStore(incomingDir);
+		target.appendEvidence(makeEvidence({ id: "collision", dedupeKey: "target-only" }));
+		target.appendEvidence(makeEvidence({ id: "canonical", dedupeKey: "shared" }));
+		target.saveWatchpoints([makeWatchpoint({ id: "wp", evidenceIds: ["collision"], status: "resolved", resolvedByEvidenceId: "collision", updatedAt: "2026-06-01T00:00:00.000Z" })]);
+		target.saveObservations([makeObservation({ id: "obs", evidenceIds: ["collision"] })]);
+		incoming.appendEvidence(makeEvidence({ id: "collision", dedupeKey: "shared" }));
+		incoming.saveWatchpoints([makeWatchpoint({ id: "wp", evidenceIds: ["collision"] })]);
+		incoming.saveObservations([makeObservation({ id: "obs", evidenceIds: ["collision"] })]);
+		const archive = await createArchive(incomingDir);
+		for (let pass = 0; pass < 2; pass++) {
+			await mergeArchive(archive, targetDir);
+			const merged = createSqliteLearnerStore(targetDir);
+			const watchpoint = merged.listWatchpoints()[0];
+			const observation = merged.listObservations()[0];
+			assert.ok(watchpoint);
+			assert.ok(observation);
+			assert.deepEqual(watchpoint.evidenceIds, ["collision", "canonical"]);
+			assert.equal(watchpoint.resolvedByEvidenceId, "collision");
+			assert.deepEqual(observation.evidenceIds, ["collision", "canonical"]);
+		}
+		closeAppDb(targetDir);
+		closeAppDb(incomingDir);
+	});
+
 	it("keeps the target evidence ID on dedupeKey matches and remaps every dependent evidenceId idempotently", async () => {
 		const targetDir = makeTempDir("lh-m0-audit-3-6-remap-target-");
 		const incomingDir = makeTempDir("lh-m0-audit-3-6-remap-incoming-");

@@ -327,6 +327,17 @@ async function assertRejectedForAllVariants(prefix: string, mutate: (db: Databas
 }
 
 describe("M0 Audit 3.9: semantic JSON payload validation before activation", () => {
+	it("rejects unreadable grading criteria and clarifications before activation", async () => {
+		for (const field of ["criteria", "clarifications"]) {
+			for (const value of [null, [null]]) {
+				await assertRejectedForAllVariants(`grading-${field}-${value === null ? "null" : "entry"}`, (db) => {
+					db.prepare("UPDATE exam_simulations SET payload_json = json_set(payload_json, ?, json(?)) WHERE id = 'sim_in'")
+						.run(`$.grading.taskResults[0].${field}`, JSON.stringify(value));
+				});
+			}
+		}
+	});
+
 	it("rejects invalid JSON syntax in goals for replace, merge and merge dry-run without touching the target", async () => {
 		await assertRejectedForAllVariants("invalid-json", (db) => {
 			db.prepare("UPDATE goals SET payload_json = ? WHERE id = 'goal_in'").run("{not-valid-json");

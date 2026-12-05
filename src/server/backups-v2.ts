@@ -764,7 +764,26 @@ function validateExamSimulationJsonColumns(db: DatabaseSync, dbPath: string, pro
 				dbPath,
 				`${location}.grading`,
 			).entries()) {
-				storedString(taskResult, "taskId", dbPath, `${location}.grading.taskResults[${index}]`);
+				const resultLocation = `${location}.grading.taskResults[${index}]`;
+				storedString(taskResult, "taskId", dbPath, resultLocation);
+				for (const [criterionIndex, criterion] of storedRecordArrayField(taskResult, "criteria", dbPath, resultLocation).entries()) {
+					const criterionLocation = `${resultLocation}.criteria[${criterionIndex}]`;
+					for (const key of ["criterionId", "description", "status", "feedback"]) {
+						storedString(criterion, key, dbPath, criterionLocation);
+					}
+					for (const key of ["maxPoints", "awardedPoints"]) {
+						storedNumber(criterion, key, dbPath, criterionLocation);
+					}
+				}
+				for (const [clarificationIndex, clarification] of storedRecordArrayField(taskResult, "clarifications", dbPath, resultLocation).entries()) {
+					const clarificationLocation = `${resultLocation}.clarifications[${clarificationIndex}]`;
+					for (const key of ["id", "at", "learnerNote", "actor"]) {
+						storedString(clarification, key, dbPath, clarificationLocation);
+					}
+					for (const key of ["previousPoints", "newPoints"]) {
+						storedNumber(clarification, key, dbPath, clarificationLocation);
+					}
+				}
 			}
 		}
 		if (payload.goodNotesUpload !== undefined) {
@@ -2346,6 +2365,8 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 
 			const remapEvidenceId = (id: string): string => evidenceIdRemap.get(id) ?? id;
 			const remapEvidenceIdList = (ids: readonly string[]): string[] => [...new Set(ids.map(remapEvidenceId))];
+			// Existing target IDs belong to the target namespace; only repair dangling source references.
+			const remapTargetEvidenceId = (id: string): string => selectTargetEvById.get(id) ? id : remapEvidenceId(id);
 
 			// 5. Watchpoints (updatedAt + union competencyIds, evidenceIds)
 			const incomingWps = incomingDb
@@ -2368,9 +2389,9 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				const exRow = selectTargetWp.get(inc.id) as { payload_json: string } | undefined;
 				const existing = exRow ? (JSON.parse(exRow.payload_json) as Watchpoint) : null;
 				if (existing) {
-					existing.evidenceIds = remapEvidenceIdList(existing.evidenceIds);
+					existing.evidenceIds = [...new Set(existing.evidenceIds.map(remapTargetEvidenceId))];
 					if (existing.resolvedByEvidenceId) {
-						existing.resolvedByEvidenceId = remapEvidenceId(existing.resolvedByEvidenceId);
+						existing.resolvedByEvidenceId = remapTargetEvidenceId(existing.resolvedByEvidenceId);
 					}
 				}
 				const next = existing
@@ -2397,7 +2418,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				inc.evidenceIds = remapEvidenceIdList(inc.evidenceIds);
 				const exRow = selectTargetObs.get(inc.id) as { payload_json: string } | undefined;
 				const existing = exRow ? (JSON.parse(exRow.payload_json) as LearnerObservation) : null;
-				if (existing) existing.evidenceIds = remapEvidenceIdList(existing.evidenceIds);
+				if (existing) existing.evidenceIds = [...new Set(existing.evidenceIds.map(remapTargetEvidenceId))];
 				const next = existing
 					? mergeRecordByUpdatedAtWithUnions(existing, inc, ["competencyIds", "evidenceIds"])
 					: inc;
