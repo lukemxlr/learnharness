@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-04 · **Git-Branch:** `main` @ `b1829546` (`14` Commits ahead of `origin/main`, unpushed)  
+> **Stand:** 2026-12-05 · **Git-Branch:** `main` · geprüfter Code-Stand `2cbca5f9` per Fast-Forward integriert; reine Abschlussdokumentation als Folgecommit (lokal, unpushed).
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
@@ -9,14 +9,11 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
-**Paket-1-Review (2026-12-05):** Externes GPT-6.2-Sol-NO-GO auf `aa3b9fd1`: Multipart-Merge-Reihenfolge, V2-Anhangsfilter, doppelte ausgeschlossene Library-Eintraege und Windows-Konsolennamen. Gezielt per TDD nachgebessert; erneutes GO auf dem finalen Korrekturcommit erforderlich. Details im Paket-Checkpoint. Kein Merge/Push.
-
-
-**Paket-1-Fortsetzung (2026-12-05):** T3/T8 auf `m0/paket-1-paths-and-filters` implementiert; abschließendes externes Paket-Gate noch offen. Fehler im kombinierten Testlauf als Temp-Isolationsfehler reproduziert und korrigiert; konkrete Legacy-Merge-Reihenfolge-Regression per Rot/Grün behoben. Scope und nächster Schritt: [`PAKET-1-CHECKPOINT.md`](./PAKET-1-CHECKPOINT.md). Kein Merge/Push; der folgende Tabellenstand beschreibt weiterhin `main`.
+**Paket 1 abgeschlossen (2026-12-05):** Externes GO durch GPT 6.2 Sol auf exakt `2cbca5f9afbf71a927a5f5a0d9bc1ade16f267fc` akzeptiert und per Fast-Forward von `c5979106` nach `main` integriert. T3/T8 sind **ERLEDIGT**. Abschlussprüfung auf `main`: **162/162 M0-Tests**, 0 Skips, TypeScript und Paket-ESLint Exit 0, `graphify update .` Exit 0. Ein erster Gesamtlauf hatte einen WAL-Kindprozess-Timeout (161/162); gezielter Wiederholungslauf 5/5 und vollständiger Wiederholungslauf 162/162 ohne Code-/Teständerung. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Start von Paket 2. Details im [Paket-Checkpoint](./PAKET-1-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **5 von 16 Befunden geschlossen** (`3.1–3.3`, `T1`/`3.13`, `T2`/`3.4`), **11 Befunde in 10 Tickets (`T3`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **7 von 16 Befunden geschlossen** (`3.1–3.3`, `T1`/`3.13`, `T2`/`3.4`, `T3`/`4.2`, `T8`/`3.11`), **9 Befunde in 8 Tickets (`T4`–`T7`, `T9`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
@@ -27,7 +24,7 @@
 
 ---
 
-## 2. Detailstand Meilenstein 0 (`main` @ `b1829546`)
+## 2. Detailstand Meilenstein 0 (`main`, geprüfter Code @ `2cbca5f9`)
 
 ### 2.1 Abgeschlossen & verifiziert auf `main`
 
@@ -43,22 +40,23 @@
 | **Audit `3.1–3.3`** | `fa6ca3b3` | **ERLEDIGT (externes GO)** | `.profile.lock`, Dry-Run-Isolation, atomare Legacy-Veröffentlichung, persistente WAL-Journal-Phase, Doku `docs/setup-and-operation.md` §6.4 |
 | **`T1` (`3.13`)** | `e1c82c88`, `e1c86be0` → `b1829546` | **ERLEDIGT (externes GO)** | Desktop-Erkennung kleiner Profile & Legacy-`activity-index.json` inkl. regulärer `notes.extracted.json`/`meta.json`-Anhänge |
 | **`T2` (`3.4`)** | `ac0c95b6`, `5d3f1a80`, `d5ca9d0c` → `b1829546` | **ERLEDIGT (externes GO)** | Vollständige Anhangsintegrität bei V2-Export & Replace-/Merge-Aktivierung inkl. `notes.extracted.json`/`meta.json` & pfadweiser Dry-Run/Live-Merge-Parität |
+| **`T3` (`4.2`)** | `2cbca5f9` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Windows-sichere TAR-Pfade, Case-Kollisionen, Aliase und reservierte Gerätenamen inklusive `CONIN$`/`CONOUT$` |
+| **`T8` (`3.11`)** | `2cbca5f9` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Server-/Desktop-Ausschlussfilter, V1-Checksum-Toleranz, reguläre Anhänge erhalten; konkrete Restore-/Rollback-Regressionen geschlossen |
 
-**Letzte verifizierte Gesamtprüfung auf `main` (`b1829546`):**
-- **68/68 Tests grün:** `m0-audit-local-migrate-3-13`, `m0-audit-attachments-3-4`, `m0-06a-sqlite-backup-replace`, `m0-06b-sqlite-merge-and-local-migrate`, `m0-audit-fixes-3-1-to-3-3`, `m0-audit-dryrun-hardening`, `m0-audit-wal-recovery`.
-- `npx tsc --noEmit`: **0 Fehler** · ESLint auf allen betroffenen TS-/CJS-Dateien: **0 Fehler** · `graphify update .`: aktuell.
+**Letzte verifizierte Gesamtprüfung auf `main` (`2cbca5f9`, 2026-12-05):**
+- **162/162 Tests grün**, 33 Suites, 0 Skips: alle `tests/m0-*.test.ts` gemeinsam mit `node --import tsx --test`.
+- `npx tsc --noEmit`: Exit 0; ESLint aller Paket-TS-Dateien und explizit `--no-ignore electron/local-migrate-v2.cjs`: Exit 0.
+- `graphify update .`: Exit 0, Code-Graph aktuell. Erstlauf mit WAL-Timeout und erfolgreiche Wiederholung im Checkpoint dokumentiert.
 
 **Befristete Übergangs-Ausnahme (zwingend in `T11` zu entfernen):**
 - `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (`importChunkedProfileV2Async`), da `electron/local-migrate-v2.cjs` bis `T11` Anhänge noch vorab hochlädt.
 
 ---
 
-### 2.2 Offen vor `M0-07` (10 Tickets / 11 Audit-Befunde)
+### 2.2 Offen vor `M0-07` (8 Tickets / 9 Audit-Befunde)
 
 | Ticket | Audit-ID | Schwere | Kurzbeschreibung | Hauptdateien | Blockiert durch | Paket |
 |---|---|---|---|---|---|---|
-| [`T03`](./m0-audit/issues/T03-4.2-tar-path-windows-case-and-reserved-names.md) | `4.2` | Hoch | TAR-Pfadprüfung: Case-Folding, Aliase, Windows-Gerätenamen | `src/core/contracts/migration.ts`, `src/server/backup-archive.ts`, ggf. `src/server/backups-v2.ts` | — | **Paket 1** |
-| [`T08`](./m0-audit/issues/T08-3.11-exclusion-filters-and-v1-checksum-tolerance.md) | `3.11` | Hoch | Strikte Ausschlussfilter (Server + Desktop) & V1-Checksum-Toleranz *(T1/T2-Anhangsausnahme erhalten!)* | `src/server/backups-v2.ts`, `electron/local-migrate-v2.cjs` | `T1` *(erledigt)* | **Paket 1** |
 | [`T09`](./m0-audit/issues/T09-3.12-sqlite-transaction-event-and-open-parity.md) | `3.12` | Mittel | `modifiedAt`, Savepoint-Events, Promise-Handle-Sperre, `user_version` vor WAL, `snapshotAppDb` | `src/store/sqlite/db.ts`, `chats.ts`, `jobs.ts` | — | **Paket 2** |
 | [`T10`](./m0-audit/issues/T10-4.4-tiebreak-sorting-getchat-read-tx-and-examsim-summary.md) | `4.4` | Mittel | Tie-Break-Sortierung, `getChat()`-Read-TX, gemeinsame/versionierte ExamSim-Summary | `src/store/sqlite/goals.ts`, `chats.ts`, `exam-sim.ts`, `src/store/exam-sim.ts` | `T9` | **Paket 2** |
 | [`T04`](./m0-audit/issues/T04-3.6-evidence-merge-id-remapping-and-corrections.md) | `3.6` | Hoch | Evidenz-Merge: ID-Remapping in Watchpoints/Observations & Korrektur-Reihenfolge | `src/server/backups-v2.ts` | — | **Paket 3** |
@@ -77,10 +75,18 @@
 
 ---
 
+### 2.4 Separater offener Restpunkt: allgemeine Legacy-V1-Merge-Transaktionalität
+
+- **Status: OFFEN, separat zu disponieren; kein Teil des abgeschlossenen Pakets 1.** Legacy-V1-Merge besitzt keine Gesamttransaktion über Core-Import, Study Library und weitere Dateien. Fehler nach bereits erfolgreichen Teilschritten können Teiländerungen hinterlassen.
+- Paket 1 behebt die konkrete neue Reihenfolge-/Rollback-Regression und erhält die bisherigen Transportreihenfolgen; daraus folgt keine allgemeine Atomaritätsgarantie.
+- T5 behandelt Library-Konfliktsemantik, T11 atomaren Desktop→Server-/V2-Transport und T12 ENOSPC-/Swap-/Journal-Pfade. Keines dieser Tickets deckt pauschal sämtliche Legacy-V1-Merge-Fehlerpfade ab. Separaten Scope und Abnahmetests vor einer Umsetzung festlegen; hier keine Implementierung begonnen.
+
+---
+
 ## 3. Verbindliche Arbeits- & Sicherheitsregeln
 
 - **Produktivdaten-Tabu:** Niemals echte Profile (`%APPDATA%\LearnHarness`, `repo/data`) antasten — immer isolierte Temp-Profile (`LH_DATA_DIR`).
 - **PowerShell 5.1 & Tests:** `;` statt `&&`; gezielte Tests via `node --import tsx --test ...`; große Builds/Suiten mit `$env:NODE_OPTIONS="--max-old-space-size=4096"`.
 - **Graphify:** Nach Codeänderungen im Repo `& "$env:LOCALAPPDATA\Graphify\venv\Scripts\graphify.exe" update .` aus `repo/` ausführen.
 - **Git-Disziplin:** Kein `git push` und kein Start von `M0-07` ohne explizite Nutzerfreigabe.
-- **Offenes Housekeeping (optional auf Nutzer-Go):** Bereits in `main` gemergte temporäre Ticket-Branches und Worktrees aus `T1`/`T2` können entfernt werden.
+- **Housekeeping:** Abgeschlossene, saubere und sicher integrierte Worker-Worktrees/Branches gemäß Paket-Checkpoint aufgeräumt; fremde Änderungen und Beta-Worktree erhalten.

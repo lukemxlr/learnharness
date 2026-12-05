@@ -43,11 +43,11 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 
 ---
 
-## Offene Paket-Reviews (nach Freigabe des Workflows)
+## Paket-Reviews (nach Freigabe des Workflows)
 
 | Paket | Tickets | Geplantes Review-Gate | Status |
 |---|---|---|---|
-| **Paket 1** | `T3` (`4.2`), `T8` (`3.11`) | 1 externer Paket-Review (Diff ab `main`) | NO-GO auf `aa3b9fd1`; gezielter Re-Review ausstehend |
+| **Paket 1** | `T3` (`4.2`), `T8` (`3.11`) | 1 externer Paket-Review (Diff ab `main`) | GO auf exakt `2cbca5f9`; per Fast-Forward in main integriert, abgeschlossen |
 | **Paket 2** | `T9` (`3.12`), `T10` (`4.4`) | 1 externer Paket-Review (Diff ab `main`) | offen |
 | **Paket 3** | `T4` (`3.6`), `T5` (`3.7`), `T6` (`3.8`), `T7` (`3.9`) | 1 externer Paket-Review (Diff ab `main`) | offen |
 | **Paket 4** | `T11` (`3.5` + Transport `3.10`) | 1 verpflichtender externer Paket-Review | offen |
@@ -61,3 +61,23 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - Reproduzierte Blocker: V1-Multipart aktiviert Library vor fehlgeschlagenem Core-Import; kanonische Extracted-Anhangsausnahme umgeht Secret-Filter; doppelte ausgeschlossene V1-Library-Eintraege schw?chen die Anzahlpruefung; reservierte Konsolennamen CONIN$/CONOUT$ passieren TAR-Validierung.
 - Kleine Korrekturen und Regressionstests im Paket-Checkpoint dokumentiert; gezielter externer Re-Review auf neuem Commit erforderlich.
 - Allgemeine V1-Merge-Gesamttransaktion vorbestehend und separat; M0-07/08 UNVERIFIED. Kein Merge, kein Push.
+
+## Paket 1: gezielter Re-Review — externes GO auf 2cbca5f9
+
+- Datum: 2026-12-05; Reviewer: GPT 6.2 Sol; gepruefter Commit: `2cbca5f9afbf71a927a5f5a0d9bc1ade16f267fc` auf `m0/paket-1-paths-and-filters`.
+- Ergebnis: **Externes GO fuer Paket 1**. Alle vier bisherigen Blocker geschlossen; keine direkte Regression der Korrekturen im gezielten Re-Review gefunden.
+- V1-Merge-Reihenfolge: Eigene EACCES-Pruefungen bestaetigen Multipart-Library nach Core-Import und Inline-JSON-Library vor Core-Import, einschliesslich erneutem Lesen der Library nach dem Fehler.
+- V2-Anhangsfilter: Kanonische `.extracted.json`-Originale umgehen nur die Suffixpruefung; Secret-, Index- und Temp-Filter bleiben aktiv. Eigene V1-/V2-Restores erhalten regulaeres `review.EXTRACTED.JSON` bytegenau.
+- Ausgeschlossene Library-Eintraege: IDs und Pfade werden vor Ausschluss registriert; gueltige ausgeschlossene Unterbaeume bleiben toleriert, doppelte IDs und unreferenzierte Dateien werden in Merge-/Replace-Vorschauen abgewiesen.
+- TAR-Konsolennamen: `CONIN$`/`CONOUT$` sind unabhaengig von Grossschreibung, Erweiterung und Pfadposition gesperrt; Extraktion laesst Staging leer. Aehnlich benannte regulaere Dateien bleiben pack-/entpackbar.
+- Eigene Reviewer-Verifikation: **44/44 gezielte Repository-Tests**, keine Skips; zusaetzliche synthetische Pruefungen mit isoliertem `LH_DATA_DIR`; `git diff --check` gegen `main` sauber. **162/162 M0-Tests**, TypeScript, Paket-ESLint und Rot/Gruen-Nachweise stammen vom vorangegangenen Orchestrator-Lauf.
+- [Originaler Re-Review](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A07ffc19c-76a7-4070-8f8b-31373503598d%3Adelegate-task%3A8700eda9-2a29-4505-957a-9edbb4c6b543).
+- Grenzen: GO gilt ausschliesslich fuer den genannten Commit. M0-07/08 bleiben **UNVERIFIED**. Allgemeine Legacy-V1-Merge-Transaktionalitaet bleibt separat; keine echten Profile oder Konsolengeraete geoeffnet. Auf Nutzeranweisung am externen GO gestoppt: kein Merge, kein Push, kein Folgepaket.
+
+## Paket 1: Integration und Abschluss auf main (2026-12-05)
+
+- Nutzer akzeptiert externes GO; `main` per `git merge --ff-only 2cbca5f9afbf71a927a5f5a0d9bc1ade16f267fc` von `c5979106` auf den exakt geprüften Code-Commit integriert. Anschließend ausschließlich Abschlussdokumentation, keine Codeänderung.
+- Frischer Abschlussnachweis auf `main`: 162/162 M0-Tests, 33 Suites, 0 Skips; `npx tsc --noEmit`, ESLint aller Paket-TS-Dateien und `--no-ignore electron/local-migrate-v2.cjs`, `graphify update .`: jeweils Exit 0.
+- Erster Gesamtlauf: 161/162, WAL-Crash-Kindprozess nach 20 Sekunden ohne stderr im Timeout. Ohne parallele Abschlussprüfungen: gezielte WAL-Suite 5/5 und gesamter Wiederholungslauf 162/162; keine Code- oder Timeoutänderung. Dies belegt die erfolgreiche Wiederholung, keine garantierte Flake-Freiheit.
+- T3/T8: ERLEDIGT. Allgemeine Legacy-V1-Merge-Transaktionalitätslücke bleibt als separater OFFENER Restpunkt in STATUS §2.4. M0-07/08 UNVERIFIED.
+- Cleanup und Erhalt fremder Änderungen im Paket-Checkpoint. Kein Push, kein Paket 2; nächste Pakete erst in neuer Session.
