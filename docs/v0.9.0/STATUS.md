@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-05 · **Git-Branch:** `main` · geprüfter Code-Stand `2cbca5f9` per Fast-Forward integriert; reine Abschlussdokumentation als Folgecommit (lokal, unpushed).
+> **Stand:** 2026-12-05 · **Git-Branch:** `main` · geprüfter Code-Stand `1d40751e` per Fast-Forward integriert; reine Abschlussdokumentation als Folgecommit (lokal, unpushed).
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
@@ -9,11 +9,11 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
-**Paket 1 abgeschlossen (2026-12-05):** Externes GO durch GPT 6.2 Sol auf exakt `2cbca5f9afbf71a927a5f5a0d9bc1ade16f267fc` akzeptiert und per Fast-Forward von `c5979106` nach `main` integriert. T3/T8 sind **ERLEDIGT**. Abschlussprüfung auf `main`: **162/162 M0-Tests**, 0 Skips, TypeScript und Paket-ESLint Exit 0, `graphify update .` Exit 0. Ein erster Gesamtlauf hatte einen WAL-Kindprozess-Timeout (161/162); gezielter Wiederholungslauf 5/5 und vollständiger Wiederholungslauf 162/162 ohne Code-/Teständerung. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Start von Paket 2. Details im [Paket-Checkpoint](./PAKET-1-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
+**Paket 2 abgeschlossen (2026-12-05):** Externes GO für den finalen Iterator-Fix auf exakt `1d40751eb9b4309c1a5d90749e9224cd75045cd1` vom Nutzer akzeptiert; die übrigen Befunde waren im vorherigen gezielten Nachreview geschlossen. Paket-Branch vor Integration exakt geprüft und von `main` @ `72f62de9` per Fast-Forward integriert. T9/T10 sind **ERLEDIGT**. Abschlussprüfungen siehe unten. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Start von Paket 3. Details im [Paket-2-Checkpoint](./PAKET-2-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md). Paket 1 (T3/T8) bleibt abgeschlossen.
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **7 von 16 Befunden geschlossen** (`3.1–3.3`, `T1`/`3.13`, `T2`/`3.4`, `T3`/`4.2`, `T8`/`3.11`), **9 Befunde in 8 Tickets (`T4`–`T7`, `T9`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **9 von 16 Befunden geschlossen** (`3.1–3.3`, `T1`/`3.13`, `T2`/`3.4`, `T3`/`4.2`, `T8`/`3.11`, `T9`/`3.12`, `T10`/`4.4`), **7 Befunde in 6 Tickets (`T4`–`T7`, `T11`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
@@ -24,7 +24,7 @@
 
 ---
 
-## 2. Detailstand Meilenstein 0 (`main`, geprüfter Code @ `2cbca5f9`)
+## 2. Detailstand Meilenstein 0 (`main`, geprüfter Code @ `1d40751e`)
 
 ### 2.1 Abgeschlossen & verifiziert auf `main`
 
@@ -42,23 +42,21 @@
 | **`T2` (`3.4`)** | `ac0c95b6`, `5d3f1a80`, `d5ca9d0c` → `b1829546` | **ERLEDIGT (externes GO)** | Vollständige Anhangsintegrität bei V2-Export & Replace-/Merge-Aktivierung inkl. `notes.extracted.json`/`meta.json` & pfadweiser Dry-Run/Live-Merge-Parität |
 | **`T3` (`4.2`)** | `2cbca5f9` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Windows-sichere TAR-Pfade, Case-Kollisionen, Aliase und reservierte Gerätenamen inklusive `CONIN$`/`CONOUT$` |
 | **`T8` (`3.11`)** | `2cbca5f9` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Server-/Desktop-Ausschlussfilter, V1-Checksum-Toleranz, reguläre Anhänge erhalten; konkrete Restore-/Rollback-Regressionen geschlossen |
+| **`T9` (`3.12`)** | `52c7e988`, `65227038`, `deca95c6`, `1d40751e` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Transaktions-/Event-Parität, scoped DB-/TagStore-Handles und Iterator-Cleanup, Legacy-modifiedAt, Zukunftsschema vor WAL, Busy-Snapshot-Abweisung |
+| **`T10` (`4.4`)** | `cd3876d2`, `852155ac` → `1d40751e` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Deterministische Tie-Breaks, konsistentes getChat im Read-TX, gemeinsame/versionierte ExamSim-Summary |
 
-**Letzte verifizierte Gesamtprüfung auf `main` (`2cbca5f9`, 2026-12-05):**
-- **162/162 Tests grün**, 33 Suites, 0 Skips: alle `tests/m0-*.test.ts` gemeinsam mit `node --import tsx --test`.
-- `npx tsc --noEmit`: Exit 0; ESLint aller Paket-TS-Dateien und explizit `--no-ignore electron/local-migrate-v2.cjs`: Exit 0.
-- `graphify update .`: Exit 0, Code-Graph aktuell. Erstlauf mit WAL-Timeout und erfolgreiche Wiederholung im Checkpoint dokumentiert.
+**Letzte Gesamtprüfung auf `main` (`1d40751e`, 2026-12-05):**
+Auf `main` @ `1d40751e`: **184/184 M0-Tests, 42 Suites, 0 Skips, Exit 0** (`node --import tsx --test` auf allen `tests/m0-*.test.ts`); `npx tsc --noEmit`, `npx eslint` auf allen 12 TS-Dateien des Paket-Diffs `72f62de9..1d40751e` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
 
 **Befristete Übergangs-Ausnahme (zwingend in `T11` zu entfernen):**
 - `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (`importChunkedProfileV2Async`), da `electron/local-migrate-v2.cjs` bis `T11` Anhänge noch vorab hochlädt.
 
 ---
 
-### 2.2 Offen vor `M0-07` (8 Tickets / 9 Audit-Befunde)
+### 2.2 Offen vor `M0-07` (6 Tickets / 7 Audit-Befunde)
 
 | Ticket | Audit-ID | Schwere | Kurzbeschreibung | Hauptdateien | Blockiert durch | Paket |
 |---|---|---|---|---|---|---|
-| [`T09`](./m0-audit/issues/T09-3.12-sqlite-transaction-event-and-open-parity.md) | `3.12` | Mittel | `modifiedAt`, Savepoint-Events, Promise-Handle-Sperre, `user_version` vor WAL, `snapshotAppDb` | `src/store/sqlite/db.ts`, `chats.ts`, `jobs.ts` | — | **Paket 2** |
-| [`T10`](./m0-audit/issues/T10-4.4-tiebreak-sorting-getchat-read-tx-and-examsim-summary.md) | `4.4` | Mittel | Tie-Break-Sortierung, `getChat()`-Read-TX, gemeinsame/versionierte ExamSim-Summary | `src/store/sqlite/goals.ts`, `chats.ts`, `exam-sim.ts`, `src/store/exam-sim.ts` | `T9` | **Paket 2** |
 | [`T04`](./m0-audit/issues/T04-3.6-evidence-merge-id-remapping-and-corrections.md) | `3.6` | Hoch | Evidenz-Merge: ID-Remapping in Watchpoints/Observations & Korrektur-Reihenfolge | `src/server/backups-v2.ts` | — | **Paket 3** |
 | [`T05`](./m0-audit/issues/T05-3.7-study-library-merge-apply-conflict-plan.md) | `3.7` | Hoch | Study-Library-Merge: `planLibraryRestore()` vollständig anwenden | `src/server/backups-v2.ts`, ggf. `src/server/library.ts` | — | **Paket 3** |
 | [`T06`](./m0-audit/issues/T06-3.8-graph-and-chat-merge-parity.md) | `3.8` | Hoch | Graph-JSON-Merge & Chat-Konfliktzeitstempel-Parität zum Altimport | `src/server/backups-v2.ts` | — | **Paket 3** |
@@ -70,8 +68,8 @@
 
 ### 2.3 Separat nach Abschluss von `T3`–`T12` (nicht vorziehen)
 
-- **`M0-07` (Live-Umstellung & Exklusivitäts-Durchsetzung):** Audit-Pflichtbedingungen `4.1` (Recovery-Kollision / Windows-Handles), `5.1` (Profilzugriff-Durchsetzung, Drain, Queue-Reihenfolge `Learner → ExamSim`), `5.2` (Boot-Reihenfolge unter exklusivem Lease), `5.3` (geschlossene Umschaltung aller Backup-Routen, Store-Bindings, Queues & Folgeaktionen).
-- **`M0-08` (Plattform- & Voll-Abnahme):** Audit-Pflichtbedingung `5.4` (paketiertes Windows-Electron mit genau einem IPC-Dialog, Origin-Bindung, WAL-Handling; Linux/`systemd`-Plattformtests) sowie vollständiges M0-Gate (`npm test`, `npm run build`, Smokes).
+- **`M0-07` (Live-Umstellung & Exklusivitäts-Durchsetzung): UNVERIFIED.** Audit-Pflichtbedingungen `4.1` (Recovery-Kollision / Windows-Handles), `5.1` (Profilzugriff-Durchsetzung, Drain, Queue-Reihenfolge `Learner → ExamSim`), `5.2` (Boot-Reihenfolge unter exklusivem Lease), `5.3` (geschlossene Umschaltung aller Backup-Routen, Store-Bindings, Queues & Folgeaktionen).
+- **`M0-08` (Plattform- & Voll-Abnahme): UNVERIFIED.** Audit-Pflichtbedingung `5.4` (paketiertes Windows-Electron mit genau einem IPC-Dialog, Origin-Bindung, WAL-Handling; Linux/`systemd`-Plattformtests) sowie vollständiges M0-Gate (`npm test`, `npm run build`, Smokes).
 
 ---
 

@@ -48,7 +48,7 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 | Paket | Tickets | Geplantes Review-Gate | Status |
 |---|---|---|---|
 | **Paket 1** | `T3` (`4.2`), `T8` (`3.11`) | 1 externer Paket-Review (Diff ab `main`) | GO auf exakt `2cbca5f9`; per Fast-Forward in main integriert, abgeschlossen |
-| **Paket 2** | `T9` (`3.12`), `T10` (`4.4`) | 1 externer Paket-Review (Diff ab `main`) | offen |
+| **Paket 2** | `T9` (`3.12`), `T10` (`4.4`) | 1 externer Paket-Review + gezielte Nachreviews bestätigter Blocker | GO-Kette bis exakt `1d40751e`; per Fast-Forward in main integriert, abgeschlossen |
 | **Paket 3** | `T4` (`3.6`), `T5` (`3.7`), `T6` (`3.8`), `T7` (`3.9`) | 1 externer Paket-Review (Diff ab `main`) | offen |
 | **Paket 4** | `T11` (`3.5` + Transport `3.10`) | 1 verpflichtender externer Paket-Review | offen |
 | **Paket 5** | `T12` (`4.3` + Merge-Deckel `3.10`) | 1 verpflichtender externer Abschluss-Review vor M0-07 | offen |
@@ -81,3 +81,19 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - Erster Gesamtlauf: 161/162, WAL-Crash-Kindprozess nach 20 Sekunden ohne stderr im Timeout. Ohne parallele Abschlussprüfungen: gezielte WAL-Suite 5/5 und gesamter Wiederholungslauf 162/162; keine Code- oder Timeoutänderung. Dies belegt die erfolgreiche Wiederholung, keine garantierte Flake-Freiheit.
 - T3/T8: ERLEDIGT. Allgemeine Legacy-V1-Merge-Transaktionalitätslücke bleibt als separater OFFENER Restpunkt in STATUS §2.4. M0-07/08 UNVERIFIED.
 - Cleanup und Erhalt fremder Änderungen im Paket-Checkpoint. Kein Push, kein Paket 2; nächste Pakete erst in neuer Session.
+
+## Paket 2: externer Review und gezielte Nachreviews (2026-12-05)
+
+- Reviewer: GPT 6.2 Sol über Codex, jeweils frische Session. Paketbasis: `main` @ `72f62de9`; T9 vor T10 umgesetzt.
+- Paketreview auf `6522703895367ec7d5621ac0a7abbb88cb2b28ad`: **NO-GO**. Bestätigte Blocker: Promise-Fortsetzungen über rohe Read-TX-/SQLTagStore-Handles, synthetisches `modifiedAt` bei Legacy-Chats ohne dieses Feld, ignorierter Busy-Status des TRUNCATE-Checkpoints. Fixes und Rot/Grün-Nachweise im [Paket-Checkpoint](../PAKET-2-CHECKPOINT.md).
+- Gezielter Nachreview auf `deca95c6e8d18d2abcac942c72f5e9c2a232a739`: **NO-GO ausschließlich wegen gestarteter, nativ offen gebliebener Iteratoren**, die den Folge-Commit blockierten. Legacy-Zeitstempel und Busy-Snapshot bestätigt geschlossen.
+- Letzter Nachreview auf exakt `1d40751eb9b4309c1a5d90749e9224cd75045cd1`: **GO ausschließlich für den verbliebenen Iterator-Befund**. Keine blockierenden Befunde oder fehlende Abnahme im geprüften Scope. Kein erneuter allgemeiner Paketreview.
+- Eigene Reviewer-Nachweise: **2/2 gezielte Regressionstests und 14/14 zusätzliche Proben**, Windows / Node 24.22.1, synthetische Temp-Profile und Kindprozesse. Statement-/TagStore-Iteratoren schließen vor COMMIT/ROLLBACK und Savepoint-Ende; spätere Zugriffe bleiben gesperrt. Folge-Commit auch über zweite Read-only-Verbindung bestätigt; äußere Iteratoren bleiben nach innerem Scope nutzbar.
+- [Originaler gezielter Nachreview](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A819b32cc-e753-4b89-ba3d-1fd53f9cab1c%3Adelegate-task%3A6c67692f-956f-48d3-bc67-dfb4ad4d4b5a). Die vollständige M0-Suite wurde vom letzten Reviewer nicht wiederholt; 184/184 vor Integration stammen vom Orchestrator.
+
+## Paket 2: Integration und Abschluss auf main (2026-12-05)
+
+- Nutzer akzeptiert externes GO. Paket-Branch vor Integration exakt auf `1d40751eb9b4309c1a5d90749e9224cd75045cd1` geprüft; `main` per `git merge --ff-only` von `72f62de9` auf diesen Commit integriert. Keine Code-/Teständerung nach dem GO; Folgecommit ausschließlich Abschlussdokumentation.
+- Auf `main` @ `1d40751e`: **184/184 M0-Tests, 42 Suites, 0 Skips, Exit 0** (`node --import tsx --test` auf allen `tests/m0-*.test.ts`); `npx tsc --noEmit`, `npx eslint` auf allen 12 TS-Dateien des Paket-Diffs `72f62de9..1d40751e` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
+- T9/T10: ERLEDIGT. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Paket 3.
+- Cleanup und Erhalt fremder Änderungen siehe [Paket-Checkpoint](../PAKET-2-CHECKPOINT.md).
