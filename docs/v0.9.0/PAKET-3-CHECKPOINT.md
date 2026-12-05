@@ -122,3 +122,18 @@ Nächster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise pr�
 - Naechster Schritt: T5-Ergebnis lesen, Diff/Rot/Grün pruefen und integrieren. Danach kleine T6/T7-Blocker selbst seriell per TDD; gesamte M0-Suite getrennt vor Typecheck/ESLint, Graphify, exakter Fix-Commit und unabhaengiges GPT-6.2-Sol-Nachreview nur der vier Blocker/Fix-Pfade.
 - Paket bleibt NO-GO bis externem Paket-GO. Kein Main-Merge, kein Push; M0-07/08 UNVERIFIED. Vorbestehende AGENTS.md/.scratch/docs/agents unveraendert erhalten.
 - Abschluss T4-Integrationsgate: separat npx tsc --noEmit ebenfalls Exit 0. Vollstaendige M0-Neuabnahme folgt erst nach allen vier Blocker-Fixes.
+
+## T5 integriert, kleine T6/T7-Blocker per TDD behoben (2026-12-05)
+
+- T5-Worker 941abf46 nach Diff-/Aufruferpruefung als 7366c56d integriert. Vollstaendiger Library-Plan statt veraltetem Live-Baum validiert. Lokal betroffene T5/Dry-run/M0-06b-Suiten: 22/22, 5 Suites, 0 Skip, Exit 0.
+- T6: Neue Regression ueber exportProfile/importProfile und V2-Restore auf synthetischen Zielen mit identisch defektem sources.json. Vor Fix rot beim Lesen des weiterhin defekten V2-Ergebnisses; Altimport-Recovery erfolgreich. Kleiner lokaler JSON-Parse-Fallback fuer bestehende Quellen; eingehende Syntaxpruefung unveraendert. Danach T6-Suite 3/3, Exit 0, inklusive Vorschau ohne Mutation und zwei Live-Merges.
+- T7: Neue Regression mit aktueller konsistenter Summary und errorSplit=null (zusaetzlich falscher Zahlentyp/fehlendes omitted). Vor Fix rot: Replace aktivierte ungueltige Payload. Validator prueft errorSplit-Objekt und alle vier numerischen Vertragsfelder. Danach T7-Suite 10/10, Exit 0; Replace/Merge/Dry-run mit unveraenderten Ziel-Fingerprints.
+- Vollstaendige M0-Neuabnahme laeuft in .scratch/paket3-blocker-final-m0.log; Typecheck/ESLint erst nach Abschluss. Graphify separat gestartet. Alle vier Fixes werden danach auf exaktem Commit an frischen GPT-6.2-Sol-Nachreview delegiert, ausschliesslich bestaetigte Blocker und betroffene Fix-Pfade.
+- Kein allgemeiner Wiederholungsreview, kein Main-Merge/Push. Paket weiterhin NO-GO bis externer Abnahme. M0-07/08 UNVERIFIED. Vorbestehende AGENTS.md/.scratch/docs/agents erhalten. Keine laufenden Implementierungsworker.
+
+## Finale lokale Gates der vier Blocker-Fixes
+
+- Vollstaendige M0-Suite nach allen vier Fixes: 209/209 Tests, 48 Suites, 0 Fail/Skip, Exit 0 (118,6 s), .scratch/paket3-blocker-final-m0.log. Danach separat npx tsc --noEmit: Exit 0, .scratch/paket3-blocker-typecheck.log. ESLint aller acht Paket-TS-Dateien gegen main separat Exit 0, .scratch/paket3-blocker-eslint.log. Worker-Plugin-Typecheckfehler tritt auf dem Paketbranch nicht auf.
+- Graphify update .: Exit 0, 12541 Knoten, .scratch/paket3-blocker-graphify.log. Warnung zu Community-Namen; kein fehlgeschlagener Code-Gate.
+- Interne gezielte Diff-/Vertragspruefung der vier Fixes: gemeinsame Korrektur-IDs erhalten beide Ordnungen, Widersprueche werden atomar abgewiesen; vollstaendiger Library-Katalog wird gegen seinen finalen Pfadbaum validiert, Attachments unveraendert; Graph-Fallback nur fuer syntaktisch defektes bestehendes sources.json; errorSplit wird nach ExamTaskGradeResult-Vertrag vor Aktivierung geprueft. Bestehende Summary-Rebuild-Kompatibilitaet bleibt erhalten. Keine weiteren internen Blocker in diesen Fix-Pfaden.
+- Naechster Schritt: frischer unabhaengiger GPT-6.2-Sol-Nachreview auf dem folgenden exakten Fix-Commit gegen den urspruenglich geprueften d7bd084f. Nur vier bestaetigte Blocker und betroffene Fix-Pfade, keine erneute allgemeine Paketpruefung. Bis externem GO weiterhin NO-GO. Stop bei GO, kein Main-Merge/Push.

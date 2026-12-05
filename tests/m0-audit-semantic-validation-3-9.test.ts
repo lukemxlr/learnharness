@@ -327,6 +327,15 @@ async function assertRejectedForAllVariants(prefix: string, mutate: (db: Databas
 }
 
 describe("M0 Audit 3.9: semantic JSON payload validation before activation", () => {
+	it("rejects unreadable grading errorSplit with a current consistent summary before activation", async () => {
+		for (const value of [null, { conceptual: "0", execution: 2, careless: 0, omitted: 0 }, { conceptual: 0, execution: 2, careless: 0 }]) {
+			await assertRejectedForAllVariants("grading-error-split", (db) => {
+				db.prepare("UPDATE exam_simulations SET payload_json = json_set(payload_json, '$.grading.taskResults[0].errorSplit', json(?)) WHERE id = 'sim_in'")
+					.run(JSON.stringify(value));
+			});
+		}
+	});
+
 	it("rejects unreadable grading criteria and clarifications before activation", async () => {
 		for (const field of ["criteria", "clarifications"]) {
 			for (const value of [null, [null]]) {

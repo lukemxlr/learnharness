@@ -766,6 +766,10 @@ function validateExamSimulationJsonColumns(db: DatabaseSync, dbPath: string, pro
 			).entries()) {
 				const resultLocation = `${location}.grading.taskResults[${index}]`;
 				storedString(taskResult, "taskId", dbPath, resultLocation);
+				const errorSplit = storedObjectField(taskResult, "errorSplit", dbPath, resultLocation);
+				for (const key of ["conceptual", "execution", "careless", "omitted"]) {
+					storedNumber(errorSplit, key, dbPath, `${resultLocation}.errorSplit`);
+				}
 				for (const [criterionIndex, criterion] of storedRecordArrayField(taskResult, "criteria", dbPath, resultLocation).entries()) {
 					const criterionLocation = `${resultLocation}.criteria[${criterionIndex}]`;
 					for (const key of ["criterionId", "description", "status", "feedback"]) {
@@ -1894,7 +1898,13 @@ const isNotesSourceLike = (value: unknown): value is NotesSource =>
 /** Mirrors the legacy importer's graph/sources.json rule: newer importedAt owns
  * the head, extractions union by startedAt in target-first order. */
 function mergeGraphSourcesText(existingText: string, incomingText: string): string | null {
-	const existingParsed = JSON.parse(existingText) as unknown;
+	let existingParsed: unknown;
+	try {
+		existingParsed = JSON.parse(existingText) as unknown;
+	} catch {
+		// Like the legacy importer, recover corrupt target sources from valid incoming sources.
+		existingParsed = {};
+	}
 	const incomingParsed = JSON.parse(incomingText) as unknown;
 	if (!isPlainObject(existingParsed) || !isPlainObject(incomingParsed)) return null;
 	const mergedSources: Record<string, NotesSource> = {};

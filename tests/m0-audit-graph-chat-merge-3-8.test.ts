@@ -84,6 +84,31 @@ function extraction(startedAt: string, model: string, status: string) {
 }
 
 describe("T6 — V2 graph merge matches the legacy importer", () => {
+	it("recovers corrupt target sources like the legacy importer while preview leaves the target unchanged", async () => {
+		const root = makeTempDir("corrupt-sources-");
+		const incomingDir = path.join(root, "incoming");
+		const targetLegacy = path.join(root, "legacy");
+		const targetV2 = path.join(root, "v2");
+		const bundleDir = path.join(root, "bundle");
+		const sources = { src_new: { id: "src_new", filePath: "/notes/new.md", importedAt: INCOMING_IMPORTED } };
+		writeJson(path.join(incomingDir, "graph", "sources.json"), sources);
+		for (const target of [targetLegacy, targetV2]) {
+			fs.mkdirSync(path.join(target, "graph"), { recursive: true });
+			fs.writeFileSync(path.join(target, "graph", "sources.json"), "{broken-json");
+		}
+		exportProfile({ sourceDir: incomingDir, bundleDir });
+		importProfile({ bundleDir, targetDir: targetLegacy, dryRun: false });
+		assert.deepEqual(readJson(path.join(targetLegacy, "graph", "sources.json")), sources);
+		const archivePath = await snapshotProfile(incomingDir);
+		const sourcePath = path.join(targetV2, "graph", "sources.json");
+		await restoreFromArchiveSourceV2Async({ source: archivePath, targetDir: targetV2, mode: "merge", dryRun: true, safetyReason: "pre-restore" });
+		assert.equal(readBytes(sourcePath), "{broken-json");
+		for (const round of [1, 2]) {
+			await restoreFromArchiveSourceV2Async({ source: archivePath, targetDir: targetV2, mode: "merge", dryRun: false, safetyReason: "pre-restore" });
+			assert.deepEqual(readJson(sourcePath), sources, `merge ${round} must match legacy recovery`);
+		}
+	});
+
 	it("merges sources, extraction history, source organization and positions like importProfile()", async () => {
 		const root = makeTempDir("graph-");
 		const targetDir = path.join(root, "target");
