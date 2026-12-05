@@ -23,6 +23,18 @@ Laufende Worker:
 
 Nächster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise prüfen und einzeln integrieren. Erst danach frischen T5-Worker starten; T7-Legacy darf unabhängig integriert werden.
 
+## Zwischenstand nach T7-Legacy-Integration
+
+- Paket-Code-Commit: `2a269aa5` (Cherry-Pick von Worker-Commit `b443ad86`). Nur `src/store/sqlite/migrate-legacy.ts` und `tests/m0-audit-legacy-validation-3-9.test.ts` integriert.
+- T7-Legacy umgesetzt und lokal geprüft: Snapshot-SHA-256 sowie Inhaltsvergleich bei vorhandenen IDs. T7 insgesamt bleibt offen bis Server-Validierung und Paket-Review.
+- Worker meldete Red-Nachweis (Digest-Abweichung und Chat-ID-Konflikt) und Green. Eigene Diff-/Testinspektion durchgeführt; unabhängiger Paket-Review noch ausstehend.
+- Vollständiger M0-Lauf auf `2a269aa5`: `node --import tsx --test` mit allen 18 `tests/m0-*.test.ts`: **186/186 bestanden**, 0 übersprungen (105 s). Log: `.scratch/paket3-legacy-m0.log`.
+- Erst nach Ende dieses M0-Laufs separat: `npx tsc --noEmit` **Exit 0**, ESLint beider geänderter Dateien **Exit 0**, `git diff --check` **Exit 0**. Der vom Worker berichtete Plugin-Typecheck-Fehler besteht im Integrationscheckout nicht. Log: `.scratch/paket3-legacy-typecheck.log`.
+- `graphify update .`: **Exit 0**, Graph aktualisiert; Hinweis auf veraltete Community-Namen ohne Einfluss auf Code-Gate. Log: `.scratch/paket3-legacy-graphify.log`.
+- T7-Legacy-Worker abgeschlossen; T4-Abschlussmeldung weiterhin ausstehend. Nicht pollen oder ersetzen. T4-Task-ID siehe oben.
+- Nächster Schritt: T4-Abschlussmeldung prüfen und integrieren, anschließend frischen DeepSeek-High-Worker für T5 auf aktualisiertem Paketbranch starten. Danach T6 und T7-Server seriell. Abschließend interne Reviews und externer GPT-6.2-Sol-Paketreview.
+- Noch kein externes Paket-GO. Kein Merge nach main, kein Push. Vorbestehende Änderungen unverändert erhalten.
+
 ## Destillierte Verträge für die nächsten Briefs
 
 - T4: `contracts/learner.ts` wertet Korrekturen rückwärts nach Arrayreihenfolge aus. Kein Sortieren nach `at`. `dedupeKey` behält Ziel-ID; eingehende `evidenceIds` remappen. Korrektur-ID mit abweichender Payload kontrolliert ablehnen.
