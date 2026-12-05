@@ -92,3 +92,10 @@ Nächster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise pr�
 - Erneut separat `npx tsc --noEmit`: **Exit 0**, `.scratch/paket3-final-typecheck.log`; ESLint aller sieben Paket-TS-Dateien **Exit 0**, `.scratch/paket3-final-eslint.log`. `git diff --check`: Exit 0.
 - `graphify update .`: **Exit 0**, 12539 Knoten, `.scratch/paket3-final-graphify.log`; Warnung veralteter Community-Namen ohne Einfluss auf Code-Gate.
 - T4–T7 umgesetzt, beide internen Spec-Blocker behoben; externe Paketakzeptanz steht aus. Keine laufenden Implementierungsworker. Nächster Schritt: unabhängiger GPT-6.2-Sol-Review auf dem nachfolgenden exakten Fix-Commit gegen main. Stop bei externem GO, kein Merge/Push.
+
+## Externer Paketreview gestartet
+
+- Exakt geprüfter Paketcommit: `d7bd084f0bcbf9ab6ca7da10c22ccaa721f61fcb`, Basis main `5d51d0eca9eef5b66f6655a7010ad560c58e999c`. Produktionscode eingefroren bis Review-Ergebnis.
+- Unabhängiger Reviewer GPT-6.2-Sol, High: `node:delegated-task:command%3Amcp%3A32905c68-8f79-41fc-ae9d-8cdc635f0a31%3Adelegate-task%3A10464d8f-c567-4c1b-878d-59059901aa2f`. Read only, T4–T7, genaues Paket-GO/NO-GO. Abschluss weckt Orchestrator; nicht pollen/warten.
+- Dieser Folgecommit enthält ausschließlich Review-Metadaten. Kein Code seit Prüfcommit verändert.
+- Nächster Schritt: Review-Ergebnis lesen, Blocker gegebenenfalls reproduzieren und klein per TDD korrigieren; Nachreview ausschließlich bestätigte Blocker und betroffene Fix-Pfade. Bei externem Paket-GO stoppen. Kein Merge nach main, kein Push. M0-07/08 UNVERIFIED. Vorbestehende Änderungen unverändert erhalten.
