@@ -2029,21 +2029,82 @@ function mergeRecordByUpdatedAtWithUnions<T extends { updatedAt?: string }>(
 	return merged as T;
 }
 
+function evidenceAdjustmentKey(adj: EvidenceAdjustment): string {
+	return typeof adj.id === "string" && adj.id.length > 0 ? adj.id : canonicalJsonString(adj);
+}
+
+/**
+ * Merges append-only correction histories without re-timestamping them: array order is the applied
+ * order (`isEvidenceExcluded`/`effectiveAssessmentOf` read it backwards), regardless of `at`.
+ * Shared correction IDs anchor the two sequences, so each history keeps its order instead of the
+ * result depending on merge direction. Corrections from only one history are interleaved with the
+ * target history first, matching the previous merge order.
+ */
 function mergeEvidenceAdjustments(
 	existing: readonly EvidenceAdjustment[],
 	incoming: readonly EvidenceAdjustment[],
 ): EvidenceAdjustment[] {
 	const byKey = new Map<string, EvidenceAdjustment>();
-	for (const adj of [...existing, ...incoming]) {
-		const key = typeof adj.id === "string" && adj.id.length > 0 ? adj.id : canonicalJsonString(adj);
-		const previous = byKey.get(key);
-		if (!previous) {
-			byKey.set(key, adj);
-		} else if (canonicalJsonString(previous) !== canonicalJsonString(adj)) {
-			throw new Error(`Evidence adjustment ID conflict: "${key}" carries different payloads.`);
+	const collect = (list: readonly EvidenceAdjustment[]): string[] => {
+		const keys: string[] = [];
+		const seen = new Set<string>();
+		for (const adj of list) {
+			const key = evidenceAdjustmentKey(adj);
+			const previous = byKey.get(key);
+			if (!previous) {
+				byKey.set(key, adj);
+			} else if (canonicalJsonString(previous) !== canonicalJsonString(adj)) {
+				throw new Error(`Evidence adjustment ID conflict: "${key}" carries different payloads.`);
+			}
+			if (!seen.has(key)) {
+				seen.add(key);
+				keys.push(key);
+			}
+		}
+		return keys;
+	};
+	const existingKeys = collect(existing);
+	const incomingKeys = collect(incoming);
+	const existingPositions = new Map<string, number>(existingKeys.map((key, index) => [key, index] as const));
+	const incomingPositions = new Map<string, number>(incomingKeys.map((key, index) => [key, index] as const));
+	const mergedKeys: string[] = [];
+	let existingIndex = 0;
+	let incomingIndex = 0;
+	while (existingIndex < existingKeys.length || incomingIndex < incomingKeys.length) {
+		if (existingIndex >= existingKeys.length) {
+			mergedKeys.push(incomingKeys[incomingIndex++]!);
+			continue;
+		}
+		if (incomingIndex >= incomingKeys.length) {
+			mergedKeys.push(existingKeys[existingIndex++]!);
+			continue;
+		}
+		const existingKey = existingKeys[existingIndex]!;
+		const incomingKey = incomingKeys[incomingIndex]!;
+		if (existingKey === incomingKey) {
+			mergedKeys.push(existingKey);
+			existingIndex++;
+			incomingIndex++;
+			continue;
+		}
+		const existingKeyPendingInIncoming = (incomingPositions.get(existingKey) ?? -1) >= incomingIndex;
+		const incomingKeyPendingInExisting = (existingPositions.get(incomingKey) ?? -1) >= existingIndex;
+		if (existingKeyPendingInIncoming && incomingKeyPendingInExisting) {
+			throw new Error(
+				`Evidence adjustment order conflict: "${existingKey}" and "${incomingKey}" appear in opposite orders.`,
+			);
+		}
+		// Take the head the other history does not constrain yet. Independent heads keep the
+		// existing-first order; only shared corrections move the insertion point.
+		if (existingKeyPendingInIncoming) {
+			mergedKeys.push(incomingKey);
+			incomingIndex++;
+		} else {
+			mergedKeys.push(existingKey);
+			existingIndex++;
 		}
 	}
-	return [...byKey.values()];
+	return mergedKeys.map((key) => byKey.get(key)!);
 }
 
 interface SqliteMergeStats {

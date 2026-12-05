@@ -3,7 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
-import type { EvidenceEntry, LearnerObservation, Watchpoint } from "../src/core/contracts/learner.ts";
+import type {
+	EvidenceAdjustment,
+	EvidenceEntry,
+	LearnerObservation,
+	Watchpoint,
+} from "../src/core/contracts/learner.ts";
 import { effectiveAssessmentOf, isEvidenceExcluded } from "../src/core/contracts/learner.ts";
 
 // Isolate LH_DATA_DIR BEFORE dynamic store imports so real profiles are never touched.
@@ -39,6 +44,18 @@ function makeEvidence(overrides: Partial<EvidenceEntry> & Pick<EvidenceEntry, "i
 			gradingMethod: "ai_assessment",
 		},
 		adjustments: [],
+		...overrides,
+	};
+}
+
+function makeAdjustment(
+	overrides: Partial<EvidenceAdjustment> & Pick<EvidenceAdjustment, "id" | "action">,
+): EvidenceAdjustment {
+	return {
+		at: "2026-05-10T00:00:00.000Z",
+		reasonCategory: "other",
+		actor: "learner",
+		isManualOverride: true,
 		...overrides,
 	};
 }
@@ -344,6 +361,125 @@ describe("M0 Audit 3.6: evidence merge ID remapping and correction ordering", ()
 		assert.deepEqual(after.getEvidence("ev_shared"), beforeEvidence);
 		assert.deepEqual(after.listWatchpoints(), beforeWatchpoints);
 		assert.equal(after.readEvidence().length, 1);
+
+		closeAppDb(targetDir);
+		closeAppDb(incomingDir);
+	});
+
+	it("keeps a backdated restore effective when the merged profile is merged back", async () => {
+		const dirA = makeTempDir("lh-m0-audit-3-6-direction-a-");
+		const dirB = makeTempDir("lh-m0-audit-3-6-direction-b-");
+		const a = createSqliteLearnerStore(dirA);
+		const b = createSqliteLearnerStore(dirB);
+
+		// A restored the shared logical evidence locally; B excluded it locally.
+		a.appendEvidence(
+			makeEvidence({
+				id: "ev_a",
+				dedupeKey: "shared:direction",
+				adjustments: [makeAdjustment({ id: "adj_restore", at: "2026-05-01T00:00:00.000Z", action: "restore" })],
+			}),
+		);
+		b.appendEvidence(
+			makeEvidence({
+				id: "ev_b",
+				dedupeKey: "shared:direction",
+				adjustments: [makeAdjustment({ id: "adj_exclude", action: "exclude" })],
+			}),
+		);
+
+		const archiveA = await createArchive(dirA);
+
+		const assertMerged = (evidence: EvidenceEntry | null, label: string): void => {
+			assert.ok(evidence, label);
+			assert.deepEqual(
+				evidence.adjustments.map((adj) => adj.id),
+				["adj_exclude", "adj_restore"],
+				label,
+			);
+			assert.equal(isEvidenceExcluded(evidence), false, `${label}: restore must stay effective`);
+		};
+
+		await mergeArchive(archiveA, dirB);
+		assertMerged(createSqliteLearnerStore(dirB).getEvidence("ev_b"), "A into B");
+
+		// Merging the now-complete B history back into A must not move the shared restore before the exclude.
+		const archiveBMerged = await createArchive(dirB);
+		await mergeArchive(archiveBMerged, dirA);
+		assertMerged(createSqliteLearnerStore(dirA).getEvidence("ev_a"), "merged B back into A");
+
+		// Re-merging both directions must stay a no-op for order and effective status.
+		await mergeArchive(archiveA, dirB);
+		assertMerged(createSqliteLearnerStore(dirB).getEvidence("ev_b"), "A into B again");
+		await mergeArchive(archiveBMerged, dirA);
+		assertMerged(createSqliteLearnerStore(dirA).getEvidence("ev_a"), "merged B back into A again");
+
+		closeAppDb(dirA);
+		closeAppDb(dirB);
+	});
+
+	it("uses a shared correction ID as ordering anchor so a full history beats a shorter one", async () => {
+		const dirA = makeTempDir("lh-m0-audit-3-6-anchor-a-");
+		const dirB = makeTempDir("lh-m0-audit-3-6-anchor-b-");
+		const a = createSqliteLearnerStore(dirA);
+		const b = createSqliteLearnerStore(dirB);
+		// A recorded restore-then-exclude; B only knows the shared exclude correction.
+		const restore = makeAdjustment({ id: "adj_z_restore", action: "restore" });
+		const exclude = makeAdjustment({ id: "adj_a_exclude", action: "exclude" });
+
+		a.appendEvidence(makeEvidence({ id: "ev_a", dedupeKey: "shared:anchor", adjustments: [restore, exclude] }));
+		b.appendEvidence(makeEvidence({ id: "ev_b", dedupeKey: "shared:anchor", adjustments: [exclude] }));
+
+		const archiveA = await createArchive(dirA);
+		const archiveB = await createArchive(dirB);
+
+		const assertAnchored = (evidence: EvidenceEntry | null, label: string): void => {
+			assert.ok(evidence, label);
+			assert.deepEqual(
+				evidence.adjustments.map((adj) => adj.id),
+				["adj_z_restore", "adj_a_exclude"],
+				`${label}: both histories must keep their order around the shared correction`,
+			);
+			assert.equal(isEvidenceExcluded(evidence), true, `${label}: the trailing exclude must stay effective`);
+		};
+
+		await mergeArchive(archiveA, dirB);
+		assertAnchored(createSqliteLearnerStore(dirB).getEvidence("ev_b"), "A into B");
+
+		await mergeArchive(archiveB, dirA);
+		assertAnchored(createSqliteLearnerStore(dirA).getEvidence("ev_a"), "B into A");
+
+		await mergeArchive(archiveA, dirB);
+		assertAnchored(createSqliteLearnerStore(dirB).getEvidence("ev_b"), "A into B again");
+
+		closeAppDb(dirA);
+		closeAppDb(dirB);
+	});
+
+	it("rejects contradictory correction orders atomically and leaves the target profile unchanged", async () => {
+		const targetDir = makeTempDir("lh-m0-audit-3-6-order-target-");
+		const incomingDir = makeTempDir("lh-m0-audit-3-6-order-incoming-");
+		const target = createSqliteLearnerStore(targetDir);
+		const incoming = createSqliteLearnerStore(incomingDir);
+		const restore = makeAdjustment({ id: "adj_x_restore", action: "restore" });
+		const exclude = makeAdjustment({ id: "adj_y_exclude", action: "exclude" });
+
+		target.appendEvidence(
+			makeEvidence({ id: "ev_target", dedupeKey: "shared:contradiction", adjustments: [restore, exclude] }),
+		);
+		incoming.appendEvidence(
+			makeEvidence({ id: "ev_source", dedupeKey: "shared:contradiction", adjustments: [exclude, restore] }),
+		);
+		const beforeEvidence = createSqliteLearnerStore(targetDir).getEvidence("ev_target");
+
+		const archivePath = await createArchive(incomingDir);
+		await assert.rejects(
+			() => mergeArchive(archivePath, targetDir),
+			/adjustment.*order|order.*adjustment/i,
+			"opposite relative orders for shared corrections must be rejected",
+		);
+
+		assert.deepEqual(createSqliteLearnerStore(targetDir).getEvidence("ev_target"), beforeEvidence);
 
 		closeAppDb(targetDir);
 		closeAppDb(incomingDir);
