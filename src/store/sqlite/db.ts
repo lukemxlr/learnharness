@@ -78,6 +78,18 @@ export function emitAppDbEvent<K extends ServerEventType>(
 }
 
 type PreparedStatement = ReturnType<DatabaseSync["prepare"]>;
+type DbScope = {
+	active: boolean;
+	iterators: Set<ReturnType<PreparedStatement["iterate"]>>;
+};
+
+function closeDbScope(scope: DbScope): void {
+	scope.active = false;
+	// Reset native statements before COMMIT/ROLLBACK. A started RETURNING
+	// iterator otherwise keeps the connection busy even after a rollback.
+	for (const iterator of scope.iterators) iterator.return?.();
+	scope.iterators.clear();
+}
 
 /**
  * The handle handed to a transaction callback is only valid while that callback
@@ -86,7 +98,7 @@ type PreparedStatement = ReturnType<DatabaseSync["prepare"]>;
  * the shared connection. This is deliberately scoped to the callback, not a
  * permanent process-wide database lock.
  */
-function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseSync {
+function createScopedDb(db: DatabaseSync, scope: DbScope): DatabaseSync {
 	const assertActive = (): void => {
 		if (!scope.active) {
 			throw new Error("SQLite transaction scope has ended; handle and prepared statements are no longer usable.");
@@ -109,6 +121,7 @@ function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseS
 							// Iteration executes SQLite lazily: guarding iterate() alone
 							// still allows INSERT ... RETURNING after scope rollback.
 							const iterator = result as ReturnType<PreparedStatement["iterate"]>;
+							scope.iterators.add(iterator);
 							const guarded = new Proxy(iterator, {
 								get(iter, key) {
 									if (key === Symbol.iterator) return () => guarded;
@@ -116,7 +129,9 @@ function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseS
 									if (typeof member !== "function") return member;
 									return (...iterArgs: unknown[]) => {
 										assertActive();
-										return member.apply(iter, iterArgs);
+										const step = member.apply(iter, iterArgs);
+										if (step?.done) scope.iterators.delete(iterator);
+										return step;
 									};
 								},
 							});
@@ -265,7 +280,7 @@ export function withAppTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: str
 	const isOuter = entry.txDepth === 0;
 	const savepoint = isOuter ? null : `lh_sp_${++entry.savepointSeq}`;
 	const eventMark = entry.pendingEvents.length;
-	const scope = { active: true };
+	const scope: DbScope = { active: true, iterators: new Set() };
 	const scopedDb = createScopedDb(entry.db, scope);
 	let committed = false;
 
@@ -283,6 +298,7 @@ export function withAppTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: str
 			Promise.resolve(result).catch(() => {});
 			throw new TypeError("withAppTransaction requires a synchronous callback; Promise/thenable return values are not supported.");
 		}
+		closeDbScope(scope);
 		if (isOuter) {
 			entry.db.exec("COMMIT;");
 		} else {
@@ -292,6 +308,7 @@ export function withAppTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: str
 		return result;
 	} catch (err) {
 		try {
+			closeDbScope(scope);
 			if (isOuter) {
 				entry.db.exec("ROLLBACK;");
 				entry.pendingEvents.length = 0;
@@ -330,7 +347,7 @@ export function withAppReadTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?:
 	}
 	const entry = getOrOpenEntry(dataDir);
 	const isOuter = entry.txDepth === 0;
-	const scope = { active: true };
+	const scope: DbScope = { active: true, iterators: new Set() };
 	if (isOuter) entry.db.exec("BEGIN DEFERRED;");
 	try {
 		const result = fn(createScopedDb(entry.db, scope));
@@ -338,9 +355,11 @@ export function withAppReadTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?:
 			Promise.resolve(result).catch(() => {});
 			throw new TypeError("withAppReadTransaction requires a synchronous callback; Promise/thenable return values are not supported.");
 		}
+		closeDbScope(scope);
 		if (isOuter) entry.db.exec("COMMIT;");
 		return result;
 	} catch (err) {
+		closeDbScope(scope);
 		if (isOuter) {
 			try { entry.db.exec("ROLLBACK;"); }
 			catch { /* SQLite may already have rolled back. */ }

@@ -235,6 +235,34 @@ describe("T9/3.12 rejected Promise transaction handle protection", () => {
 		});
 	}
 
+	for (const mode of ["statement", "tag"] as const) {
+		it(`releases a started ${mode} iterator after Promise rejection so the next transaction commits`, () => {
+			const dir = makeTempDir(`lh-p2-started-${mode}-`);
+			const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+				import assert from "node:assert/strict";
+				import { withAppTransaction, getAppDb, closeAllAppDbs } from "./src/store/sqlite/db.ts";
+				const dir = ${JSON.stringify(dir)};
+				const db = getAppDb(dir);
+				let continuation;
+				assert.throws(() => withAppTransaction(tx => {
+					const iterator = ${mode === "tag"
+						? "tx.createTagStore().iterate`INSERT INTO schema_meta VALUES ('started', 'rollback') RETURNING key`"
+						: 'tx.prepare("INSERT INTO schema_meta VALUES (\'started\', \'rollback\') RETURNING key").iterate()'};
+					assert.equal(iterator.next().done, false);
+					continuation = Promise.resolve().then(() => iterator.next());
+					return continuation;
+				}, dir), /promise|synchronous/i);
+				await assert.rejects(continuation, /transaction scope|scope has ended/i);
+				assert.equal(db.prepare("SELECT key FROM schema_meta WHERE key = 'started'").get(), undefined);
+				withAppTransaction(tx => tx.exec("INSERT INTO schema_meta VALUES ('control', 'persisted')"), dir);
+				assert.equal(getAppDb(dir), db);
+				assert.equal(db.prepare("SELECT value FROM schema_meta WHERE key = 'control'").get().value, "persisted");
+				closeAllAppDbs();
+			`], { encoding: "utf8", timeout: 20_000 });
+			assert.equal(result.status, 0, result.stderr || String(result.error));
+		});
+	}
+
 	it("blocks deferred statement iteration after a rejected transaction", () => {
 		const dir = makeTempDir();
 		let iterator: Iterator<unknown> | undefined;
