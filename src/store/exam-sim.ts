@@ -39,7 +39,7 @@ export function createExamSimStore(dir: string = PATHS.examsSim): ExamSimStore {
 				.filter((s): s is MockExamSimulation => s !== null)
 				// Identical timestamps fall back to id ASC, matching SQLite's
 				// `ORDER BY updated_at DESC, id ASC` and avoiding readdir-order drift.
-				.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+				.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 		} catch {
 			return [];
 		}

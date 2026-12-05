@@ -11,6 +11,11 @@ import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
 
+/** Byte-stable id comparison, matching SQLite's default BINARY `id ASC` collation. */
+function compareIds(a: { id: string }, b: { id: string }): number {
+	return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 function goalFile(dir: string, id: string): string {
 	if (!SAFE_ID_RE.test(id)) throw new Error(`Invalid goal id: ${id}`);
 	return path.join(/* turbopackIgnore: true */ dir, `${id}.json`);
@@ -44,12 +49,12 @@ export function createGoalsStore(dir: string = PATHS.goals): GoalsStore {
 					// SQLite adapter's ORDER BY exactly.
 					if (a.examDate && b.examDate) {
 						const byDate = a.examDate.localeCompare(b.examDate);
-						return byDate !== 0 ? byDate : a.id.localeCompare(b.id);
+						return byDate !== 0 ? byDate : compareIds(a, b);
 					}
 					if (a.examDate && !b.examDate) return -1;
 					if (!a.examDate && b.examDate) return 1;
 					const byUpdatedAt = b.updatedAt.localeCompare(a.updatedAt);
-					return byUpdatedAt !== 0 ? byUpdatedAt : a.id.localeCompare(b.id);
+					return byUpdatedAt !== 0 ? byUpdatedAt : compareIds(a, b);
 				});
 		} catch {
 			return [];
