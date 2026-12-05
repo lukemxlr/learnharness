@@ -98,7 +98,9 @@ function listJobs(chatId: string): JobRecord[] {
 			.filter((f) => f.endsWith(".json"))
 			.map((f) => getJob(f.slice(0, -5)))
 			.filter((j): j is JobRecord => j !== null && j.chatId === chatId)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+			// Identical timestamps fall back to id ASC, matching SQLite's
+			// `ORDER BY updated_at DESC, id ASC` and avoiding readdir-order drift.
+			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
 	} catch {
 		return [];
 	}

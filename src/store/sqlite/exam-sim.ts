@@ -1,41 +1,50 @@
+import type { DatabaseSync } from "node:sqlite";
 import type { MockExamSimulation, MockExamSimulationSummary } from "../../core/contracts/exam-sim.ts";
-import { taskHasUnresolvedGoodNotesPages } from "../../core/exams-sim/scoring.ts";
 import type { ExamSimStore } from "../../core/ports.ts";
+import {
+	EXAM_SIM_SUMMARY_PROJECTION_META_KEY,
+	EXAM_SIM_SUMMARY_PROJECTION_VERSION,
+	toExamSimulationSummary,
+} from "../exam-sim-summary.ts";
 import { getAppDb, withAppTransaction } from "./db.ts";
 import { enqueueNamedSerialWork } from "./queues.ts";
 
+export { effectiveNeedsReviewCount, toExamSimulationSummary } from "../exam-sim-summary.ts";
+
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
 
-export function effectiveNeedsReviewCount(sim: MockExamSimulation): number {
-	if (!sim.grading) return 0;
-	let count = 0;
-	for (const task of sim.tasks) {
-		const r = sim.grading.taskResults.find((tr) => tr.taskId === task.id);
-		if (!r) continue;
-		if (r.needsReview || (typeof r.overridePoints !== "number" && taskHasUnresolvedGoodNotesPages(sim, task.id))) {
-			count++;
-		}
-	}
-	return count;
+function readSummaryProjectionVersion(db: DatabaseSync): number | null {
+	const row = db
+		.prepare("SELECT value FROM schema_meta WHERE key = ?")
+		.get(EXAM_SIM_SUMMARY_PROJECTION_META_KEY) as { value: string } | undefined;
+	if (!row) return null;
+	const version = Number(row.value);
+	return Number.isInteger(version) ? version : null;
 }
 
-export function toExamSimulationSummary(sim: MockExamSimulation): MockExamSimulationSummary {
-	return {
-		id: sim.id,
-		title: sim.title,
-		subject: sim.subject,
-		...(sim.goalId ? { goalId: sim.goalId } : {}),
-		status: sim.status,
-		taskCount: sim.tasks.length,
-		totalPoints: sim.tasks.reduce((sum, t) => sum + (t.maxPoints || 0), 0),
-		durationMinutes: sim.durationMinutes,
-		scoreRatio: sim.grading ? sim.grading.provisionalRatio : null,
-		needsReviewCount: effectiveNeedsReviewCount(sim),
-		committedToMemory: Boolean(sim.grading?.committedToMemoryAt),
-		createdAt: sim.createdAt,
-		updatedAt: sim.updatedAt,
-		...(sim.submittedAt ? { submittedAt: sim.submittedAt } : {}),
-	};
+function writeSummaryProjectionVersion(db: DatabaseSync): void {
+	db.prepare("INSERT INTO schema_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+		EXAM_SIM_SUMMARY_PROJECTION_META_KEY,
+		String(EXAM_SIM_SUMMARY_PROJECTION_VERSION),
+	);
+}
+
+/**
+ * Invalidate the whole stored projection at once: every row is recomputed from
+ * its authoritative `payload_json` before the version marker advances. This is
+ * the formula-change recovery path (per-row summaries are derived cache data).
+ */
+function rebuildSummaryProjection(db: DatabaseSync): void {
+	const rows = db.prepare("SELECT id, payload_json FROM exam_simulations").all() as Array<{
+		id: string;
+		payload_json: string;
+	}>;
+	const update = db.prepare("UPDATE exam_simulations SET summary_json = ? WHERE id = ?");
+	for (const row of rows) {
+		const sim = JSON.parse(row.payload_json) as MockExamSimulation;
+		update.run(JSON.stringify(toExamSimulationSummary(sim)), row.id);
+	}
+	writeSummaryProjectionVersion(db);
 }
 
 export function createSqliteExamSimStore(dataDir?: string): ExamSimStore {
@@ -62,10 +71,23 @@ export function createSqliteExamSimStore(dataDir?: string): ExamSimStore {
 
 	function listSimulations(): MockExamSimulationSummary[] {
 		const db = getAppDb(dataDir);
+		const projectionIsCurrent = readSummaryProjectionVersion(db) === EXAM_SIM_SUMMARY_PROJECTION_VERSION;
+		if (!projectionIsCurrent) {
+			// A formula/version change invalidates every stored summary. Recompute
+			// from payload_json inside one write transaction and persist the result
+			// so later reads stay on the O(1) summary-only path.
+			return withAppTransaction((tx) => {
+				rebuildSummaryProjection(tx);
+				const rows = tx
+					.prepare("SELECT summary_json FROM exam_simulations ORDER BY updated_at DESC, id ASC")
+					.all() as Array<{ summary_json: string }>;
+				return rows.map((row) => JSON.parse(row.summary_json) as MockExamSimulationSummary);
+			}, dataDir);
+		}
 		const rows = db
 			.prepare("SELECT summary_json FROM exam_simulations ORDER BY updated_at DESC, id ASC")
 			.all() as Array<{ summary_json: string }>;
-		return rows.map((r) => JSON.parse(r.summary_json) as MockExamSimulationSummary);
+		return rows.map((row) => JSON.parse(row.summary_json) as MockExamSimulationSummary);
 	}
 
 	function saveSimulation(sim: MockExamSimulation): MockExamSimulation {
@@ -95,6 +117,11 @@ export function createSqliteExamSimStore(dataDir?: string): ExamSimStore {
 				summaryJson,
 				payloadJson,
 			);
+			if (readSummaryProjectionVersion(db) !== EXAM_SIM_SUMMARY_PROJECTION_VERSION) {
+				// Never advance the marker for just this row: other rows may still be
+				// stale, so rebuild the full projection before declaring it current.
+				rebuildSummaryProjection(db);
+			}
 		}, dataDir);
 		return sim;
 	}

@@ -289,6 +289,41 @@ export function withAppTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: str
 }
 
 /**
+ * Run a synchronous callback inside a read-only SQLite snapshot.
+ *
+ * The outermost call uses `BEGIN DEFERRED` (no write lock) so all SELECTs in
+ * the callback observe one consistent snapshot even while another connection
+ * commits. Nested calls join the surrounding write/read transaction.
+ */
+export function withAppReadTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: string): T {
+	if (fn.constructor?.name === "AsyncFunction") {
+		throw new TypeError("withAppReadTransaction requires a synchronous callback; async functions are not supported.");
+	}
+	const entry = getOrOpenEntry(dataDir);
+	if (entry.txDepth > 0) {
+		return fn(entry.db);
+	}
+
+	entry.db.exec("BEGIN DEFERRED;");
+	try {
+		const result = fn(entry.db);
+		if (isPromiseLike(result)) {
+			Promise.resolve(result).catch(() => {});
+			throw new TypeError("withAppReadTransaction requires a synchronous callback; Promise/thenable return values are not supported.");
+		}
+		entry.db.exec("COMMIT;");
+		return result;
+	} catch (err) {
+		try {
+			entry.db.exec("ROLLBACK;");
+		} catch {
+			/* ignore rollback error if SQLite already rolled back */
+		}
+		throw err;
+	}
+}
+
+/**
  * Checkpoint WAL and close the SQLite handle for `dataDir` so Windows file operations
  * (rename/replace/delete during backup restore) succeed without EBUSY/EPERM.
  */

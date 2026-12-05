@@ -73,12 +73,6 @@ function snapshotLegacyFileHashes(rootDir: string): Record<string, string> {
 	return out;
 }
 
-function stripInternalModifiedAt(record: ChatRecord | null): ChatRecord | null {
-	if (!record) return null;
-	const { modifiedAt: _ignored, ...rest } = record as ChatRecord & { modifiedAt?: string };
-	return rest;
-}
-
 function stripLeakedSummaryVersion<T extends Record<string, unknown>>(summaries: T[]): Omit<T, "version">[] {
 	return summaries.map((s) => {
 		const { version: _ignored, ...rest } = s;
@@ -782,7 +776,8 @@ describe("M0-05: crash-safe v0.8.2 JSON -> SQLite migration", () => {
 		for (const chatId of [PROFILE_REFS.teachChatId, PROFILE_REFS.practiceChatId]) {
 			const jsonRecord = jsonChatStore.getChat(chatId);
 			const sqliteRecord = sqliteChats.getChat(chatId);
-			assert.deepEqual(sqliteRecord, stripInternalModifiedAt(jsonRecord));
+			// T9/3.12: the SQLite adapter now exposes the same observable modifiedAt as JSON.
+			assert.deepEqual(sqliteRecord, jsonRecord);
 		}
 		const migratedTeach = sqliteChats.getChat(PROFILE_REFS.teachChatId);
 		assert.ok(migratedTeach?.imageSnapshots?.[PROFILE_REFS.snapshotId]);

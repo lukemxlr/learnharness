@@ -37,11 +37,19 @@ export function createGoalsStore(dir: string = PATHS.goals): GoalsStore {
 				.map((f) => getGoal(f.slice(0, -5)))
 				.filter((g): g is LearningGoal => g !== null)
 				.sort((a, b) => {
-					// Upcoming exams with dates first, then by updatedAt descending
-					if (a.examDate && b.examDate) return a.examDate.localeCompare(b.examDate);
+					// Upcoming exams with dates first, then by updatedAt descending.
+					// Ties (same examDate, same updatedAt, or both missing/empty
+					// examDate) fall back to id ASC so the result never depends on
+					// the filesystem's directory enumeration order. This mirrors the
+					// SQLite adapter's ORDER BY exactly.
+					if (a.examDate && b.examDate) {
+						const byDate = a.examDate.localeCompare(b.examDate);
+						return byDate !== 0 ? byDate : a.id.localeCompare(b.id);
+					}
 					if (a.examDate && !b.examDate) return -1;
 					if (!a.examDate && b.examDate) return 1;
-					return b.updatedAt.localeCompare(a.updatedAt);
+					const byUpdatedAt = b.updatedAt.localeCompare(a.updatedAt);
+					return byUpdatedAt !== 0 ? byUpdatedAt : a.id.localeCompare(b.id);
 				});
 		} catch {
 			return [];

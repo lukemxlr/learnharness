@@ -15,7 +15,7 @@ import {
 import { activeProblemOf, danglingQuestionOf, type LhMessage } from "../../core/native-messages.ts";
 import { phaseAt3Lh, type Phase3 } from "../../core/phases.ts";
 import type { ChatStore } from "../../core/ports.ts";
-import { emitAppDbEvent, getAppDb, withAppTransaction } from "./db.ts";
+import { emitAppDbEvent, getAppDb, withAppReadTransaction, withAppTransaction } from "./db.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -210,11 +210,15 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 
 	function getChat(id: string): ChatRecord | null {
 		if (!SAFE_ID_RE.test(id)) return null;
-		const db = getAppDb(dataDir);
-		const row = readChatRow(db, id);
-		if (!row) return null;
 		try {
-			return hydrateChatRecord(db, row);
+			// Header, messages and image snapshots must share one SQLite read
+			// snapshot; otherwise a second connection can commit a delete or
+			// message update between our individual SELECTs.
+			return withAppReadTransaction((db) => {
+				const row = readChatRow(db, id);
+				if (!row) return null;
+				return hydrateChatRecord(db, row);
+			}, dataDir);
 		} catch {
 			return null;
 		}

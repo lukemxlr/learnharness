@@ -88,7 +88,7 @@ export function createSqliteJobStore(dataDir?: string): JobStore {
 	function listJobs(chatId: string): JobRecord[] {
 		const db = getAppDb(dataDir);
 		const rows = db
-			.prepare("SELECT payload_json FROM jobs WHERE chat_id = ? ORDER BY updated_at DESC")
+			.prepare("SELECT payload_json FROM jobs WHERE chat_id = ? ORDER BY updated_at DESC, id ASC")
 			.all(chatId) as Array<{ payload_json: string }>;
 		const out: JobRecord[] = [];
 		for (const row of rows) {
@@ -104,7 +104,9 @@ export function createSqliteJobStore(dataDir?: string): JobStore {
 	function findJobByToolCallId(chatId: string, toolCallId: string): JobRecord | null {
 		const db = getAppDb(dataDir);
 		const row = db
-			.prepare("SELECT payload_json FROM jobs WHERE chat_id = ? AND tool_call_id = ? ORDER BY updated_at DESC LIMIT 1")
+			.prepare(
+				"SELECT payload_json FROM jobs WHERE chat_id = ? AND tool_call_id = ? ORDER BY updated_at DESC, id ASC LIMIT 1",
+			)
 			.get(chatId, toolCallId) as { payload_json: string } | undefined;
 		if (!row) return null;
 		try {
