@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs"; // default import so fault-injection tests can patch fs.linkSync (cf. atomic-write.ts)
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,6 +26,7 @@ import { withExclusiveProfileLockSync } from "./profile-lock.ts";
 import { ensureAppDbSchema } from "./schema.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 export type LegacyMigrationDomain = "chats" | "jobs" | "learner" | "activity-index" | "goals" | "exam-sim";
 
@@ -34,8 +35,10 @@ export type LegacyMigrationIssueCode =
 	| "corrupt_json"
 	| "unsupported_version"
 	| "invalid_shape"
+	| "invalid_digest"
 	| "duplicate_key"
-	| "projection_failed";
+	| "projection_failed"
+	| "target_conflict";
 
 export interface LegacyMigrationIssue {
 	domain: LegacyMigrationDomain;
@@ -327,6 +330,17 @@ function readAndValidateLegacyProfile(sourceDir: string): ValidatedLegacyProfile
 						filePath,
 						code: "invalid_shape",
 						message: `Chat image snapshot "${snapshotId}" is malformed.`,
+					});
+					snapshotInvalid = true;
+					break;
+				}
+				const digest = createHash("sha256").update(Buffer.from(snap.data, "base64")).digest("hex");
+				if (!SHA256_HEX_RE.test(snapshotId) || digest !== snapshotId) {
+					issues.push({
+						domain: "chats",
+						filePath,
+						code: "invalid_digest",
+						message: `Chat image snapshot "${snapshotId}" id is not the SHA-256 of its decoded bytes.`,
 					});
 					snapshotInvalid = true;
 					break;
@@ -810,6 +824,43 @@ function runInsideDbTransaction<T>(db: DatabaseSync, fn: () => T): T {
 	}
 }
 
+/**
+ * Returns `true` when an identical row already exists, `false` when the row is absent.
+ * Throws on a same-key row with different content, so a direct import into a populated
+ * handle can never silently succeed via INSERT OR IGNORE.
+ */
+function existingRowMatches(
+	db: DatabaseSync,
+	table: string,
+	whereSql: string,
+	whereValues: Array<string | number | null>,
+	columns: readonly string[],
+	expected: ReadonlyArray<string | number | null>,
+	domain: LegacyMigrationDomain,
+	sourceDir: string,
+	label: string,
+): boolean {
+	const existing = db
+		.prepare(`SELECT ${columns.join(", ")} FROM ${table} WHERE ${whereSql}`)
+		.get(...whereValues) as Record<string, unknown> | undefined;
+	if (!existing) return false;
+	for (let i = 0; i < columns.length; i++) {
+		const actual = existing[columns[i]!] ?? null;
+		const want = expected[i] ?? null;
+		if (actual !== want) {
+			throw new LegacyMigrationError([
+				{
+					domain,
+					filePath: sourceDir,
+					code: "target_conflict",
+					message: `${label} already exists with different content; refusing to overwrite.`,
+				},
+			]);
+		}
+	}
+	return true;
+}
+
 function writeValidatedLegacyProfile(
 	profile: ValidatedLegacyProfile,
 	db: DatabaseSync,
@@ -843,7 +894,7 @@ function writeValidatedLegacyProfile(
 	runInsideDbTransaction(db, () => {
 		// 1. Chats + chat_messages + chat_image_snapshots
 		const insertChatStmt = db.prepare(
-			`INSERT OR IGNORE INTO chats (
+			`INSERT INTO chats (
 				id, version, title, kind, auto_title_pending,
 				created_at, updated_at, modified_at,
 				message_count, phase, pending_question, pending_problem,
@@ -852,17 +903,25 @@ function writeValidatedLegacyProfile(
 				turns_json, extractions_json, side_chats_json
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		);
+		const chatColumns = [
+			"id", "version", "title", "kind", "auto_title_pending",
+			"created_at", "updated_at", "modified_at",
+			"message_count", "phase", "pending_question", "pending_problem",
+			"goal_id", "roadmap_node_id", "subject", "topic",
+			"learning_context_json", "settings_json", "tree_json",
+			"turns_json", "extractions_json", "side_chats_json",
+		];
 		const insertChatMsgStmt = db.prepare(
-			"INSERT OR IGNORE INTO chat_messages (chat_id, messages_json) VALUES (?, ?)",
+			"INSERT INTO chat_messages (chat_id, messages_json) VALUES (?, ?)",
 		);
 		const insertSnapStmt = db.prepare(
-			`INSERT OR IGNORE INTO chat_image_snapshots (
+			`INSERT INTO chat_image_snapshots (
 				chat_id, snapshot_id, mime_type, data, width, height
 			) VALUES (?, ?, ?, ?, ?, ?)`,
 		);
 		for (const c of profile.chats) {
 			const r = c.record;
-			insertChatStmt.run(
+			const chatValues = [
 				r.id,
 				c.version,
 				r.title,
@@ -885,28 +944,45 @@ function writeValidatedLegacyProfile(
 				r.turns ? JSON.stringify(r.turns) : null,
 				r.extractions ? JSON.stringify(r.extractions) : null,
 				r.sideChats && r.sideChats.length > 0 ? JSON.stringify(r.sideChats) : null,
-			);
-			insertChatMsgStmt.run(r.id, JSON.stringify(r.messages));
+			];
+			if (!existingRowMatches(db, "chats", "id = ?", [r.id], chatColumns, chatValues, "chats", sourceDir, `Chat "${r.id}"`)) {
+				insertChatStmt.run(...chatValues);
+			}
+			const messagesJson = JSON.stringify(r.messages);
+			if (
+				!existingRowMatches(db, "chat_messages", "chat_id = ?", [r.id], ["messages_json"], [messagesJson], "chats", sourceDir, `Chat messages "${r.id}"`)
+			) {
+				insertChatMsgStmt.run(r.id, messagesJson);
+			}
 			for (const snap of c.imageSnapshots) {
-				insertSnapStmt.run(
-					r.id,
-					snap.snapshotId,
-					snap.image.mimeType,
-					snap.image.data,
-					snap.image.width ?? null,
-					snap.image.height ?? null,
-				);
+				const snapValues = [snap.image.mimeType, snap.image.data, snap.image.width ?? null, snap.image.height ?? null];
+				if (
+					!existingRowMatches(
+						db,
+						"chat_image_snapshots",
+						"chat_id = ? AND snapshot_id = ?",
+						[r.id, snap.snapshotId],
+						["mime_type", "data", "width", "height"],
+						snapValues,
+						"chats",
+						sourceDir,
+						`Image snapshot "${r.id}/${snap.snapshotId}"`,
+					)
+				) {
+					insertSnapStmt.run(r.id, snap.snapshotId, ...snapValues);
+				}
 			}
 		}
 
 		// 2. Jobs
 		const insertJobStmt = db.prepare(
-			`INSERT OR IGNORE INTO jobs (
+			`INSERT INTO jobs (
 				id, chat_id, tool_call_id, kind, status, created_at, updated_at, payload_json
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		);
+		const jobColumns = ["id", "chat_id", "tool_call_id", "kind", "status", "created_at", "updated_at", "payload_json"];
 		for (const job of profile.jobs) {
-			insertJobStmt.run(
+			const jobValues = [
 				job.id,
 				job.chatId,
 				job.toolCallId,
@@ -915,17 +991,21 @@ function writeValidatedLegacyProfile(
 				job.createdAt,
 				job.updatedAt,
 				JSON.stringify(job),
-			);
+			];
+			if (!existingRowMatches(db, "jobs", "id = ?", [job.id], jobColumns, jobValues, "jobs", sourceDir, `Job "${job.id}"`)) {
+				insertJobStmt.run(...jobValues);
+			}
 		}
 
 		// 3. Learner competencies, evidence (+ join links), watchpoints, observations, curator state
 		const insertCompStmt = db.prepare(
-			`INSERT OR IGNORE INTO competencies (
+			`INSERT INTO competencies (
 				id, subject, topic, title, archived, merged_into_id, updated_at, payload_json
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		);
+		const compColumns = ["id", "subject", "topic", "title", "archived", "merged_into_id", "updated_at", "payload_json"];
 		for (const comp of profile.competencies) {
-			insertCompStmt.run(
+			const compValues = [
 				comp.id,
 				comp.subject,
 				comp.topic,
@@ -934,21 +1014,31 @@ function writeValidatedLegacyProfile(
 				comp.mergedIntoId ?? null,
 				comp.updatedAt,
 				JSON.stringify(comp),
-			);
+			];
+			if (
+				!existingRowMatches(db, "competencies", "id = ?", [comp.id], compColumns, compValues, "learner", sourceDir, `Competency "${comp.id}"`)
+			) {
+				insertCompStmt.run(...compValues);
+			}
 		}
 
 		const insertEvStmt = db.prepare(
-			`INSERT OR IGNORE INTO evidence (
+			`INSERT INTO evidence (
 				id, dedupe_key, at, source_kind,
 				chat_id, exam_sim_id, goal_id, roadmap_node_id,
 				subject, payload_json
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		);
+		const evColumns = [
+			"id", "dedupe_key", "at", "source_kind",
+			"chat_id", "exam_sim_id", "goal_id", "roadmap_node_id",
+			"subject", "payload_json",
+		];
 		const insertEvCompStmt = db.prepare(
-			"INSERT OR IGNORE INTO evidence_competencies (evidence_id, competency_id) VALUES (?, ?)",
+			"INSERT INTO evidence_competencies (evidence_id, competency_id) VALUES (?, ?)",
 		);
 		for (const entry of profile.evidence) {
-			insertEvStmt.run(
+			const evValues = [
 				entry.id,
 				entry.dedupeKey,
 				entry.at,
@@ -959,67 +1049,95 @@ function writeValidatedLegacyProfile(
 				entry.roadmapNodeId ?? null,
 				entry.subject,
 				JSON.stringify(entry),
-			);
+			];
+			if (!existingRowMatches(db, "evidence", "id = ?", [entry.id], evColumns, evValues, "learner", sourceDir, `Evidence "${entry.id}"`)) {
+				insertEvStmt.run(...evValues);
+			}
 			for (const cid of entry.competencyIds) {
-				insertEvCompStmt.run(entry.id, cid);
+				const linkExists = db
+					.prepare("SELECT 1 FROM evidence_competencies WHERE evidence_id = ? AND competency_id = ?")
+					.get(entry.id, cid);
+				if (!linkExists) insertEvCompStmt.run(entry.id, cid);
 			}
 		}
 
 		const insertWpStmt = db.prepare(
-			"INSERT OR IGNORE INTO watchpoints (id, subject, status, updated_at, payload_json) VALUES (?, ?, ?, ?, ?)",
+			"INSERT INTO watchpoints (id, subject, status, updated_at, payload_json) VALUES (?, ?, ?, ?, ?)",
 		);
+		const wpColumns = ["id", "subject", "status", "updated_at", "payload_json"];
 		for (const wp of profile.watchpoints) {
-			insertWpStmt.run(wp.id, wp.subject, wp.status, wp.updatedAt, JSON.stringify(wp));
+			const wpValues = [wp.id, wp.subject, wp.status, wp.updatedAt, JSON.stringify(wp)];
+			if (
+				!existingRowMatches(db, "watchpoints", "id = ?", [wp.id], wpColumns, wpValues, "learner", sourceDir, `Watchpoint "${wp.id}"`)
+			) {
+				insertWpStmt.run(...wpValues);
+			}
 		}
 
 		const insertObsStmt = db.prepare(
-			"INSERT OR IGNORE INTO observations (id, status, updated_at, payload_json) VALUES (?, ?, ?, ?)",
+			"INSERT INTO observations (id, status, updated_at, payload_json) VALUES (?, ?, ?, ?)",
 		);
+		const obsColumns = ["id", "status", "updated_at", "payload_json"];
 		for (const obs of profile.observations) {
-			insertObsStmt.run(obs.id, obs.status, obs.updatedAt, JSON.stringify(obs));
+			const obsValues = [obs.id, obs.status, obs.updatedAt, JSON.stringify(obs)];
+			if (
+				!existingRowMatches(db, "observations", "id = ?", [obs.id], obsColumns, obsValues, "learner", sourceDir, `Observation "${obs.id}"`)
+			) {
+				insertObsStmt.run(...obsValues);
+			}
 		}
 
 		const insertKvStmt = db.prepare(
-			"INSERT OR IGNORE INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)",
+			"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)",
 		);
 		if (profile.curatorState !== null) {
-			insertKvStmt.run("curator_state", migratedAt, JSON.stringify(profile.curatorState));
+			const payload = JSON.stringify(profile.curatorState);
+			if (
+				!existingRowMatches(db, "kv_state", "key = ?", ["curator_state"], ["payload_json"], [payload], "learner", sourceDir, "Curator state")
+			) {
+				insertKvStmt.run("curator_state", migratedAt, payload);
+			}
 		}
 		if (profile.activityIndex !== null) {
-			insertKvStmt.run(
-				"activity_index",
-				profile.activityIndex.updatedAt || migratedAt,
-				JSON.stringify(profile.activityIndex),
-			);
+			const payload = JSON.stringify(profile.activityIndex);
+			if (
+				!existingRowMatches(db, "kv_state", "key = ?", ["activity_index"], ["payload_json"], [payload], "activity-index", sourceDir, "Activity index")
+			) {
+				insertKvStmt.run("activity_index", profile.activityIndex.updatedAt || migratedAt, payload);
+			}
 		}
 
 		// 4. Goals
 		const insertGoalStmt = db.prepare(
-			`INSERT OR IGNORE INTO goals (
+			`INSERT INTO goals (
 				id, kind, status, subject, exam_date, updated_at, payload_json
 			) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		);
+		const goalColumns = ["id", "kind", "status", "subject", "exam_date", "updated_at", "payload_json"];
 		for (const goal of profile.goals) {
-			const examDateCol = goal.examDate && goal.examDate.length > 0 ? goal.examDate : null;
-			insertGoalStmt.run(
+			const goalValues = [
 				goal.id,
 				goal.kind,
 				goal.status,
 				goal.subject,
-				examDateCol,
+				goal.examDate && goal.examDate.length > 0 ? goal.examDate : null,
 				goal.updatedAt,
 				JSON.stringify(goal),
-			);
+			];
+			if (!existingRowMatches(db, "goals", "id = ?", [goal.id], goalColumns, goalValues, "goals", sourceDir, `Goal "${goal.id}"`)) {
+				insertGoalStmt.run(...goalValues);
+			}
 		}
 
 		// 5. Exam Simulations
 		const insertSimStmt = db.prepare(
-			`INSERT OR IGNORE INTO exam_simulations (
+			`INSERT INTO exam_simulations (
 				id, goal_id, status, subject, created_at, updated_at, summary_json, payload_json
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		);
+		const simColumns = ["id", "goal_id", "status", "subject", "created_at", "updated_at", "summary_json", "payload_json"];
 		for (const { sim, summary } of profile.examSimulations) {
-			insertSimStmt.run(
+			const simValues = [
 				sim.id,
 				sim.goalId ?? null,
 				sim.status,
@@ -1028,7 +1146,12 @@ function writeValidatedLegacyProfile(
 				sim.updatedAt,
 				JSON.stringify(summary),
 				JSON.stringify(sim),
-			);
+			];
+			if (
+				!existingRowMatches(db, "exam_simulations", "id = ?", [sim.id], simColumns, simValues, "exam-sim", sourceDir, `Exam simulation "${sim.id}"`)
+			) {
+				insertSimStmt.run(...simValues);
+			}
 		}
 
 		// 6. Migration stamp in schema_meta
