@@ -2,14 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PATHS } from "../../../config.ts";
+import { emit, type ServerEvents, type ServerEventType } from "../../core/events.ts";
 import {
 	acquireImplicitDbProfileLock,
 	assertProfileWritable,
 	releaseImplicitDbProfileLock,
 } from "./profile-lock.ts";
-import { CURRENT_DB_SCHEMA_VERSION, ensureAppDbSchema } from "./schema.ts";
+import { CURRENT_DB_SCHEMA_VERSION, ensureAppDbSchema, readDbSchemaVersion } from "./schema.ts";
 
 export { CURRENT_DB_SCHEMA_VERSION };
+
+type PendingAppEvent = {
+	[K in ServerEventType]: { type: K; payload: ServerEvents[K] };
+}[ServerEventType];
 
 interface AppDbEntry {
 	db: DatabaseSync;
@@ -17,6 +22,12 @@ interface AppDbEntry {
 	dbPath: string;
 	txDepth: number;
 	savepointSeq: number;
+	/**
+	 * Events raised by store adapters while an outer transaction is open. They are
+	 * held here until the outermost COMMIT so a rollback cannot announce writes
+	 * that never became durable.
+	 */
+	pendingEvents: PendingAppEvent[];
 }
 
 const REGISTRY_KEY = "__lhAppSqliteDbRegistry_v1";
@@ -48,6 +59,85 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 	);
 }
 
+/**
+ * Emit a store event only when the surrounding SQLite transaction (if any) has
+ * committed. Outer transactions flush queued events after COMMIT; rollbacks
+ * discard the matching suffix of the queue.
+ */
+export function emitAppDbEvent<K extends ServerEventType>(
+	type: K,
+	payload: ServerEvents[K],
+	dataDir?: string,
+): void {
+	const entry = getRegistry().get(resolveDataDirKey(dataDir));
+	if (entry && entry.txDepth > 0) {
+		entry.pendingEvents.push({ type, payload } as PendingAppEvent);
+		return;
+	}
+	emit(type, payload);
+}
+
+type PreparedStatement = ReturnType<DatabaseSync["prepare"]>;
+
+/**
+ * The handle handed to a transaction callback is only valid while that callback
+ * scope is active. A rejected thenable callback may keep the handle or one of its
+ * prepared statements alive; every later access fails instead of writing through
+ * the shared connection. This is deliberately scoped to the callback, not a
+ * permanent process-wide database lock.
+ */
+function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseSync {
+	const assertActive = (): void => {
+		if (!scope.active) {
+			throw new Error("SQLite transaction scope has ended; handle and prepared statements are no longer usable.");
+		}
+	};
+
+	const wrapStatement = (stmt: PreparedStatement): PreparedStatement => {
+		return new Proxy(stmt, {
+			get(target, prop) {
+				const value = Reflect.get(target, prop, target);
+				if (typeof value === "function") {
+					return (...args: unknown[]) => {
+						assertActive();
+						return (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+					};
+				}
+				assertActive();
+				return value;
+			},
+		}) as PreparedStatement;
+	};
+
+	return new Proxy(db, {
+		get(target, prop) {
+			if (prop === "prepare") {
+				return (sql: string) => {
+					assertActive();
+					return wrapStatement(target.prepare(sql));
+				};
+			}
+			const value = Reflect.get(target, prop, target);
+			if (typeof value === "function") {
+				return (...args: unknown[]) => {
+					assertActive();
+					return (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+				};
+			}
+			assertActive();
+			return value;
+		},
+	}) as DatabaseSync;
+}
+
+function flushPendingEvents(entry: AppDbEntry): void {
+	if (entry.pendingEvents.length === 0) return;
+	const events = entry.pendingEvents.splice(0, entry.pendingEvents.length);
+	for (const event of events) {
+		emit(event.type, event.payload as ServerEvents[typeof event.type]);
+	}
+}
+
 function getOrOpenEntry(dataDir?: string, exclusiveToken?: symbol): AppDbEntry {
 	const registry = getRegistry();
 	const resolvedDir = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
@@ -66,6 +156,15 @@ function getOrOpenEntry(dataDir?: string, exclusiveToken?: symbol): AppDbEntry {
 	let db: DatabaseSync | null = null;
 	try {
 		db = new DatabaseSync(dbPath);
+		// Refuse a future-schema database BEFORE any journal-mode switch: WAL is a
+		// persistent file-format change and would mutate a profile this build does
+		// not understand.
+		const currentSchemaVersion = readDbSchemaVersion(db);
+		if (currentSchemaVersion > CURRENT_DB_SCHEMA_VERSION) {
+			throw new Error(
+				`learnharness.db uses newer schema version ${currentSchemaVersion} (this build supports up to ${CURRENT_DB_SCHEMA_VERSION}). Refusing to open to avoid data corruption.`,
+			);
+		}
 		db.exec("PRAGMA journal_mode = WAL;");
 		db.exec("PRAGMA foreign_keys = ON;");
 		db.exec("PRAGMA busy_timeout = 5000;");
@@ -83,7 +182,14 @@ function getOrOpenEntry(dataDir?: string, exclusiveToken?: symbol): AppDbEntry {
 		throw err;
 	}
 
-	const entry: AppDbEntry = { db, dataDir: resolvedDir, dbPath, txDepth: 0, savepointSeq: 0 };
+	const entry: AppDbEntry = {
+		db,
+		dataDir: resolvedDir,
+		dbPath,
+		txDepth: 0,
+		savepointSeq: 0,
+		pendingEvents: [],
+	};
 	registry.set(key, entry);
 	return entry;
 }
@@ -129,6 +235,10 @@ export function withAppTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: str
 	const entry = getOrOpenEntry(dataDir);
 	const isOuter = entry.txDepth === 0;
 	const savepoint = isOuter ? null : `lh_sp_${++entry.savepointSeq}`;
+	const eventMark = entry.pendingEvents.length;
+	const scope = { active: true };
+	const scopedDb = createScopedDb(entry.db, scope);
+	let committed = false;
 
 	if (isOuter) {
 		entry.db.exec("BEGIN IMMEDIATE;");
@@ -138,7 +248,7 @@ export function withAppTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: str
 	entry.txDepth++;
 
 	try {
-		const result = fn(entry.db);
+		const result = fn(scopedDb);
 		if (isPromiseLike(result)) {
 			// Suppress potential unhandled rejection from an abandoned thenable.
 			Promise.resolve(result).catch(() => {});
@@ -149,22 +259,31 @@ export function withAppTransaction<T>(fn: (db: DatabaseSync) => T, dataDir?: str
 		} else {
 			entry.db.exec(`RELEASE SAVEPOINT ${savepoint};`);
 		}
+		committed = true;
 		return result;
 	} catch (err) {
 		try {
 			if (isOuter) {
 				entry.db.exec("ROLLBACK;");
+				entry.pendingEvents.length = 0;
 			} else {
 				entry.db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint};`);
+				entry.pendingEvents.length = eventMark;
 			}
 		} catch {
 			/* ignore rollback error if SQLite already rolled back */
 		}
 		throw err;
 	} finally {
+		scope.active = false;
 		entry.txDepth--;
 		if (entry.txDepth === 0) {
 			entry.savepointSeq = 0;
+			if (committed) {
+				flushPendingEvents(entry);
+			} else {
+				entry.pendingEvents.length = 0;
+			}
 		}
 	}
 }
@@ -228,6 +347,10 @@ export function snapshotAppDb(destPath: string, dataDir?: string, exclusiveToken
 		throw new Error("Cannot create a database snapshot while a transaction is active.");
 	}
 	fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(resolvedDest), { recursive: true });
+	// The documented snapshot contract is a TRUNCATE checkpoint followed by
+	// VACUUM INTO: copy a compacted standalone DB, not a snapshot that still
+	// depends on the source profile's WAL frames.
+	entry.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
 	entry.db.prepare("VACUUM INTO ?").run(resolvedDest);
 }
 

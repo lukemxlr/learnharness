@@ -1,7 +1,6 @@
 import type { JobRecord } from "../../core/contracts.ts";
-import { emit } from "../../core/events.ts";
 import type { CreateJobInit, JobPatch, JobStore } from "../../core/ports.ts";
-import { getAppDb, withAppTransaction } from "./db.ts";
+import { emitAppDbEvent, getAppDb, withAppTransaction } from "./db.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
 
@@ -37,7 +36,7 @@ export function createSqliteJobStore(dataDir?: string): JobStore {
 			);
 		}, dataDir);
 
-		emit("jobs-changed", { chatId: init.chatId });
+		emitAppDbEvent("jobs-changed", { chatId: init.chatId }, dataDir);
 		return record;
 	}
 
@@ -82,7 +81,7 @@ export function createSqliteJobStore(dataDir?: string): JobStore {
 			return next;
 		}, dataDir);
 
-		if (updated) emit("jobs-changed", { chatId: updated.chatId });
+		if (updated) emitAppDbEvent("jobs-changed", { chatId: updated.chatId }, dataDir);
 		return updated;
 	}
 
@@ -121,7 +120,7 @@ export function createSqliteJobStore(dataDir?: string): JobStore {
 			return Number(result.changes);
 		}, dataDir);
 
-		if (removed > 0) emit("jobs-changed", { chatId });
+		if (removed > 0) emitAppDbEvent("jobs-changed", { chatId }, dataDir);
 		return removed;
 	}
 

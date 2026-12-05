@@ -12,14 +12,20 @@ import {
 	type SideChatThread,
 	type TurnUsage,
 } from "../../core/contracts.ts";
-import { emit } from "../../core/events.ts";
 import { activeProblemOf, danglingQuestionOf, type LhMessage } from "../../core/native-messages.ts";
 import { phaseAt3Lh, type Phase3 } from "../../core/phases.ts";
 import type { ChatStore } from "../../core/ports.ts";
-import { getAppDb, withAppTransaction } from "./db.ts";
+import { emitAppDbEvent, getAppDb, withAppTransaction } from "./db.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+/**
+ * The JSON adapter persists `modifiedAt` alongside the contract record. The SQLite
+ * adapter only keeps it in the `modified_at` column, so every observable read/write
+ * result must project it back for adapter parity.
+ */
+type PersistedChatRecord = ChatRecord & { modifiedAt?: string };
 
 function parseOptionalJson<T>(raw: string | null): T | undefined {
 	if (raw === null || raw === undefined) return undefined;
@@ -94,7 +100,7 @@ function requireChatRow(db: DatabaseSync, id: string): ChatRow {
 	return row;
 }
 
-function hydrateChatRecord(db: DatabaseSync, row: ChatRow): ChatRecord {
+function hydrateChatRecord(db: DatabaseSync, row: ChatRow): PersistedChatRecord {
 	const msgRow = db.prepare("SELECT messages_json FROM chat_messages WHERE chat_id = ?").get(row.id) as
 		| { messages_json: string }
 		| undefined;
@@ -123,12 +129,13 @@ function hydrateChatRecord(db: DatabaseSync, row: ChatRow): ChatRecord {
 	const learningContext = parseOptionalJson<SessionLearningContext>(row.learning_context_json);
 	const sideChats = parseOptionalJson<SideChatThread[]>(row.side_chats_json);
 
-	const record: ChatRecord = {
+	const record: PersistedChatRecord = {
 		id: row.id,
 		title: row.title,
 		...(row.auto_title_pending === 1 ? { autoTitlePending: true as const } : {}),
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
+		modifiedAt: row.modified_at,
 		messages,
 		...(imageSnapshots ? { imageSnapshots } : {}),
 		...(row.kind === "practice" ? { kind: "practice" as const } : {}),
@@ -184,19 +191,21 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 			db.prepare("INSERT INTO chat_messages (chat_id, messages_json) VALUES (?, '[]')").run(id);
 		}, dataDir);
 
-		emit("chats-changed", {});
+		emitAppDbEvent("chats-changed", {}, dataDir);
 
-		return {
+		const created: PersistedChatRecord = {
 			id,
 			title: normalizedTitle,
 			...(autoTitlePending ? { autoTitlePending: true as const } : {}),
 			createdAt: now,
 			updatedAt: now,
+			modifiedAt: now,
 			messages: [],
 			...(kind === "practice" ? { kind: "practice" as const } : {}),
 			...(learningContext ? { learningContext } : {}),
 			version: CURRENT_CHAT_VERSION,
 		};
+		return created;
 	}
 
 	function getChat(id: string): ChatRecord | null {
@@ -393,7 +402,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 			return hydrateChatRecord(db, fresh);
 		}, dataDir);
 
-		emit("chats-changed", {});
+		emitAppDbEvent("chats-changed", {}, dataDir);
 		return updated;
 	}
 
@@ -404,7 +413,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 			return Number(result.changes) > 0;
 		}, dataDir);
 
-		if (removed) emit("chats-changed", {});
+		if (removed) emitAppDbEvent("chats-changed", {}, dataDir);
 		return removed;
 	}
 
