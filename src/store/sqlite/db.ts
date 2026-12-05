@@ -100,7 +100,25 @@ function createScopedDb(db: DatabaseSync, scope: { active: boolean }): DatabaseS
 				if (typeof value === "function") {
 					return (...args: unknown[]) => {
 						assertActive();
-						return (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+						const result = (value as (...callArgs: unknown[]) => unknown).apply(target, args);
+						if (prop === "iterate") {
+							// Iteration executes SQLite lazily: guarding iterate() alone
+							// still allows INSERT ... RETURNING after scope rollback.
+							const iterator = result as ReturnType<PreparedStatement["iterate"]>;
+							const guarded = new Proxy(iterator, {
+								get(iter, key) {
+									if (key === Symbol.iterator) return () => guarded;
+									const member = Reflect.get(iter, key, iter);
+									if (typeof member !== "function") return member;
+									return (...iterArgs: unknown[]) => {
+										assertActive();
+										return member.apply(iter, iterArgs);
+									};
+								},
+							});
+							return guarded;
+						}
+						return result;
 					};
 				}
 				assertActive();

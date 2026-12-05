@@ -166,6 +166,18 @@ describe("T9/3.12 transaction-scoped chat/job events", () => {
 });
 
 describe("T9/3.12 rejected Promise transaction handle protection", () => {
+	it("blocks deferred statement iteration after a rejected transaction", () => {
+		const dir = makeTempDir();
+		let iterator: Iterator<unknown> | undefined;
+		assert.throws(() => withAppTransaction((tx) => {
+			assert.equal(Array.from(tx.prepare("SELECT 1 AS value").iterate())[0]?.value, 1);
+			iterator = tx.prepare("INSERT INTO schema_meta (key, value) VALUES ('late_iterator', 'leaked') RETURNING key").iterate();
+			return Promise.resolve();
+		}, dir), /promise|synchronous/i);
+		assert.throws(() => iterator!.next(), /transaction scope|scope has ended/i);
+		assert.equal(getAppDb(dir).prepare("SELECT value FROM schema_meta WHERE key = 'late_iterator'").get(), undefined);
+	});
+
 	it("blocks delayed writes through a captured handle or prepared statement after a thenable was rejected", () => {
 		const dir = makeTempDir();
 		const db = getAppDb(dir);
