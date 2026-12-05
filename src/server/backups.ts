@@ -959,14 +959,15 @@ export function restoreFromEntries(options: {
 				label: options.safetyLabel ?? `Before merge (${nowIso})`,
 			});
 
-			// Preserve the legacy importer order: Library failures precede core writes.
-			let extraBytes = applyLibraryRestore(stagedMerge ?? null, targetDir);
+			// Preserve each legacy transport order: inline Library first, staged Library after core.
+			let extraBytes = options.stagedLibrary ? 0 : applyLibraryRestore(stagedMerge, targetDir);
 			const applied = importProfile({
 				bundleDir: tmpBundle,
 				targetDir,
 				dryRun: false,
 			});
 			if (!applied.integrity.valid) throw new Error(`Backup verification failed: ${applied.integrity.errors.join("; ")}`);
+			if (options.stagedLibrary) extraBytes += applyLibraryRestore(stagedMerge, targetDir);
 
 			// Merge core-plugin-data (including Flashcards)
 			for (const entry of pluginEntries) {

@@ -173,14 +173,14 @@ function isDerivedSearchIndexName(name: string): boolean {
 	return false;
 }
 
-function isDerivedOrForbiddenPath(relPath: string): boolean {
+function isDerivedOrForbiddenPath(relPath: string, allowExtractedAttachment = false): boolean {
 	const parts = relPath.split("/");
 	if (parts.some((p) => isSecretName(p) || isSqliteSidecarOrTempName(p) || isDerivedSearchIndexName(p))) {
 		return true;
 	}
 	const top = parts[0]!;
 	if (top === BACKUPS_SUBDIR || top === "debug" || top.startsWith(".restore-")) return true;
-	if (relPath.toLowerCase().endsWith(".extracted.json")) return true;
+	if (!allowExtractedAttachment && relPath.toLowerCase().endsWith(".extracted.json")) return true;
 	if (relPath.startsWith("library/.meta/") || relPath.startsWith("library/search/") || relPath.startsWith("library/cache/")) {
 		return true;
 	}
@@ -1038,6 +1038,7 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 	const stagedByPath = new Map(staged.map((e) => [e.path, e]));
 	const isCanonicalExtractedAttachmentEntry = (entry: StagedTarEntryMeta): boolean => {
 		if (!entry.path.startsWith("attachments/") || !entry.path.toLowerCase().endsWith(".extracted.json")) return false;
+		if (isDerivedOrForbiddenPath(entry.path, true)) return false;
 		const parts = entry.path.split("/");
 		if (parts.length !== 3 || !isAttachmentSha256(parts[1]!) || entry.sha256 !== parts[1]) return false;
 		const metaEntry = stagedByPath.get(`attachments/${parts[1]}.meta.json`);

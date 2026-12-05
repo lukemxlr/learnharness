@@ -112,6 +112,19 @@ function snapshotTree(dir: string): Map<string, string> {
 }
 
 describe("M0 Audit 4.2: TAR path validation against Windows case-folding, aliases & reserved names", () => {
+	it("rejects reserved console devices before TAR extraction creates files", async () => {
+		for (const name of ["CONIN$", "conout$", "CONIN$.txt", "CONOUT$.json"]) {
+			const rel = `prompts/${name}`;
+			assert.equal(isValidBundleRelativePath(rel), false, rel);
+			assert.throws(() => packTarGz([{ path: rel, bytes: Buffer.from("x") }]));
+			const archive = buildRawTarGz([{ path: rel, bytes: Buffer.from("x") }]);
+			assert.throws(() => unpackTarGz(archive));
+			const stage = makeTempDir("lh-console-device-");
+			await assert.rejects(() => extractTarGzToDir(archive, stage));
+			assert.deepEqual(fs.readdirSync(stage), []);
+		}
+	});
+
 	it("rejects Windows-reserved device names in any segment, exact and with extensions", () => {
 		const reserved = [
 			"CON",

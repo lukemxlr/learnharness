@@ -13,7 +13,7 @@ const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-11-se
 process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 
 const { closeAllAppDbs, closeAppDb, getAppDb } = await import("../src/store/sqlite/db.ts");
-const { listLibrary, resolveLibraryEntryById } = await import("../src/server/library.ts");
+const { listLibrary, resolveLibraryEntryById, planLibraryRestore } = await import("../src/server/library.ts");
 const { importBackupArchive, importChunkedProfile, restoreFromArchiveSourceAsync } = await import("../src/server/backups.ts");
 const {
 	BACKUP_ARCHIVE_FORMAT_VERSION_V1,
@@ -149,6 +149,77 @@ function seedExportProfile(dataDir: string): string {
 }
 
 describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum tolerance", () => {
+	for (const format of [1, 2]) {
+		it(`V${format} archives cannot bypass exclusion filters through canonical extracted-looking attachments`, async () => {
+			const source = makeTempDir("lh-attachment-filter-source-");
+			const snapshot = createBackupSnapshotV2({ dataDir: source, reason: "manual", includeLibrary: false });
+			const base = format === 2 ? unpackTarGz(fs.readFileSync(path.join(source, ".backups", `${snapshot.id}.tar.gz`))).filter((e) => e.path !== "backup-manifest.json") : [];
+			const entries = [...base];
+			const attachments = ["user-auth.json-bak.extracted.json", ".env.extracted.json", "api-credentials.json.extracted.json", "search.db.extracted.json", "notes.tmp-test.extracted.json", "notes.extracted.json"].map((filename) => {
+				const bytes = Buffer.from(`original ${filename}`);
+				const id = writeAttachment(source, filename, bytes);
+				const rel = `attachments/${id}/${filename}`;
+				entries.push({ path: rel, bytes }, { path: `attachments/${id}.meta.json`, bytes: fs.readFileSync(path.join(source, "attachments", `${id}.meta.json`)) });
+				return rel;
+			});
+			const fileChecksums = Object.fromEntries(entries.map((e) => [e.path, sha256Hex(e.bytes)]));
+			entries.push({ path: "backup-manifest.json", bytes: Buffer.from(JSON.stringify({ formatVersion: format, fileChecksums })) });
+			const targetDir = makeTempDir("lh-attachment-filter-target-");
+			await assert.rejects(() => restoreFromArchiveSourceV2Async({ source: packTarGz(entries), targetDir, mode: "replace", dryRun: false, safetyReason: "pre-restore" }), /attachment integrity check failed/i);
+			for (const rel of attachments) assert.equal(fs.existsSync(path.join(targetDir, rel)), false, rel);
+			closeAppDb(targetDir);
+			closeAppDb(source);
+		});
+	}
+
+	it("V1 Multipart merge preserves Library when core prompt creation fails", async (t) => {
+		fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+		fs.mkdirSync(BOOT_DATA_DIR, { recursive: true });
+		const bytes = Buffer.from("incoming library");
+		const now = "2026-04-01T00:00:00.000Z";
+		const archive = buildV1Archive([
+			{ path: "prompts/system-prompt.md", bytes: Buffer.from("incoming prompt") },
+			{ path: "library/catalog.json", bytes: Buffer.from(JSON.stringify({ version: 1, updatedAt: now, entries: [{
+				id: "lib_f_keep12345678", kind: "file", name: "incoming.txt", relPath: "incoming.txt", parentId: null,
+				mimeType: "text/plain", attachmentKind: "text", sizeBytes: bytes.length, sha256: sha256Hex(bytes), createdAt: now, updatedAt: now,
+			}] })) },
+			{ path: "library/files/lib_f_keep12345678", bytes },
+		]);
+		const mkdir = fs.mkdirSync;
+		let injected = 0;
+		t.mock.method(fs, "mkdirSync", (...args: Parameters<typeof fs.mkdirSync>) => {
+			if (path.resolve(String(args[0])) === path.join(BOOT_DATA_DIR, "prompts")) {
+				injected++;
+				throw Object.assign(new Error("Prompt directory denied"), { code: "EACCES" });
+			}
+			return Reflect.apply(mkdir, fs, args);
+		});
+		const { POST } = await import("../app/api/backups/import/route.ts");
+		const form = new FormData();
+		form.set("file", new File([new Uint8Array(archive)], "merge.tar.gz"));
+		form.set("mode", "merge");
+		form.set("dryRun", "false");
+		const response = await POST(new Request("http://localhost/api/backups/import", { method: "POST", body: form }));
+		assert.equal(response.status, 400, await response.text());
+		assert.ok(injected > 0);
+		assert.equal(fs.existsSync(path.join(BOOT_DATA_DIR, "library/files/incoming.txt")), false);
+	});
+
+	it("V1 Library tolerance rejects duplicate excluded entries and unreferenced files in both previews", () => {
+		const now = "2026-04-01T00:00:00.000Z";
+		const excluded = { id: "lib_f_extr12345678", kind: "file", name: "notes.extracted.json", relPath: "notes.extracted.json", parentId: null, createdAt: now, updatedAt: now };
+		for (const mode of ["merge", "replace"] as const) {
+			for (const second of [excluded, { ...excluded, id: "lib_f_extr87654321" }]) {
+				const archive = new Map([
+					["library/catalog.json", Buffer.from(JSON.stringify({ version: 1, updatedAt: now, entries: [excluded, second] }))],
+					[`library/files/${excluded.id}`, Buffer.from("excluded")],
+					["library/files/lib_f_extra1234567", Buffer.from("unreferenced")],
+				]);
+				assert.throws(() => planLibraryRestore(archive, makeTempDir("lh-duplicate-library-"), mode, false, { skipExcludedEntries: true }), /duplicate Study Library catalog entry/i);
+			}
+		}
+	});
+
 	it("V1 JSON merge rejects Library preparation failure before importing core data", (t) => {
 		const targetDir = makeTempDir("lh-v1-merge-library-order-");
 		const bytes = Buffer.from("incoming library");

@@ -47,8 +47,17 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 
 | Paket | Tickets | Geplantes Review-Gate | Status |
 |---|---|---|---|
-| **Paket 1** | `T3` (`4.2`), `T8` (`3.11`) | 1 externer Paket-Review (Diff ab `main`) | offen |
+| **Paket 1** | `T3` (`4.2`), `T8` (`3.11`) | 1 externer Paket-Review (Diff ab `main`) | NO-GO auf `aa3b9fd1`; gezielter Re-Review ausstehend |
 | **Paket 2** | `T9` (`3.12`), `T10` (`4.4`) | 1 externer Paket-Review (Diff ab `main`) | offen |
 | **Paket 3** | `T4` (`3.6`), `T5` (`3.7`), `T6` (`3.8`), `T7` (`3.9`) | 1 externer Paket-Review (Diff ab `main`) | offen |
 | **Paket 4** | `T11` (`3.5` + Transport `3.10`) | 1 verpflichtender externer Paket-Review | offen |
 | **Paket 5** | `T12` (`4.3` + Merge-Deckel `3.10`) | 1 verpflichtender externer Abschluss-Review vor M0-07 | offen |
+
+
+## Paket 1: externer Abschlussreview auf aa3b9fd1
+
+- Datum: 2026-12-05; Reviewer: GPT 6.2 Sol; Basis: `main` @ `c59791060d3175b11802a371424c6c0518983ad6`.
+- Ergebnis: **NO-GO** auf `aa3b9fd127ceb017a27cd3940e35b4bcfd8c4adb` trotz 157/157 gruener M0-Tests, TypeScript und ESLint.
+- Reproduzierte Blocker: V1-Multipart aktiviert Library vor fehlgeschlagenem Core-Import; kanonische Extracted-Anhangsausnahme umgeht Secret-Filter; doppelte ausgeschlossene V1-Library-Eintraege schw?chen die Anzahlpruefung; reservierte Konsolennamen CONIN$/CONOUT$ passieren TAR-Validierung.
+- Kleine Korrekturen und Regressionstests im Paket-Checkpoint dokumentiert; gezielter externer Re-Review auf neuem Commit erforderlich.
+- Allgemeine V1-Merge-Gesamttransaktion vorbestehend und separat; M0-07/08 UNVERIFIED. Kein Merge, kein Push.

@@ -1532,6 +1532,8 @@ function parseLibraryArchive(
 			!Number.isFinite(Date.parse(entry.createdAt)) || !Number.isFinite(Date.parse(entry.updatedAt))) {
 			throw new Error("Invalid or duplicate Study Library catalog entry.");
 		}
+		known.set(entry.id, entry);
+		paths.add(entry.relPath.toLowerCase());
 		const isExcluded = entry.relPath.split("/").some(isBackupExcludedLibrarySegment);
 		if (isExcluded) {
 			if (skipExcludedEntries) {
@@ -1545,8 +1547,6 @@ function parseLibraryArchive(
 		if (isSensitiveOrJunkSegment(entry.name, entry.kind === "folder")) {
 			throw new Error("Invalid or duplicate Study Library catalog entry.");
 		}
-		known.set(entry.id, entry);
-		paths.add(entry.relPath.toLowerCase());
 		keptEntries.push(entry);
 		if (entry.kind === "folder") continue;
 		const source = archive.get(archiveFilePath(entry.id));

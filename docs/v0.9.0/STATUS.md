@@ -9,6 +9,9 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
+**Paket-1-Review (2026-12-05):** Externes GPT-6.2-Sol-NO-GO auf `aa3b9fd1`: Multipart-Merge-Reihenfolge, V2-Anhangsfilter, doppelte ausgeschlossene Library-Eintraege und Windows-Konsolennamen. Gezielt per TDD nachgebessert; erneutes GO auf dem finalen Korrekturcommit erforderlich. Details im Paket-Checkpoint. Kein Merge/Push.
+
+
 **Paket-1-Fortsetzung (2026-12-05):** T3/T8 auf `m0/paket-1-paths-and-filters` implementiert; abschließendes externes Paket-Gate noch offen. Fehler im kombinierten Testlauf als Temp-Isolationsfehler reproduziert und korrigiert; konkrete Legacy-Merge-Reihenfolge-Regression per Rot/Grün behoben. Scope und nächster Schritt: [`PAKET-1-CHECKPOINT.md`](./PAKET-1-CHECKPOINT.md). Kein Merge/Push; der folgende Tabellenstand beschreibt weiterhin `main`.
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |

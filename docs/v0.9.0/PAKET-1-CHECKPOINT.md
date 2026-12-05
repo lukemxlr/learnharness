@@ -22,3 +22,18 @@ T5 (Paket 3) behandelt Library-Konfliktsemantik. T11 (Paket 4) fordert atomaren 
 ## Grenzen
 
 Nur synthetische Temp-Profile, keine Produktivprofile. M0-07/08 bleiben UNVERIFIED. Vorbestehende Änderungen in `AGENTS.md`, `.scratch/` und `docs/agents/` gehören nicht zu diesem Paket und bleiben unberührt. Ein externer Review darf keine neue allgemeine Atomaritätsimplementierung oder spätere Pakete vorziehen.
+
+
+## Externes NO-GO aa3b9fd1 und gezielte Nachbesserung (2026-12-05)
+
+GPT 6.2 Sol hat Paket 1 auf `aa3b9fd127ceb017a27cd3940e35b4bcfd8c4adb` gegen `main` (`c59791060d3175b11802a371424c6c0518983ad6`) mit vier reproduzierten Befunden abgelehnt. Die folgenden kleinen Review-Korrekturen setzt der Orchestrator gemaess Workflow direkt um, jeweils mit rotem Regressionstest vor dem Fix:
+
+1. V1-Multipart-Merge: Die gemeinsame Restore-Funktion erhaelt beide bisherigen Transportreihenfolgen: Inline/JSON Library vor Core, gestagte Multipart-Library nach Core. Der HTTP-Test injiziert EACCES beim Live-Prompt-Verzeichnis und prueft HTTP 400 sowie ausbleibende Library-Aktivierung. Keine allgemeine V1-Gesamttransaktion eingefuehrt.
+2. V2-Restore: Die Ausnahme fuer kanonische `.extracted.json`-Originalanhaenge ueberspringt ausschliesslich den Extracted-Suffixfilter, behaelt Secret-/Index-/Temp-Filter bei. Synthetische V1- und V2-Archive mit gesperrtem Originalnamen werden vor Aktivierung wegen der nun fehlenden referenzierten Datei abgewiesen; regulaere `notes.extracted.json` bleiben durch die bestehenden positiven Tests abgedeckt.
+3. V1-Library-Toleranz: IDs und Pfade werden vor dem Ausschluss registriert. Doppelte ausgeschlossene Eintraege koennen keine Datei doppelt zaehlen und dadurch unreferenzierte Bytes legitimieren. Merge-/Replace-Vorschauen pruefen doppelte IDs sowie gleiche Pfade mit verschiedenen IDs.
+4. T3: `CONIN$` und `CONOUT$` (auch mit Erweiterung und ohne Beachtung der Gross-/Kleinschreibung) werden in der gemeinsamen Bundle-Pfadpruefung abgelehnt. Tests decken Validator, TAR-Pack/Unpack und Extraktion ohne angelegte Dateien ab; kein Konsolengeraet wird geoeffnet.
+
+Naechster Schritt: kombinierte M0-Suite und internen Zwei-Achsen-Recheck abschliessen, Korrekturen committen, gezielten unabhaengigen GPT-6.2-Sol-Re-Review auf genau diesem neuen Commit anfordern. Paket-GO bleibt bis dahin offen. Kein Merge, kein Push.
+
+
+Verifikation der Nachbesserung: **162/162 M0-Tests**, 33 Suites, 0 Skips, Exit 0 (`node --import tsx --test` auf allen `tests/m0-*.test.ts`); `npx tsc --noEmit` Exit 0; ESLint auf allen Paket-TS-Dateien sowie explizit `--no-ignore electron/local-migrate-v2.cjs` Exit 0; `git diff --check` ohne Fehler. Interner Standards-Recheck: keine Blocker. Interner Spec-Recheck: keine Blocker, zusaetzlich 41/41 Tests der zwei betroffenen Suites bestanden. Alle Tests synthetisch, kein Produktivprofil. Der gezielte externe Re-Review muss den Commit pruefen, der diesen Verifikationsabschnitt und die vier Korrekturen enthaelt; bis zu seinem GO bleibt das Paket-Gate offen.
