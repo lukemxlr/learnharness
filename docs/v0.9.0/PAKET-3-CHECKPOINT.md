@@ -137,3 +137,10 @@ N√§chster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise pr√
 - Graphify update .: Exit 0, 12541 Knoten, .scratch/paket3-blocker-graphify.log. Warnung zu Community-Namen; kein fehlgeschlagener Code-Gate.
 - Interne gezielte Diff-/Vertragspruefung der vier Fixes: gemeinsame Korrektur-IDs erhalten beide Ordnungen, Widersprueche werden atomar abgewiesen; vollstaendiger Library-Katalog wird gegen seinen finalen Pfadbaum validiert, Attachments unveraendert; Graph-Fallback nur fuer syntaktisch defektes bestehendes sources.json; errorSplit wird nach ExamTaskGradeResult-Vertrag vor Aktivierung geprueft. Bestehende Summary-Rebuild-Kompatibilitaet bleibt erhalten. Keine weiteren internen Blocker in diesen Fix-Pfaden.
 - Naechster Schritt: frischer unabhaengiger GPT-6.2-Sol-Nachreview auf dem folgenden exakten Fix-Commit gegen den urspruenglich geprueften d7bd084f. Nur vier bestaetigte Blocker und betroffene Fix-Pfade, keine erneute allgemeine Paketpruefung. Bis externem GO weiterhin NO-GO. Stop bei GO, kein Main-Merge/Push.
+
+## Gezieltes externes Nachreview gestartet
+
+- Exakter Fix-Commit: a4ddcfc5f4fccfac274b8b23e0150425422687cc. Keine Codeaenderungen bis Review-Ergebnis.
+- Frischer unabhaengiger Reviewer GPT-6.2-Sol High: node:delegated-task:command%3Amcp%3A70068cce-c638-4b35-9e6c-def9c5d869a3%3Adelegate-task%3Aba739fc6-38c6-458e-8b51-4d9e2ec32b14. Read-only, nur die vier bestaetigten Blocker und betroffenen Fix-Pfade seit d7bd084f. Kein allgemeiner erneuter Review. Abschluss weckt Orchestrator; nicht pollen/warten.
+- Naechster Schritt: Ergebnis lesen; bei GO fuer exakten Fix-Commit Abschluss dokumentieren und STOPPEN, kein Main-Merge/Push. Bei NO-GO nur reproduzierte verbleibende Blocker per TDD korrigieren. M0-07/08 UNVERIFIED. Vorbestehende Aenderungen erhalten.
+- Dieser Folgecommit enthaelt nur Review-Metadaten; gepruefter Code unveraendert.
