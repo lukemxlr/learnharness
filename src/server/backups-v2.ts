@@ -60,7 +60,12 @@ import {
 	verifyDbIntegrity,
 } from "../store/sqlite/db.ts";
 import { enqueueSqliteActivityWork } from "../store/sqlite/activity-index.ts";
-import { enqueueSqliteExamSimWork, toExamSimulationSummary } from "../store/sqlite/exam-sim.ts";
+import {
+	EXAM_SIM_SUMMARY_PROJECTION_META_KEY,
+	EXAM_SIM_SUMMARY_PROJECTION_VERSION,
+	toExamSimulationSummary,
+} from "../store/exam-sim-summary.ts";
+import { enqueueSqliteExamSimWork } from "../store/sqlite/exam-sim.ts";
 import { enqueueSqliteGoalWork } from "../store/sqlite/goals.ts";
 import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
 import { hasLegacyJsonData, migrateLegacyProfileToSqlite } from "../store/sqlite/migrate-legacy.ts";
@@ -238,6 +243,25 @@ function removeSqliteSidecars(dbPath: string): void {
 	removeFileQuietly(`${dbPath}-journal`);
 }
 
+/** Materialize a private SQLite snapshot as a standalone DELETE-mode file without sidecars. */
+function normalizeStandaloneSqliteSidecars(dbPath: string): void {
+	if (
+		!fs.existsSync(/* turbopackIgnore: true */ `${dbPath}-wal`) &&
+		!fs.existsSync(/* turbopackIgnore: true */ `${dbPath}-shm`)
+	) {
+		return;
+	}
+	const db = new DatabaseSync(dbPath);
+	try {
+		db.exec("PRAGMA busy_timeout = 5000;");
+		db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+		db.exec("PRAGMA journal_mode = DELETE;");
+	} finally {
+		db.close();
+	}
+	removeSqliteSidecars(dbPath);
+}
+
 function closeAndFlushLiveDb(targetDir: string): void {
 	closeAppDb(targetDir);
 	const liveDbPath = resolveAppDbPath(targetDir);
@@ -295,6 +319,543 @@ function createConsistentDbSnapshot(dataDir: string, tmpSnapshotPath: string, ex
 	}
 }
 
+type StoredJsonRecord = Record<string, unknown>;
+
+function stagedSemanticFailure(dbPath: string, location: string, detail: string): never {
+	throw new Error(`Staged learnharness.db failed semantic validation (${location}): ${detail}.`);
+}
+
+function parseStoredJson(raw: unknown, dbPath: string, location: string): unknown {
+	if (typeof raw !== "string" || raw.length === 0) {
+		stagedSemanticFailure(dbPath, location, "expected non-empty JSON text");
+	}
+	try {
+		return JSON.parse(raw) as unknown;
+	} catch {
+		stagedSemanticFailure(dbPath, location, "invalid JSON syntax");
+	}
+}
+
+function asStoredObject(value: unknown, dbPath: string, location: string): StoredJsonRecord {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) {
+		stagedSemanticFailure(dbPath, location, "expected a JSON object");
+	}
+	return value as StoredJsonRecord;
+}
+
+function asStoredArray(value: unknown, dbPath: string, location: string): unknown[] {
+	if (!Array.isArray(value)) {
+		stagedSemanticFailure(dbPath, location, "expected a JSON array");
+	}
+	return value;
+}
+
+function storedString(record: StoredJsonRecord, key: string, dbPath: string, location: string): string {
+	const value = record[key];
+	if (typeof value !== "string") {
+		stagedSemanticFailure(dbPath, location, `${key} must be a string`);
+	}
+	return value;
+}
+
+function storedId(record: StoredJsonRecord, key: string, dbPath: string, location: string): string {
+	const value = storedString(record, key, dbPath, location);
+	if (value.length === 0) {
+		stagedSemanticFailure(dbPath, location, `${key} must not be empty`);
+	}
+	return value;
+}
+
+function optionalStoredString(record: StoredJsonRecord, key: string, dbPath: string, location: string): void {
+	const value = record[key];
+	if (value !== undefined && typeof value !== "string") {
+		stagedSemanticFailure(dbPath, location, `${key} must be a string when present`);
+	}
+}
+
+function storedNumber(record: StoredJsonRecord, key: string, dbPath: string, location: string): number {
+	const value = record[key];
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		stagedSemanticFailure(dbPath, location, `${key} must be a finite number`);
+	}
+	return value;
+}
+
+function storedBoolean(record: StoredJsonRecord, key: string, dbPath: string, location: string): void {
+	if (typeof record[key] !== "boolean") {
+		stagedSemanticFailure(dbPath, location, `${key} must be a boolean`);
+	}
+}
+
+function storedArrayField(record: StoredJsonRecord, key: string, dbPath: string, location: string): unknown[] {
+	return asStoredArray(record[key], dbPath, `${location}.${key}`);
+}
+
+function storedStringArrayField(
+	record: StoredJsonRecord,
+	key: string,
+	dbPath: string,
+	location: string,
+): string[] {
+	const values = storedArrayField(record, key, dbPath, location);
+	for (const [index, value] of values.entries()) {
+		if (typeof value !== "string") {
+			stagedSemanticFailure(dbPath, `${location}.${key}[${index}]`, "expected a string");
+		}
+	}
+	return values as string[];
+}
+
+function asStoredRecordArray(value: unknown, dbPath: string, location: string): StoredJsonRecord[] {
+	return asStoredArray(value, dbPath, location).map((item, index) =>
+		asStoredObject(item, dbPath, `${location}[${index}]`),
+	);
+}
+
+function storedRecordArrayField(
+	record: StoredJsonRecord,
+	key: string,
+	dbPath: string,
+	location: string,
+): StoredJsonRecord[] {
+	return asStoredRecordArray(record[key], dbPath, `${location}.${key}`);
+}
+
+function storedObjectField(
+	record: StoredJsonRecord,
+	key: string,
+	dbPath: string,
+	location: string,
+): StoredJsonRecord {
+	return asStoredObject(record[key], dbPath, `${location}.${key}`);
+}
+
+function optionalStoredObjectField(
+	record: StoredJsonRecord,
+	key: string,
+	dbPath: string,
+	location: string,
+): void {
+	if (record[key] !== undefined) {
+		asStoredObject(record[key], dbPath, `${location}.${key}`);
+	}
+}
+
+function requirePayloadIdMatchesRow(
+	payload: StoredJsonRecord,
+	rowId: string,
+	dbPath: string,
+	location: string,
+): void {
+	const payloadId = storedId(payload, "id", dbPath, location);
+	if (payloadId !== rowId) {
+		stagedSemanticFailure(dbPath, location, `payload id "${payloadId}" does not match row id "${rowId}"`);
+	}
+}
+
+function validateChatJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db
+		.prepare(
+			"SELECT id, learning_context_json, settings_json, tree_json, turns_json, extractions_json, side_chats_json FROM chats",
+		)
+		.all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `chats[${id}]`;
+		for (const column of ["learning_context_json", "settings_json"]) {
+			if (row[column] !== null) {
+				asStoredObject(parseStoredJson(row[column], dbPath, `${location}.${column}`), dbPath, `${location}.${column}`);
+			}
+		}
+		if (row.tree_json !== null) {
+			const treeLocation = `${location}.tree_json`;
+			const tree = asStoredObject(parseStoredJson(row.tree_json, dbPath, treeLocation), dbPath, treeLocation);
+			storedNumber(tree, "version", dbPath, treeLocation);
+			for (const [index, node] of storedRecordArrayField(tree, "nodes", dbPath, treeLocation).entries()) {
+				storedId(node, "id", dbPath, `${treeLocation}.nodes[${index}]`);
+			}
+			for (const [index, edge] of storedRecordArrayField(tree, "edges", dbPath, treeLocation).entries()) {
+				storedString(edge, "from", dbPath, `${treeLocation}.edges[${index}]`);
+				storedString(edge, "to", dbPath, `${treeLocation}.edges[${index}]`);
+			}
+		}
+		if (row.turns_json !== null) {
+			const turnsLocation = `${location}.turns_json`;
+			for (const [index, turn] of asStoredRecordArray(
+				parseStoredJson(row.turns_json, dbPath, turnsLocation),
+				dbPath,
+				turnsLocation,
+			).entries()) {
+				const turnLocation = `${turnsLocation}[${index}]`;
+				for (const key of ["id", "messageId", "at", "model"]) {
+					storedString(turn, key, dbPath, turnLocation);
+				}
+				storedRecordArrayField(turn, "steps", dbPath, turnLocation);
+			}
+		}
+		if (row.extractions_json !== null) {
+			const extractionsLocation = `${location}.extractions_json`;
+			for (const [index, extraction] of asStoredRecordArray(
+				parseStoredJson(row.extractions_json, dbPath, extractionsLocation),
+				dbPath,
+				extractionsLocation,
+			).entries()) {
+				const extractionLocation = `${extractionsLocation}[${index}]`;
+				storedNumber(extraction, "startedAt", dbPath, extractionLocation);
+				storedString(extraction, "at", dbPath, extractionLocation);
+				storedNumber(extraction, "durationMs", dbPath, extractionLocation);
+				const stages = storedObjectField(extraction, "stages", dbPath, extractionLocation);
+				for (const stageName of ["extractor", "auditor"]) {
+					const stage = storedObjectField(stages, stageName, dbPath, `${extractionLocation}.stages`);
+					storedString(stage, "model", dbPath, `${extractionLocation}.stages.${stageName}`);
+					storedRecordArrayField(stage, "steps", dbPath, `${extractionLocation}.stages.${stageName}`);
+				}
+			}
+		}
+		if (row.side_chats_json !== null) {
+			const sideChatsLocation = `${location}.side_chats_json`;
+			for (const [threadIndex, thread] of asStoredRecordArray(
+				parseStoredJson(row.side_chats_json, dbPath, sideChatsLocation),
+				dbPath,
+				sideChatsLocation,
+			).entries()) {
+				const threadLocation = `${sideChatsLocation}[${threadIndex}]`;
+				storedId(thread, "id", dbPath, threadLocation);
+				for (const [messageIndex, message] of storedRecordArrayField(
+					thread,
+					"messages",
+					dbPath,
+					threadLocation,
+				).entries()) {
+					storedString(message, "role", dbPath, `${threadLocation}.messages[${messageIndex}]`);
+				}
+			}
+		}
+	}
+}
+
+function validateChatMessageJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT chat_id, messages_json FROM chat_messages").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const location = `chat_messages[${String(row.chat_id)}]`;
+		const messages = asStoredArray(
+			parseStoredJson(row.messages_json, dbPath, `${location}.messages_json`),
+			dbPath,
+			`${location}.messages_json`,
+		);
+		for (const [index, message] of messages.entries()) {
+			const messageRecord = asStoredObject(message, dbPath, `${location}.messages_json[${index}]`);
+			storedId(messageRecord, "id", dbPath, `${location}.messages_json[${index}]`);
+			storedString(messageRecord, "role", dbPath, `${location}.messages_json[${index}]`);
+		}
+	}
+}
+
+function validateJobJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT id, payload_json FROM jobs").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `jobs[${id}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		requirePayloadIdMatchesRow(payload, id, dbPath, location);
+		for (const key of ["kind", "chatId", "toolCallId", "status", "activity", "createdAt", "updatedAt"]) {
+			storedString(payload, key, dbPath, location);
+		}
+	}
+}
+
+function validateCompetencyJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT id, payload_json FROM competencies").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `competencies[${id}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		requirePayloadIdMatchesRow(payload, id, dbPath, location);
+		for (const key of ["subject", "topic", "title", "createdAt", "updatedAt"]) {
+			storedString(payload, key, dbPath, location);
+		}
+		for (const key of ["aliases", "goalIds", "roadmapNodeIds"]) {
+			storedStringArrayField(payload, key, dbPath, location);
+		}
+		optionalStoredString(payload, "mergedIntoId", dbPath, location);
+		if (payload.archived !== undefined) {
+			storedBoolean(payload, "archived", dbPath, location);
+		}
+	}
+}
+
+function validateEvidenceJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT id, payload_json FROM evidence").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `evidence[${id}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		requirePayloadIdMatchesRow(payload, id, dbPath, location);
+		for (const key of ["dedupeKey", "at", "sourceKind", "subject", "topic", "promptSummary"]) {
+			storedString(payload, key, dbPath, location);
+		}
+		storedStringArrayField(payload, "competencyIds", dbPath, location);
+		const original = storedObjectField(payload, "original", dbPath, location);
+		for (const key of ["outcome", "verdict", "gradingMethod"]) {
+			storedString(original, key, dbPath, `${location}.original`);
+		}
+		for (const [index, adjustment] of storedRecordArrayField(payload, "adjustments", dbPath, location).entries()) {
+			optionalStoredObjectField(adjustment, "newAssessment", dbPath, `${location}.adjustments[${index}]`);
+		}
+	}
+}
+
+function validateWatchpointJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT id, payload_json FROM watchpoints").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `watchpoints[${id}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		requirePayloadIdMatchesRow(payload, id, dbPath, location);
+		for (const key of [
+			"subject",
+			"topic",
+			"title",
+			"pattern",
+			"missClass",
+			"status",
+			"createdAt",
+			"updatedAt",
+			"source",
+		]) {
+			storedString(payload, key, dbPath, location);
+		}
+		for (const key of ["competencyIds", "evidenceIds"]) {
+			storedStringArrayField(payload, key, dbPath, location);
+		}
+		optionalStoredString(payload, "resolvedByEvidenceId", dbPath, location);
+		optionalStoredString(payload, "resolvedAt", dbPath, location);
+	}
+}
+
+function validateObservationJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT id, payload_json FROM observations").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `observations[${id}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		requirePayloadIdMatchesRow(payload, id, dbPath, location);
+		for (const key of [
+			"kind",
+			"scope",
+			"statement",
+			"falsificationCondition",
+			"status",
+			"createdAt",
+			"updatedAt",
+		]) {
+			storedString(payload, key, dbPath, location);
+		}
+		for (const key of ["competencyIds", "evidenceIds"]) {
+			storedStringArrayField(payload, key, dbPath, location);
+		}
+		for (const key of ["subject", "topic", "expiresAt", "archivedReason"]) {
+			optionalStoredString(payload, key, dbPath, location);
+		}
+	}
+}
+
+function validateGoalJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT id, payload_json FROM goals").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `goals[${id}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		requirePayloadIdMatchesRow(payload, id, dbPath, location);
+		for (const key of ["kind", "title", "subject", "status", "createdAt", "updatedAt"]) {
+			storedString(payload, key, dbPath, location);
+		}
+		for (const key of ["materials", "architectRounds", "advisoryPivots"]) {
+			storedRecordArrayField(payload, key, dbPath, location);
+		}
+		for (const key of ["linkedSessionIds", "linkedExamSimIds"]) {
+			storedStringArrayField(payload, key, dbPath, location);
+		}
+		const scope = storedObjectField(payload, "scopeContract", dbPath, location);
+		const scopeLocation = `${location}.scopeContract`;
+		storedString(scope, "summary", dbPath, scopeLocation);
+		for (const key of ["includedTopics", "excludedTopics", "permittedAids"]) {
+			storedStringArrayField(scope, key, dbPath, scopeLocation);
+		}
+		for (const [index, anchor] of storedRecordArrayField(scope, "sourceAnchors", dbPath, scopeLocation).entries()) {
+			storedString(anchor, "topic", dbPath, `${scopeLocation}.sourceAnchors[${index}]`);
+			for (const key of ["attachmentId", "filename", "pages"]) {
+				optionalStoredString(anchor, key, dbPath, `${scopeLocation}.sourceAnchors[${index}]`);
+			}
+		}
+		for (const [index, module] of storedRecordArrayField(payload, "modules", dbPath, location).entries()) {
+			const moduleLocation = `${location}.modules[${index}]`;
+			storedId(module, "id", dbPath, moduleLocation);
+			storedString(module, "title", dbPath, moduleLocation);
+			storedNumber(module, "order", dbPath, moduleLocation);
+		}
+		for (const [index, node] of storedRecordArrayField(payload, "nodes", dbPath, location).entries()) {
+			const nodeLocation = `${location}.nodes[${index}]`;
+			storedId(node, "id", dbPath, nodeLocation);
+			for (const key of ["moduleId", "title", "description"]) {
+				storedString(node, key, dbPath, nodeLocation);
+			}
+			for (const key of ["operators", "prerequisites", "competencyIds"]) {
+				storedStringArrayField(node, key, dbPath, nodeLocation);
+			}
+			storedNumber(node, "estimatedMinutes", dbPath, nodeLocation);
+		}
+	}
+}
+
+function examSummaryProjectionIsCurrent(db: DatabaseSync): boolean {
+	const row = db
+		.prepare("SELECT value FROM schema_meta WHERE key = ?")
+		.get(EXAM_SIM_SUMMARY_PROJECTION_META_KEY) as { value?: unknown } | undefined;
+	const version = Number(row?.value);
+	return Number.isInteger(version) && version === EXAM_SIM_SUMMARY_PROJECTION_VERSION;
+}
+
+function validateExamSimulationJsonColumns(db: DatabaseSync, dbPath: string, projectionIsCurrent: boolean): void {
+	const rows = db
+		.prepare("SELECT id, summary_json, payload_json FROM exam_simulations")
+		.all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const id = String(row.id);
+		const location = `exam_simulations[${id}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		requirePayloadIdMatchesRow(payload, id, dbPath, location);
+		for (const key of ["title", "subject", "sourceMode", "status", "instructions", "createdAt", "updatedAt"]) {
+			storedString(payload, key, dbPath, location);
+		}
+		for (const key of ["goalId", "submittedAt"]) {
+			optionalStoredString(payload, key, dbPath, location);
+		}
+		if (payload.durationMinutes !== null) {
+			storedNumber(payload, "durationMinutes", dbPath, location);
+		}
+		storedStringArrayField(payload, "permittedAids", dbPath, location);
+		storedNumber(payload, "elapsedSeconds", dbPath, location);
+		storedObjectField(payload, "answers", dbPath, location);
+		for (const [index, task] of storedRecordArrayField(payload, "tasks", dbPath, location).entries()) {
+			const taskLocation = `${location}.tasks[${index}]`;
+			storedId(task, "id", dbPath, taskLocation);
+			for (const key of ["title", "prompt"]) {
+				storedString(task, key, dbPath, taskLocation);
+			}
+			for (const key of ["number", "maxPoints", "estimatedMinutes"]) {
+				storedNumber(task, key, dbPath, taskLocation);
+			}
+			for (const key of ["operators", "competencyIds"]) {
+				storedStringArrayField(task, key, dbPath, taskLocation);
+			}
+		}
+		if (payload.grading !== undefined) {
+			const grading = storedObjectField(payload, "grading", dbPath, location);
+			for (const key of ["gradedAt", "model", "overallFeedback"]) {
+				storedString(grading, key, dbPath, `${location}.grading`);
+			}
+			for (const key of ["totalMaxPoints", "totalAwardedPoints", "provisionalRatio", "needsReviewCount"]) {
+				storedNumber(grading, key, dbPath, `${location}.grading`);
+			}
+			for (const [index, taskResult] of storedRecordArrayField(
+				grading,
+				"taskResults",
+				dbPath,
+				`${location}.grading`,
+			).entries()) {
+				storedString(taskResult, "taskId", dbPath, `${location}.grading.taskResults[${index}]`);
+			}
+		}
+		if (payload.goodNotesUpload !== undefined) {
+			const upload = storedObjectField(payload, "goodNotesUpload", dbPath, location);
+			for (const [index, page] of storedRecordArrayField(
+				upload,
+				"pages",
+				dbPath,
+				`${location}.goodNotesUpload`,
+			).entries()) {
+				const pageLocation = `${location}.goodNotesUpload.pages[${index}]`;
+				storedNumber(page, "page", dbPath, pageLocation);
+				storedString(page, "classification", dbPath, pageLocation);
+				storedStringArrayField(page, "taskIds", dbPath, pageLocation);
+			}
+		}
+
+		// Missing or stale projection markers mean the stored summary is derived cache data;
+		// the T10 reader rebuilds every row from payload_json without trusting it.
+		if (projectionIsCurrent) {
+			const summaryLocation = `${location}.summary_json`;
+			const summary = asStoredObject(
+				parseStoredJson(row.summary_json, dbPath, summaryLocation),
+				dbPath,
+				summaryLocation,
+			);
+			requirePayloadIdMatchesRow(summary, id, dbPath, summaryLocation);
+			for (const key of ["title", "subject", "status", "createdAt", "updatedAt"]) {
+				storedString(summary, key, dbPath, summaryLocation);
+			}
+			for (const key of ["goalId", "submittedAt"]) {
+				optionalStoredString(summary, key, dbPath, summaryLocation);
+			}
+			for (const key of ["taskCount", "totalPoints", "needsReviewCount"]) {
+				storedNumber(summary, key, dbPath, summaryLocation);
+			}
+			if (summary.durationMinutes !== null) {
+				storedNumber(summary, "durationMinutes", dbPath, summaryLocation);
+			}
+			if (summary.scoreRatio !== null) {
+				storedNumber(summary, "scoreRatio", dbPath, summaryLocation);
+			}
+			storedBoolean(summary, "committedToMemory", dbPath, summaryLocation);
+
+			let expected: unknown;
+			try {
+				expected = toExamSimulationSummary(payload as unknown as MockExamSimulation);
+			} catch {
+				stagedSemanticFailure(dbPath, location, "payload cannot be projected to an exam summary");
+			}
+			if (canonicalJsonString(summary) !== canonicalJsonString(expected)) {
+				stagedSemanticFailure(dbPath, summaryLocation, "stored summary is inconsistent with payload_json");
+			}
+		}
+	}
+}
+
+function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
+	const rows = db.prepare("SELECT key, payload_json FROM kv_state").all() as Array<Record<string, unknown>>;
+	for (const row of rows) {
+		const key = String(row.key);
+		const location = `kv_state[${key}]`;
+		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
+		if (key === "curator_state") {
+			for (const field of [
+				"lastRunAt",
+				"lastContentFingerprint",
+				"lastStatus",
+				"lastError",
+				"lastSummary",
+				"legacyRepairV080At",
+			]) {
+				optionalStoredString(payload, field, dbPath, location);
+			}
+		}
+	}
+}
+
+function validateStoredJsonPayloads(db: DatabaseSync, dbPath: string): void {
+	validateChatJsonColumns(db, dbPath);
+	validateChatMessageJsonColumns(db, dbPath);
+	validateJobJsonColumns(db, dbPath);
+	validateCompetencyJsonColumns(db, dbPath);
+	validateEvidenceJsonColumns(db, dbPath);
+	validateWatchpointJsonColumns(db, dbPath);
+	validateObservationJsonColumns(db, dbPath);
+	validateGoalJsonColumns(db, dbPath);
+	validateExamSimulationJsonColumns(db, dbPath, examSummaryProjectionIsCurrent(db));
+	validateKvStateJsonColumns(db, dbPath);
+}
+
 function verifyStagedSqliteDb(dbPath: string): void {
 	if (!fs.existsSync(/* turbopackIgnore: true */ dbPath)) {
 		throw new Error("Backup archive is missing learnharness.db.");
@@ -321,6 +882,7 @@ function verifyStagedSqliteDb(dbPath: string): void {
 		if (fkViolations.length > 0) {
 			throw new Error(`Staged learnharness.db failed foreign key check (${fkViolations.length} violation(s)).`);
 		}
+		validateStoredJsonPayloads(db, dbPath);
 	} finally {
 		db.close();
 	}
@@ -3215,6 +3777,10 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						stageDir,
 						options.onDuringDryRunDbCopyForTest,
 					);
+					// Validate the existing live target BEFORE merging so a corrupt target record can never be
+					// hidden by an incoming overwrite. The snapshot above is private and read-only.
+					normalizeStandaloneSqliteSidecars(mergedDbPath);
+					verifyStagedSqliteDb(mergedDbPath);
 					const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
 					const fileStats = prepareMergedFilesInStaging({
 						targetDir,
