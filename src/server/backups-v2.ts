@@ -24,6 +24,7 @@ import {
 } from "../core/contracts/backups.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
 import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
+import type { NotesSource, Position } from "../core/contracts/graph.ts";
 import type { LearningGoal } from "../core/contracts/goals.ts";
 import type {
 	CompetencyRecord,
@@ -37,10 +38,17 @@ import type { LibraryCatalog } from "../core/contracts/library.ts";
 import {
 	canonicalBundlePathKey,
 	canonicalJsonString,
+	effectiveChatModifiedAt,
 	isValidBundleRelativePath,
 	sanitizeFileAccessSettingsForPlatform,
+	type ChatRecordWithModifiedAt,
 } from "../core/contracts/migration.ts";
 import { sanitizeUserSettings } from "../core/settings.ts";
+import {
+	emptySourceOrganization,
+	parseSourceOrganization,
+	type SourceOrganization,
+} from "../core/source-organization.ts";
 import { sanitizeThemeFile } from "../core/themes.ts";
 import { renameRetryingSync, writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
@@ -1289,6 +1297,125 @@ function parseTimestampMs(value: unknown): number {
 	return Number.isFinite(ms) ? ms : -Infinity;
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+function setOwnProp<T>(obj: Record<string, T>, key: string, value: T): void {
+	Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+const isNotesSourceLike = (value: unknown): value is NotesSource =>
+	isPlainObject(value) &&
+	typeof value.id === "string" &&
+	typeof value.filePath === "string" &&
+	typeof value.importedAt === "string";
+
+/** Mirrors the legacy importer's graph/sources.json rule: newer importedAt owns
+ * the head, extractions union by startedAt in target-first order. */
+function mergeGraphSourcesText(existingText: string, incomingText: string): string | null {
+	const existingParsed = JSON.parse(existingText) as unknown;
+	const incomingParsed = JSON.parse(incomingText) as unknown;
+	if (!isPlainObject(existingParsed) || !isPlainObject(incomingParsed)) return null;
+	const mergedSources: Record<string, NotesSource> = {};
+	for (const [id, src] of Object.entries(existingParsed)) {
+		if (isNotesSourceLike(src)) setOwnProp(mergedSources, id, src);
+	}
+	let changed = false;
+	for (const [id, rawSrc] of Object.entries(incomingParsed)) {
+		if (!isNotesSourceLike(rawSrc)) continue;
+		const existing = Object.hasOwn(mergedSources, id) ? mergedSources[id] : undefined;
+		if (!existing) {
+			setOwnProp(mergedSources, id, rawSrc);
+			changed = true;
+			continue;
+		}
+		const unionExtractions = [...(existing.extractions ?? [])];
+		const seenStarts = new Set(unionExtractions.map((ext) => ext.startedAt));
+		let extractionsAdded = false;
+		for (const ext of rawSrc.extractions ?? []) {
+			if (!seenStarts.has(ext.startedAt)) {
+				seenStarts.add(ext.startedAt);
+				unionExtractions.push(ext);
+				extractionsAdded = true;
+			}
+		}
+		if (parseTimestampMs(rawSrc.importedAt) > parseTimestampMs(existing.importedAt)) {
+			setOwnProp(mergedSources, id, {
+				...rawSrc,
+				...(unionExtractions.length > 0 ? { extractions: unionExtractions } : {}),
+			});
+			changed = true;
+		} else if (extractionsAdded) {
+			setOwnProp(mergedSources, id, { ...existing, extractions: unionExtractions });
+			changed = true;
+		}
+	}
+	return changed ? `${JSON.stringify(mergedSources, null, "\t")}\n` : null;
+}
+
+/** Target folders and placements are authoritative; only missing folders and
+ * conflict-free missing placements are added from the incoming profile. */
+function mergeGraphSourceOrganizationText(existingText: string, incomingText: string): string | null {
+	let baseOrg: SourceOrganization;
+	try {
+		baseOrg = parseSourceOrganization(JSON.parse(existingText));
+	} catch {
+		baseOrg = emptySourceOrganization();
+	}
+	const incomingOrg = parseSourceOrganization(JSON.parse(incomingText));
+	const folderIds = new Set(baseOrg.folders.map((folder) => folder.id));
+	const mergedFolders = [...baseOrg.folders];
+	for (const folder of incomingOrg.folders) {
+		if (!folderIds.has(folder.id)) {
+			mergedFolders.push(folder);
+			folderIds.add(folder.id);
+		}
+	}
+	const mergedPlacements: SourceOrganization["placements"] = {};
+	for (const [sourceId, placement] of Object.entries(baseOrg.placements)) {
+		setOwnProp(mergedPlacements, sourceId, placement);
+	}
+	for (const [sourceId, placement] of Object.entries(incomingOrg.placements)) {
+		if (!Object.hasOwn(mergedPlacements, sourceId) && (placement.folderId === null || folderIds.has(placement.folderId))) {
+			setOwnProp(mergedPlacements, sourceId, placement);
+		}
+	}
+	const mergedOrg = parseSourceOrganization({ version: 1, folders: mergedFolders, placements: mergedPlacements });
+	return canonicalJsonString(mergedOrg) === canonicalJsonString(baseOrg)
+		? null
+		: `${JSON.stringify(mergedOrg, null, "\t")}\n`;
+}
+
+/** Positions union per node key; the file-wide updatedAt decides the winner,
+ * with the target preferred on equal timestamps. */
+function mergeGraphPositionsText(existingText: string, incomingText: string): string | null {
+	const targetParsed = JSON.parse(existingText) as unknown;
+	const incomingParsed = JSON.parse(incomingText) as unknown;
+	if (!isPlainObject(targetParsed) || !isPlainObject(incomingParsed)) return null;
+	const targetPos = isPlainObject(targetParsed.positions) ? targetParsed.positions : {};
+	const incomingPos = isPlainObject(incomingParsed.positions) ? incomingParsed.positions : {};
+	const targetUpdatedAt = typeof targetParsed.updatedAt === "string" ? targetParsed.updatedAt : "";
+	const incomingUpdatedAt = typeof incomingParsed.updatedAt === "string" ? incomingParsed.updatedAt : "";
+	const incomingNewer = parseTimestampMs(incomingUpdatedAt) > parseTimestampMs(targetUpdatedAt);
+	const mergedPositions: Record<string, Position> = {};
+	const ordered = incomingNewer
+		? [targetPos, incomingPos]
+		: [incomingPos, targetPos];
+	for (const positions of ordered) {
+		for (const [key, value] of Object.entries(positions)) {
+			if (isPlainObject(value) && typeof value.x === "number" && typeof value.y === "number") {
+				setOwnProp(mergedPositions, key, { x: value.x, y: value.y });
+			}
+		}
+	}
+	const nextUpdatedAt = incomingNewer ? incomingUpdatedAt : targetUpdatedAt || incomingUpdatedAt;
+	const nextObj = { positions: mergedPositions, updatedAt: nextUpdatedAt };
+	if (canonicalJsonString(nextObj) === canonicalJsonString({ positions: targetPos, updatedAt: targetUpdatedAt })) {
+		return null;
+	}
+	return `${JSON.stringify(nextObj, null, "\t")}\n`;
+}
+
 function unionStringArray(existing: unknown, incoming: unknown): string[] {
 	const out: string[] = [];
 	const seen = new Set<string>();
@@ -1369,6 +1496,30 @@ interface FullChatDbRow {
 	side_chats_json: string | null;
 }
 
+function parseChatActivityArray(value: string | null): unknown[] {
+	if (typeof value !== "string" || value.length === 0) return [];
+	try {
+		const parsed = JSON.parse(value) as unknown;
+		return Array.isArray(parsed) ? parsed : [];
+	} catch {
+		return [];
+	}
+}
+
+function effectiveChatRowModifiedAt(row: FullChatDbRow): string {
+	return effectiveChatModifiedAt({
+		id: row.id,
+		title: row.title,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at,
+		modifiedAt: row.modified_at,
+		messages: [],
+		sideChats: parseChatActivityArray(row.side_chats_json) as ChatRecordWithModifiedAt["sideChats"],
+		turns: parseChatActivityArray(row.turns_json) as ChatRecordWithModifiedAt["turns"],
+		extractions: parseChatActivityArray(row.extractions_json) as ChatRecordWithModifiedAt["extractions"],
+	});
+}
+
 /**
  * Atomically merges `incomingDbPath` into `mergedDbPath` inside ONE SQLite transaction,
  * respecting every per-domain conflict rule and preserving all evidence & adjustments losslessly.
@@ -1444,8 +1595,8 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				} else if (existing.version > CURRENT_CHAT_VERSION) {
 					stats.chatsSkipped++;
 				} else {
-					const incMs = parseTimestampMs(inc.modified_at || inc.updated_at);
-					const exMs = parseTimestampMs(existing.modified_at || existing.updated_at);
+					const incMs = parseTimestampMs(effectiveChatRowModifiedAt(inc));
+					const exMs = parseTimestampMs(effectiveChatRowModifiedAt(existing));
 					if (incMs > exMs) {
 						shouldWrite = true;
 						stats.chatsUpdated++;
@@ -2555,7 +2706,31 @@ function prepareMergedFilesInStaging(opts: {
 			}
 		}
 
-		// Other graph files (sources.json, format.json, positions.json, render-settings.json, source-organization.json): keep existing or add missing
+		// Semantic merges for graph metadata; every other graph file keeps existing-or-add-missing below.
+		const mergeJsonGraphEntry = (
+			relPath: string,
+			merge: (existingText: string, incomingText: string) => string | null,
+		): void => {
+			const entry = incByRel.get(relPath);
+			if (!entry) return;
+			const dest = path.join(/* turbopackIgnore: true */ outGraphDir, path.basename(relPath));
+			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) return;
+			try {
+				const existingText = fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8");
+				const mergedText = merge(existingText, fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8"));
+				if (mergedText !== null && mergedText !== existingText) {
+					writeFileAtomicSync(dest, mergedText);
+					graphChanged = true;
+				}
+			} catch {
+				/* keep existing file on malformed incoming data */
+			}
+		};
+		mergeJsonGraphEntry("graph/sources.json", mergeGraphSourcesText);
+		mergeJsonGraphEntry("graph/source-organization.json", mergeGraphSourceOrganizationText);
+		mergeJsonGraphEntry("graph/positions.json", mergeGraphPositionsText);
+
+		// Other graph files (format.json, render-settings.json, etc.): keep existing or add missing
 		for (const entry of incomingGraphEntries) {
 			if (
 				entry.path === "graph/nodes.jsonl" ||
