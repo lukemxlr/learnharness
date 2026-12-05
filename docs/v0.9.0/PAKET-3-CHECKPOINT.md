@@ -35,6 +35,17 @@ Nächster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise pr�
 - Nächster Schritt: T4-Abschlussmeldung prüfen und integrieren, anschließend frischen DeepSeek-High-Worker für T5 auf aktualisiertem Paketbranch starten. Danach T6 und T7-Server seriell. Abschließend interne Reviews und externer GPT-6.2-Sol-Paketreview.
 - Noch kein externes Paket-GO. Kein Merge nach main, kein Push. Vorbestehende Änderungen unverändert erhalten.
 
+## Zwischenstand nach T4-Integration / T5-Start
+
+- Paket-Code-Commit: `3ac02107ed9ee41e5522e2480efcec78eb794abb` (T4, Cherry-Pick von `df017bf6`). T7-Legacy bleibt enthalten.
+- T4-Diff und neue Tests gegen Ticket/`contracts/learner.ts` gelesen. Worker meldete drei rote Regressionen vor Implementierung. Eigener Integrationslauf: neue T4-Suite + M0-06b **7/7 bestanden** (26 s), Log `.scratch/paket3-t4-tests.log`.
+- Anschließend separat: repo-weites `npx tsc --noEmit` **Exit 0** (Log `.scratch/paket3-t4-typecheck.log`); ESLint für `backups-v2.ts` und T4-Test **Exit 0**; `git diff --check` **Exit 0**. Vollständige M0-Suite zuletzt auf `2a269aa5` geprüft, nach T4 nur dieser Integrationslauf; komplettes Paket-Gate folgt nach T7-Server.
+- T4 und T7-Legacy sind umgesetzt, noch nicht extern akzeptiert. Interner Review soll insbesondere ID-Namensraumkollisionen prüfen: Quell-Remapping darf legitime vorhandene Zielreferenzen nicht auf andere Evidenz umlenken (T4 remappt derzeit auch die vorhandene Hälfte gemeinsam gemergter Watchpoints/Observations). Zunächst reproduzieren, nur bestätigte Fehler beheben; nicht parallel zum T5-Worker `backups-v2.ts` bearbeiten.
+- T4- und T7-Legacy-Worker abgeschlossen. Frischer T5-Worker auf Basis `3ac02107`: `node:delegated-task:command%3Amcp%3Ae3c7b9ab-7c41-420d-98fa-2854dbe2d600%3Adelegate-task%3A8960b05e-572e-4adb-9ca0-662d6f5e7b08`.
+- Graphify nach T4 aktualisiert, **Exit 0**, Log `.scratch/paket3-t4-graphify.log`.
+- T5: OpenCode/OpenRouter `openrouter/deepseek/deepseek-v4.1-flash-1017`, `variant=high`, eigener Worktree. Erlaubt nur `backups-v2.ts`, bei Bedarf `library.ts`, eigener T5-Test. TDD/Ponytail, keine weiteren Worker, kein Push/Main-Merge. Abschlussmeldung weckt den Orchestrator; nicht pollen oder warten.
+- Nächster Schritt: T5-Abschluss prüfen, integrieren und lokal verifizieren; danach frischen T6-Worker starten (Ticket `T06-3.8-graph-and-chat-merge-parity.md`), danach T7-Server. Nach Ende aller Implementierung vollständige M0-Suite, anschließend Typecheck/ESLint, interne Standards-/Spec-Reviews, dann externer GPT-6.2-Sol-Paketreview.
+
 ## Destillierte Verträge für die nächsten Briefs
 
 - T4: `contracts/learner.ts` wertet Korrekturen rückwärts nach Arrayreihenfolge aus. Kein Sortieren nach `at`. `dedupeKey` behält Ziel-ID; eingehende `evidenceIds` remappen. Korrektur-ID mit abweichender Payload kontrolliert ablehnen.
