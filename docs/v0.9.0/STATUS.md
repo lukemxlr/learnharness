@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-05 · **Git-Branch:** `main` · geprüfter Code-Stand `1d40751e` per Fast-Forward integriert; reine Abschlussdokumentation als Folgecommit (lokal, unpushed).
+> **Stand:** 2026-12-05 · **Git-Branch:** `m0/paket-3-merge-semantics` · externes Paket-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc`; Abschlussdokumentation als Folgecommit. Nicht nach `main` integriert, unpushed.
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
@@ -9,11 +9,11 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
-**Paket 2 abgeschlossen (2026-12-05):** Externes GO für den finalen Iterator-Fix auf exakt `1d40751eb9b4309c1a5d90749e9224cd75045cd1` vom Nutzer akzeptiert; die übrigen Befunde waren im vorherigen gezielten Nachreview geschlossen. Paket-Branch vor Integration exakt geprüft und von `main` @ `72f62de9` per Fast-Forward integriert. T9/T10 sind **ERLEDIGT**. Abschlussprüfungen siehe unten. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Start von Paket 3. Details im [Paket-2-Checkpoint](./PAKET-2-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md). Paket 1 (T3/T8) bleibt abgeschlossen.
+**Paket 3 abgeschlossen auf Paketbranch (2026-12-05):** Externes GPT-6.2-Sol-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc`. Alle vier bestätigten Blocker sind im gezielten Nachreview geschlossen; für die übrigen Paketpfade gilt der externe Review von `d7bd084f` fort. T4–T7 sind **ERLEDIGT auf dem Paketbranch**, noch nicht auf `main`. Vereinbarter Stop erreicht: kein Main-Merge, kein Push, kein Start von Paket 4. M0-07/08 bleiben **UNVERIFIED**. Details im [Paket-3-Checkpoint](./PAKET-3-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md). Pakete 1 und 2 bleiben auf `main` abgeschlossen.
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **9 von 16 Befunden geschlossen** (`3.1–3.3`, `T1`/`3.13`, `T2`/`3.4`, `T3`/`4.2`, `T8`/`3.11`, `T9`/`3.12`, `T10`/`4.4`), **7 Befunde in 6 Tickets (`T4`–`T7`, `T11`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **13 von 16 Befunden extern geschlossen**, davon 9 auf `main` und 4 (`T4`–`T7` / `3.6`–`3.9`) ausschließlich auf dem Paketbranch. **3 Befunde (`3.5`, `3.10`, `4.3`) in 2 Tickets (`T11`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
@@ -24,7 +24,7 @@
 
 ---
 
-## 2. Detailstand Meilenstein 0 (`main`, geprüfter Code @ `1d40751e`)
+## 2. Detailstand Meilenstein 0 (`main` @ `1d40751e`; Paket 3 separat @ `a4ddcfc5`)
 
 ### 2.1 Abgeschlossen & verifiziert auf `main`
 
@@ -53,14 +53,23 @@ Auf `main` @ `1d40751e`: **184/184 M0-Tests, 42 Suites, 0 Skips, Exit 0** (`node
 
 ---
 
-### 2.2 Offen vor `M0-07` (6 Tickets / 7 Audit-Befunde)
+### 2.2 Paket 3 extern abgeschlossen; verbleibende Vor-M0-07-Tickets
+
+**T4–T7: ERLEDIGT auf `m0/paket-3-merge-semantics`, externes GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc`, nicht nach `main` integriert.**
+
+| Ticket | Audit-ID | Ergebnis |
+|---|---|---|
+| [T4](./m0-audit/issues/T04-3.6-evidence-merge-id-remapping-and-corrections.md) | `3.6` | ID-Remapping, Zielreferenzen und Korrekturreihenfolge erhalten; widersprüchliche Historien atomar abgewiesen. |
+| [T5](./m0-audit/issues/T05-3.7-study-library-merge-apply-conflict-plan.md) | `3.7` | Vollständiger Library-Plan einschließlich finalem Pfadbaum, Dateiquellen und Stable-ID-Moves angewendet. |
+| [T6](./m0-audit/issues/T06-3.8-graph-and-chat-merge-parity.md) | `3.8` | Graph-/Chat-Parität zum Altimport einschließlich Recovery defekter bestehender Quellen. |
+| [T7](./m0-audit/issues/T07-3.9-semantic-db-payload-and-legacy-target-validation.md) | `3.9` | Semantische Payload-/Summary-Prüfung vor Aktivierung und Legacy-Zielvalidierung. |
+
+Lokale Gates vor dem Nachreview: **209/209 M0-Tests, 48 Suites, 0 Fehler/Skips**, danach getrennt Typecheck und Paket-ESLint sowie Graphify jeweils Exit 0. Unabhängiger Reviewer: **12/12 gezielte Windows-Regressionstests**, 0 Fehler/Skips, Exit 0, nur synthetische Temp-Profile. Code/Test-Gleichheit zwischen geprüftem Commit und Dokumentationsfolgecommit `7d84f8e7` beim Abschluss bestätigt; kein neuer Testlauf für reine Abschlussdokumentation.
+
+**Offen: 2 Tickets / 3 Audit-Befunde.** Keine Umsetzung in dieser Session begonnen.
 
 | Ticket | Audit-ID | Schwere | Kurzbeschreibung | Hauptdateien | Blockiert durch | Paket |
 |---|---|---|---|---|---|---|
-| [`T04`](./m0-audit/issues/T04-3.6-evidence-merge-id-remapping-and-corrections.md) | `3.6` | Hoch | Evidenz-Merge: ID-Remapping in Watchpoints/Observations & Korrektur-Reihenfolge | `src/server/backups-v2.ts` | — | **Paket 3** |
-| [`T05`](./m0-audit/issues/T05-3.7-study-library-merge-apply-conflict-plan.md) | `3.7` | Hoch | Study-Library-Merge: `planLibraryRestore()` vollständig anwenden | `src/server/backups-v2.ts`, ggf. `src/server/library.ts` | — | **Paket 3** |
-| [`T06`](./m0-audit/issues/T06-3.8-graph-and-chat-merge-parity.md) | `3.8` | Hoch | Graph-JSON-Merge & Chat-Konfliktzeitstempel-Parität zum Altimport | `src/server/backups-v2.ts` | — | **Paket 3** |
-| [`T07`](./m0-audit/issues/T07-3.9-semantic-db-payload-and-legacy-target-validation.md) | `3.9` | Hoch | Fachliche DB-Payload-/Summary-Prüfung vor Aktivierung & Legacy-Zielsemantik | `src/server/backups-v2.ts`, `src/store/sqlite/migrate-legacy.ts` | `T4`–`T6`, `T10` | **Paket 3** |
 | [`T11`](./m0-audit/issues/T11-3.5-3.10-atomic-streaming-desktop-transport.md) | `3.5` + `3.10` | Hoch | Atomarer, gestreamter Desktop→Server-Transport ohne Vorab-Uploads; Abbau `Map<string, Buffer>` | `electron/local-migrate-v2.cjs`, `src/server/backups-v2.ts`, `src/server/library.ts` | `T1`, `T2`, `T5`, `T8` | **Paket 4** |
 | [`T12`](./m0-audit/issues/T12-4.3-3.10-merge-core-cap-streaming-and-enospc.md) | `4.3` + `3.10` | Hoch / Mittel | 256-MiB-Core-Deckel nach Merge, Streaming-RAM-Spitzen & `ENOSPC`-Härtung | `src/server/backups-v2.ts`, `src/server/backup-archive.ts` | `T3`–`T8`, `T11` | **Paket 5** |
 
