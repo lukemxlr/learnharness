@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { after, describe, it, mock } from "node:test";
 
+import type { LibraryEntry } from "../src/core/contracts/library.ts";
+
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-dryrun-hardening-"));
 // Keep staging and leak assertions local to this test process during combined runs.
 mock.method(os, "tmpdir", () => ISOLATED_ROOT);
@@ -26,7 +28,7 @@ const {
 const { BackupConflictError } = await import("../src/server/backups.ts");
 const { extractTarGzToDir } = await import("../src/server/backup-archive.ts");
 const { storeAttachment } = await import("../src/server/attachments.ts");
-const { reconcileLibraryCatalog } = await import("../src/server/library.ts");
+const { readLibraryCatalogRaw, reconcileLibraryCatalog } = await import("../src/server/library.ts");
 const {
 	createBackupSnapshotV2,
 	restoreBackupSnapshotV2Async,
@@ -787,44 +789,77 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		assert.equal(fs.lstatSync(liveSharedAttPath).nlink, 1);
 	});
 
-	it("fails merge dry-run on Study Library ancestor file/folder collisions (e.g. live topic.md vs incoming topic.md/child.md) just like apply, without live mutations or hardlinks", async () => {
+	it("applies a same-ID Study Library file-to-folder move (topic.md -> moved.md plus final folder topic.md/child.md) on dry-run and two live merges without live mutations or hardlinks", async () => {
 		const targetDir = makeTempDir("dr-s3-collision-target-");
 		const sourceDir = makeTempDir("dr-s3-collision-source-");
+		const TARGET_UPDATED_AT = "2026-02-01T00:00:00.000Z";
+		const SOURCE_UPDATED_AT = "2026-07-01T00:00:00.000Z";
+		const FILE_MTIME = new Date("2026-01-15T00:00:00.000Z");
 
-		// 1. Target has regular file `topic.md` AND nested file `sub/branch` in Study Library
+		// 1. Target has a regular file `topic.md` that is genuinely older than the incoming move.
 		createSqliteChatStore(targetDir).createChat("Target Collision Chat");
 		closeAppDb(targetDir);
 		const liveTopicPath = path.join(targetDir, "library", "files", "topic.md");
+		const liveLibraryCatalogPath = path.join(targetDir, "library", "catalog.json");
 		fs.mkdirSync(path.dirname(liveTopicPath), { recursive: true });
 		fs.writeFileSync(liveTopicPath, "Original live topic file\n", "utf8");
+		fs.utimesSync(liveTopicPath, FILE_MTIME, FILE_MTIME);
 		const targetCatalog = reconcileLibraryCatalog(targetDir, true);
 		const topicEntry = targetCatalog.entries.find((e) => e.relPath === "topic.md");
 		assert.ok(topicEntry, "precondition: target catalog has topic.md");
+		// Pin the target timestamp explicitly: reconcile would otherwise refresh it to "now" at plan time.
+		fs.writeFileSync(
+			liveLibraryCatalogPath,
+			`${JSON.stringify(
+				{
+					...targetCatalog,
+					updatedAt: TARGET_UPDATED_AT,
+					entries: targetCatalog.entries.map((entry) =>
+						entry.id === topicEntry.id
+							? { ...entry, createdAt: TARGET_UPDATED_AT, updatedAt: TARGET_UPDATED_AT }
+							: entry,
+					),
+				},
+				null,
+				"\t",
+			)}\n`,
+			"utf8",
+		);
 		const liveTopicBefore = fs.readFileSync(liveTopicPath);
+		const liveCatalogBefore = fs.readFileSync(liveLibraryCatalogPath);
 
-		// 2. Source has the SAME stable ID moved to `moved.md`, plus a folder `topic.md` containing `topic.md/child.md`!
+		// 2. Source has the SAME stable ID moved to `moved.md`, plus a folder `topic.md` containing `topic.md/child.md`.
 		createSqliteChatStore(sourceDir).createChat("Source Collision Chat");
 		closeAppDb(sourceDir);
 		const srcLibFiles = path.join(sourceDir, "library", "files");
 		fs.mkdirSync(path.join(srcLibFiles, "topic.md"), { recursive: true });
 		fs.writeFileSync(path.join(srcLibFiles, "moved.md"), "Original live topic file\n", "utf8");
+		fs.utimesSync(path.join(srcLibFiles, "moved.md"), FILE_MTIME, FILE_MTIME);
 		fs.writeFileSync(path.join(srcLibFiles, "topic.md", "child.md"), "Child under folder named topic.md\n", "utf8");
 
-		// Preserve the exact same stable ID for moved.md as target's topic.md (simulating an app rename)
+		// Preserve the exact same stable ID for moved.md as target's topic.md, with a strictly newer timestamp.
 		const movedCatalog = {
 			version: 1,
-			updatedAt: "2026-07-01T10:00:00.000Z",
+			updatedAt: SOURCE_UPDATED_AT,
 			entries: [
 				{
 					...topicEntry,
 					name: "moved.md",
 					relPath: "moved.md",
-					updatedAt: "2026-07-01T10:00:00.000Z",
+					createdAt: SOURCE_UPDATED_AT,
+					updatedAt: SOURCE_UPDATED_AT,
 				},
 			],
 		};
 		fs.writeFileSync(path.join(sourceDir, "library", "catalog.json"), JSON.stringify(movedCatalog, null, "\t"), "utf8");
 		reconcileLibraryCatalog(sourceDir, true);
+		const sourceMovedEntry = readLibraryCatalogRaw(sourceDir).entries.find((e) => e.id === topicEntry.id);
+		assert.ok(sourceMovedEntry, "precondition: source keeps the same stable ID");
+		assert.equal(sourceMovedEntry.relPath, "moved.md");
+		assert.ok(
+			Date.parse(sourceMovedEntry.updatedAt) > Date.parse(TARGET_UPDATED_AT),
+			"precondition: the incoming move must actually be newer than the live target entry",
+		);
 
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual", includeLibrary: true });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
@@ -841,42 +876,56 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		}) as typeof fs.linkSync;
 
 		try {
-			// Merge dry-run MUST reject the ancestor file/folder collision instead of succeeding!
-			await assert.rejects(
-				restoreFromArchiveSourceV2Async({
-					source: archivePath,
-					mode: "merge",
-					dryRun: true,
-					targetDir,
-					safetyReason: "pre-restore",
-				}),
-				(err: unknown) => {
-					assert.ok(err instanceof Error);
-					assert.match(err.message, /EEXIST|conflict|topic\.md/i);
-					return true;
-				},
-				"merge dry-run must fail on ancestor file/folder collision (topic.md vs topic.md/child.md)",
-			);
+			// The final plan moves the stable ID to moved.md and frees the old topic.md file path for the
+			// incoming topic.md folder, so dry-run MUST succeed without reserving the stale live path.
+			const preview = await restoreFromArchiveSourceV2Async({
+				source: archivePath,
+				mode: "merge",
+				dryRun: true,
+				targetDir,
+				safetyReason: "pre-restore",
+			});
+			assert.equal(preview.dryRun, true);
 		} finally {
 			fs.linkSync = origLinkSync;
 		}
 
-		assert.deepEqual(liveHardlinks, [], "failed merge dry-run must not create any live hardlinks");
-		assert.deepEqual(fs.readFileSync(liveTopicPath), liveTopicBefore, "live topic.md must stay byte-for-byte unchanged");
+		assert.deepEqual(liveHardlinks, [], "merge dry-run must not create any live hardlinks");
+		assert.deepEqual(fs.readFileSync(liveTopicPath), liveTopicBefore, "dry-run must keep live topic.md byte-for-byte unchanged");
+		assert.deepEqual(fs.readFileSync(liveLibraryCatalogPath), liveCatalogBefore, "dry-run must keep the live catalog unchanged");
 		assert.equal(fs.lstatSync(liveTopicPath).nlink, 1);
 
-		// Confirm that actual merge apply ALSO fails on the exact same collision (parity!) and leaves live profile intact
-		await assert.rejects(
-			restoreFromArchiveSourceV2Async({
+		// Two live merges must both keep the stable ID, final paths, hashes/bytes and stay idempotent.
+		const movedBytes = Buffer.from("Original live topic file\n", "utf8");
+		const childBytes = Buffer.from("Child under folder named topic.md\n", "utf8");
+		for (const round of [1, 2]) {
+			await restoreFromArchiveSourceV2Async({
 				source: archivePath,
 				mode: "merge",
 				dryRun: false,
 				targetDir,
 				safetyReason: "pre-restore",
-			}),
-			/EEXIST|ENOTDIR|conflict/i,
-		);
-		assert.deepEqual(fs.readFileSync(liveTopicPath), liveTopicBefore);
+			});
+			const catalog = readLibraryCatalogRaw(targetDir);
+			const moved: LibraryEntry | undefined = catalog.entries.find((e) => e.id === topicEntry.id);
+			const topicFolder = catalog.entries.find((e) => e.kind === "folder" && e.relPath === "topic.md");
+			const child = catalog.entries.find((e) => e.kind === "file" && e.relPath === "topic.md/child.md");
+			assert.ok(moved, `merge ${round}: stable ID must survive`);
+			assert.equal(moved.relPath, "moved.md", `merge ${round}: final moved path`);
+			assert.equal(moved.sha256, createHash("sha256").update(movedBytes).digest("hex"));
+			assert.equal(moved.sizeBytes, movedBytes.length);
+			assert.ok(topicFolder, `merge ${round}: final folder topic.md`);
+			assert.ok(child, `merge ${round}: final child path`);
+			assert.equal(child.sha256, createHash("sha256").update(childBytes).digest("hex"));
+			assert.deepEqual(fs.readFileSync(path.join(targetDir, "library", "files", "moved.md")), movedBytes);
+			assert.deepEqual(fs.readFileSync(path.join(targetDir, "library", "files", "topic.md", "child.md")), childBytes);
+			assert.equal(catalog.entries.length, 3, `merge ${round}: no duplicate entries`);
+			assert.equal(
+				catalog.entries.some((entry) => entry.relPath.includes("(restored")),
+				false,
+				`merge ${round}: no spurious renames`,
+			);
+		}
 	});
 
 	it("aborts merge dry-run clearly with BackupConflictError when live profile files change concurrently during snapshot", async () => {

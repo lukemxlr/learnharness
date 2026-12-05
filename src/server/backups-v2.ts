@@ -3508,11 +3508,9 @@ function prepareMergedFilesInStaging(opts: {
 	if (libraryPlan) {
 		const outLibRoot = path.join(/* turbopackIgnore: true */ mergedOutDir, "library");
 		const outLibFiles = path.join(/* turbopackIgnore: true */ outLibRoot, "files");
-		// Preserve the T2 path-collision protection as a read-only pre-check against the live tree,
-		// identical for dry-run and apply, before any staging file is created.
-		const existingLibTreeKinds = collectReadOnlyTreeKinds(
-			path.join(/* turbopackIgnore: true */ targetDir, "library", "files"),
-		);
+		// The complete plan is written into a brand-new staging tree, so live paths freed by moves are
+		// not reserved. Validate only the final plan's own file/folder kinds before creating anything.
+		const plannedLibTreeKinds = new Map<string, "file" | "dir">();
 		if (!dryRun) fs.mkdirSync(/* turbopackIgnore: true */ outLibFiles, { recursive: true });
 
 		for (const item of libraryPlan.catalog.entries) {
@@ -3520,7 +3518,7 @@ function prepareMergedFilesInStaging(opts: {
 			if (!dest.startsWith(`${outLibFiles}${path.sep}`)) {
 				throw new Error(`Unsafe library path in backup: ${item.relPath}`);
 			}
-			reserveDryRunPathInTreeKinds(existingLibTreeKinds, item.relPath, item.kind);
+			reserveDryRunPathInTreeKinds(plannedLibTreeKinds, item.relPath, item.kind);
 			if (item.kind === "folder") {
 				if (!dryRun) fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
 				continue;
