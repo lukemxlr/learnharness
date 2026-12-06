@@ -23,8 +23,25 @@ const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteGoalsStore } = await import("../src/store/sqlite/goals.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
 const { createSqliteExamSimStore } = await import("../src/store/sqlite/exam-sim.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const tempDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
+
+function makeSqliteTempDir(prefix: string): string {
+	const dir = makeTempDir(prefix);
+	ensureProfileBootstrapped(dir);
+	return dir;
+}
 
 function makeTempDir(prefix = "lh-m0-audit-4-4-"): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -141,6 +158,7 @@ function withReversedDirectoryOrder<T>(fn: () => T): T {
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of tempDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -179,8 +197,8 @@ describe("T10/4.4 goals tie-break parity", () => {
 		assert.deepEqual(withReversedDirectoryOrder(() => jsonA.listGoals()).map((g) => g.id), expectedIds);
 		assert.deepEqual(withReversedDirectoryOrder(() => jsonB.listGoals()).map((g) => g.id), expectedIds);
 
-		const sqliteA = createSqliteGoalsStore(makeTempDir("lh-t10-goals-sqlite-a-"));
-		const sqliteB = createSqliteGoalsStore(makeTempDir("lh-t10-goals-sqlite-b-"));
+		const sqliteA = createSqliteGoalsStore(makeSqliteTempDir("lh-t10-goals-sqlite-a-"));
+		const sqliteB = createSqliteGoalsStore(makeSqliteTempDir("lh-t10-goals-sqlite-b-"));
 		for (const goal of goals) sqliteA.saveGoal(goal);
 		for (const goal of [...goals].reverse()) sqliteB.saveGoal(goal);
 
@@ -207,7 +225,7 @@ describe("T10/4.4 jobs/exam-sim tie-break parity", () => {
 			"job_tie_a",
 		);
 
-		const sqliteDir = makeTempDir("lh-t10-jobs-sqlite-");
+		const sqliteDir = makeSqliteTempDir("lh-t10-jobs-sqlite-");
 		const sqliteJobs = createSqliteJobStore(sqliteDir);
 		const db = getAppDb(sqliteDir);
 		withAppTransaction((tx) => {
@@ -242,8 +260,8 @@ describe("T10/4.4 jobs/exam-sim tie-break parity", () => {
 		assert.deepEqual(withReversedDirectoryOrder(() => jsonA.listSimulations()).map((s) => s.id), expected);
 		assert.deepEqual(withReversedDirectoryOrder(() => jsonB.listSimulations()).map((s) => s.id), expected);
 
-		const sqliteA = createSqliteExamSimStore(makeTempDir("lh-t10-sim-sqlite-a-"));
-		const sqliteB = createSqliteExamSimStore(makeTempDir("lh-t10-sim-sqlite-b-"));
+		const sqliteA = createSqliteExamSimStore(makeSqliteTempDir("lh-t10-sim-sqlite-a-"));
+		const sqliteB = createSqliteExamSimStore(makeSqliteTempDir("lh-t10-sim-sqlite-b-"));
 		for (const sim of sims) sqliteA.saveSimulation(sim);
 		for (const sim of [...sims].reverse()) sqliteB.saveSimulation(sim);
 
@@ -257,7 +275,7 @@ describe("T10/4.4 jobs/exam-sim tie-break parity", () => {
 describe("T10/4.4 shared versioned ExamSim summary projection", () => {
 	it("recomputes and persists stale summaries from payload when the projection version changes", async () => {
 		const projection = await import("../src/store/exam-sim-summary.ts");
-		const dir = makeTempDir("lh-t10-summary-");
+		const dir = makeSqliteTempDir("lh-t10-summary-");
 		const sqlite = createSqliteExamSimStore(dir);
 		const json = createExamSimStore(path.join(makeTempDir("lh-t10-summary-json-"), "exams-sim"));
 		const sim = makeSim({
@@ -324,7 +342,7 @@ describe("T10/4.4 shared versioned ExamSim summary projection", () => {
 
 describe("T10/4.4 getChat multi-connection read consistency", () => {
 	it("reads header, messages, and images from one snapshot even when a second connection deletes the chat mid-read", () => {
-		const dir = makeTempDir("lh-t10-getchat-");
+		const dir = makeSqliteTempDir("lh-t10-getchat-");
 		const chats = createSqliteChatStore(dir);
 		const created = chats.createChat("Read transaction");
 		chats.saveMessages(created.id, [

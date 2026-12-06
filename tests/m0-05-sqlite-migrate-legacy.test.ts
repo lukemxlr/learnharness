@@ -24,7 +24,7 @@ const { createActivityIndexStore } = await import("../src/store/activity-index.t
 const { createGoalsStore } = await import("../src/store/goals.ts");
 const { createExamSimStore } = await import("../src/store/exam-sim.ts");
 
-const { closeAllAppDbs, closeAppDb, getAppDb, resolveAppDbPath, verifyDbIntegrity } = await import("../src/store/sqlite/db.ts");
+const { closeAllAppDbs, closeAppDb, getAppDb, openAppDbWithToken, resolveAppDbPath, verifyDbIntegrity } = await import("../src/store/sqlite/db.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
 const { createSqliteLearnerStore } = await import("../src/store/sqlite/learner.ts");
@@ -37,8 +37,19 @@ const {
 	importLegacyJsonToSqlite,
 	migrateLegacyProfileToSqlite,
 } = await import("../src/store/sqlite/migrate-legacy.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks, withExclusiveProfileLockSync } = await import("../src/store/sqlite/profile-lock.ts");
 
 const createdDirs: string[] = [SYNTHETIC_PROFILE_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -749,6 +760,7 @@ describe("M0-05: crash-safe v0.8.2 JSON -> SQLite migration", () => {
 		assert.deepEqual(snapshotLegacyFileHashes(workDir), hashesBefore);
 
 		// Compare migrated contents & cross-references through the Store APIs (JSON vs SQLite)
+		ensureProfileBootstrapped(workDir);
 		const jsonLearner = createLearnerStore(path.join(workDir, "learner"));
 		const jsonActivity = createActivityIndexStore(path.join(workDir, "activity-index.json"));
 		const jsonGoals = createGoalsStore(path.join(workDir, "goals"));
@@ -902,6 +914,7 @@ describe("M0-05: crash-safe v0.8.2 JSON -> SQLite migration", () => {
 		assert.equal(fs.existsSync(`${stagingDbPath}-shm`), false);
 		assert.deepEqual(snapshotLegacyFileHashes(workDir), hashesBefore);
 
+		ensureProfileBootstrapped(workDir);
 		const sqliteChats = createSqliteChatStore(workDir);
 		const sqliteJobs = createSqliteJobStore(workDir);
 		const sqliteLearner = createSqliteLearnerStore(workDir);
@@ -935,14 +948,17 @@ describe("M0-05: crash-safe v0.8.2 JSON -> SQLite migration", () => {
 		const workDir = cloneProfileToTempDir("lh-m0-05-existing-db-");
 		const hashesBefore = snapshotLegacyFileHashes(workDir);
 
-		// Create an existing target DB with a sentinel value and close it cleanly
-		const db = getAppDb(workDir);
-		db.prepare("INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)").run(
-			"existing_sentinel",
-			"2026-05-01T00:00:00.000Z",
-			JSON.stringify({ preserveMe: true }),
-		);
-		db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;");
+		// Create an existing target DB with a sentinel value and close it cleanly.
+		// Use the controlled token opener so no legacy migration runs before the sentinel exists.
+		withExclusiveProfileLockSync(workDir, "test-existing-db", (token) => {
+			const db = openAppDbWithToken(workDir, token);
+			db.prepare("INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)").run(
+				"existing_sentinel",
+				"2026-05-01T00:00:00.000Z",
+				JSON.stringify({ preserveMe: true }),
+			);
+			db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;");
+		});
 		closeAppDb(workDir);
 
 		const targetDbPath = resolveAppDbPath(workDir);
@@ -957,6 +973,7 @@ describe("M0-05: crash-safe v0.8.2 JSON -> SQLite migration", () => {
 		assert.deepEqual(snapshotLegacyFileHashes(workDir), hashesBefore);
 
 		// Sentinel is still intact and legacy chats were NOT merged into it
+		ensureProfileBootstrapped(workDir);
 		const reopen = getAppDb(workDir);
 		const sentinel = reopen.prepare("SELECT payload_json FROM kv_state WHERE key = ?").get("existing_sentinel") as {
 			payload_json: string;
@@ -1061,6 +1078,7 @@ describe("M0-05: crash-safe v0.8.2 JSON -> SQLite migration", () => {
 			fs.writeFileSync(path.join(dir, "exams-sim", "sim_bad.json"), "[]", "utf8");
 
 			const freshDbDir = makeTempDir("lh-m0-05-direct-fail-db-");
+			ensureProfileBootstrapped(freshDbDir);
 			const db = getAppDb(freshDbDir);
 			assert.throws(
 				() => importLegacyJsonToSqlite(dir, db),
@@ -1095,6 +1113,7 @@ describe("M0-05: crash-safe v0.8.2 JSON -> SQLite migration", () => {
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

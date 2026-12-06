@@ -43,6 +43,16 @@ function makeTempDir(prefix: string): string {
 	return dir;
 }
 
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
+
 // Redirect any accidental default-profile access into a disposable directory before importing
 // production modules. All real calls below still pass an explicit dataDir.
 const PARENT_SAFETY_DIR = fs.mkdtempSync(path.join(TEMP_ROOT, `${TEST_PREFIX}parent-safety-`));
@@ -53,6 +63,8 @@ const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { closeAllAppDbs, closeAppDb, resolveAppDbPath, verifyDbIntegrity, withAppTransaction } = await import(
 	"../src/store/sqlite/db.ts"
 );
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const { CURRENT_SETTINGS_VERSION } = await import("../src/core/settings.ts");
 
 interface ProfileState {
@@ -331,6 +343,7 @@ function buildBigChatProfile(
 	chunkMiB: number,
 ): { chatIds: string[]; state: ProfileState } {
 	fs.mkdirSync(dataDir, { recursive: true });
+	ensureProfileBootstrapped(dataDir);
 	const store = createSqliteChatStore(dataDir);
 	const count = Math.ceil(totalMiB / chunkMiB);
 	const chatIds: string[] = [];
@@ -485,6 +498,7 @@ function seedAttachmentPdf(dataDir: string, filename: string, sizeBytes: number,
 
 function seedSmallProfile(dataDir: string, label: string): { chatId: string; attId: string; state: ProfileState } {
 	fs.mkdirSync(dataDir, { recursive: true });
+	ensureProfileBootstrapped(dataDir);
 	const store = createSqliteChatStore(dataDir);
 	const chat = store.createChat(`Chat ${label}`);
 	const attId = seedAttachmentPdf(dataDir, `${label}-attachment.pdf`, 2 * MIB, label.charCodeAt(0));
@@ -937,7 +951,14 @@ async function runRecoverRestore() {
 	}, metrics());
 }
 
+async function ensureBootstrapped() {
+	const bootMod = await import(pathToFileURL(path.join(repo, "src/server/profile-bootstrap.ts")).href);
+	const boot = bootMod.bootstrapProfileStorage(String(cfg.dataDir));
+	if (!boot.ok) throw new Error("bootstrap failed: " + boot.code + " " + boot.error);
+}
+
 async function run() {
+	await ensureBootstrapped();
 	if (cfg.op === "export") return runExport();
 	if (cfg.op === "import") return runImport();
 	if (cfg.op === "backup") return runBackup();
@@ -1116,6 +1137,7 @@ function formatMeasurementLine(input: {
 after(() => {
 	try {
 		closeAllAppDbs();
+		releaseAllProfileLocks();
 	} catch {
 		/* ignore */
 	}
@@ -1388,6 +1410,7 @@ describe("T12 multiprocess budgets and ENOSPC recovery", () => {
 
 		// Merge the same archive into a target that owns chats and its own Study Library file.
 		const dirMergeTarget = makeTempDir(`${TEST_PREFIX}big-merge-target-`);
+		ensureProfileBootstrapped(dirMergeTarget);
 		const targetStore = createSqliteChatStore(dirMergeTarget);
 		const targetChatA = targetStore.createChat("Target Alpha");
 		targetStore.saveMessages(targetChatA.id, [

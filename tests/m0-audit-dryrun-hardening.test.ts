@@ -18,6 +18,7 @@ process.env.LH_AUTH_FILE = path.join(ISOLATED_ROOT, "auth.json");
 
 const { closeAllAppDbs, closeAppDb, getAppDb, resolveAppDbPath } = await import("../src/store/sqlite/db.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
 const {
 	ProfileExclusiveLockError,
 	ProfileLockError,
@@ -37,6 +38,21 @@ const {
 
 function makeTempDir(prefix: string): string {
 	return fs.mkdtempSync(path.join(ISOLATED_ROOT, prefix));
+}
+
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
+
+function openChatStore(dir: string) {
+	ensureProfileBootstrapped(dir);
+	return createSqliteChatStore(dir);
 }
 
 async function spawnLongLivedLockHolder(dir: string): Promise<{ child: ChildProcess; pid: number }> {
@@ -99,19 +115,21 @@ after(() => {
 });
 
 describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wartung (inkl. Restore nach ID)", () => {
-	it("blocks both replace and merge dry-run when a foreign process acquires .profile.lock during async extraction", async () => {
+	it("blocks both replace and merge dry-run while a foreign process owns .profile.lock", async () => {
 		const sourceDir = makeTempDir("dr-s1-source-");
-		createSqliteChatStore(sourceDir).createChat("Source Archive Chat");
+		openChatStore(sourceDir).createChat("Source Archive Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
 		closeAppDb(sourceDir);
 
 		for (const mode of ["replace", "merge"] as const) {
 			const targetDir = makeTempDir(`dr-s1-target-${mode}-`);
-			createSqliteChatStore(targetDir).createChat("Target Live Chat");
+			openChatStore(targetDir).createChat("Target Live Chat");
 			closeAppDb(targetDir);
 
-			let holder: ChildProcess | null = null;
+			// Since the hardened restore holds the profile exclusively from plan through commit,
+			// a foreign owner is rejected deterministically before any extraction begins.
+			const { child: holder } = await spawnLongLivedLockHolder(targetDir);
 			try {
 				await assert.rejects(
 					restoreFromArchiveSourceV2Async({
@@ -120,34 +138,29 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 						dryRun: true,
 						targetDir,
 						safetyReason: "pre-restore",
-						async onAfterDryRunExtractForTest() {
-							// Foreign process acquires .profile.lock AFTER extraction, BEFORE live profile reads
-							const spawned = await spawnLongLivedLockHolder(targetDir);
-							holder = spawned.child;
-						},
 					}),
 					(err: unknown) => {
 						assert.ok(err instanceof ProfileLockError, `expected ProfileLockError for ${mode}, got ${String(err)}`);
 						return true;
 					},
-					`${mode} dry-run must reject when foreign process acquires lock during extraction`,
+					`${mode} dry-run must reject a foreign profile owner`,
 				);
 			} finally {
-				if (holder) await killAndWait(holder);
+				await killAndWait(holder);
 			}
 		}
 	});
 
 	it("blocks both replace and merge dry-run when an in-process exclusive maintenance lock starts during async extraction", async () => {
 		const sourceDir = makeTempDir("dr-s1-maint-source-");
-		createSqliteChatStore(sourceDir).createChat("Source Maint Chat");
+		openChatStore(sourceDir).createChat("Source Maint Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
 		closeAppDb(sourceDir);
 
 		for (const mode of ["replace", "merge"] as const) {
 			const targetDir = makeTempDir(`dr-s1-maint-target-${mode}-`);
-			createSqliteChatStore(targetDir).createChat("Target Maint Chat");
+			openChatStore(targetDir).createChat("Target Maint Chat");
 			closeAppDb(targetDir);
 
 			const maintControl: { release: (() => void) | null } = { release: null };
@@ -190,7 +203,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 
 	it("restoreBackupSnapshotV2Async (by backup ID) rejects foreign profile owner BEFORE reading .backups metadata in both dry-run modes", async () => {
 		const targetDir = makeTempDir("dr-s1-byid-target-");
-		createSqliteChatStore(targetDir).createChat("By-ID Chat");
+		openChatStore(targetDir).createChat("By-ID Chat");
 		const backup = createBackupSnapshotV2({ dataDir: targetDir, reason: "manual" });
 		closeAppDb(targetDir);
 
@@ -227,7 +240,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 	it("restoreBackupSnapshotV2Async aborts both merge and replace dry-run when the selected backup is deleted during extraction (even after maintenance already finished)", async () => {
 		for (const mode of ["merge", "replace"] as const) {
 			const targetDir = makeTempDir(`dr-s1-byid-deleted-${mode}-`);
-			const chats = createSqliteChatStore(targetDir);
+			const chats = openChatStore(targetDir);
 			const chat = chats.createChat("Chat Before Backup Delete");
 			const backup = createBackupSnapshotV2({ dataDir: targetDir, reason: "manual" });
 			closeAppDb(targetDir);
@@ -247,7 +260,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 							fs.unlinkSync(archivePath);
 							fs.unlinkSync(metaPath);
 						});
-						createSqliteChatStore(targetDir).deleteChat(chat.id);
+						openChatStore(targetDir).deleteChat(chat.id);
 						closeAppDb(targetDir);
 					},
 				}),
@@ -265,7 +278,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 
 	it("restoreBackupSnapshotV2Async aborts both merge and replace dry-run when the selected backup is replaced under the SAME ID during extraction (even after maintenance already finished)", async () => {
 		const altSourceDir = makeTempDir("dr-s1-byid-alt-source-");
-		createSqliteChatStore(altSourceDir).createChat("Different Replacement Backup Chat");
+		openChatStore(altSourceDir).createChat("Different Replacement Backup Chat");
 		const altBackup = createBackupSnapshotV2({ dataDir: altSourceDir, reason: "manual" });
 		const altArchiveBytes = fs.readFileSync(path.join(altSourceDir, ".backups", `${altBackup.id}.tar.gz`));
 		const altMetaObj = JSON.parse(
@@ -275,7 +288,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 
 		for (const mode of ["merge", "replace"] as const) {
 			const targetDir = makeTempDir(`dr-s1-byid-replaced-${mode}-`);
-			createSqliteChatStore(targetDir).createChat("Original Backup Chat");
+			openChatStore(targetDir).createChat("Original Backup Chat");
 			const backup = createBackupSnapshotV2({ dataDir: targetDir, reason: "manual" });
 			closeAppDb(targetDir);
 
@@ -344,7 +357,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 
 		for (const mode of ["merge", "replace"] as const) {
 			const targetDir = makeTempDir(`dr-s1-byid-open-enoent-${mode}-`);
-			createSqliteChatStore(targetDir).createChat("Chat Before Open-Race Delete");
+			openChatStore(targetDir).createChat("Chat Before Open-Race Delete");
 			const backup = createBackupSnapshotV2({ dataDir: targetDir, reason: "manual" });
 			closeAppDb(targetDir);
 
@@ -419,7 +432,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 
 		for (const mode of ["merge", "replace"] as const) {
 			const targetDir = makeTempDir(`dr-s1-byid-open-eacces-${mode}-`);
-			createSqliteChatStore(targetDir).createChat("Chat For Non-ENOENT Read Error");
+			openChatStore(targetDir).createChat("Chat For Non-ENOENT Read Error");
 			const backup = createBackupSnapshotV2({ dataDir: targetDir, reason: "manual" });
 			closeAppDb(targetDir);
 
@@ -496,7 +509,7 @@ function sha256IfExists(filePath: string): string | null {
 describe("Dry-Run Hardening — Slice 2: Offene WAL-DB (kein -shm-Write), WAL-Checkpoint-Schutz & Hot-Journal", () => {
 	it("both merge and replace dry-run (including by backup ID) leave open WAL DB, -wal, -shm, and -journal byte-for-byte unchanged while reading WAL commits", async () => {
 		const targetDir = makeTempDir("dr-s2-openwal-target-");
-		const targetChats = createSqliteChatStore(targetDir);
+		const targetChats = openChatStore(targetDir);
 		const sharedChat = targetChats.createChat("Initial Title");
 		// Take a v2 backup BEFORE our uncheckpointed WAL update (so backup has older version of sharedChat)
 		const backup = createBackupSnapshotV2({ dataDir: targetDir, reason: "manual" });
@@ -561,7 +574,7 @@ describe("Dry-Run Hardening — Slice 2: Offene WAL-DB (kein -shm-Write), WAL-Ch
 
 	it("aborts merge dry-run clearly with BackupConflictError when a WAL checkpoint runs between main-DB copy and WAL copy", async () => {
 		const targetDir = makeTempDir("dr-s2-ckpt-target-");
-		const targetChats = createSqliteChatStore(targetDir);
+		const targetChats = openChatStore(targetDir);
 		const sharedChat = targetChats.createChat("Older Title");
 		const backup = createBackupSnapshotV2({ dataDir: targetDir, reason: "manual" });
 		const archivePath = path.join(targetDir, ".backups", `${backup.id}.tar.gz`);
@@ -602,13 +615,13 @@ describe("Dry-Run Hardening — Slice 2: Offene WAL-DB (kein -shm-Write), WAL-Ch
 
 	it("rejects merge dry-run cleanly when a closed DELETE-mode DB has a non-empty rollback -journal file", async () => {
 		const sourceDir = makeTempDir("dr-s2-journal-source-");
-		createSqliteChatStore(sourceDir).createChat("Source Journal Chat");
+		openChatStore(sourceDir).createChat("Source Journal Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
 		closeAppDb(sourceDir);
 
 		const targetDir = makeTempDir("dr-s2-journal-target-");
-		createSqliteChatStore(targetDir).createChat("Target Journal Chat");
+		openChatStore(targetDir).createChat("Target Journal Chat");
 		closeAppDb(targetDir);
 		const dbPath = resolveAppDbPath(targetDir);
 		// Put DB in DELETE mode and create a non-empty hot rollback journal
@@ -640,7 +653,7 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		const sourceDir = makeTempDir("dr-s3-nlink-source-");
 
 		// Seed target with live Study Library file + live Attachment
-		createSqliteChatStore(targetDir).createChat("Target Nlink Chat");
+		openChatStore(targetDir).createChat("Target Nlink Chat");
 		closeAppDb(targetDir);
 		const liveLibFile = path.join(targetDir, "library", "files", "existing.md");
 		fs.mkdirSync(path.dirname(liveLibFile), { recursive: true });
@@ -656,7 +669,7 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		const liveAttFile = path.join(targetDir, "attachments", liveAtt.meta.id, liveAtt.meta.filename);
 
 		// Seed source with incoming Study Library file + incoming Attachment
-		createSqliteChatStore(sourceDir).createChat("Source Nlink Chat");
+		openChatStore(sourceDir).createChat("Source Nlink Chat");
 		closeAppDb(sourceDir);
 		const srcLibFile = path.join(sourceDir, "library", "files", "incoming.md");
 		fs.mkdirSync(path.dirname(srcLibFile), { recursive: true });
@@ -729,14 +742,14 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		const missingBytes1 = Buffer.from("missing-incoming-attachment-one");
 		const missingBytes2 = Buffer.from("missing-incoming-attachment-two");
 
-		createSqliteChatStore(targetDir).createChat("Target Att Chat");
+		openChatStore(targetDir).createChat("Target Att Chat");
 		closeAppDb(targetDir);
 		const sharedAtt = storeAttachment({ bytes: sharedBytes, filename: "shared.txt", mimeType: "text/plain", dataDir: targetDir });
 		storeAttachment({ bytes: targetOnlyBytes, filename: "target-only.txt", mimeType: "text/plain", dataDir: targetDir });
 		const liveSharedAttPath = path.join(targetDir, "attachments", sharedAtt.meta.id, sharedAtt.meta.filename);
 
 		// Source 1: 1 already-existing attachment (shared) + 2 missing attachments -> expect EXACTLY 2
-		createSqliteChatStore(sourceDir).createChat("Source Att Mixed Chat");
+		openChatStore(sourceDir).createChat("Source Att Mixed Chat");
 		closeAppDb(sourceDir);
 		storeAttachment({ bytes: sharedBytes, filename: "shared.txt", mimeType: "text/plain", dataDir: sourceDir });
 		storeAttachment({ bytes: missingBytes1, filename: "missing1.txt", mimeType: "text/plain", dataDir: sourceDir });
@@ -746,7 +759,7 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		closeAppDb(sourceDir);
 
 		// Source 2: ONLY the already-existing attachment -> expect EXACTLY 0
-		createSqliteChatStore(alreadyPresentOnlySourceDir).createChat("Source Att Existing Only Chat");
+		openChatStore(alreadyPresentOnlySourceDir).createChat("Source Att Existing Only Chat");
 		closeAppDb(alreadyPresentOnlySourceDir);
 		storeAttachment({ bytes: sharedBytes, filename: "shared.txt", mimeType: "text/plain", dataDir: alreadyPresentOnlySourceDir });
 		const existingOnlyBackup = createBackupSnapshotV2({ dataDir: alreadyPresentOnlySourceDir, reason: "manual" });
@@ -797,7 +810,7 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		const FILE_MTIME = new Date("2026-01-15T00:00:00.000Z");
 
 		// 1. Target has a regular file `topic.md` that is genuinely older than the incoming move.
-		createSqliteChatStore(targetDir).createChat("Target Collision Chat");
+		openChatStore(targetDir).createChat("Target Collision Chat");
 		closeAppDb(targetDir);
 		const liveTopicPath = path.join(targetDir, "library", "files", "topic.md");
 		const liveLibraryCatalogPath = path.join(targetDir, "library", "catalog.json");
@@ -829,7 +842,7 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		const liveCatalogBefore = fs.readFileSync(liveLibraryCatalogPath);
 
 		// 2. Source has the SAME stable ID moved to `moved.md`, plus a folder `topic.md` containing `topic.md/child.md`.
-		createSqliteChatStore(sourceDir).createChat("Source Collision Chat");
+		openChatStore(sourceDir).createChat("Source Collision Chat");
 		closeAppDb(sourceDir);
 		const srcLibFiles = path.join(sourceDir, "library", "files");
 		fs.mkdirSync(path.join(srcLibFiles, "topic.md"), { recursive: true });
@@ -932,13 +945,13 @@ describe("Dry-Run Hardening — Slice 3: Keine Live-Hardlinks (nlink=1) & konsis
 		const targetDir = makeTempDir("dr-s3-filedrift-target-");
 		const sourceDir = makeTempDir("dr-s3-filedrift-source-");
 
-		createSqliteChatStore(targetDir).createChat("Target Drift Chat");
+		openChatStore(targetDir).createChat("Target Drift Chat");
 		closeAppDb(targetDir);
 		fs.mkdirSync(path.join(targetDir, "graph"), { recursive: true });
 		const liveNodesPath = path.join(targetDir, "graph", "nodes.jsonl");
 		fs.writeFileSync(liveNodesPath, `${JSON.stringify({ id: "n_old", statement: "Old" })}\n`, "utf8");
 
-		createSqliteChatStore(sourceDir).createChat("Source Drift Chat");
+		openChatStore(sourceDir).createChat("Source Drift Chat");
 		closeAppDb(sourceDir);
 		fs.mkdirSync(path.join(sourceDir, "graph"), { recursive: true });
 		fs.writeFileSync(

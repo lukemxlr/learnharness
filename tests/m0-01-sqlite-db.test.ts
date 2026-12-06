@@ -14,21 +14,35 @@ const {
 	closeAllAppDbs,
 	closeAppDb,
 	getAppDb,
+	openAppDbWithToken,
 	snapshotAppDb,
 	verifyDbIntegrity,
 	withAppTransaction,
 } = await import("../src/store/sqlite/db.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks, withExclusiveProfileLockSync } = await import("../src/store/sqlite/profile-lock.ts");
 
 const tempDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDataDir(prefix = "lh-m0-01-"): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	tempDirs.push(dir);
+	ensureProfileBootstrapped(dir);
 	return dir;
 }
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of tempDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -38,6 +52,7 @@ describe("M0-01: SQLite connection manager, schema v1, transactions, and snapsho
 	it("anchors APP_DB_FILE inside PATHS.data and defaults getAppDb() to it without touching real profiles", () => {
 		assert.equal(APP_DB_FILE, path.join(PATHS.data, "learnharness.db"));
 		assert.equal(path.dirname(APP_DB_FILE), BOOT_DATA_DIR);
+		ensureProfileBootstrapped(BOOT_DATA_DIR);
 
 		const defaultDb = getAppDb();
 		assert.strictEqual(defaultDb, getAppDb(BOOT_DATA_DIR));
@@ -95,14 +110,17 @@ describe("M0-01: SQLite connection manager, schema v1, transactions, and snapsho
 	});
 
 	it("refuses to open a database stamped with a newer schema version without mutating it", () => {
-		const dir = makeTempDataDir();
+		// Deliberately do NOT bootstrap here: exercise the controlled opener with an
+		// explicit exclusive token so the original future-schema assertion stays exact.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-01-"));
+		tempDirs.push(dir);
 		const dbPath = path.join(dir, "learnharness.db");
 		const seed = new DatabaseSync(dbPath);
 		seed.exec("PRAGMA user_version = 999;");
 		seed.close();
 
 		assert.throws(
-			() => getAppDb(dir),
+			() => withExclusiveProfileLockSync(dir, "test-future-schema", (token) => openAppDbWithToken(dir, token)),
 			/newer schema version.*999/i,
 		);
 

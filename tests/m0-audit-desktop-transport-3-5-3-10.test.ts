@@ -31,6 +31,8 @@ import {
 } from "../src/server/library.ts";
 import { createSqliteChatStore } from "../src/store/sqlite/chats.ts";
 import { closeAllAppDbs, closeAppDb, getAppDb } from "../src/store/sqlite/db.ts";
+import { bootstrapProfileStorage } from "../src/server/profile-bootstrap.ts";
+import { releaseAllProfileLocks } from "../src/store/sqlite/profile-lock.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
@@ -60,10 +62,25 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 
 const createdDirs: string[] = [];
 
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
+
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	createdDirs.push(dir);
 	return dir;
+}
+
+function openChatStore(dir: string) {
+	ensureProfileBootstrapped(dir);
+	return createSqliteChatStore(dir);
 }
 
 function sha256Hex(data: Buffer | string): string {
@@ -91,7 +108,7 @@ function snapshotProfileFiles(dir: string): Map<string, string> {
 }
 
 function insertChatWithAttachmentRef(dataDir: string, title: string, attId: string, filename: string): string {
-	const store = createSqliteChatStore(dataDir);
+	const store = openChatStore(dataDir);
 	const created = store.createChat(title);
 	store.saveMessages(created.id, [
 		{
@@ -501,6 +518,7 @@ try {
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs.reverse()) {
 		try {
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -556,7 +574,7 @@ describe("T11 Server Atomicity & Transport Contracts (3.5 + 3.10)", () => {
 
 		closeAppDb(targetDir);
 		assert.deepEqual(snapshotProfileFiles(targetDir), beforeFiles, "target profile must remain byte-for-byte unchanged");
-		assert.equal(createSqliteChatStore(targetDir).getChat(incomingChatId), null);
+		assert.equal(openChatStore(targetDir).getChat(incomingChatId), null);
 		closeAppDb(targetDir);
 	});
 
@@ -709,8 +727,8 @@ describe("T11 Server Atomicity & Transport Contracts (3.5 + 3.10)", () => {
 		const afterRollback = snapshotProfileFiles(targetDir);
 		const stripDb = (m: Map<string, string>) => new Map([...m.entries()].filter(([k]) => k !== "learnharness.db"));
 		assert.deepEqual(stripDb(afterRollback), stripDb(baseline), "rollback must leave all visible files/attachments byte-for-byte unchanged");
-		assert.equal(createSqliteChatStore(targetDir).getChat(srcChatId), null, "incoming chat must not exist after rollback");
-		assert.equal(createSqliteChatStore(targetDir).getChat(tgtChatId)?.title, "Target Existing Chat");
+		assert.equal(openChatStore(targetDir).getChat(srcChatId), null, "incoming chat must not exist after rollback");
+		assert.equal(openChatStore(targetDir).getChat(tgtChatId)?.title, "Target Existing Chat");
 		assert.equal(resolveAttachmentFile(srcAtt.meta.id, targetDir), null, "incoming attachment must not leak into live profile after failed merge");
 		assert.ok(resolveAttachmentFile(tgtAtt.meta.id, targetDir), "existing target attachment must remain resolvable");
 		closeAppDb(targetDir);
@@ -726,8 +744,8 @@ describe("T11 Server Atomicity & Transport Contracts (3.5 + 3.10)", () => {
 		});
 		clearLibraryTransfer(validId, targetDir);
 		assert.equal(result.chatsCreated, 1);
-		assert.equal(createSqliteChatStore(targetDir).getChat(srcChatId)?.title, "Incoming Atomic Chat");
-		assert.equal(createSqliteChatStore(targetDir).getChat(tgtChatId)?.title, "Target Existing Chat");
+		assert.equal(openChatStore(targetDir).getChat(srcChatId)?.title, "Incoming Atomic Chat");
+		assert.equal(openChatStore(targetDir).getChat(tgtChatId)?.title, "Target Existing Chat");
 		const resolvedInc = resolveAttachmentFile(srcAtt.meta.id, targetDir);
 		assert.ok(resolvedInc);
 		assert.equal(sha256File(resolvedInc.filePath), srcAtt.meta.id);
@@ -838,11 +856,11 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 				"post-DB-swap crash recovery must leave visible attachments and files byte-for-byte unchanged",
 			);
 			assertTransferRootEmpty(remoteDir);
-			assert.equal(createSqliteChatStore(remoteDir).getChat(chatA), null);
-			assert.equal(createSqliteChatStore(remoteDir).getChat(chatB), null);
+			assert.equal(openChatStore(remoteDir).getChat(chatA), null);
+			assert.equal(openChatStore(remoteDir).getChat(chatB), null);
 			assert.equal(resolveAttachmentFile(attA.meta.id, remoteDir), null);
 			assert.equal(resolveAttachmentFile(attB.meta.id, remoteDir), null);
-			assert.equal(createSqliteChatStore(remoteDir).getChat(targetChat)?.title, "Target Existing Chat");
+			assert.equal(openChatStore(remoteDir).getChat(targetChat)?.title, "Target Existing Chat");
 			assert.ok(resolveAttachmentFile(targetAtt.meta.id, remoteDir));
 			assert.equal(server.state.attachmentsPostCount, 0);
 			closeAppDb(remoteDir);
@@ -864,7 +882,7 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 			assert.equal(server.state.attachmentsPostCount, 0);
 			assertTransferRootEmpty(remoteDir);
 
-			const remoteChats = createSqliteChatStore(remoteDir);
+			const remoteChats = openChatStore(remoteDir);
 			assert.equal(remoteChats.getChat(chatA)?.title, "Incoming Chat A");
 			assert.equal(remoteChats.getChat(chatB)?.title, "Incoming Chat B");
 			assert.equal(remoteChats.getChat(targetChat)?.title, "Target Existing Chat");
@@ -984,7 +1002,7 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 			onPut: (index) => {
 				if (index !== 0 || mutation.mutated) return;
 				mutation.mutated = true;
-				const liveStore = createSqliteChatStore(sourceDir);
+				const liveStore = openChatStore(sourceDir);
 				const attB = storeAttachment({
 					bytes: pdfBytes(2048, "concurrent-b"),
 					filename: "concurrent-b.pdf",
@@ -1022,7 +1040,7 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 			assertTransferRootEmpty(remoteDir);
 			closeAppDb(remoteDir);
 
-			const remoteChats = createSqliteChatStore(remoteDir);
+			const remoteChats = openChatStore(remoteDir);
 			assert.equal(remoteChats.getChat(chatA)?.title, "Frozen Chat A");
 			assert.equal(remoteChats.getChat(mutation.chatB) ?? null, null, "later live mutations must not enter the frozen snapshot");
 			const resolved = resolveAttachmentFile(attA.meta.id, remoteDir);
@@ -1133,7 +1151,7 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 				`server peak RSS must stay bounded, observed ${stats.peakRss}`,
 			);
 
-			const remoteChats = createSqliteChatStore(remoteDir);
+			const remoteChats = openChatStore(remoteDir);
 			assert.equal(remoteChats.getChat(chatId)?.title, "Large Profile Chat");
 			const resolved = resolveAttachmentFile(attachment.meta.id, remoteDir);
 			assert.ok(resolved);
@@ -1256,7 +1274,7 @@ describe("T11 external review blockers (1-5)", () => {
 		const remoteDir = makeTempDir("lh-t11-b1-remote-");
 		const userDataDir = makeTempDir("lh-t11-b1-userdata-");
 
-		const initialStore = createSqliteChatStore(sourceDir);
+		const initialStore = openChatStore(sourceDir);
 		const chatInitial = initialStore.createChat("Initial Chat");
 		closeAppDb(sourceDir);
 		fs.mkdirSync(path.join(sourceDir, "library", "files"), { recursive: true });
@@ -1272,7 +1290,7 @@ describe("T11 external review blockers (1-5)", () => {
 				fetchImpl: fetch,
 				onAfterDbSnapshotForTest: () => {
 					// Simulate a second writer advancing BOTH SQLite and Study Library between snapshot and copy.
-					const writer = createSqliteChatStore(sourceDir);
+					const writer = openChatStore(sourceDir);
 					writer.createChat("Concurrent Newer Chat");
 					closeAppDb(sourceDir);
 					fs.writeFileSync(path.join(sourceDir, "library", "files", "notes.txt"), "library-v2-newer", "utf8");
@@ -1284,7 +1302,7 @@ describe("T11 external review blockers (1-5)", () => {
 			assert.match(res.error ?? "", /changed during snapshot/i);
 			assert.equal(server.state.putCount, 0, "inconsistent snapshot must abort before uploading any part");
 			assert.equal(server.state.importPostCount, 0);
-			assert.equal(createSqliteChatStore(remoteDir).getChat(chatInitial.id), null);
+			assert.equal(openChatStore(remoteDir).getChat(chatInitial.id), null);
 			assert.equal(fs.existsSync(path.join(remoteDir, "library", "files", "notes.txt")), false);
 			closeAppDb(remoteDir);
 		} finally {
@@ -1538,7 +1556,7 @@ describe("T11 external review blockers (1-5)", () => {
 			[],
 			"recovery must clean up rollback, staging, and transfer archive files inside targetDir",
 		);
-		assert.equal(createSqliteChatStore(remoteDir).getChat(tgtChat)?.title, "B5 Target Chat");
+		assert.equal(openChatStore(remoteDir).getChat(tgtChat)?.title, "B5 Target Chat");
 		assert.equal(resolveAttachmentFile(srcAtt.meta.id, remoteDir), null);
 		closeAppDb(remoteDir);
 	});
@@ -1549,7 +1567,7 @@ describe("T11 external review blockers (1-5)", () => {
 			const remoteDir = makeTempDir(`lh-t11-b1b-remote-${dryRun ? "dry" : "live"}-`);
 			const userDataDir = makeTempDir(`lh-t11-b1b-userdata-${dryRun ? "dry" : "live"}-`);
 
-			const store = createSqliteChatStore(sourceDir);
+			const store = openChatStore(sourceDir);
 			const initialChat = store.createChat("Row 1 Before Vacuum");
 			// Keep WAL active without closing store yet, or reopen via separate writer on hook.
 			closeAppDb(sourceDir);
@@ -1564,7 +1582,7 @@ describe("T11 external review blockers (1-5)", () => {
 					fetchImpl: fetch,
 					onAfterVacuumIntoForTest: () => {
 						// WAL-only commit landing right after VACUUM INTO closes, BEFORE post-snapshot fingerprint!
-						const writer = createSqliteChatStore(sourceDir);
+						const writer = openChatStore(sourceDir);
 						writer.createChat("Row 2 After Vacuum WAL Only");
 						// Do not checkpoint/close yet so the commit lives in WAL only!
 					},
@@ -1574,7 +1592,7 @@ describe("T11 external review blockers (1-5)", () => {
 				assert.match(res.error ?? "", /changed during snapshot/i);
 				assert.equal(server.state.putCount, 0, "stale DB snapshot must abort before any upload");
 				assert.equal(server.state.importPostCount, 0);
-				assert.equal(createSqliteChatStore(remoteDir).getChat(initialChat.id), null);
+				assert.equal(openChatStore(remoteDir).getChat(initialChat.id), null);
 				if (!dryRun) {
 					const localBackupsDir = path.join(userDataDir, "local-backups");
 					const leftBackups = fs.existsSync(localBackupsDir) ? fs.readdirSync(localBackupsDir) : [];
@@ -1719,7 +1737,7 @@ describe("T11 external review blockers (1-5)", () => {
 		assert.equal(first.status, "fulfilled", `first live import must succeed cleanly without ENOENT: ${first.status === "rejected" ? String(first.reason) : ""}`);
 		assert.equal(second.status, "rejected", "second concurrent live import must be rejected with conflict");
 		assert.match(String(second.reason), /already in progress|conflict|lock/i);
-		assert.equal(createSqliteChatStore(targetDir).getChat(chat1)?.title, "Concurrent Import 1");
+		assert.equal(openChatStore(targetDir).getChat(chat1)?.title, "Concurrent Import 1");
 		assert.deepEqual(fs.readdirSync(targetDir).filter((name) => name.startsWith(".restore-")), []);
 		closeAppDb(targetDir);
 	});
@@ -1731,7 +1749,7 @@ describe("T11 external review blockers (1-5)", () => {
 			const userDataDir = makeTempDir(`lh-t11-b1c-userdata-${dryRun ? "dry" : "live"}-`);
 
 			// Seed SQLite profile with two regular TEXT columns (`subject`, `topic`) whose old/new values collide under NUL-delimited hashing.
-			const store = createSqliteChatStore(sourceDir);
+			const store = openChatStore(sourceDir);
 			const chat = store.createChat("NUL Boundary Chat");
 			const db = getAppDb(sourceDir);
 			db.prepare("UPDATE chats SET subject = ?, topic = ? WHERE id = ?").run(
@@ -1778,7 +1796,7 @@ describe("T11 external review blockers (1-5)", () => {
 				const remoteDir = makeTempDir(`lh-t11-b1d-utf8-remote-${dryRun ? "dry" : "live"}-`);
 				const userDataDir = makeTempDir(`lh-t11-b1d-utf8-ud-${dryRun ? "dry" : "live"}-`);
 
-				const store = createSqliteChatStore(sourceDir);
+				const store = openChatStore(sourceDir);
 				const chat = store.createChat("Raw Text Bytes Chat");
 				const db = getAppDb(sourceDir);
 				db.prepare("UPDATE chats SET subject = CAST(X'EFBFBD' AS TEXT) WHERE id = ?").run(chat.id);
@@ -1819,7 +1837,7 @@ describe("T11 external review blockers (1-5)", () => {
 				const remoteDir = makeTempDir(`lh-t11-b1d-num-remote-${dryRun ? "dry" : "live"}-`);
 				const userDataDir = makeTempDir(`lh-t11-b1d-num-ud-${dryRun ? "dry" : "live"}-`);
 
-				const store = createSqliteChatStore(sourceDir);
+				const store = openChatStore(sourceDir);
 				store.createChat("Int vs Real Chat");
 				const db = getAppDb(sourceDir);
 				db.exec("CREATE TABLE IF NOT EXISTS custom_untyped (id INTEGER PRIMARY KEY, val); INSERT INTO custom_untyped (id, val) VALUES (1, 1);");
@@ -1862,7 +1880,7 @@ describe("T11 external review blockers (1-5)", () => {
 			const remoteDir = makeTempDir(`lh-t11-b1e-remote-${dryRun ? "dry" : "live"}-`);
 			const userDataDir = makeTempDir(`lh-t11-b1e-ud-${dryRun ? "dry" : "live"}-`);
 
-			const store = createSqliteChatStore(sourceDir);
+			const store = openChatStore(sourceDir);
 			store.createChat("Shadowed Rowid Chat");
 			const db = getAppDb(sourceDir);
 			db.exec(
@@ -1919,7 +1937,7 @@ describe("T11 external review blockers (1-5)", () => {
 				const remoteDir = makeTempDir(`lh-t11-b1f-${testCase.label}-remote-${dryRun ? "dry" : "live"}-`);
 				const userDataDir = makeTempDir(`lh-t11-b1f-${testCase.label}-ud-${dryRun ? "dry" : "live"}-`);
 
-				const store = createSqliteChatStore(sourceDir);
+				const store = openChatStore(sourceDir);
 				store.createChat(`Generated Alias ${testCase.label}`);
 				const db = getAppDb(sourceDir);
 				db.exec(testCase.ddl);
@@ -1962,7 +1980,7 @@ describe("T11 external review blockers (1-5)", () => {
 			const remoteDir = makeTempDir(`lh-t11-b1g-remote-${dryRun ? "dry" : "live"}-`);
 			const userDataDir = makeTempDir(`lh-t11-b1g-ud-${dryRun ? "dry" : "live"}-`);
 
-			const store = createSqliteChatStore(sourceDir);
+			const store = openChatStore(sourceDir);
 			store.createChat("All Three Rowid Aliases Shadowed");
 			const db = getAppDb(sourceDir);
 			db.exec(`

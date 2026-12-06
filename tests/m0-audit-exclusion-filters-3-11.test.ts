@@ -13,6 +13,8 @@ const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-11-se
 process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 
 const { closeAllAppDbs, closeAppDb, getAppDb } = await import("../src/store/sqlite/db.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const { listLibrary, resolveLibraryEntryById, planLibraryRestore } = await import("../src/server/library.ts");
 const { importBackupArchive, importChunkedProfile, restoreFromArchiveSourceAsync } = await import("../src/server/backups.ts");
 const {
@@ -23,6 +25,15 @@ const {
 } = await import("../src/server/backups-v2.ts");
 
 const createdDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -85,6 +96,7 @@ function archivePaths(archive: Buffer): string[] {
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs.reverse()) {
 		try {
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -681,6 +693,7 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 
 	it("Study Library export excludes search-index.* and *.extracted.json without mutating the source catalog", async () => {
 		const dataDir = makeTempDir("lh-m0-3-11-library-export-");
+		ensureProfileBootstrapped(dataDir);
 		getAppDb(dataDir);
 		const libFiles = path.join(dataDir, "library", "files");
 		fs.mkdirSync(libFiles, { recursive: true });

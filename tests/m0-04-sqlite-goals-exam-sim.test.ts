@@ -17,8 +17,19 @@ const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
 const { enqueueNamedSerialWork } = await import("../src/store/sqlite/queues.ts");
 const { createSqliteGoalsStore, enqueueSqliteGoalWork } = await import("../src/store/sqlite/goals.ts");
 const { createSqliteExamSimStore, enqueueSqliteExamSimWork } = await import("../src/store/sqlite/exam-sim.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const createdDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -504,14 +515,23 @@ function runExamSimContractSuite(backendName: string, makeStore: () => ExamSimSt
 }
 
 runGoalsContractSuite("json", () => createGoalsStore(path.join(makeTempDir("lh-m0-04-goals-json-"), "goals")));
-runGoalsContractSuite("sqlite", () => createSqliteGoalsStore(makeTempDir("lh-m0-04-goals-sqlite-")));
+runGoalsContractSuite("sqlite", () => {
+	const dir = makeTempDir("lh-m0-04-goals-sqlite-");
+	ensureProfileBootstrapped(dir);
+	return createSqliteGoalsStore(dir);
+});
 
 runExamSimContractSuite("json", () => createExamSimStore(path.join(makeTempDir("lh-m0-04-sim-json-"), "exams-sim")));
-runExamSimContractSuite("sqlite", () => createSqliteExamSimStore(makeTempDir("lh-m0-04-sim-sqlite-")));
+runExamSimContractSuite("sqlite", () => {
+	const dir = makeTempDir("lh-m0-04-sim-sqlite-");
+	ensureProfileBootstrapped(dir);
+	return createSqliteExamSimStore(dir);
+});
 
 describe("M0-04 SQLite-specific summary isolation & JSON/SQLite cross-check", () => {
 	it("listSimulations() reads ONLY precomputed summary_json without loading/parsing payload_json", () => {
 		const dataDir = makeTempDir("lh-m0-04-lazy-summary-");
+		ensureProfileBootstrapped(dataDir);
 		const jsonStore = createExamSimStore(path.join(makeTempDir("lh-m0-04-cross-json-"), "exams-sim"));
 		const sqliteStore = createSqliteExamSimStore(dataDir);
 
@@ -610,6 +630,7 @@ describe("M0-04 queue integration (reusing M0-03 globalThis serial queues)", () 
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

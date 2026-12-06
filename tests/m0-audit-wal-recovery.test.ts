@@ -12,6 +12,7 @@ process.env.LH_AUTH_FILE = path.join(ISOLATED_ROOT, "auth.json");
 
 const { closeAllAppDbs, closeAppDb, resolveAppDbPath } = await import("../src/store/sqlite/db.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
 const { PROFILE_LOCK_FILENAME, releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const { createBackupSnapshotV2, recoverInterruptedBackupRestoreV2 } = await import("../src/server/backups-v2.ts");
 
@@ -19,6 +20,21 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
 function makeTempDir(prefix: string): string {
 	return fs.mkdtempSync(path.join(ISOLATED_ROOT, prefix));
+}
+
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
+
+function openChatStore(dir: string) {
+	ensureProfileBootstrapped(dir);
+	return createSqliteChatStore(dir);
 }
 
 async function killAndWait(child: ChildProcess): Promise<void> {
@@ -38,11 +54,14 @@ function runFreshRecoveryAndReadChats(targetDir: string): {
 		import { recoverInterruptedBackupRestoreV2 } from "./src/server/backups-v2.ts";
 		import { createSqliteChatStore } from "./src/store/sqlite/chats.ts";
 		import { closeAppDb } from "./src/store/sqlite/db.ts";
+		import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
 
 		const dir = process.env.LH_TARGET_DIR;
 		recoverInterruptedBackupRestoreV2(dir);
 		// Second recovery run must be a clean, non-destructive no-op
 		recoverInterruptedBackupRestoreV2(dir);
+		const boot = bootstrapProfileStorage(dir);
+		if (!boot.ok) throw new Error("bootstrap failed: " + boot.code + " " + boot.error);
 
 		const store = createSqliteChatStore(dir);
 		const summaries = store.listChats();
@@ -83,13 +102,13 @@ after(() => {
 describe("Audit WAL-Recovery nach Prozessabbruch beim Backup-Merge", () => {
 	it("preserves a committed WAL-only chat entry when merge child is abruptly SIGKILLed before DB swap and recovered in a fresh process (and 2nd recovery is a safe no-op)", async () => {
 		const sourceDir = makeTempDir("wal-rec-source-");
-		createSqliteChatStore(sourceDir).createChat("Incoming Backup Chat");
+		openChatStore(sourceDir).createChat("Incoming Backup Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
 		closeAppDb(sourceDir);
 
 		const targetDir = makeTempDir("wal-rec-target-");
-		const targetStore = createSqliteChatStore(targetDir);
+		const targetStore = openChatStore(targetDir);
 		targetStore.createChat("Base Target Chat");
 		closeAppDb(targetDir);
 
@@ -209,7 +228,7 @@ describe("Audit WAL-Recovery nach Prozessabbruch beim Backup-Merge", () => {
 	it("aborts clearly without deleting files on suspicion when journal and disk state are contradictory", () => {
 		// Case A: phase="pre_db_swap" but BOTH rollbackDir/learnharness.db AND targetDir/learnharness.db exist alongside a non-empty WAL
 		const dirA = makeTempDir("wal-rec-contradict-both-");
-		createSqliteChatStore(dirA).createChat("Original Chat A");
+		openChatStore(dirA).createChat("Original Chat A");
 		closeAppDb(dirA);
 		const dbA = resolveAppDbPath(dirA);
 		const walA = `${dbA}-wal`;
@@ -236,7 +255,7 @@ describe("Audit WAL-Recovery nach Prozessabbruch beim Backup-Merge", () => {
 
 		// Case B: phase="pre_db_swap" with detached original DB, no live DB, but corrupt/mismatched WAL header
 		const dirB = makeTempDir("wal-rec-contradict-badwal-");
-		createSqliteChatStore(dirB).createChat("Original Chat B");
+		openChatStore(dirB).createChat("Original Chat B");
 		closeAppDb(dirB);
 		const dbB = resolveAppDbPath(dirB);
 		const walB = `${dbB}-wal`;
@@ -261,7 +280,7 @@ describe("Audit WAL-Recovery nach Prozessabbruch beim Backup-Merge", () => {
 
 		// Case C: legacy v2 journal WITHOUT phase field + non-empty WAL on disk -> ambiguous ownership, must abort without deleting WAL!
 		const dirC = makeTempDir("wal-rec-contradict-legacy-wal-");
-		createSqliteChatStore(dirC).createChat("Original Chat C");
+		openChatStore(dirC).createChat("Original Chat C");
 		closeAppDb(dirC);
 		const dbC = resolveAppDbPath(dirC);
 		const walC = `${dbC}-wal`;
@@ -287,7 +306,7 @@ describe("Audit WAL-Recovery nach Prozessabbruch beim Backup-Merge", () => {
 
 	it("reunites a detached original DB in rollbackDir with its matching WAL on pre_db_swap recovery and preserves WAL-only entry content", async () => {
 		const targetDir = makeTempDir("wal-rec-detached-target-");
-		createSqliteChatStore(targetDir).createChat("Base Detached Chat");
+		openChatStore(targetDir).createChat("Base Detached Chat");
 		closeAppDb(targetDir);
 
 		// Create a real WAL-only commit on targetDir/learnharness.db in a child killed with SIGKILL so -wal is not checkpointed
@@ -353,7 +372,7 @@ describe("Audit WAL-Recovery nach Prozessabbruch beim Backup-Merge", () => {
 
 	it("restores original DB and expected content when journal already says db_swapped but the new DB was not placed yet", () => {
 		const targetDir = makeTempDir("wal-rec-dbswapped-before-place-");
-		const store = createSqliteChatStore(targetDir);
+		const store = openChatStore(targetDir);
 		const chat = store.createChat("Original Pre-Swap Chat");
 		store.saveMessages(chat.id, [
 			{
@@ -392,7 +411,7 @@ describe("Audit WAL-Recovery nach Prozessabbruch beim Backup-Merge", () => {
 
 	it("preserves WAL-only entry content and cleans up leftover journal when a second recovery runs after DB was already moved back", async () => {
 		const targetDir = makeTempDir("wal-rec-interrupted-recovery-");
-		createSqliteChatStore(targetDir).createChat("Base Interrupted Recovery Chat");
+		openChatStore(targetDir).createChat("Base Interrupted Recovery Chat");
 		closeAppDb(targetDir);
 
 		// Create a real WAL-only commit on targetDir/learnharness.db via abrupt SIGKILL (no checkpoint)

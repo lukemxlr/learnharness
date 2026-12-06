@@ -18,12 +18,24 @@ const { jobStore: jsonJobStore } = await import("../src/store/jobs.ts");
 const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const tempDirs: string[] = [JSON_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix = "lh-m0-02-sqlite-"): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	tempDirs.push(dir);
+	ensureProfileBootstrapped(dir);
 	return dir;
 }
 
@@ -192,6 +204,7 @@ const backends: BackendFixture[] = [
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of tempDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

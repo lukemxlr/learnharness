@@ -24,8 +24,19 @@ const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
 const { createSqliteLearnerStore, enqueueSqliteLearnerWork } = await import("../src/store/sqlite/learner.ts");
 const { createSqliteActivityIndexStore, enqueueSqliteActivityWork } = await import("../src/store/sqlite/activity-index.ts");
 const { enqueueNamedSerialWork } = await import("../src/store/sqlite/queues.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const tempDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix = "lh-m0-03-"): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -139,6 +150,7 @@ const backends: BackendFixture[] = [
 		name: "sqlite",
 		setup: () => {
 			const dir = makeTempDir("lh-m0-03-sqlite-");
+			ensureProfileBootstrapped(dir);
 			return {
 				learnerStore: createSqliteLearnerStore(dir),
 				activityIndexStore: createSqliteActivityIndexStore(dir),
@@ -155,6 +167,7 @@ const backends: BackendFixture[] = [
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of tempDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -373,6 +386,7 @@ for (const backend of backends) {
 describe("M0-03 SQLite-specific atomicity & evidence_competencies invariants", () => {
 	it("rolls back both evidence and evidence_competencies cleanly when appendEvidenceBatch or saveEvidenceAll fails mid-batch", () => {
 		const dir = makeTempDir("lh-m0-03-atomic-");
+		ensureProfileBootstrapped(dir);
 		const store = createSqliteLearnerStore(dir);
 		const db = getAppDb(dir);
 

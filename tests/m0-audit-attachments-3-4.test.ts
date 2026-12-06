@@ -16,8 +16,19 @@ const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
 const { createBackupSnapshotV2, restoreFromArchiveSourceV2Async } = await import("../src/server/backups-v2.ts");
 const { packTarGz, unpackTarGz } = await import("../src/server/backup-archive.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const createdDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -31,6 +42,7 @@ function sha256Hex(bytes: Buffer | string): string {
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -45,6 +57,7 @@ describe("M0 Audit 3.4: Attachment integrity on V2 export & restore activation",
 			mimeType: "text/plain",
 			dataDir,
 		});
+		ensureProfileBootstrapped(dataDir);
 		const db = getAppDb(dataDir);
 		const now = new Date().toISOString();
 		db.prepare(
@@ -103,6 +116,7 @@ describe("M0 Audit 3.4: Attachment integrity on V2 export & restore activation",
 			dataDir,
 		});
 
+		ensureProfileBootstrapped(dataDir);
 		const db = getAppDb(dataDir);
 		const now = new Date().toISOString();
 		const sideChats = [
@@ -241,6 +255,7 @@ describe("M0 Audit 3.4: Attachment integrity on V2 export & restore activation",
 			dataDir: srcDir,
 		});
 		const attId = stored.meta.id;
+		ensureProfileBootstrapped(srcDir);
 		const db = getAppDb(srcDir);
 		const now = new Date().toISOString();
 		db.prepare(
@@ -448,6 +463,7 @@ describe("M0 Audit 3.4: Attachment integrity on V2 export & restore activation",
 		assert.ok(resolveAttachmentFile(extractedAtt.meta.id, srcDir));
 		assert.ok(resolveAttachmentFile(metaNamedAtt.meta.id, srcDir));
 
+		ensureProfileBootstrapped(srcDir);
 		const db = getAppDb(srcDir);
 		const now = new Date().toISOString();
 		db.prepare(
@@ -527,6 +543,7 @@ describe("M0 Audit 3.4: Attachment integrity on V2 export & restore activation",
 			dataDir: srcDir,
 		});
 		const attId = stored.meta.id;
+		ensureProfileBootstrapped(srcDir);
 		const db = getAppDb(srcDir);
 		const now = new Date().toISOString();
 		db.prepare(

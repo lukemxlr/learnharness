@@ -14,6 +14,7 @@ process.env.LH_AUTH_FILE = path.join(ISOLATED_ROOT, "auth.json");
 const { closeAllAppDbs, closeAppDb, getAppDb, resolveAppDbPath, withAppTransaction } = await import("../src/store/sqlite/db.ts");
 const { ensureAppDbSchema } = await import("../src/store/sqlite/schema.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
 const { migrateLegacyProfileToSqlite } = await import("../src/store/sqlite/migrate-legacy.ts");
 const profileLockMod = await import("../src/store/sqlite/profile-lock.ts");
 const {
@@ -104,6 +105,21 @@ function makeTempProfileDir(prefix: string): string {
 	return fs.mkdtempSync(path.join(ISOLATED_ROOT, prefix));
 }
 
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
+
+function openChatStore(dir: string) {
+	ensureProfileBootstrapped(dir);
+	return createSqliteChatStore(dir);
+}
+
 function sha256File(filePath: string): string {
 	return createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 }
@@ -159,7 +175,7 @@ function seedSqliteProfileWithGraphAndFlashcards(
 		cardUpdatedAt: string;
 	},
 ): void {
-	const chats = createSqliteChatStore(dir);
+	const chats = openChatStore(dir);
 	chats.createChat(opts.chatTitle);
 	closeAppDb(dir);
 
@@ -284,7 +300,7 @@ describe("Audit 3.3 — Legacy-Migration: atomares No-Overwrite & konkurrierende
 		assert.equal(sha256File(targetDbPath), winnerHash, "competing target DB must remain byte-for-byte intact");
 		assert.equal(fs.existsSync(capturedStagingPath), false, "losing staging DB must be cleaned up");
 
-		const chats = createSqliteChatStore(dir).listChats();
+		const chats = openChatStore(dir).listChats();
 		assert.deepEqual(
 			chats.map((c) => c.title),
 			["Competing Winner DB"],
@@ -345,7 +361,7 @@ describe("Audit 3.3 — Legacy-Migration: atomares No-Overwrite & konkurrierende
 		assert.equal(fs.existsSync(targetDbPath), true);
 		assert.equal(fs.existsSync(observedStagingPath), false);
 
-		const chats = createSqliteChatStore(dir).listChats();
+		const chats = openChatStore(dir).listChats();
 		assert.equal(chats.length, 1);
 		assert.equal(chats[0]?.title, "Concurrent Legacy Chat");
 		closeAppDb(dir);
@@ -436,7 +452,7 @@ describe("Audit 3.3 — Legacy-Migration: atomares No-Overwrite & konkurrierende
 		const leftovers = fs.readdirSync(dir).filter((name) => name.startsWith("learnharness.db.migrating"));
 		assert.deepEqual(leftovers, []);
 
-		const chats = createSqliteChatStore(dir).listChats();
+		const chats = openChatStore(dir).listChats();
 		assert.equal(chats.length, 1);
 		assert.equal(chats[0]?.title, "Crash Recovery Chat");
 		closeAppDb(dir);
@@ -486,7 +502,7 @@ describe("Audit 3.3 — Legacy-Migration: atomares No-Overwrite & konkurrierende
 		// A subsequent normal run without linkSync fault must still migrate cleanly
 		const okResult = migrateLegacyProfileToSqlite(dir);
 		assert.equal(okResult.status, "migrated");
-		assert.equal(createSqliteChatStore(dir).listChats()[0]?.title, "Atomic Publish Required Chat");
+		assert.equal(openChatStore(dir).listChats()[0]?.title, "Atomic Publish Required Chat");
 		closeAppDb(dir);
 	});
 });
@@ -638,7 +654,7 @@ describe("Audit 3.2 — Staging-Isolation: Dry-Run & Abbruch auch beim Windows-F
 		const sourceDir = makeTempProfileDir("dryrun-lib-source-");
 
 		// Target has an empty notes.md (0 bytes -> skipped by reconcileLibraryCatalog)
-		createSqliteChatStore(targetDir).createChat("Target Lib Chat");
+		openChatStore(targetDir).createChat("Target Lib Chat");
 		closeAppDb(targetDir);
 		const liveNotesPath = path.join(targetDir, "library", "files", "notes.md");
 		fs.mkdirSync(path.dirname(liveNotesPath), { recursive: true });
@@ -648,7 +664,7 @@ describe("Audit 3.2 — Staging-Isolation: Dry-Run & Abbruch auch beim Windows-F
 		assert.equal(liveNotesBefore.length, 0);
 
 		// Source has a non-empty notes.md in Study Library
-		createSqliteChatStore(sourceDir).createChat("Source Lib Chat");
+		openChatStore(sourceDir).createChat("Source Lib Chat");
 		closeAppDb(sourceDir);
 		const srcNotesPath = path.join(sourceDir, "library", "files", "notes.md");
 		fs.mkdirSync(path.dirname(srcNotesPath), { recursive: true });
@@ -696,7 +712,7 @@ describe("Audit 3.2 — Staging-Isolation: Dry-Run & Abbruch auch beim Windows-F
 
 	it("merge and replace dry-run leave a closed DELETE-mode DB and a closed WAL-mode DB + sidecars byte-for-byte unchanged", async () => {
 		const sourceDir = makeTempProfileDir("dryrun-db-source-");
-		createSqliteChatStore(sourceDir).createChat("Source Preview Chat");
+		openChatStore(sourceDir).createChat("Source Preview Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
 		closeAppDb(sourceDir);
@@ -787,7 +803,7 @@ describe("Audit 3.2 — Staging-Isolation: Dry-Run & Abbruch auch beim Windows-F
 
 	it("both replace and merge dry-run reject access when another process owns the profile (with and without existing DB)", async () => {
 		const sourceDir = makeTempProfileDir("dryrun-lock-source-");
-		createSqliteChatStore(sourceDir).createChat("Source Lock Check Chat");
+		openChatStore(sourceDir).createChat("Source Lock Check Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
 		closeAppDb(sourceDir);
@@ -835,14 +851,22 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		const repoRoot = path.resolve(import.meta.dirname, "..");
 
 		// Process 1 opens the SQLite DB -> acquires OS .profile.lock
-		const chats = createSqliteChatStore(dir);
+		const chats = openChatStore(dir);
 		const created = chats.createChat("Process 1 Chat");
 		assert.equal(fs.existsSync(path.join(dir, PROFILE_LOCK_FILENAME)), true);
 
 		// Process 2 tries to open the same profile via getAppDb / ChatStore -> MUST be rejected with ProfileLockError!
 		const secondProcScript = `
 			import { createSqliteChatStore } from "./src/store/sqlite/chats.ts";
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
+			import { acquireProfileOwnerLock } from "./src/store/sqlite/profile-lock.ts";
 			try {
+				const boot = bootstrapProfileStorage(process.env.LH_TEST_DIR);
+				if (!boot.ok) {
+					// Surface the exact ProfileLockError a direct pre-bootstrap open used to raise.
+					acquireProfileOwnerLock(process.env.LH_TEST_DIR);
+					throw new Error(boot.error);
+				}
 				createSqliteChatStore(process.env.LH_TEST_DIR).createChat("Rogue Second Process Chat", "teach");
 				console.log(JSON.stringify({ ok: true }));
 			} catch (err) {
@@ -907,7 +931,7 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		fs.mkdirSync(path.dirname(promptPath), { recursive: true });
 		fs.writeFileSync(promptPath, "Unchanged profile file content\n", "utf8");
 
-		const chats = createSqliteChatStore(dir);
+		const chats = openChatStore(dir);
 		const seededChat = chats.createChat("Persisted Before External Kill");
 		chats.saveMessages(seededChat.id, [
 			{
@@ -970,7 +994,7 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		assert.equal(sha256File(dbPath), dbHashBefore, "offline lock removal must leave learnharness.db byte-identical");
 		assert.equal(sha256File(promptPath), promptHashBefore, "offline lock removal must leave profile files untouched");
 
-		const reopenedChats = createSqliteChatStore(dir);
+		const reopenedChats = openChatStore(dir);
 		const afterStaleList = reopenedChats.listChats();
 		assert.equal(afterStaleList.length, 1);
 		assert.equal(afterStaleList[0]?.title, "Persisted Before External Kill");
@@ -1046,7 +1070,7 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		assert.equal(fs.existsSync(lockPath), false);
 		assert.equal(sha256File(promptPath), promptHashBefore);
 
-		const reopenedAfterEmpty = createSqliteChatStore(dir);
+		const reopenedAfterEmpty = openChatStore(dir);
 		const afterEmptyList = reopenedAfterEmpty.listChats();
 		assert.equal(afterEmptyList.length, 1);
 		assert.equal(afterEmptyList[0]?.title, "Persisted Before External Kill");
@@ -1072,10 +1096,10 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		const targetDir = makeTempProfileDir("merge-inproc-target-");
 		const sourceDir = makeTempProfileDir("merge-inproc-source-");
 
-		createSqliteChatStore(targetDir).createChat("Target Chat");
+		openChatStore(targetDir).createChat("Target Chat");
 		closeAppDb(targetDir);
 
-		createSqliteChatStore(sourceDir).createChat("Source Chat");
+		openChatStore(sourceDir).createChat("Source Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
 		const archivePath = path.join(sourceDir, ".backups", `${backup.id}.tar.gz`);
 		closeAppDb(sourceDir);
@@ -1100,7 +1124,7 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 
 		assert.equal(gateChecked, true);
 		assert.equal(preview.dryRun, false);
-		assert.equal(createSqliteChatStore(targetDir).listChats().length, 2);
+		assert.equal(openChatStore(targetDir).listChats().length, 2);
 		assertProfileWritable(targetDir);
 		closeAppDb(targetDir);
 	});
@@ -1111,7 +1135,7 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		const repoRoot = path.resolve(import.meta.dirname, "..");
 
 		// Seed target profile with a chat + custom prompt
-		const targetChats = createSqliteChatStore(targetDir);
+		const targetChats = openChatStore(targetDir);
 		const targetChat = targetChats.createChat("Old Target Title");
 		closeAppDb(targetDir);
 		fs.mkdirSync(path.join(targetDir, "prompts"), { recursive: true });
@@ -1119,7 +1143,7 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		fs.writeFileSync(targetPromptPath, "Old prompt content\n", "utf8");
 
 		// Seed source profile with a distinct chat + distinct prompt
-		createSqliteChatStore(sourceDir).createChat("Incoming Source Chat");
+		openChatStore(sourceDir).createChat("Incoming Source Chat");
 		fs.mkdirSync(path.join(sourceDir, "prompts"), { recursive: true });
 		fs.writeFileSync(path.join(sourceDir, "prompts", "incoming.md"), "Incoming prompt content\n", "utf8");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
@@ -1176,7 +1200,7 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		);
 
 		// Both committed changes MUST survive intact in the live target profile!
-		const survivingChat = createSqliteChatStore(targetDir).getChat(targetChat.id);
+		const survivingChat = openChatStore(targetDir).getChat(targetChat.id);
 		assert.equal(survivingChat?.title, "Committed Concurrent Title");
 		assert.equal(fs.readFileSync(targetPromptPath, "utf8"), "Committed concurrent prompt\n");
 		assert.equal(fs.existsSync(path.join(targetDir, "prompts", "incoming.md")), false);
@@ -1187,10 +1211,10 @@ describe("Audit 3.1 — Single-Writer-Exklusivität & Lost-Update-Schutz beim Me
 		const targetDir = makeTempProfileDir("merge-new-file-target-");
 		const sourceDir = makeTempProfileDir("merge-new-file-source-");
 
-		createSqliteChatStore(targetDir).createChat("Target Only");
+		openChatStore(targetDir).createChat("Target Only");
 		closeAppDb(targetDir);
 
-		createSqliteChatStore(sourceDir).createChat("Source Only");
+		openChatStore(sourceDir).createChat("Source Only");
 		fs.mkdirSync(path.join(sourceDir, "prompts"), { recursive: true });
 		fs.writeFileSync(path.join(sourceDir, "prompts", "from-source.md"), "From source\n", "utf8");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });

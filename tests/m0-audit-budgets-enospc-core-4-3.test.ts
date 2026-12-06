@@ -17,7 +17,9 @@ import {
 } from "../src/server/backups-v2.ts";
 import { reconcileLibraryCatalog } from "../src/server/library.ts";
 import { createSqliteChatStore } from "../src/store/sqlite/chats.ts";
+import { bootstrapProfileStorage } from "../src/server/profile-bootstrap.ts";
 import { closeAppDb, resolveAppDbPath, verifyDbIntegrity } from "../src/store/sqlite/db.ts";
+import { releaseAllProfileLocks } from "../src/store/sqlite/profile-lock.ts";
 
 const tempDirs: string[] = [];
 
@@ -25,6 +27,21 @@ function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	tempDirs.push(dir);
 	return dir;
+}
+
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
+
+function openChatStore(dir: string) {
+	ensureProfileBootstrapped(dir);
+	return createSqliteChatStore(dir);
 }
 
 function makeEnospcError(syscall = "write", filePath?: string): NodeJS.ErrnoException {
@@ -104,7 +121,7 @@ function seedAttachmentPdf(dataDir: string, filename: string, sizeBytes: number,
 }
 
 function seedProfileWithData(dataDir: string, label: string): { chatId: string; attId: string; libHash: string } {
-	const chatStore = createSqliteChatStore(dataDir);
+	const chatStore = openChatStore(dataDir);
 	const chat = chatStore.createChat(`Chat ${label}`);
 	const attId = seedAttachmentPdf(dataDir, `${label}.pdf`, 2 * 1024 * 1024, label.charCodeAt(0));
 	chatStore.saveMessages(chat.id, [
@@ -147,6 +164,7 @@ function seedProfileWithData(dataDir: string, label: string): { chatId: string; 
 }
 
 after(() => {
+	releaseAllProfileLocks();
 	for (const dir of tempDirs) {
 		try {
 			closeAppDb(dir);
@@ -285,9 +303,9 @@ describe("T12 core: streaming export, 256 MiB merge/replace cap, JSONL streaming
 	it("rejects merges whose resulting core exceeds 256 MiB (dry-run & live, including untouched target core dirs) and accepts overlapping <= 256 MiB merges", async () => {
 		const targetDir = makeTempDir("lh-t12-cap-target-");
 		const sourceDir = makeTempDir("lh-t12-cap-source-");
-		const chatTarget = createSqliteChatStore(targetDir).createChat("Target Core Chat");
+		const chatTarget = openChatStore(targetDir).createChat("Target Core Chat");
 		closeAppDb(targetDir);
-		const chatSource = createSqliteChatStore(sourceDir).createChat("Source Core Chat");
+		const chatSource = openChatStore(sourceDir).createChat("Source Core Chat");
 		closeAppDb(sourceDir);
 
 		// Target: 7 x 22 MiB = 154 MiB PDF attachments (valid <= 25 MiB each, total <= 256 MiB)
@@ -318,7 +336,7 @@ describe("T12 core: streaming export, 256 MiB merge/replace cap, JSONL streaming
 			/256 MiB/i,
 		);
 		assert.deepEqual(
-			createSqliteChatStore(targetDir).listChats().map((c) => c.id),
+			openChatStore(targetDir).listChats().map((c) => c.id),
 			[chatTarget.id],
 			"target DB must remain unchanged after rejected >256 MiB merge",
 		);
@@ -326,7 +344,7 @@ describe("T12 core: streaming export, 256 MiB merge/replace cap, JSONL streaming
 
 		// 3. Untouched target core dir trap: incoming has NO attachments/, only 120 MiB in prompts/
 		const promptOnlyDir = makeTempDir("lh-t12-cap-prompts-");
-		createSqliteChatStore(promptOnlyDir).createChat("Prompts Only Chat");
+		openChatStore(promptOnlyDir).createChat("Prompts Only Chat");
 		closeAppDb(promptOnlyDir);
 		fs.mkdirSync(path.join(promptOnlyDir, "prompts"), { recursive: true });
 		for (let i = 0; i < 6; i++) {
@@ -469,7 +487,7 @@ describe("T12 core: streaming export, 256 MiB merge/replace cap, JSONL streaming
 
 		const assertTargetUnchanged = (context: string) => {
 			assert.equal(verifyDbIntegrity(resolveAppDbPath(targetDir)).ok, true, `${context}: DB integrity`);
-			const chatStore = createSqliteChatStore(targetDir);
+			const chatStore = openChatStore(targetDir);
 			assert.deepEqual(
 				chatStore.listChats().map((c) => ({ id: c.id, title: c.title })),
 				[{ id: targetSeed.chatId, title: "Chat T" }],
@@ -727,9 +745,9 @@ describe("T12 external review blockers (1-6)", () => {
 	it("Blocker 4: dry-run and live merge agree on core cap when target keeps plain.json metadata for a SHA-256 shared with incoming notes.extracted.json", async () => {
 		const targetDir = makeTempDir("lh-t12-b4-target-");
 		const sourceDir = makeTempDir("lh-t12-b4-source-");
-		createSqliteChatStore(targetDir).createChat("B4 Target");
+		openChatStore(targetDir).createChat("B4 Target");
 		closeAppDb(targetDir);
-		createSqliteChatStore(sourceDir).createChat("B4 Source");
+		openChatStore(sourceDir).createChat("B4 Source");
 		closeAppDb(sourceDir);
 
 		// Shared 8 MiB JSON payload (<= 10 MiB text attachment cap): target stores as plain.json, source as notes.extracted.json
@@ -790,7 +808,7 @@ describe("T12 external review blockers (1-6)", () => {
 	it("Blocker 5: replace enforces the 256 MiB core cap AFTER settings.json sanitization/formatting (dry-run & live)", async () => {
 		const targetDir = makeTempDir("lh-t12-b5-target-");
 		const workDir = makeTempDir("lh-t12-b5-work-");
-		createSqliteChatStore(targetDir).createChat("B5 Target");
+		openChatStore(targetDir).createChat("B5 Target");
 		closeAppDb(targetDir);
 
 		const dbPath = path.join(workDir, "learnharness.db");
@@ -834,7 +852,7 @@ describe("T12 external review blockers (1-6)", () => {
 	it("Blocker 6: merges a ~250 MiB (~1.5M-row) coverage.jsonl in a separate process well under 640 MiB peak RSS and preserves key order", async () => {
 		const targetDir = makeTempDir("lh-t12-b6-target-");
 		const workDir = makeTempDir("lh-t12-b6-work-");
-		createSqliteChatStore(targetDir).createChat("B6 Target");
+		openChatStore(targetDir).createChat("B6 Target");
 		closeAppDb(targetDir);
 
 		// Target has 2 existing keys so we also verify updated key stays BEFORE unchanged key (exact JS Map order parity!)
@@ -982,9 +1000,9 @@ console.log("B6_METRICS " + JSON.stringify({ maxRssMiB: Number(maxRssMiB.toFixed
 		const targetDir = makeTempDir("lh-t12-b4b-target-");
 		const sourceDir = makeTempDir("lh-t12-b4b-source-");
 		const junctionTarget = makeTempDir("lh-t12-b4b-junc-");
-		createSqliteChatStore(targetDir).createChat("B4B Target");
+		openChatStore(targetDir).createChat("B4B Target");
 		closeAppDb(targetDir);
-		createSqliteChatStore(sourceDir).createChat("B4B Source");
+		openChatStore(sourceDir).createChat("B4B Source");
 		closeAppDb(sourceDir);
 
 		// 8 MiB canonical notes.extracted.json attachment in incoming archive
@@ -1040,9 +1058,9 @@ console.log("B6_METRICS " + JSON.stringify({ maxRssMiB: Number(maxRssMiB.toFixed
 		const targetDir = makeTempDir("lh-t12-b4b-root-target-");
 		const sourceDir = makeTempDir("lh-t12-b4b-root-source-");
 		const externalAttDir = makeTempDir("lh-t12-b4b-root-ext-");
-		createSqliteChatStore(targetDir).createChat("B4B Root Target");
+		openChatStore(targetDir).createChat("B4B Root Target");
 		closeAppDb(targetDir);
-		createSqliteChatStore(sourceDir).createChat("B4B Root Source");
+		openChatStore(sourceDir).createChat("B4B Root Source");
 		closeAppDb(sourceDir);
 
 		// Target has 252 MiB prompts + a junction at targetDir/attachments pointing to an external dir holding an 8 MiB canonical attachment
@@ -1109,12 +1127,12 @@ console.log("B6_METRICS " + JSON.stringify({ maxRssMiB: Number(maxRssMiB.toFixed
 	it("Blocker 5b: propagates ENOSPC from settings.json sanitization write in replace (dry-run & live) instead of activating unsanitized settings", async () => {
 		const targetDir = makeTempDir("lh-t12-b5b-target-");
 		const workDir = makeTempDir("lh-t12-b5b-work-");
-		createSqliteChatStore(targetDir).createChat("B5B Target");
+		openChatStore(targetDir).createChat("B5B Target");
 		fs.writeFileSync(path.join(targetDir, "settings.json"), `${JSON.stringify({ version: 1, theme: "light" })}\n`, "utf8");
 		closeAppDb(targetDir);
 		const origSettings = fs.readFileSync(path.join(targetDir, "settings.json"), "utf8");
 
-		createSqliteChatStore(workDir).createChat("B5B Incoming");
+		openChatStore(workDir).createChat("B5B Incoming");
 		closeAppDb(workDir);
 		const dbPath = resolveAppDbPath(workDir);
 		const archivePath = path.join(workDir, "legacy-settings.tar.gz");
@@ -1150,9 +1168,9 @@ console.log("B6_METRICS " + JSON.stringify({ maxRssMiB: Number(maxRssMiB.toFixed
 	it("Blocker 6b: graph SQLite scratch index distinguishes lone UTF-16 surrogates (x\\uD800y) from U+FFFD (x\\uFFFDy)", async () => {
 		const targetDir = makeTempDir("lh-t12-b6b-target-");
 		const sourceDir = makeTempDir("lh-t12-b6b-source-");
-		createSqliteChatStore(targetDir).createChat("B6B Target");
+		openChatStore(targetDir).createChat("B6B Target");
 		closeAppDb(targetDir);
-		createSqliteChatStore(sourceDir).createChat("B6B Source");
+		openChatStore(sourceDir).createChat("B6B Source");
 		closeAppDb(sourceDir);
 
 		fs.mkdirSync(path.join(targetDir, "graph"), { recursive: true });

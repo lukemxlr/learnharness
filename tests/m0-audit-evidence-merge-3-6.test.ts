@@ -18,12 +18,24 @@ process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 const { closeAllAppDbs, closeAppDb } = await import("../src/store/sqlite/db.ts");
 const { createSqliteLearnerStore } = await import("../src/store/sqlite/learner.ts");
 const { createBackupSnapshotV2Async, restoreFromArchiveSourceV2Async } = await import("../src/server/backups-v2.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const createdDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	createdDirs.push(dir);
+	ensureProfileBootstrapped(dir);
 	return dir;
 }
 
@@ -110,6 +122,7 @@ async function mergeArchive(archivePath: string, targetDir: string): Promise<voi
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

@@ -12,11 +12,24 @@ const { createBackupSnapshotV2Async, restoreFromArchiveSourceV2Async } = await i
 	"../src/server/backups-v2.ts"
 );
 const { exportProfile, importProfile } = await import("../src/server/migration.ts");
-const { getAppDb } = await import("../src/store/sqlite/db.ts");
+const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const CREATED_DIRS: string[] = [ROOT];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of CREATED_DIRS.reverse()) {
 		try {
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -323,6 +336,7 @@ interface RawChatSeed {
 }
 
 function insertChat(dataDir: string, seed: RawChatSeed): void {
+	ensureProfileBootstrapped(dataDir);
 	const db = getAppDb(dataDir);
 	db.prepare(
 		`INSERT OR REPLACE INTO chats (

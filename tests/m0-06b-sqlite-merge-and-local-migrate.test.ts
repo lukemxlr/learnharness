@@ -32,6 +32,8 @@ const { createSqliteLearnerStore } = await import("../src/store/sqlite/learner.t
 const { createSqliteActivityIndexStore } = await import("../src/store/sqlite/activity-index.ts");
 const { createSqliteGoalsStore } = await import("../src/store/sqlite/goals.ts");
 const { createSqliteExamSimStore } = await import("../src/store/sqlite/exam-sim.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const {
 	createBackupSnapshotV2Async,
@@ -99,6 +101,15 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 };
 
 const createdDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -134,6 +145,7 @@ function insertRawChat(
 	dataDir: string,
 	opts: { id: string; title: string; modifiedAt: string; updatedAt?: string; version?: number; snapshotText?: string },
 ): string | null {
+	ensureProfileBootstrapped(dataDir);
 	const db = getAppDb(dataDir);
 	const updatedAt = opts.updatedAt ?? opts.modifiedAt;
 	db.prepare(
@@ -156,6 +168,7 @@ function insertRawChat(
 }
 
 function insertRawJob(dataDir: string, opts: { id: string; chatId: string; updatedAt: string; activity: string }): void {
+	ensureProfileBootstrapped(dataDir);
 	const db = getAppDb(dataDir);
 	const record = {
 		id: opts.id,
@@ -836,6 +849,7 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			import { createSqliteChatStore } from "./src/store/sqlite/chats.ts";
 			import { createSqliteLearnerStore } from "./src/store/sqlite/learner.ts";
 			import { reconcileLibraryCatalog } from "./src/server/library.ts";
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
 			import { createBackupSnapshotV2Async, restoreFromArchiveSourceV2Async } from "./src/server/backups-v2.ts";
 
 			const serverDir = ${JSON.stringify(serverDir)};
@@ -844,6 +858,11 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			fs.mkdirSync(incomingDir, { recursive: true });
 
 			function seed(dir, tag) {
+				const boot = bootstrapProfileStorage(dir);
+				if (!boot.ok) {
+					console.error("bootstrap failed: " + boot.code + " " + boot.error);
+					process.exit(1);
+				}
 				const buf = Buffer.from("att-" + tag, "utf8");
 				const id = createHash("sha256").update(buf).digest("hex");
 				fs.mkdirSync(path.join(dir, "attachments", id), { recursive: true });
@@ -903,12 +922,18 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			import { verifyDbIntegrity, resolveAppDbPath, closeAppDb } from "./src/store/sqlite/db.ts";
 			import { createSqliteChatStore } from "./src/store/sqlite/chats.ts";
 			import { createSqliteLearnerStore } from "./src/store/sqlite/learner.ts";
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
 			import { recoverInterruptedBackupRestoreV2, restoreFromArchiveSourceV2Async } from "./src/server/backups-v2.ts";
 
 			const serverDir = ${JSON.stringify(serverDir)};
 			const { attSrv, attInc } = JSON.parse(fs.readFileSync(path.join(serverDir, ".test-meta.json"), "utf8"));
 
 			recoverInterruptedBackupRestoreV2(serverDir);
+			const boot = bootstrapProfileStorage(serverDir);
+			if (!boot.ok) {
+				console.error("bootstrap failed: " + boot.code + " " + boot.error);
+				process.exit(1);
+			}
 
 			// ZERO half-imported DB rows AND ZERO half-imported files!
 			assert.equal(verifyDbIntegrity(resolveAppDbPath(serverDir)).ok, true);
@@ -1504,6 +1529,7 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

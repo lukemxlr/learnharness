@@ -14,6 +14,8 @@ const { closeAllAppDbs, closeAppDb, getAppDb, resolveAppDbPath } = await import(
 const { LegacyMigrationError, importLegacyJsonToSqlite, migrateLegacyProfileToSqlite } = await import(
 	"../src/store/sqlite/migrate-legacy.ts"
 );
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 
 const createdDirs: string[] = [ROOT_DIR];
 
@@ -21,6 +23,16 @@ function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	createdDirs.push(dir);
 	return dir;
+}
+
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
 }
 
 const SNAPSHOT_BYTES = Buffer.from("t7-legacy-snapshot-bytes", "utf8");
@@ -188,6 +200,7 @@ describe("M0 audit 3.9: legacy snapshot digest & target-id conflict validation",
 		const baseDir = makeTempDir("lh-t7-conflict-base-");
 		writeProfile(baseDir);
 		const dbDir = makeTempDir("lh-t7-conflict-db-");
+		ensureProfileBootstrapped(dbDir);
 		const db = getAppDb(dbDir);
 
 		try {
@@ -242,6 +255,7 @@ describe("M0 audit 3.9: legacy snapshot digest & target-id conflict validation",
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

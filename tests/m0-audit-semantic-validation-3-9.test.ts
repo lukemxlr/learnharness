@@ -13,7 +13,9 @@ import type { CompetencyRecord, EvidenceEntry, LearnerObservation, Watchpoint } 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-9-semantic-"));
 process.env.LH_DATA_DIR = path.join(ROOT, "boot");
 
-const { closeAppDb, resolveAppDbPath, verifyDbIntegrity } = await import("../src/store/sqlite/db.ts");
+const { closeAllAppDbs, closeAppDb, resolveAppDbPath, verifyDbIntegrity } = await import("../src/store/sqlite/db.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
 const { createSqliteLearnerStore } = await import("../src/store/sqlite/learner.ts");
@@ -28,6 +30,8 @@ const { createBackupSnapshotV2Async, restoreFromArchiveSourceV2Async } = await i
 const CREATED_DIRS: string[] = [ROOT];
 
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of CREATED_DIRS.reverse()) {
 		try {
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -41,6 +45,16 @@ function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(ROOT, prefix));
 	CREATED_DIRS.push(dir);
 	return dir;
+}
+
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
 }
 
 function identitySha256(bytes: Buffer | string): string {
@@ -157,6 +171,7 @@ function makeExamSim(id: string, goalId: string, updatedAt: string): MockExamSim
 
 function seedProfile(dataDir: string, marker: string): void {
 	fs.mkdirSync(dataDir, { recursive: true });
+	ensureProfileBootstrapped(dataDir);
 	fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ version: 1, marker }), "utf8");
 
 	const goalId = `goal_${marker}`;

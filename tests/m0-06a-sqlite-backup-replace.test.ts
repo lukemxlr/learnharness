@@ -21,6 +21,8 @@ process.env.LH_DATA_DIR = BOOT_DATA_DIR;
 const { closeAllAppDbs, closeAppDb, getAppDb, resolveAppDbPath, verifyDbIntegrity, withAppTransaction } = await import(
 	"../src/store/sqlite/db.ts"
 );
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
 const { createSqliteLearnerStore, enqueueSqliteLearnerWork } = await import("../src/store/sqlite/learner.ts");
@@ -38,6 +40,15 @@ const {
 } = await import("../src/server/backups-v2.ts");
 
 const createdDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -196,6 +207,7 @@ interface SeededV2Profile {
 
 function seedSqliteProfile(dataDir: string, marker: string): SeededV2Profile {
 	fs.mkdirSync(dataDir, { recursive: true });
+	ensureProfileBootstrapped(dataDir);
 
 	// File-based managed domains
 	fs.writeFileSync(
@@ -486,6 +498,7 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 		// Verify DB integrity + foreign keys
 		const targetDbPath = resolveAppDbPath(targetDir);
 		assert.equal(verifyDbIntegrity(targetDbPath).ok, true);
+		ensureProfileBootstrapped(targetDir);
 		const db = getAppDb(targetDir);
 		assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
 
@@ -821,10 +834,16 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 			import { createSqliteChatStore } from "./src/store/sqlite/chats.ts";
 			import { createSqliteGoalsStore } from "./src/store/sqlite/goals.ts";
 			import { reconcileLibraryCatalog } from "./src/server/library.ts";
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
 			import { createBackupSnapshotV2Async, restoreBackupSnapshotV2Async } from "./src/server/backups-v2.ts";
 
 			const dir = process.env.LH_DATA_DIR;
 			fs.mkdirSync(dir, { recursive: true });
+			const boot = bootstrapProfileStorage(dir);
+			if (!boot.ok) {
+				console.error("bootstrap failed: " + boot.code + " " + boot.error);
+				process.exit(1);
+			}
 
 			function writeAtt(name, text) {
 				const buf = Buffer.from(text, "utf8");
@@ -908,10 +927,16 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 			import { verifyDbIntegrity, resolveAppDbPath, closeAppDb } from "./src/store/sqlite/db.ts";
 			import { createSqliteChatStore } from "./src/store/sqlite/chats.ts";
 			import { createSqliteGoalsStore } from "./src/store/sqlite/goals.ts";
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
 			import { recoverInterruptedBackupRestoreV2, restoreBackupSnapshotV2Async } from "./src/server/backups-v2.ts";
 
 			const dir = process.env.LH_DATA_DIR;
 			recoverInterruptedBackupRestoreV2(dir);
+			const boot = bootstrapProfileStorage(dir);
+			if (!boot.ok) {
+				console.error("bootstrap failed: " + boot.code + " " + boot.error);
+				process.exit(1);
+			}
 
 			// Must be 100% consistent STATE_B across DB + settings + attachments + library!
 			assert.equal(verifyDbIntegrity(resolveAppDbPath(dir)).ok, true);
@@ -1160,6 +1185,7 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of createdDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

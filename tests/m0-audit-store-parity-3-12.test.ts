@@ -19,21 +19,35 @@ const { jobStore: jsonJobStore } = await import("../src/store/jobs.ts");
 const {
 	CURRENT_DB_SCHEMA_VERSION,
 	closeAllAppDbs,
+	closeAppDb,
 	getAppDb,
+	openAppDbWithToken,
 	snapshotAppDb,
 	withAppTransaction,
 	withAppReadTransaction,
 } = await import("../src/store/sqlite/db.ts");
 const { createSqliteChatStore } = await import("../src/store/sqlite/chats.ts");
 const { createSqliteJobStore } = await import("../src/store/sqlite/jobs.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { releaseAllProfileLocks, withExclusiveProfileLockSync } = await import("../src/store/sqlite/profile-lock.ts");
 
 type ObservableChatRecord = ChatRecord & { modifiedAt?: string };
 
 const tempDirs: string[] = [BOOT_DATA_DIR];
+const bootstrappedDirs = new Set<string>();
+
+function ensureProfileBootstrapped(dir: string): void {
+	if (bootstrappedDirs.has(dir)) return;
+	const result = bootstrapProfileStorage(dir);
+	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
+	if (result.ok) result.lease.release();
+	bootstrappedDirs.add(dir);
+}
 
 function makeTempDir(prefix = "lh-m0-audit-3-12-"): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 	tempDirs.push(dir);
+	ensureProfileBootstrapped(dir);
 	return dir;
 }
 
@@ -62,6 +76,7 @@ function sleepSync(ms: number): void {
 
 after(() => {
 	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const dir of tempDirs) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -213,10 +228,14 @@ describe("T9/3.12 rejected Promise transaction handle protection", () => {
 			// Node 24 SQLTagStore retains a Windows file handle even after clear/close.
 			// Run native tag probes in a child so parent cleanup follows process exit.
 			if (mode.startsWith("tag-")) {
+				closeAppDb(dir);
 				const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
 					import assert from "node:assert/strict";
 					import { withAppReadTransaction, withAppTransaction, getAppDb, closeAllAppDbs } from "./src/store/sqlite/db.ts";
+					import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
 					const mode = ${JSON.stringify(mode)}, dir = ${JSON.stringify(dir)};
+					const boot = bootstrapProfileStorage(dir);
+					if (!boot.ok) throw new Error("bootstrap failed: " + boot.code + " " + boot.error);
 					let continuation;
 					const callback = ${callback.toString()};
 					assert.throws(() => withAppTransaction(callback, dir), /promise|synchronous/i);
@@ -238,10 +257,14 @@ describe("T9/3.12 rejected Promise transaction handle protection", () => {
 	for (const mode of ["statement", "tag"] as const) {
 		it(`releases a started ${mode} iterator after Promise rejection so the next transaction commits`, () => {
 			const dir = makeTempDir(`lh-p2-started-${mode}-`);
+			closeAppDb(dir);
 			const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
 				import assert from "node:assert/strict";
 				import { withAppTransaction, getAppDb, closeAllAppDbs } from "./src/store/sqlite/db.ts";
+				import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
 				const dir = ${JSON.stringify(dir)};
+				const boot = bootstrapProfileStorage(dir);
+				if (!boot.ok) throw new Error("bootstrap failed: " + boot.code + " " + boot.error);
 				const db = getAppDb(dir);
 				let continuation;
 				assert.throws(() => withAppTransaction(tx => {
@@ -313,7 +336,10 @@ describe("T9/3.12 rejected Promise transaction handle protection", () => {
 
 describe("T9/3.12 future-schema open parity", () => {
 	it("rejects a future-schema database in DELETE journal mode without changing a single byte", () => {
-		const dir = makeTempDir();
+		// Deliberately not bootstrapped: use the controlled token opener so the exact
+		// future-schema refusal happens before WAL mode is first enabled.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-audit-3-12-"));
+		tempDirs.push(dir);
 		const dbPath = path.join(dir, "learnharness.db");
 		const seed = new DatabaseSync(dbPath);
 		try {
@@ -327,7 +353,10 @@ describe("T9/3.12 future-schema open parity", () => {
 		const bytesBefore = fs.readFileSync(dbPath);
 		const hashBefore = createHash("sha256").update(bytesBefore).digest("hex");
 
-		assert.throws(() => getAppDb(dir), /newer schema version/i);
+		assert.throws(
+			() => withExclusiveProfileLockSync(dir, "test-future-schema", (token) => openAppDbWithToken(dir, token)),
+			/newer schema version/i,
+		);
 
 		const bytesAfter = fs.readFileSync(dbPath);
 		assert.equal(createHash("sha256").update(bytesAfter).digest("hex"), hashBefore);
