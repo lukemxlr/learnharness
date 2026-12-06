@@ -54,6 +54,7 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 		partSizeBytes?: number;
 		fetchImpl: typeof fetch;
 		onAfterDbSnapshotForTest?: () => void;
+		onAfterVacuumIntoForTest?: () => void;
 	}) => Promise<LocalMigrateResult>;
 };
 
@@ -1539,5 +1540,186 @@ describe("T11 external review blockers (1-5)", () => {
 		assert.equal(createSqliteChatStore(remoteDir).getChat(tgtChat)?.title, "B5 Target Chat");
 		assert.equal(resolveAttachmentFile(srcAtt.meta.id, remoteDir), null);
 		closeAppDb(remoteDir);
+	});
+
+	it("Blocker 1b: rejects a WAL-only commit landing immediately after VACUUM INTO before post-snapshot fingerprint (live and dry-run)", async () => {
+		for (const dryRun of [false, true]) {
+			const sourceDir = makeTempDir(`lh-t11-b1b-src-${dryRun ? "dry" : "live"}-`);
+			const remoteDir = makeTempDir(`lh-t11-b1b-remote-${dryRun ? "dry" : "live"}-`);
+			const userDataDir = makeTempDir(`lh-t11-b1b-userdata-${dryRun ? "dry" : "live"}-`);
+
+			const store = createSqliteChatStore(sourceDir);
+			const initialChat = store.createChat("Row 1 Before Vacuum");
+			// Keep WAL active without closing store yet, or reopen via separate writer on hook.
+			closeAppDb(sourceDir);
+
+			const server = await startMigrationServer({ remoteDir });
+			try {
+				const res = await localMigrateV2.migrateLocalDataToServer({
+					dataDir: sourceDir,
+					userDataDir,
+					serverOrigin: server.origin,
+					dryRun,
+					fetchImpl: fetch,
+					onAfterVacuumIntoForTest: () => {
+						// WAL-only commit landing right after VACUUM INTO closes, BEFORE post-snapshot fingerprint!
+						const writer = createSqliteChatStore(sourceDir);
+						writer.createChat("Row 2 After Vacuum WAL Only");
+						// Do not checkpoint/close yet so the commit lives in WAL only!
+					},
+				});
+
+				assert.equal(res.ok, false, `WAL-only commit after VACUUM INTO must abort (${dryRun ? "dry-run" : "live"})`);
+				assert.match(res.error ?? "", /changed during snapshot/i);
+				assert.equal(server.state.putCount, 0, "stale DB snapshot must abort before any upload");
+				assert.equal(server.state.importPostCount, 0);
+				assert.equal(createSqliteChatStore(remoteDir).getChat(initialChat.id), null);
+				if (!dryRun) {
+					const localBackupsDir = path.join(userDataDir, "local-backups");
+					const leftBackups = fs.existsSync(localBackupsDir) ? fs.readdirSync(localBackupsDir) : [];
+					assert.deepEqual(leftBackups, [], "inconsistent safety copy must be cleaned up");
+				}
+				closeAppDb(sourceDir);
+				closeAppDb(remoteDir);
+			} finally {
+				await server.close();
+			}
+		}
+	});
+
+	it("Blocker 4b: rejects >1 MiB goal materials[].attachmentId and >1 MiB JSON-escaped attachment URL before upload", async () => {
+		const missingAttId = "b".repeat(64);
+		const bigPadding = "x".repeat(1_200_000);
+
+		// Case A: >1 MiB legacy v0.8 goal with materials[].attachmentId -> must fail closed BEFORE upload
+		{
+			const desktopUserData = makeTempDir("lh-t11-b4b-goal-ud-");
+			const desktopDir = path.join(desktopUserData, "data");
+			const remoteDir = makeTempDir("lh-t11-b4b-goal-remote-");
+			fs.mkdirSync(path.join(desktopDir, "goals"), { recursive: true });
+			fs.writeFileSync(
+				path.join(desktopDir, "goals", "goal_big.json"),
+				JSON.stringify({
+					id: "goal_big",
+					kind: "exam",
+					title: "Big Goal",
+					padding: bigPadding,
+					materials: [{ id: "mat_1", name: "missing.pdf", attachmentId: missingAttId }],
+				}),
+				"utf8",
+			);
+
+			const server = await startMigrationServer({ remoteDir });
+			try {
+				const res = await localMigrateV2.migrateLocalDataToServer({
+					dataDir: desktopDir,
+					userDataDir: desktopUserData,
+					serverOrigin: server.origin,
+					fetchImpl: fetch,
+				});
+				assert.equal(res.ok, false, ">1 MiB goal with missing materials[].attachmentId must fail closed");
+				assert.match(res.error ?? "", /attachment integrity/i);
+				assert.equal(server.state.putCount, 0, "must fail before uploading any part");
+			} finally {
+				await server.close();
+			}
+		}
+
+		// Case B: >1 MiB legacy v0.8 chat with JSON-escaped \/api\/attachments\/<sha256> URL -> must fail closed BEFORE upload
+		{
+			const desktopUserData = makeTempDir("lh-t11-b4b-chat-ud-");
+			const desktopDir = path.join(desktopUserData, "data");
+			const remoteDir = makeTempDir("lh-t11-b4b-chat-remote-");
+			fs.mkdirSync(path.join(desktopDir, "chats"), { recursive: true });
+			const escapedChatJson = `{"id":"chat_big_escaped","version":${CURRENT_CHAT_VERSION},"title":"Escaped Big Chat","createdAt":"2026-06-01T10:00:00.000Z","updatedAt":"2026-06-01T10:00:00.000Z","modifiedAt":"2026-06-01T10:00:00.000Z","padding":"${bigPadding}","messages":[{"id":"m1","role":"user","timestamp":1780308000000,"content":[{"type":"text","text":"See \\/api\\/attachments\\/${missingAttId}"}]}]}`;
+			fs.writeFileSync(path.join(desktopDir, "chats", "chat_big_escaped.json"), escapedChatJson, "utf8");
+
+			const server = await startMigrationServer({ remoteDir });
+			try {
+				const res = await localMigrateV2.migrateLocalDataToServer({
+					dataDir: desktopDir,
+					userDataDir: desktopUserData,
+					serverOrigin: server.origin,
+					fetchImpl: fetch,
+				});
+				assert.equal(res.ok, false, ">1 MiB chat with JSON-escaped attachment URL must fail closed");
+				assert.match(res.error ?? "", /attachment integrity/i);
+				assert.equal(server.state.putCount, 0, "must fail before uploading any part");
+			} finally {
+				await server.close();
+			}
+		}
+	});
+
+	it("Blocker 5b: concurrent live importArchiveTransferV2Async calls do not delete each other's assembling archive", async () => {
+		const src1Dir = makeTempDir("lh-t11-b5b-src1-");
+		const src2Dir = makeTempDir("lh-t11-b5b-src2-");
+		const targetDir = makeTempDir("lh-t11-b5b-tgt-");
+
+		const att1 = storeAttachment({
+			bytes: pdfBytes(512 * 1024, "b5b-1"),
+			filename: "b5b-1.pdf",
+			mimeType: "application/pdf",
+			dataDir: src1Dir,
+		});
+		const chat1 = insertChatWithAttachmentRef(src1Dir, "Concurrent Import 1", att1.meta.id, "b5b-1.pdf");
+		closeAppDb(src1Dir);
+		const snap1 = createBackupSnapshotV2({ dataDir: src1Dir, reason: "manual" });
+		const archive1 = fs.readFileSync(path.join(src1Dir, ".backups", `${snap1.id}.tar.gz`));
+
+		const att2 = storeAttachment({
+			bytes: Buffer.from("%PDF-1.4 b5b-2 tiny", "utf8"),
+			filename: "b5b-2.pdf",
+			mimeType: "application/pdf",
+			dataDir: src2Dir,
+		});
+		insertChatWithAttachmentRef(src2Dir, "Concurrent Import 2", att2.meta.id, "b5b-2.pdf");
+		closeAppDb(src2Dir);
+		const snap2 = createBackupSnapshotV2({ dataDir: src2Dir, reason: "manual" });
+		const archive2 = fs.readFileSync(path.join(src2Dir, ".backups", `${snap2.id}.tar.gz`));
+
+		const transfer1 = randomUUID();
+		const transfer2 = randomUUID();
+		// Split archive1 into multiple parts so assembly takes multiple async I/O ticks while transfer2 starts immediately.
+		const partSize1 = Math.max(1, Math.ceil(archive1.length / 8));
+		let partCount1 = 0;
+		for (let offset = 0; offset < archive1.length; offset += partSize1) {
+			stageLibraryTransferFile(
+				transfer1,
+				`part_${String(partCount1).padStart(6, "0")}`,
+				archive1.subarray(offset, Math.min(archive1.length, offset + partSize1)),
+				targetDir,
+			);
+			partCount1++;
+		}
+		stageLibraryTransferFile(transfer2, "part_000000", archive2, targetDir);
+
+		const [first, second] = await Promise.allSettled([
+			importArchiveTransferV2Async({
+				archiveTransferId: transfer1,
+				partCount: partCount1,
+				expectedArchiveSha256: sha256Hex(archive1),
+				mode: "merge",
+				dryRun: false,
+				dataDir: targetDir,
+			}),
+			importArchiveTransferV2Async({
+				archiveTransferId: transfer2,
+				partCount: 1,
+				expectedArchiveSha256: sha256Hex(archive2),
+				mode: "merge",
+				dryRun: false,
+				dataDir: targetDir,
+			}),
+		]);
+		clearLibraryTransfer(transfer1, targetDir);
+		clearLibraryTransfer(transfer2, targetDir);
+
+		assert.equal(first.status, "fulfilled", `first live import must succeed cleanly without ENOENT: ${first.status === "rejected" ? String(first.reason) : ""}`);
+		assert.equal(second.status, "rejected", "second concurrent live import must be rejected with conflict");
+		assert.match(String(second.reason), /already in progress|conflict|lock/i);
+		assert.equal(createSqliteChatStore(targetDir).getChat(chat1)?.title, "Concurrent Import 1");
+		assert.deepEqual(fs.readdirSync(targetDir).filter((name) => name.startsWith(".restore-")), []);
+		closeAppDb(targetDir);
 	});
 });

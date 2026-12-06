@@ -43,7 +43,7 @@ const LEGACY_TOP_DIRS = new Set([
 const MANAGED_TOP_FILES = new Set(["settings.json", "plugins-state.json"]);
 const LEGACY_ROOT_FILES = new Set(["activity-index.json"]);
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const ATTACHMENT_URL_RE = /\/api\/attachments\/([a-f0-9]{64})\b/g;
+const ATTACHMENT_URL_RE = /(?:\/|\\\/|\\u002[fF])api(?:\/|\\\/|\\u002[fF])attachments(?:\/|\\\/|\\u002[fF])([a-f0-9]{64})\b/g;
 const LIBRARY_FILE_ID_RE = /^lib_f_[a-zA-Z0-9_-]{8,64}$/;
 const APP_DB_NAME = "learnharness.db";
 const SQLITE_ATTACHMENT_SCAN_TABLES = [
@@ -511,6 +511,59 @@ function captureSqliteDbFingerprint(dbPath) {
 	return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${header.subarray(0, headerLen).toString("hex")}|wal:${walToken}`;
 }
 
+function hashSqliteLogicalState(dbPath) {
+	const db = new DatabaseSync(dbPath, { readOnly: true });
+	try {
+		db.exec("PRAGMA busy_timeout = 5000;");
+		db.exec("BEGIN;");
+		try {
+			const hash = createHash("sha256");
+			const schemaRows = db
+				.prepare(
+					"SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+				)
+				.all();
+			for (const entry of schemaRows) {
+				hash.update(`S:${String(entry.type)}:${String(entry.name)}:${String(entry.sql ?? "")}\0`);
+			}
+			for (const entry of schemaRows) {
+				if (entry.type !== "table") continue;
+				const tableName = String(entry.name);
+				const quoted = `"${tableName.replace(/"/g, '""')}"`;
+				let stmt;
+				try {
+					stmt = db.prepare(`SELECT * FROM ${quoted} ORDER BY _rowid_`);
+				} catch {
+					stmt = db.prepare(`SELECT * FROM ${quoted}`);
+				}
+				hash.update(`T:${tableName}\0`);
+				for (const row of stmt.iterate()) {
+					hash.update("R:");
+					for (const [col, val] of Object.entries(row)) {
+						hash.update(col);
+						hash.update("=");
+						if (val === null || val === undefined) {
+							hash.update("N\0");
+						} else if (val instanceof Uint8Array) {
+							hash.update(`B:${val.byteLength}:`);
+							hash.update(val);
+							hash.update("\0");
+						} else {
+							hash.update(`${typeof val}:${String(val)}\0`);
+						}
+					}
+					hash.update("\n");
+				}
+			}
+			return hash.digest("hex");
+		} finally {
+			try { db.exec("ROLLBACK;"); } catch { /* ignore */ }
+		}
+	} finally {
+		db.close();
+	}
+}
+
 function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 	const resolved = path.resolve(dataDir);
 	const isSqlite = hasSqliteDb(resolved);
@@ -525,8 +578,14 @@ function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 
 	try {
 		// Snapshot FIRST, then collect/copy, and verify neither DB nor files mutated during capture.
+		let snapLogicalHash = null;
 		if (isSqlite) {
-			snapshotSqliteDb(sourceDbPath, path.join(backupRoot, APP_DB_NAME));
+			const destDbPath = path.join(backupRoot, APP_DB_NAME);
+			snapshotSqliteDb(sourceDbPath, destDbPath);
+			if (typeof options.onAfterVacuumIntoForTest === "function") {
+				options.onAfterVacuumIntoForTest();
+			}
+			snapLogicalHash = hashSqliteLogicalState(destDbPath);
 		}
 		const postSnapDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
 		if (typeof options.onAfterDbSnapshotForTest === "function") {
@@ -549,7 +608,12 @@ function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 
 		const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 		const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
-		if (!fileTreeFingerprintsEqual(preFiles, afterFiles) || postSnapDb !== afterDb) {
+		const liveLogicalHash = isSqlite ? hashSqliteLogicalState(sourceDbPath) : null;
+		if (
+			!fileTreeFingerprintsEqual(preFiles, afterFiles) ||
+			postSnapDb !== afterDb ||
+			snapLogicalHash !== liveLogicalHash
+		) {
 			throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
 		}
 		return backupRoot;
@@ -707,9 +771,8 @@ function collectAttachmentIdsFromValue(value, out, visited = new Set()) {
 
 function scanJsonTextForAttachmentIds(text, out) {
 	if (!text) return;
-	if (text.length > 1024 * 1024) {
-		// Large payloads (e.g. padded blobs) stay bounded via direct regex scan.
-		collectAttachmentIdsFromString(text, out);
+	// Only skip JSON.parse for huge blobs (>16 MiB) that cannot contain attachment keys or unicode escapes.
+	if (text.length > 16 * 1024 * 1024 && !/attachment|\\u00/i.test(text)) {
 		return;
 	}
 	try {
@@ -1014,6 +1077,7 @@ async function migrateLocalDataToServer({
 	dialog,
 	win = null,
 	onAfterDbSnapshotForTest,
+	onAfterVacuumIntoForTest,
 }) {
 	if (
 		!Number.isInteger(partSizeBytes) ||
@@ -1081,12 +1145,17 @@ async function migrateLocalDataToServer({
 		let archiveEntries;
 		let dryRunPreFiles = null;
 		let dryRunPostSnapDb = null;
+		let dryRunSnapLogicalHash = null;
 		if (dryRun) {
 			// Dry-run has no safety copy: fingerprint files, freeze SQLite first, then collect file entries.
 			dryRunPreFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 			if (isSqlite) {
 				tmpSqliteSnapshot = path.join(os.tmpdir(), `lh-local-migrate-${randomUUID()}.db`);
 				snapshotSqliteDb(sourceDbPath, tmpSqliteSnapshot);
+				if (typeof onAfterVacuumIntoForTest === "function") {
+					onAfterVacuumIntoForTest();
+				}
+				dryRunSnapLogicalHash = hashSqliteLogicalState(tmpSqliteSnapshot);
 				dryRunPostSnapDb = captureSqliteDbFingerprint(sourceDbPath);
 			}
 			if (typeof onAfterDbSnapshotForTest === "function") {
@@ -1096,7 +1165,10 @@ async function migrateLocalDataToServer({
 		} else {
 			// One frozen snapshot: safety copy is created first and every archived byte comes from it.
 			try {
-				localBackupPath = createLocalSafetyCopy(resolved, userDataDir, { onAfterDbSnapshotForTest });
+				localBackupPath = createLocalSafetyCopy(resolved, userDataDir, {
+					onAfterDbSnapshotForTest,
+					onAfterVacuumIntoForTest,
+				});
 			} catch (err) {
 				return {
 					ok: false,
@@ -1134,7 +1206,12 @@ async function migrateLocalDataToServer({
 		if (dryRun && dryRunPreFiles) {
 			const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 			const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
-			if (!fileTreeFingerprintsEqual(dryRunPreFiles, afterFiles) || dryRunPostSnapDb !== afterDb) {
+			const liveLogicalHash = isSqlite ? hashSqliteLogicalState(sourceDbPath) : null;
+			if (
+				!fileTreeFingerprintsEqual(dryRunPreFiles, afterFiles) ||
+				dryRunPostSnapDb !== afterDb ||
+				dryRunSnapLogicalHash !== liveLogicalHash
+			) {
 				throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
 			}
 		}

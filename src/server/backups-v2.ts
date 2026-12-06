@@ -1550,20 +1550,10 @@ export function rollBackReplaceV2(
 	fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
 }
 
-function isSameResolvedPath(left: string, right: string): boolean {
-	const a = path.resolve(/* turbopackIgnore: true */ left);
-	const b = path.resolve(/* turbopackIgnore: true */ right);
-	return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
 /**
  * Recover any interrupted v2 replace-restore on startup BEFORE opening `learnharness.db`.
  */
-export function recoverInterruptedBackupRestoreV2(
-	targetDir: string,
-	exclusiveToken?: symbol,
-	preserveTransferPath?: string,
-): void {
+export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveToken?: symbol): void {
 	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ targetDir);
 	if (!fs.existsSync(/* turbopackIgnore: true */ resolvedTarget)) return;
 
@@ -1581,9 +1571,7 @@ export function recoverInterruptedBackupRestoreV2(
 		}
 		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
 			if (!entry.isFile() || !RESTORE_TRANSFER_RE.test(entry.name)) continue;
-			const transferArchive = path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name);
-			if (preserveTransferPath && isSameResolvedPath(transferArchive, preserveTransferPath)) continue;
-			removeFileQuietly(transferArchive);
+			removeFileQuietly(path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name));
 		}
 	};
 
@@ -3770,6 +3758,8 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	onAfterDryRunExtractForTest?: () => void | Promise<void>;
 	/** Internal hook used by `restoreBackupSnapshotV2Async` to verify the selected backup ID was not deleted or replaced during dry-run. */
 	_verifyArchiveSourceForDryRun?: () => void;
+	/** Internal hook assembling a transfer archive INSIDE the exclusive restore lock & after startup recovery. */
+	_prepareTempArchive?: (destPath: string) => Promise<void> | void;
 	/** Test-only seam fired in dry-run merge right AFTER main DB copy and BEFORE WAL copy. */
 	onDuringDryRunDbCopyForTest?: () => void;
 	/** Test-only seam fired right AFTER merge staging copy is built and BEFORE swap begins. */
@@ -3794,11 +3784,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		if (options.dryRun) {
 			assertDryRunProfileAccess(targetDir);
 		} else {
-			recoverInterruptedBackupRestoreV2(
-				targetDir,
-				exclusiveToken,
-				typeof options.source === "string" ? options.source : undefined,
-			);
+			recoverInterruptedBackupRestoreV2(targetDir, exclusiveToken);
 		}
 		const restoreId = randomUUID();
 		// Dry-run stages strictly in os.tmpdir() so live targetDir is never written to (not even staging dirs).
@@ -3807,13 +3793,23 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			: path.join(/* turbopackIgnore: true */ targetDir, `.restore-stage-${restoreId}`);
 		const rollbackDir = path.join(/* turbopackIgnore: true */ targetDir, `.restore-rollback-${restoreId}`);
 		const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
+		const preparedArchivePath = options._prepareTempArchive
+			? options.dryRun
+				? path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-transfer-import-v2-${restoreId}.tar.gz`)
+				: path.join(/* turbopackIgnore: true */ targetDir, `.restore-transfer-${restoreId}.tar.gz`)
+			: null;
 		if (!options.dryRun) {
 			fs.mkdirSync(/* turbopackIgnore: true */ targetDir, { recursive: true });
 		}
 
 		try {
 			const maxTotalBytes = options.maxTotalBytes ?? resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
-			const staged = await extractTarGzToDir(options.source, stageDir, {
+			let extractSource: string | Buffer = options.source;
+			if (options._prepareTempArchive && preparedArchivePath) {
+				await options._prepareTempArchive(preparedArchivePath);
+				extractSource = preparedArchivePath;
+			}
+			const staged = await extractTarGzToDir(extractSource, stageDir, {
 				maxTotalBytes,
 				maxEntries: options.maxEntries ?? 100_000,
 			});
@@ -4228,6 +4224,9 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			}
 		} finally {
 			if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) {
+				if (preparedArchivePath) {
+					removeFileQuietly(preparedArchivePath);
+				}
 				try {
 					fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
 				} catch {
@@ -4417,48 +4416,28 @@ export async function importArchiveTransferV2Async(options: {
 }): Promise<BackupImportPreview> {
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
 	const isDryRun = options.dryRun ?? false;
-	if (isDryRun) {
-		assertDryRunProfileAccess(dataDir);
-	} else {
-		if (v2RestoreInFlight) {
-			throw new BackupConflictError("Another backup restore or import is already in progress.");
-		}
-		assertNoActiveWorkForRestore();
-		assertProfileWritable(dataDir);
-		fs.mkdirSync(/* turbopackIgnore: true */ dataDir, { recursive: true });
-	}
 	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
-	// Live transfers stage inside targetDir so startup recovery cleans up after an abrupt process crash.
-	const tmpArchive = isDryRun
-		? path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-transfer-import-v2-${randomUUID()}.tar.gz`)
-		: path.join(/* turbopackIgnore: true */ dataDir, `.restore-transfer-${randomUUID()}.tar.gz`);
-	try {
-		await assembleBackupTransferToFile(options.archiveTransferId, options.partCount, tmpArchive, dataDir, {
-			expectedSha256: options.expectedArchiveSha256,
-			maxBytes: maxTotalBytes,
-		});
-		return await restoreFromArchiveSourceV2Async({
-			source: tmpArchive,
-			targetDir: dataDir,
-			mode: options.mode ?? "merge",
-			dryRun: isDryRun,
-			safetyReason: options.reason ?? "pre-migration",
-			safetyLabel: "Auto safety backup before local-to-server migration",
-			maxTotalBytes,
-			maxEntries: 100_000,
-			onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
-			onAfterMergeStagingForTest: options.onAfterMergeStagingForTest,
-			onAfterJournalWriteForTest: options.onAfterJournalWriteForTest,
-			onAfterDbSwapForTest: options.onAfterDbSwapForTest,
-			onBeforeCommitForTest: options.onBeforeCommitForTest,
-		});
-	} finally {
-		try {
-			fs.rmSync(/* turbopackIgnore: true */ tmpArchive, { force: true });
-		} catch {
-			/* ignore */
-		}
-	}
+	return restoreFromArchiveSourceV2Async({
+		source: "",
+		targetDir: dataDir,
+		mode: options.mode ?? "merge",
+		dryRun: isDryRun,
+		safetyReason: options.reason ?? "pre-migration",
+		safetyLabel: "Auto safety backup before local-to-server migration",
+		maxTotalBytes,
+		maxEntries: 100_000,
+		_prepareTempArchive: async (destPath) => {
+			await assembleBackupTransferToFile(options.archiveTransferId, options.partCount, destPath, dataDir, {
+				expectedSha256: options.expectedArchiveSha256,
+				maxBytes: maxTotalBytes,
+			});
+		},
+		onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
+		onAfterMergeStagingForTest: options.onAfterMergeStagingForTest,
+		onAfterJournalWriteForTest: options.onAfterJournalWriteForTest,
+		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
+		onBeforeCommitForTest: options.onBeforeCommitForTest,
+	});
 }
 
 /**
@@ -4497,34 +4476,17 @@ export async function importChunkedProfileV2Async(options: {
 
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
 	const isDryRun = options.dryRun ?? false;
-	if (!isDryRun) {
-		if (v2RestoreInFlight) {
-			throw new BackupConflictError("Another backup restore or import is already in progress.");
-		}
-		assertNoActiveWorkForRestore();
-		assertProfileWritable(dataDir);
-		fs.mkdirSync(/* turbopackIgnore: true */ dataDir, { recursive: true });
-	}
-	const tmpArchive = isDryRun
-		? path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-chunked-import-v2-${randomUUID()}.tar.gz`)
-		: path.join(/* turbopackIgnore: true */ dataDir, `.restore-transfer-${randomUUID()}.tar.gz`);
-	try {
-		writeTarGzFile(tmpArchive, buildEntries());
-		return await restoreFromArchiveSourceV2Async({
-			source: tmpArchive,
-			targetDir: dataDir,
-			mode: options.mode ?? "merge",
-			dryRun: isDryRun,
-			safetyReason: options.reason ?? "pre-migration",
-			safetyLabel: "Auto safety backup before local-to-server migration",
-			onAfterDbSwapForTest: options.onAfterDbSwapForTest,
-			onBeforeCommitForTest: options.onBeforeCommitForTest,
-		});
-	} finally {
-		try {
-			fs.rmSync(/* turbopackIgnore: true */ tmpArchive, { force: true });
-		} catch {
-			/* ignore */
-		}
-	}
+	return restoreFromArchiveSourceV2Async({
+		source: "",
+		targetDir: dataDir,
+		mode: options.mode ?? "merge",
+		dryRun: isDryRun,
+		safetyReason: options.reason ?? "pre-migration",
+		safetyLabel: "Auto safety backup before local-to-server migration",
+		_prepareTempArchive: (destPath) => {
+			writeTarGzFile(destPath, buildEntries());
+		},
+		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
+		onBeforeCommitForTest: options.onBeforeCommitForTest,
+	});
 }
