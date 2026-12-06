@@ -14,6 +14,7 @@ import { readBoundedFormData } from "../lib/bounded-form-data.ts";
 import { CURRENT_CHAT_VERSION } from "../src/core/contracts.ts";
 import { storeAttachment, resolveAttachmentFile } from "../src/server/attachments.ts";
 import { writeTarGzFile } from "../src/server/backup-archive.ts";
+import { importChunkedProfile } from "../src/server/backups.ts";
 import {
 	createBackupSnapshotV2,
 	importArchiveTransferV2Async,
@@ -52,6 +53,7 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 		dryRun?: boolean;
 		partSizeBytes?: number;
 		fetchImpl: typeof fetch;
+		onAfterDbSnapshotForTest?: () => void;
 	}) => Promise<LocalMigrateResult>;
 };
 
@@ -1243,5 +1245,299 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 		} finally {
 			await killChild(serverHandle.child);
 		}
+	});
+});
+
+describe("T11 external review blockers (1-5)", () => {
+	it("Blocker 1: rejects desktop snapshot when SQLite DB and Study Library mutate between DB snapshot and file copy", async () => {
+		const sourceDir = makeTempDir("lh-t11-b1-src-");
+		const remoteDir = makeTempDir("lh-t11-b1-remote-");
+		const userDataDir = makeTempDir("lh-t11-b1-userdata-");
+
+		const initialStore = createSqliteChatStore(sourceDir);
+		const chatInitial = initialStore.createChat("Initial Chat");
+		closeAppDb(sourceDir);
+		fs.mkdirSync(path.join(sourceDir, "library", "files"), { recursive: true });
+		fs.writeFileSync(path.join(sourceDir, "library", "files", "notes.txt"), "library-v1", "utf8");
+		reconcileLibraryCatalog(sourceDir);
+
+		const server = await startMigrationServer({ remoteDir });
+		try {
+			const res = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				fetchImpl: fetch,
+				onAfterDbSnapshotForTest: () => {
+					// Simulate a second writer advancing BOTH SQLite and Study Library between snapshot and copy.
+					const writer = createSqliteChatStore(sourceDir);
+					writer.createChat("Concurrent Newer Chat");
+					closeAppDb(sourceDir);
+					fs.writeFileSync(path.join(sourceDir, "library", "files", "notes.txt"), "library-v2-newer", "utf8");
+					reconcileLibraryCatalog(sourceDir);
+				},
+			});
+
+			assert.equal(res.ok, false, "mixed DB+Library snapshot must be rejected");
+			assert.match(res.error ?? "", /changed during snapshot/i);
+			assert.equal(server.state.putCount, 0, "inconsistent snapshot must abort before uploading any part");
+			assert.equal(server.state.importPostCount, 0);
+			assert.equal(createSqliteChatStore(remoteDir).getChat(chatInitial.id), null);
+			assert.equal(fs.existsSync(path.join(remoteDir, "library", "files", "notes.txt")), false);
+			closeAppDb(remoteDir);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("Blocker 2: preserves V1 JSON importChunkedProfile library-before-core order when libraryTransferId is used", async (t) => {
+		const sourceDir = makeTempDir("lh-t11-b2-src-");
+		const targetDir = makeTempDir("lh-t11-b2-tgt-");
+
+		fs.mkdirSync(path.join(sourceDir, "library", "files"), { recursive: true });
+		const noteBytes = Buffer.from("library payload for v1 json transfer", "utf8");
+		fs.writeFileSync(path.join(sourceDir, "library", "files", "study.txt"), noteBytes);
+		const catalog = reconcileLibraryCatalog(sourceDir);
+		const libEntry = catalog.entries.find((e) => e.kind === "file");
+		assert.ok(libEntry);
+
+		const transferId = randomUUID();
+		stageLibraryTransferFile(transferId, libEntry.id, noteBytes, targetDir);
+		const libraryFiles = readLibraryTransfer(transferId, targetDir);
+		const chatPayload = JSON.stringify({
+			id: "chat_v1_b2",
+			version: CURRENT_CHAT_VERSION,
+			title: "Should Not Write On Library EACCES",
+			createdAt: "2026-06-01T10:00:00.000Z",
+			updatedAt: "2026-06-01T10:00:00.000Z",
+			modifiedAt: "2026-06-01T10:00:00.000Z",
+			messages: [],
+		});
+		const catalogBytes = fs.readFileSync(path.join(sourceDir, "library", "catalog.json"));
+
+		const originalMkdirSync = fs.mkdirSync;
+		const fault = t.mock.method(fs, "mkdirSync", (targetPath: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+			if (String(targetPath).includes(".library-stage-")) {
+				const err = Object.assign(new Error("EACCES: library stage denied"), { code: "EACCES" });
+				throw err;
+			}
+			return originalMkdirSync(targetPath, options as fs.MakeDirectoryOptions);
+		});
+		try {
+			assert.throws(
+				() =>
+					importChunkedProfile({
+						files: [
+							{ path: "chats/chat_v1_b2.json", contentBase64: Buffer.from(chatPayload, "utf8").toString("base64") },
+							{ path: "library/catalog.json", contentBase64: catalogBytes.toString("base64") },
+						],
+						libraryFiles,
+						mode: "merge",
+						dryRun: false,
+						dataDir: targetDir,
+					}),
+				/EACCES: library stage denied/,
+			);
+		} finally {
+			fault.mock.restore();
+			clearLibraryTransfer(transferId, targetDir);
+		}
+
+		assert.equal(
+			fs.existsSync(path.join(targetDir, "chats", "chat_v1_b2.json")),
+			false,
+			"V1 JSON import with libraryTransferId must fail Library staging BEFORE writing chats",
+		);
+	});
+
+	it("Blocker 3: V1 Next.js /api/backups/import route rejects mismatched archiveSha256 before activation", async () => {
+		const desktopUserData = makeTempDir("lh-t11-b3-userdata-");
+		const desktopDir = path.join(desktopUserData, "data");
+		const remoteDir = makeTempDir("lh-t11-b3-remote-");
+		fs.mkdirSync(path.join(desktopDir, "chats"), { recursive: true });
+		fs.writeFileSync(
+			path.join(desktopDir, "chats", "chat_t11_b3.json"),
+			JSON.stringify({
+				id: "chat_t11_b3",
+				version: CURRENT_CHAT_VERSION,
+				title: "Must Not Import On Bad Hash",
+				createdAt: "2026-06-01T10:00:00.000Z",
+				updatedAt: "2026-06-01T10:00:00.000Z",
+				modifiedAt: "2026-06-01T10:00:00.000Z",
+				messages: [],
+			}),
+			"utf8",
+		);
+
+		const serverScript = writeChildScript(MIGRATION_SERVER_CHILD);
+		const serverHandle = spawnChild(serverScript, {
+			LH_DATA_DIR: remoteDir,
+			T11_REPO_ROOT: REPO_ROOT,
+			T11_SERVER_MODE: "v1",
+		});
+		try {
+			const ready = await serverHandle.waitFor<{ type: string; port: number }>("ready", 120_000);
+			const origin = `http://127.0.0.1:${ready.port}`;
+
+			const badShaFetch: typeof fetch = async (input, init) => {
+				const url = new URL(String(input));
+				if (url.pathname === "/api/backups/import" && init?.method === "POST" && typeof init.body === "string") {
+					const parsed = JSON.parse(init.body) as Record<string, unknown>;
+					parsed.archiveSha256 = "0".repeat(64);
+					return fetch(input, { ...init, body: JSON.stringify(parsed) });
+				}
+				return fetch(input, init);
+			};
+
+			const res = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: desktopDir,
+				userDataDir: desktopUserData,
+				serverOrigin: origin,
+				dryRun: false,
+				fetchImpl: badShaFetch,
+			});
+
+			assert.equal(res.ok, false, "V1 import route must reject a mismatched archiveSha256");
+			assert.match(res.error ?? "", /integrity check failed/i);
+			assert.equal(fs.existsSync(path.join(remoteDir, "chats", "chat_t11_b3.json")), false);
+		} finally {
+			await killChild(serverHandle.child);
+		}
+	});
+
+	it("Blocker 4: v0.8 desktop migration to V1 route rejects a chat referencing a missing attachment", async () => {
+		const desktopUserData = makeTempDir("lh-t11-b4-userdata-");
+		const desktopDir = path.join(desktopUserData, "data");
+		const remoteDir = makeTempDir("lh-t11-b4-remote-");
+		const missingAttId = "a".repeat(64);
+		fs.mkdirSync(path.join(desktopDir, "chats"), { recursive: true });
+		fs.writeFileSync(
+			path.join(desktopDir, "chats", "chat_t11_b4.json"),
+			JSON.stringify({
+				id: "chat_t11_b4",
+				version: CURRENT_CHAT_VERSION,
+				title: "Chat With Missing Attachment",
+				createdAt: "2026-06-01T10:00:00.000Z",
+				updatedAt: "2026-06-01T10:00:00.000Z",
+				modifiedAt: "2026-06-01T10:00:00.000Z",
+				messages: [
+					{
+						id: "msg_b4",
+						role: "user",
+						timestamp: Date.parse("2026-06-01T10:00:00.000Z"),
+						content: [{ type: "text", text: `Look at /api/attachments/${missingAttId}` }],
+					},
+				],
+			}),
+			"utf8",
+		);
+
+		const serverScript = writeChildScript(MIGRATION_SERVER_CHILD);
+		const serverHandle = spawnChild(serverScript, {
+			LH_DATA_DIR: remoteDir,
+			T11_REPO_ROOT: REPO_ROOT,
+			T11_SERVER_MODE: "v1",
+		});
+		try {
+			const ready = await serverHandle.waitFor<{ type: string; port: number }>("ready", 120_000);
+			const origin = `http://127.0.0.1:${ready.port}`;
+
+			const res = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: desktopDir,
+				userDataDir: desktopUserData,
+				serverOrigin: origin,
+				dryRun: false,
+				fetchImpl: fetch,
+			});
+
+			assert.equal(res.ok, false, "v0.8 migration with missing referenced attachment must fail closed");
+			assert.match(res.error ?? "", /attachment integrity/i);
+			assert.equal(fs.existsSync(path.join(remoteDir, "chats", "chat_t11_b4.json")), false);
+		} finally {
+			await killChild(serverHandle.child);
+		}
+	});
+
+	it("Blocker 5: hard process exit after V2 DB swap leaves zero orphaned transfer archive in tmpdir or targetDir after recovery", async () => {
+		const sourceDir = makeTempDir("lh-t11-b5-src-");
+		const remoteDir = makeTempDir("lh-t11-b5-remote-");
+		const customTmpDir = makeTempDir("lh-t11-b5-tmpdir-");
+
+		const srcAtt = storeAttachment({
+			bytes: Buffer.from("%PDF-1.4 b5 incoming", "utf8"),
+			filename: "b5.pdf",
+			mimeType: "application/pdf",
+			dataDir: sourceDir,
+		});
+		insertChatWithAttachmentRef(sourceDir, "B5 Incoming Chat", srcAtt.meta.id, "b5.pdf");
+		closeAppDb(sourceDir);
+
+		const snap = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
+		const archiveBytes = fs.readFileSync(path.join(sourceDir, ".backups", `${snap.id}.tar.gz`));
+		const archiveSha = sha256Hex(archiveBytes);
+
+		const tgtAtt = storeAttachment({
+			bytes: Buffer.from("%PDF-1.4 b5 target", "utf8"),
+			filename: "b5-tgt.pdf",
+			mimeType: "application/pdf",
+			dataDir: remoteDir,
+		});
+		const tgtChat = insertChatWithAttachmentRef(remoteDir, "B5 Target Chat", tgtAtt.meta.id, "b5-tgt.pdf");
+		closeAppDb(remoteDir);
+
+		const transferId = randomUUID();
+		stageLibraryTransferFile(transferId, "part_000000", archiveBytes, remoteDir);
+
+		const crashScript = writeChildScript(String.raw`
+			import path from "node:path";
+			import { pathToFileURL } from "node:url";
+			const repoRoot = process.env.T11_REPO_ROOT;
+			const backupsV2 = await import(pathToFileURL(path.join(repoRoot, "src/server/backups-v2.ts")).href);
+			await backupsV2.importArchiveTransferV2Async({
+				archiveTransferId: process.env.T11_TRANSFER_ID,
+				partCount: 1,
+				expectedArchiveSha256: process.env.T11_ARCHIVE_SHA,
+				mode: "merge",
+				dryRun: false,
+				dataDir: process.env.T11_REMOTE_DIR,
+				onAfterDbSwapForTest: () => {
+					process.exit(42);
+				},
+			});
+		`);
+		const child = spawn(process.execPath, ["--import", "tsx", crashScript], {
+			cwd: REPO_ROOT,
+			env: {
+				...process.env,
+				TEMP: customTmpDir,
+				TMP: customTmpDir,
+				TMPDIR: customTmpDir,
+				T11_REPO_ROOT: REPO_ROOT,
+				T11_REMOTE_DIR: remoteDir,
+				T11_TRANSFER_ID: transferId,
+				T11_ARCHIVE_SHA: archiveSha,
+			},
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const [exitCode] = await once(child, "exit");
+		assert.equal(exitCode, 42, "child must crash with exit code 42 right after DB swap");
+
+		clearLibraryTransfer(transferId, remoteDir);
+		recoverInterruptedBackupRestoreV2(remoteDir);
+		closeAppDb(remoteDir);
+
+		assert.deepEqual(
+			fs.readdirSync(customTmpDir).filter((name) => name.endsWith(".tar.gz") || name.startsWith("lh-")),
+			[],
+			"hard crash after V2 DB swap must not leave an assembled transfer archive in os.tmpdir()",
+		);
+		assert.deepEqual(
+			fs.readdirSync(remoteDir).filter((name) => name.startsWith(".restore-")),
+			[],
+			"recovery must clean up rollback, staging, and transfer archive files inside targetDir",
+		);
+		assert.equal(createSqliteChatStore(remoteDir).getChat(tgtChat)?.title, "B5 Target Chat");
+		assert.equal(resolveAttachmentFile(srcAtt.meta.id, remoteDir), null);
+		closeAppDb(remoteDir);
 	});
 });

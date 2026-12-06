@@ -129,6 +129,7 @@ export const V2_RESTORE_TARGETS: readonly string[] = [
 ];
 
 const RESTORE_ROLLBACK_RE = /^\.restore-rollback-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+const RESTORE_TRANSFER_RE = /^\.restore-transfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tar\.gz$/;
 
 interface BackupArchiveManifestAny {
 	formatVersion: number;
@@ -1549,10 +1550,20 @@ export function rollBackReplaceV2(
 	fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
 }
 
+function isSameResolvedPath(left: string, right: string): boolean {
+	const a = path.resolve(/* turbopackIgnore: true */ left);
+	const b = path.resolve(/* turbopackIgnore: true */ right);
+	return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 /**
  * Recover any interrupted v2 replace-restore on startup BEFORE opening `learnharness.db`.
  */
-export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveToken?: symbol): void {
+export function recoverInterruptedBackupRestoreV2(
+	targetDir: string,
+	exclusiveToken?: symbol,
+	preserveTransferPath?: string,
+): void {
 	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ targetDir);
 	if (!fs.existsSync(/* turbopackIgnore: true */ resolvedTarget)) return;
 
@@ -1567,6 +1578,12 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 			rollBackReplaceV2(resolvedTarget, rollbackDir, journalPath);
 			fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
 			fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
+		}
+		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
+			if (!entry.isFile() || !RESTORE_TRANSFER_RE.test(entry.name)) continue;
+			const transferArchive = path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name);
+			if (preserveTransferPath && isSameResolvedPath(transferArchive, preserveTransferPath)) continue;
+			removeFileQuietly(transferArchive);
 		}
 	};
 
@@ -3777,7 +3794,11 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		if (options.dryRun) {
 			assertDryRunProfileAccess(targetDir);
 		} else {
-			recoverInterruptedBackupRestoreV2(targetDir, exclusiveToken);
+			recoverInterruptedBackupRestoreV2(
+				targetDir,
+				exclusiveToken,
+				typeof options.source === "string" ? options.source : undefined,
+			);
 		}
 		const restoreId = randomUUID();
 		// Dry-run stages strictly in os.tmpdir() so live targetDir is never written to (not even staging dirs).
@@ -4403,9 +4424,14 @@ export async function importArchiveTransferV2Async(options: {
 			throw new BackupConflictError("Another backup restore or import is already in progress.");
 		}
 		assertNoActiveWorkForRestore();
+		assertProfileWritable(dataDir);
+		fs.mkdirSync(/* turbopackIgnore: true */ dataDir, { recursive: true });
 	}
 	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
-	const tmpArchive = path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-transfer-import-v2-${randomUUID()}.tar.gz`);
+	// Live transfers stage inside targetDir so startup recovery cleans up after an abrupt process crash.
+	const tmpArchive = isDryRun
+		? path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-transfer-import-v2-${randomUUID()}.tar.gz`)
+		: path.join(/* turbopackIgnore: true */ dataDir, `.restore-transfer-${randomUUID()}.tar.gz`);
 	try {
 		await assembleBackupTransferToFile(options.archiveTransferId, options.partCount, tmpArchive, dataDir, {
 			expectedSha256: options.expectedArchiveSha256,
@@ -4469,14 +4495,26 @@ export async function importChunkedProfileV2Async(options: {
 		}
 	}
 
-	const tmpArchive = path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-chunked-import-v2-${randomUUID()}.tar.gz`);
+	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
+	const isDryRun = options.dryRun ?? false;
+	if (!isDryRun) {
+		if (v2RestoreInFlight) {
+			throw new BackupConflictError("Another backup restore or import is already in progress.");
+		}
+		assertNoActiveWorkForRestore();
+		assertProfileWritable(dataDir);
+		fs.mkdirSync(/* turbopackIgnore: true */ dataDir, { recursive: true });
+	}
+	const tmpArchive = isDryRun
+		? path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-chunked-import-v2-${randomUUID()}.tar.gz`)
+		: path.join(/* turbopackIgnore: true */ dataDir, `.restore-transfer-${randomUUID()}.tar.gz`);
 	try {
 		writeTarGzFile(tmpArchive, buildEntries());
 		return await restoreFromArchiveSourceV2Async({
 			source: tmpArchive,
-			targetDir: options.dataDir ?? PATHS.data,
+			targetDir: dataDir,
 			mode: options.mode ?? "merge",
-			dryRun: options.dryRun ?? false,
+			dryRun: isDryRun,
 			safetyReason: options.reason ?? "pre-migration",
 			safetyLabel: "Auto safety backup before local-to-server migration",
 			onAfterDbSwapForTest: options.onAfterDbSwapForTest,

@@ -43,8 +43,22 @@ const LEGACY_TOP_DIRS = new Set([
 const MANAGED_TOP_FILES = new Set(["settings.json", "plugins-state.json"]);
 const LEGACY_ROOT_FILES = new Set(["activity-index.json"]);
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const ATTACHMENT_URL_RE = /\/api\/attachments\/([a-f0-9]{64})\b/g;
 const LIBRARY_FILE_ID_RE = /^lib_f_[a-zA-Z0-9_-]{8,64}$/;
 const APP_DB_NAME = "learnharness.db";
+const SQLITE_ATTACHMENT_SCAN_TABLES = [
+	"chats",
+	"chat_messages",
+	"jobs",
+	"competencies",
+	"evidence",
+	"watchpoints",
+	"observations",
+	"goals",
+	"exam_simulations",
+	"kv_state",
+];
+const LEGACY_ATTACHMENT_SCAN_PREFIXES = ["chats/", "jobs/", "learner/", "goals/", "exams-sim/"];
 const BACKUP_MANIFEST_FILENAME = "backup-manifest.json";
 const TAR_BLOCK_BYTES = 512;
 const TAR_READ_CHUNK_BYTES = 64 * 1024;
@@ -434,9 +448,74 @@ function inspectLocalDataDir(dataDir) {
 	return { hasData, storageFormat, counts };
 }
 
-function createLocalSafetyCopy(dataDir, userDataDir) {
+function hashFileStreamedSha256Sync(filePath) {
+	const hash = createHash("sha256");
+	const fd = fs.openSync(filePath, "r");
+	try {
+		const buf = Buffer.allocUnsafe(TAR_READ_CHUNK_BYTES);
+		while (true) {
+			const count = fs.readSync(fd, buf, 0, buf.length, null);
+			if (!count) break;
+			hash.update(count === buf.length ? buf : buf.subarray(0, count));
+		}
+		return hash.digest("hex");
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+function captureFileTreeFingerprint(dataDir, { isSqlite }) {
+	const resolved = path.resolve(dataDir);
+	const files = collectLocalFiles(resolved, { isSqlite });
+	const fp = new Map();
+	for (const f of files) {
+		const stat = fs.lstatSync(f.abs, { bigint: true });
+		if (stat.isSymbolicLink() || !stat.isFile()) {
+			throw new Error(`Unsafe file during snapshot capture: ${f.rel}`);
+		}
+		let token = `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`;
+		if (f.rel === "library/catalog.json") {
+			const raw = f.bytes ?? fs.readFileSync(f.abs);
+			token += `:${createHash("sha256").update(raw).digest("hex")}`;
+		}
+		fp.set(f.rel, token);
+	}
+	return fp;
+}
+
+function fileTreeFingerprintsEqual(left, right) {
+	if (left.size !== right.size) return false;
+	for (const [key, value] of left) {
+		if (right.get(key) !== value) return false;
+	}
+	return true;
+}
+
+function captureSqliteDbFingerprint(dbPath) {
+	const stat = fs.lstatSync(dbPath, { bigint: true, throwIfNoEntry: false });
+	if (!stat || !stat.isFile() || stat.isSymbolicLink()) return "missing";
+	const header = Buffer.alloc(100);
+	const fd = fs.openSync(dbPath, "r");
+	let headerLen = 0;
+	try {
+		headerLen = fs.readSync(fd, header, 0, 100, 0);
+	} finally {
+		fs.closeSync(fd);
+	}
+	const walPath = `${dbPath}-wal`;
+	const walStat = fs.lstatSync(walPath, { bigint: true, throwIfNoEntry: false });
+	const walToken =
+		walStat && walStat.isFile() && !walStat.isSymbolicLink()
+			? `${walStat.size}:${walStat.mtimeNs}:${walStat.ctimeNs}:${walStat.ino}:${hashFileStreamedSha256Sync(walPath)}`
+			: "absent";
+	return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${header.subarray(0, headerLen).toString("hex")}|wal:${walToken}`;
+}
+
+function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 	const resolved = path.resolve(dataDir);
 	const isSqlite = hasSqliteDb(resolved);
+	const sourceDbPath = path.join(resolved, APP_DB_NAME);
+	const preFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 	const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 	let backupRoot = path.join(userDataDir, "local-backups", `pre-migration-${stamp}`);
 	if (fs.existsSync(backupRoot)) {
@@ -444,25 +523,42 @@ function createLocalSafetyCopy(dataDir, userDataDir) {
 	}
 	fs.mkdirSync(backupRoot, { recursive: true });
 
-	// Snapshot FIRST, then collect/copy so every archived file comes from one consistent source snapshot.
-	if (isSqlite) {
-		snapshotSqliteDb(path.join(resolved, APP_DB_NAME), path.join(backupRoot, APP_DB_NAME));
-	}
-	const files = collectLocalFiles(resolved, { isSqlite });
+	try {
+		// Snapshot FIRST, then collect/copy, and verify neither DB nor files mutated during capture.
+		if (isSqlite) {
+			snapshotSqliteDb(sourceDbPath, path.join(backupRoot, APP_DB_NAME));
+		}
+		const postSnapDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
+		if (typeof options.onAfterDbSnapshotForTest === "function") {
+			options.onAfterDbSnapshotForTest();
+		}
+		const files = collectLocalFiles(resolved, { isSqlite });
 
-	for (const f of files) {
-		const dest = path.join(backupRoot, ...(f.localRel || f.rel).split("/"));
-		fs.mkdirSync(path.dirname(dest), { recursive: true });
-		if (f.bytes) fs.writeFileSync(dest, f.bytes);
-		else fs.copyFileSync(f.abs, dest);
-		if (f.folderPaths) {
-			fs.mkdirSync(path.join(backupRoot, "library", "files"), { recursive: true });
-			for (const segments of f.folderPaths) {
-				fs.mkdirSync(path.join(backupRoot, "library", "files", ...segments), { recursive: true });
+		for (const f of files) {
+			const dest = path.join(backupRoot, ...(f.localRel || f.rel).split("/"));
+			fs.mkdirSync(path.dirname(dest), { recursive: true });
+			if (f.bytes) fs.writeFileSync(dest, f.bytes);
+			else fs.copyFileSync(f.abs, dest);
+			if (f.folderPaths) {
+				fs.mkdirSync(path.join(backupRoot, "library", "files"), { recursive: true });
+				for (const segments of f.folderPaths) {
+					fs.mkdirSync(path.join(backupRoot, "library", "files", ...segments), { recursive: true });
+				}
 			}
 		}
+
+		const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
+		const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
+		if (!fileTreeFingerprintsEqual(preFiles, afterFiles) || postSnapDb !== afterDb) {
+			throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
+		}
+		return backupRoot;
+	} catch (err) {
+		try {
+			fs.rmSync(backupRoot, { recursive: true, force: true });
+		} catch { /* ignore */ }
+		throw err;
 	}
-	return backupRoot;
 }
 
 /**
@@ -558,7 +654,115 @@ function isSafeArchivePath(rel) {
 	return true;
 }
 
-function planAttachmentPacking(entries) {
+function collectAttachmentIdsFromString(text, out) {
+	ATTACHMENT_URL_RE.lastIndex = 0;
+	let match;
+	while ((match = ATTACHMENT_URL_RE.exec(text)) !== null) {
+		if (match[1] && SHA256_RE.test(match[1])) out.add(match[1]);
+	}
+}
+
+function collectAttachmentIdsFromValue(value, out, visited = new Set()) {
+	if (value === null || value === undefined) return;
+	if (typeof value === "string") {
+		collectAttachmentIdsFromString(value, out);
+		return;
+	}
+	if (typeof value !== "object") return;
+	if (visited.has(value)) return;
+	visited.add(value);
+	if (Array.isArray(value)) {
+		for (const item of value) collectAttachmentIdsFromValue(item, out, visited);
+		return;
+	}
+	if (typeof value.id === "string" && SHA256_RE.test(value.id) && value.url === `/api/attachments/${value.id}`) {
+		out.add(value.id);
+	}
+	if (typeof value.attachmentId === "string" && SHA256_RE.test(value.attachmentId)) {
+		out.add(value.attachmentId);
+	}
+	if (Array.isArray(value.attachmentIds)) {
+		for (const item of value.attachmentIds) {
+			if (typeof item === "string" && SHA256_RE.test(item)) out.add(item);
+		}
+	}
+	if (Array.isArray(value.sourceAttachmentIds)) {
+		for (const item of value.sourceAttachmentIds) {
+			if (typeof item === "string" && SHA256_RE.test(item)) out.add(item);
+		}
+	}
+	if (Array.isArray(value.attachments)) {
+		for (const item of value.attachments) {
+			if (item && typeof item === "object" && typeof item.id === "string" && SHA256_RE.test(item.id)) {
+				out.add(item.id);
+			}
+		}
+	}
+	for (const child of Object.values(value)) {
+		if (child !== null && child !== undefined) {
+			collectAttachmentIdsFromValue(child, out, visited);
+		}
+	}
+}
+
+function scanJsonTextForAttachmentIds(text, out) {
+	if (!text) return;
+	if (text.length > 1024 * 1024) {
+		// Large payloads (e.g. padded blobs) stay bounded via direct regex scan.
+		collectAttachmentIdsFromString(text, out);
+		return;
+	}
+	try {
+		collectAttachmentIdsFromValue(JSON.parse(text), out);
+	} catch {
+		collectAttachmentIdsFromString(text, out);
+	}
+}
+
+function collectReferencedAttachmentIds({ entries, isSqlite, snapshotDbPath }) {
+	const referenced = new Set();
+	if (isSqlite && snapshotDbPath) {
+		const db = new DatabaseSync(snapshotDbPath, { readOnly: true });
+		try {
+			const presentTables = new Set(
+				db
+					.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+					.all()
+					.map((row) => String(row.name)),
+			);
+			for (const table of SQLITE_ATTACHMENT_SCAN_TABLES) {
+				if (!presentTables.has(table)) continue;
+				const stmt = db.prepare(`SELECT * FROM ${table}`);
+				for (const row of stmt.iterate()) {
+					if (!row || typeof row !== "object") continue;
+					for (const val of Object.values(row)) {
+						if (typeof val === "string") scanJsonTextForAttachmentIds(val, referenced);
+					}
+				}
+			}
+		} finally {
+			db.close();
+		}
+		return referenced;
+	}
+
+	for (const entry of entries) {
+		if (!LEGACY_ATTACHMENT_SCAN_PREFIXES.some((prefix) => entry.rel.startsWith(prefix))) continue;
+		const lower = entry.rel.toLowerCase();
+		if (!lower.endsWith(".json") && !lower.endsWith(".jsonl")) continue;
+		const text = (entry.bytes ?? fs.readFileSync(entry.abs)).toString("utf8");
+		if (lower.endsWith(".jsonl")) {
+			for (const line of text.split(/\r?\n/)) {
+				if (line.trim()) scanJsonTextForAttachmentIds(line, referenced);
+			}
+		} else {
+			scanJsonTextForAttachmentIds(text, referenced);
+		}
+	}
+	return referenced;
+}
+
+function planAttachmentPacking(entries, referencedAttachmentIds = new Set()) {
 	const entriesByRel = new Map(entries.map((entry) => [entry.rel, entry]));
 	const metas = new Map();
 	const binaries = new Map();
@@ -606,6 +810,14 @@ function planAttachmentPacking(entries) {
 			);
 		}
 	}
+	for (const id of referencedAttachmentIds) {
+		const meta = metas.get(id);
+		if (!meta || !entriesByRel.has(`attachments/${id}/${meta.filename}`)) {
+			throw new Error(
+				`Attachment integrity check failed: profile references attachment ${id}, which is missing metadata or binary in local profile.`,
+			);
+		}
+	}
 	return { metas, binaries };
 }
 
@@ -613,8 +825,8 @@ function planAttachmentPacking(entries) {
  * Stream a `.tar.gz` archive to disk with Node built-ins only.
  * Emits `backup-manifest.json` LAST and returns both per-file SHA-256 checksums and the archive SHA-256.
  */
-async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
-	const attachmentPlan = planAttachmentPacking(entries);
+async function writeTarGzArchive({ destPath, entries, formatVersion, counts, referencedAttachmentIds }) {
+	const attachmentPlan = planAttachmentPacking(entries, referencedAttachmentIds);
 	const out = fs.createWriteStream(destPath, { flags: "wx", mode: 0o600 });
 	const gzip = zlib.createGzip({ level: 6 });
 	const archiveHash = createHash("sha256");
@@ -801,6 +1013,7 @@ async function migrateLocalDataToServer({
 	fetchImpl,
 	dialog,
 	win = null,
+	onAfterDbSnapshotForTest,
 }) {
 	if (
 		!Number.isInteger(partSizeBytes) ||
@@ -864,18 +1077,26 @@ async function migrateLocalDataToServer({
 	let uploadStarted = false;
 
 	try {
+		const sourceDbPath = path.join(resolved, APP_DB_NAME);
 		let archiveEntries;
+		let dryRunPreFiles = null;
+		let dryRunPostSnapDb = null;
 		if (dryRun) {
-			// Dry-run has no safety copy: freeze SQLite first, then collect file entries.
+			// Dry-run has no safety copy: fingerprint files, freeze SQLite first, then collect file entries.
+			dryRunPreFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 			if (isSqlite) {
 				tmpSqliteSnapshot = path.join(os.tmpdir(), `lh-local-migrate-${randomUUID()}.db`);
-				snapshotSqliteDb(path.join(resolved, APP_DB_NAME), tmpSqliteSnapshot);
+				snapshotSqliteDb(sourceDbPath, tmpSqliteSnapshot);
+				dryRunPostSnapDb = captureSqliteDbFingerprint(sourceDbPath);
+			}
+			if (typeof onAfterDbSnapshotForTest === "function") {
+				onAfterDbSnapshotForTest();
 			}
 			archiveEntries = collectLocalFiles(resolved, { isSqlite });
 		} else {
 			// One frozen snapshot: safety copy is created first and every archived byte comes from it.
 			try {
-				localBackupPath = createLocalSafetyCopy(resolved, userDataDir);
+				localBackupPath = createLocalSafetyCopy(resolved, userDataDir, { onAfterDbSnapshotForTest });
 			} catch (err) {
 				return {
 					ok: false,
@@ -887,13 +1108,19 @@ async function migrateLocalDataToServer({
 			archiveEntries = collectLocalFiles(localBackupPath, { isSqlite });
 		}
 
-		if (isSqlite) {
-			const snapshotPath = dryRun ? tmpSqliteSnapshot : path.join(localBackupPath, APP_DB_NAME);
+		const snapshotPath = isSqlite ? (dryRun ? tmpSqliteSnapshot : path.join(localBackupPath, APP_DB_NAME)) : null;
+		if (isSqlite && snapshotPath) {
 			archiveEntries = [
 				{ rel: APP_DB_NAME, abs: snapshotPath, size: fs.statSync(snapshotPath).size },
 				...archiveEntries,
 			];
 		}
+
+		const referencedAttachmentIds = collectReferencedAttachmentIds({
+			entries: archiveEntries,
+			isSqlite,
+			snapshotDbPath: snapshotPath,
+		});
 
 		tmpArchivePath = path.join(os.tmpdir(), `lh-local-migrate-archive-${randomUUID()}.tar.gz`);
 		const written = await writeTarGzArchive({
@@ -901,7 +1128,16 @@ async function migrateLocalDataToServer({
 			entries: archiveEntries,
 			formatVersion: isSqlite ? 2 : 1,
 			counts: summary.counts,
+			referencedAttachmentIds,
 		});
+
+		if (dryRun && dryRunPreFiles) {
+			const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
+			const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
+			if (!fileTreeFingerprintsEqual(dryRunPreFiles, afterFiles) || dryRunPostSnapDb !== afterDb) {
+				throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
+			}
+		}
 
 		archiveTransferId = randomUUID();
 		const transferUrl = `${serverOrigin}/api/backups/import/library?id=${archiveTransferId}`;

@@ -50,13 +50,19 @@ export async function POST(request: Request) {
 			libraryTransferId?: unknown;
 			archiveTransferId?: unknown;
 			partCount?: unknown;
+			archiveSha256?: unknown;
 		};
 		const mode: BackupRestoreMode = body?.mode === "replace" ? "replace" : "merge";
 		const dryRun = body?.dryRun === true;
 		if (typeof body?.archiveTransferId === "string" && typeof body.partCount === "number") {
+			if (body.archiveSha256 !== undefined && typeof body.archiveSha256 !== "string") {
+				return NextResponse.json({ error: "Invalid backup transfer checksum." }, { status: 400 });
+			}
 			const tmpArchive = path.join(os.tmpdir(), `lh-backup-import-${randomUUID()}.tar.gz`);
 			try {
-				await assembleBackupTransferToFile(body.archiveTransferId, body.partCount, tmpArchive);
+				await assembleBackupTransferToFile(body.archiveTransferId, body.partCount, tmpArchive, undefined, {
+					expectedSha256: typeof body.archiveSha256 === "string" ? body.archiveSha256 : undefined,
+				});
 				const result = await importBackupArchiveAsync({ source: tmpArchive, mode, dryRun });
 				if (!dryRun) await reloadPluginsAfterDataChange();
 				return NextResponse.json(result);

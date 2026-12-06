@@ -891,6 +891,7 @@ export function restoreFromEntries(options: {
 	entries: readonly TarEntry[];
 	stagedLibrary?: ReadonlyMap<string, Buffer | string>;
 	stagedLibraryCounts?: Pick<BackupCounts, "libraryFiles" | "libraryBytes">;
+	libraryOrder?: "before-core" | "after-core";
 	targetDir?: string;
 	mode: BackupRestoreMode;
 	dryRun: boolean;
@@ -959,15 +960,18 @@ export function restoreFromEntries(options: {
 				label: options.safetyLabel ?? `Before merge (${nowIso})`,
 			});
 
-			// Preserve each legacy transport order: inline Library first, staged Library after core.
-			let extraBytes = options.stagedLibrary ? 0 : applyLibraryRestore(stagedMerge, targetDir);
+			// Preserve each legacy transport order: JSON/inline Library first, multipart staged Library after core.
+			const applyLibraryAfterCore = options.libraryOrder
+				? options.libraryOrder === "after-core"
+				: Boolean(options.stagedLibrary);
+			let extraBytes = applyLibraryAfterCore ? 0 : applyLibraryRestore(stagedMerge, targetDir);
 			const applied = importProfile({
 				bundleDir: tmpBundle,
 				targetDir,
 				dryRun: false,
 			});
 			if (!applied.integrity.valid) throw new Error(`Backup verification failed: ${applied.integrity.errors.join("; ")}`);
-			if (options.stagedLibrary) extraBytes += applyLibraryRestore(stagedMerge, targetDir);
+			if (applyLibraryAfterCore) extraBytes += applyLibraryRestore(stagedMerge, targetDir);
 
 			// Merge core-plugin-data (including Flashcards)
 			for (const entry of pluginEntries) {
@@ -1689,6 +1693,7 @@ export function importChunkedProfile(options: {
 		entries,
 		stagedLibrary,
 		stagedLibraryCounts,
+		libraryOrder: "before-core",
 		targetDir: options.dataDir ?? resolveDataDir(),
 		mode: options.mode ?? "merge",
 		dryRun: options.dryRun ?? false,
