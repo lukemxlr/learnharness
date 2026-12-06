@@ -1,8 +1,8 @@
 # M0-07-T1 — Entkopplung, Profil-Lifecycle, Boot-Sequenz & Health-Gate
 
 - **Ticket-ID:** `M0-07-T1`
-- **Status:** `OFFEN` (bereit für Umsetzung auf `m0/m0-07-live-cutover`)
-- **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt vom M0-07-Planungscommit auf `main`)
+- **Status:** `ERLEDIGT auf m0/m0-07-live-cutover` (unabhängiges DeepSeek-Read-only-Review-`GO` auf exakt Commit `a67ec7137279b67b57d3af7f1ccd00fc536057c5`, 2026-12-06)
+- **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt vom M0-07-Planungscommit `f5bce134` auf `main`)
 - **Audit- / Plan-Bezug:** Audit `4.1` (Boot-/Quarantäne-Fundament), Audit `5.2` (Boot-Reihenfolge & Pre-Ready-Sperre), Review-Befunde #1 & #2
 - **Priorität:** `Kritisch` (Fundament für alle weiteren M0-07-Tickets)
 - **Konfliktachse:** Kern-Fundament (seriell zuerst auf `m0/m0-07-live-cutover`)
@@ -44,16 +44,18 @@
 - `[NEW]` `src/server/backup-guards.ts`
 - `[NEW]` `src/server/backup-recovery-v2.ts`
 - `[NEW]` `src/server/profile-bootstrap.ts`
+- `[NEW]` `src/server/profile-health.ts` (schmaler Read-only-Pre-Boot-Barrel für `/api/health`, dokumentiert in `eslint.config.mjs` & `docs/architecture.md`)
+- `[MODIFY]` `eslint.config.mjs` & `docs/architecture.md` (Ausnahme für `src/server/profile-health.ts`)
 - `[MODIFY]` `src/store/sqlite/profile-lock.ts`
 - `[MODIFY]` `src/store/sqlite/queues.ts`
 - `[MODIFY]` `src/store/sqlite/db.ts`
 - `[MODIFY]` `src/store/sqlite/schema.ts`
 - `[MODIFY]` `src/store/sqlite/migrate-legacy.ts`
-- `[MODIFY]` `src/server/backups.ts` (nur Re-Export von `BackupConflictError`/`assertNoActiveWorkForRestore` aus `backup-guards.ts`)
+- `[MODIFY]` `src/server/backups.ts` (nur Re-Export von `BackupConflictError`/`assertNoActiveWorkForRestore`/`assertNoActiveLearningWork` aus `backup-guards.ts`)
 - `[MODIFY]` `src/server/backups-v2.ts` (nur Import/Re-Export von `backup-recovery-v2.ts` & `backup-guards.ts`)
 - `[MODIFY]` `instrumentation.ts`
 - `[MODIFY]` `app/api/health/route.ts`
-- `[MODIFY]` Betroffene bestehende `tests/m0-*.test.ts` (ausschließlich expliziter Bootstrap-Aufruf für Temp-Profile, **0 Abschwächung** bestehender Assertions)
+- `[MODIFY]` Betroffene bestehende `tests/m0-*.test.ts` (21 Dateien, ausschließlich expliziter Bootstrap-Aufruf für Temp-Profile, **0 Abschwächung** bestehender Assertions) & `tests/proxy-trust.test.ts` (Pre-Boot-Health-Vertrag `503 BOOT_IN_PROGRESS`)
 - `[NEW]` `tests/m0-07-boot-recovery-and-quarantine.test.ts`
 
 ## Abhängigkeiten
