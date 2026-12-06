@@ -538,7 +538,7 @@ function hashSqliteLogicalState(dbPath) {
 			}
 
 			const schemaStmt = db.prepare(
-				"SELECT type, name, CAST(type AS BLOB) AS tb, CAST(name AS BLOB) AS nb, CAST(tbl_name AS BLOB) AS tnb, CASE WHEN sql IS NULL THEN NULL ELSE CAST(sql AS BLOB) END AS sb FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+				"SELECT type, name, CAST(type AS BLOB) AS tb, CAST(name AS BLOB) AS nb, CAST(tbl_name AS BLOB) AS tnb, CASE WHEN sql IS NULL THEN NULL ELSE CAST(sql AS BLOB) END AS sb FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence' ORDER BY type, name",
 			);
 			const schemaRows = schemaStmt.all();
 			hash.update(`SC:${schemaRows.length}\n`);
@@ -557,6 +557,9 @@ function hashSqliteLogicalState(dbPath) {
 					.prepare(`PRAGMA table_info(${quotedTable})`)
 					.all()
 					.map((col) => ({ name: String(col.name), pk: Number(col.pk ?? 0) }));
+				const colNamesLower = new Set(cols.map((col) => col.name.toLowerCase()));
+				// Pick the first unshadowed SQLite rowid alias so user columns named `_rowid_`/`rowid`/`oid` cannot hide rowid changes.
+				const rowidAlias = ["rowid", "_rowid_", "oid"].find((alias) => !colNamesLower.has(alias)) ?? null;
 				hashFramedBytes(hash, "TB", entry.nb);
 				hash.update(`CL:${cols.length}\n`);
 				for (const col of cols) {
@@ -569,15 +572,20 @@ function hashSqliteLogicalState(dbPath) {
 				});
 				const selectList = selectExprs.join(", ");
 				let includeRowid = false;
-				let stmt;
-				try {
-					stmt = db.prepare(
-						selectList
-							? `SELECT _rowid_ AS __lh_rid, ${selectList} FROM ${quotedTable} ORDER BY _rowid_`
-							: `SELECT _rowid_ AS __lh_rid FROM ${quotedTable} ORDER BY _rowid_`,
-					);
-					includeRowid = true;
-				} catch {
+				let stmt = null;
+				if (rowidAlias) {
+					try {
+						stmt = db.prepare(
+							selectList
+								? `SELECT ${rowidAlias} AS __lh_rid, ${selectList} FROM ${quotedTable} ORDER BY ${rowidAlias}`
+								: `SELECT ${rowidAlias} AS __lh_rid FROM ${quotedTable} ORDER BY ${rowidAlias}`,
+						);
+						includeRowid = true;
+					} catch {
+						stmt = null;
+					}
+				}
+				if (!stmt) {
 					const pkCols = cols
 						.filter((col) => col.pk > 0)
 						.sort((a, b) => a.pk - b.pk)

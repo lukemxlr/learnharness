@@ -1854,4 +1854,48 @@ describe("T11 external review blockers (1-5)", () => {
 			}
 		}
 	});
+
+	it("Blocker 1e: rejects WAL-only true rowid changes even when a table declares a column named _rowid_ (live and dry-run)", async () => {
+		for (const dryRun of [false, true]) {
+			const sourceDir = makeTempDir(`lh-t11-b1e-src-${dryRun ? "dry" : "live"}-`);
+			const remoteDir = makeTempDir(`lh-t11-b1e-remote-${dryRun ? "dry" : "live"}-`);
+			const userDataDir = makeTempDir(`lh-t11-b1e-ud-${dryRun ? "dry" : "live"}-`);
+
+			const store = createSqliteChatStore(sourceDir);
+			store.createChat("Shadowed Rowid Chat");
+			const db = getAppDb(sourceDir);
+			db.exec(
+				"CREATE TABLE custom_shadow (_rowid_ TEXT, payload TEXT); INSERT INTO custom_shadow (rowid, _rowid_, payload) VALUES (10, 'same-col', 'same-payload');",
+			);
+			closeAppDb(sourceDir);
+
+			const server = await startMigrationServer({ remoteDir });
+			try {
+				const res = await localMigrateV2.migrateLocalDataToServer({
+					dataDir: sourceDir,
+					userDataDir,
+					serverOrigin: server.origin,
+					dryRun,
+					fetchImpl: fetch,
+					onAfterVacuumIntoForTest: () => {
+						const liveDb = getAppDb(sourceDir);
+						liveDb.exec("UPDATE custom_shadow SET rowid = 20 WHERE rowid = 10;");
+					},
+				});
+
+				assert.equal(res.ok, false, `true rowid change on table with _rowid_ column must abort (${dryRun ? "dry-run" : "live"})`);
+				assert.match(res.error ?? "", /changed during snapshot/i);
+				assert.equal(server.state.putCount, 0);
+				assert.equal(server.state.importPostCount, 0);
+				if (!dryRun) {
+					const localBackupsDir = path.join(userDataDir, "local-backups");
+					assert.deepEqual(fs.existsSync(localBackupsDir) ? fs.readdirSync(localBackupsDir) : [], []);
+				}
+				closeAppDb(sourceDir);
+				closeAppDb(remoteDir);
+			} finally {
+				await server.close();
+			}
+		}
+	});
 });
