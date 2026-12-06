@@ -1,9 +1,10 @@
 # M0-07 Checkpoint (`m0/m0-07-live-cutover`)
 
-> **Stand:** 2026-12-06  
+> **Stand:** 2026-12-06 (Zwischen-Checkpoint: `M0-07-T2` in Arbeit, Offline-Pause)  
 > **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
-> **Geprüfter Code-Commit:** `a67ec7137279b67b57d3af7f1ccd00fc536057c5` (`M0-07-T1` — DeepSeek-Read-only-Review `GO`)  
-> **Laufende Worker:** keine  
+> **Geprüfter Code-Commit (`M0-07-T1`):** `a67ec7137279b67b57d3af7f1ccd00fc536057c5` (`M0-07-T1` — DeepSeek-Read-only-Review `GO`)  
+> **Gesicherter WIP-Commit (`M0-07-T2`):** `8d45a718b07036aab0c5a532f7b01fe0bb292847` auf Branch `t3/15eae058` (Worktree `C:/Users/User/.t3/worktrees/LearnHarness/t3-15eae058-06cccce53a3cdaaa/repo`) — **noch nicht auf `m0/m0-07-live-cutover` gemergt, noch ungetestet/ungeprüft**  
+> **Laufende Worker:** keine (DeepSeek-Worker für `M0-07-T2` vor Offline-Pause sauber per `task_cancel` beendet)  
 > **Merge nach `main` / Push:** nein (erst nach Abschluss aller Tickets `M0-07-T1`–`M0-07-T7` + GPT-6.2-Sol-High-Abschlussreview + Nutzerfreigabe)
 
 ---
@@ -13,7 +14,7 @@
 | Ticket | Status | Geprüfter Code-Commit | Review-Nachweis |
 |---|---|---|---|
 | [`M0-07-T1`](./m0-07/issues/M0-07-T1-decoupling-lifecycle-and-boot.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `a67ec7137279b67b57d3af7f1ccd00fc536057c5` | Interner `/code-review` (Standards + Spec) → 1. DeepSeek-Read-only-Review (`b0be8d16`: `NO-GO`, 4 Befunde) → Fixes → DeepSeek-Read-only-Nachreview (`a67ec713`: **`GO`**, 0 offene Befunde) |
-| [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) | **OFFEN (entsperrt)** | — | — |
+| [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) | **IN ARBEIT (WIP gesichert @ `8d45a718` auf `t3/15eae058`)** | — *(ausstehend)* | Zwischen-Checkpoint vor Ticket-Gate, `/code-review` und DeepSeek-Read-only-Review |
 | [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **OFFEN** *(benötigt `T2`)* | — | — |
 | [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **OFFEN** *(benötigt `T3`)* | — | — |
 | [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **OFFEN (entsperrt, datei-disjunkt zu `T2`–`T4`/`T6`)** | — | — |
@@ -46,7 +47,23 @@
 
 ---
 
-## 3. Konkreter nächster Schritt (nach `/clear`)
+## 3. Zwischenstand `M0-07-T2` & konkreter nächster Schritt (Wiederaufnahme)
 
-- Frische Session starten und **`M0-07-T2`** ([`m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md)) auf `m0/m0-07-live-cutover` umsetzen (Live-Store-Cutover der 6 vernetzten Stores, `globalThis`-Queues, `initializeRuntimeServices()` in `instrumentation.ts`, vollständige B-09 Cross-Store-Transaktionen, `legacyRepairV080At`-Fix).
-- Optional parallel/unabhängig in separater Session (0 Datei-Überlappung): **`M0-07-T5`** (Electron-V2-Verdrahtung, WAL-Snapshot & geordneter Windows-Shutdown).
+### Gesicherter WIP-Stand (`t3/15eae058` @ `8d45a718`)
+- Alle 11 im Ticket `M0-07-T2` erlaubten Dateien wurden im isolierten DeepSeek-Worktree (`C:/Users/User/.t3/worktrees/LearnHarness/t3-15eae058-06cccce53a3cdaaa/repo`) bearbeitet und als WIP-Commit `8d45a718b07036aab0c5a532f7b01fe0bb292847` auf Branch `t3/15eae058` gesichert:
+  - `src/server/stores.ts`, `src/server/observability.ts`, `src/server/goals.ts`, `src/server/learner-memory.ts`, `src/server/exam-sim.ts`, `src/server/chats.ts`, `src/server/activity-index.ts`, `src/server/library.ts`, `app/api/learner/memory/route.ts`, `instrumentation.ts`
+  - `tests/m0-07-b09-transactions-and-store-cutover.test.ts` (1.362 Zeilen)
+- **Wichtig:** Der DeepSeek-Worker wurde vor Abschluss seines Test-Gates sauber per `task_cancel` pausiert. Der Commit `8d45a718` ist daher **noch nicht** auf `m0/m0-07-live-cutover` integriert und noch nicht verifiziert.
+- **Architektur-Vorgaben (bereits im Implementer-Brief fixiert):**
+  - `stores.ts`: 6 SQLite-Stores verdrahtet, Top-Level-Seiteneffekte in explizites `initializeRuntimeServices()` ausgelagert, Aufruf in `instrumentation.ts` nach `bootState === "ready"` vor `initializeModelCatalog()`/`initializePlugins()`/`markProfileServiceReady()` (bei Fehler `quarantineProfile(..., "BOOT_FAILED")`).
+  - `deleteGoal(id)`: Cross-Goal-Node-ID-Schutz (`node_1` usw. nicht global eindeutig → überlebende Goals und gemeinsame Node-IDs werden nicht beschädigt) über alle 5 Tabellen (`competencies`, `exam_simulations`, `chats`, `observations`, `evidence`).
+  - `archiveCompetency(id)`, `finishChatRecordDeletion(chatId)` (In-Memory-Cleanup erst nach Commit), `updateSessionLearningContext(...)` (ohne doppelte `activity-index-changed`-Emission), `emitAppDbEvent(...)` für Event-Parität, `legacyRepairV080At`-Erhalt + `lastError`-Bereinigung in `runMemoryCuratorNow`.
+
+### Konkrete nächste Schritte bei Fortsetzung
+1. **Diff inspizieren & testen:** `git diff f8546418..8d45a718` im Repo prüfen; `8d45a718` auf `m0/m0-07-live-cutover` cherry-picken / mergen (oder erst im Worktree testen und ggf. kleine Korrekturen vornehmen) und das vollständige Ticket-Gate ausführen:
+   - `node --import tsx --test tests/m0-07-b09-transactions-and-store-cutover.test.ts`
+   - Alle `tests/m0-*.test.ts` (`$env:NODE_OPTIONS="--max-old-space-size=4096"`; `--test-concurrency=2`)
+   - `npx tsc --noEmit`, `npx eslint` auf allen 11 Dateien, `graphify update .`
+2. **Interner `/code-review` (Standards + Spec)** durch Orchestrator auf `f8546418..<T2-Commit>`, etwaige Befunde per `/tdd` beheben.
+3. **Unabhängiger DeepSeek-Read-only-Ticket-Review** (`opencode` / `openrouter/deepseek/deepseek-v4.1-flash-1017`, `variant: "max"`) in frischer Read-only-Session (+ ggf. Nachreview bis `GO`).
+4. **Ticket-Abschluss `M0-07-T2`:** Ticket-Datei, `STATUS.md` und diesen Checkpoint auf `ERLEDIGT` aktualisieren, erledigten Worktree `t3/15eae058` aufräumen, dann stoppen (kein Merge nach `main`, kein Push).
