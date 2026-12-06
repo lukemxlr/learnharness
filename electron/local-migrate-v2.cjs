@@ -21,6 +21,7 @@ const os = require("node:os");
 const path = require("node:path");
 const zlib = require("node:zlib");
 const { createHash, randomUUID } = require("node:crypto");
+const { Transform } = require("node:stream");
 const { finished } = require("node:stream/promises");
 const { DatabaseSync } = require("node:sqlite");
 const { isCloudflareAccessUrl } = require("./remote-config.cjs");
@@ -617,18 +618,28 @@ async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
 	const out = fs.createWriteStream(destPath, { flags: "wx", mode: 0o600 });
 	const gzip = zlib.createGzip({ level: 6 });
 	const archiveHash = createHash("sha256");
+	const hashStream = new Transform({
+		transform(chunk, _encoding, callback) {
+			archiveHash.update(chunk);
+			callback(null, chunk);
+		},
+	});
 	let gzipFailure = null;
 	let outFailure = null;
-	gzip.on("error", (err) => {
+	const failStream = (err) => {
 		gzipFailure = gzipFailure ?? err;
+		if (!gzip.destroyed) gzip.destroy();
+		if (!hashStream.destroyed) hashStream.destroy();
 		if (!out.destroyed) out.destroy(err);
-	});
+	};
+	gzip.on("error", failStream);
+	hashStream.on("error", failStream);
 	out.on("error", (err) => {
 		outFailure = outFailure ?? err;
 		if (!gzip.destroyed) gzip.destroy();
+		if (!hashStream.destroyed) hashStream.destroy();
 	});
-	gzip.on("data", (chunk) => archiveHash.update(chunk));
-	gzip.pipe(out);
+	gzip.pipe(hashStream).pipe(out);
 
 	const writeChunk = (chunk) => {
 		if (!chunk || chunk.length === 0) return Promise.resolve();
@@ -662,6 +673,8 @@ async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
 	const fileChecksums = {};
 	const seen = new Set();
 	let packedAttachmentCount = 0;
+	let coreBytes = 0;
+	let libraryBytes = 0;
 	let entryIndex = 0;
 	try {
 		for (const entry of entries) {
@@ -682,8 +695,10 @@ async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
 			}
 
 			let digest;
+			let entryBytes = 0;
 			if (entry.bytes) {
 				const bytes = entry.bytes;
+				entryBytes = bytes.length;
 				await writeChunk(buildTarHeader(fallbackName, bytes.length, mtimeSec, "0"));
 				await writeChunk(bytes);
 				await writeChunk(tarPadding(bytes.length));
@@ -696,15 +711,17 @@ async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
 					if (entry.size !== undefined && stat.size !== entry.size) {
 						throw new Error(`Archive entry size changed before packing: ${rel}`);
 					}
+					entryBytes = stat.size;
 					await writeChunk(buildTarHeader(fallbackName, stat.size, mtimeSec, "0"));
 					const hash = createHash("sha256");
-					const readBuffer = Buffer.allocUnsafe(TAR_READ_CHUNK_BYTES);
 					let remaining = stat.size;
 					while (remaining > 0) {
-						const toRead = Math.min(readBuffer.length, remaining);
+						const toRead = Math.min(TAR_READ_CHUNK_BYTES, remaining);
+						// Allocate per-chunk buffer because gzip.write() queues chunks asynchronously.
+						const readBuffer = Buffer.allocUnsafe(toRead);
 						const count = fs.readSync(fd, readBuffer, 0, toRead, null);
 						if (!count) throw new Error(`Archive entry truncated during packing: ${rel}`);
-						const chunk = readBuffer.subarray(0, count);
+						const chunk = count === toRead ? readBuffer : readBuffer.subarray(0, count);
 						hash.update(chunk);
 						remaining -= count;
 						await writeChunk(chunk);
@@ -719,6 +736,8 @@ async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
 					fs.closeSync(fd);
 				}
 			}
+			if (rel.startsWith("library/")) libraryBytes += entryBytes;
+			else coreBytes += entryBytes;
 			fileChecksums[rel] = digest;
 
 			const binary = attachmentPlan.binaries.get(rel);
@@ -741,7 +760,11 @@ async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
 			createdAt: new Date().toISOString(),
 			sourceOs: process.platform,
 			reason: "pre-migration",
-			counts,
+			counts: {
+				...counts,
+				coreBytes,
+				...(libraryBytes > 0 ? { libraryBytes } : {}),
+			},
 			fileChecksums,
 			includesLibrary: Boolean(fileChecksums["library/catalog.json"]),
 		};
@@ -760,7 +783,11 @@ async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
 		return { archiveSha256: archiveHash.digest("hex"), packedAttachmentCount };
 	} catch (err) {
 		gzip.destroy();
+		hashStream.destroy();
 		out.destroy();
+		if (!out.closed) {
+			await new Promise((resolve) => out.once("close", resolve));
+		}
 		throw err;
 	}
 }
@@ -883,7 +910,7 @@ async function migrateLocalDataToServer({
 
 		const fd = fs.openSync(tmpArchivePath, "r");
 		try {
-			const partBuffer = Buffer.allocUnsafe(partSizeBytes);
+			const partBuffer = Buffer.allocUnsafe(Math.min(partSizeBytes, archiveSize));
 			for (let index = 0; index < partCount; index++) {
 				const offset = index * partSizeBytes;
 				const length = Math.min(partSizeBytes, archiveSize - offset);

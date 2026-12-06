@@ -34,5 +34,12 @@ Stand: 2026-12-06. Paketbranch `m0/paket-4-atomic-streaming-transport`, Basis `m
 
 ## Aktueller Stand
 
-- Paketbranch `m0/paket-4-atomic-streaming-transport` auf `d2f6ef64` angelegt.
-- Nächster Schritt: Server-Atomarität & Verträge per TDD umsetzen und auf dem Paketbranch verifizieren, danach DeepSeek-Worker 1 (`local-migrate-v2.cjs` + bestehende Test-Mocks) starten.
+- Server-Atomarität & Verträge umgesetzt und lokal verifiziert auf `ba287a714bf15e2356cac60575342ddee0f96ca1`:
+  - `_allowPreUploadedTargetAttachments` (und `fallbackDir`) vollständig aus `src/server/backups-v2.ts` entfernt.
+  - `readLibraryTransfer` liefert verifizierte Dateipfade (`Map<string, string>`) statt `Map<string, Buffer>`; `assembleBackupTransferToFile` prüft Existenz, Symlinks, `maxBytes` und optionales `expectedSha256`.
+  - `writeTarGzFile` in `src/server/backup-archive.ts` streamt `diskPath`-Einträge in 64-KiB-Chunks.
+  - `importArchiveTransferV2Async` und `importBackupArchiveV2Async` ergänzt; `importChunkedProfileV2Async` und `importChunkedProfile` ohne Vollpufferung.
+  - Nachweise: `tests/m0-audit-desktop-transport-3-5-3-10.test.ts` + `tests/study-library.test.ts` **7/7 grün**; `tests/m0-audit-exclusion-filters-3-11.test.ts` **30/30 grün**; getrennt danach repo-weit `npx tsc --noEmit` **Exit 0**, `npx eslint` der 5 Server-/Testdateien **Exit 0**, `git diff --check` **Exit 0**.
+- Worker 1 v2 (`db17e6e6`) geprüft, als `efe2094a` per Cherry-Pick integriert und um 4 Orchestrator-Härtungsfixes in `electron/local-migrate-v2.cjs` ergänzt (Per-Chunk-Buffer gegen asynchrones `gzip.write`-Buffer-Aliasing bei großen Dateien, `Transform`-Hash-Stream mit regulärem Backpressure, Windows-Close-Wait im Fehlerpfad, `Math.min(partSizeBytes, archiveSize)` + genaue `coreBytes`/`libraryBytes` im Manifest).
+  - Nachweise: `m0-06b` + `m0-audit-exclusion-filters-desktop-3-11` + `m0-audit-local-migrate-3-13` + `m0-audit-desktop-transport-3-5-3-10`: **32/32 Tests, 4 Suites, 0 Fehler, 0 Skips, Exit 0**; separat `npx eslint` und `git diff --check` **Exit 0**.
+- Nächster Schritt: DeepSeek-Worker 2 (`variant=max`, Worktree) für umfassende HTTP-Transportabbruch-, Datenintegritäts-, Quellstand-Konsistenz- & echte HTTP-Routen-/Spitzen-RSS-/Requestgrößen-Abnahmetests in `tests/m0-audit-desktop-transport-3-5-3-10.test.ts` starten.
