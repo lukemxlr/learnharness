@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { packTarGz, writeTarGzFile } from "../src/server/backup-archive.ts";
+import { pathToFileURL } from "node:url";
+import { extractTarGzToDir, packTarGz, writeTarGzFile } from "../src/server/backup-archive.ts";
 import {
 	createBackupSnapshotV2,
 	createBackupSnapshotV2Async,
@@ -591,5 +593,343 @@ describe("T12 core: streaming export, 256 MiB merge/replace cap, JSONL streaming
 		assert.ok(packTarGz([{ path: "settings.json", bytes: Buffer.from("{}") }]).length > 0);
 		closeAppDb(targetDir);
 		closeAppDb(sourceDir);
+	});
+});
+
+describe("T12 external review blockers (1-6)", () => {
+	it("Blocker 1: propagates ENOSPC from graph JSONL write/open callbacks instead of silently dropping nodes", async () => {
+		const targetDir = makeTempDir("lh-t12-b1-target-");
+		const sourceDir = makeTempDir("lh-t12-b1-source-");
+		seedProfileWithData(targetDir, "B1T");
+		seedProfileWithData(sourceDir, "B1S");
+		const snapS = await createBackupSnapshotV2Async({ dataDir: sourceDir, reason: "manual", includeLibrary: false });
+		const archiveS = path.join(sourceDir, ".backups", `${snapS.id}.tar.gz`);
+		const originalNodes = fs.readFileSync(path.join(targetDir, "graph", "nodes.jsonl"), "utf8");
+
+		// Case 1a: ENOSPC while copying existing node line into temp JSONL file
+		const origWriteSync = fs.writeSync;
+		let injectedWrite = false;
+		(fs as { writeSync: typeof fs.writeSync }).writeSync = ((...args: unknown[]) => {
+			const payloadText = typeof args[1] === "string"
+				? args[1]
+				: Buffer.isBuffer(args[1])
+					? args[1].toString("utf8")
+					: "";
+			if (!injectedWrite && payloadText.includes('"id":"n_B1T"')) {
+				injectedWrite = true;
+				throw makeEnospcError("write", "nodes.jsonl.tmp");
+			}
+			return (origWriteSync as (...a: unknown[]) => unknown).apply(fs, args);
+		}) as typeof fs.writeSync;
+		try {
+			await assert.rejects(
+				() => importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: false }),
+				(err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOSPC",
+			);
+			assert.equal(injectedWrite, true, "must have hit injected write ENOSPC");
+		} finally {
+			(fs as { writeSync: typeof fs.writeSync }).writeSync = origWriteSync;
+		}
+		assert.equal(fs.readFileSync(path.join(targetDir, "graph", "nodes.jsonl"), "utf8"), originalNodes);
+
+		// Case 1b: ENOSPC when opening the temp JSONL file during merge
+		const origOpenSync = fs.openSync;
+		let injectedOpen = false;
+		(fs as { openSync: typeof fs.openSync }).openSync = ((...args: unknown[]) => {
+			if (!injectedOpen && typeof args[0] === "string" && args[0].includes("nodes.jsonl.tmp-")) {
+				injectedOpen = true;
+				throw makeEnospcError("open", args[0]);
+			}
+			return (origOpenSync as (...a: unknown[]) => unknown).apply(fs, args);
+		}) as typeof fs.openSync;
+		try {
+			await assert.rejects(
+				() => importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: false }),
+				(err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOSPC",
+			);
+			assert.equal(injectedOpen, true, "must have hit injected open ENOSPC");
+		} finally {
+			(fs as { openSync: typeof fs.openSync }).openSync = origOpenSync;
+		}
+		assert.equal(fs.readFileSync(path.join(targetDir, "graph", "nodes.jsonl"), "utf8"), originalNodes);
+		closeAppDb(targetDir);
+		closeAppDb(sourceDir);
+	});
+
+	it("Blocker 2: refuses to delete non-empty unjournaled rollback dir when live DB exists but graph/ original is only in rollback, and cleans committed marker", () => {
+		const dir = makeTempDir("lh-t12-b2-");
+		seedProfileWithData(dir, "B2");
+		// Simulate contradictory unjournaled rollback dir holding sole graph/ while live DB exists
+		const rollbackDir = path.join(dir, ".restore-rollback-66666666-6666-4666-8666-666666666666");
+		const stageDir = path.join(dir, ".restore-stage-66666666-6666-4666-8666-666666666666");
+		fs.mkdirSync(rollbackDir, { recursive: true });
+		fs.mkdirSync(stageDir, { recursive: true });
+		fs.renameSync(path.join(dir, "graph"), path.join(rollbackDir, "graph"));
+
+		assert.throws(
+			() => recoverInterruptedBackupRestoreV2(dir),
+			/contradictory|rollback|journal/i,
+			"must refuse to delete non-empty unjournaled rollback dir without commit marker",
+		);
+		assert.equal(fs.existsSync(path.join(rollbackDir, "graph", "nodes.jsonl")), true, "sole graph original must survive");
+		assert.equal(fs.existsSync(stageDir), true, "staging dir must not be deleted before rollback guard passes");
+
+		// When an explicit post-commit marker `.restore-committed` is present, recovery cleans both dirs cleanly
+		fs.writeFileSync(path.join(rollbackDir, ".restore-committed"), '{"committed":true}', "utf8");
+		recoverInterruptedBackupRestoreV2(dir);
+		assert.equal(fs.existsSync(rollbackDir), false, "committed rollback dir must be cleaned");
+		assert.equal(fs.existsSync(stageDir), false, "committed staging dir must be cleaned");
+		closeAppDb(dir);
+	});
+
+	it("Blocker 3: handles partial fs.writeSync during TAR extraction without activating truncated files", async () => {
+		const dir = makeTempDir("lh-t12-b3-");
+		const payload = Buffer.from("0123456789abcdefghijklmnop", "utf8"); // 26 bytes
+		const archive = packTarGz([{ path: "prompts/partial.md", bytes: payload }]);
+		const destRetry = path.join(dir, "dest-retry");
+
+		// Case 3a: short write of 7 bytes followed by normal remainder must write all 26 bytes
+		const origWriteSync = fs.writeSync;
+		let shortenedOnce = false;
+		(fs as { writeSync: typeof fs.writeSync }).writeSync = ((
+			fd: number,
+			buffer: ArrayBufferView,
+			offset?: number,
+			length?: number,
+			position?: fs.ReadPosition | null,
+		) => {
+			if (!shortenedOnce && Buffer.isBuffer(buffer) && (length ?? buffer.length) === 26) {
+				shortenedOnce = true;
+				return origWriteSync(fd, buffer, offset ?? 0, 7, position ?? null);
+			}
+			return origWriteSync(fd, buffer, offset, length, position);
+		}) as typeof fs.writeSync;
+		try {
+			const staged = await extractTarGzToDir(archive, destRetry);
+			assert.equal(shortenedOnce, true);
+			assert.equal(staged.length, 1);
+			assert.deepEqual(fs.readFileSync(path.join(destRetry, "prompts", "partial.md")), payload);
+		} finally {
+			(fs as { writeSync: typeof fs.writeSync }).writeSync = origWriteSync;
+		}
+
+		// Case 3b: 0-byte write must fail cleanly instead of activating a truncated file
+		const destZero = path.join(dir, "dest-zero");
+		(fs as { writeSync: typeof fs.writeSync }).writeSync = (() => 0) as unknown as typeof fs.writeSync;
+		try {
+			await assert.rejects(() => extractTarGzToDir(archive, destZero), /short write|truncated|write/i);
+		} finally {
+			(fs as { writeSync: typeof fs.writeSync }).writeSync = origWriteSync;
+		}
+	});
+
+	it("Blocker 4: dry-run and live merge agree on core cap when target keeps plain.json metadata for a SHA-256 shared with incoming notes.extracted.json", async () => {
+		const targetDir = makeTempDir("lh-t12-b4-target-");
+		const sourceDir = makeTempDir("lh-t12-b4-source-");
+		createSqliteChatStore(targetDir).createChat("B4 Target");
+		closeAppDb(targetDir);
+		createSqliteChatStore(sourceDir).createChat("B4 Source");
+		closeAppDb(sourceDir);
+
+		// Shared 8 MiB JSON payload (<= 10 MiB text attachment cap): target stores as plain.json, source as notes.extracted.json
+		const payload = Buffer.alloc(8 * 1024 * 1024, 0x20);
+		payload.write('{"k":"', 0, "utf8");
+		payload.write('"}', payload.length - 2, "utf8");
+		const sharedId = createHash("sha256").update(payload).digest("hex");
+
+		// Target has shared plain.json (8 MiB) + 244 MiB of prompts = ~252 MiB <= 256 MiB
+		fs.mkdirSync(path.join(targetDir, "attachments", sharedId), { recursive: true });
+		fs.writeFileSync(path.join(targetDir, "attachments", sharedId, "plain.json"), payload);
+		fs.writeFileSync(
+			path.join(targetDir, "attachments", `${sharedId}.meta.json`),
+			JSON.stringify({
+				id: sharedId,
+				filename: "plain.json",
+				mimeType: "application/json",
+				sizeBytes: payload.length,
+				createdAt: "2026-12-06T12:00:00.000Z",
+			}),
+			"utf8",
+		);
+		fs.mkdirSync(path.join(targetDir, "prompts"), { recursive: true });
+		for (let i = 0; i < 10; i++) {
+			fs.writeFileSync(path.join(targetDir, "prompts", `pad-${i}.md`), Buffer.alloc(24 * 1024 * 1024, 0x61 + i));
+		}
+		fs.writeFileSync(path.join(targetDir, "prompts", "pad-extra.md"), Buffer.alloc(4 * 1024 * 1024, 0x70));
+
+		// Source has same SHA-256 stored as canonical notes.extracted.json (8 MiB); if mistakenly counted in dry-run, 252 + 8 = 260 MiB > 256 MiB!
+		fs.mkdirSync(path.join(sourceDir, "attachments", sharedId), { recursive: true });
+		fs.writeFileSync(path.join(sourceDir, "attachments", sharedId, "notes.extracted.json"), payload);
+		fs.writeFileSync(
+			path.join(sourceDir, "attachments", `${sharedId}.meta.json`),
+			JSON.stringify({
+				id: sharedId,
+				filename: "notes.extracted.json",
+				mimeType: "application/json",
+				sizeBytes: payload.length,
+				createdAt: "2026-12-06T12:00:00.000Z",
+			}),
+			"utf8",
+		);
+
+		const snapS = await createBackupSnapshotV2Async({ dataDir: sourceDir, reason: "manual", includeLibrary: false });
+		const archiveS = path.join(sourceDir, ".backups", `${snapS.id}.tar.gz`);
+
+		// Both dry-run AND live merge must agree and ACCEPT, and post-merge backup must succeed!
+		const dryPreview = await importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: true });
+		assert.equal(dryPreview.dryRun, true);
+		const liveRes = await importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: false });
+		assert.equal(liveRes.dryRun, false);
+		const postSnap = await createBackupSnapshotV2Async({ dataDir: targetDir, reason: "manual", includeLibrary: false });
+		assert.ok((postSnap.counts.coreBytes ?? 0) <= 256 * 1024 * 1024);
+		closeAppDb(targetDir);
+		closeAppDb(sourceDir);
+	});
+
+	it("Blocker 5: replace enforces the 256 MiB core cap AFTER settings.json sanitization/formatting (dry-run & live)", async () => {
+		const targetDir = makeTempDir("lh-t12-b5-target-");
+		const workDir = makeTempDir("lh-t12-b5-work-");
+		createSqliteChatStore(targetDir).createChat("B5 Target");
+		closeAppDb(targetDir);
+
+		const dbPath = path.join(workDir, "learnharness.db");
+		fs.copyFileSync(resolveAppDbPath(targetDir), dbPath);
+		const dbSize = fs.statSync(dbPath).size;
+
+		// Compact valid settings.json whose sanitized pretty-printed version is larger (+>5 bytes)
+		const compactSettings = Buffer.from('{"version":1,"theme":"dark"}', "utf8");
+		const maxCore = 256 * 1024 * 1024;
+		const remainingForPrompts = maxCore - dbSize - compactSettings.length;
+		assert.ok(remainingForPrompts > 0);
+		const p0Size = Math.floor(remainingForPrompts / 2);
+		const p1Size = remainingForPrompts - p0Size;
+		const p0Path = path.join(workDir, "p0.md");
+		const p1Path = path.join(workDir, "p1.md");
+		fs.writeFileSync(p0Path, Buffer.alloc(p0Size, 0x61));
+		fs.writeFileSync(p1Path, Buffer.alloc(p1Size, 0x62));
+		// Total raw core bytes in archive === EXACTLY 268,435,456 (256 MiB)
+		assert.equal(dbSize + compactSettings.length + p0Size + p1Size, maxCore);
+
+		const archivePath = path.join(workDir, "exact-256mib.tar.gz");
+		writeTarGzFile(archivePath, [
+			{ path: "learnharness.db", diskPath: dbPath },
+			{ path: "settings.json", bytes: compactSettings },
+			{ path: "prompts/p0.md", diskPath: p0Path },
+			{ path: "prompts/p1.md", diskPath: p1Path },
+		]);
+
+		// Because sanitizing/formatting settings.json grows core > 256 MiB, BOTH dry-run and live replace must reject!
+		await assert.rejects(
+			() => importBackupArchiveV2Async({ source: archivePath, dataDir: targetDir, mode: "replace", dryRun: true }),
+			/256 MiB/i,
+		);
+		await assert.rejects(
+			() => importBackupArchiveV2Async({ source: archivePath, dataDir: targetDir, mode: "replace", dryRun: false }),
+			/256 MiB/i,
+		);
+		closeAppDb(targetDir);
+	});
+
+	it("Blocker 6: merges a ~250 MiB (~1.5M-row) coverage.jsonl in a separate process well under 640 MiB peak RSS and preserves key order", async () => {
+		const targetDir = makeTempDir("lh-t12-b6-target-");
+		const workDir = makeTempDir("lh-t12-b6-work-");
+		createSqliteChatStore(targetDir).createChat("B6 Target");
+		closeAppDb(targetDir);
+
+		// Target has 2 existing keys so we also verify updated key stays BEFORE unchanged key (exact JS Map order parity!)
+		fs.mkdirSync(path.join(targetDir, "graph"), { recursive: true });
+		fs.writeFileSync(
+			path.join(targetDir, "graph", "coverage.jsonl"),
+			[
+				JSON.stringify({ chatId: "ord_first", fp: "fp_1", foldedAt: "2026-12-01T00:00:00.000Z", tag: "old" }),
+				JSON.stringify({ chatId: "ord_second", fp: "fp_2", foldedAt: "2026-12-01T00:00:00.000Z", tag: "keep" }),
+			].join("\n") + "\n",
+			"utf8",
+		);
+
+		// Build a real ~248 MiB incoming graph/coverage.jsonl (~1,500,000 rows, each ~172 bytes) + update ord_first
+		const incCovPath = path.join(workDir, "coverage.jsonl");
+		const fd = fs.openSync(incCovPath, "w");
+		const rowCount = 1_500_000;
+		try {
+			fs.writeSync(
+				fd,
+				`${JSON.stringify({ chatId: "ord_first", fp: "fp_1", foldedAt: "2026-12-05T00:00:00.000Z", tag: "updated" })}\n`,
+				undefined,
+				"utf8",
+			);
+			const batch: string[] = [];
+			const pad = "x".repeat(88);
+			for (let i = 0; i < rowCount; i++) {
+				batch.push(`{"chatId":"c_${i}","fp":"f_${i}","foldedAt":"2026-12-06T00:00:00.000Z","p":"${pad}"}\n`);
+				if (batch.length === 5000) {
+					fs.writeSync(fd, batch.join(""), undefined, "utf8");
+					batch.length = 0;
+				}
+			}
+			if (batch.length > 0) fs.writeSync(fd, batch.join(""), undefined, "utf8");
+		} finally {
+			fs.closeSync(fd);
+		}
+		const covSizeMiB = fs.statSync(incCovPath).size / (1024 * 1024);
+		assert.ok(covSizeMiB >= 230 && covSizeMiB <= 255, `expected ~240 MiB coverage.jsonl, got ${covSizeMiB.toFixed(1)} MiB`);
+
+		const dbPath = path.join(workDir, "learnharness.db");
+		fs.copyFileSync(resolveAppDbPath(targetDir), dbPath);
+		const archivePath = path.join(workDir, "big-coverage.tar.gz");
+		writeTarGzFile(archivePath, [
+			{ path: "learnharness.db", diskPath: dbPath },
+			{ path: "graph/coverage.jsonl", diskPath: incCovPath },
+		]);
+
+		// Run merge in an isolated child process and measure OS maxRSS!
+		const scriptPath = path.join(workDir, "run-b6.mts");
+		fs.writeFileSync(
+			scriptPath,
+			`
+import { importBackupArchiveV2Async } from ${JSON.stringify(pathToFileURL(path.resolve("src/server/backups-v2.ts")).href)};
+import { closeAppDb } from ${JSON.stringify(pathToFileURL(path.resolve("src/store/sqlite/db.ts")).href)};
+const t0 = Date.now();
+await importBackupArchiveV2Async({
+	source: ${JSON.stringify(archivePath)},
+	dataDir: ${JSON.stringify(targetDir)},
+	mode: "merge",
+	dryRun: false,
+});
+closeAppDb(${JSON.stringify(targetDir)});
+const ru = process.resourceUsage();
+const maxRssMiB = (process.platform === "darwin" ? ru.maxRSS : ru.maxRSS * 1024) / (1024 * 1024);
+console.log("B6_METRICS " + JSON.stringify({ maxRssMiB: Number(maxRssMiB.toFixed(1)), durationMs: Date.now() - t0 }));
+`,
+			"utf8",
+		);
+		const child = spawnSync(process.execPath, ["--import", "tsx", scriptPath], {
+			env: { ...process.env, LH_DATA_DIR: targetDir, NODE_OPTIONS: "--max-old-space-size=4096" },
+			encoding: "utf8",
+			timeout: 300_000,
+		});
+		assert.equal(child.status, 0, `Blocker 6 child failed (status=${child.status}):\n${child.stderr}\n${child.stdout}`);
+		const metricLine = child.stdout.split(/\r?\n/).find((l) => l.startsWith("B6_METRICS "));
+		assert.ok(metricLine, `missing B6_METRICS in stdout: ${child.stdout}`);
+		const metrics = JSON.parse(metricLine.slice("B6_METRICS ".length)) as { maxRssMiB: number; durationMs: number };
+		console.log(`[T12 Blocker 6] coverageMiB=${covSizeMiB.toFixed(1)} rows=${rowCount} maxRssMiB=${metrics.maxRssMiB} durationMs=${metrics.durationMs}`);
+		assert.ok(metrics.maxRssMiB < 640, `Expected maxRSS < 640 MiB on ${covSizeMiB.toFixed(1)} MiB coverage merge, got ${metrics.maxRssMiB} MiB`);
+
+		// Verify exact order parity on first two lines: updated ord_first stays BEFORE unchanged ord_second!
+		const headBuf = Buffer.alloc(1024);
+		const outFd = fs.openSync(path.join(targetDir, "graph", "coverage.jsonl"), "r");
+		let headText = "";
+		try {
+			const n = fs.readSync(outFd, headBuf, 0, headBuf.length, 0);
+			headText = headBuf.subarray(0, n).toString("utf8");
+		} finally {
+			fs.closeSync(outFd);
+		}
+		const firstTwo = headText.split(/\r?\n/).slice(0, 2).map((l) => JSON.parse(l) as Record<string, unknown>);
+		assert.equal(firstTwo[0]?.chatId, "ord_first");
+		assert.equal(firstTwo[0]?.tag, "updated");
+		assert.equal(firstTwo[1]?.chatId, "ord_second");
+		assert.equal(firstTwo[1]?.tag, "keep");
+		closeAppDb(targetDir);
 	});
 });

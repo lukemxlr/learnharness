@@ -139,6 +139,7 @@ const RESTORE_TRANSFER_RE = /^\.restore-transfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-
 const BACKUP_TMP_SNAPSHOT_RE = /^\.snapshot-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.db(?:-(?:wal|shm|journal))?$/;
 const BACKUP_TMP_ARCHIVE_RE = /\.tmp-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const JOURNAL_TMP_PREFIX = ".replace-journal.json.tmp-";
+const RESTORE_COMMITTED_MARKER = ".restore-committed";
 
 interface BackupArchiveManifestAny {
 	formatVersion: number;
@@ -227,6 +228,17 @@ function forEachFileLineSync(filePath: string, onLine: (line: string) => void): 
 	}
 }
 
+function writeBufferAllSync(fd: number, data: Buffer): void {
+	let offset = 0;
+	while (offset < data.length) {
+		const written = fs.writeSync(fd, data, offset, data.length - offset);
+		if (!written || written <= 0) {
+			throw new Error("Short write while writing backup file.");
+		}
+		offset += written;
+	}
+}
+
 function forEachJsonlRecordInFileSync(
 	filePath: string,
 	onRecord: (record: Record<string, unknown>, rawTrimmedLine: string) => void,
@@ -234,13 +246,15 @@ function forEachJsonlRecordInFileSync(
 	forEachFileLineSync(filePath, (line) => {
 		const trimmed = line.trim();
 		if (!trimmed) return;
+		let parsed: unknown;
 		try {
-			const parsed = JSON.parse(trimmed) as unknown;
-			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-				onRecord(parsed as Record<string, unknown>, trimmed);
-			}
+			parsed = JSON.parse(trimmed) as unknown;
 		} catch {
 			/* ignore malformed line */
+			return;
+		}
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			onRecord(parsed as Record<string, unknown>, trimmed);
 		}
 	});
 }
@@ -1768,34 +1782,45 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 			fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
 		}
 
-		// Step 2: Clean orphaned staging/transfer dirs and provably safe unjournaled rollback dirs
-		// left behind by an abrupt crash or ENOSPC before journal write or after journal commit.
-		const liveDbExists = fs.lstatSync(/* turbopackIgnore: true */ resolveAppDbPath(resolvedTarget), {
-			throwIfNoEntry: false,
-		}) !== undefined;
+		// Step 2: Validate all remaining unjournaled rollback dirs BEFORE deleting any staging/rollback
+		// dirs so a contradictory state never deletes artifacts on suspicion.
+		const safeOrphanRollbacks: string[] = [];
+		const orphanStageDirs: string[] = [];
+		const orphanTransfers: string[] = [];
 		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
 			if (entry.isFile() && RESTORE_TRANSFER_RE.test(entry.name)) {
-				removeFileQuietly(path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name));
+				orphanTransfers.push(path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name));
 				continue;
 			}
 			if (entry.isDirectory() && RESTORE_STAGE_RE.test(entry.name)) {
-				fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name), {
-					recursive: true,
-					force: true,
-				});
+				orphanStageDirs.push(path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name));
 				continue;
 			}
 			if (entry.isDirectory() && RESTORE_ROLLBACK_RE.test(entry.name)) {
 				const rollbackDir = path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name);
+				const committedMarker = path.join(/* turbopackIgnore: true */ rollbackDir, RESTORE_COMMITTED_MARKER);
+				if (fs.existsSync(/* turbopackIgnore: true */ committedMarker)) {
+					safeOrphanRollbacks.push(rollbackDir);
+					continue;
+				}
 				const children = fs.readdirSync(/* turbopackIgnore: true */ rollbackDir);
 				const nonTempChildren = children.filter((name) => !name.startsWith(JOURNAL_TMP_PREFIX));
-				if (nonTempChildren.length > 0 && !liveDbExists) {
+				if (nonTempChildren.length > 0) {
 					throw new Error(
-						`Contradictory restore recovery state: unjournaled rollback directory "${entry.name}" still holds originals while live ${APP_DB_ARCHIVE_PATH} is missing; refusing to delete files on suspicion.`,
+						`Contradictory restore recovery state: unjournaled rollback directory "${entry.name}" still holds originals without a commit marker; refusing to delete files on suspicion.`,
 					);
 				}
-				fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
+				safeOrphanRollbacks.push(rollbackDir);
 			}
+		}
+		for (const filePath of orphanTransfers) {
+			removeFileQuietly(filePath);
+		}
+		for (const stageDir of orphanStageDirs) {
+			fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
+		}
+		for (const rollbackDir of safeOrphanRollbacks) {
+			fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
 		}
 
 		// Step 3: Clean orphaned temporary export snapshots/archives inside `.backups/`.
@@ -2879,7 +2904,7 @@ function copyFileAndHashSha256(srcPath: string, destPath: string): string {
 			if (bytesRead <= 0) break;
 			const slice = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
 			hash.update(slice);
-			fs.writeSync(outFd, slice);
+			writeBufferAllSync(outFd, slice);
 		}
 	} finally {
 		if (outFd !== null) {
@@ -3286,7 +3311,7 @@ function createLazyJsonlAppender(targetPath: string) {
 		fd = fs.openSync(/* turbopackIgnore: true */ tmpPath, "wx", 0o600);
 		if (fs.existsSync(/* turbopackIgnore: true */ targetPath)) {
 			forEachJsonlRecordInFileSync(targetPath, (rec) => {
-				fs.writeSync(fd!, `${JSON.stringify(rec)}\n`, undefined, "utf8");
+				writeBufferAllSync(fd!, Buffer.from(`${JSON.stringify(rec)}\n`, "utf8"));
 			});
 		}
 		return fd;
@@ -3295,7 +3320,7 @@ function createLazyJsonlAppender(targetPath: string) {
 	return {
 		append(record: Record<string, unknown>): void {
 			const handle = ensureOpen();
-			fs.writeSync(handle, `${JSON.stringify(record)}\n`, undefined, "utf8");
+			writeBufferAllSync(handle, Buffer.from(`${JSON.stringify(record)}\n`, "utf8"));
 			count++;
 		},
 		commit(): boolean {
@@ -3331,7 +3356,7 @@ function writeStreamedJsonlAtomicSync(
 	let closed = false;
 	try {
 		emit((line) => {
-			fs.writeSync(fd, `${line}\n`, undefined, "utf8");
+			writeBufferAllSync(fd, Buffer.from(`${line}\n`, "utf8"));
 		});
 		fs.fsyncSync(fd);
 		fs.closeSync(fd);
@@ -3343,6 +3368,26 @@ function writeStreamedJsonlAtomicSync(
 		}
 		removeFileQuietly(tmpPath);
 		throw err;
+	}
+}
+
+function withTempGraphIndexDb<T>(workDir: string, fn: (db: DatabaseSync) => T): T {
+	const tmpDbPath = path.join(/* turbopackIgnore: true */ workDir, `.jsonl-idx-${randomUUID()}.db`);
+	const db = new DatabaseSync(tmpDbPath);
+	try {
+		db.exec("PRAGMA journal_mode = OFF;");
+		db.exec("PRAGMA synchronous = OFF;");
+		db.exec("PRAGMA temp_store = FILE;");
+		db.exec("PRAGMA cache_size = -4000;");
+		return fn(db);
+	} finally {
+		try {
+			db.close();
+		} catch {
+			/* ignore */
+		}
+		removeFileQuietly(tmpDbPath);
+		removeSqliteSidecars(tmpDbPath);
 	}
 }
 
@@ -3498,61 +3543,86 @@ function prepareMergedFilesInStaging(opts: {
 
 		const incByRel = new Map(incomingGraphEntries.map((e) => [e.path, e]));
 
-		// graph/nodes.jsonl (streaming merge without full-file RAM materialization)
+		// graph/nodes.jsonl (bounded-RAM streaming merge via on-disk SQLite scratch index)
 		const incNodesEntry = incByRel.get("graph/nodes.jsonl");
 		if (incNodesEntry) {
 			const outNodesPath = path.join(/* turbopackIgnore: true */ outGraphDir, "nodes.jsonl");
-			const byId = new Map<string, { phrasings: Set<string>; prov: Set<string> }>();
-			if (fs.existsSync(/* turbopackIgnore: true */ outNodesPath)) {
-				forEachJsonlRecordInFileSync(outNodesPath, (node) => {
-					if (typeof node.id !== "string") return;
-					const rec = byId.get(node.id) ?? { phrasings: new Set<string>(), prov: new Set<string>() };
-					if (typeof node.statement === "string" && node.statement) rec.phrasings.add(node.statement);
-					if (Array.isArray(node.aliases)) {
-						for (const a of node.aliases) if (typeof a === "string" && a) rec.phrasings.add(a);
+			withTempGraphIndexDb(mergedOutDir, (idxDb) => {
+				idxDb.exec(`
+					CREATE TABLE nodes (id TEXT PRIMARY KEY);
+					CREATE TABLE node_phrasings (id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (id, v));
+					CREATE TABLE node_prov (id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (id, v));
+				`);
+				const hasNode = idxDb.prepare("SELECT 1 FROM nodes WHERE id = ?");
+				const insNode = idxDb.prepare("INSERT OR IGNORE INTO nodes (id) VALUES (?)");
+				const hasPhrasing = idxDb.prepare("SELECT 1 FROM node_phrasings WHERE id = ? AND v = ?");
+				const insPhrasing = idxDb.prepare("INSERT OR IGNORE INTO node_phrasings (id, v) VALUES (?, ?)");
+				const hasProv = idxDb.prepare("SELECT 1 FROM node_prov WHERE id = ? AND v = ?");
+				const insProv = idxDb.prepare("INSERT OR IGNORE INTO node_prov (id, v) VALUES (?, ?)");
+
+				if (fs.existsSync(/* turbopackIgnore: true */ outNodesPath)) {
+					idxDb.exec("BEGIN;");
+					try {
+						forEachJsonlRecordInFileSync(outNodesPath, (node) => {
+							if (typeof node.id !== "string") return;
+							insNode.run(node.id);
+							if (typeof node.statement === "string" && node.statement) insPhrasing.run(node.id, node.statement);
+							if (Array.isArray(node.aliases)) {
+								for (const a of node.aliases) if (typeof a === "string" && a) insPhrasing.run(node.id, a);
+							}
+							if (Array.isArray(node.provenance)) {
+								for (const p of node.provenance) insProv.run(node.id, provenanceKey(p));
+							}
+						});
+						idxDb.exec("COMMIT;");
+					} catch (err) {
+						try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+						throw err;
 					}
-					if (Array.isArray(node.provenance)) {
-						for (const p of node.provenance) rec.prov.add(provenanceKey(p));
-					}
-					byId.set(node.id, rec);
-				});
-			}
-			const appender = createLazyJsonlAppender(outNodesPath);
-			try {
-				forEachJsonlRecordInFileSync(incNodesEntry.diskPath, (node) => {
-					if (typeof node.id !== "string") return;
-					const ex = byId.get(node.id);
-					const stmt = typeof node.statement === "string" ? node.statement : "";
-					const aliases = Array.isArray(node.aliases) ? node.aliases.filter((a): a is string => typeof a === "string") : [];
-					const provList = Array.isArray(node.provenance) ? node.provenance : [];
-					if (!ex) {
-						appender.append(node);
-						graphNodesAdded++;
-						const rec = { phrasings: new Set<string>(), prov: new Set<string>() };
-						if (stmt) rec.phrasings.add(stmt);
-						for (const a of aliases) if (a) rec.phrasings.add(a);
-						for (const p of provList) rec.prov.add(provenanceKey(p));
-						byId.set(node.id, rec);
-					} else {
-						const hasNewPhrasing =
-							(stmt.length > 0 && !ex.phrasings.has(stmt)) || aliases.some((a) => a.length > 0 && !ex.phrasings.has(a));
-						const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
-						if (hasNewPhrasing || hasNewProv) {
+				}
+
+				const appender = createLazyJsonlAppender(outNodesPath);
+				idxDb.exec("BEGIN;");
+				try {
+					forEachJsonlRecordInFileSync(incNodesEntry.diskPath, (node) => {
+						if (typeof node.id !== "string") return;
+						const exists = hasNode.get(node.id) !== undefined;
+						const stmt = typeof node.statement === "string" ? node.statement : "";
+						const aliases = Array.isArray(node.aliases) ? node.aliases.filter((a): a is string => typeof a === "string") : [];
+						const provList = Array.isArray(node.provenance) ? node.provenance : [];
+						if (!exists) {
 							appender.append(node);
 							graphNodesAdded++;
-							if (stmt) ex.phrasings.add(stmt);
-							for (const a of aliases) if (a) ex.phrasings.add(a);
-							for (const p of provList) ex.prov.add(provenanceKey(p));
+							insNode.run(node.id);
+							if (stmt) insPhrasing.run(node.id, stmt);
+							for (const a of aliases) if (a) insPhrasing.run(node.id, a);
+							for (const p of provList) insProv.run(node.id, provenanceKey(p));
+						} else {
+							const hasNewPhrasing =
+								(stmt.length > 0 && hasPhrasing.get(node.id, stmt) === undefined) ||
+								aliases.some((a) => a.length > 0 && hasPhrasing.get(node.id, a) === undefined);
+							const hasNewProv = provList.some((p) => hasProv.get(node.id, provenanceKey(p)) === undefined);
+							if (hasNewPhrasing || hasNewProv) {
+								appender.append(node);
+								graphNodesAdded++;
+								if (stmt) insPhrasing.run(node.id, stmt);
+								for (const a of aliases) if (a) insPhrasing.run(node.id, a);
+								for (const p of provList) insProv.run(node.id, provenanceKey(p));
+							}
 						}
-					}
-				});
-				if (appender.commit()) graphChanged = true;
-			} finally {
-				appender.abort();
-			}
+					});
+					idxDb.exec("COMMIT;");
+					if (appender.commit()) graphChanged = true;
+				} catch (err) {
+					try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+					throw err;
+				} finally {
+					appender.abort();
+				}
+			});
 		}
 
-		// graph/chains.jsonl (streaming merge)
+		// graph/chains.jsonl (bounded-RAM streaming merge via on-disk SQLite scratch index)
 		const incChainsEntry = incByRel.get("graph/chains.jsonl");
 		if (incChainsEntry) {
 			const outChainsPath = path.join(/* turbopackIgnore: true */ outGraphDir, "chains.jsonl");
@@ -3560,108 +3630,174 @@ function prepareMergedFilesInStaging(opts: {
 				const premises = Array.isArray(c.premises) ? [...c.premises.map(String)].sort() : [];
 				return `${premises.join("\0")}=>${String(c.conclusion ?? "")}`;
 			};
-			const byKey = new Map<string, { id: string; prov: Set<string> }>();
-			if (fs.existsSync(/* turbopackIgnore: true */ outChainsPath)) {
-				forEachJsonlRecordInFileSync(outChainsPath, (chain) => {
-					const k = makeChainKey(chain);
-					const rec = byKey.get(k) ?? { id: String(chain.id ?? ""), prov: new Set<string>() };
-					if (Array.isArray(chain.provenance)) {
-						for (const p of chain.provenance) rec.prov.add(provenanceKey(p));
+			withTempGraphIndexDb(mergedOutDir, (idxDb) => {
+				idxDb.exec(`
+					CREATE TABLE chains (k TEXT PRIMARY KEY, id TEXT NOT NULL);
+					CREATE TABLE chain_prov (k TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (k, v));
+				`);
+				const getChain = idxDb.prepare("SELECT id FROM chains WHERE k = ?");
+				const insChain = idxDb.prepare("INSERT OR IGNORE INTO chains (k, id) VALUES (?, ?)");
+				const hasProv = idxDb.prepare("SELECT 1 FROM chain_prov WHERE k = ? AND v = ?");
+				const insProv = idxDb.prepare("INSERT OR IGNORE INTO chain_prov (k, v) VALUES (?, ?)");
+
+				if (fs.existsSync(/* turbopackIgnore: true */ outChainsPath)) {
+					idxDb.exec("BEGIN;");
+					try {
+						forEachJsonlRecordInFileSync(outChainsPath, (chain) => {
+							const k = makeChainKey(chain);
+							insChain.run(k, String(chain.id ?? ""));
+							if (Array.isArray(chain.provenance)) {
+								for (const p of chain.provenance) insProv.run(k, provenanceKey(p));
+							}
+						});
+						idxDb.exec("COMMIT;");
+					} catch (err) {
+						try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+						throw err;
 					}
-					byKey.set(k, rec);
-				});
-			}
-			const appender = createLazyJsonlAppender(outChainsPath);
-			try {
-				forEachJsonlRecordInFileSync(incChainsEntry.diskPath, (chain) => {
-					const k = makeChainKey(chain);
-					const ex = byKey.get(k);
-					const provList = Array.isArray(chain.provenance) ? chain.provenance : [];
-					if (!ex) {
-						appender.append(chain);
-						graphChainsAdded++;
-						byKey.set(k, { id: String(chain.id ?? ""), prov: new Set(provList.map(provenanceKey)) });
-					} else {
-						const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
-						if (hasNewProv) {
-							appender.append({ ...chain, id: ex.id });
+				}
+
+				const appender = createLazyJsonlAppender(outChainsPath);
+				idxDb.exec("BEGIN;");
+				try {
+					forEachJsonlRecordInFileSync(incChainsEntry.diskPath, (chain) => {
+						const k = makeChainKey(chain);
+						const ex = getChain.get(k) as { id: string } | undefined;
+						const provList = Array.isArray(chain.provenance) ? chain.provenance : [];
+						if (!ex) {
+							appender.append(chain);
 							graphChainsAdded++;
-							for (const p of provList) ex.prov.add(provenanceKey(p));
+							insChain.run(k, String(chain.id ?? ""));
+							for (const p of provList) insProv.run(k, provenanceKey(p));
+						} else {
+							const hasNewProv = provList.some((p) => hasProv.get(k, provenanceKey(p)) === undefined);
+							if (hasNewProv) {
+								appender.append({ ...chain, id: ex.id });
+								graphChainsAdded++;
+								for (const p of provList) insProv.run(k, provenanceKey(p));
+							}
 						}
-					}
-				});
-				if (appender.commit()) graphChanged = true;
-			} finally {
-				appender.abort();
-			}
+					});
+					idxDb.exec("COMMIT;");
+					if (appender.commit()) graphChanged = true;
+				} catch (err) {
+					try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+					throw err;
+				} finally {
+					appender.abort();
+				}
+			});
 		}
 
-		// graph/sessions.jsonl (streaming merge)
+		// graph/sessions.jsonl (bounded-RAM streaming merge via on-disk SQLite scratch index)
 		const incSessionsEntry = incByRel.get("graph/sessions.jsonl");
 		if (incSessionsEntry) {
 			const outSessionsPath = path.join(/* turbopackIgnore: true */ outGraphDir, "sessions.jsonl");
-			const seen = new Set<string>();
-			if (fs.existsSync(/* turbopackIgnore: true */ outSessionsPath)) {
-				forEachJsonlRecordInFileSync(outSessionsPath, (s) => {
-					seen.add(`${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`);
-				});
-			}
-			const appender = createLazyJsonlAppender(outSessionsPath);
-			try {
-				forEachJsonlRecordInFileSync(incSessionsEntry.diskPath, (s) => {
-					const k = `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`;
-					if (seen.has(k)) return;
-					seen.add(k);
-					appender.append(s);
-				});
-				if (appender.commit()) graphChanged = true;
-			} finally {
-				appender.abort();
-			}
+			withTempGraphIndexDb(mergedOutDir, (idxDb) => {
+				idxDb.exec("CREATE TABLE seen (k TEXT PRIMARY KEY);");
+				const insSeen = idxDb.prepare("INSERT OR IGNORE INTO seen (k) VALUES (?)");
+				if (fs.existsSync(/* turbopackIgnore: true */ outSessionsPath)) {
+					idxDb.exec("BEGIN;");
+					try {
+						forEachJsonlRecordInFileSync(outSessionsPath, (s) => {
+							insSeen.run(`${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`);
+						});
+						idxDb.exec("COMMIT;");
+					} catch (err) {
+						try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+						throw err;
+					}
+				}
+				const appender = createLazyJsonlAppender(outSessionsPath);
+				idxDb.exec("BEGIN;");
+				try {
+					forEachJsonlRecordInFileSync(incSessionsEntry.diskPath, (s) => {
+						const k = `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`;
+						if (Number(insSeen.run(k).changes) === 0) return;
+						appender.append(s);
+					});
+					idxDb.exec("COMMIT;");
+					if (appender.commit()) graphChanged = true;
+				} catch (err) {
+					try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+					throw err;
+				} finally {
+					appender.abort();
+				}
+			});
 		}
 
-		// graph/coverage.jsonl (streaming merge keeping newest foldedAt per chatId+fp)
+		// graph/coverage.jsonl (bounded-RAM streaming merge via on-disk SQLite scratch index,
+		// keeping exact JS Map insertion order and newest foldedAt per chatId+fp)
 		const incCovEntry = incByRel.get("graph/coverage.jsonl");
 		if (incCovEntry) {
 			const outCovPath = path.join(/* turbopackIgnore: true */ outGraphDir, "coverage.jsonl");
-			const existingIndex = new Map<string, { foldedAtMs: number; lastIdx: number }>();
-			if (fs.existsSync(/* turbopackIgnore: true */ outCovPath)) {
-				let idx = 0;
-				forEachJsonlRecordInFileSync(outCovPath, (c) => {
-					const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
-					existingIndex.set(k, { foldedAtMs: parseTimestampMs(c.foldedAt), lastIdx: idx++ });
-				});
-			}
-			const winningIncoming = new Map<string, { foldedAtMs: number; line: string }>();
-			forEachJsonlRecordInFileSync(incCovEntry.diskPath, (c) => {
-				const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
-				const incMs = parseTimestampMs(c.foldedAt);
-				const prevWinner = winningIncoming.get(k);
-				const prevExisting = existingIndex.get(k);
-				const prevMs = prevWinner ? prevWinner.foldedAtMs : (prevExisting ? prevExisting.foldedAtMs : -Infinity);
-				if ((!prevWinner && !prevExisting) || incMs > prevMs) {
-					winningIncoming.set(k, { foldedAtMs: incMs, line: JSON.stringify(c) });
+			withTempGraphIndexDb(mergedOutDir, (idxDb) => {
+				idxDb.exec(`
+					CREATE TABLE cov (
+						seq INTEGER PRIMARY KEY AUTOINCREMENT,
+						k TEXT NOT NULL UNIQUE,
+						folded_at_ms REAL,
+						line TEXT NOT NULL
+					);
+				`);
+				const upsertExisting = idxDb.prepare(`
+					INSERT INTO cov (k, folded_at_ms, line) VALUES (?, ?, ?)
+					ON CONFLICT(k) DO UPDATE SET folded_at_ms = excluded.folded_at_ms, line = excluded.line
+				`);
+				const getExisting = idxDb.prepare("SELECT folded_at_ms FROM cov WHERE k = ?");
+				const insertIncoming = idxDb.prepare("INSERT INTO cov (k, folded_at_ms, line) VALUES (?, ?, ?)");
+				const updateIncoming = idxDb.prepare("UPDATE cov SET folded_at_ms = ?, line = ? WHERE k = ?");
+
+				if (fs.existsSync(/* turbopackIgnore: true */ outCovPath)) {
+					idxDb.exec("BEGIN;");
+					try {
+						forEachJsonlRecordInFileSync(outCovPath, (c) => {
+							const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+							const ms = parseTimestampMs(c.foldedAt);
+							upsertExisting.run(k, Number.isFinite(ms) ? ms : null, JSON.stringify(c));
+						});
+						idxDb.exec("COMMIT;");
+					} catch (err) {
+						try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+						throw err;
+					}
+				}
+
+				let covChanged = false;
+				idxDb.exec("BEGIN;");
+				try {
+					forEachJsonlRecordInFileSync(incCovEntry.diskPath, (c) => {
+						const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+						const incMs = parseTimestampMs(c.foldedAt);
+						const incDbMs = Number.isFinite(incMs) ? incMs : null;
+						const prev = getExisting.get(k) as { folded_at_ms: number | null } | undefined;
+						if (!prev) {
+							insertIncoming.run(k, incDbMs, JSON.stringify(c));
+							covChanged = true;
+						} else {
+							const prevMs = prev.folded_at_ms === null ? -Infinity : Number(prev.folded_at_ms);
+							if (incMs > prevMs) {
+								updateIncoming.run(incDbMs, JSON.stringify(c), k);
+								covChanged = true;
+							}
+						}
+					});
+					idxDb.exec("COMMIT;");
+				} catch (err) {
+					try { idxDb.exec("ROLLBACK;"); } catch { /* ignore */ }
+					throw err;
+				}
+
+				if (covChanged) {
+					writeStreamedJsonlAtomicSync(outCovPath, (writeLine) => {
+						for (const row of idxDb.prepare("SELECT line FROM cov ORDER BY seq ASC").iterate() as Iterable<{ line: string }>) {
+							writeLine(row.line);
+						}
+					});
+					graphChanged = true;
 				}
 			});
-			if (winningIncoming.size > 0) {
-				writeStreamedJsonlAtomicSync(outCovPath, (writeLine) => {
-					if (fs.existsSync(/* turbopackIgnore: true */ outCovPath)) {
-						let idx = 0;
-						forEachJsonlRecordInFileSync(outCovPath, (c) => {
-							const curIdx = idx++;
-							const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
-							if (winningIncoming.has(k)) return;
-							if (existingIndex.get(k)?.lastIdx === curIdx) {
-								writeLine(JSON.stringify(c));
-							}
-						});
-					}
-					for (const winner of winningIncoming.values()) {
-						writeLine(winner.line);
-					}
-				});
-				graphChanged = true;
-			}
 		}
 
 		// Semantic merges for graph metadata; every other graph file keeps existing-or-add-missing below.
@@ -4032,27 +4168,98 @@ function verifyManagedMergeBaselineAfterDetach(
 	}
 }
 
-function isV2ManagedCoreArchivePath(relPath: string): boolean {
-	const parts = relPath.split("/");
-	if (parts.length === 1) return V2_FILE_MANAGED_TOP_FILES.has(parts[0]!);
-	return V2_FILE_MANAGED_TOP_DIRS.has(parts[0]!);
+function sanitizeStagedSettingsJson(dataEntries: StagedTarEntryMeta[]): void {
+	const stagedSettings = dataEntries.find((e) => e.path === "settings.json");
+	if (!stagedSettings) return;
+	try {
+		const parsed = sanitizeUserSettings(
+			JSON.parse(readBoundedUtf8FileSync(stagedSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json")),
+		);
+		if (parsed) {
+			if (parsed.agent?.fileAccess) {
+				const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(
+					parsed.agent.fileAccess,
+					process.platform,
+				);
+				parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
+			}
+			writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`);
+			stagedSettings.size = fs.statSync(/* turbopackIgnore: true */ stagedSettings.diskPath).size;
+		}
+	} catch {
+		/* fall through to raw staged bytes */
+	}
 }
 
-function enforceReplaceCoreCap(stagedDbPath: string, dataEntries: readonly StagedTarEntryMeta[]): void {
-	let coreBytes = fs.statSync(/* turbopackIgnore: true */ stagedDbPath).size;
-	for (const entry of dataEntries) {
-		if (entry.path === APP_DB_ARCHIVE_PATH || entry.path.startsWith("library/")) continue;
-		if (!isV2ManagedCoreArchivePath(entry.path)) continue;
-		coreBytes += entry.size;
-	}
+function enforceReplaceCoreCap(stageDir: string, stagedDbPath: string): void {
+	const managedFiles = collectManagedV2Files(stageDir);
+	const coreBytes =
+		fs.statSync(/* turbopackIgnore: true */ stagedDbPath).size +
+		managedFiles.reduce((sum, file) => sum + file.size, 0);
 	if (coreBytes > MAX_CORE_SNAPSHOT_BYTES) {
 		throw new Error("Restoring this backup would exceed the 256 MiB limit for profile data outside Study Library.");
 	}
 }
 
+function measureDryRunMergedAttachmentBytes(
+	targetDir: string,
+	stageDir: string,
+	dataEntries: readonly StagedTarEntryMeta[],
+): number {
+	const effectiveMetaCache = new Map<string, ReturnType<typeof readAttachmentMeta>>();
+	const getEffectiveMeta = (attId: string): ReturnType<typeof readAttachmentMeta> => {
+		if (effectiveMetaCache.has(attId)) return effectiveMetaCache.get(attId)!;
+		const targetMetaPath = path.join(/* turbopackIgnore: true */ targetDir, "attachments", `${attId}.meta.json`);
+		const hasTargetMeta = fs.lstatSync(/* turbopackIgnore: true */ targetMetaPath, { throwIfNoEntry: false }) !== undefined;
+		const meta = hasTargetMeta ? readAttachmentMeta(attId, targetDir) : readAttachmentMeta(attId, stageDir);
+		effectiveMetaCache.set(attId, meta);
+		return meta;
+	};
+	const isExportableMergedAttachment = (rel: string): boolean => {
+		if (isAllowedV2ExportFilePath(rel)) return true;
+		if (!rel.startsWith("attachments/") || !rel.toLowerCase().endsWith(".extracted.json")) return false;
+		const parts = rel.split("/");
+		return parts.length === 3 && isAttachmentSha256(parts[1]!) && getEffectiveMeta(parts[1]!)?.filename === parts[2];
+	};
+
+	const sizesByRel = new Map<string, number>();
+	const targetAttRoot = path.join(/* turbopackIgnore: true */ targetDir, "attachments");
+	const rootStat = fs.lstatSync(/* turbopackIgnore: true */ targetAttRoot, { throwIfNoEntry: false });
+	if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+		const walk = (absDir: string, relPrefix: string): void => {
+			for (const d of fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true })) {
+				if (d.isSymbolicLink()) continue;
+				if (isSecretName(d.name) || isSqliteSidecarOrTempName(d.name) || isDerivedSearchIndexName(d.name)) continue;
+				const rel = `${relPrefix}/${d.name}`;
+				const abs = path.join(/* turbopackIgnore: true */ absDir, d.name);
+				if (d.isDirectory()) {
+					walk(abs, rel);
+				} else if (d.isFile()) {
+					if (!isExportableMergedAttachment(rel)) continue;
+					const stat = fs.lstatSync(/* turbopackIgnore: true */ abs);
+					if (stat.isSymbolicLink() || !stat.isFile()) continue;
+					sizesByRel.set(rel, stat.size);
+				}
+			}
+		};
+		walk(targetAttRoot, "attachments");
+	}
+	for (const entry of dataEntries) {
+		if (!entry.path.startsWith("attachments/")) continue;
+		const targetPath = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
+		if (fs.existsSync(/* turbopackIgnore: true */ targetPath)) continue;
+		if (!isExportableMergedAttachment(entry.path)) continue;
+		sizesByRel.set(entry.path, entry.size);
+	}
+	let total = 0;
+	for (const size of sizesByRel.values()) total += size;
+	return total;
+}
+
 function measureMergedCoreBytes(opts: {
 	mergedDbPath: string;
 	targetDir: string;
+	stageDir: string;
 	mergedOutDir: string;
 	mergedTopItems: readonly string[];
 	dataEntries: readonly StagedTarEntryMeta[];
@@ -4064,16 +4271,7 @@ function measureMergedCoreBytes(opts: {
 
 	for (const topItem of allCoreTopItems) {
 		if (topItem === "attachments" && opts.dryRun) {
-			for (const file of collectManagedV2FilesForTopItem(opts.targetDir, "attachments")) {
-				total += file.size;
-			}
-			for (const entry of opts.dataEntries) {
-				if (!entry.path.startsWith("attachments/")) continue;
-				const targetPath = path.join(/* turbopackIgnore: true */ opts.targetDir, ...entry.path.split("/"));
-				if (!fs.existsSync(/* turbopackIgnore: true */ targetPath)) {
-					total += entry.size;
-				}
-			}
+			total += measureDryRunMergedAttachmentBytes(opts.targetDir, opts.stageDir, opts.dataEntries);
 			continue;
 		}
 		const sourceBase = mergedSet.has(topItem) ? opts.mergedOutDir : opts.targetDir;
@@ -4087,6 +4285,7 @@ function measureMergedCoreBytes(opts: {
 function enforceMergedCoreCap(opts: {
 	mergedDbPath: string;
 	targetDir: string;
+	stageDir: string;
 	mergedOutDir: string;
 	mergedTopItems: readonly string[];
 	dataEntries: readonly StagedTarEntryMeta[];
@@ -4282,7 +4481,10 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			verifyStagedSqliteDb(stagedDbPath);
 			const stagedSha256ByRelPath = new Map(dataEntries.map((e) => [e.path, e.sha256]));
 			if (options.mode === "replace") {
-				enforceReplaceCoreCap(stagedDbPath, dataEntries);
+				// Sanitize settings.json inside staging BEFORE measuring the 256 MiB core cap so
+				// dry-run, live replace, and subsequent exports always evaluate the exact final bytes.
+				sanitizeStagedSettingsJson(dataEntries);
+				enforceReplaceCoreCap(stageDir, stagedDbPath);
 				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
 					knownSha256ByRelPath: stagedSha256ByRelPath,
 				});
@@ -4343,6 +4545,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					enforceMergedCoreCap({
 						mergedDbPath,
 						targetDir,
+						stageDir,
 						mergedOutDir,
 						mergedTopItems: fileStats.mergedTopItems,
 						dataEntries,
@@ -4423,6 +4626,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				enforceMergedCoreCap({
 					mergedDbPath,
 					targetDir,
+					stageDir,
 					mergedOutDir,
 					mergedTopItems: fileStats.mergedTopItems,
 					dataEntries,
@@ -4493,15 +4697,20 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						}
 					}
 
-					options.onBeforeCommitForTest?.();
-
-					// Commit point: delete journal
-					fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
-
 					let bytesWritten = fs.statSync(/* turbopackIgnore: true */ resolveAppDbPath(targetDir)).size;
 					for (const e of dataEntries) {
 						if (e.path !== APP_DB_ARCHIVE_PATH) bytesWritten += e.size;
 					}
+
+					options.onBeforeCommitForTest?.();
+
+					// Commit point: atomically rename journal to `.restore-committed` (zero disk allocation)
+					// so startup recovery can unambiguously distinguish post-commit cleanup from lost journals.
+					renameRetryingSync(
+						/* turbopackIgnore: true */ journalPath,
+						/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ rollbackDir, RESTORE_COMMITTED_MARKER),
+						false,
+					);
 
 					return {
 						dryRun: false,
@@ -4555,28 +4764,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 			// Checkpoint WAL, exit WAL mode, and release all handles on live learnharness.db before moving it.
 			closeAndFlushLiveDb(targetDir);
-
-			// Sanitize settings.json inside staging before touching live files.
-			const stagedSettings = dataEntries.find((e) => e.path === "settings.json");
-			if (stagedSettings) {
-				try {
-					const parsed = sanitizeUserSettings(
-						JSON.parse(readBoundedUtf8FileSync(stagedSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json")),
-					);
-					if (parsed) {
-						if (parsed.agent?.fileAccess) {
-							const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(
-								parsed.agent.fileAccess,
-								process.platform,
-							);
-							parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
-						}
-						writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`);
-					}
-				} catch {
-					/* fall through to raw staged bytes */
-				}
-			}
 
 			// Reconstruct Study Library inside staging BEFORE writing the swap journal so Phase 2c
 			// is a single O(1) directory rename with zero disk allocations inside the swap window.
@@ -4658,8 +4845,13 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 				options.onBeforeCommitForTest?.();
 
-				// Commit point: deleting the journal atomically finalizes the replace-restore.
-				fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
+				// Commit point: atomically rename journal to `.restore-committed` (zero disk allocation)
+				// so startup recovery can unambiguously distinguish post-commit cleanup from lost journals.
+				renameRetryingSync(
+					/* turbopackIgnore: true */ journalPath,
+					/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ rollbackDir, RESTORE_COMMITTED_MARKER),
+					false,
+				);
 
 				return {
 					dryRun: false,

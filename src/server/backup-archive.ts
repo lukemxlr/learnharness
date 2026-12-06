@@ -58,6 +58,17 @@ function hasPreservedFsErrno(err: unknown): boolean {
 	return typeof code === "string" && PRESERVED_FS_ERRNO_CODES.has(code);
 }
 
+function writeAllSync(fd: number, data: Buffer): void {
+	let offset = 0;
+	while (offset < data.length) {
+		const written = fs.writeSync(fd, data, offset, data.length - offset);
+		if (!written || written <= 0) {
+			throw new Error("Short write while extracting backup archive.");
+		}
+		offset += written;
+	}
+}
+
 function writeOctal(buf: Buffer, offset: number, length: number, value: number): void {
 	const oct = Math.max(0, Math.floor(value)).toString(8);
 	const padded = oct.padStart(length - 1, "0").slice(-(length - 1));
@@ -599,7 +610,7 @@ async function validateTarFilePaths(
 		if (hasPreservedFsErrno(err)) {
 			throw err;
 		}
-		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
+		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized") || err.message.includes("Short write"))) {
 			throw err;
 		}
 		throw new Error(`Invalid or oversized backup archive: ${err instanceof Error ? err.message : String(err)}`);
@@ -827,7 +838,7 @@ export async function extractTarGzToDir(
 					const take = Math.min(state.remaining, buf.length - pos);
 					if (take > 0) {
 						const slice = buf.subarray(pos, pos + take);
-						fs.writeSync(state.fd, slice);
+						writeAllSync(state.fd, slice);
 						state.hash.update(slice);
 						pos += take;
 						state.remaining -= take;
@@ -859,7 +870,7 @@ export async function extractTarGzToDir(
 		if (hasPreservedFsErrno(err)) {
 			throw err;
 		}
-		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
+		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized") || err.message.includes("Short write"))) {
 			throw err;
 		}
 		throw new Error(`Invalid or oversized backup archive: ${err instanceof Error ? err.message : String(err)}`);
