@@ -65,3 +65,26 @@ Stand: 2026-12-06. Paketbranch `m0/paket-5-budgets-streaming-enospc`, Basis `mai
   - Streng danach getrennte statische Prüfungen: `npx tsc --noEmit` (Exit 0), `npx eslint` auf allen 6 Paket-5-TS-Dateien (Exit 0), `git diff --check main..HEAD` (Exit 0), `graphify update .` (Exit 0).
 - **Dokumentations-Folgecommit:** Nach `e19783f7` wurden ausschließlich Dokumentationsdateien (`docs/v0.9.0/`) aktualisiert; `git diff e19783f7..HEAD -- src app electron tests` ist leer.
 - **Stopp-Bedingung eingehalten:** Gemäß Nutzerauftrag bei externem Paket-GO gestoppt — **kein Merge nach `main`, kein `git push`, kein Start von `M0-07`, kein Worktree-Cleanup vor Nutzerfreigabe.** Vorbestehende fremde Änderungen (`AGENTS.md`, `.scratch/`, `docs/agents/`) blieben vollständig unberührt. `M0-07`/`M0-08` bleiben **UNVERIFIED**.
+
+## Integration und Abschluss auf `main` (2026-12-06)
+
+- **Nutzerfreigabe & Vorprüfungen:** Externes GO akzeptiert. Geprüft vor Integration:
+  - `git merge-base --is-ancestor e19783f709ebf9ce3b548e275e64a9dc518bb3d6 5ffdfc3e` = Exit 0 (`e19783f7` ist direkter Vorfahr des Paket-HEADs `5ffdfc3e`).
+  - `git diff --name-only e19783f7..5ffdfc3e` enthält ausschließlich 4 Dokumentationsdateien unter `docs/v0.9.0/` (`PAKET-5-CHECKPOINT.md`, `STATUS.md`, `m0-audit/REVIEWS.md`, `m0-audit/issues/T12-...md`); keine Code- oder Teständerung nach dem GO-Commit.
+- **Fast-Forward-Integration:** `main` per `git merge --ff-only m0/paket-5-budgets-streaming-enospc` von `81300519974bec76f28cfe8bdf4471baa10e1eb8` auf `5ffdfc3e185d3292795f6cfa21db93f58a941049` integriert. Folgecommit auf `main` enthält ausschließlich Abschlussdokumentation.
+- **Frische Abschlussprüfungen auf `main` @ `5ffdfc3e` (identische Testbedingungen, streng getrennt):**
+  - Isolierte M0-Gesamtsuite (`26` `tests/m0-*.test.ts`-Dateien, `--test-concurrency=2`, `NODE_OPTIONS=--max-old-space-size=4096`): **268/268 Tests bestanden, 58 Suites, 0 Fehler, 0 Skips, Exit 0**.
+    - Merge-Deckel: `150.33 + 150.33 MiB` in Dry-Run und Live abgelehnt; `220.40 MiB` akzeptiert inkl. `220.40 MiB`-Sicherheitsbackup (`<= 256 MiB`, 44 Chats).
+    - Großprofil nahe 2 GiB (`100.31 MiB` Core-DB + `72 × 25 MiB` Library in separaten Prozessen):
+      - Export: `peakRssMiB=283.3`, `peakDiskMiB=2003.7`, `finalDiskMiB=1903.4`
+      - Replace: `peakRssMiB=274.3`, `peakDiskMiB=3908.1`, `finalDiskMiB=1906.4`
+      - Merge: `peakRssMiB=254.4`, `peakDiskMiB=3704.5`, `finalDiskMiB=1902.3`
+    - 245,4 MiB / 1.500.000-Zeilen-`coverage.jsonl`-Merge: `maxRssMiB=333.2`.
+  - Getrennte statische Prüfungen: `npx tsc --noEmit` (Exit 0), `npx eslint` auf allen 6 Paket-5-TS-Dateien (Exit 0), `graphify update .` (Exit 0, keine Code-Topologieänderung).
+- **Cleanup nachweislich integrierter Worktrees & Branches:**
+  - Nach Clean- und `git cherry -v main`-Nachweis (`- 73d64eba`, `- a191b2da`, `m0/paket-5-budgets-streaming-enospc` Vorfahr von `main`) entfernt:
+    - Worktree `C:/Users/User/.t3/worktrees/LearnHarness/t3-b54ccd54-52e03b973211cd24/repo` + Branch `t3/streaming-core-enospc-backup` (`73d64eba`)
+    - Worktree `C:/Users/User/.t3/worktrees/LearnHarness/t3-46b59dc8-917c21241513cd63/repo` + Branch `t3/t12-multiprocess-enospc-acceptance-tests` (`a191b2da`)
+    - Branch `m0/paket-5-budgets-streaming-enospc` (`5ffdfc3e`)
+  - Unberührt erhalten: fremder Worktree `C:/Users/User/Desktop/LearnHarness/repo-beta-paket-1` (`fix/beta-v080-paket-1`), Branch `feat/exam-platform-m1-m5` sowie vorbestehende fremde Arbeitsbaum-Änderungen (`M AGENTS.md`, `?? .scratch/`, `?? docs/agents/`).
+- **Abschlussstatus:** **Alle 16 Vor-M0-07-Audit-Befunde** (`3.1`–`3.13`, `4.2`–`4.4`) sind auf `main` abgeschlossen. Die allgemeine Legacy-V1-Merge-Transaktionalitätslücke bleibt separat offen (`STATUS.md` §2.4). `M0-07`/`M0-08` bleiben **UNVERIFIED**. Kein Push, kein Start von `M0-07`.

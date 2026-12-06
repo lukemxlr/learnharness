@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-06 · **Git-Branch:** `m0/paket-5-budgets-streaming-enospc` (Basis `main` @ `81300519`, **noch nicht in `main` gemergt**) · Paket 5 (`T12`) mit externem Paket-GO (GPT 6.2 Sol High) auf exakt `e19783f709ebf9ce3b548e275e64a9dc518bb3d6` (Doku-Folgecommit auf Paketbranch), unpushed.
+> **Stand:** 2026-12-06 · **Git-Branch:** `main` · Paket 5 (`T12`) mit externem Paket-GO auf exakt `e19783f709ebf9ce3b548e275e64a9dc518bb3d6` per Fast-Forward in `main` integriert (Doku-Folgecommit `5ffdfc3e` + Abschlussdoku auf `main`), unpushed. **Alle 16 Vor-M0-07-Audit-Befunde sind auf `main` abgeschlossen.**
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
@@ -9,7 +9,7 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
-**Paket 5 abgeschlossen auf Paketbranch `m0/paket-5-budgets-streaming-enospc` (2026-12-06, noch nicht auf `main` gemergt):** Externes GPT-6.2-Sol-High-GO für `T12` (`4.3` + Merge-Deckel-Anteil `3.10`) auf exakt `e19783f709ebf9ce3b548e275e64a9dc518bb3d6`. Auf `e19783f7` vollständig verifiziert (**268/268 M0-Tests, 58 Suites, 0 Fehler, 0 Skips**, getrennt `npx tsc --noEmit`, Paket-ESLint, `git diff --check`, `graphify update .` jeweils Exit 0). `T12` ist **ERLEDIGT auf Paketbranch** (alle 16 Vor-M0-07-Audit-Befunde extern geschlossen: 14 auf `main`, `4.3` + Restanteil `3.10` auf Paketbranch `m0/paket-5-budgets-streaming-enospc`). Gemäß Nutzerauftrag am externen Paket-GO gestoppt: **kein Merge nach `main`, kein Push, kein Start von `M0-07`**. `M0-07`/`M0-08` bleiben **UNVERIFIED**. Details im [Paket-5-Checkpoint](./PAKET-5-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
+**Paket 5 abgeschlossen auf `main` (2026-12-06):** Externes GPT-6.2-Sol-High-GO für `T12` (`4.3` + Merge-Deckel-Anteil `3.10`) auf exakt `e19783f709ebf9ce3b548e275e64a9dc518bb3d6` vom Nutzer akzeptiert. Nach Prüfung der Vorfahreneigenschaft (`e19783f7` Vorfahr von `5ffdfc3e`, ausschließlich Doku-Folgecommit `5ffdfc3e`) wurde `m0/paket-5-budgets-streaming-enospc` per Fast-Forward von `81300519` auf `5ffdfc3e` in `main` integriert und auf `main` vollständig unter identischen Testbedingungen verifiziert (**268/268 M0-Tests, 58 Suites, 0 Fehler, 0 Skips**, inkl. 256-MiB-/nahe-2-GiB-Großprofil- und `ENOSPC`-Tests; getrennt `npx tsc --noEmit`, Paket-ESLint, `graphify update .` jeweils Exit 0). `T12` ist **ERLEDIGT auf `main`**. Damit sind **alle 16 Vor-M0-07-Audit-Befunde** (`3.1`–`3.13`, `4.2`–`4.4`) und **alle 5 Pakete (Pakete 1–5)** extern geprüft und auf `main` abgeschlossen. Die allgemeine Legacy-V1-Merge-Transaktionalitätslücke bleibt als separater offener Restpunkt bestehen (§2.4). `M0-07`/`M0-08` bleiben **UNVERIFIED**. Kein Push, kein Start von `M0-07`. Details im [Paket-5-Checkpoint](./PAKET-5-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
 
 **Paket 4 abgeschlossen auf `main` (2026-12-06):** Externes GPT-6.2-Sol-High-GO für `T11` (`3.5` + Transport-Anteil `3.10`) auf exakt `d0b95c3687b76b57f9f70d208410a1f132c1ab45` vom Nutzer akzeptiert. Nach Prüfung der Vorfahreneigenschaft und des reinen Doku-Folgecommits (`66b17c0b`) wurde `m0/paket-4-atomic-streaming-transport` per Fast-Forward von `d2f6ef64` auf `66b17c0b` in `main` integriert und auf `main` vollständig verifiziert. `T11` ist **ERLEDIGT auf `main`**; `_allowPreUploadedTargetAttachments` ist auf `main` vollständig entfernt. Audit-Befund `3.10` bleibt bis zum Abschluss von `T12` **teilweise offen** (Transport-Anteil erledigt, 256-MiB-Core-Deckel/Streaming-RAM-Spitzen/`ENOSPC` in `T12`). Pakete 1–4 sind auf `main` abgeschlossen. `M0-07`/`M0-08` bleiben **UNVERIFIED**. Kein Push, kein Start von Paket 5. Details im [Paket-4-Checkpoint](./PAKET-4-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
 
@@ -17,7 +17,7 @@
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Vor-M0-07-Audit vollständig extern geschlossen; Paket 5 auf Paketbranch vor Main-Merge)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **14 von 16 Befunden auf `main`** (`3.1`–`3.9`, `3.11`–`3.13`, `4.2`, `4.4`), **2 verbleibende Befunde (`4.3` + Restanteil `3.10` in `T12`) mit externem GO auf Paketbranch `m0/paket-5-budgets-streaming-enospc` @ `e19783f7`** (noch nicht in `main` gemergt). `M0-07`/`M0-08` bleiben **UNVERIFIED**. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Vor-M0-07-Audit vollständig auf `main` abgeschlossen; bereit für `M0-07`)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **alle 16 von 16 Befunden (`3.1`–`3.13`, `4.2`–`4.4`) vollständig extern geschlossen und auf `main` integriert** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde)*. Separater Restpunkt: allgemeine Legacy-V1-Merge-Transaktionalität (§2.4). `M0-07`/`M0-08` bleiben **UNVERIFIED**. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
@@ -28,7 +28,7 @@
 
 ---
 
-## 2. Detailstand Meilenstein 0 (`main` @ `d0b95c36` + Abschlussdoku)
+## 2. Detailstand Meilenstein 0 (`main` @ `e19783f7` + Abschlussdoku)
 
 ### 2.1 Abgeschlossen & verifiziert auf `main`
 
@@ -53,25 +53,19 @@
 | **`T6` (`3.8`)** | `50838f16` → `a4ddcfc5` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Graph-/Chat-Merge-Parität zum Altimport inkl. verschachtelter Chat-Zeitstempel und Recovery defekter bestehender `sources.json` |
 | **`T7` (`3.9`)** | `2a269aa5`, `fbcb6859`, `d7bd084f` → `a4ddcfc5` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Semantische DB-Payload-/Summary-/`errorSplit`-Prüfung vor Aktivierung sowie Legacy-Snapshot-SHA-256- und Ziel-ID-Konfliktvalidierung |
 | **`T11` (`3.5` + Transport-Anteil `3.10`)** | `ba287a71`, `efe2094a`, `3cefadf4`, `d7e0089c`, `0f6e20bb`, `aacdf9ba`, `71adf57e` → `d0b95c36` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Atomarer, gestreamter Desktop→Server-Multi-Part-Transport ohne Anhangs-Vorabuploads, Entfernung `_allowPreUploadedTargetAttachments`, Abbau `Map<string, Buffer>`, bytegenaue SQLite-Snapshot-Verifikation |
+| **`T12` (`4.3` + Merge-Deckel-Anteil `3.10`)** | `a4c75a7f`, `bd40e91e`, `a8d58428`, `58e523df`, `4994c3b6`, `cf2f6c06`, `adc356ac` → `e19783f7` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | 256-MiB-Core-Deckel nach Merge/Replace (Dry-Run & Live identisch, inkl. Symlink-/Junction-Schutz), Single-Pass-Streaming-Export, SQLite-`.iterate()`, On-Disk-SQLite-Scratch-Index (UTF-16LE-BLOB) für Graph-JSONL-Merges, Disk-Space-Budget, Zero-Alloc-Swap-Fenster, Commit-Marker `.restore-committed` & `ENOSPC`-Härtung |
 
-**Letzte Gesamtprüfung auf `main` (`66b17c0b`, Code identisch zu `d0b95c36`, 2026-12-06):**
-Auf `main` @ `66b17c0b`: **234/234 M0-Tests, 51 Suites, 0 Fehler, 0 Skips, Exit 0** (`node --import tsx --test` auf allen 23 `tests/m0-*.test.ts`); getrennt danach `npx tsc --noEmit`, `npx eslint` auf allen 9 TS-Dateien des Paket-Diffs `d2f6ef64..66b17c0b`, `node --check electron/local-migrate-v2.cjs` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
+**Letzte Gesamtprüfung auf `main` (`5ffdfc3e`, Code identisch zu `e19783f7`, 2026-12-06):**
+Auf `main` @ `5ffdfc3e`: **268/268 M0-Tests, 58 Suites, 0 Fehler, 0 Skips, Exit 0** (`node --import tsx --test --test-concurrency=2` auf allen 26 `tests/m0-*.test.ts` inkl. 256-MiB-/nahe-2-GiB-Großprofil- & `ENOSPC`-Nachweisen: Export `peakRssMiB=283.3` / `peakDiskMiB=2003.7`, Replace `274.3` / `3908.1`, Merge `254.4` / `3704.5`, 245,4-MiB-/1,5M-Zeilen-`coverage.jsonl`-Merge `333.2 MiB`); getrennt danach `npx tsc --noEmit`, `npx eslint` auf allen 6 TS-Dateien des Paket-5-Diffs `81300519..5ffdfc3e` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
 
 **Befristete Übergangs-Ausnahme (`T11` — auf `main` entfernt):**
 - `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (samt ungenutztem `fallbackDir`) ist auf `main` (`d0b95c36`) **vollständig entfernt**.
 
 ---
 
-### 2.2 Verbleibende Vor-M0-07-Tickets (Paket 5)
+### 2.2 Verbleibende Vor-M0-07-Tickets
 
-**Paket 5 (`T12`) ERLEDIGT auf Paketbranch `m0/paket-5-budgets-streaming-enospc` @ `e19783f7` (externes GO, noch nicht nach `main` gemergt).** Gestoppt vor Main-Merge; kein Push, kein Start von `M0-07`.
-
-| Ticket | Audit-ID | Schwere | Kurzbeschreibung | Hauptdateien | Blockiert durch | Paket |
-|---|---|---|---|---|---|---|
-| [`T12`](./m0-audit/issues/T12-4.3-3.10-merge-core-cap-streaming-and-enospc.md) | `4.3` + Restanteil `3.10` | Hoch / Mittel | 256-MiB-Core-Deckel nach Merge/Replace, Streaming-Export/Merge-RAM-Spitzen, Disk-Space-Budget & `ENOSPC`-/Recovery-Härtung | `src/server/backups-v2.ts`, `src/server/backup-archive.ts`, `src/server/library.ts` | `T3`–`T8`, `T11` | **Paket 5 — ERLEDIGT auf Paketbranch (`e19783f7`, externes GO; noch nicht auf `main`)** |
-
-**Letzte Gesamtprüfung auf Paketbranch `m0/paket-5-budgets-streaming-enospc` (`e19783f7`, 2026-12-06):**
-**268/268 M0-Tests, 58 Suites, 0 Fehler, 0 Skips, Exit 0** (`node --import tsx --test --test-concurrency=2` auf allen 26 `tests/m0-*.test.ts`); getrennt danach `npx tsc --noEmit`, `npx eslint` auf allen 6 Paket-5-TS-Dateien, `git diff --check main..HEAD` und `graphify update .`: jeweils **Exit 0**. Nach `e19783f7` ausschließlich Dokumentations-Folgecommit.
+**Keine offenen Vor-M0-07-Tickets mehr.** Alle 12 Tickets (`T1`–`T12`) bzw. **alle 16 Vor-M0-07-Audit-Befunde** (`3.1`–`3.13`, `4.2`–`4.4`) sind extern geprüft und per Fast-Forward auf `main` abgeschlossen. Kein Start von `M0-07` in dieser Session.
 
 ---
 
