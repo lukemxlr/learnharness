@@ -22,7 +22,7 @@ import { activeProblemOf, danglingQuestionOf, type LhMessage } from "../../core/
 import { phaseAt3Lh, type Phase3 } from "../../core/phases.ts";
 import { resolveAppDbPath, verifyDbIntegrity } from "./db.ts";
 import { toExamSimulationSummary } from "./exam-sim.ts";
-import { withExclusiveProfileLockSync } from "./profile-lock.ts";
+import { isValidExclusiveToken, withExclusiveProfileLockSync } from "./profile-lock.ts";
 import { ensureAppDbSchema } from "./schema.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -92,6 +92,11 @@ export interface MigrateLegacyProfileOptions {
 	 * atomic rename onto `learnharness.db`. Intended for deterministic crash/activation tests.
 	 */
 	beforeActivate?: (ctx: { stagingDbPath: string; targetDbPath: string; report: LegacyMigrationReport }) => void;
+	/**
+	 * Optional active exclusive profile lock token when invoked inside an outer
+	 * `withExclusiveProfileLockSync` bracket (such as `bootstrapProfileStorage`).
+	 */
+	_exclusiveToken?: symbol;
 }
 
 export type MigrateLegacyProfileResult =
@@ -1344,7 +1349,7 @@ export function migrateLegacyProfileToSqlite(
 	const resolvedDir = path.resolve(/* turbopackIgnore: true */ dataDir);
 	const targetDbPath = resolveAppDbPath(resolvedDir);
 
-	return withExclusiveProfileLockSync(resolvedDir, "legacy-migration", () => {
+	const run = (): MigrateLegacyProfileResult => {
 		if (fs.existsSync(/* turbopackIgnore: true */ targetDbPath)) {
 			removeOrphanedMigratingArtifacts(resolvedDir, targetDbPath);
 			return { status: "skipped_target_exists", targetDbPath, report: null };
@@ -1435,5 +1440,10 @@ export function migrateLegacyProfileToSqlite(
 			removeDbArtifacts(stagingDbPath);
 			throw err;
 		}
-	});
+	};
+
+	if (isValidExclusiveToken(resolvedDir, options?._exclusiveToken)) {
+		return run();
+	}
+	return withExclusiveProfileLockSync(resolvedDir, "legacy-migration", run);
 }

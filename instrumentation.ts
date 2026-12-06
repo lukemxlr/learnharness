@@ -4,15 +4,37 @@ import { PHASE_PRODUCTION_BUILD } from "next/constants";
  * must not prevent access to existing learning data or teaching/practice. */
 export async function register() {
 	if (process.env.NEXT_RUNTIME === "nodejs") {
-		if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) {
-			const { PATHS } = await import("./config.ts");
-			const { recoverInterruptedBackupRestore } = await import("./src/server/backup-recovery.ts");
-			recoverInterruptedBackupRestore(PATHS.data);
+		if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD) {
+			return;
 		}
-		const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
-		initializeModelCatalog();
+		const { PATHS } = await import("./config.ts");
+		const { bootstrapProfileStorage } = await import("./src/server/profile-bootstrap.ts");
+		const boot = bootstrapProfileStorage(PATHS.data);
+		if (!boot.ok) {
+			console.error(
+				`[boot] Profile storage bootstrap failed (${boot.code}): ${boot.error}` +
+					(boot.lockPath ? ` [lock: ${boot.lockPath}]` : ""),
+			);
+			return;
+		}
+
+		const { markProfileServiceReady, quarantineProfile } = await import("./src/store/sqlite/profile-lock.ts");
+		try {
+			const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
+			initializeModelCatalog();
+		} catch (error) {
+			quarantineProfile(PATHS.data, error, "BOOT_FAILED");
+			console.error("[boot] Core runtime initialization failed:", error);
+			return;
+		}
+
 		const { initializePlugins } = await import("./src/server/plugins.ts");
-		try { await initializePlugins(); }
-		catch (error) { console.error("[plugins] Initialization failed; plugin management will report the error:", error); }
+		try {
+			await initializePlugins();
+		} catch (error) {
+			console.error("[plugins] Initialization failed; plugin management will report the error:", error);
+		}
+
+		markProfileServiceReady(PATHS.data);
 	}
 }

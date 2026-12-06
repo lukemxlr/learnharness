@@ -26,3 +26,32 @@ export function enqueueNamedSerialWork<T>(name: string, fn: () => Promise<T> | T
 	map.set(name, tail);
 	return next;
 }
+
+/**
+ * Canonical lock acquisition order across all profile serial queues to prevent deadlocks
+ * (notably `commitExamSimulationToMemory`, which nests `learner` -> `exam-sim`).
+ */
+export const PROFILE_WORK_QUEUE_ORDER = [
+	"backup",
+	"library",
+	"goals",
+	"learner",
+	"exam-sim",
+	"activity",
+] as const;
+
+/**
+ * Execute `fn` inside all 6 profile work queues in the canonical deadlock-free order:
+ * `backup -> library -> goals -> learner -> exam-sim -> activity`.
+ */
+export function withAllProfileWorkQueues<T>(fn: () => Promise<T> | T): Promise<T> {
+	return enqueueNamedSerialWork("backup", () =>
+		enqueueNamedSerialWork("library", () =>
+			enqueueNamedSerialWork("goals", () =>
+				enqueueNamedSerialWork("learner", () =>
+					enqueueNamedSerialWork("exam-sim", () => enqueueNamedSerialWork("activity", fn)),
+				),
+			),
+		),
+	);
+}

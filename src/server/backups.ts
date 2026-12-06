@@ -33,49 +33,20 @@ import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts
 import { sanitizeUserSettings } from "../core/settings.ts";
 import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
 import { extractTarGzToDir, unpackTarGz, writeTarGzFile, type StagedTarEntryMeta, type TarEntry } from "./backup-archive.ts";
+import {
+	assertNoActiveLearningWork,
+	assertNoActiveWorkForRestore,
+	BackupConflictError,
+	setLegacyRestoreInFlight,
+} from "./backup-guards.ts";
 import { MANAGED_TOP_DIRS, MANAGED_TOP_FILES, RESTORE_TARGETS, recoverInterruptedBackupRestore, rollBackReplace } from "./backup-recovery.ts";
 import { importProfile } from "./migration.ts";
 import { applyLibraryRestore, enqueueLibraryWork, iterateLibraryArchive, inspectLibraryStorageStats, isLibraryArchivePath, LIBRARY_ARCHIVE_CATALOG, planLibraryRestore, resolveLibraryQuotaBytes } from "./library.ts";
-import { hasAnyRunningTurn } from "./turn-liveness.ts";
-import { hasAnyLiveJob } from "../agent/subagents/aborts.ts";
-import { extractionStatuses } from "../agent/subagents/extraction.ts";
-import { isMemoryCuratorRunning } from "./learner-memory.ts";
 import { enqueueLearnerWork } from "../store/learner.ts";
 import { enqueueGoalWork } from "../store/goals.ts";
 import { enqueueExamSimWork } from "../store/exam-sim.ts";
 
-export class BackupConflictError extends Error {
-	readonly status = 409;
-	constructor(message: string) {
-		super(message);
-		this.name = "BackupConflictError";
-	}
-}
-
-let restoreInFlight = false;
-
-/** Refuse destructive restore/import while turns, jobs, extractions, curator, or another restore are active. */
-export function assertNoActiveWorkForRestore(): void {
-	if (restoreInFlight) {
-		throw new BackupConflictError("Another backup restore or import is already in progress.");
-	}
-	assertNoActiveLearningWork();
-}
-
-function assertNoActiveLearningWork(): void {
-	if (hasAnyRunningTurn()) {
-		throw new BackupConflictError("Cannot restore a backup while a study session is actively generating a reply. Wait for it to finish or stop it first.");
-	}
-	if (hasAnyLiveJob()) {
-		throw new BackupConflictError("Cannot restore a backup while a background assistant job is running. Wait for it to finish or cancel it first.");
-	}
-	if (extractionStatuses().length > 0) {
-		throw new BackupConflictError("Cannot restore a backup while knowledge graph extraction is running. Try again in a moment.");
-	}
-	if (isMemoryCuratorRunning()) {
-		throw new BackupConflictError("Cannot restore a backup while the Learning Profile update is running. Try again in a moment.");
-	}
-}
+export { assertNoActiveLearningWork, assertNoActiveWorkForRestore, BackupConflictError };
 
 function resolveDataDir(): string {
 	return PATHS.data;
@@ -1533,7 +1504,7 @@ export async function restoreFromArchiveSourceAsync(options: {
 		return runGuarded();
 	}
 
-	restoreInFlight = true;
+	setLegacyRestoreInFlight(true);
 	try {
 		return await enqueueLibraryWork(() =>
 			enqueueGoalWork(() =>
@@ -1541,7 +1512,7 @@ export async function restoreFromArchiveSourceAsync(options: {
 			),
 		);
 	} finally {
-		restoreInFlight = false;
+		setLegacyRestoreInFlight(false);
 	}
 }
 

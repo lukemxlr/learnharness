@@ -40,6 +40,7 @@ export class ProfileLockError extends Error {
  * maintenance operation (backup restore/merge, recovery, or legacy migration) holds the profile.
  */
 export class ProfileExclusiveLockError extends Error {
+	readonly status = 409;
 	readonly code = "PROFILE_EXCLUSIVE_LOCK";
 	readonly dataDir: string;
 	readonly reason: string;
@@ -49,6 +50,83 @@ export class ProfileExclusiveLockError extends Error {
 		this.name = "ProfileExclusiveLockError";
 		this.dataDir = dataDir;
 		this.reason = reason;
+	}
+}
+
+export type ProfileBootState = "uninitialized" | "bootstrapping" | "ready" | "failed";
+export type ProfileQuarantineCode = "PROFILE_LOCKED" | "PROFILE_QUARANTINED" | "BOOT_FAILED";
+export type ProfileMaintenancePhase = "idle" | "draining" | "exclusive" | "reloading";
+
+export interface ProfileLifecycleState {
+	dataDir: string;
+	bootState: ProfileBootState;
+	serviceReady: boolean;
+	quarantinedReason: string | null;
+	quarantinedCode: ProfileQuarantineCode | null;
+	quarantinedLockPath: string | null;
+	maintenancePhase: ProfileMaintenancePhase;
+	activeLongRunningOps: Set<symbol>;
+}
+
+export type ProfileHealthResult =
+	| { ok: true; status: 200 }
+	| {
+			ok: false;
+			status: 503;
+			retryable: true;
+			code: "BOOT_IN_PROGRESS";
+			error: string;
+	  }
+	| {
+			ok: false;
+			status: 503;
+			retryable: false;
+			code: ProfileQuarantineCode;
+			error: string;
+			lockPath?: string;
+	  };
+
+/**
+ * Thrown when a profile has failed bootstrap or entered quarantine after a fatal
+ * lock, recovery, migration, schema, or rollback failure. Always maps to HTTP 503
+ * with `retryable: false`.
+ */
+export class ProfileQuarantinedError extends Error {
+	readonly status = 503;
+	readonly retryable = false;
+	readonly code: ProfileQuarantineCode;
+	readonly dataDir: string;
+	readonly lockPath: string | null;
+
+	constructor(
+		message: string,
+		dataDir: string,
+		code: ProfileQuarantineCode = "PROFILE_QUARANTINED",
+		lockPath: string | null = null,
+	) {
+		super(message);
+		this.name = "ProfileQuarantinedError";
+		this.dataDir = dataDir;
+		this.code = code;
+		this.lockPath = lockPath;
+	}
+}
+
+/**
+ * Thrown when a regular caller tries to access SQLite or profile services before
+ * `bootstrapProfileStorage(dataDir)` has completed successfully. Maps to HTTP 503
+ * with `retryable: true`.
+ */
+export class ProfileNotBootstrappedError extends Error {
+	readonly status = 503;
+	readonly retryable = true;
+	readonly code = "BOOT_IN_PROGRESS" as const;
+	readonly dataDir: string;
+
+	constructor(message: string, dataDir: string) {
+		super(message);
+		this.name = "ProfileNotBootstrappedError";
+		this.dataDir = dataDir;
 	}
 }
 
@@ -80,6 +158,7 @@ interface ProfileLockEntry {
 }
 
 const LOCK_REGISTRY_KEY = "__lhProfileLockRegistry_v1";
+const LIFECYCLE_REGISTRY_KEY = "__lhProfileLifecycleRegistry_v1";
 const EXIT_HOOK_KEY = "__lhProfileLockExitHookRegistered_v1";
 
 function getLockRegistry(): Map<string, ProfileLockEntry> {
@@ -92,6 +171,36 @@ function getLockRegistry(): Map<string, ProfileLockEntry> {
 	return registry;
 }
 
+function getLifecycleRegistry(): Map<string, ProfileLifecycleState> {
+	const g = globalThis as Record<string, unknown>;
+	let registry = g[LIFECYCLE_REGISTRY_KEY] as Map<string, ProfileLifecycleState> | undefined;
+	if (!registry) {
+		registry = new Map<string, ProfileLifecycleState>();
+		g[LIFECYCLE_REGISTRY_KEY] = registry;
+	}
+	return registry;
+}
+
+function getOrCreateLifecycleState(dataDir?: string): { key: string; state: ProfileLifecycleState } {
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	const registry = getLifecycleRegistry();
+	let state = registry.get(key);
+	if (!state) {
+		state = {
+			dataDir: resolved,
+			bootState: "uninitialized",
+			serviceReady: false,
+			quarantinedReason: null,
+			quarantinedCode: null,
+			quarantinedLockPath: null,
+			maintenancePhase: "idle",
+			activeLongRunningOps: new Set<symbol>(),
+		};
+		registry.set(key, state);
+	}
+	return { key, state };
+}
+
 function ensureProcessExitCleanup(): void {
 	const g = globalThis as Record<string, unknown>;
 	if (g[EXIT_HOOK_KEY]) return;
@@ -101,11 +210,48 @@ function ensureProcessExitCleanup(): void {
 	});
 }
 
+function canonicalizePath(targetPath: string): string {
+	const resolved = path.resolve(/* turbopackIgnore: true */ targetPath);
+	try {
+		return fs.realpathSync.native(/* turbopackIgnore: true */ resolved);
+	} catch {
+		const suffix: string[] = [];
+		let cur = resolved;
+		while (true) {
+			const parent = path.dirname(cur);
+			if (parent === cur) return resolved;
+			suffix.unshift(path.basename(cur));
+			cur = parent;
+			try {
+				const realAncestor = fs.realpathSync.native(/* turbopackIgnore: true */ cur);
+				return path.join(/* turbopackIgnore: true */ realAncestor, ...suffix);
+			} catch {
+				// walk up to nearest existing ancestor
+			}
+		}
+	}
+}
+
+export function normalizeProfilePathKey(targetPath: string): string {
+	const canonical = canonicalizePath(targetPath);
+	return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+export function resolveCanonicalProfileDir(dataDir?: string): { dataDir: string; key: string; lockPath: string } {
+	const canonical = canonicalizePath(dataDir ?? PATHS.data);
+	const key = process.platform === "win32" ? canonical.toLowerCase() : canonical;
+	const lockPath = path.join(/* turbopackIgnore: true */ canonical, PROFILE_LOCK_FILENAME);
+	return { dataDir: canonical, key, lockPath };
+}
+
 function resolveProfileDir(dataDir?: string): { dataDir: string; key: string; lockPath: string } {
-	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
-	const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
-	const lockPath = path.join(/* turbopackIgnore: true */ resolved, PROFILE_LOCK_FILENAME);
-	return { dataDir: resolved, key, lockPath };
+	return resolveCanonicalProfileDir(dataDir);
+}
+
+function isSameOrInsideDir(targetKey: string, dirKey: string): boolean {
+	if (targetKey === dirKey) return true;
+	const prefix = dirKey.endsWith(path.sep) ? dirKey : `${dirKey}${path.sep}`;
+	return targetKey.startsWith(prefix);
 }
 
 function sleepSyncMs(ms: number): void {
@@ -550,4 +696,237 @@ export function releaseAllProfileLocks(): void {
 		entry.exclusiveReason = null;
 		releaseEntryIfUnused(entry);
 	}
+}
+
+/** Update the storage bootstrap state for `dataDir` (used by `profile-bootstrap.ts`). */
+export function setProfileBootState(dataDir: string, bootState: ProfileBootState): void {
+	const { state } = getOrCreateLifecycleState(dataDir);
+	state.bootState = bootState;
+	if (bootState !== "ready") {
+		state.serviceReady = false;
+	}
+}
+
+/**
+ * Mark `dataDir` as fully service-ready after both storage bootstrap (`bootState === "ready"`)
+ * and post-boot runtime initialization in `instrumentation.ts` have succeeded.
+ */
+export function markProfileServiceReady(dataDir?: string): void {
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	const state = getLifecycleRegistry().get(key);
+	if (state && (state.quarantinedReason !== null || state.bootState === "failed")) {
+		throw new ProfileQuarantinedError(
+			state.quarantinedReason ?? `Profile "${resolved}" failed to bootstrap.`,
+			resolved,
+			state.quarantinedCode ?? "BOOT_FAILED",
+			state.quarantinedLockPath,
+		);
+	}
+	if (!state || state.bootState !== "ready") {
+		throw new ProfileNotBootstrappedError(
+			`Cannot mark profile "${resolved}" service-ready before storage bootstrap completes (bootState=${state?.bootState ?? "uninitialized"}).`,
+			resolved,
+		);
+	}
+	state.serviceReady = true;
+}
+
+/**
+ * Transition `dataDir` into permanent quarantined/failed state (`503`, `retryable: false`).
+ * Subsequent regular DB opens, file writes, and `/api/health` calls fail closed.
+ */
+export function quarantineProfile(
+	dataDir: string,
+	err: unknown,
+	codeOverride?: ProfileQuarantineCode,
+): void {
+	const { state } = getOrCreateLifecycleState(dataDir);
+	const message = err instanceof Error ? err.message : String(err);
+	const lockPath =
+		err instanceof ProfileLockError
+			? err.lockPath
+			: err instanceof ProfileQuarantinedError
+				? err.lockPath
+				: state.quarantinedLockPath;
+	let code: ProfileQuarantineCode;
+	if (err instanceof ProfileLockError) {
+		code = "PROFILE_LOCKED";
+	} else if (codeOverride) {
+		code = codeOverride;
+	} else if (err instanceof ProfileQuarantinedError) {
+		code = err.code;
+	} else if (state.bootState !== "ready") {
+		code = "BOOT_FAILED";
+	} else {
+		code = "PROFILE_QUARANTINED";
+	}
+	state.serviceReady = false;
+	if (state.bootState !== "ready") {
+		state.bootState = "failed";
+	}
+	state.quarantinedReason = message;
+	state.quarantinedCode = code;
+	state.quarantinedLockPath = lockPath ?? null;
+}
+
+/**
+ * Strictly read-only health view for `GET /api/health` (opens zero DBs and touches zero lock files).
+ * Distinguishes:
+ * 1. Ready (`200`, `{ ok: true }`)
+ * 2. Temporary boot-in-progress (`503`, `retryable: true`, `code: "BOOT_IN_PROGRESS"`)
+ * 3. Permanent boot/quarantine failure (`503`, `retryable: false`, `code`, `error`, `lockPath?`)
+ */
+export function getProfileHealth(dataDir?: string): ProfileHealthResult {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	const state = getLifecycleRegistry().get(key);
+	if (!state) {
+		return {
+			ok: false,
+			status: 503,
+			retryable: true,
+			code: "BOOT_IN_PROGRESS",
+			error: "Profile storage bootstrap has not completed yet.",
+		};
+	}
+	if (state.bootState === "failed" || state.quarantinedReason !== null) {
+		const code: ProfileQuarantineCode =
+			state.quarantinedCode ?? (state.bootState === "failed" ? "BOOT_FAILED" : "PROFILE_QUARANTINED");
+		const result: ProfileHealthResult = {
+			ok: false,
+			status: 503,
+			retryable: false,
+			code,
+			error: state.quarantinedReason ?? "Profile storage is quarantined or failed to initialize.",
+		};
+		if (state.quarantinedLockPath) {
+			result.lockPath = state.quarantinedLockPath;
+		}
+		return result;
+	}
+	if (state.bootState === "ready" && state.serviceReady) {
+		return { ok: true, status: 200 };
+	}
+	return {
+		ok: false,
+		status: 503,
+		retryable: true,
+		code: "BOOT_IN_PROGRESS",
+		error:
+			state.bootState === "ready"
+				? "Runtime services are still initializing."
+				: "Profile storage is still bootstrapping.",
+	};
+}
+
+/**
+ * Enforce that `dataDir` has completed storage bootstrap and is not quarantined.
+ * Only an active, matching `exclusiveToken` (e.g. during `bootstrapProfileStorage`)
+ * may bypass the `bootState !== "ready"` check, and never after quarantine.
+ */
+export function assertProfileReady(dataDir?: string, exclusiveToken?: symbol): void {
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	const state = getLifecycleRegistry().get(key);
+	if (state && (state.quarantinedReason !== null || state.bootState === "failed")) {
+		throw new ProfileQuarantinedError(
+			state.quarantinedReason ?? `Profile "${resolved}" is quarantined.`,
+			resolved,
+			state.quarantinedCode ?? (state.bootState === "failed" ? "BOOT_FAILED" : "PROFILE_QUARANTINED"),
+			state.quarantinedLockPath,
+		);
+	}
+	if (exclusiveToken !== undefined && isValidExclusiveToken(resolved, exclusiveToken)) {
+		return;
+	}
+	if (!state || state.bootState !== "ready") {
+		throw new ProfileNotBootstrappedError(
+			`Profile "${resolved}" is not bootstrapped yet (bootState=${state?.bootState ?? "uninitialized"}).`,
+			resolved,
+		);
+	}
+}
+
+/**
+ * Guard file writers against mutating any file inside a quarantined or exclusively locked
+ * profile directory before their first filesystem side effect (`mkdir`, `open`, `rename`, `unlink`).
+ */
+export function assertProfilePathWritable(targetPath: string, exclusiveToken?: symbol): void {
+	const targetKey = normalizeProfilePathKey(targetPath);
+
+	for (const [profileKey, state] of getLifecycleRegistry().entries()) {
+		if (!isSameOrInsideDir(targetKey, profileKey)) continue;
+		if (state.quarantinedReason !== null || state.bootState === "failed") {
+			throw new ProfileQuarantinedError(
+				state.quarantinedReason ?? `Profile "${state.dataDir}" is quarantined; writes are blocked.`,
+				state.dataDir,
+				state.quarantinedCode ?? (state.bootState === "failed" ? "BOOT_FAILED" : "PROFILE_QUARANTINED"),
+				state.quarantinedLockPath,
+			);
+		}
+		if (state.maintenancePhase === "exclusive" && !isValidExclusiveToken(state.dataDir, exclusiveToken)) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${state.dataDir}" is in exclusive maintenance; concurrent file writes are blocked.`,
+				state.dataDir,
+				"exclusive-maintenance",
+			);
+		}
+	}
+
+	for (const [profileKey, entry] of getLockRegistry().entries()) {
+		if (!isSameOrInsideDir(targetKey, profileKey)) continue;
+		if (entry.exclusiveToken !== null && entry.exclusiveToken !== exclusiveToken) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${entry.dataDir}" is locked for exclusive maintenance (${entry.exclusiveReason ?? "maintenance"}); concurrent file writes are blocked.`,
+				entry.dataDir,
+				entry.exclusiveReason ?? "maintenance",
+			);
+		}
+	}
+}
+
+/** Read the current maintenance phase for `dataDir` without creating an entry. */
+export function getMaintenancePhase(dataDir?: string): ProfileMaintenancePhase {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	return getLifecycleRegistry().get(key)?.maintenancePhase ?? "idle";
+}
+
+/** Update the maintenance phase for `dataDir` (`idle` | `draining` | `exclusive` | `reloading`). */
+export function setMaintenancePhase(dataDir: string, phase: ProfileMaintenancePhase): void {
+	const { state } = getOrCreateLifecycleState(dataDir);
+	state.maintenancePhase = phase;
+}
+
+/** Report whether any tracked profile in this process is currently in a non-idle maintenance phase. */
+export function hasAnyActiveMaintenancePhase(): boolean {
+	for (const state of getLifecycleRegistry().values()) {
+		if (state.maintenancePhase !== "idle") return true;
+	}
+	return false;
+}
+
+/** Register an active long-running (Class A) profile operation before its first profile-dependent await. */
+export function beginLongRunningProfileOperation(dataDir?: string, label?: string): symbol {
+	const { state } = getOrCreateLifecycleState(dataDir);
+	const token = Symbol(label ? `lh-long-op:${label}` : "lh-long-op");
+	state.activeLongRunningOps.add(token);
+	return token;
+}
+
+/** Unregister a previously registered long-running (Class A) profile operation. */
+export function endLongRunningProfileOperation(token: symbol, dataDir?: string): void {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	const state = getLifecycleRegistry().get(key);
+	state?.activeLongRunningOps.delete(token);
+}
+
+/** Report whether any long-running (Class A) profile operation is currently active for `dataDir`. */
+export function hasActiveLongRunningOperations(dataDir?: string): boolean {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	const state = getLifecycleRegistry().get(key);
+	return Boolean(state && state.activeLongRunningOps.size > 0);
+}
+
+/** Reset the in-memory lifecycle state for `dataDir` (test helper only). */
+export function resetProfileLifecycleForTest(dataDir?: string): void {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	getLifecycleRegistry().delete(key);
 }

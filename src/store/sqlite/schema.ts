@@ -6,6 +6,23 @@ import type { DatabaseSync } from "node:sqlite";
  */
 export const CURRENT_DB_SCHEMA_VERSION = 1;
 
+/** All 13 mandatory M0 schema v1 tables that must exist in a valid `learnharness.db`. */
+export const REQUIRED_APP_DB_TABLES = [
+	"schema_meta",
+	"chats",
+	"chat_messages",
+	"chat_image_snapshots",
+	"jobs",
+	"competencies",
+	"evidence",
+	"evidence_competencies",
+	"watchpoints",
+	"observations",
+	"goals",
+	"exam_simulations",
+	"kv_state",
+] as const;
+
 const SCHEMA_V1_DDL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
 	key TEXT PRIMARY KEY,
@@ -153,9 +170,27 @@ export function readDbSchemaVersion(db: DatabaseSync): number {
 	return typeof row?.user_version === "number" ? row.user_version : 0;
 }
 
+/** Verify that all 13 mandatory M0 tables exist in `db`; throws deterministically if any are missing. */
+export function assertAppDbTablesExist(db: DatabaseSync): void {
+	const rows = db
+		.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+		.all() as Array<{ name?: unknown }>;
+	const existing = new Set<string>();
+	for (const row of rows) {
+		if (typeof row.name === "string") existing.add(row.name);
+	}
+	const missing = REQUIRED_APP_DB_TABLES.filter((table) => !existing.has(table));
+	if (missing.length > 0) {
+		throw new Error(
+			`learnharness.db is missing required table(s): ${missing.join(", ")}. Refusing to open incomplete or corrupted database.`,
+		);
+	}
+}
+
 /**
  * Initialize or migrate `learnharness.db` to `CURRENT_DB_SCHEMA_VERSION`.
- * Refuses to open databases stamped with a newer schema version (downgrade protection).
+ * Refuses to open databases stamped with a newer schema version (downgrade protection)
+ * and verifies that all 13 mandatory tables exist for existing databases.
  */
 export function ensureAppDbSchema(db: DatabaseSync): void {
 	const current = readDbSchemaVersion(db);
@@ -164,7 +199,10 @@ export function ensureAppDbSchema(db: DatabaseSync): void {
 			`learnharness.db uses newer schema version ${current} (this build supports up to ${CURRENT_DB_SCHEMA_VERSION}). Refusing to open to avoid data corruption.`,
 		);
 	}
-	if (current === CURRENT_DB_SCHEMA_VERSION) return;
+	if (current === CURRENT_DB_SCHEMA_VERSION) {
+		assertAppDbTablesExist(db);
+		return;
+	}
 
 	db.exec("BEGIN IMMEDIATE;");
 	try {
@@ -181,4 +219,5 @@ export function ensureAppDbSchema(db: DatabaseSync): void {
 		}
 		throw err;
 	}
+	assertAppDbTablesExist(db);
 }

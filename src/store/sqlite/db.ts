@@ -5,8 +5,12 @@ import { PATHS } from "../../../config.ts";
 import { emit, type ServerEvents, type ServerEventType } from "../../core/events.ts";
 import {
 	acquireImplicitDbProfileLock,
+	assertProfileReady,
 	assertProfileWritable,
+	isValidExclusiveToken,
+	ProfileExclusiveLockError,
 	releaseImplicitDbProfileLock,
+	resolveCanonicalProfileDir,
 } from "./profile-lock.ts";
 import { CURRENT_DB_SCHEMA_VERSION, ensureAppDbSchema, readDbSchemaVersion } from "./schema.ts";
 
@@ -43,12 +47,11 @@ function getRegistry(): Map<string, AppDbEntry> {
 }
 
 function resolveDataDirKey(dataDir?: string): string {
-	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
-	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+	return resolveCanonicalProfileDir(dataDir).key;
 }
 
 export function resolveAppDbPath(dataDir?: string): string {
-	return path.join(/* turbopackIgnore: true */ path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data), "learnharness.db");
+	return path.join(/* turbopackIgnore: true */ resolveCanonicalProfileDir(dataDir).dataDir, "learnharness.db");
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -184,8 +187,9 @@ function flushPendingEvents(entry: AppDbEntry): void {
 
 function getOrOpenEntry(dataDir?: string, exclusiveToken?: symbol): AppDbEntry {
 	const registry = getRegistry();
-	const resolvedDir = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
-	const key = resolveDataDirKey(resolvedDir);
+	const { dataDir: resolvedDir, key } = resolveCanonicalProfileDir(dataDir);
+	// Fail closed before touching disk or returning any cached handle when not bootstrapped or quarantined.
+	assertProfileReady(resolvedDir, exclusiveToken);
 	const existing = registry.get(key);
 	if (existing) {
 		// Enforce single-writer ownership and in-process exclusive maintenance gate even on cached handles.
@@ -260,6 +264,22 @@ export function hasActiveAppTransaction(dataDir?: string): boolean {
  */
 export function getAppDb(dataDir?: string): DatabaseSync {
 	return getOrOpenEntry(dataDir).db;
+}
+
+/**
+ * Controlled bootstrap/maintenance opener that requires a valid active `exclusiveToken`
+ * from `withExclusiveProfileLockSync` / `withExclusiveProfileLock`.
+ */
+export function openAppDbWithToken(dataDir: string, exclusiveToken: symbol): DatabaseSync {
+	const { dataDir: resolvedDir } = resolveCanonicalProfileDir(dataDir);
+	if (!isValidExclusiveToken(resolvedDir, exclusiveToken)) {
+		throw new ProfileExclusiveLockError(
+			`Invalid or inactive exclusive token for "${resolvedDir}"; refusing to open database.`,
+			resolvedDir,
+			"invalid-exclusive-token",
+		);
+	}
+	return getOrOpenEntry(resolvedDir, exclusiveToken).db;
 }
 
 /**
