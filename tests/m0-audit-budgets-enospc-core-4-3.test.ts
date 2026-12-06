@@ -1036,6 +1036,76 @@ console.log("B6_METRICS " + JSON.stringify({ maxRssMiB: Number(maxRssMiB.toFixed
 		closeAppDb(sourceDir);
 	});
 
+	it("Blocker 4b root junction: dry-run and live merge both skip a symlink/junction at attachments/ root without cloning external files", async () => {
+		const targetDir = makeTempDir("lh-t12-b4b-root-target-");
+		const sourceDir = makeTempDir("lh-t12-b4b-root-source-");
+		const externalAttDir = makeTempDir("lh-t12-b4b-root-ext-");
+		createSqliteChatStore(targetDir).createChat("B4B Root Target");
+		closeAppDb(targetDir);
+		createSqliteChatStore(sourceDir).createChat("B4B Root Source");
+		closeAppDb(sourceDir);
+
+		// Target has 252 MiB prompts + a junction at targetDir/attachments pointing to an external dir holding an 8 MiB canonical attachment
+		fs.mkdirSync(path.join(targetDir, "prompts"), { recursive: true });
+		for (let i = 0; i < 10; i++) {
+			fs.writeFileSync(path.join(targetDir, "prompts", `pad-${i}.md`), Buffer.alloc(24 * 1024 * 1024, 0x61 + i));
+		}
+		fs.writeFileSync(path.join(targetDir, "prompts", "pad-extra.md"), Buffer.alloc(12 * 1024 * 1024, 0x70));
+
+		const extPayload = Buffer.alloc(8 * 1024 * 1024, 0x20);
+		extPayload.write('{"ext":"', 0, "utf8");
+		extPayload.write('"}', extPayload.length - 2, "utf8");
+		const extAttId = createHash("sha256").update(extPayload).digest("hex");
+		fs.mkdirSync(path.join(externalAttDir, extAttId), { recursive: true });
+		fs.writeFileSync(path.join(externalAttDir, extAttId, "notes.extracted.json"), extPayload);
+		fs.writeFileSync(
+			path.join(externalAttDir, `${extAttId}.meta.json`),
+			JSON.stringify({
+				id: extAttId,
+				filename: "notes.extracted.json",
+				mimeType: "application/json",
+				sizeBytes: extPayload.length,
+				createdAt: "2026-12-06T12:00:00.000Z",
+			}),
+			"utf8",
+		);
+		fs.symlinkSync(
+			externalAttDir,
+			path.join(targetDir, "attachments"),
+			process.platform === "win32" ? "junction" : "dir",
+		);
+
+		// Incoming archive has one tiny canonical attachment (total with 252 MiB prompts is ~252 MiB <= 256 MiB if root junction is skipped!)
+		const smallPayload = Buffer.from("tiny-attachment-body", "utf8");
+		const smallAttId = createHash("sha256").update(smallPayload).digest("hex");
+		fs.mkdirSync(path.join(sourceDir, "attachments", smallAttId), { recursive: true });
+		fs.writeFileSync(path.join(sourceDir, "attachments", smallAttId, "tiny.txt"), smallPayload);
+		fs.writeFileSync(
+			path.join(sourceDir, "attachments", `${smallAttId}.meta.json`),
+			JSON.stringify({
+				id: smallAttId,
+				filename: "tiny.txt",
+				mimeType: "text/plain",
+				sizeBytes: smallPayload.length,
+				createdAt: "2026-12-06T12:00:00.000Z",
+			}),
+			"utf8",
+		);
+		const snapS = await createBackupSnapshotV2Async({ dataDir: sourceDir, reason: "manual", includeLibrary: false });
+		const archiveS = path.join(sourceDir, ".backups", `${snapS.id}.tar.gz`);
+
+		// Both dry-run AND live merge must agree and ACCEPT (~252 MiB <= 256 MiB), never cloning external files through the junction!
+		const dry = await importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: true });
+		assert.equal(dry.dryRun, true);
+		const live = await importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: false });
+		assert.equal(live.dryRun, false);
+		assert.equal(fs.existsSync(path.join(targetDir, "attachments", smallAttId, "tiny.txt")), true);
+		assert.equal(fs.existsSync(path.join(targetDir, "attachments", extAttId)), false, "external attachment behind junction must not be cloned");
+		assert.equal(fs.existsSync(path.join(externalAttDir, extAttId, "notes.extracted.json")), true, "external junction target must remain untouched");
+		closeAppDb(targetDir);
+		closeAppDb(sourceDir);
+	});
+
 	it("Blocker 5b: propagates ENOSPC from settings.json sanitization write in replace (dry-run & live) instead of activating unsanitized settings", async () => {
 		const targetDir = makeTempDir("lh-t12-b5b-target-");
 		const workDir = makeTempDir("lh-t12-b5b-work-");

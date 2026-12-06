@@ -3121,7 +3121,8 @@ function linkOrCopyFile(src: string, dest: string): void {
 }
 
 function cloneTreeLinkOrCopy(srcDir: string, destDir: string): void {
-	if (!fs.existsSync(/* turbopackIgnore: true */ srcDir)) return;
+	const srcStat = fs.lstatSync(/* turbopackIgnore: true */ srcDir, { throwIfNoEntry: false });
+	if (!srcStat || srcStat.isSymbolicLink() || !srcStat.isDirectory()) return;
 	fs.mkdirSync(/* turbopackIgnore: true */ destDir, { recursive: true });
 	for (const entry of fs.readdirSync(/* turbopackIgnore: true */ srcDir, { withFileTypes: true })) {
 		if (entry.isSymbolicLink()) continue;
@@ -3140,7 +3141,8 @@ function cloneTreeLinkOrCopy(srcDir: string, destDir: string): void {
  * staged edits can never share an inode with live profile files.
  */
 function cloneTreeCopy(srcDir: string, destDir: string): void {
-	if (!fs.existsSync(/* turbopackIgnore: true */ srcDir)) return;
+	const srcStat = fs.lstatSync(/* turbopackIgnore: true */ srcDir, { throwIfNoEntry: false });
+	if (!srcStat || srcStat.isSymbolicLink() || !srcStat.isDirectory()) return;
 	fs.mkdirSync(/* turbopackIgnore: true */ destDir, { recursive: true });
 	for (const entry of fs.readdirSync(/* turbopackIgnore: true */ srcDir, { withFileTypes: true })) {
 		if (entry.isSymbolicLink()) continue;
@@ -3454,7 +3456,8 @@ function normalizeTreeKindKey(relPath: string): string {
  */
 function collectReadOnlyTreeKinds(rootDir: string): Map<string, "file" | "dir"> {
 	const kinds = new Map<string, "file" | "dir">();
-	if (!fs.existsSync(/* turbopackIgnore: true */ rootDir)) return kinds;
+	const rootStat = fs.lstatSync(/* turbopackIgnore: true */ rootDir, { throwIfNoEntry: false });
+	if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return kinds;
 	const walk = (absDir: string, relPrefix: string): void => {
 		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true })) {
 			if (entry.isSymbolicLink()) continue;
