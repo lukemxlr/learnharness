@@ -1675,6 +1675,9 @@ export function importChunkedProfile(options: {
 			}
 		}
 		for (const [file, source] of options.libraryFiles) {
+			if (stagedLibrary.has(file)) {
+				throw new Error(`Duplicate archive entry path: ${file}`);
+			}
 			stagedLibrary.set(file, source);
 			const size = typeof source === "string" ? fs.statSync(/* turbopackIgnore: true */ source).size : source.length;
 			libraryBytes += size;

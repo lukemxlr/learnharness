@@ -1475,6 +1475,9 @@ export async function assembleBackupTransferToFile(
 		return totalBytes;
 	} catch (err) {
 		out.destroy();
+		if (!out.closed) {
+			await new Promise<void>((resolve) => out.once("close", () => resolve()));
+		}
 		try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
 		throw err;
 	}

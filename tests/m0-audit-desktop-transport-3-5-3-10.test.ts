@@ -970,23 +970,26 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 		reconcileLibraryCatalog(sourceDir);
 		closeAppDb(sourceDir);
 
-		let mutated = false;
-		let chatB: string | null = null;
-		let attB: ReturnType<typeof storeAttachment> | null = null;
+		const mutation = {
+			mutated: false,
+			chatB: null as string | null,
+			attBId: null as string | null,
+		};
 		const server = await startMigrationServer({
 			remoteDir,
 			onPut: (index) => {
-				if (index !== 0 || mutated) return;
-				mutated = true;
+				if (index !== 0 || mutation.mutated) return;
+				mutation.mutated = true;
 				const liveStore = createSqliteChatStore(sourceDir);
-				attB = storeAttachment({
+				const attB = storeAttachment({
 					bytes: pdfBytes(2048, "concurrent-b"),
 					filename: "concurrent-b.pdf",
 					mimeType: "application/pdf",
 					dataDir: sourceDir,
 				});
+				mutation.attBId = attB.meta.id;
 				const created = liveStore.createChat("Concurrent Chat B");
-				chatB = created.id;
+				mutation.chatB = created.id;
 				liveStore.saveMessages(created.id, [
 					{
 						id: `msg_${created.id}`,
@@ -1009,19 +1012,19 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 				fetchImpl: fetch,
 			});
 			assert.equal(res.ok, true, res.error);
-			assert.equal(mutated, true, "the live profile mutation must have happened while the upload was in flight");
-			assert.ok(chatB);
-			assert.ok(attB);
+			assert.equal(mutation.mutated, true, "the live profile mutation must have happened while the upload was in flight");
+			assert.ok(mutation.chatB);
+			assert.ok(mutation.attBId);
 			assertTransferRootEmpty(remoteDir);
 			closeAppDb(remoteDir);
 
 			const remoteChats = createSqliteChatStore(remoteDir);
 			assert.equal(remoteChats.getChat(chatA)?.title, "Frozen Chat A");
-			assert.equal(remoteChats.getChat(chatB!) ?? null, null, "later live mutations must not enter the frozen snapshot");
+			assert.equal(remoteChats.getChat(mutation.chatB) ?? null, null, "later live mutations must not enter the frozen snapshot");
 			const resolved = resolveAttachmentFile(attA.meta.id, remoteDir);
 			assert.ok(resolved);
 			assert.equal(sha256File(resolved!.filePath), attA.meta.id);
-			assert.equal(resolveAttachmentFile(attB!.meta.id, remoteDir), null);
+			assert.equal(resolveAttachmentFile(mutation.attBId, remoteDir), null);
 			assert.equal(fs.readFileSync(path.join(remoteDir, "library", "files", "notes.txt"), "utf8"), "original-v1");
 			closeAppDb(remoteDir);
 		} finally {
