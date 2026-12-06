@@ -20,6 +20,8 @@ import {
 	attachmentMaxBytesForKind,
 	isDocumentAttachmentMime,
 	isTextAttachmentMime,
+	MAX_ATTACHMENT_DOCUMENT_BYTES,
+	type AttachmentKind,
 	type AttachmentMimeType,
 } from "../core/contracts/attachments.ts";
 import {
@@ -297,6 +299,75 @@ function newEntryId(kind: "file" | "folder"): string {
 	return `lib_${kind === "folder" ? "d" : "f"}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 
+interface LibraryFileInspection {
+	mimeType: AttachmentMimeType;
+	kind: AttachmentKind;
+	sizeBytes: number;
+	sha256: string;
+}
+
+const LIBRARY_FILE_HEADER_BYTES = 1024;
+const LIBRARY_FILE_HASH_CHUNK_BYTES = 64 * 1024;
+
+function readLibraryFileRange(
+	fd: number,
+	buffer: Buffer,
+	offset: number,
+	length: number,
+	position: number,
+	filename: string,
+): void {
+	let read = 0;
+	while (read < length) {
+		const count = fs.readSync(fd, buffer, offset + read, length - read, position + read);
+		if (!count) throw new Error(`Study Library file ended during validation: ${filename}`);
+		read += count;
+	}
+}
+
+/**
+ * Bounded file inspection: PDF/image files are sniffed via a 1 KiB header and hashed in
+ * 64 KiB chunks on the same descriptor; ZIP/text/document files are read into a bound RAM buffer.
+ */
+function inspectLibraryFileSync(absPath: string, filename: string, declaredMimeType?: string): LibraryFileInspection | null {
+	const fd = fs.openSync(/* turbopackIgnore: true */ absPath, "r");
+	try {
+		const stat = fs.fstatSync(fd);
+		if (!stat.isFile() || stat.size <= 0) return null;
+		const size = stat.size;
+		const headerLength = Math.min(size, LIBRARY_FILE_HEADER_BYTES);
+		const header = Buffer.allocUnsafe(headerLength);
+		readLibraryFileRange(fd, header, 0, headerLength, 0, filename);
+		const headerMime = detectAttachmentMimeType(header);
+		const headerKind = headerMime ? attachmentKindForMime(headerMime) : null;
+		if (headerMime && headerKind && (headerMime === "application/pdf" || headerKind === "image")) {
+			if (size > attachmentMaxBytesForKind(headerKind)) return null;
+			const hash = createHash("sha256").update(header);
+			const chunk = Buffer.allocUnsafe(LIBRARY_FILE_HASH_CHUNK_BYTES);
+			let position = headerLength;
+			while (position < size) {
+				const length = Math.min(chunk.length, size - position);
+				const count = fs.readSync(fd, chunk, 0, length, position);
+				if (!count) throw new Error(`Study Library file ended during validation: ${filename}`);
+				hash.update(chunk.subarray(0, count));
+				position += count;
+			}
+			return { mimeType: headerMime, kind: headerKind, sizeBytes: size, sha256: hash.digest("hex") };
+		}
+		if (size > MAX_ATTACHMENT_DOCUMENT_BYTES) return null;
+		const bytes = Buffer.allocUnsafe(size);
+		bytes.set(header);
+		readLibraryFileRange(fd, bytes, headerLength, size - headerLength, headerLength, filename);
+		const mime = detectAttachmentMimeType(bytes, { filename, declaredMimeType });
+		if (!mime) return null;
+		const kind = attachmentKindForMime(mime);
+		if (!kind || size > attachmentMaxBytesForKind(kind)) return null;
+		return { mimeType: mime, kind, sizeBytes: size, sha256: sha256Of(bytes) };
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
 /**
  * Self-healing disk reconciliation: keeps catalog.json consistent if files/folders were
  * added, moved, or removed directly on disk, preserving folder IDs via filesystem identity and file IDs via path or (sha256 + size).
@@ -426,18 +497,15 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 			continue;
 		}
 
-		// Read bytes to sniff + hash
-		let bytes: Buffer;
+		// Inspect the file via bounded streaming reads (no full-file readFileSync).
+		let inspection: LibraryFileInspection | null;
 		try {
-			bytes = fs.readFileSync(/* turbopackIgnore: true */ info.absPath);
+			inspection = inspectLibraryFileSync(info.absPath, name);
 		} catch {
 			continue;
 		}
-		const mime = detectAttachmentMimeType(bytes, { filename: name });
-		if (!mime) continue;
-		const kind = attachmentKindForMime(mime);
-		if (!kind || bytes.byteLength > attachmentMaxBytesForKind(kind)) continue;
-		const sha256 = createHash("sha256").update(bytes).digest("hex");
+		if (!inspection) continue;
+		const { mimeType: mime, kind, sizeBytes, sha256 } = inspection;
 
 		// Preserve ID if exact file existed at same path (updated content) or moved on disk
 		let id: string;
@@ -447,7 +515,7 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 			createdAt = existing.createdAt;
 		} else {
 			const matches = missingFileCandidates.filter(
-				(c) => !usedMigratedIds.has(c.id) && c.sha256 === sha256 && c.sizeBytes === bytes.byteLength,
+				(c) => !usedMigratedIds.has(c.id) && c.sha256 === sha256 && c.sizeBytes === sizeBytes,
 			);
 			const moved = matches.length === 1 ? matches[0] : undefined;
 			if (moved) {
@@ -468,7 +536,7 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 			createdAt,
 			updatedAt: nowIso,
 			sha256,
-			sizeBytes: bytes.byteLength,
+			sizeBytes,
 			mimeType: mime,
 			attachmentKind: kind,
 		});
@@ -1530,6 +1598,47 @@ export function collectLibraryArchive(dataDir: string, includeEmpty = false, per
 	return new Map(iterateLibraryArchive(dataDir, includeEmpty, persist));
 }
 
+export type LibraryArchiveDiskEntry =
+	| { path: string; bytes: Buffer }
+	| { path: string; diskPath: string; size: number; expectedSha256: string; relPath: string };
+
+/**
+ * V2 streaming export: the catalog stays in memory, files are yielded as verified disk paths
+ * so the archiver can hash them in its single read pass without a second full-file read.
+ */
+export function* iterateLibraryArchiveDiskEntries(
+	dataDir: string,
+	includeEmpty = false,
+	persist = true,
+	checkSize?: (bytes: number) => void,
+): Generator<LibraryArchiveDiskEntry> {
+	if (!persist && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
+		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
+	}
+	const catalog = reconcileLibraryCatalog(dataDir, persist);
+	const exportedEntries = catalog.entries.filter((entry) => !entry.relPath.split("/").some(isBackupExcludedLibrarySegment));
+	const exportedCatalog: LibraryCatalog = { ...catalog, entries: exportedEntries };
+	if (!includeEmpty && !exportedCatalog.entries.length) return;
+	const catalogBytes = Buffer.from(JSON.stringify(exportedCatalog));
+	checkSize?.(exportedCatalog.entries.reduce((sum, entry) => sum + (entry.sizeBytes ?? 0), 0));
+	yield { path: LIBRARY_ARCHIVE_CATALOG, bytes: catalogBytes };
+	for (const entry of exportedCatalog.entries) {
+		if (entry.kind !== "file") continue;
+		const target = assertWithinRootNoSymlinks(dataDir, path.join(libraryFilesDir(dataDir), entry.relPath));
+		const stat = fs.lstatSync(/* turbopackIgnore: true */ target, { throwIfNoEntry: false });
+		if (!stat?.isFile() || stat.isSymbolicLink() || stat.size !== entry.sizeBytes || typeof entry.sha256 !== "string") {
+			throw new Error(`Study Library file changed during backup: ${entry.relPath}`);
+		}
+		yield {
+			path: archiveFilePath(entry.id),
+			diskPath: target,
+			size: stat.size,
+			expectedSha256: entry.sha256,
+			relPath: entry.relPath,
+		};
+	}
+}
+
 type LibraryRestore = { catalog: LibraryCatalog; files: Map<string, Buffer | string> };
 
 function parseLibraryArchive(
@@ -1548,7 +1657,6 @@ function parseLibraryArchive(
 	const files = new Map<string, Buffer | string>();
 	const keptEntries: LibraryEntry[] = [];
 	let skippedFileCount = 0;
-	let scratch = Buffer.alloc(0);
 	for (const entry of catalog.entries) {
 		if (!entry || (entry.kind !== "file" && entry.kind !== "folder") ||
 			!isValidLibraryEntryId(entry.id) || known.has(entry.id) ||
@@ -1577,35 +1685,30 @@ function parseLibraryArchive(
 		keptEntries.push(entry);
 		if (entry.kind === "folder") continue;
 		const source = archive.get(archiveFilePath(entry.id));
-		let bytes: Buffer | undefined;
+		if (source === undefined) throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
 		if (typeof source === "string") {
 			const declaredKind = entry.mimeType && attachmentKindForMime(entry.mimeType);
 			const size = fs.statSync(source).size;
 			if (!declaredKind || size !== entry.sizeBytes || size > attachmentMaxBytesForKind(declaredKind)) {
 				throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
 			}
-			if (scratch.length < size) scratch = Buffer.allocUnsafe(size);
-			const fd = fs.openSync(source, "r");
-			try {
-				for (let offset = 0; offset < size;) {
-					const read = fs.readSync(fd, scratch, offset, size - offset, offset);
-					if (!read) throw new Error(`Study Library file ended during validation: ${entry.name}`);
-					offset += read;
-				}
-			} finally {
-				fs.closeSync(fd);
+			const inspected = inspectLibraryFileSync(source, entry.name, entry.mimeType);
+			if (!inspected || inspected.mimeType !== entry.mimeType || inspected.kind !== entry.attachmentKind ||
+				inspected.sizeBytes !== entry.sizeBytes || inspected.sizeBytes > attachmentMaxBytesForKind(inspected.kind) ||
+				inspected.sha256 !== entry.sha256) {
+				throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
 			}
-			bytes = scratch.subarray(0, size);
-		} else {
-			bytes = source;
+			files.set(entry.id, source);
+			continue;
 		}
-		const mime = bytes && detectAttachmentMimeType(bytes, { filename: entry.name, declaredMimeType: entry.mimeType });
+		const bytes = source;
+		const mime = detectAttachmentMimeType(bytes, { filename: entry.name, declaredMimeType: entry.mimeType });
 		const kind = mime && attachmentKindForMime(mime);
-		if (!bytes || !kind || mime !== entry.mimeType || kind !== entry.attachmentKind ||
+		if (!kind || mime !== entry.mimeType || kind !== entry.attachmentKind ||
 			bytes.length !== entry.sizeBytes || bytes.length > attachmentMaxBytesForKind(kind) || sha256Of(bytes) !== entry.sha256) {
 			throw new Error(`Invalid Study Library file in archive: ${entry.name}`);
 		}
-		files.set(entry.id, source!);
+		files.set(entry.id, source);
 	}
 	if (libraryEntries.length !== files.size + skippedFileCount + 1) throw new Error("Unreferenced Study Library file in archive.");
 	for (const entry of keptEntries) {

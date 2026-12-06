@@ -27,16 +27,36 @@ export type TarWriteEntry =
 			diskPath: string;
 			size?: number;
 			mtimeMs?: number;
+			onDigested?: (sha256: string, sizeBytes: number) => void;
 	  };
 
 export interface UnpackTarOptions {
 	maxEntries?: number;
 	maxTotalBytes?: number;
+	onBeforeExtract?: (summary: { totalBytes: number; entryCount: number }) => void;
 }
 
 const BLOCK_SIZE = 512;
 const DEFAULT_MAX_ENTRIES = 20_000;
 const DEFAULT_MAX_TOTAL_BYTES = 256 * 1024 * 1024; // 256 MiB uncompressed cap
+const PRESERVED_FS_ERRNO_CODES = new Set([
+	"ENOSPC",
+	"EDQUOT",
+	"EACCES",
+	"EPERM",
+	"EROFS",
+	"EMFILE",
+	"ENFILE",
+	"EIO",
+	"EISDIR",
+	"ENOTDIR",
+]);
+
+/** Real filesystem failures must keep their errno instead of becoming archive-format errors. */
+function hasPreservedFsErrno(err: unknown): boolean {
+	const code = (err as NodeJS.ErrnoException | null)?.code;
+	return typeof code === "string" && PRESERVED_FS_ERRNO_CODES.has(code);
+}
 
 function writeOctal(buf: Buffer, offset: number, length: number, value: number): void {
 	const oct = Math.max(0, Math.floor(value)).toString(8);
@@ -219,6 +239,7 @@ function* tarChunks(entries: Iterable<TarWriteEntry>): Generator<Buffer> {
 					if (paxPad) yield paxPad;
 				}
 				yield buildHeaderBlock(fallbackName, stat.size, mtimeSec, "0");
+				const digest = entry.onDigested ? createHash("sha256") : null;
 				let remaining = stat.size;
 				while (remaining > 0) {
 					const toRead = Math.min(readBuffer.length, remaining);
@@ -226,12 +247,14 @@ function* tarChunks(entries: Iterable<TarWriteEntry>): Generator<Buffer> {
 					if (!count) {
 						throw new Error(`Archive entry truncated during packing: ${relPath}`);
 					}
+					digest?.update(readBuffer.subarray(0, count));
 					yield readBuffer.subarray(0, count);
 					remaining -= count;
 				}
 				if (fs.readSync(entryFd, readBuffer, 0, 1, null) > 0) {
 					throw new Error(`Archive entry grew during packing: ${relPath}`);
 				}
+				entry.onDigested?.(digest!.digest("hex"), stat.size);
 				const pad = padToBlock(stat.size);
 				if (pad) yield pad;
 			} finally {
@@ -427,7 +450,7 @@ async function validateTarFilePaths(
 	source: string | Buffer,
 	maxEntries: number,
 	maxTotalBytes: number,
-): Promise<void> {
+): Promise<{ totalBytes: number; entryCount: number }> {
 	const rawStream = typeof source === "string"
 		? fs.createReadStream(/* turbopackIgnore: true */ source, { highWaterMark: 64 * 1024 })
 		: Readable.from([source]);
@@ -495,7 +518,7 @@ async function validateTarFilePaths(
 						break;
 					}
 				}
-				if (allZero) return;
+				if (allZero) return { totalBytes, entryCount };
 
 				const storedChecksum = parseOctal(header, 148, 8);
 				let computed = 0;
@@ -568,8 +591,12 @@ async function validateTarFilePaths(
 				state = skipRemaining > 0 ? "skip" : "header";
 			}
 		}
+		return { totalBytes, entryCount };
 	} catch (err) {
 		if (rawStreamErr !== null && err === rawStreamErr) {
+			throw err;
+		}
+		if (hasPreservedFsErrno(err)) {
 			throw err;
 		}
 		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
@@ -596,7 +623,8 @@ export async function extractTarGzToDir(
 	const maxEntries = opts.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const maxTotalBytes = opts.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
 	// Validate the whole archive before staging anything, so invalid paths can never leave partial files.
-	await validateTarFilePaths(source, maxEntries, maxTotalBytes);
+	const summary = await validateTarFilePaths(source, maxEntries, maxTotalBytes);
+	opts.onBeforeExtract?.(summary);
 	const rootDir = path.resolve(/* turbopackIgnore: true */ destDir);
 	fs.mkdirSync(/* turbopackIgnore: true */ rootDir, { recursive: true });
 
@@ -826,6 +854,9 @@ export async function extractTarGzToDir(
 		return entries;
 	} catch (err) {
 		if (rawStreamErr !== null && err === rawStreamErr) {
+			throw err;
+		}
+		if (hasPreservedFsErrno(err)) {
 			throw err;
 		}
 		if (err instanceof Error && (err.message.includes("Corrupt") || err.message.includes("Unsafe") || err.message.includes("Duplicate") || err.message.includes("Conflicting") || err.message.includes("Unsupported") || err.message.includes("exceeds maximum") || err.message.includes("Oversized"))) {
