@@ -159,6 +159,7 @@ interface ProfileLockEntry {
 
 const LOCK_REGISTRY_KEY = "__lhProfileLockRegistry_v1";
 const LIFECYCLE_REGISTRY_KEY = "__lhProfileLifecycleRegistry_v1";
+const SHUTTING_DOWN_KEY = "__lhProfileProcessShuttingDown_v1";
 const EXIT_HOOK_KEY = "__lhProfileLockExitHookRegistered_v1";
 
 function getLockRegistry(): Map<string, ProfileLockEntry> {
@@ -698,6 +699,42 @@ export function releaseAllProfileLocks(): void {
 	}
 }
 
+/** Mark this process as shutting down so no new DB opens or profile writes are admitted. */
+export function beginProcessShutdown(): void {
+	(globalThis as Record<string, unknown>)[SHUTTING_DOWN_KEY] = true;
+}
+
+/** Report whether graceful process shutdown has closed profile admission. */
+export function isProcessShuttingDown(): boolean {
+	return Boolean((globalThis as Record<string, unknown>)[SHUTTING_DOWN_KEY]);
+}
+
+/** Reset the process-level shutdown admission flag (test helper only). */
+export function resetProcessShutdownForTest(): void {
+	delete (globalThis as Record<string, unknown>)[SHUTTING_DOWN_KEY];
+}
+
+/** Report whether any tracked profile in this process currently holds an active exclusive lock. */
+export function hasAnyExclusiveProfileLock(): boolean {
+	for (const entry of getLockRegistry().values()) {
+		if (entry.exclusiveToken !== null) return true;
+	}
+	return false;
+}
+
+function isProfileQuarantinedState(state: ProfileLifecycleState): boolean {
+	return state.quarantinedReason !== null || state.bootState === "failed";
+}
+
+function buildQuarantinedError(resolvedDir: string, state: ProfileLifecycleState): ProfileQuarantinedError {
+	return new ProfileQuarantinedError(
+		state.quarantinedReason ?? `Profile "${resolvedDir}" is quarantined or failed to initialize.`,
+		resolvedDir,
+		state.quarantinedCode ?? (state.bootState === "failed" ? "BOOT_FAILED" : "PROFILE_QUARANTINED"),
+		state.quarantinedLockPath,
+	);
+}
+
 /** Update the storage bootstrap state for `dataDir` (used by `profile-bootstrap.ts`). */
 export function setProfileBootState(dataDir: string, bootState: ProfileBootState): void {
 	const { state } = getOrCreateLifecycleState(dataDir);
@@ -707,6 +744,12 @@ export function setProfileBootState(dataDir: string, bootState: ProfileBootState
 	}
 }
 
+/** Read the current storage boot state for `dataDir` without creating an entry. */
+export function getProfileBootState(dataDir?: string): ProfileBootState {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	return getLifecycleRegistry().get(key)?.bootState ?? "uninitialized";
+}
+
 /**
  * Mark `dataDir` as fully service-ready after both storage bootstrap (`bootState === "ready"`)
  * and post-boot runtime initialization in `instrumentation.ts` have succeeded.
@@ -714,13 +757,8 @@ export function setProfileBootState(dataDir: string, bootState: ProfileBootState
 export function markProfileServiceReady(dataDir?: string): void {
 	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
 	const state = getLifecycleRegistry().get(key);
-	if (state && (state.quarantinedReason !== null || state.bootState === "failed")) {
-		throw new ProfileQuarantinedError(
-			state.quarantinedReason ?? `Profile "${resolved}" failed to bootstrap.`,
-			resolved,
-			state.quarantinedCode ?? "BOOT_FAILED",
-			state.quarantinedLockPath,
-		);
+	if (state && isProfileQuarantinedState(state)) {
+		throw buildQuarantinedError(resolved, state);
 	}
 	if (!state || state.bootState !== "ready") {
 		throw new ProfileNotBootstrappedError(
@@ -761,7 +799,7 @@ export function quarantineProfile(
 		code = "PROFILE_QUARANTINED";
 	}
 	state.serviceReady = false;
-	if (state.bootState !== "ready") {
+	if (state.bootState !== "ready" || code === "BOOT_FAILED") {
 		state.bootState = "failed";
 	}
 	state.quarantinedReason = message;
@@ -777,6 +815,15 @@ export function quarantineProfile(
  * 3. Permanent boot/quarantine failure (`503`, `retryable: false`, `code`, `error`, `lockPath?`)
  */
 export function getProfileHealth(dataDir?: string): ProfileHealthResult {
+	if (isProcessShuttingDown()) {
+		return {
+			ok: false,
+			status: 503,
+			retryable: false,
+			code: "PROFILE_QUARANTINED",
+			error: "Server is shutting down; profile access is closed.",
+		};
+	}
 	const { key } = resolveCanonicalProfileDir(dataDir);
 	const state = getLifecycleRegistry().get(key);
 	if (!state) {
@@ -788,7 +835,7 @@ export function getProfileHealth(dataDir?: string): ProfileHealthResult {
 			error: "Profile storage bootstrap has not completed yet.",
 		};
 	}
-	if (state.bootState === "failed" || state.quarantinedReason !== null) {
+	if (isProfileQuarantinedState(state)) {
 		const code: ProfileQuarantineCode =
 			state.quarantinedCode ?? (state.bootState === "failed" ? "BOOT_FAILED" : "PROFILE_QUARANTINED");
 		const result: ProfileHealthResult = {
@@ -821,18 +868,21 @@ export function getProfileHealth(dataDir?: string): ProfileHealthResult {
 /**
  * Enforce that `dataDir` has completed storage bootstrap and is not quarantined.
  * Only an active, matching `exclusiveToken` (e.g. during `bootstrapProfileStorage`)
- * may bypass the `bootState !== "ready"` check, and never after quarantine.
+ * may bypass the `bootState !== "ready"` check, and never after quarantine or shutdown.
  */
 export function assertProfileReady(dataDir?: string, exclusiveToken?: symbol): void {
 	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
-	const state = getLifecycleRegistry().get(key);
-	if (state && (state.quarantinedReason !== null || state.bootState === "failed")) {
+	if (isProcessShuttingDown()) {
 		throw new ProfileQuarantinedError(
-			state.quarantinedReason ?? `Profile "${resolved}" is quarantined.`,
+			`Server is shutting down; access to profile "${resolved}" is closed.`,
 			resolved,
-			state.quarantinedCode ?? (state.bootState === "failed" ? "BOOT_FAILED" : "PROFILE_QUARANTINED"),
-			state.quarantinedLockPath,
+			"PROFILE_QUARANTINED",
+			null,
 		);
+	}
+	const state = getLifecycleRegistry().get(key);
+	if (state && isProfileQuarantinedState(state)) {
+		throw buildQuarantinedError(resolved, state);
 	}
 	if (exclusiveToken !== undefined && isValidExclusiveToken(resolved, exclusiveToken)) {
 		return;
@@ -854,13 +904,16 @@ export function assertProfilePathWritable(targetPath: string, exclusiveToken?: s
 
 	for (const [profileKey, state] of getLifecycleRegistry().entries()) {
 		if (!isSameOrInsideDir(targetKey, profileKey)) continue;
-		if (state.quarantinedReason !== null || state.bootState === "failed") {
+		if (isProcessShuttingDown() && !isValidExclusiveToken(state.dataDir, exclusiveToken)) {
 			throw new ProfileQuarantinedError(
-				state.quarantinedReason ?? `Profile "${state.dataDir}" is quarantined; writes are blocked.`,
+				`Server is shutting down; writes to profile "${state.dataDir}" are blocked.`,
 				state.dataDir,
-				state.quarantinedCode ?? (state.bootState === "failed" ? "BOOT_FAILED" : "PROFILE_QUARANTINED"),
-				state.quarantinedLockPath,
+				"PROFILE_QUARANTINED",
+				null,
 			);
+		}
+		if (isProfileQuarantinedState(state)) {
+			throw buildQuarantinedError(state.dataDir, state);
 		}
 		if (state.maintenancePhase === "exclusive" && !isValidExclusiveToken(state.dataDir, exclusiveToken)) {
 			throw new ProfileExclusiveLockError(
@@ -873,6 +926,14 @@ export function assertProfilePathWritable(targetPath: string, exclusiveToken?: s
 
 	for (const [profileKey, entry] of getLockRegistry().entries()) {
 		if (!isSameOrInsideDir(targetKey, profileKey)) continue;
+		if (isProcessShuttingDown() && entry.exclusiveToken !== exclusiveToken) {
+			throw new ProfileQuarantinedError(
+				`Server is shutting down; writes to profile "${entry.dataDir}" are blocked.`,
+				entry.dataDir,
+				"PROFILE_QUARANTINED",
+				null,
+			);
+		}
 		if (entry.exclusiveToken !== null && entry.exclusiveToken !== exclusiveToken) {
 			throw new ProfileExclusiveLockError(
 				`Profile "${entry.dataDir}" is locked for exclusive maintenance (${entry.exclusiveReason ?? "maintenance"}); concurrent file writes are blocked.`,

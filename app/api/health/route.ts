@@ -1,6 +1,5 @@
 import { PATHS } from "../../../config.ts";
-// eslint-disable-next-line import/no-restricted-paths -- /api/health must read the globalThis profile lifecycle state without importing the full @/src/server barrel (which loads stores.ts/keys.ts before bootstrap completes).
-import { getProfileHealth } from "../../../src/store/sqlite/profile-lock.ts";
+import { getProfileHealth } from "../../../src/server/profile-health.ts";
 
 export const dynamic = "force-dynamic";
 

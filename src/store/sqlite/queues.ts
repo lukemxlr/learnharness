@@ -45,13 +45,8 @@ export const PROFILE_WORK_QUEUE_ORDER = [
  * `backup -> library -> goals -> learner -> exam-sim -> activity`.
  */
 export function withAllProfileWorkQueues<T>(fn: () => Promise<T> | T): Promise<T> {
-	return enqueueNamedSerialWork("backup", () =>
-		enqueueNamedSerialWork("library", () =>
-			enqueueNamedSerialWork("goals", () =>
-				enqueueNamedSerialWork("learner", () =>
-					enqueueNamedSerialWork("exam-sim", () => enqueueNamedSerialWork("activity", fn)),
-				),
-			),
-		),
-	);
+	return PROFILE_WORK_QUEUE_ORDER.reduceRight<() => Promise<T>>(
+		(next, queueName) => () => enqueueNamedSerialWork(queueName, next),
+		() => Promise.resolve().then(fn),
+	)();
 }

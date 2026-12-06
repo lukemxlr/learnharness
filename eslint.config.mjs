@@ -50,9 +50,9 @@ export default defineConfig([
 						{
 							target: "./app",
 							from: "./src",
-							except: ["./core/index.ts", "./server/index.ts"],
+							except: ["./core/index.ts", "./server/index.ts", "./server/profile-health.ts"],
 							message:
-								"app/ (transport + server components) imports ONLY the barrels: `@/src/core` and `@/src/server` (architecture: docs/architecture.md).",
+								"app/ (transport + server components) imports ONLY the barrels: `@/src/core` and `@/src/server` (or `@/src/server/profile-health` for pre-boot health) (architecture: docs/architecture.md).",
 						},
 						{
 							target: "./src/core",

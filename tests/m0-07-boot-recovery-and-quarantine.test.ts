@@ -36,6 +36,7 @@ const {
 	assertProfilePathWritable,
 	beginLongRunningProfileOperation,
 	endLongRunningProfileOperation,
+	getProfileBootState,
 	getProfileHealth,
 	hasActiveLongRunningOperations,
 	markProfileServiceReady,
@@ -46,8 +47,10 @@ const {
 	PROFILE_LOCK_FILENAME,
 	quarantineProfile,
 	releaseAllProfileLocks,
+	resetProcessShutdownForTest,
 	resetProfileLifecycleForTest,
 	setProfileBootState,
+	withExclusiveProfileLock,
 	withExclusiveProfileLockSync,
 } = await import("../src/store/sqlite/profile-lock.ts");
 const {
@@ -379,6 +382,49 @@ describe("M0-07-T1 AC3: V1/V2 restore recovery runs before migration and before 
 		bootstrapProfileOk(dir);
 		assert.deepEqual(readChatTitles(dir), ["V1 Original Chat"]);
 		assert.equal(fs.existsSync(journalPath), false);
+		assert.equal(fs.existsSync(rollbackDir), false);
+	});
+
+	it("(a2) V1 legacy-JSON journal (no phase, no DB) rolls back before v0.8.2 migration runs", () => {
+		const dir = makeProfileDir("ac3-v1-legacy-json");
+		const rollbackDir = path.join(dir, ".restore-rollback-00000000-0000-4000-8000-0000000000a2");
+		fs.mkdirSync(path.join(rollbackDir, "chats"), { recursive: true });
+		fs.writeFileSync(
+			path.join(rollbackDir, "chats", "chat_v1_json.json"),
+			JSON.stringify({
+				id: "chat_v1_json",
+				version: 2,
+				title: "Restored V1 Legacy JSON Chat",
+				createdAt: "2026-05-01T10:00:00.000Z",
+				updatedAt: "2026-05-01T10:00:00.000Z",
+				messages: [],
+			}),
+			"utf8",
+		);
+		// Partial/interrupted replacement chat left in live dir
+		fs.mkdirSync(path.join(dir, "chats"), { recursive: true });
+		fs.writeFileSync(
+			path.join(dir, "chats", "chat_partial_new.json"),
+			JSON.stringify({
+				id: "chat_partial_new",
+				version: 2,
+				title: "Interrupted New Chat",
+				createdAt: "2026-05-02T10:00:00.000Z",
+				updatedAt: "2026-05-02T10:00:00.000Z",
+				messages: [],
+			}),
+			"utf8",
+		);
+		const journalPath = path.join(rollbackDir, ".replace-journal.json");
+		fs.writeFileSync(
+			journalPath,
+			JSON.stringify({ targets: ["chats"], originals: ["chats"] }),
+			"utf8",
+		);
+
+		const boot = bootstrapProfileOk(dir);
+		assert.equal(boot.migration.status, "migrated");
+		assert.deepEqual(readChatTitles(dir), ["Restored V1 Legacy JSON Chat"]);
 		assert.equal(fs.existsSync(rollbackDir), false);
 	});
 
@@ -769,19 +815,73 @@ describe("M0-07-T1 AC5: differentiated lock/boot/quarantine health contract", ()
 		resetProfileLifecycleForTest(dir);
 	});
 
-	it("performGracefulProfileShutdown closes DBs and releases .profile.lock", async () => {
+	it("core runtime init failure after storage boot sets bootState = failed", () => {
+		const dir = makeProfileDir("ac5-core-init-fail");
+		const boot = bootstrapProfileOk(dir);
+		assert.equal(getProfileBootState(dir), "ready");
+
+		quarantineProfile(dir, new Error("model catalog init failed"), "BOOT_FAILED");
+		assert.equal(getProfileBootState(dir), "failed");
+		const health = getProfileHealth(dir);
+		assert.equal(health.ok, false);
+		if (!health.ok) {
+			assert.equal(health.retryable, false);
+			assert.equal(health.code, "BOOT_FAILED");
+		}
+		boot.lease.release();
+		resetProfileLifecycleForTest(dir);
+	});
+
+	it("performGracefulProfileShutdown closes admission, waits on active exclusive lock, closes DBs and releases .profile.lock", async () => {
 		const dir = makeProfileDir("ac5-shutdown");
 		const boot = bootstrapProfileOk(dir);
 		getAppDb(dir);
 		assert.equal(fs.existsSync(path.join(dir, PROFILE_LOCK_FILENAME)), true);
 		assert.equal(hasOpenAppDb(dir), true);
 
-		await performGracefulProfileShutdown();
+		try {
+			let releaseExclusive!: () => void;
+			let insideExclusive!: () => void;
+			const entered = new Promise<void>((resolve) => {
+				insideExclusive = resolve;
+			});
+			const exclusiveOp = withExclusiveProfileLock(dir, "test-swap", async () => {
+				insideExclusive();
+				await new Promise<void>((resolve) => {
+					releaseExclusive = resolve;
+				});
+			});
+			await entered;
 
-		assert.equal(hasOpenAppDb(dir), false);
-		assert.equal(fs.existsSync(path.join(dir, PROFILE_LOCK_FILENAME)), false);
-		boot.lease.release();
-		resetProfileLifecycleForTest(dir);
+			let shutdownFinished = false;
+			const shutdownPromise = performGracefulProfileShutdown({ maxWaitMs: 5_000 }).then(() => {
+				shutdownFinished = true;
+			});
+
+			// Admission must close immediately even while the exclusive swap is still finishing.
+			assert.throws(() => getAppDb(dir), ProfileQuarantinedError);
+			const healthDuringShutdown = getProfileHealth(dir);
+			assert.equal(healthDuringShutdown.ok, false);
+			if (!healthDuringShutdown.ok) {
+				assert.equal(healthDuringShutdown.retryable, false);
+			}
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			assert.equal(shutdownFinished, false, "shutdown must wait for active exclusive lock to finish");
+
+			releaseExclusive();
+			await exclusiveOp;
+			await shutdownPromise;
+
+			assert.equal(shutdownFinished, true);
+			assert.equal(hasOpenAppDb(dir), false);
+			assert.equal(fs.existsSync(path.join(dir, PROFILE_LOCK_FILENAME)), false);
+			// Admission stays closed even after locks are released.
+			assert.throws(() => getAppDb(dir), ProfileQuarantinedError);
+		} finally {
+			resetProcessShutdownForTest();
+			boot.lease.release();
+			resetProfileLifecycleForTest(dir);
+		}
 	});
 });
 

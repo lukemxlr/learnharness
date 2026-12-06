@@ -5,8 +5,10 @@ import {
 } from "../store/sqlite/migrate-legacy.ts";
 import {
 	acquireProfileOwnerLock,
+	beginProcessShutdown,
 	getProfileHealth,
 	hasAnyActiveMaintenancePhase,
+	hasAnyExclusiveProfileLock,
 	ProfileLockError,
 	quarantineProfile,
 	releaseAllProfileLocks,
@@ -41,10 +43,11 @@ function delayMs(ms: number): Promise<void> {
 }
 
 /**
- * Drain active in-process maintenance boundaries (if any), checkpoint/close all SQLite
- * handles, and release all `.profile.lock` owner leases.
+ * Close profile admission, drain active in-process maintenance/exclusive boundaries (if any),
+ * checkpoint/close all SQLite handles, and release all `.profile.lock` owner leases.
  */
 export async function performGracefulProfileShutdown(options?: { maxWaitMs?: number }): Promise<void> {
+	beginProcessShutdown();
 	const g = globalThis as Record<string, unknown>;
 	const existing = g[SHUTDOWN_PROMISE_KEY] as Promise<void> | undefined;
 	if (existing) return existing;
@@ -52,7 +55,7 @@ export async function performGracefulProfileShutdown(options?: { maxWaitMs?: num
 	const maxWaitMs = options?.maxWaitMs ?? 15_000;
 	const run = (async () => {
 		const deadline = Date.now() + maxWaitMs;
-		while (hasAnyActiveMaintenancePhase() && Date.now() < deadline) {
+		while ((hasAnyActiveMaintenancePhase() || hasAnyExclusiveProfileLock()) && Date.now() < deadline) {
 			await delayMs(25);
 		}
 		try {
@@ -111,6 +114,26 @@ export function registerProfileShutdownHandlersOnce(): void {
 	});
 }
 
+function failBootstrap(resolvedDir: string, err: unknown): BootstrapProfileResult {
+	quarantineProfile(resolvedDir, err, "BOOT_FAILED");
+	const health = getProfileHealth(resolvedDir);
+	const code: ProfileQuarantineCode =
+		!health.ok && !health.retryable
+			? health.code
+			: err instanceof ProfileLockError
+				? "PROFILE_LOCKED"
+				: "BOOT_FAILED";
+	const error = err instanceof Error ? err.message : String(err);
+	const lockPath = err instanceof ProfileLockError ? err.lockPath : undefined;
+	return {
+		ok: false,
+		dataDir: resolvedDir,
+		code,
+		error,
+		...(lockPath ? { lockPath } : {}),
+	};
+}
+
 /**
  * Canonical startup bootstrap sequence for a LearnHarness profile (`LH_DATA_DIR`):
  *
@@ -148,23 +171,7 @@ export function bootstrapProfileStorage(dataDir: string): BootstrapProfileResult
 	try {
 		lease = acquireProfileOwnerLock(resolvedDir);
 	} catch (err) {
-		quarantineProfile(resolvedDir, err, "BOOT_FAILED");
-		const health = getProfileHealth(resolvedDir);
-		const code: ProfileQuarantineCode =
-			!health.ok && !health.retryable
-				? health.code
-				: err instanceof ProfileLockError
-					? "PROFILE_LOCKED"
-					: "BOOT_FAILED";
-		const error = err instanceof Error ? err.message : String(err);
-		const lockPath = err instanceof ProfileLockError ? err.lockPath : undefined;
-		return {
-			ok: false,
-			dataDir: resolvedDir,
-			code,
-			error,
-			...(lockPath ? { lockPath } : {}),
-		};
+		return failBootstrap(resolvedDir, err);
 	}
 
 	try {
@@ -182,22 +189,6 @@ export function bootstrapProfileStorage(dataDir: string): BootstrapProfileResult
 			migration,
 		};
 	} catch (err) {
-		quarantineProfile(resolvedDir, err, "BOOT_FAILED");
-		const health = getProfileHealth(resolvedDir);
-		const code: ProfileQuarantineCode =
-			!health.ok && !health.retryable
-				? health.code
-				: err instanceof ProfileLockError
-					? "PROFILE_LOCKED"
-					: "BOOT_FAILED";
-		const error = err instanceof Error ? err.message : String(err);
-		const lockPath = err instanceof ProfileLockError ? err.lockPath : undefined;
-		return {
-			ok: false,
-			dataDir: resolvedDir,
-			code,
-			error,
-			...(lockPath ? { lockPath } : {}),
-		};
+		return failBootstrap(resolvedDir, err);
 	}
 }
