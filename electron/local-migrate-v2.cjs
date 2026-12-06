@@ -529,49 +529,88 @@ function hashSqliteLogicalState(dbPath) {
 		try {
 			const hash = createHash("sha256");
 			const floatBuf = Buffer.allocUnsafe(8);
-			const schemaRows = db
-				.prepare(
-					"SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
-				)
-				.all();
+
+			for (const pragma of ["user_version", "application_id"]) {
+				const pStmt = db.prepare(`PRAGMA ${pragma}`);
+				pStmt.setReadBigInts(true);
+				const pRow = pStmt.get();
+				hashFramedText(hash, `PR:${pragma}`, String(pRow ? pRow[pragma] : ""));
+			}
+
+			const schemaStmt = db.prepare(
+				"SELECT type, name, CAST(type AS BLOB) AS tb, CAST(name AS BLOB) AS nb, CAST(tbl_name AS BLOB) AS tnb, CASE WHEN sql IS NULL THEN NULL ELSE CAST(sql AS BLOB) END AS sb FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+			);
+			const schemaRows = schemaStmt.all();
 			hash.update(`SC:${schemaRows.length}\n`);
 			for (const entry of schemaRows) {
-				hashFramedText(hash, "ST", String(entry.type));
-				hashFramedText(hash, "SN", String(entry.name));
-				if (entry.sql === null || entry.sql === undefined) hash.update("SQN\n");
-				else hashFramedText(hash, "SQ", String(entry.sql));
+				hashFramedBytes(hash, "ST", entry.tb);
+				hashFramedBytes(hash, "SN", entry.nb);
+				hashFramedBytes(hash, "STB", entry.tnb);
+				if (entry.sb === null || entry.sb === undefined) hash.update("SQN\n");
+				else hashFramedBytes(hash, "SQ", entry.sb);
 			}
 			for (const entry of schemaRows) {
 				if (entry.type !== "table") continue;
 				const tableName = String(entry.name);
-				const quoted = `"${tableName.replace(/"/g, '""')}"`;
+				const quotedTable = `"${tableName.replace(/"/g, '""')}"`;
+				const cols = db
+					.prepare(`PRAGMA table_info(${quotedTable})`)
+					.all()
+					.map((col) => ({ name: String(col.name), pk: Number(col.pk ?? 0) }));
+				hashFramedBytes(hash, "TB", entry.nb);
+				hash.update(`CL:${cols.length}\n`);
+				for (const col of cols) {
+					hashFramedText(hash, "CN", col.name);
+				}
+
+				const selectExprs = cols.map((col, idx) => {
+					const qCol = `"${col.name.replace(/"/g, '""')}"`;
+					return `typeof(${qCol}) AS t${idx}, CASE typeof(${qCol}) WHEN 'text' THEN CAST(${qCol} AS BLOB) ELSE ${qCol} END AS v${idx}`;
+				});
+				const selectList = selectExprs.join(", ");
+				let includeRowid = false;
 				let stmt;
 				try {
-					stmt = db.prepare(`SELECT * FROM ${quoted} ORDER BY _rowid_`);
+					stmt = db.prepare(
+						selectList
+							? `SELECT _rowid_ AS __lh_rid, ${selectList} FROM ${quotedTable} ORDER BY _rowid_`
+							: `SELECT _rowid_ AS __lh_rid FROM ${quotedTable} ORDER BY _rowid_`,
+					);
+					includeRowid = true;
 				} catch {
-					stmt = db.prepare(`SELECT * FROM ${quoted}`);
+					const pkCols = cols
+						.filter((col) => col.pk > 0)
+						.sort((a, b) => a.pk - b.pk)
+						.map((col) => `"${col.name.replace(/"/g, '""')}"`);
+					const orderClause = pkCols.length > 0 ? ` ORDER BY ${pkCols.join(", ")}` : "";
+					stmt = db.prepare(`SELECT ${selectList || "1 AS __lh_empty"} FROM ${quotedTable}${orderClause}`);
 				}
-				hashFramedText(hash, "TB", tableName);
+				stmt.setReadBigInts(true);
+
 				let rowCount = 0;
 				for (const row of stmt.iterate()) {
 					rowCount++;
-					const entries = Object.entries(row);
-					hash.update(`RW:${entries.length}\n`);
-					for (const [col, val] of entries) {
-						hashFramedText(hash, "CN", col);
-						if (val === null || val === undefined) {
+					if (includeRowid) {
+						hashFramedText(hash, "RI", String(row.__lh_rid));
+					} else {
+						hash.update("RW\n");
+					}
+					for (let idx = 0; idx < cols.length; idx++) {
+						const sqlType = String(row[`t${idx}`]);
+						const val = row[`v${idx}`];
+						if (sqlType === "null") {
 							hash.update("VN\n");
-						} else if (val instanceof Uint8Array) {
-							hashFramedBytes(hash, "VB", val);
-						} else if (typeof val === "string") {
-							hashFramedText(hash, "VS", val);
-						} else if (typeof val === "number") {
-							floatBuf.writeDoubleBE(val, 0);
+						} else if (sqlType === "integer") {
+							hashFramedText(hash, "VI", String(val));
+						} else if (sqlType === "real") {
+							floatBuf.writeDoubleBE(Number(val), 0);
 							hashFramedBytes(hash, "VF", floatBuf);
-						} else if (typeof val === "bigint") {
-							hashFramedText(hash, "VI", val.toString());
+						} else if (sqlType === "text") {
+							hashFramedBytes(hash, "VT", val instanceof Uint8Array ? val : Buffer.from(String(val), "utf8"));
+						} else if (sqlType === "blob") {
+							hashFramedBytes(hash, "VB", val instanceof Uint8Array ? val : Buffer.from(String(val), "utf8"));
 						} else {
-							hashFramedText(hash, "VO", String(val));
+							hashFramedText(hash, `VO:${sqlType}`, String(val));
 						}
 					}
 				}

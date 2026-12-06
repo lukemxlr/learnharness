@@ -1768,4 +1768,90 @@ describe("T11 external review blockers (1-5)", () => {
 			}
 		}
 	});
+
+	it("Blocker 1d: rejects WAL-only raw TEXT byte changes (EFBFBD -> 80) and INTEGER 1 -> REAL 1.0 changes (live and dry-run)", async () => {
+		for (const dryRun of [false, true]) {
+			// Case A: raw invalid-UTF-8 TEXT bytes that both decode to U+FFFD in JS
+			{
+				const sourceDir = makeTempDir(`lh-t11-b1d-utf8-src-${dryRun ? "dry" : "live"}-`);
+				const remoteDir = makeTempDir(`lh-t11-b1d-utf8-remote-${dryRun ? "dry" : "live"}-`);
+				const userDataDir = makeTempDir(`lh-t11-b1d-utf8-ud-${dryRun ? "dry" : "live"}-`);
+
+				const store = createSqliteChatStore(sourceDir);
+				const chat = store.createChat("Raw Text Bytes Chat");
+				const db = getAppDb(sourceDir);
+				db.prepare("UPDATE chats SET subject = CAST(X'EFBFBD' AS TEXT) WHERE id = ?").run(chat.id);
+				closeAppDb(sourceDir);
+
+				const server = await startMigrationServer({ remoteDir });
+				try {
+					const res = await localMigrateV2.migrateLocalDataToServer({
+						dataDir: sourceDir,
+						userDataDir,
+						serverOrigin: server.origin,
+						dryRun,
+						fetchImpl: fetch,
+						onAfterVacuumIntoForTest: () => {
+							const liveDb = getAppDb(sourceDir);
+							liveDb.prepare("UPDATE chats SET subject = CAST(X'80' AS TEXT) WHERE id = ?").run(chat.id);
+						},
+					});
+
+					assert.equal(res.ok, false, `raw TEXT byte WAL edit must abort (${dryRun ? "dry-run" : "live"})`);
+					assert.match(res.error ?? "", /changed during snapshot/i);
+					assert.equal(server.state.putCount, 0);
+					assert.equal(server.state.importPostCount, 0);
+					if (!dryRun) {
+						const localBackupsDir = path.join(userDataDir, "local-backups");
+						assert.deepEqual(fs.existsSync(localBackupsDir) ? fs.readdirSync(localBackupsDir) : [], []);
+					}
+					closeAppDb(sourceDir);
+					closeAppDb(remoteDir);
+				} finally {
+					await server.close();
+				}
+			}
+
+			// Case B: SQLite INTEGER 1 -> REAL 1.0 in an untyped column
+			{
+				const sourceDir = makeTempDir(`lh-t11-b1d-num-src-${dryRun ? "dry" : "live"}-`);
+				const remoteDir = makeTempDir(`lh-t11-b1d-num-remote-${dryRun ? "dry" : "live"}-`);
+				const userDataDir = makeTempDir(`lh-t11-b1d-num-ud-${dryRun ? "dry" : "live"}-`);
+
+				const store = createSqliteChatStore(sourceDir);
+				store.createChat("Int vs Real Chat");
+				const db = getAppDb(sourceDir);
+				db.exec("CREATE TABLE IF NOT EXISTS custom_untyped (id INTEGER PRIMARY KEY, val); INSERT INTO custom_untyped (id, val) VALUES (1, 1);");
+				closeAppDb(sourceDir);
+
+				const server = await startMigrationServer({ remoteDir });
+				try {
+					const res = await localMigrateV2.migrateLocalDataToServer({
+						dataDir: sourceDir,
+						userDataDir,
+						serverOrigin: server.origin,
+						dryRun,
+						fetchImpl: fetch,
+						onAfterVacuumIntoForTest: () => {
+							const liveDb = getAppDb(sourceDir);
+							liveDb.exec("UPDATE custom_untyped SET val = 1.0 WHERE id = 1;");
+						},
+					});
+
+					assert.equal(res.ok, false, `INTEGER 1 -> REAL 1.0 WAL edit must abort (${dryRun ? "dry-run" : "live"})`);
+					assert.match(res.error ?? "", /changed during snapshot/i);
+					assert.equal(server.state.putCount, 0);
+					assert.equal(server.state.importPostCount, 0);
+					if (!dryRun) {
+						const localBackupsDir = path.join(userDataDir, "local-backups");
+						assert.deepEqual(fs.existsSync(localBackupsDir) ? fs.readdirSync(localBackupsDir) : [], []);
+					}
+					closeAppDb(sourceDir);
+					closeAppDb(remoteDir);
+				} finally {
+					await server.close();
+				}
+			}
+		}
+	});
 });
