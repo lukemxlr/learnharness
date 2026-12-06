@@ -36,8 +36,32 @@ Stand: 2026-12-06. Paketbranch `m0/paket-5-budgets-streaming-enospc`, Basis `mai
    - Replace-Modus baut `stageDir/.replace-library` (per Rename + atomarer `catalog.json`) vor dem Swap auf, sodass Phase 2c ein einzelner O(1)-Ordner-Rename ohne Disk-Allokation ist.
    - `recoverInterruptedBackupRestoreV2` bereinigt nach Journal-Recovery sicher verwaiste `.restore-stage-*`, `.restore-transfer-*.tar.gz`, `.backups/.snapshot-*`/`.backups/*.tmp-*` sowie nachweislich abgelöste/leere `.restore-rollback-*` (niemals Löschung auf Verdacht bei fehlender Live-DB).
 
-## Aktueller Stand
+## Aktueller Stand — Externes Paket-5-GO auf `e19783f7` (STOPP)
 
-- Branch `m0/paket-5-budgets-streaming-enospc` auf Basis `main` @ `81300519` erstellt.
-- Veralteter Paket-4-Status in der Übersichtstabelle von `docs/v0.9.0/m0-audit/REVIEWS.md` korrigiert.
-- Nächster Schritt: Worker 1 (Streaming-Primitives in `backup-archive.ts` & `library.ts`) delegieren.
+- **Ergebnis:** **Externes Paket-5-GO (`T12`: Audit `4.3` + Merge-Deckel-Anteil `3.10`)** durch GPT 6.2 Sol (`reasoningEffort: "high"`) auf exakt **`e19783f709ebf9ce3b548e275e64a9dc518bb3d6`** (`m0/paket-5-budgets-streaming-enospc`, Basis `main` @ `81300519974bec76f28cfe8bdf4471baa10e1eb8`).
+- **Commit-Verlauf (Code & Tests bis zum GO-Commit `e19783f7`):**
+  1. `eaa8b021` — Start-Checkpoint `PAKET-5-CHECKPOINT.md` & Korrektur des veralteten Paket-4-Status in `docs/v0.9.0/m0-audit/REVIEWS.md`.
+  2. `a4c75a7f` — Integration Worker 1 (DeepSeek / OpenCode, [Paket 5 Worker 1: Streaming archive & library primitives (TDD)](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3Ae620fd48-9989-44ac-8649-68b3a30aef0d%3Adelegate-task%3Apaket5-t12-worker1-streaming-primitives), `73d64eba`): `src/server/backup-archive.ts`, `src/server/library.ts`, `tests/m0-audit-streaming-primitives-4-3.test.ts` (11/11).
+  3. `bd40e91e` — Orchestrator-Kernimplementierung (TDD): `src/server/backups-v2.ts`, `tests/m0-audit-budgets-enospc-core-4-3.test.ts`.
+  4. `a8d58428` — Integration Worker 2 (DeepSeek / OpenCode, [Paket 5 Worker 2: Large-profile (~2 GiB / 256 MiB), RSS, disk & ENOSP...](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A09702f29-6ed6-440a-8d66-88188727632b%3Adelegate-task%3Apaket5-t12-worker2-large-profile-enospc-suite), `a191b2da`): `tests/m0-audit-budgets-enospc-4-3.test.ts` (6/6 Mehrprozess-Abnahmetests).
+  5. `58e523df` — Interner Review-Hardening-Commit (`src/server/backups-v2.ts`).
+  6. `4994c3b6`, `217467cd`, `cf2f6c06` — TDD-Fixes aller 6 Blocker aus externem Review 1 (`1`: `ENOSPC` in `forEachJsonlRecordInFileSync`, `2`: Commit-Marker `.restore-committed`, `3`: kurze `fs.writeSync`-Writes in TAR-Extraktion & JSONL-Streaming, `4`: kanonische `notes.extracted.json`-Rechnung im Dry-Run-Core-Cap, `5`: `settings.json`-Sanitizing im Replace vor Core-Cap, `6`: On-Disk-SQLite-Scratch-Index mit 4-MiB-Cache für 1,5M-Zeilen-Graph-JSONL-Merges).
+  7. `adc356ac` — TDD-Fixes aller 4 Teil-Blocker aus gezieltem Nachreview 1 (`2b`: `removeCommittedRollbackDir` löscht `.restore-committed` erst nach allen Rollback-Inhalten; `4b`: `isNonSymlinkTargetEntry` für Dry-Run/Live-Parität bei Symlinks/Junctions an Anhangs-Untereinträgen; `5b`: `try/catch` strikt auf `JSON.parse`/reines In-Memory-Merge verengt, sodass `ENOSPC` aus atomaren Writes stets propagiert; `6b`: verlustfreie UTF-16LE-`BLOB`-Schlüssel im Graph-Scratch-Index für einsame Surrogate `\uD800` vs. `\uFFFD`).
+  8. `e19783f7` — TDD-Fix für verbliebenen Teil-Blocker `4b` aus gezieltem Nachreview 2 (`cloneTreeLinkOrCopy`, `cloneTreeCopy`, `collectReadOnlyTreeKinds` lehnen Root-Symlinks/-Junctions via `fs.lstatSync` konsistent zu Dry-Run und Export ab).
+- **Externe Review-Kette (GPT 6.2 Sol High, jeweils frische Read-only-Session):**
+  - [Paket 5 (T12) External Review (GPT 6.2 Sol High) on 58e523df](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A611ee189-4cdb-48c3-8fff-610fd436ecb4%3Adelegate-task%3Apaket5-t12-external-review-gpt62sol) — **NO-GO** (6 reproduzierte Blocker).
+  - [Paket 5 (T12) Targeted Re-Review 1 (GPT 6.2 Sol High) on cf2f6c06](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3Ab0db0325-ff2d-4064-9f06-19c936fac4c7%3Adelegate-task%3Apaket5-t12-targeted-rereview1-gpt62sol) — **NO-GO** (Blocker 1, 3 und Blocker-6-RSS/Order geschlossen; 4 schmale Teil-Blocker `2b`, `4b`, `5b`, `6b`).
+  - [Paket 5 (T12) Targeted Re-Review 2 (GPT 6.2 Sol High) on adc356ac](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A9b307a3e-e753-404d-9b4a-ffee787e1f49%3Adelegate-task%3Apaket5-t12-targeted-rereview2-gpt62sol) — **NO-GO** (`2b`, `5b`, `6b` geschlossen; nur Root-Junction bei `4b` offen).
+  - [Paket 5 (T12) Targeted Re-Review 3 (GPT 6.2 Sol High) on e19783f7](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3Ada814864-3d40-4ea5-9f88-0543d84ebc5e%3Adelegate-task%3Apaket5-t12-targeted-rereview3-gpt62sol) — **GO für Paket 5 (`T12`) auf exakt `e19783f709ebf9ce3b548e275e64a9dc518bb3d6`** (`4b` geschlossen; 2/2 Blocker-4b-Tests + 5/5 Audit-3.4-Tests + 2 zusätzliche Windows-Junction-Proben bestanden).
+- **Vollständige Orchestrator-Verifikation auf exakt `e19783f7` (streng getrennt):**
+  - Isolierte M0-Gesamtsuite (`26` `tests/m0-*.test.ts`-Dateien, `--test-concurrency=2`, `NODE_OPTIONS=--max-old-space-size=4096`): **268/268 Tests bestanden, 58 Suites, 0 Fehler, 0 Skips, Exit 0**.
+  - Gemessene Abnahmewerte auf `e19783f7`:
+    - Merge-Deckel >256 MiB (`150.33 + 150.33 MiB`): in Dry-Run und Live abgewiesen; akzeptierter Merge (`220.40 MiB`, 44 Chats) + Sicherheitsbackup (`220.40 MiB` <= 256 MiB) erfolgreich.
+    - Großprofil nahe 2 GiB (`100.31 MiB` Core-DB + `72 × 25 MiB = 1800 MiB` Study Library ≈ `1900 MiB`, separate Kindprozesse mit externer Peak-RSS- & Disk-Messung):
+      - Export: `peakRssMiB=286.4`, `peakDiskMiB=2003.7`, `finalDiskMiB=1903.4`
+      - Replace: `peakRssMiB=267.9`, `peakDiskMiB=3908.1`, `finalDiskMiB=1906.4`
+      - Merge: `peakRssMiB=247.5`, `peakDiskMiB=3704.5`, `finalDiskMiB=1902.3`
+    - 245,4 MiB / 1.500.000-Zeilen-`coverage.jsonl`-Live-Merge: `maxRssMiB=299.8` (mit verlustfreien UTF-16LE-BLOB-Schlüsseln und exakter Einfügereihenfolge).
+  - Streng danach getrennte statische Prüfungen: `npx tsc --noEmit` (Exit 0), `npx eslint` auf allen 6 Paket-5-TS-Dateien (Exit 0), `git diff --check main..HEAD` (Exit 0), `graphify update .` (Exit 0).
+- **Dokumentations-Folgecommit:** Nach `e19783f7` wurden ausschließlich Dokumentationsdateien (`docs/v0.9.0/`) aktualisiert; `git diff e19783f7..HEAD -- src app electron tests` ist leer.
+- **Stopp-Bedingung eingehalten:** Gemäß Nutzerauftrag bei externem Paket-GO gestoppt — **kein Merge nach `main`, kein `git push`, kein Start von `M0-07`, kein Worktree-Cleanup vor Nutzerfreigabe.** Vorbestehende fremde Änderungen (`AGENTS.md`, `.scratch/`, `docs/agents/`) blieben vollständig unberührt. `M0-07`/`M0-08` bleiben **UNVERIFIED**.
