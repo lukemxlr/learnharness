@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
 import { after, describe, it } from "node:test";
+import { readBoundedFormData } from "../lib/bounded-form-data.ts";
+import { CURRENT_CHAT_VERSION } from "../src/core/contracts.ts";
 import { storeAttachment, resolveAttachmentFile } from "../src/server/attachments.ts";
 import { writeTarGzFile } from "../src/server/backup-archive.ts";
 import {
@@ -15,12 +23,37 @@ import {
 import {
 	assembleBackupTransferToFile,
 	clearLibraryTransfer,
+	MAX_LIBRARY_TRANSFER_FILE_BYTES,
 	readLibraryTransfer,
 	reconcileLibraryCatalog,
 	stageLibraryTransferFile,
 } from "../src/server/library.ts";
 import { createSqliteChatStore } from "../src/store/sqlite/chats.ts";
-import { closeAllAppDbs, closeAppDb } from "../src/store/sqlite/db.ts";
+import { closeAllAppDbs, closeAppDb, getAppDb } from "../src/store/sqlite/db.ts";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const require = createRequire(import.meta.url);
+
+interface LocalMigrateResult {
+	ok: boolean;
+	error?: string;
+	dryRun?: boolean;
+	uploadedAttachments?: number;
+	skippedAttachments?: number;
+	localBackupPath?: string;
+	preview?: Record<string, unknown>;
+}
+
+const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
+	migrateLocalDataToServer: (opts: {
+		dataDir: string;
+		userDataDir: string;
+		serverOrigin: string;
+		dryRun?: boolean;
+		partSizeBytes?: number;
+		fetchImpl: typeof fetch;
+	}) => Promise<LocalMigrateResult>;
+};
 
 const createdDirs: string[] = [];
 
@@ -67,6 +100,400 @@ function insertChatWithAttachmentRef(dataDir: string, title: string, attId: stri
 	]);
 	return created.id;
 }
+
+function pdfBytes(sizeBytes = 4096, marker = ""): Buffer {
+	return Buffer.concat([Buffer.from(`%PDF-1.4 T11 ${marker}\n`, "ascii"), randomBytes(Math.max(0, sizeBytes - 22))]);
+}
+
+function stripDbFiles(files: Map<string, string>): Map<string, string> {
+	return new Map([...files.entries()].filter(([rel]) => rel !== "learnharness.db"));
+}
+
+function assertTransferRootEmpty(dataDir: string): void {
+	const root = path.join(dataDir, ".library-transfers");
+	assert.equal(fs.existsSync(root) ? fs.readdirSync(root).length : 0, 0, "aborted transfer must be cleaned up");
+}
+
+type CommitBehavior = "ok" | "http500" | "dbSwapCrash";
+
+interface MigrationServerState {
+	attachmentsPostCount: number;
+	putCount: number;
+	deleteCount: number;
+	importPostCount: number;
+}
+
+interface MigrationServerOptions {
+	remoteDir: string;
+	shouldFailPart?: (index: number) => boolean;
+	onPut?: (index: number) => void;
+	commitBehavior?: () => CommitBehavior;
+}
+
+function toWebRequest(incoming: http.IncomingMessage, counter: { bytes: number }): Request {
+	const headers = new Headers();
+	for (const [key, value] of Object.entries(incoming.headers)) {
+		if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(", ") : value);
+	}
+	const method = incoming.method ?? "GET";
+	const hasBody = method !== "GET" && method !== "HEAD";
+	const body = hasBody
+		? (Readable.toWeb(
+				incoming.pipe(
+					new Transform({
+						transform(chunk: Buffer, _encoding, callback) {
+							counter.bytes += chunk.length;
+							callback(null, chunk);
+						},
+					}),
+				),
+			) as unknown as ReadableStream<Uint8Array>)
+		: undefined;
+	return new Request(`http://127.0.0.1${incoming.url ?? "/"}`, {
+		method,
+		headers,
+		body,
+		duplex: "half",
+	} as RequestInit);
+}
+
+async function startMigrationServer(options: MigrationServerOptions) {
+	const state: MigrationServerState = {
+		attachmentsPostCount: 0,
+		putCount: 0,
+		deleteCount: 0,
+		importPostCount: 0,
+	};
+	const server = http.createServer(async (incoming, outgoing) => {
+		const request = toWebRequest(incoming, { bytes: 0 });
+		let response: Response;
+		try {
+			const url = new URL(request.url);
+			if (url.pathname === "/api/auth/session") {
+				response = Response.json({ authRequired: false, authenticated: true });
+			} else if (url.pathname === "/api/attachments") {
+				state.attachmentsPostCount++;
+				response = Response.json({ error: "Attachment pre-upload is forbidden." }, { status: 500 });
+			} else if (url.pathname === "/api/backups/import/library") {
+				const transferId = url.searchParams.get("id") ?? "";
+				if (request.method === "PUT") {
+					const index = state.putCount++;
+					options.onPut?.(index);
+					const form = await readBoundedFormData(request, MAX_LIBRARY_TRANSFER_FILE_BYTES + 1024 * 1024);
+					const file = form.get("file");
+					const fileId = form.get("fileId");
+					if (!(file instanceof File) || typeof fileId !== "string") {
+						response = Response.json({ error: "Invalid transfer part." }, { status: 400 });
+					} else if (options.shouldFailPart?.(index)) {
+						response = Response.json({ error: `Forced failure for part ${index}.` }, { status: 503 });
+					} else {
+						stageLibraryTransferFile(transferId, fileId, new Uint8Array(await file.arrayBuffer()), options.remoteDir);
+						response = new Response(null, { status: 204 });
+					}
+				} else if (request.method === "DELETE") {
+					state.deleteCount++;
+					clearLibraryTransfer(transferId, options.remoteDir);
+					response = new Response(null, { status: 204 });
+				} else {
+					response = new Response(null, { status: 405 });
+				}
+			} else if (url.pathname === "/api/backups/import" && request.method === "POST") {
+				const payload = (await request.json()) as {
+					archiveTransferId: string;
+					partCount: number;
+					archiveSha256: string;
+					mode: string;
+					dryRun: boolean;
+				};
+				state.importPostCount++;
+				const behavior = options.commitBehavior?.() ?? "ok";
+				if (behavior === "http500") {
+					response = Response.json({ error: "Forced commit failure." }, { status: 500 });
+				} else {
+					const result = await importArchiveTransferV2Async({
+						archiveTransferId: payload.archiveTransferId,
+						partCount: payload.partCount,
+						expectedArchiveSha256: payload.archiveSha256,
+						mode: payload.mode === "replace" ? "replace" : "merge",
+						dryRun: Boolean(payload.dryRun),
+						dataDir: options.remoteDir,
+						onAfterDbSwapForTest:
+							behavior === "dbSwapCrash"
+								? () => {
+										throw new Error("Forced crash after DB swap.");
+									}
+								: undefined,
+					});
+					response = Response.json(result);
+				}
+			} else {
+				response = Response.json({ error: "Not found." }, { status: 404 });
+			}
+		} catch (error) {
+			response = Response.json(
+				{ error: error instanceof Error ? error.message : String(error) },
+				{ status: 500 },
+			);
+		}
+		outgoing.statusCode = response.status;
+		response.headers.forEach((value, key) => outgoing.setHeader(key, value));
+		const body = response.body ? Buffer.from(await response.arrayBuffer()) : null;
+		outgoing.end(body ?? undefined);
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", resolve);
+	});
+	const address = server.address() as AddressInfo;
+	return {
+		origin: `http://127.0.0.1:${address.port}`,
+		state,
+		close: async () => {
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		},
+	};
+}
+
+interface ChildHandle {
+	child: ChildProcess;
+	stderr: () => string;
+	waitFor: <T extends { type: string }>(type: string, timeoutMs?: number) => Promise<T>;
+}
+
+function spawnChild(scriptPath: string, env: Record<string, string>): ChildHandle {
+	const child = spawn(process.execPath, ["--import", "tsx", scriptPath], {
+		cwd: REPO_ROOT,
+		env: { ...process.env, ...env },
+		stdio: ["ignore", "pipe", "pipe", "ipc"],
+	});
+	let stderr = "";
+	child.stderr?.on("data", (chunk: Buffer) => {
+		stderr += chunk.toString("utf8");
+	});
+	const buffered: Array<{ type: string }> = [];
+	const waiters: Array<{
+		type: string;
+		resolve: (message: { type: string }) => void;
+		reject: (error: Error) => void;
+		timer: NodeJS.Timeout;
+	}> = [];
+	child.on("message", (message) => {
+		if (!message || typeof message !== "object") return;
+		const typed = message as { type: string };
+		const index = waiters.findIndex((waiter) => waiter.type === typed.type);
+		if (index >= 0) {
+			const [waiter] = waiters.splice(index, 1);
+			clearTimeout(waiter!.timer);
+			waiter!.resolve(typed);
+		} else {
+			buffered.push(typed);
+		}
+	});
+	child.once("exit", (code, signal) => {
+		for (const waiter of waiters.splice(0)) {
+			clearTimeout(waiter.timer);
+			waiter.reject(
+				new Error(
+					`Child exited before ${waiter.type} (code=${String(code)}, signal=${String(signal)}): ${stderr}`,
+				),
+			);
+		}
+	});
+	return {
+		child,
+		stderr: () => stderr,
+		waitFor: <T extends { type: string }>(type: string, timeoutMs = 600_000) => {
+			const existingIndex = buffered.findIndex((message) => message.type === type);
+			if (existingIndex >= 0) {
+				const [existing] = buffered.splice(existingIndex, 1);
+				return Promise.resolve(existing as T);
+			}
+			return new Promise<T>((resolve, reject) => {
+				const timer = setTimeout(() => {
+					const index = waiters.findIndex((waiter) => waiter.timer === timer);
+					if (index >= 0) waiters.splice(index, 1);
+					reject(new Error(`Timed out waiting for ${type}: ${stderr}`));
+				}, timeoutMs);
+				waiters.push({ type, resolve: resolve as (message: { type: string }) => void, reject, timer });
+			});
+		},
+	};
+}
+
+async function killChild(child: ChildProcess): Promise<void> {
+	if (child.exitCode !== null || child.signalCode !== null) return;
+	const exited = once(child, "exit");
+	child.kill();
+	await exited;
+}
+
+function writeChildScript(source: string): string {
+	const dir = makeTempDir("lh-t11-child-");
+	const scriptPath = path.join(dir, "child.mts");
+	fs.writeFileSync(scriptPath, source, "utf8");
+	return scriptPath;
+}
+
+const MIGRATION_SERVER_CHILD = String.raw`
+import http from "node:http";
+import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pathToFileURL } from "node:url";
+
+const repoRoot = process.env.T11_REPO_ROOT;
+const mode = process.env.T11_SERVER_MODE ?? "v2";
+const libraryRoute = await import(
+	pathToFileURL(path.join(repoRoot, "app/api/backups/import/library/route.ts")).href
+);
+const backupsV2 = await import(pathToFileURL(path.join(repoRoot, "src/server/backups-v2.ts")).href);
+const importRoute =
+	mode === "v1"
+		? await import(pathToFileURL(path.join(repoRoot, "app/api/backups/import/route.ts")).href)
+		: null;
+
+let attachmentsPostCount = 0;
+let putPartCount = 0;
+let commitPostBytes = 0;
+let maxRequestBytes = 0;
+let peakRss = 0;
+setInterval(() => {
+	peakRss = Math.max(peakRss, process.memoryUsage().rss);
+}, 25);
+
+function stats() {
+	const maxRss = process.resourceUsage().maxRSS * 1024;
+	return {
+		attachmentsPostCount,
+		putPartCount,
+		commitPostBytes,
+		maxRequestBytes,
+		maxRss,
+		peakRss: Math.max(peakRss, process.memoryUsage().rss, maxRss),
+	};
+}
+
+function toRequest(incoming, counter) {
+	const headers = new Headers();
+	for (const [key, value] of Object.entries(incoming.headers)) {
+		if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(", ") : value);
+	}
+	const method = incoming.method ?? "GET";
+	const hasBody = method !== "GET" && method !== "HEAD";
+	const body = hasBody
+		? Readable.toWeb(
+				incoming.pipe(
+					new Transform({
+						transform(chunk, _encoding, callback) {
+							counter.bytes += chunk.length;
+							maxRequestBytes = Math.max(maxRequestBytes, counter.bytes);
+							callback(null, chunk);
+						},
+					}),
+				),
+			)
+		: undefined;
+	return new Request("http://127.0.0.1" + (incoming.url ?? "/"), {
+		method,
+		headers,
+		body,
+		duplex: "half",
+	});
+}
+
+async function writeResponse(outgoing, response) {
+	outgoing.statusCode = response.status;
+	response.headers.forEach((value, key) => outgoing.setHeader(key, value));
+	const body = response.body ? Buffer.from(await response.arrayBuffer()) : null;
+	outgoing.end(body ?? undefined);
+}
+
+const server = http.createServer(async (incoming, outgoing) => {
+	const counter = { bytes: 0 };
+	const request = toRequest(incoming, counter);
+	let response;
+	try {
+		const url = new URL(request.url);
+		if (url.pathname === "/__stats") {
+			response = Response.json(stats());
+		} else if (url.pathname === "/api/auth/session") {
+			response = Response.json({ authRequired: false, authenticated: true });
+		} else if (url.pathname === "/api/attachments") {
+			attachmentsPostCount++;
+			response = Response.json({ error: "Attachment pre-upload is forbidden." }, { status: 500 });
+		} else if (url.pathname === "/api/backups/import/library") {
+			response =
+				request.method === "PUT"
+					? await libraryRoute.PUT(request)
+					: request.method === "DELETE"
+						? await libraryRoute.DELETE(request)
+						: new Response(null, { status: 405 });
+			if (request.method === "PUT") putPartCount++;
+		} else if (url.pathname === "/api/backups/import" && request.method === "POST") {
+			if (mode === "v1") {
+				response = await importRoute.POST(request);
+			} else {
+				const payload = await request.json();
+				response = Response.json(
+					await backupsV2.importArchiveTransferV2Async({
+						archiveTransferId: payload.archiveTransferId,
+						partCount: payload.partCount,
+						expectedArchiveSha256: payload.archiveSha256,
+						mode: payload.mode === "replace" ? "replace" : "merge",
+						dryRun: Boolean(payload.dryRun),
+						dataDir: process.env.LH_DATA_DIR,
+					}),
+				);
+			}
+			commitPostBytes = counter.bytes;
+		} else {
+			response = Response.json({ error: "Not found." }, { status: 404 });
+		}
+	} catch (error) {
+		response = Response.json(
+			{ error: error instanceof Error ? error.message : String(error) },
+			{ status: 500 },
+		);
+	}
+	await writeResponse(outgoing, response);
+});
+
+server.listen(0, "127.0.0.1", () => {
+	process.send?.({ type: "ready", port: server.address().port });
+});
+`;
+
+const MIGRATION_CLIENT_CHILD = String.raw`
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const repoRoot = process.env.T11_REPO_ROOT;
+const require = createRequire(import.meta.url);
+const { migrateLocalDataToServer } = require(path.join(repoRoot, "electron/local-migrate-v2.cjs"));
+let peakRss = 0;
+const timer = setInterval(() => {
+	peakRss = Math.max(peakRss, process.memoryUsage().rss);
+}, 25);
+
+try {
+	const result = await migrateLocalDataToServer({
+		dataDir: process.env.T11_DESKTOP_DIR,
+		userDataDir: process.env.T11_USER_DATA_DIR,
+		serverOrigin: process.env.T11_SERVER_ORIGIN,
+		dryRun: process.env.T11_DRY_RUN === "true",
+		fetchImpl: fetch,
+	});
+	const maxRss = process.resourceUsage().maxRSS * 1024;
+	peakRss = Math.max(peakRss, process.memoryUsage().rss, maxRss);
+	clearInterval(timer);
+	process.send?.({ type: "result", result, peakRss, maxRss }, () => process.exit(0));
+} catch (error) {
+	clearInterval(timer);
+	const message = error instanceof Error ? error.stack ?? error.message : String(error);
+	console.error(message);
+	process.send?.({ type: "error", error: message }, () => process.exit(1));
+}
+`;
 
 after(() => {
 	closeAllAppDbs();
@@ -302,5 +729,516 @@ describe("T11 Server Atomicity & Transport Contracts (3.5 + 3.10)", () => {
 		assert.equal(sha256File(resolvedInc.filePath), srcAtt.meta.id);
 		assert.equal(fs.readFileSync(path.join(targetDir, "library", "files", "notes.txt"), "utf8"), "atomic library notes");
 		closeAppDb(targetDir);
+	});
+});
+
+describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", () => {
+	it("aborts a multi-part HTTP transfer at part 2, at commit, and after the DB swap without leaking anything", async () => {
+		const sourceDir = makeTempDir("lh-t11-http-src-");
+		const remoteDir = makeTempDir("lh-t11-http-remote-");
+		const userDataDir = makeTempDir("lh-t11-http-userdata-");
+
+		const attA = storeAttachment({
+			bytes: pdfBytes(4096, "incoming-a"),
+			filename: "incoming-a.pdf",
+			mimeType: "application/pdf",
+			dataDir: sourceDir,
+		});
+		const attB = storeAttachment({
+			bytes: pdfBytes(4096, "incoming-b"),
+			filename: "incoming-b.pdf",
+			mimeType: "application/pdf",
+			dataDir: sourceDir,
+		});
+		const chatA = insertChatWithAttachmentRef(sourceDir, "Incoming Chat A", attA.meta.id, "incoming-a.pdf");
+		const chatB = insertChatWithAttachmentRef(sourceDir, "Incoming Chat B", attB.meta.id, "incoming-b.pdf");
+		fs.mkdirSync(path.join(sourceDir, "library", "files"), { recursive: true });
+		fs.writeFileSync(path.join(sourceDir, "library", "files", "notes.txt"), "incoming library notes");
+		reconcileLibraryCatalog(sourceDir);
+		closeAppDb(sourceDir);
+
+		const targetAtt = storeAttachment({
+			bytes: Buffer.from("%PDF-1.4 existing target attachment", "utf8"),
+			filename: "target.pdf",
+			mimeType: "application/pdf",
+			dataDir: remoteDir,
+		});
+		const targetChat = insertChatWithAttachmentRef(remoteDir, "Target Existing Chat", targetAtt.meta.id, "target.pdf");
+		closeAppDb(remoteDir);
+		const baseline = snapshotProfileFiles(remoteDir);
+
+		const failingPart = { index: 1 as number | null };
+		const commit = { behavior: "http500" as CommitBehavior };
+		const server = await startMigrationServer({
+			remoteDir,
+			shouldFailPart: (index) => failingPart.index === index,
+			commitBehavior: () => commit.behavior,
+		});
+		try {
+			// Case A: part 0 succeeds, part 1 gets HTTP 503 -> client aborts and deletes the transfer.
+			const putBefore = server.state.putCount;
+			const resA = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				partSizeBytes: 2048,
+				fetchImpl: fetch,
+			});
+			assert.equal(resA.ok, false);
+			assert.equal(server.state.putCount - putBefore, 2, "part 0 must be staged, then part 1 must fail");
+			assert.equal(server.state.importPostCount, 0);
+			assert.equal(server.state.deleteCount, 1);
+			assertTransferRootEmpty(remoteDir);
+			closeAppDb(remoteDir);
+			assert.deepEqual(snapshotProfileFiles(remoteDir), baseline, "aborted upload must leave the remote profile byte-for-byte unchanged");
+			for (const att of [attA, attB]) {
+				assert.equal(resolveAttachmentFile(att.meta.id, remoteDir), null, "incoming attachment must not leak");
+			}
+			assert.equal(server.state.attachmentsPostCount, 0);
+
+			// Case B1: every part uploads, the first commit gets HTTP 500 -> no mutation at all.
+			failingPart.index = null;
+			commit.behavior = "http500";
+			const putBeforeCommit = server.state.putCount;
+			const resB1 = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				partSizeBytes: 2048,
+				fetchImpl: fetch,
+			});
+			assert.equal(resB1.ok, false);
+			assert.ok(server.state.putCount - putBeforeCommit >= 3, "the same archive must span multiple HTTP parts");
+			assert.equal(server.state.importPostCount, 1);
+			assert.equal(server.state.deleteCount, 2);
+			assertTransferRootEmpty(remoteDir);
+			closeAppDb(remoteDir);
+			assert.deepEqual(snapshotProfileFiles(remoteDir), baseline, "failed commit must leave the remote profile byte-for-byte unchanged");
+			assert.equal(server.state.attachmentsPostCount, 0);
+
+			// Case B2: commit crashes after the DB swap -> startup recovery restores the previous profile.
+			commit.behavior = "dbSwapCrash";
+			const resB2 = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				partSizeBytes: 2048,
+				fetchImpl: fetch,
+			});
+			assert.equal(resB2.ok, false);
+			recoverInterruptedBackupRestoreV2(remoteDir);
+			closeAppDb(remoteDir);
+			assert.deepEqual(
+				stripDbFiles(snapshotProfileFiles(remoteDir)),
+				stripDbFiles(baseline),
+				"post-DB-swap crash recovery must leave visible attachments and files byte-for-byte unchanged",
+			);
+			assertTransferRootEmpty(remoteDir);
+			assert.equal(createSqliteChatStore(remoteDir).getChat(chatA), null);
+			assert.equal(createSqliteChatStore(remoteDir).getChat(chatB), null);
+			assert.equal(resolveAttachmentFile(attA.meta.id, remoteDir), null);
+			assert.equal(resolveAttachmentFile(attB.meta.id, remoteDir), null);
+			assert.equal(createSqliteChatStore(remoteDir).getChat(targetChat)?.title, "Target Existing Chat");
+			assert.ok(resolveAttachmentFile(targetAtt.meta.id, remoteDir));
+			assert.equal(server.state.attachmentsPostCount, 0);
+			closeAppDb(remoteDir);
+
+			// Case C: a clean retry activates the DB, both attachments, and the library atomically.
+			commit.behavior = "ok";
+			const putBeforeRetry = server.state.putCount;
+			const resC = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				partSizeBytes: 2048,
+				fetchImpl: fetch,
+			});
+			assert.equal(resC.ok, true, resC.error);
+			assert.equal(resC.uploadedAttachments, 2);
+			assert.equal(resC.skippedAttachments, 0);
+			assert.ok(server.state.putCount - putBeforeRetry >= 3);
+			assert.equal(server.state.attachmentsPostCount, 0);
+			assertTransferRootEmpty(remoteDir);
+
+			const remoteChats = createSqliteChatStore(remoteDir);
+			assert.equal(remoteChats.getChat(chatA)?.title, "Incoming Chat A");
+			assert.equal(remoteChats.getChat(chatB)?.title, "Incoming Chat B");
+			assert.equal(remoteChats.getChat(targetChat)?.title, "Target Existing Chat");
+			for (const att of [attA, attB, targetAtt]) {
+				const resolved = resolveAttachmentFile(att.meta.id, remoteDir);
+				assert.ok(resolved, `attachment ${att.meta.id} must resolve on the remote`);
+				assert.equal(sha256File(resolved!.filePath), att.meta.id);
+			}
+			assert.equal(fs.readFileSync(path.join(remoteDir, "library", "files", "notes.txt"), "utf8"), "incoming library notes");
+			closeAppDb(remoteDir);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("fails closed on missing or corrupted desktop attachment integrity without swallowing skippedAttachments", async () => {
+		const sourceDir = makeTempDir("lh-t11-integrity-src-");
+		const remoteDir = makeTempDir("lh-t11-integrity-remote-");
+		const userDataDir = makeTempDir("lh-t11-integrity-userdata-");
+
+		const att1 = storeAttachment({
+			bytes: pdfBytes(4096, "integrity-1"),
+			filename: "integrity-1.pdf",
+			mimeType: "application/pdf",
+			dataDir: sourceDir,
+		});
+		const att2 = storeAttachment({
+			bytes: pdfBytes(4096, "integrity-2"),
+			filename: "integrity-2.pdf",
+			mimeType: "application/pdf",
+			dataDir: sourceDir,
+		});
+		insertChatWithAttachmentRef(sourceDir, "Integrity Chat 1", att1.meta.id, "integrity-1.pdf");
+		insertChatWithAttachmentRef(sourceDir, "Integrity Chat 2", att2.meta.id, "integrity-2.pdf");
+		closeAppDb(sourceDir);
+
+		const targetAtt = storeAttachment({
+			bytes: Buffer.from("%PDF-1.4 integrity target", "utf8"),
+			filename: "target.pdf",
+			mimeType: "application/pdf",
+			dataDir: remoteDir,
+		});
+		insertChatWithAttachmentRef(remoteDir, "Integrity Target", targetAtt.meta.id, "target.pdf");
+		closeAppDb(remoteDir);
+		const baseline = snapshotProfileFiles(remoteDir);
+
+		const server = await startMigrationServer({ remoteDir });
+		try {
+			// Case A: attachment metadata missing -> hard failure, never ok:true / skippedAttachments > 0.
+			const missingMetaPath = path.join(sourceDir, "attachments", `${att2.meta.id}.meta.json`);
+			const missingMetaBytes = fs.readFileSync(missingMetaPath);
+			fs.rmSync(missingMetaPath);
+			const resMissing = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				fetchImpl: fetch,
+			});
+			assert.equal(resMissing.ok, false);
+			assert.equal(resMissing.skippedAttachments ?? 0, 0, "missing attachments must never be reported as skipped");
+			assert.equal(server.state.attachmentsPostCount, 0);
+			assertTransferRootEmpty(remoteDir);
+			closeAppDb(remoteDir);
+			assert.deepEqual(snapshotProfileFiles(remoteDir), baseline, "missing metadata must not alter the remote profile");
+
+			// Case B: tampered binary SHA-256 -> client aborts before uploading any part.
+			fs.writeFileSync(missingMetaPath, missingMetaBytes);
+			const binaryPath = path.join(sourceDir, "attachments", att1.meta.id, att1.meta.filename);
+			const tampered = fs.readFileSync(binaryPath);
+			tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 0xff;
+			fs.writeFileSync(binaryPath, tampered);
+
+			const putBefore = server.state.putCount;
+			const resCorrupt = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				partSizeBytes: 2048,
+				fetchImpl: fetch,
+			});
+			assert.equal(resCorrupt.ok, false);
+			assert.match(resCorrupt.error ?? "", /attachment integrity/i);
+			assert.equal(server.state.putCount, putBefore, "corrupt attachment must abort before the first HTTP part");
+			assert.equal(server.state.attachmentsPostCount, 0);
+			assertTransferRootEmpty(remoteDir);
+			closeAppDb(remoteDir);
+			assert.deepEqual(snapshotProfileFiles(remoteDir), baseline, "corrupt attachment must not alter the remote profile");
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("streams one frozen desktop snapshot even when the live profile mutates during the upload", async () => {
+		const sourceDir = makeTempDir("lh-t11-snapshot-src-");
+		const remoteDir = makeTempDir("lh-t11-snapshot-remote-");
+		const userDataDir = makeTempDir("lh-t11-snapshot-userdata-");
+
+		const attA = storeAttachment({
+			bytes: pdfBytes(4096, "snapshot-a"),
+			filename: "snapshot-a.pdf",
+			mimeType: "application/pdf",
+			dataDir: sourceDir,
+		});
+		const chatA = insertChatWithAttachmentRef(sourceDir, "Frozen Chat A", attA.meta.id, "snapshot-a.pdf");
+		fs.mkdirSync(path.join(sourceDir, "library", "files"), { recursive: true });
+		fs.writeFileSync(path.join(sourceDir, "library", "files", "notes.txt"), "original-v1");
+		reconcileLibraryCatalog(sourceDir);
+		closeAppDb(sourceDir);
+
+		let mutated = false;
+		let chatB: string | null = null;
+		let attB: ReturnType<typeof storeAttachment> | null = null;
+		const server = await startMigrationServer({
+			remoteDir,
+			onPut: (index) => {
+				if (index !== 0 || mutated) return;
+				mutated = true;
+				const liveStore = createSqliteChatStore(sourceDir);
+				attB = storeAttachment({
+					bytes: pdfBytes(2048, "concurrent-b"),
+					filename: "concurrent-b.pdf",
+					mimeType: "application/pdf",
+					dataDir: sourceDir,
+				});
+				const created = liveStore.createChat("Concurrent Chat B");
+				chatB = created.id;
+				liveStore.saveMessages(created.id, [
+					{
+						id: `msg_${created.id}`,
+						role: "user",
+						timestamp: Date.parse("2026-06-02T10:00:00.000Z"),
+						content: [{ type: "text", text: `See attachment /api/attachments/${attB.meta.id}` }],
+					},
+				]);
+				closeAppDb(sourceDir);
+				fs.writeFileSync(path.join(sourceDir, "library", "files", "notes.txt"), "mutated-v2");
+				fs.rmSync(path.join(sourceDir, "attachments", attA.meta.id, attA.meta.filename));
+			},
+		});
+		try {
+			const res = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: sourceDir,
+				userDataDir,
+				serverOrigin: server.origin,
+				partSizeBytes: 2048,
+				fetchImpl: fetch,
+			});
+			assert.equal(res.ok, true, res.error);
+			assert.equal(mutated, true, "the live profile mutation must have happened while the upload was in flight");
+			assert.ok(chatB);
+			assert.ok(attB);
+			assertTransferRootEmpty(remoteDir);
+			closeAppDb(remoteDir);
+
+			const remoteChats = createSqliteChatStore(remoteDir);
+			assert.equal(remoteChats.getChat(chatA)?.title, "Frozen Chat A");
+			assert.equal(remoteChats.getChat(chatB!) ?? null, null, "later live mutations must not enter the frozen snapshot");
+			const resolved = resolveAttachmentFile(attA.meta.id, remoteDir);
+			assert.ok(resolved);
+			assert.equal(sha256File(resolved!.filePath), attA.meta.id);
+			assert.equal(resolveAttachmentFile(attB!.meta.id, remoteDir), null);
+			assert.equal(fs.readFileSync(path.join(remoteDir, "library", "files", "notes.txt"), "utf8"), "original-v1");
+			closeAppDb(remoteDir);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("streams a ~100 MiB profile over real TCP HTTP with bounded request sizes and peak RSS", async () => {
+		const desktopUserData = makeTempDir("lh-t11-large-userdata-");
+		const desktopDir = path.join(desktopUserData, "data");
+		const remoteDir = makeTempDir("lh-t11-large-remote-");
+		fs.mkdirSync(desktopDir, { recursive: true });
+
+		const attachment = storeAttachment({
+			bytes: Buffer.concat([Buffer.from("%PDF-1.4\n", "ascii"), randomBytes(128 * 1024)]),
+			filename: "large-profile.pdf",
+			mimeType: "application/pdf",
+			dataDir: desktopDir,
+		});
+		const chatId = insertChatWithAttachmentRef(desktopDir, "Large Profile Chat", attachment.meta.id, "large-profile.pdf");
+		const db = getAppDb(desktopDir);
+		db.prepare("INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)").run(
+			"m0_t11_large_padding",
+			new Date().toISOString(),
+			JSON.stringify({ padding: randomBytes(27 * 1024 * 1024).toString("base64") }),
+		);
+		closeAppDb(desktopDir);
+		const dbSize = fs.statSync(path.join(desktopDir, "learnharness.db")).size;
+		assert.ok(dbSize >= 30 * 1024 * 1024, `seeded SQLite profile must be large (got ${dbSize} bytes)`);
+
+		const libraryFilesDir = path.join(desktopDir, "library", "files");
+		fs.mkdirSync(libraryFilesDir, { recursive: true });
+		for (let index = 0; index < 4; index++) {
+			const fileBytes = Buffer.concat([Buffer.from("%PDF-1.4\n", "ascii"), randomBytes(16 * 1024 * 1024 - 9)]);
+			fs.writeFileSync(path.join(libraryFilesDir, `large-${index}.pdf`), fileBytes);
+		}
+		reconcileLibraryCatalog(desktopDir);
+		const desktopCatalog = JSON.parse(
+			fs.readFileSync(path.join(desktopDir, "library", "catalog.json"), "utf8"),
+		) as { entries: Array<{ kind: string; id: string; relPath: string; sha256?: string; sizeBytes?: number }> };
+		const desktopLibraryFiles = desktopCatalog.entries.filter((entry) => entry.kind === "file");
+		assert.equal(desktopLibraryFiles.length, 4);
+		const expectedLibrarySha = new Set(desktopLibraryFiles.map((entry) => entry.sha256!));
+
+		const serverScript = writeChildScript(MIGRATION_SERVER_CHILD);
+		const clientScript = writeChildScript(MIGRATION_CLIENT_CHILD);
+		const serverHandle = spawnChild(serverScript, {
+			LH_DATA_DIR: remoteDir,
+			T11_REPO_ROOT: REPO_ROOT,
+			T11_SERVER_MODE: "v2",
+		});
+		let clientHandle: ChildHandle | null = null;
+		try {
+			const ready = await serverHandle.waitFor<{ type: string; port: number }>("ready", 120_000);
+			const origin = `http://127.0.0.1:${ready.port}`;
+			clientHandle = spawnChild(clientScript, {
+				T11_REPO_ROOT: REPO_ROOT,
+				T11_SERVER_ORIGIN: origin,
+				T11_DESKTOP_DIR: desktopDir,
+				T11_USER_DATA_DIR: desktopUserData,
+				T11_DRY_RUN: "false",
+			});
+			const resultMessage = await clientHandle.waitFor<{
+				type: string;
+				result: LocalMigrateResult;
+				peakRss: number;
+				maxRss: number;
+			}>("result");
+			assert.equal(resultMessage.result.ok, true, resultMessage.result.error);
+			assert.equal(resultMessage.result.uploadedAttachments, 1);
+			assert.equal(resultMessage.result.skippedAttachments, 0);
+
+			const statsResponse = await fetch(`${origin}/__stats`);
+			assert.equal(statsResponse.ok, true);
+			const stats = (await statsResponse.json()) as {
+				attachmentsPostCount: number;
+				putPartCount: number;
+				commitPostBytes: number;
+				maxRequestBytes: number;
+				maxRss: number;
+				peakRss: number;
+			};
+			console.log(
+				`[T11 large HTTP] parts=${stats.putPartCount} maxRequestBytes=${stats.maxRequestBytes} ` +
+					`commitPostBytes=${stats.commitPostBytes} clientPeakRss=${resultMessage.peakRss} ` +
+					`serverPeakRss=${stats.peakRss} serverMaxRss=${stats.maxRss}`,
+			);
+
+			assert.equal(stats.attachmentsPostCount, 0);
+			assert.ok(stats.putPartCount >= 5, `expected at least 5 archive parts, got ${stats.putPartCount}`);
+			assert.ok(
+				stats.maxRequestBytes <= 17 * 1024 * 1024,
+				`every request must stay below 17 MiB, observed ${stats.maxRequestBytes}`,
+			);
+			assert.ok(stats.commitPostBytes < 4096, `commit request must stay tiny, observed ${stats.commitPostBytes}`);
+			assert.ok(
+				resultMessage.peakRss < 380 * 1024 * 1024,
+				`client peak RSS must stay bounded, observed ${resultMessage.peakRss}`,
+			);
+			assert.ok(
+				stats.peakRss < 450 * 1024 * 1024,
+				`server peak RSS must stay bounded, observed ${stats.peakRss}`,
+			);
+
+			const remoteChats = createSqliteChatStore(remoteDir);
+			assert.equal(remoteChats.getChat(chatId)?.title, "Large Profile Chat");
+			const resolved = resolveAttachmentFile(attachment.meta.id, remoteDir);
+			assert.ok(resolved);
+			assert.equal(sha256File(resolved!.filePath), attachment.meta.id);
+			closeAppDb(remoteDir);
+
+			const remoteCatalog = JSON.parse(
+				fs.readFileSync(path.join(remoteDir, "library", "catalog.json"), "utf8"),
+			) as { entries: Array<{ kind: string; relPath: string; sha256?: string }> };
+			const remoteLibraryFiles = remoteCatalog.entries.filter((entry) => entry.kind === "file");
+			assert.equal(remoteLibraryFiles.length, 4);
+			for (const expected of expectedLibrarySha) {
+				assert.ok(
+					remoteLibraryFiles.some((entry) => entry.sha256 === expected),
+					`remote Study Library is missing SHA-256 ${expected}`,
+				);
+			}
+			for (const entry of remoteLibraryFiles) {
+				const filePath = path.join(remoteDir, "library", "files", ...entry.relPath.split("/"));
+				assert.equal(sha256File(filePath), entry.sha256, `remote Study Library file ${entry.relPath} must match`);
+			}
+		} finally {
+			if (clientHandle) await killChild(clientHandle.child);
+			await killChild(serverHandle.child);
+		}
+	});
+
+	it("is wire-compatible with the real v1 Next.js import routes over real TCP HTTP", async () => {
+		const desktopUserData = makeTempDir("lh-t11-v1-userdata-");
+		const desktopDir = path.join(desktopUserData, "data");
+		const remoteDir = makeTempDir("lh-t11-v1-remote-");
+		fs.mkdirSync(path.join(desktopDir, "chats"), { recursive: true });
+		fs.writeFileSync(
+			path.join(desktopDir, "chats", "chat_t11_v1.json"),
+			JSON.stringify({
+				id: "chat_t11_v1",
+				version: CURRENT_CHAT_VERSION,
+				title: "Legacy V1 Chat",
+				createdAt: "2026-05-01T10:00:00.000Z",
+				updatedAt: "2026-05-01T10:05:00.000Z",
+				modifiedAt: "2026-05-01T10:05:00.000Z",
+				messages: [],
+			}),
+			"utf8",
+		);
+		const attachment = storeAttachment({
+			bytes: Buffer.from("%PDF-1.4 legacy v1 attachment", "utf8"),
+			filename: "legacy-v1.pdf",
+			mimeType: "application/pdf",
+			dataDir: desktopDir,
+		});
+		fs.mkdirSync(path.join(desktopDir, "library", "files"), { recursive: true });
+		fs.writeFileSync(path.join(desktopDir, "library", "files", "notes.txt"), "legacy library notes");
+		reconcileLibraryCatalog(desktopDir);
+
+		const serverScript = writeChildScript(MIGRATION_SERVER_CHILD);
+		const serverHandle = spawnChild(serverScript, {
+			LH_DATA_DIR: remoteDir,
+			T11_REPO_ROOT: REPO_ROOT,
+			T11_SERVER_MODE: "v1",
+		});
+		try {
+			const ready = await serverHandle.waitFor<{ type: string; port: number }>("ready", 120_000);
+			const origin = `http://127.0.0.1:${ready.port}`;
+
+			const dry = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: desktopDir,
+				userDataDir: desktopUserData,
+				serverOrigin: origin,
+				dryRun: true,
+				fetchImpl: fetch,
+			});
+			assert.equal(dry.ok, true, dry.error);
+			assert.equal(dry.dryRun, true);
+			assert.equal(dry.uploadedAttachments, 0);
+			assert.equal(fs.existsSync(path.join(remoteDir, "learnharness.db")), false, "dry-run must not touch the v1 server");
+			assert.equal(fs.existsSync(path.join(remoteDir, "chats", "chat_t11_v1.json")), false);
+
+			const live = await localMigrateV2.migrateLocalDataToServer({
+				dataDir: desktopDir,
+				userDataDir: desktopUserData,
+				serverOrigin: origin,
+				dryRun: false,
+				fetchImpl: fetch,
+			});
+			assert.equal(live.ok, true, live.error);
+			assert.equal(live.dryRun, false);
+			assert.equal(live.uploadedAttachments, 1);
+			assert.equal(live.skippedAttachments, 0);
+
+			const statsResponse = await fetch(`${origin}/__stats`);
+			assert.equal(statsResponse.ok, true);
+			const stats = (await statsResponse.json()) as {
+				attachmentsPostCount: number;
+				putPartCount: number;
+			};
+			assert.equal(stats.attachmentsPostCount, 0, "v1 routes must never receive pre-uploaded attachments");
+			assert.ok(stats.putPartCount >= 2, "both dry-run and live import must stream archive parts");
+
+			// The v1 route intentionally restores the v0.8 JSON profile into the legacy layout, not SQLite.
+			const migratedChat = JSON.parse(
+				fs.readFileSync(path.join(remoteDir, "chats", "chat_t11_v1.json"), "utf8"),
+			) as { id: string; title: string };
+			assert.equal(migratedChat.id, "chat_t11_v1");
+			assert.equal(migratedChat.title, "Legacy V1 Chat");
+			assert.equal(fs.existsSync(path.join(remoteDir, "learnharness.db")), false);
+			const resolved = resolveAttachmentFile(attachment.meta.id, remoteDir);
+			assert.ok(resolved);
+			assert.equal(sha256File(resolved!.filePath), attachment.meta.id);
+			assert.equal(fs.readFileSync(path.join(remoteDir, "library", "files", "notes.txt"), "utf8"), "legacy library notes");
+		} finally {
+			await killChild(serverHandle.child);
+		}
 	});
 });
