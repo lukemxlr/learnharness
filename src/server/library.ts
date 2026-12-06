@@ -1386,13 +1386,18 @@ export function stageLibraryTransferFile(transferId: string, fileId: string, byt
 	writeBinaryAtomicSync(assertWithinRootNoSymlinks(dataDir, path.join(directory, fileId)), bytes);
 }
 
-export function readLibraryTransfer(transferId: string, dataDir = PATHS.data): Map<string, Buffer> {
+export function readLibraryTransfer(transferId: string, dataDir = PATHS.data): Map<string, string> {
 	const directory = transferDirectory(dataDir, transferId);
 	if (!fs.existsSync(directory)) throw new LibraryValidationError("Study Library transfer has expired or is missing.");
-	const files = new Map<string, Buffer>();
+	const files = new Map<string, string>();
 	for (const file of fs.readdirSync(directory, { withFileTypes: true })) {
 		if (!file.isFile() || !isValidLibraryEntryId(file.name) || !file.name.startsWith("lib_f_")) continue;
-		files.set(archiveFilePath(file.name), fs.readFileSync(path.join(directory, file.name)));
+		const absPath = assertWithinRootNoSymlinks(dataDir, path.join(directory, file.name));
+		const stat = fs.lstatSync(absPath, { throwIfNoEntry: false });
+		if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+			throw new LibraryValidationError("Invalid profile transfer file.");
+		}
+		files.set(archiveFilePath(file.name), absPath);
 	}
 	return files;
 }
@@ -1400,6 +1405,7 @@ export function readLibraryTransfer(transferId: string, dataDir = PATHS.data): M
 export function readBackupTransfer(transferId: string, partCount: number, dataDir = PATHS.data): Buffer {
 	if (!Number.isInteger(partCount) || partCount < 1 || partCount > 2_048) throw new LibraryValidationError("Invalid backup transfer part count.");
 	const directory = transferDirectory(dataDir, transferId);
+	if (!fs.existsSync(directory)) throw new LibraryValidationError("Backup transfer has expired or is missing.");
 	const parts = fs.readdirSync(directory, { withFileTypes: true });
 	if (parts.length !== partCount) throw new LibraryValidationError("Backup transfer is incomplete.");
 	parts.sort((a, b) => a.name.localeCompare(b.name));
@@ -1417,12 +1423,19 @@ export async function assembleBackupTransferToFile(
 	partCount: number,
 	destPath: string,
 	dataDir = PATHS.data,
+	options?: { expectedSha256?: string; maxBytes?: number },
 ): Promise<number> {
 	if (!Number.isInteger(partCount) || partCount < 1 || partCount > 2_048) throw new LibraryValidationError("Invalid backup transfer part count.");
+	if (options?.expectedSha256 !== undefined && !/^[a-f0-9]{64}$/.test(options.expectedSha256)) {
+		throw new LibraryValidationError("Invalid backup transfer checksum.");
+	}
 	const directory = transferDirectory(dataDir, transferId);
+	if (!fs.existsSync(directory)) throw new LibraryValidationError("Backup transfer has expired or is missing.");
 	const parts = fs.readdirSync(directory, { withFileTypes: true });
 	if (parts.length !== partCount) throw new LibraryValidationError("Backup transfer is incomplete.");
 	parts.sort((a, b) => a.name.localeCompare(b.name));
+	const maxBytes = options?.maxBytes ?? resolveLibraryQuotaBytes() + 256 * 1024 * 1024;
+	const hash = options?.expectedSha256 ? createHash("sha256") : null;
 	fs.mkdirSync(path.dirname(destPath), { recursive: true });
 	const out = fs.createWriteStream(destPath);
 	let totalBytes = 0;
@@ -1432,10 +1445,18 @@ export async function assembleBackupTransferToFile(
 			if (!part.isFile() || part.name !== `part_${String(index).padStart(6, "0")}`) {
 				throw new LibraryValidationError("Invalid backup transfer order.");
 			}
-			const partPath = path.join(directory, part.name);
+			const partPath = assertWithinRootNoSymlinks(dataDir, path.join(directory, part.name));
+			const stat = fs.lstatSync(partPath, { throwIfNoEntry: false });
+			if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+				throw new LibraryValidationError("Invalid backup transfer part.");
+			}
 			for await (const chunk of fs.createReadStream(partPath, { highWaterMark: 256 * 1024 })) {
 				const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 				totalBytes += buf.length;
+				if (totalBytes > maxBytes) {
+					throw new LibraryValidationError("Backup transfer exceeds maximum allowed size.", 413);
+				}
+				hash?.update(buf);
 				if (!out.write(buf)) {
 					await new Promise<void>((resolve, reject) => {
 						out.once("drain", resolve);
@@ -1448,6 +1469,9 @@ export async function assembleBackupTransferToFile(
 			out.end(() => resolve());
 			out.once("error", reject);
 		});
+		if (hash && hash.digest("hex") !== options?.expectedSha256) {
+			throw new LibraryValidationError("Backup transfer integrity check failed.");
+		}
 		return totalBytes;
 	} catch (err) {
 		out.destroy();

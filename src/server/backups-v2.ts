@@ -80,9 +80,10 @@ import {
 } from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
-import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarEntry } from "./backup-archive.ts";
+import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarEntry, type TarWriteEntry } from "./backup-archive.ts";
 import { assertNoActiveWorkForRestore, BackupConflictError } from "./backups.ts";
 import {
+	assembleBackupTransferToFile,
 	enqueueLibraryWork,
 	isLibraryArchivePath,
 	iterateLibraryArchive,
@@ -1761,18 +1762,12 @@ function verifyReferencedAttachmentsResolvable(
 	dbPath: string,
 	primaryDir: string,
 	options?: {
-		fallbackDir?: string;
 		knownSha256ByRelPath?: ReadonlyMap<string, string>;
 	},
 ): void {
 	const referencedIds = collectReferencedAttachmentIdsFromDb(dbPath);
 	for (const attId of referencedIds) {
-		let resolved = resolveAttachmentFile(attId, primaryDir);
-		let fromPrimary = true;
-		if (!resolved && options?.fallbackDir) {
-			resolved = resolveAttachmentFile(attId, options.fallbackDir);
-			fromPrimary = false;
-		}
+		const resolved = resolveAttachmentFile(attId, primaryDir);
 		if (!resolved) {
 			throw new Error(
 				`Backup attachment integrity check failed: database references attachment ${attId}, which cannot be resolved via resolveAttachmentFile() (missing binary or attachments/${attId}.meta.json).`,
@@ -1780,7 +1775,7 @@ function verifyReferencedAttachmentsResolvable(
 		}
 		const relPath = `attachments/${attId}/${resolved.meta.filename}`;
 		const actualSha =
-			(fromPrimary ? options?.knownSha256ByRelPath?.get(relPath) : undefined) ??
+			options?.knownSha256ByRelPath?.get(relPath) ??
 			hashFileStreamedSha256(resolved.filePath);
 		if (actualSha !== attId) {
 			throw new Error(
@@ -3758,8 +3753,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	onAfterDryRunExtractForTest?: () => void | Promise<void>;
 	/** Internal hook used by `restoreBackupSnapshotV2Async` to verify the selected backup ID was not deleted or replaced during dry-run. */
 	_verifyArchiveSourceForDryRun?: () => void;
-	/** Internal hook used ONLY by pre-T11 `importChunkedProfileV2Async` where attachments may already be pre-uploaded to `targetDir`. */
-	_allowPreUploadedTargetAttachments?: boolean;
 	/** Test-only seam fired in dry-run merge right AFTER main DB copy and BEFORE WAL copy. */
 	onDuringDryRunDbCopyForTest?: () => void;
 	/** Test-only seam fired right AFTER merge staging copy is built and BEFORE swap begins. */
@@ -3880,7 +3873,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						dryRun: true,
 					});
 					verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
-						fallbackDir: options._allowPreUploadedTargetAttachments ? targetDir : undefined,
 						knownSha256ByRelPath: stagedSha256ByRelPath,
 					});
 					verifyDryRunMergedAttachmentsResolvable(mergedDbPath, targetDir, stageDir, stagedSha256ByRelPath);
@@ -3916,7 +3908,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 				// Fail fast on incomplete/unresolvable incoming DB attachment references BEFORE taking safety backup.
 				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
-					fallbackDir: options._allowPreUploadedTargetAttachments ? targetDir : undefined,
 					knownSha256ByRelPath: stagedSha256ByRelPath,
 				});
 
@@ -4347,37 +4338,140 @@ export async function restoreBackupSnapshotV2Async(options: {
 }
 
 /**
- * Chunked profile import entrypoint used by Desktop -> Server 1-Click Migration (`electron/local-migrate-v2.cjs`).
+ * Streaming archive import entrypoint (v1 or v2 `.tar.gz` file path or Buffer) routed directly
+ * through `restoreFromArchiveSourceV2Async`.
+ */
+export async function importBackupArchiveV2Async(options: {
+	source: string | Buffer;
+	mode?: BackupRestoreMode;
+	dryRun?: boolean;
+	dataDir?: string;
+	reason?: BackupReason;
+	onAfterDryRunExtractForTest?: () => void | Promise<void>;
+	onAfterMergeStagingForTest?: () => void | Promise<void>;
+	onAfterJournalWriteForTest?: () => void;
+	onAfterDbSwapForTest?: () => void;
+	onBeforeCommitForTest?: () => void;
+}): Promise<BackupImportPreview> {
+	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
+	if (Buffer.isBuffer(options.source) && options.source.length > maxTotalBytes) {
+		throw new Error("Backup archive exceeds the maximum profile size.");
+	}
+	return restoreFromArchiveSourceV2Async({
+		source: options.source,
+		targetDir: options.dataDir ?? PATHS.data,
+		mode: options.mode ?? "merge",
+		dryRun: options.dryRun ?? false,
+		safetyReason: options.reason ?? "pre-restore",
+		safetyLabel: "Auto safety backup before archive import",
+		maxTotalBytes,
+		maxEntries: 100_000,
+		onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
+		onAfterMergeStagingForTest: options.onAfterMergeStagingForTest,
+		onAfterJournalWriteForTest: options.onAfterJournalWriteForTest,
+		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
+		onBeforeCommitForTest: options.onBeforeCommitForTest,
+	});
+}
+
+/**
+ * Atomic, streaming multi-part archive transfer ingest used by Desktop -> Server migration
+ * (`electron/local-migrate-v2.cjs`) and large archive uploads.
+ * Stream-assembles staged parts directly to a temp archive in `os.tmpdir()` (zero full-profile RAM
+ * buffering, zero pre-uploaded target attachments) and activates strictly via `restoreFromArchiveSourceV2Async`.
+ */
+export async function importArchiveTransferV2Async(options: {
+	archiveTransferId: string;
+	partCount: number;
+	expectedArchiveSha256?: string;
+	mode?: BackupRestoreMode;
+	dryRun?: boolean;
+	dataDir?: string;
+	reason?: BackupReason;
+	onAfterDryRunExtractForTest?: () => void | Promise<void>;
+	onAfterMergeStagingForTest?: () => void | Promise<void>;
+	onAfterJournalWriteForTest?: () => void;
+	onAfterDbSwapForTest?: () => void;
+	onBeforeCommitForTest?: () => void;
+}): Promise<BackupImportPreview> {
+	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
+	const isDryRun = options.dryRun ?? false;
+	if (isDryRun) {
+		assertDryRunProfileAccess(dataDir);
+	} else {
+		if (v2RestoreInFlight) {
+			throw new BackupConflictError("Another backup restore or import is already in progress.");
+		}
+		assertNoActiveWorkForRestore();
+	}
+	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
+	const tmpArchive = path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-transfer-import-v2-${randomUUID()}.tar.gz`);
+	try {
+		await assembleBackupTransferToFile(options.archiveTransferId, options.partCount, tmpArchive, dataDir, {
+			expectedSha256: options.expectedArchiveSha256,
+			maxBytes: maxTotalBytes,
+		});
+		return await restoreFromArchiveSourceV2Async({
+			source: tmpArchive,
+			targetDir: dataDir,
+			mode: options.mode ?? "merge",
+			dryRun: isDryRun,
+			safetyReason: options.reason ?? "pre-migration",
+			safetyLabel: "Auto safety backup before local-to-server migration",
+			maxTotalBytes,
+			maxEntries: 100_000,
+			onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
+			onAfterMergeStagingForTest: options.onAfterMergeStagingForTest,
+			onAfterJournalWriteForTest: options.onAfterJournalWriteForTest,
+			onAfterDbSwapForTest: options.onAfterDbSwapForTest,
+			onBeforeCommitForTest: options.onBeforeCommitForTest,
+		});
+	} finally {
+		try {
+			fs.rmSync(/* turbopackIgnore: true */ tmpArchive, { force: true });
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+/**
+ * Chunked profile import entrypoint for small JSON-array payloads (and optional staged library file paths).
  * Supports BOTH v0.8 JSON payloads and v0.9 `learnharness.db` payloads, routing directly through the
- * crash-safe `restoreFromArchiveSourceV2Async` engine.
+ * crash-safe `restoreFromArchiveSourceV2Async` engine with strict self-contained attachment validation.
  */
 export async function importChunkedProfileV2Async(options: {
 	files: ReadonlyArray<{ path: string; contentBase64: string }>;
 	mode?: BackupRestoreMode;
 	dryRun?: boolean;
 	dataDir?: string;
-	libraryFiles?: ReadonlyMap<string, Buffer>;
+	libraryFiles?: ReadonlyMap<string, Buffer | string>;
 	reason?: BackupReason;
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
 }): Promise<BackupImportPreview> {
-	const entries: TarEntry[] = [];
-	for (const file of options.files) {
-		if (!file || typeof file.path !== "string" || typeof file.contentBase64 !== "string") {
-			throw new Error("Invalid file entry in migration payload.");
+	function* buildEntries(): Generator<TarWriteEntry> {
+		for (const file of options.files) {
+			if (!file || typeof file.path !== "string" || typeof file.contentBase64 !== "string") {
+				throw new Error("Invalid file entry in migration payload.");
+			}
+			yield {
+				path: file.path,
+				bytes: Buffer.from(file.contentBase64, "base64"),
+			};
 		}
-		entries.push({
-			path: file.path,
-			bytes: Buffer.from(file.contentBase64, "base64"),
-		});
-	}
-	for (const [file, bytes] of options.libraryFiles ?? []) {
-		entries.push({ path: file, bytes });
+		for (const [file, source] of options.libraryFiles ?? []) {
+			if (typeof source === "string") {
+				yield { path: file, diskPath: source };
+			} else {
+				yield { path: file, bytes: source };
+			}
+		}
 	}
 
 	const tmpArchive = path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-chunked-import-v2-${randomUUID()}.tar.gz`);
 	try {
-		writeTarGzFile(tmpArchive, entries);
+		writeTarGzFile(tmpArchive, buildEntries());
 		return await restoreFromArchiveSourceV2Async({
 			source: tmpArchive,
 			targetDir: options.dataDir ?? PATHS.data,
@@ -4385,7 +4479,6 @@ export async function importChunkedProfileV2Async(options: {
 			dryRun: options.dryRun ?? false,
 			safetyReason: options.reason ?? "pre-migration",
 			safetyLabel: "Auto safety backup before local-to-server migration",
-			_allowPreUploadedTargetAttachments: true,
 			onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 			onBeforeCommitForTest: options.onBeforeCommitForTest,
 		});

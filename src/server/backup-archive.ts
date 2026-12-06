@@ -20,6 +20,15 @@ export interface TarEntry {
 	mtimeMs?: number;
 }
 
+export type TarWriteEntry =
+	| TarEntry
+	| {
+			path: string;
+			diskPath: string;
+			size?: number;
+			mtimeMs?: number;
+	  };
+
 export interface UnpackTarOptions {
 	maxEntries?: number;
 	maxTotalBytes?: number;
@@ -170,9 +179,10 @@ function trackTarDirectoryEntry(seenFiles: Set<string>, seenDirs: Map<string, st
 	}
 }
 
-function* tarChunks(entries: Iterable<TarEntry>): Generator<Buffer> {
+function* tarChunks(entries: Iterable<TarWriteEntry>): Generator<Buffer> {
 	const seen = new Set<string>();
 	const seenDirs = new Map<string, string>();
+	const readBuffer = Buffer.allocUnsafe(64 * 1024);
 
 	for (const entry of entries) {
 		const relPath = entry.path.replace(/\\/g, "/");
@@ -187,9 +197,51 @@ function* tarChunks(entries: Iterable<TarEntry>): Generator<Buffer> {
 			throw new Error(`Conflicting archive entry path: ${relPath}`);
 		}
 
+		const needsPax = !isAsciiPrintable(relPath) || Buffer.byteLength(relPath, "utf8") > 100;
+		const fallbackName = needsPax ? `entry_${seen.size}` : relPath;
+
+		if ("diskPath" in entry) {
+			const entryFd = fs.openSync(/* turbopackIgnore: true */ entry.diskPath, "r");
+			try {
+				const stat = fs.fstatSync(entryFd);
+				if (!stat.isFile()) {
+					throw new Error(`Archive entry source is not a regular file: ${relPath}`);
+				}
+				if (entry.size !== undefined && stat.size !== entry.size) {
+					throw new Error(`Archive entry size changed before packing: ${relPath}`);
+				}
+				const mtimeSec = Math.floor((entry.mtimeMs ?? stat.mtimeMs) / 1000);
+				if (needsPax) {
+					const paxData = encodePaxRecord("path", relPath);
+					yield buildHeaderBlock(`PaxHeader/${seen.size}`, paxData.length, mtimeSec, "x");
+					yield paxData;
+					const paxPad = padToBlock(paxData.length);
+					if (paxPad) yield paxPad;
+				}
+				yield buildHeaderBlock(fallbackName, stat.size, mtimeSec, "0");
+				let remaining = stat.size;
+				while (remaining > 0) {
+					const toRead = Math.min(readBuffer.length, remaining);
+					const count = fs.readSync(entryFd, readBuffer, 0, toRead, null);
+					if (!count) {
+						throw new Error(`Archive entry truncated during packing: ${relPath}`);
+					}
+					yield readBuffer.subarray(0, count);
+					remaining -= count;
+				}
+				if (fs.readSync(entryFd, readBuffer, 0, 1, null) > 0) {
+					throw new Error(`Archive entry grew during packing: ${relPath}`);
+				}
+				const pad = padToBlock(stat.size);
+				if (pad) yield pad;
+			} finally {
+				fs.closeSync(entryFd);
+			}
+			continue;
+		}
+
 		const bytes = Buffer.isBuffer(entry.bytes) ? entry.bytes : Buffer.from(entry.bytes);
 		const mtimeSec = Math.floor((entry.mtimeMs ?? Date.now()) / 1000);
-		const needsPax = !isAsciiPrintable(relPath) || Buffer.byteLength(relPath, "utf8") > 100;
 
 		if (needsPax) {
 			const paxData = encodePaxRecord("path", relPath);
@@ -200,7 +252,6 @@ function* tarChunks(entries: Iterable<TarEntry>): Generator<Buffer> {
 		}
 
 		// Fallback ASCII-safe short name in ustar header (overridden by PAX when needed)
-		const fallbackName = needsPax ? `entry_${seen.size}` : relPath;
 		yield buildHeaderBlock(fallbackName, bytes.length, mtimeSec, "0");
 		yield bytes;
 		const pad = padToBlock(bytes.length);
@@ -216,7 +267,7 @@ export function packTarGz(entries: readonly TarEntry[]): Buffer {
 }
 
 /** Write a new temporary archive and verify its bytes on disk before publication. */
-export function writeTarGzFile(file: string, entries: Iterable<TarEntry>): number {
+export function writeTarGzFile(file: string, entries: Iterable<TarWriteEntry>): number {
 	const fd = fs.openSync(/* turbopackIgnore: true */ file, "wx+", 0o600);
 	try {
 		const written = createHash("sha256");

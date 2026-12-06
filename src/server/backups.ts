@@ -889,7 +889,7 @@ function writeTempMigrationBundle(dataEntries: readonly TarEntry[], nowIso: stri
 
 export function restoreFromEntries(options: {
 	entries: readonly TarEntry[];
-	stagedLibrary?: ReadonlyMap<string, string>;
+	stagedLibrary?: ReadonlyMap<string, Buffer | string>;
 	stagedLibraryCounts?: Pick<BackupCounts, "libraryFiles" | "libraryBytes">;
 	targetDir?: string;
 	mode: BackupRestoreMode;
@@ -1649,7 +1649,7 @@ export function importChunkedProfile(options: {
 	mode?: BackupRestoreMode;
 	dryRun?: boolean;
 	dataDir?: string;
-	libraryFiles?: ReadonlyMap<string, Buffer>;
+	libraryFiles?: ReadonlyMap<string, Buffer | string>;
 }): BackupImportPreview {
 	const entries: TarEntry[] = [];
 	for (const file of options.files) {
@@ -1661,9 +1661,31 @@ export function importChunkedProfile(options: {
 			bytes: Buffer.from(file.contentBase64, "base64"),
 		});
 	}
-	for (const [file, bytes] of options.libraryFiles ?? []) entries.push({ path: file, bytes });
+	let stagedLibrary: Map<string, Buffer | string> | undefined;
+	let stagedLibraryCounts: Pick<BackupCounts, "libraryFiles" | "libraryBytes"> | undefined;
+	if (options.libraryFiles && options.libraryFiles.size > 0) {
+		stagedLibrary = new Map<string, Buffer | string>();
+		let libraryFilesCount = 0;
+		let libraryBytes = 0;
+		for (const entry of entries) {
+			if (isLibraryArchivePath(entry.path)) {
+				stagedLibrary.set(entry.path, entry.bytes);
+				libraryBytes += entry.bytes.length;
+				if (entry.path.startsWith("library/files/")) libraryFilesCount++;
+			}
+		}
+		for (const [file, source] of options.libraryFiles) {
+			stagedLibrary.set(file, source);
+			const size = typeof source === "string" ? fs.statSync(/* turbopackIgnore: true */ source).size : source.length;
+			libraryBytes += size;
+			if (file.startsWith("library/files/")) libraryFilesCount++;
+		}
+		stagedLibraryCounts = { libraryFiles: libraryFilesCount, libraryBytes };
+	}
 	return restoreFromEntries({
 		entries,
+		stagedLibrary,
+		stagedLibraryCounts,
 		targetDir: options.dataDir ?? resolveDataDir(),
 		mode: options.mode ?? "merge",
 		dryRun: options.dryRun ?? false,
