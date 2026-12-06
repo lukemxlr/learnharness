@@ -16,7 +16,7 @@ This reference describes the [repository source](README.md#about-these-docs). Se
 | `src/store/` | Filesystem adapters for chats, jobs, graph, settings, and credentials |
 | `electron/` | Desktop launch, navigation/permission guards, credential transport, browser helper, updater |
 
-[`eslint.config.mjs`](../eslint.config.mjs) restricts shell imports into `src/` to the core/server barrels, prevents core imports from IO layers, and prevents agents importing server/store adapters. Dependencies arrive through injected contexts/ports. These rules are not a proof of pure core, one composition root, or one writer per store: some core modules are Node-bound and excluded from the browser barrel; server modules can import adapters. Scripts, Electron, and tests are outside these zones.
+[`eslint.config.mjs`](../eslint.config.mjs) restricts shell imports into `src/` to the core/server barrels (plus the narrow pre-boot read-only `src/server/profile-health.ts` barrel for `app/api/health/route.ts`), prevents core imports from IO layers, and prevents agents importing server/store adapters. Dependencies arrive through injected contexts/ports. These rules are not a proof of pure core, one composition root, or one writer per store: some core modules are Node-bound and excluded from the browser barrel; server modules can import adapters. Scripts, Electron, and tests are outside these zones.
 
 ## Conversations and turns
 

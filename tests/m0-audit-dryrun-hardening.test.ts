@@ -115,7 +115,7 @@ after(() => {
 });
 
 describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wartung (inkl. Restore nach ID)", () => {
-	it("blocks both replace and merge dry-run while a foreign process owns .profile.lock", async () => {
+	it("blocks both replace and merge dry-run when a foreign process acquires .profile.lock during async extraction", async () => {
 		const sourceDir = makeTempDir("dr-s1-source-");
 		openChatStore(sourceDir).createChat("Source Archive Chat");
 		const backup = createBackupSnapshotV2({ dataDir: sourceDir, reason: "manual" });
@@ -127,9 +127,7 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 			openChatStore(targetDir).createChat("Target Live Chat");
 			closeAppDb(targetDir);
 
-			// Since the hardened restore holds the profile exclusively from plan through commit,
-			// a foreign owner is rejected deterministically before any extraction begins.
-			const { child: holder } = await spawnLongLivedLockHolder(targetDir);
+			let holder: ChildProcess | null = null;
 			try {
 				await assert.rejects(
 					restoreFromArchiveSourceV2Async({
@@ -138,15 +136,20 @@ describe("Dry-Run Hardening — Slice 1: Durchgehender Profilbesitz & interne Wa
 						dryRun: true,
 						targetDir,
 						safetyReason: "pre-restore",
+						async onAfterDryRunExtractForTest() {
+							// Foreign process acquires .profile.lock AFTER extraction, BEFORE live profile reads
+							const spawned = await spawnLongLivedLockHolder(targetDir);
+							holder = spawned.child;
+						},
 					}),
 					(err: unknown) => {
 						assert.ok(err instanceof ProfileLockError, `expected ProfileLockError for ${mode}, got ${String(err)}`);
 						return true;
 					},
-					`${mode} dry-run must reject a foreign profile owner`,
+					`${mode} dry-run must reject when foreign process acquires lock during extraction`,
 				);
 			} finally {
-				await killAndWait(holder);
+				if (holder) await killAndWait(holder);
 			}
 		}
 	});

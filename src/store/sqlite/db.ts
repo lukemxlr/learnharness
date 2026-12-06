@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { PATHS } from "../../../config.ts";
 import { emit, type ServerEvents, type ServerEventType } from "../../core/events.ts";
 import {
 	acquireImplicitDbProfileLock,

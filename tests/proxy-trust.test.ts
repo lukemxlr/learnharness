@@ -130,8 +130,12 @@ describe("Reverse proxy trust & Cloudflare Tunnel support (F3)", () => {
 
 	it("serves GET /api/health unauthenticated with Cache-Control: no-store", async () => {
 		const res = healthGet();
-		assert.equal(res.status, 200);
+		assert.equal(res.status, 503);
 		assert.equal(res.headers.get("Cache-Control"), "no-store");
-		assert.deepEqual(await res.json(), { ok: true });
+		const body = (await res.json()) as { ok: boolean; retryable: boolean; code: string; error: string };
+		assert.equal(body.ok, false);
+		assert.equal(body.retryable, true);
+		assert.equal(body.code, "BOOT_IN_PROGRESS");
+		assert.equal(typeof body.error, "string");
 	});
 });
