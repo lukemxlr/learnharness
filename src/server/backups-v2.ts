@@ -1760,6 +1760,22 @@ export function rollBackReplaceV2(
 	fs.unlinkSync(/* turbopackIgnore: true */ journalPath);
 }
 
+function removeCommittedRollbackDir(rollbackDir: string): void {
+	if (!fs.existsSync(/* turbopackIgnore: true */ rollbackDir)) return;
+	const markerPath = path.join(/* turbopackIgnore: true */ rollbackDir, RESTORE_COMMITTED_MARKER);
+	for (const entry of fs.readdirSync(/* turbopackIgnore: true */ rollbackDir, { withFileTypes: true })) {
+		if (entry.name === RESTORE_COMMITTED_MARKER) continue;
+		fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ rollbackDir, entry.name), {
+			recursive: true,
+			force: true,
+		});
+	}
+	if (fs.existsSync(/* turbopackIgnore: true */ markerPath)) {
+		fs.rmSync(/* turbopackIgnore: true */ markerPath, { force: true });
+	}
+	fs.rmdirSync(/* turbopackIgnore: true */ rollbackDir, { maxRetries: 3, retryDelay: 50 });
+}
+
 /**
  * Recover any interrupted v2 replace-restore on startup BEFORE opening `learnharness.db`.
  */
@@ -1820,7 +1836,7 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 			fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
 		}
 		for (const rollbackDir of safeOrphanRollbacks) {
-			fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
+			removeCommittedRollbackDir(rollbackDir);
 		}
 
 		// Step 3: Clean orphaned temporary export snapshots/archives inside `.backups/`.
@@ -2055,9 +2071,21 @@ function verifyReferencedAttachmentsResolvable(
 	}
 }
 
+function isNonSymlinkTargetEntry(baseDir: string, relPath: string): boolean {
+	let current = baseDir;
+	const parts = relPath.split("/");
+	for (let i = 0; i < parts.length; i++) {
+		current = path.join(/* turbopackIgnore: true */ current, parts[i]!);
+		const st = fs.lstatSync(/* turbopackIgnore: true */ current, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink()) return false;
+		if (i < parts.length - 1 && !st.isDirectory()) return false;
+	}
+	return true;
+}
+
 /**
  * Dry-run merge attachment integrity check with exact per-path precedence matching
- * `prepareMergedFilesInStaging()` (existing target path wins, even if it is a colliding directory or corrupt file).
+ * `prepareMergedFilesInStaging()` (existing non-symlink target path wins, even if it is a colliding directory or corrupt file).
  */
 function verifyDryRunMergedAttachmentsResolvable(
 	dbPath: string,
@@ -2067,8 +2095,7 @@ function verifyDryRunMergedAttachmentsResolvable(
 ): void {
 	const referencedIds = collectReferencedAttachmentIdsFromDb(dbPath);
 	for (const attId of referencedIds) {
-		const targetMetaPath = path.join(/* turbopackIgnore: true */ targetDir, "attachments", `${attId}.meta.json`);
-		const hasTargetMeta = fs.lstatSync(/* turbopackIgnore: true */ targetMetaPath, { throwIfNoEntry: false }) !== undefined;
+		const hasTargetMeta = isNonSymlinkTargetEntry(targetDir, `attachments/${attId}.meta.json`);
 		const meta = hasTargetMeta ? readAttachmentMeta(attId, targetDir) : readAttachmentMeta(attId, stageDir);
 		if (!meta) {
 			throw new Error(
@@ -2076,14 +2103,18 @@ function verifyDryRunMergedAttachmentsResolvable(
 			);
 		}
 		const targetAttDir = path.join(/* turbopackIgnore: true */ targetDir, "attachments", attId);
-		const targetAttDirStat = fs.lstatSync(/* turbopackIgnore: true */ targetAttDir, { throwIfNoEntry: false });
+		const targetAttDirStat = isNonSymlinkTargetEntry(targetDir, `attachments/${attId}`)
+			? fs.lstatSync(/* turbopackIgnore: true */ targetAttDir, { throwIfNoEntry: false })
+			: undefined;
 		if (targetAttDirStat && (!targetAttDirStat.isDirectory() || targetAttDirStat.isSymbolicLink())) {
 			throw new Error(
 				`Backup attachment integrity check failed: target path attachments/${attId} collides with attachment directory.`,
 			);
 		}
 		const targetBinPath = path.join(/* turbopackIgnore: true */ targetAttDir, meta.filename);
-		const targetBinStat = fs.lstatSync(/* turbopackIgnore: true */ targetBinPath, { throwIfNoEntry: false });
+		const targetBinStat = isNonSymlinkTargetEntry(targetDir, `attachments/${attId}/${meta.filename}`)
+			? fs.lstatSync(/* turbopackIgnore: true */ targetBinPath, { throwIfNoEntry: false })
+			: undefined;
 		if (targetBinStat !== undefined) {
 			if (!targetBinStat.isFile() || targetBinStat.isSymbolicLink() || targetBinStat.size !== meta.sizeBytes) {
 				throw new Error(
@@ -3391,6 +3422,10 @@ function withTempGraphIndexDb<T>(workDir: string, fn: (db: DatabaseSync) => T): 
 	}
 }
 
+function toUtf16Key(value: string): Buffer {
+	return Buffer.from(value, "utf16le");
+}
+
 function provenanceKey(pt: unknown): string {
 	return canonicalJsonString(pt);
 }
@@ -3517,7 +3552,10 @@ function prepareMergedFilesInStaging(opts: {
 			const checkPath = dryRun
 				? path.join(/* turbopackIgnore: true */ targetDir, ...relParts)
 				: path.join(/* turbopackIgnore: true */ mergedOutDir, ...relParts);
-			if (!fs.existsSync(/* turbopackIgnore: true */ checkPath)) {
+			const alreadyExists = dryRun
+				? isNonSymlinkTargetEntry(targetDir, entry.path)
+				: fs.existsSync(/* turbopackIgnore: true */ checkPath);
+			if (!alreadyExists) {
 				if (dryRun) {
 					reserveDryRunPathInTreeKinds(dryRunAttTreeKinds!, relParts.slice(1).join("/"), "file");
 				} else {
@@ -3549,9 +3587,9 @@ function prepareMergedFilesInStaging(opts: {
 			const outNodesPath = path.join(/* turbopackIgnore: true */ outGraphDir, "nodes.jsonl");
 			withTempGraphIndexDb(mergedOutDir, (idxDb) => {
 				idxDb.exec(`
-					CREATE TABLE nodes (id TEXT PRIMARY KEY);
-					CREATE TABLE node_phrasings (id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (id, v));
-					CREATE TABLE node_prov (id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (id, v));
+					CREATE TABLE nodes (id BLOB PRIMARY KEY);
+					CREATE TABLE node_phrasings (id BLOB NOT NULL, v BLOB NOT NULL, PRIMARY KEY (id, v));
+					CREATE TABLE node_prov (id BLOB NOT NULL, v BLOB NOT NULL, PRIMARY KEY (id, v));
 				`);
 				const hasNode = idxDb.prepare("SELECT 1 FROM nodes WHERE id = ?");
 				const insNode = idxDb.prepare("INSERT OR IGNORE INTO nodes (id) VALUES (?)");
@@ -3565,13 +3603,14 @@ function prepareMergedFilesInStaging(opts: {
 					try {
 						forEachJsonlRecordInFileSync(outNodesPath, (node) => {
 							if (typeof node.id !== "string") return;
-							insNode.run(node.id);
-							if (typeof node.statement === "string" && node.statement) insPhrasing.run(node.id, node.statement);
+							const idKey = toUtf16Key(node.id);
+							insNode.run(idKey);
+							if (typeof node.statement === "string" && node.statement) insPhrasing.run(idKey, toUtf16Key(node.statement));
 							if (Array.isArray(node.aliases)) {
-								for (const a of node.aliases) if (typeof a === "string" && a) insPhrasing.run(node.id, a);
+								for (const a of node.aliases) if (typeof a === "string" && a) insPhrasing.run(idKey, toUtf16Key(a));
 							}
 							if (Array.isArray(node.provenance)) {
-								for (const p of node.provenance) insProv.run(node.id, provenanceKey(p));
+								for (const p of node.provenance) insProv.run(idKey, toUtf16Key(provenanceKey(p)));
 							}
 						});
 						idxDb.exec("COMMIT;");
@@ -3586,29 +3625,29 @@ function prepareMergedFilesInStaging(opts: {
 				try {
 					forEachJsonlRecordInFileSync(incNodesEntry.diskPath, (node) => {
 						if (typeof node.id !== "string") return;
-						const nodeId = node.id;
-						const exists = hasNode.get(nodeId) !== undefined;
+						const idKey = toUtf16Key(node.id);
+						const exists = hasNode.get(idKey) !== undefined;
 						const stmt = typeof node.statement === "string" ? node.statement : "";
 						const aliases = Array.isArray(node.aliases) ? node.aliases.filter((a): a is string => typeof a === "string") : [];
 						const provList = Array.isArray(node.provenance) ? node.provenance : [];
 						if (!exists) {
 							appender.append(node);
 							graphNodesAdded++;
-							insNode.run(nodeId);
-							if (stmt) insPhrasing.run(nodeId, stmt);
-							for (const a of aliases) if (a) insPhrasing.run(nodeId, a);
-							for (const p of provList) insProv.run(nodeId, provenanceKey(p));
+							insNode.run(idKey);
+							if (stmt) insPhrasing.run(idKey, toUtf16Key(stmt));
+							for (const a of aliases) if (a) insPhrasing.run(idKey, toUtf16Key(a));
+							for (const p of provList) insProv.run(idKey, toUtf16Key(provenanceKey(p)));
 						} else {
 							const hasNewPhrasing =
-								(stmt.length > 0 && hasPhrasing.get(nodeId, stmt) === undefined) ||
-								aliases.some((a) => a.length > 0 && hasPhrasing.get(nodeId, a) === undefined);
-							const hasNewProv = provList.some((p) => hasProv.get(nodeId, provenanceKey(p)) === undefined);
+								(stmt.length > 0 && hasPhrasing.get(idKey, toUtf16Key(stmt)) === undefined) ||
+								aliases.some((a) => a.length > 0 && hasPhrasing.get(idKey, toUtf16Key(a)) === undefined);
+							const hasNewProv = provList.some((p) => hasProv.get(idKey, toUtf16Key(provenanceKey(p))) === undefined);
 							if (hasNewPhrasing || hasNewProv) {
 								appender.append(node);
 								graphNodesAdded++;
-								if (stmt) insPhrasing.run(nodeId, stmt);
-								for (const a of aliases) if (a) insPhrasing.run(nodeId, a);
-								for (const p of provList) insProv.run(nodeId, provenanceKey(p));
+								if (stmt) insPhrasing.run(idKey, toUtf16Key(stmt));
+								for (const a of aliases) if (a) insPhrasing.run(idKey, toUtf16Key(a));
+								for (const p of provList) insProv.run(idKey, toUtf16Key(provenanceKey(p)));
 							}
 						}
 					});
@@ -3633,8 +3672,8 @@ function prepareMergedFilesInStaging(opts: {
 			};
 			withTempGraphIndexDb(mergedOutDir, (idxDb) => {
 				idxDb.exec(`
-					CREATE TABLE chains (k TEXT PRIMARY KEY, id TEXT NOT NULL);
-					CREATE TABLE chain_prov (k TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (k, v));
+					CREATE TABLE chains (k BLOB PRIMARY KEY, id BLOB NOT NULL);
+					CREATE TABLE chain_prov (k BLOB NOT NULL, v BLOB NOT NULL, PRIMARY KEY (k, v));
 				`);
 				const getChain = idxDb.prepare("SELECT id FROM chains WHERE k = ?");
 				const insChain = idxDb.prepare("INSERT OR IGNORE INTO chains (k, id) VALUES (?, ?)");
@@ -3645,10 +3684,10 @@ function prepareMergedFilesInStaging(opts: {
 					idxDb.exec("BEGIN;");
 					try {
 						forEachJsonlRecordInFileSync(outChainsPath, (chain) => {
-							const k = makeChainKey(chain);
-							insChain.run(k, String(chain.id ?? ""));
+							const k = toUtf16Key(makeChainKey(chain));
+							insChain.run(k, toUtf16Key(String(chain.id ?? "")));
 							if (Array.isArray(chain.provenance)) {
-								for (const p of chain.provenance) insProv.run(k, provenanceKey(p));
+								for (const p of chain.provenance) insProv.run(k, toUtf16Key(provenanceKey(p)));
 							}
 						});
 						idxDb.exec("COMMIT;");
@@ -3662,20 +3701,20 @@ function prepareMergedFilesInStaging(opts: {
 				idxDb.exec("BEGIN;");
 				try {
 					forEachJsonlRecordInFileSync(incChainsEntry.diskPath, (chain) => {
-						const k = makeChainKey(chain);
-						const ex = getChain.get(k) as { id: string } | undefined;
+						const k = toUtf16Key(makeChainKey(chain));
+						const ex = getChain.get(k) as { id: Uint8Array } | undefined;
 						const provList = Array.isArray(chain.provenance) ? chain.provenance : [];
 						if (!ex) {
 							appender.append(chain);
 							graphChainsAdded++;
-							insChain.run(k, String(chain.id ?? ""));
-							for (const p of provList) insProv.run(k, provenanceKey(p));
+							insChain.run(k, toUtf16Key(String(chain.id ?? "")));
+							for (const p of provList) insProv.run(k, toUtf16Key(provenanceKey(p)));
 						} else {
-							const hasNewProv = provList.some((p) => hasProv.get(k, provenanceKey(p)) === undefined);
+							const hasNewProv = provList.some((p) => hasProv.get(k, toUtf16Key(provenanceKey(p))) === undefined);
 							if (hasNewProv) {
-								appender.append({ ...chain, id: ex.id });
+								appender.append({ ...chain, id: Buffer.from(ex.id).toString("utf16le") });
 								graphChainsAdded++;
-								for (const p of provList) insProv.run(k, provenanceKey(p));
+								for (const p of provList) insProv.run(k, toUtf16Key(provenanceKey(p)));
 							}
 						}
 					});
@@ -3695,13 +3734,13 @@ function prepareMergedFilesInStaging(opts: {
 		if (incSessionsEntry) {
 			const outSessionsPath = path.join(/* turbopackIgnore: true */ outGraphDir, "sessions.jsonl");
 			withTempGraphIndexDb(mergedOutDir, (idxDb) => {
-				idxDb.exec("CREATE TABLE seen (k TEXT PRIMARY KEY);");
+				idxDb.exec("CREATE TABLE seen (k BLOB PRIMARY KEY);");
 				const insSeen = idxDb.prepare("INSERT OR IGNORE INTO seen (k) VALUES (?)");
 				if (fs.existsSync(/* turbopackIgnore: true */ outSessionsPath)) {
 					idxDb.exec("BEGIN;");
 					try {
 						forEachJsonlRecordInFileSync(outSessionsPath, (s) => {
-							insSeen.run(`${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`);
+							insSeen.run(toUtf16Key(`${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`));
 						});
 						idxDb.exec("COMMIT;");
 					} catch (err) {
@@ -3713,7 +3752,7 @@ function prepareMergedFilesInStaging(opts: {
 				idxDb.exec("BEGIN;");
 				try {
 					forEachJsonlRecordInFileSync(incSessionsEntry.diskPath, (s) => {
-						const k = `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`;
+						const k = toUtf16Key(`${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`);
 						if (Number(insSeen.run(k).changes) === 0) return;
 						appender.append(s);
 					});
@@ -3737,7 +3776,7 @@ function prepareMergedFilesInStaging(opts: {
 				idxDb.exec(`
 					CREATE TABLE cov (
 						seq INTEGER PRIMARY KEY AUTOINCREMENT,
-						k TEXT NOT NULL UNIQUE,
+						k BLOB NOT NULL UNIQUE,
 						folded_at_ms REAL,
 						line TEXT NOT NULL
 					);
@@ -3754,7 +3793,7 @@ function prepareMergedFilesInStaging(opts: {
 					idxDb.exec("BEGIN;");
 					try {
 						forEachJsonlRecordInFileSync(outCovPath, (c) => {
-							const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+							const k = toUtf16Key(`${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`);
 							const ms = parseTimestampMs(c.foldedAt);
 							upsertExisting.run(k, Number.isFinite(ms) ? ms : null, JSON.stringify(c));
 						});
@@ -3769,7 +3808,7 @@ function prepareMergedFilesInStaging(opts: {
 				idxDb.exec("BEGIN;");
 				try {
 					forEachJsonlRecordInFileSync(incCovEntry.diskPath, (c) => {
-						const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+						const k = toUtf16Key(`${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`);
 						const incMs = parseTimestampMs(c.foldedAt);
 						const incDbMs = Number.isFinite(incMs) ? incMs : null;
 						const prev = getExisting.get(k) as { folded_at_ms: number | null } | undefined;
@@ -3810,15 +3849,18 @@ function prepareMergedFilesInStaging(opts: {
 			if (!entry) return;
 			const dest = path.join(/* turbopackIgnore: true */ outGraphDir, path.basename(relPath));
 			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) return;
+			const existingText = fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8");
+			const incomingText = fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8");
+			let mergedText: string | null = null;
 			try {
-				const existingText = fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8");
-				const mergedText = merge(existingText, fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8"));
-				if (mergedText !== null && mergedText !== existingText) {
-					writeFileAtomicSync(dest, mergedText);
-					graphChanged = true;
-				}
+				mergedText = merge(existingText, incomingText);
 			} catch {
 				/* keep existing file on malformed incoming data */
+				return;
+			}
+			if (mergedText !== null && mergedText !== existingText) {
+				writeFileAtomicSync(dest, mergedText);
+				graphChanged = true;
 			}
 		};
 		mergeJsonGraphEntry("graph/sources.json", mergeGraphSourcesText);
@@ -3876,32 +3918,42 @@ function prepareMergedFilesInStaging(opts: {
 	// 4. plugins-state.json ({ ...incoming, ...existing })
 	const incPluginState = dataEntries.find((e) => e.path === "plugins-state.json");
 	if (incPluginState) {
+		const incomingRaw = readBoundedUtf8FileSync(incPluginState.diskPath, MAX_PROFILE_JSON_BYTES, "plugins-state.json");
+		const existingPath = path.join(/* turbopackIgnore: true */ targetDir, "plugins-state.json");
+		const existingRaw = fs.existsSync(/* turbopackIgnore: true */ existingPath)
+			? readBoundedUtf8FileSync(existingPath, MAX_PROFILE_JSON_BYTES, "plugins-state.json")
+			: null;
+		let mergedState: Record<string, unknown> | null = null;
 		try {
-			const incomingState = JSON.parse(
-				readBoundedUtf8FileSync(incPluginState.diskPath, MAX_PROFILE_JSON_BYTES, "plugins-state.json"),
-			) as Record<string, unknown>;
-			const existingPath = path.join(/* turbopackIgnore: true */ targetDir, "plugins-state.json");
-			const existingState = fs.existsSync(/* turbopackIgnore: true */ existingPath)
-				? (JSON.parse(readBoundedUtf8FileSync(existingPath, MAX_PROFILE_JSON_BYTES, "plugins-state.json")) as Record<string, unknown>)
-				: {};
-			const mergedState = { ...incomingState, ...existingState };
+			const incomingState = JSON.parse(incomingRaw) as Record<string, unknown>;
+			const existingState = existingRaw !== null ? (JSON.parse(existingRaw) as Record<string, unknown>) : {};
+			mergedState = { ...incomingState, ...existingState };
+		} catch {
+			/* ignore malformed plugins-state.json */
+		}
+		if (mergedState !== null) {
 			writeFileAtomicSync(
 				path.join(/* turbopackIgnore: true */ mergedOutDir, "plugins-state.json"),
 				`${JSON.stringify(mergedState, null, "\t")}\n`,
 			);
 			mergedTopItems.add("plugins-state.json");
-		} catch {
-			/* ignore malformed plugins-state.json */
 		}
 	}
 
 	// 5. settings.json (preserve existing server settings; sanitize & create only if absent on server)
 	const incSettings = dataEntries.find((e) => e.path === "settings.json");
 	if (incSettings && !fs.existsSync(/* turbopackIgnore: true */ path.join(targetDir, "settings.json"))) {
+		const rawSettingsText = readBoundedUtf8FileSync(incSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json");
+		let parsedSettingsJson: unknown = undefined;
+		let settingsJsonValid = false;
 		try {
-			const parsed = sanitizeUserSettings(
-				JSON.parse(readBoundedUtf8FileSync(incSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json")),
-			);
+			parsedSettingsJson = JSON.parse(rawSettingsText);
+			settingsJsonValid = true;
+		} catch {
+			/* ignore malformed settings.json */
+		}
+		if (settingsJsonValid) {
+			const parsed = sanitizeUserSettings(parsedSettingsJson);
 			if (parsed) {
 				if (parsed.agent?.fileAccess) {
 					const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(parsed.agent.fileAccess, process.platform);
@@ -3913,8 +3965,6 @@ function prepareMergedFilesInStaging(opts: {
 				);
 				mergedTopItems.add("settings.json");
 			}
-		} catch {
-			/* ignore malformed settings.json */
 		}
 	}
 
@@ -3943,16 +3993,21 @@ function prepareMergedFilesInStaging(opts: {
 		for (const entry of incThemes) {
 			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
 			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
+				const rawThemeText = readBoundedUtf8FileSync(entry.diskPath, MAX_SMALL_JSON_META_BYTES, entry.path);
+				let rawThemeJson: unknown = undefined;
+				let themeJsonValid = false;
 				try {
-					const sanitized = sanitizeThemeFile(
-						JSON.parse(readBoundedUtf8FileSync(entry.diskPath, MAX_SMALL_JSON_META_BYTES, entry.path)),
-					);
+					rawThemeJson = JSON.parse(rawThemeText);
+					themeJsonValid = true;
+				} catch {
+					/* ignore malformed theme */
+				}
+				if (themeJsonValid) {
+					const sanitized = sanitizeThemeFile(rawThemeJson);
 					if (sanitized) {
 						fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
 						writeFileAtomicSync(dest, `${JSON.stringify(sanitized, null, "\t")}\n`);
 					}
-				} catch {
-					/* ignore malformed theme */
 				}
 			}
 		}
@@ -4172,23 +4227,25 @@ function verifyManagedMergeBaselineAfterDetach(
 function sanitizeStagedSettingsJson(dataEntries: StagedTarEntryMeta[]): void {
 	const stagedSettings = dataEntries.find((e) => e.path === "settings.json");
 	if (!stagedSettings) return;
+	const rawText = readBoundedUtf8FileSync(stagedSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json");
+	let rawJson: unknown;
 	try {
-		const parsed = sanitizeUserSettings(
-			JSON.parse(readBoundedUtf8FileSync(stagedSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json")),
-		);
-		if (parsed) {
-			if (parsed.agent?.fileAccess) {
-				const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(
-					parsed.agent.fileAccess,
-					process.platform,
-				);
-				parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
-			}
-			writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`);
-			stagedSettings.size = fs.statSync(/* turbopackIgnore: true */ stagedSettings.diskPath).size;
-		}
+		rawJson = JSON.parse(rawText);
 	} catch {
-		/* fall through to raw staged bytes */
+		/* fall through to raw staged bytes on malformed JSON */
+		return;
+	}
+	const parsed = sanitizeUserSettings(rawJson);
+	if (parsed) {
+		if (parsed.agent?.fileAccess) {
+			const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(
+				parsed.agent.fileAccess,
+				process.platform,
+			);
+			parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
+		}
+		writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`);
+		stagedSettings.size = fs.statSync(/* turbopackIgnore: true */ stagedSettings.diskPath).size;
 	}
 }
 
@@ -4210,8 +4267,7 @@ function measureDryRunMergedAttachmentBytes(
 	const effectiveMetaCache = new Map<string, ReturnType<typeof readAttachmentMeta>>();
 	const getEffectiveMeta = (attId: string): ReturnType<typeof readAttachmentMeta> => {
 		if (effectiveMetaCache.has(attId)) return effectiveMetaCache.get(attId)!;
-		const targetMetaPath = path.join(/* turbopackIgnore: true */ targetDir, "attachments", `${attId}.meta.json`);
-		const hasTargetMeta = fs.lstatSync(/* turbopackIgnore: true */ targetMetaPath, { throwIfNoEntry: false }) !== undefined;
+		const hasTargetMeta = isNonSymlinkTargetEntry(targetDir, `attachments/${attId}.meta.json`);
 		const meta = hasTargetMeta ? readAttachmentMeta(attId, targetDir) : readAttachmentMeta(attId, stageDir);
 		effectiveMetaCache.set(attId, meta);
 		return meta;
@@ -4247,8 +4303,7 @@ function measureDryRunMergedAttachmentBytes(
 	}
 	for (const entry of dataEntries) {
 		if (!entry.path.startsWith("attachments/")) continue;
-		const targetPath = path.join(/* turbopackIgnore: true */ targetDir, ...entry.path.split("/"));
-		if (fs.existsSync(/* turbopackIgnore: true */ targetPath)) continue;
+		if (isNonSymlinkTargetEntry(targetDir, entry.path)) continue;
 		if (!isExportableMergedAttachment(entry.path)) continue;
 		sizesByRel.set(entry.path, entry.size);
 	}
@@ -4884,7 +4939,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					/* ignore */
 				}
 				try {
-					fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
+					removeCommittedRollbackDir(rollbackDir);
 				} catch {
 					/* ignore */
 				}

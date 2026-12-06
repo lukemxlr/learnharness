@@ -933,4 +933,247 @@ console.log("B6_METRICS " + JSON.stringify({ maxRssMiB: Number(maxRssMiB.toFixed
 		assert.equal(firstTwo[1]?.tag, "keep");
 		closeAppDb(targetDir);
 	});
+
+	it("Blocker 2b: preserves .restore-committed until all rollback contents are deleted so interrupted post-commit cleanup recovers cleanly", () => {
+		const dir = makeTempDir("lh-t12-b2b-");
+		seedProfileWithData(dir, "B2B");
+		const rollbackDir = path.join(dir, ".restore-rollback-77777777-7777-4777-8777-777777777777");
+		fs.mkdirSync(path.join(rollbackDir, "graph"), { recursive: true });
+		fs.writeFileSync(path.join(rollbackDir, "graph", "nodes.jsonl"), '{"id":"old"}\n', "utf8");
+		fs.writeFileSync(path.join(rollbackDir, ".restore-committed"), '{"version":2}', "utf8");
+
+		// Simulate an abrupt error during post-commit cleanup right after deleting the first item:
+		// `.restore-committed` MUST NOT have been deleted before `graph`!
+		const origRmSync = fs.rmSync;
+		const origUnlinkSync = fs.unlinkSync;
+		let abortedCleanup = false;
+		const deletedPaths: string[] = [];
+		(fs as { rmSync: typeof fs.rmSync }).rmSync = ((targetPath: fs.PathLike, options?: fs.RmOptions) => {
+			const s = String(targetPath);
+			deletedPaths.push(s);
+			if (!abortedCleanup && s === rollbackDir) {
+				// Current buggy code passes rollbackDir directly to recursive rmSync (which deletes .restore-committed first!).
+				// Simulate deleting .restore-committed first and failing before deleting graph/.
+				abortedCleanup = true;
+				origUnlinkSync(path.join(rollbackDir, ".restore-committed"));
+				throw new Error("Simulated crash mid-rmSync");
+			}
+			if (!abortedCleanup && s.startsWith(rollbackDir) && !s.endsWith(".restore-committed")) {
+				abortedCleanup = true;
+				throw new Error("Simulated crash while deleting rollback contents");
+			}
+			return origRmSync(targetPath, options);
+		}) as typeof fs.rmSync;
+
+		try {
+			assert.throws(() => recoverInterruptedBackupRestoreV2(dir), /Simulated crash/);
+		} finally {
+			(fs as { rmSync: typeof fs.rmSync }).rmSync = origRmSync;
+		}
+		assert.equal(abortedCleanup, true);
+		// `.restore-committed` MUST still exist while `graph/` remains in rollbackDir, so retry recovery succeeds!
+		assert.equal(fs.existsSync(path.join(rollbackDir, ".restore-committed")), true, ".restore-committed must remain until rollback contents are gone");
+		recoverInterruptedBackupRestoreV2(dir);
+		assert.equal(fs.existsSync(rollbackDir), false, "retry recovery must finish removing committed rollback dir");
+		closeAppDb(dir);
+	});
+
+	it("Blocker 4b: dry-run and live merge agree on 256 MiB core cap when target attachments/<sha>.meta.json is a symlink/junction", async () => {
+		const targetDir = makeTempDir("lh-t12-b4b-target-");
+		const sourceDir = makeTempDir("lh-t12-b4b-source-");
+		const junctionTarget = makeTempDir("lh-t12-b4b-junc-");
+		createSqliteChatStore(targetDir).createChat("B4B Target");
+		closeAppDb(targetDir);
+		createSqliteChatStore(sourceDir).createChat("B4B Source");
+		closeAppDb(sourceDir);
+
+		// 8 MiB canonical notes.extracted.json attachment in incoming archive
+		const payload = Buffer.alloc(8 * 1024 * 1024, 0x20);
+		payload.write('{"k":"', 0, "utf8");
+		payload.write('"}', payload.length - 2, "utf8");
+		const attId = createHash("sha256").update(payload).digest("hex");
+
+		// Target has 252 MiB prompts + a junction at attachments/<attId>.meta.json (which live cloneTreeLinkOrCopy skips!)
+		fs.mkdirSync(path.join(targetDir, "prompts"), { recursive: true });
+		for (let i = 0; i < 10; i++) {
+			fs.writeFileSync(path.join(targetDir, "prompts", `pad-${i}.md`), Buffer.alloc(24 * 1024 * 1024, 0x61 + i));
+		}
+		fs.writeFileSync(path.join(targetDir, "prompts", "pad-extra.md"), Buffer.alloc(12 * 1024 * 1024, 0x70));
+		fs.mkdirSync(path.join(targetDir, "attachments"), { recursive: true });
+		fs.symlinkSync(
+			junctionTarget,
+			path.join(targetDir, "attachments", `${attId}.meta.json`),
+			process.platform === "win32" ? "junction" : "dir",
+		);
+
+		// Incoming archive has canonical attachments/<attId>.meta.json + attachments/<attId>/notes.extracted.json (8 MiB -> total 260 MiB > 256 MiB!)
+		fs.mkdirSync(path.join(sourceDir, "attachments", attId), { recursive: true });
+		fs.writeFileSync(path.join(sourceDir, "attachments", attId, "notes.extracted.json"), payload);
+		fs.writeFileSync(
+			path.join(sourceDir, "attachments", `${attId}.meta.json`),
+			JSON.stringify({
+				id: attId,
+				filename: "notes.extracted.json",
+				mimeType: "application/json",
+				sizeBytes: payload.length,
+				createdAt: "2026-12-06T12:00:00.000Z",
+			}),
+			"utf8",
+		);
+		const snapS = await createBackupSnapshotV2Async({ dataDir: sourceDir, reason: "manual", includeLibrary: false });
+		const archiveS = path.join(sourceDir, ".backups", `${snapS.id}.tar.gz`);
+
+		// Both dry-run AND live merge must agree and REJECT because live skips the junction and adopts the 8 MiB canonical attachment (> 256 MiB)!
+		await assert.rejects(
+			() => importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: true }),
+			/256 MiB/i,
+		);
+		await assert.rejects(
+			() => importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: false }),
+			/256 MiB/i,
+		);
+		closeAppDb(targetDir);
+		closeAppDb(sourceDir);
+	});
+
+	it("Blocker 5b: propagates ENOSPC from settings.json sanitization write in replace (dry-run & live) instead of activating unsanitized settings", async () => {
+		const targetDir = makeTempDir("lh-t12-b5b-target-");
+		const workDir = makeTempDir("lh-t12-b5b-work-");
+		createSqliteChatStore(targetDir).createChat("B5B Target");
+		fs.writeFileSync(path.join(targetDir, "settings.json"), `${JSON.stringify({ version: 1, theme: "light" })}\n`, "utf8");
+		closeAppDb(targetDir);
+		const origSettings = fs.readFileSync(path.join(targetDir, "settings.json"), "utf8");
+
+		createSqliteChatStore(workDir).createChat("B5B Incoming");
+		closeAppDb(workDir);
+		const dbPath = resolveAppDbPath(workDir);
+		const archivePath = path.join(workDir, "legacy-settings.tar.gz");
+		writeTarGzFile(archivePath, [
+			{ path: "learnharness.db", diskPath: dbPath },
+			{ path: "settings.json", bytes: Buffer.from(JSON.stringify({ version: 1, theme: "dark", chat: { legacy: true } }), "utf8") },
+		]);
+
+		for (const dryRun of [true, false]) {
+			const origOpenSync = fs.openSync;
+			let injected = false;
+			(fs as { openSync: typeof fs.openSync }).openSync = ((...args: unknown[]) => {
+				if (!injected && typeof args[0] === "string" && args[0].includes("settings.json.tmp-")) {
+					injected = true;
+					throw makeEnospcError("open", args[0]);
+				}
+				return (origOpenSync as (...a: unknown[]) => number).apply(fs, args);
+			}) as typeof fs.openSync;
+			try {
+				await assert.rejects(
+					() => importBackupArchiveV2Async({ source: archivePath, dataDir: targetDir, mode: "replace", dryRun }),
+					(err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOSPC",
+				);
+				assert.equal(injected, true, `dryRun=${dryRun}: must have hit ENOSPC on settings.json atomic write`);
+			} finally {
+				(fs as { openSync: typeof fs.openSync }).openSync = origOpenSync;
+			}
+		}
+		assert.equal(fs.readFileSync(path.join(targetDir, "settings.json"), "utf8"), origSettings);
+		closeAppDb(targetDir);
+	});
+
+	it("Blocker 6b: graph SQLite scratch index distinguishes lone UTF-16 surrogates (x\\uD800y) from U+FFFD (x\\uFFFDy)", async () => {
+		const targetDir = makeTempDir("lh-t12-b6b-target-");
+		const sourceDir = makeTempDir("lh-t12-b6b-source-");
+		createSqliteChatStore(targetDir).createChat("B6B Target");
+		closeAppDb(targetDir);
+		createSqliteChatStore(sourceDir).createChat("B6B Source");
+		closeAppDb(sourceDir);
+
+		fs.mkdirSync(path.join(targetDir, "graph"), { recursive: true });
+		fs.writeFileSync(
+			path.join(targetDir, "graph", "nodes.jsonl"),
+			`${JSON.stringify({ id: "n_surr", statement: "x\uFFFDy", provenance: [] })}\n`,
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(targetDir, "graph", "chains.jsonl"),
+			`${JSON.stringify({ id: "c\uD8001", premises: ["p\uFFFD"], conclusion: "c\uFFFD", provenance: [{ chatId: "t1" }] })}\n`,
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(targetDir, "graph", "sessions.jsonl"),
+			`${JSON.stringify({ chatId: "s\uFFFD", foldedAt: "2026-12-06T00:00:00.000Z" })}\n`,
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(targetDir, "graph", "coverage.jsonl"),
+			`${JSON.stringify({ chatId: "cv\uFFFD", fp: "fp1", foldedAt: "2026-12-06T00:00:00.000Z" })}\n`,
+			"utf8",
+		);
+		fs.mkdirSync(path.join(sourceDir, "graph"), { recursive: true });
+		fs.writeFileSync(
+			path.join(sourceDir, "graph", "nodes.jsonl"),
+			`${JSON.stringify({ id: "n_surr", statement: "x\uD800y", provenance: [] })}\n`,
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(sourceDir, "graph", "chains.jsonl"),
+			[
+				JSON.stringify({ id: "c_new_prov", premises: ["p\uFFFD"], conclusion: "c\uFFFD", provenance: [{ chatId: "t2" }] }),
+				JSON.stringify({ id: "c\uD8002", premises: ["p\uD800"], conclusion: "c\uD800", provenance: [{ chatId: "t2" }] }),
+			].join("\n") + "\n",
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(sourceDir, "graph", "sessions.jsonl"),
+			`${JSON.stringify({ chatId: "s\uD800", foldedAt: "2026-12-06T00:00:00.000Z" })}\n`,
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(sourceDir, "graph", "coverage.jsonl"),
+			`${JSON.stringify({ chatId: "cv\uD800", fp: "fp1", foldedAt: "2026-12-06T00:00:00.000Z" })}\n`,
+			"utf8",
+		);
+
+		const snapS = await createBackupSnapshotV2Async({ dataDir: sourceDir, reason: "manual", includeLibrary: false });
+		const archiveS = path.join(sourceDir, ".backups", `${snapS.id}.tar.gz`);
+		const merged = await importBackupArchiveV2Async({ source: archiveS, dataDir: targetDir, mode: "merge", dryRun: false });
+		assert.equal(merged.graphNodesAdded, 1, "lone surrogate phrasing x\\uD800y must not collide with x\\uFFFDy");
+		assert.equal(merged.graphChainsAdded, 2, "chains must preserve lone surrogate keys and existing lone surrogate id");
+
+		const nodeLines = fs
+			.readFileSync(path.join(targetDir, "graph", "nodes.jsonl"), "utf8")
+			.trim()
+			.split(/\r?\n/)
+			.map((l) => JSON.parse(l) as { statement: string });
+		assert.deepEqual(
+			nodeLines.map((l) => l.statement),
+			["x\uFFFDy", "x\uD800y"],
+		);
+		const chainLines = fs
+			.readFileSync(path.join(targetDir, "graph", "chains.jsonl"), "utf8")
+			.trim()
+			.split(/\r?\n/)
+			.map((l) => JSON.parse(l) as { id: string });
+		assert.deepEqual(
+			chainLines.map((l) => l.id),
+			["c\uD8001", "c\uD8001", "c\uD8002"],
+		);
+		const sessionLines = fs
+			.readFileSync(path.join(targetDir, "graph", "sessions.jsonl"), "utf8")
+			.trim()
+			.split(/\r?\n/)
+			.map((l) => JSON.parse(l) as { chatId: string });
+		assert.deepEqual(
+			sessionLines.map((l) => l.chatId),
+			["s\uFFFD", "s\uD800"],
+		);
+		const covLines = fs
+			.readFileSync(path.join(targetDir, "graph", "coverage.jsonl"), "utf8")
+			.trim()
+			.split(/\r?\n/)
+			.map((l) => JSON.parse(l) as { chatId: string });
+		assert.deepEqual(
+			covLines.map((l) => l.chatId),
+			["cv\uFFFD", "cv\uD800"],
+		);
+		closeAppDb(targetDir);
+		closeAppDb(sourceDir);
+	});
 });
