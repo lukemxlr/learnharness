@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { StringDecoder } from "node:string_decoder";
 import { PATHS } from "../../config.ts";
 import { collectAttachmentIdsFromValue, readAttachmentMeta, resolveAttachmentFile } from "./attachments.ts";
 import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts/attachments.ts";
@@ -80,13 +81,13 @@ import {
 } from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
-import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarEntry, type TarWriteEntry } from "./backup-archive.ts";
+import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarWriteEntry } from "./backup-archive.ts";
 import { assertNoActiveWorkForRestore, BackupConflictError } from "./backups.ts";
 import {
 	assembleBackupTransferToFile,
 	enqueueLibraryWork,
 	isLibraryArchivePath,
-	iterateLibraryArchive,
+	iterateLibraryArchiveDiskEntries,
 	LIBRARY_ARCHIVE_CATALOG,
 	planLibraryRestore,
 	resolveLibraryQuotaBytes,
@@ -101,6 +102,10 @@ const BACKUPS_SUBDIR = ".backups";
 const MAX_STORED_BACKUPS = 12;
 const MAX_CORE_SNAPSHOT_BYTES = 256 * 1024 * 1024;
 const MAX_SNAPSHOT_ENTRIES = 100_000 - 1;
+const MAX_MANIFEST_BYTES = 32 * 1024 * 1024;
+const MAX_SMALL_JSON_META_BYTES = 2 * 1024 * 1024;
+const MAX_PROFILE_JSON_BYTES = 16 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = 64 * 1024;
 
 /** File-based domains carried directly in v2 archives alongside `learnharness.db`. */
 export const V2_FILE_MANAGED_TOP_DIRS = new Set([
@@ -129,7 +134,11 @@ export const V2_RESTORE_TARGETS: readonly string[] = [
 ];
 
 const RESTORE_ROLLBACK_RE = /^\.restore-rollback-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+const RESTORE_STAGE_RE = /^\.restore-stage-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 const RESTORE_TRANSFER_RE = /^\.restore-transfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tar\.gz$/;
+const BACKUP_TMP_SNAPSHOT_RE = /^\.snapshot-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.db(?:-(?:wal|shm|journal))?$/;
+const BACKUP_TMP_ARCHIVE_RE = /\.tmp-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const JOURNAL_TMP_PREFIX = ".replace-journal.json.tmp-";
 
 interface BackupArchiveManifestAny {
 	formatVersion: number;
@@ -146,6 +155,98 @@ let v2RestoreInFlight = false;
 
 function sha256Hex(bytes: Buffer | string): string {
 	return createHash("sha256").update(bytes).digest("hex");
+}
+
+function readBoundedUtf8FileSync(filePath: string, maxBytes: number, label: string): string {
+	const stat = fs.statSync(/* turbopackIgnore: true */ filePath);
+	if (stat.size > maxBytes) {
+		throw new Error(`${label} exceeds maximum supported size (${Math.round(maxBytes / (1024 * 1024))} MiB).`);
+	}
+	return fs.readFileSync(/* turbopackIgnore: true */ filePath, "utf8");
+}
+
+function assertSufficientDiskSpace(dirPath: string, requiredBytes: number, operation: string): void {
+	if (requiredBytes <= 0 || typeof fs.statfsSync !== "function") return;
+	let probeDir = path.resolve(/* turbopackIgnore: true */ dirPath);
+	while (!fs.existsSync(/* turbopackIgnore: true */ probeDir)) {
+		const parent = path.dirname(probeDir);
+		if (parent === probeDir) return;
+		probeDir = parent;
+	}
+	let stat: fs.StatsFs;
+	try {
+		stat = fs.statfsSync(/* turbopackIgnore: true */ probeDir);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code === "ENOSYS" || code === "ENOTSUP" || code === "EOPNOTSUPP") return;
+		throw err;
+	}
+	const availableBytes = Number(stat.bavail) * Number(stat.bsize);
+	if (Number.isFinite(availableBytes) && availableBytes < requiredBytes) {
+		const err = new Error(
+			`ENOSPC: Insufficient disk space for ${operation} (need at least ${Math.ceil(requiredBytes / (1024 * 1024))} MiB, available ${Math.floor(availableBytes / (1024 * 1024))} MiB).`,
+		) as NodeJS.ErrnoException;
+		err.code = "ENOSPC";
+		err.errno = -28;
+		err.syscall = "statfs";
+		err.path = probeDir;
+		throw err;
+	}
+}
+
+function forEachFileLineSync(filePath: string, onLine: (line: string) => void): void {
+	const fd = fs.openSync(/* turbopackIgnore: true */ filePath, "r");
+	const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+	const decoder = new StringDecoder("utf8");
+	let remainder = "";
+	try {
+		for (;;) {
+			const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+			if (bytesRead <= 0) break;
+			const text = remainder + decoder.write(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+			let start = 0;
+			for (;;) {
+				const nl = text.indexOf("\n", start);
+				if (nl === -1) break;
+				const line = nl > start && text.charCodeAt(nl - 1) === 0x0d ? text.slice(start, nl - 1) : text.slice(start, nl);
+				onLine(line);
+				start = nl + 1;
+			}
+			remainder = text.slice(start);
+		}
+		const tail = remainder + decoder.end();
+		if (tail.length > 0) {
+			onLine(tail.endsWith("\r") ? tail.slice(0, -1) : tail);
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+function forEachJsonlRecordInFileSync(
+	filePath: string,
+	onRecord: (record: Record<string, unknown>, rawTrimmedLine: string) => void,
+): void {
+	forEachFileLineSync(filePath, (line) => {
+		const trimmed = line.trim();
+		if (!trimmed) return;
+		try {
+			const parsed = JSON.parse(trimmed) as unknown;
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				onRecord(parsed as Record<string, unknown>, trimmed);
+			}
+		} catch {
+			/* ignore malformed line */
+		}
+	});
+}
+
+function countJsonlLinesFromFile(filePath: string): number {
+	let count = 0;
+	forEachFileLineSync(filePath, (line) => {
+		if (line.trim().length > 0) count++;
+	});
+	return count;
 }
 
 function isSecretName(name: string): boolean {
@@ -456,12 +557,10 @@ function requirePayloadIdMatchesRow(
 }
 
 function validateChatJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db
-		.prepare(
-			"SELECT id, learning_context_json, settings_json, tree_json, turns_json, extractions_json, side_chats_json FROM chats",
-		)
-		.all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare(
+		"SELECT id, learning_context_json, settings_json, tree_json, turns_json, extractions_json, side_chats_json FROM chats",
+	);
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `chats[${id}]`;
 		for (const column of ["learning_context_json", "settings_json"]) {
@@ -537,8 +636,8 @@ function validateChatJsonColumns(db: DatabaseSync, dbPath: string): void {
 }
 
 function validateChatMessageJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT chat_id, messages_json FROM chat_messages").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT chat_id, messages_json FROM chat_messages");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const location = `chat_messages[${String(row.chat_id)}]`;
 		const messages = asStoredArray(
 			parseStoredJson(row.messages_json, dbPath, `${location}.messages_json`),
@@ -554,8 +653,8 @@ function validateChatMessageJsonColumns(db: DatabaseSync, dbPath: string): void 
 }
 
 function validateJobJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT id, payload_json FROM jobs").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT id, payload_json FROM jobs");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `jobs[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -567,8 +666,8 @@ function validateJobJsonColumns(db: DatabaseSync, dbPath: string): void {
 }
 
 function validateCompetencyJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT id, payload_json FROM competencies").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT id, payload_json FROM competencies");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `competencies[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -587,8 +686,8 @@ function validateCompetencyJsonColumns(db: DatabaseSync, dbPath: string): void {
 }
 
 function validateEvidenceJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT id, payload_json FROM evidence").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT id, payload_json FROM evidence");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `evidence[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -608,8 +707,8 @@ function validateEvidenceJsonColumns(db: DatabaseSync, dbPath: string): void {
 }
 
 function validateWatchpointJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT id, payload_json FROM watchpoints").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT id, payload_json FROM watchpoints");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `watchpoints[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -636,8 +735,8 @@ function validateWatchpointJsonColumns(db: DatabaseSync, dbPath: string): void {
 }
 
 function validateObservationJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT id, payload_json FROM observations").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT id, payload_json FROM observations");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `observations[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -663,8 +762,8 @@ function validateObservationJsonColumns(db: DatabaseSync, dbPath: string): void 
 }
 
 function validateGoalJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT id, payload_json FROM goals").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT id, payload_json FROM goals");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `goals[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -719,10 +818,8 @@ function examSummaryProjectionIsCurrent(db: DatabaseSync): boolean {
 }
 
 function validateExamSimulationJsonColumns(db: DatabaseSync, dbPath: string, projectionIsCurrent: boolean): void {
-	const rows = db
-		.prepare("SELECT id, summary_json, payload_json FROM exam_simulations")
-		.all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT id, summary_json, payload_json FROM exam_simulations");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const id = String(row.id);
 		const location = `exam_simulations[${id}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -848,8 +945,8 @@ function validateExamSimulationJsonColumns(db: DatabaseSync, dbPath: string, pro
 }
 
 function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const rows = db.prepare("SELECT key, payload_json FROM kv_state").all() as Array<Record<string, unknown>>;
-	for (const row of rows) {
+	const stmt = db.prepare("SELECT key, payload_json FROM kv_state");
+	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const key = String(row.key);
 		const location = `kv_state[${key}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
@@ -903,9 +1000,13 @@ function verifyStagedSqliteDb(dbPath: string): void {
 				`Unsupported learnharness.db schema version ${version} in backup (supported: 1..${CURRENT_DB_SCHEMA_VERSION}).`,
 			);
 		}
-		const fkViolations = db.prepare("PRAGMA foreign_key_check").all();
-		if (fkViolations.length > 0) {
-			throw new Error(`Staged learnharness.db failed foreign key check (${fkViolations.length} violation(s)).`);
+		let fkViolationCount = 0;
+		for (const _violation of db.prepare("PRAGMA foreign_key_check").iterate()) {
+			void _violation;
+			fkViolationCount++;
+		}
+		if (fkViolationCount > 0) {
+			throw new Error(`Staged learnharness.db failed foreign key check (${fkViolationCount} violation(s)).`);
 		}
 		validateStoredJsonPayloads(db, dbPath);
 	} finally {
@@ -939,8 +1040,7 @@ function collectReferencedAttachmentIdsFromDb(dbPath: string): Set<string> {
 	const db = new DatabaseSync(dbPath, { readOnly: true });
 	try {
 		const scanColumns = (sql: string, cols: readonly { name: string; json: boolean }[]): void => {
-			const rows = db.prepare(sql).all() as Array<Record<string, unknown>>;
-			for (const row of rows) {
+			for (const row of db.prepare(sql).iterate() as Iterable<Record<string, unknown>>) {
 				for (const col of cols) {
 					const raw = row[col.name];
 					if (typeof raw !== "string" || raw.length === 0) continue;
@@ -1041,6 +1141,14 @@ function countFlashcardsJson(bytes: Buffer | undefined): number {
 	return 0;
 }
 
+function countFlashcardsJsonFromFile(filePath: string): number {
+	try {
+		return countFlashcardsJson(Buffer.from(readBoundedUtf8FileSync(filePath, MAX_PROFILE_JSON_BYTES, "flashcards.json"), "utf8"));
+	} catch {
+		return 0;
+	}
+}
+
 function createV2FileCounter(dbCounts: Pick<BackupCounts, "chats" | "jobs" | "competencies" | "evidenceEntries" | "goals" | "examSims">) {
 	const counts: BackupCounts = {
 		...emptyCounts(),
@@ -1048,10 +1156,16 @@ function createV2FileCounter(dbCounts: Pick<BackupCounts, "chats" | "jobs" | "co
 	};
 	const seenAttachments = new Set<string>();
 
-	function addEntry(relPath: string, size: number, bytes?: Buffer): void {
+	function addEntry(relPath: string, size: number, bytes?: Buffer, diskPath?: string): void {
 		if (relPath === LIBRARY_ARCHIVE_CATALOG) {
 			if (bytes) {
 				const catalog = JSON.parse(bytes.toString("utf8")) as { entries?: Array<{ kind?: string }> };
+				if (!Array.isArray(catalog?.entries)) throw new Error("Invalid Study Library archive catalog.");
+				counts.libraryFolders = catalog.entries.filter((item) => item?.kind === "folder").length;
+			} else if (diskPath) {
+				const catalog = JSON.parse(
+					readBoundedUtf8FileSync(diskPath, MAX_PROFILE_JSON_BYTES, LIBRARY_ARCHIVE_CATALOG),
+				) as { entries?: Array<{ kind?: string }> };
 				if (!Array.isArray(catalog?.entries)) throw new Error("Invalid Study Library archive catalog.");
 				counts.libraryFolders = catalog.entries.filter((item) => item?.kind === "folder").length;
 			}
@@ -1067,10 +1181,15 @@ function createV2FileCounter(dbCounts: Pick<BackupCounts, "chats" | "jobs" | "co
 		counts.coreBytes = (counts.coreBytes ?? 0) + size;
 		if (relPath.startsWith("prompts/") && relPath.endsWith(".md")) counts.prompts++;
 		else if (relPath.startsWith("themes/") && relPath.endsWith(".json")) counts.themes++;
-		else if (relPath === "graph/nodes.jsonl" && bytes) counts.graphNodes = countJsonlLines(bytes);
-		else if (relPath === "graph/chains.jsonl" && bytes) counts.graphChains = countJsonlLines(bytes);
-		else if (relPath === "core-plugin-data/flashcards/flashcards.json" && bytes) {
-			counts.flashcards = countFlashcardsJson(bytes);
+		else if (relPath === "graph/nodes.jsonl") {
+			if (diskPath) counts.graphNodes = countJsonlLinesFromFile(diskPath);
+			else if (bytes) counts.graphNodes = countJsonlLines(bytes);
+		} else if (relPath === "graph/chains.jsonl") {
+			if (diskPath) counts.graphChains = countJsonlLinesFromFile(diskPath);
+			else if (bytes) counts.graphChains = countJsonlLines(bytes);
+		} else if (relPath === "core-plugin-data/flashcards/flashcards.json") {
+			if (diskPath) counts.flashcards = countFlashcardsJsonFromFile(diskPath);
+			else if (bytes) counts.flashcards = countFlashcardsJson(bytes);
 		} else if (relPath.startsWith("attachments/")) {
 			const parts = relPath.split("/");
 			if (parts.length === 3 && isAttachmentSha256(parts[1]!)) {
@@ -1089,10 +1208,34 @@ function createV2FileCounter(dbCounts: Pick<BackupCounts, "chats" | "jobs" | "co
 	return { counts, addEntry };
 }
 
-function* iterateManagedV2FileEntries(dataDir: string, dbSnapshotSizeBytes: number): Generator<TarEntry> {
-	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir);
-	if (!fs.existsSync(/* turbopackIgnore: true */ resolved)) return;
-	const files: Array<{ path: string; absolutePath: string; size: number; mtimeMs: number }> = [];
+interface ManagedV2DiskFile {
+	path: string;
+	diskPath: string;
+	size: number;
+	mtimeMs: number;
+}
+
+function isCanonicalExtractedAttachmentPath(rel: string, attachmentsBaseDir: string): boolean {
+	if (!rel.startsWith("attachments/") || !rel.toLowerCase().endsWith(".extracted.json")) return false;
+	const parts = rel.split("/");
+	return parts.length === 3 && isAttachmentSha256(parts[1]!) && readAttachmentMeta(parts[1]!, attachmentsBaseDir)?.filename === parts[2];
+}
+
+function collectManagedV2FilesForTopItem(baseDir: string, topItem: string): ManagedV2DiskFile[] {
+	const resolved = path.resolve(/* turbopackIgnore: true */ baseDir);
+	const topAbs = path.join(/* turbopackIgnore: true */ resolved, topItem);
+	const topStat = fs.lstatSync(/* turbopackIgnore: true */ topAbs, { throwIfNoEntry: false });
+	if (!topStat || topStat.isSymbolicLink()) return [];
+	if (isSecretName(topItem) || isSqliteSidecarOrTempName(topItem) || isDerivedSearchIndexName(topItem)) return [];
+
+	const files: ManagedV2DiskFile[] = [];
+	if (topStat.isFile()) {
+		if (V2_FILE_MANAGED_TOP_FILES.has(topItem) && isAllowedV2ExportFilePath(topItem)) {
+			files.push({ path: topItem, diskPath: topAbs, size: topStat.size, mtimeMs: topStat.mtimeMs });
+		}
+		return files;
+	}
+	if (!topStat.isDirectory() || !V2_FILE_MANAGED_TOP_DIRS.has(topItem)) return [];
 
 	const walk = (absDir: string, relPrefix: string): void => {
 		const dirents = fs.readdirSync(/* turbopackIgnore: true */ absDir, { withFileTypes: true });
@@ -1100,39 +1243,31 @@ function* iterateManagedV2FileEntries(dataDir: string, dbSnapshotSizeBytes: numb
 		for (const d of dirents) {
 			if (d.isSymbolicLink()) continue;
 			if (isSecretName(d.name) || isSqliteSidecarOrTempName(d.name) || isDerivedSearchIndexName(d.name)) continue;
-			const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+			const rel = `${relPrefix}/${d.name}`;
 			const abs = path.join(/* turbopackIgnore: true */ absDir, d.name);
 			if (d.isDirectory()) {
-				if (!relPrefix && !V2_FILE_MANAGED_TOP_DIRS.has(d.name)) continue;
 				walk(abs, rel);
 			} else if (d.isFile()) {
-				const isCanonicalExtractedAttachment =
-					rel.startsWith("attachments/") &&
-					rel.toLowerCase().endsWith(".extracted.json") &&
-					(() => {
-						const parts = rel.split("/");
-						return parts.length === 3 && isAttachmentSha256(parts[1]!) && readAttachmentMeta(parts[1]!, resolved)?.filename === parts[2];
-					})();
-				if (!isCanonicalExtractedAttachment && !isAllowedV2ExportFilePath(rel)) continue;
+				if (!isCanonicalExtractedAttachmentPath(rel, resolved) && !isAllowedV2ExportFilePath(rel)) continue;
 				const stat = fs.lstatSync(/* turbopackIgnore: true */ abs);
 				if (stat.isSymbolicLink() || !stat.isFile()) continue;
-				files.push({ path: rel, absolutePath: abs, size: stat.size, mtimeMs: stat.mtimeMs });
+				files.push({ path: rel, diskPath: abs, size: stat.size, mtimeMs: stat.mtimeMs });
 			}
 		}
 	};
+	walk(topAbs, topItem);
+	return files;
+}
 
-	walk(resolved, "");
-	const coreBytesTotal = dbSnapshotSizeBytes + files.reduce((sum, file) => sum + file.size, 0);
-	if (coreBytesTotal > MAX_CORE_SNAPSHOT_BYTES) {
-		throw new Error("Backup exceeds the 256 MiB limit for profile data outside Study Library.");
+function collectManagedV2Files(dataDir: string): ManagedV2DiskFile[] {
+	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir);
+	if (!fs.existsSync(/* turbopackIgnore: true */ resolved)) return [];
+	const topItems = [...V2_FILE_MANAGED_TOP_FILES, ...V2_FILE_MANAGED_TOP_DIRS].sort((a, b) => a.localeCompare(b));
+	const files: ManagedV2DiskFile[] = [];
+	for (const topItem of topItems) {
+		files.push(...collectManagedV2FilesForTopItem(resolved, topItem));
 	}
-	for (const file of files) {
-		const bytes = fs.readFileSync(/* turbopackIgnore: true */ file.absolutePath);
-		if (bytes.length !== file.size) {
-			throw new Error(`Profile file changed during backup: ${file.path}`);
-		}
-		yield { path: file.path, bytes, mtimeMs: file.mtimeMs };
-	}
+	return files;
 }
 
 function backupsDirFor(dataDir: string): string {
@@ -1219,10 +1354,20 @@ export function createBackupSnapshotV2(options: {
 	const tempArchivePath = `${archivePath}.tmp-${randomUUID()}`;
 
 	try {
+		// Pre-flight disk check for the uncompressed VACUUM INTO snapshot before allocating temp files.
+		const liveDbPath = resolveAppDbPath(dataDir);
+		const liveDbStat = fs.statSync(/* turbopackIgnore: true */ liveDbPath, { throwIfNoEntry: false });
+		const liveWalStat = fs.statSync(/* turbopackIgnore: true */ `${liveDbPath}-wal`, { throwIfNoEntry: false });
+		const estimatedSnapshotBytes = (liveDbStat?.size ?? 0) + (liveWalStat?.size ?? 0) + 1024 * 1024;
+		assertSufficientDiskSpace(dir, estimatedSnapshotBytes, "creating backup snapshot");
+
 		// Step 1: Capture atomic SQLite snapshot FIRST via VACUUM INTO so every file reference
 		// recorded in the DB snapshot is already present on disk when we stream files below.
 		createConsistentDbSnapshot(dataDir, tmpDbSnapshot, options._exclusiveToken);
 		const dbSnapshotStat = fs.statSync(/* turbopackIgnore: true */ tmpDbSnapshot);
+		if (dbSnapshotStat.size > MAX_CORE_SNAPSHOT_BYTES) {
+			throw new Error("Database snapshot exceeds the 256 MiB limit for profile data outside Study Library.");
+		}
 		const dbCounts = readDbCountsReadOnly(tmpDbSnapshot);
 		const referencedAttachmentIds = collectReferencedAttachmentIdsFromDb(tmpDbSnapshot);
 
@@ -1245,28 +1390,17 @@ export function createBackupSnapshotV2(options: {
 			includesLibrary,
 		};
 
-		function* profileEntries(): Generator<TarEntry> {
-			const dbBytes = fs.readFileSync(/* turbopackIgnore: true */ tmpDbSnapshot);
-			yield { path: APP_DB_ARCHIVE_PATH, bytes: dbBytes, mtimeMs: now.getTime() };
-			yield* iterateManagedV2FileEntries(dataDir, dbBytes.length);
-			if (includesLibrary) {
-				for (const [file, bytes] of iterateLibraryArchive(dataDir, true, false, (size) => {
-					if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
-				})) {
-					yield { path: file, bytes };
-				}
-			}
-		}
-
-		function verifyAttachmentEntryOnExport(entry: TarEntry, digest: string): void {
-			if (!entry.path.startsWith("attachments/")) return;
-			const parts = entry.path.split("/");
+		function verifyAttachmentEntryOnExport(relPath: string, diskPath: string, sizeBytes: number, digest: string): void {
+			if (!relPath.startsWith("attachments/")) return;
+			const parts = relPath.split("/");
 			if (parts.length === 2 && parts[1]!.endsWith(".meta.json")) {
 				const attId = parts[1]!.slice(0, -".meta.json".length);
 				if (!isAttachmentSha256(attId)) {
-					throw new Error(`Backup consistency error: invalid attachment metadata path ${entry.path}`);
+					throw new Error(`Backup consistency error: invalid attachment metadata path ${relPath}`);
 				}
-				const parsed = parseAttachmentMetaRecord(JSON.parse(entry.bytes.toString("utf8")));
+				const parsed = parseAttachmentMetaRecord(
+					JSON.parse(readBoundedUtf8FileSync(diskPath, MAX_SMALL_JSON_META_BYTES, relPath)),
+				);
 				if (!parsed || parsed.id !== attId) {
 					throw new Error(`Backup consistency error: invalid attachment metadata for ${attId}`);
 				}
@@ -1277,7 +1411,9 @@ export function createBackupSnapshotV2(options: {
 				const attId = parts[1]!;
 				const filename = parts[2]!;
 				if (filename === "meta.json" && digest !== attId) {
-					const parsed = parseAttachmentMetaRecord(JSON.parse(entry.bytes.toString("utf8")));
+					const parsed = parseAttachmentMetaRecord(
+						JSON.parse(readBoundedUtf8FileSync(diskPath, MAX_SMALL_JSON_META_BYTES, relPath)),
+					);
 					if (!parsed || parsed.id !== attId) {
 						throw new Error(`Backup consistency error: invalid attachment metadata for ${attId}`);
 					}
@@ -1294,7 +1430,7 @@ export function createBackupSnapshotV2(options: {
 					files = new Map<string, number>();
 					packedAttachmentBinaries.set(attId, files);
 				}
-				files.set(filename, entry.bytes.length);
+				files.set(filename, sizeBytes);
 			}
 		}
 
@@ -1324,27 +1460,79 @@ export function createBackupSnapshotV2(options: {
 			}
 		}
 
-		function* archiveEntries(): Generator<TarEntry> {
-			for (const entry of profileEntries()) {
+		function* archiveEntries(): Generator<TarWriteEntry> {
+			const managedFiles = collectManagedV2Files(dataDir);
+			const coreBytesTotal = dbSnapshotStat.size + managedFiles.reduce((sum, file) => sum + file.size, 0);
+			if (coreBytesTotal > MAX_CORE_SNAPSHOT_BYTES) {
+				throw new Error("Backup exceeds the 256 MiB limit for profile data outside Study Library.");
+			}
+
+			if (++fileCount > MAX_SNAPSHOT_ENTRIES) {
+				throw new Error("Backup exceeds the supported archive entry limit.");
+			}
+			yield {
+				path: APP_DB_ARCHIVE_PATH,
+				diskPath: tmpDbSnapshot,
+				size: dbSnapshotStat.size,
+				mtimeMs: now.getTime(),
+				onDigested: (digest, actualSize) => {
+					addEntry(APP_DB_ARCHIVE_PATH, actualSize);
+					fileChecksums[APP_DB_ARCHIVE_PATH] = digest;
+				},
+			};
+
+			for (const file of managedFiles) {
 				if (++fileCount > MAX_SNAPSHOT_ENTRIES) {
 					throw new Error("Backup exceeds the supported archive entry limit.");
 				}
-				const digest = sha256Hex(entry.bytes);
-				verifyAttachmentEntryOnExport(entry, digest);
-				addEntry(entry.path, entry.bytes.length, entry.bytes);
-				fileChecksums[entry.path] = digest;
-				yield entry;
+				yield {
+					path: file.path,
+					diskPath: file.diskPath,
+					size: file.size,
+					mtimeMs: file.mtimeMs,
+					onDigested: (digest, actualSize) => {
+						verifyAttachmentEntryOnExport(file.path, file.diskPath, actualSize, digest);
+						addEntry(file.path, actualSize, undefined, file.diskPath);
+						fileChecksums[file.path] = digest;
+					},
+				};
 			}
+
+			if (includesLibrary) {
+				for (const libEntry of iterateLibraryArchiveDiskEntries(dataDir, true, false, (size) => {
+					if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
+				})) {
+					if (++fileCount > MAX_SNAPSHOT_ENTRIES) {
+						throw new Error("Backup exceeds the supported archive entry limit.");
+					}
+					if ("bytes" in libEntry) {
+						const digest = sha256Hex(libEntry.bytes);
+						addEntry(libEntry.path, libEntry.bytes.length, libEntry.bytes);
+						fileChecksums[libEntry.path] = digest;
+						yield { path: libEntry.path, bytes: libEntry.bytes };
+					} else {
+						yield {
+							path: libEntry.path,
+							diskPath: libEntry.diskPath,
+							size: libEntry.size,
+							onDigested: (digest, actualSize) => {
+								if (digest !== libEntry.expectedSha256) {
+									throw new Error(`Study Library file changed during backup: ${libEntry.relPath}`);
+								}
+								addEntry(libEntry.path, actualSize);
+								fileChecksums[libEntry.path] = digest;
+							},
+						};
+					}
+				}
+			}
+
 			verifyReferencedAttachmentsPacked();
 			yield {
 				path: MANIFEST_FILENAME,
 				bytes: Buffer.from(`${JSON.stringify(manifest, null, "\t")}\n`, "utf8"),
 				mtimeMs: now.getTime(),
 			};
-		}
-
-		if (dbSnapshotStat.size > MAX_CORE_SNAPSHOT_BYTES) {
-			throw new Error("Database snapshot exceeds the 256 MiB limit for profile data outside Study Library.");
 		}
 
 		const sizeBytes = writeTarGzFile(tempArchivePath, archiveEntries());
@@ -1558,6 +1746,8 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 	if (!fs.existsSync(/* turbopackIgnore: true */ resolvedTarget)) return;
 
 	const run = () => {
+		// Step 1: Roll back any interrupted swap with an active `.replace-journal.json` FIRST.
+		// Contradictory journal/WAL states throw immediately without touching any files.
 		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
 			const match = RESTORE_ROLLBACK_RE.exec(entry.name);
 			if (!match || !entry.isDirectory()) continue;
@@ -1569,9 +1759,46 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 			fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
 			fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
 		}
+
+		// Step 2: Clean orphaned staging/transfer dirs and provably safe unjournaled rollback dirs
+		// left behind by an abrupt crash or ENOSPC before journal write or after journal commit.
+		const liveDbExists = fs.lstatSync(/* turbopackIgnore: true */ resolveAppDbPath(resolvedTarget), {
+			throwIfNoEntry: false,
+		}) !== undefined;
 		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
-			if (!entry.isFile() || !RESTORE_TRANSFER_RE.test(entry.name)) continue;
-			removeFileQuietly(path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name));
+			if (entry.isFile() && RESTORE_TRANSFER_RE.test(entry.name)) {
+				removeFileQuietly(path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name));
+				continue;
+			}
+			if (entry.isDirectory() && RESTORE_STAGE_RE.test(entry.name)) {
+				fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name), {
+					recursive: true,
+					force: true,
+				});
+				continue;
+			}
+			if (entry.isDirectory() && RESTORE_ROLLBACK_RE.test(entry.name)) {
+				const rollbackDir = path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name);
+				const children = fs.readdirSync(/* turbopackIgnore: true */ rollbackDir);
+				const nonTempChildren = children.filter((name) => !name.startsWith(JOURNAL_TMP_PREFIX));
+				if (nonTempChildren.includes(APP_DB_ARCHIVE_PATH) && !liveDbExists) {
+					throw new Error(
+						`Contradictory restore recovery state: unjournaled rollback directory "${entry.name}" contains ${APP_DB_ARCHIVE_PATH} while live database is missing; refusing to delete files on suspicion.`,
+					);
+				}
+				fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
+			}
+		}
+
+		// Step 3: Clean orphaned temporary export snapshots/archives inside `.backups/`.
+		const backupsDir = backupsDirFor(resolvedTarget);
+		if (fs.existsSync(/* turbopackIgnore: true */ backupsDir)) {
+			for (const entry of fs.readdirSync(/* turbopackIgnore: true */ backupsDir, { withFileTypes: true })) {
+				if (!entry.isFile()) continue;
+				if (BACKUP_TMP_SNAPSHOT_RE.test(entry.name) || BACKUP_TMP_ARCHIVE_RE.test(entry.name)) {
+					removeFileQuietly(path.join(/* turbopackIgnore: true */ backupsDir, entry.name));
+				}
+			}
 		}
 	};
 
@@ -1595,8 +1822,13 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 	let manifest: BackupArchiveManifestAny | null = null;
 	if (manifestMeta) {
 		try {
+			if (manifestMeta.size > MAX_MANIFEST_BYTES) {
+				throw new Error(
+					`backup-manifest.json exceeds maximum supported size (${Math.round(MAX_MANIFEST_BYTES / (1024 * 1024))} MiB).`,
+				);
+			}
 			const parsed = JSON.parse(
-				fs.readFileSync(/* turbopackIgnore: true */ manifestMeta.diskPath, "utf8"),
+				readBoundedUtf8FileSync(manifestMeta.diskPath, MAX_MANIFEST_BYTES, MANIFEST_FILENAME),
 			) as BackupArchiveManifestAny;
 			if (
 				!parsed ||
@@ -1644,7 +1876,7 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 		if (!metaEntry) return false;
 		try {
 			const parsed = parseAttachmentMetaRecord(
-				JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ metaEntry.diskPath, "utf8")),
+				JSON.parse(readBoundedUtf8FileSync(metaEntry.diskPath, MAX_SMALL_JSON_META_BYTES, metaEntry.path)),
 			);
 			return parsed.id === parts[1] && parsed.filename === parts[2];
 		} catch {
@@ -1669,7 +1901,7 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 				}
 				try {
 					const parsed = parseAttachmentMetaRecord(
-						JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")),
+						JSON.parse(readBoundedUtf8FileSync(entry.diskPath, MAX_SMALL_JSON_META_BYTES, entry.path)),
 					);
 					if (!parsed || parsed.id !== attId) throw new Error("invalid metadata");
 					stagedRootAttachmentMeta.set(attId, { filename: parsed.filename, sizeBytes: parsed.sizeBytes });
@@ -1682,7 +1914,7 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 				if (filename === "meta.json" && entry.sha256 !== attId) {
 					try {
 						const parsed = parseAttachmentMetaRecord(
-							JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")),
+							JSON.parse(readBoundedUtf8FileSync(entry.diskPath, MAX_SMALL_JSON_META_BYTES, entry.path)),
 						);
 						if (!parsed || parsed.id !== attId) throw new Error("invalid metadata");
 					} catch {
@@ -1860,7 +2092,7 @@ function computeRestoredCounts(stagedDbPath: string, dataEntries: readonly Stage
 			entry.path === "graph/chains.jsonl" ||
 			entry.path === "core-plugin-data/flashcards/flashcards.json"
 		) {
-			addEntry(entry.path, entry.size, fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath));
+			addEntry(entry.path, entry.size, undefined, entry.diskPath);
 		} else if (entry.path !== APP_DB_ARCHIVE_PATH) {
 			addEntry(entry.path, entry.size);
 		}
@@ -2191,7 +2423,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 		targetDb.exec("BEGIN IMMEDIATE;");
 		try {
 			// 1. Chats (+ chat_messages + chat_image_snapshots)
-			const incomingChats = incomingDb.prepare("SELECT * FROM chats").all() as unknown as FullChatDbRow[];
+			const incomingChatsStmt = incomingDb.prepare("SELECT * FROM chats");
 			const selectTargetChat = targetDb.prepare("SELECT * FROM chats WHERE id = ?");
 			const upsertChat = targetDb.prepare(
 				`INSERT INTO chats (
@@ -2238,7 +2470,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				VALUES (?, ?, ?, ?, ?, ?)`,
 			);
 
-			for (const inc of incomingChats) {
+			for (const inc of incomingChatsStmt.iterate() as Iterable<FullChatDbRow>) {
 				const existing = selectTargetChat.get(inc.id) as FullChatDbRow | undefined;
 				let shouldWrite = false;
 				if (!existing) {
@@ -2283,32 +2515,22 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					);
 					const msgRow = selectIncomingMsg.get(inc.id) as { messages_json: string } | undefined;
 					upsertMsg.run(inc.id, msgRow?.messages_json ?? "[]");
-					const snaps = selectIncomingSnaps.all(inc.id) as Array<{
+					for (const s of selectIncomingSnaps.iterate(inc.id) as Iterable<{
 						snapshot_id: string;
 						mime_type: string;
 						data: string;
 						width: number | null;
 						height: number | null;
-					}>;
-					for (const s of snaps) {
+					}>) {
 						upsertSnap.run(inc.id, s.snapshot_id, s.mime_type, s.data, s.width, s.height);
 					}
 				}
 			}
 
 			// 2. Jobs (newer updated_at wins; equal preserves target)
-			const incomingJobs = incomingDb
-				.prepare("SELECT id, chat_id, tool_call_id, kind, status, created_at, updated_at, payload_json FROM jobs")
-				.all() as Array<{
-				id: string;
-				chat_id: string;
-				tool_call_id: string;
-				kind: string;
-				status: string;
-				created_at: string;
-				updated_at: string;
-				payload_json: string;
-			}>;
+			const incomingJobsStmt = incomingDb.prepare(
+				"SELECT id, chat_id, tool_call_id, kind, status, created_at, updated_at, payload_json FROM jobs",
+			);
 			const selectTargetJob = targetDb.prepare("SELECT updated_at FROM jobs WHERE id = ?");
 			const upsertJob = targetDb.prepare(
 				`INSERT INTO jobs (id, chat_id, tool_call_id, kind, status, created_at, updated_at, payload_json)
@@ -2322,7 +2544,16 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					updated_at = excluded.updated_at,
 					payload_json = excluded.payload_json`,
 			);
-			for (const job of incomingJobs) {
+			for (const job of incomingJobsStmt.iterate() as Iterable<{
+				id: string;
+				chat_id: string;
+				tool_call_id: string;
+				kind: string;
+				status: string;
+				created_at: string;
+				updated_at: string;
+				payload_json: string;
+			}>) {
 				const existing = selectTargetJob.get(job.id) as { updated_at: string } | undefined;
 				if (!existing || parseTimestampMs(job.updated_at) > parseTimestampMs(existing.updated_at)) {
 					upsertJob.run(
@@ -2339,9 +2570,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			}
 
 			// 3. Competencies (updatedAt + union aliases, goalIds, roadmapNodeIds)
-			const incomingComps = incomingDb
-				.prepare("SELECT payload_json FROM competencies ORDER BY rowid ASC")
-				.all() as Array<{ payload_json: string }>;
+			const incomingCompsStmt = incomingDb.prepare("SELECT payload_json FROM competencies ORDER BY rowid ASC");
 			const selectTargetComp = targetDb.prepare("SELECT payload_json FROM competencies WHERE id = ?");
 			const upsertComp = targetDb.prepare(
 				`INSERT INTO competencies (id, subject, topic, title, archived, merged_into_id, updated_at, payload_json)
@@ -2355,7 +2584,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					updated_at = excluded.updated_at,
 					payload_json = excluded.payload_json`,
 			);
-			for (const row of incomingComps) {
+			for (const row of incomingCompsStmt.iterate() as Iterable<{ payload_json: string }>) {
 				const inc = JSON.parse(row.payload_json) as CompetencyRecord;
 				const exRow = selectTargetComp.get(inc.id) as { payload_json: string } | undefined;
 				const next = exRow
@@ -2378,9 +2607,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			}
 
 			// 4. Evidence (+ evidence_competencies): dedupe_key match, immutable original, FULL union of adjustments[] & competencyIds[]!
-			const incomingEvidence = incomingDb
-				.prepare("SELECT payload_json FROM evidence ORDER BY rowid ASC")
-				.all() as Array<{ payload_json: string }>;
+			const incomingEvidenceStmt = incomingDb.prepare("SELECT payload_json FROM evidence ORDER BY rowid ASC");
 			const selectTargetEvByKey = targetDb.prepare("SELECT id, payload_json FROM evidence WHERE dedupe_key = ?");
 			const selectTargetEvById = targetDb.prepare("SELECT id, payload_json FROM evidence WHERE id = ?");
 			const insertEv = targetDb.prepare(
@@ -2394,7 +2621,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			);
 			// Source -> target evidence ID mapping for every incoming row, so dependent records never keep dangling source IDs.
 			const evidenceIdRemap = new Map<string, string>();
-			for (const row of incomingEvidence) {
+			for (const row of incomingEvidenceStmt.iterate() as Iterable<{ payload_json: string }>) {
 				const inc = JSON.parse(row.payload_json) as EvidenceEntry;
 				const exRow =
 					(selectTargetEvByKey.get(inc.dedupeKey) as { id: string; payload_json: string } | undefined) ??
@@ -2440,9 +2667,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			const remapTargetEvidenceId = (id: string): string => selectTargetEvById.get(id) ? id : remapEvidenceId(id);
 
 			// 5. Watchpoints (updatedAt + union competencyIds, evidenceIds)
-			const incomingWps = incomingDb
-				.prepare("SELECT payload_json FROM watchpoints ORDER BY rowid ASC")
-				.all() as Array<{ payload_json: string }>;
+			const incomingWpsStmt = incomingDb.prepare("SELECT payload_json FROM watchpoints ORDER BY rowid ASC");
 			const selectTargetWp = targetDb.prepare("SELECT payload_json FROM watchpoints WHERE id = ?");
 			const upsertWp = targetDb.prepare(
 				`INSERT INTO watchpoints (id, subject, status, updated_at, payload_json)
@@ -2453,7 +2678,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					updated_at = excluded.updated_at,
 					payload_json = excluded.payload_json`,
 			);
-			for (const row of incomingWps) {
+			for (const row of incomingWpsStmt.iterate() as Iterable<{ payload_json: string }>) {
 				const inc = JSON.parse(row.payload_json) as Watchpoint;
 				inc.evidenceIds = remapEvidenceIdList(inc.evidenceIds);
 				if (inc.resolvedByEvidenceId) inc.resolvedByEvidenceId = remapEvidenceId(inc.resolvedByEvidenceId);
@@ -2472,9 +2697,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			}
 
 			// 6. Observations (updatedAt + union competencyIds, evidenceIds)
-			const incomingObs = incomingDb
-				.prepare("SELECT payload_json FROM observations ORDER BY rowid ASC")
-				.all() as Array<{ payload_json: string }>;
+			const incomingObsStmt = incomingDb.prepare("SELECT payload_json FROM observations ORDER BY rowid ASC");
 			const selectTargetObs = targetDb.prepare("SELECT payload_json FROM observations WHERE id = ?");
 			const upsertObs = targetDb.prepare(
 				`INSERT INTO observations (id, status, updated_at, payload_json)
@@ -2484,7 +2707,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					updated_at = excluded.updated_at,
 					payload_json = excluded.payload_json`,
 			);
-			for (const row of incomingObs) {
+			for (const row of incomingObsStmt.iterate() as Iterable<{ payload_json: string }>) {
 				const inc = JSON.parse(row.payload_json) as LearnerObservation;
 				inc.evidenceIds = remapEvidenceIdList(inc.evidenceIds);
 				const exRow = selectTargetObs.get(inc.id) as { payload_json: string } | undefined;
@@ -2528,9 +2751,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();
 
 			// 8. Goals (strict incoming updatedAt > existing updatedAt)
-			const incomingGoals = incomingDb
-				.prepare("SELECT payload_json FROM goals ORDER BY rowid ASC")
-				.all() as Array<{ payload_json: string }>;
+			const incomingGoalsStmt = incomingDb.prepare("SELECT payload_json FROM goals ORDER BY rowid ASC");
 			const selectTargetGoal = targetDb.prepare("SELECT updated_at FROM goals WHERE id = ?");
 			const upsertGoal = targetDb.prepare(
 				`INSERT INTO goals (id, kind, status, subject, exam_date, updated_at, payload_json)
@@ -2543,7 +2764,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					updated_at = excluded.updated_at,
 					payload_json = excluded.payload_json`,
 			);
-			for (const row of incomingGoals) {
+			for (const row of incomingGoalsStmt.iterate() as Iterable<{ payload_json: string }>) {
 				const inc = JSON.parse(row.payload_json) as LearningGoal;
 				const ex = selectTargetGoal.get(inc.id) as { updated_at: string } | undefined;
 				if (!ex || parseTimestampMs(inc.updatedAt) > parseTimestampMs(ex.updated_at)) {
@@ -2553,9 +2774,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			}
 
 			// 9. Exam Simulations (higher status rank beats updatedAt; same rank -> newer updatedAt wins; always recompute summary_json!)
-			const incomingSims = incomingDb
-				.prepare("SELECT payload_json FROM exam_simulations ORDER BY rowid ASC")
-				.all() as Array<{ payload_json: string }>;
+			const incomingSimsStmt = incomingDb.prepare("SELECT payload_json FROM exam_simulations ORDER BY rowid ASC");
 			const selectTargetSim = targetDb.prepare("SELECT status, updated_at FROM exam_simulations WHERE id = ?");
 			const upsertSim = targetDb.prepare(
 				`INSERT INTO exam_simulations (id, goal_id, status, subject, created_at, updated_at, summary_json, payload_json)
@@ -2569,7 +2788,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					summary_json = excluded.summary_json,
 					payload_json = excluded.payload_json`,
 			);
-			for (const row of incomingSims) {
+			for (const row of incomingSimsStmt.iterate() as Iterable<{ payload_json: string }>) {
 				const inc = JSON.parse(row.payload_json) as MockExamSimulation;
 				const ex = selectTargetSim.get(inc.id) as { status: string; updated_at: string } | undefined;
 				let shouldWrite = false;
@@ -2598,9 +2817,13 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				}
 			}
 
-			const fkViolations = targetDb.prepare("PRAGMA foreign_key_check").all();
-			if (fkViolations.length > 0) {
-				throw new Error(`Merged database failed foreign key check (${fkViolations.length} violation(s)).`);
+			let fkViolationCount = 0;
+			for (const _violation of targetDb.prepare("PRAGMA foreign_key_check").iterate()) {
+				void _violation;
+				fkViolationCount++;
+			}
+			if (fkViolationCount > 0) {
+				throw new Error(`Merged database failed foreign key check (${fkViolationCount} violation(s)).`);
 			}
 
 			targetDb.exec("COMMIT;");
@@ -3044,21 +3267,75 @@ function mergeFlashcardsJsonV2(
 	return { mergedText: existingBytes.toString("utf8"), addedOrUpdated: 0 };
 }
 
-function parseJsonlRecords(raw: string): Record<string, unknown>[] {
-	const out: Record<string, unknown>[] = [];
-	for (const line of raw.split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (!trimmed) continue;
-		try {
-			const parsed = JSON.parse(trimmed) as unknown;
-			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-				out.push(parsed as Record<string, unknown>);
-			}
-		} catch {
-			/* ignore malformed line */
+function createLazyJsonlAppender(targetPath: string) {
+	let tmpPath: string | null = null;
+	let fd: number | null = null;
+	let count = 0;
+
+	const ensureOpen = (): number => {
+		if (fd !== null) return fd;
+		tmpPath = `${targetPath}.tmp-${randomUUID()}`;
+		fd = fs.openSync(/* turbopackIgnore: true */ tmpPath, "wx", 0o600);
+		if (fs.existsSync(/* turbopackIgnore: true */ targetPath)) {
+			forEachJsonlRecordInFileSync(targetPath, (rec) => {
+				fs.writeSync(fd!, `${JSON.stringify(rec)}\n`, undefined, "utf8");
+			});
 		}
+		return fd;
+	};
+
+	return {
+		append(record: Record<string, unknown>): void {
+			const handle = ensureOpen();
+			fs.writeSync(handle, `${JSON.stringify(record)}\n`, undefined, "utf8");
+			count++;
+		},
+		commit(): boolean {
+			if (fd === null || tmpPath === null) return false;
+			const handle = fd;
+			const tmp = tmpPath;
+			fd = null;
+			fs.fsyncSync(handle);
+			fs.closeSync(handle);
+			renameRetryingSync(/* turbopackIgnore: true */ tmp, /* turbopackIgnore: true */ targetPath, false);
+			tmpPath = null;
+			return count > 0;
+		},
+		abort(): void {
+			if (fd !== null) {
+				try { fs.closeSync(fd); } catch { /* ignore */ }
+				fd = null;
+			}
+			if (tmpPath !== null) {
+				removeFileQuietly(tmpPath);
+				tmpPath = null;
+			}
+		},
+	};
+}
+
+function writeStreamedJsonlAtomicSync(
+	targetPath: string,
+	emit: (writeLine: (line: string) => void) => void,
+): void {
+	const tmpPath = `${targetPath}.tmp-${randomUUID()}`;
+	const fd = fs.openSync(/* turbopackIgnore: true */ tmpPath, "wx", 0o600);
+	let closed = false;
+	try {
+		emit((line) => {
+			fs.writeSync(fd, `${line}\n`, undefined, "utf8");
+		});
+		fs.fsyncSync(fd);
+		fs.closeSync(fd);
+		closed = true;
+		renameRetryingSync(/* turbopackIgnore: true */ tmpPath, /* turbopackIgnore: true */ targetPath, false);
+	} catch (err) {
+		if (!closed) {
+			try { fs.closeSync(fd); } catch { /* ignore */ }
+		}
+		removeFileQuietly(tmpPath);
+		throw err;
 	}
-	return out;
 }
 
 function provenanceKey(pt: unknown): string {
@@ -3213,149 +3490,168 @@ function prepareMergedFilesInStaging(opts: {
 
 		const incByRel = new Map(incomingGraphEntries.map((e) => [e.path, e]));
 
-		// graph/nodes.jsonl
+		// graph/nodes.jsonl (streaming merge without full-file RAM materialization)
 		const incNodesEntry = incByRel.get("graph/nodes.jsonl");
 		if (incNodesEntry) {
 			const outNodesPath = path.join(/* turbopackIgnore: true */ outGraphDir, "nodes.jsonl");
-			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outNodesPath)
-				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outNodesPath, "utf8"))
-				: [];
 			const byId = new Map<string, { phrasings: Set<string>; prov: Set<string> }>();
-			for (const node of existingLines) {
-				if (typeof node.id !== "string") continue;
-				const rec = byId.get(node.id) ?? { phrasings: new Set<string>(), prov: new Set<string>() };
-				if (typeof node.statement === "string" && node.statement) rec.phrasings.add(node.statement);
-				if (Array.isArray(node.aliases)) {
-					for (const a of node.aliases) if (typeof a === "string" && a) rec.phrasings.add(a);
-				}
-				if (Array.isArray(node.provenance)) {
-					for (const p of node.provenance) rec.prov.add(provenanceKey(p));
-				}
-				byId.set(node.id, rec);
-			}
-			const incomingLines = parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incNodesEntry.diskPath, "utf8"));
-			const toAppend: Record<string, unknown>[] = [];
-			for (const node of incomingLines) {
-				if (typeof node.id !== "string") continue;
-				const ex = byId.get(node.id);
-				const stmt = typeof node.statement === "string" ? node.statement : "";
-				const aliases = Array.isArray(node.aliases) ? node.aliases.filter((a): a is string => typeof a === "string") : [];
-				const provList = Array.isArray(node.provenance) ? node.provenance : [];
-				if (!ex) {
-					toAppend.push(node);
-					graphNodesAdded++;
-					const rec = { phrasings: new Set<string>(), prov: new Set<string>() };
-					if (stmt) rec.phrasings.add(stmt);
-					for (const a of aliases) if (a) rec.phrasings.add(a);
-					for (const p of provList) rec.prov.add(provenanceKey(p));
-					byId.set(node.id, rec);
-				} else {
-					const hasNewPhrasing =
-						(stmt.length > 0 && !ex.phrasings.has(stmt)) || aliases.some((a) => a.length > 0 && !ex.phrasings.has(a));
-					const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
-					if (hasNewPhrasing || hasNewProv) {
-						toAppend.push(node);
-						graphNodesAdded++;
-						if (stmt) ex.phrasings.add(stmt);
-						for (const a of aliases) if (a) ex.phrasings.add(a);
-						for (const p of provList) ex.prov.add(provenanceKey(p));
+			if (fs.existsSync(/* turbopackIgnore: true */ outNodesPath)) {
+				forEachJsonlRecordInFileSync(outNodesPath, (node) => {
+					if (typeof node.id !== "string") return;
+					const rec = byId.get(node.id) ?? { phrasings: new Set<string>(), prov: new Set<string>() };
+					if (typeof node.statement === "string" && node.statement) rec.phrasings.add(node.statement);
+					if (Array.isArray(node.aliases)) {
+						for (const a of node.aliases) if (typeof a === "string" && a) rec.phrasings.add(a);
 					}
-				}
+					if (Array.isArray(node.provenance)) {
+						for (const p of node.provenance) rec.prov.add(provenanceKey(p));
+					}
+					byId.set(node.id, rec);
+				});
 			}
-			if (toAppend.length > 0) {
-				const mergedLines = [...existingLines, ...toAppend];
-				writeFileAtomicSync(outNodesPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`);
-				graphChanged = true;
+			const appender = createLazyJsonlAppender(outNodesPath);
+			try {
+				forEachJsonlRecordInFileSync(incNodesEntry.diskPath, (node) => {
+					if (typeof node.id !== "string") return;
+					const ex = byId.get(node.id);
+					const stmt = typeof node.statement === "string" ? node.statement : "";
+					const aliases = Array.isArray(node.aliases) ? node.aliases.filter((a): a is string => typeof a === "string") : [];
+					const provList = Array.isArray(node.provenance) ? node.provenance : [];
+					if (!ex) {
+						appender.append(node);
+						graphNodesAdded++;
+						const rec = { phrasings: new Set<string>(), prov: new Set<string>() };
+						if (stmt) rec.phrasings.add(stmt);
+						for (const a of aliases) if (a) rec.phrasings.add(a);
+						for (const p of provList) rec.prov.add(provenanceKey(p));
+						byId.set(node.id, rec);
+					} else {
+						const hasNewPhrasing =
+							(stmt.length > 0 && !ex.phrasings.has(stmt)) || aliases.some((a) => a.length > 0 && !ex.phrasings.has(a));
+						const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
+						if (hasNewPhrasing || hasNewProv) {
+							appender.append(node);
+							graphNodesAdded++;
+							if (stmt) ex.phrasings.add(stmt);
+							for (const a of aliases) if (a) ex.phrasings.add(a);
+							for (const p of provList) ex.prov.add(provenanceKey(p));
+						}
+					}
+				});
+				if (appender.commit()) graphChanged = true;
+			} finally {
+				appender.abort();
 			}
 		}
 
-		// graph/chains.jsonl
+		// graph/chains.jsonl (streaming merge)
 		const incChainsEntry = incByRel.get("graph/chains.jsonl");
 		if (incChainsEntry) {
 			const outChainsPath = path.join(/* turbopackIgnore: true */ outGraphDir, "chains.jsonl");
-			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outChainsPath)
-				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outChainsPath, "utf8"))
-				: [];
 			const makeChainKey = (c: Record<string, unknown>) => {
 				const premises = Array.isArray(c.premises) ? [...c.premises.map(String)].sort() : [];
 				return `${premises.join("\0")}=>${String(c.conclusion ?? "")}`;
 			};
 			const byKey = new Map<string, { id: string; prov: Set<string> }>();
-			for (const chain of existingLines) {
-				const k = makeChainKey(chain);
-				const rec = byKey.get(k) ?? { id: String(chain.id ?? ""), prov: new Set<string>() };
-				if (Array.isArray(chain.provenance)) {
-					for (const p of chain.provenance) rec.prov.add(provenanceKey(p));
-				}
-				byKey.set(k, rec);
-			}
-			const incomingLines = parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incChainsEntry.diskPath, "utf8"));
-			const toAppend: Record<string, unknown>[] = [];
-			for (const chain of incomingLines) {
-				const k = makeChainKey(chain);
-				const ex = byKey.get(k);
-				const provList = Array.isArray(chain.provenance) ? chain.provenance : [];
-				if (!ex) {
-					toAppend.push(chain);
-					graphChainsAdded++;
-					byKey.set(k, { id: String(chain.id ?? ""), prov: new Set(provList.map(provenanceKey)) });
-				} else {
-					const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
-					if (hasNewProv) {
-						toAppend.push({ ...chain, id: ex.id });
-						graphChainsAdded++;
-						for (const p of provList) ex.prov.add(provenanceKey(p));
+			if (fs.existsSync(/* turbopackIgnore: true */ outChainsPath)) {
+				forEachJsonlRecordInFileSync(outChainsPath, (chain) => {
+					const k = makeChainKey(chain);
+					const rec = byKey.get(k) ?? { id: String(chain.id ?? ""), prov: new Set<string>() };
+					if (Array.isArray(chain.provenance)) {
+						for (const p of chain.provenance) rec.prov.add(provenanceKey(p));
 					}
-				}
+					byKey.set(k, rec);
+				});
 			}
-			if (toAppend.length > 0) {
-				const mergedLines = [...existingLines, ...toAppend];
-				writeFileAtomicSync(outChainsPath, `${mergedLines.map((l) => JSON.stringify(l)).join("\n")}\n`);
-				graphChanged = true;
+			const appender = createLazyJsonlAppender(outChainsPath);
+			try {
+				forEachJsonlRecordInFileSync(incChainsEntry.diskPath, (chain) => {
+					const k = makeChainKey(chain);
+					const ex = byKey.get(k);
+					const provList = Array.isArray(chain.provenance) ? chain.provenance : [];
+					if (!ex) {
+						appender.append(chain);
+						graphChainsAdded++;
+						byKey.set(k, { id: String(chain.id ?? ""), prov: new Set(provList.map(provenanceKey)) });
+					} else {
+						const hasNewProv = provList.some((p) => !ex.prov.has(provenanceKey(p)));
+						if (hasNewProv) {
+							appender.append({ ...chain, id: ex.id });
+							graphChainsAdded++;
+							for (const p of provList) ex.prov.add(provenanceKey(p));
+						}
+					}
+				});
+				if (appender.commit()) graphChanged = true;
+			} finally {
+				appender.abort();
 			}
 		}
 
-		// graph/sessions.jsonl
+		// graph/sessions.jsonl (streaming merge)
 		const incSessionsEntry = incByRel.get("graph/sessions.jsonl");
 		if (incSessionsEntry) {
 			const outSessionsPath = path.join(/* turbopackIgnore: true */ outGraphDir, "sessions.jsonl");
-			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outSessionsPath)
-				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outSessionsPath, "utf8"))
-				: [];
-			const seen = new Set(existingLines.map((s) => `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`));
-			const incomingLines = parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incSessionsEntry.diskPath, "utf8"));
-			const added = incomingLines.filter((s) => {
-				const k = `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`;
-				if (seen.has(k)) return false;
-				seen.add(k);
-				return true;
-			});
-			if (added.length > 0) {
-				writeFileAtomicSync(outSessionsPath, `${[...existingLines, ...added].map((l) => JSON.stringify(l)).join("\n")}\n`);
-				graphChanged = true;
+			const seen = new Set<string>();
+			if (fs.existsSync(/* turbopackIgnore: true */ outSessionsPath)) {
+				forEachJsonlRecordInFileSync(outSessionsPath, (s) => {
+					seen.add(`${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`);
+				});
+			}
+			const appender = createLazyJsonlAppender(outSessionsPath);
+			try {
+				forEachJsonlRecordInFileSync(incSessionsEntry.diskPath, (s) => {
+					const k = `${String(s.chatId ?? "")}\0${String(s.foldedAt ?? "")}`;
+					if (seen.has(k)) return;
+					seen.add(k);
+					appender.append(s);
+				});
+				if (appender.commit()) graphChanged = true;
+			} finally {
+				appender.abort();
 			}
 		}
 
-		// graph/coverage.jsonl
+		// graph/coverage.jsonl (streaming merge keeping newest foldedAt per chatId+fp)
 		const incCovEntry = incByRel.get("graph/coverage.jsonl");
 		if (incCovEntry) {
 			const outCovPath = path.join(/* turbopackIgnore: true */ outGraphDir, "coverage.jsonl");
-			const existingLines = fs.existsSync(/* turbopackIgnore: true */ outCovPath)
-				? parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ outCovPath, "utf8"))
-				: [];
-			const byKey = new Map<string, Record<string, unknown>>();
-			for (const c of existingLines) byKey.set(`${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`, c);
-			let covChanged = false;
-			for (const c of parseJsonlRecords(fs.readFileSync(/* turbopackIgnore: true */ incCovEntry.diskPath, "utf8"))) {
-				const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
-				const prev = byKey.get(k);
-				if (!prev || parseTimestampMs(c.foldedAt) > parseTimestampMs(prev.foldedAt)) {
-					byKey.set(k, c);
-					covChanged = true;
-				}
+			const existingIndex = new Map<string, { foldedAtMs: number; lastIdx: number }>();
+			if (fs.existsSync(/* turbopackIgnore: true */ outCovPath)) {
+				let idx = 0;
+				forEachJsonlRecordInFileSync(outCovPath, (c) => {
+					const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+					existingIndex.set(k, { foldedAtMs: parseTimestampMs(c.foldedAt), lastIdx: idx++ });
+				});
 			}
-			if (covChanged) {
-				writeFileAtomicSync(outCovPath, `${[...byKey.values()].map((l) => JSON.stringify(l)).join("\n")}\n`);
+			const winningIncoming = new Map<string, { foldedAtMs: number; line: string }>();
+			forEachJsonlRecordInFileSync(incCovEntry.diskPath, (c) => {
+				const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+				const incMs = parseTimestampMs(c.foldedAt);
+				const prevWinner = winningIncoming.get(k);
+				const prevExisting = existingIndex.get(k);
+				const prevMs = prevWinner ? prevWinner.foldedAtMs : (prevExisting ? prevExisting.foldedAtMs : -Infinity);
+				if ((!prevWinner && !prevExisting) || incMs > prevMs) {
+					winningIncoming.set(k, { foldedAtMs: incMs, line: JSON.stringify(c) });
+				}
+			});
+			if (winningIncoming.size > 0) {
+				writeStreamedJsonlAtomicSync(outCovPath, (writeLine) => {
+					if (fs.existsSync(/* turbopackIgnore: true */ outCovPath)) {
+						let idx = 0;
+						forEachJsonlRecordInFileSync(outCovPath, (c) => {
+							const curIdx = idx++;
+							const k = `${String(c.chatId ?? "")}\0${String(c.fp ?? "")}`;
+							if (winningIncoming.has(k)) return;
+							if (existingIndex.get(k)?.lastIdx === curIdx) {
+								writeLine(JSON.stringify(c));
+							}
+						});
+					}
+					for (const winner of winningIncoming.values()) {
+						writeLine(winner.line);
+					}
+				});
 				graphChanged = true;
 			}
 		}
@@ -3436,10 +3732,12 @@ function prepareMergedFilesInStaging(opts: {
 	const incPluginState = dataEntries.find((e) => e.path === "plugins-state.json");
 	if (incPluginState) {
 		try {
-			const incomingState = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ incPluginState.diskPath, "utf8")) as Record<string, unknown>;
+			const incomingState = JSON.parse(
+				readBoundedUtf8FileSync(incPluginState.diskPath, MAX_PROFILE_JSON_BYTES, "plugins-state.json"),
+			) as Record<string, unknown>;
 			const existingPath = path.join(/* turbopackIgnore: true */ targetDir, "plugins-state.json");
 			const existingState = fs.existsSync(/* turbopackIgnore: true */ existingPath)
-				? (JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ existingPath, "utf8")) as Record<string, unknown>)
+				? (JSON.parse(readBoundedUtf8FileSync(existingPath, MAX_PROFILE_JSON_BYTES, "plugins-state.json")) as Record<string, unknown>)
 				: {};
 			const mergedState = { ...incomingState, ...existingState };
 			writeFileAtomicSync(
@@ -3456,7 +3754,9 @@ function prepareMergedFilesInStaging(opts: {
 	const incSettings = dataEntries.find((e) => e.path === "settings.json");
 	if (incSettings && !fs.existsSync(/* turbopackIgnore: true */ path.join(targetDir, "settings.json"))) {
 		try {
-			const parsed = sanitizeUserSettings(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ incSettings.diskPath, "utf8")));
+			const parsed = sanitizeUserSettings(
+				JSON.parse(readBoundedUtf8FileSync(incSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json")),
+			);
 			if (parsed) {
 				if (parsed.agent?.fileAccess) {
 					const { settings: sanitizedAccess } = sanitizeFileAccessSettingsForPlatform(parsed.agent.fileAccess, process.platform);
@@ -3499,7 +3799,9 @@ function prepareMergedFilesInStaging(opts: {
 			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
 			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
 				try {
-					const sanitized = sanitizeThemeFile(JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath, "utf8")));
+					const sanitized = sanitizeThemeFile(
+						JSON.parse(readBoundedUtf8FileSync(entry.diskPath, MAX_SMALL_JSON_META_BYTES, entry.path)),
+					);
 					if (sanitized) {
 						fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
 						writeFileAtomicSync(dest, `${JSON.stringify(sanitized, null, "\t")}\n`);
@@ -3722,6 +4024,134 @@ function verifyManagedMergeBaselineAfterDetach(
 	}
 }
 
+function isV2ManagedCoreArchivePath(relPath: string): boolean {
+	const parts = relPath.split("/");
+	if (parts.length === 1) return V2_FILE_MANAGED_TOP_FILES.has(parts[0]!);
+	return V2_FILE_MANAGED_TOP_DIRS.has(parts[0]!);
+}
+
+function enforceReplaceCoreCap(stagedDbPath: string, dataEntries: readonly StagedTarEntryMeta[]): void {
+	let coreBytes = fs.statSync(/* turbopackIgnore: true */ stagedDbPath).size;
+	for (const entry of dataEntries) {
+		if (entry.path === APP_DB_ARCHIVE_PATH || entry.path.startsWith("library/")) continue;
+		if (!isV2ManagedCoreArchivePath(entry.path)) continue;
+		coreBytes += entry.size;
+	}
+	if (coreBytes > MAX_CORE_SNAPSHOT_BYTES) {
+		throw new Error("Restoring this backup would exceed the 256 MiB limit for profile data outside Study Library.");
+	}
+}
+
+function measureMergedCoreBytes(opts: {
+	mergedDbPath: string;
+	targetDir: string;
+	mergedOutDir: string;
+	mergedTopItems: readonly string[];
+	dataEntries: readonly StagedTarEntryMeta[];
+	dryRun: boolean;
+}): number {
+	let total = fs.statSync(/* turbopackIgnore: true */ opts.mergedDbPath).size;
+	const mergedSet = new Set(opts.mergedTopItems);
+	const allCoreTopItems = [...V2_FILE_MANAGED_TOP_FILES, ...V2_FILE_MANAGED_TOP_DIRS];
+
+	for (const topItem of allCoreTopItems) {
+		if (topItem === "attachments" && opts.dryRun) {
+			for (const file of collectManagedV2FilesForTopItem(opts.targetDir, "attachments")) {
+				total += file.size;
+			}
+			for (const entry of opts.dataEntries) {
+				if (!entry.path.startsWith("attachments/")) continue;
+				const targetPath = path.join(/* turbopackIgnore: true */ opts.targetDir, ...entry.path.split("/"));
+				if (!fs.existsSync(/* turbopackIgnore: true */ targetPath)) {
+					total += entry.size;
+				}
+			}
+			continue;
+		}
+		const sourceBase = mergedSet.has(topItem) ? opts.mergedOutDir : opts.targetDir;
+		for (const file of collectManagedV2FilesForTopItem(sourceBase, topItem)) {
+			total += file.size;
+		}
+	}
+	return total;
+}
+
+function enforceMergedCoreCap(opts: {
+	mergedDbPath: string;
+	targetDir: string;
+	mergedOutDir: string;
+	mergedTopItems: readonly string[];
+	dataEntries: readonly StagedTarEntryMeta[];
+	dryRun: boolean;
+}): void {
+	let coreBytes = measureMergedCoreBytes(opts);
+	if (coreBytes <= MAX_CORE_SNAPSHOT_BYTES) return;
+
+	// If SQLite freelist pages from overwritten rows push the staged DB just over 256 MiB,
+	// compact in staging via VACUUM before rejecting so exportable merged profiles are not falsely blocked.
+	const dbSize = fs.statSync(/* turbopackIgnore: true */ opts.mergedDbPath).size;
+	let reclaimableBytes = 0;
+	const roDb = new DatabaseSync(opts.mergedDbPath, { readOnly: true });
+	try {
+		const freelist = Number((roDb.prepare("PRAGMA freelist_count").get() as { freelist_count?: unknown } | undefined)?.freelist_count ?? 0);
+		const pageSize = Number((roDb.prepare("PRAGMA page_size").get() as { page_size?: unknown } | undefined)?.page_size ?? 4096);
+		if (Number.isFinite(freelist) && Number.isFinite(pageSize) && freelist > 0 && pageSize > 0) {
+			reclaimableBytes = freelist * pageSize;
+		}
+	} finally {
+		roDb.close();
+	}
+
+	if (reclaimableBytes > 0 && coreBytes - reclaimableBytes <= MAX_CORE_SNAPSHOT_BYTES) {
+		assertSufficientDiskSpace(path.dirname(opts.mergedDbPath), dbSize, "compacting merged database");
+		const rwDb = new DatabaseSync(opts.mergedDbPath);
+		try {
+			rwDb.exec("PRAGMA busy_timeout = 5000;");
+			rwDb.exec("VACUUM;");
+		} finally {
+			rwDb.close();
+		}
+		removeSqliteSidecars(opts.mergedDbPath);
+		coreBytes = measureMergedCoreBytes(opts);
+	}
+
+	if (coreBytes > MAX_CORE_SNAPSHOT_BYTES) {
+		throw new Error("Merging this backup would exceed the 256 MiB limit for profile data outside Study Library.");
+	}
+}
+
+function stageReplaceLibraryInStaging(
+	stageDir: string,
+	library: { catalog: LibraryCatalog; files: Map<string, Buffer | string> },
+): string {
+	const stagedLibRoot = path.join(/* turbopackIgnore: true */ stageDir, ".replace-library");
+	const stagedLibFilesRoot = path.join(/* turbopackIgnore: true */ stagedLibRoot, "files");
+	const plannedLibTreeKinds = new Map<string, "file" | "dir">();
+	fs.mkdirSync(/* turbopackIgnore: true */ stagedLibFilesRoot, { recursive: true });
+	for (const item of library.catalog.entries) {
+		const dest = path.resolve(/* turbopackIgnore: true */ stagedLibFilesRoot, ...item.relPath.split("/"));
+		if (!dest.startsWith(`${stagedLibFilesRoot}${path.sep}`)) {
+			throw new Error(`Unsafe library path in backup: ${item.relPath}`);
+		}
+		reserveDryRunPathInTreeKinds(plannedLibTreeKinds, item.relPath, item.kind);
+		if (item.kind === "folder") {
+			fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
+		} else {
+			const stagedFile = path.join(/* turbopackIgnore: true */ stageDir, "library", "files", item.id);
+			if (!fs.existsSync(/* turbopackIgnore: true */ stagedFile)) {
+				throw new Error(`Missing Study Library file in backup: ${item.id}`);
+			}
+			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
+			renameRetryingSync(/* turbopackIgnore: true */ stagedFile, /* turbopackIgnore: true */ dest, false);
+		}
+	}
+	writeFileAtomicSync(
+		path.join(/* turbopackIgnore: true */ stagedLibRoot, "catalog.json"),
+		`${JSON.stringify(library.catalog, null, "\t")}\n`,
+	);
+	return stagedLibRoot;
+}
+
 function assertDryRunProfileAccess(targetDir: string): void {
 	if (v2RestoreInFlight) {
 		throw new BackupConflictError("Another backup restore or import is already in progress.");
@@ -3803,7 +4233,8 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		}
 
 		try {
-			const maxTotalBytes = options.maxTotalBytes ?? resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
+			const maxTotalBytes =
+				options.maxTotalBytes ?? resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES + MAX_MANIFEST_BYTES;
 			let extractSource: string | Buffer = options.source;
 			if (options._prepareTempArchive && preparedArchivePath) {
 				await options._prepareTempArchive(preparedArchivePath);
@@ -3812,7 +4243,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			const staged = await extractTarGzToDir(extractSource, stageDir, {
 				maxTotalBytes,
 				maxEntries: options.maxEntries ?? 100_000,
+				onBeforeExtract: ({ totalBytes }) => {
+					assertSufficientDiskSpace(path.dirname(stageDir), totalBytes, "extracting backup archive");
+				},
 			});
+			// Release assembled multi-part transfer archive immediately after extraction to minimize peak disk footprint.
+			if (preparedArchivePath) {
+				removeFileQuietly(preparedArchivePath);
+			}
 			if (!options.dryRun) assertNoActiveWorkForRestore();
 
 			const { formatVersion, dataEntries, warnings } = validateStagedArchiveForV2Restore(staged);
@@ -3836,6 +4274,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			verifyStagedSqliteDb(stagedDbPath);
 			const stagedSha256ByRelPath = new Map(dataEntries.map((e) => [e.path, e.sha256]));
 			if (options.mode === "replace") {
+				enforceReplaceCoreCap(stagedDbPath, dataEntries);
 				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
 					knownSha256ByRelPath: stagedSha256ByRelPath,
 				});
@@ -3893,6 +4332,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						knownSha256ByRelPath: stagedSha256ByRelPath,
 					});
 					verifyDryRunMergedAttachmentsResolvable(mergedDbPath, targetDir, stageDir, stagedSha256ByRelPath);
+					enforceMergedCoreCap({
+						mergedDbPath,
+						targetDir,
+						mergedOutDir,
+						mergedTopItems: fileStats.mergedTopItems,
+						dataEntries,
+						dryRun: true,
+					});
 					// Re-verify ownership, absence of concurrent maintenance, selected backup identity, DB/WAL stability, and file stability AFTER all live reads.
 					assertDryRunProfileAccess(targetDir);
 					options._verifyArchiveSourceForDryRun?.();
@@ -3944,12 +4391,19 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				// merge incoming DB in ONE SQLite transaction, and stage merged file trees without touching live files.
 				const liveDbPath = resolveAppDbPath(targetDir);
 				if (baseline.dbExists) {
+					assertSufficientDiskSpace(
+						mergedOutDir,
+						fs.statSync(/* turbopackIgnore: true */ liveDbPath).size,
+						"copying database for merge",
+					);
 					fs.copyFileSync(/* turbopackIgnore: true */ liveDbPath, /* turbopackIgnore: true */ mergedDbPath);
 					verifyStagedSqliteDb(mergedDbPath);
 				} else {
 					createEmptyStandaloneDb(mergedDbPath);
 				}
 				const dbStats = mergeSqliteDatabasesInStaging(mergedDbPath, stagedDbPath);
+				// Incoming staged DB is no longer needed after merge; reclaim up to 256 MiB before file staging & swap.
+				removeFileQuietly(stagedDbPath);
 				const fileStats = prepareMergedFilesInStaging({
 					targetDir,
 					mergedOutDir,
@@ -3958,6 +4412,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				});
 				const effectiveMergedAttDir = fileStats.mergedTopItems.includes("attachments") ? mergedOutDir : targetDir;
 				verifyReferencedAttachmentsResolvable(mergedDbPath, effectiveMergedAttDir);
+				enforceMergedCoreCap({
+					mergedDbPath,
+					targetDir,
+					mergedOutDir,
+					mergedTopItems: fileStats.mergedTopItems,
+					dataEntries,
+					dryRun: false,
+				});
 
 				await options.onAfterMergeStagingForTest?.();
 
@@ -3966,6 +4428,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				closeAndFlushLiveDb(targetDir);
 
 				// Journaled swap of merged learnharness.db + every merged file-based top item
+				assertSufficientDiskSpace(targetDir, 64 * 1024, "writing merge restore journal");
 				fs.mkdirSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true });
 				const targets = [APP_DB_ARCHIVE_PATH, ...fileStats.mergedTopItems];
 				const originals = targets.filter((item) =>
@@ -4090,7 +4553,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			if (stagedSettings) {
 				try {
 					const parsed = sanitizeUserSettings(
-						JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ stagedSettings.diskPath, "utf8")),
+						JSON.parse(readBoundedUtf8FileSync(stagedSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json")),
 					);
 					if (parsed) {
 						if (parsed.agent?.fileAccess) {
@@ -4107,7 +4570,12 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				}
 			}
 
+			// Reconstruct Study Library inside staging BEFORE writing the swap journal so Phase 2c
+			// is a single O(1) directory rename with zero disk allocations inside the swap window.
+			const stagedReplaceLibraryDir = library ? stageReplaceLibraryInStaging(stageDir, library) : null;
+
 			// Phase 1: Journal & move existing managed live targets into sibling rollbackDir.
+			assertSufficientDiskSpace(targetDir, 64 * 1024, "writing replace restore journal");
 			fs.mkdirSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true });
 			const targets = V2_RESTORE_TARGETS.filter((item) => item !== "library" || hasLibrary);
 			const originals = targets.filter((item) =>
@@ -4116,6 +4584,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				}),
 			);
 			writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }));
+			options.onAfterJournalWriteForTest?.();
 
 			try {
 				for (const item of originals) {
@@ -4165,31 +4634,12 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					}
 				}
 
-				// Phase 2c: Reconstruct Study Library directly from staged files via rename (constant RAM!).
-				if (library) {
-					const libRoot = path.join(/* turbopackIgnore: true */ targetDir, "library");
-					const libFilesRoot = path.join(/* turbopackIgnore: true */ libRoot, "files");
-					fs.mkdirSync(/* turbopackIgnore: true */ libFilesRoot, { recursive: true });
-					for (const item of library.catalog.entries) {
-						const dest = path.resolve(/* turbopackIgnore: true */ libFilesRoot, ...item.relPath.split("/"));
-						if (!dest.startsWith(`${libFilesRoot}${path.sep}`)) {
-							throw new Error(`Unsafe library path in backup: ${item.relPath}`);
-						}
-						if (item.kind === "folder") {
-							fs.mkdirSync(/* turbopackIgnore: true */ dest, { recursive: true });
-						} else {
-							const stagedFile = path.join(/* turbopackIgnore: true */ stageDir, "library", "files", item.id);
-							if (!fs.existsSync(/* turbopackIgnore: true */ stagedFile)) {
-								throw new Error(`Missing Study Library file in backup: ${item.id}`);
-							}
-							fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-							renameRetryingSync(/* turbopackIgnore: true */ stagedFile, /* turbopackIgnore: true */ dest, false);
-						}
-					}
-					fs.writeFileSync(
-						/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ libRoot, "catalog.json"),
-						`${JSON.stringify(library.catalog, null, "\t")}\n`,
-						"utf8",
+				// Phase 2c: Move pre-built Study Library into targetDir with a single O(1) directory rename.
+				if (stagedReplaceLibraryDir) {
+					renameRetryingSync(
+						/* turbopackIgnore: true */ stagedReplaceLibraryDir,
+						/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, "library"),
+						false,
 					);
 				}
 
@@ -4339,8 +4789,11 @@ export async function restoreBackupSnapshotV2Async(options: {
 		safetyReason: "pre-restore",
 		safetyLabel: `Auto safety backup before restoring ${options.id}`,
 		maxTotalBytes: Math.max(
-			legacyLimit,
-			Math.min(totalBytes + 16 * 1024 * 1024, resolveLibraryQuotaBytes() + legacyLimit),
+			legacyLimit + MAX_MANIFEST_BYTES,
+			Math.min(
+				totalBytes + MAX_MANIFEST_BYTES,
+				resolveLibraryQuotaBytes() + legacyLimit + MAX_MANIFEST_BYTES,
+			),
 		),
 		maxEntries: Math.max(20_000, meta.fileCount + 1),
 		onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
@@ -4373,7 +4826,7 @@ export async function importBackupArchiveV2Async(options: {
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
 }): Promise<BackupImportPreview> {
-	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
+	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES + MAX_MANIFEST_BYTES;
 	if (Buffer.isBuffer(options.source) && options.source.length > maxTotalBytes) {
 		throw new Error("Backup archive exceeds the maximum profile size.");
 	}
@@ -4416,7 +4869,7 @@ export async function importArchiveTransferV2Async(options: {
 }): Promise<BackupImportPreview> {
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
 	const isDryRun = options.dryRun ?? false;
-	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES;
+	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES + MAX_MANIFEST_BYTES;
 	return restoreFromArchiveSourceV2Async({
 		source: "",
 		targetDir: dataDir,
