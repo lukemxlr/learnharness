@@ -1,26 +1,31 @@
 # LearnHarness v0.9.0 — Ausführungsworkflow
 
-> Verbindlicher, modellunabhängiger Entwicklungsworkflow für `T3`–`T12` (und sinngemäß danach für `M0-07` bis `M5`).  
-> Aktueller Stand: [`STATUS.md`](./STATUS.md) · Review-Protokoll: [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · Tickets: [`m0-audit/issues/`](./m0-audit/issues/)
+> Verbindlicher, modellunabhängiger Entwicklungsworkflow für `T3`–`T12` sowie die ticketweise Umsetzung von `M0-07` (und sinngemäß danach `M0-08` bis `M5`).  
+> Aktueller Stand: [`STATUS.md`](./STATUS.md) · Review-Protokoll: [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · Audit-Tickets: [`m0-audit/issues/`](./m0-audit/issues/) · M0-07-Plan & Tickets: [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · [`m0-07/issues/`](./m0-07/issues/)
 
 ---
 
-## 1. Rollenmodell & Modellkontingente
+## 1. Rollenmodell & Review-Architektur
 
 | Rolle | Standard-Modell | Zuständigkeit | Kontingent- & Qualitätszweck |
 |---|---|---|---|
-| **Orchestrator** | Gemini (wechselbar ohne Wissensverlust über `STATUS.md`) | Planung, Code-Inspektion der Verträge, präzise Worker-Briefs, Branch-Integration, **interner `/code-review`**, kleine Review-Nachbesserungen direkt selbst fixen, Checkpoint-Pflege | Spart teuren Orchestrator-Kontext auf Steuerung & Verifikation; hält Entscheidungen konsistent |
-| **Implementer** | DeepSeek über OpenRouter (`opencode` / `openrouter/deepseek/deepseek-v4.1-flash-1017` via `delegate_task`, `isolation: "worktree"`; verbindlich für Paket 1) | Möglichst sämtliche klar abgrenzbaren Implementierungs- & Testaufgaben in frischen Worktrees, strikt testgetrieben (`/tdd`) | Hohe Umsetzungsgeschwindigkeit bei geringem Orchestrator-Kontextverbrauch |
-| **Unabhängiger externer Reviewer** | Separates Frontier-Modell (z. B. GPT 6.2 Sol) | **Genau 1 unabhängiger Review pro Arbeitspaket** (Diff gegen `main` + eigene gezielte Tests auf synthetischen Temp-Profilen); **das externe GO gilt ausschließlich für den geprüften Commit** | Unabhängige Zweitmeinung an kritischen Sicherheits-, Datenintegritäts- und Paketgrenzen ohne Review-Spam pro Turn |
+| **Orchestrator** | Gemini (wechselbar ohne Wissensverlust über `STATUS.md`) | Architekturentscheidungen, Code-Inspektion der Verträge, präzise Delegation, Branch-Integration, **interner `/code-review` pro Ticket**, kleine Review-Nachbesserungen direkt selbst fixen (`/implement`), Checkpoint-Pflege | Hält Architektur & Verträge konsistent und spart teuren Kontext auf Steuerung & Verifikation |
+| **Implementer** | **DeepSeek** (`opencode` über OpenRouter: `openrouter/deepseek/deepseek-v4.1-flash-1017`, `variant: "max"` — Max Reasoning; via `delegate_task`, `isolation: "worktree"`) | Klar abgegrenzte Implementierungs- und Testaufgaben in frischen Worktrees, strikt testgetrieben (`/tdd`) | Hohe Umsetzungsgeschwindigkeit und tiefe Analyse bei klarer Dateigrenze |
+| **Unabhängiger Ticket-Reviewer** | **DeepSeek** (`opencode` über OpenRouter: `openrouter/deepseek/deepseek-v4.1-flash-1017`, `variant: "max"` — Max Reasoning) in **frischer Read-only-Session**, strikt getrennt vom Implementer | Unabhängige Ticket-Reviews und gezielte Nachreviews pro Ticket auf `m0/m0-07-live-cutover` (Diff + Verifikation der Abnahmekriterien); **Freigabe gilt ausschließlich für den jeweils geprüften Commit** | Unabhängige Zweitmeinung auf Ticket-Ebene ohne Frontier-Review-Spam |
+| **Umfassender Abschluss-Reviewer** | **GPT 6.2 Sol High** (`gpt-6.2-sol`, `reasoningEffort: "high"`) | Umfassender unabhängiger Abschlussreview des gesamten M0-07 (`main..<finaler Commit>`); **vorzeitige Eskalation nur bei ungelösten kritischen Architektur- oder Datenintegritätsproblemen**; **Freigabe gilt ausschließlich für den jeweils geprüften Commit** | Maximale unabhängige Prüfungstiefe am Meilenstein-Gate vor Integration nach `main` |
 
 ---
 
-## 2. Zusammenspiel mit bestehenden Skills (keine redundanten Prozesse)
+## 2. Zusammenspiel mit bestehenden Skills & verbindliche Arbeitsregeln
 
-- **`/tdd`** — Verbindliche Implementierungsdisziplin für jeden DeepSeek-Worker-Brief und jede eigene Orchestrator-Änderung (erst roter Regressionstest, dann kleinster vollständiger Fix, dann grün + `tsc` + `eslint`).
-- **`/code-review`** — Läuft als **interner Zwei-Achsen-Review** (Standards + Spec) des Orchestrators auf dem zusammengeführten Paket-Branch, **bevor** der externe Paket-Review gestartet wird. Fängt formale/fachliche Lücken früh ab und minimiert externe Re-Review-Runden.
-- **`/implement`** — Wird direkt genutzt, wenn der Orchestrator ein eng gekoppeltes Kernstück oder kleine Review-Befunde selbst umsetzt (statt für Klein-Fixes einen neuen Delegate zu starten).
-- **`/implement-spec` (bewusste Anpassung):** Wir nutzen das Kernprinzip von `/implement-spec` (Task-Graph, frische Worker-Worktrees, 1 Paket-Integrationsbranch, 1 Review am Paket-Ende), führen es aber bewusst **paketweise (höchstens 1 Paket pro Session)** statt in einem Mega-Lauf über alle 10 Tickets aus — wegen Kontextgrenze (~150k Smart Zone), serieller Dateikonflikt-Achse auf `src/server/backups-v2.ts` und externem Paket-Review-Gate.
+- **`/tdd` (verpflichtend)** — Für jeden Implementer-Brief und jede eigene Orchestrator-Änderung: erst roter Regressionstest, dann kleinster vollständiger Fix, dann grün + `tsc` + `eslint`.
+- **`/code-review` (pro Ticket)** — Läuft als **interner Zwei-Achsen-Review** (Standards + Spec) des Orchestrators auf dem Ticket-Stand, **bevor** der unabhängige DeepSeek-Read-only-Ticket-Review bzw. der abschließende GPT-6.2-Sol-High-Review gestartet wird.
+- **`/implement`** — Gemäß Workflow für eng gekoppelte Kernstücke oder kleine Review-Befunde direkt durch den Orchestrator (statt für Klein-Fixes einen neuen Delegate zu starten).
+- **Ponytail** — Bei Bedarf gegen Overengineering, unnötige Komplexität und Scope Creep.
+- **Grundannahmen-Regel:** *Wenn mehrere Befunde dieselbe Grundannahme infrage stellen, prüfe erst den Lösungsansatz, bevor du den nächsten Sonderfall einbaust.*
+- **Review-Bindung:** Jede Review-Freigabe (`GO`) — sowohl bei DeepSeek-Ticket-Reviews als auch beim GPT-6.2-Sol-High-Abschlussreview — gilt **ausschließlich für den jeweils geprüften Commit**. Jede spätere Code-Änderung erfordert ein gezieltes Nachreview auf den neuen Commit.
+- **Verifikations- & Sicherheitsregeln:** Sämtliche bestehenden Anforderungen aus [`STATUS.md` §3](./STATUS.md) (Produktivdaten-Tabu `%APPDATA%\LearnHarness` / `repo/data`, PowerShell 5.1, `NODE_OPTIONS="--max-old-space-size=4096"`, `graphify update .`, kein `git push`, fremde Änderungen unberührt) gelten unverändert.
+- **`/implement-spec` (bewusste Anpassung):** Wir nutzen das Kernprinzip von `/implement-spec` (Task-Graph, frische Worker-Worktrees, 1 Integrationsbranch, Review-Gates), begrenzen aber bewusst auf **höchstens 1 Ticket/Paket pro Session** wegen Kontextgrenze (~150k Smart Zone) und serieller Dateikonflikt-Achsen.
 
 ---
 
@@ -93,8 +98,34 @@ T3 (TAR-Pfade) ─────────────────────�
 
 ---
 
-## 5. Nach Abschluss von Paket 5 (strikt separat)
+## 5. Ticketweise Umsetzung von `M0-07` (gemeinsamer Integrationsbranch)
 
-1. **`M0-07`** (Live-Verdrahtung `4.1`, `5.1`–`5.3`) — eigene Session + verpflichtender externer Review.
-2. **`M0-08`** (Plattform- & Voll-Abnahme `5.4`, `npm test`, `npm run build`, Windows-Electron + Linux/`systemd`) — schließt das M0 Hard Gate.
-3. **`M1`–`M5`** — nach demselben Paket-/Checkpoint-Rhythmus gemäß Parallelisierungs-Matrix in [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md).
+Für größere, eng verzahnte Meilensteine wie **`M0-07`** ([`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md), Tickets [`M0-07-T1`–`M0-07-T7`](./m0-07/issues/)) gelten ergänzend zu §1–§3 die folgenden verbindlichen Regeln:
+
+1. **Ein gemeinsamer Integrationsbranch (`m0/m0-07-live-cutover`):**
+   - Alle Tickets werden ausschließlich auf dem gemeinsamen Integrationsbranch (abgezweigt von `main`) zusammengeführt — **kein** direkter Merge einzelner Tickets nach `main` und **kein** `git push` vor Abschluss des gesamten Meilensteins.
+2. **Höchstens 1 Ticket pro Session (Zwischen-Checkpoints bei Bedarf):**
+   - Jedes Ticket startet in einer frischen Agent-Session; größere Tickets dürfen bei Kontext- oder Zeitgrenzen über Zwischen-Checkpoints in `docs/v0.9.0/M0-07-CHECKPOINT.md` sauber auf mehrere Sessions verteilt werden.
+   - **Session-Start (immer identisch):** Agent liest [`STATUS.md`](./STATUS.md), diese Datei (`WORKFLOW.md`), [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md), die eigene Ticket-Datei (`m0-07/issues/M0-07-T*.md`) sowie `M0-07-CHECKPOINT.md` (falls vorhanden).
+   - **Vorbedingungsprüfung:** Vor Beginn prüfen, dass alle im Ticket unter *Abhängigkeiten* genannten Vorgänger-Tickets auf `m0/m0-07-live-cutover` integriert und freigegeben sind.
+3. **Konfliktachsen & sichere Parallelisierung:**
+   - Tickets auf derselben Konfliktachse laufen strikt seriell (`M0-07-T1 → T2 → T3 → T4 → T7`).
+   - Ausdrücklich datei-disjunkte Tickets (`M0-07-T5` nach `T1`; `M0-07-T6` nach `T2`) dürfen parallel in **frischen, isolierten Worktrees** auf Basis des aktuellen Stands von `m0/m0-07-live-cutover` laufen (**0 Datei-Überlappung!**) und werden seriell auf `m0/m0-07-live-cutover` integriert.
+4. **Verbindliches Ticket-Gate & unabhängiger DeepSeek-Ticket-Review pro Ticket:**
+   - **Umsetzung (`/tdd`):** DeepSeek (`opencode` / `openrouter/deepseek/deepseek-v4.1-flash-1017`, `variant: "max"`) in frischem Worktree (bzw. Orchestrator per `/implement` bei eng gekoppeltem Kernstück oder kleinen Review-Nachbesserungen; Ponytail bei Bedarf).
+   - **Lokales Gate:** Ticket-Tests + betroffene `tests/m0-*.test.ts` + `npx tsc --noEmit` + `npx eslint` auf allen geänderten Dateien liefern **Exit 0**.
+   - **Interner `/code-review` (Orchestrator):** Zwei-Achsen-Prüfung (Standards + Spec) auf dem Ticket-Diff. Stellen mehrere Befunde dieselbe Grundannahme infrage, wird zuerst der Lösungsansatz geprüft, bevor ein weiterer Sonderfall eingebaut wird.
+   - **Unabhängiger Ticket-Review (DeepSeek Max Reasoning, frische Read-only-Session, strikt getrennt vom Implementer):** Prüft den konkreten Ticket-Commit gegen Plan, Ticket-Vertrag und Abnahmekriterien. Bei `NO-GO`: nur reproduzierte Befunde per `/tdd` beheben und gezieltes Nachreview auf den neuen Commit fahren. **Freigabe gilt ausschließlich für den jeweils geprüften Commit.**
+   - **Vorzeitige Eskalation an GPT 6.2 Sol High:** Nur bei ungelösten kritischen Architektur- oder Datenintegritätsproblemen.
+   - **Ticket-Abschluss:** Ticket-Datei (`Status: ERLEDIGT auf m0/m0-07-live-cutover` + geprüfter Commit-SHA) und `docs/v0.9.0/M0-07-CHECKPOINT.md` aktualisieren → danach **`/clear`** vor dem nächsten Ticket.
+5. **Abschluss-Gate & umfassender unabhängiger Abschlussreview für das vollständige `M0-07` (GPT 6.2 Sol High):**
+   - Das finale Integrationsticket (`M0-07-T7`) schließt Bestands-Test-Cutover, echte Build-/Multi-Route-/Crash-E2E-Abnahme, das volle Gate (`npm test` mit `NODE_OPTIONS="--max-old-space-size=4096"`, `npx tsc --noEmit`, `npm run lint`, `graphify update .`), den internen `/code-review` und den DeepSeek-Ticket-Review für `T7` ab.
+   - Danach führt **GPT 6.2 Sol High** (`gpt-6.2-sol`, `reasoningEffort: "high"`) den **umfassenden unabhängigen Abschlussreview des gesamten M0-07** (`main..<finaler Commit von m0/m0-07-live-cutover>`) durch. Die Freigabe gilt **ausschließlich für den jeweils geprüften Commit**; bei `NO-GO` folgen TDD-Fixes und gezieltes Nachreview auf den neuen Commit.
+   - Erst nach GPT-6.2-Sol-High-`GO` und expliziter Nutzerfreigabe erfolgt die Integration nach `main` (inkl. erneuter Vollverifikation auf `main`, Update von `STATUS.md` & `REVIEWS.md`, Worktree-Aufräumen, kein Push ohne Freigabe).
+
+---
+
+## 6. Nach Abschluss von `M0-07` (strikt separat)
+
+1. **`M0-08`** (Plattform- & Voll-Abnahme `5.4` paketiertes Windows-Electron, Linux/`systemd`, `scripts/update-server.sh`-Upgrade-/Rollback-Vertrag, `npm test`, `npm run build`, Smokes) — schließt das M0 Hard Gate.
+2. **`M1`–`M5`** — nach demselben Ticket-/Integrationsbranch-/Checkpoint-Rhythmus gemäß Parallelisierungs-Matrix in [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md).

@@ -1,8 +1,9 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-06 · **Git-Branch:** `main` · Paket 5 (`T12`) mit externem Paket-GO auf exakt `e19783f709ebf9ce3b548e275e64a9dc518bb3d6` per Fast-Forward in `main` integriert (Doku-Folgecommit `5ffdfc3e` + Abschlussdoku auf `main`), unpushed. **Alle 16 Vor-M0-07-Audit-Befunde sind auf `main` abgeschlossen.**
+> **Stand:** 2026-12-06 · **Git-Branch:** `main` (Integrationsbranch `m0/m0-07-live-cutover` angelegt, noch leer gegenüber `main`, unpushed) · Alle 16 Vor-M0-07-Audit-Befunde (Pakete 1–5) sind auf `main` abgeschlossen. **M0-07-Architekturplan extern geprüft (GPT 6.2 Sol High), präzisiert und in 7 akzeptierte Tickets (`M0-07-T1`–`M0-07-T7`) zerlegt; bereit für Umsetzung ab `M0-07-T1` (noch keine Implementierung gestartet).**
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
+> **M0-07 Planung & Tickets:** [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · [`m0-07/issues/`](./m0-07/issues/)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
 
 ---
@@ -17,7 +18,7 @@
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Vor-M0-07-Audit vollständig auf `main` abgeschlossen; bereit für `M0-07`)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **alle 16 von 16 Befunden (`3.1`–`3.13`, `4.2`–`4.4`) vollständig extern geschlossen und auf `main` integriert** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde)*. Separater Restpunkt: allgemeine Legacy-V1-Merge-Transaktionalität (§2.4). `M0-07`/`M0-08` bleiben **UNVERIFIED**. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (M0-07-Planung & 7 Tickets abgeschlossen; `m0/m0-07-live-cutover` bereit für `M0-07-T1`)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **alle 16 von 16 Befunden (`3.1`–`3.13`, `4.2`–`4.4`) vollständig extern geschlossen und auf `main` integriert**. M0-07-Plan durch GPT 6.2 Sol High architekturgeprüft, präzisiert und in 7 akzeptierte Tickets zerlegt ([`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md)). Separater Restpunkt §2.4 für M0-07 disponiert (`M0-07-T4`/`T6`). `M0-07`/`M0-08` bleiben **UNVERIFIED**. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
@@ -69,18 +70,24 @@ Auf `main` @ `5ffdfc3e`: **268/268 M0-Tests, 58 Suites, 0 Fehler, 0 Skips, Exit 
 
 ---
 
-### 2.3 Separat nach Abschluss von `T3`–`T12` (nicht vorziehen)
+### 2.3 `M0-07` (geplant, ticketiert) & `M0-08` (nicht gestartet)
 
-- **`M0-07` (Live-Umstellung & Exklusivitäts-Durchsetzung): UNVERIFIED.** Audit-Pflichtbedingungen `4.1` (Recovery-Kollision / Windows-Handles), `5.1` (Profilzugriff-Durchsetzung, Drain, Queue-Reihenfolge `Learner → ExamSim`), `5.2` (Boot-Reihenfolge unter exklusivem Lease), `5.3` (geschlossene Umschaltung aller Backup-Routen, Store-Bindings, Queues & Folgeaktionen).
-- **`M0-08` (Plattform- & Voll-Abnahme): UNVERIFIED.** Audit-Pflichtbedingung `5.4` (paketiertes Windows-Electron mit genau einem IPC-Dialog, Origin-Bindung, WAL-Handling; Linux/`systemd`-Plattformtests) sowie vollständiges M0-Gate (`npm test`, `npm run build`, Smokes).
+- **`M0-07` (Live-Umstellung & Exklusivitäts-Durchsetzung): GEPLANT & FREIGEGEBEN ZUR UMSETZUNG / UNVERIFIED — noch keine Implementierung gestartet.** Geprüfter und präzisierter Architektur- und Testplan (inkl. unabhängigem Architekturreview durch GPT 6.2 Sol High): [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md). Umsetzung ticketweise in frischen Sessions auf `m0/m0-07-live-cutover` gemäß [`WORKFLOW.md` §5](./WORKFLOW.md) (DeepSeek Max Reasoning für Implementierung + frische Read-only-Ticket-Reviews, Orchestrator für Architektur/Integration/internen `/code-review`, **GPT 6.2 Sol High** für den umfassenden Abschlussreview des vollständigen M0-07):
+  - [`M0-07-T1`](./m0-07/issues/M0-07-T1-decoupling-lifecycle-and-boot.md) — Entkopplung, Profil-Lifecycle, Boot-Sequenz & Health-Gate (`4.1`, `5.2`) — **OFFEN**
+  - [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) — Live-Store-Cutover, `globalThis`-Queues & B-09-Transaktionen (`5.3`, Task 0.3 / B-09) — **OFFEN** *(benötigt `T1`)*
+  - [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) — Exklusivitäts-Gate, vollständiger Async-Drain & Dateischreiber-Guards (`4.1`, `5.1`) — **OFFEN** *(benötigt `T2`)*
+  - [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) — Backup-API-Routen, Transfer-Lebensdauer & atomarer Plugin-Reload (`4.1`, `5.3`, §2.4-Live-Ablösung) — **OFFEN** *(benötigt `T3`)*
+  - [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) — Electron-V2-Verdrahtung, WAL-sicherer Snapshot & geordneter Windows-Shutdown (`5.2`, `5.4`-Code) — **OFFEN** *(benötigt `T1`, parallel zu `T2`–`T4`/`T6`)*
+  - [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) — Legacy-CLI-Fail-Closed-Guards (`migration.ts`) & `backfill-graph.ts` (§2.4) — **OFFEN** *(benötigt `T2`, parallel zu `T3`–`T5`)*
+  - [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) — Bestands-Test-Cutover, echte Crash-/Build-/Multi-Route-E2E-Abnahme & M0-07-Gate (`4.1`, `5.1`–`5.4`-Code) — **OFFEN** *(benötigt `T4`, `T5`, `T6`)*
+- **`M0-08` (Plattform- & Voll-Abnahme): UNVERIFIED (gesperrt bis Abschluss von `M0-07`).** Audit-Pflichtbedingung `5.4` (paketiertes Windows-Electron mit genau einem IPC-Dialog, Origin-Bindung, WAL-Handling, V1- & WAL-only-Quelle; Linux/`systemd`-Plattformtests), Upgrade-/Rollback-Vertrag für `scripts/update-server.sh` (kein stilles Zurückfallen auf eine alte JSON-Version nach veröffentlichter `learnharness.db`) sowie vollständiges M0-Gate (`npm test`, `npm run build`, Smokes).
 
 ---
 
 ### 2.4 Separater offener Restpunkt: allgemeine Legacy-V1-Merge-Transaktionalität
 
-- **Status: OFFEN, separat zu disponieren; kein Teil des abgeschlossenen Pakets 1.** Legacy-V1-Merge besitzt keine Gesamttransaktion über Core-Import, Study Library und weitere Dateien. Fehler nach bereits erfolgreichen Teilschritten können Teiländerungen hinterlassen.
-- Paket 1 behebt die konkrete neue Reihenfolge-/Rollback-Regression und erhält die bisherigen Transportreihenfolgen; daraus folgt keine allgemeine Atomaritätsgarantie.
-- T5 behandelt Library-Konfliktsemantik, T11 atomaren Desktop→Server-/V2-Transport und T12 ENOSPC-/Swap-/Journal-Pfade. Keines dieser Tickets deckt pauschal sämtliche Legacy-V1-Merge-Fehlerpfade ab. Separaten Scope und Abnahmetests vor einer Umsetzung festlegen; hier keine Implementierung begonnen.
+- **Status: OFFEN, für `M0-07` disponiert (`M0-07-T4` + `M0-07-T6`); noch nicht umgesetzt.** Legacy-V1-Merge (`backups.ts::restoreFromEntries`, `migration.ts::importProfile`) besitzt keine Gesamttransaktion über Core-Import, Study Library und weitere Dateien.
+- **Geprüfte Entscheidung (Architekturreview GPT 6.2 Sol High):** Keine nachträgliche Gesamttransaktion im abgelösten V1-JSON-Merge-Pfad. Stattdessen werden in `M0-07-T4` alle Live-Routen und Server-Exports vollständig auf die transaktionale V2-Engine umgestellt (inkl. Entkopplung von `backups-v2.ts`, frühe Ablehnung inkompatibler v0.8-Desktop-Previews vor dem ersten Anhangs-Upload sowie Dokumentation der Resteinschränkung bei Umgehung des Dry-Runs), und in `M0-07-T6` werden `migration.ts::importProfile()` (Owner-Lease + Ablehnung bei `learnharness.db`/`.restore-rollback-*`), `migration.ts::exportProfile()` (strikt read-only auf `--source`, Ablehnung bei SQLite-/gelockten Quellen + Pre-/Post-Export-TOCTOU-Verifikation) sowie `scripts/backfill-graph.ts` fail-closed abgesichert. Das Offline-v0.8-CLI bleibt damit bewusst eine separate v0.8-Pipeline ohne Zugriff auf v0.9-SQLite-Profile.
 
 ---
 
