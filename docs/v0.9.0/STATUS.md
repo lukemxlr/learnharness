@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-06 · **Git-Branch:** `main` · Paket 3 (`T4`–`T7`) mit externem Paket-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc` per Fast-Forward in `main` integriert (Doku-Folgecommits `7d84f8e7`, `27a8b378` + Abschlussdoku auf `main`), unpushed.
+> **Stand:** 2026-12-06 · **Git-Branch:** `m0/paket-4-atomic-streaming-transport` (Basis `main` @ `d2f6ef64`) · Paket 4 (`T11`) mit externem Paket-GO auf exakt `d0b95c3687b76b57f9f70d208410a1f132c1ab45` am vereinbarten GO-Stop (noch nicht nach `main` integriert, unpushed).
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
@@ -9,7 +9,9 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
-**Paket 3 abgeschlossen auf `main` (2026-12-06):** Externes GPT-6.2-Sol-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc` vom Nutzer akzeptiert. Nach Prüfung der Vorfahreneigenschaft und reiner Doku-Folgecommits (`7d84f8e7` Re-Review-Start-Checkpoint, `27a8b378` GO-Stop-Doku) wurde `m0/paket-3-merge-semantics` per Fast-Forward von `5d51d0ec` auf `27a8b378` in `main` integriert und auf `main` vollständig verifiziert. `T4`–`T7` sind **ERLEDIGT auf `main`**. Pakete 1–3 sind auf `main` abgeschlossen. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Start von Paket 4. Details im [Paket-3-Checkpoint](./PAKET-3-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
+**Paket 4 abgeschlossen auf Paketbranch / GO-Stop (2026-12-06):** Externes GPT-6.2-Sol-High-GO für `T11` (`3.5` + Transport-Anteil `3.10`) auf exakt `d0b95c3687b76b57f9f70d208410a1f132c1ab45` auf Branch `m0/paket-4-atomic-streaming-transport` (Basis `main` @ `d2f6ef64`). Lokale Gesamtprüfung auf `d0b95c36`: **234/234 M0-Tests, 51 Suites, 0 Fehler, 0 Skips, Exit 0**; getrennt danach `npx tsc --noEmit`, Paket-ESLint, `node --check`, `git diff --check` und `graphify update .` jeweils **Exit 0**. `T11` ist **ERLEDIGT auf Paketbranch**; `_allowPreUploadedTargetAttachments` ist auf dem Paketbranch vollständig entfernt. Gemäß Nutzerauftrag am externen Paket-GO gestoppt: **kein Merge nach `main`, kein Push, kein Start von `T12` oder `M0-07`**. `M0-07`/`M0-08` bleiben **UNVERIFIED**. Details im [Paket-4-Checkpoint](./PAKET-4-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
+
+**Paket 3 abgeschlossen auf `main` (2026-12-06):** Externes GPT-6.2-Sol-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc` vom Nutzer akzeptiert. Nach Prüfung der Vorfahreneigenschaft und reiner Doku-Folgecommits (`7d84f8e7` Re-Review-Start-Checkpoint, `27a8b378` GO-Stop-Doku) wurde `m0/paket-3-merge-semantics` per Fast-Forward von `5d51d0ec` auf `27a8b378` in `main` integriert und auf `main` vollständig verifiziert. `T4`–`T7` sind **ERLEDIGT auf `main`**. Pakete 1–3 sind auf `main` abgeschlossen. Details im [Paket-3-Checkpoint](./PAKET-3-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
@@ -52,19 +54,19 @@
 **Letzte Gesamtprüfung auf `main` (`27a8b378`, Code identisch zu `a4ddcfc5`, 2026-12-06):**
 Auf `main` @ `27a8b378`: **209/209 M0-Tests, 48 Suites, 0 Fehler, 0 Skips, Exit 0** (`node --import tsx --test` auf allen 22 `tests/m0-*.test.ts`); getrennt danach `npx tsc --noEmit`, `npx eslint` auf allen 8 TS-Dateien des Paket-Diffs `5d51d0ec..27a8b378` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
 
-**Befristete Übergangs-Ausnahme (zwingend in `T11` zu entfernen):**
-- `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (`importChunkedProfileV2Async`), da `electron/local-migrate-v2.cjs` bis `T11` Anhänge noch vorab hochlädt.
+**Befristete Übergangs-Ausnahme (`T11`):**
+- `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (samt ungenutztem `fallbackDir`) ist auf Paketbranch `m0/paket-4-atomic-streaming-transport` (`d0b95c36`) **vollständig entfernt** (auf `main` erst nach Nutzerfreigabe und Integration).
 
 ---
 
 ### 2.2 Verbleibende Vor-M0-07-Tickets (Pakete 4–5)
 
-**Offen: 2 Tickets / 3 Audit-Befunde.** Keine Umsetzung in dieser Session begonnen.
+**Paket 4 (`T11`) ERLEDIGT auf Paketbranch (`m0/paket-4-atomic-streaming-transport` @ `d0b95c36`, externes GO, GO-Stop vor `main`-Merge). Offen für Umsetzung: 1 Ticket (`T12`, Paket 5).**
 
-| Ticket | Audit-ID | Schwere | Kurzbeschreibung | Hauptdateien | Blockiert durch | Paket |
+| Ticket | Audit-ID | Schwere | Kurzbeschreibung | Hauptdateien | Blockiert durch | Paket / Status |
 |---|---|---|---|---|---|---|
-| [`T11`](./m0-audit/issues/T11-3.5-3.10-atomic-streaming-desktop-transport.md) | `3.5` + `3.10` | Hoch | Atomarer, gestreamter Desktop→Server-Transport ohne Vorab-Uploads; Abbau `Map<string, Buffer>` | `electron/local-migrate-v2.cjs`, `src/server/backups-v2.ts`, `src/server/library.ts` | `T1`, `T2`, `T5`, `T8` | **Paket 4** |
-| [`T12`](./m0-audit/issues/T12-4.3-3.10-merge-core-cap-streaming-and-enospc.md) | `4.3` + `3.10` | Hoch / Mittel | 256-MiB-Core-Deckel nach Merge, Streaming-RAM-Spitzen & `ENOSPC`-Härtung | `src/server/backups-v2.ts`, `src/server/backup-archive.ts` | `T3`–`T8`, `T11` | **Paket 5** |
+| [`T11`](./m0-audit/issues/T11-3.5-3.10-atomic-streaming-desktop-transport.md) | `3.5` + `3.10` | Hoch | Atomarer, gestreamter Desktop→Server-Transport ohne Vorab-Uploads; Abbau `Map<string, Buffer>` | `electron/local-migrate-v2.cjs`, `src/server/backups-v2.ts`, `src/server/library.ts` | `T1`, `T2`, `T5`, `T8` | **Paket 4 — ERLEDIGT auf Paketbranch (`d0b95c36`, externes GO)** |
+| [`T12`](./m0-audit/issues/T12-4.3-3.10-merge-core-cap-streaming-and-enospc.md) | `4.3` + `3.10` | Hoch / Mittel | 256-MiB-Core-Deckel nach Merge, Streaming-RAM-Spitzen & `ENOSPC`-Härtung | `src/server/backups-v2.ts`, `src/server/backup-archive.ts` | `T3`–`T8`, `T11` | **Paket 5 — Offen** |
 
 ---
 
