@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-05 · **Git-Branch:** `m0/paket-3-merge-semantics` · externes Paket-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc`; Abschlussdokumentation als Folgecommit. Nicht nach `main` integriert, unpushed.
+> **Stand:** 2026-12-06 · **Git-Branch:** `main` · Paket 3 (`T4`–`T7`) mit externem Paket-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc` per Fast-Forward in `main` integriert (Doku-Folgecommits `7d84f8e7`, `27a8b378` + Abschlussdoku auf `main`), unpushed.
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
@@ -9,11 +9,11 @@
 
 ## 1. Gesamtstatus gegen den Implementierungsplan (`M0`–`M5`)
 
-**Paket 3 abgeschlossen auf Paketbranch (2026-12-05):** Externes GPT-6.2-Sol-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc`. Alle vier bestätigten Blocker sind im gezielten Nachreview geschlossen; für die übrigen Paketpfade gilt der externe Review von `d7bd084f` fort. T4–T7 sind **ERLEDIGT auf dem Paketbranch**, noch nicht auf `main`. Vereinbarter Stop erreicht: kein Main-Merge, kein Push, kein Start von Paket 4. M0-07/08 bleiben **UNVERIFIED**. Details im [Paket-3-Checkpoint](./PAKET-3-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md). Pakete 1 und 2 bleiben auf `main` abgeschlossen.
+**Paket 3 abgeschlossen auf `main` (2026-12-06):** Externes GPT-6.2-Sol-GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc` vom Nutzer akzeptiert. Nach Prüfung der Vorfahreneigenschaft und reiner Doku-Folgecommits (`7d84f8e7` Re-Review-Start-Checkpoint, `27a8b378` GO-Stop-Doku) wurde `m0/paket-3-merge-semantics` per Fast-Forward von `5d51d0ec` auf `27a8b378` in `main` integriert und auf `main` vollständig verifiziert. `T4`–`T7` sind **ERLEDIGT auf `main`**. Pakete 1–3 sind auf `main` abgeschlossen. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Start von Paket 4. Details im [Paket-3-Checkpoint](./PAKET-3-CHECKPOINT.md) und [Review-Protokoll](./m0-audit/REVIEWS.md).
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **13 von 16 Befunden extern geschlossen**, davon 9 auf `main` und 4 (`T4`–`T7` / `3.6`–`3.9`) ausschließlich auf dem Paketbranch. **3 Befunde (`3.5`, `3.10`, `4.3`) in 2 Tickets (`T11`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (Audit-Härtung vor M0-07)** | `M0-01`–`M0-06b` isoliert auf `main` (Live-Stores in `src/server/stores.ts` noch **nicht** umgestellt). Vor-M0-07-Audit: **13 von 16 Befunden extern geschlossen und auf `main` integriert** (`3.1`–`3.4`, `3.6`–`3.9`, `3.11`–`3.13`, `4.2`, `4.4`). **3 Befunde (`3.5`, `3.10`, `4.3`) in 2 Tickets (`T11`–`T12`) offen** *(Originalbericht nannte in der Überschrift „15“, listet aber 16 Einzelbefunde: `3.1`–`3.13` und `4.2`–`4.4`)*. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
@@ -24,7 +24,7 @@
 
 ---
 
-## 2. Detailstand Meilenstein 0 (`main` @ `1d40751e`; Paket 3 separat @ `a4ddcfc5`)
+## 2. Detailstand Meilenstein 0 (`main` @ `a4ddcfc5` + Abschlussdoku)
 
 ### 2.1 Abgeschlossen & verifiziert auf `main`
 
@@ -44,27 +44,20 @@
 | **`T8` (`3.11`)** | `2cbca5f9` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Server-/Desktop-Ausschlussfilter, V1-Checksum-Toleranz, reguläre Anhänge erhalten; konkrete Restore-/Rollback-Regressionen geschlossen |
 | **`T9` (`3.12`)** | `52c7e988`, `65227038`, `deca95c6`, `1d40751e` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Transaktions-/Event-Parität, scoped DB-/TagStore-Handles und Iterator-Cleanup, Legacy-modifiedAt, Zukunftsschema vor WAL, Busy-Snapshot-Abweisung |
 | **`T10` (`4.4`)** | `cd3876d2`, `852155ac` → `1d40751e` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Deterministische Tie-Breaks, konsistentes getChat im Read-TX, gemeinsame/versionierte ExamSim-Summary |
+| **`T4` (`3.6`)** | `3ac02107`, `d7bd084f`, `3e58727c` → `a4ddcfc5` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Evidenz-ID-Remapping in Watchpoints/Observations, Erhalt von Zielreferenzen und Korrekturreihenfolge; widersprüchliche Historien atomar abgewiesen |
+| **`T5` (`3.7`)** | `480ac11a`, `7366c56d` → `a4ddcfc5` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Vollständiger Study-Library-Merge-Plan inkl. finalem Pfadbaum, Dateiquellen und Stable-ID-Moves |
+| **`T6` (`3.8`)** | `50838f16` → `a4ddcfc5` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Graph-/Chat-Merge-Parität zum Altimport inkl. verschachtelter Chat-Zeitstempel und Recovery defekter bestehender `sources.json` |
+| **`T7` (`3.9`)** | `2a269aa5`, `fbcb6859`, `d7bd084f` → `a4ddcfc5` | **ERLEDIGT (externes GO, Fast-Forward auf main)** | Semantische DB-Payload-/Summary-/`errorSplit`-Prüfung vor Aktivierung sowie Legacy-Snapshot-SHA-256- und Ziel-ID-Konfliktvalidierung |
 
-**Letzte Gesamtprüfung auf `main` (`1d40751e`, 2026-12-05):**
-Auf `main` @ `1d40751e`: **184/184 M0-Tests, 42 Suites, 0 Skips, Exit 0** (`node --import tsx --test` auf allen `tests/m0-*.test.ts`); `npx tsc --noEmit`, `npx eslint` auf allen 12 TS-Dateien des Paket-Diffs `72f62de9..1d40751e` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
+**Letzte Gesamtprüfung auf `main` (`27a8b378`, Code identisch zu `a4ddcfc5`, 2026-12-06):**
+Auf `main` @ `27a8b378`: **209/209 M0-Tests, 48 Suites, 0 Fehler, 0 Skips, Exit 0** (`node --import tsx --test` auf allen 22 `tests/m0-*.test.ts`); getrennt danach `npx tsc --noEmit`, `npx eslint` auf allen 8 TS-Dateien des Paket-Diffs `5d51d0ec..27a8b378` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
 
 **Befristete Übergangs-Ausnahme (zwingend in `T11` zu entfernen):**
 - `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (`importChunkedProfileV2Async`), da `electron/local-migrate-v2.cjs` bis `T11` Anhänge noch vorab hochlädt.
 
 ---
 
-### 2.2 Paket 3 extern abgeschlossen; verbleibende Vor-M0-07-Tickets
-
-**T4–T7: ERLEDIGT auf `m0/paket-3-merge-semantics`, externes GO auf exakt `a4ddcfc5f4fccfac274b8b23e0150425422687cc`, nicht nach `main` integriert.**
-
-| Ticket | Audit-ID | Ergebnis |
-|---|---|---|
-| [T4](./m0-audit/issues/T04-3.6-evidence-merge-id-remapping-and-corrections.md) | `3.6` | ID-Remapping, Zielreferenzen und Korrekturreihenfolge erhalten; widersprüchliche Historien atomar abgewiesen. |
-| [T5](./m0-audit/issues/T05-3.7-study-library-merge-apply-conflict-plan.md) | `3.7` | Vollständiger Library-Plan einschließlich finalem Pfadbaum, Dateiquellen und Stable-ID-Moves angewendet. |
-| [T6](./m0-audit/issues/T06-3.8-graph-and-chat-merge-parity.md) | `3.8` | Graph-/Chat-Parität zum Altimport einschließlich Recovery defekter bestehender Quellen. |
-| [T7](./m0-audit/issues/T07-3.9-semantic-db-payload-and-legacy-target-validation.md) | `3.9` | Semantische Payload-/Summary-Prüfung vor Aktivierung und Legacy-Zielvalidierung. |
-
-Lokale Gates vor dem Nachreview: **209/209 M0-Tests, 48 Suites, 0 Fehler/Skips**, danach getrennt Typecheck und Paket-ESLint sowie Graphify jeweils Exit 0. Unabhängiger Reviewer: **12/12 gezielte Windows-Regressionstests**, 0 Fehler/Skips, Exit 0, nur synthetische Temp-Profile. Code/Test-Gleichheit zwischen geprüftem Commit und Dokumentationsfolgecommit `7d84f8e7` beim Abschluss bestätigt; kein neuer Testlauf für reine Abschlussdokumentation.
+### 2.2 Verbleibende Vor-M0-07-Tickets (Pakete 4–5)
 
 **Offen: 2 Tickets / 3 Audit-Befunde.** Keine Umsetzung in dieser Session begonnen.
 

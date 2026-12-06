@@ -49,7 +49,7 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 |---|---|---|---|
 | **Paket 1** | `T3` (`4.2`), `T8` (`3.11`) | 1 externer Paket-Review (Diff ab `main`) | GO auf exakt `2cbca5f9`; per Fast-Forward in main integriert, abgeschlossen |
 | **Paket 2** | `T9` (`3.12`), `T10` (`4.4`) | 1 externer Paket-Review + gezielte Nachreviews bestätigter Blocker | GO-Kette bis exakt `1d40751e`; per Fast-Forward in main integriert, abgeschlossen |
-| **Paket 3** | `T4` (`3.6`), `T5` (`3.7`), `T6` (`3.8`), `T7` (`3.9`) | 1 externer Paket-Review (Diff ab `main`) | offen |
+| **Paket 3** | `T4` (`3.6`), `T5` (`3.7`), `T6` (`3.8`), `T7` (`3.9`) | 1 externer Paket-Review + gezieltes Nachreview bestätigter Blocker | GO-Kette bis exakt `a4ddcfc5`; per Fast-Forward in main integriert, abgeschlossen |
 | **Paket 4** | `T11` (`3.5` + Transport `3.10`) | 1 verpflichtender externer Paket-Review | offen |
 | **Paket 5** | `T12` (`4.3` + Merge-Deckel `3.10`) | 1 verpflichtender externer Abschluss-Review vor M0-07 | offen |
 
@@ -106,3 +106,11 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - Reviewer-Nachweise: **12/12 gezielte Windows-Regressionstests**, 0 Fehler/Skips, Exit 0. Zusätzlich 4.225 Paare von Korrekturfolgen geprüft, darunter Ablehnung aller 2.292 widersprüchlichen Paare; finale Library-Datei-/Ordner-Kollisionen abgewiesen; nicht endliche Werte in allen vier `errorSplit`-Feldern auch bei veraltetem Summary-Marker abgewiesen. Vorschauen ohne Mutation; zwei Live-Merges erhalten Library-IDs/Pfade/Bytes und Graph-Recovery-Parität. Nur synthetische Temp-Profile.
 - Lokale vollständige M0-Suite vor Nachreview: **209/209**, 48 Suites, 0 Fehler/Skips, Exit 0; danach getrennt Typecheck, Paket-ESLint und Graphify jeweils Exit 0. Diese vollständigen Gates stammen vom Orchestrator, nicht vom Reviewer. Code und Tests von `7d84f8e7` stimmen mit `a4ddcfc5` überein; Abschlussänderungen ausschließlich Dokumentation.
 - T4–T7 **ERLEDIGT auf Paketbranch**, nicht nach `main` integriert. Gemäß Nutzerauftrag bei externem Paket-GO gestoppt: **kein Main-Merge, kein Push, kein Paket 4**. M0-07/08 bleiben **UNVERIFIED**; T11/T12 außerhalb dieses Reviews. Vorbestehende Änderungen erhalten.
+
+## Paket 3: Integration und Abschluss auf main (2026-12-06)
+
+- Nutzer akzeptiert externes GO. Vor Integration geprüft: `a4ddcfc5f4fccfac274b8b23e0150425422687cc` ist direkter Vorfahr des Paket-HEADs `27a8b378331cec0e92370dabf715df4aa4a8c6ac`; sämtliche Folgecommits betreffen ausschließlich `docs/v0.9.0/` (`7d84f8e7`: Re-Review-Start-Checkpoint nur in `PAKET-3-CHECKPOINT.md`; `27a8b378`: GO-Stop-Dokumentation in `STATUS.md`, `REVIEWS.md`, `PAKET-3-CHECKPOINT.md`, `T04`–`T07`). Keine Code- oder Teständerung nach `a4ddcfc5`.
+- `main` per `git merge --ff-only m0/paket-3-merge-semantics` von `5d51d0ec` auf `27a8b378` integriert. Folgecommit auf `main` enthält ausschließlich Abschlussdokumentation.
+- Frischer Abschlussnachweis auf `main` @ `27a8b378`: **209/209 M0-Tests, 48 Suites, 0 Fehler, 0 Skips, Exit 0** (`node --import tsx --test` auf allen 22 `tests/m0-*.test.ts`); getrennt danach `npx tsc --noEmit`, `npx eslint` auf allen 8 TS-Dateien des Paket-Diffs `5d51d0ec..27a8b378` und `graphify update .`: jeweils **Exit 0**. Graphify meldet keine Code-Topologieänderung.
+- T4–T7: **ERLEDIGT auf `main`**. M0-07/08 bleiben **UNVERIFIED**. Kein Push, kein Paket 4.
+- Cleanup sicher integrierter Worktrees/Branches und Erhalt fremder Änderungen siehe [Paket-Checkpoint](../PAKET-3-CHECKPOINT.md).

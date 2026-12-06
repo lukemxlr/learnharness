@@ -153,3 +153,15 @@ Nächster Schritt: Worker-Abschlussmeldungen lesen, Diff/Red-Green-Nachweise pr�
 - Lokale Gates vor Nachreview siehe oben: 209/209 M0-Tests, getrennte Typecheck-/ESLint-Läufe, Graphify jeweils Exit 0. Beim Abschluss bestätigt: `7d84f8e7` unterscheidet sich von `a4ddcfc5` ausschließlich im Checkpoint; Code und Tests unverändert. Kein neuer Testlauf für reine Abschlussdokumentation.
 - T4–T7 **ERLEDIGT auf Paketbranch**. STATUS, Ticket-Dateien und Review-Protokoll entsprechend aktualisiert. Abschlusscommit enthält nur Dokumentation; das GO bleibt an den exakten Code-Commit gebunden.
 - **STOP erreicht. Kein Merge nach `main`, kein Push, kein Start von Paket 4.** M0-07/08 bleiben **UNVERIFIED**; T11/T12 offen. Keine laufenden Implementierungs-/Reviewworker. Vorbestehende Änderungen in `AGENTS.md`, `.scratch/` und `docs/agents/` erhalten; kein Worktree-/Branch-Cleanup in diesem Abschluss.
+
+## Integration und Abschluss auf main (2026-12-06)
+
+- Nutzer akzeptiert externes GO. Vor Integration geprüft: `a4ddcfc5f4fccfac274b8b23e0150425422687cc` ist direkter Vorfahr von `27a8b378331cec0e92370dabf715df4aa4a8c6ac`; sämtliche nachfolgenden Commits betreffen ausschließlich `docs/v0.9.0/` (`7d84f8e7`: Re-Review-Start-Checkpoint nur in `PAKET-3-CHECKPOINT.md`; `27a8b378`: GO-Stop-Dokumentation in `STATUS.md`, `REVIEWS.md`, `PAKET-3-CHECKPOINT.md`, `T04`–`T07`). Code und Tests sind gegenüber `a4ddcfc5` unverändert.
+- `main` per `git merge --ff-only m0/paket-3-merge-semantics` von `5d51d0ec` auf `27a8b378` integriert.
+- Frische Abschlussprüfungen auf `main` @ `27a8b378`:
+  - Vollständige M0-Testsuite (isoliert): **209/209 Tests, 48 Suites, 0 Fehler, 0 Skips, Exit 0** (`node --import tsx --test` über alle 22 `tests/m0-*.test.ts`).
+  - Getrennt danach: `npx tsc --noEmit` (**Exit 0**), `npx eslint` auf allen 8 TS-Dateien des Paket-Diffs `5d51d0ec..27a8b378` (**Exit 0**), `graphify update .` (**Exit 0**, keine Code-Topologieänderung).
+- Dokumentation auf `main` abgeschlossen: `STATUS.md`, `REVIEWS.md`, `T04`–`T07` (`ERLEDIGT` auf `main`) und dieser Checkpoint.
+- Cleanup sicher integrierter Worktrees/Branches durchgeführt: `m0/paket-3-merge-semantics` (`git branch -d`) sowie alle 7 sauberen, patch-äquivalent in `main` integrierten Worker-Worktrees und -Branches (`t3/t4-evidence-merge-remapping`, `t3/fix-t5-library-merge-staging-paths`, `t3/t7-legacy-import-validation`, `t3/77e92bc7`, `t3/t5-study-library-merge-apply`, `t3/graph-chat-merge-parity`, `t3/fix-evidence-merge-id-ordering`) entfernt und `git worktree prune` ausgeführt.
+- Erhalten: `repo-beta-paket-1` (`fix/beta-v080-paket-1`), `feat/exam-platform-m1-m5` sowie vorbestehende Änderungen in `AGENTS.md`, `.scratch/` und `docs/agents/`.
+- **M0-07/08 bleiben UNVERIFIED. Kein Push, kein Start von Paket 4.**
