@@ -553,12 +553,17 @@ function hashSqliteLogicalState(dbPath) {
 				if (entry.type !== "table") continue;
 				const tableName = String(entry.name);
 				const quotedTable = `"${tableName.replace(/"/g, '""')}"`;
-				const cols = db
-					.prepare(`PRAGMA table_info(${quotedTable})`)
+				const xinfo = db
+					.prepare(`PRAGMA table_xinfo(${quotedTable})`)
 					.all()
-					.map((col) => ({ name: String(col.name), pk: Number(col.pk ?? 0) }));
-				const colNamesLower = new Set(cols.map((col) => col.name.toLowerCase()));
-				// Pick the first unshadowed SQLite rowid alias so user columns named `_rowid_`/`rowid`/`oid` cannot hide rowid changes.
+					.map((col) => ({
+						name: String(col.name),
+						pk: Number(col.pk ?? 0),
+						hidden: Number(col.hidden ?? 0),
+					}));
+				const cols = xinfo.filter((col) => col.hidden === 0);
+				// Use table_xinfo (including VIRTUAL/STORED generated & hidden columns) so generated columns cannot shadow rowid aliases.
+				const colNamesLower = new Set(xinfo.map((col) => col.name.toLowerCase()));
 				const rowidAlias = ["rowid", "_rowid_", "oid"].find((alias) => !colNamesLower.has(alias)) ?? null;
 				hashFramedBytes(hash, "TB", entry.nb);
 				hash.update(`CL:${cols.length}\n`);

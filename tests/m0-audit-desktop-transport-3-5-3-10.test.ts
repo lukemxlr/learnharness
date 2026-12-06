@@ -240,6 +240,7 @@ async function startMigrationServer(options: MigrationServerOptions) {
 		}
 		outgoing.statusCode = response.status;
 		response.headers.forEach((value, key) => outgoing.setHeader(key, value));
+		outgoing.setHeader("connection", "close");
 		const body = response.body ? Buffer.from(await response.arrayBuffer()) : null;
 		outgoing.end(body ?? undefined);
 	});
@@ -1895,6 +1896,62 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(remoteDir);
 			} finally {
 				await server.close();
+			}
+		}
+	});
+
+	it("Blocker 1f: rejects WAL-only true rowid changes when generated VIRTUAL/STORED columns shadow rowid/_rowid_ (live and dry-run)", async () => {
+		const cases = [
+			{
+				label: "virtual-rowid",
+				ddl: "CREATE TABLE custom_gen_v (payload TEXT, rowid TEXT GENERATED ALWAYS AS ('same') VIRTUAL); INSERT INTO custom_gen_v (_rowid_, payload) VALUES (10, 'p');",
+				update: "UPDATE custom_gen_v SET _rowid_ = 20 WHERE _rowid_ = 10;",
+			},
+			{
+				label: "stored-_rowid_",
+				ddl: "CREATE TABLE custom_gen_s (rowid TEXT, payload TEXT, _rowid_ TEXT GENERATED ALWAYS AS ('same') STORED); INSERT INTO custom_gen_s (oid, rowid, payload) VALUES (10, 'r', 'p');",
+				update: "UPDATE custom_gen_s SET oid = 20 WHERE oid = 10;",
+			},
+		];
+		for (const testCase of cases) {
+			for (const dryRun of [false, true]) {
+				const sourceDir = makeTempDir(`lh-t11-b1f-${testCase.label}-src-${dryRun ? "dry" : "live"}-`);
+				const remoteDir = makeTempDir(`lh-t11-b1f-${testCase.label}-remote-${dryRun ? "dry" : "live"}-`);
+				const userDataDir = makeTempDir(`lh-t11-b1f-${testCase.label}-ud-${dryRun ? "dry" : "live"}-`);
+
+				const store = createSqliteChatStore(sourceDir);
+				store.createChat(`Generated Alias ${testCase.label}`);
+				const db = getAppDb(sourceDir);
+				db.exec(testCase.ddl);
+				closeAppDb(sourceDir);
+
+				const server = await startMigrationServer({ remoteDir });
+				try {
+					const res = await localMigrateV2.migrateLocalDataToServer({
+						dataDir: sourceDir,
+						userDataDir,
+						serverOrigin: server.origin,
+						dryRun,
+						fetchImpl: fetch,
+						onAfterVacuumIntoForTest: () => {
+							const liveDb = getAppDb(sourceDir);
+							liveDb.exec(testCase.update);
+						},
+					});
+
+					assert.equal(res.ok, false, `generated alias ${testCase.label} WAL rowid change must abort (${dryRun ? "dry-run" : "live"})`);
+					assert.match(res.error ?? "", /changed during snapshot/i);
+					assert.equal(server.state.putCount, 0);
+					assert.equal(server.state.importPostCount, 0);
+					if (!dryRun) {
+						const localBackupsDir = path.join(userDataDir, "local-backups");
+						assert.deepEqual(fs.existsSync(localBackupsDir) ? fs.readdirSync(localBackupsDir) : [], []);
+					}
+					closeAppDb(sourceDir);
+					closeAppDb(remoteDir);
+				} finally {
+					await server.close();
+				}
 			}
 		}
 	});
