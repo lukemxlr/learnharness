@@ -1955,4 +1955,54 @@ describe("T11 external review blockers (1-5)", () => {
 			}
 		}
 	});
+
+	it("Blocker 1g: rejects WAL-only true rowid change even when all three aliases (rowid, _rowid_, oid) are shadowed (live and dry-run)", async () => {
+		for (const dryRun of [false, true]) {
+			const sourceDir = makeTempDir(`lh-t11-b1g-src-${dryRun ? "dry" : "live"}-`);
+			const remoteDir = makeTempDir(`lh-t11-b1g-remote-${dryRun ? "dry" : "live"}-`);
+			const userDataDir = makeTempDir(`lh-t11-b1g-ud-${dryRun ? "dry" : "live"}-`);
+
+			const store = createSqliteChatStore(sourceDir);
+			store.createChat("All Three Rowid Aliases Shadowed");
+			const db = getAppDb(sourceDir);
+			db.exec(`
+				CREATE TABLE h (
+					payload TEXT UNIQUE,
+					rowid TEXT GENERATED ALWAYS AS ('same') VIRTUAL,
+					_rowid_ TEXT,
+					oid TEXT
+				);
+				INSERT INTO h (payload, _rowid_, oid) VALUES ('p', 'same', 'same');
+			`);
+			closeAppDb(sourceDir);
+
+			const server = await startMigrationServer({ remoteDir });
+			try {
+				const res = await localMigrateV2.migrateLocalDataToServer({
+					dataDir: sourceDir,
+					userDataDir,
+					serverOrigin: server.origin,
+					dryRun,
+					fetchImpl: fetch,
+					onAfterVacuumIntoForTest: () => {
+						const liveDb = getAppDb(sourceDir);
+						liveDb.exec("INSERT OR REPLACE INTO h (payload, _rowid_, oid) VALUES ('p', 'same', 'same');");
+					},
+				});
+
+				assert.equal(res.ok, false, `all-3-aliases-shadowed WAL rowid change must abort (${dryRun ? "dry-run" : "live"})`);
+				assert.match(res.error ?? "", /changed during snapshot/i);
+				assert.equal(server.state.putCount, 0);
+				assert.equal(server.state.importPostCount, 0);
+				if (!dryRun) {
+					const localBackupsDir = path.join(userDataDir, "local-backups");
+					assert.deepEqual(fs.existsSync(localBackupsDir) ? fs.readdirSync(localBackupsDir) : [], []);
+				}
+				closeAppDb(sourceDir);
+				closeAppDb(remoteDir);
+			} finally {
+				await server.close();
+			}
+		}
+	});
 });

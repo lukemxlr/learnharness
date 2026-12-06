@@ -511,130 +511,23 @@ function captureSqliteDbFingerprint(dbPath) {
 	return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${header.subarray(0, headerLen).toString("hex")}|wal:${walToken}`;
 }
 
-function hashFramedBytes(hash, tag, bytes) {
-	hash.update(`${tag}:${bytes.byteLength}:`);
-	hash.update(bytes);
-	hash.update("\n");
-}
-
-function hashFramedText(hash, tag, text) {
-	hashFramedBytes(hash, tag, Buffer.from(text, "utf8"));
-}
-
-function hashSqliteLogicalState(dbPath) {
-	const db = new DatabaseSync(dbPath, { readOnly: true });
+/**
+ * Verify that `snapshotDbPath` still matches the exact B-tree state of `sourceDbPath`.
+ * Fast path: if `preDb === postSnapDb === afterDb`, neither the main DB nor `-wal` changed at all.
+ * Fallback (e.g. innocent WAL auto-checkpoint or concurrent commit during/after VACUUM INTO):
+ * take a verification `VACUUM INTO` snapshot and compare streamed SHA-256 byte-for-byte.
+ */
+function verifySqliteSnapshotUnchanged(sourceDbPath, snapshotDbPath, preDb, postSnapDb, afterDb) {
+	if (postSnapDb !== afterDb) return false;
+	if (preDb === afterDb) return true;
+	const verifySnapPath = path.join(os.tmpdir(), `lh-local-migrate-verify-${randomUUID()}.db`);
 	try {
-		db.exec("PRAGMA busy_timeout = 5000;");
-		db.exec("BEGIN;");
-		try {
-			const hash = createHash("sha256");
-			const floatBuf = Buffer.allocUnsafe(8);
-
-			for (const pragma of ["user_version", "application_id"]) {
-				const pStmt = db.prepare(`PRAGMA ${pragma}`);
-				pStmt.setReadBigInts(true);
-				const pRow = pStmt.get();
-				hashFramedText(hash, `PR:${pragma}`, String(pRow ? pRow[pragma] : ""));
-			}
-
-			const schemaStmt = db.prepare(
-				"SELECT type, name, CAST(type AS BLOB) AS tb, CAST(name AS BLOB) AS nb, CAST(tbl_name AS BLOB) AS tnb, CASE WHEN sql IS NULL THEN NULL ELSE CAST(sql AS BLOB) END AS sb FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence' ORDER BY type, name",
-			);
-			const schemaRows = schemaStmt.all();
-			hash.update(`SC:${schemaRows.length}\n`);
-			for (const entry of schemaRows) {
-				hashFramedBytes(hash, "ST", entry.tb);
-				hashFramedBytes(hash, "SN", entry.nb);
-				hashFramedBytes(hash, "STB", entry.tnb);
-				if (entry.sb === null || entry.sb === undefined) hash.update("SQN\n");
-				else hashFramedBytes(hash, "SQ", entry.sb);
-			}
-			for (const entry of schemaRows) {
-				if (entry.type !== "table") continue;
-				const tableName = String(entry.name);
-				const quotedTable = `"${tableName.replace(/"/g, '""')}"`;
-				const xinfo = db
-					.prepare(`PRAGMA table_xinfo(${quotedTable})`)
-					.all()
-					.map((col) => ({
-						name: String(col.name),
-						pk: Number(col.pk ?? 0),
-						hidden: Number(col.hidden ?? 0),
-					}));
-				const cols = xinfo.filter((col) => col.hidden === 0);
-				// Use table_xinfo (including VIRTUAL/STORED generated & hidden columns) so generated columns cannot shadow rowid aliases.
-				const colNamesLower = new Set(xinfo.map((col) => col.name.toLowerCase()));
-				const rowidAlias = ["rowid", "_rowid_", "oid"].find((alias) => !colNamesLower.has(alias)) ?? null;
-				hashFramedBytes(hash, "TB", entry.nb);
-				hash.update(`CL:${cols.length}\n`);
-				for (const col of cols) {
-					hashFramedText(hash, "CN", col.name);
-				}
-
-				const selectExprs = cols.map((col, idx) => {
-					const qCol = `"${col.name.replace(/"/g, '""')}"`;
-					return `typeof(${qCol}) AS t${idx}, CASE typeof(${qCol}) WHEN 'text' THEN CAST(${qCol} AS BLOB) ELSE ${qCol} END AS v${idx}`;
-				});
-				const selectList = selectExprs.join(", ");
-				let includeRowid = false;
-				let stmt = null;
-				if (rowidAlias) {
-					try {
-						stmt = db.prepare(
-							selectList
-								? `SELECT ${rowidAlias} AS __lh_rid, ${selectList} FROM ${quotedTable} ORDER BY ${rowidAlias}`
-								: `SELECT ${rowidAlias} AS __lh_rid FROM ${quotedTable} ORDER BY ${rowidAlias}`,
-						);
-						includeRowid = true;
-					} catch {
-						stmt = null;
-					}
-				}
-				if (!stmt) {
-					const pkCols = cols
-						.filter((col) => col.pk > 0)
-						.sort((a, b) => a.pk - b.pk)
-						.map((col) => `"${col.name.replace(/"/g, '""')}"`);
-					const orderClause = pkCols.length > 0 ? ` ORDER BY ${pkCols.join(", ")}` : "";
-					stmt = db.prepare(`SELECT ${selectList || "1 AS __lh_empty"} FROM ${quotedTable}${orderClause}`);
-				}
-				stmt.setReadBigInts(true);
-
-				let rowCount = 0;
-				for (const row of stmt.iterate()) {
-					rowCount++;
-					if (includeRowid) {
-						hashFramedText(hash, "RI", String(row.__lh_rid));
-					} else {
-						hash.update("RW\n");
-					}
-					for (let idx = 0; idx < cols.length; idx++) {
-						const sqlType = String(row[`t${idx}`]);
-						const val = row[`v${idx}`];
-						if (sqlType === "null") {
-							hash.update("VN\n");
-						} else if (sqlType === "integer") {
-							hashFramedText(hash, "VI", String(val));
-						} else if (sqlType === "real") {
-							floatBuf.writeDoubleBE(Number(val), 0);
-							hashFramedBytes(hash, "VF", floatBuf);
-						} else if (sqlType === "text") {
-							hashFramedBytes(hash, "VT", val instanceof Uint8Array ? val : Buffer.from(String(val), "utf8"));
-						} else if (sqlType === "blob") {
-							hashFramedBytes(hash, "VB", val instanceof Uint8Array ? val : Buffer.from(String(val), "utf8"));
-						} else {
-							hashFramedText(hash, `VO:${sqlType}`, String(val));
-						}
-					}
-				}
-				hash.update(`TE:${rowCount}\n`);
-			}
-			return hash.digest("hex");
-		} finally {
-			try { db.exec("ROLLBACK;"); } catch { /* ignore */ }
-		}
+		snapshotSqliteDb(sourceDbPath, verifySnapPath);
+		return hashFileStreamedSha256Sync(snapshotDbPath) === hashFileStreamedSha256Sync(verifySnapPath);
 	} finally {
-		db.close();
+		try {
+			fs.rmSync(verifySnapPath, { force: true });
+		} catch { /* ignore */ }
 	}
 }
 
@@ -643,6 +536,7 @@ function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 	const isSqlite = hasSqliteDb(resolved);
 	const sourceDbPath = path.join(resolved, APP_DB_NAME);
 	const preFiles = captureFileTreeFingerprint(resolved, { isSqlite });
+	const preDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
 	const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 	let backupRoot = path.join(userDataDir, "local-backups", `pre-migration-${stamp}`);
 	if (fs.existsSync(backupRoot)) {
@@ -652,14 +546,13 @@ function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 
 	try {
 		// Snapshot FIRST, then collect/copy, and verify neither DB nor files mutated during capture.
-		let snapLogicalHash = null;
+		let destDbPath = null;
 		if (isSqlite) {
-			const destDbPath = path.join(backupRoot, APP_DB_NAME);
+			destDbPath = path.join(backupRoot, APP_DB_NAME);
 			snapshotSqliteDb(sourceDbPath, destDbPath);
 			if (typeof options.onAfterVacuumIntoForTest === "function") {
 				options.onAfterVacuumIntoForTest();
 			}
-			snapLogicalHash = hashSqliteLogicalState(destDbPath);
 		}
 		const postSnapDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
 		if (typeof options.onAfterDbSnapshotForTest === "function") {
@@ -682,11 +575,9 @@ function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 
 		const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 		const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
-		const liveLogicalHash = isSqlite ? hashSqliteLogicalState(sourceDbPath) : null;
 		if (
 			!fileTreeFingerprintsEqual(preFiles, afterFiles) ||
-			postSnapDb !== afterDb ||
-			snapLogicalHash !== liveLogicalHash
+			(isSqlite && !verifySqliteSnapshotUnchanged(sourceDbPath, destDbPath, preDb, postSnapDb, afterDb))
 		) {
 			throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
 		}
@@ -1218,18 +1109,18 @@ async function migrateLocalDataToServer({
 		const sourceDbPath = path.join(resolved, APP_DB_NAME);
 		let archiveEntries;
 		let dryRunPreFiles = null;
+		let dryRunPreDb = null;
 		let dryRunPostSnapDb = null;
-		let dryRunSnapLogicalHash = null;
 		if (dryRun) {
 			// Dry-run has no safety copy: fingerprint files, freeze SQLite first, then collect file entries.
 			dryRunPreFiles = captureFileTreeFingerprint(resolved, { isSqlite });
+			dryRunPreDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
 			if (isSqlite) {
 				tmpSqliteSnapshot = path.join(os.tmpdir(), `lh-local-migrate-${randomUUID()}.db`);
 				snapshotSqliteDb(sourceDbPath, tmpSqliteSnapshot);
 				if (typeof onAfterVacuumIntoForTest === "function") {
 					onAfterVacuumIntoForTest();
 				}
-				dryRunSnapLogicalHash = hashSqliteLogicalState(tmpSqliteSnapshot);
 				dryRunPostSnapDb = captureSqliteDbFingerprint(sourceDbPath);
 			}
 			if (typeof onAfterDbSnapshotForTest === "function") {
@@ -1280,11 +1171,9 @@ async function migrateLocalDataToServer({
 		if (dryRun && dryRunPreFiles) {
 			const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 			const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
-			const liveLogicalHash = isSqlite ? hashSqliteLogicalState(sourceDbPath) : null;
 			if (
 				!fileTreeFingerprintsEqual(dryRunPreFiles, afterFiles) ||
-				dryRunPostSnapDb !== afterDb ||
-				dryRunSnapLogicalHash !== liveLogicalHash
+				(isSqlite && !verifySqliteSnapshotUnchanged(sourceDbPath, tmpSqliteSnapshot, dryRunPreDb, dryRunPostSnapDb, afterDb))
 			) {
 				throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
 			}
