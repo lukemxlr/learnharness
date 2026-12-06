@@ -691,18 +691,19 @@ describe("T12 external review blockers (1-6)", () => {
 		// Case 3a: short write of 7 bytes followed by normal remainder must write all 26 bytes
 		const origWriteSync = fs.writeSync;
 		let shortenedOnce = false;
-		(fs as { writeSync: typeof fs.writeSync }).writeSync = ((
-			fd: number,
-			buffer: ArrayBufferView,
-			offset?: number,
-			length?: number,
-			position?: fs.ReadPosition | null,
-		) => {
-			if (!shortenedOnce && Buffer.isBuffer(buffer) && (length ?? buffer.length) === 26) {
+		(fs as { writeSync: typeof fs.writeSync }).writeSync = ((...args: unknown[]) => {
+			const [fd, buffer, offset, length, position] = args;
+			if (!shortenedOnce && Buffer.isBuffer(buffer) && ((typeof length === "number" ? length : buffer.length) === 26)) {
 				shortenedOnce = true;
-				return origWriteSync(fd, buffer, offset ?? 0, 7, position ?? null);
+				return origWriteSync(
+					fd as number,
+					buffer,
+					typeof offset === "number" ? offset : 0,
+					7,
+					typeof position === "number" ? position : null,
+				);
 			}
-			return origWriteSync(fd, buffer, offset, length, position);
+			return (origWriteSync as (...a: unknown[]) => number).apply(fs, args);
 		}) as typeof fs.writeSync;
 		try {
 			const staged = await extractTarGzToDir(archive, destRetry);
