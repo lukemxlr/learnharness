@@ -8,6 +8,10 @@
  * - v0.9 SQLite local profiles (`learnharness.db` snapshotted cleanly via built-in `node:sqlite` `VACUUM INTO ?`)
  * - v0.8 legacy JSON local profiles (`chats/`, `jobs/`, `learner/`, `goals/`, `exams-sim/`, `activity-index.json`)
  *
+ * Builds one frozen `.tar.gz` snapshot with a streaming POSIX ustar + PAX writer, uploads it in bounded
+ * multi-part transfers, and commits through the atomic server archive-transfer ingest. Attachments are
+ * never pre-uploaded to `/api/attachments`.
+ *
  * Never uploads or copies secrets (`auth.json`, `user-auth.json*`, `*-credentials.json*`, `.env*`),
  * WAL/SHM/journal sidecars, or rebuildable derived search indexes (`search.db*`, `library-search.db*`, `library/.meta/**`).
  */
@@ -15,7 +19,9 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const zlib = require("node:zlib");
+const { createHash, randomUUID } = require("node:crypto");
+const { finished } = require("node:stream/promises");
 const { DatabaseSync } = require("node:sqlite");
 const { isCloudflareAccessUrl } = require("./remote-config.cjs");
 
@@ -38,6 +44,13 @@ const LEGACY_ROOT_FILES = new Set(["activity-index.json"]);
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const LIBRARY_FILE_ID_RE = /^lib_f_[a-zA-Z0-9_-]{8,64}$/;
 const APP_DB_NAME = "learnharness.db";
+const BACKUP_MANIFEST_FILENAME = "backup-manifest.json";
+const TAR_BLOCK_BYTES = 512;
+const TAR_READ_CHUNK_BYTES = 64 * 1024;
+const MAX_TRANSFER_PART_BYTES = 25 * 1024 * 1024;
+const DEFAULT_TRANSFER_PART_BYTES = 16 * 1024 * 1024;
+const WINDOWS_RESERVED_DEVICE_NAME = /^(?:con|conin\$|conout\$|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+const WINDOWS_FORBIDDEN_FILENAME_CHARS = /[:<>"|?*]/;
 
 function isSecretName(name) {
 	const lower = String(name).toLowerCase();
@@ -423,14 +436,18 @@ function inspectLocalDataDir(dataDir) {
 function createLocalSafetyCopy(dataDir, userDataDir) {
 	const resolved = path.resolve(dataDir);
 	const isSqlite = hasSqliteDb(resolved);
-	const files = collectLocalFiles(resolved, { isSqlite });
 	const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-	const backupRoot = path.join(userDataDir, "local-backups", `pre-migration-${stamp}`);
+	let backupRoot = path.join(userDataDir, "local-backups", `pre-migration-${stamp}`);
+	if (fs.existsSync(backupRoot)) {
+		backupRoot = `${backupRoot}-${randomUUID().slice(0, 8)}`;
+	}
 	fs.mkdirSync(backupRoot, { recursive: true });
 
+	// Snapshot FIRST, then collect/copy so every archived file comes from one consistent source snapshot.
 	if (isSqlite) {
 		snapshotSqliteDb(path.join(resolved, APP_DB_NAME), path.join(backupRoot, APP_DB_NAME));
 	}
+	const files = collectLocalFiles(resolved, { isSqlite });
 
 	for (const f of files) {
 		const dest = path.join(backupRoot, ...(f.localRel || f.rel).split("/"));
@@ -474,14 +491,278 @@ async function confirmLocalMigrationWithDialog({ dialog, win = null, serverOrigi
 	};
 }
 
-function guessMimeType(filename) {
-	const lower = filename.toLowerCase();
-	if (lower.endsWith(".png")) return "image/png";
-	if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-	if (lower.endsWith(".webp")) return "image/webp";
-	if (lower.endsWith(".gif")) return "image/gif";
-	if (lower.endsWith(".pdf")) return "application/pdf";
-	return "application/octet-stream";
+function isAsciiPrintable(value) {
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code < 0x20 || code > 0x7e) return false;
+	}
+	return true;
+}
+
+function writeOctal(buf, offset, length, value) {
+	const oct = Math.max(0, Math.floor(value)).toString(8);
+	const padded = oct.padStart(length - 1, "0").slice(-(length - 1));
+	buf.write(padded, offset, length - 1, "ascii");
+	buf[offset + length - 1] = 0;
+}
+
+function buildTarHeader(name, size, mtimeSec, typeflag) {
+	const header = Buffer.alloc(TAR_BLOCK_BYTES, 0);
+	header.write(name.slice(0, 100), 0, 100, "utf8");
+	writeOctal(header, 100, 8, 0o644);
+	writeOctal(header, 108, 8, 0);
+	writeOctal(header, 116, 8, 0);
+	writeOctal(header, 124, 12, size);
+	writeOctal(header, 136, 12, mtimeSec);
+	header.fill(0x20, 148, 156);
+	header.write(typeflag, 156, 1, "ascii");
+	header.write("ustar\0", 257, 6, "ascii");
+	header.write("00", 263, 2, "ascii");
+	let checksum = 0;
+	for (let i = 0; i < TAR_BLOCK_BYTES; i++) checksum += header[i];
+	header.write(checksum.toString(8).padStart(6, "0"), 148, 6, "ascii");
+	header[154] = 0;
+	header[155] = 0x20;
+	return header;
+}
+
+function encodePaxRecord(key, value) {
+	const body = ` ${key}=${value}\n`;
+	const bodyBytes = Buffer.byteLength(body, "utf8");
+	let len = bodyBytes + 1;
+	while (true) {
+		const total = Buffer.byteLength(String(len), "ascii") + bodyBytes;
+		if (total === len) break;
+		len = total;
+	}
+	return Buffer.from(`${len}${body}`, "utf8");
+}
+
+function tarPadding(size) {
+	const remainder = size % TAR_BLOCK_BYTES;
+	return remainder === 0 ? null : Buffer.alloc(TAR_BLOCK_BYTES - remainder, 0);
+}
+
+function isSafeArchivePath(rel) {
+	if (typeof rel !== "string" || !rel || rel.length > 512) return false;
+	if (/[\x00-\x1f\x7f]/.test(rel)) return false;
+	if (rel.includes("\\") || rel.startsWith("/") || rel.endsWith("/")) return false;
+	if (/^[A-Za-z]:/.test(rel)) return false;
+	for (const segment of rel.split("/")) {
+		if (!segment || segment === "." || segment === "..") return false;
+		if (WINDOWS_RESERVED_DEVICE_NAME.test(segment)) return false;
+		if (/[. ]$/.test(segment)) return false;
+		if (WINDOWS_FORBIDDEN_FILENAME_CHARS.test(segment)) return false;
+	}
+	return true;
+}
+
+function planAttachmentPacking(entries) {
+	const entriesByRel = new Map(entries.map((entry) => [entry.rel, entry]));
+	const metas = new Map();
+	const binaries = new Map();
+	for (const entry of entries) {
+		const parts = entry.rel.split("/");
+		if (parts[0] !== "attachments") continue;
+		if (parts.length === 2 && parts[1].endsWith(".meta.json")) {
+			const id = parts[1].slice(0, -".meta.json".length);
+			if (!SHA256_RE.test(id)) throw new Error(`Invalid attachment metadata path: ${entry.rel}`);
+			let meta;
+			try {
+				meta = JSON.parse((entry.bytes ?? fs.readFileSync(entry.abs)).toString("utf8"));
+			} catch {
+				throw new Error(`Invalid attachment metadata: ${entry.rel}`);
+			}
+			if (
+				!meta ||
+				typeof meta !== "object" ||
+				meta.id !== id ||
+				typeof meta.filename !== "string" ||
+				meta.filename.length === 0 ||
+				!Number.isInteger(meta.sizeBytes) ||
+				meta.sizeBytes < 0
+			) {
+				throw new Error(`Invalid attachment metadata: ${entry.rel}`);
+			}
+			metas.set(id, { rel: entry.rel, filename: meta.filename, sizeBytes: meta.sizeBytes });
+		} else if (parts.length === 3 && SHA256_RE.test(parts[1])) {
+			binaries.set(entry.rel, { id: parts[1], filename: parts[2] });
+		} else {
+			throw new Error(`Invalid attachment path in local profile: ${entry.rel}`);
+		}
+	}
+	for (const [id, meta] of metas) {
+		const binaryRel = `attachments/${id}/${meta.filename}`;
+		const binaryEntry = entriesByRel.get(binaryRel);
+		if (!binaryEntry) {
+			throw new Error(
+				`Attachment integrity check failed: metadata ${meta.rel} references ${meta.filename}, which is missing from the archive.`,
+			);
+		}
+		if (binaryEntry.size !== undefined && binaryEntry.size !== meta.sizeBytes) {
+			throw new Error(
+				`Attachment integrity check failed: ${binaryRel} size (${binaryEntry.size}) does not match metadata sizeBytes (${meta.sizeBytes}).`,
+			);
+		}
+	}
+	return { metas, binaries };
+}
+
+/**
+ * Stream a `.tar.gz` archive to disk with Node built-ins only.
+ * Emits `backup-manifest.json` LAST and returns both per-file SHA-256 checksums and the archive SHA-256.
+ */
+async function writeTarGzArchive({ destPath, entries, formatVersion, counts }) {
+	const attachmentPlan = planAttachmentPacking(entries);
+	const out = fs.createWriteStream(destPath, { flags: "wx", mode: 0o600 });
+	const gzip = zlib.createGzip({ level: 6 });
+	const archiveHash = createHash("sha256");
+	let gzipFailure = null;
+	let outFailure = null;
+	gzip.on("error", (err) => {
+		gzipFailure = gzipFailure ?? err;
+		if (!out.destroyed) out.destroy(err);
+	});
+	out.on("error", (err) => {
+		outFailure = outFailure ?? err;
+		if (!gzip.destroyed) gzip.destroy();
+	});
+	gzip.on("data", (chunk) => archiveHash.update(chunk));
+	gzip.pipe(out);
+
+	const writeChunk = (chunk) => {
+		if (!chunk || chunk.length === 0) return Promise.resolve();
+		if (gzipFailure) return Promise.reject(gzipFailure);
+		if (outFailure) return Promise.reject(outFailure);
+		if (gzip.write(chunk)) return Promise.resolve();
+		return new Promise((resolve, reject) => {
+			const cleanup = () => {
+				gzip.off("drain", onDrain);
+				gzip.off("error", onError);
+				gzip.off("close", onClose);
+			};
+			const onDrain = () => {
+				cleanup();
+				resolve();
+			};
+			const onError = (err) => {
+				cleanup();
+				reject(err);
+			};
+			const onClose = () => {
+				cleanup();
+				reject(gzipFailure ?? new Error("Archive compression stream closed unexpectedly."));
+			};
+			gzip.on("drain", onDrain);
+			gzip.on("error", onError);
+			gzip.on("close", onClose);
+		});
+	};
+
+	const fileChecksums = {};
+	const seen = new Set();
+	let packedAttachmentCount = 0;
+	let entryIndex = 0;
+	try {
+		for (const entry of entries) {
+			const rel = entry.rel;
+			if (!isSafeArchivePath(rel)) throw new Error(`Invalid archive entry path: ${rel}`);
+			const canonical = rel.normalize("NFC").toUpperCase().toLowerCase();
+			if (seen.has(canonical)) throw new Error(`Duplicate archive entry path: ${rel}`);
+			seen.add(canonical);
+
+			const needsPax = !isAsciiPrintable(rel) || Buffer.byteLength(rel, "utf8") > 100;
+			const fallbackName = needsPax ? `entry_${entryIndex}` : rel;
+			const mtimeSec = Math.floor(Date.now() / 1000);
+			if (needsPax) {
+				const paxData = encodePaxRecord("path", rel);
+				await writeChunk(buildTarHeader(`PaxHeader/${entryIndex}`, paxData.length, mtimeSec, "x"));
+				await writeChunk(paxData);
+				await writeChunk(tarPadding(paxData.length));
+			}
+
+			let digest;
+			if (entry.bytes) {
+				const bytes = entry.bytes;
+				await writeChunk(buildTarHeader(fallbackName, bytes.length, mtimeSec, "0"));
+				await writeChunk(bytes);
+				await writeChunk(tarPadding(bytes.length));
+				digest = createHash("sha256").update(bytes).digest("hex");
+			} else {
+				const fd = fs.openSync(entry.abs, "r");
+				try {
+					const stat = fs.fstatSync(fd);
+					if (!stat.isFile()) throw new Error(`Archive entry source is not a regular file: ${rel}`);
+					if (entry.size !== undefined && stat.size !== entry.size) {
+						throw new Error(`Archive entry size changed before packing: ${rel}`);
+					}
+					await writeChunk(buildTarHeader(fallbackName, stat.size, mtimeSec, "0"));
+					const hash = createHash("sha256");
+					const readBuffer = Buffer.allocUnsafe(TAR_READ_CHUNK_BYTES);
+					let remaining = stat.size;
+					while (remaining > 0) {
+						const toRead = Math.min(readBuffer.length, remaining);
+						const count = fs.readSync(fd, readBuffer, 0, toRead, null);
+						if (!count) throw new Error(`Archive entry truncated during packing: ${rel}`);
+						const chunk = readBuffer.subarray(0, count);
+						hash.update(chunk);
+						remaining -= count;
+						await writeChunk(chunk);
+					}
+					const probe = Buffer.alloc(1);
+					if (fs.readSync(fd, probe, 0, 1, null) !== 0) {
+						throw new Error(`Archive entry grew during packing: ${rel}`);
+					}
+					await writeChunk(tarPadding(stat.size));
+					digest = hash.digest("hex");
+				} finally {
+					fs.closeSync(fd);
+				}
+			}
+			fileChecksums[rel] = digest;
+
+			const binary = attachmentPlan.binaries.get(rel);
+			if (binary) {
+				const meta = attachmentPlan.metas.get(binary.id);
+				const isLegacyNestedMeta = binary.filename === "meta.json" && meta?.filename !== "meta.json";
+				if (digest === binary.id) {
+					packedAttachmentCount++;
+				} else if (!isLegacyNestedMeta) {
+					throw new Error(
+						`Attachment integrity check failed: binary ${rel} SHA-256 (${digest}) does not match attachment ID ${binary.id}.`,
+					);
+				}
+			}
+			entryIndex++;
+		}
+
+		const manifest = {
+			formatVersion,
+			createdAt: new Date().toISOString(),
+			sourceOs: process.platform,
+			reason: "pre-migration",
+			counts,
+			fileChecksums,
+			includesLibrary: Boolean(fileChecksums["library/catalog.json"]),
+		};
+		const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
+		await writeChunk(
+			buildTarHeader(BACKUP_MANIFEST_FILENAME, manifestBytes.length, Math.floor(Date.now() / 1000), "0"),
+		);
+		await writeChunk(manifestBytes);
+		await writeChunk(tarPadding(manifestBytes.length));
+		await writeChunk(Buffer.alloc(TAR_BLOCK_BYTES * 2, 0));
+
+		gzip.end();
+		await finished(out);
+		if (gzipFailure) throw gzipFailure;
+		if (outFailure) throw outFailure;
+		return { archiveSha256: archiveHash.digest("hex"), packedAttachmentCount };
+	} catch (err) {
+		gzip.destroy();
+		out.destroy();
+		throw err;
+	}
 }
 
 async function migrateLocalDataToServer({
@@ -489,10 +770,21 @@ async function migrateLocalDataToServer({
 	userDataDir,
 	serverOrigin,
 	dryRun = false,
+	partSizeBytes = DEFAULT_TRANSFER_PART_BYTES,
 	fetchImpl,
 	dialog,
 	win = null,
 }) {
+	if (
+		!Number.isInteger(partSizeBytes) ||
+		partSizeBytes < 1 ||
+		partSizeBytes > MAX_TRANSFER_PART_BYTES
+	) {
+		return {
+			ok: false,
+			error: `part size must be an integer between 1 and ${MAX_TRANSFER_PART_BYTES} bytes.`,
+		};
+	}
 	if (typeof fetchImpl !== "function") {
 		return { ok: false, error: "Network transport unavailable for server migration." };
 	}
@@ -538,97 +830,90 @@ async function migrateLocalDataToServer({
 	}
 
 	const isSqlite = summary.storageFormat === "sqlite";
-	const files = collectLocalFiles(resolved, { isSqlite });
-	const attachmentFiles = [];
-	const metadataFiles = [];
-	const libraryFiles = [];
-
-	for (const f of files) {
-		if (f.rel.startsWith("attachments/")) {
-			const parts = f.rel.split("/");
-			if (
-				parts.length === 3 &&
-				SHA256_RE.test(parts[1]) &&
-				(parts[2] !== "meta.json" || isRegularAttachmentFile(resolved, f.rel))
-			) {
-				attachmentFiles.push({ id: parts[1], filename: parts[2], abs: f.abs, rel: f.rel });
-			}
-		} else if (f.rel.startsWith("library/files/")) {
-			libraryFiles.push(f);
-		} else {
-			metadataFiles.push(f);
-		}
-	}
-
 	let localBackupPath;
-	let uploadedAttachments = 0;
-	let skippedAttachments = 0;
+	let tmpArchivePath = null;
+	let tmpSqliteSnapshot = null;
+	let archiveTransferId = null;
+	let uploadStarted = false;
 
-	if (!dryRun) {
-		try {
-			localBackupPath = createLocalSafetyCopy(resolved, userDataDir);
-		} catch (err) {
-			return { ok: false, error: `Could not save local safety backup: ${err?.message || String(err)}` };
+	try {
+		let archiveEntries;
+		if (dryRun) {
+			// Dry-run has no safety copy: freeze SQLite first, then collect file entries.
+			if (isSqlite) {
+				tmpSqliteSnapshot = path.join(os.tmpdir(), `lh-local-migrate-${randomUUID()}.db`);
+				snapshotSqliteDb(path.join(resolved, APP_DB_NAME), tmpSqliteSnapshot);
+			}
+			archiveEntries = collectLocalFiles(resolved, { isSqlite });
+		} else {
+			// One frozen snapshot: safety copy is created first and every archived byte comes from it.
+			try {
+				localBackupPath = createLocalSafetyCopy(resolved, userDataDir);
+			} catch (err) {
+				return {
+					ok: false,
+					storageFormat: summary.storageFormat,
+					localBackupPath,
+					error: `Could not save local safety backup: ${err?.message || String(err)}`,
+				};
+			}
+			archiveEntries = collectLocalFiles(localBackupPath, { isSqlite });
 		}
 
-		// Upload binary attachments individually to /api/attachments (respects Cloudflare 100 MiB request cap)
-		for (const att of attachmentFiles) {
-			try {
-				const bytes = fs.readFileSync(att.abs);
-				const canonicalMetaPath = path.join(resolved, "attachments", `${att.id}.meta.json`);
-				const legacyMetaPath = path.join(resolved, "attachments", att.id, "meta.json");
-				let mimeType = guessMimeType(att.filename);
-				for (const metaPath of [canonicalMetaPath, legacyMetaPath]) {
-					try {
-						const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-						if (typeof meta?.mimeType === "string") {
-							mimeType = meta.mimeType;
-							break;
-						}
-					} catch { /* fallback */ }
+		if (isSqlite) {
+			const snapshotPath = dryRun ? tmpSqliteSnapshot : path.join(localBackupPath, APP_DB_NAME);
+			archiveEntries = [
+				{ rel: APP_DB_NAME, abs: snapshotPath, size: fs.statSync(snapshotPath).size },
+				...archiveEntries,
+			];
+		}
+
+		tmpArchivePath = path.join(os.tmpdir(), `lh-local-migrate-archive-${randomUUID()}.tar.gz`);
+		const written = await writeTarGzArchive({
+			destPath: tmpArchivePath,
+			entries: archiveEntries,
+			formatVersion: isSqlite ? 2 : 1,
+			counts: summary.counts,
+		});
+
+		archiveTransferId = randomUUID();
+		const transferUrl = `${serverOrigin}/api/backups/import/library?id=${archiveTransferId}`;
+		const archiveSize = fs.statSync(tmpArchivePath).size;
+		const partCount = Math.max(1, Math.ceil(archiveSize / partSizeBytes));
+
+		const fd = fs.openSync(tmpArchivePath, "r");
+		try {
+			const partBuffer = Buffer.allocUnsafe(partSizeBytes);
+			for (let index = 0; index < partCount; index++) {
+				const offset = index * partSizeBytes;
+				const length = Math.min(partSizeBytes, archiveSize - offset);
+				let read = 0;
+				while (read < length) {
+					const count = fs.readSync(fd, partBuffer, read, length - read, offset + read);
+					if (!count) throw new Error("Archive transfer read was truncated.");
+					read += count;
 				}
 				const form = new FormData();
-				form.append("file", new Blob([bytes], { type: mimeType }), att.filename);
-				const res = await fetchImpl(`${serverOrigin}/api/attachments`, {
-					method: "POST",
+				form.append("fileId", `part_${String(index).padStart(6, "0")}`);
+				form.append("file", new Blob([partBuffer.subarray(0, length)], { type: "application/gzip" }), "backup-part");
+				uploadStarted = true;
+				const staged = await fetchImpl(transferUrl, {
+					method: "PUT",
 					headers: { origin: serverOrigin },
 					body: form,
 				});
-				if (res.ok && !(typeof res.url === "string" && isCloudflareAccessUrl(res.url))) uploadedAttachments++;
-				else skippedAttachments++;
-			} catch {
-				skippedAttachments++;
+				if (typeof staged.url === "string" && isCloudflareAccessUrl(staged.url)) {
+					throw new Error(
+						"Cloudflare Access session expired during migration. Reload to sign in again, then retry.",
+					);
+				}
+				if (!staged.ok) {
+					const body = await staged.json().catch(() => null);
+					throw new Error(body?.error || `Archive part upload failed (HTTP ${staged.status}).`);
+				}
 			}
-		}
-	}
-
-	const libraryTransferId = libraryFiles.length ? randomUUID() : undefined;
-	const transferUrl = `${serverOrigin}/api/backups/import/library?id=${libraryTransferId}`;
-	const tmpSqliteSnapshot = isSqlite ? path.join(os.tmpdir(), `lh-local-migrate-${randomUUID()}.db`) : null;
-
-	try {
-		for (const file of libraryFiles) {
-			const form = new FormData();
-			form.append("fileId", path.posix.basename(file.rel));
-			form.append("file", new Blob([fs.readFileSync(file.abs)]), "material");
-			const staged = await fetchImpl(transferUrl, { method: "PUT", headers: { origin: serverOrigin }, body: form });
-			if (!staged.ok || (typeof staged.url === "string" && isCloudflareAccessUrl(staged.url))) {
-				const result = await staged.json().catch(() => null);
-				throw new Error(result?.error || `Study Library transfer failed (HTTP ${staged.status}).`);
-			}
-		}
-
-		const payloadFiles = metadataFiles.map((f) => ({
-			path: f.rel,
-			contentBase64: (f.bytes ?? fs.readFileSync(f.abs)).toString("base64"),
-		}));
-
-		if (isSqlite && tmpSqliteSnapshot) {
-			snapshotSqliteDb(path.join(resolved, APP_DB_NAME), tmpSqliteSnapshot);
-			payloadFiles.unshift({
-				path: APP_DB_NAME,
-				contentBase64: fs.readFileSync(tmpSqliteSnapshot).toString("base64"),
-			});
+		} finally {
+			fs.closeSync(fd);
 		}
 
 		const res = await fetchImpl(`${serverOrigin}/api/backups/import`, {
@@ -639,10 +924,11 @@ async function migrateLocalDataToServer({
 				origin: serverOrigin,
 			},
 			body: JSON.stringify({
-				files: payloadFiles,
+				archiveTransferId,
+				partCount,
+				archiveSha256: written.archiveSha256,
 				mode: "merge",
 				dryRun: Boolean(dryRun),
-				libraryTransferId,
 			}),
 		});
 		if (typeof res.url === "string" && isCloudflareAccessUrl(res.url)) {
@@ -668,8 +954,8 @@ async function migrateLocalDataToServer({
 			storageFormat: summary.storageFormat,
 			preview: body,
 			localBackupPath,
-			uploadedAttachments,
-			skippedAttachments,
+			uploadedAttachments: dryRun ? 0 : written.packedAttachmentCount,
+			skippedAttachments: 0,
 		};
 	} catch (err) {
 		return {
@@ -679,14 +965,20 @@ async function migrateLocalDataToServer({
 			error: `Migration request failed: ${err?.message || String(err)}`,
 		};
 	} finally {
+		if (tmpArchivePath) {
+			try { fs.rmSync(tmpArchivePath, { force: true }); } catch { /* ignore */ }
+		}
 		if (tmpSqliteSnapshot) {
 			try { fs.rmSync(tmpSqliteSnapshot, { force: true }); } catch { /* ignore */ }
 			try { fs.rmSync(`${tmpSqliteSnapshot}-wal`, { force: true }); } catch { /* ignore */ }
 			try { fs.rmSync(`${tmpSqliteSnapshot}-shm`, { force: true }); } catch { /* ignore */ }
 		}
-		if (libraryTransferId) {
+		if (uploadStarted && archiveTransferId) {
 			try {
-				await fetchImpl(transferUrl, { method: "DELETE", headers: { origin: serverOrigin } });
+				await fetchImpl(`${serverOrigin}/api/backups/import/library?id=${archiveTransferId}`, {
+					method: "DELETE",
+					headers: { origin: serverOrigin },
+				});
 			} catch { /* server expires abandoned transfers */ }
 		}
 	}

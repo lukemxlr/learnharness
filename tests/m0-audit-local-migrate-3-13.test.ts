@@ -5,7 +5,8 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, describe, it } from "node:test";
+import { after, beforeEach, describe, it } from "node:test";
+import { unpackTarGz } from "../src/server/backup-archive.ts";
 
 const require = createRequire(import.meta.url);
 const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
@@ -30,6 +31,11 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 };
 
 const createdDirs: string[] = [];
+const attachmentUploadAttempts: string[] = [];
+
+beforeEach(() => {
+	attachmentUploadAttempts.length = 0;
+});
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -153,29 +159,55 @@ function writeGraphChains(dataDir: string, chainIds: string[]): void {
 }
 
 function createPreviewFetch(captured: Array<{ files: Array<{ path: string }> }>): typeof fetch {
+	const parts = new Map<number, Buffer>();
 	return (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
+		const method = init?.method ?? "GET";
 		if (url.pathname === "/api/auth/session") {
 			return new Response(JSON.stringify({ authRequired: false, authenticated: true }), { status: 200 });
 		}
-		if (url.pathname === "/api/backups/import" && init?.method === "POST") {
-			captured.push(JSON.parse(String(init.body)) as { files: Array<{ path: string }> });
-			return new Response(
-				JSON.stringify({
-					dryRun: true,
-					mode: "merge",
-					chatsCreated: 0,
-					chatsUpdated: 0,
-					chatsSkipped: 0,
-					flashcardsRestored: 0,
-					graphNodesAdded: 0,
-					graphChainsAdded: 0,
-				}),
-				{ status: 200 },
+		if (url.pathname === "/api/attachments") {
+			attachmentUploadAttempts.push(url.pathname);
+			return new Response(JSON.stringify({ error: "Pre-uploaded attachments are forbidden." }), { status: 400 });
+		}
+		if (url.pathname === "/api/backups/import/library") {
+			if (method === "PUT") {
+				const form = init?.body as FormData;
+				const fileId = String(form.get("fileId"));
+				const file = form.get("file") as Blob;
+				parts.set(Number(fileId.slice("part_".length)), Buffer.from(await file.arrayBuffer()));
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+			if (method === "DELETE") {
+				parts.clear();
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+		}
+		if (url.pathname === "/api/backups/import" && method === "POST") {
+			const payload = JSON.parse(String(init?.body)) as {
+				partCount: number;
+				archiveSha256: string;
+				dryRun: boolean;
+				mode: string;
+			};
+			const archiveBytes = Buffer.concat(
+				[...parts.entries()].sort((a, b) => a[0] - b[0]).map(([, bytes]) => bytes),
 			);
+			parts.clear();
+			assert.equal(sha256Hex(archiveBytes), payload.archiveSha256);
+			const entries = unpackTarGz(archiveBytes);
+			captured.push({ files: entries.map((entry) => ({ path: entry.path })) });
+			return new Response(JSON.stringify({ dryRun: payload.dryRun, mode: payload.mode }), { status: 200 });
 		}
 		return new Response("Not Found", { status: 404 });
 	}) as unknown as typeof fetch;
+}
+
+function findAttachmentId(dataDir: string): string {
+	const root = path.join(dataDir, "attachments");
+	const metaName = fs.readdirSync(root).find((name) => name.endsWith(".meta.json"));
+	assert.ok(metaName, "expected an attachment metadata file");
+	return metaName!.slice(0, -".meta.json".length);
 }
 
 interface SmallProfileCase {
@@ -329,11 +361,23 @@ describe("M0 audit 3.13: small-profile detection and legacy activity-index prese
 			assert.equal(preview.ok, true, preview.error);
 			assert.equal(preview.dryRun, true);
 			assert.equal(captured.length, 1);
+			assert.deepEqual(attachmentUploadAttempts, [], "migration must never POST to /api/attachments");
+			const payloadPaths = captured[0]!.files.map((file) => file.path);
+			assert.equal(payloadPaths.at(-1), "backup-manifest.json");
+			assert.equal(payloadPaths.includes("learnharness.db"), profile.storageFormat === "sqlite");
 			if (profile.expectedPreviewPath) {
 				assert.ok(
-					captured[0]!.files.some((file) => file.path === profile.expectedPreviewPath),
+					payloadPaths.includes(profile.expectedPreviewPath),
 					`preview payload should include ${profile.expectedPreviewPath}`,
 				);
+			}
+			if (profile.name === "attachments") {
+				const attachmentId = findAttachmentId(dataDir);
+				const attachmentMeta = JSON.parse(
+					fs.readFileSync(path.join(dataDir, "attachments", `${attachmentId}.meta.json`), "utf8"),
+				) as { filename: string };
+				assert.ok(payloadPaths.includes(`attachments/${attachmentId}/${attachmentMeta.filename}`));
+				assert.ok(payloadPaths.includes(`attachments/${attachmentId}.meta.json`));
 			}
 
 			const backupRoot = localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir);
@@ -371,6 +415,9 @@ describe("M0 audit 3.13: small-profile detection and legacy activity-index prese
 		});
 		assert.equal(preview.ok, true, preview.error);
 		assert.ok(captured[0]!.files.some((file) => file.path === "activity-index.json"));
+		assert.equal(captured[0]!.files.at(-1)?.path, "backup-manifest.json");
+		assert.equal(captured[0]!.files.some((file) => file.path === "learnharness.db"), false);
+		assert.deepEqual(attachmentUploadAttempts, [], "migration must never POST to /api/attachments");
 
 		const backupRoot = localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir);
 		assert.deepEqual(fs.readFileSync(path.join(backupRoot, "activity-index.json")), original);
@@ -401,6 +448,8 @@ describe("M0 audit 3.13: small-profile detection and legacy activity-index prese
 		});
 		assert.equal(preview.ok, true, preview.error);
 		assert.equal(captured[0]!.files.some((file) => file.path === "activity-index.json"), false);
+		assert.equal(captured[0]!.files.some((file) => file.path === "learnharness.db"), true);
+		assert.equal(captured[0]!.files.at(-1)?.path, "backup-manifest.json");
 
 		const backupRoot = localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir);
 		assert.equal(fs.existsSync(path.join(backupRoot, "activity-index.json")), false);
@@ -434,6 +483,11 @@ describe("M0 audit 3.13: small-profile detection and legacy activity-index prese
 				assert.equal(preview.ok, true, preview.error);
 				assert.equal(preview.dryRun, true);
 				assert.equal(captured.length, 1);
+				const payloadPaths = captured[0]!.files.map((file) => file.path);
+				assert.deepEqual(attachmentUploadAttempts, [], "migration must never POST to /api/attachments");
+				assert.equal(payloadPaths.at(-1), "backup-manifest.json");
+				assert.ok(payloadPaths.includes(`attachments/${id}/${filename}`));
+				assert.ok(payloadPaths.includes(`attachments/${id}.meta.json`));
 
 				const backupRoot = localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir);
 				assert.deepEqual(

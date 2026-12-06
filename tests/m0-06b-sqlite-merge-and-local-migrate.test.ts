@@ -11,11 +11,10 @@ import { CURRENT_CHAT_VERSION } from "../src/core/contracts.ts";
 import type { MockExamSimulation } from "../src/core/contracts/exam-sim.ts";
 import type { LearningGoal } from "../src/core/contracts/goals.ts";
 import type { CompetencyRecord, EvidenceEntry, LearnerObservation, Watchpoint } from "../src/core/contracts/learner.ts";
-import { storeAttachment } from "../src/server/attachments.ts";
+import { unpackTarGz } from "../src/server/backup-archive.ts";
 import { createBackupSnapshot as createLegacyV1BackupSnapshot } from "../src/server/backups.ts";
 import {
 	clearLibraryTransfer,
-	readLibraryTransfer,
 	reconcileLibraryCatalog,
 	stageLibraryTransferFile,
 } from "../src/server/library.ts";
@@ -36,7 +35,7 @@ const { createSqliteExamSimStore } = await import("../src/store/sqlite/exam-sim.
 
 const {
 	createBackupSnapshotV2Async,
-	importChunkedProfileV2Async,
+	importArchiveTransferV2Async,
 	recoverInterruptedBackupRestoreV2,
 	restoreFromArchiveSourceV2Async,
 } = await import("../src/server/backups-v2.ts");
@@ -74,6 +73,7 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 		userDataDir: string;
 		serverOrigin: string;
 		dryRun?: boolean;
+		partSizeBytes?: number;
 		fetchImpl: typeof fetch;
 		dialog?: { showMessageBox: (win: unknown, options: Record<string, unknown>) => Promise<{ response: number }> };
 		win?: unknown;
@@ -945,9 +945,21 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 	});
 
 	it("migrates Desktop->Server for both v0.8 JSON and v0.9 SQLite profiles while honoring the confirmation dialog", async () => {
-		// Helper building an in-process fake remote server backed by real storeAttachment, library transfer, & importChunkedProfileV2Async
+		// Helper building an in-process fake remote server backed by the real multi-part archive transfer contract
 		function createRemoteServerMock(remoteDataDir: string) {
-			const calls: Array<{ method: string; url: string; bodyPaths?: string[] }> = [];
+			const calls: Array<{
+				method: string;
+				url: string;
+				fileId?: string;
+				partBytes?: number;
+				partCount?: number;
+				archiveSha256?: string;
+			}> = [];
+			const parts = new Map<number, Buffer>();
+			let attachmentCalls = 0;
+			let archivePaths: string[] = [];
+			let archiveEntries: Array<{ path: string; bytes: Buffer }> = [];
+			let archiveManifest: { formatVersion?: number; includesLibrary?: boolean } = {};
 			const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
 				const url = new URL(String(input));
 				const method = init?.method ?? "GET";
@@ -955,58 +967,78 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 					calls.push({ method, url: url.pathname });
 					return new Response(JSON.stringify({ authRequired: true, authenticated: true, username: "Student" }), { status: 200 });
 				}
-				if (url.pathname === "/api/attachments" && method === "POST") {
+				if (url.pathname === "/api/attachments") {
+					attachmentCalls++;
 					calls.push({ method, url: url.pathname });
-					const form = init?.body as FormData;
-					const file = form.get("file") as File;
-					const buf = Buffer.from(await file.arrayBuffer());
-					const stored = storeAttachment({
-						bytes: buf,
-						filename: file.name,
-						mimeType: file.type || "application/octet-stream",
-						dataDir: remoteDataDir,
-					});
-					return new Response(JSON.stringify(stored.ref), { status: 201 });
+					return new Response(JSON.stringify({ error: "Pre-uploaded attachments are forbidden." }), { status: 400 });
 				}
 				if (url.pathname === "/api/backups/import/library") {
 					const transferId = url.searchParams.get("id")!;
-					calls.push({ method, url: url.pathname });
 					if (method === "PUT") {
 						const form = init?.body as FormData;
 						const fileId = String(form.get("fileId"));
 						const file = form.get("file") as Blob;
 						const buf = Buffer.from(await file.arrayBuffer());
+						parts.set(Number(fileId.slice("part_".length)), buf);
 						stageLibraryTransferFile(transferId, fileId, buf, remoteDataDir);
+						calls.push({ method, url: url.pathname, fileId, partBytes: buf.length });
 						return new Response(JSON.stringify({ ok: true }), { status: 200 });
 					}
 					if (method === "DELETE") {
 						clearLibraryTransfer(transferId, remoteDataDir);
+						parts.clear();
+						calls.push({ method, url: url.pathname });
 						return new Response(JSON.stringify({ ok: true }), { status: 200 });
 					}
 				}
 				if (url.pathname === "/api/backups/import" && method === "POST") {
 					const payload = JSON.parse(String(init?.body)) as {
-						files: Array<{ path: string; contentBase64: string }>;
+						archiveTransferId: string;
+						partCount: number;
+						archiveSha256: string;
 						mode: "merge" | "replace";
 						dryRun: boolean;
-						libraryTransferId?: string;
 					};
-					calls.push({ method, url: url.pathname, bodyPaths: payload.files.map((f) => f.path) });
-					const libraryFiles = payload.libraryTransferId
-						? readLibraryTransfer(payload.libraryTransferId, remoteDataDir)
-						: undefined;
-					const preview = await importChunkedProfileV2Async({
-						files: payload.files,
+					calls.push({
+						method,
+						url: url.pathname,
+						partCount: payload.partCount,
+						archiveSha256: payload.archiveSha256,
+					});
+					const archiveBytes = Buffer.concat(
+						[...parts.entries()].sort((a, b) => a[0] - b[0]).map(([, bytes]) => bytes),
+					);
+					parts.clear();
+					assert.equal(sha256Hex(archiveBytes), payload.archiveSha256, "archive SHA-256 must match uploaded parts");
+					const entries = unpackTarGz(archiveBytes);
+					const manifestEntry = entries.find((entry) => entry.path === "backup-manifest.json");
+					assert.ok(manifestEntry, "archive must include backup-manifest.json");
+					archiveManifest = JSON.parse(manifestEntry!.bytes.toString("utf8")) as {
+						formatVersion?: number;
+						includesLibrary?: boolean;
+					};
+					archivePaths = entries.map((entry) => entry.path);
+					archiveEntries = entries.map((entry) => ({ path: entry.path, bytes: entry.bytes }));
+					const preview = await importArchiveTransferV2Async({
+						archiveTransferId: payload.archiveTransferId,
+						partCount: payload.partCount,
+						expectedArchiveSha256: payload.archiveSha256,
 						mode: payload.mode,
 						dryRun: payload.dryRun,
 						dataDir: remoteDataDir,
-						libraryFiles,
 					});
 					return new Response(JSON.stringify(preview), { status: 200 });
 				}
 				return new Response("Not Found", { status: 404 });
 			}) as unknown as typeof fetch;
-			return { calls, fetchImpl };
+			return {
+				calls,
+				fetchImpl,
+				attachmentCalls: () => attachmentCalls,
+				archivePaths: () => archivePaths,
+				archiveEntries: () => archiveEntries,
+				archiveManifest: () => archiveManifest,
+			};
 		}
 
 		// --- PART A: v0.8 JSON Desktop Profile -> v0.9 SQLite Remote Server + Confirmation Dialog (Cancel + Confirm) ---
@@ -1050,6 +1082,11 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			fs.mkdirSync(path.join(desktopData, "library", "files"), { recursive: true });
 			fs.writeFileSync(path.join(desktopData, "library", "files", "bio.txt"), "cell notes");
 			reconcileLibraryCatalog(desktopData);
+			const deskLibId = (
+				JSON.parse(fs.readFileSync(path.join(desktopData, "library", "catalog.json"), "utf8")) as {
+					entries: Array<{ id: string; kind: string }>;
+				}
+			).entries.find((entry) => entry.kind === "file")!.id;
 			fs.writeFileSync(path.join(desktopData, "auth.json"), '{"OPENAI_API_KEY":"sk-never-upload"}');
 			fs.writeFileSync(path.join(desktopData, ".env.local"), "SECRET=never\n");
 
@@ -1102,9 +1139,23 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			assert.equal(dryRes.ok, true);
 			assert.equal(dryRes.dryRun, true);
 			assert.equal(dryRes.preview?.chatsCreated, 1);
+			assert.equal(dryRes.localBackupPath, undefined, "dry-run must not create a local safety backup");
+			assert.equal(dryRes.uploadedAttachments, 0);
+			assert.equal(dryRes.skippedAttachments, 0);
+			assert.equal(remote.attachmentCalls(), 0, "migration must never pre-upload to /api/attachments");
+			const dryArchivePaths = remote.archivePaths();
+			assert.ok(dryArchivePaths.includes("chats/chat_desk_v08.json"));
+			assert.ok(dryArchivePaths.includes(`attachments/${deskAttId}/cell.pdf`));
+			assert.ok(dryArchivePaths.includes(`attachments/${deskAttId}.meta.json`));
+			assert.ok(dryArchivePaths.includes("library/catalog.json"));
+			assert.ok(dryArchivePaths.includes(`library/files/${deskLibId}`));
+			assert.equal(dryArchivePaths.at(-1), "backup-manifest.json");
+			assert.equal(remote.archiveManifest().formatVersion, 1);
+			assert.equal(remote.archiveManifest().includesLibrary, true);
 			assert.equal(createSqliteChatStore(remoteDir).getChat("chat_desk_v08"), null);
 
 			// 3. Confirmed dialog -> full merge into remote SQLite server + local safety backup
+			const callsBeforeLive = remote.calls.length;
 			const confirmDialog = {
 				showMessageBox: async (_win: unknown, opts: Record<string, unknown>) => {
 					dialogCalls.push(opts);
@@ -1121,8 +1172,27 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			});
 			assert.equal(res.ok, true, res.error);
 			assert.equal(res.uploadedAttachments, 1);
+			assert.equal(res.skippedAttachments, 0);
+			assert.equal(remote.attachmentCalls(), 0, "migration must never pre-upload to /api/attachments");
 			assert.ok(res.localBackupPath && fs.existsSync(path.join(res.localBackupPath, "chats", "chat_desk_v08.json")));
 			assert.equal(fs.existsSync(path.join(res.localBackupPath!, "auth.json")), false);
+			const liveArchivePaths = remote.archivePaths();
+			assert.ok(liveArchivePaths.includes("chats/chat_desk_v08.json"));
+			assert.ok(liveArchivePaths.includes(`attachments/${deskAttId}/cell.pdf`));
+			assert.ok(liveArchivePaths.includes(`attachments/${deskAttId}.meta.json`));
+			assert.ok(liveArchivePaths.includes("library/catalog.json"));
+			assert.ok(liveArchivePaths.includes(`library/files/${deskLibId}`));
+			assert.equal(liveArchivePaths.at(-1), "backup-manifest.json");
+			assert.equal(remote.archiveManifest().formatVersion, 1);
+			assert.equal(remote.archiveManifest().includesLibrary, true);
+			const liveCalls = remote.calls.slice(callsBeforeLive);
+			const importCall = liveCalls.find((call) => call.url === "/api/backups/import");
+			assert.ok(importCall);
+			assert.equal(importCall?.partCount, 1);
+			assert.match(importCall?.archiveSha256 ?? "", /^[a-f0-9]{64}$/);
+			const partCalls = liveCalls.filter((call) => call.url === "/api/backups/import/library" && call.method === "PUT");
+			assert.deepEqual(partCalls.map((call) => call.fileId), ["part_000000"]);
+			assert.equal(liveCalls.some((call) => call.url === "/api/attachments"), false);
 
 			assert.equal(createSqliteChatStore(remoteDir).getChat("chat_remote_existing")?.title, "Remote Existing");
 			assert.equal(createSqliteChatStore(remoteDir).getChat("chat_desk_v08")?.title, "Desktop v0.8 Session");
@@ -1220,6 +1290,7 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 				userDataDir: desktopUserData,
 				serverOrigin: "https://server.example.test",
 				dryRun: false,
+				partSizeBytes: 4096,
 				fetchImpl: remote.fetchImpl,
 				dialog: confirmDialog,
 			});
@@ -1227,6 +1298,8 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			assert.equal(res.storageFormat, "sqlite");
 			assert.ok(dialogDetail.includes("Local chats: 2"));
 			assert.equal(res.uploadedAttachments, 1);
+			assert.equal(res.skippedAttachments, 0);
+			assert.equal(remote.attachmentCalls(), 0, "migration must never pre-upload to /api/attachments");
 
 			// Local safety copy contains verified single-file learnharness.db (no WAL, no secrets, no search.db)
 			assert.ok(res.localBackupPath);
@@ -1235,10 +1308,39 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			assert.equal(fs.existsSync(path.join(res.localBackupPath!, "auth.json")), false);
 			assert.equal(fs.existsSync(path.join(res.localBackupPath!, "search.db")), false);
 
-			// Network import payload carried learnharness.db and ZERO secrets/WAL/search.db
+			// Multi-part archive carried learnharness.db + attachments + library and ZERO secrets/WAL/search.db
 			const importCall = remote.calls.find((c) => c.url === "/api/backups/import");
-			assert.ok(importCall?.bodyPaths?.includes("learnharness.db"));
-			assert.equal(importCall?.bodyPaths?.some((p) => p.includes("auth.json") || p.endsWith("-wal") || p.includes("search.db")), false);
+			const putCalls = remote.calls.filter((c) => c.url === "/api/backups/import/library" && c.method === "PUT");
+			assert.ok(putCalls.length > 1, "small partSizeBytes must produce a multi-part upload");
+			assert.deepEqual(
+				putCalls.map((c) => c.fileId),
+				putCalls.map((_, index) => `part_${String(index).padStart(6, "0")}`),
+			);
+			assert.ok(putCalls.every((c) => (c.partBytes ?? 0) > 0 && (c.partBytes ?? 0) <= 4096));
+			assert.equal(importCall?.partCount, putCalls.length);
+			assert.match(importCall?.archiveSha256 ?? "", /^[a-f0-9]{64}$/);
+			const archivePaths = remote.archivePaths();
+			assert.ok(archivePaths.includes("learnharness.db"));
+			assert.ok(archivePaths.includes(`attachments/${attV09}/optics.pdf`));
+			assert.ok(archivePaths.includes(`attachments/${attV09}.meta.json`));
+			assert.ok(archivePaths.includes("library/catalog.json"));
+			assert.equal(archivePaths.at(-1), "backup-manifest.json");
+			assert.equal(remote.archiveManifest().formatVersion, 2);
+			assert.equal(remote.archiveManifest().includesLibrary, true);
+			assert.equal(
+				archivePaths.some(
+					(p) => p.includes("auth.json") || p.endsWith("-wal") || p.endsWith("-shm") || p.includes("search.db"),
+				),
+				false,
+			);
+			const archivedDb = remote.archiveEntries().find((entry) => entry.path === "learnharness.db");
+			assert.ok(archivedDb);
+			assert.deepEqual(
+				archivedDb!.bytes,
+				fs.readFileSync(path.join(res.localBackupPath!, "learnharness.db")),
+				"archive must stream the frozen local safety snapshot",
+			);
+			assert.equal(remote.calls.some((c) => c.url === "/api/attachments"), false);
 
 			// Remote SQLite server merged cleanly with conflict rules & full adjustment preservation!
 			const remoteChats = createSqliteChatStore(remoteDir);
@@ -1256,6 +1358,147 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			closeAppDb(desktopData);
 			closeAppDb(remoteDir);
 		}
+	});
+
+	it("aborts on attachment integrity failure without pre-uploading or committing the archive transfer", async () => {
+		const userDataDir = makeTempDir("lh-m0-06b-badatt-");
+		const dataDir = path.join(userDataDir, "data");
+		const attachmentId = "a".repeat(64);
+		const bytes = Buffer.from("%PDF corrupt attachment", "utf8");
+		fs.mkdirSync(path.join(dataDir, "attachments", attachmentId), { recursive: true });
+		fs.writeFileSync(path.join(dataDir, "attachments", attachmentId, "corrupt.pdf"), bytes);
+		fs.writeFileSync(
+			path.join(dataDir, "attachments", `${attachmentId}.meta.json`),
+			JSON.stringify({
+				id: attachmentId,
+				filename: "corrupt.pdf",
+				mimeType: "application/pdf",
+				sizeBytes: bytes.length,
+				createdAt: "2026-05-01T10:00:00.000Z",
+			}),
+			"utf8",
+		);
+
+		const calls: Array<{ method: string; url: string }> = [];
+		const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			calls.push({ method: init?.method ?? "GET", url: url.pathname });
+			if (url.pathname === "/api/auth/session") {
+				return new Response(JSON.stringify({ authRequired: false, authenticated: true }), { status: 200 });
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		}) as unknown as typeof fetch;
+
+		const res = await localMigrateV2.migrateLocalDataToServer({
+			dataDir,
+			userDataDir,
+			serverOrigin: "https://server.example.test",
+			dryRun: true,
+			fetchImpl,
+		});
+		assert.equal(res.ok, false);
+		assert.match(res.error ?? "", /attachment integrity/i);
+		assert.equal(calls.some((call) => call.url === "/api/attachments"), false);
+		assert.equal(calls.some((call) => call.url === "/api/backups/import"), false);
+	});
+
+	it("aborts on a Cloudflare Access redirect during archive part upload and cleans up the transfer", async () => {
+		const userDataDir = makeTempDir("lh-m0-06b-cf-redirect-");
+		const dataDir = path.join(userDataDir, "data");
+		fs.mkdirSync(dataDir, { recursive: true });
+		fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ version: 1 }), "utf8");
+
+		const calls: Array<{ method: string; url: string }> = [];
+		const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const method = init?.method ?? "GET";
+			calls.push({ method, url: url.pathname });
+			if (url.pathname === "/api/auth/session") {
+				return new Response(JSON.stringify({ authRequired: false, authenticated: true }), { status: 200 });
+			}
+			if (url.pathname === "/api/backups/import/library" && method === "PUT") {
+				return {
+					ok: false,
+					status: 302,
+					url: "https://team.cloudflareaccess.com/cdn-cgi/access/login",
+					json: async () => ({}),
+				} as unknown as Response;
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		}) as unknown as typeof fetch;
+
+		const res = await localMigrateV2.migrateLocalDataToServer({
+			dataDir,
+			userDataDir,
+			serverOrigin: "https://server.example.test",
+			dryRun: true,
+			fetchImpl,
+		});
+		assert.equal(res.ok, false);
+		assert.match(res.error ?? "", /Cloudflare Access/i);
+		assert.equal(calls.some((call) => call.url === "/api/backups/import"), false);
+		assert.ok(calls.some((call) => call.method === "DELETE"), "aborted upload must clean up the transfer");
+	});
+
+	it("returns a hard error when the server rejects the committed archive", async () => {
+		const userDataDir = makeTempDir("lh-m0-06b-import-reject-");
+		const dataDir = path.join(userDataDir, "data");
+		fs.mkdirSync(dataDir, { recursive: true });
+		fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ version: 1 }), "utf8");
+
+		const calls: Array<{ method: string; url: string }> = [];
+		const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const method = init?.method ?? "GET";
+			calls.push({ method, url: url.pathname });
+			if (url.pathname === "/api/auth/session") {
+				return new Response(JSON.stringify({ authRequired: false, authenticated: true }), { status: 200 });
+			}
+			if (url.pathname === "/api/backups/import" && method === "POST") {
+				return new Response(JSON.stringify({ error: "Backup attachment integrity check failed: missing file." }), {
+					status: 400,
+				});
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		}) as unknown as typeof fetch;
+
+		const res = await localMigrateV2.migrateLocalDataToServer({
+			dataDir,
+			userDataDir,
+			serverOrigin: "https://server.example.test",
+			dryRun: true,
+			fetchImpl,
+		});
+		assert.equal(res.ok, false);
+		assert.match(res.error ?? "", /Backup attachment integrity check failed/);
+		assert.equal(calls.some((call) => call.url === "/api/attachments"), false);
+		assert.ok(calls.some((call) => call.method === "DELETE"), "failed import must clean up the transfer");
+	});
+
+	it("rejects invalid partSizeBytes before any network call", async () => {
+		const userDataDir = makeTempDir("lh-m0-06b-part-size-");
+		const dataDir = path.join(userDataDir, "data");
+		fs.mkdirSync(dataDir, { recursive: true });
+		fs.writeFileSync(path.join(dataDir, "settings.json"), JSON.stringify({ version: 1 }), "utf8");
+		const calls: Array<{ method: string; url: string }> = [];
+		const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+			calls.push({ method: init?.method ?? "GET", url: new URL(String(input)).pathname });
+			return new Response(JSON.stringify({ authRequired: false, authenticated: true }), { status: 200 });
+		}) as unknown as typeof fetch;
+
+		for (const partSizeBytes of [0, 25 * 1024 * 1024 + 1, 1.5]) {
+			const res = await localMigrateV2.migrateLocalDataToServer({
+				dataDir,
+				userDataDir,
+				serverOrigin: "https://server.example.test",
+				dryRun: true,
+				partSizeBytes,
+				fetchImpl,
+			});
+			assert.equal(res.ok, false);
+			assert.match(res.error ?? "", /part size/i);
+		}
+		assert.equal(calls.length, 0);
 	});
 });
 

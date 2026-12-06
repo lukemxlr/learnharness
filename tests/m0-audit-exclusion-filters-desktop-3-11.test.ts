@@ -5,7 +5,8 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, describe, it } from "node:test";
+import { after, beforeEach, describe, it } from "node:test";
+import { unpackTarGz } from "../src/server/backup-archive.ts";
 
 const require = createRequire(import.meta.url);
 const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
@@ -25,6 +26,11 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 };
 
 const createdDirs: string[] = [];
+const attachmentUploadAttempts: string[] = [];
+
+beforeEach(() => {
+	attachmentUploadAttempts.length = 0;
+});
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -77,14 +83,45 @@ function createEmptySqliteProfile(dataDir: string): void {
 }
 
 function createPreviewFetch(captured: Array<{ files: Array<{ path: string }> }>): typeof fetch {
+	const parts = new Map<number, Buffer>();
 	return (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
+		const method = init?.method ?? "GET";
 		if (url.pathname === "/api/auth/session") {
 			return new Response(JSON.stringify({ authRequired: false, authenticated: true }), { status: 200 });
 		}
-		if (url.pathname === "/api/backups/import" && init?.method === "POST") {
-			captured.push(JSON.parse(String(init.body)) as { files: Array<{ path: string }> });
-			return new Response(JSON.stringify({ dryRun: true, mode: "merge" }), { status: 200 });
+		if (url.pathname === "/api/attachments") {
+			attachmentUploadAttempts.push(url.pathname);
+			return new Response(JSON.stringify({ error: "Pre-uploaded attachments are forbidden." }), { status: 400 });
+		}
+		if (url.pathname === "/api/backups/import/library") {
+			if (method === "PUT") {
+				const form = init?.body as FormData;
+				const fileId = String(form.get("fileId"));
+				const file = form.get("file") as Blob;
+				parts.set(Number(fileId.slice("part_".length)), Buffer.from(await file.arrayBuffer()));
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+			if (method === "DELETE") {
+				parts.clear();
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+		}
+		if (url.pathname === "/api/backups/import" && method === "POST") {
+			const payload = JSON.parse(String(init?.body)) as {
+				partCount: number;
+				archiveSha256: string;
+				dryRun: boolean;
+				mode: string;
+			};
+			const archiveBytes = Buffer.concat(
+				[...parts.entries()].sort((a, b) => a[0] - b[0]).map(([, bytes]) => bytes),
+			);
+			parts.clear();
+			assert.equal(sha256Hex(archiveBytes), payload.archiveSha256);
+			const entries = unpackTarGz(archiveBytes);
+			captured.push({ files: entries.map((entry) => ({ path: entry.path })) });
+			return new Response(JSON.stringify({ dryRun: payload.dryRun, mode: payload.mode }), { status: 200 });
 		}
 		return new Response("Not Found", { status: 404 });
 	}) as unknown as typeof fetch;
@@ -207,6 +244,17 @@ describe("M0 audit 3.11 (Desktop): strict exclusion filters in electron/local-mi
 			assert.equal(preview.ok, true, preview.error);
 			assert.equal(captured.length, 1);
 			const payloadPaths = captured[0]!.files.map((file) => file.path);
+			assert.deepEqual(attachmentUploadAttempts, [], "migration must never POST to /api/attachments");
+			assert.equal(payloadPaths.at(-1), "backup-manifest.json");
+			assert.equal(payloadPaths.includes("learnharness.db"), storageFormat === "sqlite");
+			assert.ok(
+				payloadPaths.includes(`attachments/${attachmentId}/notes.extracted.json`),
+				"canonical attachment binary must be packed in the archive",
+			);
+			assert.ok(
+				payloadPaths.includes(`attachments/${attachmentId}.meta.json`),
+				"canonical attachment metadata must be packed in the archive",
+			);
 			for (const rel of excluded) {
 				if (rel.startsWith("attachments/")) continue;
 				assert.equal(payloadPaths.includes(rel), false, `${rel} must not be in the dry-run import payload`);
