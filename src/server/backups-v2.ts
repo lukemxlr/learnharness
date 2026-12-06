@@ -3586,28 +3586,29 @@ function prepareMergedFilesInStaging(opts: {
 				try {
 					forEachJsonlRecordInFileSync(incNodesEntry.diskPath, (node) => {
 						if (typeof node.id !== "string") return;
-						const exists = hasNode.get(node.id) !== undefined;
+						const nodeId = node.id;
+						const exists = hasNode.get(nodeId) !== undefined;
 						const stmt = typeof node.statement === "string" ? node.statement : "";
 						const aliases = Array.isArray(node.aliases) ? node.aliases.filter((a): a is string => typeof a === "string") : [];
 						const provList = Array.isArray(node.provenance) ? node.provenance : [];
 						if (!exists) {
 							appender.append(node);
 							graphNodesAdded++;
-							insNode.run(node.id);
-							if (stmt) insPhrasing.run(node.id, stmt);
-							for (const a of aliases) if (a) insPhrasing.run(node.id, a);
-							for (const p of provList) insProv.run(node.id, provenanceKey(p));
+							insNode.run(nodeId);
+							if (stmt) insPhrasing.run(nodeId, stmt);
+							for (const a of aliases) if (a) insPhrasing.run(nodeId, a);
+							for (const p of provList) insProv.run(nodeId, provenanceKey(p));
 						} else {
 							const hasNewPhrasing =
-								(stmt.length > 0 && hasPhrasing.get(node.id, stmt) === undefined) ||
-								aliases.some((a) => a.length > 0 && hasPhrasing.get(node.id, a) === undefined);
-							const hasNewProv = provList.some((p) => hasProv.get(node.id, provenanceKey(p)) === undefined);
+								(stmt.length > 0 && hasPhrasing.get(nodeId, stmt) === undefined) ||
+								aliases.some((a) => a.length > 0 && hasPhrasing.get(nodeId, a) === undefined);
+							const hasNewProv = provList.some((p) => hasProv.get(nodeId, provenanceKey(p)) === undefined);
 							if (hasNewPhrasing || hasNewProv) {
 								appender.append(node);
 								graphNodesAdded++;
-								if (stmt) insPhrasing.run(node.id, stmt);
-								for (const a of aliases) if (a) insPhrasing.run(node.id, a);
-								for (const p of provList) insProv.run(node.id, provenanceKey(p));
+								if (stmt) insPhrasing.run(nodeId, stmt);
+								for (const a of aliases) if (a) insPhrasing.run(nodeId, a);
+								for (const p of provList) insProv.run(nodeId, provenanceKey(p));
 							}
 						}
 					});
