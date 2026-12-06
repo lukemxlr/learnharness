@@ -1722,4 +1722,50 @@ describe("T11 external review blockers (1-5)", () => {
 		assert.deepEqual(fs.readdirSync(targetDir).filter((name) => name.startsWith(".restore-")), []);
 		closeAppDb(targetDir);
 	});
+
+	it("Blocker 1c: rejects a WAL-only edit using embedded NUL bytes across two SQLite TEXT columns (live and dry-run)", async () => {
+		for (const dryRun of [false, true]) {
+			const sourceDir = makeTempDir(`lh-t11-b1c-src-${dryRun ? "dry" : "live"}-`);
+			const remoteDir = makeTempDir(`lh-t11-b1c-remote-${dryRun ? "dry" : "live"}-`);
+			const userDataDir = makeTempDir(`lh-t11-b1c-userdata-${dryRun ? "dry" : "live"}-`);
+
+			// Seed SQLite profile with two regular TEXT columns (`subject`, `topic`) whose old/new values collide under NUL-delimited hashing.
+			const store = createSqliteChatStore(sourceDir);
+			const chat = store.createChat("NUL Boundary Chat");
+			const db = getAppDb(sourceDir);
+			db.prepare("UPDATE chats SET subject = ?, topic = ? WHERE id = ?").run(
+				"Math",
+				"Algebra\0topic=string:Calculus",
+				chat.id,
+			);
+			closeAppDb(sourceDir);
+
+			const server = await startMigrationServer({ remoteDir });
+			try {
+				const res = await localMigrateV2.migrateLocalDataToServer({
+					dataDir: sourceDir,
+					userDataDir,
+					serverOrigin: server.origin,
+					dryRun,
+					fetchImpl: fetch,
+					onAfterVacuumIntoForTest: () => {
+						const liveDb = getAppDb(sourceDir);
+						liveDb
+							.prepare("UPDATE chats SET subject = ?, topic = ? WHERE id = ?")
+							.run("Math\0topic=string:Algebra", "Calculus", chat.id);
+						// Leave WAL open so only WAL changed!
+					},
+				});
+
+				assert.equal(res.ok, false, `NUL-colliding WAL edit must abort (${dryRun ? "dry-run" : "live"})`);
+				assert.match(res.error ?? "", /changed during snapshot/i);
+				assert.equal(server.state.putCount, 0, "must abort before uploading any part");
+				assert.equal(server.state.importPostCount, 0);
+				closeAppDb(sourceDir);
+				closeAppDb(remoteDir);
+			} finally {
+				await server.close();
+			}
+		}
+	});
 });

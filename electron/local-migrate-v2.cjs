@@ -511,6 +511,16 @@ function captureSqliteDbFingerprint(dbPath) {
 	return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${header.subarray(0, headerLen).toString("hex")}|wal:${walToken}`;
 }
 
+function hashFramedBytes(hash, tag, bytes) {
+	hash.update(`${tag}:${bytes.byteLength}:`);
+	hash.update(bytes);
+	hash.update("\n");
+}
+
+function hashFramedText(hash, tag, text) {
+	hashFramedBytes(hash, tag, Buffer.from(text, "utf8"));
+}
+
 function hashSqliteLogicalState(dbPath) {
 	const db = new DatabaseSync(dbPath, { readOnly: true });
 	try {
@@ -518,13 +528,18 @@ function hashSqliteLogicalState(dbPath) {
 		db.exec("BEGIN;");
 		try {
 			const hash = createHash("sha256");
+			const floatBuf = Buffer.allocUnsafe(8);
 			const schemaRows = db
 				.prepare(
 					"SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
 				)
 				.all();
+			hash.update(`SC:${schemaRows.length}\n`);
 			for (const entry of schemaRows) {
-				hash.update(`S:${String(entry.type)}:${String(entry.name)}:${String(entry.sql ?? "")}\0`);
+				hashFramedText(hash, "ST", String(entry.type));
+				hashFramedText(hash, "SN", String(entry.name));
+				if (entry.sql === null || entry.sql === undefined) hash.update("SQN\n");
+				else hashFramedText(hash, "SQ", String(entry.sql));
 			}
 			for (const entry of schemaRows) {
 				if (entry.type !== "table") continue;
@@ -536,24 +551,31 @@ function hashSqliteLogicalState(dbPath) {
 				} catch {
 					stmt = db.prepare(`SELECT * FROM ${quoted}`);
 				}
-				hash.update(`T:${tableName}\0`);
+				hashFramedText(hash, "TB", tableName);
+				let rowCount = 0;
 				for (const row of stmt.iterate()) {
-					hash.update("R:");
-					for (const [col, val] of Object.entries(row)) {
-						hash.update(col);
-						hash.update("=");
+					rowCount++;
+					const entries = Object.entries(row);
+					hash.update(`RW:${entries.length}\n`);
+					for (const [col, val] of entries) {
+						hashFramedText(hash, "CN", col);
 						if (val === null || val === undefined) {
-							hash.update("N\0");
+							hash.update("VN\n");
 						} else if (val instanceof Uint8Array) {
-							hash.update(`B:${val.byteLength}:`);
-							hash.update(val);
-							hash.update("\0");
+							hashFramedBytes(hash, "VB", val);
+						} else if (typeof val === "string") {
+							hashFramedText(hash, "VS", val);
+						} else if (typeof val === "number") {
+							floatBuf.writeDoubleBE(val, 0);
+							hashFramedBytes(hash, "VF", floatBuf);
+						} else if (typeof val === "bigint") {
+							hashFramedText(hash, "VI", val.toString());
 						} else {
-							hash.update(`${typeof val}:${String(val)}\0`);
+							hashFramedText(hash, "VO", String(val));
 						}
 					}
-					hash.update("\n");
 				}
+				hash.update(`TE:${rowCount}\n`);
 			}
 			return hash.digest("hex");
 		} finally {
