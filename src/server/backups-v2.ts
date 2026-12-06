@@ -157,12 +157,16 @@ function sha256Hex(bytes: Buffer | string): string {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
-function readBoundedUtf8FileSync(filePath: string, maxBytes: number, label: string): string {
+function readBoundedBufferSync(filePath: string, maxBytes: number, label: string): Buffer {
 	const stat = fs.statSync(/* turbopackIgnore: true */ filePath);
 	if (stat.size > maxBytes) {
 		throw new Error(`${label} exceeds maximum supported size (${Math.round(maxBytes / (1024 * 1024))} MiB).`);
 	}
-	return fs.readFileSync(/* turbopackIgnore: true */ filePath, "utf8");
+	return fs.readFileSync(/* turbopackIgnore: true */ filePath);
+}
+
+function readBoundedUtf8FileSync(filePath: string, maxBytes: number, label: string): string {
+	return readBoundedBufferSync(filePath, maxBytes, label).toString("utf8");
 }
 
 function assertSufficientDiskSpace(dirPath: string, requiredBytes: number, operation: string): void {
@@ -1398,9 +1402,11 @@ export function createBackupSnapshotV2(options: {
 				if (!isAttachmentSha256(attId)) {
 					throw new Error(`Backup consistency error: invalid attachment metadata path ${relPath}`);
 				}
-				const parsed = parseAttachmentMetaRecord(
-					JSON.parse(readBoundedUtf8FileSync(diskPath, MAX_SMALL_JSON_META_BYTES, relPath)),
-				);
+				const metaBytes = readBoundedBufferSync(diskPath, MAX_SMALL_JSON_META_BYTES, relPath);
+				if (sha256Hex(metaBytes) !== digest) {
+					throw new Error(`Backup consistency error: attachment metadata ${relPath} changed during export.`);
+				}
+				const parsed = parseAttachmentMetaRecord(JSON.parse(metaBytes.toString("utf8")));
 				if (!parsed || parsed.id !== attId) {
 					throw new Error(`Backup consistency error: invalid attachment metadata for ${attId}`);
 				}
@@ -1411,9 +1417,11 @@ export function createBackupSnapshotV2(options: {
 				const attId = parts[1]!;
 				const filename = parts[2]!;
 				if (filename === "meta.json" && digest !== attId) {
-					const parsed = parseAttachmentMetaRecord(
-						JSON.parse(readBoundedUtf8FileSync(diskPath, MAX_SMALL_JSON_META_BYTES, relPath)),
-					);
+					const metaBytes = readBoundedBufferSync(diskPath, MAX_SMALL_JSON_META_BYTES, relPath);
+					if (sha256Hex(metaBytes) !== digest) {
+						throw new Error(`Backup consistency error: attachment metadata ${relPath} changed during export.`);
+					}
+					const parsed = parseAttachmentMetaRecord(JSON.parse(metaBytes.toString("utf8")));
 					if (!parsed || parsed.id !== attId) {
 						throw new Error(`Backup consistency error: invalid attachment metadata for ${attId}`);
 					}
@@ -1781,9 +1789,9 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 				const rollbackDir = path.join(/* turbopackIgnore: true */ resolvedTarget, entry.name);
 				const children = fs.readdirSync(/* turbopackIgnore: true */ rollbackDir);
 				const nonTempChildren = children.filter((name) => !name.startsWith(JOURNAL_TMP_PREFIX));
-				if (nonTempChildren.includes(APP_DB_ARCHIVE_PATH) && !liveDbExists) {
+				if (nonTempChildren.length > 0 && !liveDbExists) {
 					throw new Error(
-						`Contradictory restore recovery state: unjournaled rollback directory "${entry.name}" contains ${APP_DB_ARCHIVE_PATH} while live database is missing; refusing to delete files on suspicion.`,
+						`Contradictory restore recovery state: unjournaled rollback directory "${entry.name}" still holds originals while live ${APP_DB_ARCHIVE_PATH} is missing; refusing to delete files on suspicion.`,
 					);
 				}
 				fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
