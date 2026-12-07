@@ -493,6 +493,163 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		assert.deepEqual(snapshotTree(sourceDir), before, "sourceDir must remain byte-identical");
 	});
 
+	it("7b-existing (Re-Review 2 #1): never publishes even a transient stale manifest.json when an existing non-empty destination payload is modified during the final source scan", () => {
+		const work = mkTempDir("lh-m0-07-t6-7b-existing-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle-existing");
+		fs.mkdirSync(bundleDir, { recursive: true });
+		const sentinelPath = path.join(bundleDir, "sentinel.txt");
+		fs.writeFileSync(sentinelPath, "keep-me\n", "utf8");
+
+		const targetSettingsPath = path.join(bundleDir, "settings.json");
+		const targetManifestPath = path.join(bundleDir, "manifest.json");
+		const realSourceDir = fs.realpathSync.native(sourceDir);
+		const fsMutable = fs as unknown as { lstatSync: typeof fs.lstatSync; renameSync: typeof fs.renameSync };
+		const origLstatSync = fsMutable.lstatSync;
+		const origRenameSync = fsMutable.renameSync;
+		let tampered = false;
+		let manifestRenamedToTarget = false;
+
+		fsMutable.renameSync = ((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+			if (path.resolve(String(newPath)).toLowerCase() === path.resolve(targetManifestPath).toLowerCase()) {
+				manifestRenamedToTarget = true;
+			}
+			return origRenameSync(oldPath, newPath);
+		}) as typeof fs.renameSync;
+
+		fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
+			if (
+				!tampered &&
+				path.resolve(String(target)).toLowerCase() === path.resolve(realSourceDir).toLowerCase() &&
+				fs.existsSync(targetSettingsPath)
+			) {
+				tampered = true;
+				fs.appendFileSync(targetSettingsPath, "\n", "utf8");
+			}
+			return (origLstatSync as (...args: unknown[]) => unknown)(target, ...rest);
+		}) as typeof fs.lstatSync;
+
+		try {
+			assert.throws(
+				() =>
+					exportProfile({
+						sourceDir,
+						bundleDir,
+						sourceFilesRoot: path.join(sourceDir, "source-files"),
+						sourceOs: "win32",
+					}),
+				(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+			);
+		} finally {
+			fsMutable.lstatSync = origLstatSync;
+			fsMutable.renameSync = origRenameSync;
+		}
+
+		assert.equal(tampered, true, "test hook must have tampered destination settings.json during final source scan");
+		assert.equal(manifestRenamedToTarget, false, "manifest.json must NEVER be renamed into place with a stale SHA-256");
+		assert.equal(fs.existsSync(targetManifestPath), false, "manifest.json must not exist after abort");
+		assert.equal(fs.readFileSync(sentinelPath, "utf8"), "keep-me\n", "pre-existing sentinel file must be preserved");
+	});
+
+	it("7b-concurrent (Re-Review 2 #2): post-publish rollback never deletes a newer valid export published by another exporter to the same destination", () => {
+		for (const mutateSourceA of [false, true]) {
+			const work = mkTempDir(`lh-m0-07-t6-7b-concurrent-${mutateSourceA ? "srcmut" : "clean"}-`);
+			const sourceA = createLegacySource(path.join(work, "source-a"));
+			const sourceB = createLegacySource(path.join(work, "source-b"));
+			// Make sourceB distinct from sourceA
+			fs.writeFileSync(
+				path.join(sourceB, "settings.json"),
+				`${JSON.stringify({ theme: "source-b-distinct", updatedAt: "2026-12-07T12:00:00.000Z" }, null, "\t")}\n`,
+				"utf8",
+			);
+			const bundleDir = path.join(work, "shared-bundle");
+			const realSourceA = fs.realpathSync.native(sourceA);
+			const manifestPath = path.join(bundleDir, "manifest.json");
+
+			const fsMutable = fs as unknown as { lstatSync: typeof fs.lstatSync };
+			const origLstatSync = fsMutable.lstatSync;
+			let ranExportB = false;
+			let snapshotAfterB: Record<string, string> | null = null;
+			let inExportB = false;
+
+			fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
+				if (
+					!inExportB &&
+					!ranExportB &&
+					path.resolve(String(target)).toLowerCase() === path.resolve(realSourceA).toLowerCase() &&
+					fs.existsSync(manifestPath)
+				) {
+					ranExportB = true;
+					inExportB = true;
+					try {
+						const repB = exportProfile({
+							sourceDir: sourceB,
+							bundleDir,
+							sourceFilesRoot: path.join(sourceB, "source-files"),
+							sourceOs: "win32",
+						});
+						assert.ok(repB.manifest.fileChecksums["settings.json"]);
+						snapshotAfterB = snapshotTree(bundleDir);
+						if (mutateSourceA) {
+							fs.appendFileSync(path.join(sourceA, "settings.json"), "\n", "utf8");
+						}
+					} finally {
+						inExportB = false;
+					}
+				}
+				return (origLstatSync as (...args: unknown[]) => unknown)(target, ...rest);
+			}) as typeof fs.lstatSync;
+
+			try {
+				if (mutateSourceA) {
+					assert.throws(
+						() =>
+							exportProfile({
+								sourceDir: sourceA,
+								bundleDir,
+								sourceFilesRoot: path.join(sourceA, "source-files"),
+								sourceOs: "win32",
+							}),
+						(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+					);
+				} else {
+					exportProfile({
+						sourceDir: sourceA,
+						bundleDir,
+						sourceFilesRoot: path.join(sourceA, "source-files"),
+						sourceOs: "win32",
+					});
+				}
+			} finally {
+				fsMutable.lstatSync = origLstatSync;
+			}
+
+			assert.equal(ranExportB, true, "second export B must have run during A's post-publish check");
+			assert.ok(snapshotAfterB, "export B must have produced a valid bundle snapshot");
+			assert.equal(fs.existsSync(manifestPath), true, "export B's manifest.json must NOT be deleted by export A");
+			assert.deepEqual(snapshotTree(bundleDir), snapshotAfterB, "export B's entire published bundle must remain byte-identical");
+		}
+	});
+
+	it("7-cwd (Re-Review 2 #3): exporting into an existing empty current working directory (--out .) succeeds without EBUSY", () => {
+		const work = mkTempDir("lh-m0-07-t6-cwd-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const emptyOut = path.join(work, "empty-cwd");
+		fs.mkdirSync(emptyOut, { recursive: true });
+
+		const run = spawnSync(process.execPath, [CLI_PATH, "export", "--source", sourceDir, "--out", ".", "--json"], {
+			cwd: emptyOut,
+			encoding: "utf8",
+			timeout: 120_000,
+			windowsHide: true,
+		});
+		assert.equal(run.status, 0, `expected exit 0 for --out . in empty CWD; stdout=${run.stdout}\nstderr=${run.stderr}`);
+		const payload = JSON.parse(run.stdout) as { bundleDir?: string; manifest?: { counts?: { chats?: number } } };
+		assert.equal(path.resolve(payload.bundleDir ?? ""), path.resolve(emptyOut));
+		assert.equal(payload.manifest?.counts?.chats, 2);
+		assert.equal(fs.existsSync(path.join(emptyOut, "manifest.json")), true, "manifest.json must be written into CWD");
+	});
+
 	it("(a) aborts before manifest publication when .profile.lock + learnharness.db appear mid-export", () => {
 		const work = mkTempDir();
 		const sourceDir = createLegacySource(path.join(work, "source"));
