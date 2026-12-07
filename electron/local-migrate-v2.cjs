@@ -694,7 +694,9 @@ function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 
 		const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 		const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
+		assertNoSourceProfileConflict(resolved);
 		if (
+			hasSqliteDb(resolved) !== isSqlite ||
 			!fileTreeFingerprintsEqual(preFiles, afterFiles) ||
 			(isSqlite && !verifySqliteSnapshotUnchanged(sourceDbPath, destDbPath, preDb, postSnapDb, afterDb))
 		) {
@@ -1356,6 +1358,10 @@ async function migrateLocalDataToServer({
 	let uploadStarted = false;
 
 	try {
+		assertNoSourceProfileConflict(resolved);
+		if (hasSqliteDb(resolved) !== isSqlite) {
+			throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
+		}
 		const sourceDbPath = path.join(resolved, APP_DB_NAME);
 		let archiveEntries;
 		let dryRunPreFiles = null;
@@ -1419,9 +1425,11 @@ async function migrateLocalDataToServer({
 		});
 
 		if (dryRun && dryRunPreFiles) {
+			assertNoSourceProfileConflict(resolved);
 			const afterFiles = captureFileTreeFingerprint(resolved, { isSqlite });
 			const afterDb = isSqlite ? captureSqliteDbFingerprint(sourceDbPath) : null;
 			if (
+				hasSqliteDb(resolved) !== isSqlite ||
 				!fileTreeFingerprintsEqual(dryRunPreFiles, afterFiles) ||
 				(isSqlite && !verifySqliteSnapshotUnchanged(sourceDbPath, tmpSqliteSnapshot, dryRunPreDb, dryRunPostSnapDb, afterDb))
 			) {

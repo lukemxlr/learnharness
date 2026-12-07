@@ -10,7 +10,12 @@ import { createPluginAgentRecordStore } from "../store/plugin-agent-records.ts";
 import { createPluginTaskRecordStore, readPluginTaskRecord, recoverPluginTaskRecords } from "../store/plugin-task-records.ts";
 import corePluginIds from "../../core-plugins.json";
 import { assertGraphFormat } from "../store/graph-format.ts";
-import { assertProfileReady } from "../store/sqlite/profile-lock.ts";
+import {
+	assertProfileReady,
+	beginLongRunningProfileOperation,
+	endLongRunningProfileOperation,
+	isInsideProfileReloadScope,
+} from "../store/sqlite/profile-lock.ts";
 import { createPluginLearningData } from "./plugin-learning.ts";
 import { createPluginInference } from "./plugin-inference.ts";
 import { createPluginBackgroundTool, recoverPluginBackgroundJob } from "./plugin-background-tools.ts";
@@ -146,11 +151,30 @@ function runtime(): Runtime {
 	assertProfileReady(PATHS.data);
 	const global = globalThis as typeof globalThis & PluginGlobal;
 	if (global.__lhPlugins) return global.__lhPlugins;
-	const next = createRuntime();
+	// Cold initialization performs task recovery and activates plugins on disk:
+	// reject synchronously during `draining`/`exclusive`/`reloading` (409) BEFORE
+	// constructing a host or mutating task records, and track cold init as Class A
+	// until `ready` settles (unless running inside restore's internal reload scope).
+	const opToken = isInsideProfileReloadScope(PATHS.data)
+		? null
+		: beginLongRunningProfileOperation(PATHS.data, "plugin-runtime-init");
+	let next: Runtime;
+	try {
+		next = createRuntime();
+	} catch (err) {
+		if (opToken) endLongRunningProfileOperation(opToken, PATHS.data);
+		throw err;
+	}
 	global.__lhPlugins = next;
-	next.ready.catch(() => {
-		if (global.__lhPlugins === next) global.__lhPlugins = undefined;
-	});
+	next.ready.then(
+		() => {
+			if (opToken) endLongRunningProfileOperation(opToken, PATHS.data);
+		},
+		() => {
+			if (opToken) endLongRunningProfileOperation(opToken, PATHS.data);
+			if (global.__lhPlugins === next) global.__lhPlugins = undefined;
+		},
+	);
 	return next;
 }
 

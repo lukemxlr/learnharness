@@ -444,6 +444,55 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		}
 	});
 
+	it("7a (residual): rejects a pre-existing junction/symlink in a bundle subdirectory (bundle/prompts -> sourceDir) before writing into sourceDir", () => {
+		const work = mkTempDir("lh-m0-07-t6-7a-subdir-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		fs.mkdirSync(bundleDir, { recursive: true });
+		fs.symlinkSync(sourceDir, path.join(bundleDir, "prompts"), process.platform === "win32" ? "junction" : "dir");
+		const before = snapshotTree(sourceDir);
+
+		assert.throws(
+			() =>
+				exportProfile({
+					sourceDir,
+					bundleDir,
+					sourceFilesRoot: path.join(sourceDir, "source-files"),
+					sourceOs: "win32",
+				}),
+			(error: Error) => /symbolic link|junction|inside the source profile directory/i.test(error.message),
+			"bundle/prompts junction pointing to sourceDir must be rejected before any write",
+		);
+		assert.equal(fs.existsSync(path.join(sourceDir, "teacher")), false, "must NOT write teacher/20-teaching.md into sourceDir");
+		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), false, "manifest must not be published");
+		assert.deepEqual(snapshotTree(sourceDir), before, "sourceDir must stay byte-identical");
+	});
+
+	it("7b (residual): aborts with EXPORT_TOCTOU_CONFLICT and publishes no manifest when a bundle payload is mutated after checksum verification", () => {
+		const work = mkTempDir("lh-m0-07-t6-7b-tamper-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		const before = snapshotTree(sourceDir);
+
+		assert.throws(
+			() =>
+				exportProfile({
+					sourceDir,
+					bundleDir,
+					sourceFilesRoot: path.join(sourceDir, "source-files"),
+					sourceOs: "win32",
+					_onAfterBundleVerifyForTest: (workDir) => {
+						const target = path.join(workDir ?? bundleDir, "prompts", "teacher", "20-teaching.md");
+						fs.appendFileSync(target, "\n<!-- tampered-after-verify -->\n", "utf8");
+					},
+				}),
+			(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+		);
+		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), false, "manifest with stale SHA-256 must not be published");
+		assert.equal(fs.existsSync(bundleDir), false, "incomplete new bundle must not remain on disk");
+		assert.deepEqual(snapshotTree(sourceDir), before, "sourceDir must remain byte-identical");
+	});
+
 	it("(a) aborts before manifest publication when .profile.lock + learnharness.db appear mid-export", () => {
 		const work = mkTempDir();
 		const sourceDir = createLegacySource(path.join(work, "source"));

@@ -1177,6 +1177,29 @@ export function assertProfileAdmitsRootQueueWork(dataDir?: string): void {
 	}
 }
 
+/**
+ * Admission gate for new external work on the `"backup"` serial queue.
+ * Rejects immediately with 503 during process shutdown or profile quarantine
+ * BEFORE incrementing `activeLocalWorkCount` or chaining onto a busy `"backup"`
+ * queue, while still allowing backup operations to serialize behind an active
+ * restore when the process is healthy.
+ */
+export function assertProfileAdmitsBackupQueueWork(dataDir?: string): void {
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	if (isProcessShuttingDown()) {
+		throw new ProfileQuarantinedError(
+			`Server is shutting down; queued backup work for profile "${resolved}" is closed.`,
+			resolved,
+			"PROFILE_QUARANTINED",
+			null,
+		);
+	}
+	const state = getLifecycleRegistry().get(key);
+	if (state && isProfileQuarantinedState(state)) {
+		throw buildQuarantinedError(resolved, state);
+	}
+}
+
 /** Register an active long-running (Class A) profile operation synchronously before its first profile-dependent await. */
 export function beginLongRunningProfileOperation(dataDir?: string, label?: string): symbol {
 	assertProfileAdmitsOperation(dataDir);

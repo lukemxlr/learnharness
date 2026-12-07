@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+	assertProfileAdmitsBackupQueueWork,
 	assertProfileAdmitsRootQueueWork,
 	decrementActiveLocalWork,
 	incrementActiveLocalWork,
@@ -45,9 +46,13 @@ function getRestoreDrainContext(): AsyncLocalStorage<boolean> {
 export function enqueueNamedSerialWork<T>(name: string, fn: () => Promise<T> | T, dataDir?: string): Promise<T> {
 	const isRestoreDrain = getRestoreDrainContext().getStore() === true;
 	const isAlreadyAdmitted = isRestoreDrain || isInsideAdmittedLocalWork(dataDir);
-	if (name !== "backup" && !isAlreadyAdmitted) {
+	if (!isAlreadyAdmitted) {
 		try {
-			assertProfileAdmitsRootQueueWork(dataDir);
+			if (name === "backup") {
+				assertProfileAdmitsBackupQueueWork(dataDir);
+			} else {
+				assertProfileAdmitsRootQueueWork(dataDir);
+			}
 		} catch (err) {
 			return Promise.reject(err);
 		}

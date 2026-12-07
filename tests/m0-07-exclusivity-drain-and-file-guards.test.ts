@@ -1239,4 +1239,160 @@ describe("M0-07 Final Review Blockers 1, 2, 3 & 5 (TDD regressions)", () => {
 			}
 		}
 	});
+
+	it("Blocker 3c (residual): cold GET /api/plugins during draining returns 409 without mutating running plugin task records", async () => {
+		const { spawnSync } = await import("node:child_process");
+		const coldDir = path.join(TEST_ROOT, "b3c-cold-plugins-draining");
+		const tasksDir = path.join(coldDir, "plugins", "b3c-task-plugin", "data", "tasks");
+		fs.mkdirSync(tasksDir, { recursive: true });
+		const taskFile = path.join(tasksDir, "task_running_1.json");
+		const initialTask = {
+			version: 1,
+			id: "task_running_1",
+			definitionId: "def_bg",
+			requestId: "req_b3c_1",
+			createdAt: "2026-12-07T00:00:00.000Z",
+			updatedAt: "2026-12-07T00:00:00.000Z",
+			prompt: "Background task",
+			input: {},
+			turns: 0,
+			purpose: "background",
+			model: { provider: "openai", id: "gpt-5" },
+			status: "running",
+			messages: [{ role: "user", content: "hi", timestamp: 1700000000000 }],
+		};
+		const initialRaw = `${JSON.stringify(initialTask, null, "\t")}\n`;
+		fs.writeFileSync(taskFile, initialRaw, "utf8");
+
+		const script = `
+			import path from "node:path";
+			import { pathToFileURL } from "node:url";
+			const repo = process.env.LH_REPO_ROOT;
+			const target = process.env.LH_DATA_DIR;
+			const mod = (rel) => pathToFileURL(path.join(repo, rel)).href;
+			const { bootstrapProfileStorage } = await import(mod("src/server/profile-bootstrap.ts"));
+			const { setMaintenancePhase, releaseAllProfileLocks } = await import(mod("src/store/sqlite/profile-lock.ts"));
+			const { closeAllAppDbs } = await import(mod("src/store/sqlite/db.ts"));
+			const { GET: pluginsGet } = await import(mod("app/api/plugins/route.ts"));
+			const boot = bootstrapProfileStorage(target);
+			if (!boot.ok) process.exit(2);
+			try {
+				setMaintenancePhase(target, "draining");
+				const res = await pluginsGet();
+				console.log("RESULT:" + JSON.stringify({ status: res.status }));
+			} finally {
+				setMaintenancePhase(target, "idle");
+				closeAllAppDbs();
+				releaseAllProfileLocks();
+			}
+		`;
+		const repoRoot = path.resolve(import.meta.dirname, "..");
+		const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+			cwd: repoRoot,
+			env: { ...process.env, LH_DATA_DIR: coldDir, LH_AUTH_FILE: path.join(TEST_ROOT, "b3c-auth.json"), LH_REPO_ROOT: repoRoot },
+			encoding: "utf8",
+			timeout: 60_000,
+			windowsHide: true,
+		});
+		assert.equal(child.status, 0, `child failed: ${child.stderr}`);
+		const line = (child.stdout ?? "").split(/\r?\n/).reverse().find((l) => l.startsWith("RESULT:"));
+		assert.ok(line, `missing RESULT line: ${child.stdout}\n${child.stderr}`);
+		const res = JSON.parse(line.slice("RESULT:".length)) as { status: number };
+		assert.equal(res.status, 409, "cold GET /api/plugins during draining must return 409");
+		const afterRaw = fs.readFileSync(taskFile, "utf8");
+		const afterTask = JSON.parse(afterRaw) as { status: string };
+		assert.equal(afterTask.status, "running", "cold GET /api/plugins during draining must NOT mutate running task records to interrupted");
+		assert.equal(afterRaw, initialRaw, "task record file must remain byte-identical");
+	});
+
+	it("Blocker 5b (residual): external deleteBackupSnapshotV2 after beginProcessShutdown rejects immediately with 503 without queuing or incrementing activeLocalWorkCount", async () => {
+		const { spawnSync } = await import("node:child_process");
+		const shutdownBackupDir = path.join(TEST_ROOT, "b5b-backup-shutdown");
+		fs.mkdirSync(shutdownBackupDir, { recursive: true });
+		const script = `
+			import path from "node:path";
+			import { pathToFileURL } from "node:url";
+			const repo = process.env.LH_REPO_ROOT;
+			const target = process.env.LH_DATA_DIR;
+			const mod = (rel) => pathToFileURL(path.join(repo, rel)).href;
+			const { bootstrapProfileStorage } = await import(mod("src/server/profile-bootstrap.ts"));
+			const {
+				beginProcessShutdown,
+				hasAnyActiveLocalWork,
+				ProfileQuarantinedError,
+				releaseAllProfileLocks,
+			} = await import(mod("src/store/sqlite/profile-lock.ts"));
+			const { enqueueNamedSerialWork } = await import(mod("src/store/sqlite/queues.ts"));
+			const { deleteBackupSnapshotV2 } = await import(mod("src/server/backups-v2.ts"));
+			const { closeAllAppDbs } = await import(mod("src/store/sqlite/db.ts"));
+
+			const boot = bootstrapProfileStorage(target);
+			if (!boot.ok) process.exit(2);
+
+			let enteredResolve;
+			const entered = new Promise((r) => { enteredResolve = r; });
+			let releaseResolve;
+			const barrier = new Promise((r) => { releaseResolve = r; });
+
+			const busyBackupJob = enqueueNamedSerialWork("backup", async () => {
+				enteredResolve();
+				await barrier;
+				return "done";
+			}, target);
+			await entered;
+
+			const readCount = () => Number(globalThis.__lhActiveLocalWorkCount_v1 ?? 0);
+			beginProcessShutdown();
+			const activeBefore = readCount();
+			const deletePromise = deleteBackupSnapshotV2("20261207-000000-00000000", target);
+			const activeDuring = readCount();
+
+			const outcome = await Promise.race([
+				deletePromise.then(
+					(val) => ({ settled: "resolved", val }),
+					(err) => ({
+						settled: "rejected",
+						isQuarantined: err instanceof ProfileQuarantinedError,
+						status: err?.status ?? null,
+						code: err?.code ?? null,
+						message: err?.message ?? String(err),
+					}),
+				),
+				new Promise((r) => setTimeout(() => r({ settled: "timeout" }), 500)),
+			]);
+
+			releaseResolve();
+			await busyBackupJob;
+			await deletePromise.catch(() => {});
+			const activeAfter = readCount();
+			const anyAfter = hasAnyActiveLocalWork();
+			closeAllAppDbs();
+			releaseAllProfileLocks();
+			console.log("RESULT:" + JSON.stringify({ activeBefore, activeDuring, activeAfter, anyAfter, outcome }));
+		`;
+		const repoRoot = path.resolve(import.meta.dirname, "..");
+		const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+			cwd: repoRoot,
+			env: { ...process.env, LH_DATA_DIR: shutdownBackupDir, LH_AUTH_FILE: path.join(TEST_ROOT, "b5b-auth.json"), LH_REPO_ROOT: repoRoot },
+			encoding: "utf8",
+			timeout: 60_000,
+			windowsHide: true,
+		});
+		assert.equal(child.status, 0, `child failed: ${child.stderr}`);
+		const line = (child.stdout ?? "").split(/\r?\n/).reverse().find((l) => l.startsWith("RESULT:"));
+		assert.ok(line, `missing RESULT line: ${child.stdout}\n${child.stderr}`);
+		const res = JSON.parse(line.slice("RESULT:".length)) as {
+			activeBefore: number;
+			activeDuring: number;
+			activeAfter: number;
+			outcome: { settled: string; isQuarantined?: boolean; status?: number | null; code?: string | null; message?: string };
+		};
+		assert.equal(res.activeBefore, 1, "paused backup job should hold 1 active local work item");
+		assert.equal(res.activeDuring, 1, "post-shutdown deleteBackupSnapshotV2 must NOT increment activeLocalWorkCount");
+		assert.equal(res.outcome.settled, "rejected", `deleteBackupSnapshotV2 must reject immediately while backup queue is busy, got ${JSON.stringify(res.outcome)}`);
+		assert.equal(res.outcome.isQuarantined, true, "must reject with ProfileQuarantinedError");
+		assert.equal(res.outcome.status, 503);
+		assert.equal(res.outcome.code, "PROFILE_QUARANTINED");
+		assert.equal(res.activeAfter, 0);
+	});
 });

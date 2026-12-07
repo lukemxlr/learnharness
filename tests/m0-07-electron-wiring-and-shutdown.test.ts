@@ -30,7 +30,11 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 		storageFormat: "sqlite" | "legacy_json" | "empty";
 		counts: Record<string, number>;
 	};
-	createLocalSafetyCopy: (dataDir: string, userDataDir: string) => string;
+	createLocalSafetyCopy: (
+		dataDir: string,
+		userDataDir: string,
+		options?: { onAfterDbSnapshotForTest?: () => void; onAfterVacuumIntoForTest?: () => void },
+	) => string;
 	snapshotSqliteDb: (sourceDbPath: string, destDbPath: string) => void;
 	migrateLocalDataToServer: (opts: {
 		dataDir: string;
@@ -458,6 +462,52 @@ describe("M0-07-T5 local-migrate-v2 WAL-safe private copy boundary", () => {
 			fsMutable.copyFileSync = originalCopyFileSync;
 		}
 		assert.equal(mutated, true, "fault injection must have changed the source during the copy");
+	});
+
+	it("aborts legacy dryRun when a recovery marker appears during GET /api/auth/session and aborts createLocalSafetyCopy when one appears during copy", async () => {
+		// (a) Legacy dryRun: recovery marker appears during GET /api/auth/session -> must abort before any PUT/POST upload.
+		{
+			const userDataDir = makeTempDir("lh-t5-marker-after-session-");
+			const dataDir = path.join(userDataDir, "data");
+			writeLegacyProfile(dataDir);
+			const expectedOrigin = "https://server.example.test";
+			const mock = createTransferFetch({
+				session: () => {
+					fs.writeFileSync(path.join(dataDir, ".replace-journal.json"), '{"version":2,"phase":"pre_db_swap"}\n', "utf8");
+					return fakeResponse({ status: 200, body: { authRequired: false, authenticated: true } });
+				},
+			});
+			const res = await localMigrateV2.migrateLocalDataToServer({
+				dataDir,
+				userDataDir,
+				serverOrigin: expectedOrigin,
+				dryRun: true,
+				fetchImpl: mock.fetchImpl,
+			});
+			assert.equal(res.ok, false, "legacy dryRun must abort when a recovery marker appears during session check");
+			assert.match(res.error ?? "", /unfinished restore\/migration/i);
+			assert.equal(mock.calls.length, 1, "no PUT/POST upload may start after a recovery marker appears");
+			assert.equal(mock.calls.some((call) => call.method === "PUT" || call.method === "POST"), false);
+		}
+
+		// (b) createLocalSafetyCopy: recovery marker appears mid-copy -> must abort and delete the incomplete backupRoot.
+		{
+			const userDataDir = makeTempDir("lh-t5-safety-copy-marker-");
+			const dataDir = path.join(userDataDir, "data");
+			writeLegacyProfile(dataDir);
+			assert.throws(
+				() =>
+					localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir, {
+						onAfterDbSnapshotForTest: () => {
+							fs.writeFileSync(path.join(dataDir, ".replace-journal.json"), '{"version":2,"phase":"pre_db_swap"}\n', "utf8");
+						},
+					}),
+				/unfinished restore\/migration/i,
+			);
+			const backupsRoot = path.join(userDataDir, "local-backups");
+			const leftover = fs.existsSync(backupsRoot) ? fs.readdirSync(backupsRoot) : [];
+			assert.deepEqual(leftover, [], "aborted createLocalSafetyCopy must clean up its backupRoot");
+		}
 	});
 });
 
