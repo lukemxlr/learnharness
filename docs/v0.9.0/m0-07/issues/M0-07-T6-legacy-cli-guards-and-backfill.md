@@ -1,7 +1,7 @@
 # M0-07-T6 — Legacy-CLI-Fail-Closed-Guards (`migration.ts`) & `backfill-graph.ts`
 
 - **Ticket-ID:** `M0-07-T6`
-- **Status:** `OFFEN` (wartet auf `M0-07-T2`)
+- **Status:** `ERLEDIGT auf m0/m0-07-live-cutover` (`48382315070a3c4c8c2b8f04515944bafa76d25e`, DeepSeek-Read-only-Review `GO`)
 - **Integrationsbranch:** `m0/m0-07-live-cutover`
 - **Audit- / Plan-Bezug:** `STATUS.md` §2.4 (offene Legacy-V1-Merge-Transaktionalitätslücke), Review-Abschnitt `§2.4`
 - **Priorität:** `Hoch`
@@ -26,6 +26,7 @@
 
 ## Betroffene Dateien
 - `[MODIFY]` `src/server/migration.ts`
+- `[MODIFY]` `src/server/library.ts` *(rein additiver optionaler `onCatalogRawRead`-Callback für exakt konsistentes `library/catalog.json`-ABA-Snapshotting ohne Heuristiken)*
 - `[MODIFY]` `scripts/migrate-profile.mjs`
 - `[MODIFY]` `scripts/backfill-graph.ts`
 - `[NEW]` `tests/m0-07-legacy-cli-guards.test.ts`

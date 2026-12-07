@@ -2,7 +2,7 @@
 
 > **Stand:** 2026-12-07  
 > **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
-> **Letzter geprüfter Code-Commit:** `bf6798258489af57487fbe63ad074f5a3e9893b4` (`M0-07-T5` — DeepSeek-Read-only-Review `GO`)  
+> **Letzter geprüfter Code-Commit:** `48382315070a3c4c8c2b8f04515944bafa76d25e` (`M0-07-T6` — DeepSeek-Read-only-Review `GO`)  
 > **Laufende Worker:** keine  
 > **Merge nach `main` / Push:** nein (erst nach Abschluss aller Tickets `M0-07-T1`–`M0-07-T7` + GPT-6.2-Sol-High-Abschlussreview + Nutzerfreigabe)
 
@@ -17,8 +17,8 @@
 | [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `0592a9a185fccb6d9378ca933c555f96ba34deda` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `4a877d98` direkt behoben → `0592a9a1`) → Unabhängiger DeepSeek-Read-only-Review (`0592a9a1`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `43a214aa9a864553e2f809b48ba25bee555047e5` | Interner `/code-review` (4 Befunde auf `b4ffb87d` direkt behoben → `3eb133c8`) → 1. DeepSeek-Read-only-Review (`3eb133c8`: `NO-GO`, 2 Befunde: `POST /api/backups`-Admission & `413`-Regex) → Fixes → DeepSeek-Read-only-Nachreview (`43a214aa`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `bf6798258489af57487fbe63ad074f5a3e9893b4` | Interner `/code-review` (Standards + Spec, Befunde auf `197b535c` direkt behoben → `bf679825`) → Unabhängiger DeepSeek-Read-only-Review (`bf679825`: **`GO`**, 0 offene Befunde) |
-| [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T5`)** | — | — |
-| [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **OFFEN** *(benötigt `T4`, `T5`, `T6`)* | — | — |
+| [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `48382315070a3c4c8c2b8f04515944bafa76d25e` | Interner `/code-review` (Standards + Spec, Befunde auf `139cef7a` → `0b9ae46c`) → DeepSeek-Read-only-Reviews (`0b9ae46c`: `NO-GO`, ABA-Prüfung unerreichbar → `fed3f33a`: `NO-GO`, Study-Library-Disk-Pfade & Attachment-Meta-ABA → `93e91fc8`: `NO-GO`, `library/catalog.json`-ABA → `82521056`: `NO-GO`, kopierte Ordner-`diskIdentity` & Future-`updatedAt` → Grundannahmen-Fix `onCatalogRawRead` → `48382315`: **`GO`**, 0 blockierende Befunde) |
+| [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **OFFEN (entsperrt — `T1`–`T6` ERLEDIGT)** | — | — |
 
 ---
 
@@ -160,7 +160,41 @@
 
 ---
 
-## 7. Konkreter nächster Schritt (nach `/clear`)
+## 7. Zusammenfassung `M0-07-T6` (`79704a0d..48382315`)
 
-- Frische Session starten und **`M0-07-T6`** ([`m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md)) auf `m0/m0-07-live-cutover` umsetzen.
-- Nach Abschluss von `T6` folgt das finale Integrationsticket **`M0-07-T7`** + der umfassende unabhängige **GPT-6.2-Sol-High-Abschlussreview** für das gesamte M0-07.
+### Commits auf `m0/m0-07-live-cutover`
+- `139cef7a` — `feat(m0-07-t6): fail-closed legacy CLI guards and SQLite backfill`
+- `0b9ae46c` — `fix(m0-07-t6): address internal code-review findings (vanished sourceDir, clean error propagation, ABA check, backfill PATHS.data)`
+- `fed3f33a` — `fix(m0-07-t6): verify read-time source snapshots post-export to close ABA TOCTOU window`
+- `93e91fc8` — `fix(m0-07-t6): snapshot real Study Library disk paths and attachment meta files to close residual ABA`
+- `82521056` — `fix(m0-07-t6): verify bundled Study Library catalog entries against read-time catalog snapshot (closes catalog ABA)`
+- `48382315` — `fix(m0-07-t6): snapshot exact raw library/catalog.json bytes via onCatalogRawRead (eliminates catalog ABA and folder re-keying false positive)` *(geprüfter GO-Commit)*
+
+### Umgesetzte Architektur- & Sicherheitsverträge
+1. **Owner-Lease & Fail-Closed-Guards in `importProfile()` / `planProfileImport()` (`src/server/migration.ts`):**
+   - `assertNoProfileLockReadOnly()` prüft strikt read-only (0 Dateien/Verzeichnisse) sowohl fremde/stale als auch In-Process-`.profile.lock`-Dateien (`ProfileLockError`).
+   - `assertLegacyProfileDirCompatible()` lehnt v0.9-SQLite-Marker (`learnharness.db`, `-wal`, `-shm`, `-journal`, Windows-case-insensitiv & inkl. Symlinks) mit `SQLITE_PROFILE_UNSUPPORTED` und unaufgelöste Recovery-/Migrations-Marker (`.restore-rollback-*`, `.restore-committed`, `.migrating-*`) mit `PROFILE_RECOVERY_PENDING` ab und verweist auf V2-Backup/Restore.
+   - `importProfile({ dryRun: false })` prüft read-only auf bestehendes `.profile.lock`, erwirbt den OS-Owner-Lease (`acquireProfileOwnerLock(resolvedTarget)`) **vor** Marker-Prüfung, Planung, Validierung und erstem Write, hält ihn im `finally` bis nach dem letzten Write und räumt ein neu angelegtes leeres Zielverzeichnis bei `!integrity.valid` nach `lease.release()` sauber wieder auf (erhält sämtliche `tests/migration.test.ts`-Verträge).
+2. **Strikt schreibgeschützter Export & lückenlose Pre-/Post-Export-TOCTOU-/ABA-Absicherung (`src/server/migration.ts`, `src/server/library.ts`):**
+   - `exportProfile()` legt **0** Dateien/Locks in `sourceDir` an (`:ro`-kompatibel), prüft vor dem ersten Lesen `assertNoProfileLockReadOnly` + `assertLegacyProfileDirCompatible` und erfasst das Vorher-Inventar aller exportierbaren Domänen.
+   - Jeder tatsächliche Dateilesevorgang (inkl. `readExportSourceFile`, `attachments/<id>.meta.json` inkl. kanonischem Abgleich gegen `resolved.meta`, Attachment-Binaries, extern referenzierter Dateien, realer Study-Library-`entry.diskPath`-Dateien sowie exakter roher `library/catalog.json`-Bytes bzw. deren Abwesenheit über den rein additiven optionalen Callback `onCatalogRawRead` in `src/server/library.ts`) wird als Read-Time-Snapshot festgehalten.
+   - Unmittelbar vor der Veröffentlichung von `manifest.json` prüft `exportProfile()` erneut `sourceDir`-Existenz/Nicht-Symlink, Lock-/Marker-Freiheit, Pre/Post-Inventar-Gleichheit, alle Read-Time-Snapshots & -Abwesenheiten (`verifyReadTimeSourceSnapshots`, schließt das ABA-Fenster ohne false positive bei kopierten §5.1-Library-Ordnern) sowie sämtliche geschriebenen Bundle-Payloads. Bei jeder Abweichung wird **kein** `manifest.json` veröffentlicht und das unvollständige Bundle bereinigt (`EXPORT_TOCTOU_CONFLICT`).
+3. **Legacy-CLI (`scripts/migrate-profile.mjs`) & ehrliche Einschränkungs-Doku:**
+   - Läuft unverändert nativ unter Node ohne `tsx`, gibt klare Ablehnungsmeldungen mit Exit-Code `1` und bei `--json` strukturiertes `{ ok: false, error, code, lockPath? }` aus.
+   - Dokumentiert ehrlich in CLI-Header/Usage, `migration.ts`-JSDoc und `STATUS.md` §2.4, dass die Offline-v0.8-CLI keine domänenübergreifende Gesamttransaktion besitzt und strikt auf reine Offline-v0.8-JSON-Profile beschränkt ist.
+4. **SQLite-kompatibles `scripts/backfill-graph.ts`:**
+   - Nutzt `stores.chatStore` aus `src/server/stores.ts` nach explizitem `bootstrapProfileStorage(PATHS.data)` (kein Import mehr aus dem Legacy-JSON-Adapter `src/store/chats.ts`), bricht bei `!boot.ok` fail-closed ab und gibt im `finally` stets `closeAllAppDbs()` + `releaseAllProfileLocks()` frei.
+
+### Verifikation & Review-Ergebnisse (`48382315`)
+- **Ticket- & Regressionssuite (`tests/m0-07-legacy-cli-guards.test.ts` + `tests/migration.test.ts` + `tests/study-library.test.ts`):** **38/38 Tests, 8 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. SQLite-/Lock-/Recovery-Ablehnung, aktiv gehaltenem `.profile.lock` gegen Parallelprozess, TOCTOU-Races `(a)`–`(d)`, ABA-Races `(e)` Chat / `(f)` Attachment-Meta / `(g)` `library/catalog.json` mit 3 Probes, kopiertem §5.1-Study-Library-Ordner-Profil, nativem CLI-`--json`-Fehlervertrag & SQLite-`backfill-graph.ts`-Subprozess).
+- **Vollständige M0-Suite (`tests/m0-*.test.ts`, alle 32 Dateien, `NODE_OPTIONS="--max-old-space-size=4096"`, `--test-concurrency=2` auf `48382315`):** **388/388 Tests, 97 Suites, 0 Fehler, 0 Skips (Exit 0)**.
+- **`npx tsc --noEmit`**, **`npx eslint` auf allen geänderten Dateien** & **`graphify update .`:** jeweils **Exit 0** (Graph aktuell: 13.100 Nodes, 41.080 Edges, 338 Communities).
+- **Unabhängiger DeepSeek-Read-only-Ticket-Review:** **`GO`** auf exakt `48382315070a3c4c8c2b8f04515944bafa76d25e` (0 blockierende Befunde; zusätzlich unabhängige Read-only-Probe für `library/catalog.json` absent-at-read → present-at-post bestätigt).
+- **Worktree-Housekeeping:** Temporärer M0-07-T6-Worker-Worktree (`t3/f6f9d9c0`) nach sicherem Unlink seiner `node_modules`-Junction abgemeldet und Branch gelöscht (Haupt-Worktree-Abhängigkeiten, `repo-beta-paket-1` und fremde Änderungen `AGENTS.md`, `.scratch/`, `docs/agents/` unberührt).
+
+---
+
+## 8. Konkreter nächster Schritt (nach `/clear`)
+
+- Frische Session starten und das finale Integrationsticket **`M0-07-T7`** ([`m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md)) auf `m0/m0-07-live-cutover` umsetzen.
+- Nach Abschluss von `T7` folgt der umfassende unabhängige **GPT-6.2-Sol-High-Abschlussreview** für das gesamte M0-07 (`main..<finaler Commit>`) vor Integration nach `main`.
