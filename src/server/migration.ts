@@ -536,18 +536,30 @@ function acquireBundleExportLock(
 	realSourceDir: string,
 	bundleExistedBefore: boolean,
 ): { lease: BundleExportLockLease; bundleParentReal: string } {
-	const bundleParent = path.dirname(/* turbopackIgnore: true */ resolvedBundle);
-	const bundleBase = path.basename(/* turbopackIgnore: true */ resolvedBundle);
-	if (!bundleExistedBefore) {
+	let bundleParentReal: string;
+	let bundleBase: string;
+	if (bundleExistedBefore) {
+		// Canonicalize the existing bundle path itself via realpathSync.native so
+		// Windows NTFS 8.3 short names, long names, and parent aliases all map to
+		// the exact same canonical parent + basename lock file.
+		const canonicalBundle = fs.realpathSync.native(/* turbopackIgnore: true */ resolvedBundle);
+		if (isSameOrInsidePath(realSourceDir, canonicalBundle)) {
+			throw new Error("Bundle directory resolves inside the source profile directory");
+		}
+		bundleParentReal = path.dirname(/* turbopackIgnore: true */ canonicalBundle);
+		bundleBase = path.basename(/* turbopackIgnore: true */ canonicalBundle);
+	} else {
+		const bundleParent = path.dirname(/* turbopackIgnore: true */ resolvedBundle);
 		fs.mkdirSync(/* turbopackIgnore: true */ bundleParent, { recursive: true });
-	}
-	const bundleParentReal = fs.realpathSync.native(/* turbopackIgnore: true */ bundleParent);
-	const physicalBundleCandidate = path.join(/* turbopackIgnore: true */ bundleParentReal, bundleBase);
-	if (isSameOrInsidePath(realSourceDir, physicalBundleCandidate)) {
-		throw new Error("Bundle directory resolves inside the source profile directory");
-	}
-	if (!bundleExistedBefore && isSameOrInsidePath(realSourceDir, bundleParentReal)) {
-		throw new Error("Bundle directory parent resolves inside the source profile directory");
+		bundleParentReal = fs.realpathSync.native(/* turbopackIgnore: true */ bundleParent);
+		bundleBase = path.basename(/* turbopackIgnore: true */ resolvedBundle);
+		const physicalBundleCandidate = path.join(/* turbopackIgnore: true */ bundleParentReal, bundleBase);
+		if (isSameOrInsidePath(realSourceDir, physicalBundleCandidate)) {
+			throw new Error("Bundle directory resolves inside the source profile directory");
+		}
+		if (isSameOrInsidePath(realSourceDir, bundleParentReal)) {
+			throw new Error("Bundle directory parent resolves inside the source profile directory");
+		}
 	}
 	const siblingLockPath =
 		bundleBase && !isSameOrInsidePath(realSourceDir, bundleParentReal)
@@ -595,27 +607,50 @@ function acquireBundleExportLock(
 	};
 }
 
+function invalidateManifestSync(manifestPath: string): boolean {
+	const deadline = Date.now() + 250;
+	for (let delay = 5; ; delay = Math.min(delay * 2, 40)) {
+		try {
+			fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
+			return true;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOENT") return true;
+			const isTransientWinSharing =
+				process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY");
+			if (!isTransientWinSharing || Date.now() >= deadline) {
+				break;
+			}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+		}
+	}
+	// Fallback if unlink failed: rename manifest.json away from the canonical path.
+	try {
+		fs.renameSync(/* turbopackIgnore: true */ manifestPath, `${manifestPath}.aborted-${randomUUID()}`);
+		return true;
+	} catch {
+		return fs.lstatSync(/* turbopackIgnore: true */ manifestPath, { throwIfNoEntry: false }) === undefined;
+	}
+}
+
 function rollbackExistingExportBundle(
 	resolvedBundle: string,
 	writtenPayloadRels: readonly string[],
 	backedUpPayloads: ReadonlyMap<string, string>,
 	newlyCreatedPayloads: ReadonlySet<string>,
+	createdDirs: ReadonlySet<string>,
 	publishedManifest: boolean,
 	prevManifestBackupPath: string | null,
-): void {
+): { allRestored: boolean; failedRels: string[]; manifestInvalidated: boolean } {
 	const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
+	let manifestInvalidated = true;
 	// If no prior manifest existed, remove the newly published manifest FIRST before
 	// deleting newly created payloads so readers never see a manifest referencing missing files.
 	if (publishedManifest && !prevManifestBackupPath) {
-		try {
-			fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
-		} catch {
-			/* manifest not present or already removed */
-		}
+		manifestInvalidated = invalidateManifestSync(manifestPath);
 	}
 
-	let allBackedUpPayloadsRestored = true;
-	const candidateDirs = new Set<string>();
+	const failedRels: string[] = [];
 	for (const rel of writtenPayloadRels) {
 		const full = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
 		const backupPath = backedUpPayloads.get(rel);
@@ -624,7 +659,7 @@ function rollbackExistingExportBundle(
 				fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(/* turbopackIgnore: true */ full), { recursive: true });
 				writePayloadFileAtomicSync(full, fs.readFileSync(/* turbopackIgnore: true */ backupPath));
 			} catch {
-				allBackedUpPayloadsRestored = false;
+				failedRels.push(rel);
 			}
 		} else if (newlyCreatedPayloads.has(rel)) {
 			try {
@@ -632,41 +667,28 @@ function rollbackExistingExportBundle(
 			} catch {
 				/* best-effort cleanup of newly created payload */
 			}
-			let dir = path.dirname(/* turbopackIgnore: true */ full);
-			while (dir !== resolvedBundle && isSameOrInsidePath(resolvedBundle, dir)) {
-				candidateDirs.add(dir);
-				const parent = path.dirname(/* turbopackIgnore: true */ dir);
-				if (parent === dir) break;
-				dir = parent;
-			}
 		}
 	}
 
 	// Restore a prior manifest ONLY AFTER all backed-up payloads are restored; if any
-	// payload restore failed, remove the manifest rather than leaving a mismatched one.
+	// payload restore failed, invalidate the manifest rather than leaving a mismatched one.
 	if (prevManifestBackupPath) {
-		if (allBackedUpPayloadsRestored) {
+		if (failedRels.length === 0) {
 			if (publishedManifest) {
 				try {
 					writePayloadFileAtomicSync(manifestPath, fs.readFileSync(/* turbopackIgnore: true */ prevManifestBackupPath));
 				} catch {
-					try {
-						fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
-					} catch {
-						/* best-effort fail-closed manifest removal */
-					}
+					failedRels.push("manifest.json");
+					manifestInvalidated = invalidateManifestSync(manifestPath);
 				}
 			}
 		} else {
-			try {
-				fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
-			} catch {
-				/* best-effort fail-closed manifest removal */
-			}
+			manifestInvalidated = invalidateManifestSync(manifestPath);
 		}
 	}
 
-	const sortedDirs = [...candidateDirs].sort((a, b) => b.length - a.length);
+	// Prune ONLY directories that this export actually created (never pre-existing empty dirs).
+	const sortedDirs = [...createdDirs].sort((a, b) => b.length - a.length);
 	for (const dir of sortedDirs) {
 		try {
 			fs.rmdirSync(/* turbopackIgnore: true */ dir);
@@ -674,6 +696,11 @@ function rollbackExistingExportBundle(
 			/* directory not empty or already removed */
 		}
 	}
+	return {
+		allRestored: failedRels.length === 0,
+		failedRels,
+		manifestInvalidated,
+	};
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -2387,9 +2414,11 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const writtenPayloadRels: string[] = [];
 	const backedUpPayloads = new Map<string, string>();
 	const newlyCreatedPayloads = new Set<string>();
+	const createdDirs = new Set<string>();
 	let prevManifestBackupPath: string | null = null;
 	let publishedByRename = false;
 	let publishedManifest = false;
+	let preserveBackupStagingDir = false;
 
 	try {
 		// Re-verify the entire target tree under the exclusive bundle export lock
@@ -2468,6 +2497,19 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 				assertBundleTargetTreeSafe(resolvedBundle, realSourceDir, [rel]);
 				const dest = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
 				const destDir = path.dirname(/* turbopackIgnore: true */ dest);
+				// Record ONLY directories that do not exist yet so rollback never deletes
+				// pre-existing empty directories inside the destination.
+				let dirCursor = destDir;
+				while (dirCursor !== resolvedBundle && isSameOrInsidePath(resolvedBundle, dirCursor)) {
+					if (!fs.lstatSync(/* turbopackIgnore: true */ dirCursor, { throwIfNoEntry: false })) {
+						createdDirs.add(dirCursor);
+					} else {
+						break;
+					}
+					const parent = path.dirname(/* turbopackIgnore: true */ dirCursor);
+					if (parent === dirCursor) break;
+					dirCursor = parent;
+				}
 				fs.mkdirSync(/* turbopackIgnore: true */ destDir, { recursive: true });
 				const physicalDestDir = fs.realpathSync.native(/* turbopackIgnore: true */ destDir);
 				if (isSameOrInsidePath(realSourceDir, physicalDestDir) || !isSameOrInsidePath(physicalBundleRoot, physicalDestDir)) {
@@ -2551,24 +2593,60 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	} catch (err) {
 		if (publishedByRename && !bundleExistedBefore) {
+			// Invalidate manifest.json FIRST so a Windows sharing error during recursive
+			// directory removal can never leave an aborted export with a live manifest.json.
+			const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
+			const manifestInvalidated = invalidateManifestSync(manifestPath);
 			try {
-				fs.rmSync(/* turbopackIgnore: true */ resolvedBundle, { recursive: true, force: true });
+				fs.rmSync(/* turbopackIgnore: true */ resolvedBundle, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
 			} catch {
-				/* best-effort removal of aborted brand-new bundle */
+				/* directory may remain partially held on Windows; manifest invalidation was checked above */
+			}
+			if (!manifestInvalidated) {
+				const baseMsg = err instanceof Error ? err.message : String(err);
+				throw new LegacyMigrationGuardError(
+					`${baseMsg} Cleanup could not remove or rename "${manifestPath}"; delete the incomplete bundle directory "${resolvedBundle}" manually.`,
+					"EXPORT_TOCTOU_CONFLICT",
+				);
 			}
 		} else if (writtenPayloadRels.length > 0 || publishedManifest) {
-			rollbackExistingExportBundle(
+			const rollback = rollbackExistingExportBundle(
 				resolvedBundle,
 				writtenPayloadRels,
 				backedUpPayloads,
 				newlyCreatedPayloads,
+				createdDirs,
 				publishedManifest,
 				prevManifestBackupPath,
 			);
+			if (!rollback.allRestored && stagingDir) {
+				preserveBackupStagingDir = true;
+				const prevBackupDir = path.join(/* turbopackIgnore: true */ stagingDir, ".prev-backup");
+				// Clean up only the aborted new staged payloads; keep .prev-backup intact.
+				try {
+					for (const entry of fs.readdirSync(/* turbopackIgnore: true */ stagingDir)) {
+						if (entry === ".prev-backup") continue;
+						try {
+							fs.rmSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ stagingDir, entry), {
+								recursive: true,
+								force: true,
+							});
+						} catch {
+							/* best-effort cleanup of non-backup staged entries */
+						}
+					}
+				} catch {
+					/* ignore */
+				}
+				const baseMsg = err instanceof Error ? err.message : String(err);
+				throw new Error(
+					`${baseMsg} Rollback could not restore [${rollback.failedRels.join(", ")}]; original backup copies were preserved at "${prevBackupDir}".`,
+				);
+			}
 		}
 		throw err;
 	} finally {
-		if (!publishedByRename && stagingDir) {
+		if (!publishedByRename && !preserveBackupStagingDir && stagingDir) {
 			try {
 				fs.rmSync(/* turbopackIgnore: true */ stagingDir, { recursive: true, force: true });
 			} catch {

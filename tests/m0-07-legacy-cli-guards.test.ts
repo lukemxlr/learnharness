@@ -827,6 +827,274 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		assert.deepEqual(snapshotTree(sourceDir), before, "sourceDir must stay strictly read-only and byte-identical");
 	});
 
+	it("7b-alias-lock (Re-Review 4 #1): locks the canonical NTFS path so 8.3 short name and long name (and parent junction aliases) share one export lock", () => {
+		const work = mkTempDir("lh-m0-07-t6-7b-alias-");
+		const sourceA = createLegacySource(path.join(work, "source-a"));
+		const sourceB = createLegacySource(path.join(work, "source-b"));
+		fs.writeFileSync(
+			path.join(sourceB, "settings.json"),
+			`${JSON.stringify({ theme: "alias-b-distinct", updatedAt: "2026-12-07T14:00:00.000Z" }, null, "\t")}\n`,
+			"utf8",
+		);
+		const bundleLong = path.join(work, "very-long-bundle-directory-name");
+		fs.mkdirSync(bundleLong, { recursive: true });
+
+		// Collect all alias paths that physically point to bundleLong:
+		// 1. Parent junction alias (always available)
+		const parentAlias = path.join(work, "parent-alias");
+		fs.symlinkSync(work, parentAlias, process.platform === "win32" ? "junction" : "dir");
+		const aliasPaths: string[] = [path.join(parentAlias, "very-long-bundle-directory-name")];
+
+		// 2. Windows NTFS 8.3 short name when enabled on the temp volume
+		if (process.platform === "win32") {
+			const probe = spawnSync("cmd.exe", ["/d", "/s", "/c", `for %I in ("${bundleLong}") do @echo %~sI`], {
+				encoding: "utf8",
+				windowsHide: true,
+				windowsVerbatimArguments: true,
+			});
+			const shortPath = (probe.stdout ?? "").trim();
+			assert.ok(
+				shortPath && shortPath.toLowerCase() !== bundleLong.toLowerCase() && fs.existsSync(shortPath),
+				`expected Windows 8.3 short path for ${bundleLong}, got "${shortPath}" (stderr=${probe.stderr})`,
+			);
+			aliasPaths.unshift(shortPath);
+		}
+
+		const realSourceA = fs.realpathSync.native(sourceA);
+		const manifestPath = path.join(bundleLong, "manifest.json");
+		for (const aliasBundle of aliasPaths) {
+			fs.rmSync(manifestPath, { force: true });
+			const fsMutable = fs as unknown as { lstatSync: typeof fs.lstatSync };
+			const origLstatSync = fsMutable.lstatSync;
+			let triedAlias = false;
+			let aliasRejected = false;
+			let inExportB = false;
+
+			fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
+				if (
+					!inExportB &&
+					!triedAlias &&
+					path.resolve(String(target)).toLowerCase() === path.resolve(realSourceA).toLowerCase() &&
+					fs.existsSync(manifestPath)
+				) {
+					triedAlias = true;
+					inExportB = true;
+					try {
+						assert.throws(
+							() =>
+								exportProfile({
+									sourceDir: sourceB,
+									bundleDir: aliasBundle,
+									sourceFilesRoot: path.join(sourceB, "source-files"),
+									sourceOs: "win32",
+								}),
+							(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+							`concurrent export via alias ${aliasBundle} must share canonical lock with ${bundleLong}`,
+						);
+						aliasRejected = true;
+					} finally {
+						inExportB = false;
+					}
+				}
+				return (origLstatSync as (...args: unknown[]) => unknown)(target, ...rest);
+			}) as typeof fs.lstatSync;
+
+			try {
+				exportProfile({
+					sourceDir: sourceA,
+					bundleDir: bundleLong,
+					sourceFilesRoot: path.join(sourceA, "source-files"),
+					sourceOs: "win32",
+				});
+			} finally {
+				fsMutable.lstatSync = origLstatSync;
+			}
+
+			assert.equal(triedAlias, true, `must have attempted concurrent export via alias ${aliasBundle}`);
+			assert.equal(aliasRejected, true, `concurrent export via alias ${aliasBundle} must be rejected`);
+		}
+	});
+
+	it("7b-rmsync-ebusy (Re-Review 4 #2): invalidates manifest.json before recursive cleanup so a Windows EBUSY on rmSync never leaves an aborted bundle valid", () => {
+		const work = mkTempDir("lh-m0-07-t6-7b-rmebusy-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "fresh-bundle");
+		const realSourceDir = fs.realpathSync.native(sourceDir);
+		const manifestPath = path.join(bundleDir, "manifest.json");
+
+		const fsMutable = fs as unknown as { lstatSync: typeof fs.lstatSync; rmSync: typeof fs.rmSync };
+		const origLstatSync = fsMutable.lstatSync;
+		const origRmSync = fsMutable.rmSync;
+		let mutatedSource = false;
+		let injectedRmError = false;
+
+		fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
+			if (
+				!mutatedSource &&
+				path.resolve(String(target)).toLowerCase() === path.resolve(realSourceDir).toLowerCase() &&
+				fs.existsSync(manifestPath)
+			) {
+				mutatedSource = true;
+				fs.appendFileSync(path.join(sourceDir, "settings.json"), "\n", "utf8");
+			}
+			return (origLstatSync as (...args: unknown[]) => unknown)(target, ...rest);
+		}) as typeof fs.lstatSync;
+
+		fsMutable.rmSync = ((target: fs.PathLike, options?: fs.RmOptions) => {
+			if (path.resolve(String(target)).toLowerCase() === path.resolve(bundleDir).toLowerCase()) {
+				injectedRmError = true;
+				const err = new Error("EBUSY: resource busy or locked") as NodeJS.ErrnoException;
+				err.code = "EBUSY";
+				throw err;
+			}
+			return origRmSync(target, options);
+		}) as typeof fs.rmSync;
+
+		try {
+			assert.throws(
+				() =>
+					exportProfile({
+						sourceDir,
+						bundleDir,
+						sourceFilesRoot: path.join(sourceDir, "source-files"),
+						sourceOs: "win32",
+					}),
+				(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+			);
+		} finally {
+			fsMutable.lstatSync = origLstatSync;
+			fsMutable.rmSync = origRmSync;
+		}
+
+		assert.equal(mutatedSource, true, "source must have mutated during post-publish check");
+		assert.equal(injectedRmError, true, "EBUSY must have been injected on rmSync(bundleDir)");
+		assert.equal(
+			fs.existsSync(manifestPath),
+			false,
+			"manifest.json MUST be removed/invalidated before rmSync even when rmSync fails with EBUSY",
+		);
+	});
+
+	it("7b-rollback-dirs-and-backup (Re-Review 4 #3): preserves pre-existing empty directories on rollback and preserves backup copies when payload restore fails", () => {
+		// (a) Pre-existing empty directory inside existing bundleDir must survive rollback while export-created dirs are pruned.
+		{
+			const work = mkTempDir("lh-m0-07-t6-7b-emptydir-");
+			const sourceDir = createLegacySource(path.join(work, "source"));
+			const bundleDir = path.join(work, "existing-bundle");
+			const preExistingEmptyDir = path.join(bundleDir, "prompts", "teacher");
+			fs.mkdirSync(preExistingEmptyDir, { recursive: true });
+
+			const manifestPath = path.join(bundleDir, "manifest.json");
+			const fsMutable = fs as unknown as { renameSync: typeof fs.renameSync };
+			const origRenameSync = fsMutable.renameSync;
+			fsMutable.renameSync = ((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+				if (path.resolve(String(newPath)).toLowerCase() === path.resolve(manifestPath).toLowerCase()) {
+					const err = new Error("simulated manifest EIO") as NodeJS.ErrnoException;
+					err.code = "EIO";
+					throw err;
+				}
+				return origRenameSync(oldPath, newPath);
+			}) as typeof fs.renameSync;
+
+			try {
+				assert.throws(
+					() =>
+						exportProfile({
+							sourceDir,
+							bundleDir,
+							sourceFilesRoot: path.join(sourceDir, "source-files"),
+							sourceOs: "win32",
+						}),
+					/simulated manifest EIO/,
+				);
+			} finally {
+				fsMutable.renameSync = origRenameSync;
+			}
+
+			assert.equal(fs.existsSync(preExistingEmptyDir), true, "pre-existing empty directory prompts/teacher must NOT be deleted by rollback");
+			assert.equal(fs.existsSync(path.join(preExistingEmptyDir, "20-teaching.md")), false, "newly written file must be removed");
+			assert.equal(fs.existsSync(path.join(bundleDir, "chats")), false, "directory created by the aborted export must be pruned");
+		}
+
+		// (b) When restoring a backed-up payload fails during rollback, finally must preserve .prev-backup instead of deleting it.
+		{
+			const work = mkTempDir("lh-m0-07-t6-7b-restorefail-");
+			const sourceDir = createLegacySource(path.join(work, "source"));
+			const bundleDir = path.join(work, "existing-v1");
+			exportProfile({
+				sourceDir,
+				bundleDir,
+				sourceFilesRoot: path.join(sourceDir, "source-files"),
+				sourceOs: "win32",
+			});
+			const v1SettingsBytes = fs.readFileSync(path.join(bundleDir, "settings.json"));
+			const v1ManifestBytes = fs.readFileSync(path.join(bundleDir, "manifest.json"));
+
+			// Update sourceDir for V2
+			fs.writeFileSync(
+				path.join(sourceDir, "settings.json"),
+				`${JSON.stringify({ theme: "v2-fail-restore", updatedAt: "2026-12-07T15:00:00.000Z" }, null, "\t")}\n`,
+				"utf8",
+			);
+
+			const manifestPath = path.join(bundleDir, "manifest.json");
+			const settingsPath = path.join(bundleDir, "settings.json");
+			const fsMutable = fs as unknown as { renameSync: typeof fs.renameSync };
+			const origRenameSync = fsMutable.renameSync;
+			let manifestFailed = false;
+			let settingsRestoreFailed = false;
+
+			fsMutable.renameSync = ((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+				const target = path.resolve(String(newPath)).toLowerCase();
+				if (target === path.resolve(manifestPath).toLowerCase()) {
+					manifestFailed = true;
+					const err = new Error("simulated manifest EIO") as NodeJS.ErrnoException;
+					err.code = "EIO";
+					throw err;
+				}
+				if (manifestFailed && target === path.resolve(settingsPath).toLowerCase()) {
+					settingsRestoreFailed = true;
+					const err = new Error("simulated rollback payload restore EIO") as NodeJS.ErrnoException;
+					err.code = "EIO";
+					throw err;
+				}
+				return origRenameSync(oldPath, newPath);
+			}) as typeof fs.renameSync;
+
+			try {
+				assert.throws(
+					() =>
+						exportProfile({
+							sourceDir,
+							bundleDir,
+							sourceFilesRoot: path.join(sourceDir, "source-files"),
+							sourceOs: "win32",
+						}),
+					/backup|preserved|simulated manifest EIO/i,
+				);
+			} finally {
+				fsMutable.renameSync = origRenameSync;
+			}
+
+			assert.equal(manifestFailed, true);
+			assert.equal(settingsRestoreFailed, true);
+			assert.equal(fs.existsSync(manifestPath), false, "mismatched manifest.json must be removed fail-closed when payload restore fails");
+			const stageDirs = fs
+				.readdirSync(bundleDir)
+				.filter((name) => name.startsWith(".lh-export-stage-") || name.startsWith(".lh-export-backup-"));
+			assert.equal(stageDirs.length, 1, `expected preserved backup dir after failed rollback, found ${JSON.stringify(stageDirs)}`);
+			const preservedRoot = path.join(bundleDir, stageDirs[0]!);
+			const preservedSettings = fs.existsSync(path.join(preservedRoot, ".prev-backup", "settings.json"))
+				? path.join(preservedRoot, ".prev-backup", "settings.json")
+				: path.join(preservedRoot, "settings.json");
+			const preservedManifest = fs.existsSync(path.join(preservedRoot, ".prev-backup", "manifest.json"))
+				? path.join(preservedRoot, ".prev-backup", "manifest.json")
+				: path.join(preservedRoot, "manifest.json");
+			assert.deepEqual(fs.readFileSync(preservedSettings), v1SettingsBytes, "V1 settings.json backup must be preserved intact");
+			assert.deepEqual(fs.readFileSync(preservedManifest), v1ManifestBytes, "V1 manifest.json backup must be preserved intact");
+		}
+	});
+
 	it("7-cwd (Re-Review 2 #3): exporting into an existing empty current working directory (--out .) succeeds without EBUSY", () => {
 		const work = mkTempDir("lh-m0-07-t6-cwd-");
 		const sourceDir = createLegacySource(path.join(work, "source"));
