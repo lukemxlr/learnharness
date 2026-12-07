@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 /**
- * Safe Profile Migration CLI (Node 26 native ESM + TS type-stripping).
+ * Offline v0.8 JSON Profile Migration CLI (Node 26 native ESM + TS type-stripping).
+ *
+ * `migrate-profile.mjs` is the LEGACY OFFLINE v0.8 JSON migration CLI. It has no
+ * multi-store transaction and is strictly restricted to pure offline v0.8 JSON
+ * profiles. v0.9 SQLite profiles (learnharness.db) MUST use the transactional V2
+ * backup/restore workflow instead (POST /api/backups/import or In-App Backup &
+ * Restore; for export GET/POST /api/backups or In-App Backup).
  *
  * Usage:
  *   node scripts/migrate-profile.mjs export --source <dir> --out <bundleDir> [--source-files-root <dir>] [--source-os <os>] [--json]
@@ -10,9 +16,15 @@
 import path from "node:path";
 import { exportProfile, importProfile } from "../src/server/migration.ts";
 
+const OFFLINE_CLI_NOTE =
+	"migrate-profile.mjs is the offline v0.8 JSON migration CLI (no multi-store transaction). " +
+	"v0.9 SQLite profiles must use V2 backup/restore (POST /api/backups/import or In-App Backup & Restore; " +
+	"export: GET/POST /api/backups or In-App Backup).";
+
 function usage(exitCode = 1) {
 	const out = exitCode === 0 ? console.log : console.error;
 	out(
+		`${OFFLINE_CLI_NOTE}\n` +
 		"Usage:\n" +
 		"  node scripts/migrate-profile.mjs export --source <dir> --out <bundleDir> [--source-files-root <dir>] [--source-os <os>] [--json]\n" +
 		"  node scripts/migrate-profile.mjs import --bundle <bundleDir> [--target <dir>] (--dry-run | --apply) [--target-platform <os>] [--json]",
@@ -170,16 +182,29 @@ function printImportSummary(report) {
 	console.log(formatDiagnostics(report.diagnostics));
 }
 
+let activeJson = false;
+
+function reportFatalError(err, json) {
+	const message = err instanceof Error ? err.message : String(err);
+	const code = err && typeof err === "object" && typeof err.code === "string" ? err.code : "MIGRATION_ERROR";
+	const lockPath = err && typeof err === "object" && typeof err.lockPath === "string" ? err.lockPath : undefined;
+	console.error(`[migrate-profile] ${message}`);
+	if (json) {
+		console.log(JSON.stringify({ ok: false, error: message, code, ...(lockPath ? { lockPath } : {}) }, null, 2));
+	}
+	process.exit(1);
+}
+
 function main() {
 	let parsed;
 	try {
 		parsed = parseArgs(process.argv.slice(2));
 	} catch (err) {
-		console.error(`[migrate-profile] ${err instanceof Error ? err.message : String(err)}`);
-		usage(1);
+		reportFatalError(err, process.argv.includes("--json"));
 	}
 
 	const { subcommand, flags } = parsed;
+	activeJson = flags.json;
 
 	if (subcommand === "export") {
 		const report = exportProfile({
@@ -222,6 +247,5 @@ function main() {
 try {
 	main();
 } catch (err) {
-	console.error(`[migrate-profile] ${err instanceof Error ? err.message : String(err)}`);
-	process.exit(1);
+	reportFatalError(err, activeJson);
 }

@@ -1,0 +1,666 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { after, afterEach, describe, it } from "node:test";
+
+// Isolated profile root BEFORE importing ANY config-loading server/store module.
+const ISOLATED_STORE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-07-t6-"));
+const ISOLATED_DATA_DIR = path.join(ISOLATED_STORE_ROOT, "data");
+const ISOLATED_AUTH_FILE = path.join(ISOLATED_STORE_ROOT, "auth.json");
+fs.mkdirSync(ISOLATED_DATA_DIR, { recursive: true });
+fs.writeFileSync(ISOLATED_AUTH_FILE, "{}\n", "utf8");
+
+const priorEnv = {
+	LH_DATA_DIR: process.env.LH_DATA_DIR,
+	LH_AUTH_FILE: process.env.LH_AUTH_FILE,
+};
+process.env.LH_DATA_DIR = ISOLATED_DATA_DIR;
+process.env.LH_AUTH_FILE = ISOLATED_AUTH_FILE;
+
+const {
+	LegacyMigrationGuardError,
+	assertLegacyProfileDirCompatible,
+	assertNoProfileLockReadOnly,
+	exportProfile,
+	importProfile,
+	planProfileImport,
+} = await import("../src/server/migration.ts");
+const {
+	PROFILE_LOCK_FILENAME,
+	ProfileLockError,
+	acquireProfileOwnerLock,
+	releaseAllProfileLocks,
+} = await import("../src/store/sqlite/profile-lock.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { createExtractionPipeline } = await import("../src/agent/subagents/extraction.ts");
+const { runBackfillGraph } = await import("../scripts/backfill-graph.ts");
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const LEGACY_FIXTURE = path.join(REPO_ROOT, "tests", "fixtures", "synthetic-profile", "legacy-windows");
+const CLI_PATH = path.join(REPO_ROOT, "scripts", "migrate-profile.mjs");
+const BACKFILL_PATH = path.join(REPO_ROOT, "scripts", "backfill-graph.ts");
+const PROFILE_LOCK_MODULE_URL = pathToFileURL(
+	path.join(REPO_ROOT, "src", "store", "sqlite", "profile-lock.ts"),
+).href;
+
+const tempDirs: string[] = [];
+function mkTempDir(prefix = "lh-m0-07-t6-case-"): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+
+function copyDirRecursive(src: string, dest: string): void {
+	fs.mkdirSync(dest, { recursive: true });
+	for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+		const source = path.join(src, entry.name);
+		const target = path.join(dest, entry.name);
+		if (entry.isDirectory()) copyDirRecursive(source, target);
+		else if (entry.isFile()) fs.copyFileSync(source, target);
+	}
+}
+
+function sha256File(file: string): string {
+	return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+/** Snapshot every path under `root` (regular files by SHA-256, symlinks by target). */
+function snapshotTree(root: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	if (!fs.existsSync(root)) return out;
+	const walk = (dir: string, prefix: string): void => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+			const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+			const full = path.join(dir, entry.name);
+			const stat = fs.lstatSync(full);
+			if (stat.isSymbolicLink()) out[rel] = `symlink:${fs.readlinkSync(full)}`;
+			else if (stat.isDirectory()) walk(full, rel);
+			else if (stat.isFile()) out[rel] = sha256File(full);
+		}
+	};
+	walk(root, "");
+	return out;
+}
+
+function writeLockFile(dataDir: string, pid = process.pid): string {
+	const lockPath = path.join(dataDir, PROFILE_LOCK_FILENAME);
+	fs.mkdirSync(dataDir, { recursive: true });
+	fs.writeFileSync(
+		lockPath,
+		`${JSON.stringify({ version: 1, pid, ownerToken: randomUUID(), acquiredAt: new Date().toISOString() })}\n`,
+		"utf8",
+	);
+	return lockPath;
+}
+
+function createLegacySource(dest: string): string {
+	copyDirRecursive(LEGACY_FIXTURE, dest);
+	return dest;
+}
+
+function createBundle(work: string, name = "bundle"): string {
+	const bundleDir = path.join(work, name);
+	exportProfile({
+		sourceDir: LEGACY_FIXTURE,
+		bundleDir,
+		sourceFilesRoot: path.join(LEGACY_FIXTURE, "source-files"),
+		sourceOs: "win32",
+	});
+	return bundleDir;
+}
+
+function assertGuard(err: unknown, code: string): boolean {
+	assert.ok(err instanceof LegacyMigrationGuardError, `expected LegacyMigrationGuardError, got ${String(err)}`);
+	assert.equal(err.code, code);
+	return true;
+}
+
+function runCli(args: string[], env: NodeJS.ProcessEnv = process.env) {
+	return spawnSync(process.execPath, [CLI_PATH, ...args], {
+		cwd: REPO_ROOT,
+		env,
+		encoding: "utf8",
+	});
+}
+
+afterEach(() => {
+	releaseAllProfileLocks();
+	while (tempDirs.length > 0) {
+		fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+	}
+});
+
+after(() => {
+	for (const [key, value] of Object.entries(priorEnv)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	releaseAllProfileLocks();
+	fs.rmSync(ISOLATED_STORE_ROOT, { recursive: true, force: true });
+});
+
+describe("M0-07-T6 import fail-closed guards", () => {
+	it("rejects every v0.9 SQLite marker in an existing target for dry-run and apply with 0 bytes changed", () => {
+		const work = mkTempDir();
+		const bundleDir = createBundle(work);
+		for (const marker of ["learnharness.db", "learnharness.db-wal", "learnharness.db-shm", "learnharness.db-journal"]) {
+			const targetDir = path.join(work, `target-${marker.replace(/[^a-z-]/g, "_")}`);
+			fs.mkdirSync(path.join(targetDir, "chats"), { recursive: true });
+			fs.writeFileSync(path.join(targetDir, "settings.json"), '{"legacy":true}\n', "utf8");
+			fs.writeFileSync(path.join(targetDir, "chats", "legacy-chat.json"), '{"id":"legacy-chat"}\n', "utf8");
+			fs.writeFileSync(path.join(targetDir, marker), "sqlite-bytes", "utf8");
+			const before = snapshotTree(targetDir);
+
+			assert.throws(
+				() => importProfile({ bundleDir, targetDir, dryRun: true }),
+				(err) => assertGuard(err, "SQLITE_PROFILE_UNSUPPORTED"),
+			);
+			assert.deepEqual(snapshotTree(targetDir), before, `${marker}: dry-run mutated targetDir`);
+
+			assert.throws(
+				() => importProfile({ bundleDir, targetDir, dryRun: false }),
+				(err) => assertGuard(err, "SQLITE_PROFILE_UNSUPPORTED"),
+			);
+			assert.deepEqual(snapshotTree(targetDir), before, `${marker}: apply mutated targetDir`);
+			assert.equal(fs.existsSync(path.join(targetDir, PROFILE_LOCK_FILENAME)), false, `${marker}: lock leaked`);
+		}
+	});
+
+	it("rejects active, stale, and same-process .profile.lock targets without changing them", () => {
+		const work = mkTempDir();
+		const bundleDir = createBundle(work);
+
+		const activeTarget = path.join(work, "target-active-lock");
+		fs.mkdirSync(activeTarget, { recursive: true });
+		fs.writeFileSync(path.join(activeTarget, "settings.json"), '{"legacy":true}\n', "utf8");
+		writeLockFile(activeTarget, process.pid);
+		const activeBefore = snapshotTree(activeTarget);
+		for (const dryRun of [true, false]) {
+			assert.throws(
+				() => importProfile({ bundleDir, targetDir: activeTarget, dryRun }),
+				(err) => {
+					assert.ok(err instanceof ProfileLockError, `expected ProfileLockError, got ${String(err)}`);
+					assert.equal(err.reason, "active");
+					return true;
+				},
+			);
+			assert.deepEqual(snapshotTree(activeTarget), activeBefore, "active lock target changed");
+		}
+
+		const staleTarget = path.join(work, "target-stale-lock");
+		fs.mkdirSync(staleTarget, { recursive: true });
+		writeLockFile(staleTarget, 2_147_483_647);
+		const staleBefore = snapshotTree(staleTarget);
+		assert.throws(
+			() => importProfile({ bundleDir, targetDir: staleTarget, dryRun: true }),
+			(err) => {
+				assert.ok(err instanceof ProfileLockError);
+				assert.equal(err.reason, "stale");
+				return true;
+			},
+		);
+		assert.deepEqual(snapshotTree(staleTarget), staleBefore);
+
+		const leaseTarget = path.join(work, "target-in-process-lease");
+		fs.mkdirSync(leaseTarget, { recursive: true });
+		const lease = acquireProfileOwnerLock(leaseTarget);
+		const leaseBefore = snapshotTree(leaseTarget);
+		try {
+			for (const dryRun of [true, false]) {
+				assert.throws(
+					() => importProfile({ bundleDir, targetDir: leaseTarget, dryRun }),
+					(err) => {
+						assert.ok(err instanceof ProfileLockError, `expected ProfileLockError, got ${String(err)}`);
+						assert.equal(err.reason, "active");
+						assert.equal(err.ownerPid, process.pid);
+						return true;
+					},
+				);
+				assert.deepEqual(snapshotTree(leaseTarget), leaseBefore, "in-process lease target changed");
+			}
+		} finally {
+			lease.release();
+		}
+		assert.deepEqual(snapshotTree(leaseTarget), {}, "lease target not restored after release");
+	});
+
+	it("rejects interrupted restore/migration markers for dry-run and apply with 0 bytes changed", () => {
+		const work = mkTempDir();
+		const bundleDir = createBundle(work);
+		const rollbackId = randomUUID();
+		const cases: Array<{ name: string; make: (target: string) => void }> = [
+			{
+				name: `.restore-rollback-${rollbackId}`,
+				make: (target) => {
+					const rollback = path.join(target, `.restore-rollback-${rollbackId}`);
+					fs.mkdirSync(rollback, { recursive: true });
+					fs.writeFileSync(path.join(rollback, "learnharness.db"), "rollback");
+				},
+			},
+			{ name: ".restore-committed", make: (target) => fs.writeFileSync(path.join(target, ".restore-committed"), "{}") },
+			{ name: ".migrating-deadbeef", make: (target) => fs.writeFileSync(path.join(target, ".migrating-deadbeef"), "stage") },
+			{
+				name: "learnharness.db.migrating-deadbeef",
+				make: (target) => fs.writeFileSync(path.join(target, "learnharness.db.migrating-deadbeef"), "stage"),
+			},
+		];
+
+		for (const testCase of cases) {
+			const targetDir = path.join(work, `target-${testCase.name.replace(/[^a-zA-Z0-9-]/g, "_")}`);
+			fs.mkdirSync(targetDir, { recursive: true });
+			fs.writeFileSync(path.join(targetDir, "settings.json"), '{"legacy":true}\n', "utf8");
+			testCase.make(targetDir);
+			const before = snapshotTree(targetDir);
+
+			assert.throws(
+				() => importProfile({ bundleDir, targetDir, dryRun: true }),
+				(err) => assertGuard(err, "PROFILE_RECOVERY_PENDING"),
+			);
+			assert.deepEqual(snapshotTree(targetDir), before, `${testCase.name}: dry-run changed target`);
+
+			assert.throws(
+				() => importProfile({ bundleDir, targetDir, dryRun: false }),
+				(err) => assertGuard(err, "PROFILE_RECOVERY_PENDING"),
+			);
+			assert.deepEqual(snapshotTree(targetDir), before, `${testCase.name}: apply changed target`);
+			assert.equal(fs.existsSync(path.join(targetDir, PROFILE_LOCK_FILENAME)), false);
+		}
+	});
+
+	it("holds .profile.lock during apply (a parallel acquire fails) and removes it afterwards", () => {
+		const work = mkTempDir();
+		const bundleDir = createBundle(work);
+		const targetDir = path.join(work, "target");
+		fs.mkdirSync(targetDir, { recursive: true });
+		fs.writeFileSync(path.join(targetDir, "sentinel.txt"), "keep", "utf8");
+
+		const childScript = path.join(work, "child-acquire-lock.mjs");
+		fs.writeFileSync(
+			childScript,
+			[
+				`import { acquireProfileOwnerLock } from ${JSON.stringify(PROFILE_LOCK_MODULE_URL)};`,
+				"try {",
+				"  const lease = acquireProfileOwnerLock(process.argv[2]);",
+				"  lease.release();",
+				'  console.log(JSON.stringify({ acquired: true }));',
+				"} catch (err) {",
+				"  console.log(JSON.stringify({ acquired: false, name: err.name, code: err.code, reason: err.reason, message: err.message }));",
+				"}",
+			].join("\n"),
+			"utf8",
+		);
+
+		let observedLease: { lockPath: string; dataDir: string } | undefined;
+		let childResult: Record<string, unknown> | undefined;
+		const report = importProfile({
+			bundleDir,
+			targetDir,
+			dryRun: false,
+			targetPlatform: "linux",
+			_onLockAcquired: (lease) => {
+				observedLease = lease;
+				assert.equal(fs.existsSync(lease.lockPath), true, "lock file must exist while the hook runs");
+				const raw = execFileSync(process.execPath, [childScript, targetDir], { encoding: "utf8" });
+				childResult = JSON.parse(raw.trim().split(/\r?\n/).at(-1)!);
+			},
+		});
+
+		assert.equal(report.integrity.valid, true);
+		assert.ok(report.bytesWrittenToTarget > 0);
+		assert.ok(observedLease);
+		assert.equal(childResult?.acquired, false);
+		assert.equal(childResult?.name, "ProfileLockError");
+		assert.equal(childResult?.reason, "active");
+		assert.equal(fs.existsSync(path.join(targetDir, PROFILE_LOCK_FILENAME)), false, "import must release its lock");
+		assert.equal(fs.existsSync(path.join(targetDir, "sentinel.txt")), true, "apply must preserve existing sentinel");
+	});
+});
+
+describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
+	it("rejects SQLite sources even with legacy JSON folders and creates no bundle/files", () => {
+		const work = mkTempDir();
+		const sourceDir = createLegacySource(path.join(work, "source-sqlite"));
+		fs.writeFileSync(path.join(sourceDir, "learnharness.db"), "sqlite-bytes", "utf8");
+		fs.writeFileSync(path.join(sourceDir, "learnharness.db-wal"), "wal-bytes", "utf8");
+		const before = snapshotTree(sourceDir);
+		const bundleDir = path.join(work, "bundle");
+		assert.throws(
+			() => exportProfile({ sourceDir, bundleDir, sourceFilesRoot: path.join(sourceDir, "source-files") }),
+			(err) => assertGuard(err, "SQLITE_PROFILE_UNSUPPORTED"),
+		);
+		assert.deepEqual(snapshotTree(sourceDir), before, "export mutated the SQLite source");
+		assert.equal(fs.existsSync(bundleDir), false, "no bundle may be published for a SQLite source");
+	});
+
+	it("rejects locked sources and every interrupted restore/migration marker without writing", () => {
+		const work = mkTempDir();
+		const lockedSource = createLegacySource(path.join(work, "source-locked"));
+		writeLockFile(lockedSource, process.pid);
+		const lockedBefore = snapshotTree(lockedSource);
+		assert.throws(
+			() => exportProfile({ sourceDir: lockedSource, bundleDir: path.join(work, "locked-bundle") }),
+			(err) => {
+				assert.ok(err instanceof ProfileLockError, `expected ProfileLockError, got ${String(err)}`);
+				return true;
+			},
+		);
+		assert.deepEqual(snapshotTree(lockedSource), lockedBefore);
+		assert.equal(fs.existsSync(path.join(work, "locked-bundle")), false);
+
+		const markerCases = [
+			`.restore-rollback-${randomUUID()}`,
+			".restore-committed",
+			".migrating-deadbeef",
+			"learnharness.db.migrating-deadbeef",
+		];
+		for (const marker of markerCases) {
+			const sourceDir = createLegacySource(path.join(work, `source-${marker.replace(/[^a-zA-Z0-9-]/g, "_")}`));
+			if (marker.startsWith(".restore-rollback-")) {
+				fs.mkdirSync(path.join(sourceDir, marker), { recursive: true });
+				fs.writeFileSync(path.join(sourceDir, marker, "learnharness.db"), "rollback");
+			} else {
+				fs.writeFileSync(path.join(sourceDir, marker), "marker", "utf8");
+			}
+			const before = snapshotTree(sourceDir);
+			const bundleDir = path.join(work, `bundle-${marker.replace(/[^a-zA-Z0-9-]/g, "_")}`);
+			assert.throws(
+				() => exportProfile({ sourceDir, bundleDir }),
+				(err) => assertGuard(err, "PROFILE_RECOVERY_PENDING"),
+			);
+			assert.deepEqual(snapshotTree(sourceDir), before, `${marker}: export mutated source`);
+			assert.equal(fs.existsSync(bundleDir), false, `${marker}: bundle was published`);
+		}
+	});
+
+	it("(a) aborts before manifest publication when .profile.lock + learnharness.db appear mid-export", () => {
+		const work = mkTempDir();
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		const before = snapshotTree(sourceDir);
+
+		assert.throws(
+			() =>
+				exportProfile({
+					sourceDir,
+					bundleDir,
+					sourceFilesRoot: path.join(sourceDir, "source-files"),
+					sourceOs: "win32",
+					_onBeforeFinalize: () => {
+						writeLockFile(sourceDir, process.pid);
+						fs.writeFileSync(path.join(sourceDir, "learnharness.db"), "raced-db");
+					},
+				}),
+			(err) => {
+				assert.ok(err instanceof ProfileLockError, `expected ProfileLockError, got ${String(err)}`);
+				return true;
+			},
+		);
+		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), false, "manifest must not be published");
+		assert.equal(fs.existsSync(bundleDir), false, "incomplete new bundle must be removed");
+
+		fs.rmSync(path.join(sourceDir, "learnharness.db"), { force: true });
+		fs.rmSync(path.join(sourceDir, PROFILE_LOCK_FILENAME), { force: true });
+		assert.deepEqual(snapshotTree(sourceDir), before, "export created/changed source files");
+	});
+
+	it("(b) aborts before manifest publication when an exported source file is mutated mid-export", () => {
+		const work = mkTempDir();
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		const before = snapshotTree(sourceDir);
+		const mutatedRel = "chats/chat_win_teach_01.json";
+
+		assert.throws(
+			() =>
+				exportProfile({
+					sourceDir,
+					bundleDir,
+					sourceFilesRoot: path.join(sourceDir, "source-files"),
+					sourceOs: "win32",
+					_onBeforeFinalize: () => {
+						fs.appendFileSync(path.join(sourceDir, ...mutatedRel.split("/")), "\n", "utf8");
+					},
+				}),
+			(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+		);
+		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), false, "manifest must not be published");
+		assert.equal(fs.existsSync(bundleDir), false, "incomplete new bundle must be removed");
+
+		const after = snapshotTree(sourceDir);
+		assert.deepEqual(Object.keys(after).sort(), Object.keys(before).sort(), "export must not add source files");
+		for (const [rel, digest] of Object.entries(after)) {
+			if (rel === mutatedRel) assert.notEqual(digest, before[rel], "test mutation must change the file hash");
+			else assert.equal(digest, before[rel], `export changed unrelated source file ${rel}`);
+		}
+	});
+
+	it("(c) aborts before manifest publication when a new chat JSON appears mid-export", () => {
+		const work = mkTempDir();
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		const before = snapshotTree(sourceDir);
+		const extraRel = "chats/chat_raced_during_export.json";
+
+		assert.throws(
+			() =>
+				exportProfile({
+					sourceDir,
+					bundleDir,
+					sourceFilesRoot: path.join(sourceDir, "source-files"),
+					sourceOs: "win32",
+					_onBeforeFinalize: () => {
+						fs.writeFileSync(path.join(sourceDir, ...extraRel.split("/")), '{"id":"raced"}\n', "utf8");
+					},
+				}),
+			(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+		);
+		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), false, "manifest must not be published");
+		assert.equal(fs.existsSync(bundleDir), false, "incomplete new bundle must be removed");
+
+		const during = snapshotTree(sourceDir);
+		assert.ok(Object.hasOwn(during, extraRel), "test-added file must exist");
+		assert.equal(Object.keys(during).length, Object.keys(before).length + 1, "export must not add any other source file");
+		fs.rmSync(path.join(sourceDir, ...extraRel.split("/")), { force: true });
+		assert.deepEqual(snapshotTree(sourceDir), before, "export must leave the original source unchanged");
+	});
+
+	it("exports/imports a pure v0.8 profile while the source stays strictly byte-identical", () => {
+		const work = mkTempDir();
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		const targetDir = path.join(work, "target");
+		const before = snapshotTree(sourceDir);
+
+		const exportReport = exportProfile({
+			sourceDir,
+			bundleDir,
+			sourceFilesRoot: path.join(sourceDir, "source-files"),
+			sourceOs: "win32",
+		});
+		assert.deepEqual(snapshotTree(sourceDir), before, "export mutated a pure v0.8 source");
+		assert.equal(exportReport.manifest.counts.chats, 2);
+		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), true);
+
+		const dryReport = planProfileImport({ bundleDir, targetDir, targetPlatform: "linux" });
+		assert.equal(dryReport.integrity.valid, true);
+		assert.equal(dryReport.bytesWrittenToTarget, 0);
+		assert.equal(fs.existsSync(targetDir), false, "dry-run must not create targetDir");
+
+		const applyReport = importProfile({ bundleDir, targetDir, dryRun: false, targetPlatform: "linux" });
+		assert.equal(applyReport.integrity.valid, true);
+		assert.ok(applyReport.bytesWrittenToTarget > 0);
+		assert.equal(fs.existsSync(path.join(targetDir, "chats", "chat_win_teach_01.json")), true);
+		assert.equal(fs.existsSync(path.join(targetDir, PROFILE_LOCK_FILENAME)), false);
+	});
+});
+
+describe("M0-07-T6 legacy CLI error contract", () => {
+	it("exits 1 with structured --json errors for SQLite sources and locked targets", () => {
+		const work = mkTempDir();
+		const bundleDir = createBundle(work);
+
+		const sqliteSource = createLegacySource(path.join(work, "sqlite-source"));
+		fs.writeFileSync(path.join(sqliteSource, "learnharness.db"), "sqlite", "utf8");
+		const sourceBefore = snapshotTree(sqliteSource);
+		const sqliteOut = path.join(work, "sqlite-out");
+		const exportRun = runCli(["export", "--source", sqliteSource, "--out", sqliteOut, "--json"]);
+		assert.equal(exportRun.status, 1, `stderr: ${exportRun.stderr}`);
+		assert.match(exportRun.stderr, /\[migrate-profile\]/);
+		const exportPayload = JSON.parse(exportRun.stdout) as Record<string, unknown>;
+		assert.equal(exportPayload.ok, false);
+		assert.equal(exportPayload.code, "SQLITE_PROFILE_UNSUPPORTED");
+		assert.equal(typeof exportPayload.error, "string");
+		assert.match(String(exportPayload.error), /v0\.9 SQLite/);
+		assert.equal(fs.existsSync(sqliteOut), false);
+		assert.deepEqual(snapshotTree(sqliteSource), sourceBefore);
+
+		const lockedTarget = path.join(work, "locked-target");
+		fs.mkdirSync(lockedTarget, { recursive: true });
+		const lockPath = writeLockFile(lockedTarget, process.pid);
+		const targetBefore = snapshotTree(lockedTarget);
+		const importRun = runCli(["import", "--bundle", bundleDir, "--target", lockedTarget, "--apply", "--json"]);
+		assert.equal(importRun.status, 1, `stderr: ${importRun.stderr}`);
+		assert.match(importRun.stderr, /\[migrate-profile\]/);
+		const importPayload = JSON.parse(importRun.stdout) as Record<string, unknown>;
+		assert.equal(importPayload.ok, false);
+		assert.equal(importPayload.code, "PROFILE_LOCKED");
+		assert.equal(importPayload.lockPath, lockPath);
+		assert.deepEqual(snapshotTree(lockedTarget), targetBefore, "CLI must not change a locked target");
+	});
+});
+
+describe("M0-07-T6 backfill-graph SQLite cutover", () => {
+	it("statically uses stores.chatStore + bootstrap/close/release and never the legacy JSON chat adapter", () => {
+		const source = fs.readFileSync(BACKFILL_PATH, "utf8");
+		assert.match(source, /from "\.\.\/src\/server\/stores\.ts"/);
+		assert.doesNotMatch(source, /from "\.\.\/src\/store\/chats\.ts"/);
+		assert.match(source, /bootstrapProfileStorage/);
+		assert.match(source, /closeAllAppDbs/);
+		assert.match(source, /releaseAllProfileLocks/);
+		assert.match(source, /stores\.chatStore/);
+	});
+
+	it("reads chats from a real SQLite-only profile and releases .profile.lock on success and error", async () => {
+		const dataDir = ISOLATED_DATA_DIR;
+		fs.rmSync(dataDir, { recursive: true, force: true });
+		fs.mkdirSync(dataDir, { recursive: true });
+
+		const boot = bootstrapProfileStorage(dataDir);
+		assert.equal(boot.ok, true, `bootstrap failed: ${JSON.stringify(boot)}`);
+		if (!boot.ok) throw new Error("unreachable");
+		let chatId: string;
+		try {
+			const chat = stores.chatStore.createChat("Backfill SQLite Only Chat");
+			chatId = chat.id;
+		} finally {
+			try {
+				closeAllAppDbs();
+			} finally {
+				boot.lease.release();
+				releaseAllProfileLocks();
+			}
+		}
+
+		assert.equal(fs.existsSync(path.join(dataDir, "learnharness.db")), true);
+		assert.equal(fs.existsSync(path.join(dataDir, "chats")), false, "SQLite-only profile must not have chats/*.json");
+		assert.equal(fs.existsSync(path.join(dataDir, PROFILE_LOCK_FILENAME)), false, "bootstrap lease must be released");
+
+		const extracted: string[] = [];
+		const fakePipeline = {
+			runExtraction: async (id: string) => {
+				extracted.push(id);
+				return { nodes: 1, chains: 0 };
+			},
+			importNotes: async () => ({ nodes: 0, chains: 0 }),
+		};
+		const createPipeline = (() => fakePipeline) as unknown as typeof createExtractionPipeline;
+
+		await runBackfillGraph({ onlyChatId: chatId, dataDir, createPipeline });
+		assert.deepEqual(extracted, [chatId]);
+		assert.equal(fs.existsSync(path.join(dataDir, PROFILE_LOCK_FILENAME)), false, "success must release .profile.lock");
+
+		const failingCreatePipeline = (() => {
+			throw new Error("pipeline factory boom");
+		}) as unknown as typeof createExtractionPipeline;
+		await assert.rejects(
+			runBackfillGraph({ onlyChatId: chatId, dataDir, createPipeline: failingCreatePipeline }),
+			/pipeline factory boom/,
+		);
+		assert.equal(fs.existsSync(path.join(dataDir, PROFILE_LOCK_FILENAME)), false, "error must release .profile.lock");
+	});
+
+	it("runs directly as a subprocess: exit 0 without a stale lock, exit 1 when the profile is locked", () => {
+		const dataDir = ISOLATED_DATA_DIR;
+		const childEnv = { ...process.env, LH_DATA_DIR: dataDir, LH_AUTH_FILE: ISOLATED_AUTH_FILE };
+
+		const okRun = spawnSync(process.execPath, ["--import", "tsx", BACKFILL_PATH, "nonexistent-chat-id"], {
+			cwd: REPO_ROOT,
+			env: childEnv,
+			encoding: "utf8",
+			timeout: 120_000,
+		});
+		assert.equal(okRun.status, 0, `stdout:\n${okRun.stdout}\nstderr:\n${okRun.stderr}`);
+		assert.match(okRun.stdout, /\[backfill\] 0 chats to extract/);
+		assert.equal(fs.existsSync(path.join(dataDir, PROFILE_LOCK_FILENAME)), false, "subprocess leaked .profile.lock");
+
+		const lockPath = writeLockFile(dataDir, process.pid);
+		try {
+			const lockedRun = spawnSync(process.execPath, ["--import", "tsx", BACKFILL_PATH, "nonexistent-chat-id"], {
+				cwd: REPO_ROOT,
+				env: childEnv,
+				encoding: "utf8",
+				timeout: 120_000,
+			});
+			assert.equal(lockedRun.status, 1, `stdout:\n${lockedRun.stdout}\nstderr:\n${lockedRun.stderr}`);
+			assert.match(`${lockedRun.stdout}\n${lockedRun.stderr}`, /Profile bootstrap failed/);
+			assert.equal(fs.existsSync(lockPath), true, "subprocess must not remove an external lock");
+		} finally {
+			fs.rmSync(lockPath, { force: true });
+		}
+	});
+});
+
+describe("M0-07-T6 shared guard helpers", () => {
+	it("assertNoProfileLockReadOnly is strictly read-only and fails on in-process leases", () => {
+		const work = mkTempDir();
+		const dir = path.join(work, "profile");
+		const before = snapshotTree(dir);
+		assertNoProfileLockReadOnly(dir);
+		assert.deepEqual(snapshotTree(dir), before, "read-only guard created files");
+
+		const lease = acquireProfileOwnerLock(dir);
+		try {
+			assert.throws(
+				() => assertNoProfileLockReadOnly(dir),
+				(err) => err instanceof ProfileLockError && err.reason === "active",
+			);
+		} finally {
+			lease.release();
+		}
+		assert.deepEqual(snapshotTree(dir), {}, "guard left files behind");
+	});
+
+	it("assertLegacyProfileDirCompatible is case-insensitive on SQLite markers and read-only", () => {
+		const work = mkTempDir();
+		const dir = path.join(work, "profile");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "Settings.json"), "{}\n", "utf8");
+		const before = snapshotTree(dir);
+		assertLegacyProfileDirCompatible(dir, "export");
+		assert.deepEqual(snapshotTree(dir), before);
+
+		if (process.platform === "win32") {
+			fs.writeFileSync(path.join(dir, "LEARNHARNESS.DB"), "sqlite", "utf8");
+			assert.throws(
+				() => assertLegacyProfileDirCompatible(dir, "import"),
+				(err) => assertGuard(err, "SQLITE_PROFILE_UNSUPPORTED"),
+			);
+		}
+	});
+});

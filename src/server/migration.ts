@@ -49,6 +49,14 @@ import { emptySourceOrganization, parseSourceOrganization, type SourceOrganizati
 import { isBuiltinThemeId, isThemeId, sanitizeThemeFile } from "../core/themes.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
+	PROFILE_LOCK_FILENAME,
+	ProfileLockError,
+	acquireProfileOwnerLock,
+	assertProfileAccessAllowedReadOnly,
+	resolveCanonicalProfileDir,
+	type ProfileOwnerLease,
+} from "../store/sqlite/profile-lock.ts";
+import {
 	detectAttachmentMimeType,
 	resolveAttachmentFile,
 	storeAttachment,
@@ -60,6 +68,12 @@ export interface ExportProfileOptions {
 	sourceFilesRoot?: string;
 	sourceOs?: string;
 	now?: string;
+	/**
+	 * Internal test-only fault-injection seam: invoked after every payload file
+	 * is written and immediately BEFORE the post-export TOCTOU verification and
+	 * `manifest.json` publication. Never used by production callers.
+	 */
+	_onBeforeFinalize?: () => void;
 }
 
 export interface PlanProfileImportOptions {
@@ -70,6 +84,31 @@ export interface PlanProfileImportOptions {
 
 export interface ImportProfileOptions extends PlanProfileImportOptions {
 	dryRun: boolean;
+	/**
+	 * Internal test-only fault-injection seam: invoked while the exclusive
+	 * `.profile.lock` owner lease is held and immediately before the first
+	 * target write. Never used by production callers.
+	 */
+	_onLockAcquired?: (lease: { lockPath: string; dataDir: string }) => void;
+}
+
+export type LegacyMigrationGuardCode =
+	| "SQLITE_PROFILE_UNSUPPORTED"
+	| "PROFILE_RECOVERY_PENDING"
+	| "EXPORT_TOCTOU_CONFLICT";
+
+/**
+ * Fail-closed guard raised by the legacy offline v0.8 JSON migration tooling.
+ * The codes let the CLI print a stable machine-readable rejection reason.
+ */
+export class LegacyMigrationGuardError extends Error {
+	readonly code: LegacyMigrationGuardCode;
+
+	constructor(message: string, code: LegacyMigrationGuardCode) {
+		super(message);
+		this.name = "LegacyMigrationGuardError";
+		this.code = code;
+	}
 }
 
 const SAFE_RECORD_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -78,6 +117,217 @@ const UNQUOTED_UNC_RE = /(?:^|[\s([{"'])(\\\\[^\\/\s]+[\\/][^\\/\s]+(?:[\\/][^\s
 
 function sha256Hex(bytes: Uint8Array | string): string {
 	return createHash("sha256").update(bytes).digest("hex");
+}
+
+const SQLITE_PROFILE_MARKERS = [
+	"learnharness.db",
+	"learnharness.db-wal",
+	"learnharness.db-shm",
+	"learnharness.db-journal",
+] as const;
+
+const EXPORTABLE_SOURCE_DOMAINS = [
+	"chats",
+	"jobs",
+	"graph",
+	"prompts",
+	"themes",
+	"learner",
+	"goals",
+	"exams-sim",
+	"attachments",
+	"library",
+] as const;
+
+interface SourceFileSnapshot {
+	fullPath: string;
+	size: number;
+	sha256: string;
+}
+
+function isRecoveryPendingMarkerName(name: string): boolean {
+	const lower = name.toLowerCase();
+	return (
+		lower.startsWith(".restore-rollback-") ||
+		lower === ".restore-committed" ||
+		lower.startsWith(".migrating-") ||
+		lower.includes(".migrating-")
+	);
+}
+
+function isSqliteProfileMarkerName(name: string): boolean {
+	const lower = name.toLowerCase();
+	return SQLITE_PROFILE_MARKERS.some((marker) => lower === marker);
+}
+
+/**
+ * Strictly read-only profile-lock guard for offline migration tooling.
+ *
+ * Unlike `assertProfileAccessAllowedReadOnly` (which deliberately tolerates the
+ * current process's own active non-exclusive lease), this guard fails whenever
+ * `.profile.lock` exists on disk at all. It creates and deletes ZERO files.
+ */
+export function assertNoProfileLockReadOnly(dir: string): void {
+	assertProfileAccessAllowedReadOnly(dir);
+	const { dataDir: resolved, lockPath } = resolveCanonicalProfileDir(dir);
+	const lockStat = fs.lstatSync(/* turbopackIgnore: true */ lockPath, { throwIfNoEntry: false });
+	if (lockStat) {
+		throw new ProfileLockError(
+			`Profile "${resolved}" has an active .profile.lock on disk (${lockPath}). The offline v0.8 JSON migration CLI requires a stopped LearnHarness instance; stop all profile processes and remove only the lock file offline before retrying.`,
+			resolved,
+			process.pid,
+			"active",
+			lockPath,
+		);
+	}
+}
+
+/**
+ * Reject legacy offline v0.8 JSON export/import against directories that now
+ * belong to v0.9 SQLite storage or that contain an unresolved restore/migration
+ * journal. Strictly read-only: `readdirSync` + `lstatSync` only.
+ */
+export function assertLegacyProfileDirCompatible(dir: string, mode: "export" | "import"): void {
+	const resolvedDir = path.resolve(/* turbopackIgnore: true */ dir);
+	const dirStat = fs.lstatSync(/* turbopackIgnore: true */ resolvedDir, { throwIfNoEntry: false });
+	if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+
+	const markerNames: string[] = [];
+	for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedDir, { withFileTypes: true })) {
+		const entryStat = fs.lstatSync(
+			/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ resolvedDir, entry.name),
+			{ throwIfNoEntry: false },
+		);
+		if (entryStat) markerNames.push(entry.name);
+	}
+
+	const sqliteMarker = markerNames.find(isSqliteProfileMarkerName);
+	if (sqliteMarker) {
+		const action =
+			mode === "import"
+				? "Use V2 backup/restore instead (POST /api/backups/import or In-App Backup & Restore)."
+				: "Use the V2 backup workflow instead (GET /api/backups or POST /api/backups, or In-App Backup).";
+		throw new LegacyMigrationGuardError(
+			`Profile directory "${resolvedDir}" contains the v0.9 SQLite marker "${sqliteMarker}". The legacy offline v0.8 JSON migration CLI does not support v0.9 SQLite profiles. ${action}`,
+			"SQLITE_PROFILE_UNSUPPORTED",
+		);
+	}
+
+	const recoveryMarker = markerNames.find(isRecoveryPendingMarkerName);
+	if (recoveryMarker) {
+		throw new LegacyMigrationGuardError(
+			`Profile directory "${resolvedDir}" contains the unresolved restore/migration marker "${recoveryMarker}". An interrupted restore or migration must be recovered by LearnHarness v0.9 (or the V2 backup workflow: POST /api/backups/import / In-App Backup & Restore) before the offline v0.8 JSON CLI may ${mode} this profile.`,
+			"PROFILE_RECOVERY_PENDING",
+		);
+	}
+}
+
+function snapshotSourceFile(fullPath: string, relPath: string, out: Map<string, SourceFileSnapshot>): void {
+	const stat = fs.lstatSync(/* turbopackIgnore: true */ fullPath, { throwIfNoEntry: false });
+	if (!stat || stat.isSymbolicLink() || !stat.isFile()) return;
+	const bytes = fs.readFileSync(/* turbopackIgnore: true */ fullPath);
+	out.set(relPath, { fullPath, size: stat.size, sha256: sha256Hex(bytes) });
+}
+
+function snapshotRelevantSourceFiles(realSourceDir: string): Map<string, SourceFileSnapshot> {
+	const out = new Map<string, SourceFileSnapshot>();
+	snapshotSourceFile(path.join(/* turbopackIgnore: true */ realSourceDir, "settings.json"), "settings.json", out);
+
+	const walk = (dir: string, relPrefix: string): void => {
+		const stat = fs.lstatSync(/* turbopackIgnore: true */ dir, { throwIfNoEntry: false });
+		if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return;
+		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ dir, { withFileTypes: true })) {
+			const rel = `${relPrefix}/${entry.name}`;
+			const full = path.join(/* turbopackIgnore: true */ dir, entry.name);
+			const entryStat = fs.lstatSync(/* turbopackIgnore: true */ full, { throwIfNoEntry: false });
+			if (!entryStat || entryStat.isSymbolicLink()) continue;
+			if (entryStat.isDirectory()) walk(full, rel);
+			else if (entryStat.isFile()) out.set(rel, { fullPath: full, size: entryStat.size, sha256: sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ full)) });
+		}
+	};
+
+	for (const domain of EXPORTABLE_SOURCE_DOMAINS) {
+		walk(path.join(/* turbopackIgnore: true */ realSourceDir, domain), domain);
+	}
+	return out;
+}
+
+function normalizedPathKey(targetPath: string): string {
+	const resolved = path.resolve(/* turbopackIgnore: true */ targetPath);
+	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function assertSourceSnapshotUnchanged(
+	preInventory: Map<string, SourceFileSnapshot>,
+	postInventory: Map<string, SourceFileSnapshot>,
+): void {
+	if (preInventory.size !== postInventory.size) {
+		throw new LegacyMigrationGuardError(
+			`Source profile changed during export (${preInventory.size} relevant files before, ${postInventory.size} after). No manifest was published.`,
+			"EXPORT_TOCTOU_CONFLICT",
+		);
+	}
+	for (const [rel, before] of preInventory) {
+		const after = postInventory.get(rel);
+		if (!after || after.size !== before.size || after.sha256 !== before.sha256) {
+			throw new LegacyMigrationGuardError(
+				`Source file "${rel}" changed or disappeared during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
+	}
+	for (const rel of postInventory.keys()) {
+		if (!preInventory.has(rel)) {
+			throw new LegacyMigrationGuardError(
+				`New source file "${rel}" appeared in an exportable domain during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
+	}
+}
+
+function verifyExtraSourceFiles(extraSourceFiles: Map<string, SourceFileSnapshot>): void {
+	for (const [key, snapshot] of extraSourceFiles) {
+		const stat = fs.lstatSync(/* turbopackIgnore: true */ snapshot.fullPath, { throwIfNoEntry: false });
+		if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size !== snapshot.size) {
+			throw new LegacyMigrationGuardError(
+				`Referenced source file "${key}" changed or disappeared during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
+		if (sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ snapshot.fullPath)) !== snapshot.sha256) {
+			throw new LegacyMigrationGuardError(
+				`Referenced source file "${key}" was modified during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
+	}
+}
+
+function cleanupIncompleteExportBundle(
+	resolvedBundle: string,
+	writtenPayloadRels: readonly string[],
+	bundleExistedBefore: boolean,
+): void {
+	try {
+		fs.unlinkSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json"));
+	} catch {
+		/* manifest not written yet or already removed */
+	}
+	for (const rel of writtenPayloadRels) {
+		try {
+			fs.unlinkSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/")));
+		} catch {
+			/* best-effort cleanup of the incomplete bundle */
+		}
+	}
+	if (!bundleExistedBefore) {
+		try {
+			fs.rmSync(/* turbopackIgnore: true */ resolvedBundle, { recursive: true, force: true });
+		} catch {
+			/* best-effort cleanup */
+		}
+	}
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -769,6 +1019,15 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	if (bundleStat?.isSymbolicLink()) {
 		throw new Error("Bundle directory cannot be a symbolic link");
 	}
+
+	// Pre-export fail-closed checks (strictly read-only on sourceDir, :ro-safe):
+	// never produce a stale v0.8 JSON bundle from a migrated SQLite profile or
+	// from a profile with an unresolved restore/migration journal.
+	assertNoProfileLockReadOnly(realSourceDir);
+	assertLegacyProfileDirCompatible(realSourceDir, "export");
+	const preInventory = snapshotRelevantSourceFiles(realSourceDir);
+	const preInventoryPathKeys = new Set([...preInventory.values()].map((snapshot) => normalizedPathKey(snapshot.fullPath)));
+	const extraSourceFiles = new Map<string, SourceFileSnapshot>();
 
 	const fileResolutionRoots: Array<{ dirReal: string; kind: "files_root" | "source_dir" }> = [];
 	let explicitFilesRootReal: string | null = null;
@@ -1529,6 +1788,14 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 				const maxBytes = attachmentMaxBytesForKind(kind);
 				if (bytes.byteLength > 0 && bytes.byteLength <= maxBytes) {
 					const id = sha256Hex(bytes);
+					const resolvedPathReal = fs.realpathSync(/* turbopackIgnore: true */ resolved.resolvedPath);
+					if (!preInventoryPathKeys.has(normalizedPathKey(resolvedPathReal))) {
+						extraSourceFiles.set(normalizedPathKey(resolvedPathReal), {
+							fullPath: resolvedPathReal,
+							size: bytes.byteLength,
+							sha256: id,
+						});
+					}
 					const existing = bundledAttachments.get(id);
 					if (existing) {
 						existing.origins.push(ref.origin);
@@ -1672,35 +1939,73 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		diagnostics,
 	};
 
-	// Write bundle atomically
-	fs.mkdirSync(/* turbopackIgnore: true */ resolvedBundle, { recursive: true });
-	for (const [rel, bytes] of bundleFiles.entries()) {
-		if (!isValidBundleRelativePath(rel)) {
-			throw new Error(`Refusing to write unsafe bundle relative path: ${rel}`);
-		}
-		const dest = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
-		fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(/* turbopackIgnore: true */ dest), { recursive: true });
-		const tmp = `${dest}.tmp-${randomUUID()}`;
-		try {
-			const fd = fs.openSync(/* turbopackIgnore: true */ tmp, "wx", 0o644);
-			try {
-				fs.writeFileSync(fd, bytes);
-				fs.fsyncSync(fd);
-			} finally {
-				fs.closeSync(fd);
+	// Write payload files first, then verify the source + bundle did not change
+	// underneath us (TOCTOU), and only then publish manifest.json atomically.
+	const bundleExistedBefore = fs.lstatSync(/* turbopackIgnore: true */ resolvedBundle, { throwIfNoEntry: false }) !== undefined;
+	const writtenPayloadRels: string[] = [];
+	try {
+		fs.mkdirSync(/* turbopackIgnore: true */ resolvedBundle, { recursive: true });
+		for (const [rel, bytes] of bundleFiles.entries()) {
+			if (!isValidBundleRelativePath(rel)) {
+				throw new Error(`Refusing to write unsafe bundle relative path: ${rel}`);
 			}
-			fs.renameSync(/* turbopackIgnore: true */ tmp, dest);
-		} catch (err) {
+			const dest = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
+			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(/* turbopackIgnore: true */ dest), { recursive: true });
+			const tmp = `${dest}.tmp-${randomUUID()}`;
 			try {
-				fs.unlinkSync(/* turbopackIgnore: true */ tmp);
-			} catch {
-				/* ignore */
+				const fd = fs.openSync(/* turbopackIgnore: true */ tmp, "wx", 0o644);
+				try {
+					fs.writeFileSync(fd, bytes);
+					fs.fsyncSync(fd);
+				} finally {
+					fs.closeSync(fd);
+				}
+				fs.renameSync(/* turbopackIgnore: true */ tmp, dest);
+				writtenPayloadRels.push(rel);
+			} catch (err) {
+				try {
+					fs.unlinkSync(/* turbopackIgnore: true */ tmp);
+				} catch {
+					/* ignore */
+				}
+				throw err;
 			}
-			throw err;
 		}
+
+		options._onBeforeFinalize?.();
+
+		// Post-export TOCTOU verification (still before manifest.json publication):
+		// 1. source must still be lock-free and free of SQLite/recovery markers.
+		assertNoProfileLockReadOnly(realSourceDir);
+		assertLegacyProfileDirCompatible(realSourceDir, "export");
+		// 2. exact same relevant source file set + size + SHA-256.
+		const postInventory = snapshotRelevantSourceFiles(realSourceDir);
+		assertSourceSnapshotUnchanged(preInventory, postInventory);
+		// 3. referenced files bundled from outside the inventory are unchanged.
+		verifyExtraSourceFiles(extraSourceFiles);
+		// 4. every bundle payload matches the checksum that will be published.
+		for (const rel of writtenPayloadRels) {
+			const full = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
+			const stat = fs.lstatSync(/* turbopackIgnore: true */ full, { throwIfNoEntry: false });
+			const expected = fileChecksums[rel];
+			if (!stat || stat.isSymbolicLink() || !stat.isFile() || !expected || sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ full)) !== expected) {
+				throw new LegacyMigrationGuardError(
+					`Bundle payload "${rel}" changed or disappeared before manifest publication. No manifest was published.`,
+					"EXPORT_TOCTOU_CONFLICT",
+				);
+			}
+		}
+
+		const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
+		writeFileAtomicSync(manifestPath, `${JSON.stringify(manifest, null, "\t")}\n`, { allowInPlaceFallback: true });
+	} catch (err) {
+		cleanupIncompleteExportBundle(resolvedBundle, writtenPayloadRels, bundleExistedBefore);
+		if (err instanceof ProfileLockError || err instanceof LegacyMigrationGuardError) throw err;
+		throw new LegacyMigrationGuardError(
+			`Export of "${realSourceDir}" aborted before manifest publication (TOCTOU/concurrency failure): ${err instanceof Error ? err.message : String(err)}`,
+			"EXPORT_TOCTOU_CONFLICT",
+		);
 	}
-	const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
-	writeFileAtomicSync(manifestPath, `${JSON.stringify(manifest, null, "\t")}\n`, { allowInPlaceFallback: true });
 
 	return {
 		sourceDir: realSourceDir,
@@ -3037,230 +3342,294 @@ function buildImportPlan(options: PlanProfileImportOptions, dryRun: boolean): In
 /**
  * Plan a migration import strictly read-only on `targetDir`.
  * Writes ZERO bytes to `targetDir` (never calls `mkdirSync` on target).
+ *
+ * Runs the shared fail-closed guards first when the target exists: an active
+ * `.profile.lock`, a v0.9 SQLite database marker, or an unresolved
+ * restore/migration journal rejects the plan with zero target writes.
  */
 export function planProfileImport(options: PlanProfileImportOptions): MigrationImportReport {
+	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ options.targetDir);
+	const targetStat = fs.lstatSync(/* turbopackIgnore: true */ resolvedTarget, { throwIfNoEntry: false });
+	if (targetStat && !targetStat.isSymbolicLink() && targetStat.isDirectory()) {
+		assertNoProfileLockReadOnly(resolvedTarget);
+		assertLegacyProfileDirCompatible(resolvedTarget, "import");
+	}
 	return buildImportPlan(options, true).report;
 }
 
 /**
  * Execute or dry-run a profile import.
- * - `dryRun: true` writes ZERO bytes to `targetDir`.
- * - `dryRun: false` refuses to write if `integrity.valid === false`, otherwise applies
- *   changes atomically and idempotently while preserving newer server records.
+ * - `dryRun: true` writes ZERO bytes to `targetDir` and is strictly read-only.
+ * - `dryRun: false` takes the shared OS owner lease (`acquireProfileOwnerLock`)
+ *   BEFORE marker checks, planning, validation, and the first write, and holds
+ *   it until the last write completes. It refuses to touch v0.9 SQLite profiles,
+ *   profiles with an unresolved restore/migration journal, or profiles owned by
+ *   another live process.
+ *
+ * Honest limitation: this legacy offline v0.8 JSON pipeline has NO cross-domain
+ * transaction. It is strictly restricted to pure offline v0.8 JSON profiles;
+ * v0.9 SQLite profiles must use the transactional V2 backup/restore workflow
+ * (`POST /api/backups/import` or In-App Backup & Restore) instead.
  */
 export function importProfile(options: ImportProfileOptions): MigrationImportReport {
-	const plan = buildImportPlan(options, options.dryRun);
-	const { report } = plan;
+	if (options.dryRun) {
+		return planProfileImport(options);
+	}
 
-	if (options.dryRun || !report.integrity.valid) {
+	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ options.targetDir);
+	const targetStat = fs.lstatSync(/* turbopackIgnore: true */ resolvedTarget, { throwIfNoEntry: false });
+	if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isDirectory())) {
+		// Preserve the existing invalid-target integrity-error contract without
+		// acquiring a lease or creating the target.
+		const { report } = buildImportPlan(options, false);
 		report.bytesWrittenToTarget = 0;
 		return report;
 	}
+	const targetExistedBefore = targetStat !== undefined;
 
-	const targetDir = report.targetDir;
-	let bytesWritten = applyLibraryRestore(plan.library, targetDir);
+	// Same-process active leases must fail closed too: assertProfileAccessAllowedReadOnly
+	// tolerates our own non-exclusive lease, so check the on-disk lock explicitly.
+	if (targetExistedBefore) {
+		assertNoProfileLockReadOnly(resolvedTarget);
+	}
 
-	const ensureDir = (dir: string): void => {
-		fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true });
-	};
+	// Fail-closed TOCTOU protection: hold the shared owner lease before any
+	// marker check, planning, validation, or target write. A concurrently
+	// starting v0.9 server can therefore never race this import.
+	const lease: ProfileOwnerLease = acquireProfileOwnerLock(resolvedTarget);
+	let wroteAnyData = false;
+	try {
+		// Under the held lease, reject SQLite profiles and interrupted
+		// restore/migration journals before planning or writing anything.
+		assertLegacyProfileDirCompatible(resolvedTarget, "import");
 
-	// 1. Attachments via M1 storeAttachment
-	for (const item of plan.attachmentsToIngest) {
-		const stored = storeAttachment({
-			bytes: item.bytes,
-			filename: item.entry.filename,
-			mimeType: item.entry.mimeType,
-			dataDir: targetDir,
-			createdAt: item.entry.createdAt,
-		});
-		if (!stored.deduplicated) {
-			bytesWritten += item.bytes.byteLength + Buffer.byteLength(JSON.stringify(stored.meta, null, "\t") + "\n", "utf8");
+		const plan = buildImportPlan(options, false);
+		const { report } = plan;
+
+		if (!report.integrity.valid) {
+			report.bytesWrittenToTarget = 0;
+			return report;
 		}
-	}
 
-	// 2. Chats
-	if (plan.chatsToWrite.length > 0) {
-		const chatsDir = path.join(/* turbopackIgnore: true */ targetDir, "chats");
-		ensureDir(chatsDir);
-		for (const item of plan.chatsToWrite) {
-			const dest = path.join(/* turbopackIgnore: true */ chatsDir, `${item.id}.json`);
-			writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
-			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
-		}
-	}
+		options._onLockAcquired?.({ lockPath: lease.lockPath, dataDir: lease.dataDir });
+		wroteAnyData = true;
 
-	// 3. Settings
-	if (plan.settingsToWrite) {
-		ensureDir(targetDir);
-		const dest = path.join(/* turbopackIgnore: true */ targetDir, "settings.json");
-		writeFileAtomicSync(dest, plan.settingsToWrite.jsonText, { allowInPlaceFallback: true });
-		bytesWritten += Buffer.byteLength(plan.settingsToWrite.jsonText, "utf8");
-	}
+		const targetDir = report.targetDir;
+		let bytesWritten = applyLibraryRestore(plan.library, targetDir);
 
-	// 4. Graph
-	const graphDir = path.join(/* turbopackIgnore: true */ targetDir, "graph");
-	const appendJsonlAtomic = (filename: string, newRecords: unknown[]): void => {
-		if (newRecords.length === 0) return;
-		ensureDir(graphDir);
-		const dest = path.join(/* turbopackIgnore: true */ graphDir, filename);
-		let existing = "";
-		try {
-			existing = fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8");
-		} catch {
-			existing = "";
-		}
-		const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}\n` : existing;
-		const addition = `${newRecords.map((r) => JSON.stringify(r)).join("\n")}\n`;
-		const nextText = prefix + addition;
-		writeFileAtomicSync(dest, nextText, { allowInPlaceFallback: false });
-		removeLeftoverTemps(dest);
-		bytesWritten += Buffer.byteLength(addition, "utf8");
-	};
+		const ensureDir = (dir: string): void => {
+			fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true });
+		};
 
-	appendJsonlAtomic("nodes.jsonl", plan.graphWrites.nodesAppend);
-	appendJsonlAtomic("chains.jsonl", plan.graphWrites.chainsAppend);
-	appendJsonlAtomic("sessions.jsonl", plan.graphWrites.sessionsAppend);
-
-	if (plan.graphWrites.coverageLines !== null) {
-		ensureDir(graphDir);
-		const dest = path.join(/* turbopackIgnore: true */ graphDir, "coverage.jsonl");
-		const text = plan.graphWrites.coverageLines.map((r) => JSON.stringify(r)).join("\n") + (plan.graphWrites.coverageLines.length ? "\n" : "");
-		writeFileAtomicSync(dest, text, { allowInPlaceFallback: false });
-		removeLeftoverTemps(dest);
-		bytesWritten += Buffer.byteLength(text, "utf8");
-	} else {
-		appendJsonlAtomic("coverage.jsonl", plan.graphWrites.coverageAppend);
-	}
-
-	if (plan.graphWrites.sourcesMap !== null) {
-		ensureDir(graphDir);
-		const dest = path.join(/* turbopackIgnore: true */ graphDir, "sources.json");
-		const text = `${JSON.stringify(plan.graphWrites.sourcesMap, null, "\t")}\n`;
-		writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
-		bytesWritten += Buffer.byteLength(text, "utf8");
-	}
-
-	if (plan.graphWrites.sourceOrganization !== null) {
-		ensureDir(graphDir);
-		const dest = path.join(/* turbopackIgnore: true */ graphDir, "source-organization.json");
-		const text = `${JSON.stringify(plan.graphWrites.sourceOrganization, null, "\t")}\n`;
-		writeFileAtomicSync(dest, text, { allowInPlaceFallback: false });
-		removeLeftoverTemps(dest);
-		bytesWritten += Buffer.byteLength(text, "utf8");
-	}
-
-	if (plan.graphWrites.positions !== null) {
-		ensureDir(graphDir);
-		const dest = path.join(/* turbopackIgnore: true */ graphDir, "positions.json");
-		const text = `${JSON.stringify(plan.graphWrites.positions, null, "\t")}\n`;
-		writeFileAtomicSync(dest, text, { allowInPlaceFallback: false });
-		removeLeftoverTemps(dest);
-		bytesWritten += Buffer.byteLength(text, "utf8");
-	}
-
-	if (plan.graphWrites.renderSettings !== null) {
-		ensureDir(graphDir);
-		const dest = path.join(/* turbopackIgnore: true */ graphDir, "render-settings.json");
-		const text = `${JSON.stringify(plan.graphWrites.renderSettings, null, "\t")}\n`;
-		writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
-		bytesWritten += Buffer.byteLength(text, "utf8");
-	}
-
-	if (plan.graphWrites.writeFormatStamp) {
-		ensureDir(graphDir);
-		const dest = path.join(/* turbopackIgnore: true */ graphDir, "format.json");
-		const text = `${JSON.stringify({ version: CURRENT_GRAPH_FORMAT_VERSION }, null, "\t")}\n`;
-		writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
-		bytesWritten += Buffer.byteLength(text, "utf8");
-	}
-
-	// 5. Jobs
-	if (plan.jobsToWrite.length > 0) {
-		const jobsDir = path.join(/* turbopackIgnore: true */ targetDir, "jobs");
-		ensureDir(jobsDir);
-		for (const item of plan.jobsToWrite) {
-			const strict = item.record.kind === "plugin" || item.record.plugin !== undefined;
-			const dest = path.join(/* turbopackIgnore: true */ jobsDir, `${item.id}.json`);
-			writeFileAtomicSync(dest, item.jsonText, {
-				allowInPlaceFallback: !strict,
-				...(strict ? { mode: 0o600 } : {}),
+		// 1. Attachments via M1 storeAttachment
+		for (const item of plan.attachmentsToIngest) {
+			const stored = storeAttachment({
+				bytes: item.bytes,
+				filename: item.entry.filename,
+				mimeType: item.entry.mimeType,
+				dataDir: targetDir,
+				createdAt: item.entry.createdAt,
 			});
-			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+			if (!stored.deduplicated) {
+				bytesWritten += item.bytes.byteLength + Buffer.byteLength(JSON.stringify(stored.meta, null, "\t") + "\n", "utf8");
+			}
 		}
-	}
 
-	// 6. Prompts
-	if (plan.promptsToWrite.length > 0) {
-		const promptsDir = path.join(/* turbopackIgnore: true */ targetDir, "prompts");
-		for (const item of plan.promptsToWrite) {
-			const dest = path.join(/* turbopackIgnore: true */ promptsDir, ...item.segmentPath.split("/"));
-			ensureDir(path.dirname(/* turbopackIgnore: true */ dest));
-			writeFileAtomicSync(dest, item.text, { allowInPlaceFallback: true });
-			bytesWritten += Buffer.byteLength(item.text, "utf8");
+		// 2. Chats
+		if (plan.chatsToWrite.length > 0) {
+			const chatsDir = path.join(/* turbopackIgnore: true */ targetDir, "chats");
+			ensureDir(chatsDir);
+			for (const item of plan.chatsToWrite) {
+				const dest = path.join(/* turbopackIgnore: true */ chatsDir, `${item.id}.json`);
+				writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
+				bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+			}
 		}
-	}
 
-	// 7. Themes
-	if (plan.themesToWrite.length > 0) {
-		const themesDir = path.join(/* turbopackIgnore: true */ targetDir, "themes");
-		ensureDir(themesDir);
-		for (const item of plan.themesToWrite) {
-			const dest = path.join(/* turbopackIgnore: true */ themesDir, `${item.id}.json`);
-			writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: false });
+		// 3. Settings
+		if (plan.settingsToWrite) {
+			ensureDir(targetDir);
+			const dest = path.join(/* turbopackIgnore: true */ targetDir, "settings.json");
+			writeFileAtomicSync(dest, plan.settingsToWrite.jsonText, { allowInPlaceFallback: true });
+			bytesWritten += Buffer.byteLength(plan.settingsToWrite.jsonText, "utf8");
+		}
+
+		// 4. Graph
+		const graphDir = path.join(/* turbopackIgnore: true */ targetDir, "graph");
+		const appendJsonlAtomic = (filename: string, newRecords: unknown[]): void => {
+			if (newRecords.length === 0) return;
+			ensureDir(graphDir);
+			const dest = path.join(/* turbopackIgnore: true */ graphDir, filename);
+			let existing = "";
+			try {
+				existing = fs.readFileSync(/* turbopackIgnore: true */ dest, "utf8");
+			} catch {
+				existing = "";
+			}
+			const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}\n` : existing;
+			const addition = `${newRecords.map((r) => JSON.stringify(r)).join("\n")}\n`;
+			const nextText = prefix + addition;
+			writeFileAtomicSync(dest, nextText, { allowInPlaceFallback: false });
 			removeLeftoverTemps(dest);
-			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+			bytesWritten += Buffer.byteLength(addition, "utf8");
+		};
+
+		appendJsonlAtomic("nodes.jsonl", plan.graphWrites.nodesAppend);
+		appendJsonlAtomic("chains.jsonl", plan.graphWrites.chainsAppend);
+		appendJsonlAtomic("sessions.jsonl", plan.graphWrites.sessionsAppend);
+
+		if (plan.graphWrites.coverageLines !== null) {
+			ensureDir(graphDir);
+			const dest = path.join(/* turbopackIgnore: true */ graphDir, "coverage.jsonl");
+			const text = plan.graphWrites.coverageLines.map((r) => JSON.stringify(r)).join("\n") + (plan.graphWrites.coverageLines.length ? "\n" : "");
+			writeFileAtomicSync(dest, text, { allowInPlaceFallback: false });
+			removeLeftoverTemps(dest);
+			bytesWritten += Buffer.byteLength(text, "utf8");
+		} else {
+			appendJsonlAtomic("coverage.jsonl", plan.graphWrites.coverageAppend);
 		}
-	}
 
-	// 8. M1–M5 Platform Data (learner/, goals/, exams-sim/)
-	let anyActivityRelevantWrite = plan.chatsToWrite.length > 0;
-	const learnerTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "learner");
-	const learnerFileWrites: Array<[string, string | null]> = [
-		["competencies.json", plan.learnerWrites.competenciesJson],
-		["evidence.jsonl", plan.learnerWrites.evidenceJsonl],
-		["watchpoints.json", plan.learnerWrites.watchpointsJson],
-		["observations.json", plan.learnerWrites.observationsJson],
-		["curator-state.json", plan.learnerWrites.curatorStateJson],
-	];
-	for (const [filename, text] of learnerFileWrites) {
-		if (text === null) continue;
-		ensureDir(learnerTargetDir);
-		const dest = path.join(/* turbopackIgnore: true */ learnerTargetDir, filename);
-		writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
-		bytesWritten += Buffer.byteLength(text, "utf8");
-		anyActivityRelevantWrite = true;
-	}
+		if (plan.graphWrites.sourcesMap !== null) {
+			ensureDir(graphDir);
+			const dest = path.join(/* turbopackIgnore: true */ graphDir, "sources.json");
+			const text = `${JSON.stringify(plan.graphWrites.sourcesMap, null, "\t")}\n`;
+			writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
+			bytesWritten += Buffer.byteLength(text, "utf8");
+		}
 
-	if (plan.goalsToWrite.length > 0) {
-		const goalsTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "goals");
-		ensureDir(goalsTargetDir);
-		for (const item of plan.goalsToWrite) {
-			const dest = path.join(/* turbopackIgnore: true */ goalsTargetDir, `${item.id}.json`);
-			writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
-			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+		if (plan.graphWrites.sourceOrganization !== null) {
+			ensureDir(graphDir);
+			const dest = path.join(/* turbopackIgnore: true */ graphDir, "source-organization.json");
+			const text = `${JSON.stringify(plan.graphWrites.sourceOrganization, null, "\t")}\n`;
+			writeFileAtomicSync(dest, text, { allowInPlaceFallback: false });
+			removeLeftoverTemps(dest);
+			bytesWritten += Buffer.byteLength(text, "utf8");
+		}
+
+		if (plan.graphWrites.positions !== null) {
+			ensureDir(graphDir);
+			const dest = path.join(/* turbopackIgnore: true */ graphDir, "positions.json");
+			const text = `${JSON.stringify(plan.graphWrites.positions, null, "\t")}\n`;
+			writeFileAtomicSync(dest, text, { allowInPlaceFallback: false });
+			removeLeftoverTemps(dest);
+			bytesWritten += Buffer.byteLength(text, "utf8");
+		}
+
+		if (plan.graphWrites.renderSettings !== null) {
+			ensureDir(graphDir);
+			const dest = path.join(/* turbopackIgnore: true */ graphDir, "render-settings.json");
+			const text = `${JSON.stringify(plan.graphWrites.renderSettings, null, "\t")}\n`;
+			writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
+			bytesWritten += Buffer.byteLength(text, "utf8");
+		}
+
+		if (plan.graphWrites.writeFormatStamp) {
+			ensureDir(graphDir);
+			const dest = path.join(/* turbopackIgnore: true */ graphDir, "format.json");
+			const text = `${JSON.stringify({ version: CURRENT_GRAPH_FORMAT_VERSION }, null, "\t")}\n`;
+			writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
+			bytesWritten += Buffer.byteLength(text, "utf8");
+		}
+
+		// 5. Jobs
+		if (plan.jobsToWrite.length > 0) {
+			const jobsDir = path.join(/* turbopackIgnore: true */ targetDir, "jobs");
+			ensureDir(jobsDir);
+			for (const item of plan.jobsToWrite) {
+				const strict = item.record.kind === "plugin" || item.record.plugin !== undefined;
+				const dest = path.join(/* turbopackIgnore: true */ jobsDir, `${item.id}.json`);
+				writeFileAtomicSync(dest, item.jsonText, {
+					allowInPlaceFallback: !strict,
+					...(strict ? { mode: 0o600 } : {}),
+				});
+				bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+			}
+		}
+
+		// 6. Prompts
+		if (plan.promptsToWrite.length > 0) {
+			const promptsDir = path.join(/* turbopackIgnore: true */ targetDir, "prompts");
+			for (const item of plan.promptsToWrite) {
+				const dest = path.join(/* turbopackIgnore: true */ promptsDir, ...item.segmentPath.split("/"));
+				ensureDir(path.dirname(/* turbopackIgnore: true */ dest));
+				writeFileAtomicSync(dest, item.text, { allowInPlaceFallback: true });
+				bytesWritten += Buffer.byteLength(item.text, "utf8");
+			}
+		}
+
+		// 7. Themes
+		if (plan.themesToWrite.length > 0) {
+			const themesDir = path.join(/* turbopackIgnore: true */ targetDir, "themes");
+			ensureDir(themesDir);
+			for (const item of plan.themesToWrite) {
+				const dest = path.join(/* turbopackIgnore: true */ themesDir, `${item.id}.json`);
+				writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: false });
+				removeLeftoverTemps(dest);
+				bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+			}
+		}
+
+		// 8. M1–M5 Platform Data (learner/, goals/, exams-sim/)
+		let anyActivityRelevantWrite = plan.chatsToWrite.length > 0;
+		const learnerTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "learner");
+		const learnerFileWrites: Array<[string, string | null]> = [
+			["competencies.json", plan.learnerWrites.competenciesJson],
+			["evidence.jsonl", plan.learnerWrites.evidenceJsonl],
+			["watchpoints.json", plan.learnerWrites.watchpointsJson],
+			["observations.json", plan.learnerWrites.observationsJson],
+			["curator-state.json", plan.learnerWrites.curatorStateJson],
+		];
+		for (const [filename, text] of learnerFileWrites) {
+			if (text === null) continue;
+			ensureDir(learnerTargetDir);
+			const dest = path.join(/* turbopackIgnore: true */ learnerTargetDir, filename);
+			writeFileAtomicSync(dest, text, { allowInPlaceFallback: true });
+			bytesWritten += Buffer.byteLength(text, "utf8");
 			anyActivityRelevantWrite = true;
 		}
-	}
 
-	if (plan.examSimsToWrite.length > 0) {
-		const examsTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "exams-sim");
-		ensureDir(examsTargetDir);
-		for (const item of plan.examSimsToWrite) {
-			const dest = path.join(/* turbopackIgnore: true */ examsTargetDir, `${item.id}.json`);
-			writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
-			bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
-			anyActivityRelevantWrite = true;
+		if (plan.goalsToWrite.length > 0) {
+			const goalsTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "goals");
+			ensureDir(goalsTargetDir);
+			for (const item of plan.goalsToWrite) {
+				const dest = path.join(/* turbopackIgnore: true */ goalsTargetDir, `${item.id}.json`);
+				writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
+				bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+				anyActivityRelevantWrite = true;
+			}
+		}
+
+		if (plan.examSimsToWrite.length > 0) {
+			const examsTargetDir = path.join(/* turbopackIgnore: true */ targetDir, "exams-sim");
+			ensureDir(examsTargetDir);
+			for (const item of plan.examSimsToWrite) {
+				const dest = path.join(/* turbopackIgnore: true */ examsTargetDir, `${item.id}.json`);
+				writeFileAtomicSync(dest, item.jsonText, { allowInPlaceFallback: true });
+				bytesWritten += Buffer.byteLength(item.jsonText, "utf8");
+				anyActivityRelevantWrite = true;
+			}
+		}
+
+		if (anyActivityRelevantWrite) {
+			try {
+				fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
+			} catch {
+				/* ignore */
+			}
+		}
+
+		report.bytesWrittenToTarget = bytesWritten;
+		return report;
+	} finally {
+		lease.release();
+		if (!targetExistedBefore && !wroteAnyData) {
+			// The lease created the directory; restore the "target did not exist"
+			// contract for rejected bundles (non-recursive on purpose).
+			try {
+				fs.rmdirSync(/* turbopackIgnore: true */ resolvedTarget);
+			} catch {
+				/* leave a non-empty/raced directory untouched */
+			}
 		}
 	}
-
-	if (anyActivityRelevantWrite) {
-		try {
-			fs.rmSync(/* turbopackIgnore: true */ path.join(targetDir, "activity-index.json"), { force: true });
-		} catch {
-			/* ignore */
-		}
-	}
-
-	report.bytesWrittenToTarget = bytesWritten;
-	return report;
 }
