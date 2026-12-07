@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { ATTACHMENT_URL_RE } from "./attachments.ts";
-import { applyLibraryRestore, collectLibraryArchive, planLibraryRestore } from "./library.ts";
+import { applyLibraryRestore, iterateLibraryArchiveDiskEntries, planLibraryRestore } from "./library.ts";
 import path from "node:path";
 import {
 	attachmentKindForMime,
@@ -1083,9 +1083,22 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const diagnostics: MigrationDiagnostic[] = [];
 	const excludedSecrets: string[] = [];
 	const bundleFiles = new Map<string, Buffer>();
-	for (const [file, bytes] of collectLibraryArchive(realSourceDir, false, false)) {
-		recordReadTimeSnapshot(path.join(/* turbopackIgnore: true */ realSourceDir, ...file.split("/")), bytes);
-		bundleFiles.set(file, bytes);
+	const libraryCatalogDiskPath = path.join(/* turbopackIgnore: true */ realSourceDir, "library", "catalog.json");
+	readExportSourceFile(libraryCatalogDiskPath);
+	for (const entry of iterateLibraryArchiveDiskEntries(realSourceDir, false, false)) {
+		if ("bytes" in entry) {
+			bundleFiles.set(entry.path, entry.bytes);
+		} else {
+			const bytes = fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath);
+			if (bytes.byteLength !== entry.size || sha256Hex(bytes) !== entry.expectedSha256) {
+				throw new LegacyMigrationGuardError(
+					`Study Library file "${entry.relPath}" changed during export. No manifest was published.`,
+					"EXPORT_TOCTOU_CONFLICT",
+				);
+			}
+			recordReadTimeSnapshot(entry.diskPath, bytes);
+			bundleFiles.set(entry.path, bytes);
+		}
 	}
 
 	// Detect top-level secrets / debug dir without reading them
@@ -1728,6 +1741,26 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 				});
 			}
 			continue;
+		}
+		const metaDiskPath = path.join(/* turbopackIgnore: true */ realSourceDir, "attachments", `${id}.meta.json`);
+		const metaDiskRead = readExportSourceFile(metaDiskPath);
+		if (!metaDiskRead.ok) {
+			throw new LegacyMigrationGuardError(
+				`Attachment metadata "attachments/${id}.meta.json" changed or disappeared during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
+		let verifiedMeta: AttachmentMetaRecord | null = null;
+		try {
+			verifiedMeta = parseAttachmentMetaRecord(JSON.parse(metaDiskRead.bytes.toString("utf8")));
+		} catch {
+			verifiedMeta = null;
+		}
+		if (!verifiedMeta || canonicalJsonString(verifiedMeta) !== canonicalJsonString(resolved.meta)) {
+			throw new LegacyMigrationGuardError(
+				`Attachment metadata "attachments/${id}.meta.json" changed during export (ABA/TOCTOU). No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
 		}
 		const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.filePath);
 		recordReadTimeSnapshot(resolved.filePath, bytes);

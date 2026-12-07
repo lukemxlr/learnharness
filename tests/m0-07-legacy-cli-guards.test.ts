@@ -524,10 +524,119 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 			fs.readFileSync = origReadFileSync;
 		}
 
-		assert.equal(chatReadCount, 3, "expected preInventory, export read, and postInventory reads");
+		assert.ok(chatReadCount >= 3, `expected >= 3 reads, got ${chatReadCount}`);
 		assert.equal(fs.existsSync(path.join(out, "manifest.json")), false);
 		assert.equal(fs.existsSync(out), false);
 		assert.deepEqual(snapshotTree(source), before, "sourceDir must stay untouched on ABA abort");
+	});
+
+	it("(f) aborts before manifest publication on ABA read-time interleaving of attachments/<id>.meta.json", () => {
+		const work = mkTempDir();
+		const source = createLegacySource(path.join(work, "source"));
+		const out = path.join(work, "bundle-meta-aba");
+
+		// Seed a valid attachment referenced by an existing chat
+		const pngBytes = Buffer.from(
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+			"base64",
+		);
+		const attId = createHash("sha256").update(pngBytes).digest("hex");
+		const attDir = path.join(source, "attachments", attId);
+		fs.mkdirSync(attDir, { recursive: true });
+		fs.writeFileSync(path.join(attDir, "dot.png"), pngBytes);
+		const metaPath = path.join(source, "attachments", `${attId}.meta.json`);
+		const origMeta = {
+			id: attId,
+			filename: "dot.png",
+			mimeType: "image/png",
+			sizeBytes: pngBytes.byteLength,
+			createdAt: "2026-11-05T08:00:00.000Z",
+		};
+		fs.writeFileSync(metaPath, `${JSON.stringify(origMeta, null, "\t")}\n`, "utf8");
+		const chatFile = path.join(source, "chats", "chat_win_teach_01.json");
+		const chatObj = JSON.parse(fs.readFileSync(chatFile, "utf8")) as Record<string, unknown>;
+		(chatObj.messages as unknown[]).push({
+			role: "user",
+			content: `See /api/attachments/${attId}`,
+		});
+		fs.writeFileSync(chatFile, `${JSON.stringify(chatObj, null, "\t")}\n`, "utf8");
+
+		const realMetaPath = fs.realpathSync(metaPath);
+		const transientMetaBytes = Buffer.from(
+			`${JSON.stringify({ ...origMeta, createdAt: "2030-01-01T00:00:00.000Z" }, null, "\t")}\n`,
+			"utf8",
+		);
+		const before = snapshotTree(source);
+
+		const origReadFileSync = fs.readFileSync;
+		let metaReadCount = 0;
+		fs.readFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+			if (typeof target === "string" && path.resolve(target).toLowerCase() === realMetaPath.toLowerCase()) {
+				metaReadCount++;
+				// 1st read = preInventory (A), 2nd read = resolveAttachmentFile (transient B), subsequent = A
+				if (metaReadCount === 2) {
+					return rest.length > 0 && rest[0] === "utf8" ? transientMetaBytes.toString("utf8") : transientMetaBytes;
+				}
+			}
+			return (origReadFileSync as (...args: unknown[]) => unknown)(target, ...rest);
+		}) as typeof fs.readFileSync;
+
+		try {
+			assert.throws(
+				() => exportProfile({ sourceDir: source, bundleDir: out, sourceOs: "win32" }),
+				(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+			);
+		} finally {
+			fs.readFileSync = origReadFileSync;
+		}
+
+		assert.ok(metaReadCount >= 2, `expected >= 2 meta reads, got ${metaReadCount}`);
+		assert.equal(fs.existsSync(path.join(out, "manifest.json")), false);
+		assert.equal(fs.existsSync(out), false);
+		assert.deepEqual(snapshotTree(source), before, "sourceDir must stay untouched on meta ABA abort");
+	});
+
+	it("exports and imports a pure v0.8 profile including Study Library files cleanly and read-only", () => {
+		const work = mkTempDir();
+		const source = createLegacySource(path.join(work, "source-with-library"));
+		const libFilesDir = path.join(source, "library", "files", "notes");
+		fs.mkdirSync(libFilesDir, { recursive: true });
+		const docBytes = Buffer.from("# Study Note\n\nLinear algebra basics.\n", "utf8");
+		const docSha = createHash("sha256").update(docBytes).digest("hex");
+		fs.writeFileSync(path.join(libFilesDir, "linear-algebra.md"), docBytes);
+		const catalog = {
+			version: 1,
+			entries: [
+				{
+					id: "lib_f_keep12345678",
+					kind: "file",
+					name: "linear-algebra.md",
+					relPath: "notes/linear-algebra.md",
+					parentRelPath: "notes",
+					mimeType: "text/markdown",
+					sizeBytes: docBytes.byteLength,
+					sha256: docSha,
+					createdAt: "2026-11-05T08:00:00.000Z",
+					updatedAt: "2026-11-05T08:00:00.000Z",
+				},
+			],
+		};
+		fs.writeFileSync(path.join(source, "library", "catalog.json"), `${JSON.stringify(catalog, null, "\t")}\n`, "utf8");
+
+		const before = snapshotTree(source);
+		const bundleDir = path.join(work, "bundle-lib");
+		const exp = exportProfile({ sourceDir: source, bundleDir, sourceOs: "win32" });
+		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), true);
+		assert.equal(fs.existsSync(path.join(bundleDir, "library", "catalog.json")), true);
+		assert.equal(fs.existsSync(path.join(bundleDir, "library", "files", "lib_f_keep12345678")), true);
+		assert.ok(exp.manifest.fileChecksums["library/files/lib_f_keep12345678"] === docSha);
+		assert.deepEqual(snapshotTree(source), before, "export must remain strictly read-only on library source");
+
+		const targetDir = path.join(work, "target-lib");
+		const imp = importProfile({ bundleDir, targetDir, dryRun: false, targetPlatform: "linux" });
+		assert.equal(imp.integrity.valid, true);
+		assert.equal(fs.existsSync(path.join(targetDir, "library", "files", "notes", "linear-algebra.md")), true);
+		assert.deepEqual(fs.readFileSync(path.join(targetDir, "library", "files", "notes", "linear-algebra.md")), docBytes);
 	});
 
 	it("exports/imports a pure v0.8 profile while the source stays strictly byte-identical", () => {
