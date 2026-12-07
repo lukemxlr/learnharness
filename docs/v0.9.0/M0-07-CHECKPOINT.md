@@ -91,9 +91,10 @@
 
 ### Verifikation & Review-Ergebnisse (`0592a9a1`)
 - **Ticket-Suite (`tests/m0-07-exclusivity-drain-and-file-guards.test.ts`):** **8/8 Tests, 5 Suites, 0 Fehler, 0 Skips (Exit 0)** (AC1 Klasse-A-Sofortkonflikt & Barrieren, AC2 deadlockfreier `Learner → ExamSim`-Drain, AC3 alle Dateischreiber unter `exclusive`/`quarantined`, AC4 `exclusiveToken`-Writes & Live-Merge-Restore).
-- **Ziel- & Regressionssuiten (`m0-07-exclusivity-drain-and-file-guards`, `m0-06a-sqlite-backup-replace`, `m0-07-boot-recovery-and-quarantine`, `m0-07-b09-transactions-and-store-cutover`, `plugin-workers`):** **94/94 Tests, 20 Suites, 0 Fehler, 0 Skips (Exit 0)** (zuvor volle M0-Suite 328/329 mit exakt dem behobenen Pre-`LH_DATA_DIR`-Import in `m0-06a-sqlite-backup-replace.test.ts`, jetzt 7/7 grün).
+- **Vollständige M0-Suite (`tests/m0-*.test.ts`, alle 29 Dateien, `NODE_OPTIONS="--max-old-space-size=4096"`, `--test-concurrency=2` auf `m0/m0-07-live-cutover`):** **329/329 Tests, 77 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. `m0-06a-sqlite-backup-replace`, `m0-07-boot-recovery-and-quarantine`, `m0-07-b09-transactions-and-store-cutover`, `m0-07-exclusivity-drain-and-file-guards`, T12-Near-2-GiB-/256-MiB-/`ENOSPC`-Benchmarks & WAL-Recovery; ergänzend `tests/plugin-workers.test.ts` 26/26 grün).
 - **`npx tsc --noEmit`**, **`npx eslint` auf allen 24 geänderten Dateien** & **`graphify update .`:** jeweils **Exit 0**.
 - **Unabhängiger DeepSeek-Read-only-Ticket-Review:** **`GO`** auf exakt `0592a9a185fccb6d9378ca933c555f96ba34deda` (0 offene Befunde; unabhängig bestätigt mit 8/8 T3, 22/22 T1, 31/31 T2, 7/7 m0-06a, 11/11 m0-04, `tsc` & `eslint` Exit 0).
+- **Worktree-Housekeeping:** Alle 4 sicher integrierten temporären M0-07-Worker-Worktrees & -Branches (`t3/2f2d7669`, `t3/4f5fc10e`, `t3/decouple-backup-modules-slice-a`, `t3/m0-07-boot-recovery-tests`) aufgeräumt; `repo-beta-paket-1` (`fix/beta-v080-paket-1`) und fremde Änderungen (`AGENTS.md`, `.scratch/`, `docs/agents/`) unberührt.
 
 ---
 
