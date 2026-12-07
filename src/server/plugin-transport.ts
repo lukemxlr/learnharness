@@ -1,6 +1,16 @@
+import path from "node:path";
 import { isPluginHostError } from "./plugin-host.ts";
 import { apiRequestRefusal } from "./desktop-access.ts";
 import { userAuthRefusal } from "./user-auth.ts";
+import {
+	ProfileExclusiveLockError,
+	ProfileNotBootstrappedError,
+	ProfileQuarantinedError,
+	assertProfilePathWritable,
+	getMaintenancePhase,
+	isProcessShuttingDown,
+	isProfileExclusiveLocked,
+} from "../store/sqlite/profile-lock.ts";
 import type { PluginFrontendContext, PluginInfo } from "../core/plugins.ts";
 
 /** Thin HTTP adapter, separately injectable so its tests never boot plugins. */
@@ -22,11 +32,40 @@ async function objectBody(request: Request): Promise<Record<string, unknown>> {
 	return body as Record<string, unknown>;
 }
 export function createPluginTransport(deps: { getHost(): Promise<PluginTransportHost>; directory: string }) {
+	const profileDir = path.resolve(/* turbopackIgnore: true */ deps.directory, "..");
+	const statusOf = (error: unknown): number => {
+		if (error instanceof InputError) return 400;
+		if (error instanceof ProfileExclusiveLockError) return 409;
+		if (error instanceof ProfileQuarantinedError || error instanceof ProfileNotBootstrappedError) return 503;
+		if (isPluginHostError(error)) return error.status;
+		if (error && typeof error === "object") {
+			const status = (error as { status?: unknown }).status;
+			if (status === 409) return 409;
+			if (status === 503) return 503;
+		}
+		return 500;
+	};
 	const guarded = async (handle: () => Promise<Response>) => {
 		try { return await handle(); }
 		catch (error) {
-			const status = error instanceof InputError ? 400 : isPluginHostError(error) ? error.status : 500;
+			const status = statusOf(error);
 			return json({ error: error instanceof Error || isPluginHostError(error) ? error.message : "Plugin request failed" }, status);
+		}
+	};
+	// Plugin mutations may not touch a profile that is draining, exclusively locked/restoring,
+	// reloading, quarantined, or shutting down. 409 = retryable maintenance conflict; 503 = closed.
+	const assertProfileMutationAdmitted = (): void => {
+		if (isProcessShuttingDown()) {
+			throw new ProfileQuarantinedError("Server is shutting down; plugin mutations are blocked.", profileDir);
+		}
+		assertProfilePathWritable(profileDir);
+		const phase = getMaintenancePhase(profileDir);
+		if (phase !== "idle" || isProfileExclusiveLocked(profileDir)) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${profileDir}" is currently in maintenance; plugin mutations are blocked.`,
+				profileDir,
+				phase === "idle" ? "exclusive-maintenance" : `maintenance-${phase}`,
+			);
 		}
 	};
 	const catalog = (host: PluginTransportHost) => ({ plugins: host.list(), directory: deps.directory, conflicts: host.conflicts() });
@@ -35,6 +74,7 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 		refresh: (request: Request) => guarded(async () => {
 			const body = await objectBody(request);
 			if (body.action !== "refresh") throw new InputError("Expected action: refresh");
+			assertProfileMutationAdmitted();
 			const host = await deps.getHost();
 			await host.refresh();
 			return json(catalog(host));
@@ -42,6 +82,7 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 		setEnabled: (id: string, request: Request) => guarded(async () => {
 			const body = await objectBody(request);
 			if (typeof body.enabled !== "boolean") throw new InputError("enabled must be a boolean");
+			assertProfileMutationAdmitted();
 			const host = await deps.getHost();
 			await host.setEnabled(id, body.enabled);
 			return json(catalog(host));
@@ -49,10 +90,14 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 		call: (id: string, request: Request) => guarded(async () => {
 			const body = await objectBody(request);
 			if (typeof body.operation !== "string" || !body.operation.trim()) throw new InputError("operation must be a nonempty string");
+			assertProfileMutationAdmitted();
 			const host = await deps.getHost();
 			return json({ result: (await host.call(id, body.operation, body.input)) ?? null });
 		}),
-		convertDocument: (id: string, request: Request) => guarded(async () => json(await (await deps.getHost()).convertDocument(id, request))),
+		convertDocument: (id: string, request: Request) => guarded(async () => {
+			assertProfileMutationAdmitted();
+			return json(await (await deps.getHost()).convertDocument(id, request));
+		}),
 		asset: (id: string, segments: string[]) => guarded(async () => {
 			const { bytes, contentType } = (await deps.getHost()).asset(id, segments);
 			const headers: Record<string, string> = {

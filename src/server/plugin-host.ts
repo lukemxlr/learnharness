@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { PLUGIN_ID_PATTERN, parsePluginManifest } from "../core/plugins.ts";
@@ -15,7 +15,12 @@ import type { PluginAgentService } from "../core/plugin-agents.ts";
 import type { PluginWorkerService } from "../core/plugin-workers.ts";
 import type { ServerEvent } from "../core/events.ts";
 import { safePluginDataDirectory } from "../store/plugin-data-paths.ts";
-import { renameRetryingSync } from "../store/atomic-write.ts";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
+import {
+	assertProfilePathWritable,
+	getMaintenancePhase,
+	isProfileExclusiveLocked,
+} from "../store/sqlite/profile-lock.ts";
 
 /** Expected host/transport failure. Exceptions thrown by plugin handlers stay ordinary 500 errors. */
 export class PluginHostError extends Error {
@@ -33,6 +38,24 @@ export function isPluginHostError(error: unknown): error is { status: number; me
 			typeof value.message === "string" && typeof value.status === "number" &&
 			[400, 404, 409, 413, 500, 503].includes(value.status);
 	} catch { return false; }
+}
+
+const ACTIVE_PLUGIN_CALLS_KEY = "__lhActivePluginCalls_v1";
+
+/** Process-global registry of in-flight `host.call()` plugin handlers (drain-visible across module instances). */
+function activePluginCalls(): Set<symbol> {
+	const g = globalThis as Record<string, unknown>;
+	let calls = g[ACTIVE_PLUGIN_CALLS_KEY] as Set<symbol> | undefined;
+	if (!calls) {
+		calls = new Set<symbol>();
+		g[ACTIVE_PLUGIN_CALLS_KEY] = calls;
+	}
+	return calls;
+}
+
+/** Whether any plugin handler is currently executing through `host.call()`. */
+export function hasActivePluginCalls(): boolean {
+	return activePluginCalls().size > 0;
 }
 
 export interface PluginHostDependencies {
@@ -121,12 +144,8 @@ function readState(filename: string): State {
 	return { version: 1, enabled };
 }
 function writeState(filename: string, state: State): void {
-	const temp = `${filename}.${randomUUID()}.tmp`;
-	try {
-		const fd = fs.openSync(temp, "wx", 0o600);
-		try { fs.writeFileSync(fd, JSON.stringify(state)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-		renameRetryingSync(temp, filename, false);
-	} finally { if (exists(temp)) fs.unlinkSync(temp); }
+	// Atomic write asserts profile writability before it creates the temp file.
+	writeFileAtomicSync(filename, JSON.stringify(state), { mode: 0o600 });
 }
 function regularFile(root: string, relative: string): string {
 	const segments = relative.split("/");
@@ -183,6 +202,7 @@ const mimeTypes: Record<string, string> = {
 export function createPluginHost(deps: PluginHostDependencies) {
 	// Installed packages/state are runtime inputs, not build-time dependencies.
 	const directory = path.resolve(/* turbopackIgnore: true */ deps.directory);
+	const profileDir = path.resolve(/* turbopackIgnore: true */ directory, "..");
 	const stateFile = path.resolve(/* turbopackIgnore: true */ directory, "..", "plugins-state.json");
 	const core = deps.core ? { ...deps.core, ids: Object.freeze([...deps.core.ids]) } : undefined;
 	const coreIds = new Set(core?.ids ?? []);
@@ -208,6 +228,14 @@ export function createPluginHost(deps: PluginHostDependencies) {
 	};
 	const get = (id: string) => { const pkg = packages.get(id); if (!pkg) throw new PluginHostError(404, `Unknown plugin: ${id}`); return pkg; };
 	const live = (pkg: Package, activation: Activation) => !disposed && pkg.activation === activation && !activation.controller.signal.aborted;
+	// Rejects with 503 from the file-writer guard when quarantined/shutting down, and with 409
+	// for every maintenance phase (draining/exclusive/reloading) or an active exclusive lock.
+	const assertPluginProfileAdmitted = (targetProfileDir: string): void => {
+		assertProfilePathWritable(stateFile);
+		if (getMaintenancePhase(targetProfileDir) !== "idle" || isProfileExclusiveLocked(targetProfileDir)) {
+			throw new PluginHostError(409, "Plugin profile is in maintenance; plugin operations are blocked");
+		}
+	};
 
 	async function deactivate(pkg: Package): Promise<string[]> {
 		const activation = pkg.activation;
@@ -546,14 +574,18 @@ export function createPluginHost(deps: PluginHostDependencies) {
 			assertOpen();
 			return [...packages.values()].map(({ info }) => ({ ...info, ...(info.manifest ? { manifest: { ...info.manifest } } : {}) })).sort((a, b) => a.id.localeCompare(b.id));
 		},
-		setEnabled(id: string, enabled: boolean): Promise<void> {
+		async setEnabled(id: string, enabled: boolean): Promise<void> {
+			assertOpen();
+			assertPluginProfileAdmitted(profileDir);
 			// Let a cooperative in-flight activation finish so queued teardown cannot deadlock.
 			if (!enabled) {
 				const activation = packages.get(id)?.activation;
 				if (activation && !activation.ready) activation.controller.abort();
 			}
 			return enqueue(async () => {
-				assertOpen(); await initializeInternal();
+				assertOpen();
+				assertPluginProfileAdmitted(profileDir);
+				await initializeInternal();
 				if (!PLUGIN_ID_PATTERN.test(id) || typeof enabled !== "boolean") throw new PluginHostError(400, "Invalid plugin enable request");
 				const pkg = get(id);
 				const state = readState(stateFile); // Recheck before overwriting externally changed state.
@@ -573,15 +605,34 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				change();
 			});
 		},
-		refresh: () => enqueue(async () => { assertOpen(); await initializeInternal(); await discover(readState(stateFile)); change(); }),
+		async refresh(): Promise<void> {
+			assertOpen();
+			assertPluginProfileAdmitted(profileDir);
+			return enqueue(async () => {
+				assertOpen();
+				assertPluginProfileAdmitted(profileDir);
+				await initializeInternal();
+				await discover(readState(stateFile));
+				change();
+			});
+		},
 		async call(id: string, operation: string, input?: unknown): Promise<unknown> {
 			assertOpen();
+			assertPluginProfileAdmitted(profileDir);
 			const pkg = get(id), activation = pkg.activation;
 			if (!pkg.info.enabled || !activation?.ready || !live(pkg, activation)) throw new PluginHostError(409, "Plugin is disabled or unavailable");
 			if (!operationId.test(operation)) throw new PluginHostError(400, "Invalid plugin operation id");
 			const handler = activation.handlers.get(operation);
 			if (!handler) throw new PluginHostError(404, `Unknown plugin operation: ${operation}`);
-			return handler(input);
+			const active = Symbol("learnharness-active-plugin-call");
+			activePluginCalls().add(active);
+			try {
+				// Await inside the try so the registration lives until the handler settles,
+				// even when the plugin handler throws or rejects.
+				return await handler(input);
+			} finally {
+				activePluginCalls().delete(active);
+			}
 		},
 		async convertDocument(id: string, request: Request): ReturnType<PluginFrontendContext["documents"]["toMarkdown"]> {
 			assertOpen();

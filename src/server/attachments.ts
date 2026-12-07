@@ -21,6 +21,7 @@ import {
 	type AttachmentRef,
 } from "../core/contracts/attachments.ts";
 import { writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
+import { assertProfilePathWritable } from "../store/sqlite/profile-lock.ts";
 
 const PDF_MAGIC = Buffer.from("%PDF-", "ascii");
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -298,6 +299,7 @@ export function storeAttachment(input: StoreAttachmentInput): StoredAttachmentRe
 
 	const id = createHash("sha256").update(bytes).digest("hex");
 	const root = attachmentsRoot(dataDir);
+	assertProfilePathWritable(root);
 	fs.mkdirSync(root, { recursive: true });
 	assertNotSymlinkOrEscaping(root, root, "dir");
 

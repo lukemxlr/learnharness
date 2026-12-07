@@ -34,6 +34,7 @@ import { PROMPTS_OVERRIDE_DIR } from "../../config.ts";
 import { isValidSegmentPath } from "../core/prompt-segments.ts";
 import type { PromptOverrideStore } from "../core/ports.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { assertProfilePathWritable } from "./sqlite/profile-lock.ts";
 
 /** Absolute path for an override file (unchecked — validate first). */
 function overrideFileFor(segmentPath: string): string {
@@ -73,17 +74,20 @@ export const promptOverrides: PromptOverrideStore = {
 	writeOverride(segmentPath: string, text: string): void {
 		if (!isValidSegmentPath(segmentPath)) return;
 		const file = overrideFileFor(segmentPath);
+		assertProfilePathWritable(file);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		writeFileAtomicSync(file, text, { allowInPlaceFallback: true });
 	},
 
 	deleteOverride(segmentPath: string): void {
 		if (!isValidSegmentPath(segmentPath)) return;
+		const file = overrideFileFor(segmentPath);
+		assertProfilePathWritable(file);
 		try {
-			fs.unlinkSync(overrideFileFor(segmentPath));
+			fs.unlinkSync(file);
 		} catch {
 			// absent already = done
 		}
-		removeLeftoverTemps(overrideFileFor(segmentPath));
+		removeLeftoverTemps(file);
 	},
 };

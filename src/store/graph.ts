@@ -37,6 +37,7 @@ import * as path from "node:path";
 import { LEDGER_FILES, POSITIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import { assertGraphFormat, ensureGraphFormat } from "./graph-format.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
+import { assertProfilePathWritable } from "./sqlite/profile-lock.ts";
 import type {
 	GraphChain,
 	GraphNode,
@@ -52,6 +53,7 @@ import type { GraphStore } from "../core/ports.ts";
 // ─── JSONL primitives ────────────────────────────────────────────────────────
 
 function appendLine<T>(file: string, record: T): void {
+	assertProfilePathWritable(file);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	ensureGraphFormat(); // the lazy format stamp (graph-format.ts)
 	fs.appendFileSync(file, `${JSON.stringify(record)}\n`, "utf-8");
@@ -177,6 +179,7 @@ export const graphStore: GraphStore = {
 	},
 	deleteSources(ids: ReadonlySet<string>): number {
 		if (ids.size === 0) return 0;
+		assertProfilePathWritable(SOURCES_FILE);
 		const all = readSourceMap();
 		let removed = 0;
 		for (const id of ids) if (Object.hasOwn(all, id)) { delete all[id]; removed++; }
@@ -223,6 +226,7 @@ export const graphStore: GraphStore = {
 		} as const;
 		for (const [key, records] of Object.entries(next) as [keyof typeof files, unknown[]][]) {
 			const file = files[key];
+			assertProfilePathWritable(file);
 			fs.mkdirSync(path.dirname(file), { recursive: true });
 			// JSONL: one record per line, trailing newline — the reader
 			// must see exactly what appendLine would have written.
@@ -259,6 +263,7 @@ function readPositionMap(): Record<string, Position> {
 }
 
 function writePositionMap(positions: Record<string, Position>): void {
+	assertProfilePathWritable(POSITIONS_FILE);
 	fs.mkdirSync(path.dirname(POSITIONS_FILE), { recursive: true });
 	writeFileAtomicSync(POSITIONS_FILE, JSON.stringify({ positions, updatedAt: new Date().toISOString() }, null, "\t"));
 }
@@ -290,6 +295,7 @@ function readSourceMap(): Record<string, NotesSource> {
 }
 
 function writeSourceMap(map: Record<string, NotesSource>): void {
+	assertProfilePathWritable(SOURCES_FILE);
 	fs.mkdirSync(path.dirname(SOURCES_FILE), { recursive: true });
 	ensureGraphFormat(); // the lazy format stamp (graph-format.ts)
 	writeFileAtomicSync(SOURCES_FILE, JSON.stringify(map, null, "\t"), { allowInPlaceFallback: true });

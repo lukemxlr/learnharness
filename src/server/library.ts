@@ -37,6 +37,7 @@ import {
 } from "../core/contracts/library.ts";
 import { emit } from "../core/events.ts";
 import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
+import { assertProfilePathWritable } from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
@@ -369,6 +370,9 @@ function inspectLibraryFileSync(absPath: string, filename: string, declaredMimeT
  * added, moved, or removed directly on disk, preserving folder IDs via filesystem identity and file IDs via path or (sha256 + size).
  */
 export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = true): LibraryCatalog {
+	// Fail closed before recovery/mkdir/catalog writes when the profile is exclusively maintained.
+	// persist === false stays strictly read-only and intentionally skips this guard.
+	if (persist) assertProfilePathWritable(libraryRootDir(dataDir));
 	const filesRoot = libraryFilesDir(dataDir);
 	if (persist) recoverLibraryRestore(dataDir);
 	assertWithinRootNoSymlinks(dataDir, filesRoot);
@@ -672,6 +676,7 @@ export function createLibraryFolder(
 ): Promise<LibraryEntry> {
 	return enqueueLibraryWork(() => {
 		const dataDir = input.dataDir ?? PATHS.data;
+		assertProfilePathWritable(libraryRootDir(dataDir));
 		ensureLibraryDirs(dataDir);
 		const catalog = reconcileLibraryCatalog(dataDir);
 		const safeName = sanitizeLibrarySegment(input.name);
@@ -727,6 +732,7 @@ export function moveOrRenameLibraryEntry(
 ): Promise<LibraryEntry> {
 	return enqueueLibraryWork(() => {
 		const dataDir = patch.dataDir ?? PATHS.data;
+		assertProfilePathWritable(libraryRootDir(dataDir));
 		const catalog = reconcileLibraryCatalog(dataDir);
 		const entry = catalog.entries.find((e) => e.id === id);
 		if (!entry) throw new LibraryValidationError("Library entry not found.", 404);
@@ -825,6 +831,7 @@ export function deleteLibraryEntry(
 ): Promise<{ deletedCount: number; usage: LibraryUsageSummary }> {
 	return enqueueLibraryWork(() => {
 		const dataDir = opts.dataDir ?? PATHS.data;
+		assertProfilePathWritable(libraryRootDir(dataDir));
 		const catalog = reconcileLibraryCatalog(dataDir);
 		const entry = catalog.entries.find((e) => e.id === id);
 		if (!entry) throw new LibraryValidationError("Library entry not found.", 404);
@@ -913,6 +920,7 @@ export function uploadToLibrary(input: {
 }): Promise<LibraryUploadResult> {
 	return enqueueLibraryWork(() => {
 		const dataDir = input.dataDir ?? PATHS.data;
+		assertProfilePathWritable(libraryRootDir(dataDir));
 		ensureLibraryDirs(dataDir);
 		const catalog = reconcileLibraryCatalog(dataDir);
 		const quotaBytes = resolveLibraryQuotaBytes();
@@ -1155,6 +1163,7 @@ export async function readLibraryDocumentExtracted(
 	const bytes = fs.readFileSync(/* turbopackIgnore: true */ absPath);
 	const extracted = await extractDocumentFromBytes(bytes, entry.mimeType, entry.name);
 	if (cacheFile) {
+		assertProfilePathWritable(cacheFile);
 		try {
 			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(cacheFile), { recursive: true });
 			writeFileAtomicSync(cacheFile, `${JSON.stringify(extracted)}\n`, { allowInPlaceFallback: true });
@@ -1429,6 +1438,7 @@ export function stageLibraryTransferFile(transferId: string, fileId: string, byt
 		throw new LibraryValidationError("Invalid profile transfer file.");
 	}
 	const directory = transferDirectory(dataDir, transferId);
+	assertProfilePathWritable(directory);
 	const root = path.dirname(directory);
 	fs.mkdirSync(root, { recursive: true });
 	let stagedBytes = 0;
@@ -1548,7 +1558,9 @@ export async function assembleBackupTransferToFile(
 }
 
 export function clearLibraryTransfer(transferId: string, dataDir = PATHS.data): void {
-	fs.rmSync(transferDirectory(dataDir, transferId), { recursive: true, force: true });
+	const directory = transferDirectory(dataDir, transferId);
+	assertProfilePathWritable(directory);
+	fs.rmSync(directory, { recursive: true, force: true });
 }
 
 function archiveFilePath(id: string): string {
@@ -1808,6 +1820,7 @@ function recoverLibraryRestore(dataDir: string): void {
 
 export function applyLibraryRestore(plan: LibraryRestore | null, dataDir: string): number {
 	if (!plan) return 0;
+	assertProfilePathWritable(path.join(dataDir, RESTORE_JOURNAL));
 	recoverLibraryRestore(dataDir);
 	recoverLibraryMove(dataDir);
 	const id = randomUUID();
