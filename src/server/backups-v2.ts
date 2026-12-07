@@ -89,6 +89,7 @@ import {
 	setMaintenancePhase,
 	withExclusiveProfileLock,
 	withExclusiveProfileLockSync,
+	withProfileReloadScope,
 } from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork, withAllProfileWorkQueues } from "../store/sqlite/queues.ts";
 import { ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
@@ -4986,28 +4987,30 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	}
 
 	// The swap is committed. Keep admission closed in `"reloading"` while exactly one
-	// post-commit plugin reload and the derived-index/domain events settle.
+	// post-commit plugin reload and the derived-index/domain events settle inside an explicit reload scope.
 	setMaintenancePhase(targetDir, "reloading");
 	try {
-		emit("activity-index-changed", {});
-		emit("chats-changed", {});
-		emit("jobs-changed", {});
-		emit("sources-changed", {});
-		emit("learner-memory-changed", {});
-		emit("goals-changed", {});
-		emit("exam-sim-changed", {});
-		emit("library-changed", {});
-		if (options.postCommitReload) {
-			try {
-				await options.postCommitReload();
-			} catch (reloadErr) {
-				// The restore already committed: report an explicit follow-up failure, never a false rollback error.
-				const message = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
-				committed.pluginReloadError = message;
-				committed.warnings.push(`Restore committed, but plugin reload failed: ${message}`);
+		return await withProfileReloadScope(targetDir, async () => {
+			emit("activity-index-changed", {});
+			emit("chats-changed", {});
+			emit("jobs-changed", {});
+			emit("sources-changed", {});
+			emit("learner-memory-changed", {});
+			emit("goals-changed", {});
+			emit("exam-sim-changed", {});
+			emit("library-changed", {});
+			if (options.postCommitReload) {
+				try {
+					await options.postCommitReload();
+				} catch (reloadErr) {
+					// The restore already committed: report an explicit follow-up failure, never a false rollback error.
+					const message = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
+					committed.pluginReloadError = message;
+					committed.warnings.push(`Restore committed, but plugin reload failed: ${message}`);
+				}
 			}
-		}
-		return committed;
+			return committed;
+		});
 	} finally {
 		setMaintenancePhase(targetDir, "idle");
 	}

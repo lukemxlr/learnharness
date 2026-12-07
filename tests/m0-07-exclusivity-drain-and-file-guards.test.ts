@@ -815,3 +815,428 @@ describe("M0-07-T3 pre-boot Class-A admission sanity", () => {
 		assert.equal(typeof endLongRunningProfileOperation, "function");
 	});
 });
+
+describe("M0-07 Final Review Blockers 1, 2, 3 & 5 (TDD regressions)", () => {
+	function deferred() {
+		let release!: () => void;
+		const promise = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		return { promise, release };
+	}
+
+	async function waitUntil(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		while (!predicate()) {
+			if (Date.now() >= deadline) throw new Error("waitUntil timed out");
+			await new Promise((r) => setTimeout(r, 10));
+		}
+	}
+
+	it("Blocker 1: paused sideChats.ask() stream is tracked as Class A and blocks live restore with 409", async () => {
+		const { createSideChatService } = await import("../src/server/side-chat.ts");
+		const { createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
+
+		const chat = stores.chatStore.createChat("Side Chat Blocker 1");
+		const segId = "msg_teacher_seg_1";
+		stores.chatStore.saveMessages(chat.id, [
+			{ id: "msg_u1", role: "user", content: "Explain Eigenvalues", timestamp: 1_765_000_000_000 },
+			{
+				id: segId,
+				role: "assistant",
+				content: [{ type: "text", text: "An eigenvalue satisfies Av = lambda v." }],
+				api: "openai-responses",
+				provider: "openai",
+				model: "gpt-5",
+				usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "stop",
+				timestamp: 1_765_000_001_000,
+			},
+		]);
+
+		const streamStarted = deferred();
+		const releaseStream = deferred();
+		const fakeModel = {
+			id: "test-side",
+			name: "Test Side",
+			api: "openai-responses",
+			provider: "openai",
+			baseUrl: "http://127.0.0.1:0",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 4_096,
+		} as never;
+
+		const service = createSideChatService({
+			chatStore: stores.chatStore,
+			instructions: () => "Helpful side tutor",
+			engineFor: async () => ({
+				model: fakeModel,
+				streamFn: () => {
+					const s = createAssistantMessageEventStream();
+					streamStarted.release();
+					void releaseStream.promise.then(() => {
+						const msg = {
+							role: "assistant",
+							content: [{ type: "text", text: "Late side answer" }],
+							api: "openai-responses",
+							provider: "openai",
+							model: "test-side",
+							usage: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+							stopReason: "stop",
+							timestamp: Date.now(),
+						} as never;
+						s.push({ type: "done", reason: "stop", message: msg });
+					});
+					return s;
+				},
+			}),
+		});
+
+		const askRes = await service.ask(chat.id, {
+			anchor: { messageId: segId },
+			text: "What is v here?",
+			quotes: [],
+		});
+		assert.equal(askRes.status, 200);
+		await streamStarted.promise;
+
+		// While the side-chat provider stream is paused, a live replace restore MUST reject with 409!
+		await assert.rejects(
+			() =>
+				restoreFromArchiveSourceV2Async({
+					source: baselineArchive,
+					mode: "replace",
+					dryRun: false,
+					targetDir: DATA_DIR,
+					safetyReason: "pre-restore",
+				}),
+			(err: unknown) => err instanceof BackupConflictError && err.status === 409,
+		);
+
+		// Release stream and ensure settled cleanly before continuing
+		releaseStream.release();
+		const listed = service.list(chat.id);
+		assert.ok(listed && listed.threads.length === 1);
+		await service.settled(chat.id, listed.threads[0]!.id);
+		assert.equal(getMaintenancePhase(DATA_DIR), "idle");
+	});
+
+	it("Blocker 2: blocks POST /api/chats and POST /api/attachments in both draining and reloading phases while permitting internal reload", async () => {
+		const { POST: postChat } = await import("../app/api/chats/route.ts");
+		const { POST: postAttachment } = await import("../app/api/attachments/route.ts");
+
+		const makeAttachmentReq = (label: string) => {
+			const form = new FormData();
+			form.set("file", new File([Buffer.from(`payload-${label}`, "utf8")], `${label}.txt`, { type: "text/plain" }));
+			return new Request("http://127.0.0.1/api/attachments", { method: "POST", body: form });
+		};
+		const makeChatReq = (title: string) =>
+			new Request("http://127.0.0.1/api/chats", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ title }),
+			});
+
+		const chatsBefore = stores.chatStore.listChats().length;
+		const attDir = path.join(DATA_DIR, "attachments");
+		const attsBefore = fs.existsSync(attDir) ? fs.readdirSync(attDir).sort() : [];
+
+		// (a) During `draining` (a paused Class-B learner job holds the queue while restore waits in draining)
+		const learnerEntered = deferred();
+		const releaseLearner = deferred();
+		const pausedLearner = enqueueSqliteLearnerWork(async () => {
+			learnerEntered.release();
+			await releaseLearner.promise;
+			// Already-admitted continuation must STILL be allowed to write to SQLite during draining
+			stores.learnerStore.upsertCompetency({
+				id: "comp_b2_admitted",
+				subject: "Math",
+				topic: "Drain",
+				title: "Admitted Drain Write",
+				aliases: [],
+				goalIds: [],
+				roadmapNodeIds: [],
+				createdAt: "2026-12-07T00:00:00.000Z",
+				updatedAt: "2026-12-07T00:00:00.000Z",
+			});
+		});
+		await learnerEntered.promise;
+
+		const reloadEntered = deferred();
+		const releaseReload = deferred();
+		let internalReloadWriteOk = false;
+
+		const restorePromise = restoreFromArchiveSourceV2Async({
+			source: baselineArchive,
+			mode: "merge",
+			dryRun: false,
+			targetDir: DATA_DIR,
+			safetyReason: "pre-restore",
+			postCommitReload: async () => {
+				reloadEntered.release();
+				await releaseReload.promise;
+				// Internal reload scope MUST still be allowed to read/write profile paths
+				const probeFile = path.join(DATA_DIR, "plugins", ".reload-probe.tmp");
+				fs.mkdirSync(path.dirname(probeFile), { recursive: true });
+				writeFileAtomicSync(probeFile, "ok");
+				fs.rmSync(probeFile, { force: true });
+				stores.chatStore.listChats();
+				internalReloadWriteOk = true;
+			},
+		});
+
+		await waitUntil(() => getMaintenancePhase(DATA_DIR) === "draining");
+
+		const drainChatRes = await postChat(makeChatReq("Must Fail During Draining"));
+		assert.equal(drainChatRes.status, 409, `expected 409 during draining, got ${drainChatRes.status}`);
+		const drainAttRes = await postAttachment(makeAttachmentReq("draining-blocked"));
+		assert.equal(drainAttRes.status, 409, `expected 409 during draining, got ${drainAttRes.status}`);
+
+		// Let admitted learner finish -> restore commits -> enters `reloading`
+		releaseLearner.release();
+		await pausedLearner;
+		await reloadEntered.promise;
+		assert.equal(getMaintenancePhase(DATA_DIR), "reloading");
+
+		const reloadChatRes = await postChat(makeChatReq("Must Fail During Reloading"));
+		assert.equal(reloadChatRes.status, 409, `expected 409 during reloading, got ${reloadChatRes.status}`);
+		const reloadAttRes = await postAttachment(makeAttachmentReq("reloading-blocked"));
+		assert.equal(reloadAttRes.status, 409, `expected 409 during reloading, got ${reloadAttRes.status}`);
+
+		releaseReload.release();
+		await restorePromise;
+
+		assert.equal(internalReloadWriteOk, true, "internal postCommitReload scope must succeed during reloading");
+		assert.equal(getMaintenancePhase(DATA_DIR), "idle");
+		assert.equal(stores.chatStore.listChats().length, chatsBefore, "no chats may be created during draining or reloading");
+		const attsAfter = fs.existsSync(attDir) ? fs.readdirSync(attDir).sort() : [];
+		assert.deepEqual(attsAfter, attsBefore, "no attachments may be created during draining or reloading");
+	});
+
+	it("Blocker 3a: GET /api/plugins fails closed (503) and creates no plugins/ dir when boot failed with PROFILE_LOCKED", async () => {
+		const { spawnSync } = await import("node:child_process");
+		const { pathToFileURL } = await import("node:url");
+		const lockedDir = path.join(TEST_ROOT, "b3a-locked-profile");
+		fs.mkdirSync(lockedDir, { recursive: true });
+		// Simulate an active foreign lock held by this process (PID alive)
+		fs.writeFileSync(
+			path.join(lockedDir, ".profile.lock"),
+			JSON.stringify({ pid: process.pid, ownerToken: "foreign-owner-b3a", acquiredAt: new Date().toISOString() }),
+			"utf8",
+		);
+		const script = `
+			import path from "node:path";
+			import { pathToFileURL } from "node:url";
+			const repo = process.env.LH_REPO_ROOT;
+			const target = process.env.LH_DATA_DIR;
+			const mod = (rel) => pathToFileURL(path.join(repo, rel)).href;
+			const { bootstrapProfileStorage } = await import(mod("src/server/profile-bootstrap.ts"));
+			const { GET: healthGet } = await import(mod("app/api/health/route.ts"));
+			const { GET: pluginsGet } = await import(mod("app/api/plugins/route.ts"));
+			const boot = bootstrapProfileStorage(target);
+			const healthRes = healthGet();
+			const pluginsRes = await pluginsGet();
+			console.log("RESULT:" + JSON.stringify({
+				bootOk: boot.ok,
+				bootCode: boot.ok ? null : boot.code,
+				healthStatus: healthRes.status,
+				pluginsStatus: pluginsRes.status,
+			}));
+		`;
+		const repoRoot = path.resolve(import.meta.dirname, "..");
+		const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+			cwd: repoRoot,
+			env: { ...process.env, LH_DATA_DIR: lockedDir, LH_AUTH_FILE: path.join(TEST_ROOT, "b3a-auth.json"), LH_REPO_ROOT: repoRoot },
+			encoding: "utf8",
+			timeout: 60_000,
+			windowsHide: true,
+		});
+		assert.equal(child.status, 0, `child failed: ${child.stderr}`);
+		const line = (child.stdout ?? "").split(/\r?\n/).reverse().find((l) => l.startsWith("RESULT:"));
+		assert.ok(line, `missing RESULT line: ${child.stdout}\n${child.stderr}`);
+		const res = JSON.parse(line.slice("RESULT:".length)) as {
+			bootOk: boolean;
+			bootCode: string | null;
+			healthStatus: number;
+			pluginsStatus: number;
+		};
+		assert.equal(res.bootOk, false);
+		assert.equal(res.bootCode, "PROFILE_LOCKED");
+		assert.equal(res.healthStatus, 503);
+		assert.equal(res.pluginsStatus, 503, "GET /api/plugins must return 503 on a locked profile");
+		assert.equal(fs.existsSync(path.join(lockedDir, "plugins")), false, "GET /api/plugins must NOT create plugins/ dir in a locked profile");
+		assert.equal(typeof pathToFileURL, "function");
+	});
+
+	it("Blocker 3b: paused plugin setEnabled() activation is tracked as Class A and blocks live restore with 409", async () => {
+		const pluginsDir = path.join(DATA_DIR, "plugins");
+		fs.mkdirSync(pluginsDir, { recursive: true });
+		const activateEntered = deferred();
+		const releaseActivate = deferred();
+		(globalThis as Record<string, unknown>).__b3bActivateHook = async () => {
+			activateEntered.release();
+			await releaseActivate.promise;
+		};
+		createTestPluginPackage(
+			pluginsDir,
+			"b3b-slow-activate",
+			`exports.activate = async () => {
+				await globalThis.__b3bActivateHook();
+			};\n`,
+		);
+		const host = createPluginHost({
+			directory: pluginsDir,
+			appVersion: "0.9.0",
+			createServices: () => ({
+				learning: {} as never,
+				inference: {} as never,
+				agents: { dispose() {} } as never,
+				workers: { dispose() {} } as never,
+				createBackgroundTool: () => ({}) as never,
+			}),
+		});
+		try {
+			await host.initialize();
+			const enablePromise = host.setEnabled("b3b-slow-activate", true);
+			await activateEntered.promise;
+
+			// While async plugin activation is paused, restore MUST reject immediately with 409!
+			await assert.rejects(
+				() =>
+					restoreFromArchiveSourceV2Async({
+						source: baselineArchive,
+						mode: "replace",
+						dryRun: false,
+						targetDir: DATA_DIR,
+						safetyReason: "pre-restore",
+					}),
+				(err: unknown) => err instanceof BackupConflictError && err.status === 409,
+			);
+
+			releaseActivate.release();
+			await enablePromise;
+			assert.equal(getMaintenancePhase(DATA_DIR), "idle");
+		} finally {
+			releaseActivate.release();
+			await host.dispose();
+			delete (globalThis as Record<string, unknown>).__b3bActivateHook;
+			fs.rmSync(path.join(pluginsDir, "b3b-slow-activate"), { recursive: true, force: true });
+		}
+	});
+
+	it("Blocker 5: graceful shutdown via lh:shutdown IPC waits for already-admitted local queue work before closing SQLite and releasing .profile.lock", async () => {
+		const { spawn } = await import("node:child_process");
+		const { DatabaseSync } = await import("node:sqlite");
+		const shutdownDir = path.join(TEST_ROOT, "b5-shutdown-drain");
+		fs.mkdirSync(shutdownDir, { recursive: true });
+		const lockPath = path.join(shutdownDir, ".profile.lock");
+		const repoRoot = path.resolve(import.meta.dirname, "..");
+
+		const childScript = `
+			import path from "node:path";
+			import { pathToFileURL } from "node:url";
+			const repo = process.env.LH_REPO_ROOT;
+			const target = process.env.LH_DATA_DIR;
+			const mod = (rel) => pathToFileURL(path.join(repo, rel)).href;
+			const { bootstrapProfileStorage } = await import(mod("src/server/profile-bootstrap.ts"));
+			const { enqueueSqliteLearnerWork } = await import(mod("src/store/sqlite/learner.ts"));
+			const { stores } = await import(mod("src/server/stores.ts"));
+			const boot = bootstrapProfileStorage(target);
+			if (!boot.ok) process.exit(2);
+
+			let releaseBarrier;
+			const barrier = new Promise((resolve) => { releaseBarrier = resolve; });
+			process.on("message", (msg) => {
+				if (msg && msg.type === "test:release-barrier") {
+					releaseBarrier();
+				}
+			});
+
+			const work = enqueueSqliteLearnerWork(async () => {
+				process.send({ type: "test:learner-paused" });
+				await barrier;
+				stores.learnerStore.upsertCompetency({
+					id: "comp_b5_persisted",
+					subject: "Systems",
+					topic: "Shutdown",
+					title: "Committed Before Shutdown Release",
+					aliases: [],
+					goalIds: [],
+					roadmapNodeIds: [],
+					createdAt: "2026-12-07T00:00:00.000Z",
+					updatedAt: "2026-12-07T00:00:00.000Z",
+				});
+				process.send({ type: "test:learner-committed" });
+			});
+			work.catch((err) => {
+				process.send({ type: "test:learner-error", message: err && err.message ? err.message : String(err) });
+			});
+		`;
+
+		const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", childScript], {
+			cwd: repoRoot,
+			env: { ...process.env, LH_DATA_DIR: shutdownDir, LH_AUTH_FILE: path.join(TEST_ROOT, "b5-auth.json"), LH_REPO_ROOT: repoRoot },
+			stdio: ["ignore", "pipe", "pipe", "ipc"],
+			windowsHide: true,
+		});
+
+		const messages: Array<Record<string, unknown>> = [];
+		const paused = deferred();
+		const shutdownComplete = deferred();
+		let stderr = "";
+		child.stderr?.on("data", (d) => { stderr += d.toString("utf8"); });
+		child.on("message", (msg: unknown) => {
+			if (!msg || typeof msg !== "object") return;
+			const rec = msg as Record<string, unknown>;
+			messages.push(rec);
+			if (rec.type === "test:learner-paused") paused.release();
+			if (rec.type === "lh:shutdown-complete") shutdownComplete.release();
+		});
+		const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+
+		try {
+			await paused.promise;
+			assert.equal(fs.existsSync(lockPath), true, ".profile.lock must exist while learner work is paused");
+
+			// Trigger real graceful shutdown IPC while the already-admitted learner job is still paused
+			child.send({ type: "lh:shutdown" });
+			await new Promise((r) => setTimeout(r, 300));
+
+			// Shutdown MUST NOT release .profile.lock or exit while the admitted learner work is still running!
+			assert.equal(child.exitCode, null, "child must wait for admitted local queue work before exiting");
+			assert.equal(fs.existsSync(lockPath), true, ".profile.lock must stay held until admitted queue work finishes");
+
+			// Release barrier -> admitted learner work finishes its SQLite write -> shutdown closes DB & releases lock
+			child.send({ type: "test:release-barrier" });
+			await shutdownComplete.promise;
+			const exitCode = await exited;
+			assert.equal(exitCode, 0, `expected clean exit 0, got ${String(exitCode)}; stderr=${stderr}`);
+			assert.equal(fs.existsSync(lockPath), false, ".profile.lock must be deleted after graceful shutdown");
+			assert.ok(
+				messages.some((m) => m.type === "test:learner-committed"),
+				`expected learner work to commit cleanly, got messages=${JSON.stringify(messages)}`,
+			);
+			assert.ok(
+				!messages.some((m) => m.type === "test:learner-error"),
+				`unexpected learner error during shutdown: ${JSON.stringify(messages)}`,
+			);
+
+			const verifyDb = new DatabaseSync(path.join(shutdownDir, "learnharness.db"), { readOnly: true });
+			try {
+				const row = verifyDb.prepare("SELECT title FROM competencies WHERE id = ?").get("comp_b5_persisted") as
+					| { title: string }
+					| undefined;
+				assert.equal(row?.title, "Committed Before Shutdown Release");
+			} finally {
+				verifyDb.close();
+			}
+		} finally {
+			if (child.exitCode === null) {
+				try { child.kill("SIGKILL"); } catch { /* ignore */ }
+			}
+		}
+	});
+});

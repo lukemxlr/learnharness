@@ -187,12 +187,12 @@ function flushPendingEvents(entry: AppDbEntry): void {
 function getOrOpenEntry(dataDir?: string, exclusiveToken?: symbol): AppDbEntry {
 	const registry = getRegistry();
 	const { dataDir: resolvedDir, key } = resolveCanonicalProfileDir(dataDir);
-	// Fail closed before touching disk or returning any cached handle when not bootstrapped or quarantined.
+	// Fail closed before touching disk or returning any cached handle when not bootstrapped,
+	// quarantined, shutting down, draining, exclusively locked, or reloading.
 	assertProfileReady(resolvedDir, exclusiveToken);
+	assertProfileWritable(resolvedDir, exclusiveToken);
 	const existing = registry.get(key);
 	if (existing) {
-		// Enforce single-writer ownership and in-process exclusive maintenance gate even on cached handles.
-		assertProfileWritable(resolvedDir, exclusiveToken);
 		return existing;
 	}
 

@@ -1,8 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { assertProfileAdmitsRootQueueWork } from "./profile-lock.ts";
+import {
+	assertProfileAdmitsRootQueueWork,
+	decrementActiveLocalWork,
+	incrementActiveLocalWork,
+	isInsideAdmittedLocalWork,
+	runWithAdmittedLocalWork,
+	runWithAnyAdmittedLocalWork,
+} from "./profile-lock.ts";
 
 const QUEUES_REGISTRY_KEY = "__lhSerialWorkQueues_v1";
-const ADMITTED_QUEUE_CONTEXT_KEY = "__lhAdmittedQueueContext_v1";
+const RESTORE_DRAIN_CONTEXT_KEY = "__lhRestoreDrainContext_v1";
 
 function getQueueMap(): Map<string, Promise<void>> {
 	const g = globalThis as Record<string, unknown>;
@@ -14,12 +21,12 @@ function getQueueMap(): Map<string, Promise<void>> {
 	return map;
 }
 
-function getAdmittedQueueContext(): AsyncLocalStorage<boolean> {
+function getRestoreDrainContext(): AsyncLocalStorage<boolean> {
 	const g = globalThis as Record<string, unknown>;
-	let als = g[ADMITTED_QUEUE_CONTEXT_KEY] as AsyncLocalStorage<boolean> | undefined;
+	let als = g[RESTORE_DRAIN_CONTEXT_KEY] as AsyncLocalStorage<boolean> | undefined;
 	if (!als) {
 		als = new AsyncLocalStorage<boolean>();
-		g[ADMITTED_QUEUE_CONTEXT_KEY] = als;
+		g[RESTORE_DRAIN_CONTEXT_KEY] = als;
 	}
 	return als;
 }
@@ -32,11 +39,12 @@ function getAdmittedQueueContext(): AsyncLocalStorage<boolean> {
  * Root Class-B operations are checked synchronously against the profile maintenance
  * admission gate before enqueuing; once admitted, nested queue continuations (such as
  * `commitExamSimulationToMemory`'s `learner -> exam-sim` cascade) inherit admission via
- * `AsyncLocalStorage` so they drain deadlock-free while `maintenancePhase === "draining"`.
+ * `AsyncLocalStorage` so they drain deadlock-free during both `maintenancePhase === "draining"`
+ * and graceful process shutdown.
  */
 export function enqueueNamedSerialWork<T>(name: string, fn: () => Promise<T> | T, dataDir?: string): Promise<T> {
-	const als = getAdmittedQueueContext();
-	const isAlreadyAdmitted = als.getStore() === true;
+	const isRestoreDrain = getRestoreDrainContext().getStore() === true;
+	const isAlreadyAdmitted = isRestoreDrain || isInsideAdmittedLocalWork(dataDir);
 	if (name !== "backup" && !isAlreadyAdmitted) {
 		try {
 			assertProfileAdmitsRootQueueWork(dataDir);
@@ -44,15 +52,26 @@ export function enqueueNamedSerialWork<T>(name: string, fn: () => Promise<T> | T
 			return Promise.reject(err);
 		}
 	}
+	const trackActive = !isRestoreDrain;
+	if (trackActive) {
+		incrementActiveLocalWork();
+	}
 	const map = getQueueMap();
 	const prev = map.get(name) ?? Promise.resolve();
-	const next = prev.then(() => (isAlreadyAdmitted ? fn() : als.run(true, fn)));
-	const tail = next.then(
+	const next = prev.then(() =>
+		isRestoreDrain ? fn() : runWithAdmittedLocalWork(dataDir, fn),
+	);
+	const tracked = trackActive
+		? next.finally(() => {
+				decrementActiveLocalWork();
+			})
+		: next;
+	const tail = tracked.then(
 		() => undefined,
 		() => undefined,
 	);
 	map.set(name, tail);
-	return next;
+	return tracked;
 }
 
 /**
@@ -73,11 +92,12 @@ export const PROFILE_WORK_QUEUE_ORDER = [
  * `backup -> library -> goals -> learner -> exam-sim -> activity`.
  */
 export function withAllProfileWorkQueues<T>(fn: () => Promise<T> | T): Promise<T> {
-	const als = getAdmittedQueueContext();
-	return als.run(true, () =>
-		PROFILE_WORK_QUEUE_ORDER.reduceRight<() => Promise<T>>(
-			(next, queueName) => () => enqueueNamedSerialWork(queueName, next),
-			() => Promise.resolve().then(fn),
-		)(),
+	return getRestoreDrainContext().run(true, () =>
+		runWithAnyAdmittedLocalWork(() =>
+			PROFILE_WORK_QUEUE_ORDER.reduceRight<() => Promise<T>>(
+				(next, queueName) => () => enqueueNamedSerialWork(queueName, next),
+				() => Promise.resolve().then(fn),
+			)(),
+		),
 	);
 }

@@ -18,7 +18,10 @@ import { safePluginDataDirectory } from "../store/plugin-data-paths.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
 	assertProfilePathWritable,
+	beginLongRunningIfTrackedProfile,
+	endLongRunningProfileOperation,
 	getMaintenancePhase,
+	isInsideProfileReloadScope,
 	isProfileExclusiveLocked,
 } from "../store/sqlite/profile-lock.ts";
 
@@ -423,6 +426,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 	async function initializeInternal(): Promise<void> {
 		assertOpen();
 		if (initialized) return;
+		assertProfilePathWritable(directory);
 		const state = readState(stateFile); // Never hide corrupt/future state or execute code first.
 		fs.mkdirSync(directory, { recursive: true });
 		if (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink()) throw new Error("Unsafe plugins directory");
@@ -539,7 +543,20 @@ export function createPluginHost(deps: PluginHostDependencies) {
 	}
 
 	return {
-		initialize: () => enqueue(initializeInternal),
+		initialize: async () => {
+			assertOpen();
+			const opToken = isInsideProfileReloadScope(profileDir)
+				? null
+				: beginLongRunningIfTrackedProfile(profileDir, "plugin-initialize");
+			if (!opToken && !isInsideProfileReloadScope(profileDir)) {
+				assertProfilePathWritable(directory);
+			}
+			try {
+				return await enqueue(initializeInternal);
+			} finally {
+				if (opToken) endLongRunningProfileOperation(opToken, profileDir);
+			}
+		},
 		agentContributions,
 		resolveQuestionType(pluginId: string, typeId: string, contractVersion: number): PluginQuestionResolution {
 			assertOpen();
@@ -576,45 +593,55 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		},
 		async setEnabled(id: string, enabled: boolean): Promise<void> {
 			assertOpen();
-			assertPluginProfileAdmitted(profileDir);
-			// Let a cooperative in-flight activation finish so queued teardown cannot deadlock.
-			if (!enabled) {
-				const activation = packages.get(id)?.activation;
-				if (activation && !activation.ready) activation.controller.abort();
-			}
-			return enqueue(async () => {
-				assertOpen();
-				assertPluginProfileAdmitted(profileDir);
-				await initializeInternal();
-				if (!PLUGIN_ID_PATTERN.test(id) || typeof enabled !== "boolean") throw new PluginHostError(400, "Invalid plugin enable request");
-				const pkg = get(id);
-				const state = readState(stateFile); // Recheck before overwriting externally changed state.
-				state.enabled[id] = enabled; writeState(stateFile, state);
-				if (enabled && pkg.activation?.ready) return;
-				pkg.info.enabled = enabled;
+			const opToken = beginLongRunningIfTrackedProfile(profileDir, "plugin-set-enabled");
+			if (!opToken) assertPluginProfileAdmitted(profileDir);
+			try {
+				// Let a cooperative in-flight activation finish so queued teardown cannot deadlock.
 				if (!enabled) {
-					delete pkg.contributionWarning;
-					const failures = await deactivate(pkg);
-					pkg.info.status = failures.length || pkg.blocked ? "error" : "disabled";
-					pkg.info.error = failures.length ? `Cleanup: ${failures.join("; ")}` : pkg.restart ?? (pkg.blocked ? pkg.info.error : undefined);
-				} else {
-					// Discover edits BEFORE first native evaluation or reactivation.
-					await discover(state);
-					await activate(pkg);
+					const activation = packages.get(id)?.activation;
+					if (activation && !activation.ready) activation.controller.abort();
 				}
-				change();
-			});
+				return await enqueue(async () => {
+					assertOpen();
+					assertPluginProfileAdmitted(profileDir);
+					await initializeInternal();
+					if (!PLUGIN_ID_PATTERN.test(id) || typeof enabled !== "boolean") throw new PluginHostError(400, "Invalid plugin enable request");
+					const pkg = get(id);
+					const state = readState(stateFile); // Recheck before overwriting externally changed state.
+					state.enabled[id] = enabled; writeState(stateFile, state);
+					if (enabled && pkg.activation?.ready) return;
+					pkg.info.enabled = enabled;
+					if (!enabled) {
+						delete pkg.contributionWarning;
+						const failures = await deactivate(pkg);
+						pkg.info.status = failures.length || pkg.blocked ? "error" : "disabled";
+						pkg.info.error = failures.length ? `Cleanup: ${failures.join("; ")}` : pkg.restart ?? (pkg.blocked ? pkg.info.error : undefined);
+					} else {
+						// Discover edits BEFORE first native evaluation or reactivation.
+						await discover(state);
+						await activate(pkg);
+					}
+					change();
+				});
+			} finally {
+				if (opToken) endLongRunningProfileOperation(opToken, profileDir);
+			}
 		},
 		async refresh(): Promise<void> {
 			assertOpen();
-			assertPluginProfileAdmitted(profileDir);
-			return enqueue(async () => {
-				assertOpen();
-				assertPluginProfileAdmitted(profileDir);
-				await initializeInternal();
-				await discover(readState(stateFile));
-				change();
-			});
+			const opToken = beginLongRunningIfTrackedProfile(profileDir, "plugin-refresh");
+			if (!opToken) assertPluginProfileAdmitted(profileDir);
+			try {
+				return await enqueue(async () => {
+					assertOpen();
+					assertPluginProfileAdmitted(profileDir);
+					await initializeInternal();
+					await discover(readState(stateFile));
+					change();
+				});
+			} finally {
+				if (opToken) endLongRunningProfileOperation(opToken, profileDir);
+			}
 		},
 		async call(id: string, operation: string, input?: unknown): Promise<unknown> {
 			assertOpen();

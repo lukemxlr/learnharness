@@ -2,7 +2,15 @@
  * behind #451's floating companion. One thread per explanation/check segment.
  * Every main request captures new raw activity across all threads. Delivery
  * is append-only; a live helper never delays the teacher. */
+import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
+import {
+	beginLongRunningProfileOperation,
+	endLongRunningProfileOperation,
+	ProfileExclusiveLockError,
+	ProfileNotBootstrappedError,
+	ProfileQuarantinedError,
+} from "../store/sqlite/profile-lock.ts";
 import type { ChatRecord, SideChatMessage, SideChatThread } from "../core/contracts.ts";
 import type { ChatStore } from "../core/ports.ts";
 import { failedOutputCallIds, newMessageId, userFacingTextOf } from "../core/native-messages.ts";
@@ -37,6 +45,7 @@ export interface SideChatDeps {
 	instructions: () => string;
 	beforeAsk?: (chatId: string) => Promise<void>;
 	heartbeatMs?: number;
+	profileDir?: string;
 }
 interface SideRun {
 	controller: AbortController;
@@ -139,7 +148,26 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		return thread ? responseFor(chatId, thread, runs.get(runKey(chatId, threadId))) : Response.json({ error: "Unknown side conversation" }, { status: 404 });
 	}
 
+	const profileDir = deps.profileDir ?? (deps.chatStore === stores.chatStore ? PATHS.data : undefined);
+
 	async function ask(chatId: string, input: SideAskInput): Promise<Response> {
+		let opToken: symbol | null = null;
+		let handedOffToRun = false;
+		if (profileDir) {
+			try {
+				opToken = beginLongRunningProfileOperation(profileDir, "side-chat-ask");
+			} catch (err) {
+				if (
+					err instanceof ProfileExclusiveLockError ||
+					err instanceof ProfileQuarantinedError ||
+					err instanceof ProfileNotBootstrappedError
+				) {
+					return Response.json({ error: err.message }, { status: err.status });
+				}
+				throw err;
+			}
+		}
+		try {
 		await deps.beforeAsk?.(chatId);
 		const initial = deps.chatStore.getChat(chatId);
 		if (!initial) return Response.json({ error: "Unknown chat" }, { status: 404 });
@@ -250,9 +278,16 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 				emit("record-changed", { chatId });
 				if (settledThread) broadcast({ type: "done", thread: settledThread });
 				run.listeners.clear();
+				if (opToken) endLongRunningProfileOperation(opToken, profileDir);
 			}
 		})();
+		handedOffToRun = true;
 		return responseFor(chatId, thread, run);
+		} finally {
+			if (opToken && !handedOffToRun) {
+				endLongRunningProfileOperation(opToken, profileDir);
+			}
+		}
 	}
 
 	function snapshot(chatId: string): SideChatThread[] {

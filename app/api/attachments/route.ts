@@ -46,6 +46,15 @@ export async function POST(request: Request): Promise<Response> {
 		if (error instanceof AttachmentValidationError) {
 			return Response.json({ error: error.message }, { status: error.statusCode });
 		}
+		if (error && typeof error === "object" && "status" in error) {
+			const status = (error as { status?: unknown }).status;
+			if (status === 409 || status === 503) {
+				return Response.json(
+					{ error: error instanceof Error ? error.message : "Profile is temporarily unavailable." },
+					{ status },
+				);
+			}
+		}
 		return Response.json({ error: "Failed to store attachment." }, { status: 500 });
 	}
 }

@@ -7,6 +7,7 @@ import {
 	acquireProfileOwnerLock,
 	beginProcessShutdown,
 	getProfileHealth,
+	hasAnyActiveLocalWork,
 	hasAnyActiveMaintenancePhase,
 	hasAnyExclusiveProfileLock,
 	ProfileLockError,
@@ -55,7 +56,10 @@ export async function performGracefulProfileShutdown(options?: { maxWaitMs?: num
 	const maxWaitMs = options?.maxWaitMs ?? 15_000;
 	const run = (async () => {
 		const deadline = Date.now() + maxWaitMs;
-		while ((hasAnyActiveMaintenancePhase() || hasAnyExclusiveProfileLock()) && Date.now() < deadline) {
+		while (
+			(hasAnyActiveMaintenancePhase() || hasAnyExclusiveProfileLock() || hasAnyActiveLocalWork()) &&
+			Date.now() < deadline
+		) {
 			await delayMs(25);
 		}
 		try {

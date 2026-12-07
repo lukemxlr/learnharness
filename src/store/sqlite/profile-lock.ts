@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -161,6 +162,92 @@ const LOCK_REGISTRY_KEY = "__lhProfileLockRegistry_v1";
 const LIFECYCLE_REGISTRY_KEY = "__lhProfileLifecycleRegistry_v1";
 const SHUTTING_DOWN_KEY = "__lhProfileProcessShuttingDown_v1";
 const EXIT_HOOK_KEY = "__lhProfileLockExitHookRegistered_v1";
+const ADMITTED_LOCAL_WORK_ALS_KEY = "__lhAdmittedLocalWorkAls_v1";
+const ACTIVE_LOCAL_WORK_COUNT_KEY = "__lhActiveLocalWorkCount_v1";
+const PROFILE_RELOAD_SCOPE_ALS_KEY = "__lhProfileReloadScopeAls_v1";
+
+function getAdmittedLocalWorkAls(): AsyncLocalStorage<Set<string>> {
+	const g = globalThis as Record<string, unknown>;
+	let als = g[ADMITTED_LOCAL_WORK_ALS_KEY] as AsyncLocalStorage<Set<string>> | undefined;
+	if (!als) {
+		als = new AsyncLocalStorage<Set<string>>();
+		g[ADMITTED_LOCAL_WORK_ALS_KEY] = als;
+	}
+	return als;
+}
+
+function getProfileReloadScopeAls(): AsyncLocalStorage<string> {
+	const g = globalThis as Record<string, unknown>;
+	let als = g[PROFILE_RELOAD_SCOPE_ALS_KEY] as AsyncLocalStorage<string> | undefined;
+	if (!als) {
+		als = new AsyncLocalStorage<string>();
+		g[PROFILE_RELOAD_SCOPE_ALS_KEY] = als;
+	}
+	return als;
+}
+
+/** Increment the process-wide counter of admitted local Class-B queue work items. */
+export function incrementActiveLocalWork(): void {
+	const g = globalThis as Record<string, unknown>;
+	const current = typeof g[ACTIVE_LOCAL_WORK_COUNT_KEY] === "number" ? (g[ACTIVE_LOCAL_WORK_COUNT_KEY] as number) : 0;
+	g[ACTIVE_LOCAL_WORK_COUNT_KEY] = current + 1;
+}
+
+/** Decrement the process-wide counter of admitted local Class-B queue work items. */
+export function decrementActiveLocalWork(): void {
+	const g = globalThis as Record<string, unknown>;
+	const current = typeof g[ACTIVE_LOCAL_WORK_COUNT_KEY] === "number" ? (g[ACTIVE_LOCAL_WORK_COUNT_KEY] as number) : 0;
+	g[ACTIVE_LOCAL_WORK_COUNT_KEY] = Math.max(0, current - 1);
+}
+
+/** Report whether any already-admitted local Class-B queue work is still in flight or queued. */
+export function hasAnyActiveLocalWork(): boolean {
+	const g = globalThis as Record<string, unknown>;
+	return typeof g[ACTIVE_LOCAL_WORK_COUNT_KEY] === "number" && (g[ACTIVE_LOCAL_WORK_COUNT_KEY] as number) > 0;
+}
+
+/** Run `fn` inside an already-admitted local queue continuation scope for `dataDir`. */
+export function runWithAdmittedLocalWork<T>(dataDir: string | undefined, fn: () => T): T {
+	const als = getAdmittedLocalWorkAls();
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	const next = new Set<string>(als.getStore());
+	next.add(key);
+	return als.run(next, fn);
+}
+
+/** Run `fn` inside a wildcard admitted-queue scope (used strictly by `withAllProfileWorkQueues`). */
+export function runWithAnyAdmittedLocalWork<T>(fn: () => T): T {
+	const als = getAdmittedLocalWorkAls();
+	const next = new Set<string>(als.getStore());
+	next.add("*");
+	return als.run(next, fn);
+}
+
+/** Report whether the current async execution is inside an already-admitted local queue continuation for `dataDir`. */
+export function isInsideAdmittedLocalWork(dataDir?: string): boolean {
+	const store = getAdmittedLocalWorkAls().getStore();
+	if (!store || store.size === 0) return false;
+	if (store.has("*")) return true;
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	return store.has(key);
+}
+
+/**
+ * Run the internal post-commit reload section (`emit(...)` + `reloadPluginsAfterDataChange()`)
+ * inside a narrow, explicit reload scope for `dataDir` while external routes remain blocked (`409`).
+ */
+export async function withProfileReloadScope<T>(dataDir: string, fn: () => Promise<T> | T): Promise<T> {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	return await getProfileReloadScopeAls().run(key, fn);
+}
+
+/** Report whether the current async execution is inside the internal post-commit reload scope for `dataDir`. */
+export function isInsideProfileReloadScope(dataDir?: string): boolean {
+	const activeKey = getProfileReloadScopeAls().getStore();
+	if (!activeKey) return false;
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	return activeKey === key;
+}
 
 function getLockRegistry(): Map<string, ProfileLockEntry> {
 	const g = globalThis as Record<string, unknown>;
@@ -573,7 +660,46 @@ export function assertProfileAccessAllowedReadOnly(dataDir?: string): void {
  * File writers and SQLite entrypoints share this single guard primitive.
  */
 export function assertProfileWritable(dataDir?: string, exclusiveToken?: symbol): void {
-	const entry = ensureProcessEntry(dataDir);
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	const hasValidToken = exclusiveToken !== undefined && isValidExclusiveToken(resolved, exclusiveToken);
+	const inAdmittedLocal = isInsideAdmittedLocalWork(resolved);
+	const inReloadScope = isInsideProfileReloadScope(resolved);
+	if (isProcessShuttingDown() && !hasValidToken && !inAdmittedLocal && !inReloadScope) {
+		throw new ProfileQuarantinedError(
+			`Server is shutting down; writes to profile "${resolved}" are blocked.`,
+			resolved,
+			"PROFILE_QUARANTINED",
+			null,
+		);
+	}
+	const state = getLifecycleRegistry().get(key);
+	if (state) {
+		if (isProfileQuarantinedState(state)) {
+			throw buildQuarantinedError(resolved, state);
+		}
+		if (state.maintenancePhase === "exclusive" && !hasValidToken) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${resolved}" is locked for exclusive maintenance; concurrent writes are blocked.`,
+				resolved,
+				"exclusive-maintenance",
+			);
+		}
+		if (state.maintenancePhase === "draining" && !hasValidToken && !inAdmittedLocal) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${resolved}" is draining for maintenance; new operations are blocked.`,
+				resolved,
+				"maintenance-draining",
+			);
+		}
+		if (state.maintenancePhase === "reloading" && !hasValidToken && !inReloadScope) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${resolved}" is reloading after maintenance; new operations are blocked.`,
+				resolved,
+				"maintenance-reloading",
+			);
+		}
+	}
+	const entry = ensureProcessEntry(resolved);
 	if (entry.exclusiveToken !== null && entry.exclusiveToken !== exclusiveToken) {
 		throw new ProfileExclusiveLockError(
 			`Profile "${entry.dataDir}" is locked for exclusive maintenance (${entry.exclusiveReason ?? "maintenance"}); concurrent writes are blocked.`,
@@ -872,7 +998,10 @@ export function getProfileHealth(dataDir?: string): ProfileHealthResult {
  */
 export function assertProfileReady(dataDir?: string, exclusiveToken?: symbol): void {
 	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
-	if (isProcessShuttingDown()) {
+	const hasValidToken = exclusiveToken !== undefined && isValidExclusiveToken(resolved, exclusiveToken);
+	const inAdmittedLocal = isInsideAdmittedLocalWork(resolved);
+	const inReloadScope = isInsideProfileReloadScope(resolved);
+	if (isProcessShuttingDown() && !hasValidToken && !inAdmittedLocal && !inReloadScope) {
 		throw new ProfileQuarantinedError(
 			`Server is shutting down; access to profile "${resolved}" is closed.`,
 			resolved,
@@ -884,7 +1013,7 @@ export function assertProfileReady(dataDir?: string, exclusiveToken?: symbol): v
 	if (state && isProfileQuarantinedState(state)) {
 		throw buildQuarantinedError(resolved, state);
 	}
-	if (exclusiveToken !== undefined && isValidExclusiveToken(resolved, exclusiveToken)) {
+	if (hasValidToken) {
 		return;
 	}
 	if (!state || state.bootState !== "ready") {
@@ -896,15 +1025,19 @@ export function assertProfileReady(dataDir?: string, exclusiveToken?: symbol): v
 }
 
 /**
- * Guard file writers against mutating any file inside a quarantined or exclusively locked
- * profile directory before their first filesystem side effect (`mkdir`, `open`, `rename`, `unlink`).
+ * Guard file writers against mutating any file inside a quarantined, shutting-down, draining,
+ * reloading, or exclusively locked profile directory before their first filesystem side effect
+ * (`mkdir`, `open`, `rename`, `unlink`).
  */
 export function assertProfilePathWritable(targetPath: string, exclusiveToken?: symbol): void {
 	const targetKey = normalizeProfilePathKey(targetPath);
 
 	for (const [profileKey, state] of getLifecycleRegistry().entries()) {
 		if (!isSameOrInsideDir(targetKey, profileKey)) continue;
-		if (isProcessShuttingDown() && !isValidExclusiveToken(state.dataDir, exclusiveToken)) {
+		const hasValidToken = isValidExclusiveToken(state.dataDir, exclusiveToken);
+		const inAdmittedLocal = isInsideAdmittedLocalWork(state.dataDir);
+		const inReloadScope = isInsideProfileReloadScope(state.dataDir);
+		if (isProcessShuttingDown() && !hasValidToken && !inAdmittedLocal && !inReloadScope) {
 			throw new ProfileQuarantinedError(
 				`Server is shutting down; writes to profile "${state.dataDir}" are blocked.`,
 				state.dataDir,
@@ -915,18 +1048,35 @@ export function assertProfilePathWritable(targetPath: string, exclusiveToken?: s
 		if (isProfileQuarantinedState(state)) {
 			throw buildQuarantinedError(state.dataDir, state);
 		}
-		if (state.maintenancePhase === "exclusive" && !isValidExclusiveToken(state.dataDir, exclusiveToken)) {
+		if (state.maintenancePhase === "exclusive" && !hasValidToken) {
 			throw new ProfileExclusiveLockError(
 				`Profile "${state.dataDir}" is in exclusive maintenance; concurrent file writes are blocked.`,
 				state.dataDir,
 				"exclusive-maintenance",
 			);
 		}
+		if (state.maintenancePhase === "draining" && !hasValidToken && !inAdmittedLocal) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${state.dataDir}" is draining for maintenance; new file writes are blocked.`,
+				state.dataDir,
+				"maintenance-draining",
+			);
+		}
+		if (state.maintenancePhase === "reloading" && !hasValidToken && !inReloadScope) {
+			throw new ProfileExclusiveLockError(
+				`Profile "${state.dataDir}" is reloading after maintenance; new file writes are blocked.`,
+				state.dataDir,
+				"maintenance-reloading",
+			);
+		}
 	}
 
 	for (const [profileKey, entry] of getLockRegistry().entries()) {
 		if (!isSameOrInsideDir(targetKey, profileKey)) continue;
-		if (isProcessShuttingDown() && entry.exclusiveToken !== exclusiveToken) {
+		const hasValidToken = entry.exclusiveToken !== null && entry.exclusiveToken === exclusiveToken;
+		const inAdmittedLocal = isInsideAdmittedLocalWork(entry.dataDir);
+		const inReloadScope = isInsideProfileReloadScope(entry.dataDir);
+		if (isProcessShuttingDown() && !hasValidToken && !inAdmittedLocal && !inReloadScope) {
 			throw new ProfileQuarantinedError(
 				`Server is shutting down; writes to profile "${entry.dataDir}" are blocked.`,
 				entry.dataDir,
@@ -1034,6 +1184,18 @@ export function beginLongRunningProfileOperation(dataDir?: string, label?: strin
 	const token = Symbol(label ? `lh-long-op:${label}` : "lh-long-op");
 	state.activeLongRunningOps.add(token);
 	return token;
+}
+
+/**
+ * Register a Class-A operation ONLY when `dataDir` is tracked by the profile lifecycle registry
+ * (all live/bootstrapped/locked/quarantined profiles). Untracked standalone test directories return `null`.
+ */
+export function beginLongRunningIfTrackedProfile(dataDir: string, label: string): symbol | null {
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	if (!getLifecycleRegistry().has(key) && !getLockRegistry().has(key)) {
+		return null;
+	}
+	return beginLongRunningProfileOperation(resolved, label);
 }
 
 /** Unregister a previously registered long-running (Class A) profile operation. */

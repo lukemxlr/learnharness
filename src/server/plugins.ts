@@ -10,6 +10,7 @@ import { createPluginAgentRecordStore } from "../store/plugin-agent-records.ts";
 import { createPluginTaskRecordStore, readPluginTaskRecord, recoverPluginTaskRecords } from "../store/plugin-task-records.ts";
 import corePluginIds from "../../core-plugins.json";
 import { assertGraphFormat } from "../store/graph-format.ts";
+import { assertProfileReady } from "../store/sqlite/profile-lock.ts";
 import { createPluginLearningData } from "./plugin-learning.ts";
 import { createPluginInference } from "./plugin-inference.ts";
 import { createPluginBackgroundTool, recoverPluginBackgroundJob } from "./plugin-background-tools.ts";
@@ -140,10 +141,16 @@ function createRuntime(waitForBeforeInit?: Promise<void>): Runtime {
 /** Single composition for every Next entry. Importing this module does not load
  * plugin code or touch plugin storage; instrumentation (or a route) initializes it. */
 function runtime(): Runtime {
+	// Fail closed BEFORE constructing any host, recovering tasks, or creating `plugins/`
+	// when the profile failed boot, is locked, quarantined, or uninitialized.
+	assertProfileReady(PATHS.data);
 	const global = globalThis as typeof globalThis & PluginGlobal;
 	if (global.__lhPlugins) return global.__lhPlugins;
 	const next = createRuntime();
 	global.__lhPlugins = next;
+	next.ready.catch(() => {
+		if (global.__lhPlugins === next) global.__lhPlugins = undefined;
+	});
 	return next;
 }
 

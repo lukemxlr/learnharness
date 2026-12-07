@@ -10,13 +10,32 @@ import type { ChatListItem, SessionIntent, SessionLearningContext } from "@/src/
  *  count — the sidebar's Background agents section is their channel now
  *  (a running spinner per row would double-signal them), so busy means
  *  exactly "a teach turn is in flight". */
+function profileLifecycleErrorResponse(error: unknown): Response | null {
+	if (error && typeof error === "object" && "status" in error) {
+		const status = (error as { status?: unknown }).status;
+		if (status === 409 || status === 503) {
+			return Response.json(
+				{ error: error instanceof Error ? error.message : "Profile is temporarily unavailable." },
+				{ status },
+			);
+		}
+	}
+	return null;
+}
+
 export async function GET() {
-	const chats: ChatListItem[] = listChats().map((c) => ({
-		...c,
-		busy: isTurnRunning(c.id),
-		compacting: compactionInFlight(c.id),
-	}));
-	return Response.json({ chats });
+	try {
+		const chats: ChatListItem[] = listChats().map((c) => ({
+			...c,
+			busy: isTurnRunning(c.id),
+			compacting: compactionInFlight(c.id),
+		}));
+		return Response.json({ chats });
+	} catch (error) {
+		const mapped = profileLifecycleErrorResponse(error);
+		if (mapped) return mapped;
+		throw error;
+	}
 }
 
 export async function POST(req: Request) {
@@ -59,6 +78,7 @@ export async function POST(req: Request) {
 				...(typeof rawCtx.memoryDisabled === "boolean" ? { memoryDisabled: rawCtx.memoryDisabled } : {}),
 			}
 		: undefined;
+	try {
 	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, learningContext, true);
 	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
 	// thinking level from birth — stamped verbatim from the STRONG slot,
@@ -103,4 +123,9 @@ export async function POST(req: Request) {
 		stores.chatStore.saveMessages(chat.id, [newGraphContextMessage(picks, chainLines)]);
 	}
 	return Response.json({ id: chat.id, title: chat.title });
+	} catch (error) {
+		const mapped = profileLifecycleErrorResponse(error);
+		if (mapped) return mapped;
+		throw error;
+	}
 }
