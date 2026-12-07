@@ -1668,42 +1668,43 @@ export async function runMemoryCuratorNow(options: {
 	engine?: PiEngine;
 	signal?: AbortSignal;
 } = {}): Promise<{ status: "ok" | "skipped" | "error"; summary: string; watchpointsChanged?: number; observationsChanged?: number }> {
-	cancelPendingLazyMemoryCurator();
-	if (memoryRuntime().curatorInFlight) {
-		return { status: "skipped", summary: "Memory update already in progress." };
-	}
-
-	const settings = effectiveSettings().learner;
-	if (!options.force && !settings.curatorEnabled) {
-		return { status: "skipped", summary: "Automatic memory updates are paused in Settings." };
-	}
-
-	const evidence = stores.learnerStore.readEvidence();
-	const watchpoints = stores.learnerStore.listWatchpoints();
-	const state = stores.learnerStore.readCuratorState();
-	const fingerprint = computeCuratorFingerprint(evidence, watchpoints);
-
-	if (evidence.filter((e) => !isEvidenceExcluded(e)).length === 0) {
-		return { status: "skipped", summary: "No learning history to review yet." };
-	}
-
-	if (!options.force) {
-		if (state.lastContentFingerprint === fingerprint) {
-			return { status: "skipped", summary: "Already up to date with your latest learning history." };
+	// Class A: synchronous admission + registration before any profile read or await.
+	const opToken = beginLongRunningProfileOperation(undefined, "memory-curator");
+	let claimedCurator = false;
+	try {
+		cancelPendingLazyMemoryCurator();
+		if (memoryRuntime().curatorInFlight) {
+			return { status: "skipped", summary: "Memory update already in progress." };
 		}
-		if (state.lastRunAt) {
-			const elapsedMinutes = (Date.now() - Date.parse(state.lastRunAt)) / 60_000;
-			if (elapsedMinutes < settings.curatorCooldownMinutes) {
-				return { status: "skipped", summary: "Recently refreshed — waiting for cooldown." };
+
+		const settings = effectiveSettings().learner;
+		if (!options.force && !settings.curatorEnabled) {
+			return { status: "skipped", summary: "Automatic memory updates are paused in Settings." };
+		}
+
+		const evidence = stores.learnerStore.readEvidence();
+		const watchpoints = stores.learnerStore.listWatchpoints();
+		const state = stores.learnerStore.readCuratorState();
+		const fingerprint = computeCuratorFingerprint(evidence, watchpoints);
+
+		if (evidence.filter((e) => !isEvidenceExcluded(e)).length === 0) {
+			return { status: "skipped", summary: "No learning history to review yet." };
+		}
+
+		if (!options.force) {
+			if (state.lastContentFingerprint === fingerprint) {
+				return { status: "skipped", summary: "Already up to date with your latest learning history." };
+			}
+			if (state.lastRunAt) {
+				const elapsedMinutes = (Date.now() - Date.parse(state.lastRunAt)) / 60_000;
+				if (elapsedMinutes < settings.curatorCooldownMinutes) {
+					return { status: "skipped", summary: "Recently refreshed — waiting for cooldown." };
+				}
 			}
 		}
-	}
 
-	// Class A: synchronous admission + registration before the first await
-	// (the curator's provider call is a long-running external operation).
-	const opToken = beginLongRunningProfileOperation(undefined, "memory-curator");
-	memoryRuntime().curatorInFlight = true;
-	try {
+		memoryRuntime().curatorInFlight = true;
+		claimedCurator = true;
 		// Execute LLM call OUTSIDE the serial store queue so concurrent chat turns & adjustments never stall.
 		const engine = options.engine ?? resolveConfiguredRoleEngine("memoryCurator", { background: !options.force });
 		const diff = await runMemoryCurator({
@@ -1733,6 +1734,7 @@ export async function runMemoryCuratorNow(options: {
 			return { status: "ok" as const, summary: diff.summary, ...applied };
 		});
 	} catch (err) {
+		if (!claimedCurator) throw err;
 		const msg = err instanceof Error ? err.message : String(err);
 		await enqueueSqliteLearnerWork(() => {
 			const latestState = stores.learnerStore.readCuratorState();
@@ -1745,7 +1747,7 @@ export async function runMemoryCuratorNow(options: {
 		});
 		return { status: "error", summary: msg };
 	} finally {
-		memoryRuntime().curatorInFlight = false;
+		if (claimedCurator) memoryRuntime().curatorInFlight = false;
 		endLongRunningProfileOperation(opToken);
 	}
 }

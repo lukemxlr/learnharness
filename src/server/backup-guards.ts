@@ -11,6 +11,7 @@ import { extractionStatuses } from "../agent/subagents/extraction.ts";
 import { hasActiveLongRunningOperations } from "../store/sqlite/profile-lock.ts";
 import { hasAnyCompactionInFlight } from "./compaction.ts";
 import { isMemoryCuratorRunning } from "./learner-memory.ts";
+import { hasActivePluginCalls } from "./plugin-host.ts";
 import { pluginWorkerActivities } from "./plugin-worker-activity.ts";
 import { hasAnyRunningTurn } from "./turn-liveness.ts";
 
@@ -75,7 +76,7 @@ export function assertNoActiveLearningWork(dataDir?: string): void {
 	if (pluginWorkerActivities().length > 0) {
 		throw new BackupConflictError("Cannot restore a backup while a plugin worker is active. Wait for it to finish or stop it first.");
 	}
-	if (((globalThis as Record<string, unknown>).__lhActivePluginCalls_v1 as Set<symbol> | undefined)?.size) {
+	if (hasActivePluginCalls()) {
 		throw new BackupConflictError("Cannot restore a backup while a plugin action is running. Try again in a moment.");
 	}
 }

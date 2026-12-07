@@ -48,7 +48,11 @@ function beginJobOp(jobId: string): void {
 		| ProfileAdmissionBridgeLike
 		| undefined;
 	const release = bridge?.beginLongRunning(`subagent-job:${jobId}`);
-	if (release) opReleases().set(jobId, release);
+	if (release) {
+		const prev = opReleases().get(jobId);
+		if (prev) prev();
+		opReleases().set(jobId, release);
+	}
 }
 
 function releaseJobOp(jobId: string): void {
