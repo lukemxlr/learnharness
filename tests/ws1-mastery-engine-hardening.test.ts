@@ -15,7 +15,14 @@ import {
 // Isolate LH_DATA_DIR BEFORE loading any config/agent/server/store modules so repo/data is never touched.
 const isolatedDataDir = mkdtempSync(join(tmpdir(), "lh-ws1-"));
 process.env.LH_DATA_DIR = isolatedDataDir;
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(isolatedDataDir);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	rmSync(isolatedDataDir, { recursive: true, force: true });
 });
 

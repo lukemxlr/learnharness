@@ -9,7 +9,15 @@ import { resolveSettings } from "../src/core/index.ts";
 const isolatedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-wave3-test-"));
 process.env.LH_DATA_DIR = isolatedDataDir;
 
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(isolatedDataDir);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	fs.rmSync(isolatedDataDir, { recursive: true, force: true });
 });
 
@@ -98,11 +106,17 @@ describe("Wave 3 — M4 Dashboard, Start Page & Read-Only Flashcards FSRS-6 Brid
 		const { createGoal } = await import("../src/server/goals.ts");
 		const { getDashboardSnapshot } = await import("../src/server/dashboard.ts");
 
+		const now = new Date();
+		const examDate = new Date(
+			Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 10),
+		)
+			.toISOString()
+			.slice(0, 10);
 		createGoal({
 			kind: "exam",
 			title: "Thermodynamics Final",
 			subject: "Physics",
-			examDate: "2026-12-04",
+			examDate,
 			topics: ["First Law", "Entropy", "Carnot Cycle"],
 		});
 		createGoal({
@@ -112,7 +126,7 @@ describe("Wave 3 — M4 Dashboard, Start Page & Read-Only Flashcards FSRS-6 Brid
 			topics: ["Event Loop", "Coroutines"],
 		});
 
-		const snap = getDashboardSnapshot(new Date("2026-11-24T12:00:00Z"));
+		const snap = getDashboardSnapshot(now);
 		assert.equal(snap.isColdStart, false);
 		assert.equal(snap.exams.length, 1);
 		assert.equal(snap.learningGoals.length, 1);

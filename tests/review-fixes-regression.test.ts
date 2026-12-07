@@ -18,6 +18,8 @@ import {
 	type ChatRecord,
 	type CompetencyRecord,
 	type EvidenceEntry,
+	type LearningGoal,
+	type MockExamSimulation,
 	type Watchpoint,
 } from "../src/core/index.ts";
 
@@ -25,7 +27,15 @@ import {
 const isolatedDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-review-regression-"));
 process.env.LH_DATA_DIR = isolatedDataDir;
 
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs, closeAppDb } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(isolatedDataDir);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	fs.rmSync(isolatedDataDir, { recursive: true, force: true });
 });
 
@@ -353,88 +363,145 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 	});
 
 	it("3. Backup/Restore (Replace + Merge overlapping M1-M5 + activity-index invalidation) AND Profile Migration (with Goal & GoodNotes attachments)", async () => {
-		const { createBackupSnapshot, restoreBackupSnapshot } = await import("../src/server/backups.ts");
+		const { createBackupSnapshotV2Async, restoreBackupSnapshotV2Async } = await import("../src/server/backups-v2.ts");
+		const { createSqliteActivityIndexStore } = await import("../src/store/sqlite/activity-index.ts");
+		const { createSqliteExamSimStore } = await import("../src/store/sqlite/exam-sim.ts");
+		const { createSqliteGoalsStore } = await import("../src/store/sqlite/goals.ts");
+		const { createSqliteLearnerStore } = await import("../src/store/sqlite/learner.ts");
 		const { exportProfile, importProfile } = await import("../src/server/migration.ts");
 		const { storeAttachment } = await import("../src/server/attachments.ts");
 
-		// --- Part A: Backup Replace & Overlapping Merge ---
+		// --- Part A: Backup Replace & Overlapping Merge (V2 SQLite engine) ---
 		const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-p03-backup-"));
 		try {
-			fs.mkdirSync(path.join(backupDir, "learner"), { recursive: true });
-			fs.mkdirSync(path.join(backupDir, "goals"), { recursive: true });
-			fs.mkdirSync(path.join(backupDir, "exams-sim"), { recursive: true });
+			const backupBoot = bootstrapProfileStorage(backupDir);
+			assert.equal(backupBoot.ok, true, backupBoot.ok ? "" : `bootstrap failed (${backupBoot.code}): ${backupBoot.error}`);
+			const learner = createSqliteLearnerStore(backupDir);
+			const goals = createSqliteGoalsStore(backupDir);
+			const examSims = createSqliteExamSimStore(backupDir);
+			const activity = createSqliteActivityIndexStore(backupDir);
 
-			fs.writeFileSync(
-				path.join(backupDir, "learner", "competencies.json"),
-				JSON.stringify([{ id: "c1", title: "Old Title", updatedAt: "2026-11-10T10:00:00Z" }]),
-			);
-			fs.writeFileSync(
-				path.join(backupDir, "learner", "watchpoints.json"),
-				JSON.stringify([{ id: "w1", title: "From Backup", status: "active", updatedAt: "2026-11-10T10:00:00Z" }]),
-			);
-			fs.writeFileSync(
-				path.join(backupDir, "learner", "observations.json"),
-				JSON.stringify([{ id: "o1", statement: "Backup obs", updatedAt: "2026-11-10T10:00:00Z" }]),
-			);
-			fs.writeFileSync(
-				path.join(backupDir, "goals", "g1.json"),
-				JSON.stringify({ id: "g1", title: "Goal From Backup", updatedAt: "2026-11-10T10:00:00Z" }),
-			);
-			fs.writeFileSync(
-				path.join(backupDir, "exams-sim", "s1.json"),
-				JSON.stringify({ id: "s1", title: "Sim 1", status: "graded", updatedAt: "2026-11-10T10:00:00Z" }),
-			);
-			fs.writeFileSync(path.join(backupDir, "activity-index.json"), JSON.stringify({ version: 1, stale: true }));
+			const makeCompetency = (id: string, title: string, updatedAt: string): CompetencyRecord => ({
+				id,
+				subject: "Physics",
+				topic: title,
+				title,
+				aliases: [],
+				goalIds: [],
+				roadmapNodeIds: [],
+				createdAt: "2026-11-10T10:00:00Z",
+				updatedAt,
+			});
+			const makeWatchpoint = (id: string, title: string, updatedAt: string): Watchpoint => ({
+				id,
+				subject: "Physics",
+				topic: title,
+				competencyIds: ["c1"],
+				title,
+				pattern: "Carry error",
+				missClass: "execution",
+				status: "active",
+				evidenceIds: [],
+				createdAt: "2026-11-10T10:00:00Z",
+				updatedAt,
+				source: "deterministic",
+			});
+			const makeGoal = (id: string, title: string, updatedAt: string): LearningGoal => ({
+				id,
+				kind: "learning_goal",
+				title,
+				subject: "Physics",
+				status: "active",
+				materials: [],
+				scopeContract: { summary: "", includedTopics: [], excludedTopics: [], permittedAids: [], sourceAnchors: [] },
+				modules: [],
+				nodes: [],
+				architectRounds: [],
+				advisoryPivots: [],
+				linkedSessionIds: [],
+				linkedExamSimIds: [],
+				createdAt: "2026-11-10T10:00:00Z",
+				updatedAt,
+			});
+			const makeSimulation = (id: string, status: MockExamSimulation["status"], updatedAt: string): MockExamSimulation => ({
+				id,
+				title: `Sim ${id}`,
+				subject: "Physics",
+				sourceMode: "prompt",
+				status,
+				durationMinutes: 60,
+				elapsedSeconds: 0,
+				instructions: "Show the calculations.",
+				permittedAids: [],
+				tasks: [],
+				answers: {},
+				createdAt: "2026-11-10T10:00:00Z",
+				updatedAt,
+			});
+			const staleActivity = {
+				version: 1 as const,
+				rebuiltAt: "2026-11-10T10:00:00Z",
+				updatedAt: "2026-11-10T10:00:00Z",
+				sessionWatermarks: {},
+				examSimWatermarks: {},
+				days: {},
+				weekdayMinutes: [0, 0, 0, 0, 0, 0, 0] as [number, number, number, number, number, number, number],
+				hourMinutes: Array.from({ length: 24 }, () => 0),
+			};
 
-			const snap = createBackupSnapshot({ dataDir: backupDir, reason: "manual", label: "P0-3 overlap test" });
+			// Snapshot state: c1/w1/o1, g1, s1 graded, stale activity index.
+			learner.saveCompetencies([makeCompetency("c1", "Old Title", "2026-11-10T10:00:00Z")]);
+			learner.saveWatchpoints([makeWatchpoint("w1", "From Backup", "2026-11-10T10:00:00Z")]);
+			learner.saveObservations([
+				{
+					id: "o1",
+					kind: "observed_pattern",
+					scope: "general",
+					competencyIds: ["c1"],
+					statement: "Backup obs",
+					falsificationCondition: "A clean independent solve contradicts this.",
+					evidenceIds: [],
+					status: "unconfirmed",
+					createdAt: "2026-11-10T10:00:00Z",
+					updatedAt: "2026-11-10T10:00:00Z",
+				},
+			]);
+			goals.saveGoal(makeGoal("g1", "Goal From Backup", "2026-11-10T10:00:00Z"));
+			examSims.saveSimulation(makeSimulation("s1", "graded", "2026-11-10T10:00:00Z"));
+			activity.writeIndex(staleActivity);
 
-			// Now evolve local state with newer c1 + extra c2, extra w2, newer g1 + extra g2, lower-ranked s1 (in_progress) + extra s2
-			fs.writeFileSync(
-				path.join(backupDir, "learner", "competencies.json"),
-				JSON.stringify([
-					{ id: "c1", title: "Newer Local Title", updatedAt: "2026-11-20T10:00:00Z" },
-					{ id: "c2", title: "Local Only", updatedAt: "2026-11-20T10:00:00Z" },
-				]),
-			);
-			fs.writeFileSync(
-				path.join(backupDir, "learner", "watchpoints.json"),
-				JSON.stringify([{ id: "w2", title: "Local WP", status: "active", updatedAt: "2026-11-20T10:00:00Z" }]),
-			);
-			fs.writeFileSync(
-				path.join(backupDir, "goals", "g2.json"),
-				JSON.stringify({ id: "g2", title: "Local Goal 2", updatedAt: "2026-11-20T10:00:00Z" }),
-			);
-			fs.writeFileSync(
-				path.join(backupDir, "exams-sim", "s1.json"),
-				JSON.stringify({ id: "s1", title: "Sim 1", status: "in_progress", updatedAt: "2026-11-09T10:00:00Z" }),
-			);
-			fs.writeFileSync(path.join(backupDir, "activity-index.json"), JSON.stringify({ version: 1, stale: true }));
+			const snap = await createBackupSnapshotV2Async({ dataDir: backupDir, reason: "manual", label: "P0-3 overlap test" });
 
-			restoreBackupSnapshot({ id: snap.id, mode: "merge", dataDir: backupDir });
+			// Now evolve local state with newer c1 + extra c2, extra w2, extra g2, lower-ranked s1 (in_progress) + stale index.
+			learner.saveCompetencies([
+				makeCompetency("c1", "Newer Local Title", "2026-11-20T10:00:00Z"),
+				makeCompetency("c2", "Local Only", "2026-11-20T10:00:00Z"),
+			]);
+			learner.saveWatchpoints([makeWatchpoint("w2", "Local WP", "2026-11-20T10:00:00Z")]);
+			goals.saveGoal(makeGoal("g2", "Local Goal 2", "2026-11-20T10:00:00Z"));
+			examSims.saveSimulation(makeSimulation("s1", "in_progress", "2026-11-09T10:00:00Z"));
+			activity.writeIndex(staleActivity);
 
-			const mergedComps = JSON.parse(
-				fs.readFileSync(path.join(backupDir, "learner", "competencies.json"), "utf8"),
-			) as Array<{ id: string; title: string }>;
+			await restoreBackupSnapshotV2Async({ id: snap.id, mode: "merge", dryRun: false, dataDir: backupDir });
+
+			const mergedComps = learner.listCompetencies();
 			assert.equal(mergedComps.length, 2, "Merge restore must keep both local and backup competencies");
 			assert.equal(mergedComps.find((c) => c.id === "c1")?.title, "Newer Local Title");
 
-			const mergedWps = JSON.parse(
-				fs.readFileSync(path.join(backupDir, "learner", "watchpoints.json"), "utf8"),
-			) as Array<{ id: string }>;
+			const mergedWps = learner.listWatchpoints();
 			assert.equal(mergedWps.length, 2, "Merge restore must union watchpoints (w1 + w2)");
 
-			assert.equal(fs.existsSync(path.join(backupDir, "goals", "g1.json")), true);
-			assert.equal(fs.existsSync(path.join(backupDir, "goals", "g2.json")), true);
-			const mergedSim1 = JSON.parse(fs.readFileSync(path.join(backupDir, "exams-sim", "s1.json"), "utf8")) as {
-				status: string;
-			};
-			assert.equal(mergedSim1.status, "graded", "Graded backup exam should win over older in_progress local exam");
+			assert.notEqual(goals.getGoal("g1"), null);
+			assert.notEqual(goals.getGoal("g2"), null);
+			const mergedSim1 = examSims.getSimulation("s1");
+			assert.equal(mergedSim1?.status, "graded", "Graded backup exam should win over older in_progress local exam");
 			assert.equal(
-				fs.existsSync(path.join(backupDir, "activity-index.json")),
-				false,
-				"Merge restore must invalidate stale activity-index.json",
+				activity.readIndex(),
+				null,
+				"Merge restore must invalidate the stale activity index",
 			);
 		} finally {
+			closeAppDb(backupDir);
 			fs.rmSync(backupDir, { recursive: true, force: true });
 		}
 
