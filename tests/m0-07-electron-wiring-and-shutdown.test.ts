@@ -784,28 +784,30 @@ function bootMain(options: MainHarnessOptions): MainHarness {
 	};
 }
 
-function makeFakeServerChild(events: string[], options: { hard?: boolean } = {}) {
+function makeFakeServerChild(events: string[]) {
 	// `any` keeps `this` inside the IPC shim object literal simple.
 	const child: any = Object.assign(new EventEmitter(), {
 		connected: true,
 		pid: 424242,
+		exitCode: null as number | null,
+		signalCode: null as string | null,
 		sent: [] as unknown[],
 		send(message: unknown) {
 			child.sent.push(message);
 			events.push("ipc:lh:shutdown");
 			setImmediate(() => {
 				child.connected = false;
-				if (options.hard) {
-					setTimeout(() => child.emit("exit", null, "SIGKILL"), 20);
-				} else {
-					child.emit("exit", 0, null);
-				}
+				child.exitCode = 0;
+				child.emit("exit", 0, null);
 			});
 			return true;
 		},
 		kill(signal?: string) {
 			events.push(`kill:${signal ?? "default"}`);
-			setImmediate(() => child.emit("exit", null, signal ?? "SIGTERM"));
+			setImmediate(() => {
+				child.signalCode = signal ?? "SIGTERM";
+				child.emit("exit", null, signal ?? "SIGTERM");
+			});
 			return true;
 		},
 	});
@@ -1011,6 +1013,19 @@ describe("M0-07-T5 electron/main.cjs waitUntilUp health readiness", () => {
 			await closeServer(server);
 		}
 	});
+
+	it("fails fast if the tracked server child exits before becoming ready", async () => {
+		const harness = minimalHarness();
+		await harness.bootPromise;
+		harness.context.__exitedChild = { exitCode: 1, signalCode: null };
+		harness.run("serverProcess = __exitedChild");
+		const startedAt = Date.now();
+		await assert.rejects(
+			harness.run('waitUntilUp("http://127.0.0.1:1", 50)') as Promise<unknown>,
+			/exited before becoming ready/i,
+		);
+		assert.ok(Date.now() - startedAt < 500, "must fail fast without polling when child already exited");
+	});
 });
 
 describe("M0-07-T5 electron/main.cjs graceful shutdown on every quit path", () => {
@@ -1038,6 +1053,76 @@ describe("M0-07-T5 electron/main.cjs graceful shutdown on every quit path", () =
 		const secondEvent = { prevented: false, preventDefault() { this.prevented = true; } };
 		harness.app.emit("before-quit", secondEvent);
 		assert.equal(secondEvent.prevented, false, "after graceful shutdown the re-quit must be allowed");
+	});
+
+	it("re-entrant before-quit while shutdown is pending prevents both events and calls app.quit() only once", async () => {
+		const harness = bootMain({
+			userDataDir: makeTempDir("lh-t5-quit-reentrant-"),
+			localMode: true,
+			startServer: async () => null,
+			waitUntilUp: async () => undefined,
+		});
+		await harness.bootPromise;
+		const child: any = Object.assign(new EventEmitter(), {
+			connected: true,
+			pid: 424243,
+			exitCode: null as number | null,
+			signalCode: null as string | null,
+			sent: [] as unknown[],
+			send(message: unknown) {
+				child.sent.push(message);
+				setTimeout(() => {
+					child.connected = false;
+					child.exitCode = 0;
+					child.emit("exit", 0, null);
+				}, 40);
+				return true;
+			},
+			kill() {
+				return true;
+			},
+		});
+		harness.context.__child = child;
+		harness.run("serverProcess = __child");
+		const eventsBefore = harness.appEvents.length;
+		const e1 = { prevented: false, preventDefault() { this.prevented = true; } };
+		const e2 = { prevented: false, preventDefault() { this.prevented = true; } };
+		harness.app.emit("before-quit", e1);
+		harness.app.emit("before-quit", e2);
+		await waitFor(() => harness.appEvents.slice(eventsBefore).includes("quit"));
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		assert.equal(e1.prevented, true);
+		assert.equal(e2.prevented, true);
+		assert.equal(child.sent.length, 1);
+		assert.deepEqual(harness.appEvents.slice(eventsBefore), ["quit"]);
+	});
+
+	it("shutdownServerGracefully resolves immediately when child has already exited", async () => {
+		const harness = bootMain({
+			userDataDir: makeTempDir("lh-t5-quit-already-exited-"),
+			localMode: true,
+			startServer: async () => null,
+			waitUntilUp: async () => undefined,
+		});
+		await harness.bootPromise;
+		const child: any = Object.assign(new EventEmitter(), {
+			connected: false,
+			pid: 424244,
+			exitCode: 0,
+			signalCode: null,
+			send() {
+				throw new Error("should not send to exited child");
+			},
+			kill() {
+				throw new Error("should not kill exited child");
+			},
+		});
+		harness.context.__child = child;
+		harness.run("serverProcess = __child");
+		const startedAt = Date.now();
+		await (harness.run("shutdownServerGracefully({ timeoutMs: 4000 })") as Promise<void>);
+		assert.ok(Date.now() - startedAt < 500, "must not stall for timeoutMs when child already exited");
+		assert.equal(harness.run("serverProcess"), null);
 	});
 
 	it("lh:update-install awaits graceful shutdown before quitAndInstall", async () => {

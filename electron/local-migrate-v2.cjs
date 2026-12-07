@@ -47,7 +47,7 @@ const ATTACHMENT_URL_RE = /(?:\/|\\\/|\\u002[fF])api(?:\/|\\\/|\\u002[fF])attach
 const LIBRARY_FILE_ID_RE = /^lib_f_[a-zA-Z0-9_-]{8,64}$/;
 const APP_DB_NAME = "learnharness.db";
 const PROFILE_LOCK_FILENAME = ".profile.lock";
-const SQLITE_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const HTTP_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const SQLITE_ATTACHMENT_SCAN_TABLES = [
 	"chats",
 	"chat_messages",
@@ -170,37 +170,11 @@ function hasSqliteDb(dataDir) {
 	return Boolean(fs.lstatSync(dbPath, { throwIfNoEntry: false })?.isFile());
 }
 
-function canonicalProfileKey(dataDir) {
-	const resolved = path.resolve(dataDir);
-	let canonical = resolved;
-	try {
-		canonical = fs.realpathSync.native(resolved);
-	} catch { /* profile may not exist yet */ }
-	return process.platform === "win32" ? canonical.toLowerCase() : canonical;
-}
-
-/**
- * A SQLite handle already open in THIS process still denotes a profile this process
- * itself owns. The copy boundary below remains strictly read-only; only foreign/stale
- * `.profile.lock` files are rejected. In production remote mode the local server is
- * never running, so the lock guard is fully strict.
- */
-function hasInProcessOpenDbForProfile(dataDir) {
-	try {
-		const registry = globalThis.__lhProfileLockRegistry_v1;
-		if (!(registry instanceof Map)) return false;
-		const entry = registry.get(canonicalProfileKey(dataDir));
-		return Boolean(entry && Number(entry.dbRefs) > 0);
-	} catch {
-		return false;
-	}
-}
-
 function assertNoSourceProfileConflict(dataDir) {
 	const resolved = path.resolve(dataDir);
 	const lockPath = path.join(resolved, PROFILE_LOCK_FILENAME);
 	const lockStat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
-	if (lockStat && !hasInProcessOpenDbForProfile(resolved)) {
+	if (lockStat) {
 		throw new Error(
 			`Local profile is active or has a stale ownership lock (${lockPath}). ` +
 			"Stop the local LearnHarness server first and follow docs/setup-and-operation.md §6.4 before migrating.",
@@ -793,7 +767,7 @@ async function fetchSameOrigin({ fetchImpl, expectedOrigin, url, init = {}, prob
 	const status = Number(res?.status ?? 0);
 	const location = getResponseHeader(res, "location");
 	const resolvedLocation = resolveRedirectLocation(location, expectedOrigin);
-	const isRedirect = SQLITE_REDIRECT_STATUSES.has(status) || res?.type === "opaqueredirect";
+	const isRedirect = HTTP_REDIRECT_STATUSES.has(status) || res?.type === "opaqueredirect";
 
 	if (isRedirect) {
 		if (typeof res.url === "string" && res.url && isCloudflareAccessUrl(res.url)) {
@@ -1305,12 +1279,13 @@ async function migrateLocalDataToServer({
 		return { ok: false, error: err?.message || String(err) };
 	}
 	const resolved = path.resolve(dataDir);
+	let summary;
 	try {
 		assertNoSourceProfileConflict(resolved);
+		summary = inspectLocalDataDir(resolved);
 	} catch (err) {
 		return { ok: false, error: err?.message || String(err) };
 	}
-	const summary = inspectLocalDataDir(resolved);
 	if (!summary.hasData) {
 		return { ok: false, error: "No local profile data was found to migrate." };
 	}

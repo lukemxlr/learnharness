@@ -1267,6 +1267,9 @@ describe("M0-06b: transactional SQLite merge-restore & Desktop->Server migration
 			fs.writeFileSync(path.join(desktopData, "auth.json"), '{"secret":true}');
 			fs.writeFileSync(path.join(desktopData, "search.db"), "derived-fts");
 			assert.ok(fs.existsSync(`${resolveAppDbPath(desktopData)}-wal`), "Desktop DB should have active WAL during migration");
+			// M0-07-T5 strictly rejects any `.profile.lock` on the migration source; simulate an offline
+			// profile with uncheckpointed WAL frames (lock already released, WAL still present).
+			fs.rmSync(path.join(desktopData, ".profile.lock"), { force: true });
 
 			// Seed remote v0.9 server profile with newer shared chat & distinct adjustment on shared evidence!
 			insertRawChat(remoteDir, { id: "chat_shared", title: "Server Newer Shared", modifiedAt: "2026-05-08T10:00:00.000Z" });

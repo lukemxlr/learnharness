@@ -392,9 +392,21 @@ function startServer(port) {
  * Only `200 { ok:true }` counts as ready. */
 function waitUntilUp(url, tries = 150) {
 	const healthUrl = new URL("/api/health", url).toString();
+	const trackedChild = serverProcess;
 	return new Promise((resolve, reject) => {
 		let lastDescription = "";
 		const attempt = (n) => {
+			if (
+				trackedChild &&
+				(trackedChild.exitCode != null || trackedChild.signalCode != null)
+			) {
+				reject(
+					new Error(
+						`Server process exited before becoming ready on ${healthUrl} (code=${trackedChild.exitCode} signal=${trackedChild.signalCode})`,
+					),
+				);
+				return;
+			}
 			let settled = false;
 			const retryOrFail = (description) => {
 				if (settled) return;
@@ -435,12 +447,13 @@ function waitUntilUp(url, tries = 150) {
 					} catch {
 						/* invalid JSON is not readiness */
 					}
-					settled = true;
 					if (res.statusCode === 200 && body?.ok === true) {
+						settled = true;
 						resolve(body);
 						return;
 					}
 					if (res.statusCode === 503 && body?.ok === false && body?.retryable === false) {
+						settled = true;
 						const code = typeof body.code === "string" && body.code ? body.code : "BOOT_FAILED";
 						const detail = typeof body.error === "string" && body.error ? body.error : "unknown boot failure";
 						const lockPath = typeof body.lockPath === "string" && body.lockPath ? body.lockPath : null;
@@ -454,11 +467,7 @@ function waitUntilUp(url, tries = 150) {
 						return;
 					}
 					const code = typeof body?.code === "string" && body.code ? ` (${body.code})` : "";
-					if (n <= 0) {
-						reject(new Error(`Server never became ready on ${healthUrl}: HTTP ${res.statusCode ?? "unknown"}${code}`));
-						return;
-					}
-					setTimeout(() => attempt(n - 1), 200);
+					retryOrFail(`HTTP ${res.statusCode ?? "unknown"}${code}`);
 				});
 			});
 			req.on("error", (err) => {
@@ -491,7 +500,8 @@ function shutdownServerGracefully({ timeoutMs = 4000 } = {}) {
 		} catch { /* best effort */ }
 
 		const child = serverProcess;
-		if (!child || serverShutdownComplete) {
+		if (!child || serverShutdownComplete || child.exitCode != null || child.signalCode != null) {
+			if (serverProcess === child) serverProcess = null;
 			serverShutdownComplete = true;
 			return;
 		}
@@ -622,11 +632,12 @@ function readHeaderCaseInsensitive(headers, targetLower) {
 	return undefined;
 }
 
-function probeWithElectronRequest(serverUrl, timeoutMs = 5000) {
+function probeWithElectronRequest(serverUrl, timeoutMs = 5000, probePath = "/api/health") {
 	const validated = validateServerUrl(serverUrl);
 	if (!validated.ok) return Promise.resolve({ ok: false, error: validated.error });
 	const origin = validated.origin;
-	const healthUrl = `${origin}/api/health`;
+	const safePath = typeof probePath === "string" && probePath.startsWith("/") ? probePath : "/api/health";
+	const healthUrl = `${origin}${safePath}`;
 	return new Promise((resolve) => {
 		let settled = false;
 		let timer;
@@ -734,7 +745,7 @@ function probeWithElectronRequest(serverUrl, timeoutMs = 5000) {
 function probeWithElectronSession(serverUrl, opts = {}) {
 	if (typeof electronNet?.request === "function") {
 		const timeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : 5000;
-		return probeWithElectronRequest(serverUrl, timeoutMs);
+		return probeWithElectronRequest(serverUrl, timeoutMs, opts.probePath);
 	}
 	return probeServerHealth(serverUrl, opts);
 }
@@ -1492,10 +1503,13 @@ async function main() {
 	// child via IPC so SQLite closes and `.profile.lock` is removed (Windows stale-lock
 	// prevention); `killServer` remains only as a synchronous last resort.
 	let quitAfterGracefulShutdown = false;
+	let quitPendingAfterShutdown = false;
 	app.on("before-quit", (event) => {
 		if (quitAfterGracefulShutdown) return;
 		if (!serverProcess || serverShutdownComplete) return;
 		event.preventDefault();
+		if (quitPendingAfterShutdown) return;
+		quitPendingAfterShutdown = true;
 		void shutdownServerGracefully()
 			.catch(() => { /* last-resort exit below */ })
 			.finally(() => {
@@ -1802,7 +1816,7 @@ async function main() {
 				serverOrigin: targetOrigin,
 				dryRun,
 				fetchImpl,
-				probeRedirectImpl: () => probeWithElectronSession(targetOrigin),
+				probeRedirectImpl: () => probeWithElectronSession(targetOrigin, { probePath: "/api/auth/session" }),
 			});
 		});
 
