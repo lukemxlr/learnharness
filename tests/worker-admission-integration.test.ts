@@ -23,6 +23,13 @@ process.env = {
 	LH_DATA_DIR: path.join(scratch, "data"), LH_AUTH_FILE: path.join(scratch, "auth.json"),
 };
 globalThis.fetch = async () => { throw new Error("CLOSED: unexpected network request"); };
+fs.mkdirSync(path.join(scratch, "data"), { recursive: true });
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(path.join(scratch, "data"));
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
 const { configureWorkerRequestAdmission } = await import("../src/agent/worker-request-admission.ts");
 const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
 const { runVisualMaker } = await import("../src/agent/subagents/visual-maker.ts");
@@ -30,12 +37,14 @@ const { runPdfReaderAgent } = await import("../src/agent/subagents/pdf-reader.ts
 const { createTeacherAgent, createProberAgent, createPracticeAgent } = await import("../src/agent/teacher-agent.ts");
 const { kickCompaction, awaitCompaction } = await import("../src/server/compaction.ts");
 const { activeCompactionOf, newUserMessage } = await import("../src/core/index.ts");
-const { chatStore } = await import("../src/store/chats.ts");
+const { stores: { chatStore } } = await import("../src/server/stores.ts");
 const { createPluginWorkerService } = await import("../src/agent/plugin-workers.ts");
 const { createPluginTaskRecordStore } = await import("../src/store/plugin-task-records.ts");
 const { createExtractionPipeline, extractionStatuses, abortExtraction } = await import("../src/agent/subagents/extraction.ts");
 after(() => {
 	configureWorkerRequestAdmission(() => 8);
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	process.env = originalEnv;
 	globalThis.fetch = originalFetch;
 	fs.rmSync(scratch, { recursive: true, force: true });

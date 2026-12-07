@@ -8,10 +8,32 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { beginTurn, endTurn, isTurnRunning } from "../src/server/turn-liveness.ts";
-import { subscribe, type ServerEvent } from "../src/core/events.ts";
-import { rememberTurnFailure, settledTurnResponse } from "../src/server/turn-runs.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import type { ServerEvent } from "../src/core/events.ts";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-turn-liveness-"));
+const TEST_DATA_DIR = path.join(TEST_ROOT, "data");
+fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+process.env.LH_DATA_DIR = TEST_DATA_DIR;
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+const { beginTurn, endTurn, isTurnRunning } = await import("../src/server/turn-liveness.ts");
+const { subscribe } = await import("../src/core/events.ts");
+const { rememberTurnFailure, settledTurnResponse } = await import("../src/server/turn-runs.ts");
 
 describe("turn liveness registry", () => {
 	it("retains a late-attach failure notice until the next accepted begin", async () => {
