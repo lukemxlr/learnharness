@@ -190,18 +190,24 @@ function finishChatRecordDeletion(chatId: string): number {
 		const evidenceRows = db
 			.prepare("SELECT id, payload_json FROM evidence WHERE chat_id = ?")
 			.all(chatId) as Array<{ id: string; payload_json: string }>;
+		const updateEvidenceWithPayload = db.prepare("UPDATE evidence SET chat_id = NULL, payload_json = ? WHERE id = ?");
+		const updateEvidenceColumnOnly = db.prepare("UPDATE evidence SET chat_id = NULL WHERE id = ?");
 		for (const row of evidenceRows) {
-			let payload: Record<string, unknown> = {};
+			let payload: Record<string, unknown> | null = null;
 			try {
-				payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+				const parsed = JSON.parse(row.payload_json) as unknown;
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					payload = parsed as Record<string, unknown>;
+				}
 			} catch {
 				/* keep the unreadable payload intact except for the FK column */
 			}
-			delete payload.chatId;
-			db.prepare("UPDATE evidence SET chat_id = NULL, payload_json = ? WHERE id = ?").run(
-				JSON.stringify(payload),
-				row.id,
-			);
+			if (payload) {
+				delete payload.chatId;
+				updateEvidenceWithPayload.run(JSON.stringify(payload), row.id);
+			} else {
+				updateEvidenceColumnOnly.run(row.id);
+			}
 		}
 		if (evidenceRows.length > 0) {
 			emitAppDbEvent("learner-memory-changed", { chatId });

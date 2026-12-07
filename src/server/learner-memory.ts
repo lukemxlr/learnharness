@@ -28,8 +28,7 @@ import type {
 	Watchpoint,
 } from "../core/contracts/learner.ts";
 import { effectiveAssessmentOf, isEvidenceExcluded } from "../core/contracts/learner.ts";
-import { emitAppDbEvent } from "../store/sqlite/db.ts";
-import { withAppTransaction } from "../store/sqlite/db.ts";
+import { emitAppDbEvent, withAppTransaction } from "../store/sqlite/db.ts";
 import { daysUntilDate } from "../core/goals/readiness.ts";
 import { computeUserAdjustmentStats } from "../core/learner/accuracy.ts";
 import { buildSessionPanelView, buildTutorMemoryBrief, type SessionMemoryPanelView } from "../core/learner/brief.ts";

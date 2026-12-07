@@ -288,6 +288,21 @@ async function captureEvents<T>(fn: () => T | Promise<T>): Promise<{ result: T; 
 	}
 }
 
+async function captureEventsExpectThrow(
+	fn: () => unknown,
+): Promise<{ error: unknown; events: ServerEvent[] }> {
+	const events: ServerEvent[] = [];
+	const unsubscribe = subscribe((event) => events.push(event));
+	try {
+		await fn();
+		assert.fail("expected operation to throw");
+	} catch (error) {
+		return { error, events };
+	} finally {
+		unsubscribe();
+	}
+}
+
 function countEvents(events: ServerEvent[], type: ServerEvent["type"]): number {
 	return events.filter((event) => event.type === type).length;
 }
@@ -496,25 +511,23 @@ describe("AC1 live store cutover, side-effect-free imports and boot gate", () =>
 		assert.equal(result.catalog, true);
 	});
 
-	it("core-runtime init failure quarantines BOOT_FAILED, skips plugins/catalog and stays 503", async () => {
+	it("core-runtime init failure in register() quarantines BOOT_FAILED, skips plugins/catalog and stays 503", async () => {
 		const dir = path.join(TEST_ROOT, "instrumentation-failed");
 		fs.mkdirSync(dir, { recursive: true });
 		const script = `
 			import fs from "node:fs";
-			const { bootstrapProfileStorage } = await import("./src/server/profile-bootstrap.ts");
-			const { quarantineProfile, getProfileBootState } = await import("./src/store/sqlite/profile-lock.ts");
+			const { stores } = await import("./src/server/stores.ts");
+			const { register } = await import("./instrumentation.ts");
+			const { getProfileBootState } = await import("./src/store/sqlite/profile-lock.ts");
 			const { GET } = await import("./app/api/health/route.ts");
 			const dir = process.env.LH_DATA_DIR;
-			const boot = bootstrapProfileStorage(dir);
-			if (!boot.ok) throw new Error("bootstrap failed: " + boot.error);
-			boot.lease.release();
 			const pre = await GET();
 			const preBody = await pre.json();
-			try {
+			// Inject a real failure inside initializeRuntimeServices() -> effectiveSettings() -> settingsStore.readSettings().
+			stores.settingsStore.readSettings = () => {
 				throw new Error("injected initializeRuntimeServices failure");
-			} catch (error) {
-				quarantineProfile(dir, error, "BOOT_FAILED");
-			}
+			};
+			await register();
 			const res = await GET();
 			const body = await res.json();
 			process.stdout.write("CHILD " + JSON.stringify({
@@ -550,6 +563,7 @@ describe("AC1 live store cutover, side-effect-free imports and boot gate", () =>
 		assert.equal(result.body.ok, false);
 		assert.equal(result.body.retryable, false);
 		assert.equal(result.body.code, "BOOT_FAILED");
+		assert.match(String(result.body.error ?? ""), /injected initializeRuntimeServices failure/);
 		assert.equal(result.bootState, "failed");
 		assert.equal(result.admissionPool, false);
 		assert.equal(result.catalog, false);
@@ -808,17 +822,14 @@ describe("AC2 deleteGoal cross-store transaction", () => {
 			seedDeleteGoalFixture();
 			const before = dbSnapshot();
 			const restore = boundary.inject();
-			let events: ServerEvent[] = [];
+			let outcome: { error: unknown; events: ServerEvent[] };
 			try {
-				const outcome = await captureEvents(() => deleteGoal("goal_del"));
-				events = outcome.events;
-				assert.fail(`deleteGoal must throw at the ${boundary.name} boundary`);
-			} catch (error) {
-				assert.match((error as Error).message, /injected|injected SQL|failure/i);
+				outcome = await captureEventsExpectThrow(() => deleteGoal("goal_del"));
 			} finally {
 				restore();
 			}
-			assert.equal(events.length, 0, "rollback must emit 0 events");
+			assert.match((outcome.error as Error).message, /injected|injected SQL|failure/i);
+			assert.equal(outcome.events.length, 0, "rollback must emit 0 events");
 			assert.equal(dbSnapshot(), before, "every cascade table must roll back completely");
 		});
 	}
@@ -918,17 +929,14 @@ describe("AC2 archiveCompetency cross-store transaction", () => {
 			const { competencyId } = seedArchiveFixture();
 			const before = dbSnapshot();
 			const restore = boundary.inject();
-			let events: ServerEvent[] = [];
+			let outcome: { error: unknown; events: ServerEvent[] };
 			try {
-				const outcome = await captureEvents(() => archiveCompetency(competencyId));
-				events = outcome.events;
-				assert.fail(`archiveCompetency must throw at the ${boundary.name} boundary`);
-			} catch (error) {
-				assert.match((error as Error).message, /injected/i);
+				outcome = await captureEventsExpectThrow(() => archiveCompetency(competencyId));
 			} finally {
 				restore();
 			}
-			assert.equal(events.length, 0, "rollback must emit 0 events");
+			assert.match((outcome.error as Error).message, /injected/i);
+			assert.equal(outcome.events.length, 0, "rollback must emit 0 events");
 			assert.equal(dbSnapshot(), before);
 		});
 	}
@@ -1076,18 +1084,15 @@ describe("AC2 finishChatRecordDeletion cross-store transaction", () => {
 			const fixture = seedChatDeletionFixture();
 			const before = dbSnapshot();
 			const restore = boundary.inject();
-			let events: ServerEvent[] = [];
+			let outcome: { error: unknown; events: ServerEvent[] };
 			try {
-				const outcome = await captureEvents(() => deleteIdleChatRecord(fixture.chatId));
-				events = outcome.events;
-				assert.fail(`chat deletion must throw at the ${boundary.name} boundary`);
-			} catch (error) {
-				assert.match((error as Error).message, /injected/i);
+				outcome = await captureEventsExpectThrow(() => deleteIdleChatRecord(fixture.chatId));
 			} finally {
 				restore();
 				fixture.restoreStopAll();
 			}
-			assert.equal(events.length, 0, "rollback must emit 0 events");
+			assert.match((outcome.error as Error).message, /injected/i);
+			assert.equal(outcome.events.length, 0, "rollback must emit 0 events");
 			assert.equal(dbSnapshot(), before, "jobs + chat + evidence + activity + goals must roll back");
 			assert.equal(turnFailure(fixture.chatId), "previous failure notice");
 			assert.equal(wakeQueueHas(fixture.chatId), true);
@@ -1168,19 +1173,16 @@ describe("AC2 updateSessionLearningContext transaction", () => {
 			const chatId = seedSessionContextFixture();
 			const before = dbSnapshot();
 			const restore = boundary.inject();
-			let events: ServerEvent[] = [];
+			let outcome: { error: unknown; events: ServerEvent[] };
 			try {
-				const outcome = await captureEvents(() =>
+				outcome = await captureEventsExpectThrow(() =>
 					updateSessionLearningContext(chatId, { subject: "Physics", topic: "Mechanics" }),
 				);
-				events = outcome.events;
-				assert.fail(`updateSessionLearningContext must throw at the ${boundary.name} boundary`);
-			} catch (error) {
-				assert.match((error as Error).message, /injected/i);
 			} finally {
 				restore();
 			}
-			assert.equal(events.length, 0);
+			assert.match((outcome.error as Error).message, /injected/i);
+			assert.equal(outcome.events.length, 0);
 			assert.equal(dbSnapshot(), before);
 		});
 	}

@@ -301,6 +301,20 @@ export function updateGoal(
 	return next;
 }
 
+function buildGoalOrNodeWhere(
+	goalId: string,
+	exclusivelyDeletedNodeIds: ReadonlySet<string>,
+): { whereSql: string; params: string[] } {
+	const conditions = ["goal_id = ?"];
+	const params: string[] = [goalId];
+	if (exclusivelyDeletedNodeIds.size > 0) {
+		const nodeIds = [...exclusivelyDeletedNodeIds];
+		conditions.push(`(goal_id IS NULL AND roadmap_node_id IN (${nodeIds.map(() => "?").join(", ")}))`);
+		params.push(...nodeIds);
+	}
+	return { whereSql: conditions.join(" OR "), params };
+}
+
 export function deleteGoal(id: string): boolean {
 	return withAppTransaction((db) => {
 		const existing = stores.goalsStore.getGoal(id);
@@ -388,22 +402,36 @@ export function deleteGoal(id: string): boolean {
 				chatsDirty = true;
 			}
 		}
-		// Chats whose columns still reference the goal/node but that never had a
-		// learningContext JSON are invisible to listChats(); clear them via SQL.
-		const chatConditions = ["goal_id = ?"];
-		const chatParams: string[] = [id];
-		if (exclusivelyDeletedNodeIds.size > 0) {
-			const nodeIds = [...exclusivelyDeletedNodeIds];
-			chatConditions.push(`(goal_id IS NULL AND roadmap_node_id IN (${nodeIds.map(() => "?").join(", ")}))`);
-			chatParams.push(...nodeIds);
-		}
+		// Chats whose SQL columns still reference the goal/node (either because
+		// learning_context_json is NULL or because columns drifted from JSON)
+		// are reconciled via saveLearningContext so columns and JSON stay aligned.
+		const chatFilter = buildGoalOrNodeWhere(id, exclusivelyDeletedNodeIds);
 		const staleChatRows = db
-			.prepare(
-				`SELECT id FROM chats WHERE learning_context_json IS NULL AND (${chatConditions.join(" OR ")})`,
-			)
-			.all(...chatParams) as Array<{ id: string }>;
+			.prepare(`SELECT id, learning_context_json FROM chats WHERE ${chatFilter.whereSql}`)
+			.all(...chatFilter.params) as Array<{ id: string; learning_context_json: string | null }>;
 		for (const row of staleChatRows) {
-			stores.chatStore.saveLearningContext?.(row.id, {});
+			let nextContext: SessionLearningContext = {};
+			if (row.learning_context_json) {
+				try {
+					const parsed = JSON.parse(row.learning_context_json) as unknown;
+					if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+						nextContext = { ...(parsed as SessionLearningContext) };
+						if (nextContext.goalId === id) {
+							delete nextContext.goalId;
+							delete nextContext.roadmapNodeId;
+						} else if (
+							!nextContext.goalId &&
+							nextContext.roadmapNodeId &&
+							exclusivelyDeletedNodeIds.has(nextContext.roadmapNodeId)
+						) {
+							delete nextContext.roadmapNodeId;
+						}
+					}
+				} catch {
+					/* fall back to empty context to clear stale columns */
+				}
+			}
+			stores.chatStore.saveLearningContext?.(row.id, nextContext);
 			chatsDirty = true;
 		}
 
@@ -441,39 +469,42 @@ export function deleteGoal(id: string): boolean {
 
 		// Cascade 5: scrub the foreign-key COLUMNS and the mirrored payload JSON
 		// of evidence rows in one transaction.
-		const evidenceConditions = ["goal_id = ?"];
-		const evidenceParams: string[] = [id];
-		if (exclusivelyDeletedNodeIds.size > 0) {
-			const nodeIds = [...exclusivelyDeletedNodeIds];
-			evidenceConditions.push(
-				`(goal_id IS NULL AND roadmap_node_id IN (${nodeIds.map(() => "?").join(", ")}))`,
-			);
-			evidenceParams.push(...nodeIds);
-		}
+		const evidenceFilter = buildGoalOrNodeWhere(id, exclusivelyDeletedNodeIds);
 		const evidenceRows = db
 			.prepare(
-				`SELECT id, goal_id, roadmap_node_id, payload_json FROM evidence WHERE ${evidenceConditions.join(" OR ")}`,
+				`SELECT id, goal_id, roadmap_node_id, payload_json FROM evidence WHERE ${evidenceFilter.whereSql}`,
 			)
-			.all(...evidenceParams) as Array<{
+			.all(...evidenceFilter.params) as Array<{
 			id: string;
 			goal_id: string | null;
 			roadmap_node_id: string | null;
 			payload_json: string;
 		}>;
+		const updateEvidenceFull = db.prepare(
+			"UPDATE evidence SET goal_id = ?, roadmap_node_id = ?, payload_json = ? WHERE id = ?",
+		);
+		const updateEvidenceColsOnly = db.prepare(
+			"UPDATE evidence SET goal_id = ?, roadmap_node_id = ? WHERE id = ?",
+		);
 		for (const row of evidenceRows) {
-			let payload: Record<string, unknown>;
+			let payload: Record<string, unknown> | null = null;
 			try {
-				payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+				const parsed = JSON.parse(row.payload_json) as unknown;
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					payload = parsed as Record<string, unknown>;
+				}
 			} catch {
-				continue;
+				/* unreadable payload: still clear the SQL FK columns without corrupting payload_json */
 			}
-			const payloadGoalId = typeof payload.goalId === "string" ? payload.goalId : undefined;
-			const payloadNodeId = typeof payload.roadmapNodeId === "string" ? payload.roadmapNodeId : undefined;
+			const payloadGoalId = payload && typeof payload.goalId === "string" ? payload.goalId : undefined;
+			const payloadNodeId = payload && typeof payload.roadmapNodeId === "string" ? payload.roadmapNodeId : undefined;
 			let nextGoalId = row.goal_id;
 			let nextNodeId = row.roadmap_node_id;
 			if (payloadGoalId === id || row.goal_id === id) {
-				delete payload.goalId;
-				delete payload.roadmapNodeId;
+				if (payload) {
+					delete payload.goalId;
+					delete payload.roadmapNodeId;
+				}
 				nextGoalId = null;
 				nextNodeId = null;
 			} else if (
@@ -482,17 +513,18 @@ export function deleteGoal(id: string): boolean {
 				((payloadNodeId && exclusivelyDeletedNodeIds.has(payloadNodeId)) ||
 					(row.roadmap_node_id && exclusivelyDeletedNodeIds.has(row.roadmap_node_id)))
 			) {
-				delete payload.roadmapNodeId;
+				if (payload) {
+					delete payload.roadmapNodeId;
+				}
 				nextNodeId = null;
 			} else {
 				continue;
 			}
-			db.prepare("UPDATE evidence SET goal_id = ?, roadmap_node_id = ?, payload_json = ? WHERE id = ?").run(
-				nextGoalId,
-				nextNodeId,
-				JSON.stringify(payload),
-				row.id,
-			);
+			if (payload) {
+				updateEvidenceFull.run(nextGoalId, nextNodeId, JSON.stringify(payload), row.id);
+			} else {
+				updateEvidenceColsOnly.run(nextGoalId, nextNodeId, row.id);
+			}
 			learnerDirty = true;
 		}
 
