@@ -2,7 +2,7 @@
 
 > **Stand:** 2026-12-07  
 > **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
-> **Letzter geprüfter Code-Commit:** `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329` (`M0-07-T2` — DeepSeek-Read-only-Review `GO`)  
+> **Letzter geprüfter Code-Commit:** `0592a9a185fccb6d9378ca933c555f96ba34deda` (`M0-07-T3` — DeepSeek-Read-only-Review `GO`)  
 > **Laufende Worker:** keine  
 > **Merge nach `main` / Push:** nein (erst nach Abschluss aller Tickets `M0-07-T1`–`M0-07-T7` + GPT-6.2-Sol-High-Abschlussreview + Nutzerfreigabe)
 
@@ -14,8 +14,8 @@
 |---|---|---|---|
 | [`M0-07-T1`](./m0-07/issues/M0-07-T1-decoupling-lifecycle-and-boot.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `a67ec7137279b67b57d3af7f1ccd00fc536057c5` | Interner `/code-review` (Standards + Spec) → 1. DeepSeek-Read-only-Review (`b0be8d16`: `NO-GO`, 4 Befunde) → Fixes → DeepSeek-Read-only-Nachreview (`a67ec713`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `53c3939a` direkt behoben → `3dc6687e`) → Unabhängiger DeepSeek-Read-only-Review (`3dc6687e`: **`GO`**, 0 offene Befunde) |
-| [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **OFFEN (entsperrt)** | — | — |
-| [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **OFFEN** *(benötigt `T3`)* | — | — |
+| [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `0592a9a185fccb6d9378ca933c555f96ba34deda` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `4a877d98` direkt behoben → `0592a9a1`) → Unabhängiger DeepSeek-Read-only-Review (`0592a9a1`: **`GO`**, 0 offene Befunde) |
+| [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **OFFEN (entsperrt)** | — | — |
 | [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T4`/`T6`)** | — | — |
 | [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T5`)** | — | — |
 | [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **OFFEN** *(benötigt `T4`, `T5`, `T6`)* | — | — |
@@ -70,7 +70,34 @@
 
 ---
 
-## 4. Konkreter nächster Schritt (nach `/clear`)
+## 4. Zusammenfassung `M0-07-T3` (`018971e1..0592a9a1`)
 
-- Frische Session starten und **`M0-07-T3`** ([`m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md)) auf `m0/m0-07-live-cutover` umsetzen (Exklusivitäts-Gate, vollständiger Async-Drain & Dateischreiber-Guards).
+### Commits auf `m0/m0-07-live-cutover`
+- `5175b6a7` — `feat(m0-07-t3): add Class-A/B admission gates, ALS queue continuation, and atomic-write token guards`
+- `9bf43689` — `feat(m0-07-t3): guard plugin and file writers against exclusive maintenance`
+- `610dd694` — `feat(m0-07-t3): register Class-A operations and harden restore conflict guards`
+- `4a877d98` — `test(m0-07-t3): add exclusivity/drain/file-guard acceptance suite and harden curator/job admission`
+- `0592a9a1` — `fix(m0-07-t3): address internal code-review findings (re_evaluate Class-A, plugin-workers admission, abort retention, queue dataDir)` *(geprüfter GO-Commit)*
+
+### Umgesetzte Architektur- & Sicherheitsverträge
+1. **Zwei-Klassen-Admission & Deadlock-freier Drain (`profile-lock.ts`, `queues.ts`, `backups-v2.ts`, `backup-guards.ts`):**
+   - **Klasse A (`activeLongRunningOps`):** `assertProfileAdmitsOperation`, `beginLongRunningProfileOperation` & `withLongRunningProfileOperation` prüfen synchron `bootState === "ready"`, `!quarantined`, `!shuttingDown`, `maintenancePhase === "idle"` und `!isProfileExclusiveLocked` vor dem ersten `await` und halten den Token bis `finally`. `globalThis.__lhProfileAdmissionBridge_v1` koppelt Zone-2-Agent-Module (`aborts.ts`, `extraction.ts`, `plugin-workers.ts`) ohne 4-Zonen-Verstoß an.
+   - **Klasse B (deadlockfreier ALS-Drain):** `restoreFromArchiveSourceV2Async` schaltet synchron auf `draining` (weist neue Klasse-A- & Klasse-B-Wurzeln sofort mit `409` ab), während `enqueueNamedSerialWork` in `queues.ts` über `AsyncLocalStorage` bereits zugelassene Klasse-B-Fortsetzungen (insbesondere `commitExamSimulationToMemory`: `learner → exam-sim`) innerhalb von `withAllProfileWorkQueues` deadlockfrei zu Ende laufen lässt; danach zweiter synchroner Klasse-A-Check → `exclusive` → `idle`.
+   - **Vollständige Klasse-A- & `globalThis`-Abdeckung:** `exam-sim.ts` (`gradingInFlightIds` auf `globalThis`; `create`/`attach`/`submit`/`clarify` als Klasse A, `commitExamSimulationToMemory` als Klasse B), `learner-memory.ts` (`curatorInFlight`/`legacyRepairInFlight`/`lazyCuratorTimer` auf `globalThis`; `runMemoryCuratorNow` & `adjustEvidenceEntry("re_evaluate")` als Klasse A), `compaction.ts` (`hasAnyCompactionInFlight()`, `ensureCompacted`/`kickCompaction`), `turn-liveness.ts` (`beginTurn`), `aborts.ts` (Token bleibt bis `unregisterJobAbort` in `finally` gehalten), `extraction.ts`, `plugin-workers.ts` (`start()`), `goals.ts` (`activeCoachSends` auf `globalThis`; LLM-Pfade Klasse A, lokale Mutationen Klasse B), `plugin-host.ts` (`hasActivePluginCalls()` auf `globalThis`) und `backup-guards.ts` (`assertNoActiveLearningWork` prüft alle Klasse-A-Quellen ohne Blockierung von Klasse B).
+2. **Vollständige Dateischreiber- & Plugin-Guards vor erster FS-Nebenwirkung (`atomic-write.ts`, `backups-v2.ts`, `backup-recovery-v2.ts`, `plugin-host.ts`, `plugin-transport.ts`, `themes.ts`, `prompt-overrides.ts`, `graph.ts`, `attachments.ts`, `library.ts`):**
+   - `writeFileAtomicSync`, `writeBytesAtomicSync`, `renameRetryingSync` und `removeLeftoverTemps` prüfen `assertProfilePathWritable(file, exclusiveToken)` vor dem ersten FS-Aufruf; interne Restore-/Recovery-Writes reichen `exclusiveToken` durch.
+   - `plugin-host.ts` (`writeState`, `setEnabled`, `refresh`, `call`) und `plugin-transport.ts` blockieren Mutationen unter Maintenance (`409`) und Quarantäne/Shutdown (`503`).
+   - `themes.ts`, `prompt-overrides.ts`, `graph.ts`, `attachments.ts` sowie `library.ts` inkl. `reconcileLibraryCatalog(dir, true)` (vor Recovery/`mkdir`/Write; `persist = false` bleibt strikt read-only) sind vollständig vor jeder FS-Nebenwirkung abgesichert.
+
+### Verifikation & Review-Ergebnisse (`0592a9a1`)
+- **Ticket-Suite (`tests/m0-07-exclusivity-drain-and-file-guards.test.ts`):** **8/8 Tests, 5 Suites, 0 Fehler, 0 Skips (Exit 0)** (AC1 Klasse-A-Sofortkonflikt & Barrieren, AC2 deadlockfreier `Learner → ExamSim`-Drain, AC3 alle Dateischreiber unter `exclusive`/`quarantined`, AC4 `exclusiveToken`-Writes & Live-Merge-Restore).
+- **Ziel- & Regressionssuiten (`m0-07-exclusivity-drain-and-file-guards`, `m0-06a-sqlite-backup-replace`, `m0-07-boot-recovery-and-quarantine`, `m0-07-b09-transactions-and-store-cutover`, `plugin-workers`):** **94/94 Tests, 20 Suites, 0 Fehler, 0 Skips (Exit 0)** (zuvor volle M0-Suite 328/329 mit exakt dem behobenen Pre-`LH_DATA_DIR`-Import in `m0-06a-sqlite-backup-replace.test.ts`, jetzt 7/7 grün).
+- **`npx tsc --noEmit`**, **`npx eslint` auf allen 24 geänderten Dateien** & **`graphify update .`:** jeweils **Exit 0**.
+- **Unabhängiger DeepSeek-Read-only-Ticket-Review:** **`GO`** auf exakt `0592a9a185fccb6d9378ca933c555f96ba34deda` (0 offene Befunde; unabhängig bestätigt mit 8/8 T3, 22/22 T1, 31/31 T2, 7/7 m0-06a, 11/11 m0-04, `tsc` & `eslint` Exit 0).
+
+---
+
+## 5. Konkreter nächster Schritt (nach `/clear`)
+
+- Frische Session starten und **`M0-07-T4`** ([`m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md)) auf `m0/m0-07-live-cutover` umsetzen (Backup-API-Routen, Transfer-Lebensdauer & atomarer Plugin-Reload).
 - Optional parallel/unabhängig in separaten Sessions (0 Datei-Überlappung): **`M0-07-T5`** (Electron-V2-Verdrahtung, WAL-Snapshot & geordneter Windows-Shutdown) und/oder **`M0-07-T6`** (Legacy-CLI-Fail-Closed-Guards & `backfill-graph.ts`).

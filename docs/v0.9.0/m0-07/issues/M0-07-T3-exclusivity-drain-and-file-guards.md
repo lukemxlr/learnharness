@@ -1,7 +1,7 @@
 # M0-07-T3 — Exklusivitäts-Gate, vollständiger Async-Drain & Dateischreiber-Guards
 
 - **Ticket-ID:** `M0-07-T3`
-- **Status:** `OFFEN` (wartet auf `M0-07-T2`)
+- **Status:** `ERLEDIGT auf m0/m0-07-live-cutover` (geprüfter Code-Commit: `0592a9a185fccb6d9378ca933c555f96ba34deda`, DeepSeek-Read-only-Review `GO`)
 - **Integrationsbranch:** `m0/m0-07-live-cutover`
 - **Audit- / Plan-Bezug:** Audit `5.1` (Profilzugriff sperren, laufende Arbeit abfließen lassen, Queue-Ordnung `Learner → ExamSim`), Audit `4.1` (Dateiwächter-Schutz), Review-Befunde #3 & #4
 - **Priorität:** `Kritisch`
