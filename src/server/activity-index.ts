@@ -11,7 +11,7 @@ import { PATHS } from "../../config.ts";
 import type { ActivityIndex, ActivityInsightsPayload } from "../core/contracts/activity.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
-import { emit } from "../core/events.ts";
+import { emitAppDbEvent } from "../store/sqlite/db.ts";
 import {
 	applyChatToActivityIndex,
 	applyExamSimToActivityIndex,
@@ -63,7 +63,7 @@ export function rebuildActivityIndexNow(): ActivityIndex {
 	const flashcardsWatermark = readFlashcardsReviewWatermark();
 	const rebuilt = rebuildActivityIndex({ chats, examSims, flashcardsWatermark });
 	stores.activityIndexStore.writeIndex(rebuilt);
-	emit("activity-index-changed", {});
+	emitAppDbEvent("activity-index-changed", {});
 	return rebuilt;
 }
 
@@ -87,7 +87,7 @@ export function updateActivityIndexForChat(chat: ChatRecord): ActivityIndex {
 	if (!current) return rebuildActivityIndexNow();
 	const next = applyChatToActivityIndex(current, chat);
 	stores.activityIndexStore.writeIndex(next);
-	emit("activity-index-changed", {});
+	emitAppDbEvent("activity-index-changed", {});
 	return next;
 }
 
@@ -97,7 +97,7 @@ export function removeChatFromActivityIndexNow(chatId: string): void {
 	if (!current) return;
 	const next = removeChatFromActivityIndex(current, chatId);
 	stores.activityIndexStore.writeIndex(next);
-	emit("activity-index-changed", {});
+	emitAppDbEvent("activity-index-changed", {});
 }
 
 /** Incremental update when a mock exam simulation is saved, submitted, or graded. */
@@ -106,7 +106,7 @@ export function updateActivityIndexForExamSim(sim: MockExamSimulation): Activity
 	if (!current) return rebuildActivityIndexNow();
 	const next = applyExamSimToActivityIndex(current, sim);
 	stores.activityIndexStore.writeIndex(next);
-	emit("activity-index-changed", {});
+	emitAppDbEvent("activity-index-changed", {});
 	return next;
 }
 
@@ -116,7 +116,7 @@ export function removeExamSimFromActivityIndexNow(simId: string): void {
 	if (!current) return;
 	const next = removeExamSimFromActivityIndex(current, simId);
 	stores.activityIndexStore.writeIndex(next);
-	emit("activity-index-changed", {});
+	emitAppDbEvent("activity-index-changed", {});
 }
 
 export function getActivityInsights(options: {

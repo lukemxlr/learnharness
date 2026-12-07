@@ -4,33 +4,39 @@
  * the port types in core/ports.ts and receives instances through this
  * module. Swapping the fs adapter for SQLite later changes exactly this
  * file (and the adapter implementations in src/store/).
+ *
+ * Importing this module has ZERO side effects: the six live SQLite adapters
+ * are lazily opened on first use, and runtime policy is applied explicitly by
+ * `initializeRuntimeServices()` from `instrumentation.ts` only after the
+ * profile storage bootstrap reached `bootState === "ready"`.
  */
 
-import { chatStore } from "../store/chats.ts";
+import { createSqliteChatStore } from "../store/sqlite/chats.ts";
+import { createSqliteJobStore } from "../store/sqlite/jobs.ts";
+import { createSqliteLearnerStore } from "../store/sqlite/learner.ts";
+import { createSqliteGoalsStore } from "../store/sqlite/goals.ts";
+import { createSqliteActivityIndexStore } from "../store/sqlite/activity-index.ts";
+import { createSqliteExamSimStore } from "../store/sqlite/exam-sim.ts";
 import { graphStore } from "../store/graph.ts";
 import { sourceOrganizationStore } from "../store/source-organization.ts";
-import { jobStore } from "../store/jobs.ts";
 import { settingsStore } from "../store/settings.ts";
 import { themeStore } from "../store/themes.ts";
-import { learnerStore } from "../store/learner.ts";
-import { goalsStore } from "../store/goals.ts";
-import { activityIndexStore } from "../store/activity-index.ts";
-import { examSimStore } from "../store/exam-sim.ts";
 import { resolveSettings, type EffectiveSettings } from "../core/settings-resolution.ts";
 import { syncCustomProvider } from "./custom-provider.ts";
 import { configureWorkerRequestAdmission } from "../agent/worker-request-admission.ts";
+
 /** The wired adapters. Satisfies core/graph.ts's GraphDeps structurally. */
 export const stores = {
-	chatStore,
+	chatStore: createSqliteChatStore(),
 	graphStore,
 	sourceOrganizationStore,
-	jobStore,
+	jobStore: createSqliteJobStore(),
 	settingsStore,
 	themeStore,
-	learnerStore,
-	goalsStore,
-	activityIndexStore,
-	examSimStore,
+	learnerStore: createSqliteLearnerStore(),
+	goalsStore: createSqliteGoalsStore(),
+	activityIndexStore: createSqliteActivityIndexStore(),
+	examSimStore: createSqliteExamSimStore(),
 };
 
 export type Stores = typeof stores;
@@ -44,12 +50,20 @@ export type Stores = typeof stores;
  * no caching layer (stale toggles after a settings PUT would be worse).
  */
 export function effectiveSettings(): EffectiveSettings {
-	return resolveSettings(settingsStore.readSettings());
+	return resolveSettings(stores.settingsStore.readSettings());
 }
 
-// Runtime policy is supplied at the composition root, never imported by agents.
-configureWorkerRequestAdmission(() => effectiveSettings().agent.workerRequestConcurrency);
+/**
+ * Boot-time runtime policy wiring. Called exactly once from Step 4 of
+ * `instrumentation.ts` after the profile storage bootstrap is ready, never as
+ * a module import side effect. A failure here is a core-runtime boot failure
+ * (`BOOT_FAILED`, `503 retryable: false`), not a ready server.
+ */
+export function initializeRuntimeServices(): void {
+	// Runtime policy is supplied at the composition root, never imported by agents.
+	configureWorkerRequestAdmission(() => effectiveSettings().agent.workerRequestConcurrency);
 
-// Boot: register the custom endpoint (when configured) into piModels(); the
-// POST /api/custom-provider route re-syncs after every connect.
-syncCustomProvider();
+	// Register the custom endpoint (when configured) into piModels(); the
+	// POST /api/custom-provider route re-syncs after every connect.
+	syncCustomProvider();
+}

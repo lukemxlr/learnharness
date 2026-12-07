@@ -2,7 +2,7 @@ import { abortExtraction, extractionStatuses } from "../agent/subagents/extracti
 import { isJobLive } from "../agent/subagents/aborts.ts";
 import { coverageOf } from "../core/coverage.ts";
 import { deleteChatTraces, type ChatDeleteMode, type ChatDeletionStats } from "../core/graph-deletion.ts";
-import { emit } from "../core/events.ts";
+import { emitAppDbEvent, withAppTransaction } from "../store/sqlite/db.ts";
 import { titleFromPrompt } from "../core/contracts.ts";
 import { graphRevision } from "./graph.ts";
 import { stores } from "./stores.ts";
@@ -169,18 +169,47 @@ export function deleteIdleChatRecord(chatId: string): Extract<ChatDeleteOutcome,
 function finishChatDeletion(chatId: string, mode: ChatDeleteMode): Extract<ChatDeleteOutcome, { ok: true }> {
 	// THE SYNC BLOCK — no awaits below (see the doc comment). Order:
 	// ledgers → jobs → the chat record.
+	//
+	// Intentional failure boundary: `deleteChatTraces` operates on the
+	// file-based graph ledgers OUTSIDE SQLite, so it cannot join the atomic
+	// cross-store transaction below. Re-running DELETE heals a crash between
+	// the two (ledgers purged, chat still present) — never the reverse.
 	const stats = deleteChatTraces(stores.graphStore, chatId, mode);
 	const jobsRemoved = finishChatRecordDeletion(chatId);
 	return { ok: true, mode, stats, jobsRemoved, graphRevision: graphRevision() };
 }
 
 function finishChatRecordDeletion(chatId: string): number {
-	const jobsRemoved = stores.jobStore.deleteJobsForChat(chatId);
-	if (stores.chatStore.deleteChat(chatId)) {
-		discardChatDeliveries(chatId);
-		clearTurnFailure(chatId);
-		sideChats.stopAll(chatId); // a running side answer has nowhere left to land
+	const { jobsRemoved, chatDeleted } = withAppTransaction((db) => {
+		const removedJobs = stores.jobStore.deleteJobsForChat(chatId);
+		const deletedChat = stores.chatStore.deleteChat(chatId);
+		if (!deletedChat) return { jobsRemoved: removedJobs, chatDeleted: false };
+
+		// Evidence keeps its audit trail but loses every reference to the dead
+		// chat — both the FK column and the mirrored payload JSON.
+		const evidenceRows = db
+			.prepare("SELECT id, payload_json FROM evidence WHERE chat_id = ?")
+			.all(chatId) as Array<{ id: string; payload_json: string }>;
+		for (const row of evidenceRows) {
+			let payload: Record<string, unknown> = {};
+			try {
+				payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+			} catch {
+				/* keep the unreadable payload intact except for the FK column */
+			}
+			delete payload.chatId;
+			db.prepare("UPDATE evidence SET chat_id = NULL, payload_json = ? WHERE id = ?").run(
+				JSON.stringify(payload),
+				row.id,
+			);
+		}
+		if (evidenceRows.length > 0) {
+			emitAppDbEvent("learner-memory-changed", { chatId });
+		}
+
+		// Synchronous and inside the same transaction: a rollback restores the index.
 		removeChatFromActivityIndexNow(chatId);
+
 		// Prune deleted chatId from any LearningGoal.linkedSessionIds so no dead session refs linger
 		const nowIso = new Date().toISOString();
 		let goalsDirty = false;
@@ -194,8 +223,16 @@ function finishChatRecordDeletion(chatId: string): number {
 			goalsDirty = true;
 		}
 		if (goalsDirty) {
-			emit("goals-changed", {});
+			emitAppDbEvent("goals-changed", {});
 		}
+		return { jobsRemoved: removedJobs, chatDeleted: true };
+	});
+
+	// In-memory cleanup is ONLY valid once the durable cascade committed.
+	if (chatDeleted) {
+		discardChatDeliveries(chatId);
+		clearTurnFailure(chatId);
+		sideChats.stopAll(chatId); // a running side answer has nowhere left to land
 	}
 	return jobsRemoved;
 }

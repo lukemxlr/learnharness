@@ -44,8 +44,8 @@ import {
 } from "../agent/subagents/exam-grader.ts";
 import { getHeadless } from "../agent/subagents/headless.ts";
 import type { PiEngine } from "../agent/models.ts";
-import { enqueueExamSimWork } from "../store/exam-sim.ts";
-import { enqueueLearnerWork } from "../store/learner.ts";
+import { enqueueSqliteExamSimWork } from "../store/sqlite/exam-sim.ts";
+import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
 import { removeExamSimFromActivityIndexNow, updateActivityIndexForExamSim } from "./activity-index.ts";
 import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
@@ -220,7 +220,7 @@ export async function createMockExamSimulation(
 		updatedAt: now,
 	};
 
-	await enqueueExamSimWork(() => {
+	await enqueueSqliteExamSimWork(() => {
 		stores.examSimStore.saveSimulation(sim);
 		if (goal) {
 			const freshGoal = stores.goalsStore.getGoal(goal.id);
@@ -399,7 +399,7 @@ export async function attachGoodNotesPdfToSimulation(
 		};
 	});
 
-	const updated = await enqueueExamSimWork(() => {
+	const updated = await enqueueSqliteExamSimWork(() => {
 		const fresh = stores.examSimStore.getSimulation(id);
 		if (!fresh) return null;
 		if (fresh.status === "submitted" || fresh.status === "graded") {
@@ -1017,7 +1017,7 @@ async function syncCommittedExamTaskToMemory(
 	simId: string,
 	item: PendingMemorySyncItem,
 ): Promise<"applied" | "superseded" | "skipped"> {
-	return enqueueLearnerWork(() => {
+	return enqueueSqliteLearnerWork(() => {
 		const freshSim = stores.examSimStore.getSimulation(simId);
 		if (!freshSim?.grading?.committedToMemoryAt) return "skipped" as const;
 		const lastSyncedByTask = freshSim.grading.lastSyncedSequenceByTask ?? {};
@@ -1137,7 +1137,7 @@ export async function submitAndGradeExamSimulation(
 			grading,
 			updatedAt: new Date().toISOString(),
 		};
-		await enqueueExamSimWork(() => {
+		await enqueueSqliteExamSimWork(() => {
 			stores.examSimStore.saveSimulation(finished);
 		});
 
@@ -1392,7 +1392,7 @@ export async function clarifyExamSimulationTask(
 			}
 		: rawRegraded;
 
-	const updated = await enqueueExamSimWork(() => {
+	const updated = await enqueueSqliteExamSimWork(() => {
 		const fresh = stores.examSimStore.getSimulation(id);
 		if (!fresh || !fresh.grading) return null;
 		const freshPrev = fresh.grading.taskResults.find((r) => r.taskId === taskId) ?? prev;
@@ -1556,7 +1556,7 @@ export async function clarifyExamSimulationTask(
 		try {
 			const syncOutcome = await syncCommittedExamTaskToMemory(id, updated.syncItem);
 			if (syncOutcome === "applied" || syncOutcome === "superseded") {
-				const cleared = await enqueueExamSimWork(() => {
+				const cleared = await enqueueSqliteExamSimWork(() => {
 					const cur = stores.examSimStore.getSimulation(id);
 					if (!cur?.grading) return null;
 					const nextLastSynced = {
@@ -1604,7 +1604,7 @@ export async function overrideExamSimulationTaskScore(
 	newPoints: number,
 	learnerNote: string,
 ): Promise<MockExamSimulation | null> {
-	const updated = await enqueueExamSimWork(() => {
+	const updated = await enqueueSqliteExamSimWork(() => {
 		const sim = stores.examSimStore.getSimulation(id);
 		if (!sim || !sim.grading) return null;
 		const prev = sim.grading.taskResults.find((r) => r.taskId === taskId);
@@ -1696,7 +1696,7 @@ export async function overrideExamSimulationTaskScore(
 		try {
 			const syncOutcome = await syncCommittedExamTaskToMemory(id, updated.syncItem);
 			if (syncOutcome === "applied" || syncOutcome === "superseded") {
-				const cleared = await enqueueExamSimWork(() => {
+				const cleared = await enqueueSqliteExamSimWork(() => {
 					const cur = stores.examSimStore.getSimulation(id);
 					if (!cur?.grading) return null;
 					const nextLastSynced = {
@@ -1749,7 +1749,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 	evidenceIds: string[];
 	watchpointsCreated: number;
 } | null> {
-	return enqueueLearnerWork(async () => {
+	return enqueueSqliteLearnerWork(async () => {
 		const sim = stores.examSimStore.getSimulation(id);
 		if (!sim || !sim.grading) return null;
 
@@ -1885,7 +1885,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 		// Atomic merge under examSim serialization queue: re-read freshest simulation from disk so a concurrent
 		// clarify/override is NEVER overwritten with stale taskResults, and immediately mirror any concurrent
 		// task updates into Learner Memory while holding `enqueueLearnerWork`!
-		const savedSim = await enqueueExamSimWork(() => {
+		const savedSim = await enqueueSqliteExamSimWork(() => {
 			const latestSim = stores.examSimStore.getSimulation(id);
 			if (!latestSim || !latestSim.grading) return null;
 

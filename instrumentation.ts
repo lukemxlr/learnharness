@@ -20,6 +20,10 @@ export async function register() {
 
 		const { markProfileServiceReady, quarantineProfile } = await import("./src/store/sqlite/profile-lock.ts");
 		try {
+			// Step 4: core runtime services first — admission policy + custom
+			// provider registration. Any failure here is a permanent boot failure.
+			const { initializeRuntimeServices } = await import("./src/server/stores.ts");
+			initializeRuntimeServices();
 			const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
 			initializeModelCatalog();
 		} catch (error) {

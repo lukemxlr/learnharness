@@ -21,8 +21,8 @@ import type {
 	ScopeContract,
 	ScopeMaterialCoverage,
 } from "../core/contracts/goals.ts";
-import type { SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
-import { emit } from "../core/events.ts";
+import type { LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
+import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
 import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/learner/status.ts";
@@ -34,7 +34,7 @@ import {
 	proposeArchitectQuestions,
 	type ArchitectMaterialImage,
 } from "../agent/subagents/scope-architect.ts";
-import { enqueueGoalWork } from "../store/goals.ts";
+import { enqueueSqliteGoalWork } from "../store/sqlite/goals.ts";
 import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
@@ -174,7 +174,7 @@ export function createGoal(input: {
 	}
 
 	stores.goalsStore.saveGoal(goal);
-	emit("goals-changed", { goalId: goal.id });
+	emitAppDbEvent("goals-changed", { goalId: goal.id });
 	return goal;
 }
 
@@ -297,54 +297,212 @@ export function updateGoal(
 	}
 
 	stores.goalsStore.saveGoal(next);
-	emit("goals-changed", { goalId: next.id });
+	emitAppDbEvent("goals-changed", { goalId: next.id });
 	return next;
 }
 
 export function deleteGoal(id: string): boolean {
-	const existing = stores.goalsStore.getGoal(id);
-	const deleted = stores.goalsStore.deleteGoal(id);
-	if (!deleted) return false;
+	return withAppTransaction((db) => {
+		const existing = stores.goalsStore.getGoal(id);
+		if (!stores.goalsStore.deleteGoal(id)) return false;
 
-	const deletedNodeIds = new Set((existing?.nodes ?? []).map((n) => n.id));
-	const nowIso = new Date().toISOString();
+		const deletedNodeIds = new Set((existing?.nodes ?? []).map((node) => node.id));
+		// Roadmap node ids (node_1, node_2, ...) are only per-goal unique:
+		// scope-architect.ts restarts numbering for every goal. A node may only
+		// be scrubbed from competencies/chats/observations/evidence when NO
+		// surviving goal still owns it.
+		const remainingGoals = stores.goalsStore.listGoals();
+		const survivingNodeIds = new Set(remainingGoals.flatMap((goal) => goal.nodes.map((node) => node.id)));
+		const exclusivelyDeletedNodeIds = new Set(
+			[...deletedNodeIds].filter((nodeId) => !survivingNodeIds.has(nodeId)),
+		);
+		const nowIso = new Date().toISOString();
+		let learnerDirty = false;
+		let simsDirty = false;
+		let chatsDirty = false;
 
-	// Cascade 1: scrub deleted goalId & roadmapNodeIds from competencies so recommendations/memory never point to a dead goal
-	const comps = stores.learnerStore.listCompetencies();
-	let compsDirty = false;
-	const nextComps = comps.map((c) => {
-		const hasGoal = c.goalIds.includes(id);
-		const hasNode = deletedNodeIds.size > 0 && c.roadmapNodeIds.some((nid) => deletedNodeIds.has(nid));
-		if (!hasGoal && !hasNode) return c;
-		compsDirty = true;
-		return {
-			...c,
-			goalIds: c.goalIds.filter((gid) => gid !== id),
-			roadmapNodeIds: c.roadmapNodeIds.filter((nid) => !deletedNodeIds.has(nid)),
-			updatedAt: nowIso,
-		};
+		// Cascade 1: scrub the deleted goalId and exclusively-deleted roadmap
+		// node ids from competencies so recommendations never point at dead goals.
+		const comps = stores.learnerStore.listCompetencies();
+		let compsDirty = false;
+		const nextComps = comps.map((competency) => {
+			const remainingGoalIds = competency.goalIds.filter((goalId) => goalId !== id);
+			const stillOwnedNodeIds = new Set(
+				remainingGoals
+					.filter((goal) => remainingGoalIds.includes(goal.id))
+					.flatMap((goal) => goal.nodes.map((node) => node.id)),
+			);
+			const nextNodeIds = competency.roadmapNodeIds.filter(
+				(nodeId) => !deletedNodeIds.has(nodeId) || stillOwnedNodeIds.has(nodeId),
+			);
+			if (
+				remainingGoalIds.length === competency.goalIds.length &&
+				nextNodeIds.length === competency.roadmapNodeIds.length
+			) {
+				return competency;
+			}
+			compsDirty = true;
+			return {
+				...competency,
+				goalIds: remainingGoalIds,
+				roadmapNodeIds: nextNodeIds,
+				updatedAt: nowIso,
+			};
+		});
+		if (compsDirty) {
+			stores.learnerStore.saveCompetencies(nextComps);
+			learnerDirty = true;
+		}
+
+		// Cascade 2: detach the deleted goalId from linked mock exam simulations.
+		for (const summary of stores.examSimStore.listSimulations()) {
+			if (summary.goalId !== id) continue;
+			const sim = stores.examSimStore.getSimulation(summary.id);
+			if (!sim || sim.goalId !== id) continue;
+			const { goalId: _droppedGoalId, ...rest } = sim;
+			stores.examSimStore.saveSimulation({ ...rest, updatedAt: nowIso });
+			simsDirty = true;
+		}
+
+		// Cascade 3: clear the goal link (column + learningContext JSON) on every
+		// session that belonged to the deleted goal, and stale node-only links
+		// whose node no surviving goal owns. Chats with another surviving goal
+		// are never touched.
+		for (const summary of stores.chatStore.listChats()) {
+			const context = summary.learningContext;
+			if (!context) continue;
+			if (context.goalId === id) {
+				const nextContext: SessionLearningContext = { ...context };
+				delete nextContext.goalId;
+				delete nextContext.roadmapNodeId;
+				stores.chatStore.saveLearningContext?.(summary.id, nextContext);
+				chatsDirty = true;
+			} else if (
+				!context.goalId &&
+				context.roadmapNodeId &&
+				exclusivelyDeletedNodeIds.has(context.roadmapNodeId)
+			) {
+				const nextContext: SessionLearningContext = { ...context };
+				delete nextContext.roadmapNodeId;
+				stores.chatStore.saveLearningContext?.(summary.id, nextContext);
+				chatsDirty = true;
+			}
+		}
+		// Chats whose columns still reference the goal/node but that never had a
+		// learningContext JSON are invisible to listChats(); clear them via SQL.
+		const chatConditions = ["goal_id = ?"];
+		const chatParams: string[] = [id];
+		if (exclusivelyDeletedNodeIds.size > 0) {
+			const nodeIds = [...exclusivelyDeletedNodeIds];
+			chatConditions.push(`(goal_id IS NULL AND roadmap_node_id IN (${nodeIds.map(() => "?").join(", ")}))`);
+			chatParams.push(...nodeIds);
+		}
+		const staleChatRows = db
+			.prepare(
+				`SELECT id FROM chats WHERE learning_context_json IS NULL AND (${chatConditions.join(" OR ")})`,
+			)
+			.all(...chatParams) as Array<{ id: string }>;
+		for (const row of staleChatRows) {
+			stores.chatStore.saveLearningContext?.(row.id, {});
+			chatsDirty = true;
+		}
+
+		// Cascade 4: scrub goalId / deleted-node references from observations
+		// (their payload JSON is the only carrier — the table has no columns).
+		type ContextObservation = LearnerObservation & { goalId?: string; roadmapNodeId?: string };
+		const observations = stores.learnerStore.listObservations() as ContextObservation[];
+		let observationsDirty = false;
+		const nextObservations = observations.map((observation) => {
+			if (observation.goalId === id) {
+				const next: ContextObservation = { ...observation };
+				delete next.goalId;
+				delete next.roadmapNodeId;
+				next.updatedAt = nowIso;
+				observationsDirty = true;
+				return next;
+			}
+			if (
+				!observation.goalId &&
+				observation.roadmapNodeId &&
+				exclusivelyDeletedNodeIds.has(observation.roadmapNodeId)
+			) {
+				const next: ContextObservation = { ...observation };
+				delete next.roadmapNodeId;
+				next.updatedAt = nowIso;
+				observationsDirty = true;
+				return next;
+			}
+			return observation;
+		});
+		if (observationsDirty) {
+			stores.learnerStore.saveObservations(nextObservations);
+			learnerDirty = true;
+		}
+
+		// Cascade 5: scrub the foreign-key COLUMNS and the mirrored payload JSON
+		// of evidence rows in one transaction.
+		const evidenceConditions = ["goal_id = ?"];
+		const evidenceParams: string[] = [id];
+		if (exclusivelyDeletedNodeIds.size > 0) {
+			const nodeIds = [...exclusivelyDeletedNodeIds];
+			evidenceConditions.push(
+				`(goal_id IS NULL AND roadmap_node_id IN (${nodeIds.map(() => "?").join(", ")}))`,
+			);
+			evidenceParams.push(...nodeIds);
+		}
+		const evidenceRows = db
+			.prepare(
+				`SELECT id, goal_id, roadmap_node_id, payload_json FROM evidence WHERE ${evidenceConditions.join(" OR ")}`,
+			)
+			.all(...evidenceParams) as Array<{
+			id: string;
+			goal_id: string | null;
+			roadmap_node_id: string | null;
+			payload_json: string;
+		}>;
+		for (const row of evidenceRows) {
+			let payload: Record<string, unknown>;
+			try {
+				payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+			} catch {
+				continue;
+			}
+			const payloadGoalId = typeof payload.goalId === "string" ? payload.goalId : undefined;
+			const payloadNodeId = typeof payload.roadmapNodeId === "string" ? payload.roadmapNodeId : undefined;
+			let nextGoalId = row.goal_id;
+			let nextNodeId = row.roadmap_node_id;
+			if (payloadGoalId === id || row.goal_id === id) {
+				delete payload.goalId;
+				delete payload.roadmapNodeId;
+				nextGoalId = null;
+				nextNodeId = null;
+			} else if (
+				!payloadGoalId &&
+				!row.goal_id &&
+				((payloadNodeId && exclusivelyDeletedNodeIds.has(payloadNodeId)) ||
+					(row.roadmap_node_id && exclusivelyDeletedNodeIds.has(row.roadmap_node_id)))
+			) {
+				delete payload.roadmapNodeId;
+				nextNodeId = null;
+			} else {
+				continue;
+			}
+			db.prepare("UPDATE evidence SET goal_id = ?, roadmap_node_id = ?, payload_json = ? WHERE id = ?").run(
+				nextGoalId,
+				nextNodeId,
+				JSON.stringify(payload),
+				row.id,
+			);
+			learnerDirty = true;
+		}
+
+		// Events are queued and flushed only after COMMIT; a rollback emits none.
+		if (learnerDirty) emitAppDbEvent("learner-memory-changed", {});
+		if (simsDirty) emitAppDbEvent("exam-sim-changed", {});
+		if (chatsDirty) emitAppDbEvent("chats-changed", {});
+		emitAppDbEvent("goals-changed", { goalId: id });
+		return true;
 	});
-	if (compsDirty) {
-		stores.learnerStore.saveCompetencies(nextComps);
-		emit("learner-memory-changed", {});
-	}
-
-	// Cascade 2: detach deleted goalId from any linked MockExamSimulations so back-links never 404
-	let simsDirty = false;
-	for (const summary of stores.examSimStore.listSimulations()) {
-		if (summary.goalId !== id) continue;
-		const sim = stores.examSimStore.getSimulation(summary.id);
-		if (sim?.goalId !== id) continue;
-		const { goalId: _drop, ...rest } = sim;
-		stores.examSimStore.saveSimulation({ ...rest, updatedAt: nowIso });
-		simsDirty = true;
-	}
-	if (simsDirty) {
-		emit("exam-sim-changed", {});
-	}
-
-	emit("goals-changed", { goalId: id });
-	return true;
 }
 
 /** Attach an uploaded study file (PDF, image, text/Markdown/LaTeX/code, HTML, notebook, Office/EPUB) and inspect it for transparent coverage. */
@@ -437,7 +595,7 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 		throw new Error(`Unsupported study material format: ${loaded.meta.mimeType}`);
 	}
 
-	return enqueueGoalWork(() => {
+	return enqueueSqliteGoalWork(() => {
 		const fresh = stores.goalsStore.getGoal(goalId);
 		if (!fresh) return null;
 		const materials = [
@@ -446,7 +604,7 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 		];
 		const updated: LearningGoal = { ...fresh, materials, updatedAt: new Date().toISOString() };
 		stores.goalsStore.saveGoal(updated);
-		emit("goals-changed", { goalId });
+		emitAppDbEvent("goals-changed", { goalId });
 		return { goal: updated, coverage };
 	});
 }
@@ -523,7 +681,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 	const nowIso = new Date().toISOString();
 
 	if (action.type === "apply_draft") {
-		return enqueueGoalWork(() => {
+		return enqueueSqliteGoalWork(() => {
 			const fresh = stores.goalsStore.getGoal(goalId);
 			if (!fresh) throw new Error("Goal not found.");
 			const draft = action.draft ?? fresh.draftPlan;
@@ -542,14 +700,14 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				updatedAt: nowIso,
 			};
 			stores.goalsStore.saveGoal(updated);
-			emit("goals-changed", { goalId });
-			emit("learner-memory-changed", {});
+			emitAppDbEvent("goals-changed", { goalId });
+			emitAppDbEvent("learner-memory-changed", {});
 			return { goal: updated, readyToGenerate: true, rationale: "Study plan saved!" };
 		});
 	}
 
 	if (action.type === "submit_answers") {
-		return enqueueGoalWork(() => {
+		return enqueueSqliteGoalWork(() => {
 			const fresh = stores.goalsStore.getGoal(goalId);
 			if (!fresh) throw new Error("Goal not found.");
 			const rounds = fresh.architectRounds.map((r) => {
@@ -571,13 +729,13 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			});
 			const updated: LearningGoal = { ...fresh, architectRounds: rounds, updatedAt: nowIso };
 			stores.goalsStore.saveGoal(updated);
-			emit("goals-changed", { goalId });
+			emitAppDbEvent("goals-changed", { goalId });
 			return { goal: updated };
 		});
 	}
 
 	if (action.type === "generate_manual") {
-		return enqueueGoalWork(() => {
+		return enqueueSqliteGoalWork(() => {
 			const fresh = stores.goalsStore.getGoal(goalId);
 			if (!fresh) throw new Error("Goal not found.");
 			const plan = buildManualStudyPlan({
@@ -596,8 +754,8 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				updatedAt: nowIso,
 			};
 			stores.goalsStore.saveGoal(updated);
-			emit("goals-changed", { goalId });
-			emit("learner-memory-changed", {});
+			emitAppDbEvent("goals-changed", { goalId });
+			emitAppDbEvent("learner-memory-changed", {});
 			return { goal: updated, readyToGenerate: true, rationale: "Study plan created from your topics." };
 		});
 	}
@@ -694,7 +852,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 					}
 				: {}),
 		};
-		return enqueueGoalWork(() => {
+		return enqueueSqliteGoalWork(() => {
 			const fresh = stores.goalsStore.getGoal(goalId);
 			if (!fresh) throw new Error("Goal not found.");
 			const nextMessages = [
@@ -710,7 +868,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				updatedAt: assistantMsg.at,
 			};
 			stores.goalsStore.saveGoal(updated);
-			emit("goals-changed", { goalId });
+			emitAppDbEvent("goals-changed", { goalId });
 			return {
 				goal: updated,
 				coachMessage: assistantMsg,
@@ -732,7 +890,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			existingCompetencies,
 		});
 		if (!res.readyToGenerate && res.questions.length > 0) {
-			return enqueueGoalWork(() => {
+			return enqueueSqliteGoalWork(() => {
 				const fresh = stores.goalsStore.getGoal(goalId);
 				if (!fresh) throw new Error("Goal not found.");
 				const nextRound = fresh.architectRounds.length + 1;
@@ -745,7 +903,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 					updatedAt: nowIso,
 				};
 				stores.goalsStore.saveGoal(updated);
-				emit("goals-changed", { goalId });
+				emitAppDbEvent("goals-changed", { goalId });
 				return {
 					goal: updated,
 					readyToGenerate: false,
@@ -770,7 +928,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		materialImages: gathered.images,
 		existingCompetencies,
 	});
-	return enqueueGoalWork(() => {
+	return enqueueSqliteGoalWork(() => {
 		const fresh = stores.goalsStore.getGoal(goalId);
 		if (!fresh) throw new Error("Goal not found.");
 		const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
@@ -784,8 +942,8 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			updatedAt: nowIso,
 		};
 		stores.goalsStore.saveGoal(updated);
-		emit("goals-changed", { goalId });
-		emit("learner-memory-changed", {});
+		emitAppDbEvent("goals-changed", { goalId });
+		emitAppDbEvent("learner-memory-changed", {});
 		return {
 			goal: updated,
 			readyToGenerate: true,
@@ -905,7 +1063,7 @@ export function launchGoalSession(
 		updatedAt: new Date().toISOString(),
 	};
 	stores.goalsStore.saveGoal(updatedGoal);
-	emit("goals-changed", { goalId: goal.id });
+	emitAppDbEvent("goals-changed", { goalId: goal.id });
 
 	return { chatId: chat.id, title: chat.title, openingPrompt };
 }

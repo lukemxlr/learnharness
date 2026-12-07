@@ -37,6 +37,7 @@ import {
 } from "../core/contracts/library.ts";
 import { emit } from "../core/events.ts";
 import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
+import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
@@ -64,15 +65,10 @@ export class LibraryValidationError extends Error {
 	}
 }
 
-// Per-process serial write queue so concurrent mutations never race on catalog.json or files/.
-let libraryQueue: Promise<unknown> = Promise.resolve();
+// Serialized through the shared globalThis "library" queue (queues.ts) so every
+// bundle/module instance and withAllProfileWorkQueues share ONE lock.
 export function enqueueLibraryWork<T>(fn: () => Promise<T> | T): Promise<T> {
-	const run = libraryQueue.then(fn, fn);
-	libraryQueue = run.then(
-		() => undefined,
-		() => undefined,
-	);
-	return run;
+	return enqueueNamedSerialWork("library", fn);
 }
 
 export function resolveLibraryQuotaBytes(): number {

@@ -24,10 +24,12 @@ import type {
 	LearnerObservation,
 	MissClass,
 	PracticeRung,
+	SessionLearningContext,
 	Watchpoint,
 } from "../core/contracts/learner.ts";
 import { effectiveAssessmentOf, isEvidenceExcluded } from "../core/contracts/learner.ts";
-import { emit } from "../core/events.ts";
+import { emitAppDbEvent } from "../store/sqlite/db.ts";
+import { withAppTransaction } from "../store/sqlite/db.ts";
 import { daysUntilDate } from "../core/goals/readiness.ts";
 import { computeUserAdjustmentStats } from "../core/learner/accuracy.ts";
 import { buildSessionPanelView, buildTutorMemoryBrief, type SessionMemoryPanelView } from "../core/learner/brief.ts";
@@ -47,7 +49,8 @@ import {
 	runMemoryCurator,
 	type CuratorDiffProposal,
 } from "../agent/subagents/memory-curator.ts";
-import { enqueueLearnerWork } from "../store/learner.ts";
+import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
+import { updateActivityIndexForChat } from "./activity-index.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
@@ -613,7 +616,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 
 	const batchResult =
 		pendingEntries.length > 0
-			? stores.learnerStore.appendEvidenceBatch(pendingEntries)
+			? stores.learnerStore.appendEvidenceBatch!(pendingEntries)
 			: { created: [] as EvidenceEntry[], total: 0 };
 	const recordedCount = batchResult.created.length;
 	const newlyCreatedEntries: EvidenceEntry[] = batchResult.created;
@@ -731,7 +734,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		if (recallGradesApplied > 0) {
 			reconcileWatchpointsSync();
 		}
-		emit("learner-memory-changed", { chatId: chat.id });
+		emitAppDbEvent("learner-memory-changed", { chatId: chat.id });
 	}
 
 	return { recordedCount, resolvedWatchpoints };
@@ -911,7 +914,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 	force?: boolean;
 	now?: Date;
 }): Promise<LegacyEvidenceRepairResult> {
-	return enqueueLearnerWork(() => {
+	return enqueueSqliteLearnerWork(() => {
 		const now = options?.now ?? new Date();
 		const nowIso = now.toISOString();
 		const curatorState = stores.learnerStore.readCuratorState();
@@ -1098,7 +1101,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 		});
 
 		if (dirty) {
-			stores.learnerStore.saveEvidenceAll(updated);
+			stores.learnerStore.saveEvidenceAll!(updated);
 		}
 		const rec = reconcileWatchpointsSync(now);
 		stores.learnerStore.writeCuratorState({
@@ -1106,7 +1109,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 			legacyRepairV080At: nowIso,
 		});
 		if (dirty || rec.reopened > 0 || rec.resolved > 0) {
-			emit("learner-memory-changed", {});
+			emitAppDbEvent("learner-memory-changed", {});
 		}
 		return {
 			ran: true,
@@ -1130,7 +1133,7 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 	const ttlResult = enforceObservationTtl(rawObs, now);
 	if (ttlResult.changed) {
 		// Persist expired observations asynchronously through the serial queue (never unlocked write-on-read)
-		void enqueueLearnerWork(() => {
+		void enqueueSqliteLearnerWork(() => {
 			const freshObs = stores.learnerStore.listObservations();
 			const freshTtl = enforceObservationTtl(freshObs, now);
 			if (freshTtl.changed) stores.learnerStore.saveObservations(freshTtl.items);
@@ -1228,7 +1231,7 @@ export async function adjustEvidenceEntry(
 		};
 	}
 
-	return enqueueLearnerWork(() => {
+	return enqueueSqliteLearnerWork(() => {
 		const entry = stores.learnerStore.getEvidence(evidenceId);
 		if (!entry) return null;
 
@@ -1284,14 +1287,14 @@ export async function adjustEvidenceEntry(
 		const updated = stores.learnerStore.appendEvidenceAdjustment(evidenceId, adjustment);
 		if (updated) {
 			reconcileWatchpointsSync();
-			emit("learner-memory-changed", { chatId: updated.chatId });
+			emitAppDbEvent("learner-memory-changed", { chatId: updated.chatId });
 		}
 		return updated;
 	});
 }
 
 export async function mergeCompetencies(sourceIds: readonly string[], targetId: string): Promise<CompetencyRecord | null> {
-	return enqueueLearnerWork(() => {
+	return enqueueSqliteLearnerWork(() => {
 		const all = stores.learnerStore.listCompetencies();
 		const target = all.find((c) => c.id === targetId && !c.mergedIntoId);
 		if (!target) return null;
@@ -1351,7 +1354,7 @@ export async function mergeCompetencies(sourceIds: readonly string[], targetId: 
 		}
 
 		reconcileWatchpointsSync();
-		emit("learner-memory-changed", { competencyId: targetId });
+		emitAppDbEvent("learner-memory-changed", { competencyId: targetId });
 		return nextTarget;
 	});
 }
@@ -1365,7 +1368,7 @@ export async function rebindInferredChatEvidence(
 	subject: string,
 	topic: string,
 ): Promise<{ reboundCount: number; targetCompetencyId: string }> {
-	return enqueueLearnerWork(() => {
+	return enqueueSqliteLearnerWork(() => {
 		const target = ensureCompetency({ subject, topic, title: topic });
 		const evidence = stores.learnerStore.readEvidence();
 		const PLACEHOLDER_TOPICS = new Set(["general", "untitled session", "new session", "new lesson", "practice session"]);
@@ -1396,7 +1399,7 @@ export async function rebindInferredChatEvidence(
 		});
 
 		if (reboundCount > 0) {
-			stores.learnerStore.saveEvidenceAll(nextEvidence);
+			stores.learnerStore.saveEvidenceAll!(nextEvidence);
 			// Archive now-empty placeholder competencies so Learning Profile doesn't show ghost "Untitled session" rows
 			const remainingReferenced = new Set(nextEvidence.flatMap((e) => e.competencyIds));
 			const nowIso = new Date().toISOString();
@@ -1410,7 +1413,7 @@ export async function rebindInferredChatEvidence(
 			});
 			if (compsDirty) stores.learnerStore.saveCompetencies(nextComps);
 			reconcileWatchpointsSync();
-			emit("learner-memory-changed", { chatId });
+			emitAppDbEvent("learner-memory-changed", { chatId });
 		}
 		return { reboundCount, targetCompetencyId: target.id };
 	});
@@ -1418,54 +1421,73 @@ export async function rebindInferredChatEvidence(
 
 /** Archive (soft-delete) a topic from the Learning Profile while keeping underlying history safe. */
 export async function archiveCompetency(id: string): Promise<CompetencyRecord | null> {
-	return enqueueLearnerWork(() => {
-		const existing = stores.learnerStore.getCompetency(id);
-		if (!existing) return null;
-		const nowIso = new Date().toISOString();
-		const updated: CompetencyRecord = {
-			...existing,
-			archived: true,
-			updatedAt: nowIso,
-		};
-		stores.learnerStore.upsertCompetency(updated);
+	return enqueueSqliteLearnerWork(() =>
+		withAppTransaction(() => {
+			const existing = stores.learnerStore.getCompetency(id);
+			if (!existing) return null;
+			const nowIso = new Date().toISOString();
+			const updated: CompetencyRecord = {
+				...existing,
+				archived: true,
+				updatedAt: nowIso,
+			};
+			stores.learnerStore.upsertCompetency(updated);
 
-		// Cascade 1: dismiss active watchpoints exclusively tied to the archived topic (or strip its ID)
-		const watchpoints = stores.learnerStore.listWatchpoints();
-		let wpDirty = false;
-		const nextWps = watchpoints.map((w) => {
-			if (!w.competencyIds.includes(id)) return w;
-			wpDirty = true;
-			const remaining = w.competencyIds.filter((cid) => cid !== id);
-			if (remaining.length === 0 && w.status === "active") {
-				return { ...w, competencyIds: remaining, status: "dismissed" as const, updatedAt: nowIso };
-			}
-			return { ...w, competencyIds: remaining, updatedAt: nowIso };
-		});
-		if (wpDirty) {
-			stores.learnerStore.saveWatchpoints(nextWps);
-		}
-
-		// Cascade 2: remove archived competencyId from active LearningGoal roadmap nodes
-		let goalsDirty = false;
-		for (const goal of stores.goalsStore.listGoals()) {
-			let goalChanged = false;
-			const nodes = goal.nodes.map((n) => {
-				if (!n.competencyIds.includes(id)) return n;
-				goalChanged = true;
-				return { ...n, competencyIds: n.competencyIds.filter((cid) => cid !== id) };
+			// Cascade 1: dismiss active watchpoints exclusively tied to the archived topic (or strip its ID)
+			const watchpoints = stores.learnerStore.listWatchpoints();
+			let wpDirty = false;
+			const nextWps = watchpoints.map((w) => {
+				if (!w.competencyIds.includes(id)) return w;
+				wpDirty = true;
+				const remaining = w.competencyIds.filter((cid) => cid !== id);
+				if (remaining.length === 0 && w.status === "active") {
+					return { ...w, competencyIds: remaining, status: "dismissed" as const, updatedAt: nowIso };
+				}
+				return { ...w, competencyIds: remaining, updatedAt: nowIso };
 			});
-			if (goalChanged) {
-				stores.goalsStore.saveGoal({ ...goal, nodes, updatedAt: nowIso });
-				goalsDirty = true;
+			if (wpDirty) {
+				stores.learnerStore.saveWatchpoints(nextWps);
 			}
-		}
-		if (goalsDirty) {
-			emit("goals-changed", {});
-		}
 
-		emit("learner-memory-changed", { competencyId: updated.id });
-		return updated;
-	});
+			// Cascade 2: strip the archived competencyId from learner observations.
+			const observations = stores.learnerStore.listObservations();
+			let observationsDirty = false;
+			const nextObservations = observations.map((observation) => {
+				if (!observation.competencyIds.includes(id)) return observation;
+				observationsDirty = true;
+				return {
+					...observation,
+					competencyIds: observation.competencyIds.filter((cid) => cid !== id),
+					updatedAt: nowIso,
+				};
+			});
+			if (observationsDirty) {
+				stores.learnerStore.saveObservations(nextObservations);
+			}
+
+			// Cascade 3: remove archived competencyId from active LearningGoal roadmap nodes
+			let goalsDirty = false;
+			for (const goal of stores.goalsStore.listGoals()) {
+				let goalChanged = false;
+				const nodes = goal.nodes.map((n) => {
+					if (!n.competencyIds.includes(id)) return n;
+					goalChanged = true;
+					return { ...n, competencyIds: n.competencyIds.filter((cid) => cid !== id) };
+				});
+				if (goalChanged) {
+					stores.goalsStore.saveGoal({ ...goal, nodes, updatedAt: nowIso });
+					goalsDirty = true;
+				}
+			}
+
+			// Events are queued until COMMIT; a rollback emits none.
+			if (goalsDirty) {
+				emitAppDbEvent("goals-changed", {});
+			}
+			emitAppDbEvent("learner-memory-changed", { competencyId: updated.id });
+			return updated;
+		}),
+	);
 }
 
 function computeCuratorFingerprint(evidence: readonly EvidenceEntry[], watchpoints: readonly Watchpoint[]): string {
@@ -1660,25 +1682,27 @@ export async function runMemoryCuratorNow(options: {
 			observations: stores.learnerStore.listObservations(),
 			signal: options.signal,
 		});
-		return await enqueueLearnerWork(() => {
+		return await enqueueSqliteLearnerWork(() => {
 			const applied = applyCuratorDiff(diff);
 			reconcileWatchpointsSync();
 			const nextFingerprint = computeCuratorFingerprint(
 				stores.learnerStore.readEvidence(),
 				stores.learnerStore.listWatchpoints(),
 			);
+			const { lastError: _clearedError, ...latestState } = stores.learnerStore.readCuratorState();
 			stores.learnerStore.writeCuratorState({
+				...latestState,
 				lastRunAt: new Date().toISOString(),
 				lastContentFingerprint: nextFingerprint,
 				lastStatus: "ok",
 				lastSummary: diff.summary,
 			});
-			emit("learner-memory-changed", {});
+			emitAppDbEvent("learner-memory-changed", {});
 			return { status: "ok" as const, summary: diff.summary, ...applied };
 		});
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
-		await enqueueLearnerWork(() => {
+		await enqueueSqliteLearnerWork(() => {
 			const latestState = stores.learnerStore.readCuratorState();
 			stores.learnerStore.writeCuratorState({
 				...latestState,
@@ -1803,6 +1827,56 @@ export function getSessionMemoryPanel(chatId: string): SessionMemoryPanelView | 
 	});
 }
 
+/**
+ * Persist one session's manual subject/topic/memory toggle inside ONE
+ * cross-store transaction: optional competency ensure + chat learningContext +
+ * incremental activity-index write, then emit the learner-memory notification.
+ * The activity index is the only place allowed to announce its own change, so
+ * this function deliberately does NOT emit `activity-index-changed` a second
+ * time. Returns the refreshed session panel (null when the chat vanished).
+ */
+export function updateSessionLearningContext(
+	chatId: string,
+	patch: { subject?: string; topic?: string; memoryDisabled?: boolean },
+): SessionMemoryPanelView | null {
+	const committed = withAppTransaction(() => {
+		const chat = stores.chatStore.getChat(chatId);
+		if (!chat) return false;
+		const prev = chat.learningContext ?? {};
+		const nextSubject = patch.subject !== undefined ? patch.subject.trim() || undefined : prev.subject;
+		const nextTopic = patch.topic !== undefined ? patch.topic.trim() || undefined : prev.topic;
+		const subjectOrTopicChanged = nextSubject !== prev.subject || nextTopic !== prev.topic;
+
+		let nextCompIds = prev.competencyIds;
+		if (subjectOrTopicChanged && (nextSubject || nextTopic)) {
+			const resolved = ensureCompetency({
+				subject: nextSubject || "General",
+				topic: nextTopic || chat.title || "General",
+				goalId: prev.goalId,
+				roadmapNodeId: prev.roadmapNodeId,
+			});
+			nextCompIds = [resolved.id];
+		}
+
+		const next: SessionLearningContext = {
+			...prev,
+			...(patch.subject !== undefined ? { subject: nextSubject } : {}),
+			...(patch.topic !== undefined ? { topic: nextTopic, topicSource: "manual" as const } : {}),
+			...(nextCompIds ? { competencyIds: nextCompIds } : {}),
+			...(patch.memoryDisabled !== undefined ? { memoryDisabled: patch.memoryDisabled } : {}),
+		};
+		stores.chatStore.saveLearningContext?.(chatId, next);
+		const updatedChat = stores.chatStore.getChat(chatId);
+		if (updatedChat && subjectOrTopicChanged) {
+			updateActivityIndexForChat(updatedChat);
+		}
+		emitAppDbEvent("learner-memory-changed", { chatId });
+		return true;
+	});
+	if (!committed) return null;
+	return getSessionMemoryPanel(chatId);
+}
+
 export function updateWatchpointStatus(watchpointId: string, status: Watchpoint["status"]): Watchpoint | null {
 	const list = stores.learnerStore.listWatchpoints();
 	const target = list.find((w) => w.id === watchpointId);
@@ -1811,7 +1885,7 @@ export function updateWatchpointStatus(watchpointId: string, status: Watchpoint[
 	target.updatedAt = new Date().toISOString();
 	if (status === "resolved") target.resolvedAt = target.updatedAt;
 	stores.learnerStore.saveWatchpoints(list);
-	emit("learner-memory-changed", {});
+	emitAppDbEvent("learner-memory-changed", {});
 	return target;
 }
 
@@ -1839,6 +1913,6 @@ export function updateObservation(
 	}
 	target.updatedAt = nowIso;
 	stores.learnerStore.saveObservations(list);
-	emit("learner-memory-changed", {});
+	emitAppDbEvent("learner-memory-changed", {});
 	return target;
 }
