@@ -639,6 +639,72 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		assert.deepEqual(fs.readFileSync(path.join(targetDir, "library", "files", "notes", "linear-algebra.md")), docBytes);
 	});
 
+	it("(g) aborts before manifest publication on ABA read-time interleaving of library/catalog.json", () => {
+		const work = mkTempDir();
+		const source = createLegacySource(path.join(work, "source-lib-aba"));
+		const libFilesDir = path.join(source, "library", "files", "notes");
+		fs.mkdirSync(libFilesDir, { recursive: true });
+		const docBytes = Buffer.from("# Study Note\n\nCatalog ABA test.\n", "utf8");
+		const docSha = createHash("sha256").update(docBytes).digest("hex");
+		fs.writeFileSync(path.join(libFilesDir, "aba.md"), docBytes);
+		const origCatalog = {
+			version: 1,
+			entries: [
+				{
+					id: "lib_f_keep12345678",
+					kind: "file",
+					name: "aba.md",
+					relPath: "notes/aba.md",
+					parentRelPath: "notes",
+					mimeType: "text/markdown",
+					sizeBytes: docBytes.byteLength,
+					sha256: docSha,
+					createdAt: "2026-11-05T08:00:00.000Z",
+					updatedAt: "2026-11-05T08:00:00.000Z",
+				},
+			],
+		};
+		const catalogPath = path.join(source, "library", "catalog.json");
+		fs.writeFileSync(catalogPath, `${JSON.stringify(origCatalog, null, "\t")}\n`, "utf8");
+		const realCatalogPath = fs.realpathSync(catalogPath);
+		const before = snapshotTree(source);
+
+		for (const [label, mutatedEntry] of [
+			["transient-id", { ...origCatalog.entries[0]!, id: "lib_f_transient9999" }],
+			["transient-createdAt", { ...origCatalog.entries[0]!, createdAt: "2030-01-01T00:00:00.000Z" }],
+		] as const) {
+			const transientCatalogText = `${JSON.stringify({ version: 1, entries: [mutatedEntry] }, null, "\t")}\n`;
+			const out = path.join(work, `bundle-lib-aba-${label}`);
+			const origReadFileSync = fs.readFileSync;
+			let utf8Reads = 0;
+			fs.readFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+				if (typeof target === "string" && path.resolve(target).toLowerCase() === realCatalogPath.toLowerCase()) {
+					const encoding = typeof rest[0] === "string" ? rest[0] : (rest[0] as { encoding?: string } | undefined)?.encoding;
+					// Intercept only the iterator's utf8 readLibraryCatalogRaw() call
+					if (encoding === "utf8" || encoding === "utf-8") {
+						utf8Reads++;
+						if (utf8Reads === 1) return transientCatalogText;
+					}
+				}
+				return (origReadFileSync as (...args: unknown[]) => unknown)(target, ...rest);
+			}) as typeof fs.readFileSync;
+
+			try {
+				assert.throws(
+					() => exportProfile({ sourceDir: source, bundleDir: out, sourceOs: "win32" }),
+					(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+				);
+			} finally {
+				fs.readFileSync = origReadFileSync;
+			}
+
+			assert.equal(utf8Reads, 1, `expected iterator utf8 catalog read for ${label}`);
+			assert.equal(fs.existsSync(path.join(out, "manifest.json")), false, `manifest must not publish for ${label}`);
+			assert.equal(fs.existsSync(out), false, `incomplete bundle must be removed for ${label}`);
+			assert.deepEqual(snapshotTree(source), before, `sourceDir must remain untouched for ${label}`);
+		}
+	});
+
 	it("exports/imports a pure v0.8 profile while the source stays strictly byte-identical", () => {
 		const work = mkTempDir();
 		const sourceDir = createLegacySource(path.join(work, "source"));

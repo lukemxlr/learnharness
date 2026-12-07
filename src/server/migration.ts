@@ -1084,9 +1084,67 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const excludedSecrets: string[] = [];
 	const bundleFiles = new Map<string, Buffer>();
 	const libraryCatalogDiskPath = path.join(/* turbopackIgnore: true */ realSourceDir, "library", "catalog.json");
-	readExportSourceFile(libraryCatalogDiskPath);
+	const libraryCatalogDiskRead = readExportSourceFile(libraryCatalogDiskPath);
+	const rawLibraryEntriesByRelPath = new Map<string, Record<string, unknown>>();
+	if (libraryCatalogDiskRead.ok) {
+		try {
+			const parsedRawCatalog = JSON.parse(libraryCatalogDiskRead.bytes.toString("utf8")) as { entries?: unknown };
+			if (Array.isArray(parsedRawCatalog?.entries)) {
+				for (const item of parsedRawCatalog.entries) {
+					if (isPlainRecord(item) && typeof item.relPath === "string") {
+						rawLibraryEntriesByRelPath.set(item.relPath, item);
+					}
+				}
+			}
+		} catch {
+			// Corrupt on-disk catalog is reconciled from disk by iterateLibraryArchiveDiskEntries.
+		}
+	}
+	const libReconcileStartMs = Date.now() - 1_000;
 	for (const entry of iterateLibraryArchiveDiskEntries(realSourceDir, false, false)) {
 		if ("bytes" in entry) {
+			// Verify the reconciled catalog yielded by iterateLibraryArchiveDiskEntries
+			// matches our read-time snapshot of library/catalog.json (closes catalog ABA).
+			let parsedBundledCatalog: { entries?: unknown } | null = null;
+			try {
+				parsedBundledCatalog = JSON.parse(entry.bytes.toString("utf8")) as { entries?: unknown };
+			} catch {
+				parsedBundledCatalog = null;
+			}
+			if (Array.isArray(parsedBundledCatalog?.entries)) {
+				for (const item of parsedBundledCatalog.entries) {
+					if (!isPlainRecord(item) || typeof item.relPath !== "string") continue;
+					const rawEntry = rawLibraryEntriesByRelPath.get(item.relPath);
+					if (rawEntry) {
+						const updatedOk =
+							item.updatedAt === rawEntry.updatedAt ||
+							(typeof item.updatedAt === "string" && Date.parse(item.updatedAt) >= libReconcileStartMs);
+						const sameCore =
+							item.id === rawEntry.id &&
+							item.kind === rawEntry.kind &&
+							item.createdAt === rawEntry.createdAt &&
+							(item.kind !== "file" ||
+								(updatedOk &&
+									item.sizeBytes === rawEntry.sizeBytes &&
+									item.sha256 === rawEntry.sha256 &&
+									item.mimeType === rawEntry.mimeType));
+						if (!sameCore) {
+							throw new LegacyMigrationGuardError(
+								`Study Library catalog entry "${item.relPath}" diverged from on-disk library/catalog.json during export (ABA/TOCTOU). No manifest was published.`,
+								"EXPORT_TOCTOU_CONFLICT",
+							);
+						}
+					} else if (!libraryCatalogDiskRead.ok) {
+						const createdMs = typeof item.createdAt === "string" ? Date.parse(item.createdAt) : NaN;
+						if (!Number.isFinite(createdMs) || createdMs < libReconcileStartMs || item.createdAt !== item.updatedAt) {
+							throw new LegacyMigrationGuardError(
+								`Study Library catalog entry "${item.relPath}" appears to originate from a transient library/catalog.json during export (ABA/TOCTOU). No manifest was published.`,
+								"EXPORT_TOCTOU_CONFLICT",
+							);
+						}
+					}
+				}
+			}
 			bundleFiles.set(entry.path, entry.bytes);
 		} else {
 			const bytes = fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath);
