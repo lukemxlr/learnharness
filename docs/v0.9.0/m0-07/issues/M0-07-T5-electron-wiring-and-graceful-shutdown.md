@@ -1,7 +1,7 @@
 # M0-07-T5 — Electron-V2-Verdrahtung, WAL-sicherer Snapshot & geordneter Windows-Shutdown
 
 - **Ticket-ID:** `M0-07-T5`
-- **Status:** `OFFEN` (wartet auf `M0-07-T1`)
+- **Status:** `ERLEDIGT auf m0/m0-07-live-cutover` (geprüfter Code-Commit: `bf6798258489af57487fbe63ad074f5a3e9893b4`, DeepSeek-Read-only-Review `GO`)
 - **Integrationsbranch:** `m0/m0-07-live-cutover`
 - **Audit- / Plan-Bezug:** Audit `5.4` (Codeanteil: 1 Dialog, Origin-/Redirect-Bindung, WAL-schonender Snapshot), Audit `5.2` (Health-`200`-Prüfung), Review-Befunde #2 & #8
 - **Priorität:** `Hoch`

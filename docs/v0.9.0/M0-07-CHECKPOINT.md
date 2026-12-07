@@ -2,7 +2,7 @@
 
 > **Stand:** 2026-12-07  
 > **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
-> **Letzter geprüfter Code-Commit:** `43a214aa9a864553e2f809b48ba25bee555047e5` (`M0-07-T4` — DeepSeek-Read-only-Review `GO`)  
+> **Letzter geprüfter Code-Commit:** `bf6798258489af57487fbe63ad074f5a3e9893b4` (`M0-07-T5` — DeepSeek-Read-only-Review `GO`)  
 > **Laufende Worker:** keine  
 > **Merge nach `main` / Push:** nein (erst nach Abschluss aller Tickets `M0-07-T1`–`M0-07-T7` + GPT-6.2-Sol-High-Abschlussreview + Nutzerfreigabe)
 
@@ -16,7 +16,7 @@
 | [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `53c3939a` direkt behoben → `3dc6687e`) → Unabhängiger DeepSeek-Read-only-Review (`3dc6687e`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `0592a9a185fccb6d9378ca933c555f96ba34deda` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `4a877d98` direkt behoben → `0592a9a1`) → Unabhängiger DeepSeek-Read-only-Review (`0592a9a1`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `43a214aa9a864553e2f809b48ba25bee555047e5` | Interner `/code-review` (4 Befunde auf `b4ffb87d` direkt behoben → `3eb133c8`) → 1. DeepSeek-Read-only-Review (`3eb133c8`: `NO-GO`, 2 Befunde: `POST /api/backups`-Admission & `413`-Regex) → Fixes → DeepSeek-Read-only-Nachreview (`43a214aa`: **`GO`**, 0 offene Befunde) |
-| [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T4`/`T6`)** | — | — |
+| [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `bf6798258489af57487fbe63ad074f5a3e9893b4` | Interner `/code-review` (Standards + Spec, Befunde auf `197b535c` direkt behoben → `bf679825`) → Unabhängiger DeepSeek-Read-only-Review (`bf679825`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T5`)** | — | — |
 | [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **OFFEN** *(benötigt `T4`, `T5`, `T6`)* | — | — |
 
@@ -123,14 +123,44 @@
 
 ### Verifikation & Review-Ergebnisse (`43a214aa`)
 - **Ticket-Suite (`tests/m0-07-backup-routes-and-plugin-reload.test.ts`):** **20/20 Tests, 9 Suites, 0 Fehler, 0 Skips (Exit 0)**.
-- **Vollständige M0-Suite (`tests/m0-*.test.ts`, alle 30 Dateien, `NODE_OPTIONS="--max-old-space-size=4096"`, `--test-concurrency=2` auf `3eb133c8`, zzgl. Verifikation auf `43a214aa`):** **349/349 Tests, 86 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. `m0-07-backup-routes-and-plugin-reload`, `m0-audit-desktop-transport-3-5-3-10`, `m0-audit-exclusion-filters-3-11`, T12-Near-2-GiB-/256-MiB-/`ENOSPC`-Benchmarks & WAL-Recovery).
+- **Vollständige M0-Suite (`tests/m0-*.test.ts`, alle 30 Dateien, `NODE_OPTIONS="--max-old-space-size=4096"`, `--test-concurrency=2` auf `43a214aa` / `e77a6473` nachgeholt):** **349/349 Tests, 86 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. `m0-07-backup-routes-and-plugin-reload`, `m0-audit-desktop-transport-3-5-3-10`, `m0-audit-exclusion-filters-3-11`, T12-Near-2-GiB-/256-MiB-/`ENOSPC`-Benchmarks & WAL-Recovery).
 - **`npx tsc --noEmit`**, **`npx eslint` auf allen geänderten Dateien** & **`graphify update .`:** jeweils **Exit 0**.
 - **Unabhängiger DeepSeek-Read-only-Ticket-Review:** Erstreview (`3eb133c8`: `NO-GO`, 2 Befunde) → Fixes → Nachreview auf exakt `43a214aa9a864553e2f809b48ba25bee555047e5`: **`GO`** (0 offene Befunde; unabhängig bestätigt mit 20/20 T4, 23/23 Kern-Backup-/Exklusivitäts-Tests, `tsc` & `eslint` Exit 0).
 - **Worktree-Housekeeping:** Temporärer M0-07-T4-Worker-Worktree (`t3/backup-routes-transfers-plugin-reload`) nach sicherem Unlink seiner `node_modules`-Junctions sauber aufgeräumt (Haupt-Worktree-Abhängigkeiten, `repo-beta-paket-1` und fremde Änderungen `AGENTS.md`, `.scratch/`, `docs/agents/` unberührt).
 
 ---
 
-## 6. Konkreter nächster Schritt (nach `/clear`)
+## 6. Zusammenfassung `M0-07-T5` (`e77a6473..bf679825`)
 
-- Frische Session starten und **`M0-07-T5`** ([`m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md)) und/oder datei-disjunkt **`M0-07-T6`** ([`m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md)) auf `m0/m0-07-live-cutover` umsetzen.
-- Nach Abschluss von `T5` und `T6` folgt das finale Integrationsticket **`M0-07-T7`** + der umfassende unabhängige **GPT-6.2-Sol-High-Abschlussreview** für das gesamte M0-07.
+### Commits auf `m0/m0-07-live-cutover`
+- `197b535c` — `feat(m0-07-t5): wire V2 migration, WAL-safe snapshots, and graceful shutdown`
+- `bf679825` — `fix(m0-07-t5): address internal code-review findings (strict .profile.lock, before-quit re-entrancy, exited-child guards, session CF probe)` *(geprüfter GO-Commit)*
+
+### Umgesetzte Architektur- & Sicherheitsverträge
+1. **Gemeinsame Read-Only-Snapshot-Grenze & Konfliktschutz (`electron/local-migrate-v2.cjs`):**
+   - `assertNoSourceProfileConflict()` lehnt jedes `.profile.lock` (aktiv oder stale), jedes nicht-leere oder symlinkte `learnharness.db-journal` sowie Symlinks auf DB/WAL bedingungslos ab (inkl. §6.4-Hinweis).
+   - `withPrivateSqliteCopy()` kopiert `learnharness.db` (+ nicht-leeres `-wal`, ohne `-shm`) in ein privates Temp-Verzeichnis in `os.tmpdir()` mit Vorher-/Nachher-Voll-SHA-256-Stabilitätsprüfung und erneutem Konflikt-Check. Sowohl `readSqliteDbCounts()` (`inspectLocalDataDir`) als auch `snapshotSqliteDb()` (`VACUUM INTO ?` + `PRAGMA integrity_check`) öffnen ausschließlich diese private Kopie — Quell-`learnharness.db`, `-wal` und `-shm` bleiben bytegenau unverändert.
+2. **Strikte Origin- & Redirect-Bindung auf allen 4 HTTP-Schritten (`electron/local-migrate-v2.cjs`):**
+   - `fetchSameOrigin()` prüft Ziel-Origin gegen `new URL(serverOrigin).origin`, erzwingt `redirect: "manual"`, erkennt Cloudflare-Access-Redirects (auch bei Electron-`net.fetch`-`"Redirect was cancelled"` über die read-only Session-Probe `probeRedirectImpl`), bricht jeden unerwarteten/Cross-Origin-Redirect sofort ohne Body-/Cookie-Weiterleitung ab und weist auch gefolgte Cross-Origin-`res.url` ab. Gilt für `GET /api/auth/session`, `PUT /api/backups/import/library`, `POST /api/backups/import` und Cleanup-`DELETE`.
+3. **Electron-V2-Verdrahtung, Single-Dialog & Re-Check (`electron/main.cjs`):**
+   - `electron/main.cjs:47` nutzt `require("./local-migrate-v2.cjs")`.
+   - `lh:remote:migrate-local` friert `targetOrigin = activeRemoteOrigin` vor dem Dialog ein, zeigt genau **einen** Bestätigungsdialog (ohne `dialog`-Passthrough), prüft unmittelbar nach dem Dialog `win`, `trustedAppWindows`, `trustedSender` und `activeRemoteOrigin === targetOrigin` erneut und übergibt `probeRedirectImpl` (`/api/auth/session`).
+4. **Differenziertes Health-Readiness-Gate (`electron/main.cjs::waitUntilUp`):**
+   - Fragt `GET /api/health` ab und akzeptiert Betriebsbereitschaft erst bei `200 && ok === true`; pollt bei temporärem `503 { ok: false, retryable: true }` (`BOOT_IN_PROGRESS`) weiter; bricht bei endgültigem `503 { ok: false, retryable: false }` (`PROFILE_LOCKED`, `PROFILE_QUARANTINED`, `BOOT_FAILED`) sofort fail-fast mit Code, exaktem `lockPath` und `docs/setup-and-operation.md` §6.4-Verweis ab; bricht ebenfalls sofort ab, wenn der überwachte Server-Child vorzeitig beendet wird.
+5. **Einheitliches idempotentes `shutdownServerGracefully()` (`electron/main.cjs`):**
+   - Sendet IPC `{ type: "lh:shutdown" }`, wartet max. 4 s auf `child.once("exit")` (kehrt bei bereits beendetem Child sofort zurück), fällt erst bei Timeout auf hartes `kill("SIGKILL")` zurück und ersetzt `killServer()` in allen drei Beendigungswegen (`before-quit` mit `event.preventDefault()` + Re-Entrancy-Guard + einmaligem Re-Quit, `lh:update-install`, Moduswechsel lokal → remote in `lh:setup:save`) sowie im Startup-Fehlerpfad.
+
+### Verifikation & Review-Ergebnisse (`bf679825`)
+- **Ticket-Suite (`tests/m0-07-electron-wiring-and-shutdown.test.ts`):** **18/18 Tests, 5 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. WAL-only-Byte-Unveränderlichkeit, `.profile.lock`/Journal/Concurrent-Mutation, Cross-Origin-302/Electron-Redirect/CF-Access, Single-Dialog + Re-Check, differenziertes `waitUntilUp`, alle 3 Shutdown-Wege + Re-Entrancy + echter Node-Child-Prozess mit `lh:shutdown`-Drain).
+- **Gezielte Regression (`m0-06b`, `m0-audit-desktop-transport-3-5-3-10`, `m0-audit-exclusion-filters-desktop-3-11`, `m0-audit-local-migrate-3-13`, `electron-remote`):** **61/61 Tests (gesamt 79/79), 0 Fehler (Exit 0)**.
+- **Vollständige M0-Suite (`tests/m0-*.test.ts`, alle 31 Dateien, `NODE_OPTIONS="--max-old-space-size=4096"`, `--test-concurrency=2` auf `bf679825`):** **367/367 Tests, 92 Suites, 0 Fehler, 0 Skips (Exit 0)**.
+- **`npx tsc --noEmit`**, **`npx eslint` auf allen geänderten Dateien** & **`graphify update .`:** jeweils **Exit 0**.
+- **Unabhängiger DeepSeek-Read-only-Ticket-Review:** **`GO`** auf exakt `bf6798258489af57487fbe63ad074f5a3e9893b4` (0 blockierende Befunde; unabhängig bestätigt mit 18/18 T5, 61/61 Regression, 3/3 `ws2-security-hardening`, `tsc` & `eslint` Exit 0).
+- **Worktree-Housekeeping:** Temporärer M0-07-T5-Worker-Worktree (`t3/electron-wiring-graceful-shutdown`) nach sicherer Prüfung/Entfernung etwaiger `node_modules`-Junctions sauber aufgeräumt (Haupt-Worktree-Abhängigkeiten, `repo-beta-paket-1` und fremde Änderungen `AGENTS.md`, `.scratch/`, `docs/agents/` unberührt).
+
+---
+
+## 7. Konkreter nächster Schritt (nach `/clear`)
+
+- Frische Session starten und **`M0-07-T6`** ([`m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md)) auf `m0/m0-07-live-cutover` umsetzen.
+- Nach Abschluss von `T6` folgt das finale Integrationsticket **`M0-07-T7`** + der umfassende unabhängige **GPT-6.2-Sol-High-Abschlussreview** für das gesamte M0-07.
