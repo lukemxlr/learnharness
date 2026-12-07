@@ -56,8 +56,16 @@ import { parseLibraryRefArray } from "../core/contracts/library.ts";
 import { inspectPdfFile } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { stores } from "./stores.ts";
+import { withLongRunningProfileOperation } from "../store/sqlite/profile-lock.ts";
 
-const gradingInFlightIds = new Set<string>();
+interface LhExamSimGlobal {
+	__lhExamGradingInFlightIds_v1?: Set<string>;
+}
+
+function gradingInFlightIds(): Set<string> {
+	const g = globalThis as typeof globalThis & LhExamSimGlobal;
+	return (g.__lhExamGradingInFlightIds_v1 ??= new Set<string>());
+}
 
 export class ExamSimValidationError extends Error {
 	constructor(message: string) {
@@ -115,6 +123,7 @@ export async function createMockExamSimulation(
 	},
 	opts?: { engine?: PiEngine; signal?: AbortSignal },
 ): Promise<MockExamSimulation> {
+	return withLongRunningProfileOperation("exam-sim:create", async () => {
 	const goal = input.goalId ? stores.goalsStore.getGoal(input.goalId) : null;
 	const subject = input.subject?.trim() || goal?.subject || "General";
 	const libraryRefs = parseLibraryRefArray([...(goal?.libraryRefs ?? []), ...(input.sourceLibraryRefs ?? [])]);
@@ -236,6 +245,7 @@ export async function createMockExamSimulation(
 	emit("exam-sim-changed", { simId: sim.id, ...(sim.goalId ? { goalId: sim.goalId } : {}) });
 	if (sim.goalId) emit("goals-changed", { goalId: sim.goalId });
 	return sanitizeExamSimulationForClient(sim);
+	});
 }
 
 export function saveExamSimulationDraft(
@@ -249,7 +259,7 @@ export function saveExamSimulationDraft(
 ): MockExamSimulation | null {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
-	if (sim.status === "submitted" || sim.status === "graded" || gradingInFlightIds.has(id)) {
+	if (sim.status === "submitted" || sim.status === "graded" || gradingInFlightIds().has(id)) {
 		throw new Error("Submitted or grading practice exams cannot edit draft answers.");
 	}
 	if (patch.goodNotesPages !== undefined && patch.goodNotesAttachmentId !== undefined) {
@@ -344,9 +354,10 @@ export async function attachGoodNotesPdfToSimulation(
 	id: string,
 	attachmentId: string,
 ): Promise<MockExamSimulation | null> {
+	return withLongRunningProfileOperation("exam-sim:attach-goodnotes", async () => {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
-	if (sim.status === "submitted" || sim.status === "graded" || gradingInFlightIds.has(id)) {
+	if (sim.status === "submitted" || sim.status === "graded" || gradingInFlightIds().has(id)) {
 		throw new Error("Cannot replace or attach a GoodNotes PDF after submission or while grading is in progress.");
 	}
 	const resolved = resolveAttachmentFile(attachmentId);
@@ -424,6 +435,7 @@ export async function attachGoodNotesPdfToSimulation(
 	if (!updated) return null;
 	emit("exam-sim-changed", { simId: updated.id, ...(updated.goalId ? { goalId: updated.goalId } : {}) });
 	return sanitizeExamSimulationForClient(updated);
+	});
 }
 
 async function collectGraderAttachments(
@@ -1029,15 +1041,16 @@ export async function submitAndGradeExamSimulation(
 	id: string,
 	opts?: { engine?: PiEngine; signal?: AbortSignal },
 ): Promise<MockExamSimulation | null> {
+	return withLongRunningProfileOperation("exam-sim:submit-and-grade", async () => {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
-	if (gradingInFlightIds.has(id)) {
+	if (gradingInFlightIds().has(id)) {
 		throw new Error("Grading is already in progress for this practice exam.");
 	}
 
 	// Keep on-disk status at `in_progress` while grading executes so any provider/model/network error
 	// NEVER permanently locks the exam or leaks hiddenRubric/modelSolution.
-	gradingInFlightIds.add(id);
+	gradingInFlightIds().add(id);
 	try {
 		const submittedAt = sim.submittedAt ?? new Date().toISOString();
 		const snapshotForGrading: MockExamSimulation = {
@@ -1148,8 +1161,9 @@ export async function submitAndGradeExamSimulation(
 		if (finished.goalId) emit("goals-changed", { goalId: finished.goalId });
 		return enrichClientSimulation(finished);
 	} finally {
-		gradingInFlightIds.delete(id);
+		gradingInFlightIds().delete(id);
 	}
+	});
 }
 
 export async function clarifyExamSimulationTask(
@@ -1164,6 +1178,7 @@ export async function clarifyExamSimulationTask(
 		confirmBlankGoodNotesPage?: number;
 	},
 ): Promise<MockExamSimulation | null> {
+	return withLongRunningProfileOperation("exam-sim:clarify", async () => {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim || !sim.grading) return null;
 	const task = sim.tasks.find((t) => t.id === taskId);
@@ -1596,6 +1611,7 @@ export async function clarifyExamSimulationTask(
 	}
 	emit("exam-sim-changed", { simId: finalSim.id, ...(finalSim.goalId ? { goalId: finalSim.goalId } : {}) });
 	return enrichClientSimulation(finalSim);
+	});
 }
 
 export async function overrideExamSimulationTaskScore(

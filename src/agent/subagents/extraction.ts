@@ -688,6 +688,20 @@ function runs(): NonNullable<LhExtractionGlobal["__lhExtractionRuns"]> {
 	return (g.__lhExtractionRuns ??= { running: new Map(), inFlight: new Set(), lastStartedAt: 0 });
 }
 
+interface ProfileAdmissionBridgeLike {
+	beginLongRunning(label: string, dataDir?: string): () => void;
+}
+
+/** Class-A registration through the process-global admission bridge (the
+ *  agent layer never imports src/store or src/server). Returns a once-safe
+ *  release; an absent bridge (bare unit tests) degrades to a no-op. */
+function beginLongRunningOp(label: string): () => void {
+	const bridge = (globalThis as Record<string, unknown>).__lhProfileAdmissionBridge_v1 as
+		| ProfileAdmissionBridgeLike
+		| undefined;
+	return bridge?.beginLongRunning(label) ?? (() => {});
+}
+
 /** In-flight pipeline runs (oldest first) — the /api/graph/status payload. */
 export function extractionStatuses(): RunningExtraction[] {
 	return [...runs().running.values()].sort((a, b) => a.startedAt - b.startedAt);
@@ -1095,6 +1109,8 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 
 	async function runExtraction(chatId: string): Promise<EmissionStats> {
 		if (inFlight.has(chatId)) return { nodes: 0, chains: 0 };
+		// Class A: synchronous admission + registration before the first await.
+		const releaseOp = beginLongRunningOp(`extraction:${chatId}`);
 		inFlight.add(chatId);
 		const t0 = performance.now();
 		// COVERAGE (vision-extraction-coverage.md, 2026-09-15): extract ONLY
@@ -1224,6 +1240,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		} finally {
 			inFlight.delete(chatId);
 			finishExtraction(chatId); // done or failed — no longer running
+			releaseOp();
 		}
 	}
 
@@ -1411,6 +1428,8 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 		const id = `src_${crypto.createHash("sha256").update(input.filePath).digest("hex").slice(0, 12)}`;
 		// Acquire BEFORE source upsert: overlapping contents must not alter metadata.
 		if (inFlight.has(id)) throw new NotesImportError("busy", { nodes: 0, chains: 0 }, "This file is already being imported. Try again when it finishes.");
+		// Class A: synchronous admission + registration before the first await.
+		const releaseOp = beginLongRunningOp(`extraction-notes:${id}`);
 		inFlight.add(id);
 		try {
 			const importedAt = new Date().toISOString();
@@ -1421,6 +1440,7 @@ export function createExtractionPipeline(deps: ExtractionPipelineDeps): Extracti
 			throw new NotesImportError("failed", { nodes: 0, chains: 0 }, err instanceof Error ? err.message : String(err), { cause: err });
 		} finally {
 			inFlight.delete(id);
+			releaseOp();
 		}
 	}
 

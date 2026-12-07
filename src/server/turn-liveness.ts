@@ -22,6 +22,7 @@
  */
 
 import { emit } from "../core/events.ts";
+import { beginLongRunningProfileOperation, endLongRunningProfileOperation } from "../store/sqlite/profile-lock.ts";
 import { clearTurnFailure } from "./turn-runs.ts";
 
 interface TurnOwner {
@@ -32,6 +33,8 @@ interface TurnOwner {
 interface LhGlobal {
 	__lhTurnRegistry?: Map<string, number>;
 	__lhTurnOwners?: Map<string, TurnOwner>;
+	/** Class-A long-running operation token per running turn (released with the turn). */
+	__lhTurnOpTokens?: Map<string, symbol>;
 }
 
 function registry(): Map<string, number> {
@@ -42,6 +45,19 @@ function registry(): Map<string, number> {
 function owners(): Map<string, TurnOwner> {
 	const g = globalThis as typeof globalThis & LhGlobal;
 	return (g.__lhTurnOwners ??= new Map<string, TurnOwner>());
+}
+
+function turnOpTokens(): Map<string, symbol> {
+	const g = globalThis as typeof globalThis & LhGlobal;
+	return (g.__lhTurnOpTokens ??= new Map<string, symbol>());
+}
+
+function releaseTurnOpToken(chatId: string): void {
+	const tokens = turnOpTokens();
+	const token = tokens.get(chatId);
+	if (token === undefined) return;
+	tokens.delete(chatId);
+	endLongRunningProfileOperation(token);
 }
 
 const inFlight = registry();
@@ -58,9 +74,13 @@ const MAX_TURN_MS = 30 * 60_000;
  */
 export function beginTurn(chatId: string, preparationOwner?: object): boolean {
 	if (isTurnRunning(chatId)) return false;
+	// Class A admission: no new turn starts during draining/exclusive/reloading,
+	// quarantine, shutdown, or before the profile is ready.
+	const opToken = beginLongRunningProfileOperation(undefined, `turn:${chatId}`);
 	clearTurnFailure(chatId);
 	if (preparationOwner) owners().set(chatId, { token: preparationOwner, preparing: true });
 	else owners().delete(chatId);
+	turnOpTokens().set(chatId, opToken);
 	inFlight.set(chatId, Date.now());
 	emit("turn-started", { chatId });
 	return true;
@@ -78,6 +98,7 @@ export function beginTurn(chatId: string, preparationOwner?: object): boolean {
 export function endTurn(chatId: string, owner?: object): void {
 	if (owner && owners().get(chatId)?.token !== owner) return;
 	owners().delete(chatId);
+	releaseTurnOpToken(chatId);
 	if (inFlight.delete(chatId)) emit("turn-settled", { chatId });
 }
 
@@ -106,6 +127,7 @@ export function isTurnRunning(chatId: string): boolean {
 	if (!owners().get(chatId)?.preparing && Date.now() - since > MAX_TURN_MS) {
 		inFlight.delete(chatId);
 		owners().delete(chatId);
+		releaseTurnOpToken(chatId);
 		return false;
 	}
 	return true;

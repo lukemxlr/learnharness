@@ -16,10 +16,21 @@
  * generateText abortSignal); headless tool runs are best-effort (the next
  * model call is where a hung one dies). The route owns the bookkeeping
  * (status error "Aborted by learner" + the abort steer); the runner only unwinds.
+ *
+ * Class-A admission: a live job is a long-running operation for profile
+ * maintenance purposes. Registration occurs synchronously before the job's
+ * first profile-dependent await through the process-global admission bridge
+ * (the agent layer must not import src/store or src/server — ESLint 4-zone
+ * import law), and the release runs on every unregister/abort path.
  */
 
 interface LhAbortGlobal {
 	__lhJobAborts?: Map<string, AbortController>;
+	__lhJobOpReleases?: Map<string, () => void>;
+}
+
+interface ProfileAdmissionBridgeLike {
+	beginLongRunning(label: string, dataDir?: string): () => void;
 }
 
 function registry(): Map<string, AbortController> {
@@ -27,14 +38,37 @@ function registry(): Map<string, AbortController> {
 	return (g.__lhJobAborts ??= new Map());
 }
 
+function opReleases(): Map<string, () => void> {
+	const g = globalThis as typeof globalThis & LhAbortGlobal;
+	return (g.__lhJobOpReleases ??= new Map());
+}
+
+function beginJobOp(jobId: string): void {
+	const bridge = (globalThis as Record<string, unknown>).__lhProfileAdmissionBridge_v1 as
+		| ProfileAdmissionBridgeLike
+		| undefined;
+	const release = bridge?.beginLongRunning(`subagent-job:${jobId}`);
+	if (release) opReleases().set(jobId, release);
+}
+
+function releaseJobOp(jobId: string): void {
+	const releases = opReleases();
+	const release = releases.get(jobId);
+	if (!release) return;
+	releases.delete(jobId);
+	release();
+}
+
 /** The runner registers its controller at job start (idempotent overwrite). */
 export function registerJobAbort(jobId: string, controller: AbortController): void {
+	beginJobOp(jobId);
 	registry().set(jobId, controller);
 }
 
 /** The runner unregisters in its finally block (job settled or unwound). */
 export function unregisterJobAbort(jobId: string): void {
 	registry().delete(jobId);
+	releaseJobOp(jobId);
 }
 
 /** True while the job's loop is EXECUTING (a controller is registered) —
@@ -54,12 +88,13 @@ export function hasAnyLiveJob(): boolean {
 }
 
 /** Abort a running job's loop. Returns false when no controller is live —
- * the job's loop is not executing. The endpoint separately refuses abort
- * for a finished worker, even while its session delivery remains pending. */
+ *  the job's loop is not executing. The endpoint separately refuses abort
+ *  for a finished worker, even while its session delivery remains pending. */
 export function fireJobAbort(jobId: string): boolean {
 	const controller = registry().get(jobId);
 	if (!controller) return false;
 	registry().delete(jobId);
+	releaseJobOp(jobId);
 	controller.abort();
 	return true;
 }

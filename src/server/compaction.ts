@@ -49,6 +49,12 @@ import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
 import type { PiEngine } from "../agent/models.ts";
 import { runSubagent } from "../agent/subagents/pi-run.ts";
+import {
+	beginLongRunningProfileOperation,
+	endLongRunningProfileOperation,
+	getMaintenancePhase,
+	isProfileExclusiveLocked,
+} from "../store/sqlite/profile-lock.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 
 /** The summarizer's system prompt — server-owned operational framing,
@@ -138,6 +144,11 @@ function state(): CompactionState {
  *  server-side twin — tests and the SSE emitter read it.) */
 export function compactionInFlight(chatId: string): boolean {
 	return state().inFlight.has(chatId);
+}
+
+/** True while any compaction is running in this process (restore conflict guard). */
+export function hasAnyCompactionInFlight(): boolean {
+	return state().inFlight.size > 0;
 }
 
 /** Await any in-flight compaction for the chat — the structural gate
@@ -323,11 +334,20 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
 		await admitted;
 		return;
 	}
-	const run = compact(deps, chatId);
+	// Class A: admission + registration are synchronous, before compact() starts.
+	const opToken = beginLongRunningProfileOperation(undefined, `compaction:${chatId}`);
+	let run: Promise<void>;
+	try {
+		run = compact(deps, chatId);
+	} catch (err) {
+		endLongRunningProfileOperation(opToken);
+		throw err;
+	}
 	state().inFlight.set(chatId, run);
 	try {
 		await run;
 	} finally {
+		endLongRunningProfileOperation(opToken);
 		if (state().inFlight.get(chatId) === run) state().inFlight.delete(chatId);
 	}
 }
@@ -341,15 +361,29 @@ export async function ensureCompacted(deps: CompactionDeps, chatId: string): Pro
  * whatever this leaves running.
  */
 export function kickCompaction(buildDeps: () => CompactionDeps | null, chatId: string): void {
+	if (getMaintenancePhase() !== "idle" || isProfileExclusiveLocked()) return;
 	if (state().inFlight.has(chatId)) return;
 	const deps = buildDeps();
 	if (!deps || deps.canStart?.() === false) return;
 	const record = deps.chatStore.getChat(chatId);
 	if (!record) return;
 	if (projectedContextTokens(record.messages, deps.systemPromptTokens, deps.includeReasoning ? deps.engine.model : undefined) <= deps.thresholdTokens) return;
-	const run = compact(deps, chatId);
+	let opToken: symbol;
+	try {
+		opToken = beginLongRunningProfileOperation(undefined, `compaction:${chatId}`);
+	} catch {
+		return; // fire-and-forget: maintenance/quarantine admission closes silently
+	}
+	let run: Promise<void>;
+	try {
+		run = compact(deps, chatId);
+	} catch {
+		endLongRunningProfileOperation(opToken);
+		return;
+	}
 	state().inFlight.set(chatId, run);
 	void run.finally(() => {
+		endLongRunningProfileOperation(opToken);
 		if (state().inFlight.get(chatId) === run) state().inFlight.delete(chatId);
 	});
 }

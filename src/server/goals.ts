@@ -35,6 +35,7 @@ import {
 	type ArchitectMaterialImage,
 } from "../agent/subagents/scope-architect.ts";
 import { enqueueSqliteGoalWork } from "../store/sqlite/goals.ts";
+import { withLongRunningProfileOperation } from "../store/sqlite/profile-lock.ts";
 import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
@@ -542,6 +543,7 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 	goal: LearningGoal;
 	coverage: ScopeMaterialCoverage;
 } | null> {
+	return withLongRunningProfileOperation("goal-attach-material", async () => {
 	const goal = stores.goalsStore.getGoal(goalId);
 	if (!goal) return null;
 	const loaded = readAttachmentBytes(attachmentId);
@@ -639,6 +641,7 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 		emitAppDbEvent("goals-changed", { goalId });
 		return { goal: updated, coverage };
 	});
+	});
 }
 
 async function gatherGoalMaterials(
@@ -695,15 +698,24 @@ type GoalArchitectResult = {
 	coachMessage?: ScopeCoachMessage;
 };
 
-const activeCoachSends = new Map<string, Promise<GoalArchitectResult>>();
+const GOAL_ACTIVE_COACH_SENDS_KEY = "__lhGoalActiveCoachSends_v1";
+
+function activeCoachSends(): Map<string, Promise<GoalArchitectResult>> {
+	const g = globalThis as Record<string, unknown>;
+	return (g[GOAL_ACTIVE_COACH_SENDS_KEY] ??= new Map<string, Promise<GoalArchitectResult>>()) as Map<
+		string,
+		Promise<GoalArchitectResult>
+	>;
+}
 
 export function runGoalArchitect(goalId: string, action: GoalArchitectAction): Promise<GoalArchitectResult> {
 	if (action.type !== "coach_chat" || !action.sendId) return runGoalArchitectAction(goalId, action);
 	const key = JSON.stringify([goalId, action.sendId]);
-	const active = activeCoachSends.get(key);
+	const sends = activeCoachSends();
+	const active = sends.get(key);
 	if (active) return active;
-	const pending = runGoalArchitectAction(goalId, action).finally(() => { activeCoachSends.delete(key); });
-	activeCoachSends.set(key, pending);
+	const pending = runGoalArchitectAction(goalId, action).finally(() => { sends.delete(key); });
+	sends.set(key, pending);
 	return pending;
 }
 
@@ -792,6 +804,9 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		});
 	}
 
+	// Class A: every remaining branch calls an LLM/provider (coach chat,
+	// architect questions, full plan generation) before its final store write.
+	return withLongRunningProfileOperation(`goal-architect:${action.type}`, async () => {
 	const coachReplyId = action.type === "coach_chat" && action.sendId ? `reply_${action.sendId}` : undefined;
 	if (coachReplyId) {
 		const savedReply = goal.coachMessages?.find((message) => message.id === coachReplyId && message.role === "assistant");
@@ -981,6 +996,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			readyToGenerate: true,
 			...(gathered.warnings.length > 0 ? { warnings: gathered.warnings } : {}),
 		};
+	});
 	});
 }
 

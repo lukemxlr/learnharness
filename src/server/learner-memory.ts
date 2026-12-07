@@ -49,12 +49,40 @@ import {
 	type CuratorDiffProposal,
 } from "../agent/subagents/memory-curator.ts";
 import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
+import {
+	beginLongRunningProfileOperation,
+	endLongRunningProfileOperation,
+	getMaintenancePhase,
+	isProfileExclusiveLocked,
+} from "../store/sqlite/profile-lock.ts";
 import { updateActivityIndexForChat } from "./activity-index.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
 const DAY_MS = 86_400_000;
 const UNCONFIRMED_OBSERVATION_TTL_DAYS = 21;
+
+interface LearnerMemoryRuntime {
+	curatorInFlight: boolean;
+	legacyRepairInFlight: boolean;
+	lazyCuratorTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const LEARNER_MEMORY_RUNTIME_KEY = "__lhLearnerMemoryRuntime_v1";
+
+/**
+ * Module-instance-proof runtime state (Next dev compiles each route entry as
+ * its own module instance): the curator/repair in-flight flags and the lazy
+ * timer handle must be ONE process truth.
+ */
+function memoryRuntime(): LearnerMemoryRuntime {
+	const g = globalThis as Record<string, unknown>;
+	return (g[LEARNER_MEMORY_RUNTIME_KEY] ??= {
+		curatorInFlight: false,
+		legacyRepairInFlight: false,
+		lazyCuratorTimer: null,
+	}) as LearnerMemoryRuntime;
+}
 
 function slugify(value: string): string {
 	return value
@@ -1122,8 +1150,6 @@ export async function repairLegacyLearnerEvidence(options?: {
 	});
 }
 
-let legacyRepairInFlight = false;
-
 export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapshot {
 	const competenciesRaw = stores.learnerStore.listCompetencies();
 	const evidence = stores.learnerStore.readEvidence();
@@ -1140,12 +1166,18 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 	}
 	const observations = ttlResult.items;
 	const curatorState = stores.learnerStore.readCuratorState();
-	if (!curatorState.legacyRepairV080At && evidence.length > 0 && !legacyRepairInFlight) {
-		legacyRepairInFlight = true;
+	if (
+		!curatorState.legacyRepairV080At &&
+		evidence.length > 0 &&
+		!memoryRuntime().legacyRepairInFlight &&
+		getMaintenancePhase() === "idle" &&
+		!isProfileExclusiveLocked()
+	) {
+		memoryRuntime().legacyRepairInFlight = true;
 		void repairLegacyLearnerEvidence({ now })
 			.catch(() => {})
 			.finally(() => {
-				legacyRepairInFlight = false;
+				memoryRuntime().legacyRepairInFlight = false;
 			});
 	}
 	const settings = effectiveSettings().learner;
@@ -1612,12 +1644,9 @@ function applyCuratorDiff(diff: CuratorDiffProposal, now = new Date()): { watchp
 	return { watchpointsChanged, observationsChanged };
 }
 
-let curatorInFlight = false;
-let lazyCuratorTimer: ReturnType<typeof setTimeout> | null = null;
-
 /** True while a Memory Curator LLM run is currently executing. */
 export function isMemoryCuratorRunning(): boolean {
-	return curatorInFlight;
+	return memoryRuntime().curatorInFlight;
 }
 
 /** Quiet inactivity window after the last chat turn before lazy background curation runs. */
@@ -1627,9 +1656,10 @@ export const MIN_ACTIVE_EVIDENCE_FOR_LAZY_CURATOR = 3;
 
 /** Cancel any queued idle lazy-curator timer (e.g., when the learner starts a new turn or runs curation manually). */
 export function cancelPendingLazyMemoryCurator(): void {
-	if (lazyCuratorTimer) {
-		clearTimeout(lazyCuratorTimer);
-		lazyCuratorTimer = null;
+	const runtime = memoryRuntime();
+	if (runtime.lazyCuratorTimer) {
+		clearTimeout(runtime.lazyCuratorTimer);
+		runtime.lazyCuratorTimer = null;
 	}
 }
 
@@ -1639,7 +1669,7 @@ export async function runMemoryCuratorNow(options: {
 	signal?: AbortSignal;
 } = {}): Promise<{ status: "ok" | "skipped" | "error"; summary: string; watchpointsChanged?: number; observationsChanged?: number }> {
 	cancelPendingLazyMemoryCurator();
-	if (curatorInFlight) {
+	if (memoryRuntime().curatorInFlight) {
 		return { status: "skipped", summary: "Memory update already in progress." };
 	}
 
@@ -1669,7 +1699,10 @@ export async function runMemoryCuratorNow(options: {
 		}
 	}
 
-	curatorInFlight = true;
+	// Class A: synchronous admission + registration before the first await
+	// (the curator's provider call is a long-running external operation).
+	const opToken = beginLongRunningProfileOperation(undefined, "memory-curator");
+	memoryRuntime().curatorInFlight = true;
 	try {
 		// Execute LLM call OUTSIDE the serial store queue so concurrent chat turns & adjustments never stall.
 		const engine = options.engine ?? resolveConfiguredRoleEngine("memoryCurator", { background: !options.force });
@@ -1712,12 +1745,13 @@ export async function runMemoryCuratorNow(options: {
 		});
 		return { status: "error", summary: msg };
 	} finally {
-		curatorInFlight = false;
+		memoryRuntime().curatorInFlight = false;
+		endLongRunningProfileOperation(opToken);
 	}
 }
 
 function checkLazyCuratorEligible(minEvidenceCount: number): boolean {
-	if (curatorInFlight) return false;
+	if (memoryRuntime().curatorInFlight) return false;
 	const settings = effectiveSettings().learner;
 	if (!settings.curatorEnabled) return false;
 	const evidence = stores.learnerStore.readEvidence();
@@ -1752,6 +1786,10 @@ export function scheduleLazyMemoryCurator(options?: {
 	engine?: PiEngine;
 }): boolean {
 	try {
+		if (getMaintenancePhase() !== "idle" || isProfileExclusiveLocked()) {
+			cancelPendingLazyMemoryCurator();
+			return false;
+		}
 		const minEvidenceCount = options?.minEvidenceCount ?? MIN_ACTIVE_EVIDENCE_FOR_LAZY_CURATOR;
 		const idleMs = Math.max(0, options?.idleMs ?? DEFAULT_LAZY_CURATOR_IDLE_MS);
 		if (!options?.engine && !checkLazyCuratorEligible(minEvidenceCount)) {
@@ -1759,7 +1797,7 @@ export function scheduleLazyMemoryCurator(options?: {
 			return false;
 		}
 		if (options?.engine) {
-			if (curatorInFlight) return false;
+			if (memoryRuntime().curatorInFlight) return false;
 			const settings = effectiveSettings().learner;
 			if (!settings.curatorEnabled) return false;
 			const evidence = stores.learnerStore.readEvidence();
@@ -1773,12 +1811,19 @@ export function scheduleLazyMemoryCurator(options?: {
 		}
 
 		cancelPendingLazyMemoryCurator();
-		lazyCuratorTimer = setTimeout(() => {
-			lazyCuratorTimer = null;
-			if (!options?.engine && !checkLazyCuratorEligible(minEvidenceCount)) return;
-			void runMemoryCuratorNow({ force: false, ...(options?.engine ? { engine: options.engine } : {}) }).catch(() => {});
+		memoryRuntime().lazyCuratorTimer = setTimeout(() => {
+			const runtime = memoryRuntime();
+			runtime.lazyCuratorTimer = null;
+			try {
+				// Re-check at fire time: maintenance may have begun during the idle window.
+				if (getMaintenancePhase() !== "idle" || isProfileExclusiveLocked()) return;
+				if (!options?.engine && !checkLazyCuratorEligible(minEvidenceCount)) return;
+				void runMemoryCuratorNow({ force: false, ...(options?.engine ? { engine: options.engine } : {}) }).catch(() => {});
+			} catch {
+				// Maintenance/quarantine/conflict closed admission at fire time — stay silent.
+			}
 		}, idleMs);
-		lazyCuratorTimer.unref?.();
+		memoryRuntime().lazyCuratorTimer?.unref?.();
 		return true;
 	} catch {
 		return false;
