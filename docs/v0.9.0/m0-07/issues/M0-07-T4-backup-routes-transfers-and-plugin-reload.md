@@ -1,7 +1,7 @@
 # M0-07-T4 — Backup-API-Routen, Transfer-Lebensdauer & atomarer Plugin-Reload
 
 - **Ticket-ID:** `M0-07-T4`
-- **Status:** `OFFEN` (wartet auf `M0-07-T3`)
+- **Status:** `ERLEDIGT auf m0/m0-07-live-cutover` (geprüfter Code-Commit `43a214aa9a864553e2f809b48ba25bee555047e5`, unabhängiger DeepSeek-Read-only-Review `GO`)
 - **Integrationsbranch:** `m0/m0-07-live-cutover`
 - **Audit- / Plan-Bezug:** Audit `5.3` (alle 5 Backup-Routen, SQLite-Counts, Streaming-Download, Folgeaktionen), Audit `4.1` (Live-Recovery-/Rollback-Quarantäne), `STATUS.md` §2.4 (Live-Ablösung von `backups.ts`), Review-Befunde #4, #5 & #6
 - **Priorität:** `Hoch`

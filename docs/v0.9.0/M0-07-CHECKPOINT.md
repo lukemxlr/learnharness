@@ -2,7 +2,7 @@
 
 > **Stand:** 2026-12-07  
 > **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
-> **Letzter geprüfter Code-Commit:** `0592a9a185fccb6d9378ca933c555f96ba34deda` (`M0-07-T3` — DeepSeek-Read-only-Review `GO`)  
+> **Letzter geprüfter Code-Commit:** `43a214aa9a864553e2f809b48ba25bee555047e5` (`M0-07-T4` — DeepSeek-Read-only-Review `GO`)  
 > **Laufende Worker:** keine  
 > **Merge nach `main` / Push:** nein (erst nach Abschluss aller Tickets `M0-07-T1`–`M0-07-T7` + GPT-6.2-Sol-High-Abschlussreview + Nutzerfreigabe)
 
@@ -15,7 +15,7 @@
 | [`M0-07-T1`](./m0-07/issues/M0-07-T1-decoupling-lifecycle-and-boot.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `a67ec7137279b67b57d3af7f1ccd00fc536057c5` | Interner `/code-review` (Standards + Spec) → 1. DeepSeek-Read-only-Review (`b0be8d16`: `NO-GO`, 4 Befunde) → Fixes → DeepSeek-Read-only-Nachreview (`a67ec713`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `53c3939a` direkt behoben → `3dc6687e`) → Unabhängiger DeepSeek-Read-only-Review (`3dc6687e`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `0592a9a185fccb6d9378ca933c555f96ba34deda` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `4a877d98` direkt behoben → `0592a9a1`) → Unabhängiger DeepSeek-Read-only-Review (`0592a9a1`: **`GO`**, 0 offene Befunde) |
-| [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **OFFEN (entsperrt)** | — | — |
+| [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `43a214aa9a864553e2f809b48ba25bee555047e5` | Interner `/code-review` (4 Befunde auf `b4ffb87d` direkt behoben → `3eb133c8`) → 1. DeepSeek-Read-only-Review (`3eb133c8`: `NO-GO`, 2 Befunde: `POST /api/backups`-Admission & `413`-Regex) → Fixes → DeepSeek-Read-only-Nachreview (`43a214aa`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T4`/`T6`)** | — | — |
 | [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T5`)** | — | — |
 | [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **OFFEN** *(benötigt `T4`, `T5`, `T6`)* | — | — |
@@ -98,7 +98,39 @@
 
 ---
 
-## 5. Konkreter nächster Schritt (nach `/clear`)
+## 5. Zusammenfassung `M0-07-T4` (`24b48d6b..43a214aa`)
 
-- Frische Session starten und **`M0-07-T4`** ([`m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md)) auf `m0/m0-07-live-cutover` umsetzen (Backup-API-Routen, Transfer-Lebensdauer & atomarer Plugin-Reload).
-- Optional parallel/unabhängig in separaten Sessions (0 Datei-Überlappung): **`M0-07-T5`** (Electron-V2-Verdrahtung, WAL-Snapshot & geordneter Windows-Shutdown) und/oder **`M0-07-T6`** (Legacy-CLI-Fail-Closed-Guards & `backfill-graph.ts`).
+### Commits auf `m0/m0-07-live-cutover`
+- `b4ffb87d` — `feat(m0-07-t4): cut backup routes over to V2, pin transfers, and atomically reload plugins`
+- `3eb133c8` — `fix(m0-07-t4): address internal code-review findings (strict chunked self-containment, 400 invalid ID, quarantine gates, audit test cutover)`
+- `43a214aa` — `fix(m0-07-t4): enforce admission gate on POST /api/backups and broaden 413 size-limit classifier` *(geprüfter GO-Commit)*
+
+### Umgesetzte Architektur- & Sicherheitsverträge
+1. **Vollständige V2-Ablösung & Entkopplung (`src/server/index.ts`, `src/server/backups-v2.ts`, alle 5 Routen unter `app/api/backups/**`):**
+   - `export * from "./backups.ts"` aus `src/server/index.ts` entfernt; `backups-v2.ts`, `src/server/index.ts` und sämtliche Routen unter `app/api/backups/**` sind nachweislich frei von Importen aus `src/server/backups.ts` (§2.4).
+   - Modul-lokales `v2RestoreInFlight` vollständig entfernt und durch das zentrale `globalThis`-Maintenance-Gate (`draining → exclusive → reloading → idle`) ersetzt.
+   - Neue V2-Exporte: `inspectDataDirCountsV2` (konsistente `withAppReadTransaction` + Dateidomänen + `inspectLibraryStorageStats`), `listBackupSnapshotsV2` (V1 + V2), `openBackupArchiveStreamV2` (unter `backup`-Serialisierung, konkreter FD + `fstatSync` + Web-`ReadableStream` mit Backpressure und deterministischem Windows-Handle-Close auf `cancel()`/`end`/`error`) sowie `deleteBackupSnapshotV2` (unter `backup`-Serialisierung + `assertProfileWritable`).
+   - `restoreBackupSnapshotV2Async` serialisiert Backup-ID-Lookup, Metadaten und Archivauswahl unter der `backup`-Queue gegen paralleles `DELETE`/Prune (Apply direkt in `runGuarded` unter `withAllProfileWorkQueues`, Dry-Run serialisiert + `_verifyArchiveSourceForDryRun` ohne Zielprofil-Writes).
+   - Einheitliches HTTP-Status-Mapping über `getBackupHttpStatus` + `isValidBackupId` + `assertProfileAdmitsOperation`/`assertProfileReady`: `400` (ungültige ID/Payload/Prüfsumme/inkompatible v0.8-Desktop-Payload), `404` (`BackupNotFoundError`/fehlender Transfer), `409` (`BackupConflictError`/Maintenance/gepinnter Transfer), `413` (`FormBodyLimitError`/`BackupPayloadTooLargeError`/Größen- & Quota-Limits), `503` (`ProfileLockError`/`ProfileQuarantinedError`/`ProfileNotBootstrappedError`).
+2. **Quarantäne an beiden Fehlerstellen (`Audit 4.1`):**
+   - Sowohl ein Fehler der initialen Live-Recovery (`recoverInterruptedBackupRestoreV2` am Anfang von `runGuarded`) als auch ein Fehler im Rollback (`rollBackReplaceV2` im Merge- wie Replace-Pfad) ruft `quarantineProfile(targetDir, err)` **vor** Freigabe von `exclusive` auf → dauerhafte `503`-Sperre auf allen Folge-Routen (inkl. `dryRun: true`) und `/api/health`.
+3. **Transfer-Pinning & frühe v0.8-Desktop-Ablehnung (`src/server/library.ts`, `src/server/backups-v2.ts`, `app/api/backups/import/**`):**
+   - `globalThis`-Referenzzähler (`__lhPinnedTransfers_v1`, `withPinnedLibraryTransfer`, `isLibraryTransferPinned`): `PUT`/`DELETE` lehnen gepinnte Transfers mit `409` ab, der Expiry-Sweep überspringt gepinnte Transfers; `PUT /api/backups/import/library` prüft Admission erst **nach** `await file.arrayBuffer()` unmittelbar vor dem Disk-Write.
+   - `importChunkedProfileV2Async` löst `libraryTransferId` erst innerhalb der gepinnten `_prepareTempArchive`-Phase auf und lehnt unvollständige Legacy-v0.8-Desktop-Payloads (ohne Anhangs-Binaries, ohne Fallback auf vorab hochgeladene Ziel-Anhänge) bereits im Dry-Run mit explizitem Upgrade-Hinweis ab.
+4. **Atomarer Plugin-Reload & Post-Commit-Fehlervertrag (`src/server/plugins.ts`, `src/server/backups-v2.ts`, `src/core/contracts/backups.ts`):**
+   - `reloadPluginsAfterDataChange()` ersetzt `global.__lhPlugins` atomar durch die serialisierte nächste Runtime (`disposePrevious` → `recoverPluginTaskRecords` → `host.initialize`), sodass parallele `getPluginHost()`-Aufrufer niemals einen doppelten Host erzeugen.
+   - Nach dem veröffentlichten Swap-Commit (`.restore-committed`) und Verlassen der inneren Store-Queues bleibt Admission in Phase `"reloading"` geschlossen, während `emit("activity-index-changed", {})` + relevante Domain-Events + genau ein `reloadPluginsAfterDataChange()` laufen; ein Reload-Fehler liefert `200` mit dem committed Restore-Ergebnis + `pluginReloadError` + Warnung (kein falscher `400`-Rollback-Fehler).
+
+### Verifikation & Review-Ergebnisse (`43a214aa`)
+- **Ticket-Suite (`tests/m0-07-backup-routes-and-plugin-reload.test.ts`):** **20/20 Tests, 9 Suites, 0 Fehler, 0 Skips (Exit 0)**.
+- **Vollständige M0-Suite (`tests/m0-*.test.ts`, alle 30 Dateien, `NODE_OPTIONS="--max-old-space-size=4096"`, `--test-concurrency=2` auf `3eb133c8`, zzgl. Verifikation auf `43a214aa`):** **349/349 Tests, 86 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. `m0-07-backup-routes-and-plugin-reload`, `m0-audit-desktop-transport-3-5-3-10`, `m0-audit-exclusion-filters-3-11`, T12-Near-2-GiB-/256-MiB-/`ENOSPC`-Benchmarks & WAL-Recovery).
+- **`npx tsc --noEmit`**, **`npx eslint` auf allen geänderten Dateien** & **`graphify update .`:** jeweils **Exit 0**.
+- **Unabhängiger DeepSeek-Read-only-Ticket-Review:** Erstreview (`3eb133c8`: `NO-GO`, 2 Befunde) → Fixes → Nachreview auf exakt `43a214aa9a864553e2f809b48ba25bee555047e5`: **`GO`** (0 offene Befunde; unabhängig bestätigt mit 20/20 T4, 23/23 Kern-Backup-/Exklusivitäts-Tests, `tsc` & `eslint` Exit 0).
+- **Worktree-Housekeeping:** Temporärer M0-07-T4-Worker-Worktree (`t3/backup-routes-transfers-plugin-reload`) nach sicherem Unlink seiner `node_modules`-Junctions sauber aufgeräumt (Haupt-Worktree-Abhängigkeiten, `repo-beta-paket-1` und fremde Änderungen `AGENTS.md`, `.scratch/`, `docs/agents/` unberührt).
+
+---
+
+## 6. Konkreter nächster Schritt (nach `/clear`)
+
+- Frische Session starten und **`M0-07-T5`** ([`m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md)) und/oder datei-disjunkt **`M0-07-T6`** ([`m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md)) auf `m0/m0-07-live-cutover` umsetzen.
+- Nach Abschluss von `T5` und `T6` folgt das finale Integrationsticket **`M0-07-T7`** + der umfassende unabhängige **GPT-6.2-Sol-High-Abschlussreview** für das gesamte M0-07.
