@@ -1,10 +1,9 @@
 # M0-07 Checkpoint (`m0/m0-07-live-cutover`)
 
-> **Stand:** 2026-12-06 (Zwischen-Checkpoint: `M0-07-T2` in Arbeit, Offline-Pause)  
+> **Stand:** 2026-12-07  
 > **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
-> **Geprüfter Code-Commit (`M0-07-T1`):** `a67ec7137279b67b57d3af7f1ccd00fc536057c5` (`M0-07-T1` — DeepSeek-Read-only-Review `GO`)  
-> **Gesicherter WIP-Commit (`M0-07-T2`):** `8d45a718b07036aab0c5a532f7b01fe0bb292847` auf Branch `t3/15eae058` (Worktree `C:/Users/User/.t3/worktrees/LearnHarness/t3-15eae058-06cccce53a3cdaaa/repo`) — **noch nicht auf `m0/m0-07-live-cutover` gemergt, noch ungetestet/ungeprüft**  
-> **Laufende Worker:** keine (DeepSeek-Worker für `M0-07-T2` vor Offline-Pause sauber per `task_cancel` beendet)  
+> **Letzter geprüfter Code-Commit:** `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329` (`M0-07-T2` — DeepSeek-Read-only-Review `GO`)  
+> **Laufende Worker:** keine  
 > **Merge nach `main` / Push:** nein (erst nach Abschluss aller Tickets `M0-07-T1`–`M0-07-T7` + GPT-6.2-Sol-High-Abschlussreview + Nutzerfreigabe)
 
 ---
@@ -14,11 +13,11 @@
 | Ticket | Status | Geprüfter Code-Commit | Review-Nachweis |
 |---|---|---|---|
 | [`M0-07-T1`](./m0-07/issues/M0-07-T1-decoupling-lifecycle-and-boot.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `a67ec7137279b67b57d3af7f1ccd00fc536057c5` | Interner `/code-review` (Standards + Spec) → 1. DeepSeek-Read-only-Review (`b0be8d16`: `NO-GO`, 4 Befunde) → Fixes → DeepSeek-Read-only-Nachreview (`a67ec713`: **`GO`**, 0 offene Befunde) |
-| [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) | **IN ARBEIT (WIP gesichert @ `8d45a718` auf `t3/15eae058`)** | — *(ausstehend)* | Zwischen-Checkpoint vor Ticket-Gate, `/code-review` und DeepSeek-Read-only-Review |
-| [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **OFFEN** *(benötigt `T2`)* | — | — |
+| [`M0-07-T2`](./m0-07/issues/M0-07-T2-stores-queues-and-b09-transactions.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329` | Interner `/code-review` (Standards + Spec, 5 Befunde auf `53c3939a` direkt behoben → `3dc6687e`) → Unabhängiger DeepSeek-Read-only-Review (`3dc6687e`: **`GO`**, 0 offene Befunde) |
+| [`M0-07-T3`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md) | **OFFEN (entsperrt)** | — | — |
 | [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **OFFEN** *(benötigt `T3`)* | — | — |
-| [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **OFFEN (entsperrt, datei-disjunkt zu `T2`–`T4`/`T6`)** | — | — |
-| [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **OFFEN** *(benötigt `T2`)* | — | — |
+| [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T4`/`T6`)** | — | — |
+| [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **OFFEN (entsperrt, datei-disjunkt zu `T3`–`T5`)** | — | — |
 | [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **OFFEN** *(benötigt `T4`, `T5`, `T6`)* | — | — |
 
 ---
@@ -47,23 +46,31 @@
 
 ---
 
-## 3. Zwischenstand `M0-07-T2` & konkreter nächster Schritt (Wiederaufnahme)
+## 3. Zusammenfassung `M0-07-T2` (`8c0f03f8..3dc6687e`)
 
-### Gesicherter WIP-Stand (`t3/15eae058` @ `8d45a718`)
-- Alle 11 im Ticket `M0-07-T2` erlaubten Dateien wurden im isolierten DeepSeek-Worktree (`C:/Users/User/.t3/worktrees/LearnHarness/t3-15eae058-06cccce53a3cdaaa/repo`) bearbeitet und als WIP-Commit `8d45a718b07036aab0c5a532f7b01fe0bb292847` auf Branch `t3/15eae058` gesichert:
-  - `src/server/stores.ts`, `src/server/observability.ts`, `src/server/goals.ts`, `src/server/learner-memory.ts`, `src/server/exam-sim.ts`, `src/server/chats.ts`, `src/server/activity-index.ts`, `src/server/library.ts`, `app/api/learner/memory/route.ts`, `instrumentation.ts`
-  - `tests/m0-07-b09-transactions-and-store-cutover.test.ts` (1.362 Zeilen)
-- **Wichtig:** Der DeepSeek-Worker wurde vor Abschluss seines Test-Gates sauber per `task_cancel` pausiert. Der Commit `8d45a718` ist daher **noch nicht** auf `m0/m0-07-live-cutover` integriert und noch nicht verifiziert.
-- **Architektur-Vorgaben (bereits im Implementer-Brief fixiert):**
-  - `stores.ts`: 6 SQLite-Stores verdrahtet, Top-Level-Seiteneffekte in explizites `initializeRuntimeServices()` ausgelagert, Aufruf in `instrumentation.ts` nach `bootState === "ready"` vor `initializeModelCatalog()`/`initializePlugins()`/`markProfileServiceReady()` (bei Fehler `quarantineProfile(..., "BOOT_FAILED")`).
-  - `deleteGoal(id)`: Cross-Goal-Node-ID-Schutz (`node_1` usw. nicht global eindeutig → überlebende Goals und gemeinsame Node-IDs werden nicht beschädigt) über alle 5 Tabellen (`competencies`, `exam_simulations`, `chats`, `observations`, `evidence`).
-  - `archiveCompetency(id)`, `finishChatRecordDeletion(chatId)` (In-Memory-Cleanup erst nach Commit), `updateSessionLearningContext(...)` (ohne doppelte `activity-index-changed`-Emission), `emitAppDbEvent(...)` für Event-Parität, `legacyRepairV080At`-Erhalt + `lastError`-Bereinigung in `runMemoryCuratorNow`.
+### Commits auf `m0/m0-07-live-cutover`
+- `53c3939a` — `feat(m0-07-t2): switch 6 live stores & queues to SQLite and enforce B-09 transactions`
+- `3dc6687e` — `fix(m0-07-t2): preserve malformed evidence JSON, harden goal cleanup, and fix rollback/register tests` *(geprüfter GO-Commit)*
 
-### Konkrete nächste Schritte bei Fortsetzung
-1. **Diff inspizieren & testen:** `git diff f8546418..8d45a718` im Repo prüfen; `8d45a718` auf `m0/m0-07-live-cutover` cherry-picken / mergen (oder erst im Worktree testen und ggf. kleine Korrekturen vornehmen) und das vollständige Ticket-Gate ausführen:
-   - `node --import tsx --test tests/m0-07-b09-transactions-and-store-cutover.test.ts`
-   - Alle `tests/m0-*.test.ts` (`$env:NODE_OPTIONS="--max-old-space-size=4096"`; `--test-concurrency=2`)
-   - `npx tsc --noEmit`, `npx eslint` auf allen 11 Dateien, `graphify update .`
-2. **Interner `/code-review` (Standards + Spec)** durch Orchestrator auf `f8546418..<T2-Commit>`, etwaige Befunde per `/tdd` beheben.
-3. **Unabhängiger DeepSeek-Read-only-Ticket-Review** (`opencode` / `openrouter/deepseek/deepseek-v4.1-flash-1017`, `variant: "max"`) in frischer Read-only-Session (+ ggf. Nachreview bis `GO`).
-4. **Ticket-Abschluss `M0-07-T2`:** Ticket-Datei, `STATUS.md` und diesen Checkpoint auf `ERLEDIGT` aktualisieren, erledigten Worktree `t3/15eae058` aufräumen, dann stoppen (kein Merge nach `main`, kein Push).
+### Umgesetzte Architektur- & Sicherheitsverträge
+1. **Live-Store-Cutover & Runtime-Init (`src/server/stores.ts`, `instrumentation.ts`, `src/server/observability.ts`):** Alle 6 vernetzten Stores (`chatStore`, `jobStore`, `learnerStore`, `goalsStore`, `activityIndexStore`, `examSimStore`) auf SQLite umgestellt; 4 Dateistores unverändert. Modul-Top-Level-Seiteneffekte aus `stores.ts` entfernt und in `initializeRuntimeServices()` ausgelagert; Aufruf erst in Schritt 4 von `instrumentation.ts` nach `boot.ok` (vor Catalog, Plugins und `markProfileServiceReady`), bei Fehler fail-closed auf `BOOT_FAILED` (`503 retryable: false`). `observability.ts` nutzt/re-exportiert `stores.chatStore`.
+2. **`globalThis`-Queues & synchrone Activity (`goals.ts`, `learner-memory.ts`, `exam-sim.ts`, `library.ts`, `activity-index.ts`):** Alle seriellen Queues auf `enqueueSqliteGoalWork`, `enqueueSqliteLearnerWork`, `enqueueSqliteExamSimWork` bzw. `enqueueNamedSerialWork("library", fn)` umgestellt; `activity-index.ts` bleibt strikt synchron und nutzt `emitAppDbEvent(...)`.
+3. **Vollständige B-09 Cross-Store-Transaktionen & Event-Parität (`goals.ts`, `learner-memory.ts`, `chats.ts`, `app/api/learner/memory/route.ts`):**
+   - `deleteGoal(id)` bereinigt atomar `goals`, `competencies`, `exam_simulations`, `chats` (`goal_id`/`roadmap_node_id` + `learningContext` via `saveLearningContext`), `observations` und `evidence` (Spalten + `payload_json`) unter Schutz überlebender Goals mit gleichen per-Goal-Node-IDs (`node_1`, …).
+   - `archiveCompetency(id)` bereinigt atomar `competencies`, `watchpoints`, `observations` und `goals`.
+   - `finishChatRecordDeletion(chatId)` bereinigt atomar `jobs`, `chats`, `evidence` (`chat_id = NULL` + `payload_json.chatId`), `activity_index` und `goals.linkedSessionIds`; In-Memory-Folgeaktionen (`discardChatDeliveries`, `clearTurnFailure`, `sideChats.stopAll`) laufen erst nach Commit; vorgelagerte Dateigrenze `deleteChatTraces` explizit dokumentiert.
+   - `updateSessionLearningContext(...)` kapselt `ensureCompetency` + `saveLearningContext` + `updateActivityIndexForChat` atomar im Server-Layer (ESLint-4-Zonen-konform) ohne doppelte `activity-index-changed`-Emission.
+4. **Bugfix `legacyRepairV080At` (`learner-memory.ts::runMemoryCuratorNow`):** Erfolgreiche Curator-Läufe mergen `readCuratorState()`, erhalten `legacyRepairV080At` und bereinigen veraltetes `lastError`.
+
+### Verifikation & Review-Ergebnisse (`3dc6687e`)
+- **Ticket-Suite (`tests/m0-07-b09-transactions-and-store-cutover.test.ts`):** **31/31 Tests, 7 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. echtem `instrumentation.register()`-Fehlerpfad, echten `captureEventsExpectThrow`-Rollback-Assertions an allen Kaskadenübergängen und statischem Import-Guard).
+- **Vollständige M0-Suite (`tests/m0-*.test.ts`, 28 Dateien):** **321/321 Tests, 72 Suites, 0 Fehler, 0 Skips (Exit 0)** (inkl. T12-Near-2-GiB-/`ENOSPC`-Nachweisen; unabhängig erneut bestätigt im DeepSeek-Review auf `3dc6687e`).
+- **`npx tsc --noEmit`**, **`npx eslint` auf allen 11 Dateien**, **`graphify update .`** & **`git diff --check`:** jeweils **Exit 0** / sauber.
+- **Unabhängiger DeepSeek-Read-only-Ticket-Review:** **`GO`** auf exakt `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329` (0 offene Befunde).
+
+---
+
+## 4. Konkreter nächster Schritt (nach `/clear`)
+
+- Frische Session starten und **`M0-07-T3`** ([`m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md`](./m0-07/issues/M0-07-T3-exclusivity-drain-and-file-guards.md)) auf `m0/m0-07-live-cutover` umsetzen (Exklusivitäts-Gate, vollständiger Async-Drain & Dateischreiber-Guards).
+- Optional parallel/unabhängig in separaten Sessions (0 Datei-Überlappung): **`M0-07-T5`** (Electron-V2-Verdrahtung, WAL-Snapshot & geordneter Windows-Shutdown) und/oder **`M0-07-T6`** (Legacy-CLI-Fail-Closed-Guards & `backfill-graph.ts`).

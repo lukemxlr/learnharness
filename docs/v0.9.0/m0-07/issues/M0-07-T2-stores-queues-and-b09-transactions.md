@@ -1,7 +1,7 @@
 # M0-07-T2 — Live-Store-Cutover, `globalThis`-Queues & B-09 Cross-Store-Transaktionen
 
 - **Ticket-ID:** `M0-07-T2`
-- **Status:** `OFFEN` (wartet auf `M0-07-T1`)
+- **Status:** `ERLEDIGT auf m0/m0-07-live-cutover` (geprüfter Code-Commit: `3dc6687efaf6fa9b12c26f3538cc0028ae5cf329`, DeepSeek-Read-only-Review `GO`)
 - **Integrationsbranch:** `m0/m0-07-live-cutover`
 - **Audit- / Plan-Bezug:** Audit `5.3` (Store- & Queue-Bindings), Implementierungsplan Task 0.3 / B-09, `legacyRepairV080At`-Fix, Review-Befunde #1 (`stores.ts`), #3 (Activity-Rolle) & #7 (vollständige B-09-Kaskaden)
 - **Priorität:** `Kritisch`
