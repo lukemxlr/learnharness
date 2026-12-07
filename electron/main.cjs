@@ -44,7 +44,7 @@ const {
 	detectCloudflareAccessResponse,
 	probeServerHealth,
 } = require("./remote-config.cjs");
-const { inspectLocalDataDir, migrateLocalDataToServer } = require("./local-migrate.cjs");
+const { inspectLocalDataDir, migrateLocalDataToServer } = require("./local-migrate-v2.cjs");
 const { randomBytes } = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -202,12 +202,15 @@ if (process.argv.includes("--browser-service")) {
 				win.focus();
 			}
 		});
-		main().catch((err) => {
+		main().catch(async (err) => {
 			const message = err instanceof Error ? err.message : String(err);
 			log(`fatal startup error: ${message}`);
 			try {
 				dialog.showErrorBox("LearnHarness could not start", `${message}\n\nDetails were written to userData/logs/main.log.`);
 			} catch { /* ignore if app not ready */ }
+			try {
+				await shutdownServerGracefully();
+			} catch { /* best effort before exit */ }
 			app.exit(1);
 		});
 	}
@@ -380,21 +383,156 @@ function startServer(port) {
 	});
 }
 
-/** No "ready" event exists — poll until the server answers (docs-confirmed). */
+/** No "ready" event exists — poll `/api/health` until the profile is READY.
+ *
+ * Boot is differentiated: a temporary `503 { ok:false, retryable:true }`
+ * (e.g. BOOT_IN_PROGRESS during legacy migration) keeps polling; a final
+ * `503 { ok:false, retryable:false }` (PROFILE_LOCKED / QUARANTINED / BOOT_FAILED)
+ * fail-fasts immediately with the exact lock path and §6.4 recovery reference.
+ * Only `200 { ok:true }` counts as ready. */
 function waitUntilUp(url, tries = 150) {
+	const healthUrl = new URL("/api/health", url).toString();
 	return new Promise((resolve, reject) => {
+		let lastDescription = "";
 		const attempt = (n) => {
-			const req = http.get(url, (res) => {
-				res.resume();
-				resolve(res.statusCode !== undefined);
+			let settled = false;
+			const retryOrFail = (description) => {
+				if (settled) return;
+				settled = true;
+				lastDescription = description || lastDescription;
+				if (n <= 0) {
+					reject(
+						new Error(
+							`Server never became ready on ${healthUrl}${lastDescription ? `: ${lastDescription}` : ""}`,
+						),
+					);
+					return;
+				}
+				setTimeout(() => attempt(n - 1), 200);
+			};
+			const req = http.get(healthUrl, (res) => {
+				const chunks = [];
+				let bytes = 0;
+				res.on("data", (chunk) => {
+					if (settled) return;
+					bytes += chunk.length;
+					if (bytes > 16_384) {
+						retryOrFail("health response exceeded maximum size");
+						res.destroy();
+						req.destroy();
+						return;
+					}
+					chunks.push(chunk);
+				});
+				res.on("error", (err) => {
+					retryOrFail(err?.message || "health response failed");
+				});
+				res.on("end", () => {
+					if (settled) return;
+					let body = null;
+					try {
+						body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+					} catch {
+						/* invalid JSON is not readiness */
+					}
+					settled = true;
+					if (res.statusCode === 200 && body?.ok === true) {
+						resolve(body);
+						return;
+					}
+					if (res.statusCode === 503 && body?.ok === false && body?.retryable === false) {
+						const code = typeof body.code === "string" && body.code ? body.code : "BOOT_FAILED";
+						const detail = typeof body.error === "string" && body.error ? body.error : "unknown boot failure";
+						const lockPath = typeof body.lockPath === "string" && body.lockPath ? body.lockPath : null;
+						reject(
+							new Error(
+								`Server failed to start (${code}): ${detail}` +
+								(lockPath ? `. Lock file: ${lockPath}` : "") +
+								". See docs/setup-and-operation.md §6.4 for the offline lock/recovery procedure.",
+							),
+						);
+						return;
+					}
+					const code = typeof body?.code === "string" && body.code ? ` (${body.code})` : "";
+					if (n <= 0) {
+						reject(new Error(`Server never became ready on ${healthUrl}: HTTP ${res.statusCode ?? "unknown"}${code}`));
+						return;
+					}
+					setTimeout(() => attempt(n - 1), 200);
+				});
 			});
-			req.on("error", () => {
-				if (n <= 0) reject(new Error(`server never answered on ${url}`));
-				else setTimeout(() => attempt(n - 1), 200);
+			req.on("error", (err) => {
+				retryOrFail(err?.message || `server never answered on ${healthUrl}`);
+			});
+			req.setTimeout?.(5000, () => {
+				req.destroy(new Error("health request timed out"));
 			});
 		};
 		attempt(tries);
 	});
+}
+
+let shutdownPromise = null;
+let serverShutdownComplete = false;
+
+/**
+ * The single idempotent shutdown path for the child server across all quit paths.
+ * Sends `{ type: "lh:shutdown" }` so the child drains maintenance, closes SQLite,
+ * and removes `.profile.lock`; only a timeout falls back to a hard kill.
+ */
+function shutdownServerGracefully({ timeoutMs = 4000 } = {}) {
+	if (shutdownPromise) return shutdownPromise;
+	shutdownPromise = (async () => {
+		try {
+			chatgpt?.close?.();
+		} catch { /* best effort */ }
+		try {
+			subscriptions?.close?.();
+		} catch { /* best effort */ }
+
+		const child = serverProcess;
+		if (!child || serverShutdownComplete) {
+			serverShutdownComplete = true;
+			return;
+		}
+
+		await new Promise((resolve) => {
+			let finished = false;
+			let timer;
+			const finish = () => {
+				if (finished) return;
+				finished = true;
+				if (timer !== undefined) clearTimeout(timer);
+				resolve();
+			};
+			timer = setTimeout(() => {
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					try { child.kill?.(); } catch { /* already gone */ }
+				}
+				if (serverProcess === child) serverProcess = null;
+				finish();
+			}, timeoutMs);
+			timer.unref?.();
+			child.once("exit", () => {
+				serverShutdownComplete = true;
+				if (serverProcess === child) serverProcess = null;
+				finish();
+			});
+			try {
+				if (child.connected && typeof child.send === "function") {
+					child.send({ type: "lh:shutdown" });
+				} else {
+					child.kill("SIGTERM");
+				}
+			} catch {
+				try { child.kill("SIGTERM"); } catch { /* already gone */ }
+			}
+		});
+		serverShutdownComplete = true;
+	})();
+	return shutdownPromise;
 }
 
 function killServer() {
@@ -403,6 +541,7 @@ function killServer() {
 	if (!serverProcess) return;
 	const child = serverProcess;
 	serverProcess = null;
+	serverShutdownComplete = true;
 	child.kill("SIGTERM");
 	setTimeout(() => {
 		try {
@@ -1138,13 +1277,10 @@ function checkForUpdates({ manual = false } = {}) {
 		});
 }
 
-function installUpdateNow() {
-	// Kill the server BEFORE the quit-and-install (see block comment).
-	try {
-		killServer();
-	} catch {
-		/* already dead */
-	}
+async function installUpdateNow() {
+	// Drain and close the child server BEFORE the quit-and-install (see block comment).
+	// A plain kill would orphan the SQLite profile lock on Windows.
+	await shutdownServerGracefully();
 	autoUpdater?.quitAndInstall();
 }
 
@@ -1352,8 +1488,21 @@ async function main() {
 		if (process.platform !== "darwin") app.quit();
 	});
 
-	// The child must not outlive us — cover every quit path.
-	app.on("before-quit", killServer);
+	// The child must not outlive us — cover every quit path. Normal quits drain the
+	// child via IPC so SQLite closes and `.profile.lock` is removed (Windows stale-lock
+	// prevention); `killServer` remains only as a synchronous last resort.
+	let quitAfterGracefulShutdown = false;
+	app.on("before-quit", (event) => {
+		if (quitAfterGracefulShutdown) return;
+		if (!serverProcess || serverShutdownComplete) return;
+		event.preventDefault();
+		void shutdownServerGracefully()
+			.catch(() => { /* last-resort exit below */ })
+			.finally(() => {
+				quitAfterGracefulShutdown = true;
+				app.quit();
+			});
+	});
 	process.on("exit", killServer);
 	process.on("SIGHUP", killServer);
 
@@ -1494,12 +1643,12 @@ async function main() {
 		// interval fire after it below. setupAutoUpdater's contract: failures
 		// are log lines — this can never block boot.
 		setupAutoUpdater();
-		ipcMain.on("lh:update-install", (event) => {
+		ipcMain.on("lh:update-install", async (event) => {
 			if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, getAllowedOrigin(url), BrowserWindow)) {
 				log("auto-update: ignored install request from an untrusted sender");
 				return;
 			}
-			installUpdateNow();
+			await installUpdateNow();
 		});
 		ipcMain.handle("lh:update:get", (event) => {
 			if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, getAllowedOrigin(url), BrowserWindow)) throw new Error("Untrusted desktop request.");
@@ -1528,12 +1677,12 @@ async function main() {
 		});
 
 		setupAutoUpdater();
-		ipcMain.on("lh:update-install", (event) => {
+		ipcMain.on("lh:update-install", async (event) => {
 			if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, getAllowedOrigin(), BrowserWindow)) {
 				log("auto-update: ignored install request from an untrusted sender");
 				return;
 			}
-			installUpdateNow();
+			await installUpdateNow();
 		});
 		ipcMain.handle("lh:update:get", (event) => {
 			if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, getAllowedOrigin(), BrowserWindow)) throw new Error("Untrusted desktop request.");
@@ -1593,15 +1742,24 @@ async function main() {
 			if (!trustedAppWindows.has(win) || !trustedSender(event, getAllowedOrigin(), BrowserWindow)) {
 				throw new Error("Untrusted remote request.");
 			}
-			if (!activeRemoteOrigin) {
+			const targetOrigin = activeRemoteOrigin;
+			if (!targetOrigin) {
 				return { ok: false, error: "Not connected to a remote server." };
 			}
 			const dryRun = Boolean(opts?.dryRun);
 			if (!dryRun) {
-				const preview = inspectLocalDataDir(DATA_DIR());
+				let preview;
+				try {
+					preview = inspectLocalDataDir(DATA_DIR());
+				} catch (err) {
+					return {
+						ok: false,
+						error: err instanceof Error ? err.message : String(err),
+					};
+				}
 				const counts = preview?.counts ?? {};
 				const summary = [
-					`Target server: ${activeRemoteOrigin}`,
+					`Target server: ${targetOrigin}`,
 					`Local chats: ${counts.chats ?? 0}, attachments: ${counts.attachments ?? 0}, flashcards: ${counts.flashcards ?? 0}`,
 					"",
 					"Your local data will be uploaded and merged into the remote server. Secrets (API keys and credentials) are never uploaded.",
@@ -1613,11 +1771,26 @@ async function main() {
 					cancelId: 0,
 					noLink: true,
 					title: "Confirm Local Data Migration",
-					message: `Upload local study data to ${activeRemoteOrigin}?`,
+					message: `Upload local study data to ${targetOrigin}?`,
 					detail: summary,
 				});
 				if (confirm?.response !== 1) {
 					return { ok: false, cancelled: true, error: "Migration cancelled by user." };
+				}
+				// Re-validate the trusted window/sender AND immutable target origin after
+				// the dialog: a remote-server switch while the modal is open must abort.
+				if (
+					!win ||
+					win.isDestroyed?.() ||
+					!trustedAppWindows.has(win) ||
+					!trustedSender(event, getAllowedOrigin(), BrowserWindow) ||
+					activeRemoteOrigin !== targetOrigin
+				) {
+					return {
+						ok: false,
+						cancelled: true,
+						error: "Migration target or window changed while the confirmation dialog was open.",
+					};
 				}
 			}
 			const fetchImpl = typeof electronNet?.fetch === "function"
@@ -1626,9 +1799,10 @@ async function main() {
 			return migrateLocalDataToServer({
 				dataDir: DATA_DIR(),
 				userDataDir: app.getPath("userData"),
-				serverOrigin: activeRemoteOrigin,
+				serverOrigin: targetOrigin,
 				dryRun,
 				fetchImpl,
+				probeRedirectImpl: () => probeWithElectronSession(targetOrigin),
 			});
 		});
 
@@ -1704,7 +1878,7 @@ async function main() {
 				(wantLanMic && validated.origin !== appliedInsecureLanOrigin);
 
 			if (needsRelaunch && typeof app.relaunch === "function" && typeof app.exit === "function") {
-				try { killServer(); } catch { /* ignore */ }
+				await shutdownServerGracefully();
 				app.relaunch();
 				app.exit(0);
 				return { ok: true, serverUrl: validated.origin, relaunching: true };

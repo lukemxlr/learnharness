@@ -24,7 +24,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { Transform } = require("node:stream");
 const { finished } = require("node:stream/promises");
 const { DatabaseSync } = require("node:sqlite");
-const { isCloudflareAccessUrl } = require("./remote-config.cjs");
+const { isCloudflareAccessUrl, detectCloudflareAccessResponse } = require("./remote-config.cjs");
 
 const V2_FILE_MANAGED_TOP_DIRS = new Set([
 	"graph",
@@ -46,6 +46,8 @@ const SHA256_RE = /^[a-f0-9]{64}$/;
 const ATTACHMENT_URL_RE = /(?:\/|\\\/|\\u002[fF])api(?:\/|\\\/|\\u002[fF])attachments(?:\/|\\\/|\\u002[fF])([a-f0-9]{64})\b/g;
 const LIBRARY_FILE_ID_RE = /^lib_f_[a-zA-Z0-9_-]{8,64}$/;
 const APP_DB_NAME = "learnharness.db";
+const PROFILE_LOCK_FILENAME = ".profile.lock";
+const SQLITE_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const SQLITE_ATTACHMENT_SCAN_TABLES = [
 	"chats",
 	"chat_messages",
@@ -168,58 +170,158 @@ function hasSqliteDb(dataDir) {
 	return Boolean(fs.lstatSync(dbPath, { throwIfNoEntry: false })?.isFile());
 }
 
-function readSqliteDbCounts(dbPath) {
-	const db = new DatabaseSync(dbPath, { readOnly: true });
+function canonicalProfileKey(dataDir) {
+	const resolved = path.resolve(dataDir);
+	let canonical = resolved;
 	try {
-		db.exec("PRAGMA busy_timeout = 5000;");
-		const countOf = (table) => {
-			try {
-				const row = db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
-				return Number(row?.c ?? 0);
-			} catch {
-				return 0;
-			}
-		};
-		return {
-			chats: countOf("chats"),
-			jobs: countOf("jobs"),
-			competencies: countOf("competencies"),
-			evidenceEntries: countOf("evidence"),
-			goals: countOf("goals"),
-			examSims: countOf("exam_simulations"),
-			watchpoints: countOf("watchpoints"),
-		};
-	} finally {
-		db.close();
+		canonical = fs.realpathSync.native(resolved);
+	} catch { /* profile may not exist yet */ }
+	return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+/**
+ * A SQLite handle already open in THIS process still denotes a profile this process
+ * itself owns. The copy boundary below remains strictly read-only; only foreign/stale
+ * `.profile.lock` files are rejected. In production remote mode the local server is
+ * never running, so the lock guard is fully strict.
+ */
+function hasInProcessOpenDbForProfile(dataDir) {
+	try {
+		const registry = globalThis.__lhProfileLockRegistry_v1;
+		if (!(registry instanceof Map)) return false;
+		const entry = registry.get(canonicalProfileKey(dataDir));
+		return Boolean(entry && Number(entry.dbRefs) > 0);
+	} catch {
+		return false;
+	}
+}
+
+function assertNoSourceProfileConflict(dataDir) {
+	const resolved = path.resolve(dataDir);
+	const lockPath = path.join(resolved, PROFILE_LOCK_FILENAME);
+	const lockStat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+	if (lockStat && !hasInProcessOpenDbForProfile(resolved)) {
+		throw new Error(
+			`Local profile is active or has a stale ownership lock (${lockPath}). ` +
+			"Stop the local LearnHarness server first and follow docs/setup-and-operation.md §6.4 before migrating.",
+		);
+	}
+
+	const journalPath = path.join(resolved, `${APP_DB_NAME}-journal`);
+	const journalStat = fs.lstatSync(journalPath, { throwIfNoEntry: false });
+	if (journalStat && (journalStat.isSymbolicLink() || journalStat.size > 0)) {
+		throw new Error(
+			`Local profile has an unfinished SQLite journal (${journalPath}); refusing to snapshot an inconsistent source. ` +
+			"Close the local profile cleanly and follow docs/setup-and-operation.md §6.4 before migrating.",
+		);
+	}
+
+	for (const name of [APP_DB_NAME, `${APP_DB_NAME}-wal`]) {
+		const target = path.join(resolved, name);
+		const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+		if (stat?.isSymbolicLink()) {
+			throw new Error(`Local profile path is a symbolic link (${target}); refusing to snapshot it.`);
+		}
 	}
 }
 
 /**
+ * The single read-only boundary for local SQLite profiles.
+ *
+ * The LIVE source DB is never opened by SQLite: its main file (+ a non-empty `-wal`)
+ * is copied to a disposable private directory in `os.tmpdir()`, and only that copy is
+ * handed to the callback. Pre/post SHA-256 fingerprints make a concurrent source
+ * mutation abort the migration instead of producing a torn snapshot.
+ */
+function withPrivateSqliteCopy(sourceDbPath, fn) {
+	assertNoSourceProfileConflict(path.dirname(sourceDbPath));
+	const preFingerprint = captureSqliteDbFingerprint(sourceDbPath);
+	if (preFingerprint === "missing") {
+		throw new Error(`Local SQLite database is missing or unreadable: ${sourceDbPath}`);
+	}
+
+	const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-sqlite-ro-"));
+	const tempDbPath = path.join(tempDir, path.basename(sourceDbPath));
+	try {
+		fs.copyFileSync(sourceDbPath, tempDbPath);
+		const walPath = `${sourceDbPath}-wal`;
+		const walStat = fs.lstatSync(walPath, { throwIfNoEntry: false });
+		if (walStat?.isFile() && !walStat.isSymbolicLink() && walStat.size > 0) {
+			fs.copyFileSync(walPath, `${tempDbPath}-wal`);
+		}
+		// Never copy `-shm`: SQLite recreates it inside the private temp dir on open.
+
+		assertNoSourceProfileConflict(path.dirname(sourceDbPath));
+		const postFingerprint = captureSqliteDbFingerprint(sourceDbPath);
+		if (preFingerprint !== postFingerprint) {
+			throw new Error("Local profile changed during snapshot capture; aborting inconsistent migration.");
+		}
+
+		return fn(tempDbPath);
+	} finally {
+		try {
+			fs.rmSync(tempDir, { recursive: true, force: true });
+		} catch { /* best effort */ }
+	}
+}
+
+function readSqliteDbCounts(sourceDbPath) {
+	return withPrivateSqliteCopy(sourceDbPath, (tempDbPath) => {
+		const db = new DatabaseSync(tempDbPath);
+		try {
+			db.exec("PRAGMA busy_timeout = 5000;");
+			const countOf = (table) => {
+				try {
+					const row = db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
+					return Number(row?.c ?? 0);
+				} catch {
+					return 0;
+				}
+			};
+			return {
+				chats: countOf("chats"),
+				jobs: countOf("jobs"),
+				competencies: countOf("competencies"),
+				evidenceEntries: countOf("evidence"),
+				goals: countOf("goals"),
+				examSims: countOf("exam_simulations"),
+				watchpoints: countOf("watchpoints"),
+			};
+		} finally {
+			db.close();
+		}
+	});
+}
+
+/**
  * Create a standalone single-file consistent SQLite snapshot using `VACUUM INTO ?`
- * (safe even while live learnharness.db is open in WAL mode with uncheckpointed writes).
+ * exclusively on a private disposable copy (safe even while live learnharness.db is
+ * open in WAL mode with uncheckpointed writes; source DB/WAL/SHM stay untouched).
  */
 function snapshotSqliteDb(sourceDbPath, destDbPath) {
 	fs.mkdirSync(path.dirname(destDbPath), { recursive: true });
 	if (fs.existsSync(destDbPath)) {
 		fs.unlinkSync(destDbPath);
 	}
-	const db = new DatabaseSync(sourceDbPath);
-	try {
-		db.exec("PRAGMA busy_timeout = 5000;");
-		db.prepare("VACUUM INTO ?").run(path.resolve(destDbPath));
-	} finally {
-		db.close();
-	}
-	const verifyDb = new DatabaseSync(destDbPath, { readOnly: true });
-	try {
-		const rows = verifyDb.prepare("PRAGMA integrity_check").all();
-		const details = rows.map((r) => String(r?.integrity_check ?? ""));
-		if (!(details.length === 1 && details[0] === "ok")) {
-			throw new Error(`Local SQLite snapshot failed integrity check: ${details.join("; ")}`);
+	withPrivateSqliteCopy(sourceDbPath, (tempDbPath) => {
+		const db = new DatabaseSync(tempDbPath);
+		try {
+			db.exec("PRAGMA busy_timeout = 5000;");
+			db.prepare("VACUUM INTO ?").run(path.resolve(destDbPath));
+		} finally {
+			db.close();
 		}
-	} finally {
-		verifyDb.close();
-	}
+		const verifyDb = new DatabaseSync(destDbPath, { readOnly: true });
+		try {
+			const rows = verifyDb.prepare("PRAGMA integrity_check").all();
+			const details = rows.map((r) => String(r?.integrity_check ?? ""));
+			if (!(details.length === 1 && details[0] === "ok")) {
+				throw new Error(`Local SQLite snapshot failed integrity check: ${details.join("; ")}`);
+			}
+		} finally {
+			verifyDb.close();
+		}
+	});
 }
 
 function collectLocalFiles(dataDir, { isSqlite }) {
@@ -361,6 +463,7 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 
 function inspectLocalDataDir(dataDir) {
 	const resolved = path.resolve(dataDir);
+	assertNoSourceProfileConflict(resolved);
 	const isSqlite = hasSqliteDb(resolved);
 	const files = collectLocalFiles(resolved, { isSqlite });
 	const counts = emptyCounts();
@@ -494,21 +597,32 @@ function fileTreeFingerprintsEqual(left, right) {
 function captureSqliteDbFingerprint(dbPath) {
 	const stat = fs.lstatSync(dbPath, { bigint: true, throwIfNoEntry: false });
 	if (!stat || !stat.isFile() || stat.isSymbolicLink()) return "missing";
-	const header = Buffer.alloc(100);
-	const fd = fs.openSync(dbPath, "r");
-	let headerLen = 0;
+	let dbHash;
 	try {
-		headerLen = fs.readSync(fd, header, 0, 100, 0);
-	} finally {
-		fs.closeSync(fd);
+		dbHash = hashFileStreamedSha256Sync(dbPath);
+	} catch {
+		return "missing";
 	}
+	const dbToken = `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${dbHash}`;
 	const walPath = `${dbPath}-wal`;
 	const walStat = fs.lstatSync(walPath, { bigint: true, throwIfNoEntry: false });
-	const walToken =
-		walStat && walStat.isFile() && !walStat.isSymbolicLink()
-			? `${walStat.size}:${walStat.mtimeNs}:${walStat.ctimeNs}:${walStat.ino}:${hashFileStreamedSha256Sync(walPath)}`
-			: "absent";
-	return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}:${header.subarray(0, headerLen).toString("hex")}|wal:${walToken}`;
+	let walToken = "absent";
+	if (walStat) {
+		if (walStat.isSymbolicLink()) {
+			walToken = "symlink";
+		} else if (!walStat.isFile()) {
+			walToken = "nonfile";
+		} else if (walStat.size === 0n) {
+			walToken = `empty:${walStat.size}:${walStat.mtimeNs}:${walStat.ctimeNs}:${walStat.ino}`;
+		} else {
+			try {
+				walToken = `${walStat.size}:${walStat.mtimeNs}:${walStat.ctimeNs}:${walStat.ino}:${hashFileStreamedSha256Sync(walPath)}`;
+			} catch {
+				walToken = "unreadable";
+			}
+		}
+	}
+	return `${dbToken}|wal:${walToken}`;
 }
 
 /**
@@ -524,6 +638,10 @@ function verifySqliteSnapshotUnchanged(sourceDbPath, snapshotDbPath, preDb, post
 	try {
 		snapshotSqliteDb(sourceDbPath, verifySnapPath);
 		return hashFileStreamedSha256Sync(snapshotDbPath) === hashFileStreamedSha256Sync(verifySnapPath);
+	} catch {
+		// A lock/journal appearing during verification (or any unreadable source state)
+		// means the source generation cannot be verified as stable.
+		return false;
 	} finally {
 		try {
 			fs.rmSync(verifySnapPath, { force: true });
@@ -533,6 +651,7 @@ function verifySqliteSnapshotUnchanged(sourceDbPath, snapshotDbPath, preDb, post
 
 function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 	const resolved = path.resolve(dataDir);
+	assertNoSourceProfileConflict(resolved);
 	const isSqlite = hasSqliteDb(resolved);
 	const sourceDbPath = path.join(resolved, APP_DB_NAME);
 	const preFiles = captureFileTreeFingerprint(resolved, { isSqlite });
@@ -588,6 +707,127 @@ function createLocalSafetyCopy(dataDir, userDataDir, options = {}) {
 		} catch { /* ignore */ }
 		throw err;
 	}
+}
+
+function normalizeServerOrigin(serverOrigin) {
+	if (typeof serverOrigin !== "string" || !serverOrigin.trim()) {
+		throw new Error("Server origin must be a non-empty http:// or https:// URL.");
+	}
+	let parsed;
+	try {
+		parsed = new URL(serverOrigin);
+	} catch {
+		throw new Error("Server origin must be a valid http:// or https:// URL.");
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		throw new Error("Server origin must use http:// or https://.");
+	}
+	if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+		throw new Error("Server origin must not include credentials, a query string, or a fragment.");
+	}
+	if (!parsed.hostname || parsed.origin === "null") {
+		throw new Error("Server origin must include a valid host.");
+	}
+	return parsed.origin;
+}
+
+function getResponseHeader(res, targetLower) {
+	const headers = res?.headers;
+	if (!headers) return undefined;
+	if (typeof headers.get === "function") return headers.get(targetLower);
+	if (typeof headers === "object") {
+		for (const [key, value] of Object.entries(headers)) {
+			if (key.toLowerCase() !== targetLower) continue;
+			return Array.isArray(value) ? value[0] : value;
+		}
+	}
+	return undefined;
+}
+
+function cloudflareAccessExpiredError() {
+	return new Error("Cloudflare Access session expired during migration. Reload to sign in again, then retry.");
+}
+
+function resolveRedirectLocation(location, expectedOrigin) {
+	if (typeof location !== "string" || !location) return null;
+	try {
+		return new URL(location, expectedOrigin).toString();
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Every HTTP step of the migration is pinned to one immutable server origin.
+ * Redirects are NEVER followed for reads or writes (Electron `net.fetch` with
+ * `redirect: "manual"` throws "Redirect was cancelled"; Node fetch returns a 3xx
+ * or an opaqueredirect). Cloudflare Access redirects stay identifiable as session
+ * expiry; every other redirect aborts before any bytes/cookies reach a foreign origin.
+ */
+async function fetchSameOrigin({ fetchImpl, expectedOrigin, url, init = {}, probeRedirectImpl }) {
+	const requestUrl = new URL(url);
+	if (requestUrl.origin !== expectedOrigin) {
+		throw new Error(
+			`Refusing cross-origin request to ${requestUrl.origin}; migration is pinned to ${expectedOrigin}.`,
+		);
+	}
+
+	let res;
+	try {
+		res = await fetchImpl(requestUrl.toString(), { ...init, redirect: "manual" });
+	} catch (err) {
+		if (!/redirect/i.test(String(err?.message ?? err))) throw err;
+		if (typeof probeRedirectImpl === "function") {
+			let probe = null;
+			try {
+				probe = await probeRedirectImpl();
+			} catch { /* treat probe failure as a plain blocked redirect */ }
+			if (probe?.needsCloudflareAuth) throw cloudflareAccessExpiredError();
+		}
+		throw new Error(
+			`Server redirect was blocked during local migration (${err?.message || "redirect"}); ` +
+			"no data was sent to the redirect target.",
+		);
+	}
+
+	const status = Number(res?.status ?? 0);
+	const location = getResponseHeader(res, "location");
+	const resolvedLocation = resolveRedirectLocation(location, expectedOrigin);
+	const isRedirect = SQLITE_REDIRECT_STATUSES.has(status) || res?.type === "opaqueredirect";
+
+	if (isRedirect) {
+		if (typeof res.url === "string" && res.url && isCloudflareAccessUrl(res.url)) {
+			throw cloudflareAccessExpiredError();
+		}
+		if (resolvedLocation && isCloudflareAccessUrl(resolvedLocation)) {
+			throw cloudflareAccessExpiredError();
+		}
+		const cf = detectCloudflareAccessResponse(
+			status,
+			resolvedLocation ?? location,
+			getResponseHeader(res, "www-authenticate"),
+		);
+		if (cf.isCfAccess) throw cloudflareAccessExpiredError();
+		throw new Error(
+			`Server redirected unexpectedly (HTTP ${status}) during local migration; ` +
+			"cross-origin or unexpected redirects are never followed.",
+		);
+	}
+
+	if (typeof res?.url === "string" && res.url) {
+		let followedOrigin = null;
+		try {
+			followedOrigin = new URL(res.url).origin;
+		} catch { /* ignore unparseable response URL */ }
+		if (isCloudflareAccessUrl(res.url)) throw cloudflareAccessExpiredError();
+		if (followedOrigin && followedOrigin !== expectedOrigin) {
+			throw new Error(
+				`Server followed a cross-origin redirect to ${followedOrigin}; refusing to use the response.`,
+			);
+		}
+	}
+
+	return res;
 }
 
 /**
@@ -1041,6 +1281,7 @@ async function migrateLocalDataToServer({
 	fetchImpl,
 	dialog,
 	win = null,
+	probeRedirectImpl,
 	onAfterDbSnapshotForTest,
 	onAfterVacuumIntoForTest,
 }) {
@@ -1057,7 +1298,18 @@ async function migrateLocalDataToServer({
 	if (typeof fetchImpl !== "function") {
 		return { ok: false, error: "Network transport unavailable for server migration." };
 	}
+	let expectedOrigin;
+	try {
+		expectedOrigin = normalizeServerOrigin(serverOrigin);
+	} catch (err) {
+		return { ok: false, error: err?.message || String(err) };
+	}
 	const resolved = path.resolve(dataDir);
+	try {
+		assertNoSourceProfileConflict(resolved);
+	} catch (err) {
+		return { ok: false, error: err?.message || String(err) };
+	}
 	const summary = inspectLocalDataDir(resolved);
 	if (!summary.hasData) {
 		return { ok: false, error: "No local profile data was found to migrate." };
@@ -1067,7 +1319,7 @@ async function migrateLocalDataToServer({
 		const confirmation = await confirmLocalMigrationWithDialog({
 			dialog,
 			win,
-			serverOrigin,
+			serverOrigin: expectedOrigin,
 			preview: summary,
 		});
 		if (!confirmation.confirmed) {
@@ -1077,16 +1329,13 @@ async function migrateLocalDataToServer({
 
 	// Verify server session first so we fail cleanly if not signed in yet.
 	try {
-		const sessRes = await fetchImpl(`${serverOrigin}/api/auth/session`, {
-			method: "GET",
-			headers: { accept: "application/json", origin: serverOrigin },
+		const sessRes = await fetchSameOrigin({
+			fetchImpl,
+			expectedOrigin,
+			url: `${expectedOrigin}/api/auth/session`,
+			init: { method: "GET", headers: { accept: "application/json", origin: expectedOrigin } },
+			probeRedirectImpl,
 		});
-		if (typeof sessRes.url === "string" && isCloudflareAccessUrl(sessRes.url)) {
-			return {
-				ok: false,
-				error: "Cloudflare Access session expired. Reload the app to sign in again, then retry migration.",
-			};
-		}
 		if (sessRes.status !== 200) {
 			return { ok: false, error: "Please sign in to your server first, then run migration again." };
 		}
@@ -1180,7 +1429,7 @@ async function migrateLocalDataToServer({
 		}
 
 		archiveTransferId = randomUUID();
-		const transferUrl = `${serverOrigin}/api/backups/import/library?id=${archiveTransferId}`;
+		const transferUrl = `${expectedOrigin}/api/backups/import/library?id=${archiveTransferId}`;
 		const archiveSize = fs.statSync(tmpArchivePath).size;
 		const partCount = Math.max(1, Math.ceil(archiveSize / partSizeBytes));
 
@@ -1200,16 +1449,17 @@ async function migrateLocalDataToServer({
 				form.append("fileId", `part_${String(index).padStart(6, "0")}`);
 				form.append("file", new Blob([partBuffer.subarray(0, length)], { type: "application/gzip" }), "backup-part");
 				uploadStarted = true;
-				const staged = await fetchImpl(transferUrl, {
-					method: "PUT",
-					headers: { origin: serverOrigin },
-					body: form,
+				const staged = await fetchSameOrigin({
+					fetchImpl,
+					expectedOrigin,
+					url: transferUrl,
+					init: {
+						method: "PUT",
+						headers: { origin: expectedOrigin },
+						body: form,
+					},
+					probeRedirectImpl,
 				});
-				if (typeof staged.url === "string" && isCloudflareAccessUrl(staged.url)) {
-					throw new Error(
-						"Cloudflare Access session expired during migration. Reload to sign in again, then retry.",
-					);
-				}
 				if (!staged.ok) {
 					const body = await staged.json().catch(() => null);
 					throw new Error(body?.error || `Archive part upload failed (HTTP ${staged.status}).`);
@@ -1219,29 +1469,27 @@ async function migrateLocalDataToServer({
 			fs.closeSync(fd);
 		}
 
-		const res = await fetchImpl(`${serverOrigin}/api/backups/import`, {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				accept: "application/json",
-				origin: serverOrigin,
+		const res = await fetchSameOrigin({
+			fetchImpl,
+			expectedOrigin,
+			url: `${expectedOrigin}/api/backups/import`,
+			init: {
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					accept: "application/json",
+					origin: expectedOrigin,
+				},
+				body: JSON.stringify({
+					archiveTransferId,
+					partCount,
+					archiveSha256: written.archiveSha256,
+					mode: "merge",
+					dryRun: Boolean(dryRun),
+				}),
 			},
-			body: JSON.stringify({
-				archiveTransferId,
-				partCount,
-				archiveSha256: written.archiveSha256,
-				mode: "merge",
-				dryRun: Boolean(dryRun),
-			}),
+			probeRedirectImpl,
 		});
-		if (typeof res.url === "string" && isCloudflareAccessUrl(res.url)) {
-			return {
-				ok: false,
-				storageFormat: summary.storageFormat,
-				localBackupPath,
-				error: "Cloudflare Access session expired during migration. Reload to sign in again, then retry.",
-			};
-		}
 		const body = await res.json().catch(() => null);
 		if (!res.ok) {
 			return {
@@ -1278,9 +1526,15 @@ async function migrateLocalDataToServer({
 		}
 		if (uploadStarted && archiveTransferId) {
 			try {
-				await fetchImpl(`${serverOrigin}/api/backups/import/library?id=${archiveTransferId}`, {
-					method: "DELETE",
-					headers: { origin: serverOrigin },
+				await fetchSameOrigin({
+					fetchImpl,
+					expectedOrigin,
+					url: `${expectedOrigin}/api/backups/import/library?id=${archiveTransferId}`,
+					init: {
+						method: "DELETE",
+						headers: { origin: expectedOrigin },
+					},
+					probeRedirectImpl,
 				});
 			} catch { /* server expires abandoned transfers */ }
 		}
