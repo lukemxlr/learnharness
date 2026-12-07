@@ -491,6 +491,45 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		assert.equal(fs.existsSync(out), false);
 	});
 
+	it("(e) aborts before manifest publication on ABA read-time interleaving (pre=A, read=B, post=A)", () => {
+		const work = mkTempDir();
+		const source = createLegacySource(path.join(work, "source"));
+		const out = path.join(work, "bundle-aba");
+		const before = snapshotTree(source);
+
+		const chatPath = fs.realpathSync(path.join(source, "chats", "chat_win_teach_01.json"));
+		const origBytes = fs.readFileSync(chatPath);
+		const origObj = JSON.parse(origBytes.toString("utf8")) as Record<string, unknown>;
+		const transientBytes = Buffer.from(JSON.stringify({ ...origObj, title: "TRANSIENT_B_STATE" }, null, "\t") + "\n", "utf8");
+
+		const origReadFileSync = fs.readFileSync;
+		let chatReadCount = 0;
+		fs.readFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+			if (typeof target === "string" && path.resolve(target).toLowerCase() === chatPath.toLowerCase()) {
+				chatReadCount++;
+				// 1st read = preInventory (A), 2nd read = export copy/read (transient B), 3rd read = postInventory (A)
+				if (chatReadCount === 2) {
+					return rest.length > 0 && rest[0] === "utf8" ? transientBytes.toString("utf8") : transientBytes;
+				}
+			}
+			return (origReadFileSync as (...args: unknown[]) => unknown)(target, ...rest);
+		}) as typeof fs.readFileSync;
+
+		try {
+			assert.throws(
+				() => exportProfile({ sourceDir: source, bundleDir: out, sourceOs: "win32" }),
+				(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+			);
+		} finally {
+			fs.readFileSync = origReadFileSync;
+		}
+
+		assert.equal(chatReadCount, 3, "expected preInventory, export read, and postInventory reads");
+		assert.equal(fs.existsSync(path.join(out, "manifest.json")), false);
+		assert.equal(fs.existsSync(out), false);
+		assert.deepEqual(snapshotTree(source), before, "sourceDir must stay untouched on ABA abort");
+	});
+
 	it("exports/imports a pure v0.8 profile while the source stays strictly byte-identical", () => {
 		const work = mkTempDir();
 		const sourceDir = createLegacySource(path.join(work, "source"));

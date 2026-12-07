@@ -49,7 +49,6 @@ import { emptySourceOrganization, parseSourceOrganization, type SourceOrganizati
 import { isBuiltinThemeId, isThemeId, sanitizeThemeFile } from "../core/themes.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
-	PROFILE_LOCK_FILENAME,
 	ProfileLockError,
 	acquireProfileOwnerLock,
 	assertProfileAccessAllowedReadOnly,
@@ -277,18 +276,35 @@ function assertSourceSnapshotUnchanged(
 	}
 }
 
-function verifyExtraSourceFiles(extraSourceFiles: Map<string, SourceFileSnapshot>): void {
-	for (const [key, snapshot] of extraSourceFiles) {
-		const stat = fs.lstatSync(/* turbopackIgnore: true */ snapshot.fullPath, { throwIfNoEntry: false });
-		if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size !== snapshot.size) {
+function verifyReadTimeSourceSnapshots(
+	readTimeSnapshots: Map<string, SourceFileSnapshot>,
+	postInventory: Map<string, SourceFileSnapshot>,
+): void {
+	const postByPathKey = new Map<string, SourceFileSnapshot>();
+	for (const snap of postInventory.values()) {
+		postByPathKey.set(normalizedPathKey(snap.fullPath), snap);
+	}
+	for (const [key, readSnap] of readTimeSnapshots) {
+		const postSnap = postByPathKey.get(key);
+		if (postSnap) {
+			if (postSnap.size !== readSnap.size || postSnap.sha256 !== readSnap.sha256) {
+				throw new LegacyMigrationGuardError(
+					`Source file "${readSnap.fullPath}" changed between read time and post-export verification (ABA/TOCTOU). No manifest was published.`,
+					"EXPORT_TOCTOU_CONFLICT",
+				);
+			}
+			continue;
+		}
+		const stat = fs.lstatSync(/* turbopackIgnore: true */ readSnap.fullPath, { throwIfNoEntry: false });
+		if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size !== readSnap.size) {
 			throw new LegacyMigrationGuardError(
-				`Referenced source file "${key}" changed or disappeared during export. No manifest was published.`,
+				`Referenced source file "${readSnap.fullPath}" changed or disappeared during export. No manifest was published.`,
 				"EXPORT_TOCTOU_CONFLICT",
 			);
 		}
-		if (sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ snapshot.fullPath)) !== snapshot.sha256) {
+		if (sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ readSnap.fullPath)) !== readSnap.sha256) {
 			throw new LegacyMigrationGuardError(
-				`Referenced source file "${key}" was modified during export. No manifest was published.`,
+				`Referenced source file "${readSnap.fullPath}" was modified during export. No manifest was published.`,
 				"EXPORT_TOCTOU_CONFLICT",
 			);
 		}
@@ -300,10 +316,12 @@ function cleanupIncompleteExportBundle(
 	writtenPayloadRels: readonly string[],
 	bundleExistedBefore: boolean,
 ): void {
-	try {
-		fs.unlinkSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json"));
-	} catch {
-		/* manifest not written yet or already removed */
+	if (!bundleExistedBefore || writtenPayloadRels.length > 0) {
+		try {
+			fs.unlinkSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json"));
+		} catch {
+			/* manifest not written yet or already removed */
+		}
 	}
 	for (const rel of writtenPayloadRels) {
 		try {
@@ -1017,8 +1035,29 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	assertNoProfileLockReadOnly(realSourceDir);
 	assertLegacyProfileDirCompatible(realSourceDir, "export");
 	const preInventory = snapshotRelevantSourceFiles(realSourceDir);
-	const preInventoryPathKeys = new Set([...preInventory.values()].map((snapshot) => normalizedPathKey(snapshot.fullPath)));
-	const extraSourceFiles = new Map<string, SourceFileSnapshot>();
+	const readTimeSourceSnapshots = new Map<string, SourceFileSnapshot>();
+	const recordReadTimeSnapshot = (fullPath: string, bytes: Buffer): void => {
+		const resolvedPath = path.resolve(/* turbopackIgnore: true */ fullPath);
+		const key = normalizedPathKey(resolvedPath);
+		const next: SourceFileSnapshot = {
+			fullPath: resolvedPath,
+			size: bytes.byteLength,
+			sha256: sha256Hex(bytes),
+		};
+		const prev = readTimeSourceSnapshots.get(key);
+		if (prev && (prev.size !== next.size || prev.sha256 !== next.sha256)) {
+			throw new LegacyMigrationGuardError(
+				`Source file "${resolvedPath}" changed between reads during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
+		readTimeSourceSnapshots.set(key, next);
+	};
+	const readExportSourceFile = (filePath: string) => {
+		const res = readFileNoSymlink(realSourceDir, filePath);
+		if (res.ok) recordReadTimeSnapshot(filePath, res.bytes);
+		return res;
+	};
 
 	const fileResolutionRoots: Array<{ dirReal: string; kind: "files_root" | "source_dir" }> = [];
 	let explicitFilesRootReal: string | null = null;
@@ -1044,7 +1083,10 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const diagnostics: MigrationDiagnostic[] = [];
 	const excludedSecrets: string[] = [];
 	const bundleFiles = new Map<string, Buffer>();
-	for (const [file, bytes] of collectLibraryArchive(realSourceDir, false, false)) bundleFiles.set(file, bytes);
+	for (const [file, bytes] of collectLibraryArchive(realSourceDir, false, false)) {
+		recordReadTimeSnapshot(path.join(/* turbopackIgnore: true */ realSourceDir, ...file.split("/")), bytes);
+		bundleFiles.set(file, bytes);
+	}
 
 	// Detect top-level secrets / debug dir without reading them
 	for (const entry of listDirSafe(realSourceDir, realSourceDir)) {
@@ -1062,7 +1104,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 
 	// 1. Settings
 	let settingsUpdatedAt: string | undefined;
-	const settingsRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ realSourceDir, "settings.json"));
+	const settingsRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ realSourceDir, "settings.json"));
 	if (settingsRead.ok) {
 		try {
 			const parsed = JSON.parse(settingsRead.bytes.toString("utf8"));
@@ -1124,7 +1166,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		const id = entry.name.slice(0, -5);
 		if (!SAFE_RECORD_ID_RE.test(id)) continue;
 		const full = path.join(/* turbopackIgnore: true */ chatsDir, entry.name);
-		const read = readFileNoSymlink(realSourceDir, full);
+		const read = readExportSourceFile(full);
 		if (!read.ok) {
 			if (read.reason === "symlink") {
 				diagnostics.push({
@@ -1183,7 +1225,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		if (!entry.name.endsWith(".json")) continue;
 		const id = entry.name.slice(0, -5);
 		if (!SAFE_RECORD_ID_RE.test(id)) continue;
-		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ jobsDir, entry.name));
+		const read = readExportSourceFile(path.join(/* turbopackIgnore: true */ jobsDir, entry.name));
 		if (!read.ok) {
 			if (read.reason === "symlink") {
 				diagnostics.push({
@@ -1222,7 +1264,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	let graphSourcesCount = 0;
 	const legacyLedgers: string[] = [];
 
-	const formatRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "format.json"));
+	const formatRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "format.json"));
 	if (formatRead.ok) {
 		try {
 			const parsed = JSON.parse(formatRead.bytes.toString("utf8")) as { version?: unknown };
@@ -1235,7 +1277,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	}
 
-	const nodesRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "nodes.jsonl"));
+	const nodesRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "nodes.jsonl"));
 	if (nodesRead.ok) {
 		const { lines, corruptCount } = parseJsonlLines(nodesRead.bytes.toString("utf8"));
 		if (corruptCount > 0) {
@@ -1251,7 +1293,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		bundleFiles.set("graph/nodes.jsonl", Buffer.from(valid.map((r) => JSON.stringify(r)).join("\n") + (valid.length ? "\n" : ""), "utf8"));
 	}
 
-	const chainsRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "chains.jsonl"));
+	const chainsRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "chains.jsonl"));
 	if (chainsRead.ok) {
 		const { lines, corruptCount } = parseJsonlLines(chainsRead.bytes.toString("utf8"));
 		if (corruptCount > 0) {
@@ -1267,7 +1309,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		bundleFiles.set("graph/chains.jsonl", Buffer.from(valid.map((r) => JSON.stringify(r)).join("\n") + (valid.length ? "\n" : ""), "utf8"));
 	}
 
-	const sessionsRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "sessions.jsonl"));
+	const sessionsRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "sessions.jsonl"));
 	if (sessionsRead.ok) {
 		const { lines } = parseJsonlLines(sessionsRead.bytes.toString("utf8"));
 		const valid = lines.filter(isCheckpoint);
@@ -1275,7 +1317,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		bundleFiles.set("graph/sessions.jsonl", Buffer.from(valid.map((r) => JSON.stringify(r)).join("\n") + (valid.length ? "\n" : ""), "utf8"));
 	}
 
-	const coverageRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "coverage.jsonl"));
+	const coverageRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "coverage.jsonl"));
 	if (coverageRead.ok) {
 		const { lines } = parseJsonlLines(coverageRead.bytes.toString("utf8"));
 		const valid = lines.filter(isCoverageEntry);
@@ -1284,7 +1326,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	}
 
 	for (const legacy of ["edges.jsonl", "events.jsonl"]) {
-		const legacyRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, legacy));
+		const legacyRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, legacy));
 		if (legacyRead.ok) {
 			legacyLedgers.push(legacy);
 			diagnostics.push({
@@ -1308,7 +1350,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	}
 
-	const sourcesRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "sources.json"));
+	const sourcesRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "sources.json"));
 	if (sourcesRead.ok) {
 		try {
 			const parsed = JSON.parse(sourcesRead.bytes.toString("utf8")) as unknown;
@@ -1345,7 +1387,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	}
 
-	const orgRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "source-organization.json"));
+	const orgRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "source-organization.json"));
 	if (orgRead.ok) {
 		try {
 			const parsedOrg = parseSourceOrganization(JSON.parse(orgRead.bytes.toString("utf8")));
@@ -1374,7 +1416,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	}
 
-	const positionsRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "positions.json"));
+	const positionsRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "positions.json"));
 	if (positionsRead.ok) {
 		try {
 			const parsed = JSON.parse(positionsRead.bytes.toString("utf8")) as unknown;
@@ -1398,7 +1440,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	}
 
-	const renderRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ graphDir, "render-settings.json"));
+	const renderRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ graphDir, "render-settings.json"));
 	if (renderRead.ok) {
 		try {
 			const sanitized = sanitizeRenderSettings(JSON.parse(renderRead.bytes.toString("utf8")));
@@ -1433,7 +1475,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 			if (entry.isDirectory()) {
 				walkPrompts(full, rel);
 			} else if (entry.isFile() && entry.name.endsWith(".md") && isValidSegmentPath(rel)) {
-				const read = readFileNoSymlink(realSourceDir, full);
+				const read = readExportSourceFile(full);
 				if (read.ok) {
 					bundleFiles.set(`prompts/${rel}`, read.bytes);
 					promptsCount++;
@@ -1450,7 +1492,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		if (!entry.name.endsWith(".json")) continue;
 		const id = entry.name.slice(0, -5);
 		if (!isThemeId(id) || isBuiltinThemeId(id)) continue;
-		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ themesDir, entry.name));
+		const read = readExportSourceFile(path.join(/* turbopackIgnore: true */ themesDir, entry.name));
 		if (!read.ok) {
 			if (read.reason === "symlink") {
 				diagnostics.push({
@@ -1494,7 +1536,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		{ file: "observations.json", countSetter: (n) => { observationsCount = n; } },
 	];
 	for (const item of learnerJsonArrays) {
-		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ learnerDir, item.file));
+		const read = readExportSourceFile(path.join(/* turbopackIgnore: true */ learnerDir, item.file));
 		if (!read.ok) {
 			if (read.reason === "symlink") {
 				diagnostics.push({
@@ -1530,7 +1572,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	}
 
-	const evidenceRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ learnerDir, "evidence.jsonl"));
+	const evidenceRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ learnerDir, "evidence.jsonl"));
 	if (evidenceRead.ok) {
 		const { lines, corruptCount } = parseJsonlLines(evidenceRead.bytes.toString("utf8"));
 		if (corruptCount > 0) {
@@ -1557,7 +1599,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		});
 	}
 
-	const curatorRead = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ learnerDir, "curator-state.json"));
+	const curatorRead = readExportSourceFile(path.join(/* turbopackIgnore: true */ learnerDir, "curator-state.json"));
 	if (curatorRead.ok) {
 		try {
 			const parsed = JSON.parse(curatorRead.bytes.toString("utf8")) as unknown;
@@ -1579,7 +1621,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		if (!entry.name.endsWith(".json")) continue;
 		const id = entry.name.slice(0, -5);
 		if (!SAFE_RECORD_ID_RE.test(id)) continue;
-		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ goalsDir, entry.name));
+		const read = readExportSourceFile(path.join(/* turbopackIgnore: true */ goalsDir, entry.name));
 		if (!read.ok) {
 			if (read.reason === "symlink") {
 				diagnostics.push({
@@ -1621,7 +1663,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		if (!entry.name.endsWith(".json")) continue;
 		const id = entry.name.slice(0, -5);
 		if (!SAFE_RECORD_ID_RE.test(id)) continue;
-		const read = readFileNoSymlink(realSourceDir, path.join(/* turbopackIgnore: true */ examsSimDir, entry.name));
+		const read = readExportSourceFile(path.join(/* turbopackIgnore: true */ examsSimDir, entry.name));
 		if (!read.ok) {
 			if (read.reason === "symlink") {
 				diagnostics.push({
@@ -1688,6 +1730,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 			continue;
 		}
 		const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.filePath);
+		recordReadTimeSnapshot(resolved.filePath, bytes);
 		const actualSha = sha256Hex(bytes);
 		const sniffed = detectAttachmentMimeType(bytes, {
 			filename: resolved.meta.filename,
@@ -1780,13 +1823,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 				if (bytes.byteLength > 0 && bytes.byteLength <= maxBytes) {
 					const id = sha256Hex(bytes);
 					const resolvedPathReal = fs.realpathSync(/* turbopackIgnore: true */ resolved.resolvedPath);
-					if (!preInventoryPathKeys.has(normalizedPathKey(resolvedPathReal))) {
-						extraSourceFiles.set(normalizedPathKey(resolvedPathReal), {
-							fullPath: resolvedPathReal,
-							size: bytes.byteLength,
-							sha256: id,
-						});
-					}
+					recordReadTimeSnapshot(resolvedPathReal, bytes);
 					const existing = bundledAttachments.get(id);
 					if (existing) {
 						existing.origins.push(ref.origin);
@@ -1979,10 +2016,10 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		// 2. exact same relevant source file set + size + SHA-256.
 		const postInventory = snapshotRelevantSourceFiles(realSourceDir);
 		assertSourceSnapshotUnchanged(preInventory, postInventory);
-		// 3. referenced files bundled from outside the inventory are unchanged.
-		verifyExtraSourceFiles(extraSourceFiles);
-		// 4. every bundle payload matches the checksum that will be published,
-		//    and for raw-copied source files matches postInventory directly (closes ABA window).
+		// 3. every read-time source file (in-profile and external referenced files)
+		//    must still match its exact read-time size + SHA-256 (closes ABA TOCTOU window).
+		verifyReadTimeSourceSnapshots(readTimeSourceSnapshots, postInventory);
+		// 4. every bundle payload matches the checksum that will be published.
 		for (const rel of writtenPayloadRels) {
 			const full = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
 			const stat = fs.lstatSync(/* turbopackIgnore: true */ full, { throwIfNoEntry: false });
@@ -1990,14 +2027,6 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 			if (!stat || stat.isSymbolicLink() || !stat.isFile() || !expected || sha256Hex(fs.readFileSync(/* turbopackIgnore: true */ full)) !== expected) {
 				throw new LegacyMigrationGuardError(
 					`Bundle payload "${rel}" changed or disappeared before manifest publication. No manifest was published.`,
-					"EXPORT_TOCTOU_CONFLICT",
-				);
-			}
-			const preSrc = preInventory.get(rel);
-			const postSrc = postInventory.get(rel);
-			if (preSrc && postSrc && preSrc.sha256 === expected && (postSrc.sha256 !== expected || postSrc.size !== stat.size)) {
-				throw new LegacyMigrationGuardError(
-					`Source file "${rel}" diverged from bundle checksum before manifest publication. No manifest was published.`,
 					"EXPORT_TOCTOU_CONFLICT",
 				);
 			}
@@ -3363,11 +3392,13 @@ export function planProfileImport(options: PlanProfileImportOptions): MigrationI
 /**
  * Execute or dry-run a profile import.
  * - `dryRun: true` writes ZERO bytes to `targetDir` and is strictly read-only.
- * - `dryRun: false` takes the shared OS owner lease (`acquireProfileOwnerLock`)
- *   BEFORE marker checks, planning, validation, and the first write, and holds
- *   it until the last write completes. It refuses to touch v0.9 SQLite profiles,
- *   profiles with an unresolved restore/migration journal, or profiles owned by
- *   another live process.
+ * - `dryRun: false` performs a read-only `.profile.lock` pre-check (so even a
+ *   same-process active lease fails closed), then acquires the shared OS owner
+ *   lease (`acquireProfileOwnerLock`) BEFORE SQLite/recovery marker checks,
+ *   planning, validation, and the first write, and holds it until the last
+ *   write completes. It refuses to touch v0.9 SQLite profiles, profiles with an
+ *   unresolved restore/migration journal, or profiles owned by another live
+ *   process.
  *
  * Honest limitation: this legacy offline v0.8 JSON pipeline has NO cross-domain
  * transaction. It is strictly restricted to pure offline v0.8 JSON profiles;
