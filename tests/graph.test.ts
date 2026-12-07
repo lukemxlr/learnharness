@@ -18,17 +18,34 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import type { AuditVerdicts, GraphChain, GraphNode, SessionFindings } from "../src/core/contracts.ts";
 import type { QuestionAnswerData } from "../src/core/question-core.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
-import { projectView as projectNative } from "../src/core/view.ts";
-import { deriveView, getGraph, graphSnapshot, mergeFindings, type GraphDeps } from "../src/core/graph.ts";
-import { coverageSlots } from "../src/core/coverage.ts";
-import { graphStore } from "../src/store/graph.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { GRAPH_FORMAT_FILE, LEDGER_FILES, PATHS, SOURCES_FILE } from "../config.ts";
-import { CURRENT_GRAPH_FORMAT_VERSION } from "../src/core/contracts/graph.ts";
+
+// Isolate the profile BEFORE any config-loading import binds PATHS.
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-graph-"));
+process.env.LH_DATA_DIR = TEST_ROOT;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_ROOT);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { projectView: projectNative } = await import("../src/core/view.ts");
+const { deriveView, getGraph, graphSnapshot, mergeFindings } = await import("../src/core/graph.ts");
+import type { GraphDeps } from "../src/core/graph.ts";
+const { coverageSlots } = await import("../src/core/coverage.ts");
+const { graphStore } = await import("../src/store/graph.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
+const { GRAPH_FORMAT_FILE, LEDGER_FILES, PATHS, SOURCES_FILE } = await import("../config.ts");
+const { CURRENT_GRAPH_FORMAT_VERSION } = await import("../src/core/contracts/graph.ts");
 
 /** The wired fs adapters, exactly what src/server/stores.ts passes in production. */
 const graphDeps = { chatStore, graphStore } as const satisfies GraphDeps;
@@ -65,13 +82,9 @@ after(() => {
 		}
 	}
 	for (const { file, bak } of backups) fs.renameSync(bak, file);
-	for (const id of createdChats) {
-		try {
-			fs.unlinkSync(`${PATHS.chats}/${id}.json`);
-		} catch {
-			/* already gone */
-		}
-	}
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 // ─── fixture builders ────────────────────────────────────────────────────────
@@ -754,16 +767,13 @@ describe("graph ledger store", () => {
 
 // ─── session deletion (wave 6 — the first destructive ledger operation) ─────
 
-import { deleteChatTraces, type ChatDeletionStats } from "../src/core/graph-deletion.ts";
-import { deleteChatSession, sessionCoverage } from "../src/server/chats.ts";
-import { rememberTurnFailure, settledTurnResponse } from "../src/server/turn-runs.ts";
-import { beginTurn, endTurn } from "../src/server/turn-liveness.ts";
-import { jobStore } from "../src/store/jobs.ts";
-import {
-	deleteNodeTraces,
-	type NodeDeletionStats,
-} from "../src/core/graph-deletion.ts";
-import { deleteGraphNode, graphRevision } from "../src/server/graph.ts";
+const { deleteChatTraces, deleteNodeTraces } = await import("../src/core/graph-deletion.ts");
+import type { ChatDeletionStats, NodeDeletionStats } from "../src/core/graph-deletion.ts";
+const { deleteChatSession, sessionCoverage } = await import("../src/server/chats.ts");
+const { rememberTurnFailure, settledTurnResponse } = await import("../src/server/turn-runs.ts");
+const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
+const { jobStore } = stores;
+const { deleteGraphNode, graphRevision } = await import("../src/server/graph.ts");
 
 describe("session deletion (deleteChatTraces + deleteChatSession, wave 6)", () => {
 	/** Two-session scenario: dA creates the shared node X + the orphan Y and

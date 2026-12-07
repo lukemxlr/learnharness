@@ -29,28 +29,41 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
 import { createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage, type FauxResponseStep } from "@earendil-works/pi-ai";
-import {
+import type { DemoResult, JobUsage, PdfResult, ResearchResult, SubagentArtifactData, SteerMessage, VisualResult } from "../src/core/contracts.ts";
+import type { TurnRunner } from "../src/server/jobs.ts";
+import type { ModelSlotName } from "../src/core/settings.ts";
+import type { PiEngine } from "../src/agent/models.ts";
+import type { SearchProvider } from "../src/core/search.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
+import type { SteerInput, TurnInput } from "../src/core/input-events.ts";
+
+// Isolate the profile BEFORE any config-loading import binds PATHS.
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-jobs-"));
+process.env.LH_DATA_DIR = TEST_ROOT;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_ROOT);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const {
 	accumulateJobUsage,
 	buildAbortSteer,
 	buildSubagentSteer,
 	isSubagentFailure,
 	steerDelivered,
-	type DemoResult,
-	type JobUsage,
-	type PdfResult,
-	type ResearchResult,
-	type SubagentArtifactData,
-	type SteerMessage,
-	type VisualResult,
 	buildProbeHandoffSteer,
-} from "../src/core/contracts.ts";
-import { composeInstructions, createTeacherAgent } from "../src/agent/teacher-agent.ts";
-import { createTeacherTools } from "../src/agent/tools.ts";
-import { webTools } from "../src/agent/tools/web.ts";
-import { safeFetchOverride } from "../src/agent/tools/safe-fetch.ts";
-import { handleChatRequest } from "../src/server/chat-handler.ts";
-import { runningTurn } from "../src/server/turn-runs.ts";
-import {
+} = await import("../src/core/contracts.ts");
+const { composeInstructions, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
+const { createTeacherTools } = await import("../src/agent/tools.ts");
+const { webTools } = await import("../src/agent/tools/web.ts");
+const { safeFetchOverride } = await import("../src/agent/tools/safe-fetch.ts");
+const { handleChatRequest } = await import("../src/server/chat-handler.ts");
+const { runningTurn } = await import("../src/server/turn-runs.ts");
+const {
 	abortJob,
 	deliverJobResult,
 	noteSteersDurable,
@@ -59,28 +72,20 @@ import {
 	recoverStaleJobs,
 	registerLiveAgent,
 	setJobRespawn,
-	setTurnRunner as setRawTurnRunner,
-	type TurnRunner,
+	setTurnRunner: setRawTurnRunner,
 	settleSteers,
 	steerLiveChat,
 	unregisterLiveAgent,
-} from "../src/server/jobs.ts";
-import { isJobLive, registerJobAbort, unregisterJobAbort } from "../src/agent/subagents/aborts.ts";
-import { beginTurn, endTurn, isTurnRunning } from "../src/server/turn-liveness.ts";
-import { persistTurn } from "../src/server/turn-service.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { jobStore } from "../src/store/jobs.ts";
-import { createJobRunner, pdfModelOverride, researchModelOverride } from "../src/agent/subagents/runner.ts";
-import { providerKeyMissing, type ModelSlotName } from "../src/core/settings.ts";
-import type { PiEngine } from "../src/agent/models.ts";
-import type { SearchProvider } from "../src/core/search.ts";
-import { PATHS } from "../config.ts";
-import { projectView as projectNative } from "../src/core/view.ts";
-import { subscribe } from "../src/core/events.ts";
-import type { LhMessage } from "../src/core/native-messages.ts";
-import type { SteerInput, TurnInput } from "../src/core/input-events.ts";
-
-const JOBS_DIR = path.join(PATHS.data, "jobs");
+} = await import("../src/server/jobs.ts");
+const { isJobLive, registerJobAbort, unregisterJobAbort } = await import("../src/agent/subagents/aborts.ts");
+const { beginTurn, endTurn, isTurnRunning } = await import("../src/server/turn-liveness.ts");
+const { persistTurn } = await import("../src/server/turn-service.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore, jobStore } = stores;
+const { createJobRunner, pdfModelOverride, researchModelOverride } = await import("../src/agent/subagents/runner.ts");
+const { providerKeyMissing } = await import("../src/core/settings.ts");
+const { projectView: projectNative } = await import("../src/core/view.ts");
+const { subscribe } = await import("../src/core/events.ts");
 
 const createdChats: string[] = [];
 
@@ -158,21 +163,10 @@ afterEach(() => {
 });
 
 after(() => {
-	for (const id of createdChats) {
-		try {
-			fs.unlinkSync(path.join(PATHS.chats, `${id}.json`));
-		} catch {
-			/* already gone */
-		}
-	}
-	for (const id of createdJobs) {
-		try {
-			fs.unlinkSync(path.join(JOBS_DIR, `${id}.json`));
-		} catch {
-			/* already gone */
-		}
-	}
 	researchModelOverride.current = undefined;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 /** A scripted pi engine (faux provider): the response queue replaces the

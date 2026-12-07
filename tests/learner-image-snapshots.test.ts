@@ -4,21 +4,36 @@ import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
-import { loadLearnerImage } from "../src/agent/tools/learner-image.ts";
-import { checkImageDimensions, MAX_LEARNER_IMAGE_BYTES } from "../src/agent/tools/learner-image-dimensions.ts";
-import { createShowImageTool } from "../src/agent/tools/show-image.ts";
-import { annotationPlacementProblem } from "../src/agent/subagents/annotation-svg.ts";
-import { embedLearnerImage } from "../src/core/learner-image-svg.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { jobTools } from "../src/agent/tools/jobs.ts";
-import { GET } from "../app/api/chats/[id]/images/[snapshotId]/route.ts";
 import type { JobRecord, ShowImageDetails } from "../src/core/contracts.ts";
 import type { JobStore } from "../src/core/ports.ts";
 
 const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "lh-image-snapshots-"));
+const DATA_DIR = path.join(scratch, "data");
+process.env.LH_DATA_DIR = DATA_DIR;
+process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
+await fs.writeFile(process.env.LH_AUTH_FILE, "{}");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { loadLearnerImage } = await import("../src/agent/tools/learner-image.ts");
+const { checkImageDimensions, MAX_LEARNER_IMAGE_BYTES } = await import("../src/agent/tools/learner-image-dimensions.ts");
+const { createShowImageTool } = await import("../src/agent/tools/show-image.ts");
+const { annotationPlacementProblem } = await import("../src/agent/subagents/annotation-svg.ts");
+const { embedLearnerImage } = await import("../src/core/learner-image-svg.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
+const { jobTools } = await import("../src/agent/tools/jobs.ts");
+const { GET } = await import("../app/api/chats/[id]/images/[snapshotId]/route.ts");
+
 const chats: string[] = [];
 after(async () => {
 	for (const id of chats) chatStore.deleteChat(id);
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	await fs.rm(scratch, { recursive: true, force: true });
 });
 function picture(width = 40, height = 30): Buffer {

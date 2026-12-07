@@ -18,6 +18,14 @@ import { after, before, describe, it } from "node:test";
 // ── the seam, BEFORE any config-loading import ──────────────────────────────
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-md-export-"));
 process.env.LH_DATA_DIR = TMP_DATA;
+process.env.LH_AUTH_FILE = path.join(TMP_DATA, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TMP_DATA);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
 
 /** The route handler + the store seam, loaded AFTER the env is set. */
 type Get = (req: Request, ctx: { params: Promise<{ id: string }> }) => Promise<Response>;
@@ -30,8 +38,8 @@ before(async () => {
 	GET = route.GET;
 	const server = await import("../src/server/chats.ts");
 	createChat = server.createChat;
-	const { chatStore } = await import("../src/store/chats.ts");
-	saveMessages = (id, messages) => chatStore.saveMessages(id, messages as never);
+	const { stores } = await import("../src/server/stores.ts");
+	saveMessages = (id, messages) => stores.chatStore.saveMessages(id, messages as never);
 });
 
 describe("GET /api/chats/:id/markdown", () => {
@@ -44,7 +52,7 @@ describe("GET /api/chats/:id/markdown", () => {
 		const chat = createChat("Relational Databases — Joins & Normal Forms");
 		saveMessages(chat.id, [
 			{ id: "m1", role: "user", content: "Teach me joins" },
-			{ id: "m2", role: "assistant", content: "A join combines rows." },
+			{ id: "m2", role: "assistant", content: [{ type: "text", text: "A join combines rows." }] },
 		]);
 		const res = await GET(new Request("http://x/api"), { params: Promise.resolve({ id: chat.id }) });
 		assert.equal(res.status, 200);
@@ -77,5 +85,7 @@ describe("GET /api/chats/:id/markdown", () => {
 });
 
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	fs.rmSync(TMP_DATA, { recursive: true, force: true });
 });

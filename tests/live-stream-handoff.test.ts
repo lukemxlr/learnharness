@@ -16,6 +16,13 @@ const PREV_DATA_DIR = process.env.LH_DATA_DIR;
 const PREV_AUTH_FILE = process.env.LH_AUTH_FILE;
 process.env.LH_DATA_DIR = TMP_DATA_DIR;
 process.env.LH_AUTH_FILE = path.join(TMP_DATA_DIR, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TMP_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
 
 const { discoverModels, syncCustomProvider } = await import("../src/server/custom-provider.ts");
 const { persistCustomAuth } = await import("../src/server/custom-provider-auth.ts");
@@ -30,8 +37,8 @@ const {
 const { getPluginHost, initializePlugins } = await import("../src/server/plugins.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { runningTurn } = await import("../src/server/turn-runs.ts");
-const { chatStore } = await import("../src/store/chats.ts");
-const { settingsStore } = await import("../src/store/settings.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore, settingsStore } = stores;
 const { GET: jobsGET } = await import("../app/api/jobs/route.ts");
 const { GET: chatGET } = await import("../app/api/chats/[id]/route.ts");
 const { GET: streamGET } = await import("../app/api/chats/[id]/stream/route.ts");
@@ -43,6 +50,8 @@ after(async () => {
 	} catch {
 		/* not initialized */
 	}
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	if (PREV_DATA_DIR === undefined) delete process.env.LH_DATA_DIR;
 	else process.env.LH_DATA_DIR = PREV_DATA_DIR;
 	if (PREV_AUTH_FILE === undefined) delete process.env.LH_AUTH_FILE;

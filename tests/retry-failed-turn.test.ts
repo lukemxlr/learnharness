@@ -22,18 +22,25 @@ import type { SteerMessage } from "../src/core/contracts.ts";
 // Set the storage/auth seams BEFORE any app/config-loading imports.
 assert.equal(process.env.NODE_ENV, "test", "Run with NODE_ENV=test; these tests must not invoke real providers.");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-retry-failed-turn-"));
-process.env.LH_DATA_DIR = path.join(scratch, "data");
+const DATA_DIR = path.join(scratch, "data");
+process.env.LH_DATA_DIR = DATA_DIR;
 process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
 process.env.OPENROUTER_API_KEY = "test-key-presence-gate";
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
 
 const { SessionModel } = await import("../components/session-core.ts");
 const { createPracticeAgent, createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { clearTurnFailure, rememberTurnFailure, runningTurn, turnFailure } = await import("../src/server/turn-runs.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
-const { chatStore } = await import("../src/store/chats.ts");
-const { jobStore } = await import("../src/store/jobs.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore, jobStore } = stores;
 const { subscribe } = await import("../src/core/events.ts");
 const { buildAnswer, normalizeOptions, resolveCorrect } = await import("../src/core/question-core.ts");
 const { ChatInputError, endsInFailedTurn, failedResponseAtEnd, inputAppends, parseChatInput, retryDrops } = await import("../src/core/input-events.ts");
@@ -42,6 +49,8 @@ const { phaseAt3Lh } = await import("../src/core/phases.ts");
 const { newCompactionMarker } = await import("../src/core/compaction.ts");
 
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	fs.rmSync(scratch, { recursive: true, force: true });
 });
 

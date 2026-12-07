@@ -1,18 +1,39 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, it } from "node:test";
-import { POST } from "../app/api/graph/import/route.ts";
-import { extraction, sourceDirectory } from "../src/server/index.ts";
-import { ModelsNotConfiguredError, ProviderKeyMissingError } from "../src/core/settings.ts";
-import { createExtractionPipeline, NotesImportError } from "../src/agent/subagents/extraction.ts";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { stores } from "../src/server/stores.ts";
 import type { GraphStore } from "../src/core/ports.ts";
 import type { GraphNode, GraphChain, NotesSource, SessionCheckpoint } from "../src/core/contracts.ts";
+import type { NotesImportError as NotesImportErrorType } from "../src/agent/subagents/extraction.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
 import { MAX_IMPORT_BODY_BYTES, MAX_IMPORT_BYTES } from "../lib/notes-import-limits.ts";
 
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-notes-import-route-"));
+process.env.LH_DATA_DIR = root;
+process.env.LH_AUTH_FILE = path.join(root, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(root);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { POST } = await import("../app/api/graph/import/route.ts");
+const { extraction, sourceDirectory } = await import("../src/server/index.ts");
+const { ModelsNotConfiguredError, ProviderKeyMissingError } = await import("../src/core/settings.ts");
+const { createExtractionPipeline, NotesImportError } = await import("../src/agent/subagents/extraction.ts");
+const { stores } = await import("../src/server/stores.ts");
+
 const original = extraction.importNotes;
-after(() => { extraction.importNotes = original; });
+after(() => {
+	extraction.importNotes = original;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(root, { recursive: true, force: true });
+});
 function request(names: string[]) {
 	const form = new FormData();
 	for (const name of names) form.append("files", new File(["identical text"], name));
@@ -22,7 +43,7 @@ function request(names: string[]) {
 it("route keeps three-worker batching, request positions and mixed per-file outcomes/config details", async () => {
 	let active = 0;
 	let peak = 0;
-	const outcomeOf: Record<string, NotesImportError["outcome"]> = { "failed.md": "failed", "partial.md": "partial", "aborted.md": "aborted", "busy.md": "busy" };
+	const outcomeOf: Record<string, NotesImportErrorType["outcome"]> = { "failed.md": "failed", "partial.md": "partial", "aborted.md": "aborted", "busy.md": "busy" };
 	extraction.importNotes = async ({ filePath }) => {
 		active++; peak = Math.max(peak, active);
 		try {

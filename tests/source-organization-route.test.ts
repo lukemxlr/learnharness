@@ -9,7 +9,16 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-source-organization-"));
 process.env.LH_DATA_DIR = root;
 process.env.LH_AUTH_FILE = path.join(root, "auth.json");
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(root);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(root, { recursive: true, force: true });
+});
 const { GET, POST } = await import("../app/api/graph/sources/route.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { sourceDirectory } = await import("../src/server/source-organization.ts");
@@ -36,14 +45,23 @@ it("GET projects practice kind without removing or rewriting sessions, historica
 	stores.graphStore.appendNode({ id: "n_practice", name: "Historical", statement: "Historical practice contribution.", aliases: [], createdAt: "2026-10-30", provenance: [{ chatId: practice.id, messageId: "m" }] });
 	const created = await (await change({ action: "create-folder", name: "Practice folder", parentId: null })).json();
 	assert.equal((await change({ action: "move", kind: "source", id: practice.id, parentId: created.createdFolderId })).status, 200);
-	const bytes = () => Object.fromEntries(fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+	const bytes = () => Object.fromEntries(fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).filter((entry) =>
+		entry.name !== "auth.json" && entry.name !== ".profile.lock" && !entry.name.startsWith("learnharness.db"),
+	).map((entry) => {
 		const file = path.join(entry.parentPath, entry.name); return [file, fs.readFileSync(file).toString("hex")];
 	}));
+	const storedDbRows = () => structuredClone({
+		chats: getAppDb().prepare("SELECT * FROM chats ORDER BY id").all(),
+		messages: getAppDb().prepare("SELECT * FROM chat_messages ORDER BY chat_id").all(),
+		snapshots: getAppDb().prepare("SELECT * FROM chat_image_snapshots ORDER BY chat_id, snapshot_id").all(),
+	});
 	const before = bytes();
+	const beforeDb = storedDbRows();
 	const directory = await (await GET()).json();
 	assert.deepEqual(directory.sources.find((s: { id: string }) => s.id === practice.id), { id: practice.id, kind: "chat", chatKind: "practice", label: practice.title, createdAt: practice.createdAt });
 	assert.equal(directory.organization.placements[practice.id].folderId, created.createdFolderId);
 	assert.deepEqual(bytes(), before);
+	assert.deepEqual(storedDbRows(), beforeDb, "GET is a non-writing read for SQLite-backed sessions too");
 });
 
 it("rename/move operations persist independently without changing source IDs, paths, graph ledgers or usage", async () => {

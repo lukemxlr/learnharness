@@ -11,16 +11,27 @@ import type { ChatInput } from "../src/core/input-events.ts";
 
 assert.equal(process.env.NODE_ENV, "test");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-malformed-question-"));
-process.env.LH_DATA_DIR = path.join(scratch, "data");
+const DATA_DIR = path.join(scratch, "data");
+process.env.LH_DATA_DIR = DATA_DIR;
 process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
 process.env.OPENROUTER_API_KEY = "offline-key-presence-only";
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(scratch, { recursive: true, force: true });
+});
 
 const { createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { runningTurn } = await import("../src/server/turn-runs.ts");
-const { chatStore } = await import("../src/store/chats.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
 const { SessionModel } = await import("../components/session-core.ts");
 const { pendingQuestionOf, danglingQuestionOf, hasUnresolvedQuestion, malformedQuestionsOf, newUserMessage, newAnswerResult, needsContinuation, nativeInputCause } = await import("../src/core/native-messages.ts");
 const { findPendingToolCall } = await import("../src/core/pending.ts");

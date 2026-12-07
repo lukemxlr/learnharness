@@ -13,6 +13,7 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import {
@@ -26,15 +27,27 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { PiEngine } from "../src/agent/models.ts";
-import { createPracticeAgent } from "../src/agent/teacher-agent.ts";
-import { handleChatRequest } from "../src/server/chat-handler.ts";
-import { runningTurn } from "../src/server/turn-runs.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { activeProblemOf, needsContinuation } from "../src/core/index.ts";
-import { PATHS } from "../config.ts";
-import { CONCLUDE_ACK_TEXT } from "../src/core/contracts/chat.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-practice-flow-"));
+process.env.LH_DATA_DIR = TEST_ROOT;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_ROOT);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { createPracticeAgent } = await import("../src/agent/teacher-agent.ts");
+const { handleChatRequest } = await import("../src/server/chat-handler.ts");
+const { runningTurn } = await import("../src/server/turn-runs.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
+const { activeProblemOf, needsContinuation } = await import("../src/core/index.ts");
+const { CONCLUDE_ACK_TEXT } = await import("../src/core/contracts/chat.ts");
 
 // The BYOK key-presence gate reads env-first (chat-flow.test.ts's idiom).
 process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
@@ -57,21 +70,15 @@ const CONCLUDE = {
 	retest: false,
 } as const;
 
-const createdChats: string[] = [];
 after(() => {
-	for (const id of createdChats) {
-		try {
-			fs.unlinkSync(path.join(PATHS.chats, `${id}.json`));
-		} catch {
-			/* already gone */
-		}
-	}
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 function createPracticeChat(title: string) {
 	const chat = chatStore.createChat(title, "practice");
 	chatStore.saveSettings(chat.id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
-	createdChats.push(chat.id);
 	return chat;
 }
 

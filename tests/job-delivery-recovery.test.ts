@@ -11,9 +11,15 @@ import { buildSubagentSteer, type JobKind, type SteerMessage } from "../src/core
 
 // Install isolation before importing any storage/configuration composition.
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-job-delivery-"));
-process.env.LH_DATA_DIR = path.join(directory, "data");
+const DATA_DIR = path.join(directory, "data");
+process.env.LH_DATA_DIR = DATA_DIR;
 process.env.LH_AUTH_FILE = path.join(directory, "auth.json");
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
 const { stores } = await import("../src/server/stores.ts");
 const { jobTools } = await import("../src/agent/tools/jobs.ts");
 const { createJobRunner, researchModelOverride } = await import("../src/agent/subagents/runner.ts");
@@ -70,7 +76,11 @@ afterEach(() => {
 	}
 	setTurnRunner(async () => 500);
 });
-after(() => fs.rmSync(directory, { recursive: true, force: true }));
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(directory, { recursive: true, force: true });
+});
 
 for (const [kind, input] of Object.entries({
 	research: { question: "Saved research question", context: "Saved context" },
@@ -275,7 +285,14 @@ test("old running results become finished pending work; old terminal records are
 
 test("fresh process restores a pending delivery on registration without a jobs poll", () => {
 	const owner = chat(true); const { job, steer } = pending(owner.id);
+	// Simulate a real process restart: release this process's single-writer
+	// profile ownership so the child can bootstrap the same profile.
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	const script = `
+		const { bootstrapProfileStorage } = await import('./src/server/profile-bootstrap.ts');
+		const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+		if (!boot.ok) { console.error(JSON.stringify(boot)); process.exit(1); }
 		const { stores } = await import('./src/server/stores.ts');
 		const { registerLiveAgent, noteSteersDurable, unregisterLiveAgent } = await import('./src/server/jobs.ts');
 		const { beginTurn, endTurn } = await import('./src/server/turn-liveness.ts');
@@ -293,6 +310,8 @@ test("fresh process restores a pending delivery on registration without a jobs p
 	assert.ifError(child.error);
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()), [steer.id]);
+	const reboot = bootstrapProfileStorage(DATA_DIR);
+	assert.equal(reboot.ok, true, "parent profile re-bootstrap must succeed");
 	assert.equal(stores.jobStore.getJob(job.id)!.delivery?.status, "delivered");
 	assert.equal(stores.chatStore.getChat(owner.id)!.messages.filter((message) => message.id === steer.id).length, 1);
 });

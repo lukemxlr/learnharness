@@ -7,10 +7,20 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-pricing-transport-"));
 process.env.LH_DATA_DIR = scratch;
 process.env.LH_AUTH_FILE = path.join(scratch, "empty-auth.json");
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}", { mode: 0o600 });
-const { chatStore } = await import("../src/store/chats.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(scratch);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
 const { GET } = await import("../app/api/chats/[id]/route.ts");
 const { sessionCost } = await import("../src/server/pricing.ts");
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(scratch, { recursive: true, force: true });
+});
 
 test("chat GET supplies derived Pi costs without persisting dollars or changing native history", async () => {
 	const record = chatStore.createChat("price projection fixture");
@@ -19,8 +29,12 @@ test("chat GET supplies derived Pi costs without persisting dollars or changing 
 	for (const [id, model] of [["api", "openrouter:openai/gpt-6.1-sol"], ["plan", "chatgpt:fixture"], ["unknown", "missing:fixture"]]) {
 		chatStore.appendTurnUsage(record.id, { id: id!, model: model!, messageId: "fixture-input", at: "fixture", steps: [step] });
 	}
-	const file = path.join(scratch, "chats", `${record.id}.json`);
-	const before = fs.readFileSync(file, "utf8");
+	const db = getAppDb();
+	const storedRows = () => structuredClone({
+		chat: db.prepare("SELECT * FROM chats WHERE id = ?").get(record.id),
+		messages: db.prepare("SELECT * FROM chat_messages WHERE chat_id = ?").get(record.id),
+	});
+	const before = storedRows();
 	const response = await GET(new Request(`http://localhost/api/chats/${record.id}`), { params: Promise.resolve({ id: record.id }) });
 	assert.equal(response.status, 200);
 	const body = await response.json();
@@ -34,7 +48,7 @@ test("chat GET supplies derived Pi costs without persisting dollars or changing 
 	const stats = await GET(new Request(`http://localhost/api/chats/${record.id}?view=stats`), { params: Promise.resolve({ id: record.id }) });
 	assert.equal(stats.status, 200);
 	assert.deepEqual(await stats.json(), { turns: body.turns, pricing: body.pricing }, "the stats-only response must not contain transcript data");
-	assert.equal(fs.readFileSync(file, "utf8"), before, "read-time estimates must never rewrite the usage log");
+	assert.deepEqual(storedRows(), before, "read-time estimates must never rewrite the usage log");
 });
 
 test("a stats-only read preserves the missing-session contract", async () => {
