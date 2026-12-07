@@ -24,6 +24,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type ToolCall, type Usage } from "@earendil-works/pi-ai";
 import type { PiEngine } from "../src/agent/models.ts";
@@ -42,7 +44,24 @@ import type {
 	SessionFindings,
 } from "../src/core/contracts.ts";
 import type { GraphStore } from "../src/core/ports.ts";
-import {
+import { getGraph, simplifyChains } from "../src/core/graph.ts";
+import { ModelsNotConfiguredError, ProviderKeyMissingError, providerKeyMissing, type ModelSlotName } from "../src/core/settings.ts";
+import { coverageOf, coverageSlots, messageViewLines } from "../src/core/coverage.ts";
+import { subscribe } from "../src/core/events.ts";
+
+// ── the seam, BEFORE any config-loading import ──────────────────────────────
+const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-extraction-"));
+process.env.LH_DATA_DIR = TMP_DATA;
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TMP_DATA);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+if (boot.ok) boot.lease.release();
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
+const {
 	abortExtraction,
 	createExtractionPipeline,
 	NotesImportError,
@@ -55,13 +74,7 @@ import {
 	NOTES_PREAMBLE,
 	EXTRACTOR_INSTRUCTIONS,
 	NOTES_EXTRACTOR_INSTRUCTIONS,
-} from "../src/agent/subagents/extraction.ts";
-import { getGraph, simplifyChains } from "../src/core/graph.ts";
-import { ModelsNotConfiguredError, ProviderKeyMissingError, providerKeyMissing, type ModelSlotName } from "../src/core/settings.ts";
-import { coverageOf, coverageSlots, messageViewLines } from "../src/core/coverage.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { subscribe } from "../src/core/events.ts";
-import { PATHS } from "../config.ts";
+} = await import("../src/agent/subagents/extraction.ts");
 
 // ─── fixtures ────────────────────────────────────────────────────────────────
 
@@ -225,13 +238,10 @@ function fixtureChat() {
 }
 
 after(() => {
-	for (const id of createdChats) {
-		try {
-			fs.unlinkSync(`${PATHS.chats}/${id}.json`);
-		} catch {
-			/* already gone */
-		}
-	}
+	for (const id of createdChats) chatStore.deleteChat(id);
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TMP_DATA, { recursive: true, force: true });
 });
 
 /** What the extractor SUBMITS for the fixture session (owner redesign,
@@ -2523,7 +2533,7 @@ describe("notes import completion and retry reliability", () => {
 	const input = { filePath: "reliability.md", text: NOTES_TEXT };
 	const make = (graphStore: GraphStore, extractor = submitModel("submit_findings", NOTES_FINDINGS)) =>
 		createExtractionPipeline({ chatStore, graphStore, extractor, auditor: submitModel("submit_review", NOTES_VERDICT) });
-	const incomplete = (outcome: NotesImportError["outcome"], nodes: number) => (error: unknown) => {
+	const incomplete = (outcome: InstanceType<typeof NotesImportError>["outcome"], nodes: number) => (error: unknown) => {
 		assert.ok(error instanceof NotesImportError);
 		assert.equal(error.outcome, outcome);
 		assert.equal(error.partialStats.nodes, nodes);
@@ -2600,7 +2610,7 @@ describe("notes import completion and retry reliability", () => {
 		const wholeFile = { ...input, text: "first chunk\nsecond chunk\nthird chunk" };
 		await assert.rejects(pipeline.importNotes(wholeFile), (error) => {
 			incomplete("aborted", abortAt - 1)(error);
-			assert.match((error as NotesImportError).message, /synthetic usage persistence failure during abort/);
+			assert.match((error as InstanceType<typeof NotesImportError>).message, /synthetic usage persistence failure during abort/);
 			return true;
 		});
 		assert.equal(calls, abortAt, "no later extractor runs with a fresh controller after cancellation");
@@ -2625,7 +2635,7 @@ describe("notes import completion and retry reliability", () => {
 		});
 		await assert.rejects(pipeline.importNotes({ ...input, text: "first chunk\nsecond chunk\nthird chunk" }), (error) => {
 			incomplete("partial", 3)(error);
-			assert.match((error as NotesImportError).message, /synthetic isolated usage failure/);
+			assert.match((error as InstanceType<typeof NotesImportError>).message, /synthetic isolated usage failure/);
 			return true;
 		});
 		assert.equal(calls, 3, "ordinary cleanup failure does not imply cancellation");

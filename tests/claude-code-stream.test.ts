@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
 
 import type {
 	AssistantMessage,
@@ -33,17 +33,24 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 
-import { parseCliLine } from "../src/agent/claude-code/cli-events.ts";
-import { ClaudeCodeError } from "../src/agent/claude-code/constants.ts";
-import { LIVE_PROCESS_IDLE_TIMEOUT_MS, liveProcessIdleTimeoutMs } from "../src/agent/claude-code/live-processes.ts";
-import { CLAUDE_CODE_MODELS, createClaudeCodeProvider } from "../src/agent/claude-code/provider.ts";
-import { authEnvRecord } from "../src/core/auth-env.ts";
-import { ClaudeLaunchError } from "../src/agent/claude-code/launch.ts";
-import { createClaudeCodeStreamFunction, toClaudeArgs, toEffort, type RunClaude } from "../src/agent/claude-code/stream.ts";
-import { toStreamJsonLine } from "../src/agent/claude-code/transcript.ts";
-import { runSubagent } from "../src/agent/subagents/pi-run.ts";
-import { runResearcherAgent } from "../src/agent/subagents/researcher.ts";
-import { configureWorkerRequestAdmission, createWorkerRequestScope, workerRequestStream } from "../src/agent/worker-request-admission.ts";
+import type { RunClaude } from "../src/agent/claude-code/stream.ts";
+
+// ── the seam, BEFORE any config-loading import ──────────────────────────────
+const TMP_DATA = mkdtempSync(join(tmpdir(), "lh-claude-code-stream-"));
+process.env.LH_DATA_DIR = TMP_DATA;
+after(() => rmSync(TMP_DATA, { recursive: true, force: true }));
+
+const { parseCliLine } = await import("../src/agent/claude-code/cli-events.ts");
+const { ClaudeCodeError } = await import("../src/agent/claude-code/constants.ts");
+const { LIVE_PROCESS_IDLE_TIMEOUT_MS, liveProcessIdleTimeoutMs } = await import("../src/agent/claude-code/live-processes.ts");
+const { CLAUDE_CODE_MODELS, createClaudeCodeProvider } = await import("../src/agent/claude-code/provider.ts");
+const { authEnvRecord } = await import("../src/core/auth-env.ts");
+const { ClaudeLaunchError } = await import("../src/agent/claude-code/launch.ts");
+const { createClaudeCodeStreamFunction, toClaudeArgs, toEffort } = await import("../src/agent/claude-code/stream.ts");
+const { toStreamJsonLine } = await import("../src/agent/claude-code/transcript.ts");
+const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
+const { runResearcherAgent } = await import("../src/agent/subagents/researcher.ts");
+const { configureWorkerRequestAdmission, createWorkerRequestScope, workerRequestStream } = await import("../src/agent/worker-request-admission.ts");
 
 const FAKE_CLAUDE = fileURLToPath(new URL("./fixtures/claude-code/fake-claude.mjs", import.meta.url));
 const FIXTURES = fileURLToPath(new URL("./fixtures/claude-code/", import.meta.url));

@@ -22,7 +22,15 @@ import { after, describe, it } from "node:test";
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-dismissal-park-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 
-const { chatStore } = await import("../src/store/chats.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TMP_DATA);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+if (boot.ok) boot.lease.release();
+
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
 const { applyParkedDismissal, parkDismissal, takeParkedDismissal } = await import(
 	"../src/server/dismissal-park.ts"
 );
@@ -37,6 +45,8 @@ const {
 const newMessageId = (await import("../src/core/native-messages.ts")).newMessageId;
 
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	fs.rmSync(TMP_DATA, { recursive: true, force: true });
 });
 

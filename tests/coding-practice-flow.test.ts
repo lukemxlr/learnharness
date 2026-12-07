@@ -21,11 +21,18 @@ const dist = path.join(root, "data", "plugins", pluginId, "dist");
 fs.mkdirSync(dist, { recursive: true });
 fs.writeFileSync(path.join(dist, "manifest.json"), JSON.stringify({ apiVersion: 1, id: pluginId, name: "Coding questions", version: "0.1.0", minAppVersion: "0.4.1", backend: "backend.cjs" }));
 fs.writeFileSync(path.join(dist, "backend.cjs"), "exports.activate = ctx => ctx.handle('context', () => ctx);");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+if (boot.ok) boot.lease.release();
 const { getPluginHost } = await import("../src/server/plugins.ts");
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { createPracticeAgent } = await import("../src/agent/teacher-agent.ts");
 const { pluginProblemTools } = await import("../src/agent/plugin-problem-tools.ts");
-const { chatStore } = await import("../src/store/chats.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
 const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { activeProblemOf, modelSolutionForConclude, newUserMessage } = await import("../src/core/native-messages.ts");
 const { readPluginProblemSnapshot, readPluginProblemSubmission } = await import("../src/core/plugin-problems.ts");
@@ -35,7 +42,7 @@ await host.setEnabled(pluginId, true);
 // context type rather than equating two installations of TypeBox's generic types.
 const ctx = await host.call(pluginId, "context") as Parameters<typeof activate>[0];
 const unregister = activate(ctx);
-after(async () => { unregister(); await host.dispose(); globalThis.fetch = realFetch; fs.rmSync(root, { recursive: true, force: true }); });
+after(async () => { unregister(); await host.dispose(); closeAllAppDbs(); releaseAllProfileLocks(); globalThis.fetch = realFetch; fs.rmSync(root, { recursive: true, force: true }); });
 
 test("real coding registration poses once, processes revisions before continuation, and reveals only through native conclude", { timeout: 45_000 }, async () => {
   const chat = chatStore.createChat("Isolated coding practice", "practice");

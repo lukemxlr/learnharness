@@ -7,6 +7,8 @@ import { spawnSync } from "node:child_process";
 import { after, test } from "node:test";
 import { CUSTOM_AUTH_BINDING } from "../src/core/custom-provider-auth.ts";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-custom-restart-"));
+// Every profile (parent and spawned child) stays under this isolated root.
+process.env.LH_DATA_DIR = root;
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 const base = "http://first.invalid/v1";
 function profile() {

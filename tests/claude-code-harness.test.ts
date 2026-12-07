@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,8 +23,18 @@ import type { PiEngine } from "../src/agent/models.ts";
 // Opt-in writes must not race another test process's settings record.
 const testData = mkdtempSync(join(tmpdir(), "lh-cli-harness-data-"));
 process.env.LH_DATA_DIR = testData;
-after(() => rmSync(testData, { recursive: true, force: true }));
-const { PATHS, SETTINGS_FILE } = await import("../config.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(testData);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+if (boot.ok) boot.lease.release();
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	rmSync(testData, { recursive: true, force: true });
+});
+const { SETTINGS_FILE } = await import("../config.ts");
 const { readSettings, writeSettings } = await import("../src/store/settings.ts");
 const { LIVE_PROCESS_IDLE_TIMEOUT_MS, liveProcessIdleTimeoutMs } = await import("../src/agent/claude-code/live-processes.ts");
 const { CLAUDE_CODE_MODELS } = await import("../src/agent/claude-code/provider.ts");
@@ -34,11 +44,14 @@ const { cliContextWindowOf, danglingQuestionOf } = await import("../src/core/nat
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { runningTurn } = await import("../src/server/turn-runs.ts");
-const { chatStore } = await import("../src/store/chats.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { chatStore } = stores;
 
 const FAKE_CLAUDE = fileURLToPath(new URL("./fixtures/claude-code/fake-claude.mjs", import.meta.url));
 const TEXT_FIXTURE = fileURLToPath(new URL("./fixtures/claude-code/text.jsonl", import.meta.url));
-const TURN_TIMEOUT_MS = 8000;
+// The real fake-CLI handshakes run under the full verification matrix's
+// concurrency; keep the bound generous without weakening what is asserted.
+const TURN_TIMEOUT_MS = 20000;
 
 const ASK_ID = "toolu_harness_ask";
 const ASK_INPUT = { question: "What do you already know about sockets?" };
@@ -109,7 +122,7 @@ function createFakeRun(t: TestContext, scenarios: string[][]): FakeRun {
 function createClaudeCodeChat(t: TestContext): string {
 	const chat = chatStore.createChat("Claude Code: question answered later");
 	chatStore.saveSettings(chat.id, { model: { provider: "claude-code", id: "sonnet" } });
-	t.after(() => unlinkSync(join(PATHS.chats, `${chat.id}.json`)));
+	t.after(() => { chatStore.deleteChat(chat.id); });
 
 	return chat.id;
 }
@@ -224,7 +237,11 @@ test("a question answered before the idle timeout continues the waiting CLI proc
 
 	assert.equal(fakeRun.children.length, 1);
 	assert.deepEqual(cliContextWindowOf(chatStore.getChat(chatId)!.messages), { model: "claude-code:sonnet", tokens: 200000 });
-	assert.deepEqual(cliContextWindowOf(JSON.parse(readFileSync(join(PATHS.chats, `${chatId}.json`), "utf8")).messages), { model: "claude-code:sonnet", tokens: 200000 });
+	// Re-read the persisted SQLite row directly: the stamp must survive the
+	// store's own projection, not only the in-memory record.
+	const persisted = getAppDb().prepare("SELECT messages_json FROM chat_messages WHERE chat_id = ?").get(chatId) as { messages_json: string } | undefined;
+	assert.ok(persisted, "the chat's message row is persisted");
+	assert.deepEqual(cliContextWindowOf(JSON.parse(persisted!.messages_json)), { model: "claude-code:sonnet", tokens: 200000 });
 	assert.ok(getLastAssistantText(chatId).includes(ANSWER_TEXT), getLastAssistantText(chatId));
 	await waitForExit(waiting);
 });

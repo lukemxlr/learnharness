@@ -21,6 +21,12 @@ const auth = path.join(root, "private", "keys.json");
 const data = path.join(root, "private", "data");
 const prior = Object.fromEntries(["HOME", "USERPROFILE", "LH_AUTH_FILE", "LH_DATA_DIR"].map((key) => [key, process.env[key]]));
 Object.assign(process.env, { HOME: home, USERPROFILE: home, LH_AUTH_FILE: auth, LH_DATA_DIR: data });
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(data);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+if (boot.ok) boot.lease.release();
 async function write(file: string, text: string | Buffer): Promise<void> { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); }
 const notesA = path.join(a, "notes.md");
 const notesB = path.join(b, "notes.md");
@@ -64,6 +70,8 @@ let policy: FileAccessPolicy = { restricted: false, folders: [] };
 beforeEach(() => { policy = { restricted: false, folders: [] }; setFileAccessPolicy(() => policy); });
 after(async () => {
 	setFileAccessPolicy(() => ({ restricted: false, folders: [] }));
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
 	await fs.rm(root, { recursive: true, force: true });
 });
@@ -240,8 +248,8 @@ describe("live policy and all learner-source surfaces", () => {
 		assert.equal((await readTool.execute!("x", { path: path.join(a, "image.png") })).content[1]?.type, "image");
 	});
 	it("queued PDF/annotation starts use fresh permissions, preserving raw inputs and replay IDs", async () => {
-		const { chatStore } = await import("../src/store/chats.ts");
-		const { jobStore } = await import("../src/store/jobs.ts");
+		const { stores } = await import("../src/server/stores.ts");
+		const { chatStore, jobStore } = stores;
 		const { jobTools } = await import("../src/agent/tools/jobs.ts");
 		const { createJobRunner } = await import("../src/agent/subagents/runner.ts");
 		const faux = createFauxCore({ tokenSize: { min: 64, max: 64 } });

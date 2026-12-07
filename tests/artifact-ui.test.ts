@@ -21,6 +21,14 @@ import { after, before, describe, it } from "node:test";
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-artifact-ui-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+
+const boot = bootstrapProfileStorage(TMP_DATA);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+if (boot.ok) boot.lease.release();
+
 type Post = (req: Request, ctx: { params: Promise<{ id: string }> }) => Promise<Response>;
 let POST: Post;
 let createChat: (title: string, kind?: "practice") => { id: string; title: string };
@@ -34,8 +42,8 @@ before(async () => {
 	const server = await import("../src/server/chats.ts");
 	createChat = server.createChat;
 	getChat = server.getChat as typeof getChat;
-	const { chatStore } = await import("../src/store/chats.ts");
-	saveMessages = (id, messages) => chatStore.saveMessages(id, messages as never);
+	const { stores } = await import("../src/server/stores.ts");
+	saveMessages = (id, messages) => stores.chatStore.saveMessages(id, messages as never);
 	const contracts = await import("../src/core/contracts.ts");
 	buildSubagentSteerFn = contracts.buildSubagentSteer;
 });
@@ -86,5 +94,7 @@ describe("POST /api/chats/:id/artifact-ui", () => {
 });
 
 after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
 	fs.rmSync(TMP_DATA, { recursive: true, force: true });
 });

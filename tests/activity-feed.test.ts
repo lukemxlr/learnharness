@@ -1,36 +1,56 @@
 /**
  * Activity-feed tests — the dock's composition (server/observability.ts).
  *
- * Real stores with fixture chats/jobs, cleaned up in a top-level test.
+ * Real SQLite stores in an isolated, explicitly bootstrapped LH_DATA_DIR.
  * Verifies the cross-chat gathering, running-only filtering, title joins,
  * stable oldest-first ordering, and busy-chat reporting.
  */
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
-import { chatStore } from "../src/store/chats.ts";
-import { jobStore } from "../src/store/jobs.ts";
-import { PATHS } from "../config.ts";
-import { activityFeed } from "../src/server/observability.ts";
+// ── the seam, BEFORE any config-loading import ──────────────────────────────
+const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-activity-feed-"));
+process.env.LH_DATA_DIR = TMP_DATA;
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { activityFeed } = await import("../src/server/observability.ts");
+
+const boot = bootstrapProfileStorage(TMP_DATA);
+assert.equal(boot.ok, true, boot.ok ? "" : `bootstrap failed (${boot.code}): ${boot.error}`);
+if (boot.ok) boot.lease.release();
+
+const { chatStore, jobStore } = stores;
+
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TMP_DATA, { recursive: true, force: true });
+});
+
+function cleanup(chatIds: string[]): void {
+	for (const id of chatIds) {
+		// Jobs first (deleteChat does not own job cleanup), then the record.
+		jobStore.deleteJobsForChat(id);
+		chatStore.deleteChat(id);
+	}
+}
 
 test("activityFeed: running jobs across ALL chats, running-only, title-joined, oldest first", () => {
 	const chatA = chatStore.createChat("feed chat A");
 	const chatB = chatStore.createChat("feed chat B");
-	// job ids tracked as created — the finally cleanup stays scoped to them even
-	// if the test throws mid-way (test files run as concurrent processes over
-	// the shared data/ scratch; wiping the whole jobs dir would delete other
-	// processes' live fixtures — the wave-4 flake lesson)
-	const createdJobs: string[] = [];
+	// Cleanup is scoped to the chats this test created — never the whole store.
 	try {
 		const jobA = jobStore.createJob({ kind: "research", chatId: chatA.id, toolCallId: "tc_a" });
 		const jobB = jobStore.createJob({ kind: "demo", chatId: chatB.id, toolCallId: "tc_b" });
 		const jobDone = jobStore.createJob({ kind: "research", chatId: chatA.id, toolCallId: "tc_done" });
-		createdJobs.push(jobA.id, jobB.id, jobDone.id);
 		jobStore.updateJob(jobDone.id, { status: "done" });
 		const jobB2 = jobStore.createJob({ kind: "research", chatId: chatB.id, toolCallId: "tc_b2" });
-		createdJobs.push(jobB2.id);
 		// make jobB2 the MOST recently active → should still sort AFTER jobA/jobB (oldest-first).
 		// Explicit later timestamp: the real bump can land in the same ms as creation.
 		jobStore.updateJob(jobB2.id, { activity: "second step", updatedAt: new Date(Date.now() + 10).toISOString() });
@@ -51,12 +71,7 @@ test("activityFeed: running jobs across ALL chats, running-only, title-joined, o
 		// extraction runs are absent when the pipeline is idle (registry empty)
 		assert.deepEqual(feed.extractions, []);
 	} finally {
-		fs.unlinkSync(`${PATHS.chats}/${chatA.id}.json`);
-		fs.unlinkSync(`${PATHS.chats}/${chatB.id}.json`);
-		const jobsDir = path.join(PATHS.data, "jobs");
-		for (const id of createdJobs) {
-			fs.unlinkSync(path.join(jobsDir, `${id}.json`));
-		}
+		cleanup([chatA.id, chatB.id]);
 	}
 });
 
@@ -65,7 +80,6 @@ test("activityFeed: contextLimit is the server's live-catalog join (owner amendm
 	// model-catalog tests; file-local (each test file is its own process)
 	process.env.OPENROUTER_API_KEY ??= "test-key-openrouter-catalog";
 	const chat = chatStore.createChat("limit join chat");
-	const createdJobs: string[] = [];
 	const usageFor = (model: string) => ({
 		model,
 		inputTokens: 1_000,
@@ -79,7 +93,6 @@ test("activityFeed: contextLimit is the server's live-catalog join (owner amendm
 		const known = jobStore.createJob({ kind: "research", chatId: chat.id, toolCallId: "tc_known" });
 		const unknown = jobStore.createJob({ kind: "research", chatId: chat.id, toolCallId: "tc_unknown" });
 		const bare = jobStore.createJob({ kind: "research", chatId: chat.id, toolCallId: "tc_bare" });
-		createdJobs.push(known.id, unknown.id, bare.id);
 		jobStore.updateJob(known.id, { usage: usageFor("openrouter:z-ai/glm-5.3-flash") });
 		jobStore.updateJob(unknown.id, { usage: usageFor("nope/unknown") });
 
@@ -96,10 +109,6 @@ test("activityFeed: contextLimit is the server's live-catalog join (owner amendm
 		assert.equal(bareJob.contextLimit, null, "no usage yet → no context line");
 		assert.equal(bareJob.costUsd, null);
 	} finally {
-		fs.unlinkSync(`${PATHS.chats}/${chat.id}.json`);
-		const jobsDir = path.join(PATHS.data, "jobs");
-		for (const id of createdJobs) {
-			fs.unlinkSync(path.join(jobsDir, `${id}.json`));
-		}
+		cleanup([chat.id]);
 	}
 });
