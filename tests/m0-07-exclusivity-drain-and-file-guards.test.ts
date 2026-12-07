@@ -9,7 +9,7 @@ const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-07-t3-"));
 const DATA_DIR = path.join(TEST_ROOT, "profile");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 process.env.LH_DATA_DIR = DATA_DIR;
-process.env.NODE_ENV = "test";
+(process.env as Record<string, string | undefined>).NODE_ENV = "test";
 
 const { writeBytesAtomicSync, writeFileAtomicSync, renameRetryingSync } = await import("../src/store/atomic-write.ts");
 const { closeAppDb } = await import("../src/store/sqlite/db.ts");
@@ -38,7 +38,7 @@ const { assertNoActiveLearningWork, BackupConflictError } = await import("../src
 const { createBackupSnapshotV2, restoreFromArchiveSourceV2Async } = await import("../src/server/backups-v2.ts");
 const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
 const { ensureCompacted, hasAnyCompactionInFlight, kickCompaction } = await import("../src/server/compaction.ts");
-const { registerJobAbort, unregisterJobAbort } = await import("../src/agent/subagents/aborts.ts");
+const { fireJobAbort, registerJobAbort, unregisterJobAbort } = await import("../src/agent/subagents/aborts.ts");
 const { createExtractionPipeline } = await import("../src/agent/subagents/extraction.ts");
 const { registerPluginWorkerActivity } = await import("../src/server/plugin-worker-activity.ts");
 const { createPluginHost, hasActivePluginCalls, PluginHostError } = await import("../src/server/plugin-host.ts");
@@ -62,7 +62,7 @@ const {
 	commitExamSimulationToMemory,
 	submitAndGradeExamSimulation,
 } = await import("../src/server/exam-sim.ts");
-const { ensureCompetency, runMemoryCuratorNow } = await import("../src/server/learner-memory.ts");
+const { adjustEvidenceEntry, ensureCompetency, runMemoryCuratorNow } = await import("../src/server/learner-memory.ts");
 
 function createBarrier() {
 	let release!: () => void;
@@ -221,13 +221,19 @@ describe("M0-07-T3 AC1: immediate 409 conflict on Class-A operations", () => {
 		}
 
 		// 2. Active subagent job (via globalThis bridge, 0 store/server imports in src/agent)
+		// Also verify fireJobAbort keeps Class-A active until unregisterJobAbort runs in finally.
 		const ac = new AbortController();
 		registerJobAbort("job_a", ac);
 		try {
 			assert.throws(() => assertNoActiveLearningWork(DATA_DIR), BackupConflictError);
+			assert.equal(fireJobAbort("job_a"), true);
+			assert.equal(ac.signal.aborted, true);
+			assert.equal(hasActiveLongRunningOperations(DATA_DIR), true, "Class-A op must stay held until unregisterJobAbort");
+			assert.throws(() => assertNoActiveLearningWork(DATA_DIR), BackupConflictError);
 		} finally {
 			unregisterJobAbort("job_a");
 		}
+		assert.equal(hasActiveLongRunningOperations(DATA_DIR), false);
 
 		// 3. Active compaction paused at a barrier
 		const compStarted = createBarrier();
@@ -386,6 +392,14 @@ describe("M0-07-T3 AC1: immediate 409 conflict on Class-A operations", () => {
 				);
 				await assert.rejects(
 					() => runMemoryCuratorNow({ force: true }),
+					(err: unknown) => err instanceof ProfileExclusiveLockError && err.status === 409,
+				);
+				await assert.rejects(
+					() =>
+						adjustEvidenceEntry("ev_nonexistent", {
+							action: "re_evaluate",
+							reasonCategory: "other",
+						}),
 					(err: unknown) => err instanceof ProfileExclusiveLockError && err.status === 409,
 				);
 				// Fire-and-forget kickCompaction silently skips during maintenance (never throws or starts).
@@ -617,7 +631,7 @@ describe("M0-07-T3 AC3: complete file-writer guards under exclusive (409) and qu
 				await assert.rejects(
 					() =>
 						uploadToLibrary({
-							files: [{ name: "blocked.txt", bytes: Buffer.from("nope"), mimeType: "text/plain" }],
+							files: [{ relativePath: "blocked.txt", bytes: Buffer.from("nope"), declaredMimeType: "text/plain" }],
 							dataDir: DATA_DIR,
 						}),
 					(err: unknown) => err instanceof ProfileExclusiveLockError && err.status === 409,

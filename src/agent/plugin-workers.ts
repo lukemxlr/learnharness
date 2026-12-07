@@ -64,6 +64,17 @@ function acceptedOptions(value: PluginWorkerStartOptions): PluginWorkerStartOpti
 	return { requestId: value.requestId, input: json(value.input), prompt: value.prompt, model: { provider: model.provider, id: model.id, ...(model.thinkingLevel === undefined ? {} : { thinkingLevel: model.thinkingLevel }) }, purpose: value.purpose, ...(value.maxTurns === undefined ? {} : { maxTurns: value.maxTurns }),
 		...(Object.keys(options).length ? { options } : {}), ...(value.timeoutMs === undefined ? {} : { timeoutMs: value.timeoutMs }) };
 }
+interface ProfileAdmissionBridgeLike {
+	beginLongRunning(label: string, dataDir?: string): () => void;
+}
+
+function beginWorkerOp(definitionId: string): () => void {
+	const bridge = (globalThis as Record<string, unknown>).__lhProfileAdmissionBridge_v1 as
+		| ProfileAdmissionBridgeLike
+		| undefined;
+	return bridge?.beginLongRunning(`plugin-worker:${definitionId}`) ?? (() => {});
+}
+
 interface Task {
 	record: PluginTaskRecord;
 	controller: AbortController;
@@ -76,6 +87,7 @@ interface Task {
 	poisoned?: Error;
 	closed?: boolean;
 	activityRecord?: PluginTaskRecord;
+	releaseOp?: () => void;
 }
 
 /** Standalone result tasks. One service/writer per directory; no admission pool,
@@ -245,6 +257,9 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 		} finally {
 			if (t.flush) clearTimeout(t.flush); t.flush = undefined; t.partial = undefined;
 			t.closed = true; notify(t);
+			const release = t.releaseOp;
+			t.releaseOp = undefined;
+			release?.();
 		}
 	};
 	const service: PluginWorkerService = {
@@ -266,13 +281,15 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 				return snapshot(existing);
 			}
 			const d = definitions.get(definitionId); if (!d) throw new Error(`Worker definition unavailable: ${definitionId}`);
+			// Class A admission: reject new plugin worker starts synchronously during draining/exclusive/reloading/quarantine.
+			const releaseOp = beginWorkerOp(definitionId);
 			const now = new Date().toISOString();
 			const record: PluginTaskRecord = { ...options, version: 1, id: randomUUID(), definitionId, createdAt: now, updatedAt: now, status: "queued", messages: [{ role: "user", content: options.prompt, timestamp: Date.now() }], turns: 0 };
 			// A post-rename fsync failure has an uncertain durable outcome. Stop
 			// further acceptance rather than risking duplicate request identities.
 			try { deps.store.save(clone(record)); }
-			catch (error) { acceptanceError = new Error(`Plugin task acceptance storage failed: ${text(error)}`); throw acceptanceError; }
-			const t: Task = { record, controller: new AbortController(), listeners: new Set(), waiters: new Set() }; tasks.set(record.id, t);
+			catch (error) { releaseOp(); acceptanceError = new Error(`Plugin task acceptance storage failed: ${text(error)}`); throw acceptanceError; }
+			const t: Task = { record, controller: new AbortController(), listeners: new Set(), waiters: new Set(), releaseOp }; tasks.set(record.id, t);
 			if (options.timeoutMs !== undefined) {
 				const schedule = () => {
 					const remaining = options.timeoutMs! - (Date.now() - Date.parse(record.createdAt));
@@ -308,6 +325,9 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 			for (const t of tasks.values()) {
 				try { if (!terminal(t.record)) finish(t, "interrupted", { code: "interrupted", message: "Task interrupted by plugin disposal" }); } catch (error) { failure ??= error; }
 				t.controller.abort(); t.closed = true; t.partial = undefined;
+				const release = t.releaseOp;
+				t.releaseOp = undefined;
+				release?.();
 				if (t.timer) clearTimeout(t.timer); if (t.flush) clearTimeout(t.flush); t.listeners.clear(); wake(t);
 			}
 			disposed = true; definitions.clear(); deps.signal?.removeEventListener("abort", disabled);

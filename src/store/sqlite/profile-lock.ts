@@ -1079,15 +1079,11 @@ export function resetProfileLifecycleForTest(dataDir?: string): void {
  * import `src/store/**` or `src/server/**` directly (ESLint 4-zone import law).
  */
 export interface ProfileAdmissionBridge {
-	assertAdmitted(dataDir?: string): void;
 	beginLongRunning(label: string, dataDir?: string): () => void;
 }
 
 const ADMISSION_BRIDGE_KEY = "__lhProfileAdmissionBridge_v1";
 (globalThis as Record<string, unknown>)[ADMISSION_BRIDGE_KEY] = {
-	assertAdmitted(dataDir?: string): void {
-		assertProfileAdmitsOperation(dataDir);
-	},
 	beginLongRunning(label: string, dataDir?: string): () => void {
 		const token = beginLongRunningProfileOperation(dataDir, label);
 		let released = false;

@@ -98,7 +98,8 @@ export function fireJobAbort(jobId: string): boolean {
 	const controller = registry().get(jobId);
 	if (!controller) return false;
 	registry().delete(jobId);
-	releaseJobOp(jobId);
+	// Keep the Class-A op token active until `unregisterJobAbort(jobId)` runs in the
+	// runner's `finally` block (after final `jobStore.updateJob` persistence completes).
 	controller.abort();
 	return true;
 }

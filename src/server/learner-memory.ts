@@ -54,6 +54,7 @@ import {
 	endLongRunningProfileOperation,
 	getMaintenancePhase,
 	isProfileExclusiveLocked,
+	withLongRunningProfileOperation,
 } from "../store/sqlite/profile-lock.ts";
 import { updateActivityIndexForChat } from "./activity-index.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
@@ -1240,88 +1241,96 @@ export async function adjustEvidenceEntry(
 		engine?: PiEngine;
 	},
 ): Promise<EvidenceEntry | null> {
-	const initialEntry = stores.learnerStore.getEvidence(evidenceId);
-	if (!initialEntry) return null;
+	const run = async (): Promise<EvidenceEntry | null> => {
+		const initialEntry = stores.learnerStore.getEvidence(evidenceId);
+		if (!initialEntry) return null;
 
-	// Run any slow LLM re-evaluation OUTSIDE the serial store lock so concurrent turns never block.
-	let precomputedReeval: { assessment: EvidenceAssessment; model: string; hasVerifiedContext: boolean } | null = null;
-	if (input.action === "re_evaluate") {
-		const originalContext = extractReevalOriginalContext(initialEntry);
-		const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
-		const assessment = await runEvidenceReevaluator({
-			engine,
-			entry: initialEntry,
-			learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
-			reasonCategory: input.reasonCategory,
-			...(originalContext ? { originalContext } : {}),
+		// Run any slow LLM re-evaluation OUTSIDE the serial store lock so concurrent turns never block.
+		let precomputedReeval: { assessment: EvidenceAssessment; model: string; hasVerifiedContext: boolean } | null = null;
+		if (input.action === "re_evaluate") {
+			const originalContext = extractReevalOriginalContext(initialEntry);
+			const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
+			const assessment = await runEvidenceReevaluator({
+				engine,
+				entry: initialEntry,
+				learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
+				reasonCategory: input.reasonCategory,
+				...(originalContext ? { originalContext } : {}),
+			});
+			precomputedReeval = {
+				assessment,
+				model: `${engine.model.provider}:${engine.model.id}`,
+				hasVerifiedContext: Boolean(originalContext),
+			};
+		}
+
+		return enqueueSqliteLearnerWork(() => {
+			const entry = stores.learnerStore.getEvidence(evidenceId);
+			if (!entry) return null;
+
+			const nowIso = new Date().toISOString();
+			let adjustment: EvidenceAdjustment;
+
+			if (input.action === "exclude" || input.action === "restore") {
+				adjustment = {
+					id: `adj_${randomUUID().slice(0, 10)}`,
+					at: nowIso,
+					action: input.action,
+					reasonCategory: input.reasonCategory,
+					...(input.note?.trim() ? { note: input.note.trim() } : {}),
+					actor: "learner",
+					isManualOverride: true,
+				};
+			} else if (input.action === "override") {
+				const prev = effectiveAssessmentOf(entry).assessment;
+				const nextAssessment: EvidenceAssessment = {
+					outcome: input.overrideAssessment?.outcome ?? prev.outcome,
+					rung: input.overrideAssessment?.rung !== undefined ? input.overrideAssessment.rung : prev.rung,
+					missClass: input.overrideAssessment?.missClass !== undefined ? input.overrideAssessment.missClass : prev.missClass,
+					...(input.overrideAssessment?.score !== undefined ? { score: input.overrideAssessment.score } : {}),
+					verdict: input.overrideAssessment?.verdict?.trim() || input.note?.trim() || prev.verdict,
+					gradingMethod: "manual",
+				};
+				adjustment = {
+					id: `adj_${randomUUID().slice(0, 10)}`,
+					at: nowIso,
+					action: "override",
+					reasonCategory: input.reasonCategory,
+					...(input.note?.trim() ? { note: input.note.trim() } : {}),
+					actor: "learner",
+					// Manual overrides NEVER count as independent spaced R0 proofs!
+					isManualOverride: true,
+					newAssessment: nextAssessment,
+				};
+			} else {
+				adjustment = {
+					id: `adj_${randomUUID().slice(0, 10)}`,
+					at: nowIso,
+					action: "re_evaluate",
+					reasonCategory: input.reasonCategory,
+					...(input.note?.trim() ? { note: input.note.trim() } : {}),
+					actor: "ai_reevaluator",
+					// Without verifiable original task/hint context, re-evaluation cannot manufacture an unassisted R0 proof.
+					isManualOverride: !precomputedReeval!.hasVerifiedContext,
+					newAssessment: precomputedReeval!.assessment,
+					model: precomputedReeval!.model,
+				};
+			}
+
+			const updated = stores.learnerStore.appendEvidenceAdjustment(evidenceId, adjustment);
+			if (updated) {
+				reconcileWatchpointsSync();
+				emitAppDbEvent("learner-memory-changed", { chatId: updated.chatId });
+			}
+			return updated;
 		});
-		precomputedReeval = {
-			assessment,
-			model: `${engine.model.provider}:${engine.model.id}`,
-			hasVerifiedContext: Boolean(originalContext),
-		};
+	};
+
+	// Class A when calling the LLM re-evaluator; Class B for local-only adjustments.
+	if (input.action === "re_evaluate") {
+		return withLongRunningProfileOperation("evidence-re-evaluate", run);
 	}
-
-	return enqueueSqliteLearnerWork(() => {
-		const entry = stores.learnerStore.getEvidence(evidenceId);
-		if (!entry) return null;
-
-		const nowIso = new Date().toISOString();
-		let adjustment: EvidenceAdjustment;
-
-		if (input.action === "exclude" || input.action === "restore") {
-			adjustment = {
-				id: `adj_${randomUUID().slice(0, 10)}`,
-				at: nowIso,
-				action: input.action,
-				reasonCategory: input.reasonCategory,
-				...(input.note?.trim() ? { note: input.note.trim() } : {}),
-				actor: "learner",
-				isManualOverride: true,
-			};
-		} else if (input.action === "override") {
-			const prev = effectiveAssessmentOf(entry).assessment;
-			const nextAssessment: EvidenceAssessment = {
-				outcome: input.overrideAssessment?.outcome ?? prev.outcome,
-				rung: input.overrideAssessment?.rung !== undefined ? input.overrideAssessment.rung : prev.rung,
-				missClass: input.overrideAssessment?.missClass !== undefined ? input.overrideAssessment.missClass : prev.missClass,
-				...(input.overrideAssessment?.score !== undefined ? { score: input.overrideAssessment.score } : {}),
-				verdict: input.overrideAssessment?.verdict?.trim() || input.note?.trim() || prev.verdict,
-				gradingMethod: "manual",
-			};
-			adjustment = {
-				id: `adj_${randomUUID().slice(0, 10)}`,
-				at: nowIso,
-				action: "override",
-				reasonCategory: input.reasonCategory,
-				...(input.note?.trim() ? { note: input.note.trim() } : {}),
-				actor: "learner",
-				// Manual overrides NEVER count as independent spaced R0 proofs!
-				isManualOverride: true,
-				newAssessment: nextAssessment,
-			};
-		} else {
-			adjustment = {
-				id: `adj_${randomUUID().slice(0, 10)}`,
-				at: nowIso,
-				action: "re_evaluate",
-				reasonCategory: input.reasonCategory,
-				...(input.note?.trim() ? { note: input.note.trim() } : {}),
-				actor: "ai_reevaluator",
-				// Without verifiable original task/hint context, re-evaluation cannot manufacture an unassisted R0 proof.
-				isManualOverride: !precomputedReeval!.hasVerifiedContext,
-				newAssessment: precomputedReeval!.assessment,
-				model: precomputedReeval!.model,
-			};
-		}
-
-		const updated = stores.learnerStore.appendEvidenceAdjustment(evidenceId, adjustment);
-		if (updated) {
-			reconcileWatchpointsSync();
-			emitAppDbEvent("learner-memory-changed", { chatId: updated.chatId });
-		}
-		return updated;
-	});
+	return run();
 }
 
 export async function mergeCompetencies(sourceIds: readonly string[], targetId: string): Promise<CompetencyRecord | null> {

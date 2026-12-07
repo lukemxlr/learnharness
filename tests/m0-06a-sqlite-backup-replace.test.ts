@@ -10,13 +10,16 @@ import type { MockExamSimulation } from "../src/core/contracts/exam-sim.ts";
 import type { LearningGoal } from "../src/core/contracts/goals.ts";
 import type { CompetencyRecord, EvidenceEntry } from "../src/core/contracts/learner.ts";
 import { packTarGz, unpackTarGz } from "../src/server/backup-archive.ts";
-import { BackupConflictError, createBackupSnapshot as createLegacyV1BackupSnapshot } from "../src/server/backups.ts";
-import { reconcileLibraryCatalog } from "../src/server/library.ts";
-import { beginTurn, endTurn } from "../src/server/turn-liveness.ts";
 
 // Isolate LH_DATA_DIR BEFORE dynamically importing config / stores so real profiles are never touched.
 const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m0-06a-boot-"));
 process.env.LH_DATA_DIR = BOOT_DATA_DIR;
+
+const { BackupConflictError, createBackupSnapshot: createLegacyV1BackupSnapshot } = await import(
+	"../src/server/backups.ts"
+);
+const { reconcileLibraryCatalog } = await import("../src/server/library.ts");
+const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
 
 const { closeAllAppDbs, closeAppDb, getAppDb, resolveAppDbPath, verifyDbIntegrity, withAppTransaction } = await import(
 	"../src/store/sqlite/db.ts"
@@ -1074,6 +1077,8 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 		seedSqliteProfile(dir, "guards");
 		const snap = await createBackupSnapshotV2Async({ dataDir: dir, reason: "manual", includeLibrary: false });
 
+		const bootDefault = bootstrapProfileStorage(BOOT_DATA_DIR);
+		assert.equal(bootDefault.ok, true);
 		beginTurn("active-turn-m0-06a");
 		try {
 			await assert.rejects(
@@ -1086,6 +1091,8 @@ describe("M0-06a: v2 SQLite backup export, streaming replace-restore, v0.8 impor
 			);
 		} finally {
 			endTurn("active-turn-m0-06a");
+			closeAppDb(BOOT_DATA_DIR);
+			if (bootDefault.ok) bootDefault.lease.release();
 		}
 
 		closeAppDb(dir);

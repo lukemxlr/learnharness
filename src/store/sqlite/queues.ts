@@ -34,12 +34,12 @@ function getAdmittedQueueContext(): AsyncLocalStorage<boolean> {
  * `commitExamSimulationToMemory`'s `learner -> exam-sim` cascade) inherit admission via
  * `AsyncLocalStorage` so they drain deadlock-free while `maintenancePhase === "draining"`.
  */
-export function enqueueNamedSerialWork<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
+export function enqueueNamedSerialWork<T>(name: string, fn: () => Promise<T> | T, dataDir?: string): Promise<T> {
 	const als = getAdmittedQueueContext();
 	const isAlreadyAdmitted = als.getStore() === true;
 	if (name !== "backup" && !isAlreadyAdmitted) {
 		try {
-			assertProfileAdmitsRootQueueWork();
+			assertProfileAdmitsRootQueueWork(dataDir);
 		} catch (err) {
 			return Promise.reject(err);
 		}

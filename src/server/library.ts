@@ -68,8 +68,8 @@ export class LibraryValidationError extends Error {
 
 // Serialized through the shared globalThis "library" queue (queues.ts) so every
 // bundle/module instance and withAllProfileWorkQueues share ONE lock.
-export function enqueueLibraryWork<T>(fn: () => Promise<T> | T): Promise<T> {
-	return enqueueNamedSerialWork("library", fn);
+export function enqueueLibraryWork<T>(fn: () => Promise<T> | T, dataDir?: string): Promise<T> {
+	return enqueueNamedSerialWork("library", fn, dataDir);
 }
 
 export function resolveLibraryQuotaBytes(): number {
@@ -674,8 +674,8 @@ export function resolveLibraryEntryByRelPath(
 export function createLibraryFolder(
 	input: { name: string; parentId?: string | null; dataDir?: string },
 ): Promise<LibraryEntry> {
+	const dataDir = input.dataDir ?? PATHS.data;
 	return enqueueLibraryWork(() => {
-		const dataDir = input.dataDir ?? PATHS.data;
 		assertProfilePathWritable(libraryRootDir(dataDir));
 		ensureLibraryDirs(dataDir);
 		const catalog = reconcileLibraryCatalog(dataDir);
@@ -720,7 +720,7 @@ export function createLibraryFolder(
 		writeLibraryCatalogSync(catalog, dataDir);
 		emit("library-changed", {});
 		return entry;
-	});
+	}, dataDir);
 }
 
 /**
@@ -730,8 +730,8 @@ export function moveOrRenameLibraryEntry(
 	id: string,
 	patch: { name?: string; parentId?: string | null; dataDir?: string },
 ): Promise<LibraryEntry> {
+	const dataDir = patch.dataDir ?? PATHS.data;
 	return enqueueLibraryWork(() => {
-		const dataDir = patch.dataDir ?? PATHS.data;
 		assertProfilePathWritable(libraryRootDir(dataDir));
 		const catalog = reconcileLibraryCatalog(dataDir);
 		const entry = catalog.entries.find((e) => e.id === id);
@@ -822,15 +822,15 @@ export function moveOrRenameLibraryEntry(
 		}, dataDir);
 		emit("library-changed", {});
 		return updatedEntries.find((e) => e.id === entry.id)!;
-	});
+	}, dataDir);
 }
 
 export function deleteLibraryEntry(
 	id: string,
 	opts: { dataDir?: string } = {},
 ): Promise<{ deletedCount: number; usage: LibraryUsageSummary }> {
+	const dataDir = opts.dataDir ?? PATHS.data;
 	return enqueueLibraryWork(() => {
-		const dataDir = opts.dataDir ?? PATHS.data;
 		assertProfilePathWritable(libraryRootDir(dataDir));
 		const catalog = reconcileLibraryCatalog(dataDir);
 		const entry = catalog.entries.find((e) => e.id === id);
@@ -868,7 +868,7 @@ export function deleteLibraryEntry(
 		}
 		emit("library-changed", {});
 		return { deletedCount: toRemove.size, usage };
-	});
+	}, dataDir);
 }
 
 function readLibraryZip(bytes: Uint8Array, remainingBytes: number, skipped: LibraryUploadSkippedItem[]): Map<string, Uint8Array> {
@@ -918,8 +918,8 @@ export function uploadToLibrary(input: {
 	parentId?: string | null;
 	dataDir?: string;
 }): Promise<LibraryUploadResult> {
+	const dataDir = input.dataDir ?? PATHS.data;
 	return enqueueLibraryWork(() => {
-		const dataDir = input.dataDir ?? PATHS.data;
 		assertProfilePathWritable(libraryRootDir(dataDir));
 		ensureLibraryDirs(dataDir);
 		const catalog = reconcileLibraryCatalog(dataDir);
@@ -1135,7 +1135,7 @@ export function uploadToLibrary(input: {
 			skipped,
 			totalBytes: currentTotalBytes,
 		};
-	});
+	}, dataDir);
 }
 
 /**
