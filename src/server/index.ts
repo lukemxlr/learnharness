@@ -83,7 +83,7 @@ export * from "./exam-sim.ts";
 export * from "./user-auth.ts";
 export * from "./backup-guards.ts";
 export * from "./backups-v2.ts";
-export { assertProfileAdmitsOperation } from "../store/sqlite/profile-lock.ts";
+export { assertProfileAdmitsOperation, assertProfileReady } from "../store/sqlite/profile-lock.ts";
 export {
 	assembleBackupTransferToFile, clearLibraryTransfer, createLibraryFolder, deleteLibraryEntry, libraryFileResponseHeaders, LibraryValidationError,
 	isLibraryTransferPinned, listLibrary, MAX_LIBRARY_TRANSFER_FILE_BYTES, MAX_LIBRARY_UPLOAD_FILES, MAX_LIBRARY_ZIP_UPLOAD_BYTES,

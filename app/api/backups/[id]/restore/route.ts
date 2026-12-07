@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
-import type { BackupRestoreMode } from "@/src/core";
-import { getBackupHttpStatus, reloadPluginsAfterDataChange, restoreBackupSnapshotV2Async } from "@/src/server";
+import { isValidBackupId, type BackupRestoreMode } from "@/src/core";
+import { assertProfileReady, getBackupHttpStatus, reloadPluginsAfterDataChange, restoreBackupSnapshotV2Async } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
 	const { id } = await context.params;
+	if (!isValidBackupId(id)) {
+		return NextResponse.json({ error: "Invalid backup ID." }, { status: 400 });
+	}
 	let mode: BackupRestoreMode = "replace";
 	let dryRun = false;
 	try {
@@ -16,6 +19,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 		/* default replace, apply */
 	}
 	try {
+		assertProfileReady();
 		const result = await restoreBackupSnapshotV2Async({
 			id,
 			mode,

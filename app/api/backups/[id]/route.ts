@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
+import { isValidBackupId } from "@/src/core";
 import { deleteBackupSnapshotV2, getBackupHttpStatus, openBackupArchiveStreamV2 } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
 	const { id } = await context.params;
+	if (!isValidBackupId(id)) {
+		return NextResponse.json({ error: "Invalid backup ID." }, { status: 400 });
+	}
 	try {
 		const loaded = await openBackupArchiveStreamV2(id);
 		if (!loaded) {
@@ -30,6 +34,9 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 
 export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
 	const { id } = await context.params;
+	if (!isValidBackupId(id)) {
+		return NextResponse.json({ error: "Invalid backup ID." }, { status: 400 });
+	}
 	try {
 		const deleted = await deleteBackupSnapshotV2(id);
 		if (!deleted) {

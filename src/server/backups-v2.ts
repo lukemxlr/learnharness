@@ -4378,6 +4378,7 @@ function assertDryRunProfileAccess(targetDir: string): void {
 	if (getMaintenancePhase(targetDir) !== "idle" || isProfileExclusiveLocked(targetDir)) {
 		throw new BackupConflictError("Another backup restore or import is already in progress.");
 	}
+	assertProfileAdmitsRootQueueWork(targetDir);
 	assertProfileAccessAllowedReadOnly(targetDir);
 }
 
@@ -4433,6 +4434,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		if (getMaintenancePhase(targetDir) !== "idle" || isProfileExclusiveLocked(targetDir)) {
 			throw new BackupConflictError("Another backup restore or import is already in progress.");
 		}
+		assertProfileAdmitsRootQueueWork(targetDir);
 		assertNoActiveWorkForRestore(targetDir);
 	}
 
@@ -5240,11 +5242,13 @@ export async function importArchiveTransferV2Async(options: {
 	});
 }
 
-const LEGACY_DESKTOP_PAYLOAD_MESSAGE =
-	"This migration payload is incomplete: it references attachments without their binary files. " +
+const LEGACY_DESKTOP_UPGRADE_HINT =
 	"Update the LearnHarness Desktop app to v0.9 or newer and retry the migration, or import a full .tar.gz backup archive instead.";
 
-function assertChunkedPayloadAttachmentsSelfContained(entries: readonly TarWriteEntry[], dataDir: string): void {
+const LEGACY_DESKTOP_PAYLOAD_MESSAGE =
+	`Backup attachment integrity check failed: this migration payload is incomplete (it references attachments without their binary files). ${LEGACY_DESKTOP_UPGRADE_HINT}`;
+
+function assertChunkedPayloadAttachmentsSelfContained(entries: readonly TarWriteEntry[]): void {
 	const byPath = new Map(entries.map((entry) => [entry.path, entry] as const));
 	const attachmentIds = new Set<string>();
 	for (const entry of entries) {
@@ -5265,12 +5269,10 @@ function assertChunkedPayloadAttachmentsSelfContained(entries: readonly TarWrite
 		}
 	}
 	if (attachmentIds.size === 0) return;
-	const attachmentsBase = path.join(/* turbopackIgnore: true */ dataDir, "attachments");
-	const missing = [...attachmentIds].filter((id) => {
-		if (entries.some((entry) => entry.path.startsWith(`attachments/${id}/`))) return false;
-		const meta = readAttachmentMeta(id, attachmentsBase);
-		return !(meta?.filename && fs.existsSync(/* turbopackIgnore: true */ path.join(attachmentsBase, id, meta.filename)));
-	});
+	// Incoming chunked payloads MUST be 100% self-contained (never rely on pre-uploaded target attachments).
+	const missing = [...attachmentIds].filter(
+		(id) => !entries.some((entry) => entry.path.startsWith(`attachments/${id}/`)),
+	);
 	if (missing.length > 0) throw new Error(LEGACY_DESKTOP_PAYLOAD_MESSAGE);
 }
 
@@ -5320,7 +5322,7 @@ export async function importChunkedProfileV2Async(options: {
 				entries.push({ path: file, diskPath });
 			}
 		}
-		assertChunkedPayloadAttachmentsSelfContained(entries, dataDir);
+		assertChunkedPayloadAttachmentsSelfContained(entries);
 		writeTarGzFile(destPath, entries);
 	};
 	return restoreFromArchiveSourceV2Async({
@@ -5337,5 +5339,14 @@ export async function importChunkedProfileV2Async(options: {
 		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 		onBeforeCommitForTest: options.onBeforeCommitForTest,
 		postCommitReload: options.postCommitReload,
+	}).catch((err: unknown) => {
+		if (
+			err instanceof Error &&
+			/Backup attachment integrity check failed/i.test(err.message) &&
+			!err.message.includes("LearnHarness Desktop app")
+		) {
+			throw new Error(`${err.message} ${LEGACY_DESKTOP_UPGRADE_HINT}`);
+		}
+		throw err;
 	});
 }

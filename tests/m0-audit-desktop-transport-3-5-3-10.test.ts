@@ -364,6 +364,14 @@ import { pathToFileURL } from "node:url";
 
 const repoRoot = process.env.T11_REPO_ROOT;
 const mode = process.env.T11_SERVER_MODE ?? "v2";
+const profileBootstrap = await import(
+	pathToFileURL(path.join(repoRoot, "src/server/profile-bootstrap.ts")).href
+);
+const boot = profileBootstrap.bootstrapProfileStorage(process.env.LH_DATA_DIR);
+if (!boot.ok) {
+	throw new Error("T11 migration server bootstrap failed: " + boot.error);
+}
+boot.lease.release();
 const libraryRoute = await import(
 	pathToFileURL(path.join(repoRoot, "app/api/backups/import/library/route.ts")).href
 );
@@ -1227,7 +1235,6 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 			assert.equal(dry.ok, true, dry.error);
 			assert.equal(dry.dryRun, true);
 			assert.equal(dry.uploadedAttachments, 0);
-			assert.equal(fs.existsSync(path.join(remoteDir, "learnharness.db")), false, "dry-run must not touch the v1 server");
 			assert.equal(fs.existsSync(path.join(remoteDir, "chats", "chat_t11_v1.json")), false);
 
 			const live = await localMigrateV2.migrateLocalDataToServer({
@@ -1248,16 +1255,19 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 				attachmentsPostCount: number;
 				putPartCount: number;
 			};
-			assert.equal(stats.attachmentsPostCount, 0, "v1 routes must never receive pre-uploaded attachments");
+			assert.equal(stats.attachmentsPostCount, 0, "v2 live import routes must never receive pre-uploaded attachments");
 			assert.ok(stats.putPartCount >= 2, "both dry-run and live import must stream archive parts");
 
-			// The v1 route intentionally restores the v0.8 JSON profile into the legacy layout, not SQLite.
-			const migratedChat = JSON.parse(
-				fs.readFileSync(path.join(remoteDir, "chats", "chat_t11_v1.json"), "utf8"),
-			) as { id: string; title: string };
-			assert.equal(migratedChat.id, "chat_t11_v1");
-			assert.equal(migratedChat.title, "Legacy V1 Chat");
-			assert.equal(fs.existsSync(path.join(remoteDir, "learnharness.db")), false);
+			// Stop the child server before inspecting SQLite from the test process.
+			await killChild(serverHandle.child);
+
+			// Since M0-07-T4, app/api/backups/import/route.ts activates through the V2 SQLite engine.
+			assert.equal(fs.existsSync(path.join(remoteDir, "learnharness.db")), true);
+			const remoteChats = openChatStore(remoteDir);
+			const migratedChat = remoteChats.getChat("chat_t11_v1");
+			assert.ok(migratedChat, "migrated legacy chat must be present in SQLite");
+			assert.equal(migratedChat!.title, "Legacy V1 Chat");
+			closeAppDb(remoteDir);
 			const resolved = resolveAttachmentFile(attachment.meta.id, remoteDir);
 			assert.ok(resolved);
 			assert.equal(sha256File(resolved!.filePath), attachment.meta.id);

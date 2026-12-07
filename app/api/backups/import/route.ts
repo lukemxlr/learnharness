@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { BackupRestoreMode } from "@/src/core";
 import {
+	assertProfileReady,
 	getBackupHttpStatus,
 	importArchiveTransferV2Async,
 	importBackupArchiveV2Async,
@@ -16,6 +17,7 @@ const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // 64 MiB for single-file archive upl
 export async function POST(request: Request) {
 	const contentType = request.headers.get("content-type") ?? "";
 	try {
+		assertProfileReady();
 		if (contentType.includes("multipart/form-data")) {
 			const form = await readBoundedFormData(request, MAX_UPLOAD_BYTES + 1024 * 1024, request.signal);
 			const file = form.get("file");

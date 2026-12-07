@@ -32,8 +32,10 @@ function ensureProfileBootstrapped(dir: string): void {
 	const result = bootstrapProfileStorage(dir);
 	assert.equal(result.ok, true, result.ok ? "" : `bootstrap failed (${result.code}): ${result.error}`);
 	if (result.ok) result.lease.release();
+	closeAppDb(dir);
 	bootstrappedDirs.add(dir);
 }
+ensureProfileBootstrapped(BOOT_DATA_DIR);
 
 function makeTempDir(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -185,7 +187,8 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 	}
 
 	it("V1 Multipart merge preserves Library when core prompt creation fails", async (t) => {
-		fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+		closeAppDb(BOOT_DATA_DIR);
+fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 		fs.mkdirSync(BOOT_DATA_DIR, { recursive: true });
 		const bytes = Buffer.from("incoming library");
 		const now = "2026-04-01T00:00:00.000Z";
@@ -197,14 +200,14 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 			}] })) },
 			{ path: "library/files/lib_f_keep12345678", bytes },
 		]);
-		const mkdir = fs.mkdirSync;
+		const rename = fs.renameSync;
 		let injected = 0;
-		t.mock.method(fs, "mkdirSync", (...args: Parameters<typeof fs.mkdirSync>) => {
-			if (path.resolve(String(args[0])) === path.join(BOOT_DATA_DIR, "prompts")) {
+		t.mock.method(fs, "renameSync", (...args: Parameters<typeof fs.renameSync>) => {
+			if (path.resolve(String(args[1])) === path.join(BOOT_DATA_DIR, "prompts")) {
 				injected++;
 				throw Object.assign(new Error("Prompt directory denied"), { code: "EACCES" });
 			}
-			return Reflect.apply(mkdir, fs, args);
+			return Reflect.apply(rename, fs, args);
 		});
 		const { POST } = await import("../app/api/backups/import/route.ts");
 		const form = new FormData();
@@ -306,7 +309,8 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 	}
 	for (const transport of ["sync", "json"] as const) {
 		it(`V1 ${transport} replace preserves the live profile when an extraction cache is locked`, { skip: process.platform !== "win32" }, async () => {
-			fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+			closeAppDb(BOOT_DATA_DIR);
+fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 			const original = Buffer.from("%PDF original retained on failed replace");
 			const id = writeAttachment(BOOT_DATA_DIR, "document.pdf", original);
 			const cachePath = `attachments/${id}/${id}.extracted.json`;
@@ -344,7 +348,8 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 	}
 	for (const lockedKind of ["cache", "original"] as const) {
 		it(`V1 merge ${lockedKind === "cache" ? "skips a read-locked PDF extraction cache in its safety backup" : "rejects a read-locked canonical extracted-looking original before writing"}`, { skip: process.platform !== "win32" }, async () => {
-			fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+			closeAppDb(BOOT_DATA_DIR);
+fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 			const target = BOOT_DATA_DIR;
 			const original = Buffer.from("%PDF-1.7\noriginal retained in safety backup\n%%EOF");
 			const filename = lockedKind === "cache" ? "test.pdf" : "notes.extracted.json";
@@ -394,7 +399,8 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 	for (const transport of ["json", "multipart", "sync"] as const) {
 		for (const fixture of ["cache", "original"] as const) {
 			it(`wired V1 ${transport} preserves ${fixture === "original" ? "canonical extracted-looking originals and safety copies" : "originals but omits actual extraction caches"}`, async () => {
-				fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+				closeAppDb(BOOT_DATA_DIR);
+fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 				const oldId = writeAttachment(BOOT_DATA_DIR, "notes.extracted.json", Buffer.from("old canonical original"));
 				const source = makeTempDir("lh-v1-attachment-source-");
 				const filename = fixture === "original" ? "notes.extracted.json" : "document.pdf";
@@ -444,7 +450,8 @@ describe("M0 Audit 3.11 (Server): strict exclusion filters and V1 checksum toler
 					for (const dryRun of [true, false]) {
 						for (const corruption of ["none", "tampered-cache", "missing-cache", "tampered-data", "missing-data"]) {
 							// The HTTP handler uses the isolated boot profile fixed before any imports.
-							fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
+							closeAppDb(BOOT_DATA_DIR);
+fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 							writeFileAt(BOOT_DATA_DIR, "core-plugin-data/local.txt", "local");
 							const before = fs.readdirSync(BOOT_DATA_DIR, { recursive: true });
 							const entries = [

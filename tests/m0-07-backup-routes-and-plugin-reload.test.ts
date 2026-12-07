@@ -846,6 +846,66 @@ process.stdout.write(JSON.stringify({ restoreError, status: response.status, bod
 		assert.equal(parsed.body?.ok, false);
 		assert.equal(parsed.body?.retryable, false);
 	});
+
+	it("returns 400 on invalid backup IDs and 503 on quarantined import/restore routes (dryRun true & false)", async () => {
+		const invalidGet = await backupIdRoutes.GET(new Request("http://localhost/api/backups/..bad"), {
+			params: Promise.resolve({ id: "..bad" }),
+		});
+		assert.equal(invalidGet.status, 400);
+
+		const invalidDelete = await backupIdRoutes.DELETE(
+			new Request("http://localhost/api/backups/..bad", { method: "DELETE" }),
+			{ params: Promise.resolve({ id: "..bad" }) },
+		);
+		assert.equal(invalidDelete.status, 400);
+
+		const invalidRestore = await backupRestoreRoutes.POST(
+			new Request("http://localhost/api/backups/..bad/restore", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ mode: "replace", dryRun: true }),
+			}),
+			{ params: Promise.resolve({ id: "..bad" }) },
+		);
+		assert.equal(invalidRestore.status, 400);
+
+		const { quarantineProfile, resetProfileLifecycleForTest } = await import("../src/store/sqlite/profile-lock.ts");
+		quarantineProfile(DATA_DIR, new Error("Simulated quarantine for route check"));
+		try {
+			const dryImport = await backupImportRoutes.POST(
+				new Request("http://localhost/api/backups/import", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ files: [], mode: "merge", dryRun: true }),
+				}),
+			);
+			assert.equal(dryImport.status, 503);
+
+			const liveImport = await backupImportRoutes.POST(
+				new Request("http://localhost/api/backups/import", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ files: [], mode: "merge", dryRun: false }),
+				}),
+			);
+			assert.equal(liveImport.status, 503);
+
+			const restoreRes = await backupRestoreRoutes.POST(
+				new Request("http://localhost/api/backups/manual_20260101T000000Z_abcdef/restore", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ mode: "replace", dryRun: true }),
+				}),
+				{ params: Promise.resolve({ id: "manual_20260101T000000Z_abcdef" }) },
+			);
+			assert.equal(restoreRes.status, 503);
+		} finally {
+			resetProfileLifecycleForTest(DATA_DIR);
+			const reboot = bootstrapProfileStorage(DATA_DIR);
+			assert.equal(reboot.ok, true);
+			if (reboot.ok) reboot.lease.release();
+		}
+	});
 });
 
 describe("M0-07-T4 static import decoupling (§2.4)", () => {
