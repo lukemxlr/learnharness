@@ -91,7 +91,7 @@ import {
 	withExclusiveProfileLockSync,
 	withProfileReloadScope,
 } from "../store/sqlite/profile-lock.ts";
-import { enqueueNamedSerialWork, withAllProfileWorkQueues } from "../store/sqlite/queues.ts";
+import { enqueueNamedSerialWork, withRestoreBackupQueueLifecycle } from "../store/sqlite/queues.ts";
 import { ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
 import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarWriteEntry } from "./backup-archive.ts";
 import { assertNoActiveWorkForRestore, BackupConflictError } from "./backup-guards.ts";
@@ -4962,58 +4962,60 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	// Synchronously enter `draining` BEFORE awaiting any queue so new Class-A & Class-B roots
 	// are rejected immediately with 409 while already-admitted Class-B queues finish deadlock-free.
 	setMaintenancePhase(targetDir, "draining");
-	let committed: BackupImportPreview;
-	try {
-		committed = await withAllProfileWorkQueues(async () => {
-			// Second synchronous Class-A check after all Class-B work queues have drained.
-			assertNoActiveWorkForRestore(targetDir);
-			setMaintenancePhase(targetDir, "exclusive");
-			try {
-				return await withExclusiveProfileLock(
-					targetDir,
-					options.mode === "merge" ? "backup-merge" : "backup-replace",
-					(exclusiveToken) => runGuarded(exclusiveToken),
-				);
-			} catch (err) {
-				if (err instanceof ProfileExclusiveLockError) {
-					throw new BackupConflictError(err.message);
-				}
-				throw err;
-			}
-		});
-	} catch (err) {
-		setMaintenancePhase(targetDir, "idle");
-		throw err;
-	}
-
-	// The swap is committed. Keep admission closed in `"reloading"` while exactly one
-	// post-commit plugin reload and the derived-index/domain events settle inside an explicit reload scope.
-	setMaintenancePhase(targetDir, "reloading");
-	try {
-		return await withProfileReloadScope(targetDir, async () => {
-			emit("activity-index-changed", {});
-			emit("chats-changed", {});
-			emit("jobs-changed", {});
-			emit("sources-changed", {});
-			emit("learner-memory-changed", {});
-			emit("goals-changed", {});
-			emit("exam-sim-changed", {});
-			emit("library-changed", {});
-			if (options.postCommitReload) {
+	return withRestoreBackupQueueLifecycle(async (withStoreQueues) => {
+		let committed: BackupImportPreview;
+		try {
+			committed = await withStoreQueues(async () => {
+				// Second synchronous Class-A check after all Class-B work queues have drained.
+				assertNoActiveWorkForRestore(targetDir);
+				setMaintenancePhase(targetDir, "exclusive");
 				try {
-					await options.postCommitReload();
-				} catch (reloadErr) {
-					// The restore already committed: report an explicit follow-up failure, never a false rollback error.
-					const message = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
-					committed.pluginReloadError = message;
-					committed.warnings.push(`Restore committed, but plugin reload failed: ${message}`);
+					return await withExclusiveProfileLock(
+						targetDir,
+						options.mode === "merge" ? "backup-merge" : "backup-replace",
+						(exclusiveToken) => runGuarded(exclusiveToken),
+					);
+				} catch (err) {
+					if (err instanceof ProfileExclusiveLockError) {
+						throw new BackupConflictError(err.message);
+					}
+					throw err;
 				}
-			}
-			return committed;
-		});
-	} finally {
-		setMaintenancePhase(targetDir, "idle");
-	}
+			});
+		} catch (err) {
+			setMaintenancePhase(targetDir, "idle");
+			throw err;
+		}
+
+		// The swap is committed and store queues are released. Keep admission closed in `"reloading"`
+		// (still inside the outer `"backup"` queue so queued backup ops like DELETE wait cleanly until `"idle"`).
+		setMaintenancePhase(targetDir, "reloading");
+		try {
+			return await withProfileReloadScope(targetDir, async () => {
+				emit("activity-index-changed", {});
+				emit("chats-changed", {});
+				emit("jobs-changed", {});
+				emit("sources-changed", {});
+				emit("learner-memory-changed", {});
+				emit("goals-changed", {});
+				emit("exam-sim-changed", {});
+				emit("library-changed", {});
+				if (options.postCommitReload) {
+					try {
+						await options.postCommitReload();
+					} catch (reloadErr) {
+						// The restore already committed: report an explicit follow-up failure, never a false rollback error.
+						const message = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
+						committed.pluginReloadError = message;
+						committed.warnings.push(`Restore committed, but plugin reload failed: ${message}`);
+					}
+				}
+				return committed;
+			});
+		} finally {
+			setMaintenancePhase(targetDir, "idle");
+		}
+	});
 }
 
 function isMissingArchiveOpenError(err: unknown, expectedArchivePath: string): boolean {

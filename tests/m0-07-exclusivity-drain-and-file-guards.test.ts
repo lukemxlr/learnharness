@@ -896,7 +896,7 @@ describe("M0-07 Final Review Blockers 1, 2, 3 & 5 (TDD regressions)", () => {
 		});
 
 		const askRes = await service.ask(chat.id, {
-			anchor: { messageId: segId },
+			anchor: { messageId: segId, partId: `${segId}-t0`, blockIndex: 0, blockText: "An eigenvalue satisfies Av = lambda v." },
 			text: "What is v here?",
 			quotes: [],
 		});

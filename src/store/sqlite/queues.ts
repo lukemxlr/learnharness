@@ -101,3 +101,28 @@ export function withAllProfileWorkQueues<T>(fn: () => Promise<T> | T): Promise<T
 		),
 	);
 }
+
+const PROFILE_STORE_QUEUE_ORDER = ["library", "goals", "learner", "exam-sim", "activity"] as const;
+
+/**
+ * Hold the outermost `"backup"` queue across an entire restore lifecycle (`draining -> exclusive -> reloading -> idle`),
+ * while acquiring and releasing the 5 inner store queues (`library -> goals -> learner -> exam-sim -> activity`)
+ * strictly around the exclusive swap phase so post-commit plugin reload never deadlocks on store queues AND
+ * queued backup operations (such as `DELETE /api/backups/[id]`) wait until `reloading` returns to `idle`.
+ */
+export function withRestoreBackupQueueLifecycle<T>(
+	fn: (withStoreQueues: <R>(inner: () => Promise<R> | R) => Promise<R>) => Promise<T>,
+): Promise<T> {
+	return getRestoreDrainContext().run(true, () =>
+		runWithAnyAdmittedLocalWork(() =>
+			enqueueNamedSerialWork("backup", () =>
+				fn(<R>(inner: () => Promise<R> | R): Promise<R> =>
+					PROFILE_STORE_QUEUE_ORDER.reduceRight<() => Promise<R>>(
+						(next, queueName) => () => enqueueNamedSerialWork(queueName, next),
+						() => Promise.resolve().then(inner),
+					)(),
+				),
+			),
+		),
+	);
+}
