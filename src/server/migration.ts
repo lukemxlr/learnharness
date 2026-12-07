@@ -278,11 +278,20 @@ function assertSourceSnapshotUnchanged(
 
 function verifyReadTimeSourceSnapshots(
 	readTimeSnapshots: Map<string, SourceFileSnapshot>,
+	readTimeAbsentPaths: Map<string, string>,
 	postInventory: Map<string, SourceFileSnapshot>,
 ): void {
 	const postByPathKey = new Map<string, SourceFileSnapshot>();
 	for (const snap of postInventory.values()) {
 		postByPathKey.set(normalizedPathKey(snap.fullPath), snap);
+	}
+	for (const [key, absPath] of readTimeAbsentPaths) {
+		if (postByPathKey.has(key) || fs.lstatSync(/* turbopackIgnore: true */ absPath, { throwIfNoEntry: false })) {
+			throw new LegacyMigrationGuardError(
+				`Source file "${absPath}" was absent at read time but exists after export (ABA/TOCTOU). No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
 	}
 	for (const [key, readSnap] of readTimeSnapshots) {
 		const postSnap = postByPathKey.get(key);
@@ -1036,6 +1045,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	assertLegacyProfileDirCompatible(realSourceDir, "export");
 	const preInventory = snapshotRelevantSourceFiles(realSourceDir);
 	const readTimeSourceSnapshots = new Map<string, SourceFileSnapshot>();
+	const readTimeAbsentPaths = new Map<string, string>();
 	const recordReadTimeSnapshot = (fullPath: string, bytes: Buffer): void => {
 		const resolvedPath = path.resolve(/* turbopackIgnore: true */ fullPath);
 		const key = normalizedPathKey(resolvedPath);
@@ -1083,68 +1093,21 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const diagnostics: MigrationDiagnostic[] = [];
 	const excludedSecrets: string[] = [];
 	const bundleFiles = new Map<string, Buffer>();
-	const libraryCatalogDiskPath = path.join(/* turbopackIgnore: true */ realSourceDir, "library", "catalog.json");
-	const libraryCatalogDiskRead = readExportSourceFile(libraryCatalogDiskPath);
-	const rawLibraryEntriesByRelPath = new Map<string, Record<string, unknown>>();
-	if (libraryCatalogDiskRead.ok) {
-		try {
-			const parsedRawCatalog = JSON.parse(libraryCatalogDiskRead.bytes.toString("utf8")) as { entries?: unknown };
-			if (Array.isArray(parsedRawCatalog?.entries)) {
-				for (const item of parsedRawCatalog.entries) {
-					if (isPlainRecord(item) && typeof item.relPath === "string") {
-						rawLibraryEntriesByRelPath.set(item.relPath, item);
-					}
-				}
+	for (const entry of iterateLibraryArchiveDiskEntries(
+		realSourceDir,
+		false,
+		false,
+		undefined,
+		(diskPath, rawBytes) => {
+			if (rawBytes !== null) {
+				recordReadTimeSnapshot(diskPath, rawBytes);
+			} else {
+				const resolvedPath = path.resolve(/* turbopackIgnore: true */ diskPath);
+				readTimeAbsentPaths.set(normalizedPathKey(resolvedPath), resolvedPath);
 			}
-		} catch {
-			// Corrupt on-disk catalog is reconciled from disk by iterateLibraryArchiveDiskEntries.
-		}
-	}
-	const libReconcileStartMs = Date.now() - 1_000;
-	for (const entry of iterateLibraryArchiveDiskEntries(realSourceDir, false, false)) {
+		},
+	)) {
 		if ("bytes" in entry) {
-			// Verify the reconciled catalog yielded by iterateLibraryArchiveDiskEntries
-			// matches our read-time snapshot of library/catalog.json (closes catalog ABA).
-			let parsedBundledCatalog: { entries?: unknown } | null = null;
-			try {
-				parsedBundledCatalog = JSON.parse(entry.bytes.toString("utf8")) as { entries?: unknown };
-			} catch {
-				parsedBundledCatalog = null;
-			}
-			if (Array.isArray(parsedBundledCatalog?.entries)) {
-				for (const item of parsedBundledCatalog.entries) {
-					if (!isPlainRecord(item) || typeof item.relPath !== "string") continue;
-					const rawEntry = rawLibraryEntriesByRelPath.get(item.relPath);
-					if (rawEntry) {
-						const updatedOk =
-							item.updatedAt === rawEntry.updatedAt ||
-							(typeof item.updatedAt === "string" && Date.parse(item.updatedAt) >= libReconcileStartMs);
-						const sameCore =
-							item.id === rawEntry.id &&
-							item.kind === rawEntry.kind &&
-							item.createdAt === rawEntry.createdAt &&
-							(item.kind !== "file" ||
-								(updatedOk &&
-									item.sizeBytes === rawEntry.sizeBytes &&
-									item.sha256 === rawEntry.sha256 &&
-									item.mimeType === rawEntry.mimeType));
-						if (!sameCore) {
-							throw new LegacyMigrationGuardError(
-								`Study Library catalog entry "${item.relPath}" diverged from on-disk library/catalog.json during export (ABA/TOCTOU). No manifest was published.`,
-								"EXPORT_TOCTOU_CONFLICT",
-							);
-						}
-					} else if (!libraryCatalogDiskRead.ok) {
-						const createdMs = typeof item.createdAt === "string" ? Date.parse(item.createdAt) : NaN;
-						if (!Number.isFinite(createdMs) || createdMs < libReconcileStartMs || item.createdAt !== item.updatedAt) {
-							throw new LegacyMigrationGuardError(
-								`Study Library catalog entry "${item.relPath}" appears to originate from a transient library/catalog.json during export (ABA/TOCTOU). No manifest was published.`,
-								"EXPORT_TOCTOU_CONFLICT",
-							);
-						}
-					}
-				}
-			}
 			bundleFiles.set(entry.path, entry.bytes);
 		} else {
 			const bytes = fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath);
@@ -2109,7 +2072,7 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		assertSourceSnapshotUnchanged(preInventory, postInventory);
 		// 3. every read-time source file (in-profile and external referenced files)
 		//    must still match its exact read-time size + SHA-256 (closes ABA TOCTOU window).
-		verifyReadTimeSourceSnapshots(readTimeSourceSnapshots, postInventory);
+		verifyReadTimeSourceSnapshots(readTimeSourceSnapshots, readTimeAbsentPaths, postInventory);
 		// 4. every bundle payload matches the checksum that will be published.
 		for (const rel of writtenPayloadRels) {
 			const full = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));

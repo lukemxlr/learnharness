@@ -205,10 +205,15 @@ function ensureLibraryDirs(dataDir: string): void {
 	fs.mkdirSync(/* turbopackIgnore: true */ libraryFilesDir(dataDir), { recursive: true });
 }
 
-export function readLibraryCatalogRaw(dataDir: string = PATHS.data): LibraryCatalog {
+export function readLibraryCatalogRaw(
+	dataDir: string = PATHS.data,
+	onRawRead?: (diskPath: string, rawBytes: Buffer | null) => void,
+): LibraryCatalog {
 	const catPath = assertWithinRootNoSymlinks(dataDir, libraryCatalogPath(dataDir));
 	try {
-		const raw = fs.readFileSync(/* turbopackIgnore: true */ catPath, "utf8");
+		const rawBytes = fs.readFileSync(/* turbopackIgnore: true */ catPath);
+		onRawRead?.(catPath, rawBytes);
+		const raw = rawBytes.toString("utf8");
 		const parsed = JSON.parse(raw) as Partial<LibraryCatalog> | null;
 		if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
 			throw new Error("Invalid Study Library catalog.");
@@ -228,7 +233,10 @@ export function readLibraryCatalogRaw(dataDir: string = PATHS.data): LibraryCata
 			entries,
 		};
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyCatalog();
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+			onRawRead?.(catPath, null);
+			return emptyCatalog();
+		}
 		throw error;
 	}
 }
@@ -374,7 +382,11 @@ function inspectLibraryFileSync(absPath: string, filename: string, declaredMimeT
  * Self-healing disk reconciliation: keeps catalog.json consistent if files/folders were
  * added, moved, or removed directly on disk, preserving folder IDs via filesystem identity and file IDs via path or (sha256 + size).
  */
-export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = true): LibraryCatalog {
+export function reconcileLibraryCatalog(
+	dataDir: string = PATHS.data,
+	persist = true,
+	onCatalogRawRead?: (diskPath: string, rawBytes: Buffer | null) => void,
+): LibraryCatalog {
 	// Fail closed before recovery/mkdir/catalog writes when the profile is exclusively maintained.
 	// persist === false stays strictly read-only and intentionally skips this guard.
 	if (persist) assertProfilePathWritable(libraryRootDir(dataDir));
@@ -382,7 +394,7 @@ export function reconcileLibraryCatalog(dataDir: string = PATHS.data, persist = 
 	if (persist) recoverLibraryRestore(dataDir);
 	assertWithinRootNoSymlinks(dataDir, filesRoot);
 	if (persist) recoverLibraryMove(dataDir);
-	const catalog = readLibraryCatalogRaw(dataDir);
+	const catalog = readLibraryCatalogRaw(dataDir, onCatalogRawRead);
 	if (!fs.existsSync(/* turbopackIgnore: true */ filesRoot)) {
 		if (catalog.entries.length === 0) return catalog;
 		const cleared = emptyCatalog();
@@ -1676,11 +1688,12 @@ export function* iterateLibraryArchiveDiskEntries(
 	includeEmpty = false,
 	persist = true,
 	checkSize?: (bytes: number) => void,
+	onCatalogRawRead?: (diskPath: string, rawBytes: Buffer | null) => void,
 ): Generator<LibraryArchiveDiskEntry> {
 	if (!persist && (fs.existsSync(path.join(dataDir, RESTORE_JOURNAL)) || fs.existsSync(path.join(libraryRootDir(dataDir), "pending-move.json")))) {
 		throw new Error("Open Study Library to finish the interrupted file operation before exporting.");
 	}
-	const catalog = reconcileLibraryCatalog(dataDir, persist);
+	const catalog = reconcileLibraryCatalog(dataDir, persist, onCatalogRawRead);
 	const exportedEntries = catalog.entries.filter((entry) => !entry.relPath.split("/").some(isBackupExcludedLibrarySegment));
 	const exportedCatalog: LibraryCatalog = { ...catalog, entries: exportedEntries };
 	if (!includeEmpty && !exportedCatalog.entries.length) return;

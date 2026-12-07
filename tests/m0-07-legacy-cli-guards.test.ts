@@ -596,23 +596,34 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		assert.deepEqual(snapshotTree(source), before, "sourceDir must stay untouched on meta ABA abort");
 	});
 
-	it("exports and imports a pure v0.8 profile including Study Library files cleanly and read-only", () => {
+	it("exports and imports a copied v0.8 profile including Study Library folders & files cleanly and read-only", () => {
 		const work = mkTempDir();
-		const source = createLegacySource(path.join(work, "source-with-library"));
-		const libFilesDir = path.join(source, "library", "files", "notes");
+		const origSource = createLegacySource(path.join(work, "source-with-library"));
+		const libFilesDir = path.join(origSource, "library", "files", "Course");
 		fs.mkdirSync(libFilesDir, { recursive: true });
 		const docBytes = Buffer.from("# Study Note\n\nLinear algebra basics.\n", "utf8");
 		const docSha = createHash("sha256").update(docBytes).digest("hex");
 		fs.writeFileSync(path.join(libFilesDir, "linear-algebra.md"), docBytes);
 		const catalog = {
 			version: 1,
+			updatedAt: "2026-11-05T08:00:00.000Z",
 			entries: [
+				{
+					id: "lib_d_folder123456",
+					kind: "folder",
+					name: "Course",
+					relPath: "Course",
+					parentId: null,
+					diskIdentity: "999999:888888:777777",
+					createdAt: "2026-11-05T08:00:00.000Z",
+					updatedAt: "2026-11-05T08:00:00.000Z",
+				},
 				{
 					id: "lib_f_keep12345678",
 					kind: "file",
 					name: "linear-algebra.md",
-					relPath: "notes/linear-algebra.md",
-					parentRelPath: "notes",
+					relPath: "Course/linear-algebra.md",
+					parentId: "lib_d_folder123456",
 					mimeType: "text/markdown",
 					sizeBytes: docBytes.byteLength,
 					sha256: docSha,
@@ -621,22 +632,26 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 				},
 			],
 		};
-		fs.writeFileSync(path.join(source, "library", "catalog.json"), `${JSON.stringify(catalog, null, "\t")}\n`, "utf8");
+		fs.writeFileSync(path.join(origSource, "library", "catalog.json"), `${JSON.stringify(catalog, null, "\t")}\n`, "utf8");
 
-		const before = snapshotTree(source);
+		// Documented §5.1 workflow: copy the profile to a staging folder (changes folder diskIdentity)
+		const stagingCopy = path.join(work, "staging-copy");
+		copyDirRecursive(origSource, stagingCopy);
+
+		const before = snapshotTree(stagingCopy);
 		const bundleDir = path.join(work, "bundle-lib");
-		const exp = exportProfile({ sourceDir: source, bundleDir, sourceOs: "win32" });
+		const exp = exportProfile({ sourceDir: stagingCopy, bundleDir, sourceOs: "win32" });
 		assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), true);
 		assert.equal(fs.existsSync(path.join(bundleDir, "library", "catalog.json")), true);
 		assert.equal(fs.existsSync(path.join(bundleDir, "library", "files", "lib_f_keep12345678")), true);
 		assert.ok(exp.manifest.fileChecksums["library/files/lib_f_keep12345678"] === docSha);
-		assert.deepEqual(snapshotTree(source), before, "export must remain strictly read-only on library source");
+		assert.deepEqual(snapshotTree(stagingCopy), before, "export must remain strictly read-only on copied library source");
 
 		const targetDir = path.join(work, "target-lib");
 		const imp = importProfile({ bundleDir, targetDir, dryRun: false, targetPlatform: "linux" });
 		assert.equal(imp.integrity.valid, true);
-		assert.equal(fs.existsSync(path.join(targetDir, "library", "files", "notes", "linear-algebra.md")), true);
-		assert.deepEqual(fs.readFileSync(path.join(targetDir, "library", "files", "notes", "linear-algebra.md")), docBytes);
+		assert.equal(fs.existsSync(path.join(targetDir, "library", "files", "Course", "linear-algebra.md")), true);
+		assert.deepEqual(fs.readFileSync(path.join(targetDir, "library", "files", "Course", "linear-algebra.md")), docBytes);
 	});
 
 	it("(g) aborts before manifest publication on ABA read-time interleaving of library/catalog.json", () => {
@@ -649,13 +664,14 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		fs.writeFileSync(path.join(libFilesDir, "aba.md"), docBytes);
 		const origCatalog = {
 			version: 1,
+			updatedAt: "2026-11-05T08:00:00.000Z",
 			entries: [
 				{
 					id: "lib_f_keep12345678",
 					kind: "file",
 					name: "aba.md",
 					relPath: "notes/aba.md",
-					parentRelPath: "notes",
+					parentId: null,
 					mimeType: "text/markdown",
 					sizeBytes: docBytes.byteLength,
 					sha256: docSha,
@@ -672,18 +688,23 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		for (const [label, mutatedEntry] of [
 			["transient-id", { ...origCatalog.entries[0]!, id: "lib_f_transient9999" }],
 			["transient-createdAt", { ...origCatalog.entries[0]!, createdAt: "2030-01-01T00:00:00.000Z" }],
+			["transient-updatedAt", { ...origCatalog.entries[0]!, updatedAt: "2030-01-01T00:00:00.000Z" }],
 		] as const) {
-			const transientCatalogText = `${JSON.stringify({ version: 1, entries: [mutatedEntry] }, null, "\t")}\n`;
+			const transientCatalogBytes = Buffer.from(
+				`${JSON.stringify({ version: 1, updatedAt: "2026-11-05T08:00:00.000Z", entries: [mutatedEntry] }, null, "\t")}\n`,
+				"utf8",
+			);
 			const out = path.join(work, `bundle-lib-aba-${label}`);
 			const origReadFileSync = fs.readFileSync;
-			let utf8Reads = 0;
+			let catalogReadCount = 0;
 			fs.readFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
 				if (typeof target === "string" && path.resolve(target).toLowerCase() === realCatalogPath.toLowerCase()) {
-					const encoding = typeof rest[0] === "string" ? rest[0] : (rest[0] as { encoding?: string } | undefined)?.encoding;
-					// Intercept only the iterator's utf8 readLibraryCatalogRaw() call
-					if (encoding === "utf8" || encoding === "utf-8") {
-						utf8Reads++;
-						if (utf8Reads === 1) return transientCatalogText;
+					catalogReadCount++;
+					// 1st read = preInventory (A), 2nd read = readLibraryCatalogRaw (transient B), 3rd read = postInventory (A)
+					if (catalogReadCount === 2) {
+						return rest.length > 0 && rest[0] === "utf8"
+							? transientCatalogBytes.toString("utf8")
+							: transientCatalogBytes;
 					}
 				}
 				return (origReadFileSync as (...args: unknown[]) => unknown)(target, ...rest);
@@ -698,7 +719,7 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 				fs.readFileSync = origReadFileSync;
 			}
 
-			assert.equal(utf8Reads, 1, `expected iterator utf8 catalog read for ${label}`);
+			assert.ok(catalogReadCount >= 3, `expected >= 3 catalog reads for ${label}, got ${catalogReadCount}`);
 			assert.equal(fs.existsSync(path.join(out, "manifest.json")), false, `manifest must not publish for ${label}`);
 			assert.equal(fs.existsSync(out), false, `incomplete bundle must be removed for ${label}`);
 			assert.deepEqual(snapshotTree(source), before, `sourceDir must remain untouched for ${label}`);
