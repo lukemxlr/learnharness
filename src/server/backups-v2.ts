@@ -175,7 +175,7 @@ export class BackupPayloadTooLargeError extends Error {
 }
 
 const SIZE_LIMIT_MESSAGE_RE =
-	/256\s*MiB|storage quota|maximum profile size|maximum allowed size|exceeds the maximum/i;
+	/256\s*MiB|storage quota|maximum profile size|maximum allowed size|exceeds (?:the )?(?:maximum|supported archive entry limit)/i;
 
 /**
  * Map a backup-pipeline error to the canonical HTTP status contract:
@@ -1637,6 +1637,7 @@ export async function createBackupSnapshotV2Async(options: {
 	onAfterDbSnapshotForTest?: () => void;
 }): Promise<BackupSnapshotMeta> {
 	const resolved = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
+	assertProfileAdmitsRootQueueWork(resolved);
 	return enqueueNamedSerialWork(
 		"backup",
 		() => {

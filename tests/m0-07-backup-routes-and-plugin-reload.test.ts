@@ -231,6 +231,10 @@ describe("M0-07-T4 status mapping", () => {
 		assert.equal(getBackupHttpStatus(new Error("Database snapshot exceeds the 256 MiB limit"), 500), 413);
 		assert.equal(getBackupHttpStatus(new Error("Profile transfer storage quota reached."), 400), 413);
 		assert.equal(getBackupHttpStatus(new Error("Backup archive exceeds the maximum profile size."), 400), 413);
+		assert.equal(getBackupHttpStatus(new Error("Backup archive exceeds maximum uncompressed size (2304 MiB)."), 400), 413);
+		assert.equal(getBackupHttpStatus(new Error("Backup archive exceeds maximum entry limit (100000)."), 400), 413);
+		assert.equal(getBackupHttpStatus(new Error("backup-manifest.json exceeds maximum supported size (32 MiB)."), 400), 413);
+		assert.equal(getBackupHttpStatus(new Error("Backup exceeds the supported archive entry limit."), 400), 413);
 		assert.equal(getBackupHttpStatus(new Error("plain failure"), 400), 400);
 		assert.equal(getBackupHttpStatus(new Error("plain failure"), 500), 500);
 	});
@@ -870,6 +874,30 @@ process.stdout.write(JSON.stringify({ restoreError, status: response.status, bod
 		assert.equal(invalidRestore.status, 400);
 
 		const { quarantineProfile, resetProfileLifecycleForTest } = await import("../src/store/sqlite/profile-lock.ts");
+		// Unbootstrapped profile must also fail closed with 503 on POST /api/backups without creating .backups files.
+		const backupsBeforeUninit = fs.existsSync(path.join(DATA_DIR, ".backups"))
+			? fs.readdirSync(path.join(DATA_DIR, ".backups")).sort()
+			: [];
+		resetProfileLifecycleForTest(DATA_DIR);
+		try {
+			const uninitPost = await backupRoutes.POST(
+				new Request("http://localhost/api/backups", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ label: "must-reject-unbootstrapped" }),
+				}),
+			);
+			assert.equal(uninitPost.status, 503);
+			const backupsAfterUninit = fs.existsSync(path.join(DATA_DIR, ".backups"))
+				? fs.readdirSync(path.join(DATA_DIR, ".backups")).sort()
+				: [];
+			assert.deepEqual(backupsAfterUninit, backupsBeforeUninit);
+		} finally {
+			const reboot = bootstrapProfileStorage(DATA_DIR);
+			assert.equal(reboot.ok, true);
+			if (reboot.ok) reboot.lease.release();
+		}
+
 		quarantineProfile(DATA_DIR, new Error("Simulated quarantine for route check"));
 		try {
 			const dryImport = await backupImportRoutes.POST(

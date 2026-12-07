@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+	assertProfileAdmitsOperation,
 	createBackupSnapshotV2Async,
 	getBackupHttpStatus,
 	inspectDataDirCountsV2,
@@ -23,6 +24,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
 	try {
+		assertProfileAdmitsOperation();
 		let label: string | undefined;
 		let includeLibrary = true;
 		try {
