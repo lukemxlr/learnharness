@@ -47,6 +47,7 @@ const {
 	LibraryValidationError,
 	readLibraryTransfer,
 	reconcileLibraryCatalog,
+	resolveLibraryQuotaBytes,
 	stageLibraryTransferFile,
 	withPinnedLibraryTransfer,
 } = await import("../src/server/library.ts");
@@ -972,5 +973,135 @@ describe("M0-07-T4 static import decoupling (§2.4)", () => {
 		assert.equal(indexSource.includes('"./backups.ts"'), false);
 		assert.ok(indexSource.includes('"./backups-v2.ts"'));
 		assert.ok(indexSource.includes('"./backup-guards.ts"'));
+	});
+});
+
+describe("M0-07-T4 transfer stream failure containment", () => {
+	it("answers with a controlled error instead of crashing when the write stream emits an async ENOSPC", () => {
+		const dir = makeTempDir("lh-t4-stream-enospc-");
+		const scriptPath = path.join(TEST_ROOT, "transfer-stream-enospc-child.mjs");
+		fs.writeFileSync(scriptPath, `
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
+const repo = process.env.LH_REPO;
+const dir = process.env.LH_CHILD_DATA_DIR;
+const imp = (rel) => import(pathToFileURL(path.join(repo, rel)).href);
+const { bootstrapProfileStorage } = await imp("src/server/profile-bootstrap.ts");
+const boot = bootstrapProfileStorage(dir);
+if (!boot.ok) {
+	process.stdout.write(JSON.stringify({ bootstrap: boot }));
+	process.exit(0);
+}
+const { stageLibraryTransferFile } = await imp("src/server/library.ts");
+const transferId = randomUUID();
+const payload = Buffer.from("multipart transfer crash injection payload ".repeat(64), "utf8");
+const half = Math.ceil(payload.length / 2);
+stageLibraryTransferFile(transferId, "part_000000", payload.subarray(0, half), dir);
+stageLibraryTransferFile(transferId, "part_000001", payload.subarray(half), dir);
+const realCreateWriteStream = fs.createWriteStream;
+const enospc = Object.assign(new Error("ENOSPC: no space left on device, open"), {
+	code: "ENOSPC",
+	errno: -28,
+	syscall: "open",
+});
+fs.createWriteStream = function (...args) {
+	const stream = realCreateWriteStream.apply(fs, args);
+	process.nextTick(() => stream.destroy(enospc));
+	return stream;
+};
+const { POST } = await imp("app/api/backups/import/route.ts");
+let status = null;
+let body = null;
+let thrown = null;
+try {
+	const response = await POST(new Request("http://localhost/api/backups/import", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ archiveTransferId: transferId, partCount: 2, mode: "merge", dryRun: false }),
+	}));
+	status = response.status;
+	body = await response.json();
+} catch (error) {
+	thrown = error && error.message ? error.message : String(error);
+}
+fs.createWriteStream = realCreateWriteStream;
+const leftovers = fs.readdirSync(dir, { recursive: true })
+	.map(String)
+	.filter((name) => name.includes(".restore-transfer-") || name.includes("lh-transfer-import-v2-"));
+process.stdout.write(JSON.stringify({ status, body, thrown, leftovers }));
+`, "utf8");
+		const child = spawnSync(process.execPath, ["--import", "tsx", scriptPath], {
+			cwd: REPO_ROOT,
+			env: {
+				...process.env,
+				LH_DATA_DIR: dir,
+				LH_CHILD_DATA_DIR: dir,
+				LH_REPO: REPO_ROOT,
+				NODE_ENV: "test",
+			},
+			encoding: "utf8",
+			timeout: 180_000,
+		});
+		assert.equal(child.status, 0, `child must not crash on an async write-stream error: ${child.stderr || child.stdout}`);
+		const parsed = JSON.parse(child.stdout.trim()) as {
+			status: number | null;
+			body: { error?: string } | null;
+			thrown: string | null;
+			leftovers: string[];
+		};
+		assert.equal(parsed.thrown, null, "assembly error must surface through the route response");
+		assert.ok(parsed.status !== null && parsed.status >= 400, `expected controlled HTTP error, got ${parsed.status}`);
+		assert.ok(parsed.body?.error, "controlled error response must carry a JSON error message");
+		assert.deepEqual(parsed.leftovers, [], "partial transfer archive must be removed");
+	});
+});
+
+describe("M0-07-T4 pinned transfer quota accounting", () => {
+	it("counts pinned transfer files toward the quota and only skips expiry for pinned transfers", async () => {
+		const previousQuota = process.env.LH_LIBRARY_QUOTA_BYTES;
+		process.env.LH_LIBRARY_QUOTA_BYTES = String(1024 * 1024);
+		const transferA = randomUUID();
+		const transferB = randomUUID();
+		const fileA = `lib_f_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+		const fileB = `lib_f_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+		const dirA = path.join(DATA_DIR, ".library-transfers", transferA);
+		const isQuotaError = (err: unknown): boolean =>
+			err instanceof LibraryValidationError && err.statusCode === 413;
+		try {
+			stageLibraryTransferFile(transferA, fileA, Buffer.from("occupies the transfer quota", "utf8"), DATA_DIR);
+			// Inflate the staged part logically so the transfer alone consumes the quota budget
+			// (the staging check allows `quota + 256 MiB` of staged parts).
+			fs.truncateSync(path.join(dirA, fileA), resolveLibraryQuotaBytes() + 256 * 1024 * 1024);
+
+			assert.throws(
+				() => stageLibraryTransferFile(transferB, fileB, Buffer.from("b", "utf8"), DATA_DIR),
+				isQuotaError,
+				"unpinned staged bytes must count toward the quota",
+			);
+
+			// Pinned transfers must still count toward the quota, but must never be swept by expiry.
+			const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+			fs.utimesSync(dirA, oldTime, oldTime);
+			const barrier = createBarrier();
+			const pinned = withPinnedLibraryTransfer(transferA, DATA_DIR, async () => {
+				await barrier.promise;
+			});
+			await tick();
+			assert.throws(
+				() => stageLibraryTransferFile(transferB, fileB, Buffer.from("b", "utf8"), DATA_DIR),
+				isQuotaError,
+				"pinned staged bytes must still count toward the quota",
+			);
+			assert.ok(fs.existsSync(path.join(dirA, fileA)), "pinned expired transfer must not be swept during quota accounting");
+			barrier.release();
+			await pinned;
+		} finally {
+			fs.rmSync(dirA, { recursive: true, force: true });
+			fs.rmSync(path.join(DATA_DIR, ".library-transfers", transferB), { recursive: true, force: true });
+			if (previousQuota === undefined) delete process.env.LH_LIBRARY_QUOTA_BYTES;
+			else process.env.LH_LIBRARY_QUOTA_BYTES = previousQuota;
+		}
 	});
 });

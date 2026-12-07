@@ -1505,13 +1505,14 @@ export function stageLibraryTransferFile(transferId: string, fileId: string, byt
 	let stagedBytes = 0;
 	for (const session of fs.readdirSync(root, { withFileTypes: true })) {
 		if (!session.isDirectory() || !TRANSFER_ID_RE.test(session.name)) continue;
-		if (isLibraryTransferPinned(session.name, dataDir)) continue;
+		const pinned = isLibraryTransferPinned(session.name, dataDir);
 		const target = transferDirectory(dataDir, session.name);
 		const stat = fs.statSync(target);
-		if (Date.now() - stat.mtimeMs > TRANSFER_EXPIRATION_MS) {
+		if (!pinned && Date.now() - stat.mtimeMs > TRANSFER_EXPIRATION_MS) {
 			fs.rmSync(target, { recursive: true, force: true });
 			continue;
 		}
+		// Pinned transfers are protected from expiry, but their bytes still occupy the quota.
 		for (const file of fs.readdirSync(target, { withFileTypes: true })) {
 			if (!file.isFile() || (session.name === transferId && file.name === fileId)) continue;
 			stagedBytes += fs.statSync(path.join(target, file.name)).size;
@@ -1575,6 +1576,75 @@ export async function assembleBackupTransferToFile(
 		const hash = options?.expectedSha256 ? createHash("sha256") : null;
 		fs.mkdirSync(path.dirname(destPath), { recursive: true });
 		const out = fs.createWriteStream(destPath);
+		let streamError: Error | null = null;
+		const captureStreamError = (err: Error): void => {
+			streamError ??= err;
+		};
+		// Persistent listener for the whole stream lifetime: async `open`/write/close failures must
+		// never surface as unhandled `error` events that would crash the server process.
+		out.on("error", captureStreamError);
+		const waitForClose = (): Promise<void> =>
+			new Promise<void>((resolve) => {
+				if (out.closed) {
+					resolve();
+					return;
+				}
+				let settled = false;
+				const settle = (): void => {
+					if (settled) return;
+					settled = true;
+					out.off("close", settle);
+					out.off("error", settle);
+					resolve();
+				};
+				out.once("close", settle);
+				out.once("error", settle);
+				if (out.closed) settle();
+			});
+		const waitForOutcome = (event: "drain" | "finish", start: () => void): Promise<void> =>
+			new Promise<void>((resolve, reject) => {
+				let settled = false;
+				const settle = (fn: () => void): void => {
+					if (settled) return;
+					settled = true;
+					out.off(event, onEvent);
+					out.off("error", onError);
+					out.off("close", onClose);
+					fn();
+				};
+				const onEvent = (): void => settle(resolve);
+				const onError = (err: Error): void => settle(() => reject(err));
+				const onClose = (): void =>
+					settle(() =>
+						reject(streamError ?? new LibraryValidationError("Backup transfer stream closed before it could be written.")),
+					);
+				// The error may have fired before this waiter existed.
+				if (streamError) {
+					reject(streamError);
+					return;
+				}
+				if (out.errored) {
+					reject(streamError ?? out.errored);
+					return;
+				}
+				if (out.destroyed) {
+					reject(new LibraryValidationError("Backup transfer stream closed before it could be written."));
+					return;
+				}
+				out.once(event, onEvent);
+				out.once("error", onError);
+				out.once("close", onClose);
+				try {
+					start();
+				} catch (err) {
+					settle(() => reject(err instanceof Error ? err : new Error(String(err))));
+				}
+			});
+		const throwIfStreamFailed = (): void => {
+			if (streamError) throw streamError;
+			if (out.errored) throw streamError ?? out.errored;
+			if (out.destroyed) throw new LibraryValidationError("Backup transfer stream closed before it could be written.");
+		};
 		let totalBytes = 0;
 		try {
 			for (let index = 0; index < parts.length; index++) {
@@ -1587,36 +1657,43 @@ export async function assembleBackupTransferToFile(
 				if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
 					throw new LibraryValidationError("Invalid backup transfer part.");
 				}
-				for await (const chunk of fs.createReadStream(partPath, { highWaterMark: 256 * 1024 })) {
-					const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-					totalBytes += buf.length;
-					if (totalBytes > maxBytes) {
-						throw new LibraryValidationError("Backup transfer exceeds maximum allowed size.", 413);
+				const input = fs.createReadStream(partPath, { highWaterMark: 256 * 1024 });
+				// `for await` forwards read failures; this listener only prevents a late iteration abort
+				// from surfacing as an unhandled event after the loop already stopped.
+				input.on("error", () => undefined);
+				try {
+					for await (const chunk of input) {
+						const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+						totalBytes += buf.length;
+						if (totalBytes > maxBytes) {
+							throw new LibraryValidationError("Backup transfer exceeds maximum allowed size.", 413);
+						}
+						hash?.update(buf);
+						throwIfStreamFailed();
+						if (!out.write(buf)) {
+							await waitForOutcome("drain", () => undefined);
+							throwIfStreamFailed();
+						}
 					}
-					hash?.update(buf);
-					if (!out.write(buf)) {
-						await new Promise<void>((resolve, reject) => {
-							out.once("drain", resolve);
-							out.once("error", reject);
-						});
-					}
+				} finally {
+					input.destroy();
 				}
+				throwIfStreamFailed();
 			}
-			await new Promise<void>((resolve, reject) => {
-				out.end(() => resolve());
-				out.once("error", reject);
-			});
+			await waitForOutcome("finish", () => out.end());
+			await waitForClose();
+			if (streamError) throw streamError;
 			if (hash && hash.digest("hex") !== options?.expectedSha256) {
 				throw new LibraryValidationError("Backup transfer integrity check failed.");
 			}
 			return totalBytes;
 		} catch (err) {
 			out.destroy();
-			if (!out.closed) {
-				await new Promise<void>((resolve) => out.once("close", () => resolve()));
-			}
+			await waitForClose();
 			try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
 			throw err;
+		} finally {
+			out.off("error", captureStreamError);
 		}
 	});
 }
