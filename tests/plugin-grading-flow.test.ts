@@ -15,6 +15,11 @@ process.env.LH_AUTH_FILE = path.join(root, "auth.json");
 process.env.OPENROUTER_API_KEY = "isolated-key-presence-only";
 const realFetch = globalThis.fetch;
 globalThis.fetch = async () => { throw new Error("Unexpected network in grading flow"); };
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
 const location = path.join(root, "data", "plugins", "grading-fixture", "dist");
 fs.mkdirSync(location, { recursive: true });
 fs.writeFileSync(path.join(location, "manifest.json"), JSON.stringify({ apiVersion: 1, id: "grading-fixture", name: "Grading fixture", version: "1.0.0", minAppVersion: "0.4.1", backend: "backend.cjs" }));
@@ -22,7 +27,7 @@ fs.writeFileSync(path.join(location, "backend.cjs"), "exports.activate = ctx => 
 const { getPluginHost } = await import("../src/server/plugins.ts");
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
-const { chatStore } = await import("../src/store/chats.ts");
+const { stores: { chatStore } } = await import("../src/server/stores.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 const { abortTurn, runningTurn, turnFailure } = await import("../src/server/turn-runs.ts");
 const { pendingPluginQuestionOf, newUserMessage } = await import("../src/core/native-messages.ts");
@@ -30,7 +35,13 @@ const { parkDismissal } = await import("../src/server/dismissal-park.ts");
 const host = await getPluginHost();
 await host.setEnabled("grading-fixture", true);
 let ctx = await host.call("grading-fixture", "context") as PluginBackendContext;
-after(async () => { await host.dispose(); globalThis.fetch = realFetch; fs.rmSync(root, { recursive: true, force: true }); });
+after(async () => {
+	await host.dispose();
+	globalThis.fetch = realFetch;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(root, { recursive: true, force: true });
+});
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 let serial = 0;
 async function fixture(t: TestContext, grade: (context: PluginQuestionGradingContext<object, string>) => JsonValue | Promise<JsonValue>, options: { sibling?: boolean; constructorFailure?: boolean } = {}) {

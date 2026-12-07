@@ -17,7 +17,12 @@ process.env.LH_DATA_DIR = path.join(scratch, "data");
 process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
 process.env.OPENROUTER_API_KEY = "offline-test-presence-only";
 fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
-const { chatStore } = await import("../src/store/chats.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+const { stores: { chatStore } } = await import("../src/server/stores.ts");
 const { createSideChatService } = await import("../src/server/side-chat.ts");
 const { handleChatRequest } = await import("../src/server/chat-handler.ts");
 const { createTeacherAgent, composeInstructions } = await import("../src/agent/teacher-agent.ts");
@@ -37,7 +42,11 @@ const { parseSideAskInput, SideChatInputError } = await import("../src/core/side
 const { markUnadmittedUsage } = await import("../src/agent/subscription-request-cycle.ts");
 const { POST: dismissRoute } = await import("../app/api/chats/[id]/dismiss/route.ts");
 const { applyParkedDismissal, parkDismissal } = await import("../src/server/dismissal-park.ts");
-after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(scratch, { recursive: true, force: true });
+});
 
 const args = { type: "check", nodeId: "continuity", question: "Which is continuous?", options: [{ label: "A", value: "a" }, { label: "B", value: "b" }], correctAnswer: "b", explanation: "SECRET-KEY" };
 const at = "2026-11-05T00:00:00Z";

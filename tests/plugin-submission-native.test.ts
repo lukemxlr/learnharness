@@ -18,7 +18,17 @@ process.env.LH_DATA_DIR = path.join(root, "data");
 process.env.LH_AUTH_FILE = path.join(root, "auth.json");
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async () => { throw new Error("Unexpected network in native submission tests"); };
-after(() => { globalThis.fetch = originalFetch; fs.rmSync(root, { recursive: true, force: true }); });
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+after(() => {
+	globalThis.fetch = originalFetch;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(root, { recursive: true, force: true });
+});
 const { prepareSubmissionImages, prepareSubmissionImageChannels } = await import("../src/server/submission-images.ts");
 const { prepareAndSteerChat, registerLiveAgent, unregisterLiveAgent, discardChatDeliveries } = await import("../src/server/jobs.ts");
 const { stores } = await import("../src/server/stores.ts");

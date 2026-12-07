@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { Type } from "typebox";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -13,8 +13,20 @@ import type { PluginBackgroundResult, PluginBackgroundTool, PluginTaskOutcome, P
 // Recovery scans every chat/job in its store. Isolate before configuration
 // imports so this file's fake runner cannot deliver another test's markers.
 const testDataDirectory = mkdtempSync(join(tmpdir(), "lh-plugin-background-tools-"));
-process.env.LH_DATA_DIR = testDataDirectory;
-after(() => { rmSync(testDataDirectory, { recursive: true, force: true }); });
+const testData = join(testDataDirectory, "data");
+mkdirSync(testData, { recursive: true });
+process.env.LH_DATA_DIR = testData;
+process.env.LH_AUTH_FILE = join(testDataDirectory, "auth.json");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(testData);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	rmSync(testDataDirectory, { recursive: true, force: true });
+});
 
 const { createPluginWorkerService } = await import("../src/agent/plugin-workers.ts");
 const { createPluginTaskRecordStore } = await import("../src/store/plugin-task-records.ts");
@@ -24,8 +36,7 @@ const { createJobRunner } = await import("../src/agent/subagents/runner.ts");
 const { abortJob, deliverJobResult, recoverStaleJobs, registerLiveAgent, setJobRespawn, setPluginJobRecovery, setTurnRunner: setRawTurnRunner, settleSteers, unregisterLiveAgent, noteSteersDurable } = await import("../src/server/jobs.ts");
 const { registerJobAbort, unregisterJobAbort, isJobLive } = await import("../src/agent/subagents/aborts.ts");
 const { beginTurn, endTurn } = await import("../src/server/turn-liveness.ts");
-const { chatStore } = await import("../src/store/chats.ts");
-const { jobStore: diskJobs } = await import("../src/store/jobs.ts");
+const { stores: { chatStore, jobStore: diskJobs } } = await import("../src/server/stores.ts");
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;

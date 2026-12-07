@@ -143,8 +143,8 @@ it("the documented npm command builds and installs without a checkout, and build
 		"preinstall:local": "npm run build",
 		"install:local": "node scripts/install-plugin-local.mjs",
 	} }));
-	const npm = process.env.npm_execpath;
-	assert.ok(npm, "test must run under npm");
+	const npm = process.env.npm_execpath ?? path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+	assert.ok(fs.existsSync(npm), "test must run with an available npm CLI");
 	const execute = (fail: string) => spawnSync(process.execPath, [npm, "run", "install:local", "--", directory], { cwd: project, encoding: "utf8", env: { ...process.env, HOME: root, FAIL_BUILD: fail } });
 	const failed = execute("1"); assert.equal(failed.status, 1, failed.stderr); unchanged(installed);
 	const success = execute("0"); assert.equal(success.status, 0, success.stderr);

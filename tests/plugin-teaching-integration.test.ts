@@ -17,7 +17,17 @@ process.env.LH_DATA_DIR = data;
 process.env.LH_AUTH_FILE = path.join(root, "auth.json");
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async () => { throw new Error("Unexpected network in teaching-plugin integration"); };
-after(() => { globalThis.fetch = originalFetch; fs.rmSync(root, { recursive: true, force: true }); });
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(data);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+after(() => {
+	globalThis.fetch = originalFetch;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(root, { recursive: true, force: true });
+});
 
 // Configure storage BEFORE loading any module which reads app paths.
 const { createPluginHost } = await import("../src/server/plugin-host.ts");
@@ -26,8 +36,7 @@ const { createPluginWorkerService } = await import("../src/agent/plugin-workers.
 const { createPluginTaskRecordStore } = await import("../src/store/plugin-task-records.ts");
 const { createPluginBackgroundTool } = await import("../src/server/plugin-background-tools.ts");
 const { createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
-const { chatStore } = await import("../src/store/chats.ts");
-const { jobStore } = await import("../src/store/jobs.ts");
+const { stores: { chatStore, jobStore } } = await import("../src/server/stores.ts");
 const { registerJobAbort, unregisterJobAbort, isJobLive } = await import("../src/agent/subagents/aborts.ts");
 const { projectView } = await import("../src/core/view.ts");
 

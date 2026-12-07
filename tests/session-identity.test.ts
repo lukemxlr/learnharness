@@ -2,22 +2,42 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import { Type } from "typebox";
 import { createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, normalizeContext, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { streamSimple as streamCodex } from "@earendil-works/pi-ai/api/openai-codex-responses";
-import { APP_IDENTITY, piEngineForSpec, piModels, type PiEngine } from "../src/agent/models.ts";
-import { buildOpenAiCompatibleProvider } from "../src/server/custom-provider.ts";
-import { createPluginWorkerService } from "../src/agent/plugin-workers.ts";
-import { createProberAgent, createTeacherAgent, createPracticeAgent, type AgentBuildOptions } from "../src/agent/teacher-agent.ts";
-import { streamSideAnswer } from "../src/agent/side-chat.ts";
-import { CLAUDE_CODE_PROVIDER } from "../src/agent/claude-code/constants.ts";
-import { runSubagent } from "../src/agent/subagents/pi-run.ts";
-import { healToolRecord } from "../src/agent/tools/heal.ts";
 import type { ModelCatalogResponse } from "../src/core/contracts/models.ts";
-import { createPluginInference } from "../src/server/plugin-inference.ts";
-import { createPluginTaskRecordStore } from "../src/store/plugin-task-records.ts";
+import type { PiEngine } from "../src/agent/models.ts";
+import type { AgentBuildOptions } from "../src/agent/teacher-agent.ts";
 import metadata from "../package.json" with { type: "json" };
+
+// Isolate the profile and native auth discovery before any config-loading import.
+const TEST_ROOT = mkdtempSync(path.join(tmpdir(), "lh-session-identity-"));
+const TEST_DATA_DIR = path.join(TEST_ROOT, "data");
+const TEST_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+process.env.LH_DATA_DIR = TEST_DATA_DIR;
+process.env.LH_AUTH_FILE = TEST_AUTH_FILE;
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+const { APP_IDENTITY, piEngineForSpec, piModels } = await import("../src/agent/models.ts");
+const { buildOpenAiCompatibleProvider } = await import("../src/server/custom-provider.ts");
+const { createPluginWorkerService } = await import("../src/agent/plugin-workers.ts");
+const { createProberAgent, createTeacherAgent, createPracticeAgent } = await import("../src/agent/teacher-agent.ts");
+const { streamSideAnswer } = await import("../src/agent/side-chat.ts");
+const { CLAUDE_CODE_PROVIDER } = await import("../src/agent/claude-code/constants.ts");
+const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
+const { healToolRecord } = await import("../src/agent/tools/heal.ts");
+const { createPluginInference } = await import("../src/server/plugin-inference.ts");
+const { createPluginTaskRecordStore } = await import("../src/store/plugin-task-records.ts");
 
 // Pin the published routes rather than deriving expectations from the same SDK.
 const openCodeGoRoutes = [

@@ -23,12 +23,22 @@ const initial = {
 	futureSection: { preserved: true },
 };
 fs.writeFileSync(settingsFile, JSON.stringify(initial));
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
 const { PUT } = await import("../app/api/settings/[section]/route.ts");
-const { effectiveSettings } = await import("../src/server/stores.ts");
+const { effectiveSettings, initializeRuntimeServices } = await import("../src/server/stores.ts");
+initializeRuntimeServices();
 const { configureWorkerRequestAdmission, workerRequestStream } = await import("../src/agent/worker-request-admission.ts");
 const { AssistantMessageEventStream } = await import("@earendil-works/pi-ai/utils/event-stream");
 const { normalizeContext } = await import("@earendil-works/pi-ai");
-after(() => fs.rmSync(directory, { recursive: true, force: true }));
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(directory, { recursive: true, force: true });
+});
 
 const model: Model<"openai-completions"> = {
 	api: "openai-completions", provider: "fixture", id: "fixture", name: "Fixture",

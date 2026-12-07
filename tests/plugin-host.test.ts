@@ -2,16 +2,34 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import type { TestContext } from "node:test";
-import { createPluginHost, isPluginHostError, PluginHostError } from "../src/server/plugin-host.ts";
 import type { PluginHostDependencies } from "../src/server/plugin-host.ts";
 import type { PluginBackendContext, PluginLearningData, PluginInference } from "../src/core/plugins.ts";
 import type { PluginAgentService } from "../src/core/plugin-agents.ts";
 import type { PluginWorkerService } from "../src/core/plugin-workers.ts";
 import type { ServerEvent } from "../src/core/events.ts";
-import { createPluginWorkerService } from "../src/agent/plugin-workers.ts";
-import { createPluginTaskRecordStore } from "../src/store/plugin-task-records.ts";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-plugin-host-"));
+const TEST_DATA_DIR = path.join(TEST_ROOT, "data");
+fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+process.env.LH_DATA_DIR = TEST_DATA_DIR;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+const { createPluginHost, isPluginHostError, PluginHostError } = await import("../src/server/plugin-host.ts");
+const { createPluginWorkerService } = await import("../src/agent/plugin-workers.ts");
+const { createPluginTaskRecordStore } = await import("../src/store/plugin-task-records.ts");
 
 function fixture(t: TestContext) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "plugin-host-"));
