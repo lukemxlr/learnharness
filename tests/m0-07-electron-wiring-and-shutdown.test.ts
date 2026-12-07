@@ -31,6 +31,7 @@ const localMigrateV2 = require("../electron/local-migrate-v2.cjs") as {
 		counts: Record<string, number>;
 	};
 	createLocalSafetyCopy: (dataDir: string, userDataDir: string) => string;
+	snapshotSqliteDb: (sourceDbPath: string, destDbPath: string) => void;
 	migrateLocalDataToServer: (opts: {
 		dataDir: string;
 		userDataDir: string;
@@ -351,6 +352,84 @@ describe("M0-07-T5 local-migrate-v2 WAL-safe private copy boundary", () => {
 
 		fs.writeFileSync(journalPath, Buffer.alloc(0));
 		assert.doesNotThrow(() => localMigrateV2.inspectLocalDataDir(dataDir));
+	});
+
+	it("Blocker 6: rejects an open restore journal (db_swapped) after an offline .profile.lock release", async () => {
+		const userDataDir = makeTempDir("lh-t5-recovery-journal-user-");
+		const dataDir = path.join(userDataDir, "data");
+		createClosedSqliteProfile(dataDir, ["chat_already_swapped"]);
+		const rollbackDir = path.join(dataDir, ".restore-rollback-abc");
+		fs.mkdirSync(rollbackDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(rollbackDir, ".replace-journal.json"),
+			`${JSON.stringify({ version: 2, phase: "db_swapped" })}\n`,
+			"utf8",
+		);
+		const dbPath = path.join(dataDir, "learnharness.db");
+		const snapshotPath = path.join(userDataDir, "refused-snapshot.db");
+		const assertRecoveryGuard = (error: Error) => {
+			assert.match(error.message, /unfinished restore\/migration/i);
+			assert.match(error.message, /recover/i);
+			return true;
+		};
+
+		assert.equal(fs.existsSync(path.join(dataDir, ".profile.lock")), false, "test setup must not keep a profile lock");
+		assert.throws(() => localMigrateV2.inspectLocalDataDir(dataDir), assertRecoveryGuard);
+		assert.throws(() => localMigrateV2.snapshotSqliteDb(dbPath, snapshotPath), assertRecoveryGuard);
+		assert.equal(fs.existsSync(snapshotPath), false, "no snapshot may be produced from an inconsistent swap state");
+		assert.throws(() => localMigrateV2.createLocalSafetyCopy(dataDir, userDataDir), assertRecoveryGuard);
+
+		const mock = createTransferFetch();
+		const refused = await localMigrateV2.migrateLocalDataToServer({
+			dataDir,
+			userDataDir,
+			serverOrigin: "https://server.example.test",
+			dryRun: true,
+			fetchImpl: mock.fetchImpl,
+		});
+		assert.equal(refused.ok, false, "migration must refuse an inconsistent restore state");
+		assert.match(refused.error ?? "", /unfinished restore\/migration/i);
+		assert.equal(mock.calls.length, 0, "no session request or upload may start");
+	});
+
+	it("Blocker 6: rejects .restore-committed, .migrating-*, .replace-journal.json and symlinked rollback markers for SQLite and legacy profiles", () => {
+		const markerCases: Array<{ name: string; make: (dir: string) => void }> = [
+			{
+				name: ".restore-committed",
+				make: (dir) => fs.writeFileSync(path.join(dir, ".restore-committed"), '{"version":2}\n', "utf8"),
+			},
+			{
+				name: ".migrating-xyz",
+				make: (dir) => fs.writeFileSync(path.join(dir, ".migrating-xyz"), "stage\n", "utf8"),
+			},
+			{
+				name: ".replace-journal.json",
+				make: (dir) => fs.writeFileSync(path.join(dir, ".replace-journal.json"), '{"phase":"db_swapped"}\n', "utf8"),
+			},
+			{
+				name: ".restore-rollback-sym",
+				make: (dir) => {
+					const target = path.join(path.dirname(dir), "sym-marker-target");
+					fs.mkdirSync(target, { recursive: true });
+					fs.symlinkSync(target, path.join(dir, ".restore-rollback-sym"), process.platform === "win32" ? "junction" : "dir");
+				},
+			},
+		];
+
+		for (const testCase of markerCases) {
+			const userDataDir = makeTempDir(`lh-t5-marker-${testCase.name.replace(/[^a-zA-Z0-9-]/g, "_")}-`);
+			for (const kind of ["sqlite", "legacy"] as const) {
+				const dataDir = path.join(userDataDir, kind);
+				if (kind === "sqlite") createClosedSqliteProfile(dataDir);
+				else writeLegacyProfile(dataDir);
+				testCase.make(dataDir);
+				assert.throws(
+					() => localMigrateV2.inspectLocalDataDir(dataDir),
+					(error: Error) => /unfinished restore\/migration/i.test(error.message),
+					`${kind} profile with ${testCase.name} must be rejected`,
+				);
+			}
+		}
 	});
 
 	it("aborts with a clear inconsistency error when the source changes during the private copy", (t) => {

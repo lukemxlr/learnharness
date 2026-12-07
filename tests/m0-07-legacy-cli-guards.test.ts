@@ -378,6 +378,72 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		}
 	});
 
+	it("7a: rejects a bundle path that physically resolves into the source through a junction/symlink before any write", () => {
+		const work = mkTempDir("lh-m0-07-t6-7a-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const linkPath = path.join(work, "source-link");
+		fs.symlinkSync(sourceDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+		const before = snapshotTree(sourceDir);
+		const nestedExport = path.join(sourceDir, "nested-export");
+
+		for (const bundleDir of [path.join(linkPath, "nested-export"), linkPath]) {
+			assert.throws(
+				() =>
+					exportProfile({
+						sourceDir,
+						bundleDir,
+						sourceFilesRoot: path.join(sourceDir, "source-files"),
+						sourceOs: "win32",
+					}),
+				(error: Error) => /inside the source profile directory|symbolic link/i.test(error.message),
+				`bundleDir ${bundleDir} must be rejected before writing`,
+			);
+			assert.equal(fs.existsSync(nestedExport), false, "no output directory may be created inside sourceDir");
+			assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), false, "no manifest may be published");
+		}
+		assert.deepEqual(snapshotTree(sourceDir), before, "sourceDir must stay byte-for-byte untouched");
+	});
+
+	it("7b: refuses manifest publication when a real profile boot starts after bundle payload verification", { timeout: 120_000 }, () => {
+		const work = mkTempDir("lh-m0-07-t6-7b-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		let boot: ReturnType<typeof bootstrapProfileStorage> | undefined;
+		try {
+			assert.throws(
+				() =>
+					exportProfile({
+						sourceDir,
+						bundleDir,
+						sourceFilesRoot: path.join(sourceDir, "source-files"),
+						sourceOs: "win32",
+						_onAfterBundleVerifyForTest: () => {
+							const bootResult = bootstrapProfileStorage(sourceDir);
+							boot = bootResult;
+							if (!bootResult.ok) {
+								throw new Error(`bootstrap failed: ${bootResult.code} ${bootResult.error}`);
+							}
+						},
+					}),
+				(err) => {
+					assert.ok(
+						err instanceof ProfileLockError ||
+							(err instanceof LegacyMigrationGuardError &&
+								(err.code === "SQLITE_PROFILE_UNSUPPORTED" || err.code === "EXPORT_TOCTOU_CONFLICT")),
+						`expected a recovery/lock rejection, got ${String(err)}`,
+					);
+					return true;
+				},
+			);
+			assert.equal(fs.existsSync(path.join(bundleDir, "manifest.json")), false, "manifest must not be published");
+			assert.equal(fs.existsSync(bundleDir), false, "incomplete new bundle must be cleaned up");
+		} finally {
+			if (boot?.ok) boot.lease.release();
+			closeAllAppDbs();
+			releaseAllProfileLocks();
+		}
+	});
+
 	it("(a) aborts before manifest publication when .profile.lock + learnharness.db appear mid-export", () => {
 		const work = mkTempDir();
 		const sourceDir = createLegacySource(path.join(work, "source"));

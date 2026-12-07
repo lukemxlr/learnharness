@@ -197,6 +197,32 @@ function assertNoSourceProfileConflict(dataDir) {
 			throw new Error(`Local profile path is a symbolic link (${target}); refusing to snapshot it.`);
 		}
 	}
+
+	// Reject ANY unresolved restore/migration marker (regular dir, file, or symlink).
+	// After an offline `.profile.lock` release (§6.4) an interrupted restore can leave
+	// a swapped DB next to unswapped file domains; exporting such a profile would mix
+	// inconsistent generations.
+	const dirStat = fs.statSync(resolved, { throwIfNoEntry: false });
+	if (dirStat?.isDirectory()) {
+		for (const name of fs.readdirSync(resolved)) {
+			const lower = name.toLowerCase();
+			const isRecoveryMarker =
+				lower.startsWith(".restore-rollback-") ||
+				lower === ".restore-committed" ||
+				lower.startsWith(".migrating-") ||
+				// Also catches SQLite staging DBs such as `learnharness.db.migrating-<uuid>`.
+				lower.includes(".migrating-") ||
+				lower === ".replace-journal.json";
+			if (isRecoveryMarker) {
+				const markerPath = path.join(resolved, name);
+				throw new Error(
+					`Local profile has an unfinished restore/migration recovery marker (${markerPath}); refusing to snapshot an inconsistent source. ` +
+					"Start the local LearnHarness profile once so it can recover the interrupted restore/migration cleanly, then stop it and retry the migration " +
+					"(see docs/setup-and-operation.md §6.4).",
+				);
+			}
+		}
+	}
 }
 
 /**
@@ -1519,6 +1545,7 @@ async function migrateLocalDataToServer({
 module.exports = {
 	inspectLocalDataDir,
 	createLocalSafetyCopy,
+	snapshotSqliteDb,
 	confirmLocalMigrationWithDialog,
 	migrateLocalDataToServer,
 };

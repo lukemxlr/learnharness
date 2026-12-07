@@ -73,6 +73,13 @@ export interface ExportProfileOptions {
 	 * `manifest.json` publication. Never used by production callers.
 	 */
 	_onBeforeFinalize?: () => void;
+	/**
+	 * Internal test-only fault-injection seam: invoked immediately after every
+	 * written bundle payload was verified against `fileChecksums` and BEFORE the
+	 * final post-export source verification / `manifest.json` publication.
+	 * Never used by production callers.
+	 */
+	_onAfterBundleVerifyForTest?: () => void;
 }
 
 export interface PlanProfileImportOptions {
@@ -253,6 +260,45 @@ function snapshotRelevantSourceFiles(realSourceDir: string): Map<string, SourceF
 function normalizedPathKey(targetPath: string): string {
 	const resolved = path.resolve(/* turbopackIgnore: true */ targetPath);
 	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrInsidePath(parent: string, candidate: string): boolean {
+	const parentKey = normalizedPathKey(parent);
+	const candidateKey = normalizedPathKey(candidate);
+	if (parentKey === candidateKey) return true;
+	const rel = path.relative(/* turbopackIgnore: true */ parentKey, candidateKey);
+	return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/**
+ * Resolve the physical (junction/symlink-free) location of a path that may not
+ * exist yet. Walks up to the nearest existing ancestor, resolves that ancestor
+ * with `realpathSync.native`, and re-appends the non-existent tail segments.
+ * This catches Windows junctions and macOS `/var -> /private/var` aliases
+ * without needing the full target path to exist.
+ */
+function resolvePhysicalPath(targetPath: string): string {
+	const resolved = path.resolve(/* turbopackIgnore: true */ targetPath);
+	const missingSegments: string[] = [];
+	let current = resolved;
+	while (true) {
+		const stat = fs.lstatSync(/* turbopackIgnore: true */ current, { throwIfNoEntry: false });
+		if (stat) {
+			let physicalAncestor: string;
+			try {
+				physicalAncestor = fs.realpathSync.native(/* turbopackIgnore: true */ current);
+			} catch {
+				throw new Error(`Bundle directory path contains an unresolvable symbolic link or junction: ${current}`);
+			}
+			return path.join(/* turbopackIgnore: true */ physicalAncestor, ...missingSegments);
+		}
+		const parent = path.dirname(/* turbopackIgnore: true */ current);
+		if (parent === current) {
+			return path.join(/* turbopackIgnore: true */ current, ...missingSegments);
+		}
+		missingSegments.unshift(path.basename(/* turbopackIgnore: true */ current));
+		current = parent;
+	}
 }
 
 function assertSourceSnapshotUnchanged(
@@ -1027,11 +1073,17 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	if (!sourceStat || sourceStat.isSymbolicLink() || !sourceStat.isDirectory()) {
 		throw new Error(`Source profile directory is invalid or missing: ${sourceDir}`);
 	}
-	const realSourceDir = fs.realpathSync(/* turbopackIgnore: true */ resolvedSource);
+	const realSourceDir = fs.realpathSync.native(/* turbopackIgnore: true */ resolvedSource);
 
 	const bundleRelToSource = path.relative(/* turbopackIgnore: true */ realSourceDir, resolvedBundle);
 	if (bundleRelToSource === "" || (!bundleRelToSource.startsWith("..") && !path.isAbsolute(bundleRelToSource))) {
 		throw new Error("Bundle directory cannot be inside the source profile directory");
+	}
+	// Physical boundary: a lexical check alone is bypassed by Windows junctions or
+	// symlinked ancestors that point back into the source profile.
+	const physicalBundleDir = resolvePhysicalPath(resolvedBundle);
+	if (isSameOrInsidePath(realSourceDir, physicalBundleDir)) {
+		throw new Error("Bundle directory cannot be inside the source profile directory (it physically resolves into the source profile)");
 	}
 	const bundleStat = fs.lstatSync(/* turbopackIgnore: true */ resolvedBundle, { throwIfNoEntry: false });
 	if (bundleStat?.isSymbolicLink()) {
@@ -2027,6 +2079,12 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 	const writtenPayloadRels: string[] = [];
 	try {
 		fs.mkdirSync(/* turbopackIgnore: true */ resolvedBundle, { recursive: true });
+		// Re-resolve after creation: a junction/symlink swapped in between the
+		// pre-check and mkdir must not redirect the first payload write into source.
+		const physicalBundleDirAfterMkdir = fs.realpathSync.native(/* turbopackIgnore: true */ resolvedBundle);
+		if (isSameOrInsidePath(realSourceDir, physicalBundleDirAfterMkdir)) {
+			throw new Error("Bundle directory resolves inside the source profile directory after creation");
+		}
 		for (const [rel, bytes] of bundleFiles.entries()) {
 			if (!isValidBundleRelativePath(rel)) {
 				throw new Error(`Refusing to write unsafe bundle relative path: ${rel}`);
@@ -2056,24 +2114,9 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 
 		options._onBeforeFinalize?.();
 
-		// Post-export TOCTOU verification (still before manifest.json publication):
-		// 1. source directory must still exist as a real directory, lock-free, and free of SQLite/recovery markers.
-		const postSourceStat = fs.lstatSync(/* turbopackIgnore: true */ realSourceDir, { throwIfNoEntry: false });
-		if (!postSourceStat || postSourceStat.isSymbolicLink() || !postSourceStat.isDirectory()) {
-			throw new LegacyMigrationGuardError(
-				`Source profile directory "${realSourceDir}" disappeared or became invalid during export. No manifest was published.`,
-				"EXPORT_TOCTOU_CONFLICT",
-			);
-		}
-		assertNoProfileLockReadOnly(realSourceDir);
-		assertLegacyProfileDirCompatible(realSourceDir, "export");
-		// 2. exact same relevant source file set + size + SHA-256.
-		const postInventory = snapshotRelevantSourceFiles(realSourceDir);
-		assertSourceSnapshotUnchanged(preInventory, postInventory);
-		// 3. every read-time source file (in-profile and external referenced files)
-		//    must still match its exact read-time size + SHA-256 (closes ABA TOCTOU window).
-		verifyReadTimeSourceSnapshots(readTimeSourceSnapshots, readTimeAbsentPaths, postInventory);
-		// 4. every bundle payload matches the checksum that will be published.
+		// 1. every bundle payload matches the checksum that will be published.
+		//    Verified BEFORE the final source re-check so a profile boot that starts
+		//    during checksum verification can no longer slip past the TOCTOU guard.
 		for (const rel of writtenPayloadRels) {
 			const full = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
 			const stat = fs.lstatSync(/* turbopackIgnore: true */ full, { throwIfNoEntry: false });
@@ -2086,8 +2129,56 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 			}
 		}
 
+		options._onAfterBundleVerifyForTest?.();
+
+		// 2. Post-export TOCTOU verification immediately before manifest publication:
+		//    the source directory must still exist as a real directory, lock-free, and
+		//    free of SQLite/recovery markers.
+		const postSourceStat = fs.lstatSync(/* turbopackIgnore: true */ realSourceDir, { throwIfNoEntry: false });
+		if (!postSourceStat || postSourceStat.isSymbolicLink() || !postSourceStat.isDirectory()) {
+			throw new LegacyMigrationGuardError(
+				`Source profile directory "${realSourceDir}" disappeared or became invalid during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
+		assertNoProfileLockReadOnly(realSourceDir);
+		assertLegacyProfileDirCompatible(realSourceDir, "export");
+		// 3. exact same relevant source file set + size + SHA-256.
+		const postInventory = snapshotRelevantSourceFiles(realSourceDir);
+		assertSourceSnapshotUnchanged(preInventory, postInventory);
+		// 4. every read-time source file (in-profile and external referenced files)
+		//    must still match its exact read-time size + SHA-256 (closes ABA TOCTOU window).
+		verifyReadTimeSourceSnapshots(readTimeSourceSnapshots, readTimeAbsentPaths, postInventory);
+
 		const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
 		writeFileAtomicSync(manifestPath, `${JSON.stringify(manifest, null, "\t")}\n`, { allowInPlaceFallback: true });
+
+		// 5. The source must still be in the same generation after the manifest write;
+		//    otherwise remove the just-published manifest and fail the export (the
+		//    outer catch also cleans the incomplete bundle).
+		try {
+			const finalSourceStat = fs.lstatSync(/* turbopackIgnore: true */ realSourceDir, { throwIfNoEntry: false });
+			if (!finalSourceStat || finalSourceStat.isSymbolicLink() || !finalSourceStat.isDirectory()) {
+				throw new LegacyMigrationGuardError(
+					`Source profile directory "${realSourceDir}" disappeared or became invalid while publishing manifest.json.`,
+					"EXPORT_TOCTOU_CONFLICT",
+				);
+			}
+			assertNoProfileLockReadOnly(realSourceDir);
+			assertLegacyProfileDirCompatible(realSourceDir, "export");
+			assertSourceSnapshotUnchanged(preInventory, snapshotRelevantSourceFiles(realSourceDir));
+		} catch (err) {
+			try {
+				fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
+			} catch {
+				/* best-effort manifest rollback */
+			}
+			if (err instanceof LegacyMigrationGuardError && err.code === "EXPORT_TOCTOU_CONFLICT") throw err;
+			throw new LegacyMigrationGuardError(
+				`Source profile changed while publishing manifest.json (${err instanceof Error ? err.message : String(err)}). The manifest was removed and no bundle was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
 	} catch (err) {
 		cleanupIncompleteExportBundle(resolvedBundle, writtenPayloadRels, bundleExistedBefore);
 		throw err;
