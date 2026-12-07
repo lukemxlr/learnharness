@@ -26,43 +26,58 @@ import React from "react";
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
 import { Value } from "typebox/value";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, type FauxResponseStep, type ToolCall } from "@earendil-works/pi-ai";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PATHS } from "../config.ts";
-import {
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-demos-test-"));
+const TEST_DATA_DIR = path.join(TEST_ROOT, "data");
+fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+process.env.LH_DATA_DIR = TEST_DATA_DIR;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}", "utf-8");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { PATHS } = await import("../config.ts");
+const {
 	buildDemoSrcDoc,
 	DEMO_BRIDGE_SCRIPT,
 	DemoCard,
 	DemoErrorChip,
 	INITIAL_DEMO_BRIDGE_STATE,
 	reduceDemoBridgeState,
-} from "../components/artifacts/demo-card.tsx";
-import { svgNaturalWidth, VisualCard, VisualOutputCard } from "../components/artifacts/visual-card.tsx";
-import { slugFilename } from "../components/artifacts/download.ts";
-import { chartSize } from "../components/session-overlay.tsx";
-import { SubagentSteerCard } from "../components/artifacts/steer-card.tsx";
-import { DispatchCard } from "../components/artifacts/dispatch-card.tsx";
-import { JobCard, PdfJobCard } from "../components/artifacts/job-card.tsx";
-import { ToolCallCard } from "../components/artifacts/tool-call-card.tsx";
-import { JobsContext } from "../components/jobs-context.ts";
-import { demoInputSchema, jobTools, pdfInputSchema, visualInputSchema } from "../src/agent/tools/jobs.ts";
-import { runDemoBuilder } from "../src/agent/subagents/demo-builder.ts";
-import { headlessOverride, realHeadless, type DemoRunResult, type HeadlessApi } from "../src/agent/subagents/headless.ts";
-import { createJobRunner, demoModelOverride, visualModelOverride } from "../src/agent/subagents/runner.ts";
-import { runVisualMaker } from "../src/agent/subagents/visual-maker.ts";
-import { buildAbortSteer, buildSubagentSteer, isSubagentFailure, setSteerUiInverted, type SteerMessage } from "../src/core/contracts.ts";
-import type { JobRecord } from "../src/core/contracts.ts";
-import { createTeacherTools } from "../src/agent/tools.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { jobStore } from "../src/store/jobs.ts";
-import { handleChatRequest } from "../src/server/chat-handler.ts";
-import { runningTurn } from "../src/server/turn-runs.ts";
-import { createTeacherAgent } from "../src/agent/teacher-agent.ts";
-import { projectView as projectNative } from "../src/core/view.ts";
+} = await import("../components/artifacts/demo-card.tsx");
+const { svgNaturalWidth, VisualCard, VisualOutputCard } = await import("../components/artifacts/visual-card.tsx");
+const { slugFilename } = await import("../components/artifacts/download.ts");
+const { chartSize } = await import("../components/session-overlay.tsx");
+const { SubagentSteerCard } = await import("../components/artifacts/steer-card.tsx");
+const { DispatchCard } = await import("../components/artifacts/dispatch-card.tsx");
+const { JobCard, PdfJobCard } = await import("../components/artifacts/job-card.tsx");
+const { ToolCallCard } = await import("../components/artifacts/tool-call-card.tsx");
+const { JobsContext } = await import("../components/jobs-context.ts");
+const { demoInputSchema, jobTools, pdfInputSchema, visualInputSchema } = await import("../src/agent/tools/jobs.ts");
+const { runDemoBuilder } = await import("../src/agent/subagents/demo-builder.ts");
+const { headlessOverride, realHeadless } = await import("../src/agent/subagents/headless.ts");
+import type { DemoRunResult, HeadlessApi } from "../src/agent/subagents/headless.ts";
+const { createJobRunner, demoModelOverride, visualModelOverride } = await import("../src/agent/subagents/runner.ts");
+const { runVisualMaker } = await import("../src/agent/subagents/visual-maker.ts");
+const { buildAbortSteer, buildSubagentSteer, isSubagentFailure, setSteerUiInverted } = await import("../src/core/contracts.ts");
+import type { JobRecord, SteerMessage } from "../src/core/contracts.ts";
+const { createTeacherTools } = await import("../src/agent/tools.ts");
+const { stores: { chatStore, jobStore } } = await import("../src/server/stores.ts");
+const { handleChatRequest } = await import("../src/server/chat-handler.ts");
+const { runningTurn } = await import("../src/server/turn-runs.ts");
+const { createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
+const { projectView: projectNative } = await import("../src/core/view.ts");
 import type { PiEngine } from "../src/agent/models.ts";
 
 /**
@@ -101,23 +116,12 @@ const createdChats: string[] = [];
 const createdJobs: string[] = [];
 
 after(() => {
-	for (const id of createdChats) {
-		try {
-			fs.unlinkSync(path.join(PATHS.chats, `${id}.json`));
-		} catch {
-			/* already gone */
-		}
-	}
-	for (const id of createdJobs) {
-		try {
-			fs.unlinkSync(path.join(JOBS_DIR, `${id}.json`));
-		} catch {
-			/* already gone */
-		}
-	}
 	headlessOverride.current = undefined;
 	demoModelOverride.current = undefined;
 	visualModelOverride.current = undefined;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 /** A scripted pi engine (faux provider): the response queue replaces the old

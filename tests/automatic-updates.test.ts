@@ -110,7 +110,13 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		__dirname: path.dirname(mainFile), URL, AbortController,
 		setInterval: (callback: () => void, delay: number) => intervals.push({ callback, delay }),
 		setTimeout() {},
-		fixtureChild: { kill: (signal: string) => order.push(signal) },
+		clearTimeout() {},
+		fixtureChild: Object.assign(new EventEmitter(), {
+			kill(this: EventEmitter, signal: string) {
+				order.push(signal);
+				this.emit("exit", 0, signal);
+			},
+		}),
 	});
 	runInContext(mainSource, context, { filename: mainFile });
 	const run = (code: string) => runInContext(code, context);
@@ -234,7 +240,7 @@ describe("status observation never controls the updater", () => {
 		f.updater.emit("update-downloaded", { version: "0.3.8" }); await f.check();
 		assert.equal(f.state().status, "downloaded"); assert.equal(f.updater.checks, 0);
 		assert.equal(f.updater.autoDownload, true); assert.equal(f.updater.autoInstallOnAppQuit, true);
-		f.run("serverProcess = fixtureChild; installUpdateNow()");
+		await f.run("serverProcess = fixtureChild; installUpdateNow()");
 		assert.deepEqual(f.order, ["SIGTERM", "install"]);
 	});
 });
@@ -297,9 +303,11 @@ describe("startup, timer, trusted IPC and menu wiring", () => {
 		assert.deepEqual(f.order, [], "untrusted requests neither kill the server nor reach quit-and-install");
 		sender.mainFrame.url = ownUrl;
 		install({ sender, senderFrame: sender.mainFrame });
+		await new Promise((r) => setImmediate(r));
 		assert.deepEqual(f.order, ["SIGTERM", "install"], "legitimate Restart still stops the server before installation");
 		win.emit("closed");
 		install({ sender, senderFrame: sender.mainFrame });
+		await new Promise((r) => setImmediate(r));
 		assert.deepEqual(f.order, ["SIGTERM", "install"], "closing the window revokes its membership");
 	});
 

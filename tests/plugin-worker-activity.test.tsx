@@ -17,17 +17,28 @@ process.env.LH_DATA_DIR = join(directory, "data");
 process.env.LH_AUTH_FILE = join(directory, "auth.json");
 process.env.HOME = join(directory, "home");
 process.env.PI_CODING_AGENT_DIR = join(directory, "pi");
+mkdirSync(process.env.LH_DATA_DIR, { recursive: true });
 mkdirSync(process.env.HOME, { recursive: true });
 writeFileSync(process.env.LH_AUTH_FILE, "{}");
 (globalThis as Record<string, unknown>).React = React;
-after(() => rmSync(directory, { recursive: true, force: true }));
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	rmSync(directory, { recursive: true, force: true });
+});
 
 const { createPluginWorkerService } = await import("../src/agent/plugin-workers.ts");
 const { createPluginTaskRecordStore } = await import("../src/store/plugin-task-records.ts");
 const { registerPluginWorkerActivity, pluginWorkerActivities, abortPluginWorkerActivity } = await import("../src/server/plugin-worker-activity.ts");
 const { activityFeed } = await import("../src/server/observability.ts");
-const { chatStore } = await import("../src/store/chats.ts");
-const { jobStore } = await import("../src/store/jobs.ts");
+const { stores: { chatStore, jobStore } } = await import("../src/server/stores.ts");
 const { subscribe } = await import("../src/core/events.ts");
 const { ActivityProvider, ActivitySection, toBlobs } = await import("../components/activity-dock.tsx");
 const { ServerEventsProvider } = await import("../components/server-events.tsx");

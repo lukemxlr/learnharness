@@ -524,7 +524,7 @@ function shutdownServerGracefully({ timeoutMs = 4000 } = {}) {
 				if (serverProcess === child) serverProcess = null;
 				finish();
 			}, timeoutMs);
-			timer.unref?.();
+			timer?.unref?.();
 			child.once("exit", () => {
 				serverShutdownComplete = true;
 				if (serverProcess === child) serverProcess = null;
@@ -667,7 +667,7 @@ function probeWithElectronRequest(serverUrl, timeoutMs = 5000, probePath = "/api
 			finish({ ok: false, error: `Connection timed out after ${timeoutMs}ms.` });
 			try { req.abort(); } catch { /* ignore */ }
 		}, timeoutMs);
-		timer.unref?.();
+		timer?.unref?.();
 
 		req.on("redirect", (statusCode, _method, redirectUrl, responseHeaders) => {
 			const wwwAuth = readHeaderCaseInsensitive(responseHeaders, "www-authenticate");
