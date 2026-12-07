@@ -73,13 +73,16 @@ import { hasLegacyJsonData, migrateLegacyProfileToSqlite } from "../store/sqlite
 import {
 	assertProfileAccessAllowedReadOnly,
 	assertProfileWritable,
+	getMaintenancePhase,
+	isProfileExclusiveLocked,
 	isValidExclusiveToken,
 	PROFILE_LOCK_FILENAME,
 	ProfileExclusiveLockError,
+	setMaintenancePhase,
 	withExclusiveProfileLock,
 	withExclusiveProfileLockSync,
 } from "../store/sqlite/profile-lock.ts";
-import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
+import { enqueueNamedSerialWork, withAllProfileWorkQueues } from "../store/sqlite/queues.ts";
 import { ensureAppDbSchema, readDbSchemaVersion } from "../store/sqlite/schema.ts";
 import { extractTarGzToDir, writeTarGzFile, type StagedTarEntryMeta, type TarWriteEntry } from "./backup-archive.ts";
 import { assertNoActiveWorkForRestore, BackupConflictError } from "./backup-guards.ts";
@@ -141,7 +144,13 @@ interface BackupArchiveManifestAny {
 	includesLibrary?: boolean;
 }
 
-let v2RestoreInFlight = false;
+const V2_RESTORE_IN_FLIGHT_KEY = "__lhV2RestoreInFlight_v1";
+function isV2RestoreInFlight(): boolean {
+	return Boolean((globalThis as Record<string, unknown>)[V2_RESTORE_IN_FLIGHT_KEY]);
+}
+function setV2RestoreInFlight(active: boolean): void {
+	(globalThis as Record<string, unknown>)[V2_RESTORE_IN_FLIGHT_KEY] = active;
+}
 
 function sha256Hex(bytes: Buffer | string): string {
 	return createHash("sha256").update(bytes).digest("hex");
@@ -1544,9 +1553,17 @@ export function createBackupSnapshotV2(options: {
 			includesLibrary,
 		};
 
-		renameRetryingSync(/* turbopackIgnore: true */ tempArchivePath, /* turbopackIgnore: true */ archivePath, false);
+		renameRetryingSync(
+			/* turbopackIgnore: true */ tempArchivePath,
+			/* turbopackIgnore: true */ archivePath,
+			false,
+			options._exclusiveToken,
+		);
 		try {
-			writeFileAtomicSync(metaPath, `${JSON.stringify(meta, null, "\t")}\n`, { mode: 0o600 });
+			writeFileAtomicSync(metaPath, `${JSON.stringify(meta, null, "\t")}\n`, {
+				mode: 0o600,
+				exclusiveToken: options._exclusiveToken,
+			});
 		} catch (err) {
 			fs.rmSync(/* turbopackIgnore: true */ archivePath, { force: true });
 			throw err;
@@ -3056,7 +3073,7 @@ function mergeFlashcardsJsonV2(
 	return { mergedText: existingBytes.toString("utf8"), addedOrUpdated: 0 };
 }
 
-function createLazyJsonlAppender(targetPath: string) {
+function createLazyJsonlAppender(targetPath: string, exclusiveToken?: symbol) {
 	let tmpPath: string | null = null;
 	let fd: number | null = null;
 	let count = 0;
@@ -3086,7 +3103,7 @@ function createLazyJsonlAppender(targetPath: string) {
 			fd = null;
 			fs.fsyncSync(handle);
 			fs.closeSync(handle);
-			renameRetryingSync(/* turbopackIgnore: true */ tmp, /* turbopackIgnore: true */ targetPath, false);
+			renameRetryingSync(/* turbopackIgnore: true */ tmp, /* turbopackIgnore: true */ targetPath, false, exclusiveToken);
 			tmpPath = null;
 			return count > 0;
 		},
@@ -3106,6 +3123,7 @@ function createLazyJsonlAppender(targetPath: string) {
 function writeStreamedJsonlAtomicSync(
 	targetPath: string,
 	emit: (writeLine: (line: string) => void) => void,
+	exclusiveToken?: symbol,
 ): void {
 	const tmpPath = `${targetPath}.tmp-${randomUUID()}`;
 	const fd = fs.openSync(/* turbopackIgnore: true */ tmpPath, "wx", 0o600);
@@ -3117,7 +3135,7 @@ function writeStreamedJsonlAtomicSync(
 		fs.fsyncSync(fd);
 		fs.closeSync(fd);
 		closed = true;
-		renameRetryingSync(/* turbopackIgnore: true */ tmpPath, /* turbopackIgnore: true */ targetPath, false);
+		renameRetryingSync(/* turbopackIgnore: true */ tmpPath, /* turbopackIgnore: true */ targetPath, false, exclusiveToken);
 	} catch (err) {
 		if (!closed) {
 			try { fs.closeSync(fd); } catch { /* ignore */ }
@@ -3255,8 +3273,9 @@ function prepareMergedFilesInStaging(opts: {
 	dataEntries: readonly StagedTarEntryMeta[];
 	libraryPlan: { catalog: LibraryCatalog; files: Map<string, Buffer | string> } | null;
 	dryRun?: boolean;
+	exclusiveToken?: symbol;
 }): StagedFileMergeResult {
-	const { targetDir, mergedOutDir, dataEntries, libraryPlan, dryRun = false } = opts;
+	const { targetDir, mergedOutDir, dataEntries, libraryPlan, dryRun = false, exclusiveToken } = opts;
 	const mergedTopItems = new Set<string>();
 	let attachmentsIngested = 0;
 	let graphNodesAdded = 0;
@@ -3346,7 +3365,7 @@ function prepareMergedFilesInStaging(opts: {
 					}
 				}
 
-				const appender = createLazyJsonlAppender(outNodesPath);
+				const appender = createLazyJsonlAppender(outNodesPath, exclusiveToken);
 				idxDb.exec("BEGIN;");
 				try {
 					forEachJsonlRecordInFileSync(incNodesEntry.diskPath, (node) => {
@@ -3423,7 +3442,7 @@ function prepareMergedFilesInStaging(opts: {
 					}
 				}
 
-				const appender = createLazyJsonlAppender(outChainsPath);
+				const appender = createLazyJsonlAppender(outChainsPath, exclusiveToken);
 				idxDb.exec("BEGIN;");
 				try {
 					forEachJsonlRecordInFileSync(incChainsEntry.diskPath, (chain) => {
@@ -3474,7 +3493,7 @@ function prepareMergedFilesInStaging(opts: {
 						throw err;
 					}
 				}
-				const appender = createLazyJsonlAppender(outSessionsPath);
+				const appender = createLazyJsonlAppender(outSessionsPath, exclusiveToken);
 				idxDb.exec("BEGIN;");
 				try {
 					forEachJsonlRecordInFileSync(incSessionsEntry.diskPath, (s) => {
@@ -3556,11 +3575,15 @@ function prepareMergedFilesInStaging(opts: {
 				}
 
 				if (covChanged) {
-					writeStreamedJsonlAtomicSync(outCovPath, (writeLine) => {
-						for (const row of idxDb.prepare("SELECT line FROM cov ORDER BY seq ASC").iterate() as Iterable<{ line: string }>) {
-							writeLine(row.line);
-						}
-					});
+					writeStreamedJsonlAtomicSync(
+						outCovPath,
+						(writeLine) => {
+							for (const row of idxDb.prepare("SELECT line FROM cov ORDER BY seq ASC").iterate() as Iterable<{ line: string }>) {
+								writeLine(row.line);
+							}
+						},
+						exclusiveToken,
+					);
 					graphChanged = true;
 				}
 			});
@@ -3585,7 +3608,7 @@ function prepareMergedFilesInStaging(opts: {
 				return;
 			}
 			if (mergedText !== null && mergedText !== existingText) {
-				writeFileAtomicSync(dest, mergedText);
+				writeFileAtomicSync(dest, mergedText, { exclusiveToken });
 				graphChanged = true;
 			}
 		};
@@ -3610,7 +3633,9 @@ function prepareMergedFilesInStaging(opts: {
 			}
 		}
 		if (graphChanged && !fs.existsSync(/* turbopackIgnore: true */ path.join(outGraphDir, "format.json"))) {
-			writeFileAtomicSync(path.join(outGraphDir, "format.json"), `${JSON.stringify({ version: 1 })}\n`);
+			writeFileAtomicSync(path.join(outGraphDir, "format.json"), `${JSON.stringify({ version: 1 })}\n`, {
+				exclusiveToken,
+			});
 		}
 		if (fs.existsSync(/* turbopackIgnore: true */ outGraphDir)) mergedTopItems.add("graph");
 	}
@@ -3632,7 +3657,7 @@ function prepareMergedFilesInStaging(opts: {
 				const { mergedText, addedOrUpdated } = mergeFlashcardsJsonV2(existingBytes, incomingBytes);
 				flashcardsRestored = addedOrUpdated;
 				if (addedOrUpdated > 0 || !existingBytes) {
-					writeFileAtomicSync(dest, mergedText);
+					writeFileAtomicSync(dest, mergedText, { exclusiveToken });
 				}
 			} else if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
 				linkOrCopyFile(entry.diskPath, dest);
@@ -3661,6 +3686,7 @@ function prepareMergedFilesInStaging(opts: {
 			writeFileAtomicSync(
 				path.join(/* turbopackIgnore: true */ mergedOutDir, "plugins-state.json"),
 				`${JSON.stringify(mergedState, null, "\t")}\n`,
+				{ exclusiveToken },
 			);
 			mergedTopItems.add("plugins-state.json");
 		}
@@ -3688,6 +3714,7 @@ function prepareMergedFilesInStaging(opts: {
 				writeFileAtomicSync(
 					path.join(/* turbopackIgnore: true */ mergedOutDir, "settings.json"),
 					`${JSON.stringify(parsed, null, "\t")}\n`,
+					{ exclusiveToken },
 				);
 				mergedTopItems.add("settings.json");
 			}
@@ -3732,7 +3759,7 @@ function prepareMergedFilesInStaging(opts: {
 					const sanitized = sanitizeThemeFile(rawThemeJson);
 					if (sanitized) {
 						fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-						writeFileAtomicSync(dest, `${JSON.stringify(sanitized, null, "\t")}\n`);
+						writeFileAtomicSync(dest, `${JSON.stringify(sanitized, null, "\t")}\n`, { exclusiveToken });
 					}
 				}
 			}
@@ -3785,6 +3812,7 @@ function prepareMergedFilesInStaging(opts: {
 			writeFileAtomicSync(
 				path.join(/* turbopackIgnore: true */ outLibRoot, "catalog.json"),
 				`${JSON.stringify(mergedCatalog, null, "\t")}\n`,
+				{ exclusiveToken },
 			);
 			mergedTopItems.add("library");
 		}
@@ -3950,7 +3978,7 @@ function verifyManagedMergeBaselineAfterDetach(
 	}
 }
 
-function sanitizeStagedSettingsJson(dataEntries: StagedTarEntryMeta[]): void {
+function sanitizeStagedSettingsJson(dataEntries: StagedTarEntryMeta[], exclusiveToken?: symbol): void {
 	const stagedSettings = dataEntries.find((e) => e.path === "settings.json");
 	if (!stagedSettings) return;
 	const rawText = readBoundedUtf8FileSync(stagedSettings.diskPath, MAX_PROFILE_JSON_BYTES, "settings.json");
@@ -3970,7 +3998,7 @@ function sanitizeStagedSettingsJson(dataEntries: StagedTarEntryMeta[]): void {
 			);
 			parsed.agent = { ...parsed.agent, fileAccess: sanitizedAccess };
 		}
-		writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`);
+		writeFileAtomicSync(stagedSettings.diskPath, `${JSON.stringify(parsed, null, "\t")}\n`, { exclusiveToken });
 		stagedSettings.size = fs.statSync(/* turbopackIgnore: true */ stagedSettings.diskPath).size;
 	}
 }
@@ -4112,6 +4140,7 @@ function enforceMergedCoreCap(opts: {
 function stageReplaceLibraryInStaging(
 	stageDir: string,
 	library: { catalog: LibraryCatalog; files: Map<string, Buffer | string> },
+	exclusiveToken?: symbol,
 ): string {
 	const stagedLibRoot = path.join(/* turbopackIgnore: true */ stageDir, ".replace-library");
 	const stagedLibFilesRoot = path.join(/* turbopackIgnore: true */ stagedLibRoot, "files");
@@ -4131,18 +4160,19 @@ function stageReplaceLibraryInStaging(
 				throw new Error(`Missing Study Library file in backup: ${item.id}`);
 			}
 			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-			renameRetryingSync(/* turbopackIgnore: true */ stagedFile, /* turbopackIgnore: true */ dest, false);
+			renameRetryingSync(/* turbopackIgnore: true */ stagedFile, /* turbopackIgnore: true */ dest, false, exclusiveToken);
 		}
 	}
 	writeFileAtomicSync(
 		path.join(/* turbopackIgnore: true */ stagedLibRoot, "catalog.json"),
 		`${JSON.stringify(library.catalog, null, "\t")}\n`,
+		{ exclusiveToken },
 	);
 	return stagedLibRoot;
 }
 
 function assertDryRunProfileAccess(targetDir: string): void {
-	if (v2RestoreInFlight) {
+	if (isV2RestoreInFlight() || getMaintenancePhase(targetDir) !== "idle") {
 		throw new BackupConflictError("Another backup restore or import is already in progress.");
 	}
 	assertProfileAccessAllowedReadOnly(targetDir);
@@ -4190,14 +4220,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	/** Test-only fault-injection seam fired right after all files are swapped and BEFORE journal commit. */
 	onBeforeCommitForTest?: () => void;
 }): Promise<BackupImportPreview> {
+	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? PATHS.data);
+
 	if (!options.dryRun) {
-		if (v2RestoreInFlight) {
+		if (isV2RestoreInFlight() || getMaintenancePhase(targetDir) !== "idle" || isProfileExclusiveLocked(targetDir)) {
 			throw new BackupConflictError("Another backup restore or import is already in progress.");
 		}
-		assertNoActiveWorkForRestore();
+		assertNoActiveWorkForRestore(targetDir);
 	}
-
-	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? PATHS.data);
 
 	const runGuarded = async (exclusiveToken?: symbol): Promise<BackupImportPreview> => {
 		if (options.dryRun) {
@@ -4240,7 +4270,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			if (preparedArchivePath) {
 				removeFileQuietly(preparedArchivePath);
 			}
-			if (!options.dryRun) assertNoActiveWorkForRestore();
+			if (!options.dryRun) assertNoActiveWorkForRestore(targetDir);
 
 			const { formatVersion, dataEntries, warnings } = validateStagedArchiveForV2Restore(staged);
 			const libraryEntries = new Map(
@@ -4265,7 +4295,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			if (options.mode === "replace") {
 				// Sanitize settings.json inside staging BEFORE measuring the 256 MiB core cap so
 				// dry-run, live replace, and subsequent exports always evaluate the exact final bytes.
-				sanitizeStagedSettingsJson(dataEntries);
+				sanitizeStagedSettingsJson(dataEntries, exclusiveToken);
 				enforceReplaceCoreCap(stageDir, stagedDbPath);
 				verifyReferencedAttachmentsResolvable(stagedDbPath, stageDir, {
 					knownSha256ByRelPath: stagedSha256ByRelPath,
@@ -4402,6 +4432,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					mergedOutDir,
 					dataEntries,
 					libraryPlan: library,
+					exclusiveToken,
 				});
 				const effectiveMergedAttDir = fileStats.mergedTopItems.includes("attachments") ? mergedOutDir : targetDir;
 				verifyReferencedAttachmentsResolvable(mergedDbPath, effectiveMergedAttDir);
@@ -4430,7 +4461,9 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						throwIfNoEntry: false,
 					}),
 				);
-				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }));
+				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }), {
+					exclusiveToken,
+				});
 				options.onAfterJournalWriteForTest?.();
 
 				try {
@@ -4439,6 +4472,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 							/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item),
 							/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ rollbackDir, item),
 							false,
+							exclusiveToken,
 						);
 					}
 
@@ -4456,13 +4490,16 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 					// Persist phase transition BEFORE placing the merged DB so startup recovery knows
 					// whether any live WAL belongs to the original DB or the swapped DB.
-					writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "db_swapped" }));
+					writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "db_swapped" }), {
+						exclusiveToken,
+					});
 
 					// Phase 2a: Swap merged learnharness.db first
 					renameRetryingSync(
 						/* turbopackIgnore: true */ mergedDbPath,
 						/* turbopackIgnore: true */ resolveAppDbPath(targetDir),
 						false,
+						exclusiveToken,
 					);
 
 					options.onAfterDbSwapForTest?.();
@@ -4475,6 +4512,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 								/* turbopackIgnore: true */ src,
 								/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, item),
 								false,
+								exclusiveToken,
 							);
 						}
 					}
@@ -4492,6 +4530,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						/* turbopackIgnore: true */ journalPath,
 						/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ rollbackDir, RESTORE_COMMITTED_MARKER),
 						false,
+						exclusiveToken,
 					);
 
 					return {
@@ -4510,7 +4549,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						warnings,
 					};
 				} catch (swapErr) {
-					rollBackReplaceV2(targetDir, rollbackDir, journalPath);
+					rollBackReplaceV2(targetDir, rollbackDir, journalPath, exclusiveToken);
 					throw swapErr;
 				}
 			}
@@ -4549,7 +4588,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 			// Reconstruct Study Library inside staging BEFORE writing the swap journal so Phase 2c
 			// is a single O(1) directory rename with zero disk allocations inside the swap window.
-			const stagedReplaceLibraryDir = library ? stageReplaceLibraryInStaging(stageDir, library) : null;
+			const stagedReplaceLibraryDir = library ? stageReplaceLibraryInStaging(stageDir, library, exclusiveToken) : null;
 
 			// Phase 1: Journal & move existing managed live targets into sibling rollbackDir.
 			assertSufficientDiskSpace(targetDir, 64 * 1024, "writing replace restore journal");
@@ -4560,14 +4599,16 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					throwIfNoEntry: false,
 				}),
 			);
-			writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }));
+			writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "pre_db_swap" }), {
+				exclusiveToken,
+			});
 			options.onAfterJournalWriteForTest?.();
 
 			try {
 				for (const item of originals) {
 					const live = path.join(/* turbopackIgnore: true */ targetDir, item);
 					const saved = path.join(/* turbopackIgnore: true */ rollbackDir, item);
-					renameRetryingSync(/* turbopackIgnore: true */ live, /* turbopackIgnore: true */ saved, false);
+					renameRetryingSync(/* turbopackIgnore: true */ live, /* turbopackIgnore: true */ saved, false, exclusiveToken);
 				}
 
 				// Clear any leftover WAL/SHM sidecars and rebuildable derived search indexes before placing new DB/files.
@@ -4578,13 +4619,16 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					removeSqliteSidecars(derivedPath);
 				}
 
-				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "db_swapped" }));
+				writeFileAtomicSync(journalPath, JSON.stringify({ version: 2, targets, originals, phase: "db_swapped" }), {
+					exclusiveToken,
+				});
 
 				// Phase 2a: Move verified standalone learnharness.db into live targetDir.
 				renameRetryingSync(
 					/* turbopackIgnore: true */ stagedDbPath,
 					/* turbopackIgnore: true */ resolveAppDbPath(targetDir),
 					false,
+					exclusiveToken,
 				);
 
 				options.onAfterDbSwapForTest?.();
@@ -4597,6 +4641,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 							/* turbopackIgnore: true */ src,
 							/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, topDir),
 							false,
+							exclusiveToken,
 						);
 					}
 				}
@@ -4607,6 +4652,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 							/* turbopackIgnore: true */ src,
 							/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, topFile),
 							false,
+							exclusiveToken,
 						);
 					}
 				}
@@ -4617,6 +4663,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						/* turbopackIgnore: true */ stagedReplaceLibraryDir,
 						/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ targetDir, "library"),
 						false,
+						exclusiveToken,
 					);
 				}
 
@@ -4633,6 +4680,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					/* turbopackIgnore: true */ journalPath,
 					/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ rollbackDir, RESTORE_COMMITTED_MARKER),
 					false,
+					exclusiveToken,
 				);
 
 				return {
@@ -4651,7 +4699,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					warnings,
 				};
 			} catch (swapErr) {
-				rollBackReplaceV2(targetDir, rollbackDir, journalPath);
+				rollBackReplaceV2(targetDir, rollbackDir, journalPath, exclusiveToken);
 				throw swapErr;
 			}
 		} finally {
@@ -4677,34 +4725,31 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		return runGuarded();
 	}
 
-	v2RestoreInFlight = true;
+	// Synchronously enter `draining` BEFORE awaiting any queue so new Class-A & Class-B roots
+	// are rejected immediately with 409 while already-admitted Class-B queues finish deadlock-free.
+	setV2RestoreInFlight(true);
+	setMaintenancePhase(targetDir, "draining");
 	try {
-		return await enqueueNamedSerialWork("backup", () =>
-			enqueueLibraryWork(() =>
-				enqueueSqliteGoalWork(() =>
-					enqueueSqliteLearnerWork(() =>
-						enqueueSqliteExamSimWork(() =>
-							enqueueSqliteActivityWork(async () => {
-								try {
-									return await withExclusiveProfileLock(
-										targetDir,
-										options.mode === "merge" ? "backup-merge" : "backup-replace",
-										(exclusiveToken) => runGuarded(exclusiveToken),
-									);
-								} catch (err) {
-									if (err instanceof ProfileExclusiveLockError) {
-										throw new BackupConflictError(err.message);
-									}
-									throw err;
-								}
-							}),
-						),
-					),
-				),
-			),
-		);
+		return await withAllProfileWorkQueues(async () => {
+			// Second synchronous Class-A check after all Class-B work queues have drained.
+			assertNoActiveWorkForRestore(targetDir);
+			setMaintenancePhase(targetDir, "exclusive");
+			try {
+				return await withExclusiveProfileLock(
+					targetDir,
+					options.mode === "merge" ? "backup-merge" : "backup-replace",
+					(exclusiveToken) => runGuarded(exclusiveToken),
+				);
+			} catch (err) {
+				if (err instanceof ProfileExclusiveLockError) {
+					throw new BackupConflictError(err.message);
+				}
+				throw err;
+			}
+		});
 	} finally {
-		v2RestoreInFlight = false;
+		setMaintenancePhase(targetDir, "idle");
+		setV2RestoreInFlight(false);
 	}
 }
 

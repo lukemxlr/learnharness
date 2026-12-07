@@ -1,4 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { assertProfileAdmitsRootQueueWork } from "./profile-lock.ts";
+
 const QUEUES_REGISTRY_KEY = "__lhSerialWorkQueues_v1";
+const ADMITTED_QUEUE_CONTEXT_KEY = "__lhAdmittedQueueContext_v1";
 
 function getQueueMap(): Map<string, Promise<void>> {
 	const g = globalThis as Record<string, unknown>;
@@ -10,15 +14,39 @@ function getQueueMap(): Map<string, Promise<void>> {
 	return map;
 }
 
+function getAdmittedQueueContext(): AsyncLocalStorage<boolean> {
+	const g = globalThis as Record<string, unknown>;
+	let als = g[ADMITTED_QUEUE_CONTEXT_KEY] as AsyncLocalStorage<boolean> | undefined;
+	if (!als) {
+		als = new AsyncLocalStorage<boolean>();
+		g[ADMITTED_QUEUE_CONTEXT_KEY] = als;
+	}
+	return als;
+}
+
 /**
  * Serialize async/sync work items strictly in FIFO order per named queue, backed
  * by `globalThis` so multiple Next.js/bundler module instances share one lock.
  * A failed job rejects only its own caller and never poisons subsequent jobs.
+ *
+ * Root Class-B operations are checked synchronously against the profile maintenance
+ * admission gate before enqueuing; once admitted, nested queue continuations (such as
+ * `commitExamSimulationToMemory`'s `learner -> exam-sim` cascade) inherit admission via
+ * `AsyncLocalStorage` so they drain deadlock-free while `maintenancePhase === "draining"`.
  */
 export function enqueueNamedSerialWork<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
+	const als = getAdmittedQueueContext();
+	const isAlreadyAdmitted = als.getStore() === true;
+	if (name !== "backup" && !isAlreadyAdmitted) {
+		try {
+			assertProfileAdmitsRootQueueWork();
+		} catch (err) {
+			return Promise.reject(err);
+		}
+	}
 	const map = getQueueMap();
 	const prev = map.get(name) ?? Promise.resolve();
-	const next = prev.then(() => fn());
+	const next = prev.then(() => (isAlreadyAdmitted ? fn() : als.run(true, fn)));
 	const tail = next.then(
 		() => undefined,
 		() => undefined,
@@ -45,8 +73,11 @@ export const PROFILE_WORK_QUEUE_ORDER = [
  * `backup -> library -> goals -> learner -> exam-sim -> activity`.
  */
 export function withAllProfileWorkQueues<T>(fn: () => Promise<T> | T): Promise<T> {
-	return PROFILE_WORK_QUEUE_ORDER.reduceRight<() => Promise<T>>(
-		(next, queueName) => () => enqueueNamedSerialWork(queueName, next),
-		() => Promise.resolve().then(fn),
-	)();
+	const als = getAdmittedQueueContext();
+	return als.run(true, () =>
+		PROFILE_WORK_QUEUE_ORDER.reduceRight<() => Promise<T>>(
+			(next, queueName) => () => enqueueNamedSerialWork(queueName, next),
+			() => Promise.resolve().then(fn),
+		)(),
+	);
 }

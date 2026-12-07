@@ -31,14 +31,14 @@ export function isLegacyRestoreInFlight(): boolean {
 }
 
 /** Refuse destructive restore/import while turns, jobs, extractions, curator, or another restore are active. */
-export function assertNoActiveWorkForRestore(): void {
+export function assertNoActiveWorkForRestore(dataDir?: string): void {
 	if (legacyRestoreInFlight) {
 		throw new BackupConflictError("Another backup restore or import is already in progress.");
 	}
-	assertNoActiveLearningWork();
+	assertNoActiveLearningWork(dataDir);
 }
 
-export function assertNoActiveLearningWork(): void {
+export function assertNoActiveLearningWork(_dataDir?: string): void {
 	if (hasAnyRunningTurn()) {
 		throw new BackupConflictError("Cannot restore a backup while a study session is actively generating a reply. Wait for it to finish or stop it first.");
 	}

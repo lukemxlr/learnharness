@@ -129,6 +129,7 @@ export function rollBackReplaceV2(
 	targetDir: string,
 	rollbackDir: string,
 	journalPath: string,
+	exclusiveToken?: symbol,
 ): void {
 	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ targetDir);
 	closeAppDb(resolvedTarget);
@@ -210,7 +211,7 @@ export function rollBackReplaceV2(
 		}
 		fs.rmSync(/* turbopackIgnore: true */ live, { recursive: true, force: true });
 		if (hasSaved) {
-			renameRetryingSync(/* turbopackIgnore: true */ saved, /* turbopackIgnore: true */ live, false);
+			renameRetryingSync(/* turbopackIgnore: true */ saved, /* turbopackIgnore: true */ live, false, exclusiveToken);
 		}
 	}
 
@@ -243,7 +244,7 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 	const resolvedTarget = path.resolve(/* turbopackIgnore: true */ targetDir);
 	if (!fs.existsSync(/* turbopackIgnore: true */ resolvedTarget)) return;
 
-	const run = () => {
+	const run = (activeToken?: symbol) => {
 		// Step 1: Roll back any interrupted swap with an active `.replace-journal.json` FIRST.
 		// Contradictory journal/WAL states throw immediately without touching any files.
 		for (const entry of fs.readdirSync(/* turbopackIgnore: true */ resolvedTarget, { withFileTypes: true })) {
@@ -253,7 +254,7 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 			const journalPath = path.join(/* turbopackIgnore: true */ rollbackDir, ".replace-journal.json");
 			if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) continue;
 			const stageDir = path.join(/* turbopackIgnore: true */ resolvedTarget, `.restore-stage-${match[1]}`);
-			rollBackReplaceV2(resolvedTarget, rollbackDir, journalPath);
+			rollBackReplaceV2(resolvedTarget, rollbackDir, journalPath, activeToken);
 			fs.rmSync(/* turbopackIgnore: true */ rollbackDir, { recursive: true, force: true });
 			fs.rmSync(/* turbopackIgnore: true */ stageDir, { recursive: true, force: true });
 		}
@@ -312,10 +313,10 @@ export function recoverInterruptedBackupRestoreV2(targetDir: string, exclusiveTo
 	};
 
 	if (isValidExclusiveToken(resolvedTarget, exclusiveToken)) {
-		run();
+		run(exclusiveToken);
 		return;
 	}
-	withExclusiveProfileLockSync(resolvedTarget, "backup-recovery", () => {
-		run();
+	withExclusiveProfileLockSync(resolvedTarget, "backup-recovery", (token) => {
+		run(token);
 	});
 }

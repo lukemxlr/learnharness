@@ -964,8 +964,72 @@ export function hasAnyActiveMaintenancePhase(): boolean {
 	return false;
 }
 
-/** Register an active long-running (Class A) profile operation before its first profile-dependent await. */
+/**
+ * Enforce that `dataDir` is ready, not quarantined/shutting down, and in `idle` maintenance
+ * phase (neither `draining`, `exclusive`, nor `reloading`, and no exclusive lock held).
+ * Used at the synchronous admission boundary of Class-A operations.
+ */
+export function assertProfileAdmitsOperation(dataDir?: string): void {
+	assertProfileReady(dataDir);
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	const state = getLifecycleRegistry().get(key);
+	if (state && state.maintenancePhase !== "idle") {
+		throw new ProfileExclusiveLockError(
+			`Profile "${resolved}" is currently in maintenance phase "${state.maintenancePhase}"; new operations are blocked.`,
+			resolved,
+			`maintenance-${state.maintenancePhase}`,
+		);
+	}
+	if (isProfileExclusiveLocked(resolved)) {
+		throw new ProfileExclusiveLockError(
+			`Profile "${resolved}" is locked for exclusive maintenance; new operations are blocked.`,
+			resolved,
+			"exclusive-maintenance",
+		);
+	}
+}
+
+/**
+ * Enforce that a new root Class-B serial queue operation may be admitted for `dataDir`.
+ * Rejects immediately with 503 during shutdown/quarantine or 409 during `draining`/`exclusive`/`reloading`
+ * or an active exclusive lock. Already-admitted Class-B roots propagate via `AsyncLocalStorage` in
+ * `queues.ts` so nested continuations (e.g. `learner -> exam-sim`) finish deadlock-free during `draining`.
+ */
+export function assertProfileAdmitsRootQueueWork(dataDir?: string): void {
+	const { dataDir: resolved, key } = resolveCanonicalProfileDir(dataDir);
+	if (isProcessShuttingDown()) {
+		throw new ProfileQuarantinedError(
+			`Server is shutting down; queued work for profile "${resolved}" is closed.`,
+			resolved,
+			"PROFILE_QUARANTINED",
+			null,
+		);
+	}
+	const state = getLifecycleRegistry().get(key);
+	if (state) {
+		if (isProfileQuarantinedState(state)) {
+			throw buildQuarantinedError(resolved, state);
+		}
+		if (state.maintenancePhase !== "idle") {
+			throw new ProfileExclusiveLockError(
+				`Profile "${resolved}" is currently in maintenance phase "${state.maintenancePhase}"; new queued work is blocked.`,
+				resolved,
+				`maintenance-${state.maintenancePhase}`,
+			);
+		}
+	}
+	if (isProfileExclusiveLocked(resolved)) {
+		throw new ProfileExclusiveLockError(
+			`Profile "${resolved}" is locked for exclusive maintenance; new queued work is blocked.`,
+			resolved,
+			"exclusive-maintenance",
+		);
+	}
+}
+
+/** Register an active long-running (Class A) profile operation synchronously before its first profile-dependent await. */
 export function beginLongRunningProfileOperation(dataDir?: string, label?: string): symbol {
+	assertProfileAdmitsOperation(dataDir);
 	const { state } = getOrCreateLifecycleState(dataDir);
 	const token = Symbol(label ? `lh-long-op:${label}` : "lh-long-op");
 	state.activeLongRunningOps.add(token);
@@ -977,6 +1041,24 @@ export function endLongRunningProfileOperation(token: symbol, dataDir?: string):
 	const { key } = resolveCanonicalProfileDir(dataDir);
 	const state = getLifecycleRegistry().get(key);
 	state?.activeLongRunningOps.delete(token);
+}
+
+/**
+ * Run an async or sync Class-A operation under synchronous admission checking and tracking.
+ * Admission (`bootState === "ready"`, `!quarantined`, `maintenancePhase === "idle"`) and
+ * registration execute synchronously before `fn()` starts and are released in `finally`.
+ */
+export async function withLongRunningProfileOperation<T>(
+	label: string,
+	fn: () => Promise<T> | T,
+	dataDir?: string,
+): Promise<T> {
+	const token = beginLongRunningProfileOperation(dataDir, label);
+	try {
+		return await fn();
+	} finally {
+		endLongRunningProfileOperation(token, dataDir);
+	}
 }
 
 /** Report whether any long-running (Class A) profile operation is currently active for `dataDir`. */
@@ -991,3 +1073,28 @@ export function resetProfileLifecycleForTest(dataDir?: string): void {
 	const { key } = resolveCanonicalProfileDir(dataDir);
 	getLifecycleRegistry().delete(key);
 }
+
+/**
+ * Process-global admission bridge for Zone-2 agent modules (`src/agent/**`) which must not
+ * import `src/store/**` or `src/server/**` directly (ESLint 4-zone import law).
+ */
+export interface ProfileAdmissionBridge {
+	assertAdmitted(dataDir?: string): void;
+	beginLongRunning(label: string, dataDir?: string): () => void;
+}
+
+const ADMISSION_BRIDGE_KEY = "__lhProfileAdmissionBridge_v1";
+(globalThis as Record<string, unknown>)[ADMISSION_BRIDGE_KEY] = {
+	assertAdmitted(dataDir?: string): void {
+		assertProfileAdmitsOperation(dataDir);
+	},
+	beginLongRunning(label: string, dataDir?: string): () => void {
+		const token = beginLongRunningProfileOperation(dataDir, label);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			endLongRunningProfileOperation(token, dataDir);
+		};
+	},
+} satisfies ProfileAdmissionBridge;

@@ -31,6 +31,7 @@
 import fs from "node:fs"; // default import on purpose: tests patch fs.renameSync on this object, namespace imports would not see it
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { assertProfilePathWritable } from "./sqlite/profile-lock.ts";
 
 const TEMP_MARKER = ".tmp-";
 const RENAME_RETRY_MS = 100;
@@ -38,7 +39,12 @@ const RENAME_RETRY_MS = 100;
 /** Replace `file` with `text` (UTF-8). Throws on failure, with the old file
  *  untouched, except when the in-place fallback fails midway: then the temp
  *  file beside it keeps the complete new bytes. */
-export function writeFileAtomicSync(file: string, text: string, options?: { mode?: number; allowInPlaceFallback?: boolean }): void {
+export function writeFileAtomicSync(
+	file: string,
+	text: string,
+	options?: { mode?: number; allowInPlaceFallback?: boolean; exclusiveToken?: symbol },
+): void {
+	assertProfilePathWritable(file, options?.exclusiveToken);
 	const tmp = `${file}${TEMP_MARKER}${randomUUID()}`;
 	let target: number;
 	try {
@@ -51,7 +57,7 @@ export function writeFileAtomicSync(file: string, text: string, options?: { mode
 			fs.closeSync(fd);
 		}
 		// `file` goes to renameSync exactly as given: test fault hooks match on it.
-		if (renameRetryingSync(tmp, file, options?.allowInPlaceFallback ?? false)) return;
+		if (renameRetryingSync(tmp, file, options?.allowInPlaceFallback ?? false, options?.exclusiveToken)) return;
 		target = fs.openSync(file, "w"); // held past the retry: save in place, as before #403
 	} catch (error) {
 		removeTemp(tmp); // the target was not touched
@@ -68,7 +74,8 @@ export function writeFileAtomicSync(file: string, text: string, options?: { mode
 
 /** Delete temp files that crashes left beside `file`. Call it after deleting `file`,
  *  or leftovers would keep the deleted record's newest bytes on disk. */
-export function removeLeftoverTemps(file: string): void {
+export function removeLeftoverTemps(file: string, exclusiveToken?: symbol): void {
+	assertProfilePathWritable(file, exclusiveToken);
 	const prefix = `${path.basename(file)}${TEMP_MARKER}`;
 	let names: string[];
 	try {
@@ -84,7 +91,13 @@ export function removeLeftoverTemps(file: string): void {
 
 /** True when the rename landed. False only when the caller allows the
  *  Windows compatibility fallback and sharing violations outlast the retry. */
-export function renameRetryingSync(tmp: string, file: string, allowInPlaceFallback = false): boolean {
+export function renameRetryingSync(
+	tmp: string,
+	file: string,
+	allowInPlaceFallback = false,
+	exclusiveToken?: symbol,
+): boolean {
+	assertProfilePathWritable(file, exclusiveToken);
 	const deadline = Date.now() + RENAME_RETRY_MS;
 	for (let delay = 5; ; delay = Math.min(delay * 2, 40)) {
 		try {
@@ -132,7 +145,12 @@ function removeTemp(tmp: string): void {
 }
 
 /** Atomic binary file write with fsync and Windows sharing-violation rename retries. */
-export function writeBytesAtomicSync(file: string, bytes: Buffer, options: { mode?: number } = {}): void {
+export function writeBytesAtomicSync(
+	file: string,
+	bytes: Buffer,
+	options: { mode?: number; exclusiveToken?: symbol } = {},
+): void {
+	assertProfilePathWritable(file, options.exclusiveToken);
 	const tmp = `${file}.tmp-${randomUUID()}`;
 	let fd: number | undefined;
 	try {
@@ -142,7 +160,7 @@ export function writeBytesAtomicSync(file: string, bytes: Buffer, options: { mod
 		fs.fsyncSync(fd);
 		fs.closeSync(fd);
 		fd = undefined;
-		renameRetryingSync(tmp, file, false);
+		renameRetryingSync(tmp, file, false, options.exclusiveToken);
 	} catch (err) {
 		if (fd !== undefined) {
 			try { fs.closeSync(fd); } catch { /* ignore */ }

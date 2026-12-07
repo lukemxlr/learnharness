@@ -807,12 +807,23 @@ describe("M0-07-T1 AC5: differentiated lock/boot/quarantine health contract", ()
 	it("tracks long-running profile operations separately from short queue work", () => {
 		const dir = makeProfileDir("ac5-long-running");
 		assert.equal(hasActiveLongRunningOperations(dir), false);
-		const token = beginLongRunningProfileOperation(dir, "acceptance-test");
-		assert.equal(hasActiveLongRunningOperations(dir), true);
-		endLongRunningProfileOperation(token, dir);
-		assert.equal(hasActiveLongRunningOperations(dir), false);
-		assert.doesNotThrow(() => endLongRunningProfileOperation(token, dir));
-		resetProfileLifecycleForTest(dir);
+		assert.throws(
+			() => beginLongRunningProfileOperation(dir, "pre-boot-test"),
+			ProfileNotBootstrappedError,
+			"Class-A operations must not be admitted before bootstrap completes",
+		);
+		const boot = bootstrapProfileOk(dir);
+		try {
+			const token = beginLongRunningProfileOperation(dir, "acceptance-test");
+			assert.equal(hasActiveLongRunningOperations(dir), true);
+			endLongRunningProfileOperation(token, dir);
+			assert.equal(hasActiveLongRunningOperations(dir), false);
+			assert.doesNotThrow(() => endLongRunningProfileOperation(token, dir));
+		} finally {
+			closeAppDb(dir);
+			boot.lease.release();
+			resetProfileLifecycleForTest(dir);
+		}
 	});
 
 	it("core runtime init failure after storage boot sets bootState = failed", () => {
