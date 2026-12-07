@@ -37,7 +37,12 @@ import {
 } from "../core/contracts/library.ts";
 import { emit } from "../core/events.ts";
 import { renameRetryingSync, writeBytesAtomicSync, writeFileAtomicSync } from "../store/atomic-write.ts";
-import { assertProfilePathWritable } from "../store/sqlite/profile-lock.ts";
+import {
+	assertProfileAdmitsRootQueueWork,
+	assertProfilePathWritable,
+	assertProfileWritable,
+	normalizeProfilePathKey,
+} from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
@@ -1427,6 +1432,45 @@ const ARCHIVE_PART_RE = /^part_\d{6}$/;
 const TRANSFER_EXPIRATION_MS = 24 * 60 * 60 * 1000;
 export const MAX_LIBRARY_TRANSFER_FILE_BYTES = 25 * 1024 * 1024;
 
+const PINNED_TRANSFERS_KEY = "__lhPinnedTransfers_v1";
+
+function pinnedTransferRegistry(): Map<string, number> {
+	const g = globalThis as Record<string, unknown>;
+	let registry = g[PINNED_TRANSFERS_KEY] as Map<string, number> | undefined;
+	if (!registry) {
+		registry = new Map<string, number>();
+		g[PINNED_TRANSFERS_KEY] = registry;
+	}
+	return registry;
+}
+
+function pinnedTransferKey(transferId: string, dataDir: string): string {
+	return `${normalizeProfilePathKey(dataDir)}::${transferId}`;
+}
+
+/** Whether a staged profile transfer is currently pinned by an in-flight assembly/preview. */
+export function isLibraryTransferPinned(transferId: string, dataDir = PATHS.data): boolean {
+	return (pinnedTransferRegistry().get(pinnedTransferKey(transferId, dataDir)) ?? 0) > 0;
+}
+
+/** Ref-counted pin that blocks `PUT`/`DELETE`/expiry of a transfer while it is being consumed. */
+export async function withPinnedLibraryTransfer<T>(
+	transferId: string,
+	dataDir: string,
+	fn: () => Promise<T> | T,
+): Promise<T> {
+	const key = pinnedTransferKey(transferId, dataDir);
+	const registry = pinnedTransferRegistry();
+	registry.set(key, (registry.get(key) ?? 0) + 1);
+	try {
+		return await fn();
+	} finally {
+		const remaining = (registry.get(key) ?? 1) - 1;
+		if (remaining <= 0) registry.delete(key);
+		else registry.set(key, remaining);
+	}
+}
+
 function transferDirectory(dataDir: string, id: string): string {
 	if (!TRANSFER_ID_RE.test(id)) throw new LibraryValidationError("Invalid profile transfer ID.");
 	return assertWithinRootNoSymlinks(dataDir, path.join(dataDir, ".library-transfers", id));
@@ -1438,12 +1482,18 @@ export function stageLibraryTransferFile(transferId: string, fileId: string, byt
 		throw new LibraryValidationError("Invalid profile transfer file.");
 	}
 	const directory = transferDirectory(dataDir, transferId);
+	assertProfileAdmitsRootQueueWork(dataDir);
 	assertProfilePathWritable(directory);
+	assertProfileWritable(dataDir);
+	if (isLibraryTransferPinned(transferId, dataDir)) {
+		throw new LibraryValidationError("Profile transfer is currently in use and cannot be modified.", 409);
+	}
 	const root = path.dirname(directory);
 	fs.mkdirSync(root, { recursive: true });
 	let stagedBytes = 0;
 	for (const session of fs.readdirSync(root, { withFileTypes: true })) {
 		if (!session.isDirectory() || !TRANSFER_ID_RE.test(session.name)) continue;
+		if (isLibraryTransferPinned(session.name, dataDir)) continue;
 		const target = transferDirectory(dataDir, session.name);
 		const stat = fs.statSync(target);
 		if (Date.now() - stat.mtimeMs > TRANSFER_EXPIRATION_MS) {
@@ -1462,7 +1512,7 @@ export function stageLibraryTransferFile(transferId: string, fileId: string, byt
 
 export function readLibraryTransfer(transferId: string, dataDir = PATHS.data): Map<string, string> {
 	const directory = transferDirectory(dataDir, transferId);
-	if (!fs.existsSync(directory)) throw new LibraryValidationError("Study Library transfer has expired or is missing.");
+	if (!fs.existsSync(directory)) throw new LibraryValidationError("Study Library transfer has expired or is missing.", 404);
 	const files = new Map<string, string>();
 	for (const file of fs.readdirSync(directory, { withFileTypes: true })) {
 		if (!file.isFile() || !isValidLibraryEntryId(file.name) || !file.name.startsWith("lib_f_")) continue;
@@ -1504,62 +1554,69 @@ export async function assembleBackupTransferToFile(
 		throw new LibraryValidationError("Invalid backup transfer checksum.");
 	}
 	const directory = transferDirectory(dataDir, transferId);
-	if (!fs.existsSync(directory)) throw new LibraryValidationError("Backup transfer has expired or is missing.");
-	const parts = fs.readdirSync(directory, { withFileTypes: true });
-	if (parts.length !== partCount) throw new LibraryValidationError("Backup transfer is incomplete.");
-	parts.sort((a, b) => a.name.localeCompare(b.name));
-	const maxBytes = options?.maxBytes ?? resolveLibraryQuotaBytes() + 256 * 1024 * 1024;
-	const hash = options?.expectedSha256 ? createHash("sha256") : null;
-	fs.mkdirSync(path.dirname(destPath), { recursive: true });
-	const out = fs.createWriteStream(destPath);
-	let totalBytes = 0;
-	try {
-		for (let index = 0; index < parts.length; index++) {
-			const part = parts[index]!;
-			if (!part.isFile() || part.name !== `part_${String(index).padStart(6, "0")}`) {
-				throw new LibraryValidationError("Invalid backup transfer order.");
-			}
-			const partPath = assertWithinRootNoSymlinks(dataDir, path.join(directory, part.name));
-			const stat = fs.lstatSync(partPath, { throwIfNoEntry: false });
-			if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
-				throw new LibraryValidationError("Invalid backup transfer part.");
-			}
-			for await (const chunk of fs.createReadStream(partPath, { highWaterMark: 256 * 1024 })) {
-				const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-				totalBytes += buf.length;
-				if (totalBytes > maxBytes) {
-					throw new LibraryValidationError("Backup transfer exceeds maximum allowed size.", 413);
+	return withPinnedLibraryTransfer(transferId, dataDir, async () => {
+		if (!fs.existsSync(directory)) throw new LibraryValidationError("Backup transfer has expired or is missing.", 404);
+		const parts = fs.readdirSync(directory, { withFileTypes: true });
+		if (parts.length !== partCount) throw new LibraryValidationError("Backup transfer is incomplete.");
+		parts.sort((a, b) => a.name.localeCompare(b.name));
+		const maxBytes = options?.maxBytes ?? resolveLibraryQuotaBytes() + 256 * 1024 * 1024;
+		const hash = options?.expectedSha256 ? createHash("sha256") : null;
+		fs.mkdirSync(path.dirname(destPath), { recursive: true });
+		const out = fs.createWriteStream(destPath);
+		let totalBytes = 0;
+		try {
+			for (let index = 0; index < parts.length; index++) {
+				const part = parts[index]!;
+				if (!part.isFile() || part.name !== `part_${String(index).padStart(6, "0")}`) {
+					throw new LibraryValidationError("Invalid backup transfer order.");
 				}
-				hash?.update(buf);
-				if (!out.write(buf)) {
-					await new Promise<void>((resolve, reject) => {
-						out.once("drain", resolve);
-						out.once("error", reject);
-					});
+				const partPath = assertWithinRootNoSymlinks(dataDir, path.join(directory, part.name));
+				const stat = fs.lstatSync(partPath, { throwIfNoEntry: false });
+				if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+					throw new LibraryValidationError("Invalid backup transfer part.");
+				}
+				for await (const chunk of fs.createReadStream(partPath, { highWaterMark: 256 * 1024 })) {
+					const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+					totalBytes += buf.length;
+					if (totalBytes > maxBytes) {
+						throw new LibraryValidationError("Backup transfer exceeds maximum allowed size.", 413);
+					}
+					hash?.update(buf);
+					if (!out.write(buf)) {
+						await new Promise<void>((resolve, reject) => {
+							out.once("drain", resolve);
+							out.once("error", reject);
+						});
+					}
 				}
 			}
+			await new Promise<void>((resolve, reject) => {
+				out.end(() => resolve());
+				out.once("error", reject);
+			});
+			if (hash && hash.digest("hex") !== options?.expectedSha256) {
+				throw new LibraryValidationError("Backup transfer integrity check failed.");
+			}
+			return totalBytes;
+		} catch (err) {
+			out.destroy();
+			if (!out.closed) {
+				await new Promise<void>((resolve) => out.once("close", () => resolve()));
+			}
+			try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
+			throw err;
 		}
-		await new Promise<void>((resolve, reject) => {
-			out.end(() => resolve());
-			out.once("error", reject);
-		});
-		if (hash && hash.digest("hex") !== options?.expectedSha256) {
-			throw new LibraryValidationError("Backup transfer integrity check failed.");
-		}
-		return totalBytes;
-	} catch (err) {
-		out.destroy();
-		if (!out.closed) {
-			await new Promise<void>((resolve) => out.once("close", () => resolve()));
-		}
-		try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
-		throw err;
-	}
+	});
 }
 
 export function clearLibraryTransfer(transferId: string, dataDir = PATHS.data): void {
 	const directory = transferDirectory(dataDir, transferId);
+	assertProfileAdmitsRootQueueWork(dataDir);
 	assertProfilePathWritable(directory);
+	assertProfileWritable(dataDir);
+	if (isLibraryTransferPinned(transferId, dataDir)) {
+		throw new LibraryValidationError("Profile transfer is currently in use and cannot be deleted.", 409);
+	}
 	fs.rmSync(directory, { recursive: true, force: true });
 }
 

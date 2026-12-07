@@ -1,14 +1,11 @@
 import { NextResponse } from "next/server";
-import { isValidBackupId, type BackupRestoreMode } from "@/src/core";
-import { BackupConflictError, reloadPluginsAfterDataChange, restoreBackupSnapshotAsync } from "@/src/server";
+import type { BackupRestoreMode } from "@/src/core";
+import { getBackupHttpStatus, reloadPluginsAfterDataChange, restoreBackupSnapshotV2Async } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
 	const { id } = await context.params;
-	if (!isValidBackupId(id)) {
-		return NextResponse.json({ error: "Invalid backup ID." }, { status: 400 });
-	}
 	let mode: BackupRestoreMode = "replace";
 	let dryRun = false;
 	try {
@@ -19,13 +16,17 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 		/* default replace, apply */
 	}
 	try {
-		const result = await restoreBackupSnapshotAsync({ id, mode, dryRun });
-		if (!dryRun) await reloadPluginsAfterDataChange();
+		const result = await restoreBackupSnapshotV2Async({
+			id,
+			mode,
+			dryRun,
+			postCommitReload: dryRun ? undefined : reloadPluginsAfterDataChange,
+		});
 		return NextResponse.json(result);
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Backup restore failed." },
-			{ status: err instanceof BackupConflictError ? 409 : 400 },
+			{ status: getBackupHttpStatus(err, 400) },
 		);
 	}
 }

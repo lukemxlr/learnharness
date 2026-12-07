@@ -55,6 +55,8 @@ export interface BackupImportPreview {
 	flashcardsRestored: number;
 	bytesWritten: number;
 	warnings: string[];
+	/** Present when the restore committed but the post-commit plugin reload failed (non-fatal). */
+	pluginReloadError?: string;
 }
 
 export interface LocalMigrationSummary {

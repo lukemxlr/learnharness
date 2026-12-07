@@ -2,8 +2,8 @@
  * v2 SQLite-Backed Profile Backup Export, Streaming Replace & Merge Restore (v2 & v0.8/v1),
  * Crash-Safe Recovery, and Chunked Desktop->Server Import (M0-06a + M0-06b).
  *
- * Strictly isolated from live v0.8.2 JSON backup routes (`src/server/backups.ts`) until
- * M0-08 live cutover.
+ * This module is the live backup pipeline since the M0-07 cutover and MUST NOT import from
+ * the legacy JSON pipeline (`src/server/backups.ts`).
  */
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -13,6 +13,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
 import { PATHS } from "../../config.ts";
+import { emit } from "../core/events.ts";
 import { collectAttachmentIdsFromValue, readAttachmentMeta, resolveAttachmentFile } from "./attachments.ts";
 import { isAttachmentSha256, parseAttachmentMetaRecord } from "../core/contracts/attachments.ts";
 import {
@@ -59,6 +60,7 @@ import {
 	resolveAppDbPath,
 	snapshotAppDb,
 	verifyDbIntegrity,
+	withAppReadTransaction,
 } from "../store/sqlite/db.ts";
 import { enqueueSqliteActivityWork } from "../store/sqlite/activity-index.ts";
 import {
@@ -72,12 +74,18 @@ import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
 import { hasLegacyJsonData, migrateLegacyProfileToSqlite } from "../store/sqlite/migrate-legacy.ts";
 import {
 	assertProfileAccessAllowedReadOnly,
+	assertProfileAdmitsRootQueueWork,
+	assertProfileReady,
 	assertProfileWritable,
 	getMaintenancePhase,
 	isProfileExclusiveLocked,
 	isValidExclusiveToken,
 	PROFILE_LOCK_FILENAME,
 	ProfileExclusiveLockError,
+	ProfileLockError,
+	ProfileNotBootstrappedError,
+	ProfileQuarantinedError,
+	quarantineProfile,
 	setMaintenancePhase,
 	withExclusiveProfileLock,
 	withExclusiveProfileLockSync,
@@ -105,11 +113,15 @@ import {
 import {
 	assembleBackupTransferToFile,
 	enqueueLibraryWork,
+	inspectLibraryStorageStats,
 	isLibraryArchivePath,
 	iterateLibraryArchiveDiskEntries,
 	LIBRARY_ARCHIVE_CATALOG,
+	LibraryValidationError,
 	planLibraryRestore,
+	readLibraryTransfer,
 	resolveLibraryQuotaBytes,
+	withPinnedLibraryTransfer,
 } from "./library.ts";
 
 export {
@@ -144,12 +156,47 @@ interface BackupArchiveManifestAny {
 	includesLibrary?: boolean;
 }
 
-const V2_RESTORE_IN_FLIGHT_KEY = "__lhV2RestoreInFlight_v1";
-function isV2RestoreInFlight(): boolean {
-	return Boolean((globalThis as Record<string, unknown>)[V2_RESTORE_IN_FLIGHT_KEY]);
+/** Backup/restore request was not found (missing, deleted, or invalid ID). */
+export class BackupNotFoundError extends Error {
+	readonly status = 404;
+	constructor(message: string) {
+		super(message);
+		this.name = "BackupNotFoundError";
+	}
 }
-function setV2RestoreInFlight(active: boolean): void {
-	(globalThis as Record<string, unknown>)[V2_RESTORE_IN_FLIGHT_KEY] = active;
+
+/** Backup/restore payload exceeds an enforced size or storage-quota limit. */
+export class BackupPayloadTooLargeError extends Error {
+	readonly status = 413;
+	constructor(message: string) {
+		super(message);
+		this.name = "BackupPayloadTooLargeError";
+	}
+}
+
+const SIZE_LIMIT_MESSAGE_RE =
+	/256\s*MiB|storage quota|maximum profile size|maximum allowed size|exceeds the maximum/i;
+
+/**
+ * Map a backup-pipeline error to the canonical HTTP status contract:
+ * `503` lock/quarantine/boot, `409` conflict/maintenance, `404` missing, `413` size/quota,
+ * `LibraryValidationError.statusCode` otherwise, and `defaultStatus` for unknown errors.
+ */
+export function getBackupHttpStatus(err: unknown, defaultStatus = 500): number {
+	if (
+		err instanceof ProfileLockError ||
+		err instanceof ProfileQuarantinedError ||
+		err instanceof ProfileNotBootstrappedError
+	) {
+		return 503;
+	}
+	if (err instanceof BackupConflictError || err instanceof ProfileExclusiveLockError) return 409;
+	if (err instanceof BackupNotFoundError) return 404;
+	if (err instanceof BackupPayloadTooLargeError) return 413;
+	if (err instanceof LibraryValidationError) return err.statusCode;
+	const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+	if (message && SIZE_LIMIT_MESSAGE_RE.test(message)) return 413;
+	return defaultStatus;
 }
 
 function sha256Hex(bytes: Buffer | string): string {
@@ -1589,14 +1636,170 @@ export async function createBackupSnapshotV2Async(options: {
 	includeLibrary?: boolean;
 	onAfterDbSnapshotForTest?: () => void;
 }): Promise<BackupSnapshotMeta> {
-	return enqueueNamedSerialWork("backup", () =>
-		enqueueLibraryWork(() =>
-			enqueueSqliteGoalWork(() =>
-				enqueueSqliteLearnerWork(() =>
-					enqueueSqliteExamSimWork(() => enqueueSqliteActivityWork(() => createBackupSnapshotV2(options))),
+	const resolved = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
+	return enqueueNamedSerialWork(
+		"backup",
+		() => {
+			assertProfileAdmitsRootQueueWork(resolved);
+			return enqueueLibraryWork(() =>
+				enqueueSqliteGoalWork(() =>
+					enqueueSqliteLearnerWork(() =>
+						enqueueSqliteExamSimWork(() =>
+							enqueueSqliteActivityWork(() => createBackupSnapshotV2({ ...options, dataDir: resolved })),
+						),
+					),
 				),
-			),
-		),
+			);
+		},
+		resolved,
+	);
+}
+
+/** Count SQLite + file-based domains of the live profile in one consistent read snapshot. */
+export function inspectDataDirCountsV2(dataDir?: string): BackupCounts {
+	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
+	assertProfileReady(resolved);
+	assertProfileAccessAllowedReadOnly(resolved);
+	const dbCounts = withAppReadTransaction((db) => {
+		const countOf = (table: string): number =>
+			Number((db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c);
+		return {
+			chats: countOf("chats"),
+			jobs: countOf("jobs"),
+			competencies: countOf("competencies"),
+			evidenceEntries: countOf("evidence"),
+			goals: countOf("goals"),
+			examSims: countOf("exam_simulations"),
+		};
+	}, resolved);
+	const { counts, addEntry } = createV2FileCounter(dbCounts);
+	const dbStat = fs.statSync(/* turbopackIgnore: true */ resolveAppDbPath(resolved), { throwIfNoEntry: false });
+	if (dbStat) counts.coreBytes = (counts.coreBytes ?? 0) + dbStat.size;
+	for (const file of collectManagedV2Files(resolved)) {
+		addEntry(file.path, file.size, undefined, file.diskPath);
+	}
+	return { ...counts, ...inspectLibraryStorageStats(resolved) };
+}
+
+/** List stored V1 and V2 backup snapshots after read-only/quarantine checks. */
+export function listBackupSnapshotsV2(dataDir?: string): BackupSnapshotMeta[] {
+	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
+	assertProfileReady(resolved);
+	assertProfileAccessAllowedReadOnly(resolved);
+	return listBackupSnapshotsInDir(backupsDirFor(resolved));
+}
+
+function webStreamFromOpenFd(fd: number): ReadableStream<Uint8Array> {
+	const nodeStream = fs.createReadStream("", { fd, autoClose: true, highWaterMark: STREAM_CHUNK_BYTES });
+	let fdClosed = false;
+	nodeStream.once("close", () => {
+		fdClosed = true;
+	});
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			nodeStream.on("data", (chunk) => {
+				const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+				controller.enqueue(new Uint8Array(buf));
+				nodeStream.pause();
+			});
+			nodeStream.on("end", () => {
+				try {
+					controller.close();
+				} catch {
+					/* already closed/cancelled */
+				}
+			});
+			nodeStream.on("error", (err) => {
+				try {
+					controller.error(err);
+				} catch {
+					/* already closed/cancelled */
+				}
+			});
+		},
+		pull() {
+			nodeStream.resume();
+		},
+		cancel() {
+			nodeStream.destroy();
+			if (fdClosed) return;
+			return new Promise<void>((resolve) => nodeStream.once("close", () => resolve()));
+		},
+	});
+}
+
+/**
+ * Open a stored backup archive for streaming. Uses a concrete file descriptor so a slow or
+ * cancelled HTTP stream releases the Windows handle deterministically.
+ */
+export async function openBackupArchiveStreamV2(
+	id: string,
+	dataDir?: string,
+): Promise<{ meta: BackupSnapshotMeta; sizeBytes: number; stream: ReadableStream<Uint8Array> } | null> {
+	if (!isValidBackupId(id)) return null;
+	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
+	return enqueueNamedSerialWork(
+		"backup",
+		() => {
+			assertProfileReady(resolved);
+			assertProfileAdmitsRootQueueWork(resolved);
+			assertProfileAccessAllowedReadOnly(resolved);
+			const dir = backupsDirFor(resolved);
+			const archivePath = path.join(/* turbopackIgnore: true */ dir, `${id}.tar.gz`);
+			const metaPath = path.join(/* turbopackIgnore: true */ dir, `${id}.meta.json`);
+			if (
+				!fs.existsSync(/* turbopackIgnore: true */ archivePath) ||
+				!fs.existsSync(/* turbopackIgnore: true */ metaPath)
+			) {
+				return null;
+			}
+			const meta = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ metaPath, "utf8")) as BackupSnapshotMeta;
+			const fd = fs.openSync(/* turbopackIgnore: true */ archivePath, "r");
+			let stat: fs.Stats;
+			try {
+				stat = fs.fstatSync(fd);
+				if (!stat.isFile()) {
+					fs.closeSync(fd);
+					return null;
+				}
+			} catch (err) {
+				try {
+					fs.closeSync(fd);
+				} catch {
+					/* ignore */
+				}
+				throw err;
+			}
+			return { meta, sizeBytes: stat.size, stream: webStreamFromOpenFd(fd) };
+		},
+		resolved,
+	);
+}
+
+/** Delete a stored backup snapshot under the `backup` serialization. */
+export async function deleteBackupSnapshotV2(id: string, dataDir?: string): Promise<boolean> {
+	if (!isValidBackupId(id)) return false;
+	const resolved = path.resolve(/* turbopackIgnore: true */ dataDir ?? PATHS.data);
+	return enqueueNamedSerialWork(
+		"backup",
+		() => {
+			assertProfileReady(resolved);
+			assertProfileAdmitsRootQueueWork(resolved);
+			assertProfileWritable(resolved);
+			const dir = backupsDirFor(resolved);
+			const archivePath = path.join(/* turbopackIgnore: true */ dir, `${id}.tar.gz`);
+			const metaPath = path.join(/* turbopackIgnore: true */ dir, `${id}.meta.json`);
+			if (
+				!fs.existsSync(/* turbopackIgnore: true */ archivePath) &&
+				!fs.existsSync(/* turbopackIgnore: true */ metaPath)
+			) {
+				return false;
+			}
+			fs.rmSync(/* turbopackIgnore: true */ archivePath, { force: true });
+			fs.rmSync(/* turbopackIgnore: true */ metaPath, { force: true });
+			return true;
+		},
+		resolved,
 	);
 }
 
@@ -4172,7 +4375,7 @@ function stageReplaceLibraryInStaging(
 }
 
 function assertDryRunProfileAccess(targetDir: string): void {
-	if (isV2RestoreInFlight() || getMaintenancePhase(targetDir) !== "idle") {
+	if (getMaintenancePhase(targetDir) !== "idle" || isProfileExclusiveLocked(targetDir)) {
 		throw new BackupConflictError("Another backup restore or import is already in progress.");
 	}
 	assertProfileAccessAllowedReadOnly(targetDir);
@@ -4209,6 +4412,10 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	_verifyArchiveSourceForDryRun?: () => void;
 	/** Internal hook assembling a transfer archive INSIDE the exclusive restore lock & after startup recovery. */
 	_prepareTempArchive?: (destPath: string) => Promise<void> | void;
+	/** Internal hook resolving the archive source (and limits) INSIDE the `backup` serialization. */
+	_resolveRestoreSource?: () => { source: string | Buffer; maxTotalBytes: number; maxEntries: number };
+	/** Post-commit hook (plugin reload) run while admission stays closed in the `"reloading"` phase. */
+	postCommitReload?: () => Promise<void>;
 	/** Test-only seam fired in dry-run merge right AFTER main DB copy and BEFORE WAL copy. */
 	onDuringDryRunDbCopyForTest?: () => void;
 	/** Test-only seam fired right AFTER merge staging copy is built and BEFORE swap begins. */
@@ -4223,7 +4430,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 	const targetDir = path.resolve(/* turbopackIgnore: true */ options.targetDir ?? PATHS.data);
 
 	if (!options.dryRun) {
-		if (isV2RestoreInFlight() || getMaintenancePhase(targetDir) !== "idle" || isProfileExclusiveLocked(targetDir)) {
+		if (getMaintenancePhase(targetDir) !== "idle" || isProfileExclusiveLocked(targetDir)) {
 			throw new BackupConflictError("Another backup restore or import is already in progress.");
 		}
 		assertNoActiveWorkForRestore(targetDir);
@@ -4233,8 +4440,21 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		if (options.dryRun) {
 			assertDryRunProfileAccess(targetDir);
 		} else {
-			recoverInterruptedBackupRestoreV2(targetDir, exclusiveToken);
+			try {
+				recoverInterruptedBackupRestoreV2(targetDir, exclusiveToken);
+			} catch (recoveryErr) {
+				// A failed live recovery leaves the profile in an unknown swap state: quarantine it
+				// BEFORE the exclusive lock is released so every subsequent access fails closed (503).
+				quarantineProfile(targetDir, recoveryErr);
+				throw recoveryErr;
+			}
 		}
+		const resolvedSource = options._resolveRestoreSource?.();
+		const maxTotalBytes =
+			resolvedSource?.maxTotalBytes ??
+			options.maxTotalBytes ??
+			resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES + MAX_MANIFEST_BYTES;
+		const maxEntries = resolvedSource?.maxEntries ?? options.maxEntries ?? 100_000;
 		const restoreId = randomUUID();
 		// Dry-run stages strictly in os.tmpdir() so live targetDir is never written to (not even staging dirs).
 		const stageDir = options.dryRun
@@ -4252,16 +4472,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		}
 
 		try {
-			const maxTotalBytes =
-				options.maxTotalBytes ?? resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES + MAX_MANIFEST_BYTES;
-			let extractSource: string | Buffer = options.source;
+			let extractSource: string | Buffer = resolvedSource?.source ?? options.source;
 			if (options._prepareTempArchive && preparedArchivePath) {
 				await options._prepareTempArchive(preparedArchivePath);
 				extractSource = preparedArchivePath;
 			}
 			const staged = await extractTarGzToDir(extractSource, stageDir, {
 				maxTotalBytes,
-				maxEntries: options.maxEntries ?? 100_000,
+				maxEntries,
 				onBeforeExtract: ({ totalBytes }) => {
 					assertSufficientDiskSpace(path.dirname(stageDir), totalBytes, "extracting backup archive");
 				},
@@ -4549,7 +4767,13 @@ export async function restoreFromArchiveSourceV2Async(options: {
 						warnings,
 					};
 				} catch (swapErr) {
-					rollBackReplaceV2(targetDir, rollbackDir, journalPath, exclusiveToken);
+					try {
+						rollBackReplaceV2(targetDir, rollbackDir, journalPath, exclusiveToken);
+					} catch (rollbackErr) {
+						// A failed rollback can leave original data half-detached: quarantine before unlock.
+						quarantineProfile(targetDir, rollbackErr);
+						throw rollbackErr;
+					}
 					throw swapErr;
 				}
 			}
@@ -4699,7 +4923,13 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					warnings,
 				};
 			} catch (swapErr) {
-				rollBackReplaceV2(targetDir, rollbackDir, journalPath, exclusiveToken);
+				try {
+					rollBackReplaceV2(targetDir, rollbackDir, journalPath, exclusiveToken);
+				} catch (rollbackErr) {
+					// A failed rollback can leave original data half-detached: quarantine before unlock.
+					quarantineProfile(targetDir, rollbackErr);
+					throw rollbackErr;
+				}
 				throw swapErr;
 			}
 		} finally {
@@ -4727,10 +4957,10 @@ export async function restoreFromArchiveSourceV2Async(options: {
 
 	// Synchronously enter `draining` BEFORE awaiting any queue so new Class-A & Class-B roots
 	// are rejected immediately with 409 while already-admitted Class-B queues finish deadlock-free.
-	setV2RestoreInFlight(true);
 	setMaintenancePhase(targetDir, "draining");
+	let committed: BackupImportPreview;
 	try {
-		return await withAllProfileWorkQueues(async () => {
+		committed = await withAllProfileWorkQueues(async () => {
 			// Second synchronous Class-A check after all Class-B work queues have drained.
 			assertNoActiveWorkForRestore(targetDir);
 			setMaintenancePhase(targetDir, "exclusive");
@@ -4747,9 +4977,36 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				throw err;
 			}
 		});
+	} catch (err) {
+		setMaintenancePhase(targetDir, "idle");
+		throw err;
+	}
+
+	// The swap is committed. Keep admission closed in `"reloading"` while exactly one
+	// post-commit plugin reload and the derived-index/domain events settle.
+	setMaintenancePhase(targetDir, "reloading");
+	try {
+		emit("activity-index-changed", {});
+		emit("chats-changed", {});
+		emit("jobs-changed", {});
+		emit("sources-changed", {});
+		emit("learner-memory-changed", {});
+		emit("goals-changed", {});
+		emit("exam-sim-changed", {});
+		emit("library-changed", {});
+		if (options.postCommitReload) {
+			try {
+				await options.postCommitReload();
+			} catch (reloadErr) {
+				// The restore already committed: report an explicit follow-up failure, never a false rollback error.
+				const message = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
+				committed.pluginReloadError = message;
+				committed.warnings.push(`Restore committed, but plugin reload failed: ${message}`);
+			}
+		}
+		return committed;
 	} finally {
 		setMaintenancePhase(targetDir, "idle");
-		setV2RestoreInFlight(false);
 	}
 }
 
@@ -4772,68 +5029,127 @@ export async function restoreBackupSnapshotV2Async(options: {
 	onAfterDryRunExtractForTest?: () => void | Promise<void>;
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
+	postCommitReload?: () => Promise<void>;
 }): Promise<BackupImportPreview> {
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
-	// Enforce profile ownership & absence of active maintenance BEFORE reading `.backups` metadata or archive!
-	assertDryRunProfileAccess(dataDir);
-	if (!isValidBackupId(options.id)) throw new Error(`Backup snapshot "${options.id}" was not found.`);
-	const dir = backupsDirFor(dataDir);
-	const archivePath = path.join(/* turbopackIgnore: true */ dir, `${options.id}.tar.gz`);
-	const metaPath = path.join(/* turbopackIgnore: true */ dir, `${options.id}.meta.json`);
-	if (!fs.existsSync(/* turbopackIgnore: true */ archivePath) || !fs.existsSync(/* turbopackIgnore: true */ metaPath)) {
-		throw new Error(`Backup snapshot "${options.id}" was not found.`);
-	}
-	const meta = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ metaPath, "utf8")) as BackupSnapshotMeta;
 	const isDryRun = options.dryRun ?? false;
-	const verifySelectedBackupUnchanged = isDryRun
-		? (() => {
-				const initialMetaSha = hashFileStreamedSha256(metaPath);
-				const initialArchiveSha = hashFileStreamedSha256(archivePath);
-				return () => {
-					if (!fs.existsSync(/* turbopackIgnore: true */ archivePath) || !fs.existsSync(/* turbopackIgnore: true */ metaPath)) {
+	if (!isValidBackupId(options.id)) {
+		throw new BackupNotFoundError(`Backup snapshot "${options.id}" was not found.`);
+	}
+	if (!isDryRun) {
+		// Preserve the pre-cutover ownership check before any live restore work begins.
+		assertProfileAccessAllowedReadOnly(dataDir);
+	}
+
+	const readSelectedSnapshot = (): {
+		archivePath: string;
+		metaPath: string;
+		meta: BackupSnapshotMeta;
+		maxTotalBytes: number;
+		maxEntries: number;
+	} => {
+		const dir = backupsDirFor(dataDir);
+		const archivePath = path.join(/* turbopackIgnore: true */ dir, `${options.id}.tar.gz`);
+		const metaPath = path.join(/* turbopackIgnore: true */ dir, `${options.id}.meta.json`);
+		if (
+			!fs.existsSync(/* turbopackIgnore: true */ archivePath) ||
+			!fs.existsSync(/* turbopackIgnore: true */ metaPath)
+		) {
+			throw new BackupNotFoundError(`Backup snapshot "${options.id}" was not found.`);
+		}
+		const meta = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ metaPath, "utf8")) as BackupSnapshotMeta;
+		const legacyLimit = MAX_CORE_SNAPSHOT_BYTES;
+		const totalBytes = (meta.counts.libraryBytes ?? 0) + (meta.counts.coreBytes ?? 0);
+		return {
+			archivePath,
+			metaPath,
+			meta,
+			maxTotalBytes: Math.max(
+				legacyLimit + MAX_MANIFEST_BYTES,
+				Math.min(
+					totalBytes + MAX_MANIFEST_BYTES,
+					resolveLibraryQuotaBytes() + legacyLimit + MAX_MANIFEST_BYTES,
+				),
+			),
+			maxEntries: Math.max(20_000, meta.fileCount + 1),
+		};
+	};
+
+	if (isDryRun) {
+		// Fail fast with 409 before queuing behind an already-active restore.
+		assertDryRunProfileAccess(dataDir);
+		// Dry-run preview must serialize against `deleteBackupSnapshotV2`/`pruneOldBackups` so the
+		// selected archive cannot vanish or be replaced while the preview is computed.
+		return enqueueNamedSerialWork(
+			"backup",
+			async () => {
+				assertDryRunProfileAccess(dataDir);
+				const selected = readSelectedSnapshot();
+				const initialMetaSha = hashFileStreamedSha256(selected.metaPath);
+				const initialArchiveSha = hashFileStreamedSha256(selected.archivePath);
+				const verifySelectedBackupUnchanged = () => {
+					if (
+						!fs.existsSync(/* turbopackIgnore: true */ selected.archivePath) ||
+						!fs.existsSync(/* turbopackIgnore: true */ selected.metaPath)
+					) {
 						throw new BackupConflictError(
 							`Backup snapshot "${options.id}" was deleted or removed during preview; aborting.`,
 						);
 					}
 					if (
-						hashFileStreamedSha256(metaPath) !== initialMetaSha ||
-						hashFileStreamedSha256(archivePath) !== initialArchiveSha
+						hashFileStreamedSha256(selected.metaPath) !== initialMetaSha ||
+						hashFileStreamedSha256(selected.archivePath) !== initialArchiveSha
 					) {
 						throw new BackupConflictError(
 							`Backup snapshot "${options.id}" was replaced or modified under the same ID during preview; aborting.`,
 						);
 					}
 				};
-			})()
-		: undefined;
-	const legacyLimit = MAX_CORE_SNAPSHOT_BYTES;
-	const totalBytes = (meta.counts.libraryBytes ?? 0) + (meta.counts.coreBytes ?? 0);
+				return restoreFromArchiveSourceV2Async({
+					source: selected.archivePath,
+					targetDir: dataDir,
+					mode: options.mode ?? "replace",
+					dryRun: true,
+					safetyReason: "pre-restore",
+					safetyLabel: `Auto safety backup before restoring ${options.id}`,
+					maxTotalBytes: selected.maxTotalBytes,
+					maxEntries: selected.maxEntries,
+					onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
+					_verifyArchiveSourceForDryRun: verifySelectedBackupUnchanged,
+				}).catch((err: unknown) => {
+					if (isMissingArchiveOpenError(err, selected.archivePath)) {
+						throw new BackupConflictError(
+							`Backup snapshot "${options.id}" was deleted or removed before preview could open it; aborting.`,
+						);
+					}
+					throw err;
+				});
+			},
+			dataDir,
+		);
+	}
+
+	// Apply: resolve the backup ID, read metadata, and compute limits INSIDE `runGuarded`, which
+	// already runs under `withAllProfileWorkQueues` -> `backup`, guaranteeing strict serialization
+	// against deletion/pruning for the entire restore.
 	return restoreFromArchiveSourceV2Async({
-		source: archivePath,
+		source: "",
 		targetDir: dataDir,
 		mode: options.mode ?? "replace",
-		dryRun: isDryRun,
+		dryRun: false,
 		safetyReason: "pre-restore",
 		safetyLabel: `Auto safety backup before restoring ${options.id}`,
-		maxTotalBytes: Math.max(
-			legacyLimit + MAX_MANIFEST_BYTES,
-			Math.min(
-				totalBytes + MAX_MANIFEST_BYTES,
-				resolveLibraryQuotaBytes() + legacyLimit + MAX_MANIFEST_BYTES,
-			),
-		),
-		maxEntries: Math.max(20_000, meta.fileCount + 1),
-		onAfterDryRunExtractForTest: options.onAfterDryRunExtractForTest,
-		_verifyArchiveSourceForDryRun: verifySelectedBackupUnchanged,
+		_resolveRestoreSource: () => {
+			const selected = readSelectedSnapshot();
+			return {
+				source: selected.archivePath,
+				maxTotalBytes: selected.maxTotalBytes,
+				maxEntries: selected.maxEntries,
+			};
+		},
 		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 		onBeforeCommitForTest: options.onBeforeCommitForTest,
-	}).catch((err: unknown) => {
-		if (isDryRun && isMissingArchiveOpenError(err, archivePath)) {
-			throw new BackupConflictError(
-				`Backup snapshot "${options.id}" was deleted or removed before preview could open it; aborting.`,
-			);
-		}
-		throw err;
+		postCommitReload: options.postCommitReload,
 	});
 }
 
@@ -4852,10 +5168,11 @@ export async function importBackupArchiveV2Async(options: {
 	onAfterJournalWriteForTest?: () => void;
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
+	postCommitReload?: () => Promise<void>;
 }): Promise<BackupImportPreview> {
 	const maxTotalBytes = resolveLibraryQuotaBytes() + MAX_CORE_SNAPSHOT_BYTES + MAX_MANIFEST_BYTES;
 	if (Buffer.isBuffer(options.source) && options.source.length > maxTotalBytes) {
-		throw new Error("Backup archive exceeds the maximum profile size.");
+		throw new BackupPayloadTooLargeError("Backup archive exceeds the maximum profile size.");
 	}
 	return restoreFromArchiveSourceV2Async({
 		source: options.source,
@@ -4871,6 +5188,7 @@ export async function importBackupArchiveV2Async(options: {
 		onAfterJournalWriteForTest: options.onAfterJournalWriteForTest,
 		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 		onBeforeCommitForTest: options.onBeforeCommitForTest,
+		postCommitReload: options.postCommitReload,
 	});
 }
 
@@ -4893,6 +5211,7 @@ export async function importArchiveTransferV2Async(options: {
 	onAfterJournalWriteForTest?: () => void;
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
+	postCommitReload?: () => Promise<void>;
 }): Promise<BackupImportPreview> {
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
 	const isDryRun = options.dryRun ?? false;
@@ -4917,7 +5236,42 @@ export async function importArchiveTransferV2Async(options: {
 		onAfterJournalWriteForTest: options.onAfterJournalWriteForTest,
 		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 		onBeforeCommitForTest: options.onBeforeCommitForTest,
+		postCommitReload: options.postCommitReload,
 	});
+}
+
+const LEGACY_DESKTOP_PAYLOAD_MESSAGE =
+	"This migration payload is incomplete: it references attachments without their binary files. " +
+	"Update the LearnHarness Desktop app to v0.9 or newer and retry the migration, or import a full .tar.gz backup archive instead.";
+
+function assertChunkedPayloadAttachmentsSelfContained(entries: readonly TarWriteEntry[], dataDir: string): void {
+	const byPath = new Map(entries.map((entry) => [entry.path, entry] as const));
+	const attachmentIds = new Set<string>();
+	for (const entry of entries) {
+		const match = /^attachments\/([a-f0-9]{64})\.meta\.json$/.exec(entry.path);
+		if (match) attachmentIds.add(match[1]!);
+	}
+	const dbEntry = byPath.get(APP_DB_ARCHIVE_PATH);
+	if (dbEntry) {
+		const tmpDbPath = path.join(/* turbopackIgnore: true */ os.tmpdir(), `lh-chunked-db-check-${randomUUID()}.db`);
+		try {
+			let bytes: Buffer;
+			if ("bytes" in dbEntry) bytes = dbEntry.bytes;
+			else bytes = fs.readFileSync(dbEntry.diskPath);
+			fs.writeFileSync(/* turbopackIgnore: true */ tmpDbPath, bytes);
+			for (const id of collectReferencedAttachmentIdsFromDb(tmpDbPath)) attachmentIds.add(id);
+		} finally {
+			removeFileQuietly(tmpDbPath);
+		}
+	}
+	if (attachmentIds.size === 0) return;
+	const attachmentsBase = path.join(/* turbopackIgnore: true */ dataDir, "attachments");
+	const missing = [...attachmentIds].filter((id) => {
+		if (entries.some((entry) => entry.path.startsWith(`attachments/${id}/`))) return false;
+		const meta = readAttachmentMeta(id, attachmentsBase);
+		return !(meta?.filename && fs.existsSync(/* turbopackIgnore: true */ path.join(attachmentsBase, id, meta.filename)));
+	});
+	if (missing.length > 0) throw new Error(LEGACY_DESKTOP_PAYLOAD_MESSAGE);
 }
 
 /**
@@ -4931,9 +5285,11 @@ export async function importChunkedProfileV2Async(options: {
 	dryRun?: boolean;
 	dataDir?: string;
 	libraryFiles?: ReadonlyMap<string, Buffer | string>;
+	libraryTransferId?: string;
 	reason?: BackupReason;
 	onAfterDbSwapForTest?: () => void;
 	onBeforeCommitForTest?: () => void;
+	postCommitReload?: () => Promise<void>;
 }): Promise<BackupImportPreview> {
 	function* buildEntries(): Generator<TarWriteEntry> {
 		for (const file of options.files) {
@@ -4956,6 +5312,17 @@ export async function importChunkedProfileV2Async(options: {
 
 	const dataDir = path.resolve(/* turbopackIgnore: true */ options.dataDir ?? PATHS.data);
 	const isDryRun = options.dryRun ?? false;
+	const assembleArchive = async (destPath: string): Promise<void> => {
+		const entries = [...buildEntries()];
+		if (options.libraryTransferId) {
+			// Resolve (and pin) the staged legacy transfer only inside the guarded assembly phase.
+			for (const [file, diskPath] of readLibraryTransfer(options.libraryTransferId, dataDir)) {
+				entries.push({ path: file, diskPath });
+			}
+		}
+		assertChunkedPayloadAttachmentsSelfContained(entries, dataDir);
+		writeTarGzFile(destPath, entries);
+	};
 	return restoreFromArchiveSourceV2Async({
 		source: "",
 		targetDir: dataDir,
@@ -4963,10 +5330,12 @@ export async function importChunkedProfileV2Async(options: {
 		dryRun: isDryRun,
 		safetyReason: options.reason ?? "pre-migration",
 		safetyLabel: "Auto safety backup before local-to-server migration",
-		_prepareTempArchive: (destPath) => {
-			writeTarGzFile(destPath, buildEntries());
-		},
+		_prepareTempArchive: (destPath) =>
+			options.libraryTransferId
+				? withPinnedLibraryTransfer(options.libraryTransferId, dataDir, () => assembleArchive(destPath))
+				: assembleArchive(destPath),
 		onAfterDbSwapForTest: options.onAfterDbSwapForTest,
 		onBeforeCommitForTest: options.onBeforeCommitForTest,
+		postCommitReload: options.postCommitReload,
 	});
 }

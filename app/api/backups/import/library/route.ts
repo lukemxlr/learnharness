@@ -1,5 +1,11 @@
 import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data";
-import { clearLibraryTransfer, LibraryValidationError, MAX_LIBRARY_TRANSFER_FILE_BYTES, stageLibraryTransferFile } from "@/src/server";
+import {
+	assertProfileAdmitsOperation,
+	clearLibraryTransfer,
+	getBackupHttpStatus,
+	MAX_LIBRARY_TRANSFER_FILE_BYTES,
+	stageLibraryTransferFile,
+} from "@/src/server";
 
 export async function PUT(request: Request) {
 	const transfer = new URL(request.url).searchParams.get("id") ?? "";
@@ -10,20 +16,26 @@ export async function PUT(request: Request) {
 		if (!(file instanceof File) || typeof fileId !== "string") {
 			return Response.json({ error: "A transfer file and file ID are required." }, { status: 400 });
 		}
-		stageLibraryTransferFile(transfer, fileId, new Uint8Array(await file.arrayBuffer()));
+		// Read the body FIRST, then re-check admission immediately before the disk write.
+		const bytes = new Uint8Array(await file.arrayBuffer());
+		assertProfileAdmitsOperation();
+		stageLibraryTransferFile(transfer, fileId, bytes);
 		return new Response(null, { status: 204 });
 	} catch (error) {
-		const status = error instanceof LibraryValidationError ? error.statusCode : error instanceof FormBodyLimitError ? 413 : 400;
+		const status = error instanceof FormBodyLimitError ? 413 : getBackupHttpStatus(error, 400);
 		return Response.json({ error: error instanceof Error ? error.message : "Study Library transfer failed." }, { status });
 	}
 }
 
 export function DELETE(request: Request) {
 	try {
+		assertProfileAdmitsOperation();
 		clearLibraryTransfer(new URL(request.url).searchParams.get("id") ?? "");
 		return new Response(null, { status: 204 });
 	} catch (error) {
-		if (error instanceof LibraryValidationError) return Response.json({ error: error.message }, { status: error.statusCode });
-		throw error;
+		return Response.json(
+			{ error: error instanceof Error ? error.message : "Study Library transfer failed." },
+			{ status: getBackupHttpStatus(error, 400) },
+		);
 	}
 }

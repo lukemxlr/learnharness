@@ -81,12 +81,14 @@ export * from "./dashboard.ts";
 export * from "./exam-pdf-export.ts";
 export * from "./exam-sim.ts";
 export * from "./user-auth.ts";
-export * from "./backups.ts";
+export * from "./backup-guards.ts";
+export * from "./backups-v2.ts";
+export { assertProfileAdmitsOperation } from "../store/sqlite/profile-lock.ts";
 export {
 	assembleBackupTransferToFile, clearLibraryTransfer, createLibraryFolder, deleteLibraryEntry, libraryFileResponseHeaders, LibraryValidationError,
-	listLibrary, MAX_LIBRARY_TRANSFER_FILE_BYTES, MAX_LIBRARY_UPLOAD_FILES, MAX_LIBRARY_ZIP_UPLOAD_BYTES,
+	isLibraryTransferPinned, listLibrary, MAX_LIBRARY_TRANSFER_FILE_BYTES, MAX_LIBRARY_UPLOAD_FILES, MAX_LIBRARY_ZIP_UPLOAD_BYTES,
 	moveOrRenameLibraryEntry, readBackupTransfer, readLibraryDocumentExtracted, readLibraryTransfer,
-	resolveLibraryEntryById, stageLibraryTransferFile, uploadToLibrary,
+	resolveLibraryEntryById, stageLibraryTransferFile, uploadToLibrary, withPinnedLibraryTransfer,
 } from "./library.ts";
 export * from "./version-check.ts";
 export { isHttpsRequest, effectiveRequestHost, effectiveRequestProto } from "./desktop-access.ts";

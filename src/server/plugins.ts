@@ -36,11 +36,9 @@ type Host = ReturnType<typeof createPluginHost>;
 interface Runtime { host: Host; ready: Promise<void> }
 interface PluginGlobal { __lhPlugins?: Runtime }
 
-/** Single composition for every Next entry. Importing this module does not load
- * plugin code or touch plugin storage; instrumentation (or a route) initializes it. */
-function runtime(): Runtime {
-	const global = globalThis as typeof globalThis & PluginGlobal;
-	if (global.__lhPlugins) return global.__lhPlugins;
+/** Build one plugin runtime. `waitForBeforeInit` (a previous host's dispose promise) is awaited
+ * BEFORE recovery/activation so concurrent callers always observe a single fully-initialized host. */
+function createRuntime(waitForBeforeInit?: Promise<void>): Runtime {
 	const learning = createPluginLearningData({
 		directory: PATHS.data, chatStore: stores.chatStore, graphStore: stores.graphStore,
 		isBusy: isTurnRunning, isCompacting: compactionInFlight,
@@ -116,7 +114,14 @@ function runtime(): Runtime {
 		onNotification: (notification) => emit("plugin-message", notification),
 	});
 	// Defer recovery/activation until the process-wide holder is published.
-	const ready = Promise.resolve().then(async () => {
+	const ready = (async () => {
+		if (waitForBeforeInit) {
+			try {
+				await waitForBeforeInit;
+			} catch {
+				/* best-effort: previous host dispose already swallowed its own errors */
+			}
+		}
 		setPluginJobRecovery(job => recoverPluginBackgroundJob(job, {
 			jobStore: stores.jobStore, deliver: deliverJobResult,
 			readTask: (pluginId, taskId, requestId) => readPluginTaskRecord(pluginDirectory, pluginId, taskId, requestId, coreData),
@@ -128,25 +133,48 @@ function runtime(): Runtime {
 			installationErrors[id] = `Task recovery failed: ${error}`;
 		}
 		await host.initialize();
-	});
-	global.__lhPlugins = { host, ready };
-	return global.__lhPlugins;
+	})();
+	return { host, ready };
+}
+
+/** Single composition for every Next entry. Importing this module does not load
+ * plugin code or touch plugin storage; instrumentation (or a route) initializes it. */
+function runtime(): Runtime {
+	const global = globalThis as typeof globalThis & PluginGlobal;
+	if (global.__lhPlugins) return global.__lhPlugins;
+	const next = createRuntime();
+	global.__lhPlugins = next;
+	return next;
 }
 
 export async function initializePlugins(): Promise<void> { await runtime().ready; }
-/** Reload active plugin runtimes after on-disk backup restore or migration so in-memory stores (e.g., Flashcards) reflect disk truth immediately. */
+/**
+ * Atomically replace the active plugin runtime after an on-disk backup restore or migration.
+ *
+ * The holder is swapped synchronously to the next runtime BEFORE awaiting the old host's
+ * dispose, so every concurrent `getPluginHost()` caller awaits the same single new host and
+ * no duplicate hosts are created.
+ */
 export async function reloadPluginsAfterDataChange(): Promise<void> {
 	const global = globalThis as typeof globalThis & PluginGlobal;
 	const current = global.__lhPlugins;
 	if (!current) return;
-	global.__lhPlugins = undefined;
+	const disposePrevious = (async () => {
+		try {
+			await current.ready.catch(() => {});
+			await current.host.dispose();
+		} catch {
+			/* best-effort dispose before re-initializing from disk */
+		}
+	})();
+	const next = createRuntime(disposePrevious);
+	global.__lhPlugins = next;
 	try {
-		await current.ready.catch(() => {});
-		await current.host.dispose();
-	} catch {
-		/* best-effort dispose before re-initializing from disk */
+		await next.ready;
+	} catch (err) {
+		if (global.__lhPlugins === next) global.__lhPlugins = undefined;
+		throw err;
 	}
-	await initializePlugins();
 }
 export async function getPluginHost(): Promise<Host> {
 	const { host, ready } = runtime();

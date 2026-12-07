@@ -1,17 +1,22 @@
 import { NextResponse } from "next/server";
-import { createBackupSnapshot, inspectDataDirCounts, listBackupSnapshots } from "@/src/server";
+import {
+	createBackupSnapshotV2Async,
+	getBackupHttpStatus,
+	inspectDataDirCountsV2,
+	listBackupSnapshotsV2,
+} from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
 	try {
-		const current = inspectDataDirCounts();
-		const backups = listBackupSnapshots();
+		const current = inspectDataDirCountsV2();
+		const backups = listBackupSnapshotsV2();
 		return NextResponse.json({ current, backups });
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Could not list backups." },
-			{ status: 500 },
+			{ status: getBackupHttpStatus(err, 500) },
 		);
 	}
 }
@@ -29,12 +34,12 @@ export async function POST(request: Request) {
 		} catch {
 			/* optional JSON body */
 		}
-		const backup = createBackupSnapshot({ reason: "manual", label, includeLibrary });
+		const backup = await createBackupSnapshotV2Async({ reason: "manual", label, includeLibrary });
 		return NextResponse.json({ backup }, { status: 201 });
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Could not create backup." },
-			{ status: 500 },
+			{ status: getBackupHttpStatus(err, 500) },
 		);
 	}
 }

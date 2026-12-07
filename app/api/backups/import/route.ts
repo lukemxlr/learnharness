@@ -1,17 +1,11 @@
-import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { NextResponse } from "next/server";
 import type { BackupRestoreMode } from "@/src/core";
 import {
-	BackupConflictError,
-	assembleBackupTransferToFile,
-	importBackupArchiveAsync,
-	importChunkedProfile,
-	readLibraryTransfer,
+	getBackupHttpStatus,
+	importArchiveTransferV2Async,
+	importBackupArchiveV2Async,
+	importChunkedProfileV2Async,
 	reloadPluginsAfterDataChange,
-	assertNoActiveWorkForRestore,
 } from "@/src/server";
 import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data";
 
@@ -38,8 +32,12 @@ export async function POST(request: Request) {
 			const mode: BackupRestoreMode = rawMode === "replace" ? "replace" : "merge";
 			const dryRun = form.get("dryRun") === "true" || form.get("dryRun") === "1";
 			const bytes = Buffer.from(await file.arrayBuffer());
-			const result = await importBackupArchiveAsync({ source: bytes, mode, dryRun });
-			if (!dryRun) await reloadPluginsAfterDataChange();
+			const result = await importBackupArchiveV2Async({
+				source: bytes,
+				mode,
+				dryRun,
+				postCommitReload: dryRun ? undefined : reloadPluginsAfterDataChange,
+			});
 			return NextResponse.json(result);
 		}
 
@@ -54,34 +52,36 @@ export async function POST(request: Request) {
 		};
 		const mode: BackupRestoreMode = body?.mode === "replace" ? "replace" : "merge";
 		const dryRun = body?.dryRun === true;
+		const postCommitReload = dryRun ? undefined : reloadPluginsAfterDataChange;
 		if (typeof body?.archiveTransferId === "string" && typeof body.partCount === "number") {
 			if (body.archiveSha256 !== undefined && typeof body.archiveSha256 !== "string") {
 				return NextResponse.json({ error: "Invalid backup transfer checksum." }, { status: 400 });
 			}
-			const tmpArchive = path.join(os.tmpdir(), `lh-backup-import-${randomUUID()}.tar.gz`);
-			try {
-				await assembleBackupTransferToFile(body.archiveTransferId, body.partCount, tmpArchive, undefined, {
-					expectedSha256: typeof body.archiveSha256 === "string" ? body.archiveSha256 : undefined,
-				});
-				const result = await importBackupArchiveAsync({ source: tmpArchive, mode, dryRun });
-				if (!dryRun) await reloadPluginsAfterDataChange();
-				return NextResponse.json(result);
-			} finally {
-				try { fs.rmSync(tmpArchive, { force: true }); } catch { /* ignore */ }
-			}
+			const result = await importArchiveTransferV2Async({
+				archiveTransferId: body.archiveTransferId,
+				partCount: body.partCount,
+				expectedArchiveSha256: typeof body.archiveSha256 === "string" ? body.archiveSha256 : undefined,
+				mode,
+				dryRun,
+				postCommitReload,
+			});
+			return NextResponse.json(result);
 		}
 		if (!Array.isArray(body?.files)) {
 			return NextResponse.json({ error: "Expected multipart backup file or JSON { files: [...] } payload." }, { status: 400 });
 		}
-		if (!dryRun) assertNoActiveWorkForRestore();
-		const libraryFiles = typeof body.libraryTransferId === "string" ? readLibraryTransfer(body.libraryTransferId) : undefined;
-		const result = importChunkedProfile({ files: body.files, mode, dryRun, libraryFiles });
-		if (!dryRun) await reloadPluginsAfterDataChange();
+		const result = await importChunkedProfileV2Async({
+			files: body.files,
+			mode,
+			dryRun,
+			libraryTransferId: typeof body.libraryTransferId === "string" ? body.libraryTransferId : undefined,
+			postCommitReload,
+		});
 		return NextResponse.json(result);
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Backup import failed." },
-			{ status: err instanceof FormBodyLimitError ? 413 : err instanceof BackupConflictError ? 409 : 400 },
+			{ status: err instanceof FormBodyLimitError ? 413 : getBackupHttpStatus(err, 400) },
 		);
 	}
 }
