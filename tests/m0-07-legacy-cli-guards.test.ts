@@ -1095,6 +1095,216 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		}
 	});
 
+	it("7b-manifest-invalidation-states (Re-Review 5 #2): handles failed unlink/rename + lstatSync error and reports manifest final state accurately after rmSync", () => {
+		for (const rmSyncFails of [false, true]) {
+			const work = mkTempDir(`lh-m0-07-t6-7b-inv-${rmSyncFails ? "rmfail" : "rmok"}-`);
+			const sourceDir = createLegacySource(path.join(work, "source"));
+			const bundleDir = path.join(work, "fresh-bundle");
+			const realSourceDir = fs.realpathSync.native(sourceDir);
+			const manifestPath = path.join(bundleDir, "manifest.json");
+			const manifestKey = path.resolve(manifestPath).toLowerCase();
+
+			const fsMutable = fs as unknown as {
+				lstatSync: typeof fs.lstatSync;
+				unlinkSync: typeof fs.unlinkSync;
+				renameSync: typeof fs.renameSync;
+				rmSync: typeof fs.rmSync;
+			};
+			const origLstatSync = fsMutable.lstatSync;
+			const origUnlinkSync = fsMutable.unlinkSync;
+			const origRenameSync = fsMutable.renameSync;
+			const origRmSync = fsMutable.rmSync;
+			let mutatedSource = false;
+			let failManifestStatus = false;
+			let rmSyncCalled = false;
+
+			fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
+				const resolvedTarget = path.resolve(String(target)).toLowerCase();
+				if (failManifestStatus && resolvedTarget === manifestKey) {
+					const err = new Error("EACCES: simulated manifest lstat error") as NodeJS.ErrnoException;
+					err.code = "EACCES";
+					throw err;
+				}
+				if (!mutatedSource && resolvedTarget === path.resolve(realSourceDir).toLowerCase() && origLstatSync(manifestPath, { throwIfNoEntry: false })) {
+					mutatedSource = true;
+					fs.appendFileSync(path.join(sourceDir, "settings.json"), "\n", "utf8");
+				}
+				return (origLstatSync as (...args: unknown[]) => unknown)(target, ...rest);
+			}) as typeof fs.lstatSync;
+
+			fsMutable.unlinkSync = ((target: fs.PathLike) => {
+				if (mutatedSource && path.resolve(String(target)).toLowerCase() === manifestKey) {
+					const err = new Error("EIO: simulated manifest unlink failure") as NodeJS.ErrnoException;
+					err.code = "EIO";
+					throw err;
+				}
+				return origUnlinkSync(target);
+			}) as typeof fs.unlinkSync;
+
+			fsMutable.renameSync = ((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+				if (mutatedSource && path.resolve(String(oldPath)).toLowerCase() === manifestKey) {
+					failManifestStatus = true;
+					const err = new Error("EIO: simulated manifest rename failure") as NodeJS.ErrnoException;
+					err.code = "EIO";
+					throw err;
+				}
+				return origRenameSync(oldPath, newPath);
+			}) as typeof fs.renameSync;
+
+			fsMutable.rmSync = ((target: fs.PathLike, options?: fs.RmOptions) => {
+				if (path.resolve(String(target)).toLowerCase() === path.resolve(bundleDir).toLowerCase()) {
+					rmSyncCalled = true;
+					// Allow the post-rmSync final state check to observe actual disk state.
+					failManifestStatus = false;
+					if (rmSyncFails) {
+						const err = new Error("EBUSY: simulated recursive delete failure") as NodeJS.ErrnoException;
+						err.code = "EBUSY";
+						throw err;
+					}
+				}
+				return origRmSync(target, options);
+			}) as typeof fs.rmSync;
+
+			let caught: unknown;
+			try {
+				exportProfile({
+					sourceDir,
+					bundleDir,
+					sourceFilesRoot: path.join(sourceDir, "source-files"),
+					sourceOs: "win32",
+				});
+				assert.fail("exportProfile must throw");
+			} catch (err) {
+				caught = err;
+			} finally {
+				fsMutable.lstatSync = origLstatSync;
+				fsMutable.unlinkSync = origUnlinkSync;
+				fsMutable.renameSync = origRenameSync;
+				fsMutable.rmSync = origRmSync;
+			}
+
+			assert.equal(mutatedSource, true);
+			assert.equal(rmSyncCalled, true, "recursive rmSync must NOT be skipped when fallback lstatSync throws");
+			assertGuard(caught, "EXPORT_TOCTOU_CONFLICT");
+			const msg = caught instanceof Error ? caught.message : String(caught);
+			if (rmSyncFails) {
+				assert.equal(fs.existsSync(manifestPath), true, "manifest still on disk in rmfail case");
+				assert.match(msg, /delete.*manually|could not remove or rename/i, `expected manual-delete diagnostic when manifest still exists, got: ${msg}`);
+			} else {
+				assert.equal(fs.existsSync(bundleDir), false, "bundleDir must be removed in rmok case");
+				assert.doesNotMatch(msg, /delete.*manually|could not remove or rename/i, `must NOT ask user to delete manually after rmSync removed bundleDir, got: ${msg}`);
+			}
+		}
+	});
+
+	it("7b-rollback-manifest-status-error (Re-Review 5 #3): preserves .prev-backup byte-for-byte and reports both recovery path and unresolved manifest when restore and manifest status both fail", () => {
+		const work = mkTempDir("lh-m0-07-t6-7b-statuserr-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "existing-v1");
+		exportProfile({
+			sourceDir,
+			bundleDir,
+			sourceFilesRoot: path.join(sourceDir, "source-files"),
+			sourceOs: "win32",
+		});
+		const v1SettingsBytes = fs.readFileSync(path.join(bundleDir, "settings.json"));
+		const v1ManifestBytes = fs.readFileSync(path.join(bundleDir, "manifest.json"));
+
+		fs.writeFileSync(
+			path.join(sourceDir, "settings.json"),
+			`${JSON.stringify({ theme: "v2-status-err", updatedAt: "2026-12-07T16:00:00.000Z" }, null, "\t")}\n`,
+			"utf8",
+		);
+
+		const manifestPath = path.join(bundleDir, "manifest.json");
+		const settingsPath = path.join(bundleDir, "settings.json");
+		const manifestKey = path.resolve(manifestPath).toLowerCase();
+		const settingsKey = path.resolve(settingsPath).toLowerCase();
+
+		const fsMutable = fs as unknown as {
+			renameSync: typeof fs.renameSync;
+			unlinkSync: typeof fs.unlinkSync;
+			lstatSync: typeof fs.lstatSync;
+		};
+		const origRenameSync = fsMutable.renameSync;
+		const origUnlinkSync = fsMutable.unlinkSync;
+		const origLstatSync = fsMutable.lstatSync;
+		let manifestFailed = false;
+		let settingsRestoreFailed = false;
+		let failManifestInvalidation = false;
+
+		fsMutable.renameSync = ((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+			const oldKey = path.resolve(String(oldPath)).toLowerCase();
+			const newKey = path.resolve(String(newPath)).toLowerCase();
+			if (newKey === manifestKey) {
+				manifestFailed = true;
+				const err = new Error("simulated manifest EIO") as NodeJS.ErrnoException;
+				err.code = "EIO";
+				throw err;
+			}
+			if (manifestFailed && newKey === settingsKey) {
+				settingsRestoreFailed = true;
+				failManifestInvalidation = true;
+				const err = new Error("simulated payload restore EIO") as NodeJS.ErrnoException;
+				err.code = "EIO";
+				throw err;
+			}
+			if (failManifestInvalidation && oldKey === manifestKey) {
+				const err = new Error("EIO: simulated manifest invalidate rename failure") as NodeJS.ErrnoException;
+				err.code = "EIO";
+				throw err;
+			}
+			return origRenameSync(oldPath, newPath);
+		}) as typeof fs.renameSync;
+
+		fsMutable.unlinkSync = ((target: fs.PathLike) => {
+			if (failManifestInvalidation && path.resolve(String(target)).toLowerCase() === manifestKey) {
+				const err = new Error("EIO: simulated manifest unlink failure") as NodeJS.ErrnoException;
+				err.code = "EIO";
+				throw err;
+			}
+			return origUnlinkSync(target);
+		}) as typeof fs.unlinkSync;
+
+		fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
+			if (failManifestInvalidation && path.resolve(String(target)).toLowerCase() === manifestKey) {
+				const err = new Error("EACCES: simulated manifest status error") as NodeJS.ErrnoException;
+				err.code = "EACCES";
+				throw err;
+			}
+			return (origLstatSync as (...args: unknown[]) => unknown)(target, ...rest);
+		}) as typeof fs.lstatSync;
+
+		let caught: unknown;
+		try {
+			exportProfile({
+				sourceDir,
+				bundleDir,
+				sourceFilesRoot: path.join(sourceDir, "source-files"),
+				sourceOs: "win32",
+			});
+			assert.fail("exportProfile must throw");
+		} catch (err) {
+			caught = err;
+		} finally {
+			fsMutable.renameSync = origRenameSync;
+			fsMutable.unlinkSync = origUnlinkSync;
+			fsMutable.lstatSync = origLstatSync;
+		}
+
+		assert.equal(manifestFailed, true);
+		assert.equal(settingsRestoreFailed, true);
+		const msg = caught instanceof Error ? caught.message : String(caught);
+		assert.match(msg, /\.prev-backup/i, `error must identify preserved recovery path, got: ${msg}`);
+		assert.match(msg, /manifest\.json.*(still|remain|could not be removed|unresolved)/i, `error must warn about unresolved manifest.json, got: ${msg}`);
+
+		const stageDirs = fs.readdirSync(bundleDir).filter((name) => name.startsWith(".lh-export-stage-"));
+		assert.equal(stageDirs.length, 1, `expected preserved backup dir even when manifest lstat throws, found ${JSON.stringify(stageDirs)}`);
+		const backupDir = path.join(bundleDir, stageDirs[0]!, ".prev-backup");
+		assert.deepEqual(fs.readFileSync(path.join(backupDir, "settings.json")), v1SettingsBytes);
+		assert.deepEqual(fs.readFileSync(path.join(backupDir, "manifest.json")), v1ManifestBytes);
+	});
+
 	it("7-cwd (Re-Review 2 #3): exporting into an existing empty current working directory (--out .) succeeds without EBUSY", () => {
 		const work = mkTempDir("lh-m0-07-t6-cwd-");
 		const sourceDir = createLegacySource(path.join(work, "source"));

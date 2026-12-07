@@ -607,6 +607,14 @@ function acquireBundleExportLock(
 	};
 }
 
+function isPathConfirmedAbsentSync(targetPath: string): boolean {
+	try {
+		return fs.lstatSync(/* turbopackIgnore: true */ targetPath, { throwIfNoEntry: false }) === undefined;
+	} catch {
+		return false;
+	}
+}
+
 function invalidateManifestSync(manifestPath: string): boolean {
 	const deadline = Date.now() + 250;
 	for (let delay = 5; ; delay = Math.min(delay * 2, 40)) {
@@ -629,7 +637,7 @@ function invalidateManifestSync(manifestPath: string): boolean {
 		fs.renameSync(/* turbopackIgnore: true */ manifestPath, `${manifestPath}.aborted-${randomUUID()}`);
 		return true;
 	} catch {
-		return fs.lstatSync(/* turbopackIgnore: true */ manifestPath, { throwIfNoEntry: false }) === undefined;
+		return isPathConfirmedAbsentSync(manifestPath);
 	}
 }
 
@@ -2593,16 +2601,16 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		}
 	} catch (err) {
 		if (publishedByRename && !bundleExistedBefore) {
-			// Invalidate manifest.json FIRST so a Windows sharing error during recursive
-			// directory removal can never leave an aborted export with a live manifest.json.
+			// Invalidate manifest.json FIRST (non-throwing) so recursive removal is never
+			// skipped on a status error, then check final manifest state AFTER rmSync.
 			const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
-			const manifestInvalidated = invalidateManifestSync(manifestPath);
+			invalidateManifestSync(manifestPath);
 			try {
 				fs.rmSync(/* turbopackIgnore: true */ resolvedBundle, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
 			} catch {
-				/* directory may remain partially held on Windows; manifest invalidation was checked above */
+				/* directory may remain partially held on Windows; final manifest state is verified below */
 			}
-			if (!manifestInvalidated) {
+			if (!isPathConfirmedAbsentSync(manifestPath)) {
 				const baseMsg = err instanceof Error ? err.message : String(err);
 				throw new LegacyMigrationGuardError(
 					`${baseMsg} Cleanup could not remove or rename "${manifestPath}"; delete the incomplete bundle directory "${resolvedBundle}" manually.`,
@@ -2610,6 +2618,12 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 				);
 			}
 		} else if (writtenPayloadRels.length > 0 || publishedManifest) {
+			const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
+			const hasBackups = backedUpPayloads.size > 0 || prevManifestBackupPath !== null;
+			// Fail closed: preserve backup copies until rollback confirms every backup was restored.
+			if (hasBackups && stagingDir) {
+				preserveBackupStagingDir = true;
+			}
 			const rollback = rollbackExistingExportBundle(
 				resolvedBundle,
 				writtenPayloadRels,
@@ -2619,8 +2633,11 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 				publishedManifest,
 				prevManifestBackupPath,
 			);
+			if (rollback.allRestored) {
+				preserveBackupStagingDir = false;
+			}
+			const diagnosticParts: string[] = [];
 			if (!rollback.allRestored && stagingDir) {
-				preserveBackupStagingDir = true;
 				const prevBackupDir = path.join(/* turbopackIgnore: true */ stagingDir, ".prev-backup");
 				// Clean up only the aborted new staged payloads; keep .prev-backup intact.
 				try {
@@ -2638,10 +2655,22 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 				} catch {
 					/* ignore */
 				}
-				const baseMsg = err instanceof Error ? err.message : String(err);
-				throw new Error(
-					`${baseMsg} Rollback could not restore [${rollback.failedRels.join(", ")}]; original backup copies were preserved at "${prevBackupDir}".`,
+				diagnosticParts.push(
+					`Rollback could not restore [${rollback.failedRels.join(", ")}]; original backup copies were preserved at "${prevBackupDir}".`,
 				);
+			}
+			if (!rollback.manifestInvalidated) {
+				diagnosticParts.push(
+					`Warning: "${manifestPath}" could not be removed or verified absent and may still remain on disk.`,
+				);
+			}
+			if (diagnosticParts.length > 0) {
+				const baseMsg = err instanceof Error ? err.message : String(err);
+				const fullMsg = `${baseMsg} ${diagnosticParts.join(" ")}`;
+				if (err instanceof LegacyMigrationGuardError) {
+					throw new LegacyMigrationGuardError(fullMsg, err.code);
+				}
+				throw new Error(fullMsg);
 			}
 		}
 		throw err;
