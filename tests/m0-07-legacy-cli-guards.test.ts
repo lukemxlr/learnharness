@@ -551,12 +551,11 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		assert.equal(fs.readFileSync(sentinelPath, "utf8"), "keep-me\n", "pre-existing sentinel file must be preserved");
 	});
 
-	it("7b-concurrent (Re-Review 2 #2): post-publish rollback never deletes a newer valid export published by another exporter to the same destination", () => {
+	it("7b-concurrent (Re-Review 3 #1): exclusive bundle export lock blocks a concurrent second export until the first finishes or rolls back, then allows sequential export", () => {
 		for (const mutateSourceA of [false, true]) {
 			const work = mkTempDir(`lh-m0-07-t6-7b-concurrent-${mutateSourceA ? "srcmut" : "clean"}-`);
 			const sourceA = createLegacySource(path.join(work, "source-a"));
 			const sourceB = createLegacySource(path.join(work, "source-b"));
-			// Make sourceB distinct from sourceA
 			fs.writeFileSync(
 				path.join(sourceB, "settings.json"),
 				`${JSON.stringify({ theme: "source-b-distinct", updatedAt: "2026-12-07T12:00:00.000Z" }, null, "\t")}\n`,
@@ -568,28 +567,31 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 
 			const fsMutable = fs as unknown as { lstatSync: typeof fs.lstatSync };
 			const origLstatSync = fsMutable.lstatSync;
-			let ranExportB = false;
-			let snapshotAfterB: Record<string, string> | null = null;
+			let triedConcurrentB = false;
+			let concurrentBRejected = false;
 			let inExportB = false;
 
 			fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
 				if (
 					!inExportB &&
-					!ranExportB &&
+					!triedConcurrentB &&
 					path.resolve(String(target)).toLowerCase() === path.resolve(realSourceA).toLowerCase() &&
 					fs.existsSync(manifestPath)
 				) {
-					ranExportB = true;
+					triedConcurrentB = true;
 					inExportB = true;
 					try {
-						const repB = exportProfile({
-							sourceDir: sourceB,
-							bundleDir,
-							sourceFilesRoot: path.join(sourceB, "source-files"),
-							sourceOs: "win32",
-						});
-						assert.ok(repB.manifest.fileChecksums["settings.json"]);
-						snapshotAfterB = snapshotTree(bundleDir);
+						assert.throws(
+							() =>
+								exportProfile({
+									sourceDir: sourceB,
+									bundleDir,
+									sourceFilesRoot: path.join(sourceB, "source-files"),
+									sourceOs: "win32",
+								}),
+							(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+						);
+						concurrentBRejected = true;
 						if (mutateSourceA) {
 							fs.appendFileSync(path.join(sourceA, "settings.json"), "\n", "utf8");
 						}
@@ -612,23 +614,217 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 							}),
 						(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
 					);
+					assert.equal(fs.existsSync(bundleDir), false, "aborted new destination must be removed cleanly");
 				} else {
-					exportProfile({
+					const repA = exportProfile({
 						sourceDir: sourceA,
 						bundleDir,
 						sourceFilesRoot: path.join(sourceA, "source-files"),
 						sourceOs: "win32",
 					});
+					assert.equal(fs.existsSync(manifestPath), true);
+					assert.ok(repA.manifest.fileChecksums["settings.json"]);
 				}
 			} finally {
 				fsMutable.lstatSync = origLstatSync;
 			}
 
-			assert.equal(ranExportB, true, "second export B must have run during A's post-publish check");
-			assert.ok(snapshotAfterB, "export B must have produced a valid bundle snapshot");
-			assert.equal(fs.existsSync(manifestPath), true, "export B's manifest.json must NOT be deleted by export A");
-			assert.deepEqual(snapshotTree(bundleDir), snapshotAfterB, "export B's entire published bundle must remain byte-identical");
+			assert.equal(triedConcurrentB, true, "concurrent export B must have been attempted during A's post-publish check");
+			assert.equal(concurrentBRejected, true, "concurrent export B must be rejected while A holds the bundle export lock");
+
+			// Once A finishes/rolls back and releases the lock, sequential export B must succeed cleanly.
+			const repB = exportProfile({
+				sourceDir: sourceB,
+				bundleDir,
+				sourceFilesRoot: path.join(sourceB, "source-files"),
+				sourceOs: "win32",
+			});
+			assert.equal(fs.existsSync(manifestPath), true);
+			assert.equal(
+				JSON.parse(fs.readFileSync(path.join(bundleDir, "settings.json"), "utf8")).theme,
+				"source-b-distinct",
+			);
+			assert.ok(repB.manifest.fileChecksums["settings.json"]);
 		}
+	});
+
+	it("7b-postpublish-tamper (Re-Review 3 #2): catches payload mutation during post-publish source scan for both fresh and existing destinations", () => {
+		for (const existing of [false, true]) {
+			const work = mkTempDir(`lh-m0-07-t6-7b-posttamper-${existing ? "existing" : "fresh"}-`);
+			const sourceDir = createLegacySource(path.join(work, "source"));
+			const bundleDir = path.join(work, "bundle");
+			const sentinelPath = path.join(bundleDir, "sentinel.txt");
+			if (existing) {
+				fs.mkdirSync(bundleDir, { recursive: true });
+				fs.writeFileSync(sentinelPath, "keep-me\n", "utf8");
+			}
+			const realSourceDir = fs.realpathSync.native(sourceDir);
+			const manifestPath = path.join(bundleDir, "manifest.json");
+			const settingsPath = path.join(bundleDir, "settings.json");
+
+			const fsMutable = fs as unknown as { lstatSync: typeof fs.lstatSync };
+			const origLstatSync = fsMutable.lstatSync;
+			let tampered = false;
+			fsMutable.lstatSync = ((target: fs.PathLike, ...rest: unknown[]) => {
+				if (
+					!tampered &&
+					path.resolve(String(target)).toLowerCase() === path.resolve(realSourceDir).toLowerCase() &&
+					fs.existsSync(manifestPath)
+				) {
+					tampered = true;
+					fs.appendFileSync(settingsPath, "\n<!-- post-publish-tamper -->\n", "utf8");
+				}
+				return (origLstatSync as (...args: unknown[]) => unknown)(target, ...rest);
+			}) as typeof fs.lstatSync;
+
+			try {
+				assert.throws(
+					() =>
+						exportProfile({
+							sourceDir,
+							bundleDir,
+							sourceFilesRoot: path.join(sourceDir, "source-files"),
+							sourceOs: "win32",
+						}),
+					(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+				);
+			} finally {
+				fsMutable.lstatSync = origLstatSync;
+			}
+
+			assert.equal(tampered, true, "test hook must have tampered settings.json during post-publish source scan");
+			assert.equal(fs.existsSync(manifestPath), false, "corrupt manifest.json must not remain on disk");
+			if (existing) {
+				assert.equal(fs.readFileSync(sentinelPath, "utf8"), "keep-me\n", "sentinel must survive rollback");
+				assert.equal(fs.existsSync(settingsPath), false, "newly written tampered payload must be removed");
+			} else {
+				assert.equal(fs.existsSync(bundleDir), false, "aborted fresh bundle dir must be removed completely");
+			}
+		}
+	});
+
+	it("7b-manifest-rename (Re-Review 3 #3): retries transient Windows EPERM on manifest rename and restores a previously valid bundle on permanent rename failure", () => {
+		const work = mkTempDir("lh-m0-07-t6-7b-eperm-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "bundle");
+		// Seed a previously valid bundle V1
+		exportProfile({
+			sourceDir,
+			bundleDir,
+			sourceFilesRoot: path.join(sourceDir, "source-files"),
+			sourceOs: "win32",
+		});
+		const snapshotV1 = snapshotTree(bundleDir);
+		assert.ok(Object.keys(snapshotV1).length >= 3, "V1 bundle must contain manifest + payloads");
+
+		// Modify sourceDir to create V2
+		fs.writeFileSync(
+			path.join(sourceDir, "settings.json"),
+			`${JSON.stringify({ theme: "v2-updated", updatedAt: "2026-12-07T13:00:00.000Z" }, null, "\t")}\n`,
+			"utf8",
+		);
+		const manifestPath = path.join(bundleDir, "manifest.json");
+		const fsMutable = fs as unknown as { renameSync: typeof fs.renameSync };
+		const origRenameSync = fsMutable.renameSync;
+
+		// (a) Permanent rename error (EIO) must NOT destroy V1 — all V1 payloads + manifest must be restored byte-identical.
+		fsMutable.renameSync = ((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+			if (path.resolve(String(newPath)).toLowerCase() === path.resolve(manifestPath).toLowerCase()) {
+				const err = new Error("simulated permanent rename failure") as NodeJS.ErrnoException;
+				err.code = "EIO";
+				throw err;
+			}
+			return origRenameSync(oldPath, newPath);
+		}) as typeof fs.renameSync;
+		try {
+			assert.throws(
+				() =>
+					exportProfile({
+						sourceDir,
+						bundleDir,
+						sourceFilesRoot: path.join(sourceDir, "source-files"),
+						sourceOs: "win32",
+					}),
+				/simulated permanent rename failure/,
+			);
+		} finally {
+			fsMutable.renameSync = origRenameSync;
+		}
+		assert.deepEqual(snapshotTree(bundleDir), snapshotV1, "previously valid V1 bundle must be restored byte-identical on permanent rename failure");
+
+		// (b) Single transient EPERM on Windows must retry and succeed with V2.
+		if (process.platform === "win32") {
+			let injected = 0;
+			fsMutable.renameSync = ((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+				if (injected === 0 && path.resolve(String(newPath)).toLowerCase() === path.resolve(manifestPath).toLowerCase()) {
+					injected++;
+					const err = new Error("EPERM: transient scanner lock") as NodeJS.ErrnoException;
+					err.code = "EPERM";
+					throw err;
+				}
+				return origRenameSync(oldPath, newPath);
+			}) as typeof fs.renameSync;
+			try {
+				const repV2 = exportProfile({
+					sourceDir,
+					bundleDir,
+					sourceFilesRoot: path.join(sourceDir, "source-files"),
+					sourceOs: "win32",
+				});
+				assert.equal(injected, 1, "transient EPERM must have been injected once");
+				assert.equal(JSON.parse(fs.readFileSync(path.join(bundleDir, "settings.json"), "utf8")).theme, "v2-updated");
+				assert.ok(repV2.manifest.fileChecksums["settings.json"]);
+			} finally {
+				fsMutable.renameSync = origRenameSync;
+			}
+		}
+	});
+
+	it("7a-temp-in-source (Re-Review 3 #4): never writes a staging directory into --source even when TEMP/TMP/TMPDIR point at sourceDir", () => {
+		const work = mkTempDir("lh-m0-07-t6-7a-temp-");
+		const sourceDir = createLegacySource(path.join(work, "source"));
+		const bundleDir = path.join(work, "existing-bundle");
+		fs.mkdirSync(bundleDir, { recursive: true });
+		const before = snapshotTree(sourceDir);
+		const origTemp = process.env.TEMP;
+		const origTmp = process.env.TMP;
+		const origTmpDir = process.env.TMPDIR;
+		const fsMutable = fs as unknown as { mkdtempSync: typeof fs.mkdtempSync };
+		const origMkdtempSync = fsMutable.mkdtempSync;
+		const realSourceDir = fs.realpathSync.native(sourceDir);
+		let mkdtempInSource = false;
+
+		process.env.TEMP = sourceDir;
+		process.env.TMP = sourceDir;
+		process.env.TMPDIR = sourceDir;
+		fsMutable.mkdtempSync = ((prefix: string, ...rest: unknown[]) => {
+			const resolvedPrefix = path.resolve(prefix);
+			if (resolvedPrefix.toLowerCase().startsWith(realSourceDir.toLowerCase())) {
+				mkdtempInSource = true;
+			}
+			return (origMkdtempSync as (...args: unknown[]) => string)(prefix, ...rest);
+		}) as typeof fs.mkdtempSync;
+
+		try {
+			const report = exportProfile({
+				sourceDir,
+				bundleDir,
+				sourceFilesRoot: path.join(sourceDir, "source-files"),
+				sourceOs: "win32",
+			});
+			assert.equal(report.manifest.counts.chats, 2);
+		} finally {
+			fsMutable.mkdtempSync = origMkdtempSync;
+			if (origTemp === undefined) delete process.env.TEMP;
+			else process.env.TEMP = origTemp;
+			if (origTmp === undefined) delete process.env.TMP;
+			else process.env.TMP = origTmp;
+			if (origTmpDir === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = origTmpDir;
+		}
+
+		assert.equal(mkdtempInSource, false, "mkdtempSync must NEVER target sourceDir even when TEMP/TMP point to it");
+		assert.deepEqual(snapshotTree(sourceDir), before, "sourceDir must stay strictly read-only and byte-identical");
 	});
 
 	it("7-cwd (Re-Review 2 #3): exporting into an existing empty current working directory (--out .) succeeds without EBUSY", () => {
