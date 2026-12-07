@@ -604,22 +604,17 @@ function rollbackExistingExportBundle(
 	prevManifestBackupPath: string | null,
 ): void {
 	const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
-	if (publishedManifest) {
-		if (prevManifestBackupPath) {
-			try {
-				writePayloadFileAtomicSync(manifestPath, fs.readFileSync(/* turbopackIgnore: true */ prevManifestBackupPath));
-			} catch {
-				/* best-effort restore of prior manifest */
-			}
-		} else {
-			try {
-				fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
-			} catch {
-				/* manifest not present or already removed */
-			}
+	// If no prior manifest existed, remove the newly published manifest FIRST before
+	// deleting newly created payloads so readers never see a manifest referencing missing files.
+	if (publishedManifest && !prevManifestBackupPath) {
+		try {
+			fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
+		} catch {
+			/* manifest not present or already removed */
 		}
 	}
 
+	let allBackedUpPayloadsRestored = true;
 	const candidateDirs = new Set<string>();
 	for (const rel of writtenPayloadRels) {
 		const full = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
@@ -629,7 +624,7 @@ function rollbackExistingExportBundle(
 				fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(/* turbopackIgnore: true */ full), { recursive: true });
 				writePayloadFileAtomicSync(full, fs.readFileSync(/* turbopackIgnore: true */ backupPath));
 			} catch {
-				/* best-effort restore of previously valid payload */
+				allBackedUpPayloadsRestored = false;
 			}
 		} else if (newlyCreatedPayloads.has(rel)) {
 			try {
@@ -643,6 +638,30 @@ function rollbackExistingExportBundle(
 				const parent = path.dirname(/* turbopackIgnore: true */ dir);
 				if (parent === dir) break;
 				dir = parent;
+			}
+		}
+	}
+
+	// Restore a prior manifest ONLY AFTER all backed-up payloads are restored; if any
+	// payload restore failed, remove the manifest rather than leaving a mismatched one.
+	if (prevManifestBackupPath) {
+		if (allBackedUpPayloadsRestored) {
+			if (publishedManifest) {
+				try {
+					writePayloadFileAtomicSync(manifestPath, fs.readFileSync(/* turbopackIgnore: true */ prevManifestBackupPath));
+				} catch {
+					try {
+						fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
+					} catch {
+						/* best-effort fail-closed manifest removal */
+					}
+				}
+			}
+		} else {
+			try {
+				fs.unlinkSync(/* turbopackIgnore: true */ manifestPath);
+			} catch {
+				/* best-effort fail-closed manifest removal */
 			}
 		}
 	}
