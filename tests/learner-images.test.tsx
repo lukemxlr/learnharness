@@ -33,41 +33,52 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PATHS } from "../config.ts";
-import { checkLearnerImage, loadLearnerImage } from "../src/agent/tools/learner-image.ts";
-import { createShowImageTool } from "../src/agent/tools/show-image.ts";
-import { embedLearnerImage } from "../src/core/learner-image-svg.ts";
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-learner-images-"));
+const TEST_DATA_DIR = path.join(scratch, "data");
+fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+process.env.LH_DATA_DIR = TEST_DATA_DIR;
+process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}", "utf-8");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { checkLearnerImage, loadLearnerImage } = await import("../src/agent/tools/learner-image.ts");
+const { createShowImageTool } = await import("../src/agent/tools/show-image.ts");
+const { embedLearnerImage } = await import("../src/core/learner-image-svg.ts");
 import type { ImageSnapshot } from "../src/core/contracts.ts";
-import { jobTools } from "../src/agent/tools/jobs.ts";
-import { LEARNER_IMAGE_HREF, runVisualMaker } from "../src/agent/subagents/visual-maker.ts";
-import { headlessOverride, realHeadless, type HeadlessApi } from "../src/agent/subagents/headless.ts";
-import { createJobRunner, visualModelOverride } from "../src/agent/subagents/runner.ts";
-import { isSubagentFailure, type JobRecord, type SteerMessage, type VisualResult } from "../src/core/contracts.ts";
+const { jobTools } = await import("../src/agent/tools/jobs.ts");
+const { LEARNER_IMAGE_HREF, runVisualMaker } = await import("../src/agent/subagents/visual-maker.ts");
+const { headlessOverride, realHeadless } = await import("../src/agent/subagents/headless.ts");
+import type { HeadlessApi } from "../src/agent/subagents/headless.ts";
+const { createJobRunner, visualModelOverride } = await import("../src/agent/subagents/runner.ts");
+const { isSubagentFailure } = await import("../src/core/contracts.ts");
+import type { JobRecord, SteerMessage, VisualResult } from "../src/core/contracts.ts";
 import type { JobStore } from "../src/core/ports.ts";
 import type { PiEngine } from "../src/agent/models.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { jobStore } from "../src/store/jobs.ts";
-import { VisualOutputCard } from "../components/artifacts/visual-card.tsx";
-import { ImageCard, ImagePresentation, imageDownloadName, imageSvgDocument } from "../components/artifacts/image-card.tsx";
-import { artifactRenderers } from "../components/artifacts/index.ts";
+const { stores: { chatStore, jobStore } } = await import("../src/server/stores.ts");
+const { VisualOutputCard } = await import("../components/artifacts/visual-card.tsx");
+const { ImageCard, ImagePresentation, imageDownloadName, imageSvgDocument } = await import("../components/artifacts/image-card.tsx");
+const { artifactRenderers } = await import("../components/artifacts/index.ts");
 
 // The key-presence gate (see demos.test.tsx): the runner's model checks
 // read env-first truth.
 process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-learner-images-"));
-const JOBS_DIR = path.join(PATHS.data, "jobs");
 const createdChats: string[] = [];
 const createdJobs: string[] = [];
 const snapshots = new Map<string, ImageSnapshot>();
 const showImageTool = createShowImageTool({ chatId: "test", chatStore: { saveImageSnapshot: (_chatId, id, image) => snapshots.set(id, image) } });
 
 after(() => {
-	fs.rmSync(scratch, { recursive: true, force: true });
-	for (const id of createdChats) fs.rmSync(path.join(PATHS.chats, `${id}.json`), { force: true });
-	for (const id of createdJobs) fs.rmSync(path.join(JOBS_DIR, `${id}.json`), { force: true });
 	headlessOverride.current = undefined;
 	visualModelOverride.current = undefined;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(scratch, { recursive: true, force: true });
 });
 
 // ─── fixtures ────────────────────────────────────────────────────────────────

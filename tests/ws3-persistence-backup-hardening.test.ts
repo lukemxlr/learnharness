@@ -4,9 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 
-// Isolate LH_DATA_DIR BEFORE loading config / stores / backup modules so repo/data is never touched.
+// Isolate LH_DATA_DIR & LH_AUTH_FILE BEFORE loading config / stores / backup modules so repo/data & auth.json are never touched.
 const BOOT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "lh-ws3-boot-"));
 process.env.LH_DATA_DIR = BOOT_DATA_DIR;
+process.env.LH_AUTH_FILE = path.join(BOOT_DATA_DIR, "auth.json");
 
 const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
 const { closeAllAppDbs, closeAppDb } = await import("../src/store/sqlite/db.ts");

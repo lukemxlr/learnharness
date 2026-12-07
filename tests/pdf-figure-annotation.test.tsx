@@ -27,32 +27,44 @@ import {
 	type ImageContent,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { PATHS } from "../config.ts";
-import { learnerImageFromBytes } from "../src/agent/tools/learner-image.ts";
-import { checkPdfPage, cropFraction, loadPdfFigureSource, type PdfFigureImage, type PdfFigureSource } from "../src/agent/tools/pdf-figure.ts";
-import { jobTools } from "../src/agent/tools/jobs.ts";
-import { createVisualTools, LEARNER_IMAGE_HREF, runVisualMaker } from "../src/agent/subagents/visual-maker.ts";
-import { headlessOverride, realHeadless, renderOpenPdfPage, type HeadlessApi, type PdfCrop } from "../src/agent/subagents/headless.ts";
-import { fireJobAbort, isJobLive } from "../src/agent/subagents/aborts.ts";
-import { createJobRunner, visualModelOverride } from "../src/agent/subagents/runner.ts";
-import { isSubagentFailure, type JobRecord, type SteerMessage, type VisualResult } from "../src/core/contracts.ts";
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-pdf-figures-"));
+const TEST_DATA_DIR = path.join(scratch, "data");
+fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+process.env.LH_DATA_DIR = TEST_DATA_DIR;
+process.env.LH_AUTH_FILE = path.join(scratch, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}", "utf-8");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_DATA_DIR);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { learnerImageFromBytes } = await import("../src/agent/tools/learner-image.ts");
+const { checkPdfPage, cropFraction, loadPdfFigureSource } = await import("../src/agent/tools/pdf-figure.ts");
+import type { PdfFigureImage, PdfFigureSource } from "../src/agent/tools/pdf-figure.ts";
+const { jobTools } = await import("../src/agent/tools/jobs.ts");
+const { createVisualTools, LEARNER_IMAGE_HREF, runVisualMaker } = await import("../src/agent/subagents/visual-maker.ts");
+const { headlessOverride, realHeadless, renderOpenPdfPage } = await import("../src/agent/subagents/headless.ts");
+import type { HeadlessApi, PdfCrop } from "../src/agent/subagents/headless.ts";
+const { fireJobAbort, isJobLive } = await import("../src/agent/subagents/aborts.ts");
+const { createJobRunner, visualModelOverride } = await import("../src/agent/subagents/runner.ts");
+const { isSubagentFailure } = await import("../src/core/contracts.ts");
+import type { JobRecord, SteerMessage, VisualResult } from "../src/core/contracts.ts";
 import type { JobStore } from "../src/core/ports.ts";
 import type { PiEngine } from "../src/agent/models.ts";
-import { chatStore } from "../src/store/chats.ts";
-import { jobStore } from "../src/store/jobs.ts";
-import { tinyPdf } from "./helpers/tiny-pdf.ts";
+const { stores: { chatStore, jobStore } } = await import("../src/server/stores.ts");
+const { tinyPdf } = await import("./helpers/tiny-pdf.ts");
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-pdf-figures-"));
-const JOBS_DIR = path.join(PATHS.data, "jobs");
 const createdChats: string[] = [];
 const createdJobs: string[] = [];
 
 after(() => {
-	fs.rmSync(scratch, { recursive: true, force: true });
-	for (const id of createdChats) fs.rmSync(path.join(PATHS.chats, `${id}.json`), { force: true });
-	for (const id of createdJobs) fs.rmSync(path.join(JOBS_DIR, `${id}.json`), { force: true });
 	headlessOverride.current = undefined;
 	visualModelOverride.current = undefined;
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(scratch, { recursive: true, force: true });
 });
 
 // ─── fixtures ────────────────────────────────────────────────────────────────

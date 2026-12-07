@@ -373,8 +373,8 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 
 		// --- Part A: Backup Replace & Overlapping Merge (V2 SQLite engine) ---
 		const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-p03-backup-"));
+		const backupBoot = bootstrapProfileStorage(backupDir);
 		try {
-			const backupBoot = bootstrapProfileStorage(backupDir);
 			assert.equal(backupBoot.ok, true, backupBoot.ok ? "" : `bootstrap failed (${backupBoot.code}): ${backupBoot.error}`);
 			const learner = createSqliteLearnerStore(backupDir);
 			const goals = createSqliteGoalsStore(backupDir);
@@ -502,6 +502,7 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 			);
 		} finally {
 			closeAppDb(backupDir);
+			if (backupBoot.ok) backupBoot.lease.release();
 			fs.rmSync(backupDir, { recursive: true, force: true });
 		}
 

@@ -320,6 +320,7 @@ const target = process.env.LH_TARGET_DIR;
 const mod = (rel) => pathToFileURL(path.join(repo, rel)).href;
 const { bootstrapProfileStorage } = await import(mod("src/server/profile-bootstrap.ts"));
 const { acquireProfileOwnerLock, getProfileHealth } = await import(mod("src/store/sqlite/profile-lock.ts"));
+const { GET: healthGet } = await import(mod("app/api/health/route.ts"));
 
 let lockError = null;
 try {
@@ -336,6 +337,8 @@ try {
 }
 const boot = bootstrapProfileStorage(target);
 const health = getProfileHealth(target);
+const httpRes = healthGet();
+const httpHealth = { status: httpRes.status, body: await httpRes.json() };
 console.log("RESULT:" + JSON.stringify({
   lockError,
   bootOk: boot.ok,
@@ -343,6 +346,7 @@ console.log("RESULT:" + JSON.stringify({
   bootError: boot.ok ? null : boot.error,
   bootLockPath: boot.ok ? null : boot.lockPath,
   health,
+  httpHealth,
 }));`;
 
 const RECOVER_CHILD_SCRIPT = String.raw`import fs from "node:fs";
@@ -354,14 +358,25 @@ const mod = (rel) => pathToFileURL(path.join(repo, rel)).href;
 const { bootstrapProfileStorage } = await import(mod("src/server/profile-bootstrap.ts"));
 const { markProfileServiceReady, getProfileHealth, releaseAllProfileLocks } = await import(mod("src/store/sqlite/profile-lock.ts"));
 const { getAppDb, closeAppDb } = await import(mod("src/store/sqlite/db.ts"));
+const { GET: healthGet } = await import(mod("app/api/health/route.ts"));
+
+const preBootHealth = getProfileHealth(target);
+const preBootHttpRes = healthGet();
+const preBootHttp = { status: preBootHttpRes.status, body: await preBootHttpRes.json() };
 
 const boot = bootstrapProfileStorage(target);
 if (!boot.ok) {
   console.log("RESULT:" + JSON.stringify({ bootOk: false, code: boot.code, error: boot.error, health: getProfileHealth(target) }));
   process.exit(1);
 }
+const midBootHealth = getProfileHealth(target);
+const midBootHttpRes = healthGet();
+const midBootHttp = { status: midBootHttpRes.status, body: await midBootHttpRes.json() };
+
 markProfileServiceReady(target);
 const health = getProfileHealth(target);
+const readyHttpRes = healthGet();
+const readyHttp = { status: readyHttpRes.status, body: await readyHttpRes.json() };
 const db = getAppDb(target);
 const titles = (db.prepare("SELECT title FROM chats ORDER BY title").all()).map((row) => row.title);
 closeAppDb(target);
@@ -372,7 +387,12 @@ releaseAllProfileLocks();
 console.log("RESULT:" + JSON.stringify({
   bootOk: true,
   migrationStatus: boot.migration.status,
+  preBootHealth,
+  preBootHttp,
+  midBootHealth,
+  midBootHttp,
   health,
+  readyHttp,
   titles,
   restoreArtifacts,
   lockExistsBeforeRelease,
@@ -394,6 +414,7 @@ const { bootstrapProfileStorage } = await import(mod("src/server/profile-bootstr
 const { importBackupArchiveV2Async } = await import(mod("src/server/backups-v2.ts"));
 const { getProfileHealth } = await import(mod("src/store/sqlite/profile-lock.ts"));
 const { getAppDb } = await import(mod("src/store/sqlite/db.ts"));
+const { GET: healthGet } = await import(mod("app/api/health/route.ts"));
 
 function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -438,10 +459,13 @@ try {
       status: dbErr && dbErr.status !== undefined ? dbErr.status : null,
     };
   }
+  const httpRes = healthGet();
+  const httpHealth = { status: httpRes.status, body: await httpRes.json() };
   result = {
     ok: false,
     error: error && error.message ? error.message : String(error),
     health: getProfileHealth(target),
+    httpHealth,
     dbError,
   };
 }
@@ -640,6 +664,9 @@ async function assertStaleRestartAndRecover(
 	assert.equal(lockError.reason, "stale");
 	assert.equal(typeof lockError.lockPath, "string");
 	assertHealthPermanentLock(check.health as Record<string, unknown>, lockPath);
+	const checkHttp = check.httpHealth as { status: number; body: Record<string, unknown> };
+	assert.equal(checkHttp.status, 503);
+	assertHealthPermanentLock({ status: checkHttp.status, ...checkHttp.body }, lockPath);
 	assert.notEqual(
 		fs.existsSync(journalPath),
 		fs.existsSync(markerPath),
@@ -665,9 +692,25 @@ async function assertStaleRestartAndRecover(
 	});
 	assert.equal(recovered.bootOk, true, `recovery bootstrap failed: ${String(recovered.code ?? "")} ${String(recovered.error ?? "")}`);
 	assert.equal(recovered.dbExists, true);
+	// Prove temporary boot 503 (retryable: true, BOOT_IN_PROGRESS) -> 200 { ok: true } transition
+	for (const stage of ["preBoot", "midBoot"] as const) {
+		const h = recovered[`${stage}Health`] as Record<string, unknown>;
+		assert.equal(h.ok, false, `${stage} health must not be ok`);
+		assert.equal(h.status, 503, `${stage} health status must be 503`);
+		assert.equal(h.retryable, true, `${stage} health must be retryable: true`);
+		assert.equal(h.code, "BOOT_IN_PROGRESS", `${stage} health code must be BOOT_IN_PROGRESS`);
+		const httpStage = recovered[`${stage}Http`] as { status: number; body: Record<string, unknown> };
+		assert.equal(httpStage.status, 503, `${stage} /api/health HTTP status must be 503`);
+		assert.equal(httpStage.body.ok, false);
+		assert.equal(httpStage.body.retryable, true);
+		assert.equal(httpStage.body.code, "BOOT_IN_PROGRESS");
+	}
 	const health = recovered.health as Record<string, unknown>;
 	assert.equal(health.ok, true);
 	assert.equal(health.status, 200);
+	const readyHttp = recovered.readyHttp as { status: number; body: Record<string, unknown> };
+	assert.equal(readyHttp.status, 200);
+	assert.deepEqual(readyHttp.body, { ok: true });
 	assert.deepEqual(recovered.titles, expectedTitles);
 	assert.deepEqual(recovered.restoreArtifacts, expectedRestoreArtifacts);
 	assert.equal(fs.existsSync(rollbackDir), false, "recovery must clean the rollback dir");
@@ -1256,6 +1299,32 @@ describe("M0-07-T7 block 1: next build purity + multi-bundle standalone HTTP E2E
 			assert.match(memory.text, /Legacy Competency E2E/);
 			assert.match(memory.text, /ev_legacy_e2e/);
 
+			// Exercise backup routes on the migrated v0.8.2 profile as well.
+			const legacyBackup = await httpJson(`${server.url}/api/backups`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ label: "T7 migrated legacy" }),
+			});
+			assert.equal(legacyBackup.status, 201);
+			const legacyBackupId = String((legacyBackup.body.backup as Record<string, unknown>).id);
+			assert.ok(legacyBackupId.length > 0);
+			const legacyList = await httpJson(`${server.url}/api/backups`);
+			assert.equal(legacyList.status, 200);
+			assert.ok((legacyList.body.backups as Array<Record<string, unknown>>).some((b) => b.id === legacyBackupId));
+			const legacyDownload = await fetch(`${server.url}/api/backups/${legacyBackupId}`, {
+				headers: { "accept-encoding": "identity" },
+				signal: AbortSignal.timeout(60_000),
+			});
+			assert.equal(legacyDownload.status, 200);
+			assertTarGzipContains(Buffer.from(await legacyDownload.arrayBuffer()), ["backup-manifest.json", "learnharness.db"]);
+			const legacyDryRun = await httpJson(`${server.url}/api/backups/${legacyBackupId}/restore`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ mode: "replace", dryRun: true }),
+			});
+			assert.equal(legacyDryRun.status, 200);
+			assert.equal(legacyDryRun.body.dryRun, true);
+
 			await server.stop();
 			server = null;
 		} finally {
@@ -1420,6 +1489,58 @@ describe("M0-07-T7 block 3: second OS process contention and real Windows handle
 			assert.equal(lockError.code, "PROFILE_LOCKED");
 			assert.equal(lockError.reason, "active", "second OS process must see a live owner, not a stale lock");
 			assertHealthPermanentLock(second.health as Record<string, unknown>, path.join(target, PROFILE_LOCK_NAME));
+			const secondHttp = second.httpHealth as { status: number; body: Record<string, unknown> };
+			assert.equal(secondHttp.status, 503);
+			assertHealthPermanentLock({ status: secondHttp.status, ...secondHttp.body }, path.join(target, PROFILE_LOCK_NAME));
+
+			// Also boot a real second standalone HTTP server process against the same locked profile
+			// and verify live HTTP GET /api/health returns permanent 503 PROFILE_LOCKED without touching the swap.
+			if (fs.existsSync(STANDALONE_SERVER)) {
+				const authFile = path.join(TEST_ROOT, "contention-auth.json");
+				fs.writeFileSync(authFile, "{}\n", "utf8");
+				const port = await freePort();
+				const secondServer = track(
+					spawn(process.execPath, [STANDALONE_SERVER], {
+						cwd: STANDALONE_DIR,
+						env: {
+							...process.env,
+							NODE_ENV: "production",
+							NEXT_TELEMETRY_DISABLED: "1",
+							HOSTNAME: "127.0.0.1",
+							PORT: String(port),
+							LH_DATA_DIR: target,
+							LH_AUTH_FILE: authFile,
+						},
+						stdio: ["ignore", "pipe", "pipe", "ipc"],
+						windowsHide: true,
+					}),
+				);
+				secondServer.stdout?.resume();
+				secondServer.stderr?.resume();
+				try {
+					const deadline = Date.now() + 60_000;
+					let observedPermanent: HttpResult | null = null;
+					while (Date.now() < deadline) {
+						try {
+							const res = await httpJson(`http://127.0.0.1:${port}/api/health`);
+							if (res.status === 503 && res.body.retryable === false) {
+								observedPermanent = res;
+								break;
+							}
+						} catch {
+							/* server still starting */
+						}
+						await delay(200);
+					}
+					assert.ok(observedPermanent, "second standalone server must report permanent 503 /api/health");
+					assertHealthPermanentLock(
+						{ status: observedPermanent.status, ...observedPermanent.body },
+						path.join(target, PROFILE_LOCK_NAME),
+					);
+				} finally {
+					await killAndWait(secondServer).catch(() => {});
+				}
+			}
 
 			assert.deepEqual(fs.readFileSync(journalPath), journalBefore, "second process must not touch the live journal");
 			assert.equal(hashFile(resolveAppDbPath(target)), dbBefore, "second process must not touch the mid-swap DB");
@@ -1455,6 +1576,11 @@ describe("M0-07-T7 block 3: second OS process contention and real Windows handle
 			assert.equal(health.status, 503);
 			assert.equal(health.retryable, false);
 			assert.equal(health.code, "PROFILE_QUARANTINED");
+			const httpHealth = result.httpHealth as { status: number; body: Record<string, unknown> };
+			assert.equal(httpHealth.status, 503);
+			assert.equal(httpHealth.body.ok, false);
+			assert.equal(httpHealth.body.retryable, false);
+			assert.equal(httpHealth.body.code, "PROFILE_QUARANTINED");
 			const dbError = result.dbError as Record<string, unknown>;
 			assert.equal(dbError.code, "PROFILE_QUARANTINED");
 			assert.equal(dbError.retryable, false);
@@ -1510,6 +1636,7 @@ describe("M0-07-T7 block 4: M0-Gate latency and streaming budgets", () => {
 	it("streams a multi-megabyte archive and restore with bounded RSS, then cancels cleanly", { timeout: 300_000 }, async () => {
 		const dir = makeProfileDir("stream-profile");
 		const boot = bootstrapOk(dir);
+		try {
 		const attachmentBytes = STREAM_PAYLOAD_BYTES;
 		const attachmentHash = createHash("sha256");
 		const attachmentTarget = path.join(dir, "attachments", ".pending");
@@ -1614,7 +1741,10 @@ describe("M0-07-T7 block 4: M0-Gate latency and streaming budgets", () => {
 		closeAppDb(dir);
 		assert.deepEqual(titles, ["Stream Base Chat", "Stream Drift Chat"]);
 		assert.equal(await deleteBackupSnapshotV2(restoreMeta.id, dir), true);
-		boot.lease.release();
-		closeAndReleaseProfile(dir);
+		} finally {
+			closeAppDb(dir);
+			boot.lease.release();
+			closeAndReleaseProfile(dir);
+		}
 	});
 });
