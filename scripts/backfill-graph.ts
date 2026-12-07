@@ -23,12 +23,11 @@ import { releaseAllProfileLocks } from "../src/store/sqlite/profile-lock.ts";
 
 export interface RunBackfillGraphOptions {
 	onlyChatId?: string;
-	dataDir?: string;
 	createPipeline?: typeof createExtractionPipeline;
 }
 
 /**
- * Run the graph backfill against one bootstrapped profile.
+ * Run the graph backfill against the configured profile (`PATHS.data`).
  *
  * Exported so tests can import it without triggering the direct-CLI `main()`.
  * The profile is bootstrapped exactly once, chats are read from the v0.9
@@ -36,9 +35,8 @@ export interface RunBackfillGraphOptions {
  * released on both success and failure.
  */
 export async function runBackfillGraph(options: RunBackfillGraphOptions = {}): Promise<void> {
-	const dataDir = options.dataDir ?? PATHS.data;
 	try {
-		const boot = bootstrapProfileStorage(dataDir);
+		const boot = bootstrapProfileStorage(PATHS.data);
 		if (!boot.ok) {
 			throw new Error(
 				`Profile bootstrap failed (code=${boot.code}): ${boot.error}` +

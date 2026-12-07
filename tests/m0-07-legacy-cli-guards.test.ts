@@ -470,6 +470,27 @@ describe("M0-07-T6 export fail-closed guards and TOCTOU protection", () => {
 		assert.deepEqual(snapshotTree(sourceDir), before, "export must leave the original source unchanged");
 	});
 
+	it("(d) aborts before manifest publication when an empty sourceDir disappears mid-export", () => {
+		const work = mkTempDir();
+		const source = path.join(work, "empty-source");
+		fs.mkdirSync(source, { recursive: true });
+		const out = path.join(work, "bundle-vanished");
+
+		assert.throws(
+			() =>
+				exportProfile({
+					sourceDir: source,
+					bundleDir: out,
+					_onBeforeFinalize: () => {
+						fs.rmSync(source, { recursive: true, force: true });
+					},
+				}),
+			(err) => assertGuard(err, "EXPORT_TOCTOU_CONFLICT"),
+		);
+		assert.equal(fs.existsSync(path.join(out, "manifest.json")), false);
+		assert.equal(fs.existsSync(out), false);
+	});
+
 	it("exports/imports a pure v0.8 profile while the source stays strictly byte-identical", () => {
 		const work = mkTempDir();
 		const sourceDir = createLegacySource(path.join(work, "source"));
@@ -581,7 +602,7 @@ describe("M0-07-T6 backfill-graph SQLite cutover", () => {
 		};
 		const createPipeline = (() => fakePipeline) as unknown as typeof createExtractionPipeline;
 
-		await runBackfillGraph({ onlyChatId: chatId, dataDir, createPipeline });
+		await runBackfillGraph({ onlyChatId: chatId, createPipeline });
 		assert.deepEqual(extracted, [chatId]);
 		assert.equal(fs.existsSync(path.join(dataDir, PROFILE_LOCK_FILENAME)), false, "success must release .profile.lock");
 
@@ -589,7 +610,7 @@ describe("M0-07-T6 backfill-graph SQLite cutover", () => {
 			throw new Error("pipeline factory boom");
 		}) as unknown as typeof createExtractionPipeline;
 		await assert.rejects(
-			runBackfillGraph({ onlyChatId: chatId, dataDir, createPipeline: failingCreatePipeline }),
+			runBackfillGraph({ onlyChatId: chatId, createPipeline: failingCreatePipeline }),
 			/pipeline factory boom/,
 		);
 		assert.equal(fs.existsSync(path.join(dataDir, PROFILE_LOCK_FILENAME)), false, "error must release .profile.lock");

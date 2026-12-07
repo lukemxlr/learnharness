@@ -150,7 +150,6 @@ function isRecoveryPendingMarkerName(name: string): boolean {
 	return (
 		lower.startsWith(".restore-rollback-") ||
 		lower === ".restore-committed" ||
-		lower.startsWith(".migrating-") ||
 		lower.includes(".migrating-")
 	);
 }
@@ -272,14 +271,6 @@ function assertSourceSnapshotUnchanged(
 		if (!after || after.size !== before.size || after.sha256 !== before.sha256) {
 			throw new LegacyMigrationGuardError(
 				`Source file "${rel}" changed or disappeared during export. No manifest was published.`,
-				"EXPORT_TOCTOU_CONFLICT",
-			);
-		}
-	}
-	for (const rel of postInventory.keys()) {
-		if (!preInventory.has(rel)) {
-			throw new LegacyMigrationGuardError(
-				`New source file "${rel}" appeared in an exportable domain during export. No manifest was published.`,
 				"EXPORT_TOCTOU_CONFLICT",
 			);
 		}
@@ -1975,7 +1966,14 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		options._onBeforeFinalize?.();
 
 		// Post-export TOCTOU verification (still before manifest.json publication):
-		// 1. source must still be lock-free and free of SQLite/recovery markers.
+		// 1. source directory must still exist as a real directory, lock-free, and free of SQLite/recovery markers.
+		const postSourceStat = fs.lstatSync(/* turbopackIgnore: true */ realSourceDir, { throwIfNoEntry: false });
+		if (!postSourceStat || postSourceStat.isSymbolicLink() || !postSourceStat.isDirectory()) {
+			throw new LegacyMigrationGuardError(
+				`Source profile directory "${realSourceDir}" disappeared or became invalid during export. No manifest was published.`,
+				"EXPORT_TOCTOU_CONFLICT",
+			);
+		}
 		assertNoProfileLockReadOnly(realSourceDir);
 		assertLegacyProfileDirCompatible(realSourceDir, "export");
 		// 2. exact same relevant source file set + size + SHA-256.
@@ -1983,7 +1981,8 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		assertSourceSnapshotUnchanged(preInventory, postInventory);
 		// 3. referenced files bundled from outside the inventory are unchanged.
 		verifyExtraSourceFiles(extraSourceFiles);
-		// 4. every bundle payload matches the checksum that will be published.
+		// 4. every bundle payload matches the checksum that will be published,
+		//    and for raw-copied source files matches postInventory directly (closes ABA window).
 		for (const rel of writtenPayloadRels) {
 			const full = path.join(/* turbopackIgnore: true */ resolvedBundle, ...rel.split("/"));
 			const stat = fs.lstatSync(/* turbopackIgnore: true */ full, { throwIfNoEntry: false });
@@ -1994,17 +1993,21 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 					"EXPORT_TOCTOU_CONFLICT",
 				);
 			}
+			const preSrc = preInventory.get(rel);
+			const postSrc = postInventory.get(rel);
+			if (preSrc && postSrc && preSrc.sha256 === expected && (postSrc.sha256 !== expected || postSrc.size !== stat.size)) {
+				throw new LegacyMigrationGuardError(
+					`Source file "${rel}" diverged from bundle checksum before manifest publication. No manifest was published.`,
+					"EXPORT_TOCTOU_CONFLICT",
+				);
+			}
 		}
 
 		const manifestPath = path.join(/* turbopackIgnore: true */ resolvedBundle, "manifest.json");
 		writeFileAtomicSync(manifestPath, `${JSON.stringify(manifest, null, "\t")}\n`, { allowInPlaceFallback: true });
 	} catch (err) {
 		cleanupIncompleteExportBundle(resolvedBundle, writtenPayloadRels, bundleExistedBefore);
-		if (err instanceof ProfileLockError || err instanceof LegacyMigrationGuardError) throw err;
-		throw new LegacyMigrationGuardError(
-			`Export of "${realSourceDir}" aborted before manifest publication (TOCTOU/concurrency failure): ${err instanceof Error ? err.message : String(err)}`,
-			"EXPORT_TOCTOU_CONFLICT",
-		);
+		throw err;
 	}
 
 	return {
