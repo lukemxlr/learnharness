@@ -227,42 +227,47 @@ if (showOk === "1" && showRaw.trim() !== "") {
     const key = line.slice(0, eq);
     const val = line.slice(eq + 1);
     if (key === "Environment" || key === "EnvironmentFiles" || key === "UnsetEnvironment") {
-      props.set(key, val);
+      const list = props.get(key) || [];
+      list.push(val);
+      props.set(key, list);
     }
   }
 }
 
 const usedSystemd = props.size > 0;
 if (usedSystemd) {
-  // 1) Environment=
-  const envProp = props.get("Environment") || "";
-  for (const token of splitSystemdWords(envProp)) {
-    const eq = token.indexOf("=");
-    if (eq > 0) envMap.set(token.slice(0, eq), token.slice(eq + 1));
-  }
-  // 2) EnvironmentFiles= (applied AFTER Environment=, in order)
-  const filesProp = props.get("EnvironmentFiles") || "";
-  for (const spec of parseEnvironmentFilesProp(filesProp)) {
-    if (!fs.existsSync(spec.filePath)) {
-      if (spec.ignoreErrors) continue;
-      fail("Required systemd EnvironmentFile does not exist: " + spec.filePath);
-    }
-    try {
-      parseEnvFile(spec.filePath, envMap);
-    } catch (err) {
-      fail("Cannot read systemd EnvironmentFile " + spec.filePath + ": " + (err && err.message ? err.message : String(err)));
+  // 1) Environment= (all lines in order)
+  for (const envProp of props.get("Environment") || []) {
+    for (const token of splitSystemdWords(envProp)) {
+      const eq = token.indexOf("=");
+      if (eq > 0) envMap.set(token.slice(0, eq), token.slice(eq + 1));
     }
   }
-  // 3) UnsetEnvironment= (applied AFTER both Environment= and EnvironmentFile=)
-  const unsetProp = props.get("UnsetEnvironment") || "";
-  for (const token of splitSystemdWords(unsetProp)) {
-    const eq = token.indexOf("=");
-    if (eq > 0) {
-      const k = token.slice(0, eq);
-      const expected = token.slice(eq + 1);
-      if (envMap.get(k) === expected) envMap.delete(k);
-    } else if (token) {
-      envMap.delete(token);
+  // 2) EnvironmentFiles= (one line per file in real `systemctl show`, applied AFTER Environment=, in order)
+  for (const filesProp of props.get("EnvironmentFiles") || []) {
+    for (const spec of parseEnvironmentFilesProp(filesProp)) {
+      if (!fs.existsSync(spec.filePath)) {
+        if (spec.ignoreErrors) continue;
+        fail("Required systemd EnvironmentFile does not exist: " + spec.filePath);
+      }
+      try {
+        parseEnvFile(spec.filePath, envMap);
+      } catch (err) {
+        fail("Cannot read systemd EnvironmentFile " + spec.filePath + ": " + (err && err.message ? err.message : String(err)));
+      }
+    }
+  }
+  // 3) UnsetEnvironment= (all lines in order, applied AFTER both Environment= and EnvironmentFile=)
+  for (const unsetProp of props.get("UnsetEnvironment") || []) {
+    for (const token of splitSystemdWords(unsetProp)) {
+      const eq = token.indexOf("=");
+      if (eq > 0) {
+        const k = token.slice(0, eq);
+        const expected = token.slice(eq + 1);
+        if (envMap.get(k) === expected) envMap.delete(k);
+      } else if (token) {
+        envMap.delete(token);
+      }
     }
   }
 } else if (envFilePath && fs.existsSync(envFilePath)) {

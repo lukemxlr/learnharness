@@ -508,45 +508,87 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		}
 	});
 
-	it("2. resolves effective systemd LH_DATA_DIR with exact precedence (Environment= -> EnvironmentFile= in order)", () => {
-		const h = createHarness({
+	it("2. resolves effective systemd LH_DATA_DIR and PORT across multiple EnvironmentFiles= lines in exact precedence", () => {
+		// 2a: Multi-line EnvironmentFiles= where 00-base.env sets LH_DATA_DIR & PORT=8443,
+		//     05-optional.env (ignore_errors=yes) is missing, and 10-extra.env sets only NODE_ENV.
+		//     Real `systemctl show` emits one `EnvironmentFiles=` line per file.
+		const hUpgrade = createHarness({
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			createEnvFile: false,
+		});
+		try {
+			const envBase = path.join(hUpgrade.rootDir, "etc", "learnharness", "00-base.env");
+			const missingOptional = path.join(hUpgrade.rootDir, "etc", "learnharness", "05-optional.env");
+			const envExtra = path.join(hUpgrade.rootDir, "etc", "learnharness", "10-extra.env");
+			const decoyDir = path.join(hUpgrade.rootDir, "decoy-data");
+			fs.mkdirSync(decoyDir, { recursive: true });
+
+			fs.writeFileSync(envBase, `LH_DATA_DIR="${hUpgrade.dataDir}"\nPORT=8443\n`, "utf8");
+			fs.writeFileSync(envExtra, "# comment\nNODE_ENV=production\n", "utf8");
+
+			const state = JSON.parse(fs.readFileSync(hUpgrade.stateFile, "utf8")) as MockSystemctlConfig;
+			state.showProperties = [
+				`Environment=LH_DATA_DIR=${decoyDir} PORT=3000`,
+				`EnvironmentFiles=${envBase} (ignore_errors=no)`,
+				`EnvironmentFiles=${missingOptional} (ignore_errors=yes)`,
+				`EnvironmentFiles=${envExtra} (ignore_errors=no)`,
+				"UnsetEnvironment=",
+			].join("\n");
+			fs.writeFileSync(hUpgrade.stateFile, JSON.stringify(state, null, 2));
+
+			const okRes = hUpgrade.run(["v0.8.2"]);
+			assert.equal(okRes.status, 0, okRes.combined);
+			const healthUrls = hUpgrade.readCurlLog().filter((u) => u.includes("/api/health"));
+			assert.ok(
+				healthUrls.some((u) => u === "http://127.0.0.1:8443/api/health"),
+				`expected health poll on PORT=8443 from earlier 00-base.env, got: ${healthUrls.join(", ")}`,
+			);
+		} finally {
+			hUpgrade.cleanup();
+		}
+
+		// 2b: Multi-line EnvironmentFiles= precedence on downgrade guard (later file overrides earlier file & Environment=)
+		const hDowngrade = createHarness({
 			currentBundle: { version: "0.9.0", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
 			targetBundle: { version: "0.8.2", meta: null },
 			createEnvFile: false,
 		});
 		try {
-			const envA = path.join(h.rootDir, "etc", "learnharness", "a.env");
-			const envB = path.join(h.rootDir, "etc", "learnharness", "b.env");
-			const missingOptional = path.join(h.rootDir, "etc", "learnharness", "optional.env");
-			const decoyDir = path.join(h.rootDir, "decoy-data");
+			const envA = path.join(hDowngrade.rootDir, "etc", "learnharness", "a.env");
+			const envB = path.join(hDowngrade.rootDir, "etc", "learnharness", "b.env");
+			const envC = path.join(hDowngrade.rootDir, "etc", "learnharness", "c.env");
+			const decoyDir = path.join(hDowngrade.rootDir, "decoy-data");
 			fs.mkdirSync(decoyDir, { recursive: true });
-			// Put learnharness.db ONLY in h.dataDir (the winner from b.env), NOT in decoyDir
-			createSqliteDb(path.join(h.dataDir, "learnharness.db"), 1);
+			createSqliteDb(path.join(hDowngrade.dataDir, "learnharness.db"), 1);
 
 			fs.writeFileSync(envA, `LH_DATA_DIR=${decoyDir}\nPORT=3000\n`, "utf8");
-			fs.writeFileSync(envB, `# comment\nLH_DATA_DIR="${h.dataDir}"\n`, "utf8");
+			fs.writeFileSync(envB, `LH_DATA_DIR="${hDowngrade.dataDir}"\n`, "utf8");
+			fs.writeFileSync(envC, "NODE_ENV=production\n", "utf8");
 
-			const state = JSON.parse(fs.readFileSync(h.stateFile, "utf8")) as MockSystemctlConfig;
+			const state = JSON.parse(fs.readFileSync(hDowngrade.stateFile, "utf8")) as MockSystemctlConfig;
 			state.showProperties = [
-				`Environment=LH_DATA_DIR=${decoyDir} NODE_ENV=production`,
-				`EnvironmentFiles=${envA} (ignore_errors=no) ${missingOptional} (ignore_errors=yes) ${envB} (ignore_errors=no)`,
+				`Environment=LH_DATA_DIR=${decoyDir} NODE_ENV=staging`,
+				`EnvironmentFiles=${envA} (ignore_errors=no)`,
+				`EnvironmentFiles=${envB} (ignore_errors=no)`,
+				`EnvironmentFiles=${envC} (ignore_errors=no)`,
 				"UnsetEnvironment=",
 			].join("\n");
-			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
+			fs.writeFileSync(hDowngrade.stateFile, JSON.stringify(state, null, 2));
 
-			const res = h.run(["v0.8.2"]);
+			const res = hDowngrade.run(["v0.8.2"]);
 			assert.notEqual(res.status, 0, "downgrade to legacy-json must be blocked");
 			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
 			assert.ok(
-				!h.readSystemctlLog().some((line) => line.startsWith("stop ")),
+				!hDowngrade.readSystemctlLog().some((line) => line.startsWith("stop ")),
 				"must abort before systemctl stop",
 			);
 		} finally {
-			h.cleanup();
+			hDowngrade.cleanup();
 		}
 	});
 
-	it("3. fails closed when UnsetEnvironment clears LH_DATA_DIR, required EnvironmentFile is missing, or override is relative", () => {
+	it("3. fails closed when UnsetEnvironment clears LH_DATA_DIR, an earlier required EnvironmentFile is missing, or override is relative", () => {
 		const h = createHarness({
 			currentBundle: { version: "0.8.2", meta: null },
 			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
@@ -566,16 +608,17 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			assert.match(resUnset.combined, /DATA_DIR_UNRESOLVABLE/);
 			assert.ok(!h.readSystemctlLog().some((l) => l.startsWith("stop ")));
 
-			// Case B: missing required EnvironmentFile (ignore_errors=no)
+			// Case B: earlier required EnvironmentFile (ignore_errors=no) is missing even though a later valid one exists
 			state.showProperties = [
 				"Environment=",
 				`EnvironmentFiles=${path.join(h.rootDir, "missing-required.env")} (ignore_errors=no)`,
+				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
 				"UnsetEnvironment=",
 			].join("\n");
 			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
 
 			const resMissing = h.run(["v0.8.2"]);
-			assert.notEqual(resMissing.status, 0, "missing required EnvironmentFile must fail closed");
+			assert.notEqual(resMissing.status, 0, "missing earlier required EnvironmentFile must fail closed");
 			assert.match(resMissing.combined, /DATA_DIR_UNRESOLVABLE/);
 
 			// Case C: relative explicit LH_DATA_DIR override
