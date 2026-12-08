@@ -7,7 +7,6 @@ import type { TestContext } from "node:test";
 import { Type } from "typebox";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { createPluginHost } from "../src/server/plugin-host.ts";
 import type { PluginBackendContext, PluginInference, PluginLearningData, PluginToolContext } from "../src/core/plugins.ts";
 import type { PluginAgentService } from "../src/core/plugin-agents.ts";
 import type { PluginWorkerService } from "../src/core/plugin-workers.ts";
@@ -22,7 +21,20 @@ process.env.LH_DATA_DIR = DATA;
 process.env.LH_AUTH_FILE = path.join(DATA, "auth.json");
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async () => { throw Error("Unexpected network request in plugin contribution tests"); };
-after(() => { globalThis.fetch = originalFetch; fs.rmSync(DATA, { recursive: true, force: true }); });
+const { createPluginHost } = await import("../src/server/plugin-host.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(DATA);
+if (!boot.ok) throw new Error(`bootstrapProfileStorage failed: ${boot.error}`);
+after(() => {
+	globalThis.fetch = originalFetch;
+	try { closeAllAppDbs(); } finally {
+		boot.lease.release();
+		releaseAllProfileLocks();
+		fs.rmSync(DATA, { recursive: true, force: true });
+	}
+});
 const { createTeacherAgent, createProberAgent, createPracticeAgent, composeInstructions, CONVERSATION_TOOL_NAMES } = await import("../src/agent/teacher-agent.ts");
 
 const textResult = (text = "native"): AgentToolResult => ({ content: [{ type: "text", text }], details: undefined });

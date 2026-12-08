@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Readable, Transform } from "node:stream";
 import { after, describe, it } from "node:test";
 import { readBoundedFormData } from "../lib/bounded-form-data.ts";
@@ -359,6 +360,7 @@ function writeChildScript(source: string): string {
 const MIGRATION_SERVER_CHILD = String.raw`
 import http from "node:http";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Readable, Transform } from "node:stream";
 import { pathToFileURL } from "node:url";
 
@@ -1583,6 +1585,7 @@ describe("T11 external review blockers (1-5)", () => {
 			closeAppDb(sourceDir);
 
 			const server = await startMigrationServer({ remoteDir });
+			let rawWalDb: DatabaseSync | null = null;
 			try {
 				const res = await localMigrateV2.migrateLocalDataToServer({
 					dataDir: sourceDir,
@@ -1592,8 +1595,22 @@ describe("T11 external review blockers (1-5)", () => {
 					fetchImpl: fetch,
 					onAfterVacuumIntoForTest: () => {
 						// WAL-only commit landing right after VACUUM INTO closes, BEFORE post-snapshot fingerprint!
-						const writer = openChatStore(sourceDir);
-						writer.createChat("Row 2 After Vacuum WAL Only");
+						// Open SQLite directly without .profile.lock so verifySqliteSnapshotUnchanged is exercised.
+						rawWalDb = new DatabaseSync(path.join(sourceDir, "learnharness.db"));
+						rawWalDb.exec("PRAGMA wal_autocheckpoint = 0;");
+						const nowIso = new Date().toISOString();
+						rawWalDb
+							.prepare(
+								"INSERT INTO chats (id, version, title, created_at, updated_at, modified_at) VALUES (?, ?, ?, ?, ?, ?)",
+							)
+							.run(
+								"chat_wal_after_vacuum",
+								CURRENT_CHAT_VERSION,
+								"Row 2 After Vacuum WAL Only",
+								nowIso,
+								nowIso,
+								nowIso,
+							);
 						// Do not checkpoint/close yet so the commit lives in WAL only!
 					},
 				});
@@ -1611,6 +1628,7 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(sourceDir);
 				closeAppDb(remoteDir);
 			} finally {
+				try { (rawWalDb as DatabaseSync | null)?.close(); } catch { /* ignore */ }
 				await server.close();
 			}
 		}
@@ -1770,6 +1788,7 @@ describe("T11 external review blockers (1-5)", () => {
 			closeAppDb(sourceDir);
 
 			const server = await startMigrationServer({ remoteDir });
+			let rawWalDb: DatabaseSync | null = null;
 			try {
 				const res = await localMigrateV2.migrateLocalDataToServer({
 					dataDir: sourceDir,
@@ -1778,11 +1797,12 @@ describe("T11 external review blockers (1-5)", () => {
 					dryRun,
 					fetchImpl: fetch,
 					onAfterVacuumIntoForTest: () => {
-						const liveDb = getAppDb(sourceDir);
-						liveDb
+						rawWalDb = new DatabaseSync(path.join(sourceDir, "learnharness.db"));
+						rawWalDb.exec("PRAGMA wal_autocheckpoint = 0;");
+						rawWalDb
 							.prepare("UPDATE chats SET subject = ?, topic = ? WHERE id = ?")
 							.run("Math\0topic=string:Algebra", "Calculus", chat.id);
-						// Leave WAL open so only WAL changed!
+						// Leave WAL open without .profile.lock so only WAL changed!
 					},
 				});
 
@@ -1793,6 +1813,7 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(sourceDir);
 				closeAppDb(remoteDir);
 			} finally {
+				try { (rawWalDb as DatabaseSync | null)?.close(); } catch { /* ignore */ }
 				await server.close();
 			}
 		}
@@ -1813,6 +1834,7 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(sourceDir);
 
 				const server = await startMigrationServer({ remoteDir });
+				let rawWalDb: DatabaseSync | null = null;
 				try {
 					const res = await localMigrateV2.migrateLocalDataToServer({
 						dataDir: sourceDir,
@@ -1821,8 +1843,9 @@ describe("T11 external review blockers (1-5)", () => {
 						dryRun,
 						fetchImpl: fetch,
 						onAfterVacuumIntoForTest: () => {
-							const liveDb = getAppDb(sourceDir);
-							liveDb.prepare("UPDATE chats SET subject = CAST(X'80' AS TEXT) WHERE id = ?").run(chat.id);
+							rawWalDb = new DatabaseSync(path.join(sourceDir, "learnharness.db"));
+							rawWalDb.exec("PRAGMA wal_autocheckpoint = 0;");
+							rawWalDb.prepare("UPDATE chats SET subject = CAST(X'80' AS TEXT) WHERE id = ?").run(chat.id);
 						},
 					});
 
@@ -1837,6 +1860,7 @@ describe("T11 external review blockers (1-5)", () => {
 					closeAppDb(sourceDir);
 					closeAppDb(remoteDir);
 				} finally {
+					try { (rawWalDb as DatabaseSync | null)?.close(); } catch { /* ignore */ }
 					await server.close();
 				}
 			}
@@ -1854,6 +1878,7 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(sourceDir);
 
 				const server = await startMigrationServer({ remoteDir });
+				let rawWalDb: DatabaseSync | null = null;
 				try {
 					const res = await localMigrateV2.migrateLocalDataToServer({
 						dataDir: sourceDir,
@@ -1862,8 +1887,9 @@ describe("T11 external review blockers (1-5)", () => {
 						dryRun,
 						fetchImpl: fetch,
 						onAfterVacuumIntoForTest: () => {
-							const liveDb = getAppDb(sourceDir);
-							liveDb.exec("UPDATE custom_untyped SET val = 1.0 WHERE id = 1;");
+							rawWalDb = new DatabaseSync(path.join(sourceDir, "learnharness.db"));
+							rawWalDb.exec("PRAGMA wal_autocheckpoint = 0;");
+							rawWalDb.exec("UPDATE custom_untyped SET val = 1.0 WHERE id = 1;");
 						},
 					});
 
@@ -1878,6 +1904,7 @@ describe("T11 external review blockers (1-5)", () => {
 					closeAppDb(sourceDir);
 					closeAppDb(remoteDir);
 				} finally {
+					try { (rawWalDb as DatabaseSync | null)?.close(); } catch { /* ignore */ }
 					await server.close();
 				}
 			}
@@ -1899,6 +1926,7 @@ describe("T11 external review blockers (1-5)", () => {
 			closeAppDb(sourceDir);
 
 			const server = await startMigrationServer({ remoteDir });
+			let rawWalDb: DatabaseSync | null = null;
 			try {
 				const res = await localMigrateV2.migrateLocalDataToServer({
 					dataDir: sourceDir,
@@ -1907,8 +1935,9 @@ describe("T11 external review blockers (1-5)", () => {
 					dryRun,
 					fetchImpl: fetch,
 					onAfterVacuumIntoForTest: () => {
-						const liveDb = getAppDb(sourceDir);
-						liveDb.exec("UPDATE custom_shadow SET rowid = 20 WHERE rowid = 10;");
+						rawWalDb = new DatabaseSync(path.join(sourceDir, "learnharness.db"));
+						rawWalDb.exec("PRAGMA wal_autocheckpoint = 0;");
+						rawWalDb.exec("UPDATE custom_shadow SET rowid = 20 WHERE rowid = 10;");
 					},
 				});
 
@@ -1923,6 +1952,7 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(sourceDir);
 				closeAppDb(remoteDir);
 			} finally {
+				try { (rawWalDb as DatabaseSync | null)?.close(); } catch { /* ignore */ }
 				await server.close();
 			}
 		}
@@ -1954,6 +1984,7 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(sourceDir);
 
 				const server = await startMigrationServer({ remoteDir });
+				let rawWalDb: DatabaseSync | null = null;
 				try {
 					const res = await localMigrateV2.migrateLocalDataToServer({
 						dataDir: sourceDir,
@@ -1962,8 +1993,9 @@ describe("T11 external review blockers (1-5)", () => {
 						dryRun,
 						fetchImpl: fetch,
 						onAfterVacuumIntoForTest: () => {
-							const liveDb = getAppDb(sourceDir);
-							liveDb.exec(testCase.update);
+							rawWalDb = new DatabaseSync(path.join(sourceDir, "learnharness.db"));
+							rawWalDb.exec("PRAGMA wal_autocheckpoint = 0;");
+							rawWalDb.exec(testCase.update);
 						},
 					});
 
@@ -1978,6 +2010,7 @@ describe("T11 external review blockers (1-5)", () => {
 					closeAppDb(sourceDir);
 					closeAppDb(remoteDir);
 				} finally {
+					try { (rawWalDb as DatabaseSync | null)?.close(); } catch { /* ignore */ }
 					await server.close();
 				}
 			}
@@ -2005,6 +2038,7 @@ describe("T11 external review blockers (1-5)", () => {
 			closeAppDb(sourceDir);
 
 			const server = await startMigrationServer({ remoteDir });
+			let rawWalDb: DatabaseSync | null = null;
 			try {
 				const res = await localMigrateV2.migrateLocalDataToServer({
 					dataDir: sourceDir,
@@ -2013,8 +2047,9 @@ describe("T11 external review blockers (1-5)", () => {
 					dryRun,
 					fetchImpl: fetch,
 					onAfterVacuumIntoForTest: () => {
-						const liveDb = getAppDb(sourceDir);
-						liveDb.exec("INSERT OR REPLACE INTO h (payload, _rowid_, oid) VALUES ('p', 'same', 'same');");
+						rawWalDb = new DatabaseSync(path.join(sourceDir, "learnharness.db"));
+						rawWalDb.exec("PRAGMA wal_autocheckpoint = 0;");
+						rawWalDb.exec("INSERT OR REPLACE INTO h (payload, _rowid_, oid) VALUES ('p', 'same', 'same');");
 					},
 				});
 
@@ -2029,6 +2064,7 @@ describe("T11 external review blockers (1-5)", () => {
 				closeAppDb(sourceDir);
 				closeAppDb(remoteDir);
 			} finally {
+				try { (rawWalDb as DatabaseSync | null)?.close(); } catch { /* ignore */ }
 				await server.close();
 			}
 		}
