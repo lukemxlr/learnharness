@@ -1107,6 +1107,31 @@ describe("M0-07-T5 electron/main.cjs waitUntilUp health readiness", () => {
 		}
 	});
 
+	it("sends the desktop capability header so a packaged server's /api/health is not refused with 403", async () => {
+		const harness = minimalHarness();
+		await harness.bootPromise;
+		const secret = "a".repeat(64);
+		harness.run(`desktopAPISecret = ${JSON.stringify(secret)};`);
+		let sawHeader: string | string[] | undefined;
+		const server = http.createServer((req, res) => {
+			sawHeader = req.headers["x-learnharness-desktop"];
+			if (req.url === "/api/health" && sawHeader === secret) {
+				res.writeHead(200, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ ok: true }));
+				return;
+			}
+			res.writeHead(403, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ error: "Desktop API access requires the trusted LearnHarness window." }));
+		});
+		const origin = await listen(server);
+		try {
+			await (harness.run(`waitUntilUp(${JSON.stringify(origin)}, 5)`) as Promise<unknown>);
+			assert.equal(sawHeader, secret, "waitUntilUp must authenticate its health probe in desktop mode");
+		} finally {
+			await closeServer(server);
+		}
+	});
+
 	it("fails fast on a final non-retryable 503 with code, lockPath and the §6.4 recovery reference", async () => {
 		const harness = minimalHarness();
 		await harness.bootPromise;

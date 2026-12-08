@@ -30,7 +30,7 @@ const { createChatGPT, fileStore } = require("./chatgpt.cjs");
 const { attachChatGPTChild, trustedSender, chatGPTControl } = require("./chatgpt-ipc.cjs");
 const { createSubscriptions, loadSubscriptionSDK } = require("./subscriptions.cjs");
 const { attachSubscriptionChild, subscriptionControl } = require("./subscription-ipc.cjs");
-const { desktopAPIHeaders } = require("./desktop-api.cjs");
+const { desktopAPIHeaders, HEADER: DESKTOP_API_HEADER } = require("./desktop-api.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const {
 	readRemoteConfig,
@@ -422,7 +422,10 @@ function waitUntilUp(url, tries = 150) {
 				}
 				setTimeout(() => attempt(n - 1), 200);
 			};
-			const req = http.get(healthUrl, (res) => {
+			// The packaged child runs with LH_DESKTOP_SERVER=1: its API gate refuses
+			// every /api request without the per-launch capability header, including
+			// this readiness probe. Send the same secret the trusted window uses.
+			const req = http.get(healthUrl, { headers: desktopAPISecret ? { [DESKTOP_API_HEADER]: desktopAPISecret } : {} }, (res) => {
 				const chunks = [];
 				let bytes = 0;
 				res.on("data", (chunk) => {
