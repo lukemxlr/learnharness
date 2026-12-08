@@ -1,6 +1,6 @@
 # M0-08-T4 — Paketiertes Windows-Electron (Audit `5.4`) & isolierte NSIS-Upgrade-Abnahme
 
-- **Status:** OFFEN
+- **Status:** **IN ABNAHME** auf `m0/m0-08-platform-acceptance` — automatisierte Build-/Smoke-/Packaging- und Audit-`5.4`-Szenario-Nachweise **PASS** auf `2dfd25c6` (2026-12-08); echte NSIS-Installation/Upgrade in isolierter Nutzerumgebung noch ausstehend.
 - **Abhängigkeiten:** `M0-08-T1` (kann parallel zu `M0-08-T3` laufen)
 - **Plan-Referenz:** [`../m0-08-plan.md`](../m0-08-plan.md) · [`../../m0-audit/m0-code-review-report.md`](../../m0-audit/m0-code-review-report.md) (§5.4)
 
@@ -36,7 +36,20 @@ Vollständige Abnahme des paketierten Windows-x64-Electron-Builds (Audit-Pflicht
 
 ## Abnahmekriterien
 
-- [ ] Alle Build-, Packaging- und Post-Package-Smokes Exit 0.
-- [ ] Alle 4 Audit-`5.4`-Szenarien auf dem paketierten Windows-Build bestanden & protokolliert (`%APPDATA%\LearnHarness` nachweislich unberührt).
+- [x] Alle Build-, Packaging- und Post-Package-Smokes Exit 0.
+- [x] Alle 4 Audit-`5.4`-Szenarien auf dem paketierten Windows-Build bestanden & protokolliert (`%APPDATA%\LearnHarness` nachweislich unberührt).
 - [ ] Echte NSIS-Installation + Upgrade von `v0.8.2` in isolierter Testumgebung bestanden & protokolliert.
 - [ ] Falls Code-Fixes nötig waren: TDD + interner `/code-review` + DeepSeek-Review **`GO`**.
+
+## Automatisierter Nachweis (2026-12-08)
+
+- **Geprüfter Code:** `2dfd25c6fe59a0b2ab4d1051b0a0053df086eead` (`fix(m0-08-t4): authenticate packaged health probe with desktop capability header`), aufbauend auf `781d5b05` (T3-Doku-HEAD). Keine weiteren Produktionscode-Änderungen.
+- **Build-/Packaging-Kette (10/10 Schritte Exit 0):** Electron-Native-Renderer-Tests **33/33**; `npm run build`; `smoke-provider-runtime.mjs`; `build-server.mjs`; `smoke-server.mjs --electron`; `electron-builder --win --x64 --publish never`; drei Post-Package-Smokes (`--standalone`, `--runtime`, `--browser`); Packaging-Hygiene (`lh-bundle-meta.json = {storageEngine:"sqlite",dbSchemaVersion:1}`, keine Profil-DB/Secrets/Migrationsmarker im Standalone-Payload). Rohläufe/Summary: `artifacts/m0-08-t4/build-summary.json`, `build-01…10-*.log`.
+- **Artefakte:** `dist/win-unpacked/LearnHarness.exe` **246.819.840 B / SHA-256 `c3ad40396c6c91c931771d94447fa106fe09cf791402c22b36b592884c7bb2c6`**; `dist/LearnHarness-0.8.2-x64-setup.exe` **177.619.210 B / SHA-256 `c75cf33241fa4b8a7fa3eee70d8b419004a988a604422da6ba8c94bb148fdc19`**; `latest.yml` version `0.8.2`.
+- **Reproduzierter T4-Packaging-Defekt + TDD-Fix:** Im paketierten lokalen Modus startete das Kind mit `LH_DESKTOP_SERVER=1`; der bisherige `waitUntilUp()`-Health-Probe sendete keinen Desktop-Capability-Header und erhielt `HTTP 403` → fataler Startup-Fehler. Rot: `artifacts/m0-08-t4/tdd-t4-health-red.log` (1 Fail, `HTTP 403`); Fix in `electron/main.cjs` (Header `x-learnharness-desktop` nur bei gesetztem `desktopAPISecret`); Grün: `tdd-t4-health-green.log`, gesamte Datei `tdd-t4-electron-wiring-green.log` **22/22 Pass**.
+- **Audit-`5.4`-Szenarien auf `dist/win-unpacked/LearnHarness.exe`:** `node artifacts/m0-08-t4/acceptance.mjs` → **85 Checks, 0 Fail, S1–S4 PASS**, echte Profile vor/nach identisch (`%APPDATA%\LearnHarness` `8cb688e2…`, 1064 Dateien; `repo/data` `d7f4532a…`, 171 Dateien). Details: `artifacts/m0-08-t4/acceptance-report.json` / `acceptance.log`.
+  1. **S1 Lokal + Quit:** Health `200 {ok:true}`, `learnharness.db` + `.profile.lock`, regulärer Quit, Lock entfernt, 0 hängende Prozesse, sofortiger Neustart `200`, doppelte Lifecycle-Integrity `ok`.
+  2. **S2 Remote v0.8.2-JSON:** Dry-run ohne Zielmutation/ohne Dialog; Cancel ohne Ziel-/Quellmutation; Apply mit **genau einem** kanonischen Warn-Dialog; Remote-DB (bestehender Chat erhalten + `chat_desk_v08`), Evidenz-Referenz `chatId`, Anhang-/Library-Bytes inkl. stabiler ID `lib_f_t4bio0001`, Graph-Knoten und Activity-Index; Local Safety Copy ohne Secrets/`search.db`.
+  3. **S3 Remote v0.9-SQLite + WAL-only-Commit:** Quelle `db`/`-wal`/`-shm` (9 Dateien) byte-identisch nach Apply; Server-Commit von `chat_v09_wal` + Evidenz; Local Safety Copy als einzelne `learnharness.db` ohne WAL/SHM/Secrets.
+  4. **S4 Fehlerpfade:** Session-Ablauf (`Please sign in…`), Cross-Origin-Redirect (`Server redirect was blocked…`) und abgebrochener Multipart-Transfer (`ERR_EMPTY_RESPONSE`) brechen sauber ab; Zielprofil atomar unverändert, Quelle unverändert, Local Safety Copy intakt.
+- **Manuelle NSIS-Abnahme (ausstehend):** vorbereitet in `artifacts/m0-08-t4/manual/` (`m0-08-t4.wsb`, `run-nsis-silent.ps1`, `seed-v082-profile.ps1`, `verify-packaged-app.ps1`, `prepare-manual-gui.ps1`, `README-MANUAL-NSIS.md`). Alter Installer `C:\Users\User\Desktop\LearnHarness-0.8.2-x64-setup.exe` SHA-256 `090eab84399b3510dadb6b6cf68072717066c83ed4049edc14d2c7aa0119e8bd`; neuer Installer siehe oben.
