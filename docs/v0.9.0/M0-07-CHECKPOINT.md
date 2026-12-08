@@ -1,10 +1,10 @@
 # M0-07 Checkpoint (`m0/m0-07-live-cutover`)
 
-> **Stand:** 2026-12-07  
+> **Stand:** 2026-12-08  
 > **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
-> **Letzter geprüfter Code-Commit:** `48382315070a3c4c8c2b8f04515944bafa76d25e` (`M0-07-T6` — DeepSeek-Read-only-Review `GO`)  
+> **Letzter extern geprüfter Code-/Test-Commit (M0-07-GO):** `c6a0bdba433b0bcfb242a182cdd65538506d17d2` (kumulatives externes **GPT-6.2-Sol-High-M0-07-Release-Gate `GO`**; Produktionscode identisch zu `f9edf06e604f4016e2900d58fbeb931fbba72101`)  
 > **Laufende Worker:** keine  
-> **Merge nach `main` / Push:** nein (erst nach Abschluss aller Tickets `M0-07-T1`–`M0-07-T7` + GPT-6.2-Sol-High-Abschlussreview + Nutzerfreigabe)
+> **Merge nach `main` / Push:** nein (gestoppt am externen M0-07-GO; wartet auf explizite Nutzerfreigabe für Fast-Forward-Integration nach `main`)
 
 ---
 
@@ -18,7 +18,7 @@
 | [`M0-07-T4`](./m0-07/issues/M0-07-T4-backup-routes-transfers-and-plugin-reload.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `43a214aa9a864553e2f809b48ba25bee555047e5` | Interner `/code-review` (4 Befunde auf `b4ffb87d` direkt behoben → `3eb133c8`) → 1. DeepSeek-Read-only-Review (`3eb133c8`: `NO-GO`, 2 Befunde: `POST /api/backups`-Admission & `413`-Regex) → Fixes → DeepSeek-Read-only-Nachreview (`43a214aa`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `bf6798258489af57487fbe63ad074f5a3e9893b4` | Interner `/code-review` (Standards + Spec, Befunde auf `197b535c` direkt behoben → `bf679825`) → Unabhängiger DeepSeek-Read-only-Review (`bf679825`: **`GO`**, 0 offene Befunde) |
 | [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `48382315070a3c4c8c2b8f04515944bafa76d25e` | Interner `/code-review` (Standards + Spec, Befunde auf `139cef7a` → `0b9ae46c`) → DeepSeek-Read-only-Reviews (`0b9ae46c`: `NO-GO`, ABA-Prüfung unerreichbar → `fed3f33a`: `NO-GO`, Study-Library-Disk-Pfade & Attachment-Meta-ABA → `93e91fc8`: `NO-GO`, `library/catalog.json`-ABA → `82521056`: `NO-GO`, kopierte Ordner-`diskIdentity` & Future-`updatedAt` → Grundannahmen-Fix `onCatalogRawRead` → `48382315`: **`GO`**, 0 blockierende Befunde) |
-| [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **OFFEN (entsperrt — `T1`–`T6` ERLEDIGT)** | — | — |
+| [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) | **ERLEDIGT auf `m0/m0-07-live-cutover`** | `7b5ddfc9478deca3bf772ad57931ae8b0ffd55c3` (Ticket) / `c6a0bdba433b0bcfb242a182cdd65538506d17d2` (M0-07-GO) | Interner `/code-review` (Standards + Spec) → Unabhängiger DeepSeek-Read-only-Ticket-Review (`7b5ddfc9`: **`GO`**, 0 Blocker) → Umfassender **GPT-6.2-Sol-High-Abschlussreview** (`7b5ddfc9`: `NO-GO`, 7 Blocker) → TDD-Fixes & gezielte Re-Reviews 1–6 (`f9edf06e`: **`GO`**) → Test-Anpassung (`c6a0bdba`, 0 Produktionscode-Änderungen) → GPT-6.2-Sol-High-Bestätigung (`c6a0bdba`: **`GO`**) |
 
 ---
 
@@ -194,7 +194,43 @@
 
 ---
 
-## 8. Konkreter nächster Schritt (nach `/clear`)
+## 8. Zusammenfassung `M0-07-T7` & Externer M0-07-Abschlussreview (`86e1152c..c6a0bdba`)
 
-- Frische Session starten und das finale Integrationsticket **`M0-07-T7`** ([`m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md)) auf `m0/m0-07-live-cutover` umsetzen.
-- Nach Abschluss von `T7` folgt der umfassende unabhängige **GPT-6.2-Sol-High-Abschlussreview** für das gesamte M0-07 (`main..<finaler Commit>`) vor Integration nach `main`.
+### Commits auf `m0/m0-07-live-cutover`
+- **Ticket `M0-07-T7` (Bestands-Test-Cutover & E2E-/Build-/Crash-Matrix-Suite):**
+  - `89d70ede`, `eea2d91e`, `a00d4d28`, `855ad37c`, `3b4fb8cb`, `2566c7dd` — SQLite-Store-/Temp-Bootstrap-Cutover für alle 61 betroffenen Bestands-Testdateien ohne Abschwächung von Assertions + `timer?.unref?.()`-Absicherung in `electron/main.cjs:527,670`.
+  - `2e8c8bf4` — Neue Suite `tests/m0-07-e2e-build-and-crash-matrix.test.ts` (alle 4 Blöcke: realer `next build` mit 0 Profil-/DB-Artefakten, Standalone-Multi-Bundle-HTTP-E2E auf frischem + v0.8.2-Legacy-Profil, reale OS-`SIGKILL`-Crash-Matrix über `pre_db_swap` + WAL / `db_swapped` / V1-Journal / `.restore-committed` inkl. zweistufiger Recovery, paralleler Standalone-Server `503 PROFILE_LOCKED`, reales Windows-`FileShare::None`-Handle-Quarantäne-`503`, SQLite-Write-Latenz < 25 ms, 64,10-MiB-Streaming-RSS-Budgets).
+  - `7b5ddfc9` — Abschluss-Härtung nach internem `/code-review` *(DeepSeek-Ticket-Review **`GO`**)*.
+- **Abschlussreview-Blocker-Fixes (GPT 6.2 Sol High, 7 Blocker → alle geschlossen):**
+  - `88a86fed`, `f3fe3aa8`, `39017679`, `96823d89`, `90beff9a` — Blocker 1 (Side-Chat Class-A-Exklusivität), Blocker 2 (Write-Gates in `draining`/`reloading` + `backup`-Queue-Haltung über `reloading`), Blocker 3 (Plugin-Lifecycle/Fail-Closed), Blocker 4 (Multipart-Stream-`ENOSPC` & Pinned-Transfer-Quota), Blocker 5 (Graceful-Shutdown-Queue-Drain), Blocker 6 (Desktop-Migration bei offenen Restore-Markern), Blocker 7 (Legacy-Export physische Grenze & TOCTOU).
+  - `f7f7523f` — Schließung Rest-Blocker 3 (Cold-`GET /api/plugins` Class-A vor Task-Recovery), 5 (sofortiges `503` auf externer `backup`-Queue nach `beginProcessShutdown()`), 6 (Legacy-`dryRun` Post-Session-Check & `createLocalSafetyCopy`-Endcheck), 7a (Subdir-Junction `bundle/prompts`), 7b (späte Payload-Mutation).
+  - `8bfa8222`, `32c79102`, `f32dfaef`, `29e12962`, `f9edf06e` — Grundlegende Vereinheitlichung von `exportProfile()` in `src/server/migration.ts`: kanonischer NTFS-Export-Lock (`acquireBundleExportLock` via `realpathSync.native` gegen 8.3-Kurzname/Langname & Aliase), zielgebundenes Staging ohne `os.tmpdir()` (immun gegen `TEMP`/`TMP` = Quelle), Windows-Retry-Rename + `.prev-backup`-Sicherung & Wiederherstellung bei bestehenden Bundles (inkl. `--out .`), Post-Publish-Integritätsprüfung (Quelle + Payloads + Manifest-Hash), nicht-werfendes `invalidateManifestSync` + finale Post-`rmSync`-Prüfung sowie fail-closed Backup-Erhalt & Diagnose bei Wiederherstellungsfehlern *(kumulatives externes GPT-6.2-Sol-High-`GO` @ `f9edf06e`)*.
+  - `c6a0bdba` — Reine Test-Anpassung in `tests/plugin-contributions.test.ts` (Temp-Bootstrap vor Blocker-3-Guard) und `tests/m0-audit-desktop-transport-3-5-3-10.test.ts` (direktes `DatabaseSync` ohne `.profile.lock` in den 6 WAL-Test-Hooks für Blocker 1b–1g); **0 Produktionscode-Änderungen** *(externes GPT-6.2-Sol-High-`GO` bestätigt @ `c6a0bdba`)*.
+
+### Verifikation & Messwerte
+- **E2E-Performance- & Budget-Nachweis (`tests/m0-07-e2e-build-and-crash-matrix.test.ts`):**
+  - SQLite-Write-Latenzen (`chat`, `evidence`, `goal`, `exam-sim`): alle Mediane ~6,85–7,19 ms, Max ≤ 11,04 ms (< 25 ms Gate).
+  - Streaming-Budgets (64,10 MiB): Download-RSS-Delta 33,71 MiB, Restore-RSS-Delta 4,18 MiB.
+- **Vollständiges `npm test` (`NODE_OPTIONS="--max-old-space-size=4096"`):**
+  - Auf `7b5ddfc9`: **6.166 Tests, 872 Suites, 6.157 Pass, 0 Fail, 0 Cancelled, 9 vorbestehende Windows-POSIX-Skips** (alle 33 `tests/m0-*.test.ts`: **399/399 Pass, 0 Fail, 0 Skips**).
+  - Auf `f9edf06e`: **6.193 Tests, 875 Suites, 6.177 Pass, 9 vorbestehende Windows-POSIX-Skips, 7 reine Test-Anpassungen** in 2 Dateien (`plugin-contributions.test.ts` & `m0-audit-desktop-transport-3-5-3-10.test.ts`).
+  - Auf `c6a0bdba` (0 Produktionsdateien geändert seit `f9edf06e`): beide angepassten Testdateien **36/36 Pass, 0 Fail, 0 Skips** (unabhängig bestätigt im externen Review-`GO`); zudem `m0-07-legacy-cli-guards` + `migration` **49/49 Pass, 0 Fail, 0 Skips** (auf `f9edf06e`, unverändert in `c6a0bdba`).
+- **Statische & Graph-Gates auf `c6a0bdba`:**
+  - `node --check electron/local-migrate-v2.cjs`: Exit 0.
+  - `npx tsc --noEmit`: Exit 0.
+  - `npm run lint`: Exit 0 (0 Fehler, 1 vorbestehende Warnung in `tests/source-name-ui.test.tsx`).
+  - `git diff --check`: Exit 0.
+  - `graphify update .`: Exit 0 (13.325 Nodes, 41.309 Edges, 379 Communities; keine Topologieänderung in `c6a0bdba`).
+- **Externe Reviews (vollständige Kette in [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md)):**
+  - DeepSeek-Ticket-Review `M0-07-T7` (`7b5ddfc9`): **`GO`**.
+  - GPT-6.2-Sol-High-Abschlussreview + Re-Reviews 1–6 + finale Bestätigung (`c6a0bdba433b0bcfb242a182cdd65538506d17d2`): **`GO`**.
+
+---
+
+## 9. Konkreter nächster Schritt
+
+- **STOPP am externen M0-07-`GO` (`c6a0bdba` + dieser reine Doku-Folgecommit).**
+- **Wartet auf explizite Nutzerfreigabe für:**
+  1. Fast-Forward-Integration von `m0/m0-07-live-cutover` nach `main` (`git merge --ff-only`, aktuell `main` unverändert @ `f5bce134`) + optionalen abschließenden Verifikationslauf auf `main`.
+  2. Danach (separat und erst nach Freigabe): Start von **`M0-08`** (Plattform- & Voll-Abnahme).
+- **Kein Merge nach `main`, kein `git push`, kein Start von `M0-08` ohne Freigabe.**

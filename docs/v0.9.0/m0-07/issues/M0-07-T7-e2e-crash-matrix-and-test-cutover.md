@@ -1,7 +1,7 @@
 # M0-07-T7 — Bestands-Test-Cutover, echte Crash-/Build-/Multi-Route-E2E-Abnahme & M0-07-Gate
 
 - **Ticket-ID:** `M0-07-T7`
-- **Status:** `OFFEN` (wartet auf `M0-07-T4`, `M0-07-T5`, `M0-07-T6`)
+- **Status:** `ERLEDIGT auf m0/m0-07-live-cutover` (Ticket-DeepSeek-Review `GO` @ `7b5ddfc9478deca3bf772ad57931ae8b0ffd55c3`; kumulatives externes GPT-6.2-Sol-High-M0-07-Release-Gate **`GO`** @ `c6a0bdba433b0bcfb242a182cdd65538506d17d2`, Code-Stand unverändert seit `f9edf06e604f4016e2900d58fbeb931fbba72101`; `main` unverändert @ `f5bce134`, unpushed)
 - **Integrationsbranch:** `m0/m0-07-live-cutover`
 - **Audit- / Plan-Bezug:** Audit `4.1`, `5.1`–`5.4` (lokaler Prozess-/HTTP-Nachweis), Implementierungsplan Task 0.5 (Latenz- & Streaming-Budget), Review-Abschnitt „Mittlere Befunde und fehlende Abnahmekriterien“
 - **Priorität:** `Kritisch` (Abschluss-Gate auf `m0/m0-07-live-cutover` vor externem M0-07-Gesamtreview)
