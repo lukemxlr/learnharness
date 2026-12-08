@@ -50,14 +50,14 @@ sudo chown -R learnharness:learnharness /opt/learnharness/standalone
 rm -f "/tmp/LearnHarness-${VERSION}-server-linux-x64.tar.gz"
 ```
 
-**Upgrading an existing server later (1 command with automatic rollback):**
+**Upgrading an existing server later (1 command with fail-closed upgrade/rollback protection):**
 
 ```bash
-# Update to the latest GitHub release (or pass a specific tag like v0.7.3)
+# Update to the latest GitHub release (or pass a specific tag like v0.9.0)
 sudo bash /opt/learnharness/src/scripts/update-server.sh
 ```
 
-`scripts/update-server.sh` downloads the prebuilt Linux x64 server bundle, verifies its `server.js` and `package.json`, atomically swaps `/opt/learnharness/standalone`, restarts `learnharness.service`, verifies `/api/health`, and automatically rolls back to the previous build if the health check fails. Your data in `/var/lib/learnharness/data` is never touched.
+`scripts/update-server.sh` acquires an exclusive non-blocking lock (`/opt/learnharness/.update-server.lock`), downloads and verifies the prebuilt Linux x64 standalone bundle (`server.js`, `package.json`, and `lh-bundle-meta.json`), resolves the effective `systemd` `LH_DATA_DIR`, enforces SQLite downgrade and schema-compatibility guards before stopping the service, atomically swaps `/opt/learnharness/standalone`, restarts `learnharness.service`, polls `/api/health` (`200 {"ok":true}`, waiting on `503 retryable:true`, failing fast on `503 retryable:false`), and performs a fail-closed rollback on failure (blocking any rollback to a JSON-only or lower-schema bundle once `learnharness.db` or migration/recovery/lock markers exist). Your data in `LH_DATA_DIR` is never modified by the updater. See [Section 6.3](#63-updating-the-server-safely) for the full contract.
 
 #### Option B — Build the standalone server from source (4 GB+ RAM host or Docker)
 
@@ -328,7 +328,21 @@ sudo systemctl start learnharness
 
 ### 6.3 Updating the server safely
 
-**Fast update using the prebuilt release tarball (recommended for 2 GB RAM LXCs):**
+**Recommended: automated updater with fail-closed SQLite upgrade/rollback guards (`scripts/update-server.sh`):**
+
+```bash
+# Update to the latest GitHub release (or pass a specific tag, e.g. v0.9.0)
+sudo bash /opt/learnharness/src/scripts/update-server.sh
+```
+
+What `scripts/update-server.sh` guarantees:
+- **Single-updater concurrency lock:** acquires a non-blocking `flock` on `${LH_INSTALL_ROOT}/.update-server.lock` (`UPDATE_ALREADY_IN_PROGRESS` on concurrent invocations without disturbing the active run's staging directory).
+- **Effective `systemd` `LH_DATA_DIR` resolution:** evaluates `systemctl show -p Environment,EnvironmentFiles,UnsetEnvironment learnharness` in exact `systemd` precedence (`Environment=` → `EnvironmentFile=` in order → `UnsetEnvironment=`, matching [Section 6.4](#64-offline-recovery-for-a-stale-or-empty-profilelock)), falling back to `LH_ENV_FILE` only when `systemctl show` is unavailable/empty. Passing `LH_DATA_DIR=/abs/path` explicitly in the environment is supported only as a deliberate test/operator override. Unresolvable, relative, or unset paths abort fail-closed (`DATA_DIR_UNRESOLVABLE`).
+- **Storage capability & SQLite schema compatibility:** classifies bundles primarily via `lh-bundle-meta.json` (`storageEngine: "sqlite"`, integer `dbSchemaVersion >= 1`), secondarily via Semver (`>= 0.9.0` → `sqlite`, `< 0.9.0` → `legacy-json`), and fails closed on corrupt metadata. Upgrades from `0.8.2` (`legacy-json`) to `0.8.2` (`sqlite`) are not falsely skipped as "already on version". Before stopping the service, the updater scans `LH_DATA_DIR` read-only for `learnharness.db*`, `.migrating*`, `.restore-rollback-*`, `.restore-committed`, `.restore-stage-*`, `.replace-journal.json`, and `.profile.lock`, and verifies `PRAGMA user_version` (including uncheckpointed WAL frames without mutating `LH_DATA_DIR`): any downgrade to a `legacy-json`, `unknown`, or lower-schema bundle aborts immediately (`SQLITE_DOWNGRADE_BLOCKED` / `SQLITE_SCHEMA_INCOMPATIBLE` / `SQLITE_SCHEMA_UNREADABLE`).
+- **Differentiated `/api/health` polling:** waits up to `LH_HEALTH_TIMEOUT_SECONDS` (default `45`) while `/api/health` returns `503` with `retryable: true` (`BOOT_IN_PROGRESS`), succeeds only on `200 {"ok":true}` + active unit, and fails fast immediately on `503` with `retryable: false` (`PROFILE_LOCKED`, `PROFILE_QUARANTINED`, `BOOT_FAILED`), printing `code`, `error`, `lockPath`, and a pointer to [Section 6.4](#64-offline-recovery-for-a-stale-or-empty-profilelock).
+- **Fail-closed rollback:** on upgrade failure, `rollback()` first stops `learnharness` and verifies that the unit is inactive and no `MainPID` remains alive (`ROLLBACK_STOP_FAILED` otherwise), then re-checks `LH_DATA_DIR` markers and `PRAGMA user_version`. If any SQLite/migration/recovery/lock marker exists and the previous bundle is not `sqlite` — or its `dbSchemaVersion` is below `PRAGMA user_version` — rollback is **hard-blocked** (`SQLITE_PUBLISHED_ROLLBACK_BLOCKED` / `SQLITE_SCHEMA_ROLLBACK_BLOCKED`): the service stays stopped and `standalone.prev` remains untouched. When rollback is allowed, `standalone.prev` is restored safely, the service is started, and genuine readiness (`systemctl is-active` + `GET /api/health` → `200 {"ok":true}`) is verified (`ROLLBACK_START_FAILED` / `ROLLBACK_HEALTH_FAILED` on failure; exit code is always `1` because the upgrade failed).
+
+**Manual update using the prebuilt release tarball (if not using `update-server.sh`):**
 
 ```bash
 cd /opt/learnharness/src

@@ -3,11 +3,12 @@
 #
 # Usage:
 #   sudo bash /opt/learnharness/src/scripts/update-server.sh            # update to latest GitHub release
-#   sudo bash /opt/learnharness/src/scripts/update-server.sh v0.7.3     # update to a specific release tag
+#   sudo bash /opt/learnharness/src/scripts/update-server.sh v0.9.0     # update to a specific release tag
 #
 # Safely downloads the prebuilt standalone bundle, verifies its structure,
-# swaps /opt/learnharness/standalone atomically, restarts learnharness.service,
-# verifies /api/health, and automatically rolls back on failure.
+# storage capability, and SQLite schema compatibility, swaps
+# /opt/learnharness/standalone atomically, restarts learnharness.service,
+# verifies /api/health, and performs a fail-closed rollback on failure.
 # Never modifies /var/lib/learnharness/data or /etc/learnharness.
 
 set -euo pipefail
@@ -20,14 +21,10 @@ PREV_DIR="${INSTALL_ROOT}/standalone.prev"
 SERVICE_NAME="${LH_SERVICE_NAME:-learnharness}"
 SERVICE_USER="${LH_SERVICE_USER:-learnharness}"
 ENV_FILE="${LH_ENV_FILE:-/etc/learnharness/learnharness.env}"
-DETECTED_PORT="3000"
-if [ -f "$ENV_FILE" ]; then
-  PORT_LINE="$(grep -E '^PORT=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d "[:space:]\"'")" || true
-  if [[ "$PORT_LINE" =~ ^[0-9]+$ ]]; then
-    DETECTED_PORT="$PORT_LINE"
-  fi
-fi
-HEALTH_URL="${LH_HEALTH_URL:-http://127.0.0.1:${DETECTED_PORT}/api/health}"
+UPDATE_LOCK_FILE="${LH_UPDATE_LOCK_FILE:-${INSTALL_ROOT}/.update-server.lock}"
+HEALTH_TIMEOUT_SECONDS="${LH_HEALTH_TIMEOUT_SECONDS:-45}"
+HEALTH_POLL_INTERVAL_SECONDS="${LH_HEALTH_POLL_INTERVAL_SECONDS:-1}"
+STOP_TIMEOUT_SECONDS="${LH_STOP_TIMEOUT_SECONDS:-20}"
 REQUESTED_TAG="${1:-}"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -35,16 +32,603 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-for cmd in curl tar node systemctl; do
+for cmd in curl tar node systemctl flock sha256sum; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Required command not found: $cmd" >&2
     exit 1
   fi
 done
 
+if ! [[ "$HEALTH_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: Invalid LH_HEALTH_TIMEOUT_SECONDS (${HEALTH_TIMEOUT_SECONDS}); expected positive integer." >&2
+  exit 1
+fi
+
+if ! [[ "$STOP_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "ERROR: Invalid LH_STOP_TIMEOUT_SECONDS (${STOP_TIMEOUT_SECONDS}); expected positive integer." >&2
+  exit 1
+fi
+
+if ! [[ "$HEALTH_POLL_INTERVAL_SECONDS" =~ ^([0-9]+(\.[0-9]+)?|\.[0-9]+)$ ]] || ! awk -v v="$HEALTH_POLL_INTERVAL_SECONDS" 'BEGIN { exit !(v > 0) }'; then
+  echo "ERROR: Invalid LH_HEALTH_POLL_INTERVAL_SECONDS (${HEALTH_POLL_INTERVAL_SECONDS}); expected positive number." >&2
+  exit 1
+fi
+
+# Acquire exclusive non-blocking updater lock before touching staging, downloads, or service state.
+mkdir -p "$(dirname "$UPDATE_LOCK_FILE")"
+exec 9>>"$UPDATE_LOCK_FILE"
+if ! flock -n 9; then
+  HOLDER_PID="$(cat "$UPDATE_LOCK_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+  echo "ERROR: UPDATE_ALREADY_IN_PROGRESS — another update-server.sh instance holds ${UPDATE_LOCK_FILE}${HOLDER_PID:+ (pid ${HOLDER_PID})}." >&2
+  exit 1
+fi
+printf '%s\n' "$$" >"$UPDATE_LOCK_FILE" 2>/dev/null || true
+
+TMP_TAR=""
+TMP_HEALTH=""
+TMP_SHA=""
+STAGE_OWNED=0
+
+cleanup() {
+  [ -n "$TMP_TAR" ] && rm -f "$TMP_TAR"
+  [ -n "$TMP_HEALTH" ] && rm -f "$TMP_HEALTH"
+  [ -n "$TMP_SHA" ] && rm -f "$TMP_SHA"
+  if [ "$STAGE_OWNED" -eq 1 ]; then
+    rm -rf "$STAGE_DIR" "${STAGE_DIR}.unwrapped"
+  fi
+}
+trap cleanup EXIT
+
+# Resolve effective systemd environment (Environment= -> EnvironmentFile= in order -> UnsetEnvironment=).
+# Falls back to ENV_FILE only when `systemctl show` is unavailable or returns empty output.
+# An explicit LH_DATA_DIR environment variable acts as a documented test/operator override.
+resolve_systemd_env() {
+  local show_output=""
+  local show_ok="0"
+  if show_output="$(systemctl show -p Environment,EnvironmentFiles,UnsetEnvironment "$SERVICE_NAME" 2>/dev/null)"; then
+    show_ok="1"
+  fi
+
+  local has_override="0"
+  local override_val=""
+  if [ "${LH_DATA_DIR+x}" = "x" ]; then
+    has_override="1"
+    override_val="${LH_DATA_DIR}"
+  fi
+
+  printf '%s' "$show_output" | node -e '
+const fs = require("node:fs");
+const [showOk, envFilePath, hasOverride, overrideVal] = process.argv.slice(1);
+const showRaw = fs.readFileSync(0, "utf8");
+
+function fail(reason) {
+  console.error("ERROR: DATA_DIR_UNRESOLVABLE — " + reason);
+  process.exit(1);
+}
+
+function splitSystemdWords(input) {
+  const words = [];
+  let cur = "";
+  let inToken = false;
+  let quote = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote === "\x27") {
+      if (ch === "\x27") {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (quote === "\"") {
+      if (ch === "\"") {
+        quote = null;
+      } else if (ch === "\\" && i + 1 < input.length) {
+        const next = input[++i];
+        if (next === "n") cur += "\n";
+        else if (next === "t") cur += "\t";
+        else if (next === "r") cur += "\r";
+        else cur += next;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === " " || ch === "\t") {
+      if (inToken) {
+        words.push(cur);
+        cur = "";
+        inToken = false;
+      }
+      continue;
+    }
+    inToken = true;
+    if (ch === "\"" || ch === "\x27") {
+      quote = ch;
+    } else if (ch === "\\" && i + 1 < input.length) {
+      cur += input[++i];
+    } else {
+      cur += ch;
+    }
+  }
+  if (quote !== null) fail("Unclosed quote in systemd property value.");
+  if (inToken) words.push(cur);
+  return words;
+}
+
+function parseEnvFile(filePath, envMap) {
+  const raw = fs.readFileSync(filePath, "utf8");
+  const physicalLines = raw.split(/\r?\n/);
+  const logicalLines = [];
+  let acc = "";
+  for (const line of physicalLines) {
+    if (acc === "" && /^\s*(?:[#;]|$)/.test(line)) continue;
+    if (line.endsWith("\\")) {
+      acc += line.slice(0, -1);
+    } else {
+      logicalLines.push(acc + line);
+      acc = "";
+    }
+  }
+  if (acc !== "") logicalLines.push(acc);
+
+  for (const rawLine of logicalLines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (
+      (val.startsWith("\"") && val.endsWith("\"") && val.length >= 2) ||
+      (val.startsWith("\x27") && val.endsWith("\x27") && val.length >= 2)
+    ) {
+      const q = val[0];
+      val = val.slice(1, -1);
+      if (q === "\"") {
+        val = val.replace(/\\(["\\ntr])/g, (_, c) =>
+          c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : c
+        );
+      }
+    }
+    envMap.set(key, val);
+  }
+}
+
+function parseEnvironmentFilesProp(propValue) {
+  const tokens = splitSystemdWords(propValue);
+  const specs = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    let filePath = tok;
+    let ignoreErrors = false;
+    if (filePath.startsWith("-")) {
+      ignoreErrors = true;
+      filePath = filePath.slice(1);
+    }
+    if (i + 1 < tokens.length && /^\(ignore_errors=(yes|no)\)$/.test(tokens[i + 1])) {
+      ignoreErrors = tokens[i + 1] === "(ignore_errors=yes)";
+      i++;
+    }
+    if (!filePath) fail("Empty path in systemd EnvironmentFiles property.");
+    specs.push({ filePath, ignoreErrors });
+  }
+  return specs;
+}
+
+const envMap = new Map();
+const props = new Map();
+if (showOk === "1" && showRaw.trim() !== "") {
+  for (const line of showRaw.split(/\r?\n/)) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq);
+    const val = line.slice(eq + 1);
+    if (key === "Environment" || key === "EnvironmentFiles" || key === "UnsetEnvironment") {
+      props.set(key, val);
+    }
+  }
+}
+
+const usedSystemd = props.size > 0;
+if (usedSystemd) {
+  // 1) Environment=
+  const envProp = props.get("Environment") || "";
+  for (const token of splitSystemdWords(envProp)) {
+    const eq = token.indexOf("=");
+    if (eq > 0) envMap.set(token.slice(0, eq), token.slice(eq + 1));
+  }
+  // 2) EnvironmentFiles= (applied AFTER Environment=, in order)
+  const filesProp = props.get("EnvironmentFiles") || "";
+  for (const spec of parseEnvironmentFilesProp(filesProp)) {
+    if (!fs.existsSync(spec.filePath)) {
+      if (spec.ignoreErrors) continue;
+      fail("Required systemd EnvironmentFile does not exist: " + spec.filePath);
+    }
+    try {
+      parseEnvFile(spec.filePath, envMap);
+    } catch (err) {
+      fail("Cannot read systemd EnvironmentFile " + spec.filePath + ": " + (err && err.message ? err.message : String(err)));
+    }
+  }
+  // 3) UnsetEnvironment= (applied AFTER both Environment= and EnvironmentFile=)
+  const unsetProp = props.get("UnsetEnvironment") || "";
+  for (const token of splitSystemdWords(unsetProp)) {
+    const eq = token.indexOf("=");
+    if (eq > 0) {
+      const k = token.slice(0, eq);
+      const expected = token.slice(eq + 1);
+      if (envMap.get(k) === expected) envMap.delete(k);
+    } else if (token) {
+      envMap.delete(token);
+    }
+  }
+} else if (envFilePath && fs.existsSync(envFilePath)) {
+  try {
+    parseEnvFile(envFilePath, envMap);
+  } catch (err) {
+    fail("Cannot read fallback ENV_FILE " + envFilePath + ": " + (err && err.message ? err.message : String(err)));
+  }
+}
+
+let dataDir = "";
+let source = usedSystemd ? "systemd" : "env-file";
+if (hasOverride === "1") {
+  dataDir = overrideVal;
+  source = "override";
+} else {
+  dataDir = envMap.get("LH_DATA_DIR") || "";
+}
+
+if (!dataDir || !dataDir.startsWith("/") || /[\0\r\n\t]/.test(dataDir)) {
+  fail("Effective LH_DATA_DIR is missing or not an absolute path (source=" + source + ", value=" + JSON.stringify(dataDir) + ").");
+}
+if (source !== "override" && /%[a-zA-Z%]|\$[A-Za-z_{]/.test(dataDir)) {
+  fail("Effective LH_DATA_DIR contains unexpanded specifier or variable (" + dataDir + ").");
+}
+
+let port = "3000";
+const rawPort = (envMap.get("PORT") || "").trim();
+if (/^[0-9]+$/.test(rawPort)) {
+  const num = Number(rawPort);
+  if (num >= 1 && num <= 65535) port = String(num);
+}
+
+process.stdout.write(dataDir + "\t" + port + "\t" + source + "\n");
+' -- "$show_ok" "$ENV_FILE" "$has_override" "$override_val"
+}
+
+# Classify a bundle directory into: capability (sqlite|legacy-json|unknown), schemaVersion (int|unknown|0), packageVersion.
+classify_bundle() {
+  local dir="$1"
+  node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.argv[1];
+
+let pkgVersion = "unknown";
+const pkgPath = path.join(dir, "package.json");
+if (fs.existsSync(pkgPath)) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    if (pkg && typeof pkg.version === "string" && pkg.version.trim() !== "") {
+      pkgVersion = pkg.version.trim();
+    }
+  } catch {
+    pkgVersion = "unknown";
+  }
+}
+
+const metaPath = path.join(dir, "lh-bundle-meta.json");
+if (fs.existsSync(metaPath)) {
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    if (
+      meta &&
+      typeof meta === "object" &&
+      !Array.isArray(meta) &&
+      meta.storageEngine === "sqlite" &&
+      Number.isInteger(meta.dbSchemaVersion) &&
+      meta.dbSchemaVersion >= 1
+    ) {
+      process.stdout.write("sqlite\t" + meta.dbSchemaVersion + "\t" + pkgVersion + "\n");
+      process.exit(0);
+    }
+  } catch {
+    // fall through to fail-closed unknown
+  }
+  process.stdout.write("unknown\t0\t" + pkgVersion + "\n");
+  process.exit(0);
+}
+
+const m = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(pkgVersion);
+if (m) {
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  if (major > 0 || (major === 0 && minor >= 9)) {
+    process.stdout.write("sqlite\tunknown\t" + pkgVersion + "\n");
+    process.exit(0);
+  }
+  process.stdout.write("legacy-json\t0\t" + pkgVersion + "\n");
+  process.exit(0);
+}
+
+process.stdout.write("unknown\t0\t" + pkgVersion + "\n");
+' -- "$dir"
+}
+
+# Inspect LH_DATA_DIR for SQLite/migration/recovery/lock markers and actual PRAGMA user_version compatibility
+# without ever writing to or mutating LH_DATA_DIR.
+inspect_data_dir_compat() {
+  local data_dir="$1"
+  local bundle_cap="$2"
+  local bundle_schema="$3"
+  local mode="$4" # upgrade | rollback
+
+  node -e '
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { DatabaseSync } = require("node:sqlite");
+
+const [dataDir, bundleCap, bundleSchema, mode] = process.argv.slice(1);
+const MARKER_RE = /^(?:learnharness\.db(?:-(?:wal|shm|journal)|\.migrating.*)?|\.profile\.lock|\.migrating.*|\.restore-(?:rollback|stage)-.*|\.restore-committed|\.replace-journal\.json)$/;
+const unreadableCode = mode === "rollback" ? "ROLLBACK_DATA_DIR_UNREADABLE" : "DATA_DIR_UNREADABLE";
+
+function failUnreadable(reason) {
+  console.error("ERROR: " + unreadableCode + " — " + reason);
+  process.exit(1);
+}
+
+function readUserVersion(target, openOpts) {
+  const db = openOpts ? new DatabaseSync(target, openOpts) : new DatabaseSync(target);
+  try {
+    const row = db.prepare("PRAGMA user_version").get();
+    return Number(row && row.user_version);
+  } finally {
+    db.close();
+  }
+}
+
+if (!fs.existsSync(dataDir)) {
+  process.exit(0);
+}
+
+let stat;
+try {
+  stat = fs.statSync(dataDir);
+} catch (err) {
+  failUnreadable("cannot stat " + dataDir + ": " + (err && err.message ? err.message : String(err)));
+}
+
+if (!stat.isDirectory()) {
+  failUnreadable("LH_DATA_DIR is not a directory: " + dataDir);
+}
+
+let entries;
+try {
+  entries = fs.readdirSync(dataDir);
+} catch (err) {
+  failUnreadable("cannot read " + dataDir + ": " + (err && err.message ? err.message : String(err)));
+}
+
+const markers = entries.filter((name) => MARKER_RE.test(name)).sort();
+if (markers.length === 0) {
+  process.exit(0);
+}
+
+if (bundleCap !== "sqlite") {
+  const code = mode === "rollback" ? "SQLITE_PUBLISHED_ROLLBACK_BLOCKED" : "SQLITE_DOWNGRADE_BLOCKED";
+  console.error(
+    "ERROR: " + code + " — profile data directory (" + dataDir + ") contains SQLite/migration/recovery/lock markers [" +
+    markers.join(", ") + "] which are incompatible with bundle capability \"" + bundleCap + "\"."
+  );
+  console.error("See docs/setup-and-operation.md (§6.3 / §6.4) before taking any manual recovery action.");
+  process.exit(1);
+}
+
+const dbPath = path.join(dataDir, "learnharness.db");
+if (fs.existsSync(dbPath)) {
+  let dbUserVersion = null;
+  let tmpDir = null;
+  try {
+    const dbStat = fs.statSync(dbPath);
+    if (!dbStat.isFile()) {
+      throw new Error("learnharness.db is not a regular file");
+    }
+    const walPath = dbPath + "-wal";
+    const journalPath = dbPath + "-journal";
+    const hasNonEmptyWal = fs.existsSync(walPath) && fs.statSync(walPath).size > 0;
+    const hasNonEmptyJournal = fs.existsSync(journalPath) && fs.statSync(journalPath).size > 0;
+    if (hasNonEmptyWal || hasNonEmptyJournal) {
+      // Copy main DB + active WAL/rollback journal into a private temp dir so SQLite replays/rolls back without touching LH_DATA_DIR.
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-schema-probe-"));
+      const tmpDb = path.join(tmpDir, "learnharness.db");
+      fs.copyFileSync(dbPath, tmpDb);
+      if (hasNonEmptyWal) fs.copyFileSync(walPath, tmpDb + "-wal");
+      if (hasNonEmptyJournal) fs.copyFileSync(journalPath, tmpDb + "-journal");
+      dbUserVersion = readUserVersion(tmpDb);
+    } else {
+      dbUserVersion = readUserVersion(pathToFileURL(dbPath).href + "?immutable=1", { readOnly: true });
+    }
+    if (!Number.isInteger(dbUserVersion) || dbUserVersion < 0) {
+      throw new Error("Invalid PRAGMA user_version: " + String(dbUserVersion));
+    }
+  } catch (err) {
+    console.error(
+      "ERROR: SQLITE_SCHEMA_UNREADABLE — failed to verify PRAGMA user_version of " + dbPath + ": " +
+      (err && err.message ? err.message : String(err))
+    );
+    console.error("Refusing to proceed fail-closed. See docs/setup-and-operation.md (§6.3 / §6.4).");
+    process.exit(1);
+  } finally {
+    if (tmpDir) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  const maxSupported = bundleSchema === "unknown" ? 1 : Number(bundleSchema);
+  if (!Number.isInteger(maxSupported) || maxSupported < 1 || dbUserVersion > maxSupported) {
+    const code = mode === "rollback" ? "SQLITE_SCHEMA_ROLLBACK_BLOCKED" : "SQLITE_SCHEMA_INCOMPATIBLE";
+    console.error(
+      "ERROR: " + code + " — learnharness.db has PRAGMA user_version=" + dbUserVersion +
+      ", but the " + (mode === "rollback" ? "previous" : "target") +
+      " bundle only supports dbSchemaVersion=" + bundleSchema + " (max " + maxSupported + ")."
+    );
+    console.error("See docs/setup-and-operation.md (§6.3 / §6.4).");
+    process.exit(1);
+  }
+}
+
+process.exit(0);
+' -- "$data_dir" "$bundle_cap" "$bundle_schema" "$mode"
+}
+
+# Stop the systemd service and verify it is completely inactive with no live MainPID.
+stop_service_and_verify() {
+  local stop_rc=0
+  systemctl stop "$SERVICE_NAME" || stop_rc=$?
+
+  local deadline_ms=""
+  deadline_ms="$(node -e "console.log(Date.now() + Number(process.argv[1]) * 1000)" -- "$STOP_TIMEOUT_SECONDS" 2>/dev/null || true)"
+  if ! [[ "$deadline_ms" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: Failed to compute stop verification deadline." >&2
+    return 1
+  fi
+
+  while true; do
+    local is_active_rc=0
+    systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || is_active_rc=$?
+    local is_active=0
+    # systemd returns 0=active, 3=inactive/failed; any other error while stop_rc!=0 fails closed.
+    if [ "$is_active_rc" -eq 0 ]; then
+      is_active=1
+    elif [ "$is_active_rc" -ne 3 ] && [ "$stop_rc" -ne 0 ]; then
+      echo "ERROR: systemctl stop/is-active failed for ${SERVICE_NAME} (stop_rc=${stop_rc}, is_active_rc=${is_active_rc})." >&2
+      return 1
+    fi
+
+    local show_pid_rc=0
+    local main_pid=""
+    main_pid="$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null)" || show_pid_rc=$?
+    main_pid="$(printf '%s' "$main_pid" | tr -d '[:space:]')"
+    if [ "$show_pid_rc" -ne 0 ] && [ "$stop_rc" -ne 0 ]; then
+      echo "ERROR: systemctl stop/show MainPID failed for ${SERVICE_NAME} (stop_rc=${stop_rc}, show_pid_rc=${show_pid_rc})." >&2
+      return 1
+    fi
+
+    local pid_alive=0
+    if [[ "$main_pid" =~ ^[1-9][0-9]*$ ]]; then
+      if kill -0 "$main_pid" 2>/dev/null; then
+        pid_alive=1
+      fi
+    fi
+
+    if [ "$stop_rc" -eq 0 ] && [ "$is_active" -eq 0 ] && [ "$pid_alive" -eq 0 ]; then
+      return 0
+    fi
+
+    local now_ms=""
+    now_ms="$(node -e "console.log(Date.now())" 2>/dev/null || true)"
+    if ! [[ "$now_ms" =~ ^[0-9]+$ ]] || [ "$now_ms" -ge "$deadline_ms" ]; then
+      echo "ERROR: Service ${SERVICE_NAME} did not stop cleanly within ${STOP_TIMEOUT_SECONDS}s (stop_rc=${stop_rc}, active=${is_active}, main_pid=${main_pid:-0}, pid_alive=${pid_alive})." >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+# Poll /api/health with differentiated handling:
+#   200 { ok: true }           -> returns 0 (healthy)
+#   503 { retryable: true }    -> keeps polling until LH_HEALTH_TIMEOUT_SECONDS
+#   503 { retryable: false }   -> fail-fast immediately (returns 2) with diagnostics + §6.4 link
+#   timeout / other error      -> returns 1
+wait_for_health() {
+  local phase="$1"
+  local deadline_ms=""
+  deadline_ms="$(node -e "console.log(Date.now() + Number(process.argv[1]) * 1000)" -- "$HEALTH_TIMEOUT_SECONDS" 2>/dev/null || true)"
+  if ! [[ "$deadline_ms" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: Failed to compute health polling deadline." >&2
+    return 1
+  fi
+
+  while true; do
+    local http_code="000"
+    : >"$TMP_HEALTH"
+    if http_code="$(curl -sS --max-time 5 -o "$TMP_HEALTH" -w '%{http_code}' "$HEALTH_URL" 2>/dev/null)"; then
+      :
+    else
+      http_code="000"
+    fi
+
+    local verdict=""
+    verdict="$(node -e '
+const fs = require("node:fs");
+const [httpCode, bodyFile] = process.argv.slice(1);
+let body = null;
+try {
+  const raw = fs.readFileSync(bodyFile, "utf8").trim();
+  if (raw) body = JSON.parse(raw);
+} catch {
+  body = null;
+}
+
+if (httpCode === "200" && body && body.ok === true) {
+  process.stdout.write("HEALTHY\n");
+  process.exit(0);
+}
+if (httpCode === "503" && body && typeof body === "object") {
+  if (body.retryable === true) {
+    process.stdout.write("RETRYABLE\t" + (body.code || "BOOT_IN_PROGRESS") + "\n");
+    process.exit(0);
+  }
+  if (body.retryable === false) {
+    process.stdout.write(
+      "FAIL_FAST\t" +
+      String(body.code || "UNKNOWN").replace(/[\t\r\n]/g, " ") + "\t" +
+      String(body.error || "Non-retryable health failure").replace(/[\t\r\n]/g, " ") + "\t" +
+      String(body.lockPath || "").replace(/[\t\r\n]/g, " ") + "\n"
+    );
+    process.exit(0);
+  }
+}
+process.stdout.write("WAIT\t" + httpCode + "\n");
+' -- "$http_code" "$TMP_HEALTH" 2>/dev/null || true)"
+
+    local status_kind="${verdict%%$'\t'*}"
+    if [ "$status_kind" = "HEALTHY" ]; then
+      return 0
+    fi
+    if [ "$status_kind" = "FAIL_FAST" ]; then
+      IFS=$'\t' read -r _ ff_code ff_error ff_lock_path <<< "$verdict"
+      echo "ERROR: Health check (${phase}) failed non-retryably: code=${ff_code}, error=${ff_error}${ff_lock_path:+, lockPath=${ff_lock_path}}." >&2
+      echo "See docs/setup-and-operation.md (§6.4 Offline Recovery) for recovery guidance." >&2
+      return 2
+    fi
+
+    local now_ms=""
+    now_ms="$(node -e "console.log(Date.now())" 2>/dev/null || true)"
+    if ! [[ "$now_ms" =~ ^[0-9]+$ ]] || [ "$now_ms" -ge "$deadline_ms" ]; then
+      echo "ERROR: Health check (${phase}) timed out after ${HEALTH_TIMEOUT_SECONDS}s (last status=${http_code})." >&2
+      return 1
+    fi
+    sleep "$HEALTH_POLL_INTERVAL_SECONDS"
+  done
+}
+
+# Resolve effective systemd LH_DATA_DIR and PORT up front (fail-closed if unresolvable).
+RESOLVED_ENV="$(resolve_systemd_env)"
+IFS=$'\t' read -r EFFECTIVE_DATA_DIR DETECTED_PORT DATA_DIR_SOURCE <<< "$RESOLVED_ENV"
+HEALTH_URL="${LH_HEALTH_URL:-http://127.0.0.1:${DETECTED_PORT}/api/health}"
+
+CURRENT_CAPABILITY="unknown"
+CURRENT_SCHEMA_VERSION="0"
 CURRENT_VERSION="unknown"
-if [ -f "${STANDALONE_DIR}/package.json" ]; then
-  CURRENT_VERSION="$(node -e "console.log(require('${STANDALONE_DIR}/package.json').version || 'unknown')" 2>/dev/null || echo unknown)"
+if [ -d "$STANDALONE_DIR" ]; then
+  IFS=$'\t' read -r CURRENT_CAPABILITY CURRENT_SCHEMA_VERSION CURRENT_VERSION <<< "$(classify_bundle "$STANDALONE_DIR")"
 fi
 
 if [ -n "$REQUESTED_TAG" ]; then
@@ -55,25 +639,20 @@ else
     | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); if (!d.tag_name) process.exit(1); console.log(d.tag_name);")"
 fi
 
+if ! [[ "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+  echo "ERROR: Invalid release tag (${TAG}); expected format like v0.9.0." >&2
+  exit 1
+fi
+
 VERSION="${TAG#v}"
 TARBALL_NAME="LearnHarness-${VERSION}-server-linux-x64.tar.gz"
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${TARBALL_NAME}"
 TMP_TAR="$(mktemp "/tmp/learnharness-${VERSION}-XXXXXX.tar.gz")"
 TMP_HEALTH="$(mktemp "/tmp/learnharness-health-XXXXXX.json")"
 
-cleanup() {
-  rm -f "$TMP_TAR" "$TMP_HEALTH"
-  rm -rf "$STAGE_DIR"
-}
-trap cleanup EXIT
-
-echo "Current server version: ${CURRENT_VERSION}"
+echo "Current server version: ${CURRENT_VERSION} (capability=${CURRENT_CAPABILITY}, dbSchema=${CURRENT_SCHEMA_VERSION})"
 echo "Target release:         ${TAG} (${TARBALL_NAME})"
-
-if [ "$CURRENT_VERSION" = "$VERSION" ] && [ "${LH_FORCE_UPDATE:-0}" != "1" ]; then
-  echo "Server is already on version ${VERSION}. Set LH_FORCE_UPDATE=1 to reinstall."
-  exit 0
-fi
+echo "Effective LH_DATA_DIR:  ${EFFECTIVE_DATA_DIR} (source=${DATA_DIR_SOURCE})"
 
 echo "Downloading ${DOWNLOAD_URL}..."
 curl -fL --retry 3 -o "$TMP_TAR" "$DOWNLOAD_URL"
@@ -84,6 +663,7 @@ if curl -fsSL --retry 2 -o "$TMP_SHA" "$SHA_URL" 2>/dev/null; then
   EXPECTED_SHA="$(awk '{print $1}' "$TMP_SHA" | tr -d '[:space:]')"
   ACTUAL_SHA="$(sha256sum "$TMP_TAR" | awk '{print $1}')"
   rm -f "$TMP_SHA"
+  TMP_SHA=""
   if [ -z "$EXPECTED_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
     echo "ERROR: SHA-256 checksum mismatch for ${TARBALL_NAME}! Expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}." >&2
     exit 1
@@ -91,6 +671,7 @@ if curl -fsSL --retry 2 -o "$TMP_SHA" "$SHA_URL" 2>/dev/null; then
   echo "Verified SHA-256 checksum (${ACTUAL_SHA})."
 else
   rm -f "$TMP_SHA"
+  TMP_SHA=""
   if [ "${LH_REQUIRE_SHA256:-0}" = "1" ]; then
     echo "ERROR: Required checksum file ${SHA_URL} not available. Aborting." >&2
     exit 1
@@ -99,7 +680,8 @@ else
 fi
 
 echo "Extracting and verifying bundle..."
-rm -rf "$STAGE_DIR"
+STAGE_OWNED=1
+rm -rf "$STAGE_DIR" "${STAGE_DIR}.unwrapped"
 mkdir -p "$STAGE_DIR"
 tar -xzf "$TMP_TAR" -C "$STAGE_DIR"
 
@@ -115,49 +697,113 @@ if [ ! -f "${STAGE_DIR}/server.js" ]; then
   mv "${STAGE_DIR}.unwrapped" "$STAGE_DIR"
 fi
 
-STAGED_VERSION="$(node -e "console.log(require('${STAGE_DIR}/package.json').version || '')" 2>/dev/null || true)"
+IFS=$'\t' read -r TARGET_CAPABILITY TARGET_SCHEMA_VERSION STAGED_VERSION <<< "$(classify_bundle "$STAGE_DIR")"
 if [ "$STAGED_VERSION" != "$VERSION" ]; then
   echo "ERROR: Archive package.json version (${STAGED_VERSION}) does not match target (${VERSION}). Aborting." >&2
   exit 1
 fi
+echo "Staged bundle:          ${STAGED_VERSION} (capability=${TARGET_CAPABILITY}, dbSchema=${TARGET_SCHEMA_VERSION})"
+
+if [ "$CURRENT_VERSION" = "$VERSION" ] \
+  && [ "$CURRENT_CAPABILITY" = "$TARGET_CAPABILITY" ] \
+  && [ "$CURRENT_SCHEMA_VERSION" = "$TARGET_SCHEMA_VERSION" ] \
+  && [ "${LH_FORCE_UPDATE:-0}" != "1" ]; then
+  echo "Server is already on version ${VERSION} (capability=${CURRENT_CAPABILITY}, dbSchema=${CURRENT_SCHEMA_VERSION}). Set LH_FORCE_UPDATE=1 to reinstall."
+  exit 0
+fi
+
+# Pre-upgrade downgrade & SQLite schema compatibility guard (before stopping service or mutating anything).
+inspect_data_dir_compat "$EFFECTIVE_DATA_DIR" "$TARGET_CAPABILITY" "$TARGET_SCHEMA_VERSION" "upgrade"
 
 chown -R "${SERVICE_USER}:${SERVICE_USER}" "$STAGE_DIR"
 
+PREV_CAPABILITY="$CURRENT_CAPABILITY"
+PREV_SCHEMA_VERSION="$CURRENT_SCHEMA_VERSION"
+
 rollback() {
-  echo "Health check failed — rolling back to previous version (${CURRENT_VERSION})..." >&2
-  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
-  rm -rf "$STANDALONE_DIR"
-  if [ -d "$PREV_DIR" ]; then
-    mv "$PREV_DIR" "$STANDALONE_DIR"
+  local reason="${1:-Upgrade health check failed}"
+  echo "${reason} — initiating fail-closed rollback to previous version (${CURRENT_VERSION}, capability=${PREV_CAPABILITY})..." >&2
+
+  # Step 1: Stop service completely and verify no active unit or live MainPID remains.
+  if ! stop_service_and_verify; then
+    echo "ERROR: ROLLBACK_STOP_FAILED — refusing to modify ${STANDALONE_DIR} or ${PREV_DIR} while ${SERVICE_NAME} may still be running." >&2
+    echo "Inspect service state with: systemctl status ${SERVICE_NAME} && journalctl -u ${SERVICE_NAME} -n 80 --no-pager" >&2
+    exit 1
   fi
-  systemctl start "$SERVICE_NAME" || true
-  echo "Rollback complete. Inspect logs with: journalctl -u ${SERVICE_NAME} -n 80 --no-pager" >&2
+
+  # Step 2: Final marker & SQLite schema compatibility check AFTER confirmed service stop.
+  if ! inspect_data_dir_compat "$EFFECTIVE_DATA_DIR" "$PREV_CAPABILITY" "$PREV_SCHEMA_VERSION" "rollback"; then
+    echo "Rollback blocked. Service ${SERVICE_NAME} remains stopped and ${PREV_DIR} is untouched." >&2
+    exit 1
+  fi
+
+  # Step 3: Verify previous bundle exists before touching current standalone directory.
+  if [ ! -d "$PREV_DIR" ]; then
+    echo "ERROR: ROLLBACK_PREV_MISSING — ${PREV_DIR} does not exist; leaving ${STANDALONE_DIR} untouched and service stopped." >&2
+    exit 1
+  fi
+
+  # Step 4: Safe directory swap (move failed bundle aside before promoting PREV_DIR).
+  local failed_dir="${INSTALL_ROOT}/standalone.failed.$$"
+  rm -rf "$failed_dir"
+  if [ -d "$STANDALONE_DIR" ]; then
+    if ! mv "$STANDALONE_DIR" "$failed_dir"; then
+      echo "ERROR: ROLLBACK_SWAP_FAILED — failed to move ${STANDALONE_DIR} aside; leaving service stopped." >&2
+      exit 1
+    fi
+  fi
+  if ! mv "$PREV_DIR" "$STANDALONE_DIR"; then
+    if [ -d "$failed_dir" ] && [ ! -e "$STANDALONE_DIR" ]; then
+      mv "$failed_dir" "$STANDALONE_DIR" 2>/dev/null || true
+    fi
+    echo "ERROR: ROLLBACK_SWAP_FAILED — failed to restore ${PREV_DIR} to ${STANDALONE_DIR}; leaving service stopped." >&2
+    exit 1
+  fi
+  rm -rf "$failed_dir"
+
+  # Step 5: Start previous service and verify genuine readiness (is-active + /api/health 200 { ok: true }).
+  if ! systemctl start "$SERVICE_NAME"; then
+    echo "ERROR: ROLLBACK_START_FAILED — restored ${CURRENT_VERSION} files, but systemctl start ${SERVICE_NAME} failed." >&2
+    echo "Inspect logs with: journalctl -u ${SERVICE_NAME} -n 80 --no-pager" >&2
+    exit 1
+  fi
+
+  if wait_for_health "rollback" && systemctl is-active --quiet "$SERVICE_NAME"; then
+    echo "Rollback succeeded and previous version (${CURRENT_VERSION}) is healthy, but the upgrade to ${VERSION} failed." >&2
+    echo "Inspect logs with: journalctl -u ${SERVICE_NAME} -n 80 --no-pager" >&2
+    exit 1
+  fi
+
+  echo "ERROR: ROLLBACK_HEALTH_FAILED — restored ${CURRENT_VERSION}, but ${SERVICE_NAME} is NOT healthy." >&2
+  echo "Inspect logs with: journalctl -u ${SERVICE_NAME} -n 80 --no-pager" >&2
   exit 1
 }
 
 echo "Swapping ${STANDALONE_DIR} atomically and restarting ${SERVICE_NAME}..."
-systemctl stop "$SERVICE_NAME"
+if ! stop_service_and_verify; then
+  echo "ERROR: Failed to stop ${SERVICE_NAME} cleanly before bundle swap. Aborting without changes." >&2
+  exit 1
+fi
+
 rm -rf "$PREV_DIR"
 if [ -d "$STANDALONE_DIR" ]; then
   mv "$STANDALONE_DIR" "$PREV_DIR"
 fi
-mv "$STAGE_DIR" "$STANDALONE_DIR"
-systemctl start "$SERVICE_NAME"
+if ! mv "$STAGE_DIR" "$STANDALONE_DIR"; then
+  rollback "Failed to move staged bundle into ${STANDALONE_DIR}"
+fi
+STAGE_OWNED=0
 
-echo "Waiting for ${HEALTH_URL}..."
-HEALTHY=0
-for _ in $(seq 1 25); do
-  if curl -fsS "$HEALTH_URL" >"$TMP_HEALTH" 2>/dev/null; then
-    if node -e "const d = JSON.parse(require('fs').readFileSync('${TMP_HEALTH}','utf8')); process.exit(d && d.ok === true ? 0 : 1)" 2>/dev/null; then
-      HEALTHY=1
-      break
-    fi
-  fi
-  sleep 1
-done
+if ! systemctl start "$SERVICE_NAME"; then
+  rollback "systemctl start ${SERVICE_NAME} failed after swap"
+fi
 
-if [ "$HEALTHY" -ne 1 ] || ! systemctl is-active --quiet "$SERVICE_NAME"; then
-  rollback
+echo "Waiting for ${HEALTH_URL} (timeout ${HEALTH_TIMEOUT_SECONDS}s)..."
+HEALTH_RC=0
+wait_for_health "upgrade" || HEALTH_RC=$?
+
+if [ "$HEALTH_RC" -ne 0 ] || ! systemctl is-active --quiet "$SERVICE_NAME"; then
+  rollback "Upgrade health check failed (rc=${HEALTH_RC})"
 fi
 
 rm -rf "$PREV_DIR"
@@ -167,4 +813,4 @@ if [ -d "${INSTALL_ROOT}/src/.git" ]; then
   git -C "${INSTALL_ROOT}/src" pull --ff-only --quiet origin main 2>/dev/null || true
 fi
 
-echo "LearnHarness server updated cleanly: ${CURRENT_VERSION} -> ${VERSION} (health OK)."
+echo "LearnHarness server updated cleanly: ${CURRENT_VERSION} (${CURRENT_CAPABILITY}) -> ${VERSION} (${TARGET_CAPABILITY}) (health OK)."
