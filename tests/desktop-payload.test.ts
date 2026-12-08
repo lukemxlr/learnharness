@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import { createPluginHost } from "../src/server/plugin-host.ts";
 import { createPluginSmokeFixture } from "../scripts/smoke-plugin-runtime.mjs";
+import { verifyBundleStorageMeta, verifySqliteFts5Runtime } from "../scripts/smoke-server.mjs";
 import { seedAuthoringReferenceFixture } from "./helpers/plugin-authoring-fixture.ts";
 
 const source = fs.readFileSync(new URL("../scripts/build-server.mjs", import.meta.url), "utf8");
@@ -219,5 +220,60 @@ describe("desktop standalone payload", () => {
 			assert.equal(result.status, 1);
 			assert.match(String(result.stderr), /prompt asset missing/);
 		});
+	});
+
+	it("writes deterministic SQLite capability metadata (lh-bundle-meta.json) and stays idempotent", () => {
+		withPayload(({ root, run }) => {
+			for (let i = 0; i < 2; i++) {
+				const result = run();
+				assert.equal(result.status, 0, String(result.stderr));
+			}
+			const metaPath = path.join(root, STANDALONE, "lh-bundle-meta.json");
+			assert.ok(fs.existsSync(metaPath), "expected lh-bundle-meta.json in standalone root");
+			const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Record<string, unknown>;
+			assert.deepEqual(meta, { storageEngine: "sqlite", dbSchemaVersion: 1 });
+		});
+	});
+
+	it("refuses leaked SQLite database files, recovery markers, and .profile.lock in standalone root", () => {
+		for (const leaked of [
+			"learnharness.db",
+			"learnharness.db-wal",
+			"learnharness.db-shm",
+			"learnharness.db-journal",
+			"learnharness.db.migrating-123",
+			".profile.lock",
+			".restore-committed",
+			".restore-rollback-123/marker",
+		]) {
+			withPayload(({ write, run }) => {
+				write(path.join(STANDALONE, leaked));
+				const result = run();
+				assert.equal(result.status, 1, leaked);
+				assert.match(String(result.stderr), /REFUSING/);
+			});
+		}
+	});
+
+	it("verifyBundleStorageMeta validates lh-bundle-meta.json and fails closed on missing or invalid metadata", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-bundle-meta-"));
+		try {
+			assert.throws(() => verifyBundleStorageMeta(root), /metadata missing/);
+			const metaPath = path.join(root, "lh-bundle-meta.json");
+			fs.writeFileSync(metaPath, "{not-json", "utf8");
+			assert.throws(() => verifyBundleStorageMeta(root), /not valid JSON/);
+			fs.writeFileSync(metaPath, JSON.stringify({ storageEngine: "json", dbSchemaVersion: 1 }), "utf8");
+			assert.throws(() => verifyBundleStorageMeta(root), /metadata invalid/);
+			fs.writeFileSync(metaPath, JSON.stringify({ storageEngine: "sqlite", dbSchemaVersion: 0 }), "utf8");
+			assert.throws(() => verifyBundleStorageMeta(root), /metadata invalid/);
+			fs.writeFileSync(metaPath, JSON.stringify({ storageEngine: "sqlite", dbSchemaVersion: 1 }), "utf8");
+			assert.deepEqual(verifyBundleStorageMeta(root), { storageEngine: "sqlite", dbSchemaVersion: 1 });
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("verifySqliteFts5Runtime confirms node:sqlite + FTS5 unicode61/trigram/bm25 support on host Node", () => {
+		assert.doesNotThrow(() => verifySqliteFts5Runtime(process.execPath));
 	});
 });

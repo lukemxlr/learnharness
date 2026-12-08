@@ -96,6 +96,15 @@ for (const secret of ["auth.json", "user-auth.json", ...subscriptionSecrets, ".e
 	}
 }
 
+const leakedProfileArtifacts = fs
+	.readdirSync(STANDALONE)
+	.filter((name) => /^(?:learnharness\.db(?:-(?:wal|shm|journal)|\.migrating.*)?|\.profile\.lock|\.migrating.*|\.restore-(?:rollback|stage)-.*|\.restore-committed|\.replace-journal\.json)$/i.test(name));
+for (const artifact of leakedProfileArtifacts) {
+	console.error(`[build-server] REFUSING: standalone contains ${artifact} — profile database or lock files would ship in the app.`);
+	console.error("             Check outputFileTracingExcludes in next.config.ts.");
+	process.exit(1);
+}
+
 // Turbopack relocates Shiki out of @streamdown/code's nested dependency tree.
 // Restore the scoped packages beside the relocated copy for native ESM resolution.
 const tracedExternals = path.join(STANDALONE, ".next", "node_modules");
@@ -158,5 +167,14 @@ for (const asset of [
 		process.exit(1);
 	}
 }
+
+// 4) Emit explicit storage capability metadata so scripts/update-server.sh can
+//    distinguish SQLite-capable builds (even pre-0.9.0 dev builds) from legacy JSON releases.
+const bundleMetaPath = path.join(STANDALONE, "lh-bundle-meta.json");
+fs.writeFileSync(
+	bundleMetaPath,
+	`${JSON.stringify({ storageEngine: "sqlite", dbSchemaVersion: 1 }, null, "\t")}\n`,
+	"utf8",
+);
 
 console.log("[build-server] server payload ready:", STANDALONE);

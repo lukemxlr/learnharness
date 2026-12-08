@@ -24,7 +24,7 @@
  * leaked server holds its port against the next run (learned the hard
  * way, same day).
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { probeEnv, verifyDemoRuntime } from "./smoke-demo-runtime.mjs";
 import { verifyProviderRuntime } from "./smoke-provider-runtime.mjs";
 import { createPluginSmokeFixture, verifyPluginServer } from "./smoke-plugin-runtime.mjs";
@@ -51,12 +51,82 @@ const configuredBootTimeout = Number(process.env.LH_TEST_BOOT_TIMEOUT_MS);
 const BOOT_TIMEOUT_MS = Number.isFinite(configuredBootTimeout) && configuredBootTimeout > 0
 	? configuredBootTimeout
 	: 30_000;
+/** Consistent with performGracefulProfileShutdown (15 s drain in src/server/profile-bootstrap.ts). */
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 15_000;
 /** GET-only probes — the routes that exercised today's failure class. */
 const PROBES = ["/api/graph", "/api/models", "/api/settings", "/api/plugins"];
 
-if (!fs.existsSync(path.join(SOURCE_STANDALONE, "server.js"))) {
-	console.error("[smoke-server] .next/standalone/server.js missing — run next build first.");
-	process.exit(1);
+/**
+ * Verify that the target Node/Electron runtime supports `node:sqlite` plus FTS5
+ * (`unicode61 remove_diacritics 2`, `trigram`, and weighted `bm25()`).
+ */
+export function verifySqliteFts5Runtime(runtime, options = {}) {
+	const electronMode = Boolean(options.electronMode);
+	const probeScript = `
+		const { DatabaseSync } = require("node:sqlite");
+		const db = new DatabaseSync(":memory:");
+		try {
+			db.exec("CREATE VIRTUAL TABLE t_uni USING fts5(title, body, tokenize='unicode61 remove_diacritics 2');");
+			db.exec("CREATE VIRTUAL TABLE t_tri USING fts5(body, tokenize='trigram');");
+			db.prepare("INSERT INTO t_uni (title, body) VALUES (?, ?)").run("Übung Oxidationszahlen", "Redoxreaktion und Elektronenübergang");
+			db.prepare("INSERT INTO t_tri (body) VALUES (?)").run("Redoxreaktion mit Oxidationszahlen");
+			const uniRow = db.prepare("SELECT title, bm25(t_uni, 3.0, 1.0) AS score FROM t_uni WHERE t_uni MATCH ?").get("ubung");
+			if (!uniRow || typeof uniRow.score !== "number" || !Number.isFinite(uniRow.score)) {
+				throw new Error("unicode61/bm25 probe failed");
+			}
+			const triRow = db.prepare("SELECT body FROM t_tri WHERE t_tri MATCH ?").get("oxidation");
+			if (!triRow) {
+				throw new Error("trigram probe failed");
+			}
+		} finally {
+			db.close();
+		}
+		console.log("SQLITE_FTS5_OK");
+	`;
+	const env = { ...process.env };
+	if (electronMode) env.ELECTRON_RUN_AS_NODE = "1";
+	else delete env.ELECTRON_RUN_AS_NODE;
+	const res = spawnSync(runtime, ["-e", probeScript], {
+		env,
+		encoding: "utf8",
+		timeout: 15_000,
+	});
+	if (res.error) {
+		throw new Error(`node:sqlite + FTS5 probe failed to spawn: ${res.error.message}`);
+	}
+	if (res.status !== 0 || !String(res.stdout).includes("SQLITE_FTS5_OK")) {
+		throw new Error(
+			`node:sqlite + FTS5 probe failed (status=${res.status}): ${String(res.stderr || res.stdout).trim()}`,
+		);
+	}
+	console.log(`[smoke-server] node:sqlite + FTS5 (unicode61, trigram, bm25) ok (${electronMode ? "Electron bundled Node" : "host Node"})`);
+}
+
+/**
+ * Verify that the curated standalone bundle declares SQLite storage capability metadata.
+ */
+export function verifyBundleStorageMeta(standaloneDir) {
+	const metaPath = path.join(standaloneDir, "lh-bundle-meta.json");
+	if (!fs.existsSync(metaPath)) {
+		throw new Error(`standalone bundle metadata missing: ${metaPath} — run scripts/build-server.mjs`);
+	}
+	let meta;
+	try {
+		meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+	} catch (err) {
+		throw new Error(`standalone bundle metadata is not valid JSON (${metaPath}): ${err instanceof Error ? err.message : String(err)}`);
+	}
+	if (
+		!meta ||
+		typeof meta !== "object" ||
+		meta.storageEngine !== "sqlite" ||
+		!Number.isInteger(meta.dbSchemaVersion) ||
+		meta.dbSchemaVersion < 1
+	) {
+		throw new Error(`standalone bundle metadata invalid (${metaPath}): ${JSON.stringify(meta)}`);
+	}
+	console.log(`[smoke-server] bundle metadata ok: storageEngine=${meta.storageEngine}, dbSchemaVersion=${meta.dbSchemaVersion}`);
+	return meta;
 }
 
 /** A free TCP port (listen(0) → the kernel assigns one) — mirrors main.cjs. */
@@ -86,7 +156,36 @@ function get(url) {
 	});
 }
 
+/** One GET; resolves status + parsed JSON body when available. */
+function getJson(url) {
+	return new Promise((resolve) => {
+		const req = http.get(url, (res) => {
+			const chunks = [];
+			res.on("data", (chunk) => chunks.push(chunk));
+			res.on("end", () => {
+				const text = Buffer.concat(chunks).toString("utf8");
+				let body = null;
+				try {
+					body = JSON.parse(text);
+				} catch {
+					/* non-JSON body */
+				}
+				resolve({ status: res.statusCode ?? 0, body, text });
+			});
+		});
+		req.on("error", () => resolve({ status: 0, body: null, text: "" }));
+		req.setTimeout(5000, () => {
+			req.destroy();
+			resolve({ status: 0, body: null, text: "" });
+		});
+	});
+}
+
 async function main() {
+	if (!fs.existsSync(path.join(SOURCE_STANDALONE, "server.js"))) {
+		console.error("[smoke-server] .next/standalone/server.js missing — run next build first.");
+		process.exit(1);
+	}
 	// Optional source-free proof: run a copy outside the checkout, so missing
 	// dependencies cannot resolve upward into development node_modules.
 	if (ISOLATED_MODE) {
@@ -97,6 +196,8 @@ async function main() {
 	}
 	const standalone = isolatedRoot ? path.join(isolatedRoot, "standalone") : SOURCE_STANDALONE;
 	const server = path.join(standalone, "server.js");
+	verifyBundleStorageMeta(standalone);
+	verifySqliteFts5Runtime(RUNTIME, { electronMode: ELECTRON_MODE });
 	// HTTP boot alone never imports the dynamically loaded demo engine.
 	// Fail before packaging if its standalone dependency graph is incomplete.
 	verifyDemoRuntime(standalone, RUNTIME);
@@ -153,28 +254,41 @@ registerHooks({resolve(specifier,context,next){ const result=next(specifier,cont
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	let exited = false;
+	let exitCode = null;
+	let exitSignal = null;
+	let forcedKill = false;
 	child.stdout.on("data", keep);
 	child.stderr.on("data", keep);
-	child.on("exit", () => {
+	child.on("exit", (code, signal) => {
 		exited = true;
+		exitCode = code;
+		exitSignal = signal;
 	});
 
 	const kill = () =>
 		new Promise((resolve) => {
-			if (exited) return resolve();
-			const done = () => resolve();
-			child.once("exit", done);
-			child.kill("SIGTERM");
-			setTimeout(() => {
+			if (exited) return resolve({ cleanExit: !forcedKill && exitCode === 0, code: exitCode, signal: exitSignal });
+			const timer = setTimeout(() => {
 				if (!exited) {
+					forcedKill = true;
 					try {
 						child.kill("SIGKILL");
 					} catch {
 						/* already gone */
 					}
 				}
-				done();
-			}, 3000);
+			}, GRACEFUL_SHUTDOWN_TIMEOUT_MS);
+			timer.unref?.();
+			child.once("exit", (code, signal) => {
+				clearTimeout(timer);
+				resolve({ cleanExit: !forcedKill && code === 0, code, signal });
+			});
+			try {
+				child.kill("SIGTERM");
+			} catch {
+				clearTimeout(timer);
+				resolve({ cleanExit: !forcedKill && exitCode === 0, code: exitCode, signal: exitSignal });
+			}
 		});
 
 	let failed = null;
@@ -191,6 +305,19 @@ registerHooks({resolve(specifier,context,next){ const result=next(specifier,cont
 		if (boot !== 200) throw new Error(`server never answered 200 on ${url} (last status: ${boot})`);
 		console.log(`[smoke-server] boot ok: GET / → 200 (${url})`);
 
+		// 1b) SQLite readiness & health gate: /api/health must report 200 { ok: true }
+		//     and learnharness.db must be initialized in the isolated LH_DATA_DIR.
+		const health = await getJson(url + "/api/health");
+		if (health.status !== 200 || health.body?.ok !== true) {
+			throw new Error(`GET /api/health → ${health.status} ${health.text.trim()} (expected 200 {"ok":true})`);
+		}
+		console.log("[smoke-server] GET /api/health → 200 {\"ok\":true}");
+		const dbPath = path.join(dataDir, "learnharness.db");
+		if (!fs.existsSync(dbPath)) {
+			throw new Error(`expected SQLite database at ${dbPath} after healthy boot`);
+		}
+		console.log("[smoke-server] SQLite DB ready: learnharness.db");
+
 		// 2) API surface: every probe must be 200.
 		for (const route of PROBES) {
 			const status = await get(url + route);
@@ -204,6 +331,19 @@ registerHooks({resolve(specifier,context,next){ const result=next(specifier,cont
 			const evidenceDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "lh-plugin-browser-evidence-"));
 			console.log("[smoke-server] browser evidence:", evidenceDirectory);
 			await verifyPluginBrowser(url, { scratchDirectory: evidenceDirectory });
+		}
+
+		// 3) Graceful shutdown check (POSIX supports catchable SIGTERM; Windows terminates immediately).
+		const shutdown = await kill();
+		if (process.platform !== "win32") {
+			if (!shutdown.cleanExit) {
+				throw new Error(`graceful SIGTERM shutdown failed (code=${shutdown.code}, signal=${shutdown.signal}, forcedKill=${forcedKill})`);
+			}
+			const lockPath = path.join(dataDir, ".profile.lock");
+			if (fs.existsSync(lockPath)) {
+				throw new Error(`stale .profile.lock remained after graceful SIGTERM shutdown: ${lockPath}`);
+			}
+			console.log("[smoke-server] graceful SIGTERM shutdown ok (.profile.lock released)");
 		}
 	} catch (err) {
 		failed = err;
@@ -224,9 +364,12 @@ registerHooks({resolve(specifier,context,next){ const result=next(specifier,cont
 	console.log(`[smoke-server] smoke passed — the packaged server boots and serves${ISOLATED_MODE ? " outside the source checkout" : ""}${BROWSER_MODE ? ", including live plugin UI" : ""}.`);
 }
 
-main().catch((err) => {
-	console.error(`[smoke-server] FAIL: ${err.message}`);
-	process.exitCode = 1;
-}).finally(() => {
-	if (isolatedRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
-});
+const invokedAsCli = process.argv[1] != null && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (invokedAsCli) {
+	main().catch((err) => {
+		console.error(`[smoke-server] FAIL: ${err.message}`);
+		process.exitCode = 1;
+	}).finally(() => {
+		if (isolatedRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
+	});
+}
