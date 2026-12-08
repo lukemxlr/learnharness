@@ -1,10 +1,10 @@
 # M0-07 Checkpoint (`m0/m0-07-live-cutover`)
 
 > **Stand:** 2026-12-08  
-> **Integrationsbranch:** `m0/m0-07-live-cutover` (abgezweigt von `main` @ `f5bce134`)  
+> **Branch:** `main` (Fast-Forward-Integration aus `m0/m0-07-live-cutover`: `f5bce134` → `a42a52f2`, unpushed)  
 > **Letzter extern geprüfter Code-/Test-Commit (M0-07-GO):** `c6a0bdba433b0bcfb242a182cdd65538506d17d2` (kumulatives externes **GPT-6.2-Sol-High-M0-07-Release-Gate `GO`**; Produktionscode identisch zu `f9edf06e604f4016e2900d58fbeb931fbba72101`)  
 > **Laufende Worker:** keine  
-> **Merge nach `main` / Push:** nein (gestoppt am externen M0-07-GO; wartet auf explizite Nutzerfreigabe für Fast-Forward-Integration nach `main`)
+> **Merge nach `main` / Push:** Fast-Forward nach `main` abgeschlossen & vollständig verifiziert; **kein `git push`, kein Start von `M0-08`**
 
 ---
 
@@ -227,10 +227,22 @@
 
 ---
 
-## 9. Konkreter nächster Schritt
+## 9. Integration & Voll-Verifikation auf `main` (2026-12-08)
 
-- **STOPP am externen M0-07-`GO` (`c6a0bdba` + dieser reine Doku-Folgecommit).**
-- **Wartet auf explizite Nutzerfreigabe für:**
-  1. Fast-Forward-Integration von `m0/m0-07-live-cutover` nach `main` (`git merge --ff-only`, aktuell `main` unverändert @ `f5bce134`) + optionalen abschließenden Verifikationslauf auf `main`.
-  2. Danach (separat und erst nach Freigabe): Start von **`M0-08`** (Plattform- & Voll-Abnahme).
-- **Kein Merge nach `main`, kein `git push`, kein Start von `M0-08` ohne Freigabe.**
+- **Vorfahren- & Diff-Prüfung:** `c6a0bdba433b0bcfb242a182cdd65538506d17d2` ist direkter Vorfahr von `a42a52f208ac209de4cbfc03467e5222e2264133`; `git diff --name-only c6a0bdba..a42a52f2` betrifft ausschließlich die 4 Dateien unter `docs/v0.9.0/`.
+- **Fast-Forward nach `main`:** `git merge --ff-only m0/m0-07-live-cutover` (`f5bce134` → `a42a52f2`).
+- **Vollständige Quality-Gates auf `main` @ `a42a52f2` (Windows, Node 24.22.1):**
+  - **`npm test`** (`NODE_OPTIONS="--max-old-space-size=4096"`): **6.193 Tests, 875 Suites, 6.184 Pass, 0 Fail, 0 Cancelled, 9 Skips (Exit 0)**.
+  - **Gesamte M0-Suite** (alle 33 `tests/m0-*.test.ts`, `--test-concurrency=2`, `NODE_OPTIONS="--max-old-space-size=4096"`): **426/426 Pass, 104 Suites, 0 Fail, 0 Skips (Exit 0)**.
+  - **Build / E2E / Performance / Budgets (frisch auf `main` gemessen):**
+    - `next build`: OK in **145,9 s**, Profil-Artefakte = **0**.
+    - SQLite-Write-Latenzen (`n = 25`): `chat` Median 8,19 ms (Max 10,27 ms), `evidence` Median 7,03 ms (Max 8,09 ms), `goal` Median 7,04 ms (Max 8,86 ms), `exam-sim` Median 7,04 ms (Max 10,08 ms) — alle < 25 ms Gate.
+    - 64,10-MiB-Streaming-RSS-Deltas: Download **29,65 MiB**, Restore **13,57 MiB**.
+    - T12 Near-2-GiB-Benchmarks: `export` Peak-RSS 269,2 MiB (Peak-Disk 2003,7 MiB), `replace` 287,5 MiB (3908,1 MiB), `merge` 285,0 MiB (3704,5 MiB), 245,4-MiB-/1,5M-Zeilen-`coverage.jsonl` 440,1 MiB RSS.
+  - **Statische & Graph-Gates:** `node --check electron/local-migrate-v2.cjs`, `npx tsc --noEmit`, `npm run lint` (0 Fehler, 1 vorbestehende Warnung in `tests/source-name-ui.test.tsx`), `graphify update .` (13.334 Nodes, 41.333 Edges, 346 Communities): jeweils **Exit 0**.
+- **Plattformbedingte Windows-Skips (9 Tests in `npm test`, 0 in `tests/m0-*.test.ts`):**
+  - `mode applies to the new file` (POSIX-Dateimodus in `atomic-write`), `a late MCP compatibility error cannot restore a cancelled worker continuation` (Windows-IPC-Abbruch-Timing), 5 POSIX-CLI-Version-Probe-/`PATH`-Tests, 2 POSIX-Prozessgruppen-Signal-Tests (`EPERM` group probe / detached group leader).
+- **Ausstehende Nachweise für `M0-08`:**
+  1. **Linux-Plattformnachweis** (inkl. der 9 unter Windows übersprungenen POSIX-Tests und Linux/`systemd`-Betriebstests).
+  2. **Standalone-`SIGTERM`-Nachweis** (geordneter Shutdown-Drain, DB-Schließung und `.profile.lock`-Freigabe bei echtem `SIGTERM` gegen den Linux-Standalone-Server).
+- **Abschlussstatus:** **`M0-07` vollständig ERLEDIGT & verifiziert auf `main`.** Gestoppt nach Integration und Verifikation — **kein `git push`, kein Start von `M0-08`.** Echte Benutzerprofile und fremde Änderungen (`AGENTS.md`, `.scratch/`, `docs/agents/`, `repo-beta-paket-1`) blieben vollständig unberührt.
