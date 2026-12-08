@@ -1,6 +1,6 @@
 # M0-08-T1 — Runtime-Smoke-Gate (`node:sqlite`, FTS5, `/api/health`), Capability-Marker & Leak-Guard
 
-- **Status:** IN ARBEIT auf `m0/m0-08-platform-acceptance`
+- **Status:** ERLEDIGT auf `m0/m0-08-platform-acceptance` (`66e8fa414ddbc51601558a4c0f7b86310fb83755`, DeepSeek-Review `GO`)
 - **Abhängigkeiten:** `main` @ `bb2afd2e`
 - **Plan-Referenz:** [`../m0-08-plan.md`](../m0-08-plan.md) · [`../../v0.9.0-implementation-plan.md`](../../v0.9.0-implementation-plan.md) (Task 0.4 / 0.5)
 
@@ -41,8 +41,8 @@
 
 ## Abnahmekriterien
 
-- [ ] TDD: Rote Regressionstests in `tests/desktop-payload.test.ts` für `lh-bundle-meta.json` und `learnharness.db*`/`.profile.lock`-Refusal nachgewiesen, dann minimal umgesetzt und grün.
-- [ ] `node --import tsx --test tests/desktop-payload.test.ts` Exit 0.
-- [ ] `npm run build` → `node scripts/smoke-provider-runtime.mjs` → `node scripts/build-server.mjs` → `node scripts/smoke-server.mjs --electron` → `node scripts/smoke-server.mjs --isolated` jeweils Exit 0 (inkl. geloggter SQLite/FTS5-, Bundle-Meta- und `/api/health`-Checks).
-- [ ] `npx tsc --noEmit`, `npx eslint` auf geänderten Dateien, `graphify update .`: jeweils Exit 0.
-- [ ] Interner `/code-review` (Standards + Spec) + unabhängiger DeepSeek-Read-only-Ticket-Review **`GO`**.
+- [x] TDD: Rote Regressionstests in `tests/desktop-payload.test.ts` für `lh-bundle-meta.json` und `learnharness.db*`/`.profile.lock`-Refusal nachgewiesen, dann minimal umgesetzt und grün.
+- [x] `node --import tsx --test tests/desktop-payload.test.ts` Exit 0 (13/13 Pass, 0 Fail).
+- [x] `npm run build` → `node scripts/smoke-provider-runtime.mjs` → `node scripts/build-server.mjs` → `node scripts/smoke-server.mjs --electron` → `node scripts/smoke-server.mjs --isolated` jeweils Exit 0 (inkl. geloggter SQLite/FTS5-, Bundle-Meta- und `/api/health`-Checks).
+- [x] `npx tsc --noEmit`, `npx eslint` auf geänderten Dateien, `graphify update .`: jeweils Exit 0.
+- [x] Interner `/code-review` (Standards + Spec) + unabhängiger DeepSeek-Read-only-Ticket-Review **`GO`** auf exakt `66e8fa414ddbc51601558a4c0f7b86310fb83755` (0 blockierende Befunde; POSIX-`SIGTERM`/`.profile.lock`-Zweig wird real in `M0-08-T3` auf Linux ausgeführt).
