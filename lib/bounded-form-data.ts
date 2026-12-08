@@ -25,12 +25,15 @@ export async function readBoundedFormData(request: Request, maxBytes: number, si
 			if (bytes > maxBytes) throw new FormBodyLimitError();
 			chunks.push(value);
 		}
-		const body = new Uint8Array(bytes);
-		let offset = 0;
-		for (const chunk of chunks) {
-			body.set(chunk, offset);
-			offset += chunk.byteLength;
-		}
+		// Parsing still starts only after the entire body passes the bound. Reuse
+		// its chunks instead of allocating and then cloning another full upload.
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (const chunk of chunks) controller.enqueue(chunk);
+				chunks.length = 0;
+				controller.close();
+			},
+		});
 		const form = await new Response(body, { headers: { "Content-Type": request.headers.get("content-type") ?? "" } }).formData();
 		signal?.throwIfAborted();
 		return form;

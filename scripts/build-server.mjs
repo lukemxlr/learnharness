@@ -36,6 +36,9 @@ const PROXY_GUARD_SENTINEL = "/* lh-proxy-header-guard */";
 const PROXY_GUARD_WRAPPER = `${PROXY_GUARD_SENTINEL}
 import http from "node:http";
 
+// Profile shutdown owns signals until admitted work has drained and SQLite is closed.
+process.env.NEXT_MANUAL_SIG_HANDLE = "true";
+
 if (process.env.LH_TRUST_PROXY !== "1") {
 	const origEmit = http.Server.prototype.emit;
 	http.Server.prototype.emit = function (event, req, ...rest) {
@@ -56,11 +59,11 @@ const standaloneNextServerPath = path.join(STANDALONE, "next-server.js");
 const currentServerSource = fs.readFileSync(standaloneServerPath, "utf8");
 if (!currentServerSource.includes(PROXY_GUARD_SENTINEL)) {
 	fs.writeFileSync(standaloneNextServerPath, currentServerSource, "utf8");
-	fs.writeFileSync(standaloneServerPath, PROXY_GUARD_WRAPPER, "utf8");
 } else if (!exists(standaloneNextServerPath)) {
 	console.error("[build-server] .next/standalone/next-server.js missing behind proxy guard wrapper — re-run `next build`.");
 	process.exit(1);
 }
+fs.writeFileSync(standaloneServerPath, PROXY_GUARD_WRAPPER, "utf8");
 
 // 1) Static assets: public/ → standalone/public, .next/static → standalone/.next/static
 const staticFrom = path.join(ROOT, ".next", "static");

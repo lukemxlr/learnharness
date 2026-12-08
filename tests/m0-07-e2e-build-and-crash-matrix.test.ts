@@ -245,6 +245,18 @@ if (!boot.ok) {
 }
 
 const hooks = {};
+if (point === "after-commit" && process.platform !== "win32") {
+  // Pause after the real atomic commit-marker rename, before POSIX cleanup.
+  const rename = fs.renameSync;
+  fs.renameSync = function (from, to) {
+    const result = rename.call(this, from, to);
+    if (path.basename(String(to)) === ".restore-committed" && path.dirname(String(to)).startsWith(target + path.sep)) {
+      signal("CRASH_AFTER_COMMIT");
+      blockForever();
+    }
+    return result;
+  };
+}
 if (point === "before-rename-wal" || point === "v1-staged") {
   hooks.onAfterJournalWriteForTest = () => {
     const rd = rollbackDir();
@@ -268,6 +280,7 @@ if (point === "between-db-and-files" || point === "after-commit") {
       signal("CRASH_BETWEEN_DB_AND_FILES");
       blockForever();
     }
+    if (process.platform !== "win32") return;
     const rd = rollbackDir();
     const lockPath = path.join(rd, "settings.json");
     const lockSignal = signalFile + ".lock";
@@ -1554,7 +1567,10 @@ describe("M0-07-T7 block 3: second OS process contention and real Windows handle
 		}
 	});
 
-	it("forces rollback failure with an exclusive Windows handle, quarantines durably and keeps the journal", { timeout: 180_000 }, async () => {
+	it("forces rollback failure with an exclusive Windows handle, quarantines durably and keeps the journal", {
+		timeout: 180_000,
+		skip: process.platform !== "win32" && "Windows FileShare.None handle semantics",
+	}, async () => {
 		const target = makeProfileDir("quarantine");
 		seedCrashProfile(target, "chat_quarantine", "Quarantine Original Chat");
 		const signalFile = path.join(TEST_ROOT, `quarantine-signal-${path.basename(target)}.txt`);
