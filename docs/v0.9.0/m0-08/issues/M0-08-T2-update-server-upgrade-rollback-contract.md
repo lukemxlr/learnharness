@@ -1,6 +1,6 @@
 # M0-08-T2 — Upgrade-/Downgrade-/Rollback-Vertrag (`scripts/update-server.sh` & Doku)
 
-- **Status:** OFFEN
+- **Status:** ERLEDIGT auf `m0/m0-08-platform-acceptance` (geprüfter Code-Commit: `92ec727e61ac54b7c8911092faef9d83f1620d52`, DeepSeek-Re-Review **`GO`**)
 - **Abhängigkeiten:** `M0-08-T1` (erzeugt `lh-bundle-meta.json`)
 - **Plan-Referenz:** [`../m0-08-plan.md`](../m0-08-plan.md)
 
@@ -37,7 +37,7 @@ Fail-closed Upgrade-, Downgrade- und Rollback-Vertrag in `scripts/update-server.
 
 ## Abnahmekriterien
 
-- [ ] `bash -n scripts/update-server.sh` Exit 0.
-- [ ] `tests/m0-08-update-server-contract.test.ts` deckt alle 6+ Szenarien (inkl. `0.8.2 legacy-json → 0.8.2 sqlite`, effektive `systemd`-Env-Präzedenz, Dienststopp vor Marker-Prüfung, sämtliche Marker, Rollback-Health-Verifikation) per TDD ab und ist unter Linux grün.
-- [ ] `docs/setup-and-operation.md` (§1.2 / §6.3) aktualisiert.
-- [ ] Interner `/code-review` + unabhängiger DeepSeek-Read-only-Ticket-Review **`GO`**.
+- [x] `bash -n scripts/update-server.sh` Exit 0.
+- [x] `tests/m0-08-update-server-contract.test.ts` deckt alle 6+ Szenarien (12 Tests inkl. `0.8.2 legacy-json → 0.8.2 sqlite`, mehrzeilige effektive `systemd`-Env-Präzedenz, tatsächliche SQLite-`PRAGMA user_version`-Kompatibilität inkl. WAL/Journal, konkurrierender `flock`-Lock, Dienststopp vor Marker-Prüfung, sämtliche 11 Marker, Rollback-Fehler & Rollback-Health-Verifikation) per TDD ab und ist unter Linux grün (12/12 Pass auf WSL2 Linux Node v26.13.1 & v24.22.1).
+- [x] `docs/setup-and-operation.md` (§1.2 / §6.3) aktualisiert (sowie DeepSeek-Provider in `docs/v0.9.0/WORKFLOW.md`).
+- [x] Interner `/code-review` + unabhängiger DeepSeek-Read-only-Ticket-Review **`GO`** (`92ec727e`).
