@@ -14,7 +14,7 @@
  */
 
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
 	needsContinuation,
 	activeProblemOf,
@@ -71,7 +71,7 @@ export interface SessionRecordReadOptions {
 	/** Preserve reattach's existing non-OK-record replay fallback. */
 	tolerateHttpFailure?: boolean;
 }
-export interface PluginQuestionDraft { answer: PluginQuestionAnswerState; thinking: string; readingThinking: string }
+export interface PluginQuestionDraft { answer: PluginQuestionAnswerState; thinking: string; readingThinking: string; thinkingImages?: ImageContent[] }
 export type SessionStatus = "ready" | "submitted" | "streaming" | "error";
 
 /** How often to poll turnInFlight while a racing turn runs (409 retry). */
