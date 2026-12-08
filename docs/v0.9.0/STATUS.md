@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand:** 2026-12-08 · **Git-Branch:** `main` (`M0-07` per Fast-Forward von `f5bce134` auf `a42a52f2` integriert; Code/Tests identisch zum kumulativen externen **GPT-6.2-Sol-High-`GO`** @ `c6a0bdba433b0bcfb242a182cdd65538506d17d2` / Produktionscode `f9edf06e604f4016e2900d58fbeb931fbba72101`; vollständig auf `main` verifiziert, unpushed) · Alle 16 Vor-M0-07-Audit-Befunde (Pakete 1–5) sowie alle 7 `M0-07`-Tickets (`M0-07-T1`–`M0-07-T7`) sind auf `main` abgeschlossen. **`M0-08` bleibt UNVERIFIED (nicht gestartet).**
+> **Stand:** 2026-12-08 · **Aktueller Branch:** `m0/m0-08-platform-acceptance` (unpushed). M0-07 auf `main` abgeschlossen; M0-08-T1/T2/T3 auf dem Integrationsbranch mit externem Ticket-GO abgeschlossen. T3-Code: `82c0c6d3a110ec5e2d15f5f9925d1b175b11d506`. **Gesamt-M0/M0-08 bleibt UNVERIFIED; T4/T5 offen. Stop am T3-Gate, kein Merge/Push/M1.**
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > **M0-07 Planung, Tickets & Checkpoint:** [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · [`m0-07/issues/`](./m0-07/issues/) · [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md)  
@@ -18,7 +18,7 @@
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (`M0-07` vollständig ERLEDIGT & verifiziert auf `main` @ `a42a52f2`, externes GPT-6.2-Sol-High-`GO` @ `c6a0bdba`; `M0-08` UNVERIFIED)** | `M0-01`–`M0-06b`, alle 16 Vor-M0-07-Audit-Befunde (Pakete 1–5) und **`M0-07` (`T1`–`T7`)** auf `main` integriert & verifiziert (**`npm test` 6.184/6.193 Pass, 0 Fail, 9 plattformbedingte Windows-POSIX-Skips**; alle 33 `tests/m0-*.test.ts` **426/426 Pass, 0 Skips**; [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md), [`REVIEWS.md`](./m0-audit/REVIEWS.md)). Kein Push; **`M0-08` (inkl. Linux-Nachweis & Standalone-`SIGTERM`-Nachweis) bleibt UNVERIFIED**. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Arbeit (`M0-07` vollständig ERLEDIGT & verifiziert auf `main` @ `a42a52f2`, externes GPT-6.2-Sol-High-`GO` @ `c6a0bdba`; `M0-08` UNVERIFIED)** | `M0-01`–`M0-06b`, alle 16 Vor-M0-07-Audit-Befunde (Pakete 1–5) und **`M0-07` (`T1`–`T7`)** auf `main` integriert & verifiziert (**`npm test` 6.184/6.193 Pass, 0 Fail, 9 plattformbedingte Windows-POSIX-Skips**; alle 33 `tests/m0-*.test.ts` **426/426 Pass, 0 Skips**; [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md), [`REVIEWS.md`](./m0-audit/REVIEWS.md)). Kein Push; **Gesamt-M0-08 bleibt UNVERIFIED; Linux/SIGTERM auf T3-SHA bestanden, T4/T5 offen**. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
@@ -60,7 +60,7 @@
 - **Vollständiges `npm test`** (`NODE_OPTIONS="--max-old-space-size=4096"`): **6.193 Tests, 875 Suites, 6.184 Pass, 0 Fail, 0 Cancelled, 9 plattformbedingte Windows-POSIX-Skips (Exit 0)** (1× POSIX-Dateimodus in `atomic-write`, 1× Windows-IPC-Abbruch-Timing, 5× POSIX-CLI-Version-Probe/`PATH`, 2× POSIX-Prozessgruppen-Signale — alle 0 Skips im M0-Scope).
 - **Vollständige M0-Suite** (alle 33 `tests/m0-*.test.ts`, `--test-concurrency=2`, `NODE_OPTIONS="--max-old-space-size=4096"`): **426/426 Pass, 104 Suites, 0 Fail, 0 Skips (Exit 0)** inkl. realem `next build` (145,9 s, 0 Profil-Artefakte), Standalone-Multi-Bundle-HTTP-E2E, `SIGKILL`-Crash-Matrix, SQLite-Write-Latenzen (Mediane 7,03–8,19 ms, Max ≤ 10,27 ms < 25 ms), 64,10-MiB-Streaming-RSS-Deltas (Download 29,65 MiB, Restore 13,57 MiB) und T12 Near-2-GiB-Benchmarks (`export` 269,2 MiB, `replace` 287,5 MiB, `merge` 285,0 MiB RSS; 245,4-MiB-`coverage.jsonl` 440,1 MiB RSS).
 - **Statische & Graph-Gates:** `node --check electron/local-migrate-v2.cjs`, `npx tsc --noEmit`, `npm run lint` (0 Fehler, 1 vorbestehende Warnung) und `graphify update .` (13.334 Nodes, 41.333 Edges, 346 Communities): jeweils **Exit 0**.
-- **Offene Plattform-Nachweise für `M0-08`:** Linux-Plattformlauf (inkl. der 9 unter Windows übersprungenen POSIX-Tests sowie Linux/`systemd`-Verifikation) und **echter Standalone-`SIGTERM`-Nachweis** (geordneter Shutdown-Drain & `.profile.lock`-Freigabe auf realem Linux-Standalone-Server).
+- **Plattform-Nachweise für `M0-08`:** Docker/Linux und echter Standalone-SIGTERM-Nachweis auf `82c0c6d3` abgeschlossen (T3, POSIX 9/9 PASS). Paketiertes Windows/NSIS (T4), reales systemd und finale Windows/Linux-Parität auf gleichem SHA (T5) bleiben offen.
 
 **Befristete Übergangs-Ausnahme (`T11` — auf `main` entfernt):**
 - `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (samt ungenutztem `fallbackDir`) ist auf `main` (`d0b95c36`) **vollständig entfernt**.
@@ -73,7 +73,7 @@
 
 ---
 
-### 2.3 `M0-07` (geplant, ticketiert) & `M0-08` (nicht gestartet)
+### 2.3 `M0-07` abgeschlossen & `M0-08` auf Integrationsbranch
 
 - **`M0-07` (Live-Umstellung & Exklusivitäts-Durchsetzung): ERLEDIGT & verifiziert auf `main` (`a42a52f2`, Fast-Forward aus `m0/m0-07-live-cutover`, kumulatives externes GPT-6.2-Sol-High-`GO` @ `c6a0bdba`, unpushed).** Architektur- und Testplan: [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · Checkpoint: [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md):
   - [`M0-07-T1`](./m0-07/issues/M0-07-T1-decoupling-lifecycle-and-boot.md) — Entkopplung, Profil-Lifecycle, Boot-Sequenz & Health-Gate (`4.1`, `5.2`) — **ERLEDIGT auf `main`** (`a67ec713`, DeepSeek-Review `GO`)
@@ -83,7 +83,7 @@
   - [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) — Electron-V2-Verdrahtung, WAL-sicherer Snapshot & geordneter Windows-Shutdown (`5.2`, `5.4`-Code) — **ERLEDIGT auf `main`** (`bf679825`, DeepSeek-Review `GO`)
   - [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) — Legacy-CLI-Fail-Closed-Guards (`migration.ts`) & `backfill-graph.ts` (§2.4) — **ERLEDIGT auf `main`** (`48382315`, DeepSeek-Review `GO`)
   - [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) — Bestands-Test-Cutover, echte Crash-/Build-/Multi-Route-E2E-Abnahme & M0-07-Gate (`4.1`, `5.1`–`5.4`-Code) — **ERLEDIGT auf `main`** (`7b5ddfc9` DeepSeek-Ticket-`GO`; kumulatives externes GPT-6.2-Sol-High-M0-07-Release-Gate **`GO`** @ `c6a0bdba`, Fast-Forward `a42a52f2`)
-- **`M0-08` (Plattform- & Voll-Abnahme): UNVERIFIED (nicht gestartet — bereit nach Nutzerfreigabe).** Audit-Pflichtbedingung `5.4` (paketiertes Windows-Electron mit genau einem IPC-Dialog, Origin-Bindung, WAL-Handling, V1- & WAL-only-Quelle; **Linux/`systemd`-Plattformtests** inkl. der 9 unter Windows übersprungenen POSIX-Tests), **ausstehender Standalone-`SIGTERM`-Nachweis** (geordneter Shutdown-Drain & `.profile.lock`-Freigabe unter Linux-`SIGTERM`), Upgrade-/Rollback-Vertrag für `scripts/update-server.sh` (kein stilles Zurückfallen auf eine alte JSON-Version nach veröffentlichter `learnharness.db`) sowie finales plattformübergreifendes M0-Gate.
+- **`M0-08` (Plattform- & Voll-Abnahme): IN ARBEIT, insgesamt UNVERIFIED.** T1 `66e8fa41`, T2 `92ec727e`, T3 `82c0c6d3` mit externem Ticket-GO auf `m0/m0-08-platform-acceptance`; nicht nach main integriert. T3: Linux-Vollsuite 6.202 Pass / 0 Fail / 9 Windows-only-Skips, separate M0-Suite 435 Pass / 0 Fail / 5 Skips, POSIX 9/9 und deterministischer Standalone-SIGTERM A/B PASS. Interner sowie unabhängiger DeepSeek-Standards-/Spec-Review GO, 0 Blocker. **T4/T5 offen**, darunter finaler Windows-Gleich-SHA-Nachweis, Debian-13-LXC/systemd und kumulativer Abschlussreview. [M0-08-Checkpoint](./M0-08-CHECKPOINT.md) §10. Stop am T3-Gate; kein Merge/Push/M1.
 
 ---
 
