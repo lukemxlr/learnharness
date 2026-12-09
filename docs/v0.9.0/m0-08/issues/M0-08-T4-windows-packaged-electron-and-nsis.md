@@ -39,6 +39,7 @@ Vollständige Abnahme des paketierten Windows-x64-Electron-Builds (Audit-Pflicht
 - [x] Alle Build-, Packaging- und Post-Package-Smokes Exit 0.
 - [x] Alle 4 Audit-`5.4`-Szenarien auf dem paketierten Windows-Build bestanden & protokolliert (`%APPDATA%\LearnHarness` nachweislich unberührt).
 - [x] Echte NSIS-Installation + Upgrade von `v0.8.2` in isolierter Testumgebung bestanden & protokolliert.
+- [ ] Visuelle GUI-Bestätigung: genau ein nativer `Confirm Local Data Migration`-Dialog (Cancel/Apply) und sichtbare migrierte Testdaten.
 - [ ] Falls Code-Fixes nötig waren: TDD + interner `/code-review` + DeepSeek-Review **`GO`**.
 
 ## Automatisierter Nachweis (2026-12-08)
