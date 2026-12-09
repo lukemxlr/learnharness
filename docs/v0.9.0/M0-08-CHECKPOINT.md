@@ -3,7 +3,7 @@
 > **Stand:** 2026-12-09<br>
 > **Basis:** `main` @ `bb2afd2e`  
 > **Branch:** `m0/m0-08-platform-acceptance` (unpushed)  
-> **Laufende Worker:** Keine. T4-Verifikation, interner Zwei-Achsen-Review und unabhängiger DeepSeek-Review sind abgeschlossen (GO, 0 Blocker); **externes Ticket-GO ausstehend** (siehe §11)
+> **Laufende Worker:** Keine. T4-Verifikation, interner Zwei-Achsen-Review und unabhängiger DeepSeek-Review sind abgeschlossen (GO, 0 Blocker); **externes Ticket-GO vom Nutzer akzeptiert** (Code `2dfd25c6`, Doku `35d80be4`; siehe §11). **T5 in Review:** reale Debian-13.6-LXC-115/`systemd`-Abnahme **PASS**; finale Plattform-Gates und Reviews stehen aus (siehe §12).<br>
 > **Merge nach `main` / Push:** Noch nicht integriert; **kein `git push`, kein Start von `M1`**
 
 ---
@@ -15,30 +15,30 @@
 | [`M0-08-T1`](./m0-08/issues/M0-08-T1-runtime-smoke-and-capability-marker.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** | `66e8fa414ddbc51601558a4c0f7b86310fb83755` | Interner `/code-review` (LF-Normalisierung, `.restore-*`/`.migrating*`-Leak-Guard, `timer.unref?.()`) → Unabhängiger DeepSeek-Read-only-Review (`opencode` / `deepseek/deepseek-flash`, `variant: "max"`): **`GO`** auf `66e8fa41` (0 Blocker; 13/13 `desktop-payload.test.ts`, `tsc`, `eslint`, `smoke-server --electron` & `--isolated` Exit 0) |
 | [`M0-08-T2`](./m0-08/issues/M0-08-T2-update-server-upgrade-rollback-contract.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** | `92ec727e61ac54b7c8911092faef9d83f1620d52` | Interner Zwei-Achsen-`/code-review` (Poll-Intervall-Validierung, fail-closed `stop_service_and_verify`, Hot-`-journal`-Replay, `TAG`-Validierung, `\t`-Framing) → DeepSeek-Erstreview `NO-GO` auf `82f7763c` (B1: mehrzeilige `systemctl show -p EnvironmentFiles`-Ausgabe) → TDD-Fix `92ec727e` → Unabhängiger DeepSeek-Re-Review (`opencode` / `deepseek/deepseek-flash`, `variant: "max"`): **`GO`** auf `92ec727e` (0 Blocker; `bash -n`, 12/12 Linux-Vertragstests, `eslint`, `tsc`, `graphify update .` Exit 0) |
 | [`M0-08-T3`](./m0-08/issues/M0-08-T3-linux-docker-posix-skips-and-sigterm.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** | `82c0c6d3a110ec5e2d15f5f9925d1b175b11d506` | Interner Standards-/Spec-Review GO; unabhängiger DeepSeek-Max-Ticket-Review Standards GO / Spec GO, 0 Blocker (§10) |
-| [`M0-08-T4`](./m0-08/issues/M0-08-T4-windows-packaged-electron-and-nsis.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** (externes Ticket-GO ausstehend) — automatisierte S1–S4, echte NSIS-Installation/Upgrade und visuelle GUI-Abnahme **PASS**; interner und unabhängiger Review **GO** | `2dfd25c6fe59a0b2ab4d1051b0a0053df086eead` + Build-Artefakte; Doku/Review `10c183e8790283871222a42d2d2f3b04a30b31a6` | Build 10/10 Exit 0, Native 33/33, paketierte S1–S4 **85 Checks / 0 Fail**; NSIS v0.8.2→M0-08 + Migration + Quit/Restart/Final PASS; TDD-Health-Fix; reale Profile unverändert; interner Standards/Spec GO und unabhängiger DeepSeek-GO, 0 Blocker; siehe §11 |
+| [`M0-08-T4`](./m0-08/issues/M0-08-T4-windows-packaged-electron-and-nsis.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** (externes Ticket-GO vom Nutzer akzeptiert) — automatisierte S1–S4, echte NSIS-Installation/Upgrade und visuelle GUI-Abnahme **PASS**; interner und unabhängiger Review **GO** | `2dfd25c6fe59a0b2ab4d1051b0a0053df086eead` + Build-Artefakte; Doku/Review `10c183e8790283871222a42d2d2f3b04a30b31a6`; GO-Akzeptanz `35d80be49beadc21ea456de63ded9b60ceb95f4e` | Build 10/10 Exit 0, Native 33/33, paketierte S1–S4 **85 Checks / 0 Fail**; NSIS v0.8.2→M0-08 + Migration + Quit/Restart/Final PASS; TDD-Health-Fix; reale Profile unverändert; interner Standards/Spec GO und unabhängiger DeepSeek-GO, 0 Blocker; externes GO akzeptiert; siehe §11 |
 | [`M0-08-T5`](./m0-08/issues/M0-08-T5-linux-systemd-and-final-m0-gate.md) | **OFFEN** | — | — |
 
 ---
 
-## 2. Plattform-Paritätsmatrix (auf finalem Commit-SHA auszufüllen)
+## 2. Plattform-Paritätsmatrix (Code-Stand `2dfd25c6`, Build-HEAD `35d80be4`, 2026-12-09)
 
-| Prüfung | Finaler SHA | Windows x64 (Node 24.22.1 / Electron 44.9.3) | Linux x64 (Docker `node:26-bookworm`) | Debian-13-Test-LXC (`systemd`) |
+| Prüfung | Finaler Code-SHA | Windows x64 (Node 24.22.1 / Electron 44.9.3) | Linux x64 (Docker `node:26-bookworm`, Node 26.13.1) | Debian-13.6-Test-LXC (`systemd`, Node 26.14.0) |
 |---|---|---|---|---|
-| `npm test` (Volllauf) | — | Ausstehend | Ausstehend (inkl. 9 POSIX-Skips) | — |
-| `tests/m0-*.test.ts` | — | Ausstehend | Ausstehend | — |
-| `smoke-server.mjs` (`node:sqlite` + FTS5 + `/api/health`) | — | Ausstehend (`--electron` & `--isolated`) | Ausstehend (`--isolated`) | — |
-| `update-server.sh`-Vertrag | — | — | Ausstehend (Mock-Suite) | Ausstehend (real `systemd`) |
-| Standalone-`SIGTERM` (deterministische Barriere) | — | N/A (POSIX) | Ausstehend | Ausstehend (`systemctl stop`) |
-| Paketiertes Windows-Electron (Audit `5.4`) + NSIS-Upgrade | — | **T4 PASS auf `2dfd25c6`**; finaler Gleich-SHA-Nachweis in T5 | — | — |
+| `npm test` (Volllauf) | `2dfd25c6` | **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 Skips, Exit 0** | **6.212 Tests / 877 Suites, 6.203 Pass, 0 Fail, 9 Windows-only-Skips, Exit 0** | — |
+| `tests/m0-*.test.ts` | `2dfd25c6` | **427/427 Pass, 0 Fail, 0 Skips, Exit 0** | **441 Tests, 436 Pass, 0 Fail, 5 Windows-only-Skips, Exit 0** | — |
+| `smoke-server.mjs` (`node:sqlite` + FTS5 + `/api/health`) | `2dfd25c6` | **PASS (`--electron`, nach `build-server.mjs`; erster Lauf ohne Meta = Harness-Reihenfolge)** | **PASS (`--isolated`, vor/nach der Suite)** | **PASS (real, `systemctl`)** |
+| `update-server.sh`-Vertrag | `2dfd25c6` | — | **21/21 gezielte Vertragstests PASS, 0 Fail** | **real PASS** (Upgrade, Downgrade-Block, Rollback-Block) |
+| Standalone-`SIGTERM` (deterministische Barriere) | `2dfd25c6` | N/A (POSIX) | **2/2 PASS** | **real PASS** (`systemctl stop`, Exit 0, Lock weg) |
+| Paketiertes Windows-Electron (Audit `5.4`) + NSIS-Upgrade | `2dfd25c6` | **T4 PASS auf `2dfd25c6`** (Build/NSIS/GUI) | — | — |
 
 ---
 
 ## 3. Transparente Dokumentation: Plattformbedingte Skips & Ausstehende Release-Asset-Prüfungen
 
 ### 3.1 Plattformbedingt übersprungene Tests (gegenseitige Abdeckung)
-- **Unter Windows übersprungen (9 POSIX-Tests → Verifikation in `M0-08-T3` auf Linux):**
-  - `tests/atomic-write.test.ts:233`, `tests/claude-code-stream.test.ts:1364`, `tests/claude-code-version-runner.test.ts:35,40,57,62,71`, `tests/learner-image-smoke-lifetime.test.ts:27,43`.
-- **Unter Linux übersprungen: 9 Windows-spezifische Fälle (M0-Teilmenge: 5):** 1 Atomic-Rename, 1 FileShare.None, 4 Read-Lock (2 Transporte × 2 Arten), 2 Case-Alias, 1 Drive/UNC. Historischer Windows-Nachweis: `M0-07-CHECKPOINT.md` §9 (`a42a52f2`, code-identisch `c6a0bdba`); finaler Windows-Gleich-SHA-Nachweis bleibt T5 offen.
+- **Unter Windows übersprungen (9): 8 POSIX-Tests (auf Linux real grün in `T3`/`T5`) + 1 Windows-spezifischer IPC-Abbruch-Timing-Test (keine Linux-Entsprechung):**
+  - `tests/atomic-write.test.ts:233`, `tests/claude-code-stream.test.ts:1364`, `tests/claude-code-version-runner.test.ts:35,40,57,62,71`, `tests/learner-image-smoke-lifetime.test.ts:27,43`; Windows-IPC: `a late MCP compatibility error cannot restore a cancelled worker continuation`.
+- **Unter Linux übersprungen: 9 Windows-spezifische Fälle (M0-Teilmenge: 5):** 1 Atomic-Rename, 1 FileShare.None, 4 Read-Lock (2 Transporte × 2 Arten), 2 Case-Alias, 1 Drive/UNC. Die Windows-Gegenstücke liefen im finalen Windows-Gleich-SHA-Vollauf (T5) grün; historischer Vergleich: `M0-07-CHECKPOINT.md` §9.
   - `tests/atomic-write.test.ts` (`onWindows`), `tests/m0-audit-exclusion-filters-3-11.test.ts:311,350` (Windows-Read-Lock), `tests/source-access.test.ts:320,347,374` (Windows-Case-Alias/Drive/UNC), `tests/m0-07-e2e-build-and-crash-matrix.test.ts` (Windows-`FileShare::None`-Handle-Test).
 
 ### 3.2 Noch ausstehende Release-Asset-Prüfungen (bewusst außerhalb M0-08, vor finalem v0.9.0-Release nach M5)
@@ -135,7 +135,7 @@
 - **Stop-Gate erreicht:** Nur Abschlussdokumentation nach dem Code-GO; keine Codeänderung seit `82c0c6d3`. Kein Merge nach main, kein Push, kein Start von T4/T5/M1. Fremde AGENTS-/Scratch-/Agent-Dokumentationsänderungen bleiben unangetastet. Nächste Aktion erst nach neuer Nutzeranweisung in frischer Session.
 - Unabhängiger Review: [M0-08-T3 independent DeepSeek review 82c0c6d3](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A6ffebd8b-c667-4395-91b0-b6a4036fe456%3Adelegate-task%3Am0-08-t3-independent-review-82c0c6d3)
 
-## 11. Abschluss `M0-08-T4` (2026-12-09, alle Nachweise PASS / Reviews GO / externes Ticket-GO ausstehend)
+## 11. Abschluss `M0-08-T4` (2026-12-09, alle Nachweise PASS / Reviews GO / externes Ticket-GO akzeptiert)
 
 - **Basis & Code:** Branch `m0/m0-08-platform-acceptance`, aufbauend auf `781d5b05`; T4-Defektfix **`2dfd25c6fe59a0b2ab4d1051b0a0053df086eead`** (`fix(m0-08-t4): authenticate packaged health probe with desktop capability header`). Kein Merge, kein Push.
 - **TDD-defekt:** Im paketierten lokalen Modus sendete `waitUntilUp()` keinen `x-learnharness-desktop`-Header an das mit `LH_DESKTOP_SERVER=1` gestartete Kind → `HTTP 403`, fataler Startup-Fehler. Rot: `artifacts/m0-08-t4/tdd-t4-health-red.log`; Fix in `electron/main.cjs`; Grün: `tdd-t4-health-green.log` und `tdd-t4-electron-wiring-green.log` (22/22). Neue Regression in `tests/m0-07-electron-wiring-and-shutdown.test.ts`.
@@ -152,4 +152,14 @@
 - **Interner Zwei-Achsen-Review (2026-12-09):** **Standards GO / Spec GO, 0 Blocker** auf `6d33fbde` (+ Code `2dfd25c6`); Fix minimal, Capability-Gate unverändert, Doku/Evidenz belegt.
 - **Unabhängiger DeepSeek-Read-only-Ticket-Review (2026-12-09):** **GO, Standards GO / Spec GO, 0 Blocker** auf `10c183e8` (+ Code `2dfd25c6`, Basis `781d5b05`). Artefakt-Hashes erneut geprüft (`LearnHarness.exe` `c3ad4039…`, Setup `c75cf332…`, Alt-Installer `090eab84…`), TDD-Rot/Grün, NSIS/Resume/GUI-Evidenz und Harness-403-Einordnung bestätigt. Link: [M0-08-T4 independent DeepSeek ticket review](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3Ae15300a6-766a-48c5-9630-60dab8e7486d%3Adelegate-task%3A994eab15-48ff-4aa8-8036-767919d464bb).
 - **Doku-Präzisierungen nach Review (keine Code-/Teständerung):** NSIS-Restart im Resume ca. 10,5 h nach Quit, nicht „sofort“; sofortiger Restart durch S1 belegt. `gui-quit.txt` ist kein Shutdown-Beweis (Remote-Server lief weiter), Shutdown decken S1/NSIS ab. `verify-m008-quit/final` zitieren die letzte trusted `server up`-Zeile; Lock/DB/Integrität sind maßgeblich. `build-summary.json` manuell regeneriert (Step-Logs stützen 10/10). Reale Profil-Digests der automatisierten Abnahme (`8cb688e2…`/`d7f4532a…`) und GUI-Isolation (`a5da520b…`/`2dfe79e4…`) sind getrennte Läufe, jeweils before==after. Leerer `probe exit` kosmetisch.
-- **Nächster Schritt:** Nur noch externes Ticket-GO des Nutzers. **Stop am externen Ticket-GO; kein Merge/Push/T5/M1.**
+- **Externes Ticket-GO akzeptiert (2026-12-09):** Der Nutzer hat das unabhängige `GO` auf `10c183e8` mit Code-Stand `2dfd25c6` und Doku-Abschlusscommit `35d80be4` ausdrücklich akzeptiert. T4 ist abgeschlossen; T5 läuft auf demselben Branch. **Kein Merge/Push/M1.**
+
+## 12. Zwischenstand `M0-08-T5` (2026-12-09, Abnahmevorbereitung)
+
+- **Ausgangslage:** T4 extern akzeptiert (Code `2dfd25c6`, Doku `35d80be4`). T5 ist das letzte M0-08-Ticket; es umfasst die reale Debian-13-LXC/`systemd`-Abnahme, den plattformübergreifenden Nachweis auf exakt demselben finalen Code-Stand, die transparente Skip-/Release-Asset-Dokumentation sowie den kumulativen GPT-6.2-Sol-High-Abschlussreview.
+- **Testumgebung (vom Nutzer bestätigt):** Ein **dedizierter, disponibler Debian-13-x64-Test-LXC** (nicht der produktive Lern-LXC) mit `systemd` als PID 1, root/sudo und Erlaubnis zur Installation von Node.js 26 sowie der exakten `learnharness.service`-Unit unter `/opt/learnharness`/`/var/lib/learnharness`. Der konkrete SSH-Zugang (Host, User, Auth) wird noch vom Nutzer bereitgestellt; `hermes` (192.168.178.173, Debian 13.6, LXC) wurde nur als vorhandener, aber nicht freigegebener Fund dokumentiert.
+- **Vorbereitung:** Runbook und Evidenzcheck aus Ticket, `scripts/update-server.sh`, `deploy/systemd/learnharness.service`, `docs/setup-and-operation.md` §§6.3/6.4 und den T2/T3-Verträgen. Die M0-08-Bundle-Download-URL wird für die noch unpublizierte Version ausschließlich über einen lokalen `curl`-Shim auf das finale Tarball umgebogen; `update-server.sh` selbst bleibt unverändert, alle `systemctl`-/Datenpfad-/Health-/Rollback-Pfade laufen real.
+- **Reale LXC-Abnahme (2026-12-09): PASS.** LXC **115** `learnharness-m0-test` (`192.168.178.43`), Debian 13.6 x86_64, `systemd` 257 PID 1, Node **26.14.0**, exakte Unit (SHA-256 `4aab2901…`). Offizielles v0.8.2-Bundle `1385785c…` (67.176.761 B) → M0-08-Testbundle `89fc3dc9…` (67.156.373 B). Belege: v0.8.2-Baseline mit Chat/Goal/Competency, Upgrade Exit `0` (DB `user_version=1`, `integrity_check=ok`, 13 Tabellen, Daten migriert, Legacy-JSON unverändert), M0-08-Stop `ExecMainStatus=0`/Lock weg und Start `200`, `SIGKILL` → `503 retryable:false PROFILE_LOCKED` mit exaktem `lockPath` → Offline-Freigabe → Start `200`/Integrity `ok`, Downgrade `SQLITE_DOWNGRADE_BLOCKED` (Dienst/Health unverändert), Negativkontrolle → `SQLITE_PUBLISHED_ROLLBACK_BLOCKED` (Dienst gestoppt, `standalone.prev` unangetastet). Evidenz-Archiv `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `33a6943079d7b510246947439ccd78b233d11d95e2e88c4be4244ecc73828e57`, 32.576 B. Details: [T5-Ticket](./m0-08/issues/M0-08-T5-linux-systemd-and-final-m0-gate.md), [Runbook](./m0-08/T5-lxc-acceptance-runbook.md).
+- **Windows-x64-Paritätsgates (Code-Stand `2dfd25c6`, HEAD `35d80be4`): PASS.** `npm test` **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 Skips, Exit 0** (2.723.798 ms); M0-Suite **427/427 Pass, 0 Fail, 0 Skips** (999.735 ms); `tsc` 0; ESLint 0 Fehler/1 bekannte Warnung; Graphify 0 (13.608 Nodes / 41.974 Edges / 423 Communities); `node --check electron/local-migrate-v2.cjs` 0; `git diff --check` 0. `smoke-server --electron` PASS nach erneuter `build-server.mjs`-Kuration (der T7-Test hatte `.next` neu gebaut; erster Smoke-Lauf ohne Meta war ein Harness-Reihenfolgefehler, kein App-Defekt). Logs: `artifacts/m0-08-t5/windows-*.log`.
+- **Linux-x64-Docker-Paritätsgates (Code-Stand `2dfd25c6`): PASS.** Node 26.13.1 / Debian 12 bookworm: `npm test` **6.212 Tests / 877 Suites, 6.203 Pass, 0 Fail, 9 Windows-only-Skips, Exit 0** (5.132.403 ms); M0-Suite **441 Tests, 436 Pass, 0 Fail, 5 Windows-only-Skips** (1.420.939 ms); SIGTERM **2/2**, gezielte Vertragssuite **21/21**; typecheck/lint/build/provider/curation/Smoke vor und nach der Suite Exit 0; Quell-Hashes vor==nach. Logs: `artifacts/m0-08-t5/linux-*.log`.
+- **Offen:** interner Zwei-Achsen-Review, unabhängiger DeepSeek-Ticket-Review und kumulativer GPT-6.2-Sol-High-Review. **Kein Merge/Push/M1.**
