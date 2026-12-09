@@ -9,7 +9,7 @@
 | Merkmal | Wert |
 |---|---|
 | LXC | Proxmox-LXC **115**, Hostname `learnharness-m0-test`, ausschließlich für diese Abnahme |
-| Adresse | `192.168.178.43`, SSH-Port `22`, `root` (Key-Auth; Passwort-Login nicht erforderlich) |
+| Adresse | `192.168.178.43`, SSH-Port `22`, `root` (Key-Auth im finalen Lauf) |
 | OS | Debian GNU/Linux **13.6** (`trixie`), x86_64, `systemd-detect-virt --container = lxc` |
 | Init | `systemd` als PID 1, `systemctl is-system-running = running` |
 | Ressourcen | 4 GiB RAM, 20 GiB Disk (18 GiB frei), 4 vCPU |
@@ -18,6 +18,8 @@
 | Unit | unverändert aus [`deploy/systemd/learnharness.service`](../../../deploy/systemd/learnharness.service), SHA-256 `4aab290169e1731724e1018c1e6c429adee93d99d25dfb4db3c8338fbb73ff84` |
 | Test-Env | `HOSTNAME=127.0.0.1`, `PORT=3000`, `LH_REQUIRE_AUTH=0`, `LH_DATA_DIR=/var/lib/learnharness/data`, `LH_AUTH_FILE=/var/lib/learnharness/auth/auth.json`; **keine** Desktop-Capability-/Provider-Secrets |
 | Evidenz | `/var/log/lh-t5` auf dem LXC; Rückkopie nach `artifacts/m0-08-t5/lxc-evidence/` |
+
+**Zugangsdetails:** Der finale Lauf nutzte den zuvor in LXC 115 hinterlegten `hermes-companion`-Public-Key (`ssh -i`). Der untracked Helfer `artifacts/m0-08-t5/lh-ssh.sh` mit Passwort-Auth war nur ein initialer Zugangsversuch; er ist nicht Teil der committeten Evidenz und wird nicht benötigt.
 
 **Sicherheits-Gate (vor jeder Änderung geprüft):**
 - [x] Dedizierter, disponibler Test-LXC; nicht der produktive Lern-LXC.
@@ -88,9 +90,9 @@ Der Updater wird unverändert ausgeführt. Da M0-08 noch nicht als GitHub-Releas
 
 ## 4. Plattform-Paritätsgates (gleicher finaler Code-Stand `2dfd25c6`, Build-HEAD `35d80be4`)
 
-- **Windows x64 (Node 24.22.1):** vollständiges `npm test` **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 Skips**; alle `tests/m0-*.test.ts` **427/427 Pass, 0 Fail, 0 Skips**; `npx tsc --noEmit` Exit 0; `npm run lint` Exit 0 (0 Fehler, 1 bekannte Warnung); `graphify update .` Exit 0 (13.608 Nodes / 41.974 Edges / 423 Communities); `node --check electron/local-migrate-v2.cjs` Exit 0; `smoke-server.mjs --electron` PASS nach `build-server.mjs`-Kuration (erster Lauf ohne Meta = Harness-Reihenfolge). Logs: `artifacts/m0-08-t5/windows-*.log`.
-- **Linux x64 Docker `node:26-bookworm` (Node 26.13.1 / Debian 12):** vollständiges `npm test` **6.212 Tests / 877 Suites, 6.203 Pass, 0 Fail, 9 Windows-only-Skips**; alle `tests/m0-*.test.ts` **441 Tests, 436 Pass, 0 Fail, 5 Windows-only-Skips**; `m0-08-update-server-contract`/`bounded-form-data`/`plugin-authoring-bundle` **21/21 Pass**; `m0-08-standalone-sigterm` **2/2 Pass**; `npm run typecheck`/`npm run lint`/`npm run build`/Provider-/Curation-/`smoke-server.mjs --isolated` Exit 0 (vor und nach der Vollsuite); Quell-Hashes vor==nach. Logs: `artifacts/m0-08-t5/linux-*.log`.
-- **Skips:** 8 POSIX-Tests + 1 Windows-spezifischer IPC-Timing-Test unter Windows (die 8 POSIX-Fälle sind auf Linux real grün); 9 Windows-spezifische Fälle unter Linux (Windows-Gegenstücke im finalen Windows-Vollauf grün). Beide Listen werden im Checkpoint §2/§3 exakt geführt.
+- **Windows x64 (Node 24.22.1):** vollständiges `npm test` **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 test-level Skips**; alle `tests/m0-*.test.ts` **427/427 Pass, 0 Fail, 0 test-level Skips**, zusätzlich **2 POSIX-only Suiten (T2 12 + T3 2 = 14 Tests) vollständig übersprungen**; `npx tsc --noEmit` Exit 0; `npm run lint` Exit 0 (0 Fehler, 1 bekannte Warnung); `graphify update .` Exit 0 (13.608 Nodes / 41.974 Edges / 423 Communities); `node --check electron/local-migrate-v2.cjs` Exit 0; `smoke-server.mjs --electron` PASS nach `build-server.mjs`-Kuration (erster Lauf ohne Meta = Harness-Reihenfolge). Logs: `artifacts/m0-08-t5/windows-*.log`.
+- **Linux x64 Docker `node:26-bookworm` (Node 26.13.1 / Debian 12):** vollständiges `npm test` **6.212 Tests / 877 Suites, 6.203 Pass, 0 Fail, 9 Windows-only-Skips**; alle `tests/m0-*.test.ts` **441 Tests (= 427 + 14), 436 Pass, 0 Fail, 5 Windows-only-Skips**; `m0-08-update-server-contract`/`bounded-form-data`/`plugin-authoring-bundle` **21/21 Pass**; `m0-08-standalone-sigterm` **2/2 Pass**; `npm run typecheck`/`npm run lint`/`npm run build`/Provider-/Curation-/`smoke-server.mjs --isolated` Exit 0 (vor und nach der Vollsuite); Quell-Hashes vor==nach. Logs: `artifacts/m0-08-t5/linux-*.log`.
+- **Skips:** 9 test-level Skips unter Windows (8 POSIX + 1 Windows-IPC) plus 2 suite-level POSIX-only Skips (14 Tests); 9 Windows-spezifische Fälle unter Linux (Windows-Gegenstücke im finalen Windows-Vollauf grün). Beide Listen werden im Checkpoint §2/§3 exakt geführt.
 - **Release-Assets außerhalb M0-08:** macOS ARM64 DMG, Linux AppImage/`.deb`, GitHub-Draft-Release/`verify-release.ts` auf Tag `v0.9.0` und CI-Matrix bleiben Post-M5-Aufgaben.
 
 ## 5. Review- und Gate-Reihenfolge
@@ -102,7 +104,7 @@ Der Updater wird unverändert ausgeführt. Da M0-08 noch nicht als GitHub-Releas
 
 ## 6. Ergebnis der realen Abnahme (2026-12-09)
 
-**PASS** auf LXC 115 / Debian 13.6 / `systemd` 257 / Node 26.14.0. Evidenz-Archiv: `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `33a6943079d7b510246947439ccd78b233d11d95e2e88c4be4244ecc73828e57`, 32.576 B.
+**PASS** auf LXC 115 / Debian 13.6 / `systemd` 257 / Node 26.14.0. Evidenz-Archiv: `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `c4ec629d88fdd425c1cfb0a806ced3da91b105ad9f4c90297b0aa7c55e19e570`, 32.325 B.
 
 | Phase | Ergebnis | Kernbeleg |
 |---|---|---|
