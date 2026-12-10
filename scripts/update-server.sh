@@ -226,6 +226,10 @@ function parseEnvironmentFilesProp(propValue) {
   return specs;
 }
 
+function hasEnvironmentFileGlob(value) {
+  return value.includes("*") || value.includes("?") || value.includes("[");
+}
+
 function escapeSystemdPath(value) {
   return value
     .replace(/\\/g, "\\\\")
@@ -243,7 +247,10 @@ function probeEnvironmentFiles(specs, user) {
   const unit = "lh-env-probe-" + process.pid + "-" + Math.random().toString(36).slice(2, 10);
   const args = ["--quiet", "--collect", "--unit=" + unit, "--wait", "--pipe", "--uid=" + user];
   for (const spec of specs) {
-    args.push("--property=EnvironmentFile=" + escapeSystemdPath(spec.filePath));
+    // Let systemd apply both the optional "-" prefix and glob expansion. Passing
+    // the raw pattern keeps the probe identical to the service resolution.
+    const escapedPath = escapeSystemdPath(spec.filePath);
+    args.push("--property=EnvironmentFile=" + (spec.ignoreErrors ? "-" + escapedPath : escapedPath));
   }
   args.push("/usr/bin/env", "-0");
   const result = spawnSync("systemd-run", args, { encoding: "buffer", timeout: 15000 });
@@ -293,8 +300,11 @@ if (usedSystemd) {
   const fileSpecs = [];
   for (const filesProp of props.get("EnvironmentFiles") || []) {
     for (const spec of parseEnvironmentFilesProp(filesProp)) {
-      if (!fs.existsSync(spec.filePath)) {
-        if (spec.ignoreErrors) continue;
+      // systemd expands EnvironmentFile= globs and honors the optional "-" prefix.
+      // Only a literal, required path that is missing can be rejected here; all
+      // other specs (optional files and glob patterns) must go through the systemd
+      // probe so patterns with matches are not mistaken for literal filenames.
+      if (!spec.ignoreErrors && !hasEnvironmentFileGlob(spec.filePath) && !fs.existsSync(spec.filePath)) {
         fail("Required systemd EnvironmentFile does not exist: " + spec.filePath);
       }
       fileSpecs.push(spec);
@@ -432,7 +442,7 @@ const { DatabaseSync } = require("node:sqlite");
 
 const [dataDir, bundleCap, bundleSchema, mode] = process.argv.slice(1);
 const MARKER_RE = /^(?:learnharness\.db(?:-(?:wal|shm|journal)|\.migrating.*)?|\.profile\.lock|\.migrating.*|\.restore-(?:rollback|stage)-.*|\.restore-committed|\.replace-journal\.json)$/;
-const unreadableCode = mode === "rollback" ? "ROLLBACK_DATA_DIR_UNREADABLE" : "DATA_DIR_UNREADABLE";
+const unreadableCode = mode === "rollback" ? "ROLLBACK_DATA_DIR_UNREADABLE" : mode === "current" ? "CURRENT_DATA_DIR_UNREADABLE" : "DATA_DIR_UNREADABLE";
 
 function failUnreadable(reason) {
   console.error("ERROR: " + unreadableCode + " — " + reason);
@@ -477,7 +487,7 @@ if (markers.length === 0) {
 }
 
 if (bundleCap !== "sqlite") {
-  const code = mode === "rollback" ? "SQLITE_PUBLISHED_ROLLBACK_BLOCKED" : "SQLITE_DOWNGRADE_BLOCKED";
+  const code = mode === "rollback" ? "SQLITE_PUBLISHED_ROLLBACK_BLOCKED" : mode === "current" ? "SQLITE_CURRENT_BUNDLE_BLOCKED" : "SQLITE_DOWNGRADE_BLOCKED";
   console.error(
     "ERROR: " + code + " — profile data directory (" + dataDir + ") contains SQLite/migration/recovery/lock markers [" +
     markers.join(", ") + "] which are incompatible with bundle capability \"" + bundleCap + "\"."
@@ -533,10 +543,11 @@ if (fs.existsSync(dbPath)) {
 
   const maxSupported = bundleSchema === "unknown" ? 1 : Number(bundleSchema);
   if (!Number.isInteger(maxSupported) || maxSupported < 1 || dbUserVersion > maxSupported) {
-    const code = mode === "rollback" ? "SQLITE_SCHEMA_ROLLBACK_BLOCKED" : "SQLITE_SCHEMA_INCOMPATIBLE";
+    const code = mode === "rollback" ? "SQLITE_SCHEMA_ROLLBACK_BLOCKED" : mode === "current" ? "SQLITE_SCHEMA_CURRENT_INCOMPATIBLE" : "SQLITE_SCHEMA_INCOMPATIBLE";
+    const bundleLabel = mode === "rollback" ? "previous" : mode === "current" ? "current" : "target";
     console.error(
       "ERROR: " + code + " — learnharness.db has PRAGMA user_version=" + dbUserVersion +
-      ", but the " + (mode === "rollback" ? "previous" : "target") +
+      ", but the " + bundleLabel +
       " bundle only supports dbSchemaVersion=" + bundleSchema + " (max " + maxSupported + ")."
     );
     console.error("See docs/setup-and-operation.md (§6.3 / §6.4).");
@@ -857,10 +868,14 @@ fi
 if ! inspect_data_dir_compat "$EFFECTIVE_DATA_DIR" "$TARGET_CAPABILITY" "$TARGET_SCHEMA_VERSION" "upgrade"; then
   echo "ERROR: Target compatibility changed while stopping ${SERVICE_NAME}; aborting without swap." >&2
   if [ "$CURRENT_CAPABILITY" = "sqlite" ]; then
-    if systemctl start "$SERVICE_NAME"; then
-      wait_for_health "post-stop-guard" || true
+    if inspect_data_dir_compat "$EFFECTIVE_DATA_DIR" "$CURRENT_CAPABILITY" "$CURRENT_SCHEMA_VERSION" "current"; then
+      if systemctl start "$SERVICE_NAME"; then
+        wait_for_health "post-stop-guard" || true
+      else
+        echo "ERROR: Failed to restart the still-compatible current service; inspect systemctl status ${SERVICE_NAME}." >&2
+      fi
     else
-      echo "ERROR: Failed to restart the still-compatible current service; inspect systemctl status ${SERVICE_NAME}." >&2
+      echo "ERROR: Current SQLite bundle ${CURRENT_VERSION} (dbSchema=${CURRENT_SCHEMA_VERSION}) is incompatible with the profile published during stop; leaving ${SERVICE_NAME} stopped for offline recovery." >&2
     fi
   else
     echo "ERROR: Current capability is ${CURRENT_CAPABILITY}; leaving ${SERVICE_NAME} stopped for offline recovery." >&2

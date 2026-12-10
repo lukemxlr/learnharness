@@ -33,6 +33,7 @@ interface MockSystemctlConfig {
 	onStartSetDbUserVersion?: number;
 	onStartRemovePrevDir?: boolean;
 	onStopCreateMarker?: string;
+	onStopCreateMarkerUserVersion?: number;
 }
 
 interface MockSystemdRunConfig {
@@ -352,7 +353,8 @@ if (args[0] === "stop") {
     fs.mkdirSync(path.dirname(markerPath), { recursive: true });
     if (state.onStopCreateMarker === "learnharness.db") {
       const db = new DatabaseSync(markerPath);
-      db.exec("PRAGMA user_version = 1;");
+      const publishedVersion = Number(state.onStopCreateMarkerUserVersion);
+      db.exec("PRAGMA user_version = " + (Number.isInteger(publishedVersion) && publishedVersion >= 0 ? publishedVersion : 1) + ";");
       db.close();
     } else {
       fs.writeFileSync(markerPath, "marker\\n", "utf8");
@@ -1240,6 +1242,72 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			assert.match(res.combined, /MainPID|did not stop cleanly|STOP/i);
 			assert.ok(fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")));
 			assert.ok(!fs.existsSync(h.prevDir));
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("21. resolves an optional EnvironmentFile glob through systemd instead of skipping it as a literal path", () => {
+		const globRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-glob-"));
+		const confDir = path.join(globRoot, "conf.d");
+		const realDataDir = path.join(globRoot, "profile");
+		const decoyDir = path.join(globRoot, "decoy");
+		fs.mkdirSync(confDir, { recursive: true });
+		fs.mkdirSync(realDataDir, { recursive: true });
+		fs.mkdirSync(decoyDir, { recursive: true });
+		fs.writeFileSync(path.join(confDir, "10-data.conf"), `LH_DATA_DIR=${realDataDir}\nPORT=3000\n`, "utf8");
+		const h = createHarness({
+			dataDir: realDataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			envFileContent: `PORT=3000\nLH_DATA_DIR=${decoyDir}\n`,
+			systemctl: {
+				showProperties: [
+					`Environment=LH_DATA_DIR=${decoyDir}`,
+					`EnvironmentFiles=${confDir}/*.conf (ignore_errors=yes)`,
+					"UnsetEnvironment=",
+				].join("\n"),
+			},
+			systemdRun: { probeEnv: ["PORT=3000", `LH_DATA_DIR=${realDataDir}`] },
+		});
+		try {
+			createSqliteDb(path.join(realDataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
+			assert.ok(
+				h.readSystemdRunLog().some(
+					(line) => line.includes("EnvironmentFile=-") && line.includes("*.conf") && line.includes("--uid=learnharness"),
+				),
+				"the optional glob must be resolved by systemd itself, not skipped as a literal path",
+			);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "server.js")));
+			assert.ok(!fs.existsSync(h.prevDir));
+		} finally {
+			h.cleanup();
+			fs.rmSync(globRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("22. leaves the current service stopped when the published database schema exceeds the current bundle", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: null },
+			systemctl: { onStopCreateMarker: "learnharness.db", onStopCreateMarkerUserVersion: 2 },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_SCHEMA_CURRENT_INCOMPATIBLE/);
+			assert.ok(
+				fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")),
+				"the current SQLite bundle must not be replaced",
+			);
+			assert.ok(!fs.existsSync(h.prevDir), "no swap may happen after the post-stop guard fails");
+			assert.ok(
+				!h.readSystemctlLog().some((line) => line.startsWith("start ")),
+				"an incompatible current bundle must not be restarted",
+			);
 		} finally {
 			h.cleanup();
 		}
