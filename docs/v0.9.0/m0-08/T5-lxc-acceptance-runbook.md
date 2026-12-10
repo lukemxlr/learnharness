@@ -104,7 +104,7 @@ Der Updater wird unverändert ausgeführt. Da M0-08 noch nicht als GitHub-Releas
 
 ## 6. Ergebnis der realen Abnahme (2026-12-09)
 
-**PASS** auf LXC 115 / Debian 13.6 / `systemd` 257 / Node 26.14.0. Evidenz-Archiv: `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `c4ec629d88fdd425c1cfb0a806ced3da91b105ad9f4c90297b0aa7c55e19e570`, 32.325 B.
+**PASS** auf LXC 115 / Debian 13.6 / `systemd` 257 / Node 26.14.0. Evidenz-Archiv: `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `947a10564dd491778728be3a7734c1986953b8a1e52e88802d403de11aae6b44`, 32.705 B.
 
 | Phase | Ergebnis | Kernbeleg |
 |---|---|---|
@@ -115,4 +115,13 @@ Der Updater wird unverändert ausgeführt. Da M0-08 noch nicht als GitHub-Releas
 | 5. Downgrade-Blockade | **PASS** | Exit `1`; `SQLITE_DOWNGRADE_BLOCKED`; Dienst/Health/DB unverändert |
 | 6. Rollback-Blockade | **PASS** | Exit `1`; `SQLITE_PUBLISHED_ROLLBACK_BLOCKED`; Dienst gestoppt; `standalone.prev` unangetastet; DB integer |
 
-**Details:** Ticket [`issues/M0-08-T5-linux-systemd-and-final-m0-gate.md`](./issues/M0-08-T5-linux-systemd-and-final-m0-gate.md) und Checkpoint [`../M0-08-CHECKPOINT.md`](../M0-08-CHECKPOINT.md) §12.
+**Nachbesserung nach Frontier-NO-GO (2026-12-10, Code `80261494`):** Die vier `update-server.sh`-Blocker wurden per TDD behoben und mit realen systemd-Gegenproben belegt:
+
+| Blocker | Fix | Reale LXC-Probe |
+|---|---|---|
+| B1 EnvironmentFile-Escapes | systemd löst die Dateien selbst via `systemd-run --property=EnvironmentFile=… /usr/bin/env -0` auf | **PASS**: `/tmp/lh\ env\ probe` → `Effective LH_DATA_DIR: /tmp/lh env probe` → `SQLITE_DOWNGRADE_BLOCKED` |
+| B2 Stop/Swap-Race | erneute Zielprüfung nach vollständigem Stop, vor dem Swap | **PASS**: `ExecStop` erzeugt DB → Abbruch, aktuelles Bundle intakt, `standalone.prev` fehlt, Dienst wieder `active` |
+| B3 unverifizierter Stopp | `is-active`/`show MainPID`/PID-Validierung immer fail-closed | Unit-Regressionen 15/16; normaler realer systemd-Stopp in B2/T5 PASS |
+| B4 Temp-Kopie | Cleanup vor fail-closed Exit | **PASS**: korrupte DB + WAL → `SQLITE_SCHEMA_UNREADABLE`, keine `lh-schema-probe-*`-Reste |
+
+**Details:** Ticket [`issues/M0-08-T5-linux-systemd-and-final-m0-gate.md`](./issues/M0-08-T5-linux-systemd-and-final-m0-gate.md) und Checkpoint [`../M0-08-CHECKPOINT.md`](../M0-08-CHECKPOINT.md) §12/§14.

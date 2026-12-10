@@ -38,6 +38,15 @@ import { releaseAllProfileLocks } from "../src/store/sqlite/profile-lock.ts";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
 
+// Platform-calibrated T11 server high-water ceiling. Linux/Node 26 measured
+// 435.9-530.4 MiB for the same ~100 MiB transfer with the default V8 heap; the
+// former 450 MiB ceiling sat at the measured median and failed 3/10 isolated runs
+// (artifacts/m0-08-t5/diagnosis/t11-diagnosis-report.md). Windows/Node 24 measured
+// 316-325 MiB and keeps the former 450 MiB ceiling on every non-Linux platform.
+// Approved 2026-12-10: Linux 600 MiB, Windows 450 MiB. Streaming, request-size and
+// integrity assertions are unchanged.
+const T11_SERVER_RSS_LIMIT_BYTES = (process.platform === "linux" ? 600 : 450) * 1024 * 1024;
+
 interface LocalMigrateResult {
 	ok: boolean;
 	error?: string;
@@ -1142,7 +1151,8 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 			console.log(
 				`[T11 large HTTP] parts=${stats.putPartCount} maxRequestBytes=${stats.maxRequestBytes} ` +
 					`commitPostBytes=${stats.commitPostBytes} clientPeakRss=${resultMessage.peakRss} ` +
-					`serverPeakRss=${stats.peakRss} serverMaxRss=${stats.maxRss}`,
+					`serverPeakRss=${stats.peakRss} serverMaxRss=${stats.maxRss} ` +
+					`serverRssLimit=${T11_SERVER_RSS_LIMIT_BYTES} platform=${process.platform}`,
 			);
 
 			assert.equal(stats.attachmentsPostCount, 0);
@@ -1157,8 +1167,8 @@ describe("T11 Desktop -> Server real HTTP end-to-end acceptance (3.5 + 3.10)", (
 				`client peak RSS must stay bounded, observed ${resultMessage.peakRss}`,
 			);
 			assert.ok(
-				stats.peakRss < 450 * 1024 * 1024,
-				`server peak RSS must stay bounded, observed ${stats.peakRss}`,
+				stats.peakRss < T11_SERVER_RSS_LIMIT_BYTES,
+				`server peak RSS must stay bounded, observed ${stats.peakRss} (limit ${T11_SERVER_RSS_LIMIT_BYTES})`,
 			);
 
 			const remoteChats = openChatStore(remoteDir);

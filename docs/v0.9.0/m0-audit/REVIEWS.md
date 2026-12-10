@@ -266,3 +266,37 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - **Urteil:** **Standards GO / Spec GO — 0 Blocker.** B1 (Windows-Skip-Inventar: 9 test-level + 2 suite-level/14 Tests; Linux-M0 441 = 427 + 14) und B2 (CI-Matrix in Checkpoint §3.2) sind vollständig geschlossen; die Rohlogs (windows-m0/linux-m0/linux-targeted/linux-runner-fixture) bestätigen die Zahlen. `git diff 2dfd25c6..HEAD` enthält ausschließlich `docs/v0.9.0/`; `git diff --check 2dfd25c6..HEAD` Exit 0; Evidenzarchiv `c4ec629d…`/32.325 B stimmt; Test-LXC `disabled/inactive`; keine Secrets/echten Profile.
 - **Nicht blockierende Resthinweise (in diesem Doku-Nachtrag erledigt):** GPT-Brief auf aktuellen Archivhash/Commit-Zahl/Dateizahl aktualisiert; Checkpoint §13 HEAD-Angabe präzisiert; T5-Ticket auf `git diff --check 2dfd25c6..HEAD` vereinheitlicht; Checkpoint §1-Doksliste ergänzt; AGENTS-Formulierung korrigiert; `windows-typecheck.log` mit Wrapper-Zeile versehen.
 - **Nächster Schritt:** kumulativer GPT-6.2-Sol-High-Abschlussreview; danach Nutzerfreigabe-Gate. **Kein Merge/Push/M1.**
+
+## M0-08 — kumulativer GPT-6.2-Sol-High-Review 1 (2026-12-10, NO-GO)
+
+- **Geprüfter Stand:** `main @ bb2afd2e .. 2e72915a373888a135a1c47cf5f55796a55d82ce`, Code-Baum `2dfd25c6`; 30 Commits, 23 Dateien. Frontier-Review (GPT-6.2 Sol High, `reasoningEffort: high`), strikt read-only.
+- **Urteil:** **NO-GO** mit vier Blockern in `scripts/update-server.sh`; die technische LXC-/Windows-/Linux-Abnahme und die Fortgeltung der übrigen M0-Verträge wurden bestätigt. Vom Nutzer akzeptiert.
+- **B1:** EnvironmentFile-Escapes konnten zu einem anderen `LH_DATA_DIR` als dem systemd-Dienst führen (z. B. `My\ Profile`). **Fix:** systemd-resolved Probe via `systemd-run --property=EnvironmentFile=… /usr/bin/env -0`; reale LXC-Probe PASS.
+- **B2:** Zwischen Vorprüfung und Swap konnte ein laufender SQLite-Dienst eine DB veröffentlichen. **Fix:** erneute Zielprüfung nach vollständigem Stopp und vor dem Swap; bei Abbruch Neustart des kompatiblen aktuellen Dienstes. Reale LXC-Probe PASS.
+- **B3:** Fehler von `is-active`/`show MainPID` konnten als bestätigter Stopp gelten. **Fix:** jede Abfrageabweichung außer 0/3 bzw. ungültige MainPID fail-closed; Regressionen 15/16.
+- **B4:** `process.exit(1)` im Schema-Prüf-Catch konnte eine private Profilkopie hinterlassen. **Fix:** Cleanup vor dem Exit; reale LXC-Probe PASS.
+- **Fix-Commit:** `8026149459a40182cb52672435b7d3541e81ce66` (`fix(m0-08-t5): close updater blockers B1-B4 with systemd-resolved env and fail-closed guards`); T2-Vertragstests **17/17 Pass**; T5-Re-Abnahme mit neuem Updater PASS; Evidenz `6fb99683…`/30.070 B.
+- **Nächster Schritt:** finale Windows-/Linux-Gates auf `80261494`, interner Zwei-Achsen-Review, unabhängiger DeepSeek-Nachreview und gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**
+
+## M0-08-T5 — unabhängiger DeepSeek-Review der B1–B4-Fixes (2026-12-10)
+
+- **Geprüfter Stand:** Code `80261494` (B1–B4-Fixes), Diff `2e72915a..80261494`; strikt read-only.
+- **Urteil:** **Standards NO-GO / Spec GO für den B1–B4-Fixumfang.** B1–B4 funktional behoben und durch Tests 13–17 sowie reale LXC-Proben belegt; ein neuer Standards-Blocker **S1**: Die `systemd-run`-Probe führte `/usr/bin/env` als root mit den EnvironmentFile-Variablen aus. Bei einer vom Dienstbenutzer schreibbaren Env-Datei (Template erlaubte `learnharness:learnharness`) wären `LD_PRELOAD`/`LD_AUDIT`/`GCONV_PATH` als root wirksam.
+- **Nicht blockierende Hinweise:** Probe filterte nicht auf `LH_DATA_DIR`/`PORT`; EnvironmentFile-Pfad-Escaping ungetestet; B2-Nicht-SQLite-Zweig, `show MainPID`-Fehler/leere PID ungetestet; Doku/Skip-Zahlen auf 12-Test-Stand; `systemd-run` neue harte Voraussetzung.
+- **Fix:** `e5ca2159` — Probe mit `--uid=<SERVICE_USER>`, nur `LH_DATA_DIR`/`PORT` aus dem Probe-Ergebnis, Env-Template strikt `root:learnharness 0640`, Tests 18–20 und verschärfter Test 13.
+
+## M0-08-T5 — gezieltes DeepSeek-Re-Review der S1-Härtung (2026-12-10)
+
+- **Geprüfter Stand:** Code `e5ca215922f1159ac502ef94edef1b491c822007`; strikt read-only.
+- **Urteil:** **Standards GO / Spec GO (S1-Scope) — 0 Blocker.** S1 geschlossen: Probe läuft als Dienstbenutzer, nur `LH_DATA_DIR`/`PORT` werden übernommen, Env-Template root-owned; Test 13 prüft `--uid` und echte Probe-Autorität (Decoy im Env-File, echter Pfad nur im Probe-Ergebnis); Tests 18–20 decken B2-Nicht-SQLite, `show MainPID`-Fehler und leere PID ab; B1–B4 und M0-Verträge unverändert. Reale LXC-Proben B1/B2/B4 PASS mit dem e5ca-Updater (`final-config.sha256` `b32df698…`).
+- **Nicht blockierende Resthinweise:** Doku-Traceability auf `e5ca2159`/20 Tests nachziehen; finale Windows-/Linux-Gates auf `e5ca2159`; Env-Datei-Owner wird nicht zur Laufzeit erzwungen (Template/Setup dokumentieren root-owned); ein direkter realer `--uid`-Argv-Log wäre stärker als Code+Test+Hash.
+- **Grenze:** Kein T5-Gesamt-GO; finale Gates und Frontier-Nachreview stehen aus. **Kein Merge/Push/M1.**
+
+## M0-08-T5 — T11-RSS-Budgetänderung (Nutzerentscheidung, 2026-12-10)
+
+- **Anlass:** Der T11-Server-Peak-RSS war unter Linux/Node 26 instabil: Der grüne Volllauf lag mit 469.942.272 B (1,83 MiB) unter dem 450-MiB-Limit; weitere Läufe lagen bei 471.961.600 B (0,10 MiB über), 486.944.768 B, 495.095.808 B und 507.121.664 B.
+- **Diagnose:** 10 isolierte Läufe im identischen Image/Kommando ergaben Median 469,1 MB, σ 26,4 MB, Spanne 435,9–530,4 MB, **3/10 FAIL**; Alt-Code `2dfd25c6` 462,3/466,8 MB; `git diff 2dfd25c6..HEAD` enthält keine T11-Code-/Teständerung; Client-Peak stabil 281–285 MB; Windows/Node 24 316–325 MB. Keine Regression, sondern Runtime-/GC-/Allocator-Variabilität bei einem 450-MiB-Limit auf dem Median. Bericht: `artifacts/m0-08-t5/diagnosis/t11-diagnosis-report.md`.
+- **Entscheidung:** Linux/Node 26 **450 → 600 MiB** (629.145.600 B); Windows und alle Nicht-Linux-Plattformen bleiben bei **450 MiB**. Keine Heap-Begrenzung, keine Produktionscode-Änderung, keine Abschwächung der Streaming-, Request-Größen- oder Integritätsassertions. Umgesetzt als `T11_SERVER_RSS_LIMIT_BYTES`.
+- **Validierung:** 3/3 isolierte Linux-T11-Läufe **PASS**, Peaks 472,6/467,0/510,1 MB, `serverRssLimit=629145600 platform=linux`.
+- **Interner Delta-Review (2026-12-10): Standards GO / Spec GO für den Delta-Umfang.** Die Änderung ist auf die Testkonstante, die Log-Ausgabe und die Assertion-Meldung begrenzt; alle funktionalen T11-Assertions (maxRequestBytes ≤ 17 MiB, Commit < 4096 B, parts ≥ 5, Client < 380 MiB, Integrität/Datenübernahme) bleiben unverändert; der Plattformzweig ist korrekt (Linux 600, sonst 450); keine Produktionsdatei berührt.
+- **Nächster Schritt:** finale Linux-M0-/Windows-T11-Nachweise, dann kumulativer GPT-6.2-Sol-High-Nachreview. **Kein Merge/Push/M1.**
