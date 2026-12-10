@@ -99,7 +99,7 @@ Der kumulative GPT-6.2-Sol-High-Review auf `2e72915a` war **NO-GO** mit vier `up
 
 **Median 469,1 MB · σ 26,4 MB · Spanne 435,9–530,4 MB · 3/10 FAIL.** Client-Peak stabil 281–285 MB (Limit 380 MiB). `git diff 2dfd25c6..HEAD` enthält **keine** T11-Code-/Teständerung; die Alt-Code-Werte liegen im selben Band. Damit ist eine echte T11-Regression ausgeschlossen; die Ursache ist Runtime-/GC-/Allocator-Variabilität bei einem absoluten `VmHWM`-Limit, das praktisch auf dem Median lag. Windows/Node 24 misst 316–325 MB.
 
-**Entscheidung des Nutzers:** Das absolute T11-Server-RSS-Limit wird für **Linux/Node 26 von 450 auf 600 MiB** (629.145.600 B) angehoben; **Windows behält 450 MiB**. Keine künstliche Heap-Begrenzung, keine Änderung am Produktionscode und keine Abschwächung der funktionalen Sicherheits-, Streaming-, Größen- oder Datenintegritätsverträge. Umgesetzt als plattformspezifische Konstante `T11_SERVER_RSS_LIMIT_BYTES` im Test; das Laufzeitlog weist `serverRssLimit` und `platform` aus.
+**Entscheidung des Nutzers:** Das absolute T11-Server-RSS-Limit wird für **Linux/Node 26 von 450 auf 600 MiB** (629.145.600 B) angehoben; **Windows behält 450 MiB**. Keine künstliche Heap-Begrenzung, keine Änderung am Produktionscode und keine Abschwächung der funktionalen Sicherheits-, Streaming-, Größen- oder Datenintegritätsverträge. Umgesetzt als plattformspezifische Konstante `T11_SERVER_RSS_LIMIT_BYTES` im Test; das Laufzeitlog weist `serverRssLimit` und `platform` aus. Commit `4147cc66454fcf1ec2847a77f19bdac6363c0978`.
 
 **Gezielte Validierung:** 3/3 isolierte Linux-T11-Läufe **PASS** mit Peaks 472,6 / 467,0 / 510,1 MB und `serverRssLimit=629145600 platform=linux`; Logs `artifacts/m0-08-t5/diagnosis/t11-gate-validation-{1,2,3}.log`.
 
