@@ -99,7 +99,7 @@ resolve_systemd_env() {
   printf '%s' "$show_output" | node -e '
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
-const [showOk, envFilePath, hasOverride, overrideVal] = process.argv.slice(1);
+const [showOk, envFilePath, hasOverride, overrideVal, serviceUser] = process.argv.slice(1);
 const showRaw = fs.readFileSync(0, "utf8");
 
 function fail(reason) {
@@ -238,9 +238,10 @@ function escapeSystemdPath(value) {
 // Re-implementing the systemd parser is not sufficient: systemd unescapes values
 // (e.g. "My\\ Profile" becomes "My Profile") and this mismatch can otherwise
 // make the updater inspect a different directory than the service uses.
-function probeEnvironmentFiles(specs) {
+function probeEnvironmentFiles(specs, user) {
+  if (!user) fail("SYSTEMD_ENV_PROBE_FAILED — LH_SERVICE_USER is empty.");
   const unit = "lh-env-probe-" + process.pid + "-" + Math.random().toString(36).slice(2, 10);
-  const args = ["--quiet", "--collect", "--unit=" + unit, "--wait", "--pipe"];
+  const args = ["--quiet", "--collect", "--unit=" + unit, "--wait", "--pipe", "--uid=" + user];
   for (const spec of specs) {
     args.push("--property=EnvironmentFile=" + escapeSystemdPath(spec.filePath));
   }
@@ -300,8 +301,12 @@ if (usedSystemd) {
     }
   }
   if (fileSpecs.length > 0) {
-    const fileEnv = probeEnvironmentFiles(fileSpecs);
-    for (const [key, value] of fileEnv) envMap.set(key, value);
+    const fileEnv = probeEnvironmentFiles(fileSpecs, serviceUser);
+    // Only the two values consumed by the updater may come from the probe.
+    // Do not let unrelated manager/transient-unit variables override the unit.
+    for (const key of ["LH_DATA_DIR", "PORT"]) {
+      if (fileEnv.has(key)) envMap.set(key, fileEnv.get(key));
+    }
   }
   // 3) UnsetEnvironment= (all lines in order, applied AFTER both Environment= and EnvironmentFile=)
   for (const unsetProp of props.get("UnsetEnvironment") || []) {
@@ -348,7 +353,7 @@ if (/^[0-9]+$/.test(rawPort)) {
 }
 
 process.stdout.write(dataDir + "\t" + port + "\t" + source + "\n");
-' -- "$show_ok" "$ENV_FILE" "$has_override" "$override_val"
+' -- "$show_ok" "$ENV_FILE" "$has_override" "$override_val" "$SERVICE_USER"
 }
 
 # Classify a bundle directory into: capability (sqlite|legacy-json|unknown), schemaVersion (int|unknown|0), packageVersion.

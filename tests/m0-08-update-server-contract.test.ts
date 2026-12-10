@@ -1091,7 +1091,7 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			dataDir: spacedDataDir,
 			currentBundle: { version: "0.8.2", meta: null },
 			targetBundle: { version: "0.8.2", meta: null },
-			envFileContent: `PORT=3000\nLH_DATA_DIR=${spacedDataDir.replace(/ /g, "\\ ")}\n`,
+			envFileContent: `PORT=3000\nLH_DATA_DIR=${spacedDataDir}-decoy\n`,
 			systemdRun: {
 				probeEnv: ["PORT=3000", `LH_DATA_DIR=${spacedDataDir}`],
 			},
@@ -1102,8 +1102,8 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			assert.equal(res.status, 1, res.combined);
 			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
 			assert.ok(
-				h.readSystemdRunLog().some((line) => line.includes("EnvironmentFile=")),
-				"the resolver must ask systemd to parse the EnvironmentFile",
+				h.readSystemdRunLog().some((line) => line.includes("EnvironmentFile=") && line.includes("--uid=learnharness")),
+				"the resolver must ask systemd to parse the EnvironmentFile as the service user",
 			);
 			assert.ok(fs.existsSync(path.join(h.standaloneDir, "server.js")));
 		} finally {
@@ -1187,6 +1187,61 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		} finally {
 			h.cleanup();
 			fs.rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("18. leaves a non-SQLite current service stopped after a post-stop compatibility block", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			systemctl: { onStopCreateMarker: "learnharness.db" },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "server.js")));
+			assert.ok(!fs.existsSync(h.prevDir));
+			assert.ok(
+				!h.readSystemctlLog().some((line) => line.startsWith("start ")),
+				"a non-SQLite current bundle must not be restarted after the post-stop guard fails",
+			);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("19. fails closed when systemctl show MainPID exits non-zero after a successful stop", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			systemctl: { mainPidExitCode: 1 },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /MainPID|did not stop cleanly|STOP/i);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")));
+			assert.ok(!fs.existsSync(h.prevDir));
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("20. fails closed when systemctl show MainPID returns an empty value", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			systemctl: { mainPidValue: "" },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /MainPID|did not stop cleanly|STOP/i);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")));
+			assert.ok(!fs.existsSync(h.prevDir));
+		} finally {
+			h.cleanup();
 		}
 	});
 });
