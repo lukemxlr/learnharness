@@ -32,7 +32,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-for cmd in curl tar node systemctl flock sha256sum; do
+for cmd in curl tar node systemctl systemd-run flock sha256sum; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Required command not found: $cmd" >&2
     exit 1
@@ -98,6 +98,7 @@ resolve_systemd_env() {
 
   printf '%s' "$show_output" | node -e '
 const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
 const [showOk, envFilePath, hasOverride, overrideVal] = process.argv.slice(1);
 const showRaw = fs.readFileSync(0, "utf8");
 
@@ -180,10 +181,12 @@ function parseEnvFile(filePath, envMap) {
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
     let val = line.slice(eq + 1).trim();
+    let quoted = false;
     if (
       (val.startsWith("\"") && val.endsWith("\"") && val.length >= 2) ||
       (val.startsWith("\x27") && val.endsWith("\x27") && val.length >= 2)
     ) {
+      quoted = true;
       const q = val[0];
       val = val.slice(1, -1);
       if (q === "\"") {
@@ -191,6 +194,11 @@ function parseEnvFile(filePath, envMap) {
           c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : c
         );
       }
+    }
+    if (!quoted) {
+      // The systemd EnvironmentFile parser treats backslash as an escape in
+      // unquoted values (notably "\ " for spaces).
+      val = val.replace(/\\(.)/g, "$1");
     }
     envMap.set(key, val);
   }
@@ -218,6 +226,42 @@ function parseEnvironmentFilesProp(propValue) {
   return specs;
 }
 
+function escapeSystemdPath(value) {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, "\\\"")
+    .replace(/%/g, "%%")
+    .replace(/([ \t])/g, "\\$1");
+}
+
+// Ask systemd itself for the effective environment produced by EnvironmentFile=.
+// Re-implementing the systemd parser is not sufficient: systemd unescapes values
+// (e.g. "My\\ Profile" becomes "My Profile") and this mismatch can otherwise
+// make the updater inspect a different directory than the service uses.
+function probeEnvironmentFiles(specs) {
+  const unit = "lh-env-probe-" + process.pid + "-" + Math.random().toString(36).slice(2, 10);
+  const args = ["--quiet", "--collect", "--unit=" + unit, "--wait", "--pipe"];
+  for (const spec of specs) {
+    args.push("--property=EnvironmentFile=" + escapeSystemdPath(spec.filePath));
+  }
+  args.push("/usr/bin/env", "-0");
+  const result = spawnSync("systemd-run", args, { encoding: "buffer", timeout: 15000 });
+  if (result.error) {
+    fail("SYSTEMD_ENV_PROBE_FAILED — cannot execute systemd-run: " + result.error.message);
+  }
+  if (result.status !== 0) {
+    const stderr = result.stderr ? result.stderr.toString("utf8").trim() : "";
+    fail("SYSTEMD_ENV_PROBE_FAILED — systemd-run exited " + String(result.status) + (stderr ? ": " + stderr : ""));
+  }
+  const env = new Map();
+  const stdout = result.stdout ? result.stdout.toString("utf8") : "";
+  for (const entry of stdout.split("\0")) {
+    const eq = entry.indexOf("=");
+    if (eq > 0) env.set(entry.slice(0, eq), entry.slice(eq + 1));
+  }
+  return env;
+}
+
 const envMap = new Map();
 const props = new Map();
 if (showOk === "1" && showRaw.trim() !== "") {
@@ -243,19 +287,21 @@ if (usedSystemd) {
       if (eq > 0) envMap.set(token.slice(0, eq), token.slice(eq + 1));
     }
   }
-  // 2) EnvironmentFiles= (one line per file in real `systemctl show`, applied AFTER Environment=, in order)
+  // 2) EnvironmentFiles= (one line per file in real `systemctl show`, applied AFTER Environment=, in order).
+  // Use systemd itself for the file values so escapes/quoting/expansion match the service exactly.
+  const fileSpecs = [];
   for (const filesProp of props.get("EnvironmentFiles") || []) {
     for (const spec of parseEnvironmentFilesProp(filesProp)) {
       if (!fs.existsSync(spec.filePath)) {
         if (spec.ignoreErrors) continue;
         fail("Required systemd EnvironmentFile does not exist: " + spec.filePath);
       }
-      try {
-        parseEnvFile(spec.filePath, envMap);
-      } catch (err) {
-        fail("Cannot read systemd EnvironmentFile " + spec.filePath + ": " + (err && err.message ? err.message : String(err)));
-      }
+      fileSpecs.push(spec);
     }
+  }
+  if (fileSpecs.length > 0) {
+    const fileEnv = probeEnvironmentFiles(fileSpecs);
+    for (const [key, value] of fileEnv) envMap.set(key, value);
   }
   // 3) UnsetEnvironment= (all lines in order, applied AFTER both Environment= and EnvironmentFile=)
   for (const unsetProp of props.get("UnsetEnvironment") || []) {
@@ -439,6 +485,7 @@ const dbPath = path.join(dataDir, "learnharness.db");
 if (fs.existsSync(dbPath)) {
   let dbUserVersion = null;
   let tmpDir = null;
+  let schemaProbeError = null;
   try {
     const dbStat = fs.statSync(dbPath);
     if (!dbStat.isFile()) {
@@ -463,16 +510,20 @@ if (fs.existsSync(dbPath)) {
       throw new Error("Invalid PRAGMA user_version: " + String(dbUserVersion));
     }
   } catch (err) {
-    console.error(
-      "ERROR: SQLITE_SCHEMA_UNREADABLE — failed to verify PRAGMA user_version of " + dbPath + ": " +
-      (err && err.message ? err.message : String(err))
-    );
-    console.error("Refusing to proceed fail-closed. See docs/setup-and-operation.md (§6.3 / §6.4).");
-    process.exit(1);
+    schemaProbeError = err;
   } finally {
     if (tmpDir) {
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     }
+  }
+
+  if (schemaProbeError) {
+    console.error(
+      "ERROR: SQLITE_SCHEMA_UNREADABLE — failed to verify PRAGMA user_version of " + dbPath + ": " +
+      (schemaProbeError && schemaProbeError.message ? schemaProbeError.message : String(schemaProbeError))
+    );
+    console.error("Refusing to proceed fail-closed. See docs/setup-and-operation.md (§6.3 / §6.4).");
+    process.exit(1);
   }
 
   const maxSupported = bundleSchema === "unknown" ? 1 : Number(bundleSchema);
@@ -508,11 +559,12 @@ stop_service_and_verify() {
     local is_active_rc=0
     systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || is_active_rc=$?
     local is_active=0
-    # systemd returns 0=active, 3=inactive/failed; any other error while stop_rc!=0 fails closed.
+    # systemd returns 0=active, 3=inactive/failed. Every other result is an
+    # unverified state and must fail closed, even if `systemctl stop` exited 0.
     if [ "$is_active_rc" -eq 0 ]; then
       is_active=1
-    elif [ "$is_active_rc" -ne 3 ] && [ "$stop_rc" -ne 0 ]; then
-      echo "ERROR: systemctl stop/is-active failed for ${SERVICE_NAME} (stop_rc=${stop_rc}, is_active_rc=${is_active_rc})." >&2
+    elif [ "$is_active_rc" -ne 3 ]; then
+      echo "ERROR: systemctl is-active failed for ${SERVICE_NAME} (stop_rc=${stop_rc}, is_active_rc=${is_active_rc}); stop cannot be verified." >&2
       return 1
     fi
 
@@ -520,8 +572,12 @@ stop_service_and_verify() {
     local main_pid=""
     main_pid="$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null)" || show_pid_rc=$?
     main_pid="$(printf '%s' "$main_pid" | tr -d '[:space:]')"
-    if [ "$show_pid_rc" -ne 0 ] && [ "$stop_rc" -ne 0 ]; then
-      echo "ERROR: systemctl stop/show MainPID failed for ${SERVICE_NAME} (stop_rc=${stop_rc}, show_pid_rc=${show_pid_rc})." >&2
+    if [ "$show_pid_rc" -ne 0 ]; then
+      echo "ERROR: systemctl show MainPID failed for ${SERVICE_NAME} (stop_rc=${stop_rc}, show_pid_rc=${show_pid_rc}); stop cannot be verified." >&2
+      return 1
+    fi
+    if ! [[ "$main_pid" =~ ^(0|[1-9][0-9]*)$ ]]; then
+      echo "ERROR: systemctl show MainPID returned an invalid value for ${SERVICE_NAME} (${main_pid}); stop cannot be verified." >&2
       return 1
     fi
 
@@ -787,6 +843,23 @@ rollback() {
 echo "Swapping ${STANDALONE_DIR} atomically and restarting ${SERVICE_NAME}..."
 if ! stop_service_and_verify; then
   echo "ERROR: Failed to stop ${SERVICE_NAME} cleanly before bundle swap. Aborting without changes." >&2
+  exit 1
+fi
+
+# The pre-upgrade guard ran before the stop. Re-check the now-quiescent profile
+# immediately before the swap: a still-running SQLite service could have
+# published learnharness.db or advanced its schema in the meantime.
+if ! inspect_data_dir_compat "$EFFECTIVE_DATA_DIR" "$TARGET_CAPABILITY" "$TARGET_SCHEMA_VERSION" "upgrade"; then
+  echo "ERROR: Target compatibility changed while stopping ${SERVICE_NAME}; aborting without swap." >&2
+  if [ "$CURRENT_CAPABILITY" = "sqlite" ]; then
+    if systemctl start "$SERVICE_NAME"; then
+      wait_for_health "post-stop-guard" || true
+    else
+      echo "ERROR: Failed to restart the still-compatible current service; inspect systemctl status ${SERVICE_NAME}." >&2
+    fi
+  else
+    echo "ERROR: Current capability is ${CURRENT_CAPABILITY}; leaving ${SERVICE_NAME} stopped for offline recovery." >&2
+  fi
   exit 1
 fi
 

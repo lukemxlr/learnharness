@@ -18,6 +18,9 @@ interface HealthStep {
 interface MockSystemctlConfig {
 	active: boolean;
 	mainPid?: number;
+	mainPidValue?: string;
+	mainPidExitCode?: number;
+	isActiveExitCode?: number;
 	showProperties?: string;
 	showExitCode?: number;
 	stopExitCode?: number;
@@ -30,6 +33,12 @@ interface MockSystemctlConfig {
 	onStartSetDbUserVersion?: number;
 	onStartRemovePrevDir?: boolean;
 	onStopCreateMarker?: string;
+}
+
+interface MockSystemdRunConfig {
+	probeEnv?: string[];
+	exitCode?: number;
+	stderr?: string;
 }
 
 interface MockCurlConfig {
@@ -51,9 +60,11 @@ interface HarnessOptions {
 		meta?: Record<string, unknown> | string | null;
 	};
 	systemctl?: Partial<MockSystemctlConfig>;
+	systemdRun?: Partial<MockSystemdRunConfig>;
 	curl?: Partial<MockCurlConfig>;
 	envFileContent?: string;
 	createEnvFile?: boolean;
+	dataDir?: string;
 }
 
 interface Harness {
@@ -66,6 +77,7 @@ interface Harness {
 	envFile: string;
 	binDir: string;
 	systemctlLog: string;
+	systemdRunLog: string;
 	curlLog: string;
 	stateFile: string;
 	tarballPath: string;
@@ -80,6 +92,7 @@ interface Harness {
 		done: Promise<{ status: number | null; stdout: string; stderr: string; combined: string }>;
 	};
 	readSystemctlLog: () => string[];
+	readSystemdRunLog: () => string[];
 	readCurlLog: () => string[];
 	cleanup: () => void;
 }
@@ -148,16 +161,18 @@ function createHarness(opts: HarnessOptions): Harness {
 	const standaloneDir = path.join(installRoot, "standalone");
 	const prevDir = path.join(installRoot, "standalone.prev");
 	const stageDir = path.join(installRoot, "standalone.new");
-	const dataDir = path.join(rootDir, "var", "lib", "learnharness", "data");
+	const dataDir = opts.dataDir ?? path.join(rootDir, "var", "lib", "learnharness", "data");
 	const envDir = path.join(rootDir, "etc", "learnharness");
 	const envFile = path.join(envDir, "learnharness.env");
 	const binDir = path.join(rootDir, "mock-bin");
 	const targetSrcDir = path.join(rootDir, "target-bundle");
 	const tarballPath = path.join(rootDir, "target.tar.gz");
 	const stateFile = path.join(rootDir, "systemctl-state.json");
+	const systemdRunConfigFile = path.join(rootDir, "systemd-run-config.json");
 	const curlConfigFile = path.join(rootDir, "curl-config.json");
 	const curlCounterFile = path.join(rootDir, "curl-health-index.txt");
 	const systemctlLog = path.join(rootDir, "systemctl.log");
+	const systemdRunLog = path.join(rootDir, "systemd-run.log");
 	const curlLog = path.join(rootDir, "curl.log");
 
 	fs.mkdirSync(installRoot, { recursive: true });
@@ -165,6 +180,7 @@ function createHarness(opts: HarnessOptions): Harness {
 	fs.mkdirSync(envDir, { recursive: true });
 	fs.mkdirSync(binDir, { recursive: true });
 	fs.writeFileSync(systemctlLog, "", "utf8");
+	fs.writeFileSync(systemdRunLog, "", "utf8");
 	fs.writeFileSync(curlLog, "", "utf8");
 	fs.writeFileSync(curlCounterFile, "0", "utf8");
 
@@ -174,13 +190,31 @@ function createHarness(opts: HarnessOptions): Harness {
 	createBundleDir(targetSrcDir, opts.targetBundle);
 	createTarballFromDir(targetSrcDir, tarballPath);
 
+	const envFileContent = opts.envFileContent ?? `PORT=3000\nLH_DATA_DIR=${dataDir}\n`;
 	if (opts.createEnvFile !== false) {
-		fs.writeFileSync(
-			envFile,
-			opts.envFileContent ?? `PORT=3000\nLH_DATA_DIR=${dataDir}\n`,
-			"utf8",
-		);
+		fs.writeFileSync(envFile, envFileContent, "utf8");
 	}
+
+	const defaultProbeEnv = envFileContent
+		.split(/\r?\n/)
+		.filter((line) => line.includes("=") && !/^\s*[#;]/.test(line))
+		.map((line) => {
+			const eq = line.indexOf("=");
+			const key = line.slice(0, eq).trim();
+			let value = line.slice(eq + 1).trim();
+			if ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'"))) {
+				value = value.slice(1, -1);
+			}
+			if (!value.startsWith("\"") && !value.startsWith("'")) {
+				value = value.replace(/\\(.)/g, "$1");
+			}
+			return `${key}=${value}`;
+		});
+	const systemdRunConfig: MockSystemdRunConfig = {
+		probeEnv: opts.createEnvFile === false ? undefined : defaultProbeEnv,
+		...opts.systemdRun,
+	};
+	fs.writeFileSync(systemdRunConfigFile, JSON.stringify(systemdRunConfig, null, 2), "utf8");
 
 	const defaultShowProperties = [
 		"Environment=",
@@ -228,6 +262,48 @@ exit 0
 `,
 	);
 
+	// Mock `systemd-run` -> emits the configured effective EnvironmentFile values.
+	// The real resolver must use systemd itself (not a second parser) for these files.
+	writeExecutable(
+		path.join(binDir, "systemd-run"),
+		`#!/usr/bin/env node
+const fs = require("node:fs");
+const config = JSON.parse(fs.readFileSync(${JSON.stringify(systemdRunConfigFile)}, "utf8"));
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(systemdRunLog)}, args.join(" ") + "\\n");
+if (config.stderr) process.stderr.write(config.stderr);
+if (config.exitCode) process.exit(config.exitCode);
+let env = config.probeEnv;
+if (!env) {
+  const values = new Map();
+  for (const arg of args) {
+    const prefix = "--property=EnvironmentFile=";
+    if (!arg.startsWith(prefix)) continue;
+    const file = arg.slice(prefix.length).replace(/\\\\(.)/g, "$1");
+    if (!fs.existsSync(file)) continue;
+    for (const line of fs.readFileSync(file, "utf8").split(/\\r?\\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let value = trimmed.slice(eq + 1).trim();
+      let quoted = false;
+      if ((value.startsWith("\\\"") && value.endsWith("\\\"")) || (value.startsWith("'") && value.endsWith("'"))) {
+        quoted = true;
+        value = value.slice(1, -1);
+      }
+      if (!quoted) value = value.replace(/\\\\(.)/g, "$1");
+      values.set(key, value);
+    }
+  }
+  env = [...values].map(([key, value]) => key + "=" + value);
+}
+process.stdout.write(env.map((entry) => entry + "\\0").join(""));
+process.exit(0);
+`,
+	);
+
 	// Mock `systemctl` -> Node-backed stateful simulator
 	writeExecutable(
 		path.join(binDir, "systemctl"),
@@ -249,8 +325,11 @@ state._startCalls = state._startCalls || 0;
 
 if (args[0] === "show") {
   if (args.includes("MainPID")) {
-    const pid = state.active || state.stopLeavesLivePid ? (state.mainPid || 0) : 0;
-    process.stdout.write(String(pid) + "\\n");
+    if (state.mainPidExitCode) process.exit(state.mainPidExitCode);
+    const pid = state.mainPidValue !== undefined
+      ? state.mainPidValue
+      : String(state.active || state.stopLeavesLivePid ? (state.mainPid || 0) : 0);
+    process.stdout.write(pid + "\\n");
     process.exit(0);
   }
   if (state.showExitCode && state.showExitCode !== 0) {
@@ -263,7 +342,7 @@ if (args[0] === "show") {
 }
 
 if (args[0] === "is-active") {
-  process.exit(state.active ? 0 : 3);
+  process.exit(state.isActiveExitCode !== undefined ? state.isActiveExitCode : (state.active ? 0 : 3));
 }
 
 if (args[0] === "stop") {
@@ -431,6 +510,7 @@ process.exit(22);
 		envFile,
 		binDir,
 		systemctlLog,
+		systemdRunLog,
 		curlLog,
 		stateFile,
 		tarballPath,
@@ -468,6 +548,9 @@ process.exit(22);
 		},
 		readSystemctlLog() {
 			return fs.readFileSync(systemctlLog, "utf8").trim().split("\n").filter(Boolean);
+		},
+		readSystemdRunLog() {
+			return fs.readFileSync(systemdRunLog, "utf8").trim().split("\n").filter(Boolean);
 		},
 		readCurlLog() {
 			return fs.readFileSync(curlLog, "utf8").trim().split("\n").filter(Boolean);
@@ -998,6 +1081,112 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			assert.match(res.combined, /ROLLBACK_START_FAILED/);
 		} finally {
 			hStartFail.cleanup();
+		}
+	});
+
+	it("13. resolves environment files through systemd and blocks a legacy target when LH_DATA_DIR contains an escaped space", () => {
+		const spacedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-"));
+		const spacedDataDir = path.join(spacedRoot, "My Profile");
+		const h = createHarness({
+			dataDir: spacedDataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			envFileContent: `PORT=3000\nLH_DATA_DIR=${spacedDataDir.replace(/ /g, "\\ ")}\n`,
+			systemdRun: {
+				probeEnv: ["PORT=3000", `LH_DATA_DIR=${spacedDataDir}`],
+			},
+		});
+		try {
+			createSqliteDb(path.join(spacedDataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
+			assert.ok(
+				h.readSystemdRunLog().some((line) => line.includes("EnvironmentFile=")),
+				"the resolver must ask systemd to parse the EnvironmentFile",
+			);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "server.js")));
+		} finally {
+			h.cleanup();
+			fs.rmSync(spacedRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("14. re-checks target compatibility after stop and aborts before swapping when SQLite is published during shutdown", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: null },
+			systemctl: { onStopCreateMarker: "learnharness.db" },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")), "current SQLite bundle must not be replaced");
+			assert.ok(!fs.existsSync(h.prevDir), "no swap may happen after the post-stop guard fails");
+			assert.ok(
+				h.readSystemctlLog().some((line) => line.startsWith("start ")),
+				"the still-compatible current service must be restarted after the aborted swap",
+			);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("15. fails closed when is-active errors after a successful stop instead of treating it as inactive", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			systemctl: { isActiveExitCode: 1 },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /is-active|did not stop cleanly|STOP/i);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")));
+			assert.ok(!fs.existsSync(h.prevDir));
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("16. fails closed when MainPID is empty or invalid after a successful stop", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			systemctl: { mainPidValue: "not-a-pid" },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /MainPID|did not stop cleanly|STOP/i);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")));
+			assert.ok(!fs.existsSync(h.prevDir));
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("17. removes the private schema-probe copy when reading the copied database fails", () => {
+		const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b4-"));
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+		});
+		try {
+			fs.writeFileSync(path.join(h.dataDir, "learnharness.db"), "not a sqlite database", "utf8");
+			fs.writeFileSync(path.join(h.dataDir, "learnharness.db-wal"), "wal", "utf8");
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1", TMPDIR: tmpRoot });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_SCHEMA_UNREADABLE/);
+			assert.deepEqual(
+				fs.readdirSync(tmpRoot).filter((name) => name.startsWith("lh-schema-probe-")),
+				[],
+				"failed schema probe must not leave a private profile copy behind",
+			);
+		} finally {
+			h.cleanup();
+			fs.rmSync(tmpRoot, { recursive: true, force: true });
 		}
 	});
 });
