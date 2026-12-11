@@ -230,63 +230,25 @@ function hasEnvironmentFileGlob(value) {
   return value.includes("*") || value.includes("?") || value.includes("[");
 }
 
-function escapeSystemdPath(value) {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, "\\\"")
-    .replace(/([ \t])/g, "\\$1");
-}
-
-// Ask systemd itself for the effective environment produced by EnvironmentFile=.
-// Re-implementing the systemd parser is not sufficient: systemd unescapes values
-// (e.g. "My\\ Profile" becomes "My Profile") and this mismatch can otherwise
-// make the updater inspect a different directory than the service uses.
-function probeEnvironmentFiles(specs, user, environmentLines) {
+// Ask systemd itself for the effective environment of the single supported
+// EnvironmentFile=. The updater deliberately supports only one mandatory,
+// literal path with a safe character set; globs, optional files and multiple
+// files are rejected before any service stop or bundle swap.
+function probeEnvironmentFile(filePath, user) {
   if (!user) fail("SYSTEMD_ENV_PROBE_FAILED — LH_SERVICE_USER is empty.");
-  const unitBase = "lh-env-probe-" + process.pid;
-  const runProbe = (specsToUse) => {
-    const unit = unitBase + "-" + Math.random().toString(36).slice(2, 8);
-    const args = ["--quiet", "--collect", "--unit=" + unit, "--wait", "--pipe", "--uid=" + user];
-    // Reproduce the unit Environment= in the transient probe so a manager
-    // DefaultEnvironment value cannot override an explicit unit assignment.
-    if (environmentLines.length > 0) {
-      args.push("--property=Environment=" + environmentLines.join(" "));
-    }
-    for (const spec of specsToUse) {
-      // Let systemd apply both the optional "-" prefix and glob expansion. Passing
-      // the raw pattern keeps the probe identical to the service resolution.
-      const escapedPath = escapeSystemdPath(spec.filePath);
-      args.push("--property=EnvironmentFile=" + (spec.ignoreErrors ? "-" + escapedPath : escapedPath));
-    }
-    args.push("/usr/bin/env", "-0");
-    return spawnSync("systemd-run", args, { encoding: "buffer", timeout: 15000 });
-  };
-  let result = runProbe(specs);
-  // systemd-run resolves normal globs itself. Some valid unit paths (notably a
-  // literal "%" path component) cannot be resolved through the transient
-  // EnvironmentFile property; expand only those patterns locally and pass the
-  // literal files back to systemd so values/escapes still come from systemd.
-  if (result.status !== 0 && specs.some((spec) => hasEnvironmentFileGlob(spec.filePath))) {
-    const expanded = [];
-    for (const spec of specs) {
-      if (!hasEnvironmentFileGlob(spec.filePath)) {
-        expanded.push(spec);
-        continue;
-      }
-      let matches = [];
-      try {
-        matches = fs.globSync(spec.filePath);
-      } catch (err) {
-        fail("SYSTEMD_ENV_PROBE_FAILED — cannot expand " + spec.filePath + ": " + (err && err.message ? err.message : String(err)));
-      }
-      if (!matches || matches.length === 0) {
-        if (spec.ignoreErrors) continue;
-        fail("Required systemd EnvironmentFile pattern has no matches: " + spec.filePath);
-      }
-      for (const match of matches) expanded.push({ filePath: match, ignoreErrors: spec.ignoreErrors });
-    }
-    result = runProbe(expanded);
-  }
+  const unit = "lh-env-probe-" + process.pid + "-" + Math.random().toString(36).slice(2, 8);
+  const args = [
+    "--quiet",
+    "--collect",
+    "--unit=" + unit,
+    "--wait",
+    "--pipe",
+    "--uid=" + user,
+    "--property=EnvironmentFile=" + filePath,
+    "/usr/bin/env",
+    "-0",
+  ];
+  const result = spawnSync("systemd-run", args, { encoding: "buffer", timeout: 15000 });
   if (result.error) {
     fail("SYSTEMD_ENV_PROBE_FAILED — cannot execute systemd-run: " + result.error.message);
   }
@@ -321,50 +283,56 @@ if (showOk === "1" && showRaw.trim() !== "") {
 
 const usedSystemd = props.size > 0;
 if (usedSystemd) {
-  // 1) Environment= (all lines in order)
+  // Supported systemd subset: exactly one mandatory, literal EnvironmentFile=
+  // with a safe path. Environment= and UnsetEnvironment= must not target the
+  // two values consumed by the updater. Anything else fails closed before any
+  // service stop or bundle swap with an explicit diagnosis.
+  const consumed = new Set(["LH_DATA_DIR", "PORT"]);
   for (const envProp of props.get("Environment") || []) {
     for (const token of splitSystemdWords(envProp)) {
       const eq = token.indexOf("=");
-      if (eq > 0) envMap.set(token.slice(0, eq), token.slice(eq + 1));
-    }
-  }
-  // 2) EnvironmentFiles= (one line per file in real `systemctl show`, applied AFTER Environment=, in order).
-  // Use systemd itself for the file values so escapes/quoting/expansion match the service exactly.
-  const fileSpecs = [];
-  for (const filesProp of props.get("EnvironmentFiles") || []) {
-    for (const spec of parseEnvironmentFilesProp(filesProp)) {
-      // systemd expands EnvironmentFile= globs and honors the optional "-" prefix.
-      // Only a literal, required path that is missing can be rejected here; all
-      // other specs (optional files and glob patterns) must go through the systemd
-      // probe so patterns with matches are not mistaken for literal filenames.
-      if (!spec.ignoreErrors && !hasEnvironmentFileGlob(spec.filePath) && !fs.existsSync(spec.filePath)) {
-        fail("Required systemd EnvironmentFile does not exist: " + spec.filePath);
+      const key = eq > 0 ? token.slice(0, eq) : token;
+      if (consumed.has(key)) {
+        fail("SYSTEMD_ENV_UNSUPPORTED — Environment= must not set " + key + "; configure it in the single EnvironmentFile=.");
       }
-      fileSpecs.push(spec);
     }
   }
-  if (fileSpecs.length > 0) {
-    const fileEnv = probeEnvironmentFiles(fileSpecs, serviceUser, props.get("Environment") || []);
-    // Only the two values consumed by the updater may come from the probe.
-    // Do not let unrelated manager/transient-unit variables override the unit.
-    for (const key of ["LH_DATA_DIR", "PORT"]) {
-      if (fileEnv.has(key)) envMap.set(key, fileEnv.get(key));
-      else envMap.delete(key);
-    }
-  }
-  // 3) UnsetEnvironment= (all lines in order, applied AFTER both Environment= and EnvironmentFile=)
   for (const unsetProp of props.get("UnsetEnvironment") || []) {
     for (const token of splitSystemdWords(unsetProp)) {
       const eq = token.indexOf("=");
-      if (eq > 0) {
-        const k = token.slice(0, eq);
-        const expected = token.slice(eq + 1);
-        if (envMap.get(k) === expected) envMap.delete(k);
-      } else if (token) {
-        envMap.delete(token);
+      const key = eq > 0 ? token.slice(0, eq) : token;
+      if (consumed.has(key)) {
+        fail("SYSTEMD_ENV_UNSUPPORTED — UnsetEnvironment= must not target " + key + ".");
       }
     }
   }
+
+  const fileSpecs = [];
+  for (const filesProp of props.get("EnvironmentFiles") || []) {
+    for (const spec of parseEnvironmentFilesProp(filesProp)) fileSpecs.push(spec);
+  }
+  if (fileSpecs.length !== 1) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — exactly one literal EnvironmentFile= is supported (found " + fileSpecs.length + ").");
+  }
+  const envSpec = fileSpecs[0];
+  if (envSpec.ignoreErrors) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — optional EnvironmentFile= ('-') is not supported; make the file mandatory.");
+  }
+  if (hasEnvironmentFileGlob(envSpec.filePath)) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — glob patterns in EnvironmentFile= are not supported: " + envSpec.filePath);
+  }
+  if (!/^\/[A-Za-z0-9._\/-]+$/.test(envSpec.filePath)) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — EnvironmentFile= path contains unsupported characters: " + envSpec.filePath);
+  }
+  if (!fs.existsSync(envSpec.filePath)) {
+    fail("Required systemd EnvironmentFile does not exist: " + envSpec.filePath);
+  }
+  const fileEnv = probeEnvironmentFile(envSpec.filePath, serviceUser);
+  if (!fileEnv.has("LH_DATA_DIR")) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — the supported EnvironmentFile= must define LH_DATA_DIR.");
+  }
+  envMap.set("LH_DATA_DIR", fileEnv.get("LH_DATA_DIR"));
+  if (fileEnv.has("PORT")) envMap.set("PORT", fileEnv.get("PORT"));
 } else if (envFilePath && fs.existsSync(envFilePath)) {
   try {
     parseEnvFile(envFilePath, envMap);
