@@ -98,6 +98,7 @@ resolve_systemd_env() {
 
   printf '%s' "$show_output" | node -e '
 const fs = require("node:fs");
+const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const [showOk, envFilePath, hasOverride, overrideVal, serviceUser] = process.argv.slice(1);
 const showRaw = fs.readFileSync(0, "utf8");
@@ -205,25 +206,23 @@ function parseEnvFile(filePath, envMap) {
 }
 
 function parseEnvironmentFilesProp(propValue) {
-  const tokens = splitSystemdWords(propValue);
-  const specs = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (!tok) continue;
-    let filePath = tok;
-    let ignoreErrors = false;
-    if (filePath.startsWith("-")) {
-      ignoreErrors = true;
-      filePath = filePath.slice(1);
-    }
-    if (i + 1 < tokens.length && /^\(ignore_errors=(yes|no)\)$/.test(tokens[i + 1])) {
-      ignoreErrors = tokens[i + 1] === "(ignore_errors=yes)";
-      i++;
-    }
-    if (!filePath) fail("Empty path in systemd EnvironmentFiles property.");
-    specs.push({ filePath, ignoreErrors });
+  // `systemctl show -p EnvironmentFiles` emits one line per file as the literal
+  // path plus a separate `(ignore_errors=...)` annotation. Do not shell-split or
+  // unquote it: a literal quote/backslash/space must remain visible to the safe
+  // path check and fail closed instead of silently becoming another path.
+  let raw = propValue;
+  let ignoreErrors = false;
+  const annotated = raw.match(/^(.*) \(ignore_errors=(yes|no)\)$/);
+  if (annotated) {
+    raw = annotated[1];
+    ignoreErrors = annotated[2] === "yes";
   }
-  return specs;
+  if (raw.startsWith("-")) {
+    ignoreErrors = true;
+    raw = raw.slice(1);
+  }
+  if (!raw) fail("Empty path in systemd EnvironmentFiles property.");
+  return [{ filePath: raw, ignoreErrors }];
 }
 
 function hasEnvironmentFileGlob(value) {
@@ -244,6 +243,12 @@ function probeEnvironmentFile(filePath, user) {
     "--wait",
     "--pipe",
     "--uid=" + user,
+    // Neutralize manager/transient values for the two consumed keys. The
+    // mandatory EnvironmentFile= overrides these empty assignments; if it does
+    // not define LH_DATA_DIR, the probe returns an empty value and the updater
+    // fails closed instead of silently accepting a manager DefaultEnvironment.
+    "--property=Environment=LH_DATA_DIR=",
+    "--property=Environment=PORT=",
     "--property=EnvironmentFile=" + filePath,
     "/usr/bin/env",
     "-0",
@@ -328,10 +333,11 @@ if (usedSystemd) {
     fail("Required systemd EnvironmentFile does not exist: " + envSpec.filePath);
   }
   const fileEnv = probeEnvironmentFile(envSpec.filePath, serviceUser);
-  if (!fileEnv.has("LH_DATA_DIR")) {
+  const probedDataDir = fileEnv.get("LH_DATA_DIR") || "";
+  if (!probedDataDir) {
     fail("SYSTEMD_ENV_UNSUPPORTED — the supported EnvironmentFile= must define LH_DATA_DIR.");
   }
-  envMap.set("LH_DATA_DIR", fileEnv.get("LH_DATA_DIR"));
+  envMap.set("LH_DATA_DIR", probedDataDir);
   if (fileEnv.has("PORT")) envMap.set("PORT", fileEnv.get("PORT"));
 } else if (envFilePath && fs.existsSync(envFilePath)) {
   try {
@@ -352,6 +358,15 @@ if (hasOverride === "1") {
 
 if (!dataDir || !dataDir.startsWith("/") || /[\0\r\n\t]/.test(dataDir)) {
   fail("Effective LH_DATA_DIR is missing or not an absolute path (source=" + source + ", value=" + JSON.stringify(dataDir) + ").");
+}
+let canonicalDataDir = "";
+try {
+  canonicalDataDir = path.resolve(dataDir);
+} catch (err) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — cannot canonicalize LH_DATA_DIR: " + (err && err.message ? err.message : String(err)));
+}
+if (canonicalDataDir !== dataDir) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — LH_DATA_DIR must be canonical (no '.' or '..' segments): " + JSON.stringify(dataDir));
 }
 if (source !== "override" && /%[a-zA-Z%]|\$[A-Za-z_{]/.test(dataDir)) {
   fail("Effective LH_DATA_DIR contains unexpanded specifier or variable (" + dataDir + ").");

@@ -1373,7 +1373,7 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		}
 	});
 
-	it("24. ignores unrelated Environment= values and probes only the supported literal EnvironmentFile", () => {
+	it("24. ignores unrelated Environment= values and verifies LH_DATA_DIR origin and canonical path", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-manager-"));
 		const realDataDir = path.join(root, "profile");
 		const confDir = path.join(root, "conf.d");
@@ -1408,16 +1408,72 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 				"the single supported EnvironmentFile must be probed as the service user",
 			);
 			assert.ok(
-				!log.some((line) => line.includes("--property=Environment=")),
+				log.some((line) => line.includes("--property=Environment=LH_DATA_DIR=")),
+				"the probe must neutralize manager LH_DATA_DIR values",
+			);
+			assert.ok(
+				!log.some((line) => line.includes("--property=Environment=LABEL")),
 				"unrelated Environment= values must not be round-tripped through systemd-run",
 			);
 		} finally {
 			h.cleanup();
 			fs.rmSync(root, { recursive: true, force: true });
 		}
+
+		// The file does not define LH_DATA_DIR; a manager DefaultEnvironment value must not be accepted.
+		const missingRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-missing-"));
+		const missingData = path.join(missingRoot, "profile");
+		fs.mkdirSync(missingData, { recursive: true });
+		const missingEnv = path.join(missingRoot, "learnharness.env");
+		fs.writeFileSync(missingEnv, "PORT=3000\n", "utf8");
+		const hMissing = createHarness({
+			dataDir: missingData,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			createEnvFile: false,
+			systemctl: {
+				showProperties: ["Environment=", `EnvironmentFiles=${missingEnv} (ignore_errors=no)`, "UnsetEnvironment="].join("\n"),
+			},
+			systemdRun: { probeEnv: ["LH_DATA_DIR=", "PORT="] },
+		});
+		try {
+			createSqliteDb(path.join(missingData, "learnharness.db"), 1);
+			const res = hMissing.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SYSTEMD_ENV_UNSUPPORTED|DATA_DIR_UNRESOLVABLE/);
+			assert.ok(!hMissing.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			hMissing.cleanup();
+			fs.rmSync(missingRoot, { recursive: true, force: true });
+		}
+
+		// A non-canonical path with ".." must fail closed before the guard.
+		const dotRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-dotdot-"));
+		const dotEnv = path.join(dotRoot, "learnharness.env");
+		const dotRaw = `${dotRoot}/link/../profile`;
+		fs.writeFileSync(dotEnv, `LH_DATA_DIR=${dotRaw}\nPORT=3000\n`, "utf8");
+		const hDot = createHarness({
+			dataDir: path.join(dotRoot, "profile"),
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			createEnvFile: false,
+			systemctl: {
+				showProperties: ["Environment=", `EnvironmentFiles=${dotEnv} (ignore_errors=no)`, "UnsetEnvironment="].join("\n"),
+			},
+			systemdRun: { probeEnv: [`LH_DATA_DIR=${dotRaw}`, "PORT=3000"] },
+		});
+		try {
+			const res = hDot.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SYSTEMD_ENV_UNSUPPORTED/);
+			assert.ok(!hDot.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			hDot.cleanup();
+			fs.rmSync(dotRoot, { recursive: true, force: true });
+		}
 	});
 
-	it("25. rejects a percent-path glob EnvironmentFile before any stop", () => {
+	it("25. rejects unsupported EnvironmentFile globs and literal unsafe paths", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-percent-"));
 		const realDataDir = path.join(root, "profile");
 		const confDir = path.join(root, "conf.d%");
@@ -1449,6 +1505,36 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		} finally {
 			h.cleanup();
 			fs.rmSync(root, { recursive: true, force: true });
+		}
+
+		// A literal quote must not be removed by shell-style parsing and turn into a different safe path.
+		const quoteRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-quote-"));
+		const quoteData = path.join(quoteRoot, "profile");
+		fs.mkdirSync(quoteData, { recursive: true });
+		createSqliteDb(path.join(quoteData, "learnharness.db"), 1);
+		const sanitizedFile = path.join(quoteRoot, "lhquoted.env");
+		fs.writeFileSync(sanitizedFile, `LH_DATA_DIR=${quoteData}\nPORT=3000\n`, "utf8");
+		const hQuote = createHarness({
+			dataDir: quoteData,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			createEnvFile: false,
+			systemctl: {
+				showProperties: [
+					"Environment=",
+					`EnvironmentFiles=${quoteRoot}/lh"quoted".env (ignore_errors=no)`,
+					"UnsetEnvironment=",
+				].join("\n"),
+			},
+		});
+		try {
+			const res = hQuote.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SYSTEMD_ENV_UNSUPPORTED/);
+			assert.ok(!hQuote.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			hQuote.cleanup();
+			fs.rmSync(quoteRoot, { recursive: true, force: true });
 		}
 	});
 });
