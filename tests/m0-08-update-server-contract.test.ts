@@ -1471,6 +1471,34 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			hDot.cleanup();
 			fs.rmSync(dotRoot, { recursive: true, force: true });
 		}
+
+		// A missing PORT in the file must fail closed; the manager value is not inferred.
+		const portRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-port-"));
+		const portData = path.join(portRoot, "profile");
+		fs.mkdirSync(portData, { recursive: true });
+		const portEnv = path.join(portRoot, "learnharness.env");
+		fs.writeFileSync(portEnv, `LH_DATA_DIR=${portData}\n`, "utf8");
+		const hPort = createHarness({
+			dataDir: portData,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			createEnvFile: false,
+			systemctl: {
+				showProperties: ["Environment=", `EnvironmentFiles=${portEnv} (ignore_errors=no)`, "UnsetEnvironment="].join("\n"),
+			},
+			systemdRun: { probeEnv: [`LH_DATA_DIR=${portData}`, "PORT="] },
+		});
+		try {
+			createSqliteDb(path.join(portData, "learnharness.db"), 1);
+			const res = hPort.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SYSTEMD_ENV_UNSUPPORTED/);
+			assert.match(res.combined, /PORT/);
+			assert.ok(!hPort.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			hPort.cleanup();
+			fs.rmSync(portRoot, { recursive: true, force: true });
+		}
 	});
 
 	it("25. rejects unsupported EnvironmentFile globs and literal unsafe paths", () => {
@@ -1535,6 +1563,70 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		} finally {
 			hQuote.cleanup();
 			fs.rmSync(quoteRoot, { recursive: true, force: true });
+		}
+
+		// A service-specific BindPaths mount can expose a different profile and must fail closed.
+		const bindRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-bind-"));
+		const bindData = path.join(bindRoot, "profile");
+		fs.mkdirSync(bindData, { recursive: true });
+		const bindEnv = path.join(bindRoot, "learnharness.env");
+		fs.writeFileSync(bindEnv, `LH_DATA_DIR=${bindData}\nPORT=3000\n`, "utf8");
+		const hBind = createHarness({
+			dataDir: bindData,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			createEnvFile: false,
+			systemctl: {
+				showProperties: [
+					"Environment=",
+					`EnvironmentFiles=${bindEnv} (ignore_errors=no)`,
+					`BindPaths=/tmp/other-profile:${bindData}`,
+					"UnsetEnvironment=",
+				].join("\n"),
+			},
+		});
+		try {
+			createSqliteDb(path.join(bindData, "learnharness.db"), 1);
+			const res = hBind.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SYSTEMD_ENV_UNSUPPORTED/);
+			assert.match(res.combined, /BindPaths/);
+			assert.ok(!hBind.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			hBind.cleanup();
+			fs.rmSync(bindRoot, { recursive: true, force: true });
+		}
+
+		// A TemporaryFileSystem over the profile path is likewise unsupported.
+		const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-tmpfs-"));
+		const tmpData = path.join(tmpRoot, "profile");
+		fs.mkdirSync(tmpData, { recursive: true });
+		const tmpEnv = path.join(tmpRoot, "learnharness.env");
+		fs.writeFileSync(tmpEnv, `LH_DATA_DIR=${tmpData}\nPORT=3000\n`, "utf8");
+		const hTmp = createHarness({
+			dataDir: tmpData,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			createEnvFile: false,
+			systemctl: {
+				showProperties: [
+					"Environment=",
+					`EnvironmentFiles=${tmpEnv} (ignore_errors=no)`,
+					"TemporaryFileSystem=/var/lib/learnharness",
+					"UnsetEnvironment=",
+				].join("\n"),
+			},
+		});
+		try {
+			createSqliteDb(path.join(tmpData, "learnharness.db"), 1);
+			const res = hTmp.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SYSTEMD_ENV_UNSUPPORTED/);
+			assert.match(res.combined, /TemporaryFileSystem/);
+			assert.ok(!hTmp.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			hTmp.cleanup();
+			fs.rmSync(tmpRoot, { recursive: true, force: true });
 		}
 	});
 });

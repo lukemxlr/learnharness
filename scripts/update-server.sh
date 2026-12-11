@@ -85,7 +85,7 @@ trap cleanup EXIT
 resolve_systemd_env() {
   local show_output=""
   local show_ok="0"
-  if show_output="$(systemctl show -p Environment,EnvironmentFiles,UnsetEnvironment "$SERVICE_NAME" 2>/dev/null)"; then
+  if show_output="$(systemctl show -p Environment,EnvironmentFiles,UnsetEnvironment,BindPaths,BindReadOnlyPaths,RootDirectory,RootImage,MountImages,ExtensionImages,TemporaryFileSystem,PrivateTmp,ProtectHome "$SERVICE_NAME" 2>/dev/null)"; then
     show_ok="1"
   fi
 
@@ -272,6 +272,7 @@ function probeEnvironmentFile(filePath, user) {
 
 const envMap = new Map();
 const props = new Map();
+const mountProps = new Map();
 if (showOk === "1" && showRaw.trim() !== "") {
   for (const line of showRaw.split(/\r?\n/)) {
     const eq = line.indexOf("=");
@@ -282,6 +283,18 @@ if (showOk === "1" && showRaw.trim() !== "") {
       const list = props.get(key) || [];
       list.push(val);
       props.set(key, list);
+    } else if (
+      key === "BindPaths" ||
+      key === "BindReadOnlyPaths" ||
+      key === "RootDirectory" ||
+      key === "RootImage" ||
+      key === "MountImages" ||
+      key === "ExtensionImages" ||
+      key === "TemporaryFileSystem" ||
+      key === "PrivateTmp" ||
+      key === "ProtectHome"
+    ) {
+      mountProps.set(key, val);
     }
   }
 }
@@ -338,7 +351,11 @@ if (usedSystemd) {
     fail("SYSTEMD_ENV_UNSUPPORTED — the supported EnvironmentFile= must define LH_DATA_DIR.");
   }
   envMap.set("LH_DATA_DIR", probedDataDir);
-  if (fileEnv.has("PORT")) envMap.set("PORT", fileEnv.get("PORT"));
+  const probedPort = (fileEnv.get("PORT") || "").trim();
+  if (!/^[0-9]+$/.test(probedPort)) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — the supported EnvironmentFile= must define a numeric PORT.");
+  }
+  envMap.set("PORT", probedPort);
 } else if (envFilePath && fs.existsSync(envFilePath)) {
   try {
     parseEnvFile(envFilePath, envMap);
@@ -367,6 +384,36 @@ try {
 }
 if (canonicalDataDir !== dataDir) {
   fail("SYSTEMD_ENV_UNSUPPORTED — LH_DATA_DIR must be canonical (no '.' or '..' segments): " + JSON.stringify(dataDir));
+}
+const mountRedirect = ["BindPaths", "BindReadOnlyPaths", "RootImage", "RootDirectory", "MountImages", "ExtensionImages", "TemporaryFileSystem"].find((key) => {
+  const value = (mountProps.get(key) || "").trim();
+  if (!value) return false;
+  if (key === "RootDirectory" && value === "/") return false;
+  return true;
+});
+if (mountRedirect) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — service-specific mount namespace property " + mountRedirect + " is not supported for automatic updates.");
+}
+const privateTmp = (mountProps.get("PrivateTmp") || "").trim().toLowerCase();
+if (
+  (privateTmp === "yes" || privateTmp === "true") &&
+  (dataDir === "/tmp" || dataDir.startsWith("/tmp/") || dataDir === "/var/tmp" || dataDir.startsWith("/var/tmp/"))
+) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — PrivateTmp= with LH_DATA_DIR under /tmp is not supported.");
+}
+const protectHome = (mountProps.get("ProtectHome") || "").trim().toLowerCase();
+if (
+  protectHome &&
+  protectHome !== "no" &&
+  protectHome !== "false" &&
+  (dataDir === "/home" ||
+    dataDir.startsWith("/home/") ||
+    dataDir === "/root" ||
+    dataDir.startsWith("/root/") ||
+    dataDir === "/run/user" ||
+    dataDir.startsWith("/run/user/"))
+) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — ProtectHome= with LH_DATA_DIR under " + dataDir + " is not supported.");
 }
 if (source !== "override" && /%[a-zA-Z%]|\$[A-Za-z_{]/.test(dataDir)) {
   fail("Effective LH_DATA_DIR contains unexpanded specifier or variable (" + dataDir + ").");
