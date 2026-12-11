@@ -337,3 +337,13 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - **Updater/Evidenz:** `0c5f457068da163ba309fefa6ab7c76ba61ed4d4e198cee90b2d18621034df34`; Evidenzarchiv `94c5e1f23cdfc52b65dd4b689529074256dc0c9f10dcdf3bf9e98e2e42081e20`, 35.171 B, 116 Dateien.
 - **Finaler M0-Rerun:** `8d928c70`, 454/449/5, T11 467.144.704 B < 600 MiB; SHA-Zuordnung in Checkpoint §2 (Vollsuite `28d89d07`; M0-Vorstände `28d89d07`/`7689da83`). Doku-Status konsolidiert.
 - **Offen:** gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**
+
+## M0-08 — Frontier-Nachreview 6 (NO-GO) und Mount-/PORT-Fix (2026-12-11)
+
+- **Geprüfter Stand:** `b80d77703e91a4be86f7e01427f041dc789a9eba`; sechster GPT-6.2-Sol-High-Review, strikt read-only. **NO-GO**: (1) service-spezifische Mount-Namespaces (`BindPaths=` u. a.) konnten ein anderes Profil einblenden; (2) ein fehlendes `PORT` in der Pflichtdatei konnte vom Manager-`DefaultEnvironment` abweichen; (3) Doku-SHA-/Archiv-Zuordnung. B2 **GO**, B3/B4/S1/T11 bestätigt.
+- **B1-Fix (`bb6fc1b9`):** `BindPaths=`, `BindReadOnlyPaths=`, `RootImage=`, nicht-`/` `RootDirectory=`, `MountImages=`, `ExtensionImages=`, `TemporaryFileSystem=` sowie `PrivateTmp=`/`ProtectHome=`-Kollisionen werden fail-closed abgelehnt. Die Pflichtdatei muss `LH_DATA_DIR` **und** einen numerischen `PORT` definieren; ein Manager-`PORT` wird nicht inferiert.
+- **TDD:** Vertragssuite **25/25**; Tests 24/25 um fehlendes `PORT`, `BindPaths` und `TemporaryFileSystem` erweitert. Reale LXC-Fälle A–F **PASS**.
+- **T7-Streaming-Flake:** M0-Ausreißer 50,63 MiB (Schwelle 48,07); isoliert 4/4 PASS (5,5–8,4 MiB), Vollsuite 3,78 MiB, finaler M0 2,68 MiB. Kein Limit-/Testfix.
+- **Finaler M0-Rerun:** `bb6fc1b9`, 454/449/5, 1.288.739,421874 ms, T11 469.737.472 B < 600 MiB, T7 2,68 MiB; gezielt 34/34, SIGTERM 2/2, Gates/Hashes PASS. Vollsuite `28d89d07` 6.225/6.216/0/9; Windows 6.198/6.189/0/9.
+- **Updater/Evidenz:** `0ef780f4ccd67850d118ab48d47e7f3d3f8a4c8c5919a704867ccde998a8824d`; Evidenzarchiv `fc58535bd093e6d2f50aec5bae1daac67f6c85db3ffb08465e36659eee6c7779`, 35.535 B, 117 Dateien.
+- **Offen:** gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**
