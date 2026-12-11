@@ -88,11 +88,11 @@ Der Updater wird unverändert ausgeführt. Da M0-08 noch nicht als GitHub-Releas
 - Testdienst stoppen/deaktivieren; LXC kann anschließend verworfen oder aus dem Proxmox-Snapshot zurückgesetzt werden.
 - Keine echten Profile, kein `git push`, kein Merge, kein M1.
 
-## 4. Plattform-Paritätsgates (gleicher finaler Code-Stand `2dfd25c6`, Build-HEAD `35d80be4`)
+## 4. Plattform-Paritätsgates (finaler Code-Stand `e5ca2159` + T11-Budget, Build-HEAD `35d80be4`)
 
-- **Windows x64 (Node 24.22.1):** vollständiges `npm test` **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 test-level Skips**; alle `tests/m0-*.test.ts` **427/427 Pass, 0 Fail, 0 test-level Skips**, zusätzlich **2 POSIX-only Suiten (T2 12 + T3 2 = 14 Tests) vollständig übersprungen**; `npx tsc --noEmit` Exit 0; `npm run lint` Exit 0 (0 Fehler, 1 bekannte Warnung); `graphify update .` Exit 0 (13.608 Nodes / 41.974 Edges / 423 Communities); `node --check electron/local-migrate-v2.cjs` Exit 0; `smoke-server.mjs --electron` PASS nach `build-server.mjs`-Kuration (erster Lauf ohne Meta = Harness-Reihenfolge). Logs: `artifacts/m0-08-t5/windows-*.log`.
-- **Linux x64 Docker `node:26-bookworm` (Node 26.13.1 / Debian 12):** vollständiges `npm test` **6.212 Tests / 877 Suites, 6.203 Pass, 0 Fail, 9 Windows-only-Skips**; alle `tests/m0-*.test.ts` **441 Tests (= 427 + 14), 436 Pass, 0 Fail, 5 Windows-only-Skips**; `m0-08-update-server-contract`/`bounded-form-data`/`plugin-authoring-bundle` **21/21 Pass**; `m0-08-standalone-sigterm` **2/2 Pass**; `npm run typecheck`/`npm run lint`/`npm run build`/Provider-/Curation-/`smoke-server.mjs --isolated` Exit 0 (vor und nach der Vollsuite); Quell-Hashes vor==nach. Logs: `artifacts/m0-08-t5/linux-*.log`.
-- **Skips:** 9 test-level Skips unter Windows (8 POSIX + 1 Windows-IPC) plus 2 suite-level POSIX-only Skips (14 Tests); 9 Windows-spezifische Fälle unter Linux (Windows-Gegenstücke im finalen Windows-Vollauf grün). Beide Listen werden im Checkpoint §2/§3 exakt geführt.
+- **Windows x64 (Node 24.22.1):** vollständiges `npm test` **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 test-level Skips**; alle `tests/m0-*.test.ts` **427/427 Pass, 0 Fail, 0 test-level Skips**, zusätzlich **2 POSIX-only Suiten (T2 22 + T3 2 = 24 Tests) vollständig übersprungen**; T11-Gegenprobe **21/21 Pass** (`serverPeakRss=358.731.776 B`, Limit 450 MiB, `platform=win32`); `npx tsc --noEmit` Exit 0; `npm run lint` Exit 0 (0 Fehler, 1 bekannte Warnung); `graphify update .` Exit 0 (13.627 Nodes / 41.984 Edges / 357 Communities); `node --check electron/local-migrate-v2.cjs` Exit 0; `smoke-server.mjs --electron` PASS nach `build-server.mjs`-Kuration. Logs: `artifacts/m0-08-t5/windows-*.log`, `diagnosis/windows-t11-validation.log`.
+- **Linux x64 Docker `learnharness-test:node26-chrome` (Node 26.13.1 / Debian 12):** vollständige serielle Suite **6.220 Tests / 877 Suites, 6.211 Pass, 0 Fail, 9 Windows-only-Skips** (unveränderte Tests; die zwei neuen T2-Regressionen sind in der M0-Suite enthalten); alle `tests/m0-*.test.ts` **451 Tests (= 427 + 24), 446 Pass, 0 Fail, 5 Windows-only-Skips** (Dauer 1.310.647,384 ms); `m0-08-update-server-contract` **22/22**; gezielte Suite **31/31**; `m0-08-standalone-sigterm` **2/2**; T11 **474.087.424 B** bei Limit 600 MiB; `npm run typecheck`/`npm run lint`/`build-server.mjs`/Provider-/Curation-/`smoke-server.mjs --isolated` Exit 0; Quell-Hashes vor==nach. Logs: `artifacts/m0-08-t5/linux-m0final-*.log`, `linux-finalserial-full.log`.
+- **Skips:** 9 test-level Skips unter Windows (8 POSIX + 1 Windows-IPC) plus 2 suite-level POSIX-only Skips (24 Tests); 9 Windows-spezifische Fälle unter Linux (Windows-Gegenstücke im finalen Windows-Vollauf grün). Beide Listen werden im Checkpoint §2/§3 exakt geführt.
 - **Release-Assets außerhalb M0-08:** macOS ARM64 DMG, Linux AppImage/`.deb`, GitHub-Draft-Release/`verify-release.ts` auf Tag `v0.9.0` und CI-Matrix bleiben Post-M5-Aufgaben.
 
 ## 5. Review- und Gate-Reihenfolge
@@ -104,7 +104,7 @@ Der Updater wird unverändert ausgeführt. Da M0-08 noch nicht als GitHub-Releas
 
 ## 6. Ergebnis der realen Abnahme (2026-12-09)
 
-**PASS** auf LXC 115 / Debian 13.6 / `systemd` 257 / Node 26.14.0. Evidenz-Archiv: `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `947a10564dd491778728be3a7734c1986953b8a1e52e88802d403de11aae6b44`, 32.705 B.
+**PASS** auf LXC 115 / Debian 13.6 / `systemd` 257 / Node 26.14.0. Evidenz-Archiv (nach den B1/B2-Nachproben): `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `53d9d2592b77456179b40621c1dc783caea76d3759835c15d25b09f7594b4c22`, 32.033 B, 103 Dateien. Der ursprüngliche T5-Re-Abnahme-Stand vor den Nachproben war `947a10564dd491778728be3a7734c1986953b8a1e52e88802d403de11aae6b44`, 32.705 B.
 
 | Phase | Ergebnis | Kernbeleg |
 |---|---|---|
@@ -124,4 +124,11 @@ Der Updater wird unverändert ausgeführt. Da M0-08 noch nicht als GitHub-Releas
 | B3 unverifizierter Stopp | `is-active`/`show MainPID`/PID-Validierung immer fail-closed | Unit-Regressionen 15/16; normaler realer systemd-Stopp in B2/T5 PASS |
 | B4 Temp-Kopie | Cleanup vor fail-closed Exit | **PASS**: korrupte DB + WAL → `SQLITE_SCHEMA_UNREADABLE`, keine `lh-schema-probe-*`-Reste |
 
-**Details:** Ticket [`issues/M0-08-T5-linux-systemd-and-final-m0-gate.md`](./issues/M0-08-T5-linux-systemd-and-final-m0-gate.md) und Checkpoint [`../M0-08-CHECKPOINT.md`](../M0-08-CHECKPOINT.md) §12/§14.
+**Nachreview 2 (2026-12-10, Updater `a2e9ed82…`):** B1 (optionale `EnvironmentFile`-Glob-Muster) und B2 (Wiederanlauf des bisherigen Bundles) wurden per TDD (Regressionen 21/22) und realen `systemd`-Proben behoben; B3, B4, S1 und die T11-Budgetänderung blieben unverändert:
+
+| Blocker | Fix | Reale LXC-Probe |
+|---|---|---|
+| B1 optionale Glob-Muster | optionale/Glob-Specs gehen unverändert an die systemd-Probe (kein `existsSync` auf den literalen Pfad); nur fehlende literale Pflichtpfade fail-closed | **PASS**: `EnvironmentFile=-/tmp/lh-b1-glob-conf.d/*.conf` → `Effective LH_DATA_DIR: /tmp/lh-b1-glob-real` → `SQLITE_DOWNGRADE_BLOCKED`; `b1-glob-real-probe.log` |
+| B2 Current-Schema | `inspect_data_dir_compat mode=current` vor jedem `systemctl start` nach dem Post-Stop-Abbruch | **PASS**: `ExecStop` setzt `user_version=2`, aktuelles Bundle Schema 1 → `SQLITE_SCHEMA_CURRENT_INCOMPATIBLE`, Dienst `inactive`, kein Swap; `b2-schema-real-probe.log` |
+
+**Details:** Ticket [`issues/M0-08-T5-linux-systemd-and-final-m0-gate.md`](./issues/M0-08-T5-linux-systemd-and-final-m0-gate.md) und Checkpoint [`../M0-08-CHECKPOINT.md`](../M0-08-CHECKPOINT.md) §12/§14/§17.
