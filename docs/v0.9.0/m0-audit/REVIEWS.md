@@ -328,3 +328,12 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - **TDD:** Vertragssuite **25/25**; Tests 2/3/21/24/25 auf den unterstützten Umfang bzw. die Fail-closed-Diagnose angepasst. Reale LXC-Proben **PASS**: `b1-supported-real-probe.log` (Manager-Decoy, Leerzeichen im Wert, eine Datei) und `b1-unsupported-real-probe.log` (optionaler Glob/`Environment=LH_DATA_DIR` → `SYSTEMD_ENV_UNSUPPORTED`, Dienst aktiv, kein Download/Stop).
 - **Updater/Evidenz:** `dca3f9a7ca9da64de429f7bfbb65a4a1b61912ca3de3af0005f91a12d4e8f2bc`; Evidenzarchiv `710479440f96e77795d12db48fdb9206493a620626fac71aea0a39c697351760`, 34.673 B, 115 Dateien.
 - **Linux-M0-Rerun:** 454/449/5 **PASS**, T11 493.322.240 B < 600 MiB. **Offen:** Doku-Abschluss und gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**
+
+## M0-08 — Frontier-Nachreview 5 (NO-GO) und B1-Pfadidentität (2026-12-11)
+
+- **Geprüfter Stand:** `91424045c6fb143416d3eac0e8ea1f82afed9416`; fünfter GPT-6.2-Sol-High-Review, strikt read-only. **NO-GO**: (1) `EnvironmentFiles` wurde shell-zerlegt, Quotes konnten einen anderen sicheren Pfad erzeugen; (2) die Probe konnte `LH_DATA_DIR` aus einem Manager-`DefaultEnvironment` beziehen; (3) `..`/Symlink-Pfadidentität war nicht gesichert; (4) Doku-SHA-Zuordnung widersprüchlich. B2 **GO**, B3/B4/S1/T11 bestätigt.
+- **B1-Fix (`8d928c70`):** `EnvironmentFiles` wird als unveränderter `systemctl show`-Pfad plus separates `(ignore_errors=...)`-Flag geparst; Quotes/Backslashes/Leerzeichen werden vor der Probe fail-closed abgelehnt. Die Probe setzt `Environment=LH_DATA_DIR=`/`PORT=` und nimmt die Werte aus der Pflichtdatei; fehlt der Eintrag, wird abgebrochen. `LH_DATA_DIR` muss kanonisch sein (keine `.`/`..`-Segmente).
+- **TDD:** Vertragssuite **25/25**; Tests 24/25 um fehlende Datei, Manager-Default, `..`-Pfad und literale Quote-Pfade erweitert. Reale LXC-Fälle A–D (Glob, `Environment=`, fehlendes `LH_DATA_DIR` + Manager-Default, `..`-Pfad) **PASS**, jeweils vor Download/Stop.
+- **Updater/Evidenz:** `0c5f457068da163ba309fefa6ab7c76ba61ed4d4e198cee90b2d18621034df34`; Evidenzarchiv `94c5e1f23cdfc52b65dd4b689529074256dc0c9f10dcdf3bf9e98e2e42081e20`, 35.171 B, 116 Dateien.
+- **Finaler M0-Rerun:** `8d928c70`, 454/449/5, T11 467.144.704 B < 600 MiB; SHA-Zuordnung in Checkpoint §2 (Vollsuite `28d89d07`; M0-Vorstände `28d89d07`/`7689da83`). Doku-Status konsolidiert.
+- **Offen:** gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**

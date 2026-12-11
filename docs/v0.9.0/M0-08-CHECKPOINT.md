@@ -20,18 +20,29 @@
 
 ---
 
-## 2. Plattform-Paritätsmatrix (Code-Stand `e5ca2159`, Build-HEAD `35d80be4`, 2026-12-10)
+## 2. Plattform-Paritätsmatrix (Produktionscode `e5ca2159`, Vollsuite-Teststand `28d89d07`, finaler M0-Rerun `8d928c70`, Build-HEAD `35d80be4`, 2026-12-11)
 
 | Prüfung | Finaler Code-SHA | Windows x64 (Node 24.22.1 / Electron 44.9.3) | Linux x64 (Docker `node:26-bookworm`, Node 26.13.1) | Debian-13.6-Test-LXC (`systemd`, Node 26.14.0) |
 |---|---|---|---|---|
-| `npm test` (Volllauf) | `e5ca2159` | **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 test-level Skips, Exit 0** (2.099.130,119 ms; T11 365.793.280 B < 450 MiB) | **6.225 Tests / 877 Suites, 6.216 Pass, 0 Fail, 9 Windows-only-Skips, Exit 0** (seriell, Node-Default-Heap; 3.948.532,160 ms; die fünf neuen T2-Regressionen sind in der M0-Suite 454 enthalten) | — |
-| `tests/m0-*.test.ts` | `e5ca2159` (Produktion) + Updater-B1/B2 + T11-Budget | **427/427 Pass, 0 Fail, 0 test-level Skips, Exit 0; zusätzlich 2 POSIX-only Suiten (27 Tests: T2 25, T3 2) vollständig übersprungen** | **454 Tests (= 427 + 27), 449 Pass, 0 Fail, 5 Windows-only-Skips, Exit 0** (Dauer 1.273.892,925 ms; T11 Peak 493.322.240 B, Limit 629.145.600 B) | — |
-| `smoke-server.mjs` (`node:sqlite` + FTS5 + `/api/health`) | `e5ca2159` | **PASS (`--electron`, nach `build-server.mjs`)** | **PASS (`--isolated`, final)** | **PASS (real, `systemctl`)** |
-| `update-server.sh`-Vertrag | `e5ca2159` + B1/B2-Fix | — | **25/25 gezielte Vertragstests PASS, 0 Fail** | **real PASS** (Upgrade, Downgrade-Block, Rollback-Block; B1/B2/B4-Proben; Manager-Env, `%`-Glob, Schema-2, Symlink) |
-| Standalone-`SIGTERM` (deterministische Barriere) | `e5ca2159` | N/A (POSIX) | **2/2 PASS (final)** | **real PASS** (`systemctl stop`, Exit 0, Lock weg) |
+| `npm test` (Volllauf) | `28d89d07` (Teststand; Produktion `e5ca2159`) | **6.198 Tests / 877 Suites, 6.189 Pass, 0 Fail, 9 test-level Skips, Exit 0** (2.099.130,119 ms; T11 365.793.280 B < 450 MiB) | **6.225 Tests / 877 Suites, 6.216 Pass, 0 Fail, 9 Windows-only-Skips, Exit 0** (seriell, Node-Default-Heap; 3.948.532,160 ms; die fünf T2-Regressionen sind in der M0-Suite 454 enthalten; T11 457.355.264 B < 600 MiB) | — |
+| `tests/m0-*.test.ts` | `8d928c70` (Produktion `e5ca2159` + Updater `0c5f4570` + T11-Budget) | **427/427 Pass, 0 Fail, 0 test-level Skips, Exit 0; zusätzlich 2 POSIX-only Suiten (27 Tests: T2 25, T3 2) vollständig übersprungen** | **454 Tests (= 427 + 27), 449 Pass, 0 Fail, 5 Windows-only-Skips, Exit 0** (Dauer 1.279.334,964 ms; T11 Peak 467.144.704 B, Limit 629.145.600 B) | — |
+| `smoke-server.mjs` (`node:sqlite` + FTS5 + `/api/health`) | `8d928c70` | **PASS (`--electron`, nach `build-server.mjs`; T4-Bestand)** | **PASS (`--isolated`, final)** | **PASS (real, `systemctl`)** |
+| `update-server.sh`-Vertrag | `8d928c70` (Updater `0c5f4570`) | — | **25/25 gezielte Vertragstests PASS, 0 Fail** | **real PASS** (Upgrade, Downgrade-Block, Rollback-Block; B1/B2/B4-Proben; supported single file, fail-closed glob/optional/`Environment=`/`..`) |
+| Standalone-`SIGTERM` (deterministische Barriere) | `8d928c70` | N/A (POSIX) | **2/2 PASS (final)** | **real PASS** (`systemctl stop`, Exit 0, Lock weg) |
 | Paketiertes Windows-Electron (Audit `5.4`) + NSIS-Upgrade | `2dfd25c6` (T4-Code unverändert) | **T4 PASS auf `2dfd25c6`** (Build/NSIS/GUI) | — | — |
 
-**T11-Server-RSS-Gate (2026-12-10):** Linux/Node 26 **600 MiB** (final gemessen 440.090.624 B), Windows/Nicht-Linux **450 MiB** (final gemessen 358.731.776 B). Die bewusste Budgetänderung, die 10-Lauf-Diagnose (Median 469,1 MB, σ 26,4 MB, 3/10 FAIL unter 450 MiB, keine Regression) und die Validierung sind in §16 dokumentiert.
+**T11-Server-RSS-Gate (2026-12-10):** Linux/Node 26 **600 MiB** (final gemessen 467.144.704 B), Windows/Nicht-Linux **450 MiB** (Vollsuite 365.793.280 B, Gegenprobe 358.731.776 B). Die bewusste Budgetänderung, die 10-Lauf-Diagnose (Median 469,1 MB, σ 26,4 MB, 3/10 FAIL unter 450 MiB, keine Regression) und die Validierung sind in §16 dokumentiert.
+
+**SHA-Zuordnung der finalen Läufe (2026-12-11):**
+
+| Lauf | SHA | Ergebnis | T11-Peak |
+|---|---|---:|---:|
+| Linux-Vollsuite | `28d89d07` | 6.225 / 6.216 Pass / 0 Fail / 9 Skips, 3.948.532,160 ms | 457.355.264 B |
+| Windows-Vollsuite | `28d89d07` (Startzuordnung; Windows-Log ohne SHA, kombinierte Evidenz genehmigt) | 6.198 / 6.189 Pass / 0 Fail / 9 Skips, 2.099.130,119 ms | 365.793.280 B |
+| Linux-M0 Review-3-Stand | `28d89d07` | 454 / 449 Pass / 0 Fail / 5 Skips, 1.274.746,289 ms | 440.090.624 B |
+| Linux-M0 B1-Simple | `7689da83` | 454 / 449 Pass / 0 Fail / 5 Skips, 1.273.892,925 ms | 493.322.240 B |
+| **Linux-M0 final (B1-Identity)** | **`8d928c70`** | **454 / 449 Pass / 0 Fail / 5 Skips, 1.279.334,964 ms** | **467.144.704 B** |
+| Windows-M0 | `e5ca2159`/`28d89d07` (Bestand; Updater-Suite wird unter Windows übersprungen) | 427/427 Pass, 0 Fail | — |
 
 ---
 
@@ -218,7 +229,7 @@
 - **B1-Fix:** Das Unit-`Environment=` wird in die systemd-Probe übernommen (Manager-`DefaultEnvironment` kann eine explizite Unit-Zuweisung nicht mehr überschreiben); `%` wird im `systemd-run`-Pfad nicht mehr verdoppelt; nicht auflösbare Globs werden nach einem systemd-Fehlversuch lokal expandiert und als literale Dateien erneut durch systemd geparst. Regressionen **23/24/25**; reale LXC-Proben **PASS**: Manager-Env → `Effective LH_DATA_DIR: /tmp/lh-b1-manager-real` → `SQLITE_DOWNGRADE_BLOCKED`; `%`-Glob → `Effective LH_DATA_DIR: /tmp/lh-b1-percent-real` → `SQLITE_DOWNGRADE_BLOCKED`.
 - **B2-Fix:** `inspect_data_dir_compat` erkennt jeden `learnharness.db`-Eintrag per `lstatSync`; ein defekter Symlink oder nicht prüfbares Ziel endet fail-closed (`SQLITE_SCHEMA_UNREADABLE`), der Dienst bleibt `inactive`. Regression **23**; reale LXC-Probe **PASS** (`b2-symlink-real-probe.log`).
 - **Updater/Evidenz:** `scripts/update-server.sh` SHA-256 `5d7417ca939854deb68ddb241090fc3c91511daec45b0e045020274aaa4e4c6b`; Vertragssuite **25/25 Pass**. Evidenzarchiv `artifacts/m0-08-t5/lxc-evidence.tar.gz`, SHA-256 `41a3c12c6ced4b55ebb81ff0c79de66d4d3238577b954de867701230ebab02ff`, 33.661 B, 110 Dateien.
-- **Vollsuite-Paritätsgate:** Linux-Vollsuite **6.225/6.216/0/9** und M0 **454/449/5** auf `28d89d07` **PASS**; T11 493.322.240 B < 600 MiB. Windows-Vollsuite **6.198/6.189/0/9** auf demselben Stand **PASS**; T11 365.793.280 B < 450 MiB.
+- **Vollsuite-Paritätsgate:** Linux-Vollsuite **6.225/6.216/0/9** und M0 **454/449/5** auf `28d89d07` **PASS** (T11 440.090.624 B); Windows-Vollsuite **6.198/6.189/0/9** auf demselben Stand **PASS** (T11 365.793.280 B). Der B1-Simple-Rerun `7689da83` und der finale B1-Identity-Rerun `8d928c70` bestanden ebenfalls mit 454/449/5 (T11 493.322.240 B bzw. 467.144.704 B); vollständige SHA-Zuordnung in §2.
 
 ## 19. Frontier-Nachreview 4: B1 auf unterstützte systemd-Konfiguration begrenzt (2026-12-11)
 
@@ -229,4 +240,4 @@
 - **TDD:** Vertragssuite **25/25**; Tests 2/3/21/24/25 auf den unterstützten Umfang bzw. die Fail-closed-Diagnose angepasst.
 - **Reale LXC-Proben:** `b1-supported-real-probe.log` **PASS** (Manager-`DefaultEnvironment`-Decoy, Leerzeichen im Wert, eine literale Datei → `Effective LH_DATA_DIR: /tmp/lh env supported` → `SQLITE_DOWNGRADE_BLOCKED`); `b1-unsupported-real-probe.log` **PASS** (optionaler Glob und `Environment=LH_DATA_DIR` → `SYSTEMD_ENV_UNSUPPORTED`, Dienst aktiv, kein Download/Stop).
 - **Updater/Evidenz:** `dca3f9a7ca9da64de429f7bfbb65a4a1b61912ca3de3af0005f91a12d4e8f2bc`; Evidenzarchiv `710479440f96e77795d12db48fdb9206493a620626fac71aea0a39c697351760`, 34.673 B, 115 Dateien.
-- **Nachtrag zu §18:** Die dortigen B1-Manager/`%`-Fallback-Ansätze sind durch die begrenzte Einzeldatei-Lösung ersetzt; die B2-Symlink-Probe bleibt gültig. **Linux-M0-Rerun:** 454/449/5 PASS, T11 493.322.240 B < 600 MiB. **Offen:** Doku-Abschluss und gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**
+- **Nachtrag zu §18:** Die dortigen B1-Manager/`%`-Fallback-Ansätze sind durch die begrenzte Einzeldatei-Lösung ersetzt; die B2-Symlink-Probe bleibt gültig. **Linux-M0-Rerun `8d928c70`:** 454/449/5 PASS, T11 467.144.704 B < 600 MiB. **Doku abgeschlossen; offen:** gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**
