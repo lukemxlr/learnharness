@@ -35,6 +35,7 @@ interface MockSystemctlConfig {
 	onStopCreateMarker?: string;
 	onStopCreateMarkerUserVersion?: number;
 	onStopCreateBrokenDbSymlink?: boolean;
+	onStopRemoveDataDir?: boolean;
 }
 
 interface MockSystemdRunConfig {
@@ -224,6 +225,8 @@ function createHarness(opts: HarnessOptions): Harness {
 		"Environment=",
 		`EnvironmentFiles=${envFile} (ignore_errors=no)`,
 		"UnsetEnvironment=",
+		"ActiveState=inactive",
+		"MainPID=0",
 	].join("\n");
 
 	const systemctlState: MockSystemctlConfig = {
@@ -237,6 +240,9 @@ function createHarness(opts: HarnessOptions): Harness {
 		startExitCode: 0,
 		...opts.systemctl,
 	};
+	if (systemctlState.showProperties && !/^ActiveState=/m.test(systemctlState.showProperties)) {
+		systemctlState.showProperties += "\nActiveState=inactive\nMainPID=0";
+	}
 	fs.writeFileSync(stateFile, JSON.stringify(systemctlState, null, 2), "utf8");
 
 	const curlConfig: MockCurlConfig = {
@@ -385,6 +391,9 @@ if (args[0] === "is-active") {
 
 if (args[0] === "stop") {
   state._stopCalls += 1;
+  if (state.onStopRemoveDataDir) {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
   if (state.onStopCreateBrokenDbSymlink) {
     const linkPath = path.join(dataDir, "learnharness.db");
     try { fs.rmSync(linkPath, { force: true }); } catch {}
@@ -666,6 +675,8 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 				"Environment=",
 				`EnvironmentFiles=${envBase} (ignore_errors=no)`,
 				"UnsetEnvironment=",
+				"ActiveState=inactive",
+				"MainPID=0",
 			].join("\n");
 			fs.writeFileSync(hUpgrade.stateFile, JSON.stringify(state, null, 2));
 
@@ -700,6 +711,8 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 				`EnvironmentFiles=${envA} (ignore_errors=no)`,
 				`EnvironmentFiles=${envB} (ignore_errors=no)`,
 				"UnsetEnvironment=",
+				"ActiveState=inactive",
+				"MainPID=0",
 			].join("\n");
 			fs.writeFileSync(hDowngrade.stateFile, JSON.stringify(state, null, 2));
 
@@ -716,7 +729,7 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		}
 	});
 
-	it("3. fails closed when UnsetEnvironment clears LH_DATA_DIR, an earlier required EnvironmentFile is missing, or override is relative", () => {
+	it("3. fails closed when UnsetEnvironment clears LH_DATA_DIR, an earlier required EnvironmentFile is missing, or an explicit LH_DATA_DIR override is set", () => {
 		const h = createHarness({
 			currentBundle: { version: "0.8.2", meta: null },
 			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
@@ -728,6 +741,8 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 				"Environment=",
 				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
 				"UnsetEnvironment=LH_DATA_DIR",
+				"ActiveState=inactive",
+				"MainPID=0",
 			].join("\n");
 			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
 
@@ -741,6 +756,8 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 				"Environment=",
 				`EnvironmentFiles=${path.join(h.rootDir, "missing-required.env")} (ignore_errors=no)`,
 				"UnsetEnvironment=",
+				"ActiveState=inactive",
+				"MainPID=0",
 			].join("\n");
 			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
 
@@ -749,10 +766,20 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			assert.match(resMissing.combined, /DATA_DIR_UNRESOLVABLE/);
 			assert.ok(!h.readSystemctlLog().some((l) => l.startsWith("stop ")));
 
-			// Case C: relative explicit LH_DATA_DIR override
-			const resRelative = h.run(["v0.8.2"], { LH_DATA_DIR: "relative/data" });
-			assert.notEqual(resRelative.status, 0, "relative LH_DATA_DIR override must fail closed");
-			assert.match(resRelative.combined, /DATA_DIR_UNRESOLVABLE/);
+			// Case C: explicit LH_DATA_DIR override is rejected even with an otherwise valid unit.
+			state.showProperties = [
+				"Environment=",
+				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
+				"UnsetEnvironment=",
+				"ActiveState=inactive",
+				"MainPID=0",
+			].join("\n");
+			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
+
+			const resOverride = h.run(["v0.8.2"], { LH_DATA_DIR: path.join(h.dataDir, "override") });
+			assert.equal(resOverride.status, 1, "explicit LH_DATA_DIR override must fail closed");
+			assert.match(resOverride.combined, /SYSTEMD_ENV_UNSUPPORTED/);
+			assert.ok(!h.readSystemctlLog().some((l) => l.startsWith("stop ")));
 		} finally {
 			h.cleanup();
 		}
@@ -1087,29 +1114,45 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		}
 	});
 
-	it("12. supports ENV_FILE fallback when systemctl show is unavailable, Semver >=0.9.0 fallback without meta, and reports ROLLBACK_START_FAILED", () => {
-		// 12a: systemctl show unavailable -> falls back to ENV_FILE; target 0.9.0 without lh-bundle-meta.json -> sqlite (schema unknown -> max 1)
-		const hFallback = createHarness({
+	it("12. fails closed when systemctl show is unavailable; preserves Semver schema 1/2 and reports ROLLBACK_START_FAILED", () => {
+		// 12a: systemctl show unavailable -> no ENV_FILE fallback; fail before any stop/swap.
+		const hNoShow = createHarness({
 			currentBundle: { version: "0.8.2", meta: null },
 			targetBundle: { version: "0.9.0", meta: null },
 			systemctl: { showExitCode: 1, showProperties: "" },
 			curl: { healthSteps: [{ status: 200, body: { ok: true } }] },
 		});
 		try {
-			createSqliteDb(path.join(hFallback.dataDir, "learnharness.db"), 1);
-			const okRes = hFallback.run(["v0.9.0"]);
-			assert.equal(okRes.status, 0, okRes.combined);
-
-			// Now bump DB to user_version=2 -> target 0.9.0 without meta (maxSupported=1) must fail closed
-			createSqliteDb(path.join(hFallback.dataDir, "learnharness.db"), 2);
-			const blockedRes = hFallback.run(["v0.9.0"], { LH_FORCE_UPDATE: "1" });
-			assert.notEqual(blockedRes.status, 0);
-			assert.match(blockedRes.combined, /SQLITE_SCHEMA_INCOMPATIBLE/);
+			createSqliteDb(path.join(hNoShow.dataDir, "learnharness.db"), 1);
+			const res = hNoShow.run(["v0.9.0"]);
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SYSTEMD_ENV_UNSUPPORTED/);
+			assert.ok(!hNoShow.readSystemctlLog().some((line) => line.startsWith("stop ")));
+			assert.ok(fs.existsSync(path.join(hNoShow.standaloneDir, "server.js")));
 		} finally {
-			hFallback.cleanup();
+			hNoShow.cleanup();
 		}
 
-		// 12b: systemctl start fails during rollback -> ROLLBACK_START_FAILED
+		// 12b: valid unit with Semver >=0.9.0 fallback without meta -> schema 1 passes, schema 2 is blocked.
+		const hSemver = createHarness({
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.9.0", meta: null },
+			curl: { healthSteps: [{ status: 200, body: { ok: true } }] },
+		});
+		try {
+			createSqliteDb(path.join(hSemver.dataDir, "learnharness.db"), 1);
+			const okRes = hSemver.run(["v0.9.0"]);
+			assert.equal(okRes.status, 0, okRes.combined);
+
+			createSqliteDb(path.join(hSemver.dataDir, "learnharness.db"), 2);
+			const blockedRes = hSemver.run(["v0.9.0"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(blockedRes.status, 1, blockedRes.combined);
+			assert.match(blockedRes.combined, /SQLITE_SCHEMA_INCOMPATIBLE/);
+		} finally {
+			hSemver.cleanup();
+		}
+
+		// 12c: systemctl start fails during rollback -> ROLLBACK_START_FAILED
 		const hStartFail = createHarness({
 			currentBundle: { version: "0.9.0", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
 			targetBundle: { version: "0.9.1", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
@@ -1627,6 +1670,174 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		} finally {
 			hTmp.cleanup();
 			fs.rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("26. rejects PORT outside 1..65535 before any stop", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-c1-port-"));
+		const dataDir = path.join(root, "profile");
+		fs.mkdirSync(dataDir, { recursive: true });
+		const h = createHarness({
+			dataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			envFileContent: `LH_DATA_DIR=${dataDir}\nPORT=65536\n`,
+		});
+		try {
+			createSqliteDb(path.join(dataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /PORT must be between 1 and 65535/);
+			assert.ok(!h.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("27. rejects a symlinked LH_DATA_DIR before any stop", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-c1-symlink-"));
+		const realDataDir = path.join(root, "profile");
+		const linkDataDir = path.join(root, "linked-profile");
+		fs.mkdirSync(realDataDir, { recursive: true });
+		fs.symlinkSync(realDataDir, linkDataDir, "dir");
+		const h = createHarness({
+			dataDir: realDataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			envFileContent: `LH_DATA_DIR=${linkDataDir}\nPORT=3000\n`,
+		});
+		try {
+			createSqliteDb(path.join(realDataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /must not contain symlinks/);
+			assert.ok(!h.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("28. rejects a running service whose environment differs from the EnvironmentFile", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-c1-drift-"));
+		const fileDataDir = path.join(root, "profile");
+		const runningDataDir = path.join(root, "other-profile");
+		fs.mkdirSync(fileDataDir, { recursive: true });
+		fs.mkdirSync(runningDataDir, { recursive: true });
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+			env: { ...process.env, LH_DATA_DIR: runningDataDir, PORT: "3000" },
+			stdio: "ignore",
+		});
+		const h = createHarness({
+			dataDir: fileDataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			envFileContent: `LH_DATA_DIR=${fileDataDir}\nPORT=3000\n`,
+		});
+		try {
+			assert.ok(child.pid);
+			const state = JSON.parse(fs.readFileSync(h.stateFile, "utf8")) as MockSystemctlConfig;
+			state.showProperties = [
+				"Environment=",
+				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
+				"UnsetEnvironment=",
+				"ActiveState=active",
+				`MainPID=${child.pid}`,
+			].join("\n");
+			state.mainPid = child.pid;
+			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
+			createSqliteDb(path.join(fileDataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /does not match the single EnvironmentFile/);
+			assert.match(res.combined, /Do not restart blindly/);
+			assert.ok(!h.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			child.kill();
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("29. accepts a running service whose environment matches the EnvironmentFile", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-c1-match-"));
+		const dataDir = path.join(root, "profile");
+		fs.mkdirSync(dataDir, { recursive: true });
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+			env: { ...process.env, LH_DATA_DIR: dataDir, PORT: "3000" },
+			stdio: "ignore",
+		});
+		const h = createHarness({
+			dataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			envFileContent: `LH_DATA_DIR=${dataDir}\nPORT=3000\n`,
+		});
+		try {
+			assert.ok(child.pid);
+			const state = JSON.parse(fs.readFileSync(h.stateFile, "utf8")) as MockSystemctlConfig;
+			state.showProperties = [
+				"Environment=",
+				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
+				"UnsetEnvironment=",
+				"ActiveState=active",
+				`MainPID=${child.pid}`,
+			].join("\n");
+			state.mainPid = child.pid;
+			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
+			createSqliteDb(path.join(dataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 0, res.combined);
+			assert.ok(h.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			child.kill();
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("30. rejects PrivateNetwork=yes before any stop", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+		});
+		try {
+			const state = JSON.parse(fs.readFileSync(h.stateFile, "utf8")) as MockSystemctlConfig;
+			state.showProperties = [
+				"Environment=",
+				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
+				"UnsetEnvironment=",
+				"ActiveState=inactive",
+				"MainPID=0",
+				"PrivateNetwork=yes",
+			].join("\n");
+			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
+			createSqliteDb(path.join(h.dataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /PrivateNetwork=yes\/NetworkNamespacePath=/);
+			assert.ok(!h.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("31. fails closed after stop when LH_DATA_DIR disappears, leaving both bundles untouched", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			systemctl: { onStopRemoveDataDir: true },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /DATA_DIR_UNREADABLE/);
+			assert.ok(fs.existsSync(path.join(h.standaloneDir, "server.js")));
+			assert.ok(!fs.existsSync(h.prevDir));
+			assert.ok(!fs.existsSync(h.dataDir));
+		} finally {
+			h.cleanup();
 		}
 	});
 });

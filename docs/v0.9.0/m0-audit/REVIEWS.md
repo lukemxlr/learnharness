@@ -346,4 +346,27 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - **T7-Streaming-Flake:** M0-Ausreißer 50,63 MiB (Schwelle 48,07); isoliert 4/4 PASS (5,5–8,4 MiB), Vollsuite 3,78 MiB, finaler M0 2,68 MiB. Kein Limit-/Testfix.
 - **Finaler M0-Rerun:** `bb6fc1b9`, 454/449/5, 1.288.739,421874 ms, T11 469.737.472 B < 600 MiB, T7 2,68 MiB; gezielt 34/34, SIGTERM 2/2, Gates/Hashes PASS. Vollsuite `28d89d07` 6.225/6.216/0/9; Windows 6.198/6.189/0/9.
 - **Updater/Evidenz:** `0ef780f4ccd67850d118ab48d47e7f3d3f8a4c8c5919a704867ccde998a8824d`; Evidenzarchiv `fc58535bd093e6d2f50aec5bae1daac67f6c85db3ffb08465e36659eee6c7779`, 35.535 B, 117 Dateien.
+
+## M0-08 B1 C1 — Vertragsreview 1 (GPT-6.2 Sol High, 2026-12-11, NO-GO)
+
+- **Geprüfter Stand:** Vertragsentwurf `docs/v0.9.0/m0-08/B1-updater-operating-contract.md`; Baseline `bb6fc1b9`; strikt read-only.
+- **Urteil:** **NO-GO für die Implementierung in der vorliegenden Fassung**; drei akzeptierte **in-contract**-Blocker: (1) Fail-open in `inspect_data_dir_compat` bei fehlendem/unlesbarem Profil, (2) Env-Drift-Diagnose mit ungeprüftem Neustart und ungesicherter manueller Pfad, (3) unzureichende Erhaltung der bestehenden 25 Vertragstests/Fixture. Die enge Betriebsgrenze selbst wurde als verhältnismäßig bestätigt; Out-of-contract-Fälle sind keine Blocker.
+- **Thread:** [M0-08 B1 C1 Betriebsvertrag Review (GPT-6.2 Sol High)](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A8c418eca-bdc9-4c8b-bb23-00e40d2750db%3Adelegate-task%3A6d34a18c-4880-4b50-990e-55e29f49b4f1).
+
+## M0-08 B1 C1 — gezielte Vertragsnachprüfung 2 (GPT-6.2 Sol High, 2026-12-11, GO)
+
+- **Geprüfter Stand:** revidierter Vertrag `b7117e9f9119de3c4e202c6a52d55b68d0df6b41d1dfb2ecc0a93babf7f4b235` (194 Zeilen); strikt read-only.
+- **Urteil:** **GO für die drei Korrekturen, keine in-contract-Restblocker.** Fail-open geschlossen (alle vier Kompatibilitätsprüfungen, Abnahmefall), Env-Drift/manueller Pfad ohne ungeprüften Neustart, Testerhalt inkl. Fixture/B3/Test 12/Test 3 und sechs neuer Regressionen. T2/B2/B3/B4/S1/T11/T7 gelten fort; Scope auf Updater, POSIX-Vertragssuite und Doku begrenzt.
+- **Thread:** [M0-08 B1 C1 Vertragsnachprüfung (GPT-6.2 Sol High)](t3-thread://v2/a25dc334-6b1b-4850-815b-4f0018748ad6/thread:delegated-task:command%3Amcp%3A729b18c0-e9e1-46c6-868f-4ef8ec0a37b7%3Adelegate-task%3Adb935687-fc78-4e12-b7a4-962f73324bb4).
+
+## M0-08 B1 C1 — interner Zwei-Achsen-Review (2026-12-11, GO)
+
+- **Geprüfter Stand:** Arbeitsbaum auf `de1f3b1e`, Code `1600ab2e…`, Tests `308c36fb…`, Vertrag `b7117e9f…`; strikt auf den C1-Scope begrenzt.
+- **Standards: GO (0 Blocker).** Nur `scripts/update-server.sh`, die POSIX-Vertragssuite und Doku geändert; keine Anwendungskern-/Deploy-Unit-/UI-Änderung. Bash-Syntax, Typecheck und ESLint Exit 0; `git diff --check` auf den geänderten Dateien sauber; keine Secrets/echten Profile; Test-LXC 115 isoliert und am Ende `inactive/disabled`.
+- **Spec: GO (0 Blocker).** Vertrag §4.1/§4.3/§5 vollständig umgesetzt: kein `LH_ENV_FILE`-Fallback/`LH_DATA_DIR`-Override, PORT `1..65535`, symlink-freies existierendes Profil, `/proc`-Env-Match, `PrivateNetwork=yes/no`, fail-closed bei fehlendem/unlesbarem Profil in allen Kompatibilitätsprüfungen; T2/B2/B3/B4/S1/T11/T7 durch die 25 Bestandsfälle plus neue Regressionen erhalten; manueller Pfad dokumentiert. Keine Assertion-Abschwächung.
+- **Nicht blockierende Hinweise:** Die einfachen Fehlerzweige „`/proc` nicht lesbar“ und „`LH_DATA_DIR` ist kein Verzeichnis“ sind code-reviewed, aber nicht separat als Unit-Test ausgeführt; die realen LXC-Fälle decken die angrenzenden Pfade ab. Kein Merge/Push/M1.
+
+## M0-08 B1 C1 — unabhängiger Implementierungsreview (ausstehend)
+
+- **Geprüfter Stand:** finaler C1-Commit; strikt read-only; Ergebnis wird nach Abschluss ergänzt. Kein Merge/Push/M1.
 - **Offen:** gezielter Frontier-Nachreview. **Kein Merge/Push/M1.**

@@ -5,6 +5,8 @@
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > **M0-07 Planung, Tickets & Checkpoint:** [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · [`m0-07/issues/`](./m0-07/issues/) · [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
+>
+> **C1-Nachtrag (2026-12-11):** Der begrenzte B1-Betriebsvertrag für die dokumentierte Standardinstallation ist unabhängig bestätigt ([`B1-updater-operating-contract.md`](./m0-08/B1-updater-operating-contract.md), GPT-6.2-Sol-High **GO** nach drei Korrekturen). Updater `1600ab2e…` implementiert; Vertragssuite **31/31 Pass** (Rot-Lauf `bb6fc1b9`: 24/7); reale LXC-115-Abnahme (Upgrade, Stop/Start, Recovery, Downgrade-/Rollback-Blockade, B1-/C1-Proben) **PASS**, Evidenz `628b9d6e…`/35.166 B; finaler Linux-M0 **460/455/0/5** (T11 435.965.952 B < 600 MiB, T7 3,50/9,75 MiB), gezielt **40/40**, SIGTERM **2/2**, Gates/Hashes PASS. Kombinierte Plattformevidenz: [M0-08-Checkpoint](./M0-08-CHECKPOINT.md) §21. Unabhängiger Implementierungsreview steht aus; **M0-08 bleibt UNVERIFIED**, kein Merge/Push/M1.
 
 ---
 

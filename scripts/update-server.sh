@@ -20,7 +20,6 @@ STAGE_DIR="${INSTALL_ROOT}/standalone.new"
 PREV_DIR="${INSTALL_ROOT}/standalone.prev"
 SERVICE_NAME="${LH_SERVICE_NAME:-learnharness}"
 SERVICE_USER="${LH_SERVICE_USER:-learnharness}"
-ENV_FILE="${LH_ENV_FILE:-/etc/learnharness/learnharness.env}"
 UPDATE_LOCK_FILE="${LH_UPDATE_LOCK_FILE:-${INSTALL_ROOT}/.update-server.lock}"
 HEALTH_TIMEOUT_SECONDS="${LH_HEALTH_TIMEOUT_SECONDS:-45}"
 HEALTH_POLL_INTERVAL_SECONDS="${LH_HEALTH_POLL_INTERVAL_SECONDS:-1}"
@@ -38,6 +37,11 @@ for cmd in curl tar node systemctl systemd-run flock sha256sum; do
     exit 1
   fi
 done
+
+if [ "${LH_DATA_DIR+x}" = "x" ]; then
+  echo "ERROR: SYSTEMD_ENV_UNSUPPORTED — LH_DATA_DIR override is not supported for automatic updates; configure the single EnvironmentFile= instead." >&2
+  exit 1
+fi
 
 if ! [[ "$HEALTH_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
   echo "ERROR: Invalid LH_HEALTH_TIMEOUT_SECONDS (${HEALTH_TIMEOUT_SECONDS}); expected positive integer." >&2
@@ -79,28 +83,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Resolve effective systemd environment (Environment= -> EnvironmentFile= in order -> UnsetEnvironment=).
-# Falls back to ENV_FILE only when `systemctl show` is unavailable or returns empty output.
-# An explicit LH_DATA_DIR environment variable acts as a documented test/operator override.
+# Resolve the effective systemd environment for the supported single EnvironmentFile=.
+# There is no LH_ENV_FILE/LH_DATA_DIR fallback: automatic updates require a live systemd unit.
 resolve_systemd_env() {
   local show_output=""
   local show_ok="0"
-  if show_output="$(systemctl show -p Environment,EnvironmentFiles,UnsetEnvironment,BindPaths,BindReadOnlyPaths,RootDirectory,RootImage,MountImages,ExtensionImages,TemporaryFileSystem,PrivateTmp,ProtectHome "$SERVICE_NAME" 2>/dev/null)"; then
+  if show_output="$(systemctl show -p Environment,EnvironmentFiles,UnsetEnvironment,ActiveState,MainPID,PrivateNetwork,NetworkNamespacePath,BindPaths,BindReadOnlyPaths,RootDirectory,RootImage,MountImages,ExtensionImages,TemporaryFileSystem,PrivateTmp,ProtectHome "$SERVICE_NAME" 2>/dev/null)"; then
     show_ok="1"
-  fi
-
-  local has_override="0"
-  local override_val=""
-  if [ "${LH_DATA_DIR+x}" = "x" ]; then
-    has_override="1"
-    override_val="${LH_DATA_DIR}"
   fi
 
   printf '%s' "$show_output" | node -e '
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const [showOk, envFilePath, hasOverride, overrideVal, serviceUser] = process.argv.slice(1);
+const [showOk, serviceUser] = process.argv.slice(1);
 const showRaw = fs.readFileSync(0, "utf8");
 
 function fail(reason) {
@@ -157,52 +153,6 @@ function splitSystemdWords(input) {
   if (quote !== null) fail("Unclosed quote in systemd property value.");
   if (inToken) words.push(cur);
   return words;
-}
-
-function parseEnvFile(filePath, envMap) {
-  const raw = fs.readFileSync(filePath, "utf8");
-  const physicalLines = raw.split(/\r?\n/);
-  const logicalLines = [];
-  let acc = "";
-  for (const line of physicalLines) {
-    if (acc === "" && /^\s*(?:[#;]|$)/.test(line)) continue;
-    if (line.endsWith("\\")) {
-      acc += line.slice(0, -1);
-    } else {
-      logicalLines.push(acc + line);
-      acc = "";
-    }
-  }
-  if (acc !== "") logicalLines.push(acc);
-
-  for (const rawLine of logicalLines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    let val = line.slice(eq + 1).trim();
-    let quoted = false;
-    if (
-      (val.startsWith("\"") && val.endsWith("\"") && val.length >= 2) ||
-      (val.startsWith("\x27") && val.endsWith("\x27") && val.length >= 2)
-    ) {
-      quoted = true;
-      const q = val[0];
-      val = val.slice(1, -1);
-      if (q === "\"") {
-        val = val.replace(/\\(["\\ntr])/g, (_, c) =>
-          c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : c
-        );
-      }
-    }
-    if (!quoted) {
-      // The systemd EnvironmentFile parser treats backslash as an escape in
-      // unquoted values (notably "\ " for spaces).
-      val = val.replace(/\\(.)/g, "$1");
-    }
-    envMap.set(key, val);
-  }
 }
 
 function parseEnvironmentFilesProp(propValue) {
@@ -272,6 +222,7 @@ function probeEnvironmentFile(filePath, user) {
 
 const envMap = new Map();
 const props = new Map();
+const serviceProps = new Map();
 const mountProps = new Map();
 if (showOk === "1" && showRaw.trim() !== "") {
   for (const line of showRaw.split(/\r?\n/)) {
@@ -283,6 +234,8 @@ if (showOk === "1" && showRaw.trim() !== "") {
       const list = props.get(key) || [];
       list.push(val);
       props.set(key, list);
+    } else if (key === "ActiveState" || key === "MainPID" || key === "PrivateNetwork" || key === "NetworkNamespacePath") {
+      serviceProps.set(key, val);
     } else if (
       key === "BindPaths" ||
       key === "BindReadOnlyPaths" ||
@@ -299,8 +252,14 @@ if (showOk === "1" && showRaw.trim() !== "") {
   }
 }
 
-const usedSystemd = props.size > 0;
-if (usedSystemd) {
+if (showOk !== "1" || showRaw.trim() === "") {
+  fail("SYSTEMD_ENV_UNSUPPORTED — systemctl show is unavailable or empty; automatic updates require a live systemd unit.");
+}
+if (props.size === 0) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — systemctl show did not report a supported EnvironmentFile= configuration.");
+}
+
+{
   // Supported systemd subset: exactly one mandatory, literal EnvironmentFile=
   // with a safe path. Environment= and UnsetEnvironment= must not target the
   // two values consumed by the updater. Anything else fails closed before any
@@ -356,22 +315,42 @@ if (usedSystemd) {
     fail("SYSTEMD_ENV_UNSUPPORTED — the supported EnvironmentFile= must define a numeric PORT.");
   }
   envMap.set("PORT", probedPort);
-} else if (envFilePath && fs.existsSync(envFilePath)) {
-  try {
-    parseEnvFile(envFilePath, envMap);
-  } catch (err) {
-    fail("Cannot read fallback ENV_FILE " + envFilePath + ": " + (err && err.message ? err.message : String(err)));
+
+  const probedPortNumber = Number(probedPort);
+  if (probedPortNumber < 1 || probedPortNumber > 65535) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — PORT must be between 1 and 65535: " + probedPort);
+  }
+
+  const activeState = (serviceProps.get("ActiveState") || "").trim().toLowerCase();
+  if (!["active", "inactive", "failed"].includes(activeState)) {
+    fail("SYSTEMD_ENV_UNSUPPORTED — service state '" + activeState + "' is not quiescent; automatic updates require active, inactive or failed.");
+  }
+  if (activeState === "active") {
+    const mainPid = Number((serviceProps.get("MainPID") || "").trim());
+    if (!Number.isInteger(mainPid) || mainPid <= 0) {
+      fail("SYSTEMD_ENV_UNSUPPORTED — cannot verify the running service MainPID.");
+    }
+    let runningEnviron = "";
+    try {
+      runningEnviron = fs.readFileSync("/proc/" + mainPid + "/environ", "utf8");
+    } catch (err) {
+      fail("SYSTEMD_ENV_UNSUPPORTED — cannot read /proc/" + mainPid + "/environ: " + (err && err.message ? err.message : String(err)));
+    }
+    const running = new Map();
+    for (const entry of runningEnviron.split("\0")) {
+      const eq = entry.indexOf("=");
+      if (eq > 0) running.set(entry.slice(0, eq), entry.slice(eq + 1));
+    }
+    const runningData = running.get("LH_DATA_DIR") || "";
+    const runningPort = running.get("PORT") || "";
+    if (runningData !== probedDataDir || runningPort !== probedPort) {
+      fail("SYSTEMD_ENV_UNSUPPORTED — the running service environment does not match the single EnvironmentFile= (LH_DATA_DIR running=" + JSON.stringify(runningData) + " file=" + JSON.stringify(probedDataDir) + ", PORT running=" + JSON.stringify(runningPort) + " file=" + JSON.stringify(probedPort) + "). Do not restart blindly: verify whether the change was intended; restore the known configuration for an accidental change, or run an offline marker/PRAGMA user_version check before starting with an intentionally changed profile.");
+    }
   }
 }
 
-let dataDir = "";
-let source = usedSystemd ? "systemd" : "env-file";
-if (hasOverride === "1") {
-  dataDir = overrideVal;
-  source = "override";
-} else {
-  dataDir = envMap.get("LH_DATA_DIR") || "";
-}
+const dataDir = envMap.get("LH_DATA_DIR") || "";
+const source = "systemd";
 
 if (!dataDir || !dataDir.startsWith("/") || /[\0\r\n\t]/.test(dataDir)) {
   fail("Effective LH_DATA_DIR is missing or not an absolute path (source=" + source + ", value=" + JSON.stringify(dataDir) + ").");
@@ -385,6 +364,24 @@ try {
 if (canonicalDataDir !== dataDir) {
   fail("SYSTEMD_ENV_UNSUPPORTED — LH_DATA_DIR must be canonical (no '.' or '..' segments): " + JSON.stringify(dataDir));
 }
+let dataStat;
+try {
+  dataStat = fs.statSync(dataDir);
+} catch (err) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — LH_DATA_DIR must exist and be readable: " + (err && err.message ? err.message : String(err)));
+}
+if (!dataStat.isDirectory()) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — LH_DATA_DIR is not a directory: " + dataDir);
+}
+let realDataDir = "";
+try {
+  realDataDir = fs.realpathSync(dataDir);
+} catch (err) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — cannot resolve LH_DATA_DIR: " + (err && err.message ? err.message : String(err)));
+}
+if (realDataDir !== dataDir) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — LH_DATA_DIR must not contain symlinks: " + JSON.stringify(dataDir));
+}
 const mountRedirect = ["BindPaths", "BindReadOnlyPaths", "RootImage", "RootDirectory", "MountImages", "ExtensionImages", "TemporaryFileSystem"].find((key) => {
   const value = (mountProps.get(key) || "").trim();
   if (!value) return false;
@@ -393,6 +390,11 @@ const mountRedirect = ["BindPaths", "BindReadOnlyPaths", "RootImage", "RootDirec
 });
 if (mountRedirect) {
   fail("SYSTEMD_ENV_UNSUPPORTED — service-specific mount namespace property " + mountRedirect + " is not supported for automatic updates.");
+}
+const privateNetwork = (serviceProps.get("PrivateNetwork") || "").trim().toLowerCase();
+const networkNamespace = (serviceProps.get("NetworkNamespacePath") || "").trim();
+if (privateNetwork === "yes" || privateNetwork === "true" || networkNamespace) {
+  fail("SYSTEMD_ENV_UNSUPPORTED — PrivateNetwork=yes/NetworkNamespacePath= is not supported; the health check cannot be bound to the service network.");
 }
 const privateTmp = (mountProps.get("PrivateTmp") || "").trim().toLowerCase();
 if (
@@ -415,7 +417,7 @@ if (
 ) {
   fail("SYSTEMD_ENV_UNSUPPORTED — ProtectHome= with LH_DATA_DIR under " + dataDir + " is not supported.");
 }
-if (source !== "override" && /%[a-zA-Z%]|\$[A-Za-z_{]/.test(dataDir)) {
+if (/%[a-zA-Z%]|\$[A-Za-z_{]/.test(dataDir)) {
   fail("Effective LH_DATA_DIR contains unexpanded specifier or variable (" + dataDir + ").");
 }
 
@@ -427,7 +429,7 @@ if (/^[0-9]+$/.test(rawPort)) {
 }
 
 process.stdout.write(dataDir + "\t" + port + "\t" + source + "\n");
-' -- "$show_ok" "$ENV_FILE" "$has_override" "$override_val" "$SERVICE_USER"
+' -- "$show_ok" "$SERVICE_USER"
 }
 
 # Classify a bundle directory into: capability (sqlite|legacy-json|unknown), schemaVersion (int|unknown|0), packageVersion.
@@ -521,10 +523,6 @@ function readUserVersion(target, openOpts) {
   } finally {
     db.close();
   }
-}
-
-if (!fs.existsSync(dataDir)) {
-  process.exit(0);
 }
 
 let stat;
