@@ -234,7 +234,6 @@ function escapeSystemdPath(value) {
   return value
     .replace(/\\/g, "\\\\")
     .replace(/"/g, "\\\"")
-    .replace(/%/g, "%%")
     .replace(/([ \t])/g, "\\$1");
 }
 
@@ -242,18 +241,52 @@ function escapeSystemdPath(value) {
 // Re-implementing the systemd parser is not sufficient: systemd unescapes values
 // (e.g. "My\\ Profile" becomes "My Profile") and this mismatch can otherwise
 // make the updater inspect a different directory than the service uses.
-function probeEnvironmentFiles(specs, user) {
+function probeEnvironmentFiles(specs, user, environmentLines) {
   if (!user) fail("SYSTEMD_ENV_PROBE_FAILED — LH_SERVICE_USER is empty.");
-  const unit = "lh-env-probe-" + process.pid + "-" + Math.random().toString(36).slice(2, 10);
-  const args = ["--quiet", "--collect", "--unit=" + unit, "--wait", "--pipe", "--uid=" + user];
-  for (const spec of specs) {
-    // Let systemd apply both the optional "-" prefix and glob expansion. Passing
-    // the raw pattern keeps the probe identical to the service resolution.
-    const escapedPath = escapeSystemdPath(spec.filePath);
-    args.push("--property=EnvironmentFile=" + (spec.ignoreErrors ? "-" + escapedPath : escapedPath));
+  const unitBase = "lh-env-probe-" + process.pid;
+  const runProbe = (specsToUse) => {
+    const unit = unitBase + "-" + Math.random().toString(36).slice(2, 8);
+    const args = ["--quiet", "--collect", "--unit=" + unit, "--wait", "--pipe", "--uid=" + user];
+    // Reproduce the unit Environment= in the transient probe so a manager
+    // DefaultEnvironment value cannot override an explicit unit assignment.
+    if (environmentLines.length > 0) {
+      args.push("--property=Environment=" + environmentLines.join(" "));
+    }
+    for (const spec of specsToUse) {
+      // Let systemd apply both the optional "-" prefix and glob expansion. Passing
+      // the raw pattern keeps the probe identical to the service resolution.
+      const escapedPath = escapeSystemdPath(spec.filePath);
+      args.push("--property=EnvironmentFile=" + (spec.ignoreErrors ? "-" + escapedPath : escapedPath));
+    }
+    args.push("/usr/bin/env", "-0");
+    return spawnSync("systemd-run", args, { encoding: "buffer", timeout: 15000 });
+  };
+  let result = runProbe(specs);
+  // systemd-run resolves normal globs itself. Some valid unit paths (notably a
+  // literal "%" path component) cannot be resolved through the transient
+  // EnvironmentFile property; expand only those patterns locally and pass the
+  // literal files back to systemd so values/escapes still come from systemd.
+  if (result.status !== 0 && specs.some((spec) => hasEnvironmentFileGlob(spec.filePath))) {
+    const expanded = [];
+    for (const spec of specs) {
+      if (!hasEnvironmentFileGlob(spec.filePath)) {
+        expanded.push(spec);
+        continue;
+      }
+      let matches = [];
+      try {
+        matches = fs.globSync(spec.filePath);
+      } catch (err) {
+        fail("SYSTEMD_ENV_PROBE_FAILED — cannot expand " + spec.filePath + ": " + (err && err.message ? err.message : String(err)));
+      }
+      if (!matches || matches.length === 0) {
+        if (spec.ignoreErrors) continue;
+        fail("Required systemd EnvironmentFile pattern has no matches: " + spec.filePath);
+      }
+      for (const match of matches) expanded.push({ filePath: match, ignoreErrors: spec.ignoreErrors });
+    }
+    result = runProbe(expanded);
   }
-  args.push("/usr/bin/env", "-0");
-  const result = spawnSync("systemd-run", args, { encoding: "buffer", timeout: 15000 });
   if (result.error) {
     fail("SYSTEMD_ENV_PROBE_FAILED — cannot execute systemd-run: " + result.error.message);
   }
@@ -311,11 +344,12 @@ if (usedSystemd) {
     }
   }
   if (fileSpecs.length > 0) {
-    const fileEnv = probeEnvironmentFiles(fileSpecs, serviceUser);
+    const fileEnv = probeEnvironmentFiles(fileSpecs, serviceUser, props.get("Environment") || []);
     // Only the two values consumed by the updater may come from the probe.
     // Do not let unrelated manager/transient-unit variables override the unit.
     for (const key of ["LH_DATA_DIR", "PORT"]) {
       if (fileEnv.has(key)) envMap.set(key, fileEnv.get(key));
+      else envMap.delete(key);
     }
   }
   // 3) UnsetEnvironment= (all lines in order, applied AFTER both Environment= and EnvironmentFile=)
@@ -497,7 +531,15 @@ if (bundleCap !== "sqlite") {
 }
 
 const dbPath = path.join(dataDir, "learnharness.db");
-if (fs.existsSync(dbPath)) {
+let dbEntry = null;
+try {
+  dbEntry = fs.lstatSync(dbPath);
+} catch (err) {
+  if (!err || err.code !== "ENOENT") {
+    failUnreadable("cannot stat " + dbPath + ": " + (err && err.message ? err.message : String(err)));
+  }
+}
+if (dbEntry) {
   let dbUserVersion = null;
   let tmpDir = null;
   let schemaProbeError = null;

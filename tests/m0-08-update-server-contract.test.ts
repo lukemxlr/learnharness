@@ -34,10 +34,13 @@ interface MockSystemctlConfig {
 	onStartRemovePrevDir?: boolean;
 	onStopCreateMarker?: string;
 	onStopCreateMarkerUserVersion?: number;
+	onStopCreateBrokenDbSymlink?: boolean;
 }
 
 interface MockSystemdRunConfig {
 	probeEnv?: string[];
+	managerEnv?: string[];
+	failGlobProps?: boolean;
 	exitCode?: number;
 	stderr?: string;
 }
@@ -274,13 +277,46 @@ const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(systemdRunLog)}, args.join(" ") + "\\n");
 if (config.stderr) process.stderr.write(config.stderr);
 if (config.exitCode) process.exit(config.exitCode);
+if (config.failGlobProps && args.some((arg) => arg.startsWith("--property=EnvironmentFile=") && arg.includes("*"))) {
+  process.stderr.write("simulated glob resolution failure\\n");
+  process.exit(1);
+}
 let env = config.probeEnv;
 if (!env) {
   const values = new Map();
+  const applyAssignments = (spec) => {
+    for (const token of spec.split(/\\s+/)) {
+      const eq = token.indexOf("=");
+      if (eq > 0) values.set(token.slice(0, eq), token.slice(eq + 1));
+    }
+  };
+  for (const entry of config.managerEnv || []) {
+    const eq = entry.indexOf("=");
+    if (eq > 0) values.set(entry.slice(0, eq), entry.slice(eq + 1));
+  }
   for (const arg of args) {
+    if (arg.startsWith("--property=Environment=")) {
+      applyAssignments(arg.slice("--property=Environment=".length));
+      continue;
+    }
+    if (arg.startsWith("--property=UnsetEnvironment=")) {
+      const spec = arg.slice("--property=UnsetEnvironment=".length);
+      for (const token of spec.split(/\\s+/)) {
+        const eq = token.indexOf("=");
+        if (eq > 0) {
+          const key = token.slice(0, eq);
+          if (values.get(key) === token.slice(eq + 1)) values.delete(key);
+        } else if (token) {
+          values.delete(token);
+        }
+      }
+      continue;
+    }
     const prefix = "--property=EnvironmentFile=";
     if (!arg.startsWith(prefix)) continue;
-    const file = arg.slice(prefix.length).replace(/\\\\(.)/g, "$1");
+    let file = arg.slice(prefix.length);
+    if (file.startsWith("-")) file = file.slice(1);
+    file = file.replace(/\\\\(.)/g, "$1");
     if (!fs.existsSync(file)) continue;
     for (const line of fs.readFileSync(file, "utf8").split(/\\r?\\n/)) {
       const trimmed = line.trim();
@@ -348,7 +384,11 @@ if (args[0] === "is-active") {
 
 if (args[0] === "stop") {
   state._stopCalls += 1;
-  if (state.onStopCreateMarker) {
+  if (state.onStopCreateBrokenDbSymlink) {
+    const linkPath = path.join(dataDir, "learnharness.db");
+    try { fs.rmSync(linkPath, { force: true }); } catch {}
+    fs.symlinkSync(path.join(dataDir, "missing-b2-target.db"), linkPath);
+  } else if (state.onStopCreateMarker) {
     const markerPath = path.join(dataDir, state.onStopCreateMarker);
     fs.mkdirSync(path.dirname(markerPath), { recursive: true });
     if (state.onStopCreateMarker === "learnharness.db") {
@@ -1310,6 +1350,118 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 			);
 		} finally {
 			h.cleanup();
+		}
+	});
+
+	it("23. leaves the current service stopped when the published database is a broken symlink", () => {
+		const h = createHarness({
+			currentBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			targetBundle: { version: "0.8.2", meta: null },
+			systemctl: { onStopCreateBrokenDbSymlink: true },
+		});
+		try {
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_SCHEMA_UNREADABLE/);
+			assert.ok(
+				fs.existsSync(path.join(h.standaloneDir, "lh-bundle-meta.json")),
+				"the current SQLite bundle must not be replaced",
+			);
+			assert.ok(!fs.existsSync(h.prevDir), "no swap may happen after the post-stop guard fails");
+			assert.ok(
+				!h.readSystemctlLog().some((line) => line.startsWith("start ")),
+				"a database entry whose target cannot be verified must not be restarted",
+			);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("24. applies the unit Environment= before an optional EnvironmentFile glob without matches", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-manager-"));
+		const realDataDir = path.join(root, "profile");
+		const decoyDir = path.join(root, "manager-decoy");
+		const confDir = path.join(root, "conf.d");
+		fs.mkdirSync(realDataDir, { recursive: true });
+		fs.mkdirSync(decoyDir, { recursive: true });
+		fs.mkdirSync(confDir, { recursive: true });
+		const h = createHarness({
+			dataDir: realDataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			envFileContent: `PORT=3000\nLH_DATA_DIR=${decoyDir}\n`,
+			systemctl: {
+				showProperties: [
+					`Environment=LH_DATA_DIR=${realDataDir}`,
+					`EnvironmentFiles=${confDir}/*.conf (ignore_errors=yes)`,
+					"UnsetEnvironment=",
+				].join("\n"),
+			},
+			systemdRun: {
+				managerEnv: [`LH_DATA_DIR=${decoyDir}`, "PORT=8443"],
+				probeEnv: undefined,
+			},
+		});
+		try {
+			createSqliteDb(path.join(realDataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
+			assert.ok(
+				h.readSystemdRunLog().some((line) => line.includes("Environment=LH_DATA_DIR=" + realDataDir)),
+				"the unit Environment= must be passed to the transient probe",
+			);
+		} finally {
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("25. expands a glob with a literal percent path component and still blocks the downgrade", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-b1-percent-"));
+		const realDataDir = path.join(root, "profile");
+		const decoyDir = path.join(root, "manager-decoy");
+		const confDir = path.join(root, "conf.d%");
+		fs.mkdirSync(realDataDir, { recursive: true });
+		fs.mkdirSync(decoyDir, { recursive: true });
+		fs.mkdirSync(confDir, { recursive: true });
+		const confFile = path.join(confDir, "10-data.conf");
+		fs.writeFileSync(confFile, `LH_DATA_DIR=${realDataDir}\nPORT=3000\n`, "utf8");
+		const h = createHarness({
+			dataDir: realDataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: null },
+			envFileContent: `PORT=3000\nLH_DATA_DIR=${decoyDir}\n`,
+			systemctl: {
+				showProperties: [
+					`Environment=LH_DATA_DIR=${realDataDir}`,
+					`EnvironmentFiles=${confDir}/*.conf (ignore_errors=yes)`,
+					"UnsetEnvironment=",
+				].join("\n"),
+			},
+			systemdRun: {
+				managerEnv: [`LH_DATA_DIR=${decoyDir}`, "PORT=8443"],
+				probeEnv: undefined,
+				failGlobProps: true,
+			},
+		});
+		try {
+			createSqliteDb(path.join(realDataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /SQLITE_DOWNGRADE_BLOCKED/);
+			const log = h.readSystemdRunLog();
+			assert.ok(
+				log.some((line) => line.includes(`EnvironmentFile=-${confDir}/*.conf`)),
+				"the systemd-native glob attempt must be made first",
+			);
+			assert.ok(
+				log.some((line) => line.includes(`EnvironmentFile=-${confFile}`)),
+				"the percent path glob must be retried with the literal matched file",
+			);
+		} finally {
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 });
