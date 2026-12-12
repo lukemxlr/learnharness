@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 – Stand und Übergabe
 
-**12.12.2026 · M0 abgeschlossen · Planung für M1–M5 genehmigt.** Die Freigabe umfasst die Produktspezifikation, die Reihenfolge A01–A10 und den risikobasierten Workflow. Die Umsetzung ist weder beauftragt noch begonnen.
+**12.12.2026 · M0 abgeschlossen · Planung für M1–M5 genehmigt · M1/A01 integriert.** Die Freigabe umfasst die Produktspezifikation, die Reihenfolge A01–A10 und den risikobasierten Workflow. A01 ist beauftragt, unabhängig geprüft und nach `develop/v0.9.0` integriert; A02/A03 stehen aus.
 
 - [Produktspezifikation und Entscheidungen](./v0.9.0-conceptual-spec.md#produktentscheidungen) – E1-A zum Löschen verknüpfter Dateien, E2-A zum Fortsetzen von Lektionen und E3-A zu Karten mit entferntem Graph-Knoten.
 - [Plan für M1–M5](./v0.9.0-implementation-plan.md) – empfohlener erster Produktabschnitt A01–A03, erste durchgängige Lernprobe nach A07.
@@ -25,6 +25,16 @@ Die Voraussetzung „M0 integriert“ ist erfüllt. Jeder folgende Auftrag behä
 | D9 · Agentenleitfäden | Gelangt als eigener Dokumentationscommit `fd96d231bb054a87109f7ba95db29d60b07b41ad` (nur `AGENTS.md` und `docs/agents/` einschließlich GitHub-Leitfaden). Unabhängiges Read-only-Review: GO auf `fd96d231`, vom Maintainer am 12.12.2026 akzeptiert. Der Verweis auf §20 des Infrastrukturplans ist an §24 angepasst und der Statusabgleich aus §23 im GitHub-Leitfaden erhalten. Integration per Fast-Forward nach `develop/v0.9.0` bis zu diesem Ergebnis-Doku-Commit und Push auf `origin/develop/v0.9.0`; der D9-Dateibaum ist gegenüber `fd96d231` unverändert. `origin/main` (`3f5a8090`) blieb unverändert. |
 
 Empfohlen ist der Abgleich #36 vor der Übernahme von #30, da dessen Ausgangsstand bereits PR #29 enthält. Das ist eine Reihenfolge zur Konfliktvermeidung. Nur #30 hat unter diesen drei Arbeiten eine ausdrückliche Vor-RC-Bedingung.
+
+## M1 · A01 · Verknüpfte Unterlagen erkennen (#16)
+
+A01 ist auf `develop/v0.9.0` integriert (Fast-Forward `93c2f919` → `ecf8c32e`); dieser Ergebnis-Dokumentationscommit ändert den Code-Baum gegenüber dem geprüften Stand nicht. `origin/main` (`3f5a8090`) blieb unverändert.
+
+**Reviewkette** (unabhängige lesende Reviews, GPT-6.3 Astra medium): NO-GO auf `488e30f6` (B1 paarweise Erwartung, B2 DELETE-Body, B3 korrupte Referenzfelder, W1–W3); NO-GO auf `df0f79fd` (B1/B3/W3 behoben, W1 hoch sowie B2/W2 teilweise offen); gezieltes Nachreview **GO auf `ecf8c32ec89e3526c8a67b0a6e379482c3312853`**. Das kumulative GO hat der Maintainer akzeptiert.
+
+**Evidenz (kombiniert):** Volle Suite auf `488e30f6` (6211 Tests, 6202 pass, 0 fail, 9 skipped) für unveränderte Pfade; auf den Korrekturständen gezielt A01-Suiten (Nutzung aus SQLite-Stores, Legacy-Body-Regeln, strikte Referenzvalidierung, migriertes Profil, gemounteter Dialog mit Abbruch/409/Re-Confirm, Coach-Chip- und Coverage-Markierung), Bibliotheks-/Coach-/Panel-/Exclusivity-Regressionen, Typecheck und gezieltes ESLint (jeweils 0 Fehler). Neustartnachweis: isoliertes migriertes Profil in getrennten Node-Prozessen geöffnet (Migration → Dialog-Löschung → frischer Bootstrap mit Remount; gelöschte Dateien bleiben entfernt, historische Verweise und migrierte Titel bleiben sichtbar). Keine erneute Vollsuite auf `ecf8c32e` (Maintainer-Vorgabe).
+
+**Grenze:** [#16](https://github.com/lukemxlr/learnharness/issues/16) bleibt als Epic offen (A02/A03 ausstehend, nächster Schritt erst nach gesondertem Auftrag). Ein `develop`-Push belegt allein keinen CI-Lauf; der CI-Stand wird im GitHub-Abgleich gesondert festgehalten.
 
 ## Übergabe der genehmigten Planung
 
