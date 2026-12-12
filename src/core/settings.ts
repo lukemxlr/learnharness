@@ -36,7 +36,7 @@ import type { ModelRole } from "../../config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
 import type { LearnerMemorySettings } from "./contracts/learner.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
-import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
+import { isDictationLanguage, normalizeDictationServerUrl, type DictationLanguage } from "./dictation.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from "./themes.ts";
 
@@ -374,6 +374,12 @@ export interface GeneralSettings {
 /** One app-wide dictation preference, shared by every composer. */
 export interface DictationSettings {
 	language?: DictationLanguage;
+	/** A Deepgram-compatible server (http/https base URL, normalized by
+	 *  normalizeDictationServerUrl). Absent = Deepgram itself. */
+	serverUrl?: string;
+	/** Insert each finished phrase into the input as it arrives, instead of
+	 *  all at once when dictation stops. Default false. */
+	liveInsert?: boolean;
 }
 
 /** Agent settings — everything about the non-conversation machinery. */
@@ -574,7 +580,7 @@ export interface FactorySettings {
 	version: number;
 	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
 	general: Required<GeneralSettings>;
-	dictation: Required<DictationSettings>;
+	dictation: Required<Pick<DictationSettings, "language">>;
 	appearance: {
 		theme: string;
 		background: string | null;
@@ -994,10 +1000,15 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 	}
 	if (r.dictation !== undefined) {
 		const raw = r.dictation;
-		out.dictation = raw !== null && typeof raw === "object" && !Array.isArray(raw) &&
-			isDictationLanguage((raw as Record<string, unknown>).language)
-			? { language: (raw as DictationSettings).language }
-			: {};
+		const dictation: DictationSettings = {};
+		if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+			const record = raw as Record<string, unknown>;
+			if (isDictationLanguage(record.language)) dictation.language = record.language;
+			const serverUrl = normalizeDictationServerUrl(record.serverUrl);
+			if (serverUrl) dictation.serverUrl = serverUrl;
+			if (record.liveInsert === true) dictation.liveInsert = true;
+		}
+		out.dictation = dictation;
 	}
 	if (r.claudeCode !== undefined) {
 		const raw = r.claudeCode;

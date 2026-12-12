@@ -5,7 +5,7 @@ import { DICTATION_LANGUAGES, type DictationLanguage } from "@/src/core";
 import { MenuShell } from "@/components/menu-shell";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { Hint } from "@/components/ui/hint";
-import { SettingsMenuTrigger, SettingsRow } from "@/components/settings/controls";
+import { CommitInput, SettingsMenuTrigger, SettingsRow, Toggle } from "@/components/settings/controls";
 import { SearchMenuList } from "@/components/settings/search-menu-list";
 import { useDictationActive } from "@/components/dictation-state";
 import { useDictationLanguage } from "@/components/dictation-preference";
@@ -17,6 +17,54 @@ export function DictationLanguageSetting() {
 	const active = useDictationActive();
 	return <SettingsRow label="Language" testid="row-dictation-language" dimmed={active}>
 		<DictationLanguagePicker preference={preference} disabled={active} />
+	</SettingsRow>;
+}
+
+/** Insert each finished phrase as it arrives instead of all at once on Stop. */
+export function DictationLiveInsertSetting() {
+	const { liveInsert, language, saving, saveLiveInsert, error, errorFor } = useDictationLanguage();
+	const active = useDictationActive();
+	return <SettingsRow
+		label="Insert while speaking"
+		hint="Each phrase appears in the input as soon as it is transcribed. Off: the whole transcript is inserted when you stop dictating."
+		testid="row-dictation-live"
+		dimmed={active}
+	>
+		<div className="flex flex-col items-end">
+			<Toggle
+				checked={liveInsert}
+				disabled={active || saving || language === undefined}
+				onChange={(next) => { void saveLiveInsert(next); }}
+				label="Insert dictation while speaking"
+			/>
+			{error && errorFor === "live" && <div role="alert" className="mt-1 text-xs text-destructive">{error}</div>}
+		</div>
+	</SettingsRow>;
+}
+
+/** A Deepgram-compatible server instead of Deepgram itself (empty = Deepgram).
+ *  The key above is sent to it to mint tokens, as it is to Deepgram. */
+export function DictationServerSetting() {
+	const { serverUrl, saveServerUrl, error, errorFor } = useDictationLanguage();
+	const active = useDictationActive();
+	return <SettingsRow
+		label="Server"
+		hint="Optional. Any server that speaks Deepgram's API (/v1/auth/grant and /v1/listen), such as a self-hosted speech-to-text model. Empty uses Deepgram."
+		testid="row-dictation-server"
+		dimmed={active}
+	>
+		<div className="flex flex-col items-end">
+			<CommitInput
+				value={serverUrl}
+				placeholder="https://api.deepgram.com"
+				ariaLabel="Dictation server URL"
+				testid="input-dictation-server"
+				disabled={active}
+				cancelOnEscape
+				onCommit={(next) => saveServerUrl(next)}
+			/>
+			{error && errorFor === "server" && <div role="alert" className="mt-1 text-xs text-destructive">{error}</div>}
+		</div>
 	</SettingsRow>;
 }
 
