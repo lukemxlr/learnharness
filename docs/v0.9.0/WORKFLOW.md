@@ -43,7 +43,7 @@ Jede Freigabe gilt ausschließlich für die geprüfte SHA. Bei geringem Risiko k
 
 ## Project und GitHub abgleichen
 
-Zu Sitzungsbeginn und an jedem Paketabschluss alle Einträge in `In Review` sowie Stichproben aus `In Progress` gegen Issue, PR, Head-SHA, CI, dokumentiertes unabhängiges Urteil und Integration prüfen. Fehlende Einträge einschließlich Bot-PRs bei autorisierter Pflege unter `Inbox` mit Triage-Feldern ergänzen. Unklare Nachweise melden und Status unverändert lassen.
+Zu Sitzungsbeginn und bei jedem Paket-Checkpoint einschließlich Zwischenständen und Abschluss alle Einträge in `In Review` sowie Stichproben aus `In Progress` gegen Issue, PR, Head-SHA, CI, dokumentiertes unabhängiges Urteil und Integration prüfen. Fehlende Einträge einschließlich Bot-PRs bei autorisierter Pflege unter `Inbox` mit Triage-Feldern ergänzen. Unklare Nachweise melden und Status unverändert lassen.
 
 | Übergang | Erforderliches Ereignis |
 |---|---|
