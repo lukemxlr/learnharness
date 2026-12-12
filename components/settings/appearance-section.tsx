@@ -570,6 +570,17 @@ export function GraphSection({
 				/>
 			</SettingsRow>
 			<SettingsRow
+				label="Group by subject"
+				hint="One region per study-plan subject (else chat title) instead of one per chat"
+				testid="graph-row-group-by-subject"
+			>
+				<Toggle
+					checked={graph?.groupBySubject ?? false}
+					label="graph group by subject"
+					onChange={(on) => onSectionChange({ ...graph, groupBySubject: on })}
+				/>
+			</SettingsRow>
+			<SettingsRow
 				label="Extraction chunk budget"
 				hint={`${resolved.extractionChunkTokens} tok`}
 				testid="graph-row-chunk-tokens"

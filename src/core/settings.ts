@@ -521,6 +521,13 @@ export interface GraphSettings {
 	 *  delays extraction — the user's stated cost/thoroughness tradeoff,
 	 *  not a misconfiguration to police. */
 	extractionChunkTokens?: number;
+	/** Display-only: merge the canvas's birth-session regions by subject —
+	 *  the chat's study-plan subject (learningContext.subject), else its
+	 *  title, compared case-insensitively. Studying one subject over many
+	 *  chats then shows one region instead of one per chat. Imported files
+	 *  keep their own region. The ledgers and the layout are untouched.
+	 *  Default false (one region per birth session). */
+	groupBySubject?: boolean;
 }
 
 /**
@@ -616,7 +623,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		adaptiveQuestions: true,
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
 	},
-	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096 },
+	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096, groupBySubject: false },
 	compaction: { thresholdTokens: 150_000, includeReasoning: false },
 	learner: {
 		curatorEnabled: true,
@@ -918,6 +925,8 @@ function sanitizeGraph(raw: Record<string, unknown>): GraphSettings {
 	if (enabled !== undefined) out.enabled = enabled;
 	const rendering = boolOrDrop(raw.rendering);
 	if (rendering !== undefined) out.rendering = rendering;
+	const groupBySubject = boolOrDrop(raw.groupBySubject);
+	if (groupBySubject !== undefined) out.groupBySubject = groupBySubject;
 	const rawTokens = raw.extractionChunkTokens;
 	if (typeof rawTokens === "number" && Number.isFinite(rawTokens) && rawTokens > 0) {
 		out.extractionChunkTokens = Math.max(EXTRACTION_CHUNK_TOKENS_FLOOR, Math.floor(rawTokens));
