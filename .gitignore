@@ -33,3 +33,8 @@ xai-credentials.json*
 
 # Local Graphify code knowledge graph (regenerated via `graphify update .`)
 graphify-out/
+
+# Local agent/worktree evidence and scratch output — never commit (may be large
+# and contain local paths). Keep evidence bundles outside the repository.
+artifacts/
+.scratch/
