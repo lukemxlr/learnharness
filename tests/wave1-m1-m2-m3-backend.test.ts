@@ -967,21 +967,31 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	let tick = Date.parse("2026-01-01T10:00:00Z");
 	const call = (id:string,name:string,args:object) => ({ id,role:"assistant",timestamp:tick+=100,content:[{type:"toolCall",id,name,arguments:args}] });
 	const result = (id:string,details:object,toolName="explain") => ({id:id+"ack",role:"toolResult",toolCallId:id,toolName,details,timestamp:tick+=100,content:[]});
+	const occurrence = { messageId: "teach", contentIndex: 0, toolCallId: "teach", toolName: "coding_question" };
+	const identity = { pluginId: "fixture", typeId: "code", questionId: "double", contractVersion: 1 };
+	const question = { question: "Double n", payload: { modelSolution: "return n + n" }, type: "check", nodeId: "node" };
 	stores.chatStore.saveMessages(chat.id,[
 		call("q","explain",{question:"Why?", correctAnswer:"Committed ionic explanation"}),
 		result("q",{kind:"explain",text:"Learner explanation"}),
-		call("teach","coding_question",{question:"Double n",payload:{modelSolution:"return n + n"}}),
-		result("teach",{kind:"plugin-question",answer:{code:"return 2*n"},grading:{result:{status:"passed"}}},"coding_question"),
+		{ ...call("teach","coding_question",question), lhQuestions: { "0": {
+			...identity, occurrence, protocolVersion: 2, variant: "teach", label: "Code", input: question,
+			questionSchema: { type: "object" }, answerSchema: { type: "object" },
+			showThinking: true, requiresAnswerRefinement: false, requiresGrading: true,
+		} } },
+		{ ...result("teach",{...identity,kind:"plugin-question",answeredAt:new Date(tick).toISOString(),
+			answer:{code:"return 2*n"},grading:{result:{status:"passed"}}},"coding_question"), lhQuestionOccurrence: occurrence },
 		call("p","problem",{statement:"Ion?",modelSolution:"Na+"}),result("p",{},"problem"),
 		{id:"hint",role:"assistant",content:[{type:"text",text:"Look at the colour"}]},call("assisted","conclude",{...solved,rung:"R3"}),
 		result("assisted",{},"conclude"),
-		{ ...call("p","problem_code",{}), id:"plugin", content:[{type:"text",text:"Next"}, {type:"toolCall",id:"p",name:"problem_code",arguments:{}}] },
-		{ ...result("p",{pluginProblem:snapshot},"problem_code"), id:"plugin-ack" },
+		{ ...call("p","python_task",{}), id:"plugin", content:[{type:"text",text:"Next"}, {type:"toolCall",id:"p",name:"python_task",arguments:{}}] },
+		{ ...result("p",{pluginProblem:snapshot},"python_task"), id:"plugin-ack" },
 		{id:"sub",role:"custom",customType:"plugin-problem-submission",details:{
 			kind:"plugin-problem-submission",problemId:"plugin-id",pluginId:"fixture",typeId:"code",contractVersion:1,
 			submission:"Confirmed answer",thinking:"Draft",submittedAt:new Date().toISOString(),
 		}},
 		{id:"tip",role:"assistant",content:[{type:"text",text:"Consider recursion"}]},
+		call("files","read",{}), result("files",{},"read"),
+		call("failed","other_task",{}), { ...result("failed",{},"other_task"), isError:true },
 		call("code-end","conclude",{...solved,rung:"R2"}),
 		result("code-end",{},"conclude"),
 	] as unknown as ChatRecord["messages"]);
@@ -1040,14 +1050,15 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 it("rejects re-evaluation without borrowing a previous solution or answer when the coding snapshot is missing or invalid", async () => {
 	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
 	const { stores } = await import("../src/server/stores.ts");
-	for (const [codeId, details] of [
-		["code", {}], ["code", { pluginProblem: { problemId: "broken" } }],
-		["old", {}], ["old", { pluginProblem: { problemId: "broken" } }],
+	for (const [tool, codeId, details] of [
+		["coding_problem", "code", {}], ["coding_problem", "code", { pluginProblem: { problemId: "broken" } }],
+		["coding_problem", "old", {}], ["coding_problem", "old", { pluginProblem: { problemId: "broken" } }],
+		["python_task", "code", {}], ["python_task", "old", {}],
 	] as const) {
 		const chat = stores.chatStore.createChat("Coding", "practice");
 		const messages = [
 			["old", "problem", { statement: "Old task", modelSolution: "Old key" }, {}],
-			["code", "coding_problem", {}, details],
+			["code", tool, {}, details],
 			["end", "conclude", { outcome: "solved", rung: "R0", verdict: "Correct" }, {}],
 		] as const;
 		stores.chatStore.saveMessages(chat.id, messages.flatMap(([messageId, name, args, data]) => {
@@ -1068,6 +1079,35 @@ it("rejects re-evaluation without borrowing a previous solution or answer when t
 		engine.streamFn = (...args) => { prompt = JSON.stringify(args[1]); return stream(...args); };
 		await assert.rejects(adjustEvidenceEntry(entry.id, { action: "re_evaluate", reasonCategory: "other", engine }), /cannot reconstruct/i);
 		assert.equal(prompt, "");
+		assert.deepEqual(stores.learnerStore.getEvidence(entry.id), entry);
+	}
+});
+
+it("rejects ambiguous plugin questions and results outside their own batch before grading", async () => {
+	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const question = (id: string) => ({ id, role: "assistant", content: [
+		{ type: "toolCall", id: "q", name: "coding_question", arguments: { question: id, payload: { modelSolution: "key " + id } } },
+	] });
+	const answer = (id: string) => ({ id, role: "toolResult", toolCallId: "q", toolName: "coding_question",
+		details: { kind: "plugin-question", answer: "answer " + id }, content: [], isError: false });
+	for (const messages of [
+		[question("A"), answer("a"), question("B"), answer("b")],
+		[question("A"), answer("a"), answer("b")],
+		[question("A"), answer("a"), { id: "other", role: "assistant", content: [] }, answer("b")],
+		[question("A"), { id: "other", role: "assistant", content: [] }, answer("b")],
+		[question("A"), { ...answer("a"), toolName: "other" }],
+		[question("A"), { ...answer("a"), lhQuestionOccurrence: { messageId: "B", contentIndex: 0, toolCallId: "q", toolName: "coding_question" } }],
+	]) {
+		const chat = stores.chatStore.createChat("Coding");
+		stores.chatStore.saveMessages(chat.id, messages.map((m, i) => ({ ...m, timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
+		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+		const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id)!;
+		const engine = scriptedToolEngine([]);
+		let called = false;
+		engine.streamFn = () => { called = true; throw new Error("unexpected model call"); };
+		await assert.rejects(adjustEvidenceEntry(entry.id, { action: "re_evaluate", reasonCategory: "other", engine }), /cannot reconstruct/i);
+		assert.equal(called, false);
 		assert.deepEqual(stores.learnerStore.getEvidence(entry.id), entry);
 	}
 });

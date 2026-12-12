@@ -39,9 +39,10 @@ import {
 	resolveCanonicalCompetencyId,
 	shouldAutoResolveWatchpoint,
 } from "../core/learner/status.ts";
-import { activeProblemOf, activeProblemOccurrenceOf, practiceProblemForCall } from "../core/native-messages.ts";
+import { activeProblemOf, pluginQuestionResultMatches } from "../core/native-messages.ts";
 import { readPluginProblemSnapshot, readPluginProblemSubmission } from "../core/plugin-problems.ts";
 import { stripModelValueDebris } from "../core/value-debris.ts";
+import { readPluginQuestionMessageAnnotation } from "../core/plugin-questions.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import type { PiEngine } from "../agent/models.ts";
 import {
@@ -238,6 +239,8 @@ function sideMessagesDuring(chat: ChatRecord, start: number, end: number) {
 	});
 }
 
+const practiceAuxiliaryTools = new Set(["read", "ls", "find", "grep", "research", "pdf", "list_sessions", "list_propositions", "send_to_user"]);
+
 /** Extract committed model solution and hint trace from the original chat for fair re-evaluation. */
 function extractReevalOriginalContext(entry: EvidenceEntry) {
 	const chat = entry.chatId && stores.chatStore.getChat(entry.chatId);
@@ -247,72 +250,93 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 		.filter(side => side.role === "assistant" && side.text?.trim())
 		.map(side => side.text.slice(0, 400));
 	const isConclusion = entry.dedupeKey === `chat:${chat.id}:conclude:${entry.toolCallId}`;
-	if (isConclusion) {
-		const conclusions = messages.flatMap(m => m.role === "assistant" ? m.content : [])
-			.filter(b => b.type === "toolCall" && b.name === "conclude" && b.id === entry.toolCallId);
-		if (conclusions.length !== 1) return null;
-	}
-	for (const [index, msg] of messages.entries()) {
-		if (msg.role !== "assistant") continue;
-		for (const call of msg.content) {
-			if (call.type !== "toolCall" || call.id !== entry.toolCallId) continue;
-			if (isConclusion !== (call.name === "conclude")) continue;
-			if (call.name !== "conclude") {
-				const result = messages.slice(index + 1).find(m => m.role === "toolResult" && m.toolCallId === call.id);
-				if (result?.role !== "toolResult" || result.isError) return null;
-				const details = result.details as Partial<QuestionAnswerData> & { answer?: unknown };
-				const payload = call.arguments.payload as { modelSolution?: unknown } | undefined;
-				const key = details?.committed ?? payload?.modelSolution ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details?.explanation;
-				return {
-					modelSolution: typeof key === "string" ? key : undefined,
-					answer: details?.text ?? (details?.answer != null ? JSON.stringify(details.answer) : entry.learnerAnswerSummary),
-					hintHistory: sideHints(msg.timestamp, result.timestamp).slice(-6),
-				};
-			}
-			const before = messages.slice(0, index);
-			const occurrence = activeProblemOccurrenceOf(before);
-			if (!occurrence) return null;
-			const start = before.findIndex(m => m.id === occurrence.messageId);
-			const pose = practiceProblemForCall(before, occurrence);
-			if (!pose?.input || start < 0 || before.findLastIndex(m => m.id === occurrence.messageId) !== start) return null;
+	if (!isConclusion && entry.dedupeKey !== `chat:${chat.id}:question:${entry.toolCallId}`) return null;
 
-			// Replay can skip unreadable snapshots. Check each ACK against its own assistant batch.
-			for (let i = start; i <= index; i++) {
-				const owner = messages[i]!;
-				if (owner.role !== "assistant") continue;
-				let end = i + 1;
-				while (end < messages.length && messages[end]!.role !== "assistant") end++;
-				const batch = messages.slice(i + 1, end);
-				for (const [bi, b] of owner.content.entries()) {
-					if (b.type !== "toolCall" || (i === start && bi < occurrence.contentIndex)) continue;
-					const selected = i === start && bi === occurrence.contentIndex;
-					const results = batch.filter(r => r.role === "toolResult" && r.toolCallId === b.id && r.toolName === b.name);
-					const result = results[0];
-					if (selected || b === call) {
-						if (results.length !== 1 || result?.role !== "toolResult" || result.isError ||
-							owner.content.some(c => c !== b && c.type === "toolCall" && c.id === b.id && c.name === b.name)) return null;
-						if (b === call) break;
-					} else if (results.some(r => r.role === "toolResult" && !r.isError &&
-						(b.name === "problem" || isPluginPoseName(b.name) || (r.details && typeof r.details === "object" && "pluginProblem" in r.details)))) {
-						return null;
-					}
-				}
+	// Evidence keys identify a conclusion or question, never a particular duplicate.
+	const targets = messages.flatMap((owner, index) => owner.role === "assistant"
+		? owner.content.flatMap((call, contentIndex) =>
+			call.type === "toolCall" && call.id === entry.toolCallId && isConclusion === (call.name === "conclude")
+				? [{ owner, index, call, contentIndex }] : [])
+		: []);
+	const target = targets[0];
+	if (!target || targets.length !== 1) return null;
+	// An orphan answer can still have produced the same evidence key.
+	const receipts = messages.filter(m => m.role === "toolResult" && !m.isError && m.toolCallId === entry.toolCallId &&
+		(isConclusion ? m.toolName === "conclude" : ["plugin-question", "quiz", "explain"].includes((m.details as { kind?: string })?.kind ?? "")));
+	if (receipts.length !== 1) return null;
+
+	// A result belongs only to the preceding assistant batch. IDs may repeat in later batches.
+	function batchResult(index: number, id: string) {
+		const owner = messages[index];
+		if (owner?.role !== "assistant" || owner.content.filter(c => c.type === "toolCall" && c.id === id).length !== 1) return null;
+		let result;
+		for (let i = index + 1; i < messages.length; i++) {
+			const item = messages[i]!;
+			if (item.role === "assistant") break;
+			if (item.role !== "toolResult" || item.toolCallId !== id) continue;
+			if (result) return null;
+			result = item;
+		}
+		return result;
+	}
+	const { owner, index, call, contentIndex } = target;
+	const result = batchResult(index, call.id);
+	if (!result || result !== receipts[0] || result.toolName !== call.name) return null;
+	if (!isConclusion) {
+		const details = result.details as Partial<QuestionAnswerData> & { answer?: unknown };
+		const annotation = readPluginQuestionMessageAnnotation(owner, contentIndex);
+		const occurrence = { messageId: owner.id, contentIndex, toolCallId: call.id, toolName: call.name };
+		if (entry.sourceKind === "practice") {
+			if ((result.details as { kind?: string })?.kind !== "plugin-question" || details.answer === undefined) return null;
+			if ((annotation.status !== "absent" || result.lhQuestionOccurrence) &&
+				!pluginQuestionResultMatches(result, occurrence, annotation)) return null;
+		}
+		const input = annotation.status === "posed" ? annotation.snapshot.input : call.arguments;
+		const payload = input.payload as { modelSolution?: unknown } | undefined;
+		const key = details?.committed ?? payload?.modelSolution ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details?.explanation;
+		return {
+			statement: typeof input.question === "string" ? input.question : undefined,
+			modelSolution: typeof key === "string" ? key : undefined,
+			answer: entry.sourceKind === "practice" ? JSON.stringify(details.answer) : details?.text ?? entry.learnerAnswerSummary,
+			hintHistory: sideHints(owner.timestamp, result.timestamp).slice(-6),
+		};
+	}
+
+	// Plugin pose names are unrestricted. Only known non-pose tools can be skipped
+	// when a successful result lacks a saved problem contract.
+	for (let start = index; start >= 0; start--) {
+		const msg = messages[start]!;
+		if (msg.role === "custom" && msg.customType === "problem-dismissed") return null;
+		if (msg.role !== "assistant") continue;
+		for (let bi = (start === index ? contentIndex : msg.content.length) - 1; bi >= 0; bi--) {
+			const pose = msg.content[bi]!;
+			if (pose.type !== "toolCall") continue;
+			const ack = batchResult(start, pose.id);
+			if (ack === null || (ack && ack.toolName !== pose.name)) return null;
+			if (!ack || ack.isError) continue;
+			const saved = ack.details as { pluginProblem?: unknown } | undefined;
+			const plugin = readPluginProblemSnapshot(saved?.pluginProblem);
+			if (!plugin && saved && typeof saved === "object" && "pluginProblem" in saved) return null;
+			if (!plugin && pose.name !== "problem") {
+				if (practiceAuxiliaryTools.has(pose.name)) continue;
+				return null;
 			}
-			const hintHistory = sideHints(messages[start]!.timestamp, msg.timestamp);
+			if (start === index || pose.name === "conclude" || messages.some(m => m !== msg && m.id === msg.id)) return null;
+			const { statement, modelSolution } = plugin?.input ?? pose.arguments;
+			if (typeof statement !== "string" || !statement.trim()) return null;
+			const hintHistory = sideHints(msg.timestamp, owner.timestamp);
 			let answer: string | undefined;
-			for (const item of before.slice(start + 1)) {
+			for (const item of messages.slice(start + 1, index)) {
 				if (item.role === "assistant") {
 					for (const b of item.content) if (b.type === "text" && b.text.trim()) hintHistory.push(b.text.slice(0,400));
 				} else if (item.role === "custom" && item.customType === "practice-thinking") {
 					const details = item.details as { problemCallId?: string; text?: string };
-					if (!pose.pluginProblem && details?.problemCallId === occurrence.toolCallId) answer = details.text;
+					if (!plugin && details?.problemCallId === pose.id) answer = details.text;
 				} else if (item.role === "custom" && item.customType === "plugin-problem-submission") {
 					const sub = readPluginProblemSubmission(item.details);
-					if (sub && sub.problemId === pose.pluginProblem?.problemId) answer = JSON.stringify(sub.submission);
+					if (sub && sub.problemId === plugin?.problemId) answer = JSON.stringify(sub.submission);
 				}
 			}
-			const { statement, modelSolution } = pose.input as { statement?: unknown; modelSolution?: unknown };
-			if (typeof statement !== "string" || !statement.trim()) return null;
 			return { statement, modelSolution: typeof modelSolution === "string" ? modelSolution : undefined, hintHistory: hintHistory.slice(-6), answer };
 		}
 	}
