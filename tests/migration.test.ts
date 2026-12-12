@@ -431,6 +431,53 @@ describe("M2 End-to-End Export, Dry-Run, Apply, Idempotency & Security", () => {
 		);
 	});
 
+	it("excludes referenced plugin credential files resolved via overlapping in-profile roots (N2/P1)", () => {
+		const cases = [
+			{ label: "core", rootRel: ["core-plugin-data", "demo-plugin"], ref: "C:\\study\\core-plugin-data\\demo-plugin\\credentials.json" },
+			{ label: "community", rootRel: ["plugins", "demo-plugin", "data"], ref: "C:\\study\\plugins\\demo-plugin\\data\\credentials.json" },
+		];
+		for (const c of cases) {
+			const work = mkTempDir(`lh-mig-ref-plugin-creds-overlap-${c.label}-`);
+			const sourceDir = path.join(work, "source");
+			const bundleDir = path.join(work, "bundle");
+			// Explicit files root inside the profile: tail-slice resolution against this root
+			// leaves only "credentials.json", which must not hide the plugin data location.
+			const filesRoot = path.join(sourceDir, ...c.rootRel);
+			fs.mkdirSync(path.join(sourceDir, "chats"), { recursive: true });
+			fs.mkdirSync(filesRoot, { recursive: true });
+
+			const credBytes = Buffer.concat([PNG_1X1, Buffer.from("synthetic-placeholder")]);
+			fs.writeFileSync(path.join(filesRoot, "credentials.json"), credBytes);
+			fs.writeFileSync(
+				path.join(sourceDir, "chats", "c_overlap.json"),
+				JSON.stringify({
+					id: "c_overlap",
+					title: "Overlapping Roots",
+					createdAt: "2026-11-10T00:00:00.000Z",
+					updatedAt: "2026-11-10T00:00:00.000Z",
+					version: 2,
+					messages: [
+						{
+							id: "m1",
+							role: "user",
+							content: [{ type: "text", text: `See ${c.ref} for details` }],
+							timestamp: 1762732800000,
+						},
+					],
+				}),
+				"utf8",
+			);
+
+			const report = exportProfile({ sourceDir, bundleDir, sourceFilesRoot: filesRoot, sourceOs: "win32" });
+			assert.equal(report.manifest.counts.attachments, 0, `${c.label}: plugin credential file must not be bundled`);
+			assert.equal(fs.existsSync(path.join(bundleDir, "attachments")), false, `${c.label}: no attachment payload may be written`);
+			assert.ok(
+				report.diagnostics.some((d) => d.code === "excluded_secret" && d.path === c.ref),
+				`${c.label}: expected excluded_secret diagnostic for the referenced plugin credential file`,
+			);
+		}
+	});
+
 	it("--apply imports full profile, is idempotent on repeat, and preserves newer server edits across all mutators", () => {
 		const work = mkTempDir("lh-mig-apply-");
 		const bundleDir = path.join(work, "bundle");

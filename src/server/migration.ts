@@ -2235,8 +2235,14 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 		const resolved = resolveLocalReferencedFile(ref.path, fileResolutionRoots);
 		if (resolved) {
 			// A referenced plugin credential file must never be bundled under an attachments/ path.
-			const relParts = path.relative(/* turbopackIgnore: true */ resolved.rootReal, resolved.resolvedPath).split(path.sep);
-			if (isPluginCredentialRelativePath(relParts)) {
+			// Evaluate every resolution root, not only the matched one: overlapping roots inside
+			// the profile can slice the plugin-directory components out of the matched path.
+			const isPluginCredentialRef = fileResolutionRoots.some((root) => {
+				const rel = path.relative(/* turbopackIgnore: true */ root.dirReal, resolved.resolvedPath);
+				if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
+				return isPluginCredentialRelativePath(rel.split(path.sep));
+			});
+			if (isPluginCredentialRef) {
 				const rejectKey = `${ref.origin.location}::${ref.path}`;
 				if (!seenRejectedFiles.has(rejectKey)) {
 					seenRejectedFiles.add(rejectKey);
