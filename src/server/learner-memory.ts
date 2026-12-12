@@ -39,7 +39,7 @@ import {
 	resolveCanonicalCompetencyId,
 	shouldAutoResolveWatchpoint,
 } from "../core/learner/status.ts";
-import { activeProblemOf } from "../core/native-messages.ts";
+import { activeProblemOf, activeProblemOccurrenceOf, practiceProblemForCall } from "../core/native-messages.ts";
 import { readPluginProblemSnapshot, readPluginProblemSubmission } from "../core/plugin-problems.ts";
 import { stripModelValueDebris } from "../core/value-debris.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
@@ -246,10 +246,17 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 	const sideHints = (start: number, end: number) => sideMessagesDuring(chat, start, end)
 		.filter(side => side.role === "assistant" && side.text?.trim())
 		.map(side => side.text.slice(0, 400));
+	const isConclusion = entry.dedupeKey === `chat:${chat.id}:conclude:${entry.toolCallId}`;
+	if (isConclusion) {
+		const conclusions = messages.flatMap(m => m.role === "assistant" ? m.content : [])
+			.filter(b => b.type === "toolCall" && b.name === "conclude" && b.id === entry.toolCallId);
+		if (conclusions.length !== 1) return null;
+	}
 	for (const [index, msg] of messages.entries()) {
 		if (msg.role !== "assistant") continue;
 		for (const call of msg.content) {
 			if (call.type !== "toolCall" || call.id !== entry.toolCallId) continue;
+			if (isConclusion !== (call.name === "conclude")) continue;
 			if (call.name !== "conclude") {
 				const result = messages.slice(index + 1).find(m => m.role === "toolResult" && m.toolCallId === call.id);
 				if (result?.role !== "toolResult" || result.isError) return null;
@@ -262,31 +269,51 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 					hintHistory: sideHints(msg.timestamp, result.timestamp).slice(-6),
 				};
 			}
-			const before = messages.slice(0,index);
-			const pose = activeProblemOf(before);
-			if (!pose?.input) return null;
-			// Active-problem replay skips unreadable snapshots. An acknowledged newer pose still bounds grading.
-			const acknowledged = new Set(before.flatMap(m => m.role === "toolResult" && !m.isError ? [m.toolCallId] : []));
-			const latestPose = before.flatMap(m => m.role === "assistant" ? m.content : []).findLast(b =>
-				b.type === "toolCall" && acknowledged.has(b.id) && (b.id === pose.toolCallId || isPluginPoseName(b.name)),
-			);
-			if (latestPose?.type !== "toolCall" || latestPose.id !== pose.toolCallId) return null;
-			const start = before.findLastIndex(m => m.role === "assistant" && m.content.some(b => b.type === "toolCall" && b.id === pose.toolCallId));
-			const hintHistory = sideHints(before[start]!.timestamp, msg.timestamp);
+			const before = messages.slice(0, index);
+			const occurrence = activeProblemOccurrenceOf(before);
+			if (!occurrence) return null;
+			const start = before.findIndex(m => m.id === occurrence.messageId);
+			const pose = practiceProblemForCall(before, occurrence);
+			if (!pose?.input || start < 0 || before.findLastIndex(m => m.id === occurrence.messageId) !== start) return null;
+
+			// Replay can skip unreadable snapshots. Check each ACK against its own assistant batch.
+			for (let i = start; i <= index; i++) {
+				const owner = messages[i]!;
+				if (owner.role !== "assistant") continue;
+				let end = i + 1;
+				while (end < messages.length && messages[end]!.role !== "assistant") end++;
+				const batch = messages.slice(i + 1, end);
+				for (const [bi, b] of owner.content.entries()) {
+					if (b.type !== "toolCall" || (i === start && bi < occurrence.contentIndex)) continue;
+					const selected = i === start && bi === occurrence.contentIndex;
+					const results = batch.filter(r => r.role === "toolResult" && r.toolCallId === b.id && r.toolName === b.name);
+					const result = results[0];
+					if (selected || b === call) {
+						if (results.length !== 1 || result?.role !== "toolResult" || result.isError ||
+							owner.content.some(c => c !== b && c.type === "toolCall" && c.id === b.id && c.name === b.name)) return null;
+						if (b === call) break;
+					} else if (results.some(r => r.role === "toolResult" && !r.isError &&
+						(b.name === "problem" || isPluginPoseName(b.name) || (r.details && typeof r.details === "object" && "pluginProblem" in r.details)))) {
+						return null;
+					}
+				}
+			}
+			const hintHistory = sideHints(messages[start]!.timestamp, msg.timestamp);
 			let answer: string | undefined;
 			for (const item of before.slice(start + 1)) {
 				if (item.role === "assistant") {
 					for (const b of item.content) if (b.type === "text" && b.text.trim()) hintHistory.push(b.text.slice(0,400));
 				} else if (item.role === "custom" && item.customType === "practice-thinking") {
 					const details = item.details as { problemCallId?: string; text?: string };
-					if (details?.problemCallId === pose.toolCallId) answer = details.text;
+					if (!pose.pluginProblem && details?.problemCallId === occurrence.toolCallId) answer = details.text;
 				} else if (item.role === "custom" && item.customType === "plugin-problem-submission") {
 					const sub = readPluginProblemSubmission(item.details);
 					if (sub && sub.problemId === pose.pluginProblem?.problemId) answer = JSON.stringify(sub.submission);
 				}
 			}
-			const key = (pose.input as { modelSolution?: unknown }).modelSolution;
-			return { modelSolution: typeof key === "string" ? key : undefined, hintHistory: hintHistory.slice(-6), answer };
+			const { statement, modelSolution } = pose.input as { statement?: unknown; modelSolution?: unknown };
+			if (typeof statement !== "string" || !statement.trim()) return null;
+			return { statement, modelSolution: typeof modelSolution === "string" ? modelSolution : undefined, hintHistory: hintHistory.slice(-6), answer };
 		}
 	}
 	return null;
@@ -1336,7 +1363,11 @@ export async function adjustEvidenceEntry(
 			const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
 			const assessment = await runEvidenceReevaluator({
 				engine,
-				entry: originalContext?.answer ? { ...initialEntry, learnerAnswerSummary: originalContext.answer } : initialEntry,
+				entry: originalContext ? {
+					...initialEntry,
+					promptSummary: originalContext.statement ?? initialEntry.promptSummary,
+					learnerAnswerSummary: originalContext.answer,
+				} : initialEntry,
 				learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
 				reasonCategory: input.reasonCategory,
 				...(originalContext ? { originalContext } : {}),

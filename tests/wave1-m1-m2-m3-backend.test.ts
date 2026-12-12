@@ -975,7 +975,8 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 		call("p","problem",{statement:"Ion?",modelSolution:"Na+"}),result("p",{},"problem"),
 		{id:"hint",role:"assistant",content:[{type:"text",text:"Look at the colour"}]},call("assisted","conclude",{...solved,rung:"R3"}),
 		result("assisted",{},"conclude"),
-		call("plugin","problem_code",{}), result("plugin",{pluginProblem:snapshot},"problem_code"),
+		{ ...call("p","problem_code",{}), id:"plugin", content:[{type:"text",text:"Next"}, {type:"toolCall",id:"p",name:"problem_code",arguments:{}}] },
+		{ ...result("p",{pluginProblem:snapshot},"problem_code"), id:"plugin-ack" },
 		{id:"sub",role:"custom",customType:"plugin-problem-submission",details:{
 			kind:"plugin-problem-submission",problemId:"plugin-id",pluginId:"fixture",typeId:"code",contractVersion:1,
 			submission:"Confirmed answer",thinking:"Draft",submittedAt:new Date().toISOString(),
@@ -1020,24 +1021,43 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	assert.match(prompt,/Plugin key/);
 	assert.match(prompt,/Confirmed answer/);
 	assert.match(prompt,/Consider recursion/);
-	assert.doesNotMatch(prompt,/Look at the colour|Draft/);
+	assert.doesNotMatch(prompt,/Look at the colour|Draft|Na[+]/);
+	assert.match(prompt,/Implement f/);
+
+	const previous = find("code-end");
+	stores.chatStore.saveMessages(chat.id, [
+		...stores.chatStore.getChat(chat.id)!.messages,
+		call("next","problem",{statement:"Next task",modelSolution:"Other key"}), result("next",{},"problem"),
+		{ ...call("code-end","conclude",solved), id:"another-end" },
+		{ ...result("code-end",{},"conclude"), id:"another-ack" },
+	] as unknown as ChatRecord["messages"]);
+	prompt = "";
+	await assert.rejects(recheck(previous.id), /cannot reconstruct/i);
+	assert.equal(prompt, "");
+	assert.deepEqual(stores.learnerStore.getEvidence(previous.id), previous);
 });
 
 it("rejects re-evaluation without borrowing a previous solution or answer when the coding snapshot is missing or invalid", async () => {
 	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
 	const { stores } = await import("../src/server/stores.ts");
-	for (const details of [{}, { pluginProblem: { problemId: "broken" } }]) {
+	for (const [codeId, details] of [
+		["code", {}], ["code", { pluginProblem: { problemId: "broken" } }],
+		["old", {}], ["old", { pluginProblem: { problemId: "broken" } }],
+	] as const) {
 		const chat = stores.chatStore.createChat("Coding", "practice");
 		const messages = [
 			["old", "problem", { statement: "Old task", modelSolution: "Old key" }, {}],
 			["code", "coding_problem", {}, details],
 			["end", "conclude", { outcome: "solved", rung: "R0", verdict: "Correct" }, {}],
 		] as const;
-		stores.chatStore.saveMessages(chat.id, messages.flatMap(([id, name, args, data]) => [
-			{ id, role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] },
-			{ id: id+"-ack", role: "toolResult", toolCallId: id, toolName: name, details: data, content: [], isError: false },
-			...(id === "old" ? [{ id: "draft", role: "custom", customType: "practice-thinking", details: { problemCallId: id, text: "Old answer" } }] : []),
-		]).map((m, i) => ({ ...m, timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
+		stores.chatStore.saveMessages(chat.id, messages.flatMap(([messageId, name, args, data]) => {
+			const id = messageId === "code" ? codeId : messageId;
+			return [
+				{ id: messageId, role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] },
+				{ id: messageId+"-ack", role: "toolResult", toolCallId: id, toolName: name, details: data, content: [], isError: false },
+				...(messageId === "old" ? [{ id: "draft", role: "custom", customType: "practice-thinking", details: { problemCallId: id, text: "Old answer" } }] : []),
+			];
+		}).map((m, i) => ({ ...m, timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
 		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 		const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id && e.toolCallId === "end")!;
 		const engine = scriptedToolEngine([{ name: "submit_reevaluation", arguments: {
