@@ -72,6 +72,15 @@ export function aggregateUsageFor(
 	return out;
 }
 
+function matchesUsage(usage: LibraryUsageSummary, byEntry: LibraryUsageByEntry): boolean {
+	const entries = Object.values(byEntry);
+	return (["chatIds", "goalIds", "examSimIds"] as const).every((field) => {
+		if (!Array.isArray(usage[field]) || !entries.every((entry) => Array.isArray(entry?.[field]))) return false;
+		const ids = new Set(entries.flatMap((entry) => entry[field]));
+		return usage[field].length === ids.size && usage[field].every((id) => ids.delete(id));
+	});
+}
+
 /** One display row per affected place: kind + title (fallback when a record has no title). */
 export function libraryUsageRows(usage: LibraryUsageSummary): Array<{ key: string; label: string }> {
 	return [
@@ -205,25 +214,17 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 			await refresh();
 		} catch (err) {
 			if (deleteEntry && (err as LibraryRequestError).status === 409) {
-				// Usage changed since the dialog opened: nothing was deleted. Prefer the
-				// server's current usage from the 409 answer; only fall back to a refresh,
-				// and block confirmation when neither yields a trustworthy list.
 				const payload = (err as LibraryRequestError).data as { usage?: LibraryUsageSummary; usageByEntry?: LibraryUsageByEntry } | undefined;
-				if (payload?.usage && payload.usageByEntry) {
+				if (payload?.usage && payload.usageByEntry?.[deleteEntry.id] && matchesUsage(payload.usage, payload.usageByEntry)) {
 					deleteExpected.current = payload.usageByEntry;
 					setDeleteRows(libraryUsageRows(payload.usage));
 					setDeleteBlocked(false);
 					setError("Usage changed since this dialog opened. Review the updated list and confirm again.");
 				} else {
-					const fresh = await refresh().catch(() => null);
-					if (fresh) {
-						applyDeleteView(fresh.entries, fresh.usageById, deleteEntry);
-						setError("Usage changed since this dialog opened. Review the updated list and confirm again.");
-					} else {
-						deleteExpected.current = null;
-						setDeleteBlocked(true);
-						setError("Usage changed, but the current uses could not be loaded. Deletion is blocked — close and reopen this dialog.");
-					}
+					deleteExpected.current = null;
+					setDeleteRows([]);
+					setDeleteBlocked(true);
+					setError("Usage changed, but the current uses could not be loaded. Close and reopen this dialog.");
 				}
 			} else {
 				setError(err instanceof Error ? err.message : "Could not update Study Library.");

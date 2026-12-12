@@ -358,6 +358,13 @@ test("A01 B2: malformed or expectation-less deletions of linked material are ref
 	assert.equal(bodylessBody.usage?.totalRefs, 3);
 	assert.ok(resolveLibraryEntryById(file.id, dataDir), "linked file remains after bodyless refusal");
 
+	for (const body of ["   ", "{}", '{"other":true}', "consumed"]) {
+		const request = new Request("http://localhost/api/library/x", { method: "DELETE", body });
+		if (body === "consumed") await request.text();
+		assert.equal((await DELETE(request, ctxFor(free.id))).status, 400, JSON.stringify(body));
+		assert.ok(resolveLibraryEntryById(free.id, dataDir));
+	}
+
 	const bodylessFree = await DELETE(new Request("http://localhost/api/library/x", { method: "DELETE" }), ctxFor(free.id));
 	assert.equal(bodylessFree.status, 200, "bodyless legacy request still deletes unlinked material");
 	assert.equal(resolveLibraryEntryById(free.id, dataDir), null);

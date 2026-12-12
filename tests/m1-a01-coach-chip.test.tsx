@@ -114,6 +114,15 @@ it("A01 W2: coach chips mark refs whose library entry was deleted, and keep pres
 		assert.equal(chips.length, 2, `expected 2 library chips, got: ${chips.join(" | ")}`);
 		assert.ok(chips.some((c) => c.includes("here.md") && c.includes("(Library)") && !c.includes("removed")), `present ref stays plain: ${chips.join(" | ")}`);
 		assert.ok(chips.some((c) => c.includes("gone.md") && c.includes("(removed from Library)")), `deleted ref is marked: ${chips.join(" | ")}`);
+
+		globalThis.fetch = async () => new Response(null, { status: 503 });
+		const changed = { ...goal, libraryRefs: [{ id: "lib_f_new00001", kind: "file" as const, labelSnapshot: "new.md" }] };
+		await act(async () => {
+			root.render(<InteractionLayersProvider><ScopeArchitectPanel goal={changed} onUpdated={() => {}} /></InteractionLayersProvider>);
+		});
+		const chip = doc.querySelector('[data-testid="coach-library-ref-chip"]')?.textContent ?? "";
+		assert.match(chip, /new.md/);
+		assert.doesNotMatch(chip, /removed/);
 	} finally {
 		globalThis.fetch = originalFetch;
 	}

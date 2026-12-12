@@ -30,7 +30,7 @@ import { ModelControl } from "@/components/model-picker";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
-import { LibraryPicker, libraryRequest } from "@/components/library/library-picker";
+import { LibraryPicker, libraryRequest, useKnownLibraryIds } from "@/components/library/library-picker";
 import { formatDateKey } from "@/components/ui/study-format";
 import {
 	attachmentKindForFile,
@@ -38,7 +38,6 @@ import {
 	type ExamReadinessBreakdown,
 	type GoalWithReadiness,
 	type LearningGoal,
-	type LibraryListResponse,
 	type ScopeCoachDraftPlan,
 	type ScopeCoachMessage,
 } from "@/src/core";
@@ -109,20 +108,7 @@ export function ScopeArchitectPanel({
 
 	const [uploading, setUploading] = useState(false);
 	const [savingLibrary, setSavingLibrary] = useState(false);
-	// Known library IDs, so chips for since-deleted entries can say so instead of "(Library)".
-	// Null (not loaded / failed) keeps the plain label — never guess "removed".
-	const [libraryKnownIds, setLibraryKnownIds] = useState<ReadonlySet<string> | null>(null);
-	const libraryRefsKey = (goal.libraryRefs ?? []).map((ref) => ref.id).join(",");
-	useEffect(() => {
-		if (!libraryRefsKey) return;
-		let cancelled = false;
-		libraryRequest<LibraryListResponse>("/api/library", { cache: "no-store" })
-			.then((data) => {
-				if (!cancelled && Array.isArray(data.entries)) setLibraryKnownIds(new Set(data.entries.map((entry) => entry.id)));
-			})
-			.catch(() => undefined);
-		return () => { cancelled = true; };
-	}, [libraryRefsKey]);
+	const libraryKnownIds = useKnownLibraryIds(goal.libraryRefs);
 	const [dragOver, setDragOver] = useState(false);
 	const dragDepthRef = useRef(0);
 	const [busy, setBusy] = useState<string | null>(null);

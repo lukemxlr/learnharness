@@ -21,26 +21,17 @@ export async function PATCH(request: Request, { params }: Context) {
 
 export async function DELETE(request: Request, { params }: Context) {
 	const { id } = await params;
-	// A present-but-malformed body is a client error, never a silent legacy
-	// deletion. Only a truly bodyless request counts as "no expectation given".
-	const text = await request.text().catch(() => "");
+	// A legacy DELETE may have a zero-byte stream. Never treat a read failure as empty.
+	const text = await request.text().catch(() => null);
 	let expectedUsage: LibraryUsageByEntry | undefined;
-	if (text.trim() !== "") {
-		let body: unknown;
+	if (text !== "") {
 		try {
-			body = JSON.parse(text);
+			expectedUsage = text === null ? undefined : JSON.parse(text)?.expectedUsage;
 		} catch {
 			return Response.json({ error: "Invalid request body." }, { status: 400 });
 		}
-		if (!body || typeof body !== "object" || Array.isArray(body)) {
-			return Response.json({ error: "Invalid request body." }, { status: 400 });
-		}
-		const raw = (body as { expectedUsage?: unknown }).expectedUsage;
-		if (raw !== undefined) {
-			if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-				return Response.json({ error: "Expected usage is invalid." }, { status: 400 });
-			}
-			expectedUsage = raw as LibraryUsageByEntry;
+		if (!expectedUsage || typeof expectedUsage !== "object" || Array.isArray(expectedUsage)) {
+			return Response.json({ error: "Expected usage is invalid." }, { status: 400 });
 		}
 	}
 	try {

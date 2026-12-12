@@ -12,7 +12,7 @@
  * - Sticky bottom Commit bar with exact Learning Profile impact + 1-click "Practice Missed Topics" CTA
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -29,7 +29,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import { MaterialCoverageStrip, withRemovedLibraryMarking } from "@/components/material-coverage-strip";
-import { libraryRequest } from "@/components/library/library-picker";
+import { useKnownLibraryIds } from "@/components/library/library-picker";
 import { formatShortDate } from "@/components/ui/study-format";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import {
@@ -40,7 +40,6 @@ import {
 	normalizeBareMathText,
 	taskHasUnresolvedGoodNotesPages,
 	type CriterionGradeResult,
-	type LibraryListResponse,
 	type MockExamSimulation,
 } from "@/src/core";
 import { MarkdownMathView } from "./markdown-math-view";
@@ -86,19 +85,7 @@ export function ExamResultsView({
 	const [previewImgFailed, setPreviewImgFailed] = useState<Record<string, boolean>>({});
 	const [previewRetrySeq, setPreviewRetrySeq] = useState<Record<string, number>>({});
 	const previewTriggerByTaskRef = useRef<Record<string, HTMLElement | null>>({});
-	// Library sources deleted since this exam was created are marked in the coverage strip.
-	const [libraryKnownIds, setLibraryKnownIds] = useState<ReadonlySet<string> | null>(null);
-	const sourceLibraryKey = (simulation.sourceLibraryRefs ?? []).map((ref) => ref.id).join(",");
-	useEffect(() => {
-		if (!sourceLibraryKey) return;
-		let cancelled = false;
-		libraryRequest<LibraryListResponse>("/api/library", { cache: "no-store" })
-			.then((data) => {
-				if (!cancelled && Array.isArray(data.entries)) setLibraryKnownIds(new Set(data.entries.map((entry) => entry.id)));
-			})
-			.catch(() => undefined);
-		return () => { cancelled = true; };
-	}, [sourceLibraryKey]);
+	const libraryKnownIds = useKnownLibraryIds(simulation.sourceLibraryRefs);
 
 	if (!grading) return null;
 

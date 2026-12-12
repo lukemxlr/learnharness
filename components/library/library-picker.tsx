@@ -11,14 +11,31 @@ export type LibraryRequestError = Error & { status?: number; data?: unknown };
 
 export async function libraryRequest<T>(url: string, options?: RequestInit): Promise<T> {
 	const response = await fetch(url, options);
-	const data = await response.json();
 	if (!response.ok) {
-		const error = new Error(data.error ?? "Study Library request failed.") as LibraryRequestError;
+		const data = await response.json().catch(() => null);
+		const error = new Error(data?.error ?? "Study Library request failed.") as LibraryRequestError;
 		error.status = response.status;
 		error.data = data;
 		throw error;
 	}
-	return data as T;
+	return response.json();
+}
+
+export function useKnownLibraryIds(refs?: readonly LibraryRef[]) {
+	const key = refs?.map((ref) => ref.id).join(",") ?? "";
+	const [known, setKnown] = useState<{ key: string; ids: Set<string> } | null>(null);
+	if (known && known.key !== key) setKnown(null);
+	useEffect(() => {
+		if (!key) return;
+		const controller = new AbortController();
+		void libraryRequest<LibraryListResponse>("/api/library", { cache: "no-store", signal: controller.signal })
+			.then(({ entries }) => {
+				if (!controller.signal.aborted) setKnown({ key, ids: new Set(entries.map((entry) => entry.id)) });
+			})
+			.catch(() => undefined);
+		return () => controller.abort();
+	}, [key]);
+	return known?.ids ?? null;
 }
 
 export function toLibraryRef(entry: LibraryEntry): LibraryRef {

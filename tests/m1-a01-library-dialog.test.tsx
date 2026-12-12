@@ -154,6 +154,21 @@ it("A01 W3 real dialog flow: abort keeps the folder, a same-place new link trigg
 	assert.equal(document.querySelector('[role="dialog"]'), null);
 	assert.ok(resolveLibraryEntryById(zFile.id, PROFILE_DIR), "abort keeps files");
 
+	// An unreadable conflict or a display list contradicting the protected IDs cannot be confirmed.
+	const backend = globalThis.fetch;
+	for (const payload of [null, JSON.stringify({
+		usage: { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 },
+		usageByEntry: { [folder.id]: { chatIds: [], goalIds: ["goal_dialog"], examSimIds: [] } },
+	})]) {
+		await click(buttonByLabel("Actions for DialogCourse"));
+		await click(buttonByText("Delete"));
+		globalThis.fetch = async () => new Response(payload, { status: 409 });
+		await submitDeleteDialog();
+		assert.equal(buttonByText("Delete").disabled, true);
+		await click(buttonByText("Cancel"));
+		globalThis.fetch = backend;
+	}
+
 	// Reopen, then the same chat gains the sibling file z.md behind the dialog's back.
 	await click(buttonByLabel("Actions for DialogCourse"));
 	await click(buttonByText("Delete"));
