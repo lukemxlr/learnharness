@@ -13,6 +13,25 @@ export type ClaudeInput = {
 
 type ReplayPart = string | ImageContent;
 
+/**
+ * A fresh CLI process receives the whole conversation as one plain-text message. In long
+ * chats the model started copying the "[tool call quiz] {...}" lines and wrote its next tool
+ * call as text, which does nothing. So earlier calls are labelled as records, and the replay
+ * is framed by a note saying that tools only run through the tool-calling interface.
+ */
+export const REPLAY_HEAD =
+	"[LearnHarness note: the tool session was restarted, so this message replays the conversation so far as plain text. " +
+	'Bracketed lines such as "[earlier call to the quiz tool ...]" are records of tool calls that already ran. ' +
+	"They are not a syntax: writing a tool call as text does nothing and the learner never sees it. " +
+	"To ask a quiz, send a message or use any other tool now, call it through the tool-calling interface.]";
+export const REPLAY_TAIL =
+	"[End of the replayed conversation. Continue as the tutor. Remember: tools (quiz, send_to_user, ask_user_question, ...) " +
+	"only work when called through the tool-calling interface, never when written out as text.]";
+
+export function toolCallRecord(name: string, args: unknown): string {
+	return `[earlier call to the ${name} tool, already executed; record only, not a syntax] ${JSON.stringify(args)}`;
+}
+
 function toImageBlock(image: ImageContent): ClaudeContentBlock {
 	return { type: "image", source: { type: "base64", media_type: image.mimeType, data: image.data } };
 }
@@ -37,7 +56,7 @@ function getReplayParts(message: Message): ReplayPart[] {
 		case "assistant":
 			return message.content.flatMap((block) => {
 				if (block.type === "text") return [`[assistant]\n${block.text}`];
-				if (block.type === "toolCall") return [`[tool call ${block.name}] ${JSON.stringify(block.arguments)}`];
+				if (block.type === "toolCall") return [toolCallRecord(block.name, block.arguments)];
 				return [];
 			});
 
@@ -81,7 +100,7 @@ function toUserContent(conversation: Message[]): ClaudeContentBlock[] {
 	const [first] = conversation;
 	if (conversation.length === 1 && first?.role === "user") return toUnlabelledBlocks(first.content);
 
-	return toContentBlocks(conversation.flatMap(getReplayParts));
+	return toContentBlocks([REPLAY_HEAD, ...conversation.flatMap(getReplayParts), REPLAY_TAIL]);
 }
 
 export function toClaudeInput(messages: Message[]): ClaudeInput {

@@ -1160,7 +1160,7 @@ test("user message after tool results starts fresh with unfinished calls in the 
 	await assertCleanedUp(oldCall);
 
 	const stdin = readFileSync(stdinFile, "utf8");
-	assert.ok(stdin.includes('[tool call read] {\\"path\\":\\"a\\"}'), stdin);
+	assert.ok(stdin.includes('[earlier call to the read tool, already executed; record only, not a syntax] {\\"path\\":\\"a\\"}'), stdin);
 	assert.ok(stdin.includes("wait, explain sockets first"), stdin);
 });
 
@@ -1255,7 +1255,7 @@ test("a tool result arriving after the idle timeout starts fresh with the call a
 	await assertCleanedUp(getOnlyCall(fresh.calls));
 
 	const stdin = readFileSync(stdinFile, "utf8");
-	assert.ok(stdin.includes('[tool call read] {\\"path\\":\\"a\\"}'), stdin);
+	assert.ok(stdin.includes('[earlier call to the read tool, already executed; record only, not a syntax] {\\"path\\":\\"a\\"}'), stdin);
 	assert.ok(stdin.includes("[tool result read]"), stdin);
 	assert.ok(stdin.includes("contents of a"), stdin);
 });
