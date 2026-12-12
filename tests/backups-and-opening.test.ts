@@ -184,6 +184,10 @@ describe("backups.ts snapshots, safety rollback, merge & replace restore", () =>
 	it("creates verified backups excluding secrets, auto-saves pre-restore safety snapshot, and rolls back cleanly", () => {
 		const dataDir = mkTemp("lh-backups-");
 		seedProfile(dataDir, { chatTitle: "Chemie V1", chatUpdatedAt: "2026-11-20T10:00:00.000Z", cardFront: "Card V1" });
+		// Plugin credential files following the authoring convention must never enter backups
+		fs.writeFileSync(path.join(dataDir, "core-plugin-data", "flashcards", "credentials.json"), JSON.stringify({ apiKey: "synthetic-placeholder" }), "utf8");
+		fs.writeFileSync(path.join(dataDir, "core-plugin-data", "flashcards", ".credentials.json-0b5c1e8a-3f2d-4c6b-9a1e-7d4f2b8c6e10.tmp"), "synthetic-placeholder", "utf8");
+		fs.writeFileSync(path.join(dataDir, "core-plugin-data", "flashcards", "settings.json"), "{}", "utf8");
 
 		const counts = inspectDataDirCounts(dataDir);
 		assert.equal(counts.chats, 1);
@@ -200,6 +204,8 @@ describe("backups.ts snapshots, safety rollback, merge & replace restore", () =>
 		assert.ok(archivePaths.includes("chats/c1.json"));
 		assert.ok(archivePaths.includes("core-plugin-data/flashcards/flashcards.json"));
 		assert.equal(archivePaths.some((p) => p.includes("auth.json") || p.includes("user-auth.json")), false);
+		assert.equal(archivePaths.some((p) => p.includes("credentials.json")), false);
+		assert.ok(archivePaths.includes("core-plugin-data/flashcards/settings.json"));
 
 		// Mutate live state to V2
 		seedProfile(dataDir, { chatTitle: "Chemie V2", chatUpdatedAt: "2026-11-21T10:00:00.000Z", cardFront: "Card V2" });

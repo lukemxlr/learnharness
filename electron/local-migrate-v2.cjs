@@ -78,6 +78,18 @@ function isSecretName(name) {
 	return false;
 }
 
+const PLUGIN_CREDENTIAL_TEMP = /^\.credentials\.json-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/i;
+
+/** Plugin credential files (authoring convention) at data-relative plugin data locations. */
+function isPluginCredentialRelativePath(relPath) {
+	const parts = String(relPath).split("/");
+	const name = (parts[parts.length - 1] ?? "").toLowerCase();
+	if (name !== "credentials.json" && !PLUGIN_CREDENTIAL_TEMP.test(name)) return false;
+	if (parts.length === 3) return parts[0].toLowerCase() === "core-plugin-data";
+	if (parts.length === 4) return parts[0].toLowerCase() === "plugins" && parts[2].toLowerCase() === "data";
+	return false;
+}
+
 function isSqliteSidecarOrTempName(name) {
 	const lower = String(name).toLowerCase();
 	return (
@@ -360,6 +372,7 @@ function collectLocalFiles(dataDir, { isSqlite }) {
 				walk(abs, rel);
 			} else if (d.isFile()) {
 				if (!relPrefix && !allowedTopFiles.has(d.name)) continue;
+				if (isPluginCredentialRelativePath(rel)) continue;
 				if (
 					rel.toLowerCase().endsWith(".extracted.json") &&
 					!isRegularAttachmentFile(resolved, rel)

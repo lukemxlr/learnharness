@@ -167,6 +167,11 @@ const SECRET_AND_INDEX_PATHS = [
 	"themes/UPPER.Extracted.JSON",
 	"prompts/nested/caches/deep.extracted.json",
 	"attachments/orphan.extracted.json",
+	// plugin credential files at plugin data locations (issue #30, N1)
+	"core-plugin-data/demo-plugin/credentials.json",
+	"core-plugin-data/demo-plugin/.credentials.json-0b5c1e8a-3f2d-4c6b-9a1e-7d4f2b8c6e10.tmp",
+	"plugins/demo-plugin/data/credentials.json",
+	"plugins/demo-plugin/data/.credentials.json-0b5c1e8a-3f2d-4c6b-9a1e-7d4f2b8c6e10.tmp",
 ];
 
 const LEGACY_ONLY_EXCLUDED_PATHS = ["chats/c.extracted.json", "jobs/j.extracted.json"];
@@ -177,6 +182,9 @@ const INCLUDED_PATHS = [
 	"graph/nodes.jsonl",
 	"themes/theme.json",
 	"core-plugin-data/flashcards/flashcards.json",
+	// look-alikes that stay included: nested or non-credential plugin data (issue #30, N1)
+	"core-plugin-data/flashcards/cache/credentials.json",
+	"core-plugin-data/demo-plugin/settings.json",
 ];
 
 function seedProfile(dataDir: string, storageFormat: "sqlite" | "legacy_json"): string {

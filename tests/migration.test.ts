@@ -367,6 +367,70 @@ describe("M2 End-to-End Export, Dry-Run, Apply, Idempotency & Security", () => {
 		assert.deepEqual(snapshotTreeDigests(targetExisting), before);
 	});
 
+	it("rejects bundles containing plugin credential files at plugin data locations", () => {
+		const work = mkTempDir("lh-mig-plugin-credentials-");
+		const bundleDir = path.join(work, "bundle");
+		const targetDir = path.join(work, "target");
+
+		exportProfile({
+			sourceDir: LEGACY_WINDOWS_FIXTURE,
+			bundleDir,
+			sourceFilesRoot: path.join(LEGACY_WINDOWS_FIXTURE, "source-files"),
+			sourceOs: "win32",
+		});
+		assert.equal(planProfileImport({ bundleDir, targetDir, targetPlatform: "linux" }).integrity.valid, true);
+
+		// A bundle carrying a plugin credential file (authoring convention) must be rejected
+		const planted = path.join(bundleDir, "core-plugin-data", "demo-plugin", "credentials.json");
+		fs.mkdirSync(path.dirname(planted), { recursive: true });
+		fs.writeFileSync(planted, JSON.stringify({ apiKey: "synthetic-placeholder" }));
+		const rejected = planProfileImport({ bundleDir, targetDir, targetPlatform: "linux" });
+		assert.equal(rejected.integrity.valid, false);
+		assert.ok(rejected.integrity.errors.some((e) => e.includes("core-plugin-data/demo-plugin/credentials.json")));
+	});
+
+	it("excludes referenced plugin credential files from export bundles instead of bundling them as attachments (N2)", () => {
+		const work = mkTempDir("lh-mig-ref-plugin-creds-");
+		const sourceDir = path.join(work, "source");
+		const filesRoot = path.join(work, "files");
+		const bundleDir = path.join(work, "bundle");
+		fs.mkdirSync(path.join(sourceDir, "chats"), { recursive: true });
+		fs.mkdirSync(path.join(filesRoot, "core-plugin-data", "demo-plugin"), { recursive: true });
+
+		// PNG bytes so MIME sniffing would bundle the file if the path check did not skip it first
+		const credBytes = Buffer.concat([PNG_1X1, Buffer.from("synthetic-placeholder")]);
+		fs.writeFileSync(path.join(filesRoot, "core-plugin-data", "demo-plugin", "credentials.json"), credBytes);
+		fs.writeFileSync(
+			path.join(sourceDir, "chats", "c_refcreds.json"),
+			JSON.stringify({
+				id: "c_refcreds",
+				title: "Referenced Creds",
+				createdAt: "2026-11-10T00:00:00.000Z",
+				updatedAt: "2026-11-10T00:00:00.000Z",
+				version: 2,
+				messages: [
+					{
+						id: "m1",
+						role: "user",
+						content: [{ type: "text", text: "See C:\\study\\core-plugin-data\\demo-plugin\\credentials.json for details" }],
+						timestamp: 1762732800000,
+					},
+				],
+			}),
+			"utf8",
+		);
+
+		const report = exportProfile({ sourceDir, bundleDir, sourceFilesRoot: filesRoot, sourceOs: "win32" });
+		assert.equal(report.manifest.counts.attachments, 0, "plugin credential file must not be bundled as an attachment");
+		assert.equal(fs.existsSync(path.join(bundleDir, "attachments")), false, "no attachment payload may be written");
+		assert.ok(
+			report.diagnostics.some(
+				(d) => d.code === "excluded_secret" && d.path === "C:\\study\\core-plugin-data\\demo-plugin\\credentials.json",
+			),
+			"expected excluded_secret diagnostic for the referenced plugin credential file",
+		);
+	});
+
 	it("--apply imports full profile, is idempotent on repeat, and preserves newer server edits across all mutators", () => {
 		const work = mkTempDir("lh-mig-apply-");
 		const bundleDir = path.join(work, "bundle");

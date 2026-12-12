@@ -146,6 +146,11 @@ const SECRET_AND_INDEX_PATHS = [
 	"core-plugin-data/baz.extracted.json",
 	"themes/UPPER.Extracted.JSON",
 	"prompts/nested/caches/deep.extracted.json",
+	// plugin credential files at plugin data locations (issue #30)
+	"core-plugin-data/demo-plugin/credentials.json",
+	"core-plugin-data/demo-plugin/.credentials.json-0b5c1e8a-3f2d-4c6b-9a1e-7d4f2b8c6e10.tmp",
+	"plugins/demo-plugin/data/credentials.json",
+	"plugins/demo-plugin/data/.credentials.json-0b5c1e8a-3f2d-4c6b-9a1e-7d4f2b8c6e10.tmp",
 ];
 
 const INCLUDED_PATHS = [
@@ -154,6 +159,9 @@ const INCLUDED_PATHS = [
 	"graph/nodes.jsonl",
 	"themes/theme.json",
 	"core-plugin-data/flashcards/flashcards.json",
+	// look-alikes that stay included: nested or non-credential plugin data (issue #30)
+	"core-plugin-data/flashcards/cache/credentials.json",
+	"core-plugin-data/demo-plugin/settings.json",
 ];
 
 function seedExportProfile(dataDir: string): string {
@@ -603,6 +611,78 @@ fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 		closeAppDb(dataDir);
 	});
 
+	it("V2 restore tolerate-and-skips pre-exclusion plugin credential entries listed in the manifest, but stays strict on tampering and absence (N5)", async () => {
+		const dataDir = makeTempDir("lh-m0-3-11-server-plugcred-src-");
+		writeFileAt(dataDir, "settings.json", JSON.stringify({ version: 1 }));
+		writeFileAt(dataDir, "prompts/keep.md", "keep\n");
+		const meta = createBackupSnapshotV2({ dataDir, reason: "manual", includeLibrary: false });
+		const baseEntries = unpackTarGz(fs.readFileSync(path.join(dataDir, ".backups", `${meta.id}.tar.gz`)));
+		const manifestEntry = baseEntries.find((e) => e.path === "backup-manifest.json");
+		assert.ok(manifestEntry);
+		const baseManifest = JSON.parse(manifestEntry.bytes.toString("utf8")) as {
+			formatVersion: number;
+			fileChecksums: Record<string, string>;
+		};
+		assert.equal(baseManifest.formatVersion, BACKUP_ARCHIVE_FORMAT_VERSION_V2);
+
+		const credPath = "core-plugin-data/demo-plugin/credentials.json";
+		const credBytes = Buffer.from(JSON.stringify({ apiKey: "synthetic-placeholder" }));
+		const withCredChecksum = (checksum: string, includeEntry: boolean) => {
+			const manifest = { ...baseManifest, fileChecksums: { ...baseManifest.fileChecksums, [credPath]: checksum } };
+			const entries = baseEntries
+				.filter((e) => e.path !== "backup-manifest.json")
+				.concat(includeEntry ? [{ path: credPath, bytes: credBytes }] : []);
+			entries.push({ path: "backup-manifest.json", bytes: Buffer.from(JSON.stringify(manifest, null, "\t")) });
+			return packTarGz(entries);
+		};
+
+		// Entry present with matching checksum: restore succeeds, skips the secret with a warning, never persists it.
+		const targetDir = makeTempDir("lh-m0-3-11-server-plugcred-dst-");
+		const result = await restoreFromArchiveSourceV2Async({
+			source: withCredChecksum(sha256Hex(credBytes), true),
+			targetDir,
+			mode: "replace",
+			dryRun: false,
+			safetyReason: "pre-restore",
+		});
+		assert.ok(result.warnings.some((w) => w.includes(credPath)), "plugin credential entry must be reported as skipped");
+		assert.equal(fs.existsSync(path.join(targetDir, "core-plugin-data", "demo-plugin", "credentials.json")), false);
+		assert.equal(fs.existsSync(path.join(targetDir, "prompts", "keep.md")), true);
+
+		// Tampered checksum on the skipped entry must still fail.
+		const tamperedTarget = makeTempDir("lh-m0-3-11-server-plugcred-tampered-");
+		await assert.rejects(
+			() =>
+				restoreFromArchiveSourceV2Async({
+					source: withCredChecksum(sha256Hex("tampered"), true),
+					targetDir: tamperedTarget,
+					mode: "replace",
+					dryRun: false,
+					safetyReason: "pre-restore",
+				}),
+			/checksum mismatch/i,
+		);
+
+		// Manifest-only entry (absent from the archive) must still fail: tolerance requires the staged entry.
+		const absentTarget = makeTempDir("lh-m0-3-11-server-plugcred-absent-");
+		await assert.rejects(
+			() =>
+				restoreFromArchiveSourceV2Async({
+					source: withCredChecksum(sha256Hex(credBytes), false),
+					targetDir: absentTarget,
+					mode: "replace",
+					dryRun: false,
+					safetyReason: "pre-restore",
+				}),
+			/missing file/i,
+		);
+
+		closeAppDb(targetDir);
+		closeAppDb(tamperedTarget);
+		closeAppDb(absentTarget);
+		closeAppDb(dataDir);
+	});
+
 	it("historical V1 archives import cleanly when manifest lists now-excluded derived paths, but still reject tampering and genuinely missing data", async () => {
 		const v1Entries = [
 			{ path: "settings.json", bytes: Buffer.from(JSON.stringify({ version: 1, marker: "v1" })) },
@@ -611,6 +691,7 @@ fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 			{ path: "search.db-extra", bytes: Buffer.from("derived index variant") },
 			{ path: "attachments/cache.extracted.json", bytes: Buffer.from('{"cached":"attachment"}') },
 			{ path: "library/.meta/x.json", bytes: Buffer.from('{"cached":"library"}') },
+			{ path: "core-plugin-data/demo-plugin/credentials.json", bytes: Buffer.from('{"apiKey":"synthetic-placeholder"}') },
 		];
 		const archive = buildV1Archive(v1Entries);
 
@@ -629,7 +710,7 @@ fs.rmSync(BOOT_DATA_DIR, { recursive: true, force: true });
 				`${mode}: valid V1 data must restore`,
 			);
 			assert.equal(fs.readFileSync(path.join(targetDir, "prompts", "keep.md"), "utf8"), "v1 keep\n");
-			for (const rel of ["prompts/foo.extracted.json", "search.db-extra", "attachments/cache.extracted.json", "library/.meta/x.json"]) {
+			for (const rel of ["prompts/foo.extracted.json", "search.db-extra", "attachments/cache.extracted.json", "library/.meta/x.json", "core-plugin-data/demo-plugin/credentials.json"]) {
 				assert.equal(fs.existsSync(path.join(targetDir, ...rel.split("/"))), false, `${mode}: ${rel} must not be written`);
 			}
 			closeAppDb(targetDir);

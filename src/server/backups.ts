@@ -3,9 +3,9 @@
  *
  * Manages verified `.tar.gz` backups under `<LH_DATA_DIR>/.backups/` (never
  * containing secrets like `auth.json`, `user-auth.json*`, `*-credentials.json*`,
- * or `.env*`). Every restore or migration automatically creates a verified
- * pre-operation safety snapshot first so any unexpected failure can be rolled
- * back with a single click from Settings → General.
+ * plugin `credentials.json` files, or `.env*`). Every restore or migration
+ * automatically creates a verified pre-operation safety snapshot first so any
+ * unexpected failure can be rolled back with a single click from Settings → General.
  */
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -82,10 +82,22 @@ function isSecretName(name: string): boolean {
 	return false;
 }
 
+const PLUGIN_CREDENTIAL_TEMP = /^\.credentials\.json-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/i;
+
+/** Plugin credential files (authoring convention) at data-relative plugin data locations. */
+function isPluginCredentialRelativePath(parts: string[]): boolean {
+	const name = (parts[parts.length - 1] ?? "").toLowerCase();
+	if (name !== "credentials.json" && !PLUGIN_CREDENTIAL_TEMP.test(name)) return false;
+	if (parts.length === 3) return parts[0]!.toLowerCase() === "core-plugin-data";
+	if (parts.length === 4) return parts[0]!.toLowerCase() === "plugins" && parts[2]!.toLowerCase() === "data";
+	return false;
+}
+
 function isAllowedDataRelativePath(relPath: string, canonicalExtractedAttachment = false): boolean {
 	if (!isValidBundleRelativePath(relPath)) return false;
 	const parts = relPath.split("/");
 	if (parts.some((p) => isSecretName(p))) return false;
+	if (isPluginCredentialRelativePath(parts)) return false;
 	if (parts.some((p) => {
 		const lower = p.toLowerCase();
 		return lower.startsWith("search.db") || lower.startsWith("library-search.db") ||

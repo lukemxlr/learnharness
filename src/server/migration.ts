@@ -728,9 +728,21 @@ function isSecretName(name: string): boolean {
 	return false;
 }
 
+const PLUGIN_CREDENTIAL_TEMP = /^\.credentials\.json-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/i;
+
+/** Plugin credential files (authoring convention) at data-relative plugin data locations. */
+function isPluginCredentialRelativePath(parts: string[]): boolean {
+	const name = (parts[parts.length - 1] ?? "").toLowerCase();
+	if (name !== "credentials.json" && !PLUGIN_CREDENTIAL_TEMP.test(name)) return false;
+	if (parts.length === 3) return parts[0]!.toLowerCase() === "core-plugin-data";
+	if (parts.length === 4) return parts[0]!.toLowerCase() === "plugins" && parts[2]!.toLowerCase() === "data";
+	return false;
+}
+
 function isSecretRelativePath(relPath: string): boolean {
 	const parts = relPath.split("/");
 	if (parts[0] === "debug") return true;
+	if (isPluginCredentialRelativePath(parts)) return true;
 	return parts.some((part) => isSecretName(part));
 }
 
@@ -2222,6 +2234,23 @@ export function exportProfile(options: ExportProfileOptions): MigrationExportRep
 
 		const resolved = resolveLocalReferencedFile(ref.path, fileResolutionRoots);
 		if (resolved) {
+			// A referenced plugin credential file must never be bundled under an attachments/ path.
+			const relParts = path.relative(/* turbopackIgnore: true */ resolved.rootReal, resolved.resolvedPath).split(path.sep);
+			if (isPluginCredentialRelativePath(relParts)) {
+				const rejectKey = `${ref.origin.location}::${ref.path}`;
+				if (!seenRejectedFiles.has(rejectKey)) {
+					seenRejectedFiles.add(rejectKey);
+					diagnostics.push({
+						code: "excluded_secret",
+						severity: "info",
+						location: ref.origin.location,
+						path: ref.path,
+						...(ref.origin.sourceType === "chat" ? { chatId: ref.origin.sourceId } : {}),
+						message: `Referenced local file '${ref.path}' at ${ref.origin.location} is a plugin credential file and was excluded from the export bundle.`,
+					});
+				}
+				continue;
+			}
 			matchedFilesReal.add(fs.realpathSync(/* turbopackIgnore: true */ resolved.resolvedPath));
 			const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved.resolvedPath);
 			const sniffed = detectAttachmentMimeType(bytes, { filename: path.basename(resolved.resolvedPath) });

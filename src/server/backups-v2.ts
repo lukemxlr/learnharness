@@ -322,6 +322,17 @@ function isSecretName(name: string): boolean {
 	return false;
 }
 
+const PLUGIN_CREDENTIAL_TEMP = /^\.credentials\.json-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/i;
+
+/** Plugin credential files (authoring convention) at data-relative plugin data locations. */
+function isPluginCredentialRelativePath(parts: string[]): boolean {
+	const name = (parts[parts.length - 1] ?? "").toLowerCase();
+	if (name !== "credentials.json" && !PLUGIN_CREDENTIAL_TEMP.test(name)) return false;
+	if (parts.length === 3) return parts[0]!.toLowerCase() === "core-plugin-data";
+	if (parts.length === 4) return parts[0]!.toLowerCase() === "plugins" && parts[2]!.toLowerCase() === "data";
+	return false;
+}
+
 function isSqliteSidecarOrTempName(name: string): boolean {
 	const lower = name.toLowerCase();
 	if (
@@ -355,6 +366,7 @@ function isDerivedSearchIndexName(name: string): boolean {
 
 function isDerivedOrForbiddenPath(relPath: string, allowExtractedAttachment = false): boolean {
 	const parts = relPath.split("/");
+	if (isPluginCredentialRelativePath(parts)) return true;
 	if (parts.some((p) => isSecretName(p) || isSqliteSidecarOrTempName(p) || isDerivedSearchIndexName(p))) {
 		return true;
 	}
@@ -1967,8 +1979,10 @@ function validateStagedArchiveForV2Restore(staged: readonly StagedTarEntryMeta[]
 				const entry = byPath.get(relPath);
 				if (!entry) {
 					// Historical V1 archives may include now-excluded derived/cache entries in their manifest.
-					// Only tolerate entries that were actually staged (and removed as disallowed) and match their hash.
-					if (formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V1) {
+					// Plugin credential entries are likewise tolerated in V2 archives written before
+					// their exclusion. Only tolerate entries that were actually staged (and removed
+					// as disallowed, with a warning) and match their hash; secrets are never persisted.
+					if (formatVersion === BACKUP_ARCHIVE_FORMAT_VERSION_V1 || isPluginCredentialRelativePath(relPath.split("/"))) {
 						const skipped = stagedByPath.get(relPath);
 						if (skipped && skipped.path !== MANIFEST_FILENAME) {
 							if (skipped.sha256 !== expectedHash) {
