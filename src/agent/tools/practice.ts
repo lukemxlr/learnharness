@@ -25,7 +25,7 @@ import { findTool } from "./find.ts";
 import { grepTool } from "./grep.ts";
 import { jobTools, type JobToolContext } from "./jobs.ts";
 import { proberGraphTools, type GraphToolContext } from "./graph.ts";
-import { activeProblemOf } from "../../core/native-messages.ts";
+import { activeProblemOf, pendingRetest } from "../../core/native-messages.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { concludeResult, invalidInputResult, problemResult } from "../tool-execute.ts";
 import { healEncodedArguments, healToolRecord } from "./heal.ts";
@@ -110,13 +110,18 @@ export interface PracticeToolContext {
  *  this closure — the intra-turn truth the record cannot hold yet. */
 export interface PracticeGate {
 	problemActive: boolean;
+	retest?: ReturnType<typeof pendingRetest>;
 }
 
 /** Seed the turn's gate from the record (result-aware activeProblemOf —
  *  only a cleanly-posed problem counts). */
 export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 	const record = ctx.chatStore.getChat(ctx.chatId);
-	return { problemActive: record ? activeProblemOf(record.messages) !== null : false };
+	const last = record?.messages.at(-1);
+	return {
+		problemActive: record ? activeProblemOf(record.messages) !== null : false,
+		...(record && last?.role === "custom" && last.customType === "practice-next" ? { retest: pendingRetest(record.messages) } : {}),
+	};
 }
 
 // ─── problem: the pose ───────────────────────────────────────────────────────
@@ -171,7 +176,7 @@ export function problemTool(
  *  A target token is admissible when it resolves in exactly one namespace (or to
  *  the same id in both); unknown or cross-namespace-ambiguous tokens are rejected
  *  so the record never carries a target the evidence pass cannot attribute. */
-export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[] }, targets?: PracticeTargetContext, toolName = "problem") {
+export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[]; statement?: string }, targets?: PracticeTargetContext, toolName = "problem") {
 	if (gate.problemActive) return invalidInputResult(toolName, ["a problem is already active — call conclude on it before posing the next one"]);
 	if ((targets?.graphNodes || targets?.competencies) && input.target?.length) {
 		const nodes = targets.graphNodes?.() ?? [];
@@ -183,6 +188,14 @@ export function admitPracticeProblem(gate: PracticeGate, input: { target?: strin
 			return !compId && !graphId;
 		});
 		if (unknown.length) return invalidInputResult(toolName, [`target ${JSON.stringify(unknown)} is not a known competency or proposition — targets must be a competency id from the learner-memory context or a proposition id from the session context (the namespaces are separate); if neither is known, omit target entirely`]);
+	}
+	if (gate.retest) {
+		const expected = normalizeProblemTargets(gate.retest.target, targets).sort();
+		const actual = normalizeProblemTargets(input.target ?? [], targets).sort();
+		if (input.statement?.trim() === gate.retest.statement || JSON.stringify(expected) !== JSON.stringify(actual)) {
+			return invalidInputResult(toolName, ["Pose a different task on the same retest target."]);
+		}
+		delete gate.retest;
 	}
 	gate.problemActive = true;
 	return undefined;

@@ -25,7 +25,9 @@
  * dismissal per chat (last write wins — there is one dock, one discard).
  */
 
-import { ChatInputError, dismissAppends, emit } from "../core";
+import { withAppTransaction } from "../store/sqlite/db.ts";
+import { recordTurnEvidence } from "./learner-memory.ts";
+import { type ChatRecord, type LhMessage, ChatInputError, dismissAppends, emit } from "../core";
 import { assertPluginQuestionInputAllowed } from "../core/input-events.ts";
 import { preparePluginQuestionDismissal, type PluginQuestionDismissInput } from "./plugin-questions.ts";
 import type { ChatStore } from "../core/ports.ts";
@@ -59,6 +61,18 @@ export function takeParkedDismissal(chatId: string): ParkedDismissal | null {
 	return parked;
 }
 
+export function saveDismissal(store: ChatStore, chat: ChatRecord, appends: LhMessage[]) {
+	const messages = [...chat.messages, ...appends];
+	if (!appends.some(m => m.role === "custom" && m.customType === "problem-dismissed" && (m.details as {reason?:string}).reason === "stuck")) {
+		store.saveMessages(chat.id,messages);
+		return;
+	}
+	withAppTransaction(() => {
+		store.saveMessages(chat.id,messages);
+		recordTurnEvidence({...chat,messages});
+	});
+}
+
 /** Apply the chat's parked dismissal, if any, against the current record.
  *  Runs in the turn's onFinish — between persistTurn and endTurn, so a
  *  client reacting to "turn-settled" reads the dismissal already in the
@@ -78,7 +92,7 @@ export function applyParkedDismissal(chatStore: ChatStore, chatId: string): void
 			: dismissAppends(record, input as Parameters<typeof dismissAppends>[1]);
 		// Settlement/dismissal does not run another model call. Keep new
 		// side exchanges pending until that call's context-budget gate.
-		chatStore.saveMessages(chatId, [...record.messages, ...appends]);
+		saveDismissal(chatStore, record, appends);
 		emit("record-changed", { chatId });
 	} catch (err) {
 		if (err instanceof ChatInputError) return; // never materialized — drop

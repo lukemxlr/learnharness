@@ -79,6 +79,8 @@ export interface EvidenceAdjustment {
 }
 
 export interface EvidenceEntry {
+	/** Observed attempt conditions survive corrections and replay. */
+	independence?: "uncertain" | "assisted" | "automated" | "stuck";
 	id: string;
 	/** Idempotency key preventing duplicate ledger writes on retry/replay. */
 	dedupeKey: string;

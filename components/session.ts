@@ -14,6 +14,7 @@
  * | streaming | error.
  */
 
+import type { ProblemSkipReason } from "@/src/core";
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import type { ChatInput, LhMessage, QuestionAnswerData } from "@/src/core";
 import { SessionModel, type SessionState } from "@/components/session-core";
@@ -115,7 +116,7 @@ export function useChatSession({ chatId, initialMessages, initialError, initiall
 		[model],
 	);
 	const dismissProblem = useCallback(
-		(problemCallId: string) => void model.dismissProblem(problemCallId),
+		(problemCallId: string, reason?: ProblemSkipReason) => void model.dismissProblem(problemCallId, reason),
 		[model],
 	);
 	const questionDraft = useCallback((questionKey: string) => model.questionDraft(questionKey), [model]);

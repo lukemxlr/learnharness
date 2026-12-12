@@ -404,12 +404,41 @@ export function newThinkingMessage(
  *  single-sourced NEXT_PROBLEM_TEXT — the model's unambiguous go-ahead;
  *  the transcript renders its own compact line off the marker (never
  *  the content). */
-export function newNextMessage(): LhMarkerMessage {
+/** Replay only acknowledged attempts. A skipped or repeated item cannot discharge a fresh retest. */
+export function pendingRetest(messages: readonly LhMessage[]) {
+	const clean = cleanToolCallIds(messages);
+	const pending = new Map<string, { statement: string; target: string[]; stuck?: boolean }>();
+	let pose: { statement: string; target: string[] } | undefined;
+	for (const msg of messages) {
+		if (msg.role === "custom" && msg.customType === "problem-dismissed") {
+			if (pose && (msg.details as { reason?: string }).reason === "stuck") pending.set(JSON.stringify(pose.target), { ...pose, stuck: true });
+			pose = undefined;
+		}
+		if (msg.role !== "assistant" || msg.stopReason === "aborted" || msg.stopReason === "error") continue;
+		for (const [contentIndex, b] of msg.content.entries()) {
+			if (b.type !== "toolCall" || !clean.has(b.id)) continue;
+			if (b.name === "conclude") {
+				if (pose && b.arguments.outcome !== "dismissed") {
+					const key = JSON.stringify(pose.target);
+					if (pending.get(key)?.statement !== pose.statement) pending.delete(key);
+					if (b.arguments.retest === true) pending.set(key, pose);
+				}
+				pose = undefined;
+				continue;
+			}
+			const input = practiceProblemForCall(messages,{messageId:msg.id,contentIndex,toolCallId:b.id,toolName:b.name})?.input as {statement?:string;target?:string[]} | undefined;
+			if (typeof input?.statement === "string") pose = { statement: input.statement.trim(), target: Array.isArray(input.target) ? input.target.map(String).sort() : [] };
+		}
+	}
+	return pending.values().next().value;
+}
+
+export function newNextMessage(retest?: ReturnType<typeof pendingRetest>): LhMarkerMessage {
 	return {
 		id: newMessageId(),
 		role: "custom",
 		customType: "practice-next",
-		content: NEXT_PROBLEM_TEXT,
+		content: retest ? "[NEXT PROBLEM] " + (retest.stuck ? "Offer a hint or worked example to the learner who got stuck. " : "") + "Give a fresh retest on the same competency. Change the task, preserve the target, and do not reveal the solution. Previous task data: " + JSON.stringify(retest) : NEXT_PROBLEM_TEXT,
 		display: true,
 		details: {},
 		timestamp: Date.now(),
@@ -422,14 +451,15 @@ export function newNextMessage(): LhMarkerMessage {
  *  (concludedByDismissalPair below) — the agent sees the dismissal as a
  *  conclude call it "made" with outcome "dismissed", so the slot-freed
  *  state and the dismissal read through the one vocabulary it owns. */
-export function newProblemDismissedMarker(problemCallId: string): LhMarkerMessage {
+export type ProblemSkipReason = "later" | "unclear" | "stuck";
+export function newProblemDismissedMarker(problemCallId: string, reason?: ProblemSkipReason): LhMarkerMessage {
 	return {
 		id: newMessageId(),
 		role: "custom",
 		customType: "problem-dismissed",
 		content: "",
 		display: true,
-		details: { problemCallId },
+		details: { problemCallId, ...(reason ? { reason } : {}) },
 		timestamp: Date.now(),
 	};
 }

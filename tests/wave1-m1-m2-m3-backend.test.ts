@@ -948,3 +948,114 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 		assert.equal(validateRoadmapDag(generated.nodes).valid, true);
 	});
 });
+
+it("re-evaluation uses the original explain key and cannot upgrade assisted work", async () => {
+	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const { recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { effectiveAssessmentOf } = await import("../src/core/contracts/learner.ts");
+	const chat = stores.chatStore.createChat("Ions", "practice");
+	const snapshot = {
+		protocolVersion: 1, problemId: "plugin-id", pluginId: "fixture", typeId: "code", label: "Code", contractVersion: 1,
+		input: { statement: "Implement f", mode: "composition", modelSolution: "Plugin key", payload: {} },
+		problemSchema: { type: "object", properties: {} }, submissionSchema: { type: "string" },
+		requiresSubmissionRefinement: false, requiresProcessing: false,
+	};
+	const solved = { outcome:"solved", rung:"R0", verdict:"Correct" };
+	const call = (id:string,name:string,args:object) => ({ id,role:"assistant",timestamp:Date.now(),content:[{type:"toolCall",id,name,arguments:args}] });
+	const result = (id:string,details:object,toolName="explain") => ({id:id+"ack",role:"toolResult",toolCallId:id,toolName,details,timestamp:Date.now(),content:[]});
+	stores.chatStore.saveMessages(chat.id,[
+		call("q","explain",{question:"Why?", correctAnswer:"Committed ionic explanation"}),
+		result("q",{kind:"explain",text:"Learner explanation"}),
+		call("p","problem",{statement:"Ion?",modelSolution:"Na+"}),result("p",{},"problem"),
+		{id:"hint",role:"assistant",content:[{type:"text",text:"Look at the colour"}]},call("assisted","conclude",{...solved,rung:"R3"}),
+		call("plugin","problem_code",{}), result("plugin",{pluginProblem:snapshot},"problem_code"),
+		{id:"sub",role:"custom",customType:"plugin-problem-submission",details:{
+			kind:"plugin-problem-submission",problemId:"plugin-id",pluginId:"fixture",typeId:"code",contractVersion:1,
+			submission:"Confirmed answer",thinking:"Draft",submittedAt:new Date().toISOString(),
+		}},
+		{id:"tip",role:"assistant",content:[{type:"text",text:"Consider recursion"}]},
+		call("code-end","conclude",{...solved,rung:"R2"}),
+	] as unknown as ChatRecord["messages"]);
+	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	const find = (id:string) => stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id && e.toolCallId===id)!;
+	const exp = find("q"), helped = find("assisted");
+	const engine = scriptedToolEngine([{name:"submit_reevaluation",arguments:{...solved,missClass:null}}]);
+	let prompt = "";
+	const stream = engine.streamFn!;
+	engine.streamFn = (...args) => { prompt = JSON.stringify(args[1]); return stream(...args); };
+	const recheck = (id:string) => adjustEvidenceEntry(id,{action:"re_evaluate",reasonCategory:"other",engine});
+	await recheck(exp!.id);
+	assert.match(prompt,/Committed ionic explanation/);
+	assert.match(prompt,/Learner explanation/);
+	const updated = await recheck(helped!.id);
+	assert.match(prompt,/Na[+]/);
+	assert.match(prompt,/Look at the colour/);
+	assert.equal(effectiveAssessmentOf(updated!).assessment.outcome,"solved_with_hints");
+	await recheck(find("code-end").id);
+	assert.match(prompt,/Plugin key/);
+	assert.match(prompt,/Confirmed answer/);
+	assert.match(prompt,/Consider recursion/);
+	assert.doesNotMatch(prompt,/Look at the colour|Draft/);
+});
+
+it("keeps a newer learner correction when a slow model finishes", async () => {
+	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const chat = stores.chatStore.createChat("Late grade");
+	chat.messages = [{id:"answer",role:"toolResult",toolCallId:"question",toolName:"explain",timestamp:Date.now(),
+		content:[],isError:false,details:{kind:"explain",text:"A"}}];
+	recordTurnEvidence(chat);
+	const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id)!;
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const engine = scriptedToolEngine([{name:"submit_reevaluation", arguments:{
+		outcome:"solved", rung:"R0", missClass:null, verdict:"Too late",
+	}}], () => { started.resolve(); return release.promise; });
+	const late = adjustEvidenceEntry(entry.id,{action:"re_evaluate",reasonCategory:"other",engine});
+	await Promise.race([started.promise,late]);
+	try {
+		await adjustEvidenceEntry(entry.id,{action:"exclude",reasonCategory:"typo"});
+	} finally { release.resolve(); }
+	await assert.rejects(late,/changed during re-evaluation/);
+	assert.deepEqual(stores.learnerStore.getEvidence(entry.id)!.adjustments.map(a=>a.action),["exclude"]);
+});
+
+it("rolls inferred chat, evidence and watchpoint back together, then retries once", async () => {
+	const { inferSessionMetadata } = await import("../src/server/session-metadata.ts");
+	const { recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const chat = stores.chatStore.createChat("Untitled session","practice",undefined,true);
+	const opening = newUserMessage("Help me balance equations.");
+	stores.chatStore.saveMessages(chat.id,[opening,{
+		id:"reaction",role:"assistant",timestamp:Date.now(),api:"openai-responses",provider:"mock",model:"fixture",stopReason:"toolUse",
+		usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},
+		content:[
+			{type:"toolCall",id:"p",name:"problem",arguments:{statement:"Balance H2 + O2"}},
+			{type:"toolCall",id:"c",name:"conclude",arguments:{outcome:"surrendered",rung:"R2"}},
+		],
+	}]);
+	const read = () => stores.chatStore.getChat(chat.id)!;
+	recordTurnEvidence(read());
+	const ev = () => stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id)!;
+	const wp = () => stores.learnerStore.listWatchpoints().find(w=>w.evidenceIds.includes(ev().id))!;
+	const original = ev();
+	const run = () => inferSessionMetadata(stores.chatStore,read(),()=>scriptedToolEngine([
+		{name:"submit_session_metadata",arguments:{title:"Balancing equations",topic:"Chemical equations"}},
+	]),{id:"rebind:"+chat.id,messageId:opening.id});
+	const save = stores.learnerStore.saveWatchpoints;
+	stores.learnerStore.saveWatchpoints = () => {throw Error("interrupt rebind");};
+	try { await assert.rejects(run,/interrupt rebind/); }
+	finally { stores.learnerStore.saveWatchpoints = save; }
+	closeAllAppDbs();
+	assert.equal(read().title,chat.title);
+	assert.equal(read().learningContext?.topic,undefined);
+	assert.deepEqual(ev(),original);
+	assert.deepEqual(wp().competencyIds,original.competencyIds);
+	await run();
+	closeAllAppDbs();
+	assert.equal(read().learningContext?.topic,"Chemical equations");
+	assert.equal(ev().topic,"Chemical equations");
+	assert.deepEqual(wp().competencyIds,ev().competencyIds);
+	assert.equal(wp().status,"active");
+});

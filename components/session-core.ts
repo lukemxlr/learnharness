@@ -13,6 +13,7 @@
  * ready | submitted | streaming | error.
  */
 
+import type { ProblemSkipReason } from "@/src/core";
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
@@ -1217,17 +1218,17 @@ export class SessionModel {
 	 *  ask-style dismissal — the UI-only marker lands optimistically, then
 	 *  the SILENT route persists it (no turn, no wake). The composer
 	 *  returns; the conclude synthesis rides the user's next input. */
-	async dismissProblem(problemCallId: string): Promise<void> {
+	async dismissProblem(problemCallId: string, reason?: ProblemSkipReason): Promise<void> {
 		if (!this.readyRef) return;
 		this.invalidateCanonicalReads();
 		this.mutate(() => {
-			this.tail = [...this.tail, { ...newProblemDismissedMarker(problemCallId), id: localId() }];
+			this.tail = [...this.tail, { ...newProblemDismissedMarker(problemCallId, reason), id: localId() }];
 		});
 		try {
 			const res = await this.fetch(`/api/chats/${this.chatId}/dismiss`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ input: { type: "dismiss-problem", problemCallId } }),
+				body: JSON.stringify({ input: { type: "dismiss-problem", problemCallId, reason } }),
 			});
 			if (!res.ok) throw new Error(`The dismissal failed (${res.status}).`);
 			this.invalidateCanonicalReads();

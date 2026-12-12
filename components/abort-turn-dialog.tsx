@@ -1,5 +1,6 @@
 "use client";
 
+import type { ProblemSkipReason } from "@/src/core";
 import type { ReactElement, ReactNode } from "react";
 import { HostDialog } from "@/components/host-dialog";
 import { useBackdropDismiss } from "@/components/backdrop-dismiss";
@@ -39,9 +40,9 @@ const COPY: Record<AbortMode, { title: string; line: string; action: string }> =
 		action: "Dismiss",
 	},
 	problem: {
-		title: "Discard this problem?",
+		title: "Skip this problem?",
 		line: "The problem is dropped — no solution is revealed.",
-		action: "Discard",
+		action: "Unclear or faulty",
 	},
 };
 
@@ -56,7 +57,7 @@ export function AbortTurnBody({
 }: {
 	mode: AbortMode;
 	onClose: () => void;
-	onConfirm: () => void;
+	onConfirm: (reason?: ProblemSkipReason) => void;
 	/** The dismiss doubles as the abort when a turn is still running
 	 * (owner, 2026-10-04): the line says so. */
 	busy?: boolean;
@@ -76,6 +77,10 @@ export function AbortTurnBody({
 					{copy.line}
 					{busy && mode !== "turn" ? " The working turn stops too." : ""}
 				</p>
+				{mode === "problem" && <div className="mt-3 grid gap-2 text-sm">
+					<button type="button" className="rounded border p-2" onClick={() => onConfirm("later")}>Try later</button>
+					<button type="button" className="rounded border p-2" onClick={() => onConfirm("stuck")}>I?m stuck ? offer help</button>
+				</div>}
 				<div className="mt-4 flex justify-end gap-2">
 					<button
 						type="button"
@@ -88,7 +93,7 @@ export function AbortTurnBody({
 					<button
 						type="button"
 						data-testid="abort-turn-confirm"
-						onClick={onConfirm}
+						onClick={() => onConfirm(mode === "problem" ? "unclear" : undefined)}
 						// Destructive red — the app's established destructive pair.
 						className="rounded-sm border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-xs text-destructive transition-colors hover:bg-destructive/20"
 					>
@@ -112,11 +117,11 @@ export function AbortTurnDialog({
 	/** What Esc is aborting; null = closed (nothing rendered). */
 	mode: AbortMode | null;
 	onClose: () => void;
-	onConfirm: (mode: AbortMode) => void;
+	onConfirm: (mode: AbortMode, reason?: ProblemSkipReason) => void;
 	busy?: boolean;
 }) {
 	if (mode === null) return null;
-	return <AbortTurnBody mode={mode} onClose={onClose} onConfirm={() => onConfirm(mode)} busy={busy}
+	return <AbortTurnBody mode={mode} onClose={onClose} onConfirm={(reason) => onConfirm(mode, reason)} busy={busy}
 		renderFrame={(frame) => <HostDialog open frame={frame} aria-label={COPY[mode].title}
 			onClose={() => { onClose(); return "closed"; }}
 			backdropProps={{ className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm", "data-testid": "abort-turn-dialog" }}>

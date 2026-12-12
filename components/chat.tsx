@@ -1,5 +1,6 @@
 "use client";
 
+import type { ProblemSkipReason } from "@/src/core";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
@@ -119,7 +120,7 @@ import {
 import { CoverageRing } from "@/components/extraction-coverage";
 import { Button } from "@/components/ui/button";
 import {
-	activeProblemOf,
+	activeProblemOf, pendingRetest,
 	pendingQuestionOf,
 	malformedQuestionsOf,
 	dismissedAnswer,
@@ -508,7 +509,7 @@ export function Chat({
 		return () => window.removeEventListener("lh:kbd-abort-turn", onAbort);
 	}, [controller]);
 	const confirmAbort = useCallback(
-		(mode: AbortMode) => {
+		(mode: AbortMode, reason?: ProblemSkipReason) => {
 			const pluginQuestion = pluginAbortTarget.current;
 			closeAbortAsk();
 			if (mode === "question" && pluginQuestion) {
@@ -546,7 +547,7 @@ export function Chat({
 			// discard also kills the running turn (same park + settle law).
 			const problem = activeProblemRef.current;
 			if (problem) {
-				void dismissProblem(problem.toolCallId);
+				void dismissProblem(problem.toolCallId, reason);
 				if (busyRef.current) abortInFlightTurn();
 			}
 		},
@@ -1322,6 +1323,7 @@ export function Chat({
 					(b, contentIndex) => b.type === "toolCall" && !!practiceProblemForCall(nativeMessages, { messageId: m.id, contentIndex, toolCallId: b.id, toolName: b.name }),
 				),
 		);
+	const retest = nextReady ? pendingRetest(nativeMessages) : undefined;
 	const sendNext = useCallback(() => {
 		if (!nextReady || submissionRunner.occupied) return;
 		if (pendingTextInput || (stagedByTargetRef.current.composer?.items.length ?? 0) > 0) { void prepareText(); return; }
@@ -2505,7 +2507,7 @@ export function Chat({
 							// applies.
 							nextProblem={nextReady}
 							onNext={sendNext}
-							placeholder={nextReady ? "Ask anything, or press Enter for the next one." : undefined}
+							placeholder={nextReady ? retest?.stuck ? "Ask for a hint or press Enter for a fresh problem." : retest ? "Fresh retest pending. Press Enter to try again." : "Ask anything, or press Enter for the next one." : undefined}
 							attachments={composerBucket.items}
 							uploading={composerBucket.uploadingCount > 0}
 							uploadError={composerBucket.error}

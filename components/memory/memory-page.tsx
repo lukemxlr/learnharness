@@ -38,7 +38,7 @@ import { formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import {
 	GRADING_METHOD_LABELS,
 	MASTERY_STATUS_LABELS,
-	effectiveAssessmentOf,
+	effectiveAssessmentOf, attemptQualification,
 	formatRungLabel,
 	isEvidenceExcluded,
 	type AdjustmentReasonCategory,
@@ -1321,7 +1321,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																	)}
 																</div>
 																<p className="mt-0.5 text-xs text-muted-foreground">
-																	{formatAttemptSummary(eff.assessment.outcome, eff.assessment.rung)} ·{" "}
+																	{attemptQualification(entry) ?? formatAttemptSummary(eff.assessment.outcome, eff.assessment.rung)} ·{" "}
 																	{formatShortDate(entry.at)}
 																</p>
 															</div>

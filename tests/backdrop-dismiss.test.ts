@@ -223,6 +223,22 @@ describe("backdrop dismissal requires a whole primary gesture on the scrim", () 
 		assert.equal(closes, 1);
 	});
 
+	it("offers three distinct practice choices and leaves cancellation neutral", () => {
+		const reasons: string[] = [];
+		act(() => {
+			root.render(createElement(AbortTurnBody, {
+				mode: "problem", onClose: () => { closes++; },
+				onConfirm: reason => { if (reason) reasons.push(reason); },
+			}));
+		});
+		click(element("abort-turn-cancel"));
+		assert.deepEqual(reasons, []);
+		for (const text of ["Try later", "Unclear or faulty", "I?m stuck"]) {
+			click(Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes(text))!);
+		}
+		assert.deepEqual(reasons, ["later","unclear","stuck"]);
+	});
+
 	it("AbortTurnBody adopts the guard while retaining Cancel and Confirm actions", () => {
 		act(() => {
 			root.render(createElement(AbortTurnBody, {

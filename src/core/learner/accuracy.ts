@@ -50,13 +50,15 @@ export function computeUserAdjustmentStats(evidence: readonly EvidenceEntry[]): 
 		if (excluded) excludedCount++;
 		else totalActiveEvidence++;
 
-		if (entry.adjustments.length > 0) {
+		// Includes historical first grades persisted by grade_recall.
+		const corrections = entry.adjustments.filter(adj => !(adj.actor === "ai_reevaluator" && adj.id.startsWith("adj_gr_")));
+		if (corrections.length > 0) {
 			totalAdjustedEvidence++;
 			if (bucket) bucket.adjusted++;
 
 			let sawOverride = false;
 			let sawReeval = false;
-			for (const adj of entry.adjustments) {
+			for (const adj of corrections) {
 				if (adj.reasonCategory in byReason) {
 					byReason[adj.reasonCategory]++;
 				}

@@ -179,6 +179,40 @@ describe("practice flow (scripted model)", () => {
 		assert.equal(activeProblemOf(afterConclude), null);
 	});
 
+	it("resumes a requested retest, rejects the repeated surface and accepts a fresh task on the same competency", async () => {
+		const { ensureCompetency } = await import("../src/server/learner-memory.ts");
+		const { pendingRetest, isIndependentUnassistedProof } = await import("../src/core/index.ts");
+		const comp = ensureCompetency({ subject: "Mathematics", topic: "Groups" });
+		const chat = createPracticeChat("Groups");
+		const task = { ...POSE, target: [comp.id] };
+		const fresh = { ...task, statement: "How many generators does a group of order 7 have? Justify.",
+			modelSolution: "All six non-identity elements generate it by Lagrange?s theorem." };
+		const { engine, calls } = scripted([
+			() => fauxAssistantMessage([fauxToolCall("problem", task, { id: "original" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage([fauxText("Think about the order of the subgroup.")]),
+			() => fauxAssistantMessage([fauxToolCall("conclude", { ...CONCLUDE, rung: "R0", retest: true }, { id: "first" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage([fauxText("Try another one when ready.")]),
+			() => fauxAssistantMessage([fauxToolCall("problem", task, { id: "repeat" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage([fauxToolCall("problem", fresh, { id: "fresh" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage([fauxToolCall("conclude", CONCLUDE, { id: "second" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage([fauxText("Correct.")]),
+		]);
+		const send = (input: unknown) => drainTurn(post(chat.id, input), practiceFactory(chat.id, engine));
+		await send({ type: "text", text: "Group theory" });
+		await send({ type: "thinking", problemCallId: "original", text: "Where do I start?" });
+		await send({ type: "thinking", problemCallId: "original", text: "The subgroup order divides p and exceeds one." });
+		const messages = () => chatStore.getChat(chat.id)!.messages;
+		assert.deepEqual(pendingRetest(messages())?.target, [comp.id]);
+		await send({ type: "next" });
+		assert.ok(calls.some(text => text.includes("fresh retest")));
+		assert.equal(activeProblemOf(messages())?.toolCallId, "fresh");
+		await send({ type: "thinking", problemCallId: "fresh", text: "Six, since every nonidentity element has order seven." });
+		assert.equal(pendingRetest(messages()), undefined);
+		const entries = stores.learnerStore.readEvidence().filter(e => e.chatId === chat.id);
+		assert.deepEqual(entries.map(e => e.competencyIds), [[comp.id], [comp.id]]);
+		assert.deepEqual(entries.map(isIndependentUnassistedProof), [false, true]);
+	});
+
 	it("a working-trace submission keeps the problem active", async () => {
 		const chat = createPracticeChat("Test: practice nudge");
 		const { engine, calls } = scripted([

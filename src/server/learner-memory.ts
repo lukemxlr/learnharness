@@ -40,7 +40,7 @@ import {
 	shouldAutoResolveWatchpoint,
 } from "../core/learner/status.ts";
 import { activeProblemOf } from "../core/native-messages.ts";
-import { readPluginProblemSnapshot } from "../core/plugin-problems.ts";
+import { readPluginProblemSnapshot, readPluginProblemSubmission } from "../core/plugin-problems.ts";
 import { stripModelValueDebris } from "../core/value-debris.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import type { PiEngine } from "../agent/models.ts";
@@ -221,75 +221,54 @@ function resolvePracticeCompetencyIds(
 			add(byId.id);
 			continue;
 		}
-		const byTitle = active.filter((c) => c.title.toLowerCase() === token.toLowerCase());
+		const byTitle = active.filter((c) => stripModelValueDebris(c.title).toLowerCase() === token.toLowerCase());
 		if (byTitle.length === 1) add(byTitle[0]!.id);
 	}
 	return matched;
 }
 
 /** Extract committed model solution and hint trace from the original chat for fair re-evaluation. */
-function extractReevalOriginalContext(
-	entry: EvidenceEntry,
-): { modelSolution?: string; hintHistory: string[] } | null {
-	if (!entry.chatId) return null;
-	const chat = stores.chatStore.getChat(entry.chatId);
-	if (!chat) return null;
-
-	let latestModelSolution: string | undefined;
-	let hintHistory: string[] = [];
-	let matched = false;
-
-	for (const msg of chat.messages) {
-		if (msg.role === "assistant" && Array.isArray(msg.content)) {
-			const textChunks: string[] = [];
-			for (const part of msg.content) {
-				if (!part || typeof part !== "object") continue;
-				const p = part as { type?: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> };
-				if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
-					textChunks.push(p.text.trim());
+function extractReevalOriginalContext(entry: EvidenceEntry) {
+	const chat = entry.chatId && stores.chatStore.getChat(entry.chatId);
+	if (!chat || !entry.toolCallId) return null;
+	const messages = chat.messages;
+	for (const [index, msg] of messages.entries()) {
+		if (msg.role !== "assistant") continue;
+		for (const call of msg.content) {
+			if (call.type !== "toolCall" || call.id !== entry.toolCallId) continue;
+			if (call.name !== "conclude") {
+				const result = messages.slice(index + 1).find(m => m.role === "toolResult" && m.toolCallId === call.id);
+				if (result?.role !== "toolResult" || result.isError) return null;
+				const details = result.details as Partial<QuestionAnswerData> & { answer?: unknown };
+				const key = details?.committed ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details?.explanation;
+				return {
+					modelSolution: typeof key === "string" ? key : undefined,
+					answer: details?.text ?? (details?.answer != null ? JSON.stringify(details.answer) : entry.learnerAnswerSummary),
+					hintHistory: [] as string[],
+				};
+			}
+			const before = messages.slice(0,index);
+			const pose = activeProblemOf(before);
+			if (!pose || !pose.input) return null;
+			const start = before.findLastIndex(m => m.role === "assistant" && m.content.some(b => b.type === "toolCall" && b.id === pose.toolCallId));
+			const hintHistory: string[] = [];
+			let answer: string | undefined;
+			for (const item of before.slice(start + 1)) {
+				if (item.role === "assistant") {
+					for (const b of item.content) if (b.type === "text" && b.text.trim()) hintHistory.push(b.text.slice(0,400));
+				} else if (item.role === "custom" && item.customType === "practice-thinking") {
+					const details = item.details as { problemCallId?: string; text?: string };
+					if (details?.problemCallId === pose.toolCallId) answer = details.text;
+				} else if (item.role === "custom" && item.customType === "plugin-problem-submission") {
+					const sub = readPluginProblemSubmission(item.details);
+					if (sub && sub.problemId === pose.pluginProblem?.problemId) answer = JSON.stringify(sub.submission);
 				}
-				if (p.type === "toolCall") {
-					if (p.name === "problem") {
-						latestModelSolution =
-							typeof p.arguments?.modelSolution === "string" ? p.arguments.modelSolution.trim() : undefined;
-						hintHistory = [];
-					} else if (p.id && entry.toolCallId && p.id === entry.toolCallId) {
-						if ((p.name === "explain" || p.name === "quiz") && typeof p.arguments?.answer === "string") {
-							latestModelSolution = p.arguments.answer.trim();
-						} else if (p.name === "quiz" && typeof p.arguments?.explanation === "string") {
-							latestModelSolution = p.arguments.explanation.trim();
-						}
-						matched = true;
-						break;
-					}
-				}
 			}
-			if (matched) break;
-			if (textChunks.length > 0 && latestModelSolution !== undefined) {
-				hintHistory.push(textChunks.join(" ").slice(0, 400));
-			}
-		}
-		if (
-			msg.role === "toolResult" &&
-			entry.toolCallId &&
-			(msg as { toolCallId?: string }).toolCallId === entry.toolCallId
-		) {
-			const details = msg.details as Partial<QuestionAnswerData> | undefined;
-			if (!latestModelSolution && typeof details?.committed === "string" && details.committed.trim()) {
-				latestModelSolution = details.committed.trim();
-			} else if (!latestModelSolution && typeof details?.explanation === "string" && details.explanation.trim()) {
-				latestModelSolution = details.explanation.trim();
-			}
-			matched = true;
-			break;
+			const key = (pose.input as { modelSolution?: unknown }).modelSolution;
+			return { modelSolution: typeof key === "string" ? key : undefined, hintHistory: hintHistory.slice(-6), answer };
 		}
 	}
-
-	if (!matched && !latestModelSolution) return null;
-	return {
-		...(latestModelSolution ? { modelSolution: latestModelSolution.slice(0, 1200) } : {}),
-		hintHistory: hintHistory.slice(-6),
-	};
+	return null;
 }
 
 /**
@@ -340,11 +319,12 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 	// Pre-scan errored tool results and posed question metadata so aborted/errored calls
 	// never pollute the evidence ledger and diagnostic probe/predict checks are flagged.
 	const erroredToolCallIds = new Set<string>();
-	const posedCallMeta = new Map<string, { name: string; questionType?: string; questionText?: string }>();
+	const posedCallMeta = new Map<string, { name: string; start: number; questionType?: string; questionText?: string }>();
 	// Plugin practice poses (A02): the host snapshot in the pose ACK is the
 	// authoritative, admission-normalized pose input — its target must reach the
 	// conclude fold exactly like a native `problem` pose.
-	const pluginPoseInputs = new Map<string, { statement?: string; mode?: string; target?: string[] }>();
+	const invalidPoses = new Set<string>();
+	const pluginPoseInputs = new Map<string, { problemId: string; modelSolution?: string; statement?: string; mode?: string; target?: string[] }>();
 	for (const msg of chat.messages) {
 		if (msg.role === "toolResult") {
 			const tcId = (msg as { toolCallId?: string }).toolCallId;
@@ -353,8 +333,11 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 			}
 			if (tcId && !(msg as { isError?: boolean }).isError) {
 				const snapshot = readPluginProblemSnapshot((msg.details as { pluginProblem?: unknown } | undefined)?.pluginProblem);
+				if (!snapshot && msg.details && typeof msg.details === "object" && "pluginProblem" in msg.details) invalidPoses.add(tcId);
 				if (snapshot) {
 					pluginPoseInputs.set(tcId, {
+						problemId: snapshot.problemId,
+						modelSolution: snapshot.input.modelSolution,
 						statement: snapshot.input.statement,
 						mode: snapshot.input.mode,
 						target: snapshot.input.target ? [...snapshot.input.target] : undefined,
@@ -367,7 +350,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				const call = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
 				if (!call.id || !call.name) continue;
 				posedCallMeta.set(call.id, {
-					name: call.name,
+					name: call.name, start: msg.timestamp,
 					questionType: typeof call.arguments?.type === "string" ? call.arguments.type : undefined,
 					questionText: typeof call.arguments?.question === "string" ? call.arguments.question : undefined,
 				});
@@ -375,10 +358,16 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		}
 	}
 
+	const sideMessages = chat.sideChats?.flatMap(thread => thread.messages) ?? [];
+	const during = (start: number, end: number) => sideMessages.filter(side => {
+		const at = Date.parse(side.at);
+		return at >= start && at <= end;
+	});
 	const pendingEntries: EvidenceEntry[] = [];
+	const answeredExplains: string[] = [];
 	const pendingRecallGrades: Array<{
 		callId: string;
-		targetToolCallId?: string;
+		targetToolCallId: string;
 		outcome: "solved" | "partial" | "incorrect";
 		verdict: string;
 		missClass: MissClass | null;
@@ -386,7 +375,8 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 	}> = [];
 
 	// Track the most recently posed practice problem so `conclude` inherits its statement/mode
-	let latestProblem: { statement: string; mode?: string; target?: string[] } | null = null;
+	let invalidPose = false;
+	let latestProblem: { id: string; start: number; solution?: string; revealed?: boolean; uncertain?: boolean; statement: string; mode?: string; target?: string[] } | null = null;
 	// Track last learner thinking text for evidence summary
 	let latestThinkingText = "";
 
@@ -397,9 +387,40 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				: chat.updatedAt || nowIso;
 
 		if (msg.role === "custom" && msg.customType === "practice-thinking") {
-			if (typeof msg.content === "string" && msg.content.trim()) {
-				latestThinkingText = msg.content.trim().slice(0, 400);
+			const thinking = msg.details as { problemCallId?: string; text?: string };
+			if (latestProblem && thinking?.problemCallId === latestProblem.id) {
+				latestThinkingText = thinking.text?.trim().slice(0, 400) ?? "";
 			}
+		}
+
+		if (latestProblem && msg.role === "custom" && msg.customType === "plugin-problem-submission") {
+			const answer = readPluginProblemSubmission(msg.details);
+			if (answer?.problemId === latestProblem.id) latestThinkingText = JSON.stringify(answer.submission).slice(0, 400);
+		}
+		if (latestProblem && msg.role === "assistant") {
+			if (msg.stopReason === "aborted" || msg.stopReason === "error") latestProblem.uncertain = true;
+			if (!msg.content.some(b => b.type === "toolCall" && b.name === "conclude")) {
+				for (const b of msg.content) {
+					if (b.type !== "text" || !b.text.trim()) continue;
+					if (b.text.trim() === latestProblem.solution) latestProblem.revealed = true;
+					else latestProblem.uncertain = true;
+				}
+			}
+		}
+
+		if (msg.role === "custom" && msg.customType === "problem-dismissed") {
+			if (latestProblem && (msg.details as {reason?: string}).reason === "stuck") {
+				pendingEntries.push({
+					id: `ev_${randomUUID().slice(0,12)}`, dedupeKey: `chat:${chat.id}:stuck:${msg.id}`,
+					at: msgTs, chatId: chat.id, subject, topic, sourceKind: "practice", independence: "stuck",
+					competencyIds: resolvePracticeCompetencyIds(latestProblem.target,ensureTargetCompIds(topic),allCompsAtStart,canonicalIdMap),
+					promptSummary: latestProblem.statement.slice(0,280),
+					original: {outcome:"surrendered",rung:null,missClass:"execution",verdict:"Asked for help. Try a hint or a worked example.",gradingMethod:"deterministic"},
+					adjustments: [],
+				});
+			}
+			latestProblem = null;
+			latestThinkingText = "";
 		}
 
 		// 1. Practice problem pose, conclude, and teach grade_recall tool calls
@@ -410,12 +431,19 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
 				const call = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
 				if (!call.id || !call.name) continue;
+				if (invalidPoses.has(call.id) || (call.name.startsWith("problem_") && !pluginPoseInputs.has(call.id))) {
+					invalidPose = true;
+					latestProblem = null;
+					latestThinkingText = "";
+					continue;
+				}
 				if (erroredToolCallIds.has(call.id)) continue;
 
 				if (call.name === "problem") {
 					if (turnAbortedOrErrored) continue;
 					const args = call.arguments ?? {};
 					latestProblem = {
+						id: call.id, start: msg.timestamp, solution: typeof args.modelSolution === "string" ? args.modelSolution.trim() : undefined,
 						statement: typeof args.statement === "string" ? args.statement.trim() : topic,
 						mode: typeof args.mode === "string" ? args.mode : undefined,
 						target: Array.isArray(args.target) ? args.target.map(String) : undefined,
@@ -425,6 +453,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					if (turnAbortedOrErrored) continue;
 					const input = pluginPoseInputs.get(call.id)!;
 					latestProblem = {
+						id: input.problemId, start: msg.timestamp, solution: input.modelSolution?.trim(),
 						statement: input.statement?.trim() ? input.statement.trim() : topic,
 						mode: input.mode,
 						target: input.target,
@@ -457,7 +486,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 						? args.verdict.trim()
 						: `Practice concluded (${outcome}).`;
 					const candidateCompIds = ensureTargetCompIds(topic);
-					const compIds = resolvePracticeCompetencyIds(
+					const compIds = invalidPose && !latestProblem ? [] : resolvePracticeCompetencyIds(
 						latestProblem?.target,
 						candidateCompIds,
 						allCompsAtStart,
@@ -465,6 +494,15 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					);
 					const dedupeKey = `chat:${chat.id}:conclude:${call.id}`;
 
+					const exchanges = latestProblem && during(latestProblem.start, msg.timestamp);
+					if (latestProblem?.revealed || (latestProblem?.solution && exchanges?.some(side => side.role === "assistant" && side.text?.trim() === latestProblem?.solution))) {
+						if (outcome === "solved") outcome = "solved_with_hints";
+						rung = "R5";
+					}
+					const assisted = outcome === "solved_with_hints" || (rung !== null && rung !== "R0");
+					invalidPose = false;
+					const uncertain = !latestProblem || latestProblem.uncertain || Boolean(exchanges?.length);
+					if (uncertain && !assisted) rung = null;
 					const modeRaw = latestProblem?.mode;
 					const questionMode =
 						modeRaw === "recall" || modeRaw === "discrimination" || modeRaw === "composition"
@@ -483,6 +521,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 						subject,
 						topic,
 						competencyIds: compIds,
+						...(assisted ? { independence: "assisted" as const } : uncertain ? { independence: "uncertain" as const } : {}),
 						questionMode,
 						...(ctx?.sessionIntent === "blind_retest" ? { isBlindRetest: true } : {}),
 						...(ctx?.sessionIntent === "contrast_drill" ? { isContrastDrill: true } : {}),
@@ -506,9 +545,12 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					const verdict = typeof args.verdict === "string" && args.verdict.trim()
 						? args.verdict.trim()
 						: `Free-recall graded (${rawOutcome}).`;
+					const targetToolCallId = args.toolCallId === undefined ? answeredExplains.at(-1)
+						: typeof args.toolCallId === "string" ? args.toolCallId.trim() : undefined;
+					if (!targetToolCallId || !answeredExplains.includes(targetToolCallId)) continue;
 					pendingRecallGrades.push({
 						callId: call.id,
-						targetToolCallId: typeof args.toolCallId === "string" && args.toolCallId.trim() ? args.toolCallId.trim() : undefined,
+						targetToolCallId,
 						outcome: rawOutcome,
 						verdict,
 						missClass: normalizeMissClass(args.missClass),
@@ -581,13 +623,14 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					subject,
 					topic,
 					competencyIds: compIds,
+					independence: "automated",
 					questionMode: "composition",
 					...(isDiagnostic ? { isDiagnostic: true } : {}),
 					promptSummary: (posedMeta?.questionText || topic).slice(0, 280),
 					...(answerSummary ? { learnerAnswerSummary: answerSummary.slice(0, 400) } : {}),
 					original: {
 						outcome,
-						rung: outcome === "solved" ? "R0" : null,
+						rung: null,
 						missClass,
 						verdict,
 						gradingMethod,
@@ -613,6 +656,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 			const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
 
 			const isQuiz = details.kind === "quiz";
+			if (!isQuiz) answeredExplains.push(toolCallId);
 			const outcome: EvidenceOutcome = isQuiz
 				? details.dontKnow
 					? "surrendered"
@@ -651,10 +695,11 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				topic,
 				competencyIds: compIds,
 				questionMode: isQuiz ? "multiple_choice" : "free_recall",
+				...(posedMeta && during(posedMeta.start, msg.timestamp).length ? { independence: "uncertain" as const } : {}),
 				...(isDiagnostic ? { isDiagnostic: true } : {}),
 				...(details.confidence !== undefined ? { confidence: details.confidence } : {}),
 				...(details.confidenceTouched !== undefined ? { confidenceTouched: details.confidenceTouched } : {}),
-				promptSummary: (details.questionText || topic).slice(0, 280),
+				promptSummary: (details.questionText || posedMeta?.questionText || topic).slice(0, 280),
 				...(answerSummary ? { learnerAnswerSummary: answerSummary.slice(0, 400) } : {}),
 				original: {
 					outcome,
@@ -668,130 +713,124 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		}
 	}
 
-	const batchResult =
-		pendingEntries.length > 0
-			? stores.learnerStore.appendEvidenceBatch!(pendingEntries)
-			: { created: [] as EvidenceEntry[], total: 0 };
-	const recordedCount = batchResult.created.length;
-	const newlyCreatedEntries: EvidenceEntry[] = batchResult.created;
+	return withAppTransaction(() => {
+		const batchResult =
+			pendingEntries.length > 0
+				? stores.learnerStore.appendEvidenceBatch!(pendingEntries)
+				: { created: [] as EvidenceEntry[], total: 0 };
+		const recordedCount = batchResult.created.length;
+		const newlyCreatedEntries: EvidenceEntry[] = batchResult.created;
 
-	// Apply structured `grade_recall` assessments onto matching free-recall `explain` evidence entries
-	let recallGradesApplied = 0;
-	if (pendingRecallGrades.length > 0) {
-		const chatExplainEntries = stores.learnerStore
-			.readEvidence()
-			.filter((e) => e.chatId === chat.id && e.sourceKind === "explain" && !e.isDiagnostic)
-			.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+		// Apply structured `grade_recall` assessments onto matching free-recall `explain` evidence entries
+		let recallGradesApplied = 0;
+		if (pendingRecallGrades.length > 0) {
+			const chatExplainEntries = stores.learnerStore
+				.readEvidence()
+				.filter((e) => e.chatId === chat.id && e.sourceKind === "explain" && !e.isDiagnostic)
+				.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
-		for (const gr of pendingRecallGrades) {
-			const adjId = `adj_gr_${gr.callId}`;
-			const target =
-				(gr.targetToolCallId
-					? chatExplainEntries.find((e) => e.toolCallId === gr.targetToolCallId)
-					: undefined) ??
-				[...chatExplainEntries]
-					.reverse()
-					.find((e) => Date.parse(e.at) <= Date.parse(gr.at) + 5_000) ??
-				chatExplainEntries.at(-1);
-			if (!target) continue;
-			if (target.adjustments.some((a) => a.id === adjId)) continue;
+			for (const gr of pendingRecallGrades) {
+				const adjId = `adj_gr_${gr.callId}`;
+				const target = chatExplainEntries.find((e) => e.toolCallId === gr.targetToolCallId);
+				if (!target || target.original.outcome !== "ungraded" || target.adjustments.length) continue;
 
-			const updated = stores.learnerStore.appendEvidenceAdjustment(target.id, {
-				id: adjId,
-				at: gr.at,
-				action: "re_evaluate",
-				reasonCategory: "other",
-				actor: "ai_reevaluator",
-				isManualOverride: false,
-				newAssessment: {
-					outcome: gr.outcome,
-					rung: gr.outcome === "solved" ? "R0" : null,
-					missClass: gr.outcome === "incorrect" ? (gr.missClass ?? "cue") : gr.missClass,
-					verdict: gr.verdict,
-					gradingMethod: "ai_assessment",
-				},
-			});
-			if (updated) {
-				recallGradesApplied++;
-				const idx = chatExplainEntries.findIndex((e) => e.id === updated.id);
-				if (idx >= 0) chatExplainEntries[idx] = updated;
-			}
-		}
-	}
-
-	// Deterministic watchpoint creation & auto-resolution for newly added evidence
-	let resolvedWatchpoints = 0;
-	if (newlyCreatedEntries.length > 0 || recallGradesApplied > 0) {
-		const watchpoints = stores.learnerStore.listWatchpoints();
-		let wpDirty = false;
-
-		const latestCanonicalMap = buildCanonicalCompetencyMap(stores.learnerStore.listCompetencies());
-		for (const entry of newlyCreatedEntries) {
-			if (entry.isDiagnostic || entry.competencyIds.length === 0) continue;
-			// Check auto-resolution first
-			for (const wp of watchpoints) {
-				if (shouldAutoResolveWatchpoint(wp, entry, latestCanonicalMap)) {
-					wp.status = "resolved";
-					wp.resolvedByEvidenceId = entry.id;
-					wp.resolvedAt = entry.at;
-					wp.updatedAt = nowIso;
-					resolvedWatchpoints++;
-					wpDirty = true;
+				const updated = stores.learnerStore.appendEvidenceAdjustment(target.id, {
+					id: adjId,
+					at: gr.at,
+					action: "re_evaluate",
+					reasonCategory: "other",
+					actor: "ai_reevaluator",
+					isManualOverride: false,
+					newAssessment: {
+						outcome: gr.outcome,
+						rung: gr.outcome === "solved" && !target.independence ? "R0" : null,
+						missClass: gr.outcome === "incorrect" ? (gr.missClass ?? "cue") : gr.missClass,
+						verdict: gr.verdict,
+						gradingMethod: "ai_assessment",
+					},
+				});
+				if (updated) {
+					recallGradesApplied++;
+					const idx = chatExplainEntries.findIndex((e) => e.id === updated.id);
+					if (idx >= 0) chatExplainEntries[idx] = updated;
 				}
 			}
+		}
 
-			// Create deterministic watchpoint on explicit practice misses/struggles
-			const eff = effectiveAssessmentOf(entry).assessment;
-			if (
-				entry.sourceKind === "practice" &&
-				(eff.outcome === "incorrect" ||
-					eff.outcome === "surrendered" ||
-					eff.outcome === "moved_on" ||
-					(eff.outcome === "solved_with_hints" && eff.missClass !== null))
-			) {
-				const missClass: MissClass = eff.missClass ?? "execution";
-				const existingActive = watchpoints.find(
-					(w) =>
-						w.status === "active" &&
-						w.missClass === missClass &&
-						w.competencyIds.some((cid) => entry.competencyIds.includes(cid)),
-				);
-				if (existingActive) {
-					if (!existingActive.evidenceIds.includes(entry.id)) {
-						existingActive.evidenceIds = [...existingActive.evidenceIds, entry.id];
-						existingActive.updatedAt = nowIso;
+		// Deterministic watchpoint creation & auto-resolution for newly added evidence
+		let resolvedWatchpoints = 0;
+		if (newlyCreatedEntries.length > 0 || recallGradesApplied > 0) {
+			const watchpoints = stores.learnerStore.listWatchpoints();
+			let wpDirty = false;
+
+			const latestCanonicalMap = buildCanonicalCompetencyMap(stores.learnerStore.listCompetencies());
+			for (const entry of newlyCreatedEntries) {
+				if (entry.isDiagnostic || entry.competencyIds.length === 0 || entry.independence === "uncertain") continue;
+				// Check auto-resolution first
+				for (const wp of watchpoints) {
+					if (shouldAutoResolveWatchpoint(wp, entry, latestCanonicalMap)) {
+						wp.status = "resolved";
+						wp.resolvedByEvidenceId = entry.id;
+						wp.resolvedAt = entry.at;
+						wp.updatedAt = nowIso;
+						resolvedWatchpoints++;
 						wpDirty = true;
 					}
-				} else {
-					watchpoints.push({
-						id: `wp_${randomUUID().slice(0, 10)}`,
-						subject: entry.subject,
-						topic: entry.topic,
-						competencyIds: entry.competencyIds,
-						title: `${entry.topic}: ${missClass === "discrimination" ? "choosing the right method" : missClass === "cue" ? "spotting the starting cue" : missClass === "structural" ? "core concept gap" : missClass === "careless" ? "small calculation slips" : "execution steps"}`,
-						pattern: eff.verdict.slice(0, 260),
-						missClass,
-						status: "active",
-						evidenceIds: [entry.id],
-						createdAt: entry.at,
-						updatedAt: nowIso,
-						source: "deterministic",
-					});
-					wpDirty = true;
+				}
+
+				// Create deterministic watchpoint on explicit practice misses/struggles
+				const eff = effectiveAssessmentOf(entry).assessment;
+				if (
+					entry.sourceKind === "practice" &&
+					(eff.outcome === "incorrect" ||
+						eff.outcome === "surrendered" ||
+						eff.outcome === "moved_on" ||
+						(eff.outcome === "solved_with_hints" && eff.missClass !== null))
+				) {
+					const missClass: MissClass = eff.missClass ?? "execution";
+					const existingActive = watchpoints.find(
+						(w) =>
+							w.status === "active" &&
+							w.missClass === missClass &&
+							w.competencyIds.some((cid) => entry.competencyIds.includes(cid)),
+					);
+					if (existingActive) {
+						if (!existingActive.evidenceIds.includes(entry.id)) {
+							existingActive.evidenceIds = [...existingActive.evidenceIds, entry.id];
+							existingActive.updatedAt = nowIso;
+							wpDirty = true;
+						}
+					} else {
+						watchpoints.push({
+							id: `wp_${randomUUID().slice(0, 10)}`,
+							subject: entry.subject,
+							topic: entry.topic,
+							competencyIds: entry.competencyIds,
+							title: `${entry.topic}: ${missClass === "discrimination" ? "choosing the right method" : missClass === "cue" ? "spotting the starting cue" : missClass === "structural" ? "core concept gap" : missClass === "careless" ? "small calculation slips" : "execution steps"}`,
+							pattern: eff.verdict.slice(0, 260),
+							missClass,
+							status: "active",
+							evidenceIds: [entry.id],
+							createdAt: entry.at,
+							updatedAt: nowIso,
+							source: "deterministic",
+						});
+						wpDirty = true;
+					}
 				}
 			}
+
+			if (wpDirty) {
+				stores.learnerStore.saveWatchpoints(watchpoints);
+			}
+			if (recallGradesApplied > 0) {
+				reconcileWatchpointsSync();
+			}
+			emitAppDbEvent("learner-memory-changed", { chatId: chat.id });
 		}
 
-		if (wpDirty) {
-			stores.learnerStore.saveWatchpoints(watchpoints);
-		}
-		if (recallGradesApplied > 0) {
-			reconcileWatchpointsSync();
-		}
-		emitAppDbEvent("learner-memory-changed", { chatId: chat.id });
-	}
-
-	return { recordedCount, resolvedWatchpoints };
+		return { recordedCount, resolvedWatchpoints };
+	});
 }
 
 /** Compute nearest upcoming exam day count per competency for sprint refresh tightening. */
@@ -1112,6 +1151,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 						for (const part of msg.content) {
 							if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
 							const c = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
+							if (c.name?.startsWith("problem_") || (c.name === "conclude" && c.id !== entry.toolCallId)) precedingTarget = undefined;
 							if (c.name === "problem") {
 								precedingTarget = Array.isArray(c.arguments?.target) ? c.arguments.target.map(String) : undefined;
 							} else if (c.name === "conclude" && c.id === entry.toolCallId) {
@@ -1279,7 +1319,7 @@ export async function adjustEvidenceEntry(
 			const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
 			const assessment = await runEvidenceReevaluator({
 				engine,
-				entry: initialEntry,
+				entry: originalContext?.answer ? { ...initialEntry, learnerAnswerSummary: originalContext.answer } : initialEntry,
 				learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
 				reasonCategory: input.reasonCategory,
 				...(originalContext ? { originalContext } : {}),
@@ -1287,11 +1327,11 @@ export async function adjustEvidenceEntry(
 			precomputedReeval = {
 				assessment,
 				model: `${engine.model.provider}:${engine.model.id}`,
-				hasVerifiedContext: Boolean(originalContext),
+				hasVerifiedContext: Boolean(originalContext?.modelSolution && originalContext.answer && !originalContext.hintHistory.length && !initialEntry.independence),
 			};
 		}
 
-		return enqueueSqliteLearnerWork(() => {
+		return enqueueSqliteLearnerWork(() => withAppTransaction(() => {
 			const entry = stores.learnerStore.getEvidence(evidenceId);
 			if (!entry) return null;
 
@@ -1344,13 +1384,22 @@ export async function adjustEvidenceEntry(
 				};
 			}
 
+			if (precomputedReeval && JSON.stringify(entry) !== JSON.stringify(initialEntry)) {
+				throw new Error("Assessment changed during re-evaluation. Please retry.");
+			}
+			const next = adjustment.newAssessment;
+			if (next && (entry.independence === "assisted" || entry.original.outcome === "solved_with_hints" ||
+				(entry.original.rung && entry.original.rung !== "R0"))) {
+				if (next.outcome === "solved") next.outcome = "solved_with_hints";
+				if (!next.rung || next.rung === "R0") next.rung = entry.original.rung && entry.original.rung !== "R0" ? entry.original.rung : "R1";
+			} else if (next && (entry.independence || adjustment.isManualOverride) && next.rung === "R0") next.rung = null;
 			const updated = stores.learnerStore.appendEvidenceAdjustment(evidenceId, adjustment);
 			if (updated) {
 				reconcileWatchpointsSync();
 				emitAppDbEvent("learner-memory-changed", { chatId: updated.chatId });
 			}
 			return updated;
-		});
+		}));
 	};
 
 	// Class A when calling the LLM re-evaluator; Class B for local-only adjustments.
@@ -1430,12 +1479,12 @@ export async function mergeCompetencies(sourceIds: readonly string[], targetId: 
  * Rebind early ad-hoc Turn-1 evidence captured under a placeholder topic ("General" / "Untitled session" / "New session")
  * onto the real competency once background `inferSessionMetadata` determines the session's actual topic.
  */
-export async function rebindInferredChatEvidence(
+export function rebindInferredChatEvidence(
 	chatId: string,
 	subject: string,
 	topic: string,
-): Promise<{ reboundCount: number; targetCompetencyId: string }> {
-	return enqueueSqliteLearnerWork(() => {
+) {
+	return withAppTransaction(() => {
 		const target = ensureCompetency({ subject, topic, title: topic });
 		const evidence = stores.learnerStore.readEvidence();
 		const PLACEHOLDER_TOPICS = new Set(["general", "untitled session", "new session", "new lesson", "practice session"]);
@@ -1450,7 +1499,6 @@ export async function rebindInferredChatEvidence(
 			// competencyIds list would otherwise satisfy the placeholder `every`.
 			if (entry.competencyIds.length === 0) return entry;
 			const isPlaceholderEntry =
-				PLACEHOLDER_TOPICS.has(entry.topic.trim().toLowerCase()) ||
 				entry.competencyIds.every((cid) => {
 					const c = compById.get(cid);
 					return c ? PLACEHOLDER_TOPICS.has(c.topic.trim().toLowerCase()) : false;
@@ -1470,8 +1518,23 @@ export async function rebindInferredChatEvidence(
 
 		if (reboundCount > 0) {
 			stores.learnerStore.saveEvidenceAll!(nextEvidence);
+			const moved = new Set(nextEvidence.filter((e,i) => e !== evidence[i]).map(e => e.id));
+			const watchpoints = stores.learnerStore.listWatchpoints();
+			const byId = new Map(nextEvidence.map(e => [e.id, e]));
+			let changed = false;
+			for (const wp of watchpoints) {
+				if (!wp.evidenceIds.some(id => moved.has(id))) continue;
+				const linked = wp.evidenceIds.flatMap(id => byId.get(id)?.competencyIds ?? []);
+				wp.competencyIds = [...new Set([...wp.competencyIds.filter(id => !oldPlaceholderCompIds.has(id)), ...linked])];
+				if (wp.competencyIds.length === 1 && wp.competencyIds[0] === target.id) {
+					wp.subject = target.subject;
+					wp.topic = target.topic;
+				}
+				changed = true;
+			}
+			if (changed) stores.learnerStore.saveWatchpoints(watchpoints);
 			// Archive now-empty placeholder competencies so Learning Profile doesn't show ghost "Untitled session" rows
-			const remainingReferenced = new Set(nextEvidence.flatMap((e) => e.competencyIds));
+			const remainingReferenced = new Set([...nextEvidence, ...watchpoints].flatMap((e) => e.competencyIds));
 			const nowIso = new Date().toISOString();
 			let compsDirty = false;
 			const nextComps = stores.learnerStore.listCompetencies().map((c) => {

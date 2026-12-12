@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, it } from "node:test";
+import type { LhMessage } from "../src/core/native-messages.ts";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-a03-"));
+process.env.LH_DATA_DIR = TEST_ROOT;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_ROOT);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { stores } = await import("../src/server/stores.ts");
+const { recordTurnEvidence, rebindInferredChatEvidence } = await import("../src/server/learner-memory.ts");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+import { computeUserAdjustmentStats } from "../src/core/learner/accuracy.ts";
+import { isIndependentUnassistedProof, deriveCompetencyState } from "../src/core/learner/status.ts";
+import { effectiveAssessmentOf } from "../src/core/contracts/learner.ts";
+
+const time = Date.parse("2026-01-01T10:00:00Z");
+function call(id: string, name: string, args: object, offset = 0) {
+	return { id, role: "assistant", stopReason: "toolUse", timestamp: time + offset, content: [{ type: "toolCall", id, name, arguments: args }] } as unknown as LhMessage;
+}
+function result(id: string, details: object, toolName = "explain") {
+	return { id: id+"-ack", role: "toolResult", toolCallId: id, toolName, isError: false, details, content: [], timestamp: time } as LhMessage;
+}
+function capture(messages: LhMessage[], topic = "Reactions") {
+	const chat = stores.chatStore.createChat(topic, "practice", { subject: "Chemistry", topic });
+	stores.chatStore.saveMessages(chat.id, messages);
+	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	return stores.learnerStore.readEvidence().filter(e => e.chatId === chat.id);
+}
+const solved = { outcome: "solved", rung: "R0", verdict: "Correct" };
+it("grades only the preceding answer, never a different or future answer, and keeps first grades out of corrections", () => {
+	const [a,b] = capture([
+		call("early","grade_recall", solved),
+		result("a", {kind:"explain", text:"A"}),
+		call("wrong","grade_recall", {...solved,toolCallId:"missing"}),
+		result("b", {kind:"explain", text:"B"}),
+		call("ok","grade_recall", solved),
+	]);
+	assert.equal(effectiveAssessmentOf(a!).assessment.outcome,"ungraded");
+	assert.equal(effectiveAssessmentOf(b!).assessment.outcome,"solved");
+	assert.equal(computeUserAdjustmentStats([b!]).totalAdjustedEvidence,0);
+});
+
+const pose = (id = "p") => call(id,"problem",{statement:"Identify the ion",modelSolution:"Na+"});
+const comment = { id:"hint", role:"assistant", timestamp:time+5, content:[{type:"text",text:"Look at the colour."}] } as LhMessage;
+it("keeps earlier questions independent and distinguishes uncertain, supported and invalid plugin poses", () => {
+	const [clean, uncertain, helped, invalid, code] = capture([
+		comment, pose(), call("c","conclude",solved,10),
+		pose("p2"), comment, call("c2","conclude",solved,10),
+		pose("p3"), call("c3","conclude",{...solved,rung:"R2"},10),
+		pose("old"),call("bad","problem_code",{statement:"Code"}),result("bad",{pluginProblem:{}},"problem_code"),call("c4","conclude",solved,10),
+		result("code",{kind:"plugin-question", answer:"x", grading:{result:{status:"passed"}}},"coding_question"),
+	]);
+	assert.ok(isIndependentUnassistedProof(clean!));
+	assert.equal(isIndependentUnassistedProof(uncertain!),false);
+	assert.equal(uncertain!.original.outcome,"solved");
+	assert.equal(helped!.original.outcome,"solved_with_hints");
+	assert.deepEqual(invalid!.competencyIds,[]);
+	assert.equal(isIndependentUnassistedProof(code!),false);
+});
+
+it("rolls back evidence and grades if the watchpoint write fails, retries once and rebinds its links", async () => {
+	const chat = stores.chatStore.createChat("General","practice",{subject:"Synthetic",topic:"General"});
+	stores.chatStore.saveMessages(chat.id,[pose(),call("miss","conclude",{outcome:"surrendered",rung:null}),result("x",{kind:"explain",text:"A"}),call("grade","grade_recall",solved)]);
+	const replay = () => recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	const ledger = () => stores.learnerStore.readEvidence().filter(e=>e.chatId===chat.id);
+	const save = stores.learnerStore.saveWatchpoints;
+	stores.learnerStore.saveWatchpoints = () => { throw Error("interrupt"); };
+	try { assert.throws(replay,/interrupt/); } finally { stores.learnerStore.saveWatchpoints = save; }
+	closeAllAppDbs();
+	assert.equal(ledger().length,0);
+	replay(); replay();
+	assert.equal(ledger().length,2);
+	assert.equal(ledger().find(e=>e.toolCallId==="x")!.adjustments.length,1);
+	const wp = () => stores.learnerStore.listWatchpoints().find(w=>w.evidenceIds.includes(ledger().find(e=>e.toolCallId==="miss")!.id))!;
+	const before = wp().competencyIds;
+	stores.learnerStore.saveWatchpoints = () => { throw Error("interrupt"); };
+	try { assert.throws(() => rebindInferredChatEvidence(chat.id,"Synthetic","Ions"),/interrupt/); }
+	finally { stores.learnerStore.saveWatchpoints = save; }
+	closeAllAppDbs();
+	assert.deepEqual(ledger()[0]!.competencyIds,before);
+	const {targetCompetencyId} = await rebindInferredChatEvidence(chat.id,"Synthetic","Ions");
+	assert.deepEqual(wp().competencyIds,[targetCompetencyId]);
+	assert.equal(wp().status,"active");
+});
+
+import { dismissAppends, parseDismissInput, inputAppends } from "../src/core/input-events.ts";
+it("replays the outstanding retest on Next after interruption until a fresh matching problem is completed", () => {
+	const messages = [call("p","problem",{statement:"Old",target:["ion"]}),result("p",{},"problem"),
+		call("end","conclude",{...solved,retest:true}),result("end",{},"conclude")];
+	const next = () => JSON.stringify(inputAppends({kind:"practice",messages},{type:"next"}));
+	assert.match(next(),/ion/);
+	for (const [id,statement,target] of [["a","Old","ion"],["b","New","acid"],["c","New","ion"]] as const) {
+		messages.push(call(id,"problem",{statement,target:[target]}),result(id,{},"problem"),
+			call(id+"end","conclude",solved),result(id+"end",{},"conclude"));
+		assert.equal(next().includes("retest"),id!=="c");
+	}
+});
+it("distinguishes all skip reasons and preserves earlier proofs when stuck", () => {
+	for (const reason of ["later","unclear","stuck"]) {
+		const messages = [pose(),result("p",{},"problem")];
+		const skip = dismissAppends({messages},parseDismissInput({type:"dismiss-problem",problemCallId:"p",reason}));
+		assert.match(JSON.stringify(skip),new RegExp(reason));
+		const entries = capture([...messages,...skip]);
+		assert.equal(entries.length,reason==="stuck"?1:0);
+		if (reason==="stuck") assert.equal(entries[0]!.independence,"stuck");
+	}
+});
+
+it("limits side questions to the attempt in normal and blind practice, including interrupted answers", () => {
+	for (const sessionIntent of ["practice","blind_retest"] as const) {
+		for (const offset of [-1,5,11]) {
+			const chat = stores.chatStore.createChat("Side","practice",{sessionIntent,topic:"Side"});
+			chat.messages = [pose(),result("p",{},"problem"),call("done","conclude",solved,10)];
+			chat.sideChats = [{ messages:[{role:"user",at:new Date(time+offset).toISOString()}] }] as typeof chat.sideChats;
+			recordTurnEvidence(chat);
+			const entry = stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id)!;
+			assert.equal(isIndependentUnassistedProof(entry),offset!==5);
+			assert.equal(entry.independence,offset===5?"uncertain":undefined);
+			assert.equal(entry.original.outcome,"solved");
+		}
+	}
+});
+it("keeps spaced proofs across uncertainty, separates exam refresh and resets after a real setback", () => {
+	const [entry] = capture([pose(),result("p",{},"problem"),call("clean","conclude",solved)],"Spacing");
+	const comp = stores.learnerStore.getCompetency(entry!.competencyIds[0]!)!;
+	const at = (hours:number) => new Date(time + hours*3600000).toISOString();
+	const proof = (hours:number) => ({...entry!,id:String(hours),at:at(hours)});
+	const history = [proof(0),proof(2)];
+	const state = (nearestExamDays=10) => deriveCompetencyState(comp,history,[],undefined,{now:new Date(at(98)),nearestExamDays});
+	assert.equal(state().independentProofCount,1);
+	history.push(proof(25),{...proof(27),independence:"uncertain"});
+	assert.equal(state().masteryStatus,"consolidated");
+	assert.equal(state().dueState,"none");
+	assert.equal(state(2).dueState,"refresh_due");
+	history.push({...proof(28),original:{...entry!.original,outcome:"incorrect"}});
+	assert.equal(state().independentProofCount,0);
+	assert.equal(state().dueState,"blind_retest_due");
+});
+
+it("prevents a repeated surface or wrong target in a requested retest", async () => {
+	const {createPracticeGate,admitPracticeProblem} = await import("../src/agent/tools/practice.ts");
+	const messages = [call("p","problem",{statement:"Old",target:["ion"]}),result("p",{},"problem"),
+		call("end","conclude",{...solved,retest:true}),result("end",{},"conclude")];
+	messages.push(...inputAppends({kind:"practice",messages},{type:"next"}));
+	const gate = createPracticeGate({chatId:"synthetic",chatStore:{getChat:()=>({messages})}});
+	assert.ok(admitPracticeProblem(gate,{statement:"Old",target:["ion"]})?.isError);
+	assert.ok(admitPracticeProblem(gate,{statement:"New",target:["acid"]})?.isError);
+	assert.equal(admitPracticeProblem(gate,{statement:"Fresh",target:["ion"]}),undefined);
+});
+it("treats a revealed committed solution as support despite R0, and a stopped comment as uncertain", () => {
+	const [shown,stopped] = capture([pose(),{...comment,content:[{type:"text",text:"Na+"}]} as LhMessage,
+		call("after","conclude",solved),pose("second"),{...comment,stopReason:"aborted"} as LhMessage,call("stopped","conclude",solved)]);
+	assert.equal(shown!.original.outcome,"solved_with_hints");
+	assert.equal(stopped!.independence,"uncertain");
+});
+
+it("keeps explain side help out of independent free recall, including implicit grading", () => {
+	const chat = stores.chatStore.createChat("Side recall");
+	chat.messages = [call("ask","explain",{question:"Why?",correctAnswer:"Ions"}),
+		{...result("ask",{kind:"explain",text:"Ions"}),timestamp:time+10},call("gr","grade_recall",solved,20)];
+	chat.sideChats = [{messages:[{role:"user",at:new Date(time+5).toISOString()}]}] as typeof chat.sideChats;
+	recordTurnEvidence(chat);
+	const entry = stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id)!;
+	assert.equal(entry.independence,"uncertain");
+	assert.equal(effectiveAssessmentOf(entry).assessment.rung,null);
+});
+it("resolves decorated titles and excludes unverifiable legacy plugin broadcasts", async () => {
+	const { ensureCompetency,repairLegacyLearnerEvidence } = await import("../src/server/learner-memory.ts");
+	const comp = ensureCompetency({subject:"Test",topic:"Salts",title:":Salts."});
+	const [ev] = capture([call("salt","problem",{statement:"Ion",target:["Salts"]}),call("salt-end","conclude",solved)]);
+	assert.deepEqual(ev!.competencyIds,[comp.id]);
+	const [legacy] = capture([call("bad","problem_demo",{statement:"old"}),result("bad",{pluginProblem:null},"problem_demo"),call("invalid","conclude",solved)]);
+	const all = stores.learnerStore.readEvidence();
+	stores.learnerStore.saveEvidenceAll!(all.map(e => e.id===legacy!.id ? {...e, isContrastDrill:true,competencyIds:[comp.id,"legacy-b"]}:e));
+	await repairLegacyLearnerEvidence({force:true});
+	assert.equal(stores.learnerStore.getEvidence(legacy!.id)!.adjustments.at(-1)?.action,"exclude");
+	await rebindInferredChatEvidence(legacy!.chatId!, "Test", "New topic");
+	assert.deepEqual(stores.learnerStore.getEvidence(legacy!.id)!.competencyIds,[comp.id,"legacy-b"]);
+});
+
+it("rolls a failed first grade back with the answer and never double-counts its retry", () => {
+	const chat = stores.chatStore.createChat("First grade");
+	chat.messages = [result("a", {kind:"explain",text:"A"}),call("grade","grade_recall",solved)];
+	const save = stores.learnerStore.appendEvidenceAdjustment;
+	stores.learnerStore.appendEvidenceAdjustment = () => { throw Error("interrupt grade"); };
+	try { assert.throws(() => recordTurnEvidence(chat),/interrupt grade/); }
+	finally { stores.learnerStore.appendEvidenceAdjustment = save; }
+	closeAllAppDbs();
+	const read = () => stores.learnerStore.readEvidence().filter(e=>e.chatId===chat.id);
+	assert.deepEqual(read(),[]);
+	recordTurnEvidence(chat);
+	recordTurnEvidence(chat);
+	closeAllAppDbs();
+	assert.equal(read().length,1);
+	assert.equal(read()[0]!.adjustments.length,1);
+	assert.equal(computeUserAdjustmentStats(read()).reevaluatedCount,0);
+});
+it("keeps the active difficulty and proof together when a correction fails", async () => {
+	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
+	const [miss,proof] = capture([pose(),call("miss","conclude",{outcome:"surrendered",rung:"R2"}),
+		pose("fresh"),call("pass","conclude",solved,1000)],"Correction");
+	const wp = () => stores.learnerStore.listWatchpoints().find(w=>w.evidenceIds.includes(miss!.id))!;
+	assert.equal(wp().resolvedByEvidenceId,proof!.id);
+	const save = stores.learnerStore.saveWatchpoints;
+	const exclude = () => adjustEvidenceEntry(proof!.id,{action:"exclude",reasonCategory:"typo"});
+	stores.learnerStore.saveWatchpoints = () => {throw Error("interrupt correction");};
+	try { await assert.rejects(exclude(),/interrupt correction/); }
+	finally { stores.learnerStore.saveWatchpoints = save; }
+	closeAllAppDbs();
+	assert.equal(wp().status,"resolved");
+	assert.equal(stores.learnerStore.getEvidence(proof!.id)!.adjustments.length,0);
+	await exclude();
+	closeAllAppDbs();
+	assert.equal(wp().status,"active");
+	assert.equal(stores.learnerStore.getEvidence(proof!.id)!.adjustments.length,1);
+});
+it("shows unverified work separately from supported work in the existing session panel", async () => {
+	const { buildSessionPanelView } = await import("../src/core/learner/brief.ts");
+	const evidence = capture([pose(),comment,call("first","conclude",solved,10),
+		pose("next"),call("second","conclude",{...solved,rung:"R2"},20)],"Panel");
+	const panel = buildSessionPanelView({chatId:evidence[0]!.chatId!,activeProblem:false,competencies:[],watchpoints:[],evidence});
+	assert.deepEqual(panel.recentSessionEvidence.map(e=>e.summaryLabel),["Solved with a hint","Independence unverified"]);
+});

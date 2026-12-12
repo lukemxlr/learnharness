@@ -5,6 +5,7 @@ import type { CallUsage, ChatRecord } from "../core/contracts/chat.ts";
 import { emit } from "../core/events.ts";
 import { failedOutputCallIds, userFacingTextOf, type LhMessage } from "../core/native-messages.ts";
 import type { ChatStore } from "../core/ports.ts";
+import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { rebindInferredChatEvidence } from "./learner-memory.ts";
 
 interface SessionMetadata {
@@ -89,22 +90,24 @@ export async function inferSessionMetadata(
 			emit("record-changed", { chatId: chat.id });
 		}
 	}
-	const fresh = store.getChat(chat.id);
-	if (!fresh || fresh.messages.findLast(isDialogue)?.id !== lastMessage?.id) return;
-	const updates = applySessionMetadata(fresh, result);
-	if (updates.title) {
-		store.renameChat(chat.id, updates.title);
-		emit("record-changed", { chatId: chat.id });
-	}
-	if (updates.learningContext) {
-		store.saveLearningContext?.(chat.id, updates.learningContext);
-		if (updates.learningContext.topic) {
-			await rebindInferredChatEvidence(
-				chat.id,
-				updates.learningContext.subject || "General",
-				updates.learningContext.topic,
-			).catch(() => {});
+	withAppTransaction(() => {
+		const fresh = store.getChat(chat.id);
+		if (!fresh || fresh.messages.findLast(isDialogue)?.id !== lastMessage?.id) return;
+		const updates = applySessionMetadata(fresh, result);
+		if (updates.title) {
+			store.renameChat(chat.id, updates.title);
+			emitAppDbEvent("record-changed", { chatId: chat.id });
 		}
-		emit("learner-memory-changed", { chatId: chat.id });
-	}
+		if (updates.learningContext) {
+			store.saveLearningContext?.(chat.id, updates.learningContext);
+			if (updates.learningContext.topic) {
+				rebindInferredChatEvidence(
+					chat.id,
+					updates.learningContext.subject || "General",
+					updates.learningContext.topic,
+				);
+			}
+			emitAppDbEvent("learner-memory-changed", { chatId: chat.id });
+		}
+	});
 }

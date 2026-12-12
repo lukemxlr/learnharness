@@ -30,6 +30,14 @@ const PANEL_OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 	ungraded: "Submitted",
 };
 
+export function attemptQualification(entry: EvidenceEntry) {
+	if (entry.independence === "uncertain") return "Independence unverified";
+	if (entry.independence === "automated") return "Automated check only";
+	if (entry.independence === "stuck") return "Help requested";
+	if (effectiveAssessmentOf(entry).isManualOverride) return "Unverified correction";
+	return undefined;
+}
+
 function formatPanelAttemptSummary(outcome: EvidenceOutcome, rung: PracticeRung | null): string {
 	if (outcome === "solved") {
 		if (rung === null || rung === "R0") return "Solved without help";
@@ -249,8 +257,8 @@ export function buildSessionPanelView(params: {
 				at: e.at,
 				topic: e.topic,
 				outcome: eff.assessment.outcome,
-				helpLabel: formatRungLabel(eff.assessment.rung),
-				summaryLabel: formatPanelAttemptSummary(eff.assessment.outcome, eff.assessment.rung),
+				helpLabel: attemptQualification(e) ?? formatRungLabel(eff.assessment.rung),
+				summaryLabel: attemptQualification(e) ?? formatPanelAttemptSummary(eff.assessment.outcome, eff.assessment.rung),
 				verdict: hideVerdict
 					? "Feedback notes are paused while you solve this problem so nothing gives the method away."
 					: eff.assessment.verdict,

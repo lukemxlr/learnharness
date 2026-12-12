@@ -40,7 +40,7 @@ import {
 	isSideQuestionMarker,
 	danglingQuestionOf,
 	newAnswerResult,
-	newNextMessage,
+	newNextMessage, pendingRetest, type ProblemSkipReason,
 	newProblemDismissedMarker,
 	newThinkingMessage,
 	newUserMessage,
@@ -101,7 +101,7 @@ export type DismissInput =
 	/** The problem discard (practice, owner 2026-10-04): ask-style — the
 	 *  silent route appends the UI-only marker and wakes nothing; the
 	 *  conclude pair rides the user's NEXT input (inputAppends). */
-	| { type: "dismiss-problem"; problemCallId: string };
+	| { type: "dismiss-problem"; problemCallId: string; reason?: ProblemSkipReason };
 
 /** Parse and validate a dismissal event off a request body. */
 export function parseDismissInput(input: unknown): DismissInput {
@@ -115,7 +115,9 @@ export function parseDismissInput(input: unknown): DismissInput {
 		if (typeof i.problemCallId !== "string" || i.problemCallId.length === 0) {
 			throw new ChatInputError("dismiss-problem input requires problemCallId");
 		}
-		return { type: "dismiss-problem", problemCallId: i.problemCallId };
+		const reason = i.reason;
+		if (reason !== undefined && reason !== "later" && reason !== "unclear" && reason !== "stuck") throw new ChatInputError("Invalid skip reason");
+		return { type: "dismiss-problem", problemCallId: i.problemCallId, ...(reason ? { reason } : {}) };
 	}
 	if (i.type !== "dismiss") throw new ChatInputError(`unknown input type: ${String(i.type)}`);
 	if (typeof i.toolCallId !== "string" || i.toolCallId.length === 0) {
@@ -167,7 +169,7 @@ export function dismissAppends(record: { messages: LhMessage[] }, input: Dismiss
 		if (!active || active.toolCallId !== input.problemCallId) {
 			throw new ChatInputError("dismiss-problem input targets no active problem");
 		}
-		return [newProblemDismissedMarker(input.problemCallId)];
+		return [newProblemDismissedMarker(input.problemCallId, input.reason)];
 	}
 	const pending = danglingQuestionOf(record.messages);
 	if (!pending || pending.toolCallId !== input.toolCallId) {
@@ -367,7 +369,7 @@ export function inputAppends(
 			if (activeProblemOf(record.messages)) {
 				throw new ChatInputError("next input requires no active problem");
 			}
-			return [...dismissalConclusion(record), newNextMessage()];
+			return [...dismissalConclusion(record), newNextMessage(pendingRetest(record.messages))];
 		}
 	}
 }

@@ -86,6 +86,7 @@ export function resolveLearnerSettings(settings?: LearnerMemorySettings): Requir
 
 /** True when an evidence entry counts as an independent, unassisted proof eligible for Provisional / Consolidated. */
 export function isIndependentUnassistedProof(entry: EvidenceEntry): boolean {
+	if (entry.independence || entry.original.outcome === "solved_with_hints" || (entry.original.rung && entry.original.rung !== "R0")) return false;
 	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
 	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
 	// Manual overrides NEVER count as independent spaced R0 proofs (Addendum v1.1).
@@ -107,6 +108,7 @@ export function isIndependentUnassistedProof(entry: EvidenceEntry): boolean {
 
 /** True when a graded free-recall explanation demonstrates independent recall (counts for Provisional, never Consolidated alone). */
 export function isIndependentFreeRecallProof(entry: EvidenceEntry): boolean {
+	if (entry.independence || entry.original.outcome === "solved_with_hints" || (entry.original.rung && entry.original.rung !== "R0")) return false;
 	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
 	if (entry.sourceKind !== "explain" && entry.questionMode !== "free_recall") return false;
 	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
@@ -203,7 +205,10 @@ export function deriveCompetencyState(
 		.filter((e) => matchesCompetency(e.competencyIds))
 		.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 	const activeEvidence = relatedEvidence.filter((e) => !isEvidenceExcluded(e));
-	const assessedEvidence = activeEvidence.filter((e) => !isUngradedEvidence(e) && !e.isDiagnostic);
+	const assessedEvidence = activeEvidence.filter((e) => {
+		if (isUngradedEvidence(e) || e.isDiagnostic || e.independence === "uncertain" || e.independence === "stuck") return false;
+		return e.independence !== "automated" || effectiveAssessmentOf(e).assessment.outcome !== "solved";
+	});
 	const excludedEvidenceCount = relatedEvidence.length - activeEvidence.length;
 	const activeWatchpoints = allWatchpoints.filter(
 		(w) => w.status === "active" && matchesCompetency(w.competencyIds),
@@ -224,7 +229,9 @@ export function deriveCompetencyState(
 			activeWatchpointCount: 0,
 			...(lastEvidenceAt ? { lastEvidenceAt } : {}),
 			explanation:
-				activeEvidence.length > 0
+				lastEvidence?.independence === "uncertain" ? "Independence unverified. Try a fresh problem on your own."
+					: lastEvidence?.independence === "automated" ? "Tests passed. An independent application check is still needed."
+					: activeEvidence.length > 0
 					? "Submitted an ungraded explanation — complete a graded check to measure mastery."
 					: "Not practiced yet.",
 		};
