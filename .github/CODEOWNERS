@@ -1,0 +1,3 @@
+# Default reviewers for this single-maintainer repository.
+# Ensures every pull request touching any path requests a maintainer review.
+* @lukemxlr
