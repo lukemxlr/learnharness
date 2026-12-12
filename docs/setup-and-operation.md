@@ -364,7 +364,9 @@ case "$ENV_FILE" in *\**|*\?*|*\[*) echo "ABORT: glob EnvironmentFile=" >&2; exi
 
 PROFILE="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^LH_DATA_DIR=//p')"
 PORT="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^PORT=//p')"
-[ -n "$PROFILE" ] && [ -d "$PROFILE" ] || { echo "ABORT: cannot determine effective LH_DATA_DIR" >&2; exit 1; }
+case "$PROFILE" in /*) ;; *) echo "ABORT: LH_DATA_DIR must be absolute (relative values resolve differently in the app): $PROFILE" >&2; exit 1;; esac
+[ -d "$PROFILE" ] || { echo "ABORT: cannot determine effective LH_DATA_DIR" >&2; exit 1; }
+[ "$(realpath "$PROFILE")" = "$PROFILE" ] || { echo "ABORT: LH_DATA_DIR must be canonical and symlink-free: $PROFILE" >&2; exit 1; }
 
 sudo systemctl stop "$SERVICE"
 if systemctl is-active --quiet "$SERVICE"; then echo "ABORT: service still active" >&2; exit 1; fi
@@ -373,10 +375,11 @@ if systemctl is-active --quiet "$SERVICE"; then echo "ABORT: service still activ
 # B1.1: markers are BINDING. An unreadable profile aborts; recovery/migration
 # markers abort for every target; any marker aborts a legacy-json target.
 ENTRIES="$(ls -1A "$PROFILE")" || { echo "ABORT: cannot list profile" >&2; exit 1; }
-MARKERS="$(printf '%s\n' "$ENTRIES" | grep -E '^(learnharness\.db|\.profile\.lock|\.migrating|\.restore-|\.replace-journal)' || true)"
-RECOVERY="$(printf '%s\n' "$ENTRIES" | grep -E '^(\.migrating|\.restore-|\.replace-journal)' || true)"
-[ -z "$RECOVERY" ] || { echo "ABORT: recovery/migration markers present: $RECOVERY; follow Section 6.4" >&2; exit 1; }
-[ -n "$MARKERS" ] && [ "$TARGET_SCHEMA" -ge 1 ] || [ -z "$MARKERS" ] || { echo "ABORT: profile markers with legacy-json/unknown target" >&2; exit 1; }
+MARKER_COUNT="$(printf '%s\n' "$ENTRIES" | grep -cE '^(learnharness\.db|\.profile\.lock|\.migrating|\.restore-|\.replace-journal)' || true)"
+RECOVERY_COUNT="$(printf '%s\n' "$ENTRIES" | grep -cE '^(\.migrating|\.restore-|\.replace-journal)' || true)"
+case "$MARKER_COUNT$RECOVERY_COUNT" in *[!0-9]*|"") echo "ABORT: marker inspection failed" >&2; exit 1;; esac
+[ "$RECOVERY_COUNT" -eq 0 ] || { echo "ABORT: recovery/migration markers present; follow Section 6.4" >&2; exit 1; }
+[ "$MARKER_COUNT" -eq 0 ] || [ "$TARGET_SCHEMA" -ge 1 ] || { echo "ABORT: profile markers with legacy-json/unknown target" >&2; exit 1; }
 if [ -e "$PROFILE/learnharness.db" ]; then
   DB_VERSION="$(sudo node -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(process.argv[1],{readOnly:true}); console.log(db.prepare("PRAGMA user_version").get().user_version); db.close()' "$PROFILE/learnharness.db")" || { echo "ABORT: cannot read PRAGMA user_version" >&2; exit 1; }
   { [ "$TARGET_SCHEMA" -ge 1 ] && [ "$DB_VERSION" -le "$TARGET_SCHEMA" ]; } || { echo "ABORT: target schema $TARGET_SCHEMA incompatible with profile user_version $DB_VERSION" >&2; exit 1; }
