@@ -264,7 +264,13 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 			}
 			const before = messages.slice(0,index);
 			const pose = activeProblemOf(before);
-			if (!pose || !pose.input) return null;
+			if (!pose?.input) return null;
+			// Active-problem replay skips unreadable snapshots. An acknowledged newer pose still bounds grading.
+			const acknowledged = new Set(before.flatMap(m => m.role === "toolResult" && !m.isError ? [m.toolCallId] : []));
+			const latestPose = before.flatMap(m => m.role === "assistant" ? m.content : []).findLast(b =>
+				b.type === "toolCall" && acknowledged.has(b.id) && (b.id === pose.toolCallId || isPluginPoseName(b.name)),
+			);
+			if (latestPose?.type !== "toolCall" || latestPose.id !== pose.toolCallId) return null;
 			const start = before.findLastIndex(m => m.role === "assistant" && m.content.some(b => b.type === "toolCall" && b.id === pose.toolCallId));
 			const hintHistory = sideHints(before[start]!.timestamp, msg.timestamp);
 			let answer: string | undefined;
@@ -1324,6 +1330,9 @@ export async function adjustEvidenceEntry(
 		let precomputedReeval: { assessment: EvidenceAssessment; model: string; hasVerifiedContext: boolean } | null = null;
 		if (input.action === "re_evaluate") {
 			const originalContext = extractReevalOriginalContext(initialEntry);
+			if (initialEntry.sourceKind === "practice" && !originalContext) {
+				throw new Error("Cannot reconstruct the original practice task for re-evaluation.");
+			}
 			const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
 			const assessment = await runEvidenceReevaluator({
 				engine,

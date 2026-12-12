@@ -1023,6 +1023,35 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	assert.doesNotMatch(prompt,/Look at the colour|Draft/);
 });
 
+it("rejects re-evaluation without borrowing a previous solution or answer when the coding snapshot is missing or invalid", async () => {
+	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	for (const details of [{}, { pluginProblem: { problemId: "broken" } }]) {
+		const chat = stores.chatStore.createChat("Coding", "practice");
+		const messages = [
+			["old", "problem", { statement: "Old task", modelSolution: "Old key" }, {}],
+			["code", "coding_problem", {}, details],
+			["end", "conclude", { outcome: "solved", rung: "R0", verdict: "Correct" }, {}],
+		] as const;
+		stores.chatStore.saveMessages(chat.id, messages.flatMap(([id, name, args, data]) => [
+			{ id, role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] },
+			{ id: id+"-ack", role: "toolResult", toolCallId: id, toolName: name, details: data, content: [], isError: false },
+			...(id === "old" ? [{ id: "draft", role: "custom", customType: "practice-thinking", details: { problemCallId: id, text: "Old answer" } }] : []),
+		]).map((m, i) => ({ ...m, timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
+		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+		const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id && e.toolCallId === "end")!;
+		const engine = scriptedToolEngine([{ name: "submit_reevaluation", arguments: {
+			outcome: "solved", rung: "R0", missClass: null, verdict: "Correct",
+		} }]);
+		let prompt = "";
+		const stream = engine.streamFn!;
+		engine.streamFn = (...args) => { prompt = JSON.stringify(args[1]); return stream(...args); };
+		await assert.rejects(adjustEvidenceEntry(entry.id, { action: "re_evaluate", reasonCategory: "other", engine }), /cannot reconstruct/i);
+		assert.equal(prompt, "");
+		assert.deepEqual(stores.learnerStore.getEvidence(entry.id), entry);
+	}
+});
+
 it("keeps a newer learner correction when a slow model finishes", async () => {
 	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
 	const { stores } = await import("../src/server/stores.ts");
