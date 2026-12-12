@@ -3,7 +3,7 @@
 > **Stand:** 2026-12-12<br>
 > **Basis:** `main` @ `bb2afd2e`  
 > **Branch:** `m0/m0-08-platform-acceptance` (unpushed)  
-> **Aktueller Prüfstand:** B1.1 auf `154a88e6` akzeptiert. Kumulative M0-Bestätigung ausstehend (§22).
+> **Aktueller Prüfstand:** Kumulatives technisches M0-GO auf `caf2bf90` (§22). Nutzerfreigabe zur Integration ausstehend.
 > **Stopp vor Integration:** Lokale `main` bleibt auf `bb2afd2e`. Kein Push, kein M1.
 
 ---
@@ -16,7 +16,7 @@
 | [`M0-08-T2`](./m0-08/issues/M0-08-T2-update-server-upgrade-rollback-contract.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** | `92ec727e61ac54b7c8911092faef9d83f1620d52` | Interner Zwei-Achsen-`/code-review` (Poll-Intervall-Validierung, fail-closed `stop_service_and_verify`, Hot-`-journal`-Replay, `TAG`-Validierung, `\t`-Framing) → DeepSeek-Erstreview `NO-GO` auf `82f7763c` (B1: mehrzeilige `systemctl show -p EnvironmentFiles`-Ausgabe) → TDD-Fix `92ec727e` → Unabhängiger DeepSeek-Re-Review (`opencode` / `deepseek/deepseek-flash`, `variant: "max"`): **`GO`** auf `92ec727e` (0 Blocker; `bash -n`, 12/12 Linux-Vertragstests, `eslint`, `tsc`, `graphify update .` Exit 0) |
 | [`M0-08-T3`](./m0-08/issues/M0-08-T3-linux-docker-posix-skips-and-sigterm.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** | `82c0c6d3a110ec5e2d15f5f9925d1b175b11d506` | Interner Standards-/Spec-Review GO; unabhängiger DeepSeek-Max-Ticket-Review Standards GO / Spec GO, 0 Blocker (§10) |
 | [`M0-08-T4`](./m0-08/issues/M0-08-T4-windows-packaged-electron-and-nsis.md) | **ERLEDIGT auf `m0/m0-08-platform-acceptance`** (externes Ticket-GO vom Nutzer akzeptiert) — automatisierte S1–S4, echte NSIS-Installation/Upgrade und visuelle GUI-Abnahme **PASS**; interner und unabhängiger Review **GO** | `2dfd25c6fe59a0b2ab4d1051b0a0053df086eead` + Build-Artefakte; Doku/Review `10c183e8790283871222a42d2d2f3b04a30b31a6`; GO-Akzeptanz `35d80be49beadc21ea456de63ded9b60ceb95f4e` | Build 10/10 Exit 0, Native 33/33, paketierte S1–S4 **85 Checks / 0 Fail**; NSIS v0.8.2→M0-08 + Migration + Quit/Restart/Final PASS; TDD-Health-Fix; reale Profile unverändert; interner Standards/Spec GO und unabhängiger DeepSeek-GO, 0 Blocker; externes GO akzeptiert; siehe §11 |
-| [`M0-08-T5`](./m0-08/issues/M0-08-T5-linux-systemd-and-final-m0-gate.md) | **In Review** · gezielte Restbefunde geschlossen | Updater `2ae44103`, manueller Preflight `154a88e6` | §§21–22 und [Reviewkette](./m0-audit/REVIEWS.md) |
+| [`M0-08-T5`](./m0-08/issues/M0-08-T5-linux-systemd-and-final-m0-gate.md) | **Technisches GO, Integration offen** | Updater `2ae44103`, manueller Preflight `154a88e6` | §§21–22 und [Reviewkette](./m0-audit/REVIEWS.md) |
 
 ---
 
@@ -272,3 +272,4 @@
 - Der kumulative Review auf `efb69dc0` bestätigte die kombinierte Evidenz mit zwei offenen Befunden. B2 erhielt auf `2ae44103` GO (33/33 Vertragstests). Seitdem änderten sich ausschließlich Dokumentationsdateien einschließlich des ausführbaren manuellen Preflights. B1.2 erhielt auf `80b1fd23` GO, B1.1 auf `154a88e6` GO, vom Nutzer akzeptiert. Details im [Reviewprotokoll](./m0-audit/REVIEWS.md).
 - Das LXC-Archiv aus §21 ist per SHA-256 bestätigt. Es belegt den damaligen C1-Stand. Für die spätere PORT-Korrektur gilt der gezielte Vertragsnachweis, für den manuellen Preflight der isolierte Bash-Nachweis. Keine erneute Vollabnahme.
 - [Issue #15](https://github.com/lukemxlr/learnharness/issues/15) ist offen. Projektstatus beim Abgleich `In Progress`. Vor Integration kein `Ready for Release`, kein `Released`. Die lokale `main` ist die private Integrationslinie. Öffentlich bleibt `origin/main` auf der stabilen v0.8.x-Linie (`3f5a8090`), `origin/develop/v0.9.0` auf `79c771f3`. Sync #36, #30 und D9 bleiben separat. Keine Veröffentlichung der lokalen `main`.
+- **Unabhängige kumulative Bestätigung auf `caf2bf90` erhalten.** Technisches M0-GO mit einem nicht blockierenden Bedienhinweis zum manuellen Rebuild im [Reviewprotokoll](./m0-audit/REVIEWS.md). Nächster Entscheidungspunkt ist die Nutzerfreigabe zur lokalen Integration.

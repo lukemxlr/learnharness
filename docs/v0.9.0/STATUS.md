@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand 2026-12-12** · M0-08 auf `m0/m0-08-platform-acceptance`. T1–T4 akzeptiert. T5 hat das gezielte B1.1-GO auf `154a88e6`, vom Nutzer akzeptiert. Die kumulative M0-Bestätigung steht aus. Integration, Push und M1 sind gesperrt.
+> **Stand 2026-12-12** · **Kumulatives technisches M0-GO** auf `caf2bf90` nach akzeptiertem B1.1-GO auf `154a88e6`. Der Branch `m0/m0-08-platform-acceptance` wartet auf die ausdrückliche Nutzerfreigabe zur Integration. Kein Push, kein M1.
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > **M0-07 Planung, Tickets & Checkpoint:** [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · [`m0-07/issues/`](./m0-07/issues/) · [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md)  
@@ -20,7 +20,7 @@
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **In Review** | M0-07 lokal integriert und verifiziert. M0-08 siehe §2.3. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **Technisches GO, Integration offen** | M0-07 lokal integriert und verifiziert. M0-08 siehe §2.3. |
 | **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
 | **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
 | **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
