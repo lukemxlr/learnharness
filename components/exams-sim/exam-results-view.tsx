@@ -12,7 +12,7 @@
  * - Sticky bottom Commit bar with exact Learning Profile impact + 1-click "Practice Missed Topics" CTA
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -28,7 +28,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
-import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
+import { MaterialCoverageStrip, withRemovedLibraryMarking } from "@/components/material-coverage-strip";
+import { libraryRequest } from "@/components/library/library-picker";
 import { formatShortDate } from "@/components/ui/study-format";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import {
@@ -39,6 +40,7 @@ import {
 	normalizeBareMathText,
 	taskHasUnresolvedGoodNotesPages,
 	type CriterionGradeResult,
+	type LibraryListResponse,
 	type MockExamSimulation,
 } from "@/src/core";
 import { MarkdownMathView } from "./markdown-math-view";
@@ -84,6 +86,19 @@ export function ExamResultsView({
 	const [previewImgFailed, setPreviewImgFailed] = useState<Record<string, boolean>>({});
 	const [previewRetrySeq, setPreviewRetrySeq] = useState<Record<string, number>>({});
 	const previewTriggerByTaskRef = useRef<Record<string, HTMLElement | null>>({});
+	// Library sources deleted since this exam was created are marked in the coverage strip.
+	const [libraryKnownIds, setLibraryKnownIds] = useState<ReadonlySet<string> | null>(null);
+	const sourceLibraryKey = (simulation.sourceLibraryRefs ?? []).map((ref) => ref.id).join(",");
+	useEffect(() => {
+		if (!sourceLibraryKey) return;
+		let cancelled = false;
+		libraryRequest<LibraryListResponse>("/api/library", { cache: "no-store" })
+			.then((data) => {
+				if (!cancelled && Array.isArray(data.entries)) setLibraryKnownIds(new Set(data.entries.map((entry) => entry.id)));
+			})
+			.catch(() => undefined);
+		return () => { cancelled = true; };
+	}, [sourceLibraryKey]);
 
 	if (!grading) return null;
 
@@ -699,7 +714,7 @@ export function ExamResultsView({
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
 			<MaterialCoverageStrip
-				coverage={simulation.sourceCoverage}
+				coverage={withRemovedLibraryMarking(simulation.sourceCoverage, libraryKnownIds)}
 				title="Exam source materials"
 			/>
 			{banner && (

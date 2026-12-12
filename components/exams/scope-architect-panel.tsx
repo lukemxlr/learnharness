@@ -38,6 +38,7 @@ import {
 	type ExamReadinessBreakdown,
 	type GoalWithReadiness,
 	type LearningGoal,
+	type LibraryListResponse,
 	type ScopeCoachDraftPlan,
 	type ScopeCoachMessage,
 } from "@/src/core";
@@ -108,6 +109,20 @@ export function ScopeArchitectPanel({
 
 	const [uploading, setUploading] = useState(false);
 	const [savingLibrary, setSavingLibrary] = useState(false);
+	// Known library IDs, so chips for since-deleted entries can say so instead of "(Library)".
+	// Null (not loaded / failed) keeps the plain label — never guess "removed".
+	const [libraryKnownIds, setLibraryKnownIds] = useState<ReadonlySet<string> | null>(null);
+	const libraryRefsKey = (goal.libraryRefs ?? []).map((ref) => ref.id).join(",");
+	useEffect(() => {
+		if (!libraryRefsKey) return;
+		let cancelled = false;
+		libraryRequest<LibraryListResponse>("/api/library", { cache: "no-store" })
+			.then((data) => {
+				if (!cancelled && Array.isArray(data.entries)) setLibraryKnownIds(new Set(data.entries.map((entry) => entry.id)));
+			})
+			.catch(() => undefined);
+		return () => { cancelled = true; };
+	}, [libraryRefsKey]);
 	const [dragOver, setDragOver] = useState(false);
 	const dragDepthRef = useRef(0);
 	const [busy, setBusy] = useState<string | null>(null);
@@ -1082,6 +1097,7 @@ export function ScopeArchitectPanel({
 										})}
 										{(goal.libraryRefs ?? []).map((ref) => {
 											const label = ref.labelSnapshot ?? ref.id;
+											const removed = libraryKnownIds !== null && !libraryKnownIds.has(ref.id);
 											return (
 												<span
 													key={`lib:${ref.id}`}
@@ -1090,7 +1106,7 @@ export function ScopeArchitectPanel({
 												>
 													<FolderOpenIcon className="size-3 text-muted-foreground shrink-0" aria-hidden />
 													<span className="max-w-[14rem] truncate font-medium">{label}</span>
-													<span className="text-muted-foreground">(Library)</span>
+													<span className="text-muted-foreground">{removed ? "(removed from Library)" : "(Library)"}</span>
 													<button
 														type="button"
 														aria-label={`Unlink ${label} from Study Library`}

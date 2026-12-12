@@ -67,6 +67,16 @@ export interface LibraryUsageSummary {
 	totalRefs: number;
 }
 
+/** IDs linked to ONE library entry — the pairing a deletion expectation must preserve. */
+export interface LibraryEntryUsageIds {
+	chatIds: string[];
+	goalIds: string[];
+	examSimIds: string[];
+}
+
+/** Per-entry usage keyed by library entry ID; the expectation a guarded deletion is checked against. */
+export type LibraryUsageByEntry = Record<string, LibraryEntryUsageIds>;
+
 export interface LibraryListResponse {
 	entries: LibraryEntry[];
 	totalFiles: number;

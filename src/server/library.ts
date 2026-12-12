@@ -28,10 +28,12 @@ import {
 	isValidLibraryEntryId,
 	type LibraryCatalog,
 	type LibraryEntry,
+	type LibraryEntryUsageIds,
 	type LibraryListResponse,
 	type LibraryRef,
 	type LibraryUploadResult,
 	type LibraryUploadSkippedItem,
+	type LibraryUsageByEntry,
 	type LibraryUsageSummary,
 	type SessionLibraryAccess,
 } from "../core/contracts/library.ts";
@@ -68,11 +70,14 @@ export class LibraryValidationError extends Error {
 	readonly statusCode: 400 | 404 | 409 | 413 | 415;
 	/** Current usage, set when a deletion is refused because the expected usage changed (409). */
 	readonly usage?: LibraryUsageSummary;
-	constructor(message: string, statusCode: 400 | 404 | 409 | 413 | 415 = 400, usage?: LibraryUsageSummary) {
+	/** Current per-entry usage, set together with `usage` on a 409 refusal. */
+	readonly usageByEntry?: LibraryUsageByEntry;
+	constructor(message: string, statusCode: 400 | 404 | 409 | 413 | 415 = 400, usage?: LibraryUsageSummary, usageByEntry?: LibraryUsageByEntry) {
 		super(message);
 		this.name = "LibraryValidationError";
 		this.statusCode = statusCode;
 		this.usage = usage;
+		this.usageByEntry = usageByEntry;
 	}
 }
 
@@ -602,6 +607,31 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 	};
 	const titleOf = (value: unknown): string | undefined =>
 		typeof value === "string" && value.trim() ? value : undefined;
+	// A PRESENT reference field must be structurally sound — silently treating it as
+	// empty would report a linked file as unused. An ABSENT field is fine (no links).
+	const chatLinkIds = (settings: Record<string, unknown>): string[] => {
+		if (!("libraryAccess" in settings) || settings.libraryAccess === undefined) return [];
+		const access = settings.libraryAccess;
+		if (!access || typeof access !== "object" || Array.isArray(access)) {
+			throw new Error("Corrupt chat libraryAccess in Study Library usage check.");
+		}
+		const allowed = (access as Record<string, unknown>).allowedIds;
+		if (allowed === undefined) return [];
+		if (!Array.isArray(allowed) || allowed.some((id) => typeof id !== "string" || !isValidLibraryEntryId(id))) {
+			throw new Error("Corrupt chat libraryAccess.allowedIds in Study Library usage check.");
+		}
+		return allowed as string[];
+	};
+	const refLinkIds = (value: unknown, what: string): string[] => {
+		if (value === undefined) return [];
+		if (!Array.isArray(value)) throw new Error(`Corrupt ${what} references in Study Library usage check.`);
+		return value.map((item) => {
+			if (!item || typeof item !== "object" || Array.isArray(item) || !isValidLibraryEntryId((item as { id?: unknown }).id)) {
+				throw new Error(`Corrupt ${what} reference in Study Library usage check.`);
+			}
+			return (item as { id: string }).id;
+		});
+	};
 
 	withAppReadTransaction((db) => {
 		const chatRows = db.prepare(
@@ -609,10 +639,8 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 		).all(CURRENT_CHAT_VERSION) as unknown as Array<{ id: string; title: string; settings_json: string | null }>;
 		for (const row of chatRows) {
 			if (row.settings_json == null) continue;
-			const settings = asRecord(row.settings_json, "chat settings") as { libraryAccess?: { allowedIds?: unknown } };
-			const ids = Array.isArray(settings?.libraryAccess?.allowedIds) ? settings!.libraryAccess!.allowedIds : [];
-			for (const rawId of ids) {
-				if (isValidLibraryEntryId(rawId)) addRef("chat", rawId, row.id, titleOf(row.title));
+			for (const libraryId of chatLinkIds(asRecord(row.settings_json, "chat settings"))) {
+				addRef("chat", libraryId, row.id, titleOf(row.title));
 			}
 		}
 		const goalRows = db.prepare(
@@ -620,9 +648,8 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 		).all() as unknown as Array<{ id: string; payload_json: string }>;
 		for (const row of goalRows) {
 			const goal = asRecord(row.payload_json, "goal");
-			const refs = Array.isArray(goal.libraryRefs) ? (goal.libraryRefs as Array<{ id?: unknown }>) : [];
-			for (const ref of refs) {
-				if (isValidLibraryEntryId(ref?.id)) addRef("goal", ref.id, row.id, titleOf(goal.title));
+			for (const libraryId of refLinkIds(goal.libraryRefs, "goal")) {
+				addRef("goal", libraryId, row.id, titleOf(goal.title));
 			}
 		}
 		const simRows = db.prepare(
@@ -630,9 +657,8 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 		).all() as unknown as Array<{ id: string; payload_json: string }>;
 		for (const row of simRows) {
 			const sim = asRecord(row.payload_json, "exam simulation");
-			const refs = Array.isArray(sim.sourceLibraryRefs) ? (sim.sourceLibraryRefs as Array<{ id?: unknown }>) : [];
-			for (const ref of refs) {
-				if (isValidLibraryEntryId(ref?.id)) addRef("examSim", ref.id, row.id, titleOf(sim.title));
+			for (const libraryId of refLinkIds(sim.sourceLibraryRefs, "exam simulation")) {
+				addRef("examSim", libraryId, row.id, titleOf(sim.title));
 			}
 		}
 	}, dataDir);
@@ -670,8 +696,56 @@ function aggregateLibraryUsage(
 }
 
 function sameIdSet(expected: readonly string[] | undefined, actual: readonly string[]): boolean {
-	const wanted = new Set((expected ?? []).filter((id) => typeof id === "string"));
+	const wanted = new Set(expected ?? []);
 	return wanted.size === actual.length && actual.every((id) => wanted.has(id));
+}
+
+const EMPTY_ENTRY_USAGE: LibraryEntryUsageIds = { chatIds: [], goalIds: [], examSimIds: [] };
+
+/** Per-entry ID sets for exactly the given entries (empty where unlinked) — the pairing a guarded deletion checks. */
+function usageByEntryOf(
+	map: Record<string, LibraryUsageSummary>,
+	entryIds: Iterable<string>,
+): LibraryUsageByEntry {
+	const out: LibraryUsageByEntry = {};
+	for (const entryId of entryIds) {
+		const u = map[entryId];
+		out[entryId] = u
+			? { chatIds: [...u.chatIds], goalIds: [...u.goalIds], examSimIds: [...u.examSimIds] }
+			: { chatIds: [], goalIds: [], examSimIds: [] };
+	}
+	return out;
+}
+
+function validateExpectedUsageShape(expected: unknown): LibraryUsageByEntry {
+	if (!expected || typeof expected !== "object" || Array.isArray(expected)) {
+		throw new LibraryValidationError("Expected usage is invalid.", 400);
+	}
+	for (const value of Object.values(expected as Record<string, unknown>)) {
+		if (!value || typeof value !== "object" || Array.isArray(value)) {
+			throw new LibraryValidationError("Expected usage is invalid.", 400);
+		}
+		for (const field of ["chatIds", "goalIds", "examSimIds"] as const) {
+			const ids = (value as Record<string, unknown>)[field];
+			if (ids !== undefined && (!Array.isArray(ids) || ids.some((id) => typeof id !== "string"))) {
+				throw new LibraryValidationError("Expected usage is invalid.", 400);
+			}
+		}
+	}
+	return expected as LibraryUsageByEntry;
+}
+
+function sameEntryUsage(expected: LibraryUsageByEntry, usageMap: Record<string, LibraryUsageSummary>, entryIds: ReadonlySet<string>): boolean {
+	if (Object.keys(expected).length !== entryIds.size) return false;
+	for (const entryId of entryIds) {
+		const exp = expected[entryId];
+		if (!exp) return false;
+		const cur = usageMap[entryId] ?? EMPTY_ENTRY_USAGE;
+		if (!sameIdSet(exp.chatIds, cur.chatIds)
+			|| !sameIdSet(exp.goalIds, cur.goalIds)
+			|| !sameIdSet(exp.examSimIds, cur.examSimIds)) return false;
+	}
+	return true;
 }
 
 export function listLibrary(
@@ -883,7 +957,7 @@ export function moveOrRenameLibraryEntry(
 
 export function deleteLibraryEntry(
 	id: string,
-	opts: { dataDir?: string; expectedUsage?: Partial<LibraryUsageSummary> | null } = {},
+	opts: { dataDir?: string; expectedUsage?: LibraryUsageByEntry | null } = {},
 ): Promise<{ deletedCount: number; usage: LibraryUsageSummary }> {
 	const dataDir = opts.dataDir ?? PATHS.data;
 	return enqueueLibraryWork(() => {
@@ -904,24 +978,28 @@ export function deleteLibraryEntry(
 		// the library queue admits no competing library mutation in between, and the
 		// usage read itself is one SQLite snapshot. A changed usage refuses (409)
 		// before anything on disk is touched, so the file always remains.
-		const usage = aggregateLibraryUsage(computeLibraryUsageMap(dataDir), toRemove);
-		if (opts.expectedUsage != null) {
-			const expected = opts.expectedUsage;
-			for (const field of ["chatIds", "goalIds", "examSimIds"] as const) {
-				const value = expected[field];
-				if (value !== undefined && (!Array.isArray(value) || value.some((v) => typeof v !== "string"))) {
-					throw new LibraryValidationError("Expected usage is invalid.", 400);
-				}
-			}
-			if (!sameIdSet(expected.chatIds, usage.chatIds)
-				|| !sameIdSet(expected.goalIds, usage.goalIds)
-				|| !sameIdSet(expected.examSimIds, usage.examSimIds)) {
+		const usageMap = computeLibraryUsageMap(dataDir);
+		const usage = aggregateLibraryUsage(usageMap, toRemove);
+		const usageByEntry = usageByEntryOf(usageMap, toRemove);
+		if (opts.expectedUsage !== undefined) {
+			const expected = validateExpectedUsageShape(opts.expectedUsage);
+			if (!sameEntryUsage(expected, usageMap, toRemove)) {
 				throw new LibraryValidationError(
 					"Library usage changed since the deletion was prepared. Review the current uses and confirm again.",
 					409,
 					usage,
+					usageByEntry,
 				);
 			}
+		} else if (usage.totalRefs > 0) {
+			// Legacy callers without an expectation may only delete unlinked material;
+			// a linked deletion always needs the current usage confirmed (409 above).
+			throw new LibraryValidationError(
+				"This item is linked elsewhere. Review the current uses and confirm the deletion again.",
+				409,
+				usage,
+				usageByEntry,
+			);
 		}
 
 		const filesRoot = libraryFilesDir(dataDir);

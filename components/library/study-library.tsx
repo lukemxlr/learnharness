@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useServerEvent } from "@/components/server-events";
 import { ATTACHMENT_INPUT_ACCEPT } from "@/src/core";
-import type { LibraryEntry, LibraryListResponse, LibraryUploadResult, LibraryUsageSummary } from "@/src/core";
+import type { LibraryEntry, LibraryListResponse, LibraryUploadResult, LibraryUsageByEntry, LibraryUsageSummary } from "@/src/core";
 import { LibraryDialog, libraryRequest, type LibraryRequestError } from "./library-picker";
 
 function storageSize(bytes: number): string {
@@ -17,15 +17,47 @@ function storageSize(bytes: number): string {
 	return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
 }
 
+/** The entry plus, for folders, every descendant by parent chain (stable across renames/moves). */
+export function libraryEntryAndDescendants(entries: readonly LibraryEntry[], entry: LibraryEntry): LibraryEntry[] {
+	if (entry.kind !== "folder") return entries.filter((e) => e.id === entry.id);
+	const out: LibraryEntry[] = [];
+	const queue: LibraryEntry[] = [entry];
+	const seen = new Set<string>();
+	while (queue.length > 0) {
+		const current = queue.shift()!;
+		if (seen.has(current.id)) continue;
+		seen.add(current.id);
+		out.push(current);
+		for (const child of entries) if (child.parentId === current.id) queue.push(child);
+	}
+	return out;
+}
+
+/** Per-entry ID sets for an entry and its descendants — the guarded-deletion expectation. */
+export function usageByEntryFor(
+	entries: readonly LibraryEntry[],
+	usageById: Record<string, LibraryUsageSummary> | undefined,
+	entry: LibraryEntry,
+): LibraryUsageByEntry {
+	const out: LibraryUsageByEntry = {};
+	for (const e of libraryEntryAndDescendants(entries, entry)) {
+		const usage = usageById?.[e.id];
+		out[e.id] = {
+			chatIds: [...(usage?.chatIds ?? [])],
+			goalIds: [...(usage?.goalIds ?? [])],
+			examSimIds: [...(usage?.examSimIds ?? [])],
+		};
+	}
+	return out;
+}
+
 /** Usage of an entry plus, for folders, every descendant — each owning place once. */
 export function aggregateUsageFor(
 	entries: readonly LibraryEntry[],
 	usageById: Record<string, LibraryUsageSummary> | undefined,
 	entry: LibraryEntry,
 ): LibraryUsageSummary {
-	const ids = entry.kind === "folder"
-		? entries.filter((e) => e.id === entry.id || e.relPath.startsWith(`${entry.relPath}/`)).map((e) => e.id)
-		: [entry.id];
+	const ids = libraryEntryAndDescendants(entries, entry).map((e) => e.id);
 	const out: LibraryUsageSummary = { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
 	for (const id of ids) {
 		const usage = usageById?.[id];
@@ -80,8 +112,12 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 	const [report, setReport] = useState<LibraryUploadResult>();
 	const [busy, setBusy] = useState(false);
 	const [action, setAction] = useState<Action>();
-	// Usage as shown when the delete dialog opened; the server refuses (409) when it changed since.
-	const deleteSnapshot = useRef<LibraryUsageSummary | null>(null);
+	// Per-entry usage shown when the delete dialog opened; the server refuses (409)
+	// when it changed since. Display rows mirror that snapshot (updated only from a
+	// 409 answer or a successful refresh — never silently from stale dialog state).
+	const deleteExpected = useRef<LibraryUsageByEntry | null>(null);
+	const [deleteRows, setDeleteRows] = useState<Array<{ key: string; label: string }>>([]);
+	const [deleteBlocked, setDeleteBlocked] = useState(false);
 	const [name, setName] = useState("");
 	const [target, setTarget] = useState("");
 	const filesInput = useRef<HTMLInputElement>(null);
@@ -101,9 +137,11 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 		if (!search.trim()) return entry.parentId === activeFolderId;
 		return (!folder || entry.relPath.startsWith(`${folder.relPath}/`)) && entry.relPath.toLowerCase().includes(search.trim().toLowerCase());
 	});
-	const deleteRows = action?.type === "delete"
-		? libraryUsageRows(deleteSnapshot.current ?? aggregateUsageFor(data.entries, data.usageById, action.entry))
-		: [];
+	function applyDeleteView(entries: readonly LibraryEntry[], usageById: Record<string, LibraryUsageSummary> | undefined, entry: LibraryEntry) {
+		deleteExpected.current = usageByEntryFor(entries, usageById, entry);
+		setDeleteRows(libraryUsageRows(aggregateUsageFor(entries, usageById, entry)));
+		setDeleteBlocked(false);
+	}
 
 	async function refresh() {
 		const fresh = await libraryRequest<LibraryListResponse>("/api/library?usage=1", { cache: "no-store" });
@@ -140,13 +178,17 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 		setError("");
 		setName(next.type === "rename" ? next.entry.name : "");
 		setTarget(next.type === "move" ? next.entry.parentId ?? "" : "");
-		if (next.type === "delete") deleteSnapshot.current = aggregateUsageFor(data.entries, data.usageById, next.entry);
+		if (next.type === "delete") applyDeleteView(data.entries, data.usageById, next.entry);
 		setAction(next);
 	}
 	async function mutate(event: React.FormEvent) {
 		event.preventDefault();
 		if (!action || action.type === "actions") return;
 		const deleteEntry = action.type === "delete" ? action.entry : null;
+		if (deleteEntry && (deleteBlocked || deleteExpected.current === null)) {
+			setError("The current usage could not be loaded, so deletion is blocked. Close and reopen this dialog to try again.");
+			return;
+		}
 		setBusy(true);
 		setError("");
 		try {
@@ -154,7 +196,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 			const body = action.type === "new" ? { name, parentId: activeFolderId }
 				: action.type === "rename" ? { name }
 					: action.type === "move" ? { parentId: target || null }
-						: { expectedUsage: deleteSnapshot.current ?? aggregateUsageFor(data.entries, data.usageById, action.entry) };
+						: { expectedUsage: deleteExpected.current };
 			await libraryRequest(url, {
 				method: action.type === "new" ? "POST" : action.type === "delete" ? "DELETE" : "PATCH",
 				headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -163,11 +205,26 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 			await refresh();
 		} catch (err) {
 			if (deleteEntry && (err as LibraryRequestError).status === 409) {
-				// Usage changed since the dialog opened: nothing was deleted. Show the
-				// current uses and require a fresh confirmation against them.
-				const fresh = await refresh().catch(() => null);
-				if (fresh) deleteSnapshot.current = aggregateUsageFor(fresh.entries, fresh.usageById, deleteEntry);
-				setError("Usage changed since this dialog opened. Review the updated list and confirm again.");
+				// Usage changed since the dialog opened: nothing was deleted. Prefer the
+				// server's current usage from the 409 answer; only fall back to a refresh,
+				// and block confirmation when neither yields a trustworthy list.
+				const payload = (err as LibraryRequestError).data as { usage?: LibraryUsageSummary; usageByEntry?: LibraryUsageByEntry } | undefined;
+				if (payload?.usage && payload.usageByEntry) {
+					deleteExpected.current = payload.usageByEntry;
+					setDeleteRows(libraryUsageRows(payload.usage));
+					setDeleteBlocked(false);
+					setError("Usage changed since this dialog opened. Review the updated list and confirm again.");
+				} else {
+					const fresh = await refresh().catch(() => null);
+					if (fresh) {
+						applyDeleteView(fresh.entries, fresh.usageById, deleteEntry);
+						setError("Usage changed since this dialog opened. Review the updated list and confirm again.");
+					} else {
+						deleteExpected.current = null;
+						setDeleteBlocked(true);
+						setError("Usage changed, but the current uses could not be loaded. Deletion is blocked — close and reopen this dialog.");
+					}
+				}
 			} else {
 				setError(err instanceof Error ? err.message : "Could not update Study Library.");
 			}
@@ -278,7 +335,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 					{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 					<div className="flex justify-end gap-2">
 						<Button type="button" variant="outline" disabled={busy} onClick={() => setAction(undefined)}>Cancel</Button>
-						<Button type="submit" variant={action.type === "delete" ? "destructive" : "default"} disabled={busy}>{busy ? "Working…" : action.type === "delete" ? "Delete" : "Save"}</Button>
+						<Button type="submit" variant={action.type === "delete" ? "destructive" : "default"} disabled={busy || (action.type === "delete" && deleteBlocked)}>{busy ? "Working…" : action.type === "delete" ? "Delete" : "Save"}</Button>
 					</div>
 				</form>}
 			</LibraryDialog>}

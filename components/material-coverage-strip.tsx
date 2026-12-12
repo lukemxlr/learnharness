@@ -41,6 +41,23 @@ function statusBadge(status: MaterialCoverageEntry["status"]): {
 	}
 }
 
+/**
+ * Marks coverage entries whose library source was deleted after the record was
+ * created. `knownIds === null` (catalog not loaded) leaves entries untouched —
+ * never guess "removed".
+ */
+export function withRemovedLibraryMarking(
+	coverage: readonly MaterialCoverageEntry[] | null | undefined,
+	knownIds: ReadonlySet<string> | null,
+): readonly MaterialCoverageEntry[] | null | undefined {
+	if (!coverage || !knownIds) return coverage;
+	return coverage.map((entry) =>
+		entry.sourceKind.startsWith("library") && !knownIds.has(entry.sourceId)
+			? { ...entry, status: "unreadable" as const, warnings: [...entry.warnings, "Removed from Library since this was created."] }
+			: entry,
+	);
+}
+
 export function deduplicateMaterialNotes(
 	coverage: readonly MaterialCoverageEntry[] | null | undefined,
 	notes: readonly string[] | null | undefined,
