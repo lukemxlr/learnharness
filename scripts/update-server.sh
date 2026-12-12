@@ -310,7 +310,7 @@ if (props.size === 0) {
     fail("SYSTEMD_ENV_UNSUPPORTED — the supported EnvironmentFile= must define LH_DATA_DIR.");
   }
   envMap.set("LH_DATA_DIR", probedDataDir);
-  const probedPort = (fileEnv.get("PORT") || "").trim();
+  const probedPort = fileEnv.get("PORT") || "";
   if (!/^[0-9]+$/.test(probedPort)) {
     fail("SYSTEMD_ENV_UNSUPPORTED — the supported EnvironmentFile= must define a numeric PORT.");
   }
@@ -422,7 +422,7 @@ if (/%[a-zA-Z%]|\$[A-Za-z_{]/.test(dataDir)) {
 }
 
 let port = "3000";
-const rawPort = (envMap.get("PORT") || "").trim();
+const rawPort = envMap.get("PORT") || "";
 if (/^[0-9]+$/.test(rawPort)) {
   const num = Number(rawPort);
   if (num >= 1 && num <= 65535) port = String(num);

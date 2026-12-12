@@ -1823,7 +1823,84 @@ describe("M0-08-T2: scripts/update-server.sh upgrade/downgrade/rollback contract
 		}
 	});
 
-	it("31. fails closed after stop when LH_DATA_DIR disappears, leaving both bundles untouched", () => {
+	it("32. rejects a PORT with surrounding whitespace before any download or stop", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-c1-portspace-"));
+		const dataDir = path.join(root, "profile");
+		fs.mkdirSync(dataDir, { recursive: true });
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+			env: { ...process.env, LH_DATA_DIR: dataDir, PORT: "3000" },
+			stdio: "ignore",
+		});
+		const h = createHarness({
+			dataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			envFileContent: `LH_DATA_DIR=${dataDir}\nPORT=3000\n`,
+			systemdRun: { probeEnv: [`LH_DATA_DIR=${dataDir}`, "PORT= 3000 "] },
+		});
+		try {
+			assert.ok(child.pid);
+			const state = JSON.parse(fs.readFileSync(h.stateFile, "utf8")) as MockSystemctlConfig;
+			state.showProperties = [
+				"Environment=",
+				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
+				"UnsetEnvironment=",
+				"ActiveState=active",
+				`MainPID=${child.pid}`,
+			].join("\n");
+			state.mainPid = child.pid;
+			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
+			createSqliteDb(path.join(dataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 1, res.combined);
+			assert.match(res.combined, /must define a numeric PORT/);
+			assert.ok(!res.combined.includes("Downloading"));
+			assert.ok(!h.readSystemctlLog().some((line) => line.startsWith("stop ")));
+		} finally {
+			child.kill();
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("33. accepts identical raw PORT values with leading zeros (03000) on both sides", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-update-c1-portzero-"));
+		const dataDir = path.join(root, "profile");
+		fs.mkdirSync(dataDir, { recursive: true });
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+			env: { ...process.env, LH_DATA_DIR: dataDir, PORT: "03000" },
+			stdio: "ignore",
+		});
+		const h = createHarness({
+			dataDir,
+			currentBundle: { version: "0.8.2", meta: null },
+			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
+			envFileContent: `LH_DATA_DIR=${dataDir}\nPORT=03000\n`,
+		});
+		try {
+			assert.ok(child.pid);
+			const state = JSON.parse(fs.readFileSync(h.stateFile, "utf8")) as MockSystemctlConfig;
+			state.showProperties = [
+				"Environment=",
+				`EnvironmentFiles=${h.envFile} (ignore_errors=no)`,
+				"UnsetEnvironment=",
+				"ActiveState=active",
+				`MainPID=${child.pid}`,
+			].join("\n");
+			state.mainPid = child.pid;
+			fs.writeFileSync(h.stateFile, JSON.stringify(state, null, 2));
+			createSqliteDb(path.join(dataDir, "learnharness.db"), 1);
+			const res = h.run(["v0.8.2"], { LH_FORCE_UPDATE: "1" });
+			assert.equal(res.status, 0, res.combined);
+			assert.ok(h.readCurlLog().some((line) => line.includes("127.0.0.1:3000/api/health")));
+		} finally {
+			child.kill();
+			h.cleanup();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("34. fails closed after stop when LH_DATA_DIR disappears, leaving both bundles untouched", () => {
 		const h = createHarness({
 			currentBundle: { version: "0.8.2", meta: null },
 			targetBundle: { version: "0.8.2", meta: { storageEngine: "sqlite", dbSchemaVersion: 1 } },
