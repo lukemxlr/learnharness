@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ChatInput } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
@@ -19,6 +20,23 @@ import type { PreparePluginQuestionSubmission } from "./plugin-submission-adapte
 import { Button } from "./ui/button";
 
 const keyOf = (snapshot: PluginQuestionSnapshot) => pluginQuestionOccurrenceKey(snapshot.occurrence);
+
+/** Types the submission-image channel accepts; the server resizes and re-checks bytes. */
+const THINKING_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+export const MAX_THINKING_IMAGES = 4;
+export function readThinkingImage(file: File): Promise<ImageContent | null> {
+	if (!THINKING_IMAGE_TYPES.has(file.type)) return Promise.resolve(null);
+	return new Promise(resolve => {
+		const reader = new FileReader();
+		reader.onload = () => {
+			const url = typeof reader.result === "string" ? reader.result : "";
+			const comma = url.indexOf(",");
+			resolve(comma > 0 && comma < url.length - 1 ? { type: "image", data: url.slice(comma + 1), mimeType: file.type } : null);
+		};
+		reader.onerror = () => resolve(null);
+		reader.readAsDataURL(file);
+	});
+}
 
 interface PluginQuestionDockProps {
 	viewReader?: import("./session-view-readers").ViewReaderRef<{ available: boolean }>;
@@ -99,6 +117,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 				return { type: "plugin-question-answer", questionId: now.snapshot.questionId, occurrence: now.snapshot.occurrence, answer: now.draft.answer.value,
 					...(now.snapshot.showThinking ? { thinking: now.draft.thinking } : {}),
 					...(now.snapshot.variant === "teach" && now.snapshot.input.type === "check" ? { readingThinking: now.draft.readingThinking } : {}),
+					...(now.snapshot.showThinking && now.draft.thinkingImages?.length ? { images: { thinking: now.draft.thinkingImages.map(image => ({ ...image })) } } : {}),
 				};
 			};
 			if (prepareSubmission) await prepareSubmission(capture, valid);
@@ -130,6 +149,19 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 		},
 	}), [controller, readingRef]);
 
+	// Pasted screenshots ride the host thinking channel, like its text.
+	const addThinkingImages = useCallback((files: File[]) => {
+		void Promise.all(files.map(readThinkingImage)).then(read => {
+			const added = read.filter((image): image is ImageContent => image !== null);
+			if (!added.length || keyOf(current.current.snapshot) !== key) return;
+			draft.thinkingImages = [...(draft.thinkingImages ?? []), ...added].slice(0, MAX_THINKING_IMAGES);
+			render();
+		});
+	}, [draft, key]);
+	const removeThinkingImage = (index: number) => {
+		draft.thinkingImages = (draft.thinkingImages ?? []).filter((_, i) => i !== index);
+		render();
+	};
 	const speechLease = snapshot.showThinking ? null : lease.current;
 	const append = useCallback(async (text: string) => {
 		const now = current.current;
@@ -160,7 +192,15 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 					className={snapshot.showThinking ? "rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50" : undefined}>
 					{snapshot.showThinking && <>
 						<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Your thinking</div>
-						<PathInput ref={thinking} value={draft.thinking} onValueChange={value => { draft.thinking = value; render(); }} onKeyDown={event => {
+						{!!draft.thinkingImages?.length && <div data-testid="plugin-thinking-images" className="flex flex-wrap gap-2 px-2.5 pt-2">
+							{draft.thinkingImages.map((image, index) => <div key={index} className="relative">
+								{/* eslint-disable-next-line @next/next/no-img-element */}
+								<img src={`data:${image.mimeType};base64,${image.data}`} alt={`Pasted image ${index + 1}`} className="h-16 w-auto rounded-md border border-border/60 object-contain" />
+								<button type="button" aria-label={`Remove pasted image ${index + 1}`} onClick={() => removeThinkingImage(index)}
+									className="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border bg-card text-xs leading-none text-muted-foreground hover:text-foreground">×</button>
+							</div>)}
+						</div>}
+						<PathInput ref={thinking} onPasteFiles={addThinkingImages} value={draft.thinking} onValueChange={value => { draft.thinking = value; render(); }} onKeyDown={event => {
 							if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
 							if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
 							if (event.key === "Enter" && !event.altKey && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }

@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
 import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
 import { createInteractionLayers } from "../components/interaction-layers.tsx";
-import { PluginQuestionDockContent } from "../components/plugin-question-dock.tsx";
+import { MAX_THINKING_IMAGES, PluginQuestionDockContent, readThinkingImage } from "../components/plugin-question-dock.tsx";
 import type { PreparePluginQuestionSubmission } from "../components/plugin-submission-adapters.ts";
 import { ReadingThinkingField } from "../components/reading-thinking.tsx";
 import { DictationBar, useDictation, type Dictation } from "../components/dictation.tsx";
@@ -433,6 +433,32 @@ test("an admitted async editor keeps its first current-owner publication and ado
 	await f.commandSubmit(); const input = f.state.sent[0]!;
 	assert.equal(input.type, "plugin-question-answer"); if (input.type === "plugin-question-answer") assert.equal(input.answer, expected);
 	assert.equal(f.state.sent.length, 1);
+});
+
+test("pasted thinking images show as removable thumbnails and ride the thinking image channel", async () => {
+	const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
+	const f = await fixture({ thinking: true });
+	f.draft.thinkingImages = [image, { ...image, data: "R0lGODlh" , mimeType: "image/gif" }]; await f.render();
+	assert.equal(document.querySelectorAll('[data-testid="plugin-thinking-images"] img').length, 2);
+	await act(async () => { (document.querySelector('[aria-label="Remove pasted image 2"]') as HTMLElement).click(); });
+	assert.deepEqual(f.draft.thinkingImages, [image]);
+	await f.commandSubmit();
+	const input = f.state.sent[0]!; assert.equal(input.type, "plugin-question-answer");
+	if (input.type === "plugin-question-answer") assert.deepEqual(input.images, { thinking: [image] });
+	assert.ok(MAX_THINKING_IMAGES > 0);
+});
+
+test("thinking images are never sent when the question has no thinking channel", async () => {
+	const f = await fixture({ thinking: false });
+	f.draft.thinkingImages = [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }]; await f.render();
+	assert.equal(document.querySelector('[data-testid="plugin-thinking-images"]'), null);
+	await f.commandSubmit();
+	const input = f.state.sent[0]!; if (input.type === "plugin-question-answer") assert.equal(input.images, undefined);
+});
+
+test("non-image pasted files are ignored", async () => {
+	assert.equal(await readThinkingImage(new File(["x"], "notes.txt", { type: "text/plain" })), null);
+	assert.equal(await readThinkingImage(new File(["<svg/>"], "a.svg", { type: "image/svg+xml" })), null);
 });
 
 test("thinking-on speech stays host-owned, empty thinking remains an applicable answer channel", async () => {
