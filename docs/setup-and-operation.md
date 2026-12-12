@@ -375,9 +375,19 @@ if systemctl is-active --quiet "$SERVICE"; then echo "ABORT: service still activ
 # B1.1: markers are BINDING. An unreadable profile aborts; recovery/migration
 # markers abort for every target; any marker aborts a legacy-json target.
 ENTRIES="$(ls -1A "$PROFILE")" || { echo "ABORT: cannot list profile" >&2; exit 1; }
-MARKER_COUNT="$(printf '%s\n' "$ENTRIES" | grep -cE '^(learnharness\.db|\.profile\.lock|\.migrating|\.restore-|\.replace-journal)' || true)"
-RECOVERY_COUNT="$(printf '%s\n' "$ENTRIES" | grep -cE '^(\.migrating|\.restore-|\.replace-journal)' || true)"
-case "$MARKER_COUNT$RECOVERY_COUNT" in *[!0-9]*|"") echo "ABORT: marker inspection failed" >&2; exit 1;; esac
+count_markers() {
+  local count status=0
+  count="$(grep -cE "$1" <<< "$ENTRIES")" || status=$?
+  # grep returns 1 for no matches. Require a consistent count for either status.
+  if [[ $status == 1 && $count == 0 ]] || [[ $status == 0 && $count =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "$count"
+  else
+    echo "ABORT: marker inspection failed" >&2
+    return 1
+  fi
+}
+MARKER_COUNT="$(count_markers '^(learnharness\.db|\.profile\.lock|\.migrating|\.restore-|\.replace-journal)')" || exit 1
+RECOVERY_COUNT="$(count_markers '^(\.migrating|\.restore-|\.replace-journal)')" || exit 1
 [ "$RECOVERY_COUNT" -eq 0 ] || { echo "ABORT: recovery/migration markers present; follow Section 6.4" >&2; exit 1; }
 [ "$MARKER_COUNT" -eq 0 ] || [ "$TARGET_SCHEMA" -ge 1 ] || { echo "ABORT: profile markers with legacy-json/unknown target" >&2; exit 1; }
 if [ -e "$PROFILE/learnharness.db" ]; then
