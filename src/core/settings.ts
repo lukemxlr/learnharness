@@ -458,6 +458,11 @@ export interface AppearanceSettings {
 	/** Native questions adapt the bottom region's width/layout while
 	 *  expanded (wide content; question/answers side by side). Default true. */
 	adaptiveQuestions?: boolean;
+	/** Split view on wide windows (≥ SPLIT_VIEW_MIN_WIDTH_PX): once a
+	 *  question or problem is docked, the transcript keeps the left half and
+	 *  the bottom region takes the right half, full height, for the rest of
+	 *  the visit. Toggled from the session top bar. Default false. */
+	splitView?: boolean;
 	mdRendering?: MdRenderingSettings;
 }
 
@@ -466,6 +471,9 @@ export interface AppearanceSettings {
 export const TRANSCRIPT_WIDTH_MIN_REM = 46;
 export const TRANSCRIPT_WIDTH_MAX_REM = 120;
 export const TRANSCRIPT_WIDTH_STEP_REM = 2;
+
+/** Split view needs room for two reading columns. */
+export const SPLIT_VIEW_MIN_WIDTH_PX = 1100;
 
 /** A valid stored transcript width: an even integer rem inside the bounds. */
 export function isTranscriptMaxWidth(value: unknown): value is number {
@@ -587,6 +595,7 @@ export interface FactorySettings {
 		/** null = Full (no transcript cap). */
 		transcriptMaxWidth: number | null;
 		adaptiveQuestions: boolean;
+		splitView: boolean;
 		mdRendering: {
 			headingWeight: number;
 			boldColor: string | null;
@@ -614,6 +623,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		compactSessionList: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
+		splitView: false,
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
 	},
 	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096 },
@@ -895,6 +905,8 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 	if (isTranscriptMaxWidth(raw.transcriptMaxWidth)) out.transcriptMaxWidth = raw.transcriptMaxWidth;
 	const adaptiveQuestions = boolOrDrop(raw.adaptiveQuestions);
 	if (adaptiveQuestions !== undefined) out.adaptiveQuestions = adaptiveQuestions;
+	const splitView = boolOrDrop(raw.splitView);
+	if (splitView !== undefined) out.splitView = splitView;
 	if (raw.mdRendering !== undefined) out.mdRendering = sanitizeMdRendering(raw.mdRendering);
 	return out;
 }
