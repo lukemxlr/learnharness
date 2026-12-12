@@ -35,7 +35,7 @@ before(async () => {
 const BASE = "http://h/v1";
 /** A connected endpoint with two discovered models, a pin on each, one typed id. */
 const CONNECTED = {
-	version: 1,
+	version: 2, // current shape (A02): a v1 seed is lazy-stamped on first read
 	customProvider: {
 		baseUrl: BASE,
 		authMode: "keyless",

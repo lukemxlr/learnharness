@@ -224,6 +224,14 @@ describe("A02 target attribution (empty graph)", () => {
 		assert.ok(brief?.includes(compB.id), "brief offers competency B by id");
 	});
 
+	it("evidence attribution strips model debris like admission (persisted args are raw)", () => {
+		const compA = compA02();
+		const compB = compB02();
+		const chat = stores.chatStore.createChat("A02 debris", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id, compB.id], sessionIntent: "practice" });
+		const ev = savePoseConclude(chat.id, { poseId: "a02-d-pose", concludeId: "a02-d-conc", min: 35, poseArgs: { statement: "s", mode: "recall", target: [`"${compA.id}"`], modelSolution: "m" } });
+		assert.deepEqual(ev?.competencyIds, [compA.id], "debris-wrapped competency id attributes like at admission");
+	});
+
 	it("teach quiz/explain/plugin-question fail closed with several competencies, single focus unchanged", async () => {
 		const compA = compA02();
 		const compB = compB02();
@@ -260,8 +268,23 @@ describe("A02 target attribution (empty graph)", () => {
 		assert.equal(ev?.topic, "Flussdelta");
 	});
 
-	it("new profiles start without automatic extraction; existing effective settings are preserved (v1→v2 stamp)", () => {
+	it("new profiles start without automatic extraction; existing effective settings are preserved (v1→v2 stamp)", async () => {
 		assert.equal(resolveSettings(null).graph.enabled, false, "no stored record (new profile) resolves to extraction off");
+
+		// B1 regression (independent review): a file-less profile's FIRST write is a
+		// non-graph section PUT — it must land at the current version, or the next
+		// read would lazy-stamp extraction ON.
+		fs.rmSync(SETTINGS_FILE, { force: true });
+		const sectionRoute = await import("../app/api/settings/[section]/route.ts");
+		const putRes = await sectionRoute.PUT(
+			new Request("http://test/api/settings/general", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ startPage: "dashboard" }) }),
+			{ params: Promise.resolve({ section: "general" }) },
+		);
+		assert.equal(putRes.status, 200, "first section write on a file-less profile succeeds");
+		const afterFirstWrite = readSettings();
+		assert.equal(afterFirstWrite?.version, 2, "first write lands at v2, not a v1 fallback");
+		assert.equal(afterFirstWrite?.graph?.enabled, undefined, "no graph key is stamped onto a new profile");
+		assert.equal(resolveSettings(afterFirstWrite).graph.enabled, false, "new profile stays extraction-off after its first write");
 		assert.equal(resolveSettings({ version: 2, graph: { enabled: true } }).graph.enabled, true, "explicit on preserved");
 		assert.equal(resolveSettings({ version: 2, graph: { enabled: false } }).graph.enabled, false, "explicit off preserved");
 

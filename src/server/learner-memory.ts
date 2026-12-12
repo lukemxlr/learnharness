@@ -41,6 +41,7 @@ import {
 } from "../core/learner/status.ts";
 import { activeProblemOf } from "../core/native-messages.ts";
 import { readPluginProblemSnapshot } from "../core/plugin-problems.ts";
+import { stripModelValueDebris } from "../core/value-debris.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import type { PiEngine } from "../agent/models.ts";
 import {
@@ -208,7 +209,10 @@ function resolvePracticeCompetencyIds(
 		if (!matched.includes(id)) matched.push(id);
 	};
 	for (const rawToken of targetTokens) {
-		const token = rawToken.trim();
+		// Same debris strip as admission: persisted pose arguments are the RAW
+		// model args (prepareArguments normalization is not persisted), so a
+		// quoted/debris-wrapped id must resolve here exactly as it did there.
+		const token = stripModelValueDebris(rawToken);
 		if (!token) continue;
 		const byId =
 			active.find((c) => c.id === token) ??

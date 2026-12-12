@@ -30,7 +30,7 @@
  * lands here.
  */
 
-import { isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
+import { CURRENT_SETTINGS_VERSION, isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
 import {
 	SETTINGS_SECTIONS,
 	allSegmentPaths,
@@ -68,7 +68,9 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 		return Response.json({ error: parsed.error }, { status: 400 });
 	}
 	// Compare against the same record that this whole-section write replaces.
-	const record = readSettingsRecord() ?? { version: 1 };
+	// A file-less profile's FIRST write must land at the current version (A02):
+	// a v1 fallback would later be lazy-stamped extraction ON by readSettings.
+	const record = readSettingsRecord() ?? { version: CURRENT_SETTINGS_VERSION };
 	let agentHealed: AgentSettings | undefined;
 
 	// Section-specific cross-validation (against the catalog / the prompt

@@ -1,7 +1,7 @@
 /** PR #62's connect/manual-model/offline-pin workflow, with host request,
  * credential-binding and optimistic-write boundaries. No secret reaches GET. */
 import { createHmac, randomBytes } from "node:crypto";
-import { normalizeBaseUrl, parseModelIds, sanitizeCustomModelOverrides, type CustomProviderSettings } from "../core/settings.ts";
+import { CURRENT_SETTINGS_VERSION, normalizeBaseUrl, parseModelIds, sanitizeCustomModelOverrides, type CustomProviderSettings } from "../core/settings.ts";
 import { readSettings, writeSettings } from "../store/settings.ts";
 import { readCustomAuth } from "../store/auth.ts";
 import { customAuthState, customKeyAuthorized, persistCustomAuth } from "./custom-provider-auth.ts";
@@ -19,7 +19,9 @@ const failure = (error: string, status = 400) => Response.json({ error }, { stat
 const stale = () => failure("Custom configuration or credentials changed. Reload configuration and retry.", 409);
 
 function snapshot(inspectKey = false) {
-	const record = readSettings() ?? { version: 1 };
+	// Current version on a file-less profile (A02): a v1 fallback written later
+	// would be lazy-stamped extraction ON by readSettings.
+	const record = readSettings() ?? { version: CURRENT_SETTINGS_VERSION };
 	const cp = record.customProvider;
 	// Keyless never looks up a key for authentication or revision generation.
 	// An explicit API-key inspection is used only after the user selects that mode.
@@ -65,7 +67,7 @@ function authorized(request: Request): boolean {
  * cross-file publication is durably unusable, including with a real env key.
  * Best-effort rollback restores the entire old pair, never just its secret. */
 function commit(cp: CustomProviderSettings | undefined, binding?: CustomAuthBinding, fileKey?: string): void {
-	const latest = readSettings() ?? { version: 1 };
+	const latest = readSettings() ?? { version: CURRENT_SETTINGS_VERSION };
 	const oldAuth = binding ? readCustomAuth() : undefined;
 	let published = false;
 	try {
