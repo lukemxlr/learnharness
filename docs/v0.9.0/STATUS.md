@@ -1,12 +1,12 @@
 # LearnHarness v0.9.0 — Entwicklungsstand (Single Source of Truth)
 
-> **Stand 2026-12-12** · **Kumulatives technisches M0-GO** auf `caf2bf90` nach akzeptiertem B1.1-GO auf `154a88e6`. Der Branch `m0/m0-08-platform-acceptance` wartet auf die ausdrückliche Nutzerfreigabe zur Integration. Kein Push, kein M1.
+> **Stand 2026-12-12** · **M0 abgeschlossen.** Der Nutzer hat das kumulative GO auf `caf2bf90` akzeptiert. M0-08 wurde per Fast-Forward bis `276294fe` in die lokale `main` integriert. Öffentliche Entwicklung auf `develop/v0.9.0`. M1 ist nicht gestartet.
 > **Autoritative Quellen:** [`v0.9.0-conceptual-spec.md`](./v0.9.0-conceptual-spec.md) · [`v0.9.0-implementation-plan.md`](./v0.9.0-implementation-plan.md) · [`v0.9.0-system-diagnosis.md`](./v0.9.0-system-diagnosis.md) · [`WORKFLOW.md`](./WORKFLOW.md)  
 > **Audit & Reviews:** [`m0-audit/m0-code-review-report.md`](./m0-audit/m0-code-review-report.md) · [`m0-audit/REVIEWS.md`](./m0-audit/REVIEWS.md) · [`m0-audit/issues/`](./m0-audit/issues/)  
 > **M0-07 Planung, Tickets & Checkpoint:** [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · [`m0-07/issues/`](./m0-07/issues/) · [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md)  
 > *(Ersetzt das frühere unversionierte `.scratch/m0-audit/HANDOFF.md` als verbindlichen Stand.)*
 >
-> [M0-08-Checkpoint §§21–22](./M0-08-CHECKPOINT.md#21-c1-betriebsvertrag-und-implementierung) · [Reviewkette](./m0-audit/REVIEWS.md) · [GitHub #15](https://github.com/lukemxlr/learnharness/issues/15). Für die Integration ist eine gesonderte Nutzerfreigabe erforderlich.
+> [M0-08-Checkpoint](./M0-08-CHECKPOINT.md) §23 · [Reviewkette](./m0-audit/REVIEWS.md) · [GitHub #15](https://github.com/lukemxlr/learnharness/issues/15)
 
 ---
 
@@ -20,11 +20,11 @@
 
 | Meilenstein | Scope laut `v0.9.0-implementation-plan.md` | Status | Bemerkung |
 |---|---|---|---|
-| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **Technisches GO, Integration offen** | M0-07 lokal integriert und verifiziert. M0-08 siehe §2.3. |
-| **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Gesperrt durch M0 Hard Gate. |
-| **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Gesperrt durch M0 Hard Gate (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
-| **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
-| **M4 (Q4)** | Tutor-/Exam-Regelkreise, Code-Ehrlichkeit & Prompt-Entschlackung | **Nicht gestartet** | Gesperrt durch M0 + M1 + M2. |
+| **M0 (HARD GATE)** | SQLite-Fundament, v0.8-Migration, V2-Backup/Merge, `local-migrate`, Live-Switch & Voll-Abnahme | **Abgeschlossen** | Kumulatives GO akzeptiert, Integration siehe §2.3. |
+| **M1 (Q1)** | Knowledge Graph Entkopplung & `problem.target` | **Nicht gestartet** | Keine Startfreigabe. |
+| **M2 (Q3)** | Study Library Kanonisierung, `DocumentIndex`, `search-index.db` FTS5 & Attachments-GC | **Nicht gestartet** | Keine Startfreigabe (v0.8.2-Collapse-UI bleibt Pflicht-Randbedingung). |
+| **M3 (Q2)** | Flashcards als Kernmodul & FSRS-6-Migration | **Nicht gestartet** | Gesperrt durch M1 + M2. |
+| **M4 (Q4)** | Tutor-/Exam-Regelkreise, Code-Ehrlichkeit & Prompt-Entschlackung | **Nicht gestartet** | Gesperrt durch M1 + M2. |
 | **M5 (Q5)** | 5-Bereich-UX, adaptives `Today`, `Progress`-Tabs & Onboarding | **Nicht gestartet** | Gesperrt durch M1–M4. |
 
 > **Abgleich Plan vs. reale Granularität in M0:** Der ursprüngliche Plan gliederte M0 in `Task 0.1–0.5`. Um die Isolation vor dem Live-Cutover strikt zu wahren, wurde M0 sauber in isolierte Commits `M0-01` bis `M0-06b` aufgeteilt; der Live-Cutover (`Task 0.3`/`0.4`-Verdrahtung) liegt in **`M0-07`** und die finale Plattform-Abnahme (`Task 0.5`) in **`M0-08`**. Fachliche Anforderungen aus Spec und Plan sind unverändert.
@@ -62,7 +62,7 @@
 - **Vollständiges `npm test`** (`NODE_OPTIONS="--max-old-space-size=4096"`): **6.193 Tests, 875 Suites, 6.184 Pass, 0 Fail, 0 Cancelled, 9 plattformbedingte Windows-POSIX-Skips (Exit 0)** (1× POSIX-Dateimodus in `atomic-write`, 1× Windows-IPC-Abbruch-Timing, 5× POSIX-CLI-Version-Probe/`PATH`, 2× POSIX-Prozessgruppen-Signale — alle 0 Skips im M0-Scope).
 - **Vollständige M0-Suite** (alle 33 `tests/m0-*.test.ts`, `--test-concurrency=2`, `NODE_OPTIONS="--max-old-space-size=4096"`): **426/426 Pass, 104 Suites, 0 Fail, 0 Skips (Exit 0)** inkl. realem `next build` (145,9 s, 0 Profil-Artefakte), Standalone-Multi-Bundle-HTTP-E2E, `SIGKILL`-Crash-Matrix, SQLite-Write-Latenzen (Mediane 7,03–8,19 ms, Max ≤ 10,27 ms < 25 ms), 64,10-MiB-Streaming-RSS-Deltas (Download 29,65 MiB, Restore 13,57 MiB) und T12 Near-2-GiB-Benchmarks (`export` 269,2 MiB, `replace` 287,5 MiB, `merge` 285,0 MiB RSS; 245,4-MiB-`coverage.jsonl` 440,1 MiB RSS).
 - **Statische & Graph-Gates:** `node --check electron/local-migrate-v2.cjs`, `npx tsc --noEmit`, `npm run lint` (0 Fehler, 1 vorbestehende Warnung) und `graphify update .` (13.334 Nodes, 41.333 Edges, 346 Communities): jeweils **Exit 0**.
-- **Plattform-Nachweise für `M0-08`:** Docker/Linux und echter Standalone-SIGTERM-Nachweis auf `82c0c6d3` abgeschlossen (T3, POSIX 9/9 PASS). Paketiertes Windows-Electron (T4) auf `2dfd25c6`: Build/Packaging/Smokes Exit 0, Audit-`5.4`-Szenarien S1–S4 **85/85 Checks PASS**, TDD-Health-Fix, reale Profile unverändert; echte NSIS-Installation/Upgrade, SQLite-Migration, Quit/Restart/Final in isolierter Sandbox und visuelle GUI-Abnahme **PASS**; interner und unabhängiger Review **GO, 0 Blocker** auf `10c183e8` (+ Code `2dfd25c6`), externes Ticket-GO vom Nutzer akzeptiert. **T5:** reale Debian-13.6-LXC-115/`systemd`-Abnahme (Upgrade/Migration, Stop/Start, `SIGKILL`/Recovery, Downgrade-/Rollback-Blockade) **PASS**; Windows-Parität auf Code-Stand `e5ca2159` **PASS** (6.198/6.189/0 Fail/9 test-level Skips; M0 427/427, zusätzlich 27 Tests der zwei POSIX-only Suiten übersprungen; T11 365.793.280 B < 450 MiB); Linux-Vollsuite 6.225/6.216/0/9 PASS; Linux-M0 454/449/5 PASS (Teststand `bb6fc1b9`); T11-Budget Linux 600 MiB validiert; zweiter Frontier-Nachreview **NO-GO** (B1/B2/Doku) mit Regressionen 21/22 und realen LXC-Proben behoben; dritter Frontier-Nachreview **NO-GO** (B1-Manager/`%`/B2-Symlink + Vollsuite-Parität), Fixes 23–25 + reale Proben PASS; B1 nach Review 4 auf genau eine verpflichtende literale `EnvironmentFile=` begrenzt (fail-closed für Glob/optional/Mehrfach/`Environment=`, reale Supported-/Unsupported-Proben PASS); Linux-M0 454/449/5 PASS (Teststand `bb6fc1b9`); Linux-Vollsuite 6.225/6.216/0/9 PASS; Windows-Vollsuite 6.198/6.189/0/9 PASS; GPT-Nachreview ausstehend.
+- **Plattform-Nachweise für `M0-08`:** Docker/Linux und echter Standalone-SIGTERM-Nachweis auf `82c0c6d3` abgeschlossen (T3, POSIX 9/9 PASS). Paketiertes Windows-Electron (T4) auf `2dfd25c6`: Build/Packaging/Smokes Exit 0, Audit-`5.4`-Szenarien S1–S4 **85/85 Checks PASS**, TDD-Health-Fix, reale Profile unverändert; echte NSIS-Installation/Upgrade, SQLite-Migration, Quit/Restart/Final in isolierter Sandbox und visuelle GUI-Abnahme **PASS**; interner und unabhängiger Review **GO, 0 Blocker** auf `10c183e8` (+ Code `2dfd25c6`), externes Ticket-GO vom Nutzer akzeptiert. **T5:** reale Debian-13.6-LXC-115/`systemd`-Abnahme (Upgrade/Migration, Stop/Start, `SIGKILL`/Recovery, Downgrade-/Rollback-Blockade) **PASS**; Windows-Parität auf Code-Stand `e5ca2159` **PASS** (6.198/6.189/0 Fail/9 test-level Skips; M0 427/427, zusätzlich 27 Tests der zwei POSIX-only Suiten übersprungen; T11 365.793.280 B < 450 MiB); Linux-Vollsuite 6.225/6.216/0/9 PASS; Linux-M0 454/449/5 PASS (Teststand `bb6fc1b9`); T11-Budget Linux 600 MiB validiert; zweiter Frontier-Nachreview **NO-GO** (B1/B2/Doku) mit Regressionen 21/22 und realen LXC-Proben behoben; dritter Frontier-Nachreview **NO-GO** (B1-Manager/`%`/B2-Symlink + Vollsuite-Parität), Fixes 23–25 + reale Proben PASS; B1 nach Review 4 auf genau eine verpflichtende literale `EnvironmentFile=` begrenzt (fail-closed für Glob/optional/Mehrfach/`Environment=`, reale Supported-/Unsupported-Proben PASS); Linux-M0 454/449/5 PASS (Teststand `bb6fc1b9`); Linux-Vollsuite 6.225/6.216/0/9 PASS; Windows-Vollsuite 6.198/6.189/0/9 PASS; Abschließende Nachweise und Freigabe siehe [Checkpoint](./M0-08-CHECKPOINT.md) §§21–23.
 
 **Befristete Übergangs-Ausnahme (`T11` — auf `main` entfernt):**
 - `_allowPreUploadedTargetAttachments: true` in `src/server/backups-v2.ts` (samt ungenutztem `fallbackDir`) ist auf `main` (`d0b95c36`) **vollständig entfernt**.
@@ -75,7 +75,7 @@
 
 ---
 
-### 2.3 `M0-07` abgeschlossen & `M0-08` auf Integrationsbranch
+### 2.3 M0-07 und M0-08 abgeschlossen
 
 - **`M0-07` (Live-Umstellung & Exklusivitäts-Durchsetzung): ERLEDIGT & verifiziert auf `main` (`a42a52f2`, Fast-Forward aus `m0/m0-07-live-cutover`, kumulatives externes GPT-6.2-Sol-High-`GO` @ `c6a0bdba`, unpushed).** Architektur- und Testplan: [`m0-07/m0-07-plan.md`](./m0-07/m0-07-plan.md) · Checkpoint: [`M0-07-CHECKPOINT.md`](./M0-07-CHECKPOINT.md):
   - [`M0-07-T1`](./m0-07/issues/M0-07-T1-decoupling-lifecycle-and-boot.md) — Entkopplung, Profil-Lifecycle, Boot-Sequenz & Health-Gate (`4.1`, `5.2`) — **ERLEDIGT auf `main`** (`a67ec713`, DeepSeek-Review `GO`)
@@ -85,7 +85,7 @@
   - [`M0-07-T5`](./m0-07/issues/M0-07-T5-electron-wiring-and-graceful-shutdown.md) — Electron-V2-Verdrahtung, WAL-sicherer Snapshot & geordneter Windows-Shutdown (`5.2`, `5.4`-Code) — **ERLEDIGT auf `main`** (`bf679825`, DeepSeek-Review `GO`)
   - [`M0-07-T6`](./m0-07/issues/M0-07-T6-legacy-cli-guards-and-backfill.md) — Legacy-CLI-Fail-Closed-Guards (`migration.ts`) & `backfill-graph.ts` (§2.4) — **ERLEDIGT auf `main`** (`48382315`, DeepSeek-Review `GO`)
   - [`M0-07-T7`](./m0-07/issues/M0-07-T7-e2e-crash-matrix-and-test-cutover.md) — Bestands-Test-Cutover, echte Crash-/Build-/Multi-Route-E2E-Abnahme & M0-07-Gate (`4.1`, `5.1`–`5.4`-Code) — **ERLEDIGT auf `main`** (`7b5ddfc9` DeepSeek-Ticket-`GO`; kumulatives externes GPT-6.2-Sol-High-M0-07-Release-Gate **`GO`** @ `c6a0bdba`, Fast-Forward `a42a52f2`)
-- **M0-08** · Plattformnachweise für Windows, Linux und systemd sowie gezielte Nachweise zu den letzten Änderungen siehe [Checkpoint](./M0-08-CHECKPOINT.md) §§11–22. Die Freigaben gelten jeweils für den dort genannten Prüfstand. Der lokale Integrationsbranch ist noch nicht in die lokale `main` übernommen.
+- **M0-08** · Plattformnachweise für Windows, Linux und systemd sowie gezielte Nachweise zu den letzten Änderungen siehe [Checkpoint](./M0-08-CHECKPOINT.md) §§11–22. Die Freigaben gelten jeweils für den dort genannten Prüfstand. Fast-Forward in die lokale `main` am 2026-12-12 (§23).
 
 ---
 

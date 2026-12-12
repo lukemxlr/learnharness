@@ -404,3 +404,7 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - **Unabhängiger Frontier-Review, technisches GO** auf `caf2bf90d290c2ec11b324cd9b6b8d2f679b649a`. Die lokale Basis `bb2afd2e` belegt M0 bis M0-07. Die Nachweise für M0-08 T1–T4 und die T5-Plattformabnahmen gelten fort. Der Reviewer hat die Änderungen seit `efb69dc0` mit der Reviewkette und den gezielten Nachweisen abgeglichen (33/33 Vertragstests, 14/14 Markerproben). Seit `154a88e6` änderte sich nur die Prüfdokumentation. Keine erneute Vollabnahme.
 - **Nicht blockierender Bedienhinweis** zu [§6.3](../../setup-and-operation.md) beim manuellen Rebuild. Node kann `.next/standalone/lh-bundle-meta.json` ohne führendes `./` als Modulnamen behandeln. Mit vorhandener SQLite-Datenbank kann die Prüfung nach Dienststopp sicher abbrechen. Ein absoluter Zielpfad vermeidet das. Die bisherigen Proben verwendeten absolute Pfade. Keine Änderung der Anleitung in dieser Abschlussdokumentation.
 - **Integrationsstopp** bis zur ausdrücklichen Nutzerfreigabe. Das technische GO ist an den genannten Commit gebunden. Keine Freigabe für Push, Release oder M1.
+
+## M0 – Nutzerfreigabe und Integration (2026-12-12)
+
+Der Nutzer hat das kumulative GO auf `caf2bf90d290c2ec11b324cd9b6b8d2f679b649a` akzeptiert und den Integrationsstopp aufgehoben. M0 ist nach dem Fast-Forward auf `276294fe` abgeschlossen. [Integrationsnachweis](../M0-08-CHECKPOINT.md) §23. Der Reviewstand bleibt unverändert.
