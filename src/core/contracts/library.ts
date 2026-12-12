@@ -60,6 +60,10 @@ export interface LibraryUsageSummary {
 	chatIds: string[];
 	goalIds: string[];
 	examSimIds: string[];
+	/** Display titles keyed by the IDs above, when the owning record has one. Absent title = caller fallback. */
+	chatTitles?: Record<string, string>;
+	goalTitles?: Record<string, string>;
+	examSimTitles?: Record<string, string>;
 	totalRefs: number;
 }
 

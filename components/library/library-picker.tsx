@@ -7,10 +7,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { LibraryEntry, LibraryListResponse, LibraryRef } from "@/src/core";
 
+export type LibraryRequestError = Error & { status?: number; data?: unknown };
+
 export async function libraryRequest<T>(url: string, options?: RequestInit): Promise<T> {
 	const response = await fetch(url, options);
 	const data = await response.json();
-	if (!response.ok) throw new Error(data.error ?? "Study Library request failed.");
+	if (!response.ok) {
+		const error = new Error(data.error ?? "Study Library request failed.") as LibraryRequestError;
+		error.status = response.status;
+		error.data = data;
+		throw error;
+	}
 	return data as T;
 }
 

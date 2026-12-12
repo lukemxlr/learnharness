@@ -44,6 +44,8 @@ import {
 	normalizeProfilePathKey,
 } from "../store/sqlite/profile-lock.ts";
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
+import { withAppReadTransaction } from "../store/sqlite/db.ts";
+import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
@@ -64,10 +66,13 @@ const ATOMIC_TEMP_FILE_RE = /\.tmp-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
 export class LibraryValidationError extends Error {
 	readonly statusCode: 400 | 404 | 409 | 413 | 415;
-	constructor(message: string, statusCode: 400 | 404 | 409 | 413 | 415 = 400) {
+	/** Current usage, set when a deletion is refused because the expected usage changed (409). */
+	readonly usage?: LibraryUsageSummary;
+	constructor(message: string, statusCode: 400 | 404 | 409 | 413 | 415 = 400, usage?: LibraryUsageSummary) {
 		super(message);
 		this.name = "LibraryValidationError";
 		this.statusCode = statusCode;
+		this.usage = usage;
 	}
 }
 
@@ -568,71 +573,105 @@ export function reconcileLibraryCatalog(
 }
 
 /**
- * Scans Chats, Goals, and Exam Simulations read-only to report where each Library ID is linked.
+ * Reports where each Library ID is linked, from the CURRENT SQLite stores only
+ * (chats.settings_json, goals.payload_json, exam_simulations.payload_json) in one
+ * read snapshot — never the legacy JSON directories, and never chat messages or
+ * image snapshots. Fail-closed: an unreadable/corrupt stored record throws instead
+ * of silently reporting a false "unused".
  */
 export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<string, LibraryUsageSummary> {
 	const map: Record<string, LibraryUsageSummary> = {};
-	const touch = (id: string) => {
-		if (!map[id]) map[id] = { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
-		return map[id]!;
+	type OwnerKind = "chat" | "goal" | "examSim";
+	const addRef = (kind: OwnerKind, libraryId: string, ownerId: string, title: string | undefined) => {
+		if (!map[libraryId]) map[libraryId] = { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
+		const u = map[libraryId]!;
+		const list = kind === "chat" ? u.chatIds : kind === "goal" ? u.goalIds : u.examSimIds;
+		if (!list.includes(ownerId)) {
+			list.push(ownerId);
+			u.totalRefs++;
+		}
+		if (title) {
+			const titles = kind === "chat" ? (u.chatTitles ??= {}) : kind === "goal" ? (u.goalTitles ??= {}) : (u.examSimTitles ??= {});
+			if (!titles[ownerId]) titles[ownerId] = title;
+		}
 	};
-
-	const readJsonFiles = (sub: string): Array<{ id: string; data: Record<string, unknown> }> => {
-		const dir = path.join(/* turbopackIgnore: true */ path.resolve(/* turbopackIgnore: true */ dataDir), sub);
-		if (!fs.existsSync(/* turbopackIgnore: true */ dir)) return [];
-		const out: Array<{ id: string; data: Record<string, unknown> }> = [];
-		for (const f of fs.readdirSync(/* turbopackIgnore: true */ dir)) {
-			if (!f.endsWith(".json")) continue;
-			try {
-				const parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ path.join(dir, f), "utf8"));
-				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-					out.push({ id: f.slice(0, -5), data: parsed as Record<string, unknown> });
-				}
-			} catch {
-				/* ignore malformed */
-			}
-		}
-		return out;
+	const asRecord = (raw: string, what: string): Record<string, unknown> => {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`Corrupt ${what} record in Study Library usage check.`);
+		return parsed as Record<string, unknown>;
 	};
+	const titleOf = (value: unknown): string | undefined =>
+		typeof value === "string" && value.trim() ? value : undefined;
 
-	for (const chat of readJsonFiles("chats")) {
-		const settings = chat.data.settings as { libraryAccess?: { allowedIds?: unknown[] } } | undefined;
-		const ids = Array.isArray(settings?.libraryAccess?.allowedIds) ? settings!.libraryAccess!.allowedIds : [];
-		for (const rawId of ids) {
-			if (!isValidLibraryEntryId(rawId)) continue;
-			const u = touch(rawId);
-			if (!u.chatIds.includes(chat.id)) {
-				u.chatIds.push(chat.id);
-				u.totalRefs++;
+	withAppReadTransaction((db) => {
+		const chatRows = db.prepare(
+			"SELECT id, title, settings_json FROM chats WHERE version <= ? ORDER BY id ASC",
+		).all(CURRENT_CHAT_VERSION) as unknown as Array<{ id: string; title: string; settings_json: string | null }>;
+		for (const row of chatRows) {
+			if (row.settings_json == null) continue;
+			const settings = asRecord(row.settings_json, "chat settings") as { libraryAccess?: { allowedIds?: unknown } };
+			const ids = Array.isArray(settings?.libraryAccess?.allowedIds) ? settings!.libraryAccess!.allowedIds : [];
+			for (const rawId of ids) {
+				if (isValidLibraryEntryId(rawId)) addRef("chat", rawId, row.id, titleOf(row.title));
 			}
 		}
-	}
-	for (const goal of readJsonFiles("goals")) {
-		const refs = Array.isArray(goal.data.libraryRefs) ? (goal.data.libraryRefs as Array<{ id?: unknown }>) : [];
-		for (const ref of refs) {
-			if (!isValidLibraryEntryId(ref?.id)) continue;
-			const u = touch(ref.id);
-			if (!u.goalIds.includes(goal.id)) {
-				u.goalIds.push(goal.id);
-				u.totalRefs++;
+		const goalRows = db.prepare(
+			"SELECT id, payload_json FROM goals ORDER BY id ASC",
+		).all() as unknown as Array<{ id: string; payload_json: string }>;
+		for (const row of goalRows) {
+			const goal = asRecord(row.payload_json, "goal");
+			const refs = Array.isArray(goal.libraryRefs) ? (goal.libraryRefs as Array<{ id?: unknown }>) : [];
+			for (const ref of refs) {
+				if (isValidLibraryEntryId(ref?.id)) addRef("goal", ref.id, row.id, titleOf(goal.title));
 			}
 		}
-	}
-	for (const sim of readJsonFiles("exams-sim")) {
-		const refs = Array.isArray(sim.data.sourceLibraryRefs)
-			? (sim.data.sourceLibraryRefs as Array<{ id?: unknown }>)
-			: [];
-		for (const ref of refs) {
-			if (!isValidLibraryEntryId(ref?.id)) continue;
-			const u = touch(ref.id);
-			if (!u.examSimIds.includes(sim.id)) {
-				u.examSimIds.push(sim.id);
-				u.totalRefs++;
+		const simRows = db.prepare(
+			"SELECT id, payload_json FROM exam_simulations ORDER BY id ASC",
+		).all() as unknown as Array<{ id: string; payload_json: string }>;
+		for (const row of simRows) {
+			const sim = asRecord(row.payload_json, "exam simulation");
+			const refs = Array.isArray(sim.sourceLibraryRefs) ? (sim.sourceLibraryRefs as Array<{ id?: unknown }>) : [];
+			for (const ref of refs) {
+				if (isValidLibraryEntryId(ref?.id)) addRef("examSim", ref.id, row.id, titleOf(sim.title));
 			}
 		}
-	}
+	}, dataDir);
 
 	return map;
+}
+
+/** Merges per-entry usage over a deleted entry set (folder + descendants), each owner once. */
+function aggregateLibraryUsage(
+	map: Record<string, LibraryUsageSummary>,
+	entryIds: Iterable<string>,
+): LibraryUsageSummary {
+	const out: LibraryUsageSummary = { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
+	const addAll = (ids: string[], target: string[], titles: Record<string, string> | undefined, into: () => Record<string, string>) => {
+		for (const id of ids) {
+			if (!target.includes(id)) {
+				target.push(id);
+				out.totalRefs++;
+			}
+			const title = titles?.[id];
+			if (title) {
+				const record = into();
+				if (!record[id]) record[id] = title;
+			}
+		}
+	};
+	for (const entryId of entryIds) {
+		const u = map[entryId];
+		if (!u) continue;
+		addAll(u.chatIds, out.chatIds, u.chatTitles, () => (out.chatTitles ??= {}));
+		addAll(u.goalIds, out.goalIds, u.goalTitles, () => (out.goalTitles ??= {}));
+		addAll(u.examSimIds, out.examSimIds, u.examSimTitles, () => (out.examSimTitles ??= {}));
+	}
+	return out;
+}
+
+function sameIdSet(expected: readonly string[] | undefined, actual: readonly string[]): boolean {
+	const wanted = new Set((expected ?? []).filter((id) => typeof id === "string"));
+	return wanted.size === actual.length && actual.every((id) => wanted.has(id));
 }
 
 export function listLibrary(
@@ -844,7 +883,7 @@ export function moveOrRenameLibraryEntry(
 
 export function deleteLibraryEntry(
 	id: string,
-	opts: { dataDir?: string } = {},
+	opts: { dataDir?: string; expectedUsage?: Partial<LibraryUsageSummary> | null } = {},
 ): Promise<{ deletedCount: number; usage: LibraryUsageSummary }> {
 	const dataDir = opts.dataDir ?? PATHS.data;
 	return enqueueLibraryWork(() => {
@@ -853,14 +892,35 @@ export function deleteLibraryEntry(
 		const entry = catalog.entries.find((e) => e.id === id);
 		if (!entry) throw new LibraryValidationError("Library entry not found.", 404);
 
-		const usageMap = computeLibraryUsageMap(dataDir);
-		const usage = usageMap[id] ?? { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
-
 		const prefix = `${entry.relPath}/`;
 		const toRemove = new Set<string>([entry.id]);
 		if (entry.kind === "folder") {
 			for (const e of catalog.entries) {
 				if (e.relPath.startsWith(prefix)) toRemove.add(e.id);
+			}
+		}
+
+		// Usage check and deletion run in this one serialized, synchronous section:
+		// the library queue admits no competing library mutation in between, and the
+		// usage read itself is one SQLite snapshot. A changed usage refuses (409)
+		// before anything on disk is touched, so the file always remains.
+		const usage = aggregateLibraryUsage(computeLibraryUsageMap(dataDir), toRemove);
+		if (opts.expectedUsage != null) {
+			const expected = opts.expectedUsage;
+			for (const field of ["chatIds", "goalIds", "examSimIds"] as const) {
+				const value = expected[field];
+				if (value !== undefined && (!Array.isArray(value) || value.some((v) => typeof v !== "string"))) {
+					throw new LibraryValidationError("Expected usage is invalid.", 400);
+				}
+			}
+			if (!sameIdSet(expected.chatIds, usage.chatIds)
+				|| !sameIdSet(expected.goalIds, usage.goalIds)
+				|| !sameIdSet(expected.examSimIds, usage.examSimIds)) {
+				throw new LibraryValidationError(
+					"Library usage changed since the deletion was prepared. Review the current uses and confirm again.",
+					409,
+					usage,
+				);
 			}
 		}
 

@@ -8,13 +8,45 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useServerEvent } from "@/components/server-events";
 import { ATTACHMENT_INPUT_ACCEPT } from "@/src/core";
-import type { LibraryEntry, LibraryListResponse, LibraryUploadResult } from "@/src/core";
-import { LibraryDialog, libraryRequest } from "./library-picker";
+import type { LibraryEntry, LibraryListResponse, LibraryUploadResult, LibraryUsageSummary } from "@/src/core";
+import { LibraryDialog, libraryRequest, type LibraryRequestError } from "./library-picker";
 
 function storageSize(bytes: number): string {
 	if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 	if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 	return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+}
+
+/** Usage of an entry plus, for folders, every descendant — each owning place once. */
+export function aggregateUsageFor(
+	entries: readonly LibraryEntry[],
+	usageById: Record<string, LibraryUsageSummary> | undefined,
+	entry: LibraryEntry,
+): LibraryUsageSummary {
+	const ids = entry.kind === "folder"
+		? entries.filter((e) => e.id === entry.id || e.relPath.startsWith(`${entry.relPath}/`)).map((e) => e.id)
+		: [entry.id];
+	const out: LibraryUsageSummary = { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
+	for (const id of ids) {
+		const usage = usageById?.[id];
+		if (!usage) continue;
+		for (const chatId of usage.chatIds) if (!out.chatIds.includes(chatId)) { out.chatIds.push(chatId); out.totalRefs++; }
+		for (const goalId of usage.goalIds) if (!out.goalIds.includes(goalId)) { out.goalIds.push(goalId); out.totalRefs++; }
+		for (const examSimId of usage.examSimIds) if (!out.examSimIds.includes(examSimId)) { out.examSimIds.push(examSimId); out.totalRefs++; }
+		for (const [k, v] of Object.entries(usage.chatTitles ?? {})) (out.chatTitles ??= {})[k] ??= v;
+		for (const [k, v] of Object.entries(usage.goalTitles ?? {})) (out.goalTitles ??= {})[k] ??= v;
+		for (const [k, v] of Object.entries(usage.examSimTitles ?? {})) (out.examSimTitles ??= {})[k] ??= v;
+	}
+	return out;
+}
+
+/** One display row per affected place: kind + title (fallback when a record has no title). */
+export function libraryUsageRows(usage: LibraryUsageSummary): Array<{ key: string; label: string }> {
+	return [
+		...usage.chatIds.map((id) => ({ key: `chat:${id}`, label: `Chat: ${usage.chatTitles?.[id]?.trim() || "Untitled chat"}` })),
+		...usage.goalIds.map((id) => ({ key: `goal:${id}`, label: `Study plan: ${usage.goalTitles?.[id]?.trim() || "Untitled study plan"}` })),
+		...usage.examSimIds.map((id) => ({ key: `exam:${id}`, label: `Practice exam: ${usage.examSimTitles?.[id]?.trim() || "Untitled practice exam"}` })),
+	];
 }
 
 type Upload = { file: File; path: string };
@@ -48,6 +80,8 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 	const [report, setReport] = useState<LibraryUploadResult>();
 	const [busy, setBusy] = useState(false);
 	const [action, setAction] = useState<Action>();
+	// Usage as shown when the delete dialog opened; the server refuses (409) when it changed since.
+	const deleteSnapshot = useRef<LibraryUsageSummary | null>(null);
 	const [name, setName] = useState("");
 	const [target, setTarget] = useState("");
 	const filesInput = useRef<HTMLInputElement>(null);
@@ -67,9 +101,14 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 		if (!search.trim()) return entry.parentId === activeFolderId;
 		return (!folder || entry.relPath.startsWith(`${folder.relPath}/`)) && entry.relPath.toLowerCase().includes(search.trim().toLowerCase());
 	});
+	const deleteRows = action?.type === "delete"
+		? libraryUsageRows(deleteSnapshot.current ?? aggregateUsageFor(data.entries, data.usageById, action.entry))
+		: [];
 
 	async function refresh() {
-		setData(await libraryRequest<LibraryListResponse>("/api/library?usage=1", { cache: "no-store" }));
+		const fresh = await libraryRequest<LibraryListResponse>("/api/library?usage=1", { cache: "no-store" });
+		setData(fresh);
+		return fresh;
 	}
 	useServerEvent("library-changed", () => void refresh().catch(() => undefined));
 
@@ -101,26 +140,37 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 		setError("");
 		setName(next.type === "rename" ? next.entry.name : "");
 		setTarget(next.type === "move" ? next.entry.parentId ?? "" : "");
+		if (next.type === "delete") deleteSnapshot.current = aggregateUsageFor(data.entries, data.usageById, next.entry);
 		setAction(next);
 	}
 	async function mutate(event: React.FormEvent) {
 		event.preventDefault();
 		if (!action || action.type === "actions") return;
+		const deleteEntry = action.type === "delete" ? action.entry : null;
 		setBusy(true);
 		setError("");
 		try {
 			const url = action.type === "new" ? "/api/library" : `/api/library/${action.entry.id}`;
 			const body = action.type === "new" ? { name, parentId: activeFolderId }
 				: action.type === "rename" ? { name }
-					: action.type === "move" ? { parentId: target || null } : undefined;
+					: action.type === "move" ? { parentId: target || null }
+						: { expectedUsage: deleteSnapshot.current ?? aggregateUsageFor(data.entries, data.usageById, action.entry) };
 			await libraryRequest(url, {
 				method: action.type === "new" ? "POST" : action.type === "delete" ? "DELETE" : "PATCH",
-				...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+				headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 			});
 			setAction(undefined);
 			await refresh();
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Could not update Study Library.");
+			if (deleteEntry && (err as LibraryRequestError).status === 409) {
+				// Usage changed since the dialog opened: nothing was deleted. Show the
+				// current uses and require a fresh confirmation against them.
+				const fresh = await refresh().catch(() => null);
+				if (fresh) deleteSnapshot.current = aggregateUsageFor(fresh.entries, fresh.usageById, deleteEntry);
+				setError("Usage changed since this dialog opened. Review the updated list and confirm again.");
+			} else {
+				setError(err instanceof Error ? err.message : "Could not update Study Library.");
+			}
 		} finally {
 			setBusy(false);
 		}
@@ -186,7 +236,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 							{visible.map((entry) => {
 								const Icon = entry.kind === "folder" ? FolderIcon : FileTextIcon;
 								const label = search ? entry.relPath : entry.name;
-								const usage = data.usageById?.[entry.id]?.totalRefs ?? 0;
+								const usage = aggregateUsageFor(data.entries, data.usageById, entry).totalRefs;
 								const row = <><Icon className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-all text-sm font-medium">{label}</span></>;
 								return (
 									<li key={entry.id} className="flex min-h-12 items-center gap-2 px-2 sm:px-3">
@@ -216,10 +266,15 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 							{data.entries.filter((entry) => entry.kind === "folder" && entry.id !== action.entry.id && !entry.relPath.startsWith(`${action.entry.relPath}/`)).map((entry) => <option key={entry.id} value={entry.id}>{entry.relPath}</option>)}
 						</select>
 					</label>}
-					{action.type === "delete" && <p className="text-sm text-muted-foreground">
-						{action.entry.kind === "folder" ? "The folder and all its files will be deleted." : "This file will be deleted."}
-						{(data.usageById?.[action.entry.id]?.totalRefs ?? 0) > 0 ? ` Linked in ${data.usageById?.[action.entry.id]?.totalRefs} sessions, goals, or exams.` : ""}
-					</p>}
+					{action.type === "delete" && <div className="space-y-2 text-sm text-muted-foreground">
+						<p>{action.entry.kind === "folder" ? "The folder and all its files will be deleted." : "This file will be deleted."}</p>
+						{deleteRows.length > 0 && <>
+							<p>Linked in these places — deleting removes the material there; past learning records stay and show the source as missing:</p>
+							<ul className="list-disc space-y-1 pl-5">
+								{deleteRows.map((row) => <li key={row.key}>{row.label}</li>)}
+							</ul>
+						</>}
+					</div>}
 					{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 					<div className="flex justify-end gap-2">
 						<Button type="button" variant="outline" disabled={busy} onClick={() => setAction(undefined)}>Cancel</Button>
