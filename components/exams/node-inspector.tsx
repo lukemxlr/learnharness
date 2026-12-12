@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { BookOpenIcon, ChevronDownIcon, DumbbellIcon, PlayIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+	attemptQualification,
 	buildCanonicalCompetencyMap,
 	effectiveAssessmentOf,
 	isEvidenceExcluded,
@@ -439,10 +440,8 @@ export function NodeInspector({
 											<ul className="mt-1 space-y-1">
 												{recentEvidence.map((e) => {
 													const { assessment } = effectiveAssessmentOf(e);
-													const hintLabel =
-														assessment.rung === "R0" || assessment.rung === null
-															? "Without help"
-															: "With hints";
+													const hintLabel = attemptQualification(e) ??
+														(assessment.rung === "R0" || assessment.rung === null ? "Without help" : "With hints");
 													return (
 														<li key={e.id}>
 															• {OUTCOME_LABELS[assessment.outcome]} ({hintLabel}) ·{" "}

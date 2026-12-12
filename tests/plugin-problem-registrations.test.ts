@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { Type } from "typebox";
 import type { PluginBackendContext } from "../src/core/plugins.ts";
 import { createPluginHost } from "../src/server/plugin-host.ts";
-import { pluginProblemTools } from "../src/agent/plugin-problem-tools.ts";
+import { isPluginProblemPoseAcknowledgment, pluginProblemTools } from "../src/agent/plugin-problem-tools.ts";
 import { problemTool, concludeTool } from "../src/agent/tools/practice.ts";
 import { activeProblemOf, type LhMessage } from "../src/core/native-messages.ts";
 
@@ -72,4 +72,8 @@ test("bad plugin authoring or graph targets never claim the shared problem gate"
   assert.equal((await tool.execute("bad-target", { ...input, target: ["absent"] })).isError, true); assert.equal(gate.problemActive, false);
   const prepared = tool.prepareArguments!({ ...input, target: ["Node"] });
   assert.deepEqual((prepared as { target: string[] }).target, ["n"]);
+  Object.assign(gate, { retest: { target: ["Node"], statement: "Previous task" } });
+  const ack = await tool.execute("retry", prepared);
+  assert.deepEqual((ack.details as { retestTarget: string[] }).retestTarget, ["Node"]);
+  assert.ok(isPluginProblemPoseAcknowledgment(ack));
 });

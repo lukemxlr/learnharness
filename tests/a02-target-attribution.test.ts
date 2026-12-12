@@ -93,6 +93,7 @@ function savePoseConclude(chatId: string, opts: {
 		{ id: `${opts.poseId}-ack`, role: "toolResult", toolCallId: opts.poseId, toolName: opts.poseName ?? "problem", isError: false, content: [{ type: "text", text: "Problem posed" }], ...(opts.ackDetails ? { details: opts.ackDetails } : {}), timestamp: TS(opts.min) } as LhMessage,
 		...(opts.extraBetween ?? []),
 		{ id: `${opts.concludeId}-m`, role: "assistant", stopReason: "stop", timestamp: TS(opts.min + 1), content: [{ type: "toolCall", id: opts.concludeId, name: "conclude", arguments: { outcome: "solved", rung: "R0", missClass: null, verdict: "Clean independent solution." } }] } as unknown as LhMessage,
+		{ id: `${opts.concludeId}-ack`, role: "toolResult", toolCallId: opts.concludeId, toolName: "conclude", isError: false, content: [], timestamp: TS(opts.min + 1) },
 	];
 	stores.chatStore.saveMessages(chatId, msgs);
 	recordTurnEvidence(stores.chatStore.getChat(chatId)!);
@@ -242,12 +243,17 @@ describe("A02 target attribution (empty graph)", () => {
 				{ id: `tq-${suffix}-2`, role: "toolResult", toolCallId: `tq-${suffix}-quiz`, toolName: "quiz", isError: false, content: [{ type: "text", text: "ok" }], details: { kind: "quiz", tool: "quiz", correct: true, questionText: "Welche Farbe?", answeredAt: "2026-12-12T10:26:00Z" }, timestamp: TS(26) },
 				{ id: `tq-${suffix}-3`, role: "assistant", stopReason: "toolUse", timestamp: TS(27), content: [{ type: "toolCall", id: `tq-${suffix}-code`, name: "coding_question", arguments: { question: "Implementiere f(n)" } }] },
 				{ id: `tq-${suffix}-4`, role: "toolResult", toolCallId: `tq-${suffix}-code`, toolName: "coding_question", isError: false, content: [{ type: "text", text: "passed" }], details: { kind: "plugin-question", questionId: "q1", pluginId: "coding-questions", typeId: "coding", contractVersion: 1, answer: "code", grading: { result: { status: "passed" } }, answeredAt: "2026-12-12T10:28:00Z" }, timestamp: TS(28) },
+				{ id: `exp-${suffix}`, role:"assistant", stopReason:"toolUse", timestamp:TS(29), content:[{type:"toolCall",id:"ex",name:"explain",arguments:{question:"Why?"}}] },
+				{ id: "answer", role:"toolResult", toolCallId:"ex", toolName:"explain", isError:false, content:[], timestamp:TS(30), details:{kind:"explain",text:"Ions"} },
+				{ id: "grade", role:"assistant", stopReason:"toolUse", timestamp:TS(31), content:[{type:"toolCall",id:"gr",name:"grade_recall",arguments:{toolCallId:"ex",outcome:"solved",verdict:"Correct"}}] },
+				{ id: "graded", role:"toolResult", toolCallId:"gr", toolName:"grade_recall", isError:false, content:[], timestamp:TS(32) },
 			] as LhMessage[]);
 			recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 			return { chatId: chat.id, entries: stores.learnerStore.readEvidence().filter((e) => e.chatId === chat.id) };
 		};
 		const multi = mk("multi", [compA.id, compB.id]);
-		assert.equal(multi.entries.length, 2, "interactions and evidence entries are preserved");
+		assert.equal(multi.entries.length, 3, "interactions and evidence entries are preserved");
+		assert.equal(multi.entries.find(e=>e.toolCallId==="ex")?.adjustments[0]?.newAssessment?.outcome,"solved");
 		assert.ok(multi.entries.every((e) => e.competencyIds.length === 0), "multi-competency teach evidence confirms no competency");
 		// The metadata rebind must not resurrect credit onto fail-closed entries:
 		// empty competencyIds satisfy `every(placeholder)` vacuously — they stay empty.

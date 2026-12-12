@@ -227,11 +227,25 @@ function resolvePracticeCompetencyIds(
 	return matched;
 }
 
+function isPluginPoseName(name: string | undefined) {
+	return name === "coding_problem" || name?.startsWith("problem_");
+}
+
+function sideMessagesDuring(chat: ChatRecord, start: number, end: number) {
+	return (chat.sideChats ?? []).flatMap(thread => thread.messages).filter(side => {
+		const at = Date.parse(side.at);
+		return at >= start && at <= end;
+	});
+}
+
 /** Extract committed model solution and hint trace from the original chat for fair re-evaluation. */
 function extractReevalOriginalContext(entry: EvidenceEntry) {
 	const chat = entry.chatId && stores.chatStore.getChat(entry.chatId);
 	if (!chat || !entry.toolCallId) return null;
 	const messages = chat.messages;
+	const sideHints = (start: number, end: number) => sideMessagesDuring(chat, start, end)
+		.filter(side => side.role === "assistant" && side.text?.trim())
+		.map(side => side.text.slice(0, 400));
 	for (const [index, msg] of messages.entries()) {
 		if (msg.role !== "assistant") continue;
 		for (const call of msg.content) {
@@ -240,18 +254,19 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 				const result = messages.slice(index + 1).find(m => m.role === "toolResult" && m.toolCallId === call.id);
 				if (result?.role !== "toolResult" || result.isError) return null;
 				const details = result.details as Partial<QuestionAnswerData> & { answer?: unknown };
-				const key = details?.committed ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details?.explanation;
+				const payload = call.arguments.payload as { modelSolution?: unknown } | undefined;
+				const key = details?.committed ?? payload?.modelSolution ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details?.explanation;
 				return {
 					modelSolution: typeof key === "string" ? key : undefined,
 					answer: details?.text ?? (details?.answer != null ? JSON.stringify(details.answer) : entry.learnerAnswerSummary),
-					hintHistory: [] as string[],
+					hintHistory: sideHints(msg.timestamp, result.timestamp).slice(-6),
 				};
 			}
 			const before = messages.slice(0,index);
 			const pose = activeProblemOf(before);
 			if (!pose || !pose.input) return null;
 			const start = before.findLastIndex(m => m.role === "assistant" && m.content.some(b => b.type === "toolCall" && b.id === pose.toolCallId));
-			const hintHistory: string[] = [];
+			const hintHistory = sideHints(before[start]!.timestamp, msg.timestamp);
 			let answer: string | undefined;
 			for (const item of before.slice(start + 1)) {
 				if (item.role === "assistant") {
@@ -316,9 +331,9 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		return ids.length === 1 ? [...ids] : [];
 	};
 
-	// Pre-scan errored tool results and posed question metadata so aborted/errored calls
+	// Pre-scan successful tool results and posed question metadata so aborted/errored calls
 	// never pollute the evidence ledger and diagnostic probe/predict checks are flagged.
-	const erroredToolCallIds = new Set<string>();
+	const acknowledged = new Set<string>();
 	const posedCallMeta = new Map<string, { name: string; start: number; questionType?: string; questionText?: string }>();
 	// Plugin practice poses (A02): the host snapshot in the pose ACK is the
 	// authoritative, admission-normalized pose input — its target must reach the
@@ -327,11 +342,9 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 	const pluginPoseInputs = new Map<string, { problemId: string; modelSolution?: string; statement?: string; mode?: string; target?: string[] }>();
 	for (const msg of chat.messages) {
 		if (msg.role === "toolResult") {
-			const tcId = (msg as { toolCallId?: string }).toolCallId;
-			if (tcId && (msg as { isError?: boolean }).isError === true) {
-				erroredToolCallIds.add(tcId);
-			}
-			if (tcId && !(msg as { isError?: boolean }).isError) {
+			const tcId = msg.toolCallId;
+			if (tcId && !msg.isError) {
+				acknowledged.add(tcId);
 				const snapshot = readPluginProblemSnapshot((msg.details as { pluginProblem?: unknown } | undefined)?.pluginProblem);
 				if (!snapshot && msg.details && typeof msg.details === "object" && "pluginProblem" in msg.details) invalidPoses.add(tcId);
 				if (snapshot) {
@@ -358,11 +371,6 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		}
 	}
 
-	const sideMessages = chat.sideChats?.flatMap(thread => thread.messages) ?? [];
-	const during = (start: number, end: number) => sideMessages.filter(side => {
-		const at = Date.parse(side.at);
-		return at >= start && at <= end;
-	});
 	const pendingEntries: EvidenceEntry[] = [];
 	const answeredExplains: string[] = [];
 	const pendingRecallGrades: Array<{
@@ -431,13 +439,13 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
 				const call = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
 				if (!call.id || !call.name) continue;
-				if (invalidPoses.has(call.id) || (call.name.startsWith("problem_") && !pluginPoseInputs.has(call.id))) {
+				if (!acknowledged.has(call.id)) continue;
+				if (invalidPoses.has(call.id) || (isPluginPoseName(call.name) && !pluginPoseInputs.has(call.id))) {
 					invalidPose = true;
 					latestProblem = null;
 					latestThinkingText = "";
 					continue;
 				}
-				if (erroredToolCallIds.has(call.id)) continue;
 
 				if (call.name === "problem") {
 					if (turnAbortedOrErrored) continue;
@@ -494,7 +502,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					);
 					const dedupeKey = `chat:${chat.id}:conclude:${call.id}`;
 
-					const exchanges = latestProblem && during(latestProblem.start, msg.timestamp);
+					const exchanges = latestProblem && sideMessagesDuring(chat, latestProblem.start, msg.timestamp);
 					if (latestProblem?.revealed || (latestProblem?.solution && exchanges?.some(side => side.role === "assistant" && side.text?.trim() === latestProblem?.solution))) {
 						if (outcome === "solved") outcome = "solved_with_hints";
 						rung = "R5";
@@ -695,7 +703,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				topic,
 				competencyIds: compIds,
 				questionMode: isQuiz ? "multiple_choice" : "free_recall",
-				...(posedMeta && during(posedMeta.start, msg.timestamp).length ? { independence: "uncertain" as const } : {}),
+				...(posedMeta && sideMessagesDuring(chat, posedMeta.start, msg.timestamp).length ? { independence: "uncertain" as const } : {}),
 				...(isDiagnostic ? { isDiagnostic: true } : {}),
 				...(details.confidence !== undefined ? { confidence: details.confidence } : {}),
 				...(details.confidenceTouched !== undefined ? { confidenceTouched: details.confidenceTouched } : {}),
@@ -1151,7 +1159,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 						for (const part of msg.content) {
 							if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
 							const c = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
-							if (c.name?.startsWith("problem_") || (c.name === "conclude" && c.id !== entry.toolCallId)) precedingTarget = undefined;
+							if (isPluginPoseName(c.name) || (c.name === "conclude" && c.id !== entry.toolCallId)) precedingTarget = undefined;
 							if (c.name === "problem") {
 								precedingTarget = Array.isArray(c.arguments?.target) ? c.arguments.target.map(String) : undefined;
 							} else if (c.name === "conclude" && c.id === entry.toolCallId) {
@@ -1522,11 +1530,30 @@ export function rebindInferredChatEvidence(
 			const watchpoints = stores.learnerStore.listWatchpoints();
 			const byId = new Map(nextEvidence.map(e => [e.id, e]));
 			let changed = false;
-			for (const wp of watchpoints) {
-				if (!wp.evidenceIds.some(id => moved.has(id))) continue;
+			for (const wp of [...watchpoints]) {
+				const transferred = wp.evidenceIds.filter(id => moved.has(id));
+				if (!transferred.length) continue;
+				// A shared struggle must still be resolvable separately for each topic.
+				if (transferred.length < wp.evidenceIds.length && wp.source === "deterministic") {
+					const movedFirst = byId.get(transferred[0]!)!;
+					watchpoints.push({
+						...wp, id: `wp_${randomUUID().slice(0, 10)}`, evidenceIds: transferred,
+						subject: target.subject, topic: target.topic, competencyIds: [target.id],
+						title: wp.title.replace(wp.topic + ":", target.topic + ":"),
+						pattern: movedFirst.original.verdict.slice(0, 260),
+						createdAt: movedFirst.at,
+					});
+					wp.evidenceIds = wp.evidenceIds.filter(id => !moved.has(id));
+					const first = byId.get(wp.evidenceIds[0]!);
+					if (first) {
+						wp.pattern = first.original.verdict.slice(0, 260);
+						wp.createdAt = first.at;
+					}
+				}
 				const linked = wp.evidenceIds.flatMap(id => byId.get(id)?.competencyIds ?? []);
 				wp.competencyIds = [...new Set([...wp.competencyIds.filter(id => !oldPlaceholderCompIds.has(id)), ...linked])];
 				if (wp.competencyIds.length === 1 && wp.competencyIds[0] === target.id) {
+					if (wp.source === "deterministic") wp.title = wp.title.replace(wp.topic + ":", target.topic + ":");
 					wp.subject = target.subject;
 					wp.topic = target.topic;
 				}

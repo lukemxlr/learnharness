@@ -108,6 +108,7 @@ describe("WS-6 AI Loop Breaker, Language Consistency, Practice Compaction & Turn
 					},
 				],
 			},
+			{ id: "conc_t1-ack", role: "toolResult", toolCallId: "conc_t1", toolName: "conclude", isError: false, content: [], timestamp: Date.now() },
 		] as any);
 
 		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);

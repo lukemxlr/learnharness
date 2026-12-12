@@ -167,7 +167,10 @@ export function problemTool(
 			return { ...(healed as Record<string, unknown>), target: normalized } as never;
 		},
 		execute: async (_toolCallId, input) => {
-			return admitPracticeProblem(gate, input, targets) ?? problemResult();
+			const retestTarget = gate.retest?.target;
+			const refused = admitPracticeProblem(gate, input, targets);
+			if (refused) return refused;
+			return retestTarget ? { ...problemResult(), details: { retestTarget } } : problemResult();
 		},
 	};
 }

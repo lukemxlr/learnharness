@@ -233,7 +233,7 @@ describe("backdrop dismissal requires a whole primary gesture on the scrim", () 
 		});
 		click(element("abort-turn-cancel"));
 		assert.deepEqual(reasons, []);
-		for (const text of ["Try later", "Unclear or faulty", "I?m stuck"]) {
+		for (const text of ["Try later", "Unclear or faulty", "I'm stuck"]) {
 			click(Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes(text))!);
 		}
 		assert.deepEqual(reasons, ["later","unclear","stuck"]);

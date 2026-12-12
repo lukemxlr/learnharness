@@ -472,6 +472,7 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 					},
 				],
 			},
+			{ id: "pose_1-ack", role: "toolResult", toolCallId: "pose_1", toolName: "problem", isError: false, content: [], timestamp: Date.now() },
 			{
 				id: "m2",
 				role: "assistant",
@@ -490,6 +491,7 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 					},
 				],
 			},
+			{ id: "conc_1-ack", role: "toolResult", toolCallId: "conc_1", toolName: "conclude", isError: false, content: [], timestamp: Date.now() },
 		] as any);
 
 		const saved = stores.chatStore.getChat(chat.id)!;
@@ -962,13 +964,17 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 		requiresSubmissionRefinement: false, requiresProcessing: false,
 	};
 	const solved = { outcome:"solved", rung:"R0", verdict:"Correct" };
-	const call = (id:string,name:string,args:object) => ({ id,role:"assistant",timestamp:Date.now(),content:[{type:"toolCall",id,name,arguments:args}] });
-	const result = (id:string,details:object,toolName="explain") => ({id:id+"ack",role:"toolResult",toolCallId:id,toolName,details,timestamp:Date.now(),content:[]});
+	let tick = Date.parse("2026-01-01T10:00:00Z");
+	const call = (id:string,name:string,args:object) => ({ id,role:"assistant",timestamp:tick+=100,content:[{type:"toolCall",id,name,arguments:args}] });
+	const result = (id:string,details:object,toolName="explain") => ({id:id+"ack",role:"toolResult",toolCallId:id,toolName,details,timestamp:tick+=100,content:[]});
 	stores.chatStore.saveMessages(chat.id,[
 		call("q","explain",{question:"Why?", correctAnswer:"Committed ionic explanation"}),
 		result("q",{kind:"explain",text:"Learner explanation"}),
+		call("teach","coding_question",{question:"Double n",payload:{modelSolution:"return n + n"}}),
+		result("teach",{kind:"plugin-question",answer:{code:"return 2*n"},grading:{result:{status:"passed"}}},"coding_question"),
 		call("p","problem",{statement:"Ion?",modelSolution:"Na+"}),result("p",{},"problem"),
 		{id:"hint",role:"assistant",content:[{type:"text",text:"Look at the colour"}]},call("assisted","conclude",{...solved,rung:"R3"}),
+		result("assisted",{},"conclude"),
 		call("plugin","problem_code",{}), result("plugin",{pluginProblem:snapshot},"problem_code"),
 		{id:"sub",role:"custom",customType:"plugin-problem-submission",details:{
 			kind:"plugin-problem-submission",problemId:"plugin-id",pluginId:"fixture",typeId:"code",contractVersion:1,
@@ -976,7 +982,15 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 		}},
 		{id:"tip",role:"assistant",content:[{type:"text",text:"Consider recursion"}]},
 		call("code-end","conclude",{...solved,rung:"R2"}),
+		result("code-end",{},"conclude"),
 	] as unknown as ChatRecord["messages"]);
+	stores.chatStore.updateSideChats(chat.id,()=>[{
+		id:"thread",open:true,createdAt:new Date(tick).toISOString(),
+		anchor:{messageId:"q",partId:"q-t0",blockIndex:0,blockText:"Question"},
+		messages:["Earlier","Recall clue","Try addition","Practice clue"].map((text,i)=>({
+			id:String(i),role:"assistant",text,at:new Date(Date.parse("2026-01-01T10:00:00Z")+[0,150,350,950][i]!).toISOString(),
+		})),
+	}]);
 	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 	const find = (id:string) => stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id && e.toolCallId===id)!;
 	const exp = find("q"), helped = find("assisted");
@@ -985,14 +999,24 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	const stream = engine.streamFn!;
 	engine.streamFn = (...args) => { prompt = JSON.stringify(args[1]); return stream(...args); };
 	const recheck = (id:string) => adjustEvidenceEntry(id,{action:"re_evaluate",reasonCategory:"other",engine});
-	await recheck(exp!.id);
+	const recall = await recheck(exp!.id);
+	assert.notEqual(effectiveAssessmentOf(recall!).assessment.rung,"R0");
+	assert.match(prompt,/Recall clue/);
+	assert.doesNotMatch(prompt,/Earlier|Try addition/);
 	assert.match(prompt,/Committed ionic explanation/);
 	assert.match(prompt,/Learner explanation/);
+	const coding = await recheck(find("teach").id);
+	assert.notEqual(effectiveAssessmentOf(coding!).assessment.rung,"R0");
+	assert.match(prompt,/return n [+] n/);
+	assert.match(prompt,/return 2[*]n/);
+	assert.match(prompt,/Try addition/);
+	assert.doesNotMatch(prompt,/Recall clue|Practice clue/);
 	const updated = await recheck(helped!.id);
 	assert.match(prompt,/Na[+]/);
 	assert.match(prompt,/Look at the colour/);
 	assert.equal(effectiveAssessmentOf(updated!).assessment.outcome,"solved_with_hints");
 	await recheck(find("code-end").id);
+	assert.match(prompt,/Practice clue/);
 	assert.match(prompt,/Plugin key/);
 	assert.match(prompt,/Confirmed answer/);
 	assert.match(prompt,/Consider recursion/);
@@ -1034,7 +1058,9 @@ it("rolls inferred chat, evidence and watchpoint back together, then retries onc
 			{type:"toolCall",id:"p",name:"problem",arguments:{statement:"Balance H2 + O2"}},
 			{type:"toolCall",id:"c",name:"conclude",arguments:{outcome:"surrendered",rung:"R2"}},
 		],
-	}]);
+	}, ...["problem","conclude"].map((toolName,i) => ({
+		id: toolName+"-ack", role: "toolResult" as const, toolName, toolCallId: i ? "c" : "p", isError: false, content: [], timestamp: Date.now(),
+	}))]);
 	const read = () => stores.chatStore.getChat(chat.id)!;
 	recordTurnEvidence(read());
 	const ev = () => stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id)!;

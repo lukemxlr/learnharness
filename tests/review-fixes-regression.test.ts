@@ -813,6 +813,8 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 					],
 					timestamp: Date.parse("2026-11-15T10:02:00Z"),
 				} as any,
+				{ id: "tc_chem_prob1-ack", role: "toolResult", toolCallId: "tc_chem_prob1", toolName: "problem", isError: false, content: [], timestamp: Date.now() },
+				{ id: "tc_chem_conclude1-ack", role: "toolResult", toolCallId: "tc_chem_conclude1", toolName: "conclude", isError: false, content: [], timestamp: Date.now() },
 			],
 		};
 		await recordTurnEvidence(struggleChat);

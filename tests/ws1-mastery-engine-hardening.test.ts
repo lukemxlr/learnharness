@@ -241,6 +241,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 						{ type: "toolCall", id: "tc_missing_rung", name: "conclude", arguments: { outcome: "solved", verdict: "Forgot rung field" } },
 					],
 				},
+				{ id: "tc_missing_rung-ack", role: "toolResult", toolCallId: "tc_missing_rung", toolName: "conclude", isError: false, content: [], timestamp: Date.now() },
 			] as any);
 			recordTurnEvidence(stores.chatStore.getChat(pracChat.id)!);
 			snap = getLearnerMemorySnapshot(new Date("2026-11-10T12:00:00Z"));
@@ -299,6 +300,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 					timestamp: Date.parse("2026-11-10T13:00:00Z"),
 					content: [{ type: "toolCall", id: "cd_prob_1", name: "problem", arguments: { statement: "Differentiate x*sin(x)", target: ["Product Rule"] } }],
 				},
+				{ id: "cd_prob_1-ack", role: "toolResult", toolCallId: "cd_prob_1", toolName: "problem", isError: false, content: [], timestamp: Date.now() },
 				{
 					id: "cd_2",
 					role: "assistant",
@@ -306,6 +308,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 					timestamp: Date.parse("2026-11-10T13:02:00Z"),
 					content: [{ type: "toolCall", id: "cd_conc_1", name: "conclude", arguments: { outcome: "solved", rung: "R0", missClass: null, verdict: "Clean product rule" } }],
 				},
+				{ id: "cd_conc_1-ack", role: "toolResult", toolCallId: "cd_conc_1", toolName: "conclude", isError: false, content: [], timestamp: Date.now() },
 				{
 					id: "cd_3",
 					role: "assistant",
@@ -313,6 +316,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 					timestamp: Date.parse("2026-11-10T13:03:00Z"),
 					content: [{ type: "toolCall", id: "cd_prob_2", name: "problem", arguments: { statement: "Differentiate unknown" } }],
 				},
+				{ id: "cd_prob_2-ack", role: "toolResult", toolCallId: "cd_prob_2", toolName: "problem", isError: false, content: [], timestamp: Date.now() },
 				{
 					id: "cd_4",
 					role: "assistant",
@@ -320,6 +324,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 					timestamp: Date.parse("2026-11-10T13:05:00Z"),
 					content: [{ type: "toolCall", id: "cd_conc_2", name: "conclude", arguments: { outcome: "solved", rung: "R0", missClass: null, verdict: "Ambiguous target" } }],
 				},
+				{ id: "cd_conc_2-ack", role: "toolResult", toolCallId: "cd_conc_2", toolName: "conclude", isError: false, content: [], timestamp: Date.now() },
 			] as any);
 			recordTurnEvidence(stores.chatStore.getChat(cdChat.id)!);
 			const wpsAfterCd = stores.learnerStore.listWatchpoints();
@@ -359,6 +364,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 					timestamp: Date.parse("2026-11-10T14:01:30Z"),
 					content: [{ type: "toolCall", id: "gr_1", name: "grade_recall", arguments: { toolCallId: "exp_1", outcome: "solved", verdict: "Accurate base case explanation." } }],
 				},
+				{ id: "gr_1-ack", role: "toolResult", toolCallId: "gr_1", toolName: "grade_recall", isError: false, content: [], timestamp: Date.now() },
 				{
 					id: "tc_p1",
 					role: "assistant",

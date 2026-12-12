@@ -79,7 +79,7 @@ export function AbortTurnBody({
 				</p>
 				{mode === "problem" && <div className="mt-3 grid gap-2 text-sm">
 					<button type="button" className="rounded border p-2" onClick={() => onConfirm("later")}>Try later</button>
-					<button type="button" className="rounded border p-2" onClick={() => onConfirm("stuck")}>I?m stuck ? offer help</button>
+					<button type="button" className="rounded border p-2" onClick={() => onConfirm("stuck")}>I&apos;m stuck — offer help</button>
 				</div>}
 				<div className="mt-4 flex justify-end gap-2">
 					<button

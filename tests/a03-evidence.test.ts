@@ -35,9 +35,16 @@ function call(id: string, name: string, args: object, offset = 0) {
 function result(id: string, details: object, toolName = "explain") {
 	return { id: id+"-ack", role: "toolResult", toolCallId: id, toolName, isError: false, details, content: [], timestamp: time } as LhMessage;
 }
+function acknowledged(messages: LhMessage[]) {
+	return messages.flatMap(m => {
+		if (m.role !== "assistant") return [m];
+		return [m,...m.content.flatMap(b => b.type === "toolCall" && ["problem","conclude","grade_recall"].includes(b.name)
+			&& !messages.some(r => r.role === "toolResult" && r.toolCallId === b.id) ? [result(b.id,{},b.name)] : [])];
+	});
+}
 function capture(messages: LhMessage[], topic = "Reactions") {
 	const chat = stores.chatStore.createChat(topic, "practice", { subject: "Chemistry", topic });
-	stores.chatStore.saveMessages(chat.id, messages);
+	stores.chatStore.saveMessages(chat.id, acknowledged(messages));
 	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 	return stores.learnerStore.readEvidence().filter(e => e.chatId === chat.id);
 }
@@ -75,7 +82,7 @@ it("keeps earlier questions independent and distinguishes uncertain, supported a
 
 it("rolls back evidence and grades if the watchpoint write fails, retries once and rebinds its links", async () => {
 	const chat = stores.chatStore.createChat("General","practice",{subject:"Synthetic",topic:"General"});
-	stores.chatStore.saveMessages(chat.id,[pose(),call("miss","conclude",{outcome:"surrendered",rung:null}),result("x",{kind:"explain",text:"A"}),call("grade","grade_recall",solved)]);
+	stores.chatStore.saveMessages(chat.id,acknowledged([pose(),call("miss","conclude",{outcome:"surrendered",rung:null}),result("x",{kind:"explain",text:"A"}),call("grade","grade_recall",solved)]));
 	const replay = () => recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 	const ledger = () => stores.learnerStore.readEvidence().filter(e=>e.chatId===chat.id);
 	const save = stores.learnerStore.saveWatchpoints;
@@ -125,7 +132,7 @@ it("limits side questions to the attempt in normal and blind practice, including
 	for (const sessionIntent of ["practice","blind_retest"] as const) {
 		for (const offset of [-1,5,11]) {
 			const chat = stores.chatStore.createChat("Side","practice",{sessionIntent,topic:"Side"});
-			chat.messages = [pose(),result("p",{},"problem"),call("done","conclude",solved,10)];
+			chat.messages = [pose(),result("p",{},"problem"),call("done","conclude",solved,10),result("done",{},"conclude")];
 			chat.sideChats = [{ messages:[{role:"user",at:new Date(time+offset).toISOString()}] }] as typeof chat.sideChats;
 			recordTurnEvidence(chat);
 			const entry = stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id)!;
@@ -172,7 +179,7 @@ it("treats a revealed committed solution as support despite R0, and a stopped co
 it("keeps explain side help out of independent free recall, including implicit grading", () => {
 	const chat = stores.chatStore.createChat("Side recall");
 	chat.messages = [call("ask","explain",{question:"Why?",correctAnswer:"Ions"}),
-		{...result("ask",{kind:"explain",text:"Ions"}),timestamp:time+10},call("gr","grade_recall",solved,20)];
+		{...result("ask",{kind:"explain",text:"Ions"}),timestamp:time+10},call("gr","grade_recall",solved,20),result("gr",{},"grade_recall")];
 	chat.sideChats = [{messages:[{role:"user",at:new Date(time+5).toISOString()}]}] as typeof chat.sideChats;
 	recordTurnEvidence(chat);
 	const entry = stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id)!;
@@ -184,7 +191,7 @@ it("resolves decorated titles and excludes unverifiable legacy plugin broadcasts
 	const comp = ensureCompetency({subject:"Test",topic:"Salts",title:":Salts."});
 	const [ev] = capture([call("salt","problem",{statement:"Ion",target:["Salts"]}),call("salt-end","conclude",solved)]);
 	assert.deepEqual(ev!.competencyIds,[comp.id]);
-	const [legacy] = capture([call("bad","problem_demo",{statement:"old"}),result("bad",{pluginProblem:null},"problem_demo"),call("invalid","conclude",solved)]);
+	const [legacy] = capture([call("native","problem",{target:[comp.id]}),call("bad","coding_problem",{statement:"old"}),result("bad",{},"coding_problem"),call("invalid","conclude",solved)]);
 	const all = stores.learnerStore.readEvidence();
 	stores.learnerStore.saveEvidenceAll!(all.map(e => e.id===legacy!.id ? {...e, isContrastDrill:true,competencyIds:[comp.id,"legacy-b"]}:e));
 	await repairLegacyLearnerEvidence({force:true});
@@ -195,7 +202,7 @@ it("resolves decorated titles and excludes unverifiable legacy plugin broadcasts
 
 it("rolls a failed first grade back with the answer and never double-counts its retry", () => {
 	const chat = stores.chatStore.createChat("First grade");
-	chat.messages = [result("a", {kind:"explain",text:"A"}),call("grade","grade_recall",solved)];
+	chat.messages = [result("a", {kind:"explain",text:"A"}),call("grade","grade_recall",solved),result("grade",{},"grade_recall")];
 	const save = stores.learnerStore.appendEvidenceAdjustment;
 	stores.learnerStore.appendEvidenceAdjustment = () => { throw Error("interrupt grade"); };
 	try { assert.throws(() => recordTurnEvidence(chat),/interrupt grade/); }
@@ -235,4 +242,50 @@ it("shows unverified work separately from supported work in the existing session
 		pose("next"),call("second","conclude",{...solved,rung:"R2"},20)],"Panel");
 	const panel = buildSessionPanelView({chatId:evidence[0]!.chatId!,activeProblem:false,competencies:[],watchpoints:[],evidence});
 	assert.deepEqual(panel.recentSessionEvidence.map(e=>e.summaryLabel),["Solved with a hint","Independence unverified"]);
+});
+
+it("waits for successful conclude and recall results across restart and records retries once", () => {
+	const chat = stores.chatStore.createChat("Retry","practice",{topic:"Retry"});
+	const messages = [pose(),result("p",{},"problem"),call("lost","conclude",solved),
+		result("answer",{kind:"explain",text:"A"}),call("lost-grade","grade_recall",solved)];
+	const replay = () => recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	const read = () => stores.learnerStore.readEvidence().filter(e=>e.chatId===chat.id);
+	stores.chatStore.saveMessages(chat.id,messages);
+	replay();
+	closeAllAppDbs();
+	assert.deepEqual(read().map(e=>[e.toolCallId,e.adjustments.length]),[["answer",0]]);
+	stores.chatStore.saveMessages(chat.id,[...messages,call("retry","conclude",solved),result("retry",{},"conclude"),
+		call("retry-grade","grade_recall",solved),result("retry-grade",{},"grade_recall")]);
+	replay(); replay();
+	assert.equal(read().length,2);
+	assert.ok(isIndependentUnassistedProof(read().find(e=>e.toolCallId==="retry")!));
+	assert.equal(read().find(e=>e.toolCallId==="answer")!.adjustments.length,1);
+});
+it("a rejected coding pose cannot replace an acknowledged native task", () => {
+	const [entry] = capture([pose(),call("bad","coding_problem",{}),
+		{...result("bad",{},"coding_problem"),isError:true} as LhMessage,call("done","conclude",solved)]);
+	assert.equal(entry!.promptSummary,"Identify the ion");
+	assert.ok(isIndependentUnassistedProof(entry!));
+});
+it("never inherits a native or single target for coding_problem without a snapshot", () => {
+	for (const prior of [[],[pose(),result("p",{},"problem")]]) {
+		const [entry] = capture([...prior,call("code","coding_problem",{}),result("code",{},"coding_problem"),
+			call("end","conclude",solved),result("end",{},"conclude")]);
+		assert.deepEqual(entry!.competencyIds,[]);
+		assert.equal(isIndependentUnassistedProof(entry!),false);
+	}
+});
+
+it("splits shared placeholder struggles so a proof for A leaves B open after restart", () => {
+	const miss = () => capture([pose(),call("miss","conclude",{outcome:"surrendered",rung:"R2"})],"New lesson")[0]!;
+	const a = miss(), b = miss();
+	const points = () => stores.learnerStore.listWatchpoints().filter(w=>w.evidenceIds.includes(a.id)||w.evidenceIds.includes(b.id));
+	assert.equal(points().length,1);
+	const A = rebindInferredChatEvidence(a.chatId!,"Chemistry","Acid A");
+	const B = rebindInferredChatEvidence(b.chatId!,"Chemistry","Base B");
+	rebindInferredChatEvidence(b.chatId!,"Chemistry","Base B");
+	capture([pose(),call("pass","conclude",solved,1000)],"Acid A");
+	closeAllAppDbs();
+	assert.deepEqual(points().filter(w=>w.status==="active").map(w=>[w.competencyIds,w.evidenceIds]),[[[B.targetCompetencyId],[b.id]]]);
+	assert.deepEqual(points().filter(w=>w.status==="resolved").map(w=>w.competencyIds),[[A.targetCompetencyId]]);
 });

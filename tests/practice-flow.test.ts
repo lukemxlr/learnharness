@@ -184,9 +184,9 @@ describe("practice flow (scripted model)", () => {
 		const { pendingRetest, isIndependentUnassistedProof } = await import("../src/core/index.ts");
 		const comp = ensureCompetency({ subject: "Mathematics", topic: "Groups" });
 		const chat = createPracticeChat("Groups");
-		const task = { ...POSE, target: [comp.id] };
-		const fresh = { ...task, statement: "How many generators does a group of order 7 have? Justify.",
-			modelSolution: "All six non-identity elements generate it by Lagrange?s theorem." };
+		const task = { ...POSE, target: [comp.title] };
+		const fresh = { ...task, target: [comp.id], statement: "How many generators does a group of order 7 have? Justify.",
+			modelSolution: "All six non-identity elements generate it by Lagrange's theorem." };
 		const { engine, calls } = scripted([
 			() => fauxAssistantMessage([fauxToolCall("problem", task, { id: "original" })], { stopReason: "toolUse" }),
 			() => fauxAssistantMessage([fauxText("Think about the order of the subgroup.")]),
@@ -197,17 +197,21 @@ describe("practice flow (scripted model)", () => {
 			() => fauxAssistantMessage([fauxToolCall("conclude", CONCLUDE, { id: "second" })], { stopReason: "toolUse" }),
 			() => fauxAssistantMessage([fauxText("Correct.")]),
 		]);
-		const send = (input: unknown) => drainTurn(post(chat.id, input), practiceFactory(chat.id, engine));
+		const send = (input: unknown) => drainTurn(post(chat.id, input), opts =>
+			createPracticeAgent({chatId:chat.id,chatStore,competencies:()=>[comp]}, {engine,messages:opts.messages}));
 		await send({ type: "text", text: "Group theory" });
 		await send({ type: "thinking", problemCallId: "original", text: "Where do I start?" });
 		await send({ type: "thinking", problemCallId: "original", text: "The subgroup order divides p and exceeds one." });
 		const messages = () => chatStore.getChat(chat.id)!.messages;
-		assert.deepEqual(pendingRetest(messages())?.target, [comp.id]);
+		assert.deepEqual(pendingRetest(messages())?.target, [comp.title]);
 		await send({ type: "next" });
 		assert.ok(calls.some(text => text.includes("fresh retest")));
 		assert.equal(activeProblemOf(messages())?.toolCallId, "fresh");
 		await send({ type: "thinking", problemCallId: "fresh", text: "Six, since every nonidentity element has order seven." });
+		closeAllAppDbs();
 		assert.equal(pendingRetest(messages()), undefined);
+		const { inputAppends } = await import("../src/core/input-events.ts");
+		assert.doesNotMatch(JSON.stringify(inputAppends({kind:"practice",messages:messages()},{type:"next"})),/fresh retest/);
 		const entries = stores.learnerStore.readEvidence().filter(e => e.chatId === chat.id);
 		assert.deepEqual(entries.map(e => e.competencyIds), [[comp.id], [comp.id]]);
 		assert.deepEqual(entries.map(isIndependentUnassistedProof), [false, true]);

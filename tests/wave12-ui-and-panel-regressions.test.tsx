@@ -33,6 +33,41 @@ it("lists due topics as full topic cards with their mastery stage", async () => 
 	assert.doesNotMatch(html, /No topics match this filter yet/);
 });
 
+it("qualifies the same attempts in the session, learning history and topic inspector", async () => {
+	const { NodeInspector } = await import("../components/exams/node-inspector.tsx");
+	const { MemoryPage } = await import("../components/memory/memory-page.tsx");
+	const { ServerEventsProvider } = await import("../components/server-events.tsx");
+	const { buildSessionPanelView } = await import("../src/core/learner/brief.ts");
+	const at = "2026-11-28T00:00:00Z";
+	const original = { outcome:"solved", rung:null, missClass:null, verdict:"OK", gradingMethod:"ai_assessment" } as const;
+	const evidence: import("../src/core/index.ts").EvidenceEntry[] = ["uncertain","automated","manual"].map((id) => ({
+		id, dedupeKey:id, at, chatId:"chat", subject:"Math", topic:"Groups", competencyIds:["c"],
+		sourceKind:"practice", promptSummary:"Order?", original,
+		independence:id === "manual" ? undefined : id === "automated" ? "automated" : "uncertain",
+		adjustments:id === "manual" ? [{id:"adj",at,actor:"learner",action:"override",reasonCategory:"other",isManualOverride:true,newAssessment:original}] : [],
+	}));
+	const labels = ["Independence unverified","Automated check only","Unverified correction"];
+	const panel = buildSessionPanelView({chatId:"chat",activeProblem:false,evidence,competencies:[],watchpoints:[]});
+	assert.deepEqual(panel.recentSessionEvidence.map(e=>e.summaryLabel).sort(),[...labels].sort());
+	const node = {id:"n",moduleId:"m",title:"Groups",description:"",estimatedMinutes:20,competencyIds:["c"],prerequisites:[],operators:[]};
+	const inspector = renderToStaticMarkup(<NodeInspector node={node} allNodes={[node]} modules={[]} meta={undefined}
+		competencies={[]} watchpoints={[]} evidence={evidence} launching={false} saving={false} onClose={()=>{}}
+		onLaunch={()=>{}} onSaveNode={async()=>{}} onDeleteNode={async()=>{}} />);
+	for (const label of labels) assert.ok(inspector.includes(label),label);
+	assert.doesNotMatch(inspector,/Without help/);
+	await withDom(async()=>Response.json({}),async ({render,document})=>{
+		const router = { bfcacheId:"fixture",back(){},forward(){},refresh(){},hmrRefresh(){},push(){},replace(){},async prefetch(){} };
+		await render(<AppRouterContext.Provider value={router}><ServerEventsProvider><MemoryPage initialSnapshot={{
+			evidence, competencies:[], watchpoints:[], observations:[], curatorState:{}, adjustmentStats:computeUserAdjustmentStats(evidence),
+			subjects:["Math"], topicsBySubject:{Math:["Groups"]},
+		}} /></ServerEventsProvider></AppRouterContext.Provider>);
+		const history = [...document.querySelectorAll("button")].find(b=>b.textContent?.includes("History"));
+		assert.ok(history);
+		await act(async()=>history.click());
+		for (const label of labels) assert.ok(document.body.textContent?.includes(label),label);
+	});
+});
+
 it("keeps a due review primary when the topic has a lesson to resume", async () => {
 	const { recommendedActionForTopic } = await import("../components/exams/roadmap-structure.tsx");
 	assert.deepEqual(recommendedActionForTopic("provisional_independent", "blind_retest_due", true), {

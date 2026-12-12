@@ -39,8 +39,9 @@ export function pluginProblemTools(contributions: readonly NativePluginProblemCo
           requiresSubmissionRefinement: !!definition.validateSubmission, requiresProcessing: !!definition.processSubmission,
         });
         contribution.requireActive();
+        const retestTarget = gate.retest?.target;
         const refused = admitPracticeProblem(gate, accepted.value, targets, definition.tool.toolName);
-        return refused ?? { ...problemResult(), details: { pluginProblem } };
+        return refused ?? { ...problemResult(), details: { pluginProblem, ...(retestTarget ? { retestTarget } : {}) } };
       },
     };
   });

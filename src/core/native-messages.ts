@@ -407,6 +407,13 @@ export function newThinkingMessage(
 /** Replay only acknowledged attempts. A skipped or repeated item cannot discharge a fresh retest. */
 export function pendingRetest(messages: readonly LhMessage[]) {
 	const clean = cleanToolCallIds(messages);
+	// Admission compared canonical IDs. Preserve the original key when replaying a title-to-ID retest.
+	const retestTargets = new Map<string, string[]>();
+	for (const result of messages) {
+		if (result.role !== "toolResult" || result.isError) continue;
+		const target = (result.details as { retestTarget?: unknown } | undefined)?.retestTarget;
+		if (Array.isArray(target) && target.every(t => typeof t === "string")) retestTargets.set(result.toolCallId, target);
+	}
 	const pending = new Map<string, { statement: string; target: string[]; stuck?: boolean }>();
 	let pose: { statement: string; target: string[] } | undefined;
 	for (const msg of messages) {
@@ -427,7 +434,7 @@ export function pendingRetest(messages: readonly LhMessage[]) {
 				continue;
 			}
 			const input = practiceProblemForCall(messages,{messageId:msg.id,contentIndex,toolCallId:b.id,toolName:b.name})?.input as {statement?:string;target?:string[]} | undefined;
-			if (typeof input?.statement === "string") pose = { statement: input.statement.trim(), target: Array.isArray(input.target) ? input.target.map(String).sort() : [] };
+			if (typeof input?.statement === "string") pose = { statement: input.statement.trim(), target: retestTargets.get(b.id) ?? (Array.isArray(input.target) ? input.target.map(String).sort() : []) };
 		}
 	}
 	return pending.values().next().value;
