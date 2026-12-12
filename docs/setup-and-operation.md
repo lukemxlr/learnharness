@@ -344,90 +344,74 @@ What `scripts/update-server.sh` guarantees:
 - **Differentiated `/api/health` polling:** waits up to `LH_HEALTH_TIMEOUT_SECONDS` (default `45`) while `/api/health` returns `503` with `retryable: true` (`BOOT_IN_PROGRESS`), succeeds only on `200 {"ok":true}` + active unit, and fails fast immediately on `503` with `retryable: false` (`PROFILE_LOCKED`, `PROFILE_QUARANTINED`, `BOOT_FAILED`), printing `code`, `error`, `lockPath`, and a pointer to [Section 6.4](#64-offline-recovery-for-a-stale-or-empty-profilelock).
 - **Fail-closed rollback:** on upgrade failure, `rollback()` first stops `learnharness` and verifies that the unit is inactive and no `MainPID` remains alive (`ROLLBACK_STOP_FAILED` otherwise), then re-checks `LH_DATA_DIR` markers and `PRAGMA user_version`. If any SQLite/migration/recovery/lock marker exists and the previous bundle is not `sqlite` — or its `dbSchemaVersion` is below `PRAGMA user_version` — rollback is **hard-blocked** (`SQLITE_PUBLISHED_ROLLBACK_BLOCKED` / `SQLITE_SCHEMA_ROLLBACK_BLOCKED`): the service stays stopped and `standalone.prev` remains untouched. When rollback is allowed, `standalone.prev` is restored safely, the service is started, and genuine readiness (`systemctl is-active` + `GET /api/health` → `200 {"ok":true}`) is verified (`ROLLBACK_START_FAILED` / `ROLLBACK_HEALTH_FAILED` on failure; exit code is always `1` because the upgrade failed).
 
-**Manual update using the prebuilt release tarball (if not using `update-server.sh`):**
+**Manual update (both variants share ONE mandatory fail-closed preflight):**
+
+Set `TARGET_DIR` to the staged target bundle (`/tmp/lh-target` for the tarball variant, `.next/standalone` for the rebuild variant), run the preflight below in the same shell, and only continue to deletion/install/start if it prints `PREFLIGHT OK`. Any `ABORT` stops the manual update: delete nothing, start nothing, leave the service stopped and follow Section 6.4.
 
 ```bash
 set -euo pipefail
-cd /opt/learnharness/src
-git pull --ff-only
-
-VERSION=0.7.1   # replace with the target release version
-curl -fsSL -o "/tmp/LearnHarness-${VERSION}-server-linux-x64.tar.gz" \
-  "https://github.com/lukemxlr/learnharness/releases/download/v${VERSION}/LearnHarness-${VERSION}-server-linux-x64.tar.gz"
-
-# Stage the target first so its schema is known BEFORE any deletion.
-rm -rf /tmp/lh-target && mkdir -p /tmp/lh-target
-sudo tar -xzf "/tmp/LearnHarness-${VERSION}-server-linux-x64.tar.gz" -C /tmp/lh-target
-TARGET_SCHEMA="$(node -p "try{require('/tmp/lh-target/lh-bundle-meta.json').dbSchemaVersion}catch{0}")"
-
-# Mandatory fail-closed preflight (shared with the source-rebuild path below).
-# Determine the EFFECTIVE profile from the unit's single EnvironmentFile=; never guess.
 SERVICE=learnharness
-ENV_FILE=/etc/learnharness/learnharness.env   # must match `systemctl show -p EnvironmentFiles`
-PROFILE="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness \
-  --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^LH_DATA_DIR=//p')"
-PORT="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness \
-  --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^PORT=//p')"
+[ -n "${TARGET_DIR:-}" ] || { echo "ABORT: TARGET_DIR unset" >&2; exit 1; }
+TARGET_SCHEMA="$(node -p "try{require(process.argv[1]).dbSchemaVersion}catch{0}" "$TARGET_DIR/lh-bundle-meta.json")"
+
+# B1.2: derive the env file FROM THE UNIT (never hardcode/guess it).
+ENV_LINES="$(systemctl show -p EnvironmentFiles --value "$SERVICE")"
+[ "$(printf '%s\n' "$ENV_LINES" | grep -c .)" = "1" ] || { echo "ABORT: expected exactly one EnvironmentFile=" >&2; exit 1; }
+ENV_FILE="$(printf '%s\n' "$ENV_LINES" | sed -E 's/ \(ignore_errors=(yes|no)\)$//')"
+case "$ENV_FILE" in /*) ;; *) echo "ABORT: EnvironmentFile is not an absolute literal path: $ENV_FILE" >&2; exit 1;; esac
+case "$ENV_FILE" in *\**|*\?*|*\[*) echo "ABORT: glob EnvironmentFile=" >&2; exit 1;; esac
+[ -f "$ENV_FILE" ] || { echo "ABORT: EnvironmentFile missing: $ENV_FILE" >&2; exit 1; }
+
+PROFILE="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^LH_DATA_DIR=//p')"
+PORT="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^PORT=//p')"
 [ -n "$PROFILE" ] && [ -d "$PROFILE" ] || { echo "ABORT: cannot determine effective LH_DATA_DIR" >&2; exit 1; }
+
 sudo systemctl stop "$SERVICE"
 if systemctl is-active --quiet "$SERVICE"; then echo "ABORT: service still active" >&2; exit 1; fi
 [ "$(sudo systemctl show -p MainPID --value "$SERVICE")" = "0" ] || { echo "ABORT: MainPID is not 0" >&2; exit 1; }
-ls -1A "$PROFILE" | grep -E '^(learnharness\.db|\.profile\.lock|\.migrating|\.restore-|\.replace-journal)' || true
-if [ -e "$PROFILE/learnharness.db" ]; then
-  DB_VERSION="$(sudo node -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(process.argv[1],{readOnly:true}); console.log(db.prepare("PRAGMA user_version").get().user_version); db.close()' "$PROFILE/learnharness.db")"
-  { [ "$TARGET_SCHEMA" -ge 1 ] && [ "$DB_VERSION" -le "$TARGET_SCHEMA" ]; } \
-    || { echo "ABORT: target schema $TARGET_SCHEMA incompatible with profile user_version $DB_VERSION; leave stopped (Section 6.4)" >&2; exit 1; }
-fi
 
-# Only reach deletion/install after every check above passed.
+# B1.1: markers are BINDING. An unreadable profile aborts; recovery/migration
+# markers abort for every target; any marker aborts a legacy-json target.
+ENTRIES="$(ls -1A "$PROFILE")" || { echo "ABORT: cannot list profile" >&2; exit 1; }
+MARKERS="$(printf '%s\n' "$ENTRIES" | grep -E '^(learnharness\.db|\.profile\.lock|\.migrating|\.restore-|\.replace-journal)' || true)"
+RECOVERY="$(printf '%s\n' "$ENTRIES" | grep -E '^(\.migrating|\.restore-|\.replace-journal)' || true)"
+[ -z "$RECOVERY" ] || { echo "ABORT: recovery/migration markers present: $RECOVERY; follow Section 6.4" >&2; exit 1; }
+[ -n "$MARKERS" ] && [ "$TARGET_SCHEMA" -ge 1 ] || [ -z "$MARKERS" ] || { echo "ABORT: profile markers with legacy-json/unknown target" >&2; exit 1; }
+if [ -e "$PROFILE/learnharness.db" ]; then
+  DB_VERSION="$(sudo node -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(process.argv[1],{readOnly:true}); console.log(db.prepare("PRAGMA user_version").get().user_version); db.close()' "$PROFILE/learnharness.db")" || { echo "ABORT: cannot read PRAGMA user_version" >&2; exit 1; }
+  { [ "$TARGET_SCHEMA" -ge 1 ] && [ "$DB_VERSION" -le "$TARGET_SCHEMA" ]; } || { echo "ABORT: target schema $TARGET_SCHEMA incompatible with profile user_version $DB_VERSION" >&2; exit 1; }
+fi
+echo "PREFLIGHT OK profile=$PROFILE target_schema=$TARGET_SCHEMA"
+```
+
+**Tarball variant:**
+
+```bash
+cd /opt/learnharness/src && git pull --ff-only
+VERSION=0.7.1   # replace with the target release version
+curl -fsSL -o "/tmp/LearnHarness-${VERSION}-server-linux-x64.tar.gz" \
+  "https://github.com/lukemxlr/learnharness/releases/download/v${VERSION}/LearnHarness-${VERSION}-server-linux-x64.tar.gz"
+rm -rf /tmp/lh-target && mkdir -p /tmp/lh-target
+sudo tar -xzf "/tmp/LearnHarness-${VERSION}-server-linux-x64.tar.gz" -C /tmp/lh-target
+TARGET_DIR=/tmp/lh-target
+# run the shared preflight above; continue ONLY on "PREFLIGHT OK"
 sudo rm -rf /opt/learnharness/standalone
 sudo mkdir -p /opt/learnharness/standalone
 sudo cp -a /tmp/lh-target/. /opt/learnharness/standalone/
 sudo chown -R learnharness:learnharness /opt/learnharness/standalone
 rm -f "/tmp/LearnHarness-${VERSION}-server-linux-x64.tar.gz"
-sudo systemctl start "$SERVICE"
-
-curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health"
+sudo systemctl start learnharness
+curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health"   # PORT from the preflight (same shell)
 ```
 
-**Or rebuild from source (4 GB+ RAM host):**
+**Source-rebuild variant (4 GB+ RAM host):** build first (`npm ci && npm run plugins:setup && npm run build && node scripts/build-server.mjs`), then set `TARGET_DIR=.next/standalone`, run the same shared preflight, and only on `PREFLIGHT OK` replace the bundle:
 
 ```bash
-set -euo pipefail
-cd /opt/learnharness/src
-git pull --ff-only
-npm ci
-npm run plugins:setup
-npm run build
-node scripts/build-server.mjs
-
-# Mandatory fail-closed preflight — identical to the tarball path above.
-# The rebuilt bundle is staged in .next/standalone; read its schema BEFORE deletion.
-TARGET_SCHEMA="$(node -p "try{require('./.next/standalone/lh-bundle-meta.json').dbSchemaVersion}catch{0}")"
-SERVICE=learnharness
-ENV_FILE=/etc/learnharness/learnharness.env   # must match `systemctl show -p EnvironmentFiles`
-PROFILE="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness \
-  --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^LH_DATA_DIR=//p')"
-PORT="$(sudo systemd-run --quiet --collect --wait --pipe --uid=learnharness \
-  --property=EnvironmentFile="$ENV_FILE" /usr/bin/env | sed -n 's/^PORT=//p')"
-[ -n "$PROFILE" ] && [ -d "$PROFILE" ] || { echo "ABORT: cannot determine effective LH_DATA_DIR" >&2; exit 1; }
-sudo systemctl stop "$SERVICE"
-if systemctl is-active --quiet "$SERVICE"; then echo "ABORT: service still active" >&2; exit 1; fi
-[ "$(sudo systemctl show -p MainPID --value "$SERVICE")" = "0" ] || { echo "ABORT: MainPID is not 0" >&2; exit 1; }
-ls -1A "$PROFILE" | grep -E '^(learnharness\.db|\.profile\.lock|\.migrating|\.restore-|\.replace-journal)' || true
-if [ -e "$PROFILE/learnharness.db" ]; then
-  DB_VERSION="$(sudo node -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(process.argv[1],{readOnly:true}); console.log(db.prepare("PRAGMA user_version").get().user_version); db.close()' "$PROFILE/learnharness.db")"
-  { [ "$TARGET_SCHEMA" -ge 1 ] && [ "$DB_VERSION" -le "$TARGET_SCHEMA" ]; } \
-    || { echo "ABORT: target schema $TARGET_SCHEMA incompatible with profile user_version $DB_VERSION; leave stopped (Section 6.4)" >&2; exit 1; }
-fi
-
-# Only reach deletion/install after every check above passed.
 sudo rm -rf /opt/learnharness/standalone
 sudo cp -a .next/standalone /opt/learnharness/standalone
 sudo chown -R learnharness:learnharness /opt/learnharness/standalone
-sudo systemctl start "$SERVICE"
-
-curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health"
+sudo systemctl start learnharness
+curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health"   # PORT from the preflight (same shell)
 ```
 
 Your sessions, graph ledgers, attachments, `user-auth.json`, and provider credentials live in `/var/lib/learnharness` and persist across service restarts and upgrades.
