@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { DICTATION_LANGUAGES, deepgramListenUrl, isDictationLanguage } from "../src/core/dictation.ts";
+import { DEEPGRAM_SERVER_URL, DICTATION_LANGUAGES, deepgramListenUrl, isDictationLanguage, normalizeDictationServerUrl } from "../src/core/dictation.ts";
 import { sanitizeUserSettings } from "../src/core/settings.ts";
 import { resolveSettings } from "../src/core/settings-resolution.ts";
 import { parseDictationSettingsBody } from "../src/server/settings-body.ts";
@@ -79,4 +79,30 @@ it("the section route persists language independently and rejects unsupported va
 	}), { params: Promise.resolve({ section: "general" }) });
 	assert.equal(general.status, 200);
 	assert.deepEqual(readSettings(), { ...saved, general: { autoUpdate: true } }, "auto-update cannot erase dictation language");
+});
+
+describe("Deepgram-compatible dictation server", () => {
+	it("normalizes http(s) base URLs and rejects everything else", () => {
+		assert.equal(normalizeDictationServerUrl(" http://127.0.0.1:8765/ "), "http://127.0.0.1:8765");
+		assert.equal(normalizeDictationServerUrl("https://stt.example.test/deepgram/"), "https://stt.example.test/deepgram");
+		for (const value of ["", "  ", "ftp://example.test", "ws://example.test", "not a url", "https://example.test/?key=x", "https://user:pw@example.test", 3, null]) {
+			assert.equal(normalizeDictationServerUrl(value), null, String(value));
+		}
+	});
+
+	it("opens the socket on the token's server, ws for http and wss for https", () => {
+		assert.ok(deepgramListenUrl("en").startsWith(`wss://api.deepgram.com/v1/listen?`));
+		assert.ok(deepgramListenUrl("en", DEEPGRAM_SERVER_URL).startsWith("wss://api.deepgram.com/v1/listen?"));
+		assert.ok(deepgramListenUrl("es", "http://127.0.0.1:8765").startsWith("ws://127.0.0.1:8765/v1/listen?"));
+		assert.ok(deepgramListenUrl("es", "https://stt.example.test/dg").startsWith("wss://stt.example.test/dg/v1/listen?"));
+	});
+
+	it("stores, sanitizes and resolves the server URL", () => {
+		assert.deepEqual(parseDictationSettingsBody({ language: "es", serverUrl: "http://127.0.0.1:8765/" }), { ok: true, settings: { language: "es", serverUrl: "http://127.0.0.1:8765" } });
+		assert.deepEqual(parseDictationSettingsBody({ language: "es", serverUrl: "" }), { ok: true, settings: { language: "es" } });
+		assert.equal(parseDictationSettingsBody({ serverUrl: "ftp://x" }).ok, false);
+		assert.deepEqual(sanitizeUserSettings({ version: 1, dictation: { language: "es", serverUrl: "javascript:alert(1)" } })?.dictation, { language: "es" });
+		assert.equal(resolveSettings(null).dictation.serverUrl, null);
+		assert.equal(resolveSettings({ version: 1, dictation: { serverUrl: "http://127.0.0.1:8765" } }).dictation.serverUrl, "http://127.0.0.1:8765");
+	});
 });

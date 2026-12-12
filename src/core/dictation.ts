@@ -81,9 +81,31 @@ export function isDictationLanguage(value: unknown): value is DictationLanguage 
 	return DICTATION_LANGUAGES.some(({ code }) => code === value);
 }
 
-/** Only language varies. Keep the owner's tuned streaming parameters. */
-export function deepgramListenUrl(language: DictationLanguage): string {
-	return "wss://api.deepgram.com/v1/listen" +
+/** Deepgram's own API. A dictation server setting replaces it with any
+ *  server that speaks the same API (/v1/auth/grant + /v1/listen), such as a
+ *  self-hosted speech-to-text model. */
+export const DEEPGRAM_SERVER_URL = "https://api.deepgram.com";
+
+/** A server URL as stored: http(s) only, no query or fragment, no trailing
+ *  slash. null for anything else (including "", which means Deepgram). */
+export function normalizeDictationServerUrl(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (!trimmed) return null;
+	let url: URL;
+	try {
+		url = new URL(trimmed);
+	} catch {
+		return null;
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+	if (url.search || url.hash || url.username || url.password) return null;
+	return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+}
+
+/** Only language and server vary. Keep the owner's tuned streaming parameters. */
+export function deepgramListenUrl(language: DictationLanguage, server: string = DEEPGRAM_SERVER_URL): string {
+	return `${server.replace(/^http/, "ws")}/v1/listen` +
 		"?model=nova-3&encoding=linear16&sample_rate=16000&channels=1" +
 		"&smart_format=true&punctuate=true&endpointing=300" +
 		`&language=${encodeURIComponent(language)}`;
