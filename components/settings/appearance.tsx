@@ -54,6 +54,7 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 		proseFontSize: delta?.proseFontSize ?? f.proseFontSize,
 		codeLigatures: delta?.codeLigatures ?? f.codeLigatures,
 		sessionNameSerif: delta?.sessionNameSerif ?? f.sessionNameSerif,
+		balancedLineBreaks: delta?.balancedLineBreaks ?? f.balancedLineBreaks,
 		compactSessionList: delta?.compactSessionList ?? f.compactSessionList,
 		transcriptMaxWidth: delta?.transcriptMaxWidth ?? f.transcriptMaxWidth,
 		adaptiveQuestions: delta?.adaptiveQuestions ?? f.adaptiveQuestions,
@@ -96,6 +97,12 @@ export function appearanceVars(
 	// to the prose family — covers chat.tsx + new-session.tsx titles with
 	// zero component edits (they use the .font-title utility).
 	if (!a.sessionNameSerif) vars["--font-title"] = "var(--font-prose)";
+	// Balanced line breaks (default on): the stylesheet's pretty/balance
+	// stay; off sets both back to the browser's plain greedy wrapping.
+	if (!a.balancedLineBreaks) {
+		vars["--lh-prose-wrap"] = "wrap";
+		vars["--lh-heading-wrap"] = "wrap";
+	}
 	// The session transcript's maximum width (rem). Absent = Full: the
 	// stylesheet's `none` returns, exactly today's full-width column.
 	if (a.transcriptMaxWidth !== null) vars["--lh-transcript-max"] = `${a.transcriptMaxWidth}rem`;
