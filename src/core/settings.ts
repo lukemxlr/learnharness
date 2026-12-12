@@ -42,7 +42,7 @@ import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from ".
 
 /** The schema version this code understands. Bump ONLY for breaking shape
  *  changes (a field renamed/meaning changed); pure additions never bump. */
-export const CURRENT_SETTINGS_VERSION = 1;
+export const CURRENT_SETTINGS_VERSION = 2;
 
 /** The background-agent roles whose models the Agent settings expose.
  *  The conversation pair (prober/teacher) stays out — chat-controlled via
@@ -481,7 +481,9 @@ export function isTranscriptMaxWidth(value: unknown): value is number {
 /** Knowledge-graph settings — a strict dependency ladder (owner decision
  *  2026-09-19): graph → embedding → clustering → labeling, each rung only
  *  meaningful when its parent is on (the UI grays dependents out; stored
- *  values persist but resolve inert). All default true. */
+ *  values persist but resolve inert). Since A02 (spec Q1) new profiles start
+ *  with extraction OFF (`enabled` factory false, settings v2); rendering stays
+ *  on by default, and existing records keep their effective setting. */
 export interface GraphSettings {
 	/** MASTER (and, since wave 7, ONLY): off = no extraction, no auditor.
 	 *  The wave-7 collapse (owner ruling 2026-09-23) deleted the three
@@ -616,7 +618,10 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		adaptiveQuestions: true,
 		mdRendering: { headingWeight: 900, boldColor: null, italicColor: null },
 	},
-	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096 },
+	// A02 (M1, spec Q1): NEW profiles start WITHOUT automatic extraction. Existing
+	// v1 records without the key keep their previous effective setting (on) via
+	// the lazy v1→v2 stamp in the settings store; explicit values always win.
+	graph: { enabled: false, rendering: true, extractionChunkTokens: 4096 },
 	compaction: { thresholdTokens: 150_000, includeReasoning: false },
 	learner: {
 		curatorEnabled: true,

@@ -3,8 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createPluginProblemParameters, validatePluginProblemInput, readPluginProblemSnapshot,
   type NativePluginProblemDefinition, type PluginProblemSnapshot } from "../core/plugin-problems.ts";
 import { freezePluginQuestionValue } from "../core/plugin-questions.ts";
-import { resolveTargetId } from "../core/chains.ts";
-import { admitPracticeProblem, type PracticeGate, type PracticeToolContext } from "./tools/practice.ts";
+import { admitPracticeProblem, normalizeProblemTargets, type PracticeGate, type PracticeTargetContext } from "./tools/practice.ts";
 import { healEncodedArguments } from "./tools/heal.ts";
 import { invalidInputResult, problemResult } from "./tool-execute.ts";
 
@@ -15,7 +14,7 @@ export interface NativePluginProblemContribution {
   requireActive(): void;
 }
 export function pluginProblemTools(contributions: readonly NativePluginProblemContribution[], chatId: string,
-  gate: PracticeGate, graphNodes?: PracticeToolContext["graphNodes"]): AgentTool<any>[] {
+  gate: PracticeGate, targets?: PracticeTargetContext): AgentTool<any>[] {
   return contributions.map(contribution => {
     const { definition, pluginId } = contribution;
     const parameters = createPluginProblemParameters(definition);
@@ -25,9 +24,8 @@ export function pluginProblemTools(contributions: readonly NativePluginProblemCo
       prepareArguments(args: unknown) {
         contribution.requireActive();
         const healed = healEncodedArguments(args, parameters) as Record<string, unknown>;
-        if (!graphNodes || !Array.isArray(healed.target)) return healed;
-        const nodes = graphNodes();
-        return { ...healed, target: healed.target.map(target => typeof target === "string" ? resolveTargetId(target, nodes) ?? target : target) };
+        if ((!targets?.graphNodes && !targets?.competencies) || !Array.isArray(healed.target)) return healed;
+        return { ...healed, target: normalizeProblemTargets(healed.target.map(String), targets) };
       },
       async execute(_toolCallId: string, input: unknown, signal?: AbortSignal) {
         contribution.requireActive();
@@ -41,7 +39,7 @@ export function pluginProblemTools(contributions: readonly NativePluginProblemCo
           requiresSubmissionRefinement: !!definition.validateSubmission, requiresProcessing: !!definition.processSubmission,
         });
         contribution.requireActive();
-        const refused = admitPracticeProblem(gate, accepted.value, graphNodes, definition.tool.toolName);
+        const refused = admitPracticeProblem(gate, accepted.value, targets, definition.tool.toolName);
         return refused ?? { ...problemResult(), details: { pluginProblem } };
       },
     };

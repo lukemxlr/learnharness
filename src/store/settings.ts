@@ -5,9 +5,12 @@
  * preferences only; secrets stay in auth.json / .env.local.
  *
  * This adapter OWNS the lazy migrations:
- *  1. schema-version bumps (CURRENT_SETTINGS_VERSION) slot in here — the
- *     chain is empty today (v1 is the first shape); pure additions never
- *     bump, so an up-to-date file is always a no-op pass-through.
+ *  1. schema-version bumps (CURRENT_SETTINGS_VERSION) slot in here; pure
+ *     additions never bump, so an up-to-date file is always a no-op
+ *     pass-through. v1→v2 (A02): the factory graph default flipped to off for
+ *     NEW profiles — a v1 record without the key had `enabled` effectively ON,
+ *     so the stamp writes that effective value explicitly instead of flipping
+ *     existing profiles. Explicit values are never touched.
  *    (The legacy default-settings.json fold died with the chat section —
  *     per-session models, owner 2026-09-28.)
  *
@@ -21,6 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SETTINGS_FILE } from "../../config.ts";
 import {
+	CURRENT_SETTINGS_VERSION,
 	sanitizeUserSettings,
 	type UserSettings,
 } from "../core/settings.ts";
@@ -111,9 +115,28 @@ export function readSettings(): UserSettings | null {
 	} else if (record.agent?.fileAccess !== undefined) {
 		record.agent = { ...record.agent, fileAccess: fileAccess.settings };
 	}
-	// Version chain (empty today): a future v2 migration slots in here —
-	// `if (record.version > CURRENT_SETTINGS_VERSION) …`. Unknown NEWER
+	// Version chain. v1→v2 (A02): detect on the RAW parsed version (the
+	// sanitizer already defaults an absent version to CURRENT). A legacy
+	// record is any existing file below v2 — new profiles have no file at all
+	// (null above) and resolve the v2 factory (extraction off). Unknown NEWER
 	// versions pass through untouched (the sanitizer preserved unknowns).
+	const rawVersion = typeof (parsed as { version?: unknown }).version === "number" &&
+		Number.isInteger((parsed as { version: number }).version) &&
+		(parsed as { version: number }).version >= 1
+		? (parsed as { version: number }).version
+		: 1;
+	if (rawVersion < 2) {
+		if (record.graph?.enabled === undefined) {
+			record.graph = { ...record.graph, enabled: true };
+		}
+		record.version = CURRENT_SETTINGS_VERSION;
+		try {
+			writeSettings(record);
+		} catch {
+			// Read-only profile dir etc.: the migrated in-memory record still
+			// governs this process; the stamp simply retries on the next read.
+		}
+	}
 	return record;
 }
 

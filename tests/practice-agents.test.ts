@@ -147,7 +147,7 @@ describe("target validation — names normalize to ids, unknowns reject", () => 
 	const graphNodes = () => NODES;
 
 	it("a NAME target silently normalizes to the canonical id (the record carries ids)", async () => {
-		const healed = problemTool(createPracticeGate(ctxOf([])), graphNodes).prepareArguments!({
+		const healed = problemTool(createPracticeGate(ctxOf([])), { graphNodes }).prepareArguments!({
 			...PROBLEM_INPUT,
 			target: ["Parity of a sum", "pairing"],
 		}) as { target: string[] };
@@ -155,7 +155,7 @@ describe("target validation — names normalize to ids, unknowns reject", () => 
 	});
 
 	it("an id target passes through untouched (already canonical)", async () => {
-		const healed = problemTool(createPracticeGate(ctxOf([])), graphNodes).prepareArguments!({
+		const healed = problemTool(createPracticeGate(ctxOf([])), { graphNodes }).prepareArguments!({
 			...PROBLEM_INPUT,
 			target: ["n_parity"],
 		}) as { target: string[] };
@@ -164,11 +164,11 @@ describe("target validation — names normalize to ids, unknowns reject", () => 
 
 	it("an UNKNOWN target rejects with a one-line error and does NOT arm the gate", async () => {
 		const gate = createPracticeGate(ctxOf([]));
-		const tool = problemTool(gate, graphNodes);
+		const tool = problemTool(gate, { graphNodes });
 		const rejected = await tool.execute("call_x", { ...PROBLEM_INPUT, target: ["ghost-prop"] } as never);
 		assert.equal(rejected.isError, true);
 		assert.match((rejected.details as { problems: string[] }).problems[0]!, /ghost-prop/);
-		assert.match((rejected.details as { problems: string[] }).problems[0]!, /proposition ids from the session context/);
+		assert.match((rejected.details as { problems: string[] }).problems[0]!, /competency id from the learner-memory context or a proposition id from the session context/);
 		// the message teaches the exit (round 12): omitting always works
 		assert.match((rejected.details as { problems: string[] }).problems[0]!, /omit target entirely/);
 		// honest activation (the BKT law): a rejected pose frees the slot —
@@ -178,7 +178,7 @@ describe("target validation — names normalize to ids, unknowns reject", () => 
 	});
 
 	it("UNTAGGED PROBLEMS (owner round 12): absent target poses freely; [] heals away to absent", async () => {
-		const tool = problemTool(createPracticeGate(ctxOf([])), graphNodes);
+		const tool = problemTool(createPracticeGate(ctxOf([])), { graphNodes });
 		const absent = await tool.execute("call_a", { statement: "S", mode: "recall", modelSolution: "M" } as never);
 		assert.equal(absent.isError, undefined, "no targets = an untagged problem, never a rejection");
 		const healed = tool.prepareArguments!({ statement: "S", mode: "recall", target: [], modelSolution: "M" }) as {

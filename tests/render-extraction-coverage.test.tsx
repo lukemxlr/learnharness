@@ -57,7 +57,8 @@ describe("fetchGraphRead — one truth with the extraction trigger (2026-10-02)"
 		const restore = stub({ settings: { version: 1 } });
 		const read = await fetchGraphRead();
 		restore();
-		assert.deepEqual(read, { enabled: true, chunkTokens: 4096 });
+		// enabled resolves the v2 factory (off, A02) — the chunk denominator is untouched.
+		assert.deepEqual(read, { enabled: false, chunkTokens: 4096 });
 	});
 
 	it("the owner repro shape — graph section present, budget never written — is the factory", async () => {
@@ -67,11 +68,11 @@ describe("fetchGraphRead — one truth with the extraction trigger (2026-10-02)"
 		assert.equal(read?.chunkTokens, 4096, "the record lacks the key: factory, not a stale constant");
 	});
 
-	it("first boot (settings null) resolves factory — the ring shows, at the true budget", async () => {
+	it("first boot (settings null) resolves factory — extraction OFF since A02, at the true budget", async () => {
 		const restore = stub({ settings: null });
 		const read = await fetchGraphRead();
 		restore();
-		assert.deepEqual(read, { enabled: true, chunkTokens: 4096 });
+		assert.deepEqual(read, { enabled: false, chunkTokens: 4096 });
 	});
 
 	it("a custom budget rides through verbatim", async () => {

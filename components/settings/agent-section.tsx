@@ -660,7 +660,7 @@ export function AgentSection({
 		<>
 			<SettingsGroup label="Study Tools" testid="group-tools">
 				{(() => {
-					const graphOn = graph?.enabled ?? true;
+					const graphOn = graph?.enabled ?? false;
 					return (
 						<SettingsRow
 							label="Knowledge Graph memory"

@@ -548,7 +548,7 @@ export function GraphSection({
 			    this stays one rename, not a test re-pin. */}
 			<SettingsRow label="Extraction" hint="Off = the graph stops growing" testid="graph-row-enabled">
 				<Toggle
-					checked={graph?.enabled ?? true}
+					checked={resolved.enabled}
 					label="extraction enabled"
 					onChange={(on) =>
 						// Compose, never replace-whole (the section PUT is, but the

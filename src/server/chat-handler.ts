@@ -798,6 +798,14 @@ export async function handleChatInput(
 						// proposition, not just the session's picks (pickless sessions
 						// and future graph-tools poses stay valid).
 						graphNodes: () => stores.graphStore.readNodes(),
+						// COMPETENCY TARGETS (A02): the separate learner-memory namespace,
+						// read fresh per pose like the graph — valid also with an empty
+						// or disabled graph. Active competencies only.
+						competencies: () =>
+							stores.learnerStore
+								.listCompetencies()
+								.filter((c) => !c.archived && !c.mergedIntoId)
+								.map((c) => ({ id: c.id, title: c.title })),
 						// THE RARELY-NEEDED SET (owner round 10): research + pdf jobs
 						// (same runner/gating as the teacher's — research honestly
 						// absent when no engine is live) and the map readers behind

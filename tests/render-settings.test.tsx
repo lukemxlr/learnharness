@@ -235,9 +235,9 @@ describe("AgentSection (thin SSR)", () => {
 	});
 
 	it("the prober graph-tools row: FIRST in the Tools group, default ON, its own key (wave 7)", () => {
-		// Default state: graph on, graphTools absent → ON, the describing
-		// hint rides (the search-row hint discipline).
-		const html = renderToStaticMarkup(<AgentSection agent={undefined} models={undefined} graph={undefined} onSectionChange={() => true} onModelsChange={() => {}} />);
+		// Graph master on, graphTools absent → ON, the describing hint rides
+		// (the search-row hint discipline). Absent graph now resolves OFF (A02).
+		const html = renderToStaticMarkup(<AgentSection agent={undefined} models={undefined} graph={{ enabled: true }} onSectionChange={() => true} onModelsChange={() => {}} />);
 		const toolsGroup = html.split('data-testid="group-tools"')[1] ?? "";
 		const rows = [...toolsGroup.matchAll(/data-testid="(graph-tools-row|tool-row-\w+)"/g)].map((m) => m[1]);
 		assert.equal(rows[0], "graph-tools-row", "graph tools is the FIRST row of the Tools group");
@@ -317,7 +317,7 @@ describe("GraphSection — master switch + chunk budget (wave 7 + 2026-10-02)", 
 		assert.ok(!html.includes("Embedding model"), "the picker is gone");
 		assert.ok(!html.includes("graph-row-clustering"));
 		assert.ok(!html.includes("graph-row-labeling"));
-		assert.ok(tagOf(html, "toggle-extraction-enabled").includes('aria-checked="true"'), "absent record = factory ON");
+		assert.ok(tagOf(html, "toggle-extraction-enabled").includes('aria-checked="false"'), "absent record = factory OFF (A02)");
 	});
 
 	it("a stored off record shows the extraction switch off", () => {
@@ -330,8 +330,8 @@ describe("GraphSection — master switch + chunk budget (wave 7 + 2026-10-02)", 
 		assert.ok(html.includes('data-testid="graph-row-rendering"'));
 		assert.ok(html.includes(">Graph rendering<"));
 		assert.ok(tagOf(html, "toggle-graph-rendering-enabled").includes('aria-checked="true"'), "the home defaults to the canvas");
-		const off = renderToStaticMarkup(<GraphSection graph={{ rendering: false }} onSectionChange={() => true} />);
-		assert.ok(tagOf(html, "toggle-extraction-enabled").includes('aria-checked="true"'), "rendering off does NOT touch extraction");
+		const off = renderToStaticMarkup(<GraphSection graph={{ rendering: false, enabled: true }} onSectionChange={() => true} />);
+		assert.ok(tagOf(off, "toggle-extraction-enabled").includes('aria-checked="true"'), "rendering off does NOT touch extraction");
 		assert.ok(tagOf(off, "toggle-graph-rendering-enabled").includes('aria-checked="false"'));
 	});
 

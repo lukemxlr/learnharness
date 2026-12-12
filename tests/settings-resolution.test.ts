@@ -60,7 +60,8 @@ describe("resolveSettings", () => {
 		// wave 7 collapse: the master switch ONLY + the redesign's chunk
 		// budget — absent record resolves the factory 4096 (halved back
 		// from the digest-era 8192, owner, 2026-10-13)
-		assert.deepEqual(eff.graph, { enabled: true, rendering: true, extractionChunkTokens: 4096 });
+		// A02: a new profile (absent record) starts with extraction OFF.
+		assert.deepEqual(eff.graph, { enabled: false, rendering: true, extractionChunkTokens: 4096 });
 	});
 
 	it("explicit record values win over every factory default", () => {
@@ -100,13 +101,14 @@ describe("resolveSettings", () => {
 		assert.equal(renderingEnabled(eff.graph), true);
 		// The chunk budget rides the same resolution: stored value wins.
 		const budgeted = resolveSettings({ version: 1, graph: { extractionChunkTokens: 2000 } });
-		assert.deepEqual(budgeted.graph, { enabled: true, rendering: true, extractionChunkTokens: 2000 });
+		// Pure resolution has no store migration: absent enabled = v2 factory (off).
+		assert.deepEqual(budgeted.graph, { enabled: false, rendering: true, extractionChunkTokens: 2000 });
 	});
 
 	it("graph rendering (2026-10-06): display-only — off resolves off, extraction untouched", () => {
-		const eff = resolveSettings({ version: 1, graph: { rendering: false } });
+		const eff = resolveSettings({ version: 1, graph: { rendering: false, enabled: true } });
 		assert.equal(eff.graph.rendering, false, "stored off wins");
-		assert.equal(eff.graph.enabled, true, "the data channel is untouched");
+		assert.equal(eff.graph.enabled, true, "the data channel is untouched by the display switch");
 		assert.equal(renderingEnabled(eff.graph), false);
 		assert.equal(extractionEnabled(eff.graph), true);
 		// absent = factory ON (the home defaults to the canvas)
@@ -276,9 +278,11 @@ describe("the graph channel gates (the wave's seam honoring)", () => {
 		assert.equal(extractionEnabled({ enabled: false }), false);
 	});
 
-	it("the write gate rides resolveSettings' factory defaults (all on → open)", () => {
+	it("the write gate rides resolveSettings' factory defaults (A02: new profiles start closed)", () => {
 		const eff = resolveSettings(null);
-		assert.equal(extractionEnabled(eff.graph), true);
+		assert.equal(extractionEnabled(eff.graph), false);
+		const on = resolveSettings({ version: 2, graph: { enabled: true } });
+		assert.equal(extractionEnabled(on.graph), true);
 		const off = resolveSettings({ version: 1, graph: { enabled: false } });
 		assert.equal(extractionEnabled(off.graph), false);
 	});

@@ -40,6 +40,7 @@ import {
 	shouldAutoResolveWatchpoint,
 } from "../core/learner/status.ts";
 import { activeProblemOf } from "../core/native-messages.ts";
+import { readPluginProblemSnapshot } from "../core/plugin-problems.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import type { PiEngine } from "../agent/models.ts";
 import {
@@ -181,55 +182,45 @@ export function ensureCompetency(params: {
 	return stores.learnerStore.upsertCompetency(created);
 }
 
-/** Match a practice problem's `target` tokens against candidate session competencies. */
-function resolveProblemCompetencyIds(
+/**
+ * Attribute a concluded practice problem to competencies (A02, M1) — strict,
+ * per-namespace, never fuzzy:
+ * - Tokens present: only tokens resolving INSIDE the competency namespace count
+ *   (exact active competency id, its canonical target if merged, or a unique
+ *   exact title). Graph proposition tokens confirm NO competency — the graph
+ *   trace stays in the record, but no graph→competency equating is inferred.
+ * - No tokens (untagged pose): the single session-focus competency counts;
+ *   with several candidates the attempt confirms none of them (fail closed —
+ *   the student may keep practicing, nothing is collectively credited).
+ */
+function resolvePracticeCompetencyIds(
 	targetTokens: readonly string[] | undefined,
 	candidateCompIds: readonly string[],
 	allComps: readonly CompetencyRecord[],
-	isContrastDrill: boolean,
+	canonicalIdMap: ReadonlyMap<string, string>,
 ): string[] {
-	if (candidateCompIds.length <= 1) return [...candidateCompIds];
-	const byId = new Map(allComps.map((c) => [c.id, c]));
-	const candidates = candidateCompIds
-		.map((id) => byId.get(id))
-		.filter((c): c is CompetencyRecord => Boolean(c));
-
-	if (targetTokens && targetTokens.length > 0 && candidates.length > 0) {
-		const matched = new Set<string>();
-		for (const rawToken of targetTokens) {
-			const token = rawToken.trim().toLowerCase();
-			if (!token) continue;
-			// Exact match on id, title, topic, or alias first
-			const exact = candidates.filter(
-				(c) =>
-					c.id.toLowerCase() === token ||
-					c.title.toLowerCase() === token ||
-					c.topic.toLowerCase() === token ||
-					c.aliases.some((a) => a.toLowerCase() === token),
-			);
-			if (exact.length === 1) {
-				matched.add(exact[0]!.id);
-				continue;
-			}
-			// Fallback: unique substring match on title/topic/alias
-			const sub = candidates.filter(
-				(c) =>
-					c.title.toLowerCase().includes(token) ||
-					token.includes(c.title.toLowerCase()) ||
-					c.topic.toLowerCase().includes(token) ||
-					c.aliases.some((a) => a.toLowerCase().includes(token)),
-			);
-			if (sub.length === 1) {
-				matched.add(sub[0]!.id);
-			}
-		}
-		if (matched.size > 0) return [...matched];
+	if (!targetTokens?.length) {
+		return candidateCompIds.length === 1 ? [...candidateCompIds] : [];
 	}
-
-	// Fail closed for multi-competency contrast drills when target is missing or ambiguous:
-	// never broadcast one problem outcome onto unrelated watchpoints.
-	if (isContrastDrill) return [];
-	return [...candidateCompIds];
+	const active = allComps.filter((c) => !c.archived && !c.mergedIntoId);
+	const matched: string[] = [];
+	const add = (id: string) => {
+		if (!matched.includes(id)) matched.push(id);
+	};
+	for (const rawToken of targetTokens) {
+		const token = rawToken.trim();
+		if (!token) continue;
+		const byId =
+			active.find((c) => c.id === token) ??
+			active.find((c) => c.id === resolveCanonicalCompetencyId(token, canonicalIdMap));
+		if (byId) {
+			add(byId.id);
+			continue;
+		}
+		const byTitle = active.filter((c) => c.title.toLowerCase() === token.toLowerCase());
+		if (byTitle.length === 1) add(byTitle[0]!.id);
+	}
+	return matched;
 }
 
 /** Extract committed model solution and hint trace from the original chat for fair re-evaluation. */
@@ -334,15 +325,37 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		return targetCompIds;
 	};
 
+	// A02 fail-closed for teach/plugin questions, which carry no target channel:
+	// several session competencies confirm none of them (the interaction and its
+	// evidence entry still record); the single session focus is unchanged.
+	const confirmedCompIds = (): string[] => {
+		const ids = ensureTargetCompIds(topic);
+		return ids.length === 1 ? [...ids] : [];
+	};
+
 	// Pre-scan errored tool results and posed question metadata so aborted/errored calls
 	// never pollute the evidence ledger and diagnostic probe/predict checks are flagged.
 	const erroredToolCallIds = new Set<string>();
 	const posedCallMeta = new Map<string, { name: string; questionType?: string; questionText?: string }>();
+	// Plugin practice poses (A02): the host snapshot in the pose ACK is the
+	// authoritative, admission-normalized pose input — its target must reach the
+	// conclude fold exactly like a native `problem` pose.
+	const pluginPoseInputs = new Map<string, { statement?: string; mode?: string; target?: string[] }>();
 	for (const msg of chat.messages) {
 		if (msg.role === "toolResult") {
 			const tcId = (msg as { toolCallId?: string }).toolCallId;
 			if (tcId && (msg as { isError?: boolean }).isError === true) {
 				erroredToolCallIds.add(tcId);
+			}
+			if (tcId && !(msg as { isError?: boolean }).isError) {
+				const snapshot = readPluginProblemSnapshot((msg.details as { pluginProblem?: unknown } | undefined)?.pluginProblem);
+				if (snapshot) {
+					pluginPoseInputs.set(tcId, {
+						statement: snapshot.input.statement,
+						mode: snapshot.input.mode,
+						target: snapshot.input.target ? [...snapshot.input.target] : undefined,
+					});
+				}
 			}
 		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
 			for (const part of msg.content) {
@@ -404,6 +417,15 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 						target: Array.isArray(args.target) ? args.target.map(String) : undefined,
 					};
 					latestThinkingText = "";
+				} else if (pluginPoseInputs.has(call.id)) {
+					if (turnAbortedOrErrored) continue;
+					const input = pluginPoseInputs.get(call.id)!;
+					latestProblem = {
+						statement: input.statement?.trim() ? input.statement.trim() : topic,
+						mode: input.mode,
+						target: input.target,
+					};
+					latestThinkingText = "";
 				} else if (call.name === "conclude") {
 					if (turnAbortedOrErrored) continue;
 					const args = call.arguments ?? {};
@@ -431,11 +453,11 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 						? args.verdict.trim()
 						: `Practice concluded (${outcome}).`;
 					const candidateCompIds = ensureTargetCompIds(topic);
-					const compIds = resolveProblemCompetencyIds(
+					const compIds = resolvePracticeCompetencyIds(
 						latestProblem?.target,
 						candidateCompIds,
 						allCompsAtStart,
-						ctx?.sessionIntent === "contrast_drill",
+						canonicalIdMap,
 					);
 					const dedupeKey = `chat:${chat.id}:conclude:${call.id}`;
 
@@ -534,7 +556,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					gradingMethod = "ai_assessment";
 				}
 
-				const compIds = ensureTargetCompIds(topic);
+				const compIds = confirmedCompIds();
 				const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
 				const answerSummary =
 					typeof rawDetails.answer === "string"
@@ -583,7 +605,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				posedMeta?.name === "recall" ||
 				posedMeta?.questionType === "predict";
 
-			const compIds = ensureTargetCompIds(topic);
+			const compIds = confirmedCompIds();
 			const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
 
 			const isQuiz = details.kind === "quiz";
@@ -960,6 +982,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 
 		const evidence = stores.learnerStore.readEvidence();
 		const allComps = stores.learnerStore.listCompetencies();
+		const repairCanonicalMap = buildCanonicalCompetencyMap(allComps);
 		const chatCache = new Map<string, ChatRecord | null>();
 		const loadChat = (chatId?: string): ChatRecord | null => {
 			if (!chatId) return null;
@@ -1095,7 +1118,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 						if (found) break;
 					}
 					if (precedingTarget && precedingTarget.length > 0) {
-						resolvedIds = resolveProblemCompetencyIds(precedingTarget, entry.competencyIds, allComps, true);
+						resolvedIds = resolvePracticeCompetencyIds(precedingTarget, entry.competencyIds, allComps, repairCanonicalMap);
 					}
 				}
 				if (resolvedIds.length > 0 && resolvedIds.length < entry.competencyIds.length) {
@@ -1419,6 +1442,9 @@ export async function rebindInferredChatEvidence(
 		let reboundCount = 0;
 		const nextEvidence = evidence.map((entry) => {
 			if (entry.chatId !== chatId) return entry;
+			// A02: unattributed entries (fail-closed) stay unattributed — an empty
+			// competencyIds list would otherwise satisfy the placeholder `every`.
+			if (entry.competencyIds.length === 0) return entry;
 			const isPlaceholderEntry =
 				PLACEHOLDER_TOPICS.has(entry.topic.trim().toLowerCase()) ||
 				entry.competencyIds.every((cid) => {

@@ -1,0 +1,283 @@
+/**
+ * A02 (M1 · #16): vom tatsächlichen Aufgabenaufruf bis zum richtigen Lernziel.
+ *
+ * Exercises the REAL admission tools (problem / plugin pose execute, not just
+ * pre-saved chats) through to evidence capture (`recordTurnEvidence`), with an
+ * EMPTY knowledge graph: competencies A and B are offered, a normal task, a
+ * contrast drill and a plugin task each target A — only A may be credited.
+ * Unknown/ambiguous targets get no collective credit; teach/plugin questions
+ * fail closed with several session competencies; a pose straddling a
+ * compaction marker still attributes; new profiles start without automatic
+ * graph extraction while existing effective settings are preserved.
+ */
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, it } from "node:test";
+import { Type } from "typebox";
+import type { LhMessage } from "../src/core/native-messages.ts";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-a02-"));
+process.env.LH_DATA_DIR = TEST_ROOT;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_ROOT);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { stores } = await import("../src/server/stores.ts");
+const { recordTurnEvidence, rebindInferredChatEvidence } = await import("../src/server/learner-memory.ts");
+const { problemTool } = await import("../src/agent/tools/practice.ts");
+import type { PracticeGate, PracticeTargetContext } from "../src/agent/tools/practice.ts";
+const { pluginProblemTools } = await import("../src/agent/plugin-problem-tools.ts");
+const { buildTutorMemoryBrief } = await import("../src/core/learner/brief.ts");
+const { resolveSettings } = await import("../src/core/settings-resolution.ts");
+const { readSettings } = await import("../src/store/settings.ts");
+const { SETTINGS_FILE } = await import("../config.ts");
+
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+const TS = (min: number) => Date.parse(`2026-12-12T10:${String(min).padStart(2, "0")}:00Z`);
+
+/** Production-shaped validators: active competencies + whole graph (here: empty). */
+function targetsWith(graphNodes: PracticeTargetContext["graphNodes"]): PracticeTargetContext {
+	return {
+		graphNodes,
+		competencies: () =>
+			stores.learnerStore
+				.listCompetencies()
+				.filter((c) => !c.archived && !c.mergedIntoId)
+				.map((c) => ({ id: c.id, title: c.title })),
+	};
+}
+
+const emptyGraph = targetsWith(() => []);
+
+/** Direct upserts: ensureCompetency dedupes by topic, so A/B need their own records. */
+function mkComp(id: string, title: string, topic: string) {
+	const now = new Date(TS(0)).toISOString();
+	return stores.learnerStore.upsertCompetency({ id, subject: "Chemistry", topic, title, aliases: [], goalIds: [], roadmapNodeIds: [], createdAt: now, updatedAt: now });
+}
+const compA02 = () => mkComp("comp_a02_a", "Flammenprobe", "Flammenprobe");
+const compB02 = () => mkComp("comp_a02_b", "Faellung", "Faellung");
+
+function seedWatchpoints(compA: string, compB: string) {
+	const now = new Date(TS(0)).toISOString();
+	stores.learnerStore.saveWatchpoints([
+		{ id: "wp_a02_a", subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA], title: "Flammenprobe gap", pattern: "Confuses flame colours", missClass: "discrimination", status: "active", evidenceIds: [], createdAt: now, updatedAt: now, source: "curator" },
+		{ id: "wp_a02_b", subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compB], title: "Faellung gap", pattern: "Misses precipitate cue", missClass: "cue", status: "active", evidenceIds: [], createdAt: now, updatedAt: now, source: "curator" },
+	]);
+}
+
+async function poseNative(gate: PracticeGate, targets: PracticeTargetContext, raw: Record<string, unknown>) {
+	const tool = problemTool(gate, targets);
+	const prepared = (tool.prepareArguments ? tool.prepareArguments(raw) : raw) as never;
+	const res = await tool.execute("pose-call", prepared);
+	return { res, prepared };
+}
+
+function savePoseConclude(chatId: string, opts: {
+	poseId: string; concludeId: string; min: number; poseName?: string; poseArgs: Record<string, unknown>;
+	ackDetails?: unknown; extraBetween?: LhMessage[];
+}) {
+	const msgs: LhMessage[] = [
+		{ id: `${opts.poseId}-m`, role: "assistant", stopReason: "toolUse", timestamp: TS(opts.min), content: [{ type: "toolCall", id: opts.poseId, name: opts.poseName ?? "problem", arguments: opts.poseArgs }] } as LhMessage,
+		{ id: `${opts.poseId}-ack`, role: "toolResult", toolCallId: opts.poseId, toolName: opts.poseName ?? "problem", isError: false, content: [{ type: "text", text: "Problem posed" }], ...(opts.ackDetails ? { details: opts.ackDetails } : {}), timestamp: TS(opts.min) } as LhMessage,
+		...(opts.extraBetween ?? []),
+		{ id: `${opts.concludeId}-m`, role: "assistant", stopReason: "stop", timestamp: TS(opts.min + 1), content: [{ type: "toolCall", id: opts.concludeId, name: "conclude", arguments: { outcome: "solved", rung: "R0", missClass: null, verdict: "Clean independent solution." } }] } as unknown as LhMessage,
+	];
+	stores.chatStore.saveMessages(chatId, msgs);
+	recordTurnEvidence(stores.chatStore.getChat(chatId)!);
+	return stores.learnerStore.readEvidence().find((e) => e.toolCallId === opts.concludeId);
+}
+
+describe("A02 target attribution (empty graph)", () => {
+	it("normal task, contrast drill and plugin task targeting A credit only A", async () => {
+		const compA = compA02();
+		const compB = compB02();
+		seedWatchpoints(compA.id, compB.id);
+
+		// ── Normal practice task, posed through the real problem tool ──
+		const gateN: PracticeGate = { problemActive: false };
+		const { res: resN, prepared: prepN } = await poseNative(gateN, emptyGraph, {
+			statement: "Welche Farbe zeigt die Flammenprobe fuer Natrium?", mode: "recall", target: [compA.id], modelSolution: "Orange-gelb.",
+		});
+		assert.equal((resN.details as { invalidInput?: unknown })?.invalidInput ?? resN.isError, undefined, "competency target must be admitted with an empty graph");
+		assert.equal(gateN.problemActive, true);
+		const chatN = stores.chatStore.createChat("A02 normal", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id, compB.id], sessionIntent: "practice" });
+		const evN = savePoseConclude(chatN.id, { poseId: "a02-n-pose", concludeId: "a02-n-conc", min: 2, poseArgs: prepN as Record<string, unknown> });
+		assert.deepEqual(evN?.competencyIds, [compA.id], "normal task must credit only A");
+		const wpsN = stores.learnerStore.listWatchpoints();
+		assert.equal(wpsN.find((w) => w.id === "wp_a02_a")?.status, "resolved", "watchpoint A resolves");
+		assert.equal(wpsN.find((w) => w.id === "wp_a02_b")?.status, "active", "watchpoint B stays active");
+
+		// ── Contrast drill ──
+		const gateC: PracticeGate = { problemActive: false };
+		const { res: resC, prepared: prepC } = await poseNative(gateC, emptyGraph, {
+			statement: "Flammenprobe oder Faellung?", mode: "discrimination", target: ["Flammenprobe"], modelSolution: "Flammenprobe.",
+		});
+		assert.equal((resC.details as { invalidInput?: unknown })?.invalidInput ?? resC.isError, undefined, "competency title target must be admitted");
+		assert.deepEqual((prepC as { target?: string[] }).target, [compA.id], "title normalizes to the competency id inside its own namespace");
+		const chatC = stores.chatStore.createChat("A02 contrast", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id, compB.id], sessionIntent: "contrast_drill" });
+		const evC = savePoseConclude(chatC.id, { poseId: "a02-c-pose", concludeId: "a02-c-conc", min: 5, poseArgs: prepC as Record<string, unknown> });
+		assert.deepEqual(evC?.competencyIds, [compA.id], "contrast drill must credit only A");
+
+		// ── Plugin practice task, posed through the real plugin tool ──
+		const gateP: PracticeGate = { problemActive: false };
+		const tools = pluginProblemTools([{
+			pluginId: "a02-fixture",
+			definition: { id: "code", label: "Code", contractVersion: 1, tool: { toolName: "problem_code_a02", description: "Pose code" }, problemSchema: Type.Object({}), submissionSchema: Type.String({ minLength: 1 }) } as never,
+			signal: new AbortController().signal,
+			requireActive: () => {},
+		}], chatC.id, gateP, emptyGraph);
+		const pluginTool = tools[0]!;
+		const rawPlugin = { statement: "Implementiere f.", mode: "composition", target: [compA.id], modelSolution: "Die Loesung.", payload: {} };
+		const preparedPlugin = pluginTool.prepareArguments ? pluginTool.prepareArguments(rawPlugin) : rawPlugin;
+		const resP = await pluginTool.execute("a02-p-pose", preparedPlugin, undefined);
+		assert.equal((resP.details as { invalidInput?: unknown })?.invalidInput ?? resP.isError, undefined, "plugin competency target must be admitted with an empty graph");
+		const snapshot = (resP.details as { pluginProblem?: { input?: { target?: string[] } } })?.pluginProblem;
+		assert.deepEqual(snapshot?.input?.target, [compA.id], "plugin snapshot carries the competency target");
+		const chatP = stores.chatStore.createChat("A02 plugin", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id, compB.id], sessionIntent: "practice" });
+		const evP = savePoseConclude(chatP.id, {
+			poseId: "a02-p-pose", concludeId: "a02-p-conc", min: 8, poseName: "problem_code_a02",
+			poseArgs: { ...rawPlugin, target: snapshot!.input!.target },
+			ackDetails: { pluginProblem: snapshot },
+		});
+		assert.deepEqual(evP?.competencyIds, [compA.id], "plugin task must credit only A");
+		assert.equal(stores.learnerStore.listWatchpoints().find((w) => w.id === "wp_a02_b")?.status, "active", "watchpoint B never resolved by A-targeted tasks");
+	});
+
+	it("unknown, ambiguous and cross-namespace targets are rejected at admission", async () => {
+		const compA = compA02();
+		const now = new Date(TS(0)).toISOString();
+		for (const [id, subject] of [["comp_a02_dup1", "Physics"], ["comp_a02_dup2", "Biology"]] as const) {
+			stores.learnerStore.upsertCompetency({ id, subject, topic: "Doppelt", title: "Doppelt", aliases: [], goalIds: [], roadmapNodeIds: [], createdAt: now, updatedAt: now });
+		}
+		const graphTargets = targetsWith(() => [{ id: "n_a02_1", name: "Flammenprobe" }]);
+
+		for (const [label, targets, target] of [
+			["unknown token", targetsWith(() => []), ["gibts-nicht"]],
+			["ambiguous competency title", targetsWith(() => []), ["Doppelt"]],
+			["name in both namespaces", graphTargets, ["Flammenprobe"]],
+		] as const) {
+			const gate: PracticeGate = { problemActive: false };
+			const { res } = await poseNative(gate, targets, { statement: "s", mode: "recall", target, modelSolution: "m" });
+			assert.ok((res.details as { invalidInput?: unknown })?.invalidInput ?? res.isError, `${label} must be rejected`);
+			assert.equal(gate.problemActive, false, `${label} must not activate a problem`);
+		}
+		void compA;
+	});
+
+	it("untagged multi-competency poses fail closed; untagged single-competency poses credit the focus", async () => {
+		const compA = compA02();
+		const compB = compB02();
+
+		const gateMulti: PracticeGate = { problemActive: false };
+		const { res: resMulti, prepared: prepMulti } = await poseNative(gateMulti, emptyGraph, { statement: "s", mode: "recall", modelSolution: "m" });
+		assert.equal((resMulti.details as { invalidInput?: unknown })?.invalidInput ?? resMulti.isError, undefined, "untagged pose stays admissible");
+		const chatMulti = stores.chatStore.createChat("A02 untagged multi", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id, compB.id], sessionIntent: "practice" });
+		const evMulti = savePoseConclude(chatMulti.id, { poseId: "a02-u-pose", concludeId: "a02-u-conc", min: 12, poseArgs: prepMulti as Record<string, unknown> });
+		assert.deepEqual(evMulti?.competencyIds, [], "no collective credit for an untagged multi-competency task");
+
+		const gateSingle: PracticeGate = { problemActive: false };
+		const { prepared: prepSingle } = await poseNative(gateSingle, emptyGraph, { statement: "s", mode: "recall", modelSolution: "m" });
+		const chatSingle = stores.chatStore.createChat("A02 untagged single", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id], sessionIntent: "practice" });
+		const evSingle = savePoseConclude(chatSingle.id, { poseId: "a02-s-pose", concludeId: "a02-s-conc", min: 15, poseArgs: prepSingle as Record<string, unknown> });
+		assert.deepEqual(evSingle?.competencyIds, [compA.id], "single-competency session focus still credits");
+	});
+
+	it("a graph-only target keeps the graph trace but credits no competency", async () => {
+		const graphTargets = targetsWith(() => [{ id: "n_a02_1", name: "Flammenprobe" }]);
+		const gate: PracticeGate = { problemActive: false };
+		const { res, prepared } = await poseNative(gate, graphTargets, { statement: "s", mode: "recall", target: ["n_a02_1"], modelSolution: "m" });
+		assert.equal((res.details as { invalidInput?: unknown })?.invalidInput ?? res.isError, undefined, "graph target stays admissible in its own namespace");
+		const chat = stores.chatStore.createChat("A02 graph start", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA02().id, compB02().id], sessionIntent: "practice" });
+		const ev = savePoseConclude(chat.id, { poseId: "a02-g-pose", concludeId: "a02-g-conc", min: 18, poseArgs: prepared as Record<string, unknown> });
+		assert.deepEqual(ev?.competencyIds, [], "graph propositions never auto-credit a competency");
+	});
+
+	it("attribution survives a compaction marker between pose and conclude; the brief carries competency ids", async () => {
+		const compA = compA02();
+		const compB = compB02();
+		const gate: PracticeGate = { problemActive: false };
+		const { prepared } = await poseNative(gate, emptyGraph, { statement: "s", mode: "recall", target: [compA.id], modelSolution: "m" });
+		const chat = stores.chatStore.createChat("A02 compaction", "practice", { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id, compB.id], sessionIntent: "practice" });
+		const compaction: LhMessage = { id: "a02-compact-1", role: "custom", customType: "compaction", content: "Earlier practice summarized.", display: true, details: { firstKeptMessageId: "a02-x-pose-m" }, timestamp: TS(21) } as LhMessage;
+		const ev = savePoseConclude(chat.id, { poseId: "a02-x-pose", concludeId: "a02-x-conc", min: 20, poseArgs: prepared as Record<string, unknown>, extraBetween: [compaction] });
+		assert.deepEqual(ev?.competencyIds, [compA.id], "pose before the compaction cut still attributes to A only");
+
+		const state = { masteryStatus: "watchpoint" as const, dueState: "none" as const, independentProofCount: 0, totalEvidenceCount: 1, excludedEvidenceCount: 0, activeWatchpointCount: 1, explanation: "" };
+		const brief = buildTutorMemoryBrief({
+			competencies: [{ ...compA, state }, { ...compB, state }] as never,
+			watchpoints: [], observations: [],
+			learningContext: { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds: [compA.id, compB.id], sessionIntent: "practice" },
+		});
+		assert.ok(brief?.includes(compA.id), "brief offers competency A by id (survives compaction as a per-turn prompt segment)");
+		assert.ok(brief?.includes(compB.id), "brief offers competency B by id");
+	});
+
+	it("teach quiz/explain/plugin-question fail closed with several competencies, single focus unchanged", async () => {
+		const compA = compA02();
+		const compB = compB02();
+		const mk = (suffix: string, competencyIds: string[]) => {
+			const chat = stores.chatStore.createChat(`A02 teach ${suffix}`, undefined, { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds });
+			stores.chatStore.saveMessages(chat.id, [
+				{ id: `tq-${suffix}-1`, role: "assistant", stopReason: "toolUse", timestamp: TS(25), content: [{ type: "toolCall", id: `tq-${suffix}-quiz`, name: "quiz", arguments: { question: "Welche Farbe?" } }] },
+				{ id: `tq-${suffix}-2`, role: "toolResult", toolCallId: `tq-${suffix}-quiz`, toolName: "quiz", isError: false, content: [{ type: "text", text: "ok" }], details: { kind: "quiz", tool: "quiz", correct: true, questionText: "Welche Farbe?", answeredAt: "2026-12-12T10:26:00Z" }, timestamp: TS(26) },
+				{ id: `tq-${suffix}-3`, role: "assistant", stopReason: "toolUse", timestamp: TS(27), content: [{ type: "toolCall", id: `tq-${suffix}-code`, name: "coding_question", arguments: { question: "Implementiere f(n)" } }] },
+				{ id: `tq-${suffix}-4`, role: "toolResult", toolCallId: `tq-${suffix}-code`, toolName: "coding_question", isError: false, content: [{ type: "text", text: "passed" }], details: { kind: "plugin-question", questionId: "q1", pluginId: "coding-questions", typeId: "coding", contractVersion: 1, answer: "code", grading: { result: { status: "passed" } }, answeredAt: "2026-12-12T10:28:00Z" }, timestamp: TS(28) },
+			] as LhMessage[]);
+			recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+			return { chatId: chat.id, entries: stores.learnerStore.readEvidence().filter((e) => e.chatId === chat.id) };
+		};
+		const multi = mk("multi", [compA.id, compB.id]);
+		assert.equal(multi.entries.length, 2, "interactions and evidence entries are preserved");
+		assert.ok(multi.entries.every((e) => e.competencyIds.length === 0), "multi-competency teach evidence confirms no competency");
+		// The metadata rebind must not resurrect credit onto fail-closed entries:
+		// empty competencyIds satisfy `every(placeholder)` vacuously — they stay empty.
+		await rebindInferredChatEvidence(multi.chatId, "Chemistry", "Nachweisreaktionen");
+		const afterRebind = stores.learnerStore.readEvidence().filter((e) => e.chatId === multi.chatId);
+		assert.ok(afterRebind.every((e) => e.competencyIds.length === 0), "rebind leaves unattributed entries unattributed");
+
+		const single = mk("single", [compA.id]);
+		assert.ok(single.entries.length > 0 && single.entries.every((e) => e.competencyIds.length === 1), "single-competency teach evidence unchanged");
+	});
+
+	it("free session without a plan credits the inferred single topic competency", async () => {
+		const gate: PracticeGate = { problemActive: false };
+		const { prepared } = await poseNative(gate, emptyGraph, { statement: "s", mode: "recall", modelSolution: "m" });
+		const chat = stores.chatStore.createChat("A02 free", "practice", { subject: "Geography", topic: "Flussdelta" });
+		const ev = savePoseConclude(chat.id, { poseId: "a02-f-pose", concludeId: "a02-f-conc", min: 32, poseArgs: prepared as Record<string, unknown> });
+		assert.equal(ev?.competencyIds.length, 1, "fallback topic competency is created and credited");
+		assert.equal(ev?.topic, "Flussdelta");
+	});
+
+	it("new profiles start without automatic extraction; existing effective settings are preserved (v1→v2 stamp)", () => {
+		assert.equal(resolveSettings(null).graph.enabled, false, "no stored record (new profile) resolves to extraction off");
+		assert.equal(resolveSettings({ version: 2, graph: { enabled: true } }).graph.enabled, true, "explicit on preserved");
+		assert.equal(resolveSettings({ version: 2, graph: { enabled: false } }).graph.enabled, false, "explicit off preserved");
+
+		// Legacy v1 record without the graph key: the old factory default (on) was its
+		// effective setting, so the lazy migration stamps it explicitly instead of flipping.
+		fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, general: { startPage: "dashboard" } }));
+		const migrated = readSettings();
+		assert.equal(migrated?.version, 2, "v1 record is stamped to v2");
+		assert.equal(migrated?.graph?.enabled, true, "implicit-on legacy profile keeps its effective setting");
+		const onDisk = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf-8")) as { version?: number; graph?: { enabled?: boolean } };
+		assert.equal(onDisk.version, 2, "migration persists the stamp");
+		assert.equal(onDisk.graph?.enabled, true);
+
+		fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ version: 1, graph: { enabled: false } }));
+		const optedOut = readSettings();
+		assert.equal(optedOut?.version, 2);
+		assert.equal(optedOut?.graph?.enabled, false, "explicit opt-out survives the stamp untouched");
+	});
+});

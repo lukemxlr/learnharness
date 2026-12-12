@@ -14,9 +14,10 @@ export const practiceProblemInputSchema = Type.Object({
 		Type.Array(Type.String(), {
 			minItems: 1,
 			description:
-				"The proposition id(s) this problem exercises, from the session context's [id] list — include when " +
-				"the material is in the map; OMIT entirely when it is not (a topic session poses untagged problems). " +
-				"Names are normalized to ids at the seam; an unknown proposition is rejected.",
+				"The id(s) this problem exercises, in ONE of two separate namespaces: a competency [id] from the " +
+				"learner-memory context, or a proposition id from the session context's [id] list — never mix them up " +
+				"or substitute one for the other. Include when the problem clearly exercises a known target; OMIT " +
+				"entirely when it does not. Names are normalized to ids at the seam; an unknown or ambiguous id is rejected.",
 		}),
 	),
 	modelSolution: Type.String({

@@ -135,9 +135,15 @@ export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | nu
 		for (const c of relevantCompetencies) {
 			const due = c.state.dueState !== "none" ? `, ${DUE_STATE_LABELS[c.state.dueState]}` : "";
 			lines.push(
-				`- ${c.title} (${c.subject} / ${c.topic}): ${MASTERY_STATUS_LABELS[c.state.masteryStatus]}${due} [unassisted checks: ${c.state.independentProofCount}]`,
+				// The [id] is the practice problem tool's target vocabulary (A02): ids
+				// ride this per-turn prompt segment, so they survive context compaction
+				// that drops the graph-context marker from the model-facing history.
+				`- [${c.id}] ${c.title} (${c.subject} / ${c.topic}): ${MASTERY_STATUS_LABELS[c.state.masteryStatus]}${due} [unassisted checks: ${c.state.independentProofCount}]`,
 			);
 		}
+		lines.push(
+			"Practice problem targets: when a problem exercises one of these competencies, pass its [id] in the problem tool's target field. Competency ids and knowledge-map proposition ids are separate namespaces — never substitute one for the other.",
+		);
 	}
 
 	if (activeWatchpoints.length > 0) {

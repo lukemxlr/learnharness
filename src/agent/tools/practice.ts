@@ -18,6 +18,7 @@ import { Type, type Static } from "typebox";
 import { practiceProblemInputSchema } from "../../core/practice-problems.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveTargetId } from "../../core/chains.ts";
+import { stripModelValueDebris } from "../../core/value-debris.ts";
 import { readTool } from "./read.ts";
 import { lsTool } from "./ls.ts";
 import { findTool } from "./find.ts";
@@ -30,15 +31,65 @@ import { concludeResult, invalidInputResult, problemResult } from "../tool-execu
 import { healEncodedArguments, healToolRecord } from "./heal.ts";
 
 
+/** The two SEPARATE target namespaces a pose may name (A02, M1): learner-memory
+ *  competency ids and knowledge-graph proposition ids. Neither is ever resolved
+ *  through the other — no name/title equating across namespaces. A token that
+ *  resolves in both to DIFFERENT ids is ambiguous and rejected. */
+export interface PracticeTargetContext {
+	/** The WHOLE-graph node list, read fresh per pose (owner round 9 — the
+	 *  mastery-trace contract): targets validate against every proposition,
+	 *  not just the session's picks, so pickless sessions and future
+	 *  graph-tools poses stay valid. Absent (tests) = that namespace unchecked. */
+	graphNodes?: () => ReadonlyArray<Pick<import("../../core/contracts/graph.ts").GraphNode, "id" | "name">>;
+	/** Active learner-memory competencies (id + title), read fresh per pose:
+	 *  competency targets validate and normalize here — also with an empty or
+	 *  disabled graph. Absent (tests) = that namespace unchecked. */
+	competencies?: () => ReadonlyArray<Pick<import("../../core/contracts/learner.ts").CompetencyRecord, "id" | "title">>;
+}
+
+/** Resolve ONE target string inside the COMPETENCY namespace: exact id first,
+ *  then a UNIQUE case-insensitive title match (titles are model-facing handles,
+ *  like proposition names). Null = unknown or ambiguous (duplicate titles). */
+export function resolveCompetencyTargetId(
+	target: string,
+	competencies: ReadonlyArray<Pick<import("../../core/contracts/learner.ts").CompetencyRecord, "id" | "title">>,
+): string | null {
+	const t = stripModelValueDebris(target);
+	if (t.length === 0) return null;
+	if (competencies.some((c) => c.id === t)) return t;
+	const lower = t.toLowerCase();
+	const byTitle = competencies.filter((c) => stripModelValueDebris(c.title).toLowerCase() === lower);
+	return byTitle.length === 1 ? byTitle[0]!.id : null;
+}
+
+/** Normalize pose target tokens into canonical ids, per namespace (the seam both
+ *  native and plugin poses share): a token resolving in exactly one namespace
+ *  becomes that namespace's id; a cross-namespace collision or an unknown token
+ *  passes through raw for execute to reject. */
+export function normalizeProblemTargets(
+	targets: readonly string[],
+	ctx: PracticeTargetContext | undefined,
+): string[] {
+	if (!ctx?.graphNodes && !ctx?.competencies) return [...targets];
+	const nodes = ctx.graphNodes?.() ?? [];
+	const comps = ctx.competencies?.() ?? [];
+	return targets.map((t) => {
+		if (typeof t !== "string") return t;
+		const compId = ctx.competencies ? resolveCompetencyTargetId(t, comps) : null;
+		const graphId = ctx.graphNodes ? resolveTargetId(t, nodes) : null;
+		if (compId && graphId && compId !== graphId) return t;
+		return compId ?? graphId ?? t;
+	});
+}
+
 /** The record-reading context the gates need (the plan-tools idiom). */
 export interface PracticeToolContext {
 	chatId: string;
 	chatStore: { getChat(id: string): { messages: LhMessage[]; kind?: string } | null };
-	/** The WHOLE-graph node list, read fresh per pose (owner round 9 — the
-	 *  mastery-trace contract): targets validate against every proposition,
-	 *  not just the session's picks, so pickless sessions and future
-	 *  graph-tools poses stay valid. Absent (tests) = no validation. */
-	graphNodes?: () => ReadonlyArray<Pick<import("../../core/contracts/graph.ts").GraphNode, "id" | "name">>;
+	/** See PracticeTargetContext: graph propositions + active competencies, each
+	 *  validated read-fresh per pose. Absent (tests) = no validation. */
+	graphNodes?: PracticeTargetContext["graphNodes"];
+	competencies?: PracticeTargetContext["competencies"];
 	/** THE RARELY-NEEDED SET (owner round 10, 2026-10-05): the map readers
 	 *  behind the SAME settings gate as the prober's (graphToolsEnabled at
 	 *  the composition root); the research + pdf jobs (both keyless).
@@ -76,7 +127,7 @@ export type ProblemInput = Static<typeof problemInputObject>;
 
 export function problemTool(
 	gate: PracticeGate,
-	graphNodes?: PracticeToolContext["graphNodes"],
+	targets?: PracticeTargetContext,
 ): AgentTool<typeof problemInputObject> {
 	return {
 		name: "problem",
@@ -96,7 +147,7 @@ export function problemTool(
 			// UNTAGGED PROBLEMS (owner round 12): an explicit empty list is
 			// the model saying "no targets" — healed AWAY, so the record's
 			// canonical form is tagged-or-absent, never [].
-			if (!graphNodes) {
+			if (!targets?.graphNodes && !targets?.competencies) {
 				const bare = (healed as { target?: unknown }).target;
 				return Array.isArray(bare) && bare.length === 0
 					? ({ ...(healed as Record<string, unknown>), target: undefined } as never)
@@ -106,26 +157,32 @@ export function problemTool(
 			if (!Array.isArray(target) || target.length === 0) {
 				return { ...(healed as Record<string, unknown>), target: undefined } as never;
 			}
-			const list = graphNodes();
-			const normalized = target.map((t) =>
-				typeof t === "string" ? (resolveTargetId(t, list) ?? t) : t,
-			);
+			const normalized = normalizeProblemTargets(target.map(String), targets);
 			if (normalized.every((t, i) => t === target[i])) return healed as never;
 			return { ...(healed as Record<string, unknown>), target: normalized } as never;
 		},
 		execute: async (_toolCallId, input) => {
-			return admitPracticeProblem(gate, input, graphNodes) ?? problemResult();
+			return admitPracticeProblem(gate, input, targets) ?? problemResult();
 		},
 	};
 }
 
-/** One synchronous admission for native AND plugin poses; no await can split the gate. */
-export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[] }, graphNodes?: PracticeToolContext["graphNodes"], toolName = "problem") {
+/** One synchronous admission for native AND plugin poses; no await can split the gate.
+ *  A target token is admissible when it resolves in exactly one namespace (or to
+ *  the same id in both); unknown or cross-namespace-ambiguous tokens are rejected
+ *  so the record never carries a target the evidence pass cannot attribute. */
+export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[] }, targets?: PracticeTargetContext, toolName = "problem") {
 	if (gate.problemActive) return invalidInputResult(toolName, ["a problem is already active — call conclude on it before posing the next one"]);
-	if (graphNodes && input.target?.length) {
-		const list = graphNodes();
-		const unknown = input.target.filter(target => resolveTargetId(target, list) === null);
-		if (unknown.length) return invalidInputResult(toolName, [`target ${JSON.stringify(unknown)} is not a known proposition — targets must be proposition ids from the session context; if the material is not in the map, omit target entirely`]);
+	if ((targets?.graphNodes || targets?.competencies) && input.target?.length) {
+		const nodes = targets.graphNodes?.() ?? [];
+		const comps = targets.competencies?.() ?? [];
+		const unknown = input.target.filter((target) => {
+			const compId = targets.competencies ? resolveCompetencyTargetId(target, comps) : null;
+			const graphId = targets.graphNodes ? resolveTargetId(target, nodes) : null;
+			if (compId && graphId && compId !== graphId) return true;
+			return !compId && !graphId;
+		});
+		if (unknown.length) return invalidInputResult(toolName, [`target ${JSON.stringify(unknown)} is not a known competency or proposition — targets must be a competency id from the learner-memory context or a proposition id from the session context (the namespaces are separate); if neither is known, omit target entirely`]);
 	}
 	gate.problemActive = true;
 	return undefined;
@@ -211,7 +268,7 @@ export function practiceTools(ctx: PracticeToolContext, gate: PracticeGate = cre
 	// keep their own (target-normalizing) prepareArguments as the composed
 	// inner pass; the double heal is idempotent by construction.
 	return healToolRecord({
-		problem: problemTool(gate, ctx.graphNodes),
+		problem: problemTool(gate, { graphNodes: ctx.graphNodes, competencies: ctx.competencies }),
 		conclude: concludeTool(gate),
 		read: readTool,
 		ls: lsTool,

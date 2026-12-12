@@ -67,7 +67,7 @@ test("native and plugin poses atomically share one gate and the existing conclud
 test("bad plugin authoring or graph targets never claim the shared problem gate", async t => {
   const { host, ctx } = await fixture(t); ctx.registerProblemType(definition());
   const gate = { problemActive: false }, contributions = host.agentContributions({ chatId: "chat", agent: "practice" }, []);
-  const tool = pluginProblemTools(contributions.problemTypes!, "chat", gate, () => [{ id: "n", name: "Node" }])[0]!;
+  const tool = pluginProblemTools(contributions.problemTypes!, "chat", gate, { graphNodes: () => [{ id: "n", name: "Node" }] })[0]!;
   assert.equal((await tool.execute("bad", { ...input, payload: { starter: 2 } })).isError, true); assert.equal(gate.problemActive, false);
   assert.equal((await tool.execute("bad-target", { ...input, target: ["absent"] })).isError, true); assert.equal(gate.problemActive, false);
   const prepared = tool.prepareArguments!({ ...input, target: ["Node"] });
