@@ -392,3 +392,9 @@ Prüfmodell bislang: **GPT 6.2 Sol** (read-only Prüfung inkl. eigener Reprodukt
 - **Restfix (minimal):** Markerzählung per `grep -c` mit numerischer Validierung (Auswertungsfehler → `ABORT` statt leer=pass); `LH_DATA_DIR` muss absolut, kanonisch und symlink-frei sein (`realpath`-Identität), sonst `ABORT`. Keine neue Abstraktion, keine Scope-Erweiterung.
 - **Nachweis mit den tatsächlichen dokumentierten Befehlen:** `artifacts/m0-08-t5/manual-actual-check.sh` extrahiert den §6.3-Block wörtlich aus der Doku und führt ihn aus (nur `systemctl`/`systemd-run`/`sudo` gestubbt) — **7/7 PASS**: relatives Profil, kompatibel, Marker-only (sqlite/legacy), grep-Ausfall (Exit 2), inkompatibles Schema, fehlende Env-Datei; Log `artifacts/m0-08-t5/manual-actual-check.log`.
 - **Offen:** gezielte Frontier-Nachprüfung nur zu B1.1 (`grep`/Marker) und B1.2 (relatives `LH_DATA_DIR`) auf dem neuen Commit. **Kein Merge/Push/M1.**
+
+## M0-08 B1.1 und B1.2 · Abschluss der gezielten Frontier-Nachprüfungen (2026-12-12)
+
+- `80b1fd23` erhielt **B1.2 GO / B1.1 NO-GO**. Bei fehlender DB konnte eine trotz Exit 2 ausgegebene Null oder eine einzelne leere Zählung zu einer falschen Freigabe führen.
+- `154a88e6fea33c7611fadccb63535862b27114ff` erhielt im unabhängigen Nachreview **B1.1 GO, 0 Restblocker**. Der Nutzer hat dieses GO akzeptiert. Beide Zählungen erfordern jeweils Exit 1 mit Null oder Exit 0 mit positiver Ganzzahl.
+- Nachweis im wörtlich extrahierten Bash-Block aus §6.3, synthetisches Profil ohne DB, simulierte Dienstbefehle. Lokal unter `artifacts/m0-08-t5/` liegen `b11-counts.sh`, `b11-red.log` (6/10 fehlgeschlagen) und `b11-green.log` (14/14 bestanden, einschließlich vier zusätzlicher Markerkontrollen). Der Reviewer hat die Block-Hashes abgeglichen. Die Freigabe betrifft B1.1 allein.
