@@ -11,7 +11,7 @@
 | Wer arbeitet woran, was ist blockiert, was ist veröffentlicht? | [GitHub Project](https://github.com/users/lukemxlr/projects/1) für den Status, [Issues und PRs](https://github.com/lukemxlr/learnharness/issues) für Abgrenzung, Diskussion und Verweise |
 | Welcher Stand ist lokal integriert und welcher Nachweis gehört dazu? | [STATUS.md](./STATUS.md) für die technische Übergabe, dazu geprüfter Commit, gezielte Belege und bei Bedarf ein Checkpoint |
 
-Für GitHub gelten bis zur separaten Übernahme von D9 die Abschnitte 10, 19, 23 und 24 des Arbeitsbereichdokuments `GITHUB-INFRASTRUCTURE-PLAN-2026-12-12.md`. §24 ersetzt den früheren v0.8.3-Plan in §20. D9 soll diese Regeln in `docs/agents/github-workflow.md` zugänglich machen. Veraltete Verweise im vorbereiteten Stand bei D9 abgleichen. Der lokale Workflow regelt die technische Arbeit. Abweichungen zwischen Issue und freigegebenem Plan vor Umsetzung klären.
+Für GitHub gelten die Abschnitte 10, 19, 23 und 24 des Arbeitsbereichdokuments `GITHUB-INFRASTRUCTURE-PLAN-2026-12-12.md`, zugänglich gemacht in [`docs/agents/github-workflow.md`](../agents/github-workflow.md) (D9, Commit `fd96d231`, unabhängiges GO vom Maintainer akzeptiert und nach `develop/v0.9.0` gepusht). §24 ersetzt den früheren v0.8.3-Plan in §20; ein separater v0.8.3-Release entfällt. Der lokale Workflow regelt die technische Arbeit. Abweichungen zwischen Issue und freigegebenem Plan vor Umsetzung klären.
 
 ## Vom Auftrag zum geprüften Stand
 
