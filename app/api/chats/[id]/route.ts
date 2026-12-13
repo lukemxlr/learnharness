@@ -72,16 +72,21 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	const goalForRead = record.learningContext?.goalId
 		? stores.goalsStore.getGoal(record.learningContext.goalId)
 		: null;
-	const effectiveSettings = goalForRead
-		? {
-				...record.settings,
-				libraryAccess: syncGoalLibraryAccess(
-					record.settings?.libraryAccess,
-					record.settings?.goalLibrarySync,
-					goalForRead.libraryRefs?.map((ref) => ref.id) ?? [],
-				).libraryAccess,
-			}
-		: record.settings;
+	const syncedForRead = goalForRead
+		? syncGoalLibraryAccess(
+				record.settings?.libraryAccess,
+				record.settings?.goalLibrarySync,
+				goalForRead.libraryRefs?.map((ref) => ref.id) ?? [],
+			)
+		: null;
+	const effectiveSettings =
+		goalForRead && syncedForRead
+			? {
+					...record.settings,
+					libraryAccess: syncedForRead.libraryAccess,
+					goalLibrarySync: syncedForRead.goalLibrarySync,
+				}
+			: record.settings;
 	return Response.json({
 		...record,
 		...(effectiveSettings ? { settings: effectiveSettings } : {}),

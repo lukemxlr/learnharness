@@ -22,13 +22,15 @@ export default async function ChatPage({
 	const topic = goal && roadmapNodeId
 		? goal.nodes.find((node) => node.id === roadmapNodeId)
 		: undefined;
-	const effectiveLibraryAccess = goal
+	const syncedAccess = goal
 		? syncGoalLibraryAccess(
 				chat.settings?.libraryAccess,
 				chat.settings?.goalLibrarySync,
 				goal.libraryRefs?.map((ref) => ref.id) ?? [],
-			).libraryAccess
-		: chat.settings?.libraryAccess;
+			)
+		: null;
+	const effectiveLibraryAccess = syncedAccess ? syncedAccess.libraryAccess : chat.settings?.libraryAccess;
+	const ambiguousLibraryIds = syncedAccess?.goalLibrarySync.ambiguousIds ?? [];
 	// The persistent setup CTA's seed (BYOK, owner 2026-09-22): slotsConfigured
 	// over the settings record, server-read — the same gate home/new read. The
 	// server's 503 stays the truth; this only decides whether the pill rides.
@@ -45,6 +47,7 @@ export default async function ChatPage({
 			// native messages).
 			initialMessages={chat.messages}
 			initialLibraryAccess={effectiveLibraryAccess}
+			initialAmbiguousLibraryIds={ambiguousLibraryIds}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={prompt}

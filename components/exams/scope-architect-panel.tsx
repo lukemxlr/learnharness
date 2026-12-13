@@ -400,12 +400,13 @@ export function ScopeArchitectPanel({
 		setStatusMessage(null);
 		setSaveRetryAction(null);
 		setWarnings([]);
+		const uploadedNames: string[] = [];
+		const rejected: string[] = [];
+		const skippedNotices: string[] = [];
+		const unavailableCloud: string[] = [];
+		const newRefs: Array<ReturnType<typeof toLibraryRef>> = [];
+		let pendingStatus: string | null = null;
 		try {
-			const uploadedNames: string[] = [];
-			const rejected: string[] = [];
-			const skippedNotices: string[] = [];
-			const unavailableCloud: string[] = [];
-			const newRefs: Array<ReturnType<typeof toLibraryRef>> = [];
 			for (const file of Array.from(files)) {
 				if (file.name.toLowerCase().endsWith(".icloud") || file.size === 0) {
 					unavailableCloud.push(file.name);
@@ -437,17 +438,6 @@ export function ScopeArchitectPanel({
 					skippedNotices.push(`Could not add ${skipped.path}: ${skipped.reason}.`);
 				}
 			}
-			if (newRefs.length > 0) {
-				const merged = [...(goal.libraryRefs ?? [])];
-				const seen = new Set(merged.map((ref) => ref.id));
-				for (const ref of newRefs) {
-					if (!seen.has(ref.id)) {
-						seen.add(ref.id);
-						merged.push(ref);
-					}
-				}
-				await updateLibraryRefs(merged);
-			}
 			const notices: string[] = [];
 			if (uploadedNames.length > 0) {
 				notices.push(`Added ${uploadedNames.join(", ")}. Ask the coach to build your plan whenever you're ready.`);
@@ -465,10 +455,37 @@ export function ScopeArchitectPanel({
 			if (skippedNotices.length > 0) {
 				notices.push(...skippedNotices);
 			}
-			if (notices.length > 0) setStatusMessage(notices.join(" "));
+			if (notices.length > 0) {
+				pendingStatus = notices.join(" ");
+				setStatusMessage(pendingStatus);
+			}
 		} catch (err) {
-			setStatusMessage(err instanceof Error ? err.message : "Could not upload file.");
+			const parts = [err instanceof Error ? err.message : "Could not upload file.", ...skippedNotices];
+			if (uploadedNames.length > 0) {
+				parts.push(`Added ${uploadedNames.join(", ")}.`);
+			}
+			pendingStatus = parts.join(" ");
+			setStatusMessage(pendingStatus);
 		} finally {
+			// Link partial successes too (same as ExamMaterialPicker): a later file's
+			// failure must not orphan files already stored in the Study Library.
+			if (newRefs.length > 0) {
+				const merged = [...(goal.libraryRefs ?? [])];
+				const seen = new Set(merged.map((ref) => ref.id));
+				for (const ref of newRefs) {
+					if (!seen.has(ref.id)) {
+						seen.add(ref.id);
+						merged.push(ref);
+					}
+				}
+				await updateLibraryRefs(merged);
+				// updateLibraryRefs clears the status on entry (and sets its own error
+				// on failure): restore the upload outcome so neither message is lost.
+				setStatusMessage((prev) => {
+					if (!pendingStatus) return prev;
+					return prev ? `${pendingStatus} ${prev}` : pendingStatus;
+				});
+			}
 			setUploading(false);
 		}
 	}

@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
+import { installModalDom } from "./modal-dom.ts";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "../src/server/material-bundle.ts";
@@ -739,6 +740,203 @@ describe("M2 review fix: skipped Study Library uploads are surfaced, never repor
 			);
 			assert.deepEqual(capturedRefs, [], "Skipped upload must not add any library ref");
 		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+
+	it("Coach: a skipped upload followed by an HTTP failure keeps both messages and links nothing", async () => {
+		const { win, doc, root } = await setupDom({ desktop: true });
+		const origFetch = globalThis.fetch;
+		const fetchCalls: Array<{ url: string; method: string }> = [];
+		const goalData = makeGoalWithReadiness({ nodes: [] });
+
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			fetchCalls.push({ url, method });
+			if (url === "/api/models") {
+				return new Response(JSON.stringify({ models: [{ provider: "claude-code", id: "sonnet", name: "Claude Sonnet" }] }), { status: 200 });
+			}
+			if (url === "/api/library/upload" && method === "POST") {
+				const name = (init?.body as FormData | undefined)?.get("file");
+				const fileName = name instanceof File ? name.name : "";
+				if (fileName === "Explode.pdf") {
+					return new Response(JSON.stringify({ error: "Upload exploded." }), { status: 500 });
+				}
+				return new Response(
+					JSON.stringify({
+						added: [],
+						updated: [],
+						reused: [],
+						skipped: [{ path: "Study Plans/Calculus Midterm/Big.pdf", reason: "File exceeds the 25 MB limit." }],
+						foldersCreated: 0,
+						totalBytes: 0,
+					}),
+					{ status: 200 },
+				);
+			}
+			if (url.endsWith(`/api/goals/${goalData.goal.id}`) && method === "PUT") {
+				return new Response(JSON.stringify(goalData), { status: 200 });
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		}) as typeof fetch;
+
+		try {
+			const { ScopeArchitectPanel } = await import("../components/exams/scope-architect-panel.tsx");
+			await act(async () => {
+				root.render(
+					<InteractionLayersProvider>
+						<FilePathDropZone>
+							<ScopeArchitectPanel goal={goalData.goal} readiness={goalData.readiness} onUpdated={() => {}} />
+						</FilePathDropZone>
+					</InteractionLayersProvider>,
+				);
+			});
+			const attachBtn = doc.querySelector<HTMLButtonElement>('[data-testid="attach-files"]')!;
+			const picker = doc.querySelector<HTMLInputElement>('[data-testid="attach-files-input"]')!;
+			picker.click = () => {};
+			await act(async () => {
+				attachBtn.click();
+			});
+			const bigFile = new File([makeTextPdf(2, "REVIEW")], "Big.pdf", { type: "application/pdf" });
+			const explodeFile = new File([makeTextPdf(2, "REVIEW")], "Explode.pdf", { type: "application/pdf" });
+			Object.defineProperty(picker, "files", { configurable: true, value: [bigFile, explodeFile] });
+			await act(async () => {
+				picker.dispatchEvent(new win.Event("change", { bubbles: true }));
+			});
+			assert.ok(
+				doc.body.textContent?.includes("Could not add Study Plans/Calculus Midterm/Big.pdf: File exceeds the 25 MB limit."),
+				"Earlier skip reason must survive a later HTTP failure",
+			);
+			assert.ok(doc.body.textContent?.includes("Upload exploded."), "HTTP failure must be surfaced");
+			assert.ok(!doc.body.textContent?.includes("Added Big.pdf"), "Skipped file must not be reported as added");
+			assert.equal(
+				fetchCalls.some((c) => c.url.endsWith(`/api/goals/${goalData.goal.id}`) && c.method === "PUT"),
+				false,
+				"Nothing linked should be written to the goal",
+			);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+
+	it("Coach: a linked upload before a later HTTP failure is still linked and reported", async () => {
+		const { win, doc, root } = await setupDom({ desktop: true });
+		const origFetch = globalThis.fetch;
+		const fetchCalls: Array<{ url: string; method: string }> = [];
+		const goalData = makeGoalWithReadiness({ nodes: [] });
+
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			fetchCalls.push({ url, method });
+			if (url === "/api/models") {
+				return new Response(JSON.stringify({ models: [{ provider: "claude-code", id: "sonnet", name: "Claude Sonnet" }] }), { status: 200 });
+			}
+			if (url === "/api/library/upload" && method === "POST") {
+				const name = (init?.body as FormData | undefined)?.get("file");
+				const fileName = name instanceof File ? name.name : "";
+				if (fileName === "Explode.pdf") {
+					return new Response(JSON.stringify({ error: "Upload exploded." }), { status: 500 });
+				}
+				return new Response(
+					JSON.stringify({
+						added: [
+							{
+								id: "lib_f_review1",
+								kind: "file",
+								parentId: "lib_d_plan",
+								name: "Good.pdf",
+								relPath: "Study Plans/Calculus Midterm/Good.pdf",
+								createdAt: "2026-12-01T12:00:00.000Z",
+								updatedAt: "2026-12-01T12:00:00.000Z",
+								sizeBytes: 2048,
+								mimeType: "application/pdf",
+								attachmentKind: "pdf",
+							},
+						],
+						updated: [],
+						reused: [],
+						skipped: [],
+						foldersCreated: 0,
+						totalBytes: 2048,
+					}),
+					{ status: 200 },
+				);
+			}
+			if (url.endsWith(`/api/goals/${goalData.goal.id}`) && method === "PUT") {
+				return new Response(JSON.stringify(goalData), { status: 200 });
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		}) as typeof fetch;
+
+		try {
+			const { ScopeArchitectPanel } = await import("../components/exams/scope-architect-panel.tsx");
+			await act(async () => {
+				root.render(
+					<InteractionLayersProvider>
+						<FilePathDropZone>
+							<ScopeArchitectPanel goal={goalData.goal} readiness={goalData.readiness} onUpdated={() => {}} />
+						</FilePathDropZone>
+					</InteractionLayersProvider>,
+				);
+			});
+			const attachBtn = doc.querySelector<HTMLButtonElement>('[data-testid="attach-files"]')!;
+			const picker = doc.querySelector<HTMLInputElement>('[data-testid="attach-files-input"]')!;
+			picker.click = () => {};
+			await act(async () => {
+				attachBtn.click();
+			});
+			const goodFile = new File([makeTextPdf(2, "REVIEW")], "Good.pdf", { type: "application/pdf" });
+			const explodeFile = new File([makeTextPdf(2, "REVIEW")], "Explode.pdf", { type: "application/pdf" });
+			Object.defineProperty(picker, "files", { configurable: true, value: [goodFile, explodeFile] });
+			await act(async () => {
+				picker.dispatchEvent(new win.Event("change", { bubbles: true }));
+			});
+			assert.ok(doc.body.textContent?.includes("Upload exploded."), "HTTP failure must be surfaced");
+			assert.ok(doc.body.textContent?.includes("Added Good.pdf."), "Earlier linked upload must still be reported");
+			assert.ok(
+				fetchCalls.some((c) => c.url.endsWith(`/api/goals/${goalData.goal.id}`) && c.method === "PUT"),
+				"Earlier linked upload must still be written to the goal",
+			);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+});
+
+describe("M2 accepted semantics: paused legacy materials in the existing session selection", () => {
+	it("flags ambiguous legacy grants inside the session library dialog", async () => {
+		const { win, doc, root } = await setupDom({ desktop: false });
+		// HostDialog/Radix need browser globals linkedom lacks (computed style, MutationObserver, ...).
+		const restoreModalDom = installModalDom({ window: win, document: doc } as unknown as ReturnType<typeof parseHTML>);
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = (async () => new Response(JSON.stringify({}), { status: 200 })) as typeof fetch;
+		try {
+			const { SessionLibraryControl } = await import("../components/library/session-library-access.tsx");
+			await act(async () => {
+				root.render(
+					<InteractionLayersProvider>
+						<SessionLibraryControl
+							chatId="chat_legacy"
+							initialAccess={{ mode: "selected", allowedIds: ["lib_f_1"] }}
+							initialAmbiguousIds={["lib_f_2", "lib_f_3"]}
+						/>
+					</InteractionLayersProvider>,
+				);
+			});
+			const trigger = doc.querySelector<HTMLButtonElement>('button[aria-label="Library access: 1 items"]')!;
+			assert.ok(trigger, "library access trigger present");
+			await act(async () => {
+				trigger.click();
+			});
+			assert.ok(
+				doc.body.textContent?.includes("Previously available materials (2) are paused until you allow them again"),
+				"Paused legacy materials must be flagged in the existing selection dialog",
+			);
+			assert.ok(doc.body.textContent?.includes("Edit shared materials"), "Re-grant must go through the existing material selection");
+		} finally {
+			restoreModalDom();
 			globalThis.fetch = origFetch;
 		}
 	});

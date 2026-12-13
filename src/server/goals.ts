@@ -258,6 +258,28 @@ function linkCompetenciesForNodes(goal: LearningGoal, nodes: RoadmapNode[]): Roa
 	});
 }
 
+/**
+ * Before a goal's libraryRefs change, secure the PREVIOUS refs as the synced
+ * baseline on linked legacy sessions that have none yet. Later syncs can then
+ * tell revoked goal grants (in baseline, no longer in goal) apart from known
+ * manual extras (never in baseline) instead of treating both as ambiguous.
+ */
+function seedLegacyGoalSyncBaseline(goal: LearningGoal, previousGoalIds: string[]) {
+	const linked = new Set(goal.linkedSessionIds);
+	for (const summary of stores.chatStore.listChats()) {
+		if (!linked.has(summary.id) && summary.learningContext?.goalId !== goal.id) continue;
+		const settings = summary.settings;
+		if (!settings) continue;
+		const access = settings.libraryAccess;
+		if (!access || access.mode !== "selected") continue;
+		if (Array.isArray(settings.goalLibrarySync?.syncedIds)) continue;
+		stores.chatStore.saveSettings(summary.id, {
+			...settings,
+			goalLibrarySync: { ...settings.goalLibrarySync, syncedIds: previousGoalIds },
+		});
+	}
+}
+
 export function updateGoal(
 	id: string,
 	patch: Partial<{
@@ -298,6 +320,14 @@ export function updateGoal(
 
 	if (patch.nodes !== undefined) {
 		next.nodes = linkCompetenciesForNodes(next, sanitizeRoadmapNodes(patch.nodes));
+	}
+
+	if (patch.libraryRefs !== undefined) {
+		const previousIds = existing.libraryRefs?.map((ref) => ref.id) ?? [];
+		const nextIds = patch.libraryRefs.map((ref) => ref.id);
+		if (JSON.stringify(previousIds) !== JSON.stringify(nextIds)) {
+			seedLegacyGoalSyncBaseline(existing, previousIds);
+		}
 	}
 
 	stores.goalsStore.saveGoal(next);
@@ -1004,7 +1034,8 @@ function sameLibrarySync(
 		aAccess.mode === bAccess.mode &&
 		JSON.stringify(aAccess.allowedIds) === JSON.stringify(bAccess.allowedIds) &&
 		Boolean(aSync.userRestricted) === Boolean(bSync.userRestricted) &&
-		JSON.stringify(aSync.syncedIds) === JSON.stringify(bSync.syncedIds)
+		JSON.stringify(aSync.syncedIds) === JSON.stringify(bSync.syncedIds) &&
+		JSON.stringify(aSync.ambiguousIds ?? []) === JSON.stringify(bSync.ambiguousIds ?? [])
 	);
 }
 

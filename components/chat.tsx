@@ -280,6 +280,7 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	initialLibraryAccess,
+	initialAmbiguousLibraryIds,
 	studyPlanTopic,
 	kind = "teach",
 }: {
@@ -306,6 +307,7 @@ export function Chat({
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
 	initialLibraryAccess?: SessionLibraryAccess;
+	initialAmbiguousLibraryIds?: string[];
 	studyPlanTopic?: { goalId: string; id: string; title: string };
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
@@ -2060,7 +2062,7 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
-					<SessionLibraryControl chatId={chatId} initialAccess={initialLibraryAccess} />
+					<SessionLibraryControl chatId={chatId} initialAccess={initialLibraryAccess} initialAmbiguousIds={initialAmbiguousLibraryIds} />
 					<Hint label="Study Progress for this session" side="bottom">
 						<button
 							ref={memoryToggleRef}

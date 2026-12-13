@@ -114,6 +114,9 @@ export interface GoalLibrarySyncMeta {
 	syncedIds: string[];
 	/** Set when the learner explicitly narrowed this session's Library access; goal sync then only revokes and never widens. */
 	userRestricted?: boolean;
+	/** Legacy grants with unknown provenance (neither in the synced baseline nor in the current goal):
+	 *  excluded from effective access until the learner re-grants them in material selection. */
+	ambiguousIds?: string[];
 }
 
 export const DEFAULT_SESSION_LIBRARY_ACCESS: SessionLibraryAccess = {
@@ -170,6 +173,9 @@ export function normalizeSessionLibraryAccess(raw: unknown): SessionLibraryAcces
  * - Applies additions and revocations when the learner has not narrowed the session.
  * - Never widens an explicit learner restriction (`mode === "off"` or `userRestricted: true`);
  *   still revokes items that were previously granted by the goal and removed from it.
+ * - Legacy sessions without a synced baseline: grants outside the current goal are
+ *   ambiguous (manual pin or already-revoked goal grant) — blocked from effective
+ *   access and kept in `ambiguousIds` until the learner re-grants them.
  */
 export function syncGoalLibraryAccess(
 	current: SessionLibraryAccess | undefined,
@@ -197,22 +203,53 @@ export function syncGoalLibraryAccess(
 		};
 	}
 	const prevSynced = Array.isArray(currentSync?.syncedIds) ? new Set(currentSync.syncedIds) : null;
-	if (currentSync?.userRestricted) {
-		const filtered = current.allowedIds.filter((id) => {
-			if (prevSynced && prevSynced.has(id) && !nextGoalSet.has(id)) return false;
-			return true;
-		});
+	const prevAmbiguous = Array.isArray(currentSync?.ambiguousIds)
+		? currentSync.ambiguousIds.filter((id) => isValidLibraryEntryId(id))
+		: [];
+	const carryAmbiguous = (effectiveIds: string[]) => {
+		const effective = new Set(effectiveIds);
+		return prevAmbiguous.filter((id) => !nextGoalSet.has(id) && !effective.has(id));
+	};
+	if (!prevSynced) {
+		// Legacy chat without a synced baseline: only current goal grants are certain.
+		// Everything else already allowed is ambiguous — blocked from effective access
+		// until the learner re-grants it in material selection (kept in ambiguousIds).
+		const effectiveIds = currentSync?.userRestricted
+			? current.allowedIds.filter((id) => nextGoalSet.has(id))
+			: nextGoalIds;
+		const effective = new Set(effectiveIds);
+		const ambiguousIds = Array.from(
+			new Set([...prevAmbiguous, ...current.allowedIds.filter((id) => !nextGoalSet.has(id))]),
+		).filter((id) => !nextGoalSet.has(id) && !effective.has(id));
 		return {
-			libraryAccess: { mode: "selected", allowedIds: filtered },
-			goalLibrarySync: { syncedIds: nextGoalIds, userRestricted: true },
+			libraryAccess: { mode: "selected", allowedIds: effectiveIds },
+			goalLibrarySync: {
+				syncedIds: nextGoalIds,
+				...(currentSync?.userRestricted ? { userRestricted: true } : {}),
+				...(ambiguousIds.length > 0 ? { ambiguousIds } : {}),
+			},
 		};
 	}
-	// No sync meta (legacy chat): provenance unknown, so preserve current grants outside the goal set instead of dropping manual pins.
-	const userExtras = prevSynced
-		? current.allowedIds.filter((id) => !prevSynced.has(id))
-		: current.allowedIds.filter((id) => !nextGoalSet.has(id));
+	if (currentSync?.userRestricted) {
+		const filtered = current.allowedIds.filter((id) => !(prevSynced.has(id) && !nextGoalSet.has(id)));
+		const ambiguousIds = carryAmbiguous(filtered);
+		return {
+			libraryAccess: { mode: "selected", allowedIds: filtered },
+			goalLibrarySync: {
+				syncedIds: nextGoalIds,
+				userRestricted: true,
+				...(ambiguousIds.length > 0 ? { ambiguousIds } : {}),
+			},
+		};
+	}
+	const userExtras = current.allowedIds.filter((id) => !prevSynced.has(id));
+	const effectiveIds = Array.from(new Set([...nextGoalIds, ...userExtras]));
+	const ambiguousIds = carryAmbiguous(effectiveIds);
 	return {
-		libraryAccess: { mode: "selected", allowedIds: Array.from(new Set([...nextGoalIds, ...userExtras])) },
-		goalLibrarySync: { syncedIds: nextGoalIds },
+		libraryAccess: { mode: "selected", allowedIds: effectiveIds },
+		goalLibrarySync: {
+			syncedIds: nextGoalIds,
+			...(ambiguousIds.length > 0 ? { ambiguousIds } : {}),
+		},
 	};
 }

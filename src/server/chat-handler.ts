@@ -197,7 +197,8 @@ function retentionForSlot(slot: ModelSlotName) {
 
 setJobRespawn((jobId) => {
 	const job = stores.jobStore.getJob(jobId);
-	const access = job ? stores.chatStore.getChat(job.chatId)?.settings?.libraryAccess : undefined;
+	const jobChat = job ? stores.chatStore.getChat(job.chatId) : undefined;
+	const access = jobChat ? syncChatLibraryAccessWithGoal(jobChat) : undefined;
 	void runWithSessionFilePolicy({ library: resolveSessionLibraryPolicy(access) }, () => jobRunner.runJob(jobId));
 });
 // The learner-filesystem policy (file-access wave): every tool registry is

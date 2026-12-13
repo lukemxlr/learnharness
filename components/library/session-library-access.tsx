@@ -6,11 +6,13 @@ import { Button } from "@/components/ui/button";
 import { DEFAULT_SESSION_LIBRARY_ACCESS, type LibraryRef, type SessionLibraryAccess } from "@/src/core";
 import { LibraryDialog, LibraryPicker, libraryRequest } from "./library-picker";
 
-export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_LIBRARY_ACCESS }: {
+export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_LIBRARY_ACCESS, initialAmbiguousIds = [] }: {
 	chatId: string;
 	initialAccess?: SessionLibraryAccess;
+	initialAmbiguousIds?: string[];
 }) {
 	const [access, setAccess] = useState(initialAccess);
+	const [ambiguousIds, setAmbiguousIds] = useState(initialAmbiguousIds);
 	const [open, setOpen] = useState(false);
 	const [ready, setReady] = useState(false);
 	useEffect(() => setReady(true), []);
@@ -25,6 +27,9 @@ export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_
 				method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ libraryAccess: next }),
 			});
 			setAccess(result.libraryAccess);
+			// An explicit save is the conscious decision: paused legacy grants are
+			// either re-selected above or stay unselected like any other file.
+			setAmbiguousIds([]);
 		} finally {
 			setSaving(false);
 		}
@@ -46,6 +51,11 @@ export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_
 							{label}
 						</label>
 					))}
+					{access.mode === "selected" && ambiguousIds.length > 0 && (
+						<p role="status" className="text-sm text-muted-foreground">
+							Previously available materials ({ambiguousIds.length}) are paused until you allow them again — re-select them below.
+						</p>
+					)}
 					{access.mode === "selected" && <LibraryPicker value={refs} label="Edit shared materials" onChange={async (selected) => {
 						await save({ mode: "selected", allowedIds: selected.map((ref) => ref.id) });
 						setRefs(selected);

@@ -476,3 +476,23 @@ test("A01 W3: an isolated migrated profile — usage comes from the migrated SQL
 	const after = computeLibraryUsageMap(dataDir);
 	assert.deepEqual(after[file.id]?.chatIds, ["chat_legacy"], "JSON remnant edits are ignored after migration");
 });
+
+test("A01/M2: paused ambiguous legacy grants still count as chat usages, never as unused", async (t) => {
+	const dataDir = makeDir(t);
+	const { folder, file, chat, chats } = await seedLinkedProfile(dataDir);
+	const { added: [paused] } = await uploadToLibrary({
+		dataDir, parentId: folder.id,
+		files: [{ relativePath: "paused.md", bytes: Buffer.from("Paused legacy notes") }],
+	});
+	assert.ok(paused);
+
+	// Paused ambiguous grant: not in effective allowedIds, still linked via sync meta.
+	chats.saveSettings(chat.id, {
+		libraryAccess: { mode: "selected", allowedIds: [file.id] },
+		goalLibrarySync: { syncedIds: [file.id], ambiguousIds: [paused.id] },
+	});
+
+	const map = computeLibraryUsageMap(dataDir);
+	assert.deepEqual(map[paused.id]?.chatIds, [chat.id]);
+	assert.equal(map[paused.id]?.totalRefs, 1);
+});

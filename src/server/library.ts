@@ -619,11 +619,15 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 			throw new Error("Corrupt chat libraryAccess in Study Library usage check.");
 		}
 		const allowed = (access as Record<string, unknown>).allowedIds;
-		if (allowed === undefined) return [];
-		if (!Array.isArray(allowed) || allowed.some((id) => typeof id !== "string" || !isValidLibraryEntryId(id))) {
+		if (allowed !== undefined && (!Array.isArray(allowed) || allowed.some((id) => typeof id !== "string" || !isValidLibraryEntryId(id)))) {
 			throw new Error("Corrupt chat libraryAccess.allowedIds in Study Library usage check.");
 		}
-		return allowed as string[];
+		// Ambiguous legacy grants are paused, not unlinked — they still count as usages.
+		const ambiguous = (settings.goalLibrarySync as Record<string, unknown> | undefined)?.ambiguousIds;
+		if (ambiguous !== undefined && (!Array.isArray(ambiguous) || ambiguous.some((id) => typeof id !== "string" || !isValidLibraryEntryId(id)))) {
+			throw new Error("Corrupt chat goalLibrarySync.ambiguousIds in Study Library usage check.");
+		}
+		return [...((allowed as string[] | undefined) ?? []), ...((ambiguous as string[] | undefined) ?? [])];
 	};
 	const refLinkIds = (value: unknown, what: string): string[] => {
 		if (value === undefined) return [];

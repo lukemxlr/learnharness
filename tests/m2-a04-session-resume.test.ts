@@ -261,15 +261,37 @@ describe("M2 / A04: E2-A lesson resume, fresh start, permission sync, and isolat
 		);
 		assert.deepEqual(pureRes.libraryAccess, { mode: "selected", allowedIds: [fileA.id] });
 
-		// Review P2: legacy selected chat without sync meta keeps manually pinned extras on first sync
+		// Accepted NO-GO semantics: legacy grants without a synced baseline are ambiguous.
+		// Only current goal grants stay effective; the rest is parked until re-granted.
 		const legacySync = syncGoalLibraryAccess(
 			{ mode: "selected", allowedIds: [fileA.id, fileD.id] },
 			undefined,
 			[fileA.id, fileB.id],
 		);
-		assert.deepEqual(legacySync.libraryAccess, { mode: "selected", allowedIds: [fileA.id, fileB.id, fileD.id] });
+		assert.deepEqual(legacySync.libraryAccess, { mode: "selected", allowedIds: [fileA.id, fileB.id] });
+		assert.deepEqual(legacySync.goalLibrarySync.ambiguousIds, [fileD.id]);
 		const legacyResync = syncGoalLibraryAccess(legacySync.libraryAccess, legacySync.goalLibrarySync, [fileA.id, fileB.id]);
-		assert.deepEqual(legacyResync.libraryAccess.allowedIds, [fileA.id, fileB.id, fileD.id], "Preserved manual pin must stay stable across later syncs");
+		assert.deepEqual(legacyResync.libraryAccess.allowedIds, [fileA.id, fileB.id]);
+		assert.deepEqual(legacyResync.goalLibrarySync.ambiguousIds, [fileD.id], "Ambiguous grant must stay parked (neither silently dropped nor re-enabled)");
+
+		// Known manual extra (baseline known, id never in baseline) stays effective.
+		const knownManual = syncGoalLibraryAccess(
+			{ mode: "selected", allowedIds: [fileA.id, fileD.id] },
+			{ syncedIds: [fileA.id] },
+			[fileA.id, fileB.id],
+		);
+		assert.deepEqual(knownManual.libraryAccess.allowedIds, [fileA.id, fileB.id, fileD.id]);
+		assert.equal(knownManual.goalLibrarySync.ambiguousIds, undefined);
+
+		// userRestricted without baseline: never widen the current selection; outside-goal ids park.
+		const restrictedLegacy = syncGoalLibraryAccess(
+			{ mode: "selected", allowedIds: [fileA.id, fileD.id] },
+			{ syncedIds: undefined as unknown as string[], userRestricted: true },
+			[fileA.id, fileB.id],
+		);
+		assert.deepEqual(restrictedLegacy.libraryAccess.allowedIds, [fileA.id]);
+		assert.deepEqual(restrictedLegacy.goalLibrarySync.ambiguousIds, [fileD.id]);
+		assert.equal(restrictedLegacy.goalLibrarySync.userRestricted, true);
 
 		// Review P3: GET projection synthesizes goal libraryAccess even when the legacy record has no settings
 		const legacyChat = stores.chatStore.createChat("Legacy M2 Lesson", undefined, { goalId: goal.id, roadmapNodeId: node.id, sessionIntent: "teach" }, true);
@@ -277,6 +299,41 @@ describe("M2 / A04: E2-A lesson resume, fresh start, permission sync, and isolat
 		assert.equal(legacyGet.status, 200);
 		const legacyBody = (await legacyGet.json()) as { settings?: { libraryAccess?: { mode: string; allowedIds: string[] } } };
 		assert.deepEqual(legacyBody.settings?.libraryAccess, { mode: "selected", allowedIds: [fileC.id, fileD.id] });
+
+		// Ambiguous legacy grant: blocked in the GET projection, parked in sync meta,
+		// and re-grantable through the existing selection PATCH (becomes a known manual extra).
+		const ambiguousChat = stores.chatStore.createChat("Legacy Ambiguous Lesson", undefined, { goalId: goal.id, roadmapNodeId: node.id, sessionIntent: "teach" }, true);
+		stores.chatStore.saveSettings(ambiguousChat.id, { libraryAccess: { mode: "selected", allowedIds: [fileC.id, fileA.id] } });
+		const ambGet = await getChatRoute(new Request(`http://localhost/api/chats/${ambiguousChat.id}`), { params: Promise.resolve({ id: ambiguousChat.id }) });
+		assert.equal(ambGet.status, 200);
+		const ambBody = (await ambGet.json()) as { settings?: { libraryAccess?: { mode: string; allowedIds: string[] }; goalLibrarySync?: { ambiguousIds?: string[] } } };
+		assert.deepEqual(ambBody.settings?.libraryAccess, { mode: "selected", allowedIds: [fileC.id, fileD.id] });
+		assert.deepEqual(ambBody.settings?.goalLibrarySync?.ambiguousIds, [fileA.id]);
+		const regrantPatch = await patchChatRoute(
+			new Request(`http://localhost/api/chats/${ambiguousChat.id}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ libraryAccess: { mode: "selected", allowedIds: [fileC.id, fileD.id, fileA.id] } }),
+			}),
+			{ params: Promise.resolve({ id: ambiguousChat.id }) },
+		);
+		assert.equal(regrantPatch.status, 200);
+		const afterRegrant = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(ambiguousChat.id)!);
+		assert.deepEqual(afterRegrant?.allowedIds, [fileC.id, fileD.id, fileA.id]);
+		assert.equal(stores.chatStore.getChat(ambiguousChat.id)?.settings?.goalLibrarySync?.ambiguousIds, undefined);
+
+		// Seeding: changing plan refs first secures the previous refs as baseline on
+		// legacy sessions, so revocations apply and manual extras stay known.
+		const seededManualChat = stores.chatStore.createChat("Legacy Manual Lesson", undefined, { goalId: goal.id, roadmapNodeId: node.id, sessionIntent: "teach" }, true);
+		stores.chatStore.saveSettings(seededManualChat.id, { libraryAccess: { mode: "selected", allowedIds: [fileC.id, fileB.id] } });
+		const seededRevokedChat = stores.chatStore.createChat("Legacy Revoked Lesson", undefined, { goalId: goal.id, roadmapNodeId: node.id, sessionIntent: "teach" }, true);
+		stores.chatStore.saveSettings(seededRevokedChat.id, { libraryAccess: { mode: "selected", allowedIds: [fileC.id, fileD.id] } });
+		updateGoal(goal.id, { libraryRefs: [{ id: fileC.id, kind: "file", labelSnapshot: fileC.relPath }] });
+		assert.deepEqual(stores.chatStore.getChat(seededManualChat.id)?.settings?.goalLibrarySync?.syncedIds, [fileC.id, fileD.id]);
+		const manualSynced = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(seededManualChat.id)!);
+		assert.deepEqual(manualSynced?.allowedIds, [fileC.id, fileB.id], "fileB was never in the seeded baseline -> known manual extra");
+		const revokedSynced = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(seededRevokedChat.id)!);
+		assert.deepEqual(revokedSynced?.allowedIds, [fileC.id], "fileD was in the seeded baseline and left the goal -> revoked");
 	});
 
 	it("keeps separate plans with the same topic isolated, ignores similar-title chats, excludes graph-context sessions, and handles chat/goal deletion cleanly", async () => {
