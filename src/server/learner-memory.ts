@@ -380,8 +380,10 @@ function evidenceAttempts(chat: ChatRecord) {
 				if (draft?.problemCallId === active.id) {
 					const hasText = typeof draft.text === "string" && draft.text.trim().length > 0;
 					const hasMedia = (Array.isArray(draft.images) && draft.images.length > 0) || (Array.isArray(draft.attachments) && draft.attachments.length > 0);
-					if (hasText) active.answer = draft.text;
-					if (hasText || hasMedia) active.answered = true;
+					if (hasText || hasMedia) {
+						active.answer = hasText ? draft.text : undefined;
+						active.answered = true;
+					}
 				}
 			} else if (active?.plugin && msg.customType === "plugin-problem-submission") {
 				const sub = readPluginProblemSubmission(msg.details);

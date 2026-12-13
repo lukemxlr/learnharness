@@ -57,11 +57,13 @@ import {
 	closeAppDb,
 	CURRENT_DB_SCHEMA_VERSION,
 	hasActiveAppTransaction,
+	openAppDbWithToken,
 	resolveAppDbPath,
 	snapshotAppDb,
 	verifyDbIntegrity,
 	withAppReadTransaction,
 } from "../store/sqlite/db.ts";
+import { ensureSettingsV2Initialized } from "./profile-bootstrap.ts";
 import { enqueueSqliteActivityWork } from "../store/sqlite/activity-index.ts";
 import {
 	EXAM_SIM_SUMMARY_PROJECTION_META_KEY,
@@ -4846,6 +4848,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			});
 			options.onAfterJournalWriteForTest?.();
 
+			let replaceResult: BackupImportPreview;
 			try {
 				for (const item of originals) {
 					const live = path.join(/* turbopackIgnore: true */ targetDir, item);
@@ -4925,7 +4928,7 @@ export async function restoreFromArchiveSourceV2Async(options: {
 					exclusiveToken,
 				);
 
-				return {
+				replaceResult = {
 					dryRun: false,
 					mode: "replace",
 					safetyBackup,
@@ -4950,6 +4953,14 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				}
 				throw swapErr;
 			}
+			// Preserve implicit extraction-on for restored pre-v2 file-less backups before admission reopens.
+			if (exclusiveToken) {
+				ensureSettingsV2Initialized(targetDir, openAppDbWithToken(targetDir, exclusiveToken), {
+					existingProfile: true,
+					exclusiveToken,
+				});
+			}
+			return replaceResult;
 		} finally {
 			if (!fs.existsSync(/* turbopackIgnore: true */ journalPath)) {
 				if (preparedArchivePath) {

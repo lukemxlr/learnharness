@@ -381,3 +381,30 @@ it("denies independent R0 proof and watchpoint closure without a learner answer 
 	assert.equal(isIndependentUnassistedProof(okEv), true);
 	assert.equal(wp().status, "resolved");
 });
+
+it("clears earlier text answer when a correcting image-only submission follows, blocking stale text re-evaluation after restart", async () => {
+	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
+	const chat = stores.chatStore.createChat("ImageFollowup", "practice", { subject: "Chemistry", topic: "ImageFollowup" });
+	stores.chatStore.saveMessages(chat.id, acknowledged([
+		pose("img-p"),
+		answer("img-p", "Wrong earlier text"),
+		{ id: "img-p-pic", role: "custom", customType: "practice-thinking", timestamp: time + 500,
+			details: { problemCallId: "img-p", text: "", images: [{ type: "image", data: "AAAA", mimeType: "image/png" }] } } as unknown as LhMessage,
+		call("img-c", "conclude", solved, 1000),
+	]));
+	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	closeAllAppDbs();
+	const ev = stores.learnerStore.readEvidence().find(e => e.toolCallId === "img-c")!;
+	assert.equal(isIndependentUnassistedProof(ev), true, "image-only submission still counts as an independent answer");
+	assert.equal(ev.learnerAnswerSummary, undefined, "stale earlier text must not be stored as the answer summary");
+	let called = 0;
+	await assert.rejects(
+		adjustEvidenceEntry(ev.id, {
+			action: "re_evaluate",
+			reasonCategory: "other",
+			engine: { model: { provider: "test", id: "test" }, streamFn: () => { called++; throw new Error("must not call LLM"); } } as never,
+		}),
+		/Cannot reconstruct the original learner answer/,
+	);
+	assert.equal(called, 0, "re-evaluation must never grade the superseded text alone");
+});

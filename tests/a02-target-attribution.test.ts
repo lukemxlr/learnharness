@@ -412,4 +412,69 @@ describe("A02 target attribution (empty graph)", () => {
 			fs.rmSync(freshDir, { recursive: true, force: true });
 		}
 	});
+
+	it("preserves implicit extraction-on after live-replace restore of a file-less pre-v2 backup, while a file-less v2 backup stays off", () => {
+		const runStep = (dataDir: string, code: string) => {
+			const res = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], {
+				env: { ...process.env, LH_DATA_DIR: dataDir, LH_AUTH_FILE: path.join(dataDir, "auth.json") },
+				encoding: "utf8",
+				timeout: 60_000,
+			});
+			assert.ifError(res.error);
+			assert.equal(res.status, 0, res.stderr);
+			return JSON.parse(res.stdout.trim()) as { afterRestore: boolean; afterPut: boolean; startPage?: string };
+		};
+		const restoreAndPut = (preV2: boolean) => `
+			import fs from "node:fs";
+			import path from "node:path";
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
+			import { createBackupSnapshotV2, restoreBackupSnapshotV2Async } from "./src/server/backups-v2.ts";
+			import { closeAllAppDbs, getAppDb } from "./src/store/sqlite/db.ts";
+			import { releaseAllProfileLocks } from "./src/store/sqlite/profile-lock.ts";
+			import { effectiveSettings, stores } from "./src/server/stores.ts";
+			import { PUT } from "./app/api/settings/[section]/route.ts";
+			const dir = process.env.LH_DATA_DIR;
+			const boot = bootstrapProfileStorage(dir);
+			if (!boot.ok) throw new Error(boot.error);
+			stores.chatStore.createChat("Backup chat", "teach");
+			if (${preV2}) getAppDb(dir).prepare("DELETE FROM schema_meta WHERE key = 'settings_v2_initialized'").run();
+			const snap = createBackupSnapshotV2({ reason: "manual", dataDir: dir });
+			// Live profile now has an explicit v2 settings file with the opposite value before replace-restore
+			fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ version: 2, graph: { enabled: ${!preV2} } }));
+			await restoreBackupSnapshotV2Async({ id: snap.id, mode: "replace", dataDir: dir });
+			const afterRestore = effectiveSettings().graph.enabled;
+			const res = await PUT(new Request("http://test/api/settings/general", {
+				method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ startPage: "dashboard" }),
+			}), { params: Promise.resolve({ section: "general" }) });
+			if (res.status !== 200) throw new Error("PUT failed: " + res.status);
+			const eff = effectiveSettings();
+			closeAllAppDbs(); releaseAllProfileLocks();
+			console.log(JSON.stringify({ afterRestore, afterPut: eff.graph.enabled, startPage: eff.general.startPage }));
+		`;
+		const rebootRead = `
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
+			import { closeAllAppDbs } from "./src/store/sqlite/db.ts";
+			import { releaseAllProfileLocks } from "./src/store/sqlite/profile-lock.ts";
+			import { effectiveSettings } from "./src/server/stores.ts";
+			const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+			if (!boot.ok) throw new Error(boot.error);
+			const eff = effectiveSettings();
+			closeAllAppDbs(); releaseAllProfileLocks();
+			console.log(JSON.stringify({ afterRestore: eff.graph.enabled, afterPut: eff.graph.enabled, startPage: eff.general.startPage }));
+		`;
+
+		const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-a02-restore-legacy-"));
+		const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-a02-restore-v2-"));
+		try {
+			fs.writeFileSync(path.join(legacyDir, "auth.json"), "{}\n");
+			fs.writeFileSync(path.join(freshDir, "auth.json"), "{}\n");
+			assert.deepEqual(runStep(legacyDir, restoreAndPut(true)), { afterRestore: true, afterPut: true, startPage: "dashboard" });
+			assert.deepEqual(runStep(legacyDir, rebootRead), { afterRestore: true, afterPut: true, startPage: "dashboard" });
+			assert.deepEqual(runStep(freshDir, restoreAndPut(false)), { afterRestore: false, afterPut: false, startPage: "dashboard" });
+			assert.deepEqual(runStep(freshDir, rebootRead), { afterRestore: false, afterPut: false, startPage: "dashboard" });
+		} finally {
+			fs.rmSync(legacyDir, { recursive: true, force: true });
+			fs.rmSync(freshDir, { recursive: true, force: true });
+		}
+	});
 });

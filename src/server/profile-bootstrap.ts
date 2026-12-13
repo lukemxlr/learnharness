@@ -64,6 +64,27 @@ function isSettingsFileMissing(dir: string): boolean {
 	}
 }
 
+/**
+ * Ensure a profile's v2 settings baseline is stamped once in `schema_meta`.
+ * Existing pre-v2 profiles without `settings.json` preserve their implicit
+ * `graph.enabled = true`; new profiles stay file-less (`graph.enabled = false`).
+ */
+export function ensureSettingsV2Initialized(
+	dataDir: string,
+	db: Pick<ReturnType<typeof openAppDbWithToken>, "prepare">,
+	options: { existingProfile: boolean; exclusiveToken?: symbol },
+): void {
+	if (db.prepare("SELECT value FROM schema_meta WHERE key = ?").get(SETTINGS_V2_INIT_META_KEY)) return;
+	if (options.existingProfile && isSettingsFileMissing(dataDir)) {
+		writeFileAtomicSync(
+			path.join(dataDir, "settings.json"),
+			JSON.stringify({ version: CURRENT_SETTINGS_VERSION, graph: { enabled: true } }, null, "\t"),
+			{ allowInPlaceFallback: true, exclusiveToken: options.exclusiveToken },
+		);
+	}
+	db.prepare("INSERT OR IGNORE INTO schema_meta (key, value) VALUES (?, ?)").run(SETTINGS_V2_INIT_META_KEY, "1");
+}
+
 function delayMs(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -208,19 +229,12 @@ export function bootstrapProfileStorage(dataDir: string): BootstrapProfileResult
 			recoverInterruptedBackupRestoreV2(resolvedDir, token);
 			const migrationResult = migrateLegacyProfileToSqlite(resolvedDir, { _exclusiveToken: token });
 			const db = openAppDbWithToken(resolvedDir, token);
-			if (!db.prepare("SELECT value FROM schema_meta WHERE key = ?").get(SETTINGS_V2_INIT_META_KEY)) {
-				const existingProfile =
+			ensureSettingsV2Initialized(resolvedDir, db, {
+				existingProfile:
 					migrationResult.status !== "skipped_no_legacy_data" ||
-					hasExistingNonDbProfileData(resolvedDir);
-				if (existingProfile && isSettingsFileMissing(resolvedDir)) {
-					writeFileAtomicSync(
-						path.join(resolvedDir, "settings.json"),
-						JSON.stringify({ version: CURRENT_SETTINGS_VERSION, graph: { enabled: true } }, null, "\t"),
-						{ allowInPlaceFallback: true, exclusiveToken: token },
-					);
-				}
-				db.prepare("INSERT OR IGNORE INTO schema_meta (key, value) VALUES (?, ?)").run(SETTINGS_V2_INIT_META_KEY, "1");
-			}
+					hasExistingNonDbProfileData(resolvedDir),
+				exclusiveToken: token,
+			});
 			setProfileBootState(resolvedDir, "ready");
 			return migrationResult;
 		});
