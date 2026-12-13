@@ -1482,7 +1482,7 @@ describe("prompt composition", () => {
 		assert.ok(!prober.includes("There is no rush"), "the old no-rush framing is retired");
 		assert.match(
 			prober,
-			/Aim for as much insight into the learner's understanding/i,
+			/Aim for as much insight into the learner's understanding (?:as the questions earn|as possible for the time and effort they spend answering)/i,
 			"the probe optimizes evidence for the learner's answering effort",
 		);
 		assert.match(

@@ -90,7 +90,10 @@ describe("probe_done: the probe→planning seam", () => {
 		const chatId = newChat("Probe: enough to plan");
 		const delivered: SteerMessage[] = [];
 		const tool = probeDoneTool({ chatId, chatStore, deliver: (s) => delivered.push(s) });
-		assert.match(tool.probe_done!.description, /Verified prior evidence counts[\s\S]*topic request alone (?:isn't that evidence|doesn't)/i);
+		assert.match(
+			tool.probe_done!.description,
+			/Verified prior evidence counts[^.]*;\s*a topic request alone (?:isn't that evidence|doesn't)\./i,
+		);
 		assert.match(tool.probe_done!.description, /Report bounds supported by the evidence/);
 		const assessment = {
 			strands: [{ strand: "Instantaneous rate", assessment: "Explains how the secant approaches the tangent. Build from that intuition; formal limits untested." }],
