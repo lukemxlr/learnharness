@@ -37,13 +37,14 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
  * explanation. Ask answers are NOT graded — a plain record of what was said.
  * (The v1 bug this pins: ask answers must never get quiz grading UI.)
  * Explain answers are graded by the MODEL in its next reply, not by the
- * client — the card reveals his answer, the committed correct answer, and
- * the explanation, with NO verdict chips (owner ruling 2026-09-27).
+ * client — the committed correct answer stays COLLAPSED behind "Show model
+ * answer" (no spoiler before his self-correction), with NO verdict chips.
  */
 export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answer: QuestionAnswerData; input?: unknown; toolCallId?: string }) {
 	const answer = answerForPresentation(savedAnswer, input);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
 	const [whyOpen, setWhyOpen] = useState(false); // the tucked explanation (predictions, owner 2026-10-03)
+	const [answerOpen, setAnswerOpen] = useState(false); // the tucked model answer (explain) — collapsed by default, no spoiler
 
 	// ADAPT QUESTION LAYOUT on the record (owner, session-appearance-layout):
 	// an answered question gets two columns exactly when its question card
@@ -328,13 +329,28 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answe
 				</div>
 			)}
 
-			{/* The explain reveal (owner ruling 2026-09-27): the committed answer
-			    — one field, reasoning included — shown on submit; no verdict,
-			    the model's next reply IS the grading. */}
+			{/* The explain reveal (owner ruling 2026-09-27, collapsed-by-default):
+			    the committed answer — one field, reasoning included — stays
+			    tucked behind the toggle (no spoiler before self-correction);
+			    no verdict, the model's next reply IS the grading. Same
+			    pattern as the Why toggle above. */}
 			{isExplain && answer.committed && (
-				<div className="mt-3 rounded-lg bg-muted py-2 text-sm text-muted-foreground">
-					<span className="font-medium text-foreground">The answer: </span>
-					<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{answer.committed}</ToolContentResponse>
+				<div className="mt-3">
+					<button
+						type="button"
+						data-testid="tucked-model-answer"
+						onClick={() => setAnswerOpen((v) => !v)}
+						aria-expanded={answerOpen}
+						className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+					>
+						{answerOpen ? "Hide model answer" : "Show model answer"}
+					</button>
+					{answerOpen && (
+						<div className="mt-1.5 rounded-lg bg-muted py-2 text-sm text-muted-foreground">
+							<span className="font-medium text-foreground">The answer: </span>
+							<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{answer.committed}</ToolContentResponse>
+						</div>
+					)}
 				</div>
 			)}
 		</div>

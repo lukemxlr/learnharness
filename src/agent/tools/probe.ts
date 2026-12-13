@@ -54,7 +54,8 @@ export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<a
 			description:
 				"Conclude the probing phase and hand off to the teaching phase. Call this ONCE, when the learner's " +
 				"goal is clear and the evidence about their understanding is sufficient to choose a starting point and " +
-				"plan a path. A topic request alone isn't that evidence. The input IS the learner assessment: for the " +
+				"plan a path. Verified prior evidence counts — earlier sessions/propositions (list_sessions/list_propositions) " +
+				"or the Learner Memory / Study Plan & Exam Scope brief in the system prompt; a topic request alone doesn't. The input IS the learner assessment: for the " +
 				"strands the lesson depends on, report what the learner can reason from, how they connect the ideas, " +
 				"where their reasoning ran out, and what still needs checking. Report bounds supported by the evidence; " +
 				"don't force a miss once the learner has demonstrated what the lesson needs. The assessment streams to the learner live and " +

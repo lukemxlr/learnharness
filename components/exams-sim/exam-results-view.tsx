@@ -35,6 +35,7 @@ import { stashOpeningPrompt } from "@/components/opening-prompt";
 import {
 	EXAM_ANSWER_INPUT_ACCEPT,
 	effectiveTaskPoints,
+	isExamTaskMissed,
 	isGoodNotesPageConfirmedBlankForTask,
 	isGoodNotesPageUnresolvedExclusion,
 	normalizeBareMathText,
@@ -141,11 +142,8 @@ export function ExamResultsView({
 	const distinctTopicCount = Math.max(1, distinctTopicKeys.size);
 
 	const firstFlagged = taskSummaries.find((x) => x.needsReviewEffective);
-	// Only recommend verified tasks scoring below the 85% solved threshold — never include "Almost perfect" (e.g. 9/10)
-	// or still-flagged tasks whose scan/score has not yet been confirmed!
-	const missedTasks = taskSummaries.filter(
-		(x) => !x.needsReviewEffective && x.task.maxPoints > 0 && x.pts / x.task.maxPoints < 0.85,
-	);
+	// Only recommend verified tasks scoring below the 85% solved threshold — shared 1:1 with server follow-up launch.
+	const missedTasks = taskSummaries.filter((x) => isExamTaskMissed(simulation, x.task, x.result));
 
 	type SubmittedWorkRef = {
 		key: string;
@@ -631,33 +629,36 @@ export function ExamResultsView({
 		}
 	}
 
-	async function launchTopicLesson(task: ExamTask, opts?: { fresh?: boolean }) {
-		if (!simulation.goalId || !task.roadmapNodeId) return;
-		setBusy(`lesson:${task.id}`);
+	async function launchTaskFollowUp(task: ExamTask, mode: "teach" | "practice", opts?: { fresh?: boolean }) {
+		setBusy(`${mode}:${task.id}`);
 		setBanner(null);
 		setBannerRetry(null);
 		try {
-			const res = await fetch(`/api/goals/${encodeURIComponent(simulation.goalId)}/sessions`, {
+			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/follow-up`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
-					nodeId: task.roadmapNodeId,
-					mode: "teach",
+					taskId: task.id,
+					mode,
 					...(opts?.fresh ? { fresh: true } : {}),
-					competencyIds: task.competencyIds,
 				}),
 			});
 			const launched = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
 			if (!res.ok || !launched.chatId) {
-				setBanner(launched.error ?? "Could not start a lesson for this topic. Check your AI provider in Settings or retry.");
-				setBannerRetry(() => () => void launchTopicLesson(task, opts));
+				setBanner(
+					launched.error ??
+						(mode === "teach"
+							? "Could not start a lesson for this topic. Check your AI provider in Settings or retry."
+							: "Could not start a practice problem for this topic. Check your AI provider in Settings or retry."),
+				);
+				setBannerRetry(() => () => void launchTaskFollowUp(task, mode, opts));
 				return;
 			}
 			if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt, launched.resumed);
 			router.push(`/chat/${launched.chatId}`);
 		} catch {
-			setBanner("Network error while starting a lesson for this topic. Please try again.");
-			setBannerRetry(() => () => void launchTopicLesson(task, opts));
+			setBanner("Network error while starting follow-up for this topic. Please try again.");
+			setBannerRetry(() => () => void launchTaskFollowUp(task, mode, opts));
 		} finally {
 			setBusy(null);
 		}
@@ -669,58 +670,21 @@ export function ExamResultsView({
 		setBanner(null);
 		setBannerRetry(null);
 		try {
-			const topicList = missedTasks.map((m) => `${m.task.title} (${m.pts}/${m.task.maxPoints} pts)`).join(", ");
-			const missedCompIds = [...new Set(missedTasks.flatMap((m) => m.task.competencyIds))];
-			const primaryTopic =
-				missedTasks.length === 1 ? missedTasks[0]!.task.title : `${missedTasks.length} Missed Topics`;
-			const openingPrompt = `Help me practice the topics I lost points on in "${simulation.title}" (${simulation.subject}): ${topicList}. Walk through them one focused problem at a time without giving away the method first.`;
-			if (simulation.goalId) {
-				const goalRes = await fetch(`/api/goals/${encodeURIComponent(simulation.goalId)}/sessions`, {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({
-						...(missedTasks[0]?.task.roadmapNodeId ? { nodeId: missedTasks[0]!.task.roadmapNodeId } : {}),
-						mode: "practice",
-						title: `Practice: ${primaryTopic}`,
-						openingPrompt,
-						competencyIds: missedCompIds,
-					}),
-				});
-				if (goalRes.ok) {
-					const launched = (await goalRes.json()) as { chatId?: string; openingPrompt?: string };
-					if (launched.chatId) {
-						if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt);
-						router.push(`/chat/${launched.chatId}`);
-						return;
-					}
-				}
-			}
-			const res = await fetch("/api/chats", {
+			const res = await fetch(`/api/exams/simulations/${encodeURIComponent(simulation.id)}/follow-up`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					title: `Practice: ${primaryTopic}`,
-					kind: "practice",
-					learningContext: {
-						...(simulation.goalId ? { goalId: simulation.goalId } : {}),
-						...(missedTasks[0]?.task.roadmapNodeId ? { roadmapNodeId: missedTasks[0]!.task.roadmapNodeId } : {}),
-						subject: simulation.subject,
-						topic: primaryTopic,
-						competencyIds: missedCompIds,
-						sessionIntent: "practice",
-					},
-				}),
+				body: JSON.stringify({ mode: "practice" }),
 			});
-			const created = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
-			if (!res.ok || !created.id) {
+			const launched = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; error?: string };
+			if (!res.ok || !launched.chatId) {
 				setBanner(
-					created.error ?? "Could not start a practice session for these topics. Check your AI provider in Settings or retry.",
+					launched.error ?? "Could not start a practice session for these topics. Check your AI provider in Settings or retry.",
 				);
 				setBannerRetry(() => () => void practiceMissedTopics());
 				return;
 			}
-			stashOpeningPrompt(created.id, openingPrompt);
-			router.push(`/chat/${created.id}`);
+			if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt);
+			router.push(`/chat/${launched.chatId}`);
 		} catch {
 			setBanner("Network error while starting a practice session. Please try again.");
 			setBannerRetry(() => () => void practiceMissedTopics());
@@ -984,17 +948,17 @@ export function ExamResultsView({
 
 								<MarkdownMathView content={result.summaryFeedback} className="text-sm text-muted-foreground" />
 
-								{isMissedTask && simulation.goalId && task.roadmapNodeId && (
-									<div className="flex flex-wrap items-center gap-2">
+								{isMissedTask && (
+									<div className="flex flex-wrap items-center gap-2" data-testid={`task-followup-${task.id}`}>
 										<Button
 											type="button"
 											size="sm"
-											variant="outline"
+											variant={result.errorSplit.conceptual > 0 ? "default" : "outline"}
 											disabled={busy !== null}
-											onClick={() => void launchTopicLesson(task)}
+											onClick={() => void launchTaskFollowUp(task, "teach")}
 											className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-xs"
 										>
-											{busy === `lesson:${task.id}` ? "Starting…" : canResumeTask ? "Continue Learning" : "Learn Topic"}
+											{busy === `teach:${task.id}` ? "Starting…" : canResumeTask ? "Continue Learning" : "Learn Topic"}
 										</Button>
 										{canResumeTask && (
 											<Button
@@ -1002,12 +966,23 @@ export function ExamResultsView({
 												size="sm"
 												variant="ghost"
 												disabled={busy !== null}
-												onClick={() => void launchTopicLesson(task, { fresh: true })}
+												onClick={() => void launchTaskFollowUp(task, "teach", { fresh: true })}
 												className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 text-xs"
 											>
 												Start fresh
 											</Button>
 										)}
+										<Button
+											type="button"
+											size="sm"
+											variant={result.errorSplit.conceptual > 0 ? "outline" : "default"}
+											disabled={busy !== null}
+											onClick={() => void launchTaskFollowUp(task, "practice")}
+											className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-xs"
+										>
+											<DumbbellIcon className="size-3.5" />
+											<span>{busy === `practice:${task.id}` ? "Starting…" : "Practice Similar"}</span>
+										</Button>
 									</div>
 								)}
 

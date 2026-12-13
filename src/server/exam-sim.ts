@@ -7,10 +7,12 @@ import * as path from "node:path";
 import {
 	buildCanonicalCompetencyMap,
 	buildEvidenceEntriesFromExamSim,
+	buildExamFollowUpOpeningPrompt,
 	buildUpdatedExamOverallFeedback,
 	effectiveTaskPoints,
 	emit,
 	isExamAnswerAttachmentMime,
+	isExamTaskMissed,
 	isGoodNotesPageConfirmedBlankAll,
 	isGoodNotesPageConfirmedBlankForTask,
 	isGoodNotesPageIncludedForGrading,
@@ -24,6 +26,7 @@ import {
 	type EvidenceAdjustment,
 	type EvidenceOutcome,
 	type ExamSimSourceMode,
+	type ExamTask,
 	type ExamTaskDraftAnswer,
 	type GoodNotesPageMapping,
 	type GradedGoodNotesPageStatus,
@@ -32,6 +35,7 @@ import {
 	type MockExamSimulation,
 	type MockExamSimulationSummary,
 	type PendingMemorySyncItem,
+	type SessionLearningContext,
 	type UnrecoverableMemorySyncError,
 	type Watchpoint,
 } from "../core/index.ts";
@@ -50,6 +54,7 @@ import { removeExamSimFromActivityIndexNow, updateActivityIndexForExamSim } from
 import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { getLearnerMemorySnapshot, reconcileWatchpointsSync } from "./learner-memory.ts";
+import { launchGoalSession } from "./goals.ts";
 import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
 import { expandLibraryRefsToMaterialSources } from "./library.ts";
@@ -61,11 +66,17 @@ import { withLongRunningProfileOperation } from "../store/sqlite/profile-lock.ts
 
 interface LhExamSimGlobal {
 	__lhExamGradingInFlightIds_v1?: Set<string>;
+	__lhExamClarifyInFlightKeys_v1?: Set<string>;
 }
 
 function gradingInFlightIds(): Set<string> {
 	const g = globalThis as typeof globalThis & LhExamSimGlobal;
 	return (g.__lhExamGradingInFlightIds_v1 ??= new Set<string>());
+}
+
+function clarifyInFlightKeys(): Set<string> {
+	const g = globalThis as typeof globalThis & LhExamSimGlobal;
+	return (g.__lhExamClarifyInFlightKeys_v1 ??= new Set<string>());
 }
 
 export class ExamSimValidationError extends Error {
@@ -74,6 +85,25 @@ export class ExamSimValidationError extends Error {
 		this.name = "ExamSimValidationError";
 	}
 }
+
+export class ExamSimConflictError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ExamSimConflictError";
+	}
+}
+
+function slugifyExamComp(s: string): string {
+	return (
+		s
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "_")
+			.replace(/^_+|_+$/g, "")
+			.slice(0, 36) || "topic"
+	);
+}
+
+const MAX_PER_TASK_PDF_PAGES = 8;
 
 export function listExamSimulations(goalId?: string): MockExamSimulationSummary[] {
 	const all = stores.examSimStore.listSimulations();
@@ -137,8 +167,28 @@ export async function createMockExamSimulation(
 				: 45;
 
 	const memory = getLearnerMemorySnapshot();
+	const goalCompIds = new Set(goal?.nodes.flatMap((n) => n.competencyIds) ?? []);
+	const activeWpCompIds = new Set(
+		memory.watchpoints.filter((w) => w.status === "active").flatMap((w) => w.competencyIds),
+	);
+	const statusPriority: Record<string, number> = {
+		watchpoint: 0,
+		with_hints: 1,
+		untested: 2,
+		provisional_independent: 3,
+		consolidated: 4,
+	};
 	const focusCompetencies = memory.competencies
-		.filter((c) => c.subject.toLowerCase() === subject.toLowerCase())
+		.filter((c) => !c.archived && !c.mergedIntoId && (goalCompIds.has(c.id) || c.subject.toLowerCase() === subject.toLowerCase()))
+		.sort((a, b) => {
+			const aGoal = goalCompIds.has(a.id) ? 0 : 1;
+			const bGoal = goalCompIds.has(b.id) ? 0 : 1;
+			if (aGoal !== bGoal) return aGoal - bGoal;
+			const aWp = activeWpCompIds.has(a.id) ? 0 : 1;
+			const bWp = activeWpCompIds.has(b.id) ? 0 : 1;
+			if (aWp !== bWp) return aWp - bWp;
+			return (statusPriority[a.state.masteryStatus] ?? 9) - (statusPriority[b.state.masteryStatus] ?? 9);
+		})
 		.slice(0, 12)
 		.map((c) => ({ id: c.id, title: c.title, status: c.state.masteryStatus }));
 
@@ -664,7 +714,21 @@ async function collectGraderAttachments(
 				path.extname(resolved.meta.filename).toLowerCase() === ".pdf"
 			) {
 				try {
-					const rendered = await getHeadless().renderPdfPages(resolved.filePath, [1, 2, 3], { dpi: 150, fitLongSide: 1600 });
+					let totalPages = 3;
+					try {
+						const inspected = await inspectPdfFile(resolved.filePath);
+						if (inspected.pageCount > 0) totalPages = inspected.pageCount;
+					} catch {
+						// Fallback to first 3 pages when pdf inspection metadata is unavailable.
+					}
+					const pagesToRender = Array.from(
+						{ length: Math.min(totalPages, MAX_PER_TASK_PDF_PAGES) },
+						(_, i) => i + 1,
+					);
+					if (totalPages > MAX_PER_TASK_PDF_PAGES) {
+						excludedLimitTaskIds.add(task.id);
+					}
+					const rendered = await getHeadless().renderPdfPages(resolved.filePath, pagesToRender, { dpi: 150, fitLongSide: 1600 });
 					if (rendered.length === 0) {
 						rasterFailedTaskIds.add(task.id);
 					} else {
@@ -750,6 +814,86 @@ async function collectGraderAttachments(
 type GeneratedExamEvidenceEntry = ReturnType<typeof buildEvidenceEntriesFromExamSim>[number];
 
 /**
+ * Single canonical per-task competency resolution shared by `commitExamSimulationToMemory`,
+ * post-commit sync, and `launchExamFollowUpSession` so follow-up sessions and Learning Profile
+ * evidence ALWAYS target the exact same competency ID per task.
+ */
+function resolveOrCreateExamTaskCompetenciesInLock(
+	sim: MockExamSimulation,
+	task: Pick<ExamTask, "competencyIds" | "title" | "roadmapNodeId">,
+	topicLabel: string,
+	competencies: ReturnType<typeof stores.learnerStore.listCompetencies>,
+	canonicalMap: Map<string, string>,
+	activeCompIds: Set<string>,
+	nowIso: string,
+): { compIds: string[]; createdCompetency: boolean } {
+	let createdCompetency = false;
+	let compIds = [
+		...new Set(
+			task.competencyIds
+				.map((cid) => resolveCanonicalCompetencyId(cid, canonicalMap))
+				.filter((cid) => activeCompIds.has(cid)),
+		),
+	];
+	if (compIds.length === 0) {
+		const targetTopic = topicLabel.trim() || task.title.trim() || "General";
+		const existing = competencies.find(
+			(c) =>
+				!c.archived &&
+				!c.mergedIntoId &&
+				c.subject.toLowerCase() === sim.subject.toLowerCase() &&
+				(c.title.toLowerCase() === targetTopic.toLowerCase() ||
+					c.topic.toLowerCase() === targetTopic.toLowerCase() ||
+					c.aliases.some((a) => a.toLowerCase() === targetTopic.toLowerCase())),
+		);
+		if (existing) {
+			compIds = [existing.id];
+		} else {
+			const newCompId = `comp_${slugifyExamComp(sim.subject)}_${slugifyExamComp(targetTopic)}_${randomUuid().slice(0, 6)}`;
+			competencies.push({
+				id: newCompId,
+				subject: sim.subject,
+				topic: targetTopic,
+				title: targetTopic,
+				aliases: [],
+				goalIds: sim.goalId ? [sim.goalId] : [],
+				roadmapNodeIds: task.roadmapNodeId ? [task.roadmapNodeId] : [],
+				createdAt: nowIso,
+				updatedAt: nowIso,
+			});
+			activeCompIds.add(newCompId);
+			compIds = [newCompId];
+			createdCompetency = true;
+		}
+	}
+	return { compIds, createdCompetency };
+}
+
+/**
+ * Apply resolved per-task competency IDs back onto a simulation's tasks array without clobbering
+ * other fields. Keeps follow-up actions and Learning Profile aligned on the same competency IDs.
+ */
+function mergeResolvedTaskCompetencies(
+	tasks: readonly ExamTask[],
+	resolvedByTaskId: ReadonlyMap<string, readonly string[]>,
+): { tasks: ExamTask[]; changed: boolean } {
+	let changed = false;
+	const nextTasks = tasks.map((task) => {
+		const resolved = resolvedByTaskId.get(task.id);
+		if (!resolved || resolved.length === 0) return task;
+		if (
+			task.competencyIds.length === resolved.length &&
+			task.competencyIds.every((id, idx) => id === resolved[idx])
+		) {
+			return task;
+		}
+		changed = true;
+		return { ...task, competencyIds: [...resolved] };
+	});
+	return { tasks: nextTasks, changed };
+}
+
+/**
  * Shared in-lock helper that resolves/creates canonical competencies for an exam evidence entry,
  * appends the evidence to Learner Memory, and creates a watchpoint if conceptual/execution gaps exist.
  * Used by both `commitExamSimulationToMemory` and `applyCommittedExamTaskSyncInLock` (for newly
@@ -763,44 +907,20 @@ function persistExamEvidenceAndWatchpointInLock(
 	activeCompIds: Set<string>,
 	existingWatchpoints: Watchpoint[],
 	nowIso: string,
-): { evidenceId: string; createdCompetency: boolean; createdWatchpoint: Watchpoint | null } {
-	let createdCompetency = false;
-	let compIds = [
-		...new Set(
-			entry.competencyIds
-				.map((cid) => resolveCanonicalCompetencyId(cid, canonicalMap))
-				.filter((cid) => activeCompIds.has(cid)),
-		),
-	];
-	if (compIds.length === 0) {
-		const existing = competencies.find(
-			(c) =>
-				!c.archived &&
-				!c.mergedIntoId &&
-				c.subject.toLowerCase() === sim.subject.toLowerCase() &&
-				(c.title.toLowerCase() === entry.topic.toLowerCase() ||
-					c.aliases.some((a) => a.toLowerCase() === entry.topic.toLowerCase())),
-		);
-		if (existing) {
-			compIds = [existing.id];
-		} else {
-			const newCompId = randomUuid();
-			competencies.push({
-				id: newCompId,
-				subject: sim.subject,
-				topic: entry.topic,
-				title: entry.topic,
-				aliases: [],
-				goalIds: sim.goalId ? [sim.goalId] : [],
-				roadmapNodeIds: entry.roadmapNodeId ? [entry.roadmapNodeId] : [],
-				createdAt: nowIso,
-				updatedAt: nowIso,
-			});
-			activeCompIds.add(newCompId);
-			compIds = [newCompId];
-			createdCompetency = true;
-		}
-	}
+): { evidenceId: string; competencyIds: string[]; createdCompetency: boolean; createdWatchpoint: Watchpoint | null } {
+	const { compIds, createdCompetency } = resolveOrCreateExamTaskCompetenciesInLock(
+		sim,
+		{
+			competencyIds: entry.competencyIds,
+			title: entry.topic,
+			roadmapNodeId: entry.roadmapNodeId,
+		},
+		entry.topic,
+		competencies,
+		canonicalMap,
+		activeCompIds,
+		nowIso,
+	);
 	entry.competencyIds = compIds;
 
 	const stored = stores.learnerStore.appendEvidence(entry);
@@ -839,7 +959,7 @@ function persistExamEvidenceAndWatchpointInLock(
 		}
 	}
 
-	return { evidenceId: stored.entry.id, createdCompetency, createdWatchpoint };
+	return { evidenceId: stored.entry.id, competencyIds: compIds, createdCompetency, createdWatchpoint };
 }
 
 /**
@@ -926,6 +1046,7 @@ function applyCommittedExamTaskSyncInLock(
 	sim: MockExamSimulation,
 	item: PendingMemorySyncItem,
 	lastSyncedByTask: Record<string, number>,
+	resolvedCompIdsByTask?: Map<string, string[]>,
 ): "applied" | "superseded" | "skipped" {
 	if (!sim.grading?.committedToMemoryAt) return "skipped";
 	const task = sim.tasks.find((t) => t.id === item.taskId);
@@ -964,7 +1085,7 @@ function applyCommittedExamTaskSyncInLock(
 		);
 		if (!generated) return "skipped";
 		const existingWatchpoints = stores.learnerStore.listWatchpoints();
-		const { createdCompetency, createdWatchpoint } = persistExamEvidenceAndWatchpointInLock(
+		const { competencyIds, createdCompetency, createdWatchpoint } = persistExamEvidenceAndWatchpointInLock(
 			sim,
 			generated,
 			competencies,
@@ -973,6 +1094,9 @@ function applyCommittedExamTaskSyncInLock(
 			existingWatchpoints,
 			nowIso,
 		);
+		if (resolvedCompIdsByTask && competencyIds.length > 0) {
+			resolvedCompIdsByTask.set(task.id, competencyIds);
+		}
 		if (createdCompetency) {
 			stores.learnerStore.saveCompetencies(competencies);
 		}
@@ -1043,12 +1167,16 @@ function applyCommittedExamTaskSyncInLock(
 async function syncCommittedExamTaskToMemory(
 	simId: string,
 	item: PendingMemorySyncItem,
-): Promise<"applied" | "superseded" | "skipped"> {
+): Promise<{ outcome: "applied" | "superseded" | "skipped"; resolvedCompIdsByTask: Map<string, string[]> }> {
 	return enqueueSqliteLearnerWork(() => {
+		const resolvedCompIdsByTask = new Map<string, string[]>();
 		const freshSim = stores.examSimStore.getSimulation(simId);
-		if (!freshSim?.grading?.committedToMemoryAt) return "skipped" as const;
+		if (!freshSim?.grading?.committedToMemoryAt) {
+			return { outcome: "skipped" as const, resolvedCompIdsByTask };
+		}
 		const lastSyncedByTask = freshSim.grading.lastSyncedSequenceByTask ?? {};
-		return applyCommittedExamTaskSyncInLock(freshSim, item, lastSyncedByTask);
+		const outcome = applyCommittedExamTaskSyncInLock(freshSim, item, lastSyncedByTask, resolvedCompIdsByTask);
+		return { outcome, resolvedCompIdsByTask };
 	});
 }
 
@@ -1060,7 +1188,11 @@ export async function submitAndGradeExamSimulation(
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
 	if (gradingInFlightIds().has(id)) {
-		throw new Error("Grading is already in progress for this practice exam.");
+		throw new ExamSimConflictError("Grading is already in progress for this practice exam.");
+	}
+	// Never re-grade and overwrite an already-graded exam (preserves clarifications, overrides, and commit stamps).
+	if (sim.status === "graded" && sim.grading) {
+		return enrichClientSimulation(sim);
 	}
 
 	// Keep on-disk status at `in_progress` while grading executes so any provider/model/network error
@@ -1165,16 +1297,21 @@ export async function submitAndGradeExamSimulation(
 			grading,
 			updatedAt: new Date().toISOString(),
 		};
-		await enqueueSqliteExamSimWork(() => {
+		const persisted = await enqueueSqliteExamSimWork(() => {
+			const current = stores.examSimStore.getSimulation(id);
+			if (current?.status === "graded" && current.grading) {
+				return current;
+			}
 			stores.examSimStore.saveSimulation(finished);
+			return finished;
 		});
 
 		// Record focused study minutes in Activity Index using canonical helper (matches full rebuild 1:1)
-		updateActivityIndexForExamSim(finished);
+		updateActivityIndexForExamSim(persisted);
 
-		emit("exam-sim-changed", { simId: finished.id, ...(finished.goalId ? { goalId: finished.goalId } : {}) });
-		if (finished.goalId) emit("goals-changed", { goalId: finished.goalId });
-		return enrichClientSimulation(finished);
+		emit("exam-sim-changed", { simId: persisted.id, ...(persisted.goalId ? { goalId: persisted.goalId } : {}) });
+		if (persisted.goalId) emit("goals-changed", { goalId: persisted.goalId });
+		return enrichClientSimulation(persisted);
 	} finally {
 		gradingInFlightIds().delete(id);
 	}
@@ -1194,11 +1331,25 @@ export async function clarifyExamSimulationTask(
 	},
 ): Promise<MockExamSimulation | null> {
 	return withLongRunningProfileOperation("exam-sim:clarify", async () => {
+	if (gradingInFlightIds().has(id)) {
+		throw new ExamSimConflictError("Grading is currently in progress for this practice exam.");
+	}
+	const taskLockKey = `${id}:${taskId}`;
+	if (clarifyInFlightKeys().has(taskLockKey)) {
+		throw new ExamSimConflictError("A re-check is already in progress for this task.");
+	}
+	clarifyInFlightKeys().add(taskLockKey);
+	try {
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim || !sim.grading) return null;
 	const task = sim.tasks.find((t) => t.id === taskId);
 	const prev = sim.grading.taskResults.find((r) => r.taskId === taskId);
 	if (!task || !prev) throw new Error("Task not found in this practice exam.");
+	const startedTaskRevision = {
+		clarificationsLen: prev.clarifications.length,
+		overridePoints: prev.overridePoints,
+		awardedPoints: prev.awardedPoints,
+	};
 
 	// Validate replacement attachment strictly BEFORE mutating the exam or calling the grader
 	if (opts?.attachmentId) {
@@ -1426,6 +1577,16 @@ export async function clarifyExamSimulationTask(
 		const fresh = stores.examSimStore.getSimulation(id);
 		if (!fresh || !fresh.grading) return null;
 		const freshPrev = fresh.grading.taskResults.find((r) => r.taskId === taskId) ?? prev;
+		// Never overwrite a newer manual override or concurrent re-check that completed while the LLM ran.
+		if (
+			freshPrev.clarifications.length !== startedTaskRevision.clarificationsLen ||
+			freshPrev.overridePoints !== startedTaskRevision.overridePoints ||
+			freshPrev.awardedPoints !== startedTaskRevision.awardedPoints
+		) {
+			throw new ExamSimConflictError(
+				"A newer score adjustment or re-check was saved for this task while re-checking. Please review the latest score first.",
+			);
+		}
 		const prevPoints = effectiveTaskPoints(freshPrev);
 		const withClarification = {
 			...regraded,
@@ -1555,7 +1716,12 @@ export async function clarifyExamSimulationTask(
 		const recalculated = recalculateExamGrading(fresh.tasks, nextResults, {
 			gradedAt: new Date().toISOString(),
 			model: fresh.grading.model,
-			overallFeedback: buildUpdatedExamOverallFeedback(fresh.tasks, nextResults),
+			overallFeedback: buildUpdatedExamOverallFeedback(fresh.tasks, nextResults, [
+				fresh.title,
+				fresh.subject,
+				fresh.instructions,
+				fresh.grading.overallFeedback,
+			]),
 			committedToMemoryAt: fresh.grading.committedToMemoryAt,
 			committedEvidenceIds: fresh.grading.committedEvidenceIds,
 			memorySyncPending: nextPendingSyncs.length > 0 || remainingUnrecoverable.length > 0,
@@ -1584,11 +1750,12 @@ export async function clarifyExamSimulationTask(
 	let finalSim = updated.sim;
 	if (updated.shouldSyncToMemory) {
 		try {
-			const syncOutcome = await syncCommittedExamTaskToMemory(id, updated.syncItem);
+			const { outcome: syncOutcome, resolvedCompIdsByTask } = await syncCommittedExamTaskToMemory(id, updated.syncItem);
 			if (syncOutcome === "applied" || syncOutcome === "superseded") {
 				const cleared = await enqueueSqliteExamSimWork(() => {
 					const cur = stores.examSimStore.getSimulation(id);
 					if (!cur?.grading) return null;
+					const { tasks: syncedTasks } = mergeResolvedTaskCompetencies(cur.tasks, resolvedCompIdsByTask);
 					const nextLastSynced = {
 						...(cur.grading.lastSyncedSequenceByTask ?? {}),
 						[taskId]: Math.max(cur.grading.lastSyncedSequenceByTask?.[taskId] ?? 0, updated.syncItem.sequence),
@@ -1606,6 +1773,7 @@ export async function clarifyExamSimulationTask(
 					const stillPending = remaining.length > 0 || remainingUnrec.length > 0;
 					const next: MockExamSimulation = {
 						...cur,
+						tasks: syncedTasks,
 						grading: {
 							...cur.grading,
 							lastSyncedSequenceByTask: nextLastSynced,
@@ -1626,6 +1794,9 @@ export async function clarifyExamSimulationTask(
 	}
 	emit("exam-sim-changed", { simId: finalSim.id, ...(finalSim.goalId ? { goalId: finalSim.goalId } : {}) });
 	return enrichClientSimulation(finalSim);
+	} finally {
+		clarifyInFlightKeys().delete(taskLockKey);
+	}
 	});
 }
 
@@ -1635,6 +1806,9 @@ export async function overrideExamSimulationTaskScore(
 	newPoints: number,
 	learnerNote: string,
 ): Promise<MockExamSimulation | null> {
+	if (gradingInFlightIds().has(id)) {
+		throw new ExamSimConflictError("Grading is currently in progress for this practice exam.");
+	}
 	const updated = await enqueueSqliteExamSimWork(() => {
 		const sim = stores.examSimStore.getSimulation(id);
 		if (!sim || !sim.grading) return null;
@@ -1702,7 +1876,12 @@ export async function overrideExamSimulationTaskScore(
 		const recalculated = recalculateExamGrading(sim.tasks, nextResults, {
 			gradedAt: sim.grading.gradedAt,
 			model: sim.grading.model,
-			overallFeedback: buildUpdatedExamOverallFeedback(sim.tasks, nextResults),
+			overallFeedback: buildUpdatedExamOverallFeedback(sim.tasks, nextResults, [
+				sim.title,
+				sim.subject,
+				sim.instructions,
+				sim.grading.overallFeedback,
+			]),
 			committedToMemoryAt: sim.grading.committedToMemoryAt,
 			committedEvidenceIds: sim.grading.committedEvidenceIds,
 			memorySyncPending: nextPendingSyncs.length > 0 || remainingUnrecoverable.length > 0,
@@ -1725,11 +1904,12 @@ export async function overrideExamSimulationTaskScore(
 	let finalSim = updated.sim;
 	if (updated.sim.grading?.committedToMemoryAt) {
 		try {
-			const syncOutcome = await syncCommittedExamTaskToMemory(id, updated.syncItem);
+			const { outcome: syncOutcome, resolvedCompIdsByTask } = await syncCommittedExamTaskToMemory(id, updated.syncItem);
 			if (syncOutcome === "applied" || syncOutcome === "superseded") {
 				const cleared = await enqueueSqliteExamSimWork(() => {
 					const cur = stores.examSimStore.getSimulation(id);
 					if (!cur?.grading) return null;
+					const { tasks: syncedTasks } = mergeResolvedTaskCompetencies(cur.tasks, resolvedCompIdsByTask);
 					const nextLastSynced = {
 						...(cur.grading.lastSyncedSequenceByTask ?? {}),
 						[taskId]: Math.max(cur.grading.lastSyncedSequenceByTask?.[taskId] ?? 0, updated.syncItem.sequence),
@@ -1747,6 +1927,7 @@ export async function overrideExamSimulationTaskScore(
 					const stillPending = remaining.length > 0 || remainingUnrec.length > 0;
 					const next: MockExamSimulation = {
 						...cur,
+						tasks: syncedTasks,
 						grading: {
 							...cur.grading,
 							lastSyncedSequenceByTask: nextLastSynced,
@@ -1797,11 +1978,12 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 		}
 
 		const committedIds: string[] = [];
+		const resolvedCompIdsByTask = new Map<string, string[]>();
 		const newlyCreatedWatchpoints: Watchpoint[] = [];
 		const existingWatchpoints = stores.learnerStore.listWatchpoints();
 
 		for (const entry of entries) {
-			const { evidenceId, createdWatchpoint } = persistExamEvidenceAndWatchpointInLock(
+			const { evidenceId, competencyIds, createdWatchpoint } = persistExamEvidenceAndWatchpointInLock(
 				sim,
 				entry,
 				competencies,
@@ -1810,6 +1992,9 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 				existingWatchpoints,
 				nowIso,
 			);
+			if (entry.examTaskId && competencyIds.length > 0) {
+				resolvedCompIdsByTask.set(entry.examTaskId, competencyIds);
+			}
 			committedIds.push(evidenceId);
 			if (createdWatchpoint) {
 				newlyCreatedWatchpoints.push(createdWatchpoint);
@@ -1868,7 +2053,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 		const remainingPending: PendingMemorySyncItem[] = [];
 		for (const item of pendingQueue) {
 			try {
-				const outcome = applyCommittedExamTaskSyncInLock(simWithCommitStamp, item, lastSyncedByTask);
+				const outcome = applyCommittedExamTaskSyncInLock(simWithCommitStamp, item, lastSyncedByTask, resolvedCompIdsByTask);
 				if (outcome === "applied" || outcome === "superseded") {
 					lastSyncedByTask[item.taskId] = Math.max(lastSyncedByTask[item.taskId] ?? 0, item.sequence);
 				} else {
@@ -1977,7 +2162,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 			concurrentPending.sort((a, b) => a.sequence - b.sequence);
 			for (const item of concurrentPending) {
 				try {
-					const outcome = applyCommittedExamTaskSyncInLock(latestWithCommit, item, mergedLastSynced);
+					const outcome = applyCommittedExamTaskSyncInLock(latestWithCommit, item, mergedLastSynced, resolvedCompIdsByTask);
 					if (outcome === "applied" || outcome === "superseded") {
 						mergedLastSynced[item.taskId] = Math.max(mergedLastSynced[item.taskId] ?? 0, item.sequence);
 						maxSyncSeq = Math.max(maxSyncSeq, Math.floor(item.sequence));
@@ -2023,7 +2208,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 					model: latestSim.grading.model,
 				};
 				try {
-					const outcome = applyCommittedExamTaskSyncInLock(latestWithCommit, concurrentItem, mergedLastSynced);
+					const outcome = applyCommittedExamTaskSyncInLock(latestWithCommit, concurrentItem, mergedLastSynced, resolvedCompIdsByTask);
 					if (outcome === "applied" || outcome === "superseded") {
 						mergedLastSynced[latestTr.taskId] = Math.max(mergedLastSynced[latestTr.taskId] ?? 0, concurrentItem.sequence);
 					} else {
@@ -2040,9 +2225,11 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 			const mergedEvidenceIds = Array.from(
 				new Set([...(latestSim.grading.committedEvidenceIds ?? []), ...committedIds]),
 			);
+			const { tasks: syncedTasks } = mergeResolvedTaskCompetencies(latestSim.tasks, resolvedCompIdsByTask);
 			const stillPending = finalRemaining.length > 0 || unrecoverableErrors.length > 0;
 			const updatedSim: MockExamSimulation = {
 				...latestSim,
+				tasks: syncedTasks,
 				grading: {
 					...latestSim.grading,
 					committedToMemoryAt: latestSim.grading.committedToMemoryAt ?? committedAt,
@@ -2101,6 +2288,201 @@ export async function renderGoodNotesPagePreview(
 	} catch {
 		return { ok: false, status: 503, error: "Page preview renderer unavailable" };
 	}
+}
+
+/**
+ * Single server-owned follow-up launcher for graded Practice Exams (A07, M4).
+ *
+ * Supports both goal-linked and spontaneous (ad-hoc) exams:
+ * - Per-task `teach` ("Learn Topic") or `practice` ("Practice Similar") with the task's canonical competency & exam sources.
+ * - Bulk `practice` ("Practice Missed Topics") resolving each missed task's own competency without minting a fake
+ *   "N Missed Topics" competency or misattributing multiple tasks to a single roadmap node.
+ */
+export async function launchExamFollowUpSession(
+	simId: string,
+	options: {
+		mode: "teach" | "practice";
+		taskId?: string;
+		fresh?: boolean;
+	},
+): Promise<{
+	chatId: string;
+	title: string;
+	openingPrompt: string;
+	competencyIds: string[];
+	resumed?: true;
+} | null> {
+	const initialSim = stores.examSimStore.getSimulation(simId);
+	if (!initialSim || !initialSim.grading) return null;
+	if (gradingInFlightIds().has(simId)) {
+		throw new ExamSimConflictError("Grading is currently in progress for this practice exam.");
+	}
+
+	const grading = initialSim.grading;
+	const targetEntries: Array<{ task: ExamTask; result: NonNullable<typeof grading.taskResults[number]> }> = [];
+	if (options.taskId) {
+		const task = initialSim.tasks.find((t) => t.id === options.taskId);
+		const result = grading.taskResults.find((r) => r.taskId === options.taskId);
+		if (!task || !result) {
+			throw new ExamSimValidationError("Task not found in this practice exam.");
+		}
+		targetEntries.push({ task, result });
+	} else {
+		for (const task of initialSim.tasks) {
+			const result = grading.taskResults.find((r) => r.taskId === task.id);
+			if (result && isExamTaskMissed(initialSim, task, result)) {
+				targetEntries.push({ task, result });
+			}
+		}
+		if (targetEntries.length === 0) {
+			throw new ExamSimValidationError("No verified missed tasks are available for follow-up practice.");
+		}
+	}
+
+	// Resolve/persist canonical per-task competencies using the EXACT same helper as commitExamSimulationToMemory.
+	const { resolvedByTaskId, sim } = await enqueueSqliteLearnerWork(async () => {
+		const latest = stores.examSimStore.getSimulation(simId) ?? initialSim;
+		const nowIso = new Date().toISOString();
+		const competencies = stores.learnerStore.listCompetencies();
+		const canonicalMap = buildCanonicalCompetencyMap(competencies);
+		const activeCompIds = new Set(competencies.filter((c) => !c.archived && !c.mergedIntoId).map((c) => c.id));
+		const byTask = new Map<string, string[]>();
+		let createdAny = false;
+
+		for (const { task } of targetEntries) {
+			const latestTask = latest.tasks.find((t) => t.id === task.id) ?? task;
+			const { compIds, createdCompetency } = resolveOrCreateExamTaskCompetenciesInLock(
+				latest,
+				latestTask,
+				latestTask.title,
+				competencies,
+				canonicalMap,
+				activeCompIds,
+				nowIso,
+			);
+			byTask.set(task.id, compIds);
+			if (createdCompetency) createdAny = true;
+		}
+		if (createdAny) {
+			stores.learnerStore.saveCompetencies(competencies);
+			emit("learner-memory-changed", {});
+		}
+
+		const updatedSim = await enqueueSqliteExamSimWork(() => {
+			const cur = stores.examSimStore.getSimulation(simId);
+			if (!cur) return latest;
+			const { tasks: syncedTasks, changed } = mergeResolvedTaskCompetencies(cur.tasks, byTask);
+			if (!changed) return cur;
+			const next: MockExamSimulation = {
+				...cur,
+				tasks: syncedTasks,
+				updatedAt: nowIso,
+			};
+			stores.examSimStore.saveSimulation(next);
+			return next;
+		});
+		if (updatedSim !== latest) {
+			emit("exam-sim-changed", { simId: updatedSim.id, ...(updatedSim.goalId ? { goalId: updatedSim.goalId } : {}) });
+		}
+		return { resolvedByTaskId: byTask, sim: updatedSim };
+	});
+
+	const resolvedCompIds = [...new Set([...resolvedByTaskId.values()].flat())];
+	const singleEntry = targetEntries.length === 1 ? targetEntries[0]! : null;
+	const distinctNodeIds = [
+		...new Set(targetEntries.map((e) => e.task.roadmapNodeId).filter((nid): nid is string => Boolean(nid))),
+	];
+	const sharedNodeId = distinctNodeIds.length === 1 ? distinctNodeIds[0] : undefined;
+
+	const openingPrompt = buildExamFollowUpOpeningPrompt({
+		mode: options.mode,
+		examTitle: sim.title,
+		subject: sim.subject,
+		tasks: targetEntries.map(({ task, result }) => ({
+			title: task.title,
+			awardedPoints: effectiveTaskPoints(result),
+			maxPoints: task.maxPoints,
+			summaryFeedback: result.summaryFeedback,
+		})),
+		languageContext: [sim.instructions, sim.grading?.overallFeedback],
+	});
+
+	const hiddenWatchpointIds =
+		options.mode === "practice" && resolvedCompIds.length > 0
+			? stores.learnerStore
+					.listWatchpoints()
+					.filter((w) => w.status === "active" && w.competencyIds.some((cid) => resolvedCompIds.includes(cid)))
+					.map((w) => w.id)
+			: [];
+
+	const sourceLibraryIds = [...new Set((sim.sourceLibraryRefs ?? []).map((r) => r.id).filter(Boolean))];
+	const goal = sim.goalId ? stores.goalsStore.getGoal(sim.goalId) : null;
+
+	const title = singleEntry
+		? `${options.mode === "teach" ? sim.subject : "Practice"}: ${singleEntry.task.title}`
+		: `Practice: ${sim.title} (${targetEntries.length})`;
+
+	if (goal) {
+		const launched = launchGoalSession(goal.id, {
+			...(sharedNodeId ? { nodeId: sharedNodeId } : {}),
+			mode: options.mode,
+			...(options.fresh ? { fresh: true } : {}),
+			...(sharedNodeId && options.mode === "teach" ? {} : { title }),
+			openingPrompt,
+			competencyIds: resolvedCompIds,
+			...(hiddenWatchpointIds.length > 0 ? { hiddenWatchpointIds } : {}),
+		});
+		// Preserve any exam-specific Study Library refs alongside the goal's refs without widening user restrictions.
+		if (sourceLibraryIds.length > 0) {
+			const chat = stores.chatStore.getChat(launched.chatId);
+			const access = chat?.settings?.libraryAccess;
+			if (
+				chat &&
+				access?.mode === "selected" &&
+				!chat.settings?.goalLibrarySync?.userRestricted
+			) {
+				const mergedAllowed = [...new Set([...access.allowedIds, ...sourceLibraryIds])];
+				if (mergedAllowed.length !== access.allowedIds.length) {
+					stores.chatStore.saveSettings(chat.id, {
+						...chat.settings,
+						libraryAccess: { mode: "selected", allowedIds: mergedAllowed },
+					});
+				}
+			}
+		}
+		return {
+			...launched,
+			competencyIds: resolvedCompIds,
+		};
+	}
+
+	// Spontaneous (ad-hoc) exam without a Study Plan: keep exact per-task competencies and study sources
+	// (never exam submissions or hidden solutions) and never mint a synthetic "N Missed Topics" competency.
+	const learningContext: SessionLearningContext = {
+		subject: sim.subject,
+		...(singleEntry ? { topic: singleEntry.task.title } : {}),
+		competencyIds: resolvedCompIds,
+		sessionIntent: options.mode,
+		...(hiddenWatchpointIds.length > 0 ? { hiddenWatchpointIds } : {}),
+	};
+	const chat = stores.chatStore.createChat(
+		title,
+		options.mode === "teach" ? undefined : "practice",
+		learningContext,
+		true,
+	);
+	const strong = stores.settingsStore.readSettings()?.models?.strong;
+	stores.chatStore.saveSettings(chat.id, {
+		...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
+		...(sourceLibraryIds.length > 0 ? { libraryAccess: { mode: "selected", allowedIds: sourceLibraryIds } } : {}),
+	});
+
+	return {
+		chatId: chat.id,
+		title: chat.title,
+		openingPrompt,
+		competencyIds: resolvedCompIds,
+	};
 }
 
 export function deleteExamSimulation(id: string): boolean {

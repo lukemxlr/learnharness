@@ -98,6 +98,7 @@ import {
 } from "../core/input-events.ts";
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
+import { detectContentLanguage, formatLoopBreakerNotice } from "../core/language.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -774,6 +775,10 @@ export async function handleChatInput(
 				})
 			: undefined;
 
+	// Loop-breaker notice for THIS turn: set by agentOpts.onLoopBreak →
+	// ui-stream terminal error (getTerminalNotice below) + retained failure
+	// at settle (onFinish), so late attachers see it too.
+	let loopBreakNotice: string | undefined;
 	const agentOpts: AgentBuildOptions = {
 		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess, undefined, {
 			preReconciledCatalog: reconciledLibrary,
@@ -826,6 +831,10 @@ export async function handleChatInput(
 			return asAgentMessages(updates);
 		},
 		onUsage: collectUsage,
+		onLoopBreak: (info) => {
+			const lang = detectContentLanguage([record.title, record.learningContext?.subject, record.learningContext?.topic, linkedGoal?.title, linkedGoal?.subject]);
+			loopBreakNotice = formatLoopBreakerNotice(info.kind, lang);
+		},
 		toolToggles: effective.agent.tools,
 		// Debug (owner, 2026-10-04): teacher/prober raw provider events under
 		// LH_PROVIDER_EVENTS=1 (provider-events.ts); no-op otherwise.
@@ -834,15 +843,18 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
-		// M1 Silent-diagnostic Learner Memory context (suppressed when Fresh Practice is on).
-		...(record.learningContext?.memoryDisabled ? {} : (() => {
+		// M1 Silent-diagnostic Learner Memory context. buildTutorMemoryBriefForChat
+		// handles memoryDisabled itself: learner history stays suppressed while
+		// a linked goal's Study Plan & Exam Scope (excludedTopics, permittedAids,
+		// exam date, language) still rides as neutral scope constraints.
+		...(() => {
 			try {
 				const brief = buildTutorMemoryBriefForChat(record);
 				return brief ? { memoryBrief: brief } : {};
 			} catch {
 				return {};
 			}
-		})()),
+		})(),
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -972,6 +984,9 @@ export async function handleChatInput(
 				return "An error occurred.";
 			},
 			onSettleError: settlementErrorText,
+			// Loop-breaker terminal notice: ui-stream sends it as the error
+			// event at agent_end, before views close.
+			getTerminalNotice: () => loopBreakNotice,
 			onSettleFailure: (error, reportedErrorText) => {
 				if (preparation && !preparation.isCurrent()) return;
 				// POST only acknowledges acceptance; the submitter may attach
@@ -1055,6 +1070,9 @@ export async function handleChatInput(
 				// settlement never injects it behind the agent's context.
 				// LAST: a poller that sees not-in-flight must read an already-persisted
 				// record — endTurn only after persistTurn has done its job.
+				// A loop-breaker stop also lands in the retained-failure channel
+				// BEFORE release, so late attachers / GET /api/chats/[id] see it.
+				if (loopBreakNotice) rememberTurnFailure(chatId, loopBreakNotice);
 				releaseOwnership();
 				// Wave C steer settlement: the live agent is dead (no more
 				// followUp handoffs) - reconcile the steer registry against
@@ -1098,7 +1116,7 @@ export async function handleChatInput(
 								fresh.compaction?.thresholdTokens,
 								catalogContextLimits().get(kickModelId),
 							),
-							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher").length / 4),
+							systemPromptTokens: Math.ceil(composeInstructions(freshRecord.kind === "practice" ? "practice" : "teacher").length / 4) + Math.ceil(((agentOpts.memoryBrief?.length ?? 0) + (agentOpts.libraryBrief?.length ?? 0)) / 4),
 						};
 					}, chatId);
 			},

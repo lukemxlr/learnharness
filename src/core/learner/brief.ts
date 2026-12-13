@@ -7,6 +7,7 @@
  *   watchpoint, error class, or solution strategy.
  */
 
+import type { LearningGoal } from "../contracts/goals.ts";
 import type {
 	CompetencyDerivedState,
 	CompetencyRecord,
@@ -18,6 +19,8 @@ import type {
 	Watchpoint,
 } from "../contracts/learner.ts";
 import { MASTERY_STATUS_LABELS, DUE_STATE_LABELS, formatRungLabel, effectiveAssessmentOf, hasConfirmedSupport, isEvidenceExcluded } from "../contracts/learner.ts";
+import { daysUntilDate } from "../goals/readiness.ts";
+import { detectContentLanguage } from "../language.ts";
 
 const PANEL_OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 	solved: "Solved",
@@ -67,50 +70,70 @@ export interface TutorMemoryBriefInput {
 	observations: readonly LearnerObservation[];
 	learningContext?: SessionLearningContext;
 	sessionTitle?: string;
+	/** Linked study plan / exam goal (survives context compaction on every turn). */
+	goal?: LearningGoal | null;
+	now?: Date;
 }
 
 /**
  * Build a concise, silent-diagnostic system-prompt addendum for the tutor / practice agent.
- * Returns null when `learningContext.memoryDisabled` ("Fresh Practice") is enabled or no relevant memory exists.
+ * When `learningContext.memoryDisabled` ("Fresh Practice") is enabled, learner history is suppressed;
+ * neutral Study Plan scope constraints (exam date, excluded topics, permitted aids, current section)
+ * are still included if a linked `goal` is provided.
  */
 export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | null {
-	if (input.learningContext?.memoryDisabled) return null;
-
 	const ctx = input.learningContext;
+	const memoryDisabled = ctx?.memoryDisabled === true;
+	const goal = input.goal ?? null;
+	if (memoryDisabled && !goal) return null;
+
 	const targetCompIds = new Set(ctx?.competencyIds ?? []);
 	const hiddenWpIds = new Set(ctx?.hiddenWatchpointIds ?? []);
 	const subjectLower = ctx?.subject?.trim().toLowerCase();
 	const topicLower = ctx?.topic?.trim().toLowerCase();
 
-	const relevantCompetencies = input.competencies.filter((c) => {
-		if (c.archived || c.mergedIntoId) return false;
-		if (targetCompIds.size > 0 && targetCompIds.has(c.id)) return true;
-		if (subjectLower && c.subject.toLowerCase() === subjectLower) {
-			if (!topicLower) return true;
-			return c.topic.toLowerCase().includes(topicLower) || c.title.toLowerCase().includes(topicLower);
-		}
-		return false;
-	}).slice(0, 12);
+	const relevantCompetencies = memoryDisabled
+		? []
+		: input.competencies
+				.filter((c) => {
+					if (c.archived || c.mergedIntoId) return false;
+					if (targetCompIds.size > 0 && targetCompIds.has(c.id)) return true;
+					if (subjectLower && c.subject.toLowerCase() === subjectLower) {
+						if (!topicLower) return true;
+						return c.topic.toLowerCase().includes(topicLower) || c.title.toLowerCase().includes(topicLower);
+					}
+					return false;
+				})
+				.slice(0, 12);
 
 	const relevantCompIdSet = new Set(relevantCompetencies.map((c) => c.id));
 
-	const activeWatchpoints = input.watchpoints.filter((w) => {
-		if (w.status !== "active") return false;
-		if (hiddenWpIds.has(w.id)) return true;
-		if (w.competencyIds.some((id) => relevantCompIdSet.has(id) || targetCompIds.has(id))) return true;
-		if (subjectLower && w.subject.toLowerCase() === subjectLower) return true;
-		return false;
-	}).slice(0, 8);
+	const activeWatchpoints = memoryDisabled
+		? []
+		: input.watchpoints
+				.filter((w) => {
+					if (w.status !== "active") return false;
+					if (hiddenWpIds.has(w.id)) return true;
+					if (w.competencyIds.some((id) => relevantCompIdSet.has(id) || targetCompIds.has(id))) return true;
+					if (subjectLower && w.subject.toLowerCase() === subjectLower) return true;
+					return false;
+				})
+				.slice(0, 8);
 
-	const confirmedObs = input.observations.filter((o) => {
-		if (o.status !== "confirmed") return false;
-		if (o.scope === "general") return true;
-		if (subjectLower && o.subject?.toLowerCase() === subjectLower) return true;
-		if (o.competencyIds.some((id) => relevantCompIdSet.has(id) || targetCompIds.has(id))) return true;
-		return false;
-	}).slice(0, 6);
+	const confirmedObs = memoryDisabled
+		? []
+		: input.observations
+				.filter((o) => {
+					if (o.status !== "confirmed") return false;
+					if (o.scope === "general") return true;
+					if (subjectLower && o.subject?.toLowerCase() === subjectLower) return true;
+					if (o.competencyIds.some((id) => relevantCompIdSet.has(id) || targetCompIds.has(id))) return true;
+					return false;
+				})
+				.slice(0, 6);
 
 	if (
+		!goal &&
 		relevantCompetencies.length === 0 &&
 		activeWatchpoints.length === 0 &&
 		confirmedObs.length === 0 &&
@@ -119,55 +142,136 @@ export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | nu
 		return null;
 	}
 
-	const lines: string[] = [
-		"## Learner Memory Context (Silent Diagnostic — Do Not Leak During Active Tasks)",
-		"Use this verified learning history silently to calibrate difficulty, problem selection, and scaffolding.",
-		"CRITICAL SPOILER RULE: While posing or running any problem, Check My Knowledge (blind retest), or Practice Weak Spots (contrast drill), NEVER name the hidden target error pattern, error class, or method before the learner finishes and you conclude the problem. Only explain the diagnostic connection AFTER concluding.",
-	];
+	const lines: string[] = [];
 
-	if (ctx?.subject || ctx?.topic || ctx?.sessionIntent) {
-		lines.push(
-			`Session focus: ${[ctx.subject, ctx.topic].filter(Boolean).join(" — ") || input.sessionTitle || "General"}${ctx.sessionIntent ? ` (mode: ${ctx.sessionIntent})` : ""}.`,
-		);
-	}
+	if (goal) {
+		const currentNode = ctx?.roadmapNodeId
+			? goal.nodes.find((n) => n.id === ctx.roadmapNodeId)
+			: undefined;
+		const daysLeft = goal.kind === "exam" ? daysUntilDate(goal.examDate, input.now) : null;
+		const nodeById = new Map(goal.nodes.map((n) => [n.id, n]));
+		const prereqTitles = (currentNode?.prerequisites ?? [])
+			.map((pid) => nodeById.get(pid)?.title)
+			.filter((t): t is string => Boolean(t));
+		const nextTitles = currentNode
+			? goal.nodes
+					.filter((n) => n.prerequisites.includes(currentNode.id))
+					.map((n) => n.title)
+					.slice(0, 4)
+			: [];
 
-	if (ctx?.sessionIntent === "blind_retest") {
+		lines.push("## Study Plan & Exam Scope (Authoritative — Always Honor)");
 		lines.push(
-			"BLIND RETEST DIRECTIVE: Pose a fresh, unassisted problem that tests independent recall/execution without giving away which method or mistake is being checked. Start at R0 (no hints). Only reveal the prior pattern after calling conclude.",
+			`Goal: ${goal.title} (${goal.subject}${goal.kind === "exam" ? `, exam${goal.examDate ? ` on ${goal.examDate}` : ""}${daysLeft !== null ? ` — ${daysLeft < 0 ? `${Math.abs(daysLeft)}d overdue` : daysLeft === 0 ? "today" : `${daysLeft}d remaining`}` : ""}` : ", self-paced goal"}).`,
 		);
-	} else if (ctx?.sessionIntent === "contrast_drill") {
-		lines.push(
-			"CONTRAST DRILL DIRECTIVE: Pose problems that require choosing between commonly confused methods/concepts without labeling which method applies up front. Only explain the discrimination rule after calling conclude.",
-		);
-	}
-
-	if (relevantCompetencies.length > 0) {
-		lines.push("\nRelevant topic status:");
-		for (const c of relevantCompetencies) {
-			const due = c.state.dueState !== "none" ? `, ${DUE_STATE_LABELS[c.state.dueState]}` : "";
+		if (currentNode) {
 			lines.push(
-				// The [id] is the practice problem tool's target vocabulary (A02): ids
-				// ride this per-turn prompt segment, so they survive context compaction
-				// that drops the graph-context marker from the model-facing history.
-				`- [${c.id}] ${c.title} (${c.subject} / ${c.topic}): ${MASTERY_STATUS_LABELS[c.state.masteryStatus]}${due} [unassisted checks: ${c.state.independentProofCount}]`,
+				`Current plan section: "${currentNode.title}"${currentNode.description ? ` — ${currentNode.description}` : ""}${currentNode.operators.length ? ` | Operators: ${currentNode.operators.join(", ")}` : ""}.`,
+			);
+			if (prereqTitles.length > 0) {
+				lines.push(`Prerequisites in plan: ${prereqTitles.join(", ")}.`);
+			}
+			if (nextTitles.length > 0) {
+				lines.push(`Next dependent sections: ${nextTitles.join(", ")}.`);
+			}
+		}
+		if (goal.scopeContract.includedTopics.length > 0) {
+			lines.push(`Included exam scope: ${goal.scopeContract.includedTopics.join(", ")}.`);
+		}
+		if (goal.scopeContract.excludedTopics.length > 0) {
+			lines.push(`EXCLUDED topics (DO NOT teach, probe, or test): ${goal.scopeContract.excludedTopics.join(", ")}.`);
+		}
+		if (goal.scopeContract.permittedAids.length > 0) {
+			lines.push(`Permitted aids: ${goal.scopeContract.permittedAids.join(", ")}.`);
+		}
+		if (daysLeft !== null && daysLeft <= 7) {
+			lines.push("Exam sprint: deadline is close — keep probing brief and focus tightly on exam-relevant gaps.");
+		}
+	}
+
+	const detectedLang = detectContentLanguage([
+		goal?.title,
+		goal?.subject,
+		...(goal?.scopeContract.includedTopics ?? []),
+		...(goal?.scopeContract.excludedTopics ?? []),
+		ctx?.subject,
+		ctx?.topic,
+		input.sessionTitle,
+	]);
+	if (detectedLang === "de") {
+		lines.push("Session language: German (Deutsch) — conduct explanations, probes, hints, and feedback in German unless the learner switches.");
+	}
+
+	const hasHistoryOrIntent =
+		!memoryDisabled &&
+		(relevantCompetencies.length > 0 ||
+			activeWatchpoints.length > 0 ||
+			confirmedObs.length > 0 ||
+			Boolean(ctx?.sessionIntent));
+
+	if (hasHistoryOrIntent) {
+		if (lines.length > 0) lines.push("");
+		lines.push(
+			"## Learner Memory Context (Silent Diagnostic — Do Not Leak During Active Tasks)",
+			"Use this verified learning history silently to calibrate difficulty, problem selection, and scaffolding.",
+			"CRITICAL SPOILER RULE: While posing or running any problem, Check My Knowledge (blind retest), or Practice Weak Spots (contrast drill), NEVER name the hidden target error pattern, error class, or method before the learner finishes and you conclude the problem. Only explain the diagnostic connection AFTER concluding.",
+		);
+
+		if (ctx?.subject || ctx?.topic || ctx?.sessionIntent) {
+			lines.push(
+				`Session focus: ${[ctx.subject, ctx.topic].filter(Boolean).join(" — ") || input.sessionTitle || "General"}${ctx.sessionIntent ? ` (mode: ${ctx.sessionIntent})` : ""}.`,
 			);
 		}
-		lines.push(
-			"Practice problem targets: when a problem exercises one of these competencies, pass its [id] in the problem tool's target field. Competency ids and knowledge-map proposition ids are separate namespaces — never substitute one for the other.",
-		);
-	}
 
-	if (activeWatchpoints.length > 0) {
-		lines.push("\nOpen areas to check silently (DO NOT announce before conclusion):");
-		for (const w of activeWatchpoints) {
-			lines.push(`- ${w.title} (${w.missClass}): ${w.pattern}`);
+		if (ctx?.sessionIntent === "blind_retest") {
+			lines.push(
+				"BLIND RETEST DIRECTIVE: Pose a fresh, unassisted problem that tests independent recall/execution without giving away which method or mistake is being checked. Start at R0 (no hints). Only reveal the prior pattern after calling conclude.",
+			);
+		} else if (ctx?.sessionIntent === "contrast_drill") {
+			lines.push(
+				"CONTRAST DRILL DIRECTIVE: Pose problems that require choosing between commonly confused methods/concepts without labeling which method applies up front. Only explain the discrimination rule after calling conclude.",
+			);
 		}
-	}
 
-	if (confirmedObs.length > 0) {
-		lines.push("\nConfirmed learning notes:");
-		for (const o of confirmedObs) {
-			lines.push(`- [${o.kind}] ${o.statement}`);
+		if (relevantCompetencies.length > 0) {
+			const hasVerifiedPrior = relevantCompetencies.some(
+				(c) =>
+					c.state.masteryStatus !== "untested" ||
+					c.state.independentProofCount > 0 ||
+					c.state.totalEvidenceCount > 0,
+			);
+			lines.push(
+				hasVerifiedPrior
+					? "\nPrior-knowledge signal: Verified prior evidence exists below — build on it instead of running a generic baseline questionnaire."
+					: "\nPrior-knowledge signal: No verified prior evidence for this topic yet — run a brief, focused probe to find the learner's starting edge.",
+			);
+			lines.push("Relevant topic status:");
+			for (const c of relevantCompetencies) {
+				const due = c.state.dueState !== "none" ? `, ${DUE_STATE_LABELS[c.state.dueState]}` : "";
+				lines.push(
+					// The [id] is the practice problem tool's target vocabulary (A02): ids
+					// ride this per-turn prompt segment, so they survive context compaction
+					// that drops the graph-context marker from the model-facing history.
+					`- [${c.id}] ${c.title} (${c.subject} / ${c.topic}): ${MASTERY_STATUS_LABELS[c.state.masteryStatus]}${due} [unassisted checks: ${c.state.independentProofCount}]`,
+				);
+			}
+			lines.push(
+				"Practice problem targets: when a problem exercises one of these competencies, pass its [id] in the problem tool's target field. Competency ids and knowledge-map proposition ids are separate namespaces — never substitute one for the other.",
+			);
+		}
+
+		if (activeWatchpoints.length > 0) {
+			lines.push("\nOpen areas to check silently (DO NOT announce before conclusion):");
+			for (const w of activeWatchpoints) {
+				lines.push(`- ${w.title} (${w.missClass}): ${w.pattern}`);
+			}
+		}
+
+		if (confirmedObs.length > 0) {
+			lines.push("\nConfirmed learning notes:");
+			for (const o of confirmedObs) {
+				lines.push(`- [${o.kind}] ${o.statement}`);
+			}
 		}
 	}
 

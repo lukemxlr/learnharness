@@ -23,7 +23,7 @@ import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
-import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
+import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL, SEND_TO_USER_TOOL } from "../core/native-messages.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
@@ -119,6 +119,9 @@ export interface AgentBuildOptions {
 	messages?: AgentMessage[];
 	/** Money channel: one call per model request. */
 	onUsage?: StepUsageCollector;
+	/** Loop-safety breaker fired (finishTurn): the handler turns it into a
+	 *  learner-facing terminal notice (ui-stream + retained failure). */
+	onLoopBreak?: (info: { kind: "consecutive_tool_errors" | "max_steps"; reason: string }) => void;
 	/** Optional model-facing message converter override (defaults to toLlmMessages). */
 	convertToLlm?: (messages: readonly AgentMessage[]) => Message[];
 	/** Append-only reference updates before each already-scheduled internal
@@ -202,20 +205,25 @@ export function makeLoopSafetyBreaker(
 ) {
 	let consecutiveErrorTurns = 0;
 	let totalSteps = 0;
-	return (context: { toolResults: Array<{ isError?: boolean }> }): { stop: boolean; reason?: string } => {
+	return (context: { toolResults: Array<{ isError?: boolean; toolName?: string }> }): { stop: boolean; reason?: string; kind?: "consecutive_tool_errors" | "max_steps" } => {
 		totalSteps++;
-		const hasTools = context.toolResults.length > 0;
-		const allErrored = hasTools && context.toolResults.every((r) => r.isError === true);
+		// send_to_user is delivery narration, not an action tool: a successful
+		// delivery beside a failed quiz must NOT reset the error streak
+		// ([send_to_user(ok), quiz(err)] is an error turn). Callers without
+		// toolName see identical behavior (undefined !== the delivery tool).
+		const actionResults = context.toolResults.filter((r) => r.toolName !== SEND_TO_USER_TOOL);
+		const hasTools = actionResults.length > 0;
+		const allErrored = hasTools && actionResults.every((r) => r.isError === true);
 		if (allErrored) {
 			consecutiveErrorTurns++;
 		} else {
 			consecutiveErrorTurns = 0;
 		}
 		if (consecutiveErrorTurns >= maxConsecutiveErrors) {
-			return { stop: true, reason: `aborted after ${consecutiveErrorTurns} consecutive tool-error turns` };
+			return { stop: true, kind: "consecutive_tool_errors", reason: `aborted after ${consecutiveErrorTurns} consecutive tool-error turns` };
 		}
 		if (totalSteps >= maxSteps) {
-			return { stop: true, reason: `aborted after reaching safety cap of ${maxSteps} turn steps` };
+			return { stop: true, kind: "max_steps", reason: `aborted after reaching safety cap of ${maxSteps} turn steps` };
 		}
 		return { stop: false };
 	};
@@ -331,6 +339,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			const broken = loopBreaker(turn);
 			if (broken.stop) {
 				console.warn(`[agent:${kind}${opts.chatId ? ` chat=${opts.chatId}` : ""}] loop breaker stopped turn: ${broken.reason}`);
+				if (broken.kind) opts.onLoopBreak?.({ kind: broken.kind, reason: broken.reason ?? "" });
 				return { action: "end" };
 			}
 			return undefined;

@@ -89,6 +89,11 @@ export interface PiTurnSpec {
 	onSettleError?: (error: unknown) => string;
 	/** Release liveness even if the normal finish seam throws. */
 	onSettleFailure?: (error: unknown, reportedErrorText?: string) => void;
+	/** Terminal notice for a cleanly-ended turn (the loop-safety breaker):
+	 *  when `agent_end` settles and no error was reported yet, this text is
+	 *  sent as the terminal `error` event BEFORE views close, so connected
+	 *  clients see the understandable notice instead of silent truncation. */
+	getTerminalNotice?: () => string | undefined;
 	/** The canonical end-of-turn seam: persist + usage + extraction + endTurn.
 	 *  Receives the agent's FULL final state (native messages) — the caller
 	 *  persists the slice past its own base count. */
@@ -132,7 +137,7 @@ export interface PiTurnHandle {
 }
 
 export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
-	const { agent, onError, onFinish, onSettleError, onSettleFailure, usedToolCallIds, updateFlushMs = 100, heartbeatMs = resolveStreamKeepaliveMs(), requestCycle } = spec;
+	const { agent, onError, onFinish, onSettleError, onSettleFailure, getTerminalNotice, usedToolCallIds, updateFlushMs = 100, heartbeatMs = resolveStreamKeepaliveMs(), requestCycle } = spec;
 	const uniquifier = usedToolCallIds ? new ToolCallIdUniquifier(usedToolCallIds) : undefined;
 	const questions = pluginQuestionLedgerFor(agent);
 
@@ -269,6 +274,16 @@ export function runPiTurn(spec: PiTurnSpec): PiTurnHandle {
 			if (m?.role === "assistant" && m.stopReason === "aborted") sawAbort = true;
 		}
 		if (event.type === "agent_end") {
+			// Terminal notice (loop breaker fired): surface it BEFORE settle/
+			// close so live views see it now; settle's failure path then sees
+			// reportedErrorText already set and never double-reports.
+			if (reportedErrorText === undefined) {
+				const notice = getTerminalNotice?.();
+				if (notice) {
+					reportedErrorText = notice;
+					send({ type: "error", errorText: notice });
+				}
+			}
 			// Persist/report before the terminal closes every view to new frames.
 			settleWith();
 			closeAll();

@@ -1,6 +1,7 @@
 import { ModelsNotConfiguredError, ProviderKeyMissingError } from "@/src/core";
 import {
 	clarifyExamSimulationTask,
+	ExamSimConflictError,
 	ExamSimValidationError,
 	overrideExamSimulationTaskScore,
 	saveExamSimulationDraft,
@@ -79,6 +80,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		if (!graded) return Response.json({ error: "Practice exam not found" }, { status: 404 });
 		return Response.json({ simulation: graded });
 	} catch (err) {
+		if (err instanceof ExamSimConflictError) {
+			return Response.json({ error: err.message }, { status: 409 });
+		}
 		if (err instanceof ExamSimValidationError) {
 			return Response.json({ error: err.message }, { status: 400 });
 		}

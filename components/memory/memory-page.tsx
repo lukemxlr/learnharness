@@ -36,6 +36,7 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import {
+	buildSessionOpeningPrompt,
 	GRADING_METHOD_LABELS,
 	MASTERY_STATUS_LABELS,
 	effectiveAssessmentOf, attemptQualification,
@@ -1008,7 +1009,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																goalId: link.goalId,
 																nodeId: link.nodeId,
 																...(fresh ? { fresh: true } : {}),
-																openingPrompt: `Please teach me "${link.nodeTitle}" in ${comp.subject}.`,
+																openingPrompt: buildSessionOpeningPrompt({
+																	mode: "teach",
+																	topicTitle: link.nodeTitle,
+																	subject: comp.subject,
+																	goalTitle: link.goalTitle,
+																}),
 															});
 														return (
 															<div
@@ -1075,12 +1081,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				competencyIds: [comp.id],
 																				...(singleGoalLink ? { goalId: singleGoalLink.goalId, nodeId: singleGoalLink.nodeId } : {}),
 																				intent,
-																				openingPrompt:
-																					intent === "blind_retest"
-																						? `Please test my independent understanding of "${comp.title}" in ${comp.subject} with a fresh problem without hints.`
-																						: intent === "refresh_check"
-																							? `Give me a quick refresher problem on "${comp.title}" in ${comp.subject} to keep it fresh.`
-																							: `Let's practice "${comp.title}" in ${comp.subject}.`,
+																				openingPrompt: buildSessionOpeningPrompt({
+																					mode: intent,
+																					topicTitle: comp.title,
+																					subject: comp.subject,
+																					goalTitle: singleGoalLink?.goalTitle,
+																				}),
 																			})
 																		}
 																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 max-sm:self-start shrink-0 gap-1.5"
@@ -1327,7 +1333,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				...goalLinkForCompetencies(wp.competencyIds),
 																				hiddenWatchpointIds: [wp.id],
 																				intent: "contrast_drill",
-																				openingPrompt: `Please give me a focused practice problem on "${wp.topic}" in ${wp.subject} so I can practice distinguishing the right approach on my own.`,
+																				openingPrompt: buildSessionOpeningPrompt({
+																					mode: "contrast_drill",
+																					topicTitle: wp.topic,
+																					subject: wp.subject,
+																					languageContext: [wp.title, wp.pattern],
+																				}),
 																			})
 																		}
 																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"

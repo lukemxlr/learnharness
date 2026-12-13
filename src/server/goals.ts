@@ -27,6 +27,7 @@ import type { LearnerObservation, SessionIntent, SessionLearningContext } from "
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
+import { buildSessionOpeningPrompt } from "../core/language.ts";
 import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/learner/status.ts";
 import type { PiEngine, ResolvedModelSpec } from "../agent/models.ts";
 import {
@@ -1154,22 +1155,24 @@ export function launchGoalSession(
 		};
 
 		const materialNames = (goal.materials ?? []).map((m) => m.filename).filter(Boolean).slice(0, 6);
-		const materialHint =
-			materialNames.length > 0 && !(goal.libraryRefs?.length)
-				? ` Goal study materials: ${materialNames.join(", ")}.`
-				: "";
+		const visibleMaterialNames = materialNames.length > 0 && !(goal.libraryRefs?.length) ? materialNames : undefined;
 
 		const openingPrompt =
 			options.openingPrompt?.trim() ||
-			(options.mode === "blind_retest"
-				? `Let's check my knowledge on "${topicTitle}" (${goal.subject}). Give me a fresh problem to solve without hints first.`
-				: options.mode === "contrast_drill"
-					? `Let's practice weak spots around "${topicTitle}" (${goal.subject}) with mixed problems where I have to decide which method to use.`
-					: options.mode === "refresh_check"
-						? `Let's do a quick review check on "${topicTitle}" (${goal.subject}). Pose one unassisted problem to make sure it's still fresh.`
-						: options.mode === "practice"
-							? `Let's practice "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.operators?.length ? ` Skills to test: ${node.operators.join(", ")}.` : ""}${materialHint}`
-							: `Teach me "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.description ? ` Focus: ${node.description}` : ""}${goal.scopeContract.excludedTopics.length ? ` Exclude: ${goal.scopeContract.excludedTopics.join(", ")}.` : ""}${materialHint}`);
+			buildSessionOpeningPrompt({
+				mode: options.mode,
+				topicTitle,
+				subject: goal.subject,
+				goalTitle: goal.title,
+				nodeDescription: node?.description,
+				operators: node?.operators,
+				excludedTopics: goal.scopeContract.excludedTopics,
+				materialNames: visibleMaterialNames,
+				languageContext: [
+					...goal.scopeContract.includedTopics,
+					...goal.scopeContract.permittedAids,
+				],
+			});
 
 		const allowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
 

@@ -2035,16 +2035,22 @@ export function scheduleLazyMemoryCurator(options?: {
 	}
 }
 
-/** Build the silent-diagnostic system-prompt addendum for a chat session (null if Fresh Practice or no memory). */
+/** Build the silent-diagnostic system-prompt addendum for a chat session (null if Fresh Practice without a linked goal, or no relevant context). */
 export function buildTutorMemoryBriefForChat(chat: ChatRecord): string | null {
-	if (chat.learningContext?.memoryDisabled) return null;
-	const snapshot = getLearnerMemorySnapshot();
+	const linkedGoal = chat.learningContext?.goalId
+		? stores.goalsStore.getGoal(chat.learningContext.goalId)
+		: null;
+	if (chat.learningContext?.memoryDisabled && !linkedGoal) return null;
+	const snapshot = chat.learningContext?.memoryDisabled
+		? { competencies: [], watchpoints: [], observations: [] }
+		: getLearnerMemorySnapshot();
 	return buildTutorMemoryBrief({
 		competencies: snapshot.competencies,
 		watchpoints: snapshot.watchpoints,
 		observations: snapshot.observations,
 		learningContext: chat.learningContext,
 		sessionTitle: chat.title,
+		goal: linkedGoal,
 	});
 }
 

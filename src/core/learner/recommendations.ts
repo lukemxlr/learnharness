@@ -16,6 +16,7 @@ import type {
 	CompetencyRecord,
 	Watchpoint,
 } from "../contracts/learner.ts";
+import { buildSessionOpeningPrompt } from "../language.ts";
 
 export interface RecommendationInput {
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
@@ -108,7 +109,12 @@ export function buildRecommendationsByBudget(
 				type: "create_session",
 				kind: "practice",
 				title: `Check: ${comp.title}`,
-				openingPrompt: `Let's do a quick knowledge check on ${comp.title} (${comp.subject}). Give me one fresh problem to solve on my own without hints first.`,
+				openingPrompt: buildSessionOpeningPrompt({
+					mode: "blind_retest",
+					topicTitle: comp.title,
+					subject: comp.subject,
+					goalTitle: linkedExam?.title,
+				}),
 				learningContext: {
 					...(activeGoalId ? { goalId: activeGoalId } : {}),
 					...(activeNodeId ? { roadmapNodeId: activeNodeId } : {}),
@@ -154,7 +160,12 @@ export function buildRecommendationsByBudget(
 				type: "create_session",
 				kind: "practice",
 				title: `Practice Weak Spots: ${subject}`,
-				openingPrompt: `Give me mixed practice problems in ${subject} where I have to decide which method to use on my own.`,
+				openingPrompt: buildSessionOpeningPrompt({
+					mode: "contrast_drill",
+					topicTitle: wps[0]?.topic ?? subject,
+					subject,
+					languageContext: wps.map((w) => w.title),
+				}),
 				learningContext: {
 					subject,
 					topic: wps[0]?.topic ?? subject,
@@ -192,7 +203,11 @@ export function buildRecommendationsByBudget(
 				type: "create_session",
 				kind: "practice",
 				title: `Review: ${comp.title}`,
-				openingPrompt: `Let's do a quick review check on ${comp.title} (${comp.subject}). Pose one unassisted problem to make sure it's still fresh.`,
+				openingPrompt: buildSessionOpeningPrompt({
+					mode: "refresh_check",
+					topicTitle: comp.title,
+					subject: comp.subject,
+				}),
 				learningContext: {
 					...(activeGoalId ? { goalId: activeGoalId } : {}),
 					...(activeNodeId ? { roadmapNodeId: activeNodeId } : {}),
@@ -246,12 +261,15 @@ export function buildRecommendationsByBudget(
 							: canResume
 								? "Continue"
 								: "Study next";
-				const openingPrompt =
-					recMode === "blind_retest"
-						? `Let's do a quick knowledge check on "${node.title}" for ${goal.title} (${goal.subject}). Give me one fresh problem to solve without hints first.`
-						: recMode === "practice"
-							? `Let's practice "${node.title}" for ${goal.title} (${goal.subject}).${node.description ? ` Focus: ${node.description}` : ""}`
-							: `Help me learn "${node.title}" for ${goal.title} (${goal.subject}).${node.description ? ` Focus: ${node.description}` : ""}`;
+				const openingPrompt = buildSessionOpeningPrompt({
+					mode: recMode,
+					topicTitle: node.title,
+					subject: goal.subject,
+					goalTitle: goal.title,
+					nodeDescription: node.description,
+					operators: node.operators,
+					excludedTopics: goal.scopeContract.excludedTopics,
+				});
 				candidates.push({
 					id,
 					kind: "roadmap_node",

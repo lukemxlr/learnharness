@@ -15,6 +15,7 @@ import {
 	type UnrecoverableMemorySyncError,
 } from "../contracts/exam-sim.ts";
 import type { EvidenceEntry, EvidenceOutcome, MissClass } from "../contracts/learner.ts";
+import { detectContentLanguage } from "../language.ts";
 import { randomUuid } from "../uuid.ts";
 
 export function clampPoints(value: number, maxPoints: number): number {
@@ -140,25 +141,49 @@ export function recalculateExamGrading(
 export function buildUpdatedExamOverallFeedback(
 	tasks: readonly ExamTask[],
 	taskResults: readonly ExamTaskGradeResult[],
+	contextTexts?: readonly (string | undefined | null)[],
 ): string {
+	const lang = detectContentLanguage([
+		...(contextTexts ?? []),
+		...tasks.map((t) => t.title),
+		...taskResults.map((r) => r.summaryFeedback),
+	]);
 	const byId = new Map(taskResults.map((r) => [r.taskId, r]));
 	const strong: string[] = [];
 	const review: string[] = [];
 	const missed: string[] = [];
+	const taskWord = lang === "de" ? "Aufgabe" : "Task";
 	for (const task of tasks) {
 		const res = byId.get(task.id);
 		if (!res) continue;
 		const pts = effectiveTaskPoints(res);
 		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;
 		if (res.needsReview) {
-			review.push(`Task ${task.number} (${task.title})`);
+			review.push(`${taskWord} ${task.number} (${task.title})`);
 		} else if (ratio >= 0.85) {
 			strong.push(`**${task.title}**`);
 		} else {
-			missed.push(`Task ${task.number} (${task.title})`);
+			missed.push(`${taskWord} ${task.number} (${task.title})`);
 		}
 	}
 	const parts: string[] = [];
+	if (lang === "de") {
+		if (strong.length > 0) {
+			parts.push(`Sicher beherrscht: ${strong.join(", ")}.`);
+		}
+		if (review.length > 0) {
+			parts.push(
+				`${review.join(", ")} ${review.length === 1 ? "braucht" : "brauchen"} vor dem Abschluss noch eine kurze Prüfung.`,
+			);
+		}
+		if (missed.length > 0) {
+			parts.push(`Gezielte Nacharbeit empfohlen für ${missed.join(", ")}.`);
+		}
+		if (parts.length === 0) {
+			return "Alle Klausuraufgaben wurden geprüft und bewertet.";
+		}
+		return parts.join(" ");
+	}
 	if (strong.length > 0) {
 		parts.push(`Strong command of ${strong.join(", ")}.`);
 	}
@@ -172,6 +197,22 @@ export function buildUpdatedExamOverallFeedback(
 		return "All exam tasks have been reviewed and scored.";
 	}
 	return parts.join(" ");
+}
+
+/**
+ * Shared predicate for whether a graded exam task is verified and below the 85% solved threshold.
+ * Used identically by ExamResultsView and server-side exam follow-up launches.
+ */
+export function isExamTaskMissed(
+	sim: MockExamSimulation,
+	task: ExamTask,
+	result: ExamTaskGradeResult,
+): boolean {
+	const hasUnresolvedPdf =
+		typeof result.overridePoints !== "number" && taskHasUnresolvedGoodNotesPages(sim, task.id);
+	if (result.needsReview || hasUnresolvedPdf) return false;
+	if (task.maxPoints <= 0) return false;
+	return effectiveTaskPoints(result) / task.maxPoints < 0.85;
 }
 
 /**

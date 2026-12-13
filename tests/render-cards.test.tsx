@@ -9,7 +9,7 @@
  * care.
  */
 
-import React from "react";
+import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
 import assert from "node:assert/strict";
@@ -589,15 +589,65 @@ describe("AnsweredCard: the explain variant", () => {
 		createdAt: new Date().toISOString(),
 	});
 
-	it("reveals the single committed answer (reasoning inside it) with NO verdict chips", () => {
+	it("keeps the model answer collapsed by default (no spoiler), still with NO verdict chips", () => {
 		const html = renderToStaticMarkup(<AnsweredCard answer={buildAnswer(explainQD(), { text: "Something about relativity?" })} />);
 		assert.match(html, /Explain/, "labeled as the explain kind");
-		assert.match(html, /The answer:/);
-		assert.match(html, /luminiferous aether/);
-		assert.match(html, /fringe shift/);
+		// COLLAPSED BY DEFAULT (self-correction first): the committed answer
+		// must not leak on initial render — his feedback/cue comes before
+		// any reveal, and the reveal stays his to open ("Show model answer").
+		assert.ok(!html.includes("The answer:"), "model answer hidden until toggled open");
+		assert.ok(!html.includes("luminiferous aether") && !html.includes("fringe shift"), "committed text never leaks pre-toggle");
+		assert.ok(html.includes('data-testid="tucked-model-answer"'), "the toggle mounts");
+		assert.match(html, /Show model answer/, "collapsed label");
+		assert.ok(html.includes('aria-expanded="false"'), "arrives collapsed");
 		assert.ok(!html.includes("Why:"), "no separate explanation field — one committed answer (owner 2026-09-27)");
 		assert.ok(!html.includes("incorrect") && !html.includes("correct</"), "no client grading");
 		assert.ok(!html.includes('data-mark="x"') && !html.includes('data-mark="check"'));
+	});
+
+	it("reveals the committed answer (reasoning inside it) when the toggle opens", async () => {
+		// SSR can't click — mount for real (linkedom + createRoot, the
+		// answered-card-layout pattern), toggle, then restore the globals
+		// this file otherwise runs without.
+		const { createRoot } = await import("react-dom/client");
+		const { parseHTML } = await import("linkedom");
+		const dom = parseHTML("<html><body></body></html>");
+		const keys = ["window", "document", "HTMLElement", "IS_REACT_ACT_ENVIRONMENT", "getComputedStyle", "ResizeObserver", "IntersectionObserver", "requestAnimationFrame", "cancelAnimationFrame"] as const;
+		const g = globalThis as Record<string, unknown>;
+		const saved = new Map(keys.map((k) => [k, g[k]]));
+		Object.assign(globalThis, {
+			window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
+			IS_REACT_ACT_ENVIRONMENT: true,
+			getComputedStyle: () => ({ paddingLeft: "16px", paddingRight: "16px", borderLeftWidth: "0px", borderRightWidth: "0px", overflowX: "visible", overflowY: "visible", width: "" }),
+			ResizeObserver: class { observe() {} disconnect() {} },
+			IntersectionObserver: class { observe() {} disconnect() {} },
+			requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(cb, 0),
+			cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+		});
+		let root: ReturnType<typeof createRoot> | undefined;
+		try {
+			const host = document.createElement("div"); document.body.append(host);
+			root = createRoot(host);
+			await act(async () => root!.render(<AnsweredCard answer={buildAnswer(explainQD(), { text: "Something about relativity?" })} />));
+			assert.ok(!host.innerHTML.includes("The answer:"), "hidden before the toggle");
+			const toggle = host.querySelector<HTMLButtonElement>('[data-testid="tucked-model-answer"]')!;
+			assert.ok(toggle, "toggle present");
+			assert.equal(toggle.getAttribute("aria-expanded"), "false");
+			await act(async () => toggle.click());
+			assert.match(host.innerHTML, /The answer:/);
+			assert.match(host.innerHTML, /luminiferous aether/);
+			assert.match(host.innerHTML, /fringe shift/);
+			assert.equal(host.querySelector('[data-testid="tucked-model-answer"]')!.getAttribute("aria-expanded"), "true");
+			assert.match(host.innerHTML, /Hide model answer/);
+			assert.ok(!host.innerHTML.includes("incorrect") && !host.innerHTML.includes('data-mark="x"'), "still no verdict chips");
+		} finally {
+			if (root) await act(async () => root!.unmount());
+			for (const k of keys) {
+				const v = saved.get(k);
+				if (v === undefined) delete g[k];
+				else g[k] = v;
+			}
+		}
 	});
 
 	it("renders his free text as the answer", () => {

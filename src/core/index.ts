@@ -117,6 +117,7 @@ export * from "./learner/status.ts";
 export * from "./learner/brief.ts";
 export * from "./learner/accuracy.ts";
 export * from "./learner/recommendations.ts";
+export * from "./language.ts";
 export * from "./activity/index-model.ts";
 export * from "./goals/dag.ts";
 export * from "./goals/readiness.ts";
