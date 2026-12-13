@@ -7,6 +7,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 	const body = (await req.json().catch(() => ({}))) as {
 		nodeId?: unknown;
 		mode?: unknown;
+		fresh?: unknown;
 		title?: unknown;
 		openingPrompt?: unknown;
 		competencyIds?: unknown;
@@ -23,6 +24,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		const launched = launchGoalSession(id, {
 			...(typeof body.nodeId === "string" && body.nodeId.trim() ? { nodeId: body.nodeId.trim() } : {}),
 			mode,
+			...(body.fresh === true ? { fresh: true } : {}),
 			...(typeof body.title === "string" && body.title.trim() ? { title: body.title.trim() } : {}),
 			...(typeof body.openingPrompt === "string" && body.openingPrompt.trim() ? { openingPrompt: body.openingPrompt.trim() } : {}),
 			...(Array.isArray(body.competencyIds) ? { competencyIds: body.competencyIds.filter((x): x is string => typeof x === "string") } : {}),

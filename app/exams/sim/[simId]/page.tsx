@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { ExamRunner } from "@/components/exams-sim/exam-runner";
-import { getExamSimulationForClient } from "@/src/server";
+import { getExamSimulationForClient, getGoalWithReadiness } from "@/src/server";
 import { requirePageAuth } from "../../../_lib/auth.ts";
 
 export const dynamic = "force-dynamic";
@@ -10,5 +10,6 @@ export default async function ExamSimulationPage({ params }: { params: Promise<{
 	await requirePageAuth(`/exams/sim/${simId}`);
 	const simulation = getExamSimulationForClient(simId);
 	if (!simulation) notFound();
-	return <ExamRunner initialSimulation={simulation} />;
+	const resumableTopicIds = simulation.goalId ? getGoalWithReadiness(simulation.goalId)?.resumableTopicIds : undefined;
+	return <ExamRunner initialSimulation={simulation} resumableTopicIds={resumableTopicIds} />;
 }

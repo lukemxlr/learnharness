@@ -42,6 +42,18 @@ export function toLibraryRef(entry: LibraryEntry): LibraryRef {
 	return { id: entry.id, kind: entry.kind, labelSnapshot: entry.relPath };
 }
 
+export function studyPlanFolderPath(goalTitle?: string): string {
+	const clean = (goalTitle ?? "")
+		.normalize("NFC")
+		.replace(/[\x00-\x1f\x7f<>:"/\\|?*]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.replace(/[. ]+$/, "")
+		.slice(0, 120)
+		.trim();
+	return clean && clean !== "." && clean !== ".." ? `Study Plans/${clean}` : "Study Plans/Untitled Plan";
+}
+
 export function LibraryDialog({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
 	return (
 		<HostDialog open aria-label={title} onClose={onClose}

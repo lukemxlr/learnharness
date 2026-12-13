@@ -62,6 +62,19 @@ export function buildRecommendationsByBudget(
 	const resolveActiveGoalId = (comp: CompetencyRecord, linkedGoalId?: string): string | undefined =>
 		linkedGoalId ?? comp.goalIds.find((id) => activeGoalIds.has(id));
 
+	const activeGoalById = new Map(
+		input.goals.filter((g) => g.goal.status === "active").map((g) => [g.goal.id, g.goal]),
+	);
+	const resolveGoalNodeId = (goalId: string | undefined, comp: CompetencyRecord): string | undefined => {
+		if (!goalId) return undefined;
+		const goal = activeGoalById.get(goalId);
+		if (!goal) return undefined;
+		return (
+			goal.nodes.find((n) => n.competencyIds.includes(comp.id))?.id ??
+			comp.roadmapNodeIds.find((nid) => goal.nodes.some((n) => n.id === nid))
+		);
+	};
+
 	const coveredCompIds = new Set<string>();
 
 	// 1. Check My Knowledge (Blind Retests) for competencies with dueState === "blind_retest_due"
@@ -70,6 +83,7 @@ export function buildRecommendationsByBudget(
 		if (comp.state.dueState !== "blind_retest_due") continue;
 		const linkedExam = examByComp.get(comp.id);
 		const activeGoalId = resolveActiveGoalId(comp, linkedExam?.goalId);
+		const activeNodeId = resolveGoalNodeId(activeGoalId, comp);
 		const linkedWatchpoints = input.watchpoints
 			.filter((w) => w.status === "active" && w.competencyIds.includes(comp.id))
 			.map((w) => w.id);
@@ -87,7 +101,7 @@ export function buildRecommendationsByBudget(
 			estimatedMinutes: 10,
 			subject: comp.subject,
 			goalId: activeGoalId,
-			roadmapNodeId: comp.roadmapNodeIds[0],
+			...(activeNodeId ? { roadmapNodeId: activeNodeId } : {}),
 			competencyIds: [comp.id],
 			priorityScore: 100 + examUrgencyBonus(linkedExam?.daysRemaining),
 			launch: {
@@ -97,7 +111,7 @@ export function buildRecommendationsByBudget(
 				openingPrompt: `Let's do a quick knowledge check on ${comp.title} (${comp.subject}). Give me one fresh problem to solve on my own without hints first.`,
 				learningContext: {
 					...(activeGoalId ? { goalId: activeGoalId } : {}),
-					roadmapNodeId: comp.roadmapNodeIds[0],
+					...(activeNodeId ? { roadmapNodeId: activeNodeId } : {}),
 					subject: comp.subject,
 					topic: comp.topic,
 					competencyIds: [comp.id],
@@ -158,6 +172,7 @@ export function buildRecommendationsByBudget(
 		if (comp.state.dueState !== "refresh_due") continue;
 		const linkedExam = examByComp.get(comp.id);
 		const activeGoalId = resolveActiveGoalId(comp, linkedExam?.goalId);
+		const activeNodeId = resolveGoalNodeId(activeGoalId, comp);
 		const id = `refresh_check:${comp.id}`;
 		if (skipped.has(id)) continue;
 		coveredCompIds.add(comp.id);
@@ -170,7 +185,7 @@ export function buildRecommendationsByBudget(
 			estimatedMinutes: 10,
 			subject: comp.subject,
 			goalId: activeGoalId,
-			roadmapNodeId: comp.roadmapNodeIds[0],
+			...(activeNodeId ? { roadmapNodeId: activeNodeId } : {}),
 			competencyIds: [comp.id],
 			priorityScore: 84 + examUrgencyBonus(linkedExam?.daysRemaining),
 			launch: {
@@ -180,7 +195,7 @@ export function buildRecommendationsByBudget(
 				openingPrompt: `Let's do a quick review check on ${comp.title} (${comp.subject}). Pose one unassisted problem to make sure it's still fresh.`,
 				learningContext: {
 					...(activeGoalId ? { goalId: activeGoalId } : {}),
-					roadmapNodeId: comp.roadmapNodeIds[0],
+					...(activeNodeId ? { roadmapNodeId: activeNodeId } : {}),
 					subject: comp.subject,
 					topic: comp.topic,
 					competencyIds: [comp.id],
@@ -210,7 +225,7 @@ export function buildRecommendationsByBudget(
 	}
 
 	// 5. Next Study Plan Topic (Roadmap Node) & Mock Exam per active Goal/Exam
-	for (const { goal, readiness } of input.goals) {
+	for (const { goal, readiness, resumableTopicIds } of input.goals) {
 		if (goal.status !== "active") continue;
 		const bonus = examUrgencyBonus(readiness.daysRemaining);
 
@@ -222,12 +237,15 @@ export function buildRecommendationsByBudget(
 			if (node && !skipped.has(id) && !alreadyCoveredByCompRec) {
 				const recMode = readiness.nextRecommendedMode ?? "teach";
 				const isTeach = recMode === "teach";
+				const canResume = isTeach && Boolean(resumableTopicIds?.includes(node.id));
 				const titlePrefix =
 					recMode === "blind_retest"
 						? "Check next"
 						: recMode === "practice"
 							? "Practice next"
-							: "Study next";
+							: canResume
+								? "Continue"
+								: "Study next";
 				const openingPrompt =
 					recMode === "blind_retest"
 						? `Let's do a quick knowledge check on "${node.title}" for ${goal.title} (${goal.subject}). Give me one fresh problem to solve without hints first.`
@@ -245,6 +263,7 @@ export function buildRecommendationsByBudget(
 					roadmapNodeId: node.id,
 					competencyIds: node.competencyIds,
 					priorityScore: 76 + bonus,
+					...(canResume ? { resumable: true } : {}),
 					launch: {
 						type: "create_session",
 						kind: isTeach ? "teach" : "practice",

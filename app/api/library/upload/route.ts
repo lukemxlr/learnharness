@@ -13,7 +13,11 @@ export async function POST(request: Request) {
 	const files = form.getAll("file");
 	const paths = form.getAll("path");
 	const parentId = form.get("parentId");
-	if ((parentId !== null && !isValidLibraryEntryId(parentId)) || !files.length || files.length > MAX_LIBRARY_UPLOAD_FILES ||
+	const folderPath = form.get("folderPath");
+	const conflictPolicyRaw = form.get("conflictPolicy");
+	const conflictPolicy = conflictPolicyRaw === "preserve" ? "preserve" : "overwrite";
+	if ((parentId !== null && !isValidLibraryEntryId(parentId)) || (folderPath !== null && typeof folderPath !== "string") ||
+		!files.length || files.length > MAX_LIBRARY_UPLOAD_FILES ||
 		files.some((entry) => typeof entry === "string") ||
 		(paths.length > 0 && (paths.length !== files.length || paths.some((entry) => typeof entry !== "string")))) {
 		return Response.json({ error: "Invalid Study Library upload." }, { status: 400 });
@@ -21,6 +25,8 @@ export async function POST(request: Request) {
 	try {
 		return Response.json(await uploadToLibrary({
 			parentId: typeof parentId === "string" ? parentId : null,
+			...(typeof folderPath === "string" && folderPath.trim() ? { folderPath: folderPath.trim() } : {}),
+			conflictPolicy,
 			files: await Promise.all((files as File[]).map(async (file, index) => ({
 				relativePath: (paths[index] as string | undefined) ?? file.name,
 				declaredMimeType: file.type,

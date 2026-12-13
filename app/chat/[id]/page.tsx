@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
-import { slotsConfigured } from "@/src/core";
+import { slotsConfigured, syncGoalLibraryAccess } from "@/src/core";
 import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, stores, turnFailure } from "@/src/server";
 import { requirePageAuth } from "../../_lib/auth.ts";
 
@@ -18,9 +18,17 @@ export default async function ChatPage({
 	const chat = getChat(id);
 	if (!chat) notFound();
 	const { goalId, roadmapNodeId } = chat.learningContext ?? {};
-	const topic = goalId && roadmapNodeId
-		? stores.goalsStore.getGoal(goalId)?.nodes.find((node) => node.id === roadmapNodeId)
+	const goal = goalId ? stores.goalsStore.getGoal(goalId) : null;
+	const topic = goal && roadmapNodeId
+		? goal.nodes.find((node) => node.id === roadmapNodeId)
 		: undefined;
+	const effectiveLibraryAccess = goal
+		? syncGoalLibraryAccess(
+				chat.settings?.libraryAccess,
+				chat.settings?.goalLibrarySync,
+				goal.libraryRefs?.map((ref) => ref.id) ?? [],
+			).libraryAccess
+		: chat.settings?.libraryAccess;
 	// The persistent setup CTA's seed (BYOK, owner 2026-09-22): slotsConfigured
 	// over the settings record, server-read — the same gate home/new read. The
 	// server's 503 stays the truth; this only decides whether the pill rides.
@@ -30,13 +38,13 @@ export default async function ChatPage({
 			key={chat.id}
 			chatId={chat.id}
 			title={chat.title}
-			studyPlanTopic={goalId && topic ? { goalId, id: topic.id, title: topic.title } : undefined}
+			studyPlanTopic={goal ? { goalId: goal.id, id: topic?.id ?? "", title: topic?.title ?? goal.title } : undefined}
 			kind={chat.kind ?? "teach"}
 			// Wave D: the record IS native agent history — the client view is
 			// derived app-side (core/view.ts projectView; GET serves the same
 			// native messages).
 			initialMessages={chat.messages}
-			initialLibraryAccess={chat.settings?.libraryAccess}
+			initialLibraryAccess={effectiveLibraryAccess}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={prompt}

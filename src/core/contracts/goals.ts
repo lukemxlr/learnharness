@@ -258,3 +258,29 @@ export interface GoalWithReadiness {
 	readiness: ExamReadinessBreakdown;
 	resumableTopicIds?: string[];
 }
+
+/**
+ * Shared predicate (E2-A): identifies whether a persisted chat belongs to a specific
+ * goal + roadmap node as a resumable teaching lesson (never practice, never a different
+ * goal, and never a graph-picked session).
+ */
+export function isGoalTopicTeachingChat(
+	chat: {
+		kind?: string;
+		learningContext?: { goalId?: string; roadmapNodeId?: string; sessionIntent?: string };
+		messages?: ReadonlyArray<{ role?: string; customType?: string }>;
+	} | null | undefined,
+	goalId: string,
+	validNodeIds: ReadonlySet<string>,
+): string | null {
+	if (!chat || chat.kind === "practice") return null;
+	const context = chat.learningContext;
+	const nodeId = context?.roadmapNodeId;
+	if (!context || context.goalId !== goalId || context.sessionIntent !== "teach" || !nodeId || !validNodeIds.has(nodeId)) {
+		return null;
+	}
+	if (chat.messages?.some((m) => m.role === "custom" && m.customType === "graph-context")) {
+		return null;
+	}
+	return nodeId;
+}

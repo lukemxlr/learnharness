@@ -322,6 +322,17 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const [bannerRetry, setBannerRetry] = useState<(() => void) | null>(null);
 	const [busyMutationId, setBusyMutationId] = useState<string | null>(null);
 
+	function goalLinkForCompetencies(competencyIds: readonly string[]): { goalId?: string; nodeId?: string } {
+		if (competencyIds.length === 0) return {};
+		// Unambiguous only when EVERY competency links somewhere and all links share one goal.
+		if (competencyIds.some((cid) => !(snapshot.goalLinksByCompetencyId?.[cid]?.length))) return {};
+		const links = competencyIds.flatMap((cid) => snapshot.goalLinksByCompetencyId?.[cid] ?? []);
+		const goalIds = new Set(links.map((l) => l.goalId));
+		if (goalIds.size !== 1) return {};
+		const nodeIds = new Set(links.map((l) => l.nodeId));
+		return { goalId: [...goalIds][0], ...(nodeIds.size === 1 ? { nodeId: [...nodeIds][0] } : {}) };
+	}
+
 	async function launchTargetedPractice(opts: {
 		key: string;
 		title: string;
@@ -331,17 +342,48 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		hiddenWatchpointIds?: string[];
 		intent: SessionIntent;
 		openingPrompt: string;
+		goalId?: string;
+		nodeId?: string;
+		fresh?: boolean;
+		kind?: "teach" | "practice";
 	}) {
 		setLaunchingId(opts.key);
 		setBanner(null);
 		setBannerRetry(null);
 		try {
+			if (opts.goalId) {
+				const goalRes = await fetch(`/api/goals/${encodeURIComponent(opts.goalId)}/sessions`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						...(opts.nodeId ? { nodeId: opts.nodeId } : {}),
+						mode: opts.intent,
+						...(opts.fresh ? { fresh: true } : {}),
+						title: opts.title,
+						openingPrompt: opts.openingPrompt,
+						competencyIds: opts.competencyIds,
+						...(opts.hiddenWatchpointIds?.length ? { hiddenWatchpointIds: opts.hiddenWatchpointIds } : {}),
+					}),
+				});
+				if (goalRes.ok) {
+					const launched = (await goalRes.json()) as { chatId: string; openingPrompt?: string; resumed?: boolean };
+					if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt, launched.resumed);
+					router.push(`/chat/${launched.chatId}`);
+					return;
+				}
+				if (goalRes.status !== 404) {
+					setBanner("Could not start a practice session. Check your AI provider setup in Settings or retry.");
+					setBannerRetry(() => () => void launchTargetedPractice(opts));
+					return;
+				}
+				void refresh();
+			}
 			const res = await fetch("/api/chats", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
 					title: opts.title,
-					kind: "practice",
+					kind: opts.kind ?? "practice",
 					learningContext: {
 						subject: opts.subject,
 						topic: opts.topic,
@@ -952,6 +994,22 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																	: comp.state.masteryStatus === "watchpoint"
 																		? "contrast_drill"
 																		: "practice";
+														const goalLinks = snapshot.goalLinksByCompetencyId?.[comp.id] ?? [];
+														const singleGoalLink = goalLinks.length === 1 ? goalLinks[0] : undefined;
+														const launchTeach = (link: (typeof goalLinks)[number], fresh = false) =>
+															void launchTargetedPractice({
+																key: `${comp.id}:teach:${link.goalId}:${link.nodeId}:${fresh ? "fresh" : "resume"}`,
+																title: `${link.canResume && !fresh ? "Continue Learning" : fresh ? "Start fresh" : "Learn Topic"}: ${link.nodeTitle}`,
+																subject: comp.subject,
+																topic: comp.topic,
+																competencyIds: [comp.id],
+																intent: "teach",
+																kind: "teach",
+																goalId: link.goalId,
+																nodeId: link.nodeId,
+																...(fresh ? { fresh: true } : {}),
+																openingPrompt: `Please teach me "${link.nodeTitle}" in ${comp.subject}.`,
+															});
 														return (
 															<div
 																key={comp.id}
@@ -1002,6 +1060,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																			)}
 																		</p>
 																	</div>
+																	<div className="flex flex-wrap items-center gap-1.5 max-sm:self-start shrink-0">
 																	<Button
 																		type="button"
 																		size="sm"
@@ -1014,6 +1073,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				subject: comp.subject,
 																				topic: comp.topic,
 																				competencyIds: [comp.id],
+																				...(singleGoalLink ? { goalId: singleGoalLink.goalId, nodeId: singleGoalLink.nodeId } : {}),
 																				intent,
 																				openingPrompt:
 																					intent === "blind_retest"
@@ -1028,6 +1088,33 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		<DumbbellIcon className="size-3.5" />
 																		<span>{launchingId === comp.id ? "Starting…" : actionLabel}</span>
 																	</Button>
+																	{singleGoalLink && (
+																		<>
+																			<Button
+																				type="button"
+																				size="sm"
+																				variant="outline"
+																				disabled={launchingId === `${comp.id}:teach:${singleGoalLink.goalId}:${singleGoalLink.nodeId}:resume`}
+																				onClick={() => launchTeach(singleGoalLink)}
+																				className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+																			>
+																				<span>{singleGoalLink.canResume ? "Continue Learning" : "Learn Topic"}</span>
+																			</Button>
+																			{singleGoalLink.canResume && (
+																				<Button
+																					type="button"
+																					size="sm"
+																					variant="ghost"
+																					disabled={launchingId === `${comp.id}:teach:${singleGoalLink.goalId}:${singleGoalLink.nodeId}:fresh`}
+																					onClick={() => launchTeach(singleGoalLink, true)}
+																					className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+																				>
+																					<span>Start fresh</span>
+																				</Button>
+																			)}
+																		</>
+																	)}
+																	</div>
 																</div>
 
 																<details className="group pl-4.5 text-xs text-muted-foreground">
@@ -1044,6 +1131,37 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				? ` · Last practiced: ${formatShortDate(comp.state.lastEvidenceAt)}`
 																				: ""}
 																		</p>
+																		{goalLinks.length > 1 && (
+																			<div className="space-y-1.5">
+																				{goalLinks.map((link) => (
+																					<div key={`${link.goalId}:${link.nodeId}`} className="flex flex-wrap items-center gap-1.5">
+																						<span className="text-xs font-medium text-foreground">{link.goalTitle} · {link.nodeTitle}:</span>
+																						<Button
+																							type="button"
+																							size="sm"
+																							variant="outline"
+																							disabled={launchingId === `${comp.id}:teach:${link.goalId}:${link.nodeId}:resume`}
+																							onClick={() => launchTeach(link)}
+																							className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
+																						>
+																							{link.canResume ? "Continue Learning" : "Learn Topic"}
+																						</Button>
+																						{link.canResume && (
+																							<Button
+																								type="button"
+																								size="sm"
+																								variant="ghost"
+																								disabled={launchingId === `${comp.id}:teach:${link.goalId}:${link.nodeId}:fresh`}
+																								onClick={() => launchTeach(link, true)}
+																								className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
+																							>
+																								Start fresh
+																							</Button>
+																						)}
+																					</div>
+																				))}
+																			</div>
+																		)}
 																		<div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
 																			{subjectCompetencies.length > 1 && (
 																				mergeSourceId === comp.id ? (
@@ -1206,6 +1324,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				subject: wp.subject,
 																				topic: wp.topic,
 																				competencyIds: wp.competencyIds,
+																				...goalLinkForCompetencies(wp.competencyIds),
 																				hiddenWatchpointIds: [wp.id],
 																				intent: "contrast_drill",
 																				openingPrompt: `Please give me a focused practice problem on "${wp.topic}" in ${wp.subject} so I can practice distinguishing the right approach on my own.`,

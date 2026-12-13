@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { FileCode2Icon, FileSpreadsheetIcon, FileTextIcon } from "lucide-react";
 import type { AttachmentRef } from "@/src/core";
@@ -8,11 +9,55 @@ import { useSessionMermaid } from "./session-overlay";
 // Use session prose metrics, not the compact labels surrounding thinking/images.
 const previewSize = "calc(var(--lh-prose-size) * var(--lh-prose-leading) * 5)";
 
+function SaveToLibraryButton({ chatId, attachmentId }: { chatId: string; attachmentId: string }) {
+	const [state, setState] = useState<"idle" | "saving" | "saved" | "inLibrary">("idle");
+	const [error, setError] = useState<string | null>(null);
+
+	async function save() {
+		if (state === "saving" || state === "saved" || state === "inLibrary") return;
+		setState("saving");
+		setError(null);
+		try {
+			const res = await fetch(
+				`/api/chats/${encodeURIComponent(chatId)}/attachments/${encodeURIComponent(attachmentId)}/save-to-library`,
+				{ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) },
+			);
+			const data = (await res.json().catch(() => ({}))) as { reused?: boolean; error?: string };
+			if (!res.ok) throw new Error(data.error ?? "Could not save to Study Library.");
+			setState(data.reused ? "inLibrary" : "saved");
+		} catch (err) {
+			setState("idle");
+			setError(err instanceof Error ? err.message : "Could not save to Study Library.");
+		}
+	}
+
+	const label = state === "saving" ? "Saving…" : state === "saved" ? "Saved" : state === "inLibrary" ? "In Library" : "Save to Library";
+	return (
+		<span className="inline-flex flex-wrap items-center gap-1.5">
+			<button
+				type="button"
+				disabled={state === "saving" || state === "saved" || state === "inLibrary"}
+				onClick={() => void save()}
+				className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center rounded-md border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+			>
+				{label}
+			</button>
+			{error && (
+				<span role="alert" className="text-xs text-destructive">
+					{error}
+				</span>
+			)}
+		</span>
+	);
+}
+
 /** Explicit native image data and persisted attachment references. */
 export function SubmittedImages({
+	chatId,
 	images,
 	attachments,
 }: {
+	chatId?: string;
 	images?: readonly Readonly<ImageContent>[];
 	attachments?: readonly AttachmentRef[];
 }) {
@@ -24,8 +69,8 @@ export function SubmittedImages({
 		{fileAttachments.length > 0 && (
 			<div className="mt-2 flex flex-wrap gap-2">
 				{fileAttachments.map((att, index) => (
+					<span key={`${att.id}-${index}`} className="inline-flex flex-wrap items-center gap-1.5">
 					<a
-						key={`${att.id}-${index}`}
 						href={att.url}
 						target="_blank"
 						rel="noopener noreferrer"
@@ -41,6 +86,8 @@ export function SubmittedImages({
 						)}
 						<span>{att.filename}</span>
 					</a>
+					{chatId && <SaveToLibraryButton chatId={chatId} attachmentId={att.id} />}
+					</span>
 				))}
 			</div>
 		)}
@@ -73,6 +120,11 @@ export function SubmittedImages({
 						const element = event.currentTarget.querySelector("img");
 						if (element?.naturalWidth && element.naturalHeight) viewer.openImage?.({ src, width: element.naturalWidth, height: element.naturalHeight });
 					}}>{preview}</button> : preview}
+				{chatId && (
+					<div className="mt-2 flex justify-center">
+						<SaveToLibraryButton chatId={chatId} attachmentId={att.id} />
+					</div>
+				)}
 			</figure>;
 		})}
 	</div>;

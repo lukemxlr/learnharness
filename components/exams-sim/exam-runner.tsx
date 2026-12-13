@@ -90,7 +90,7 @@ function formatClock(totalSeconds: number): string {
 	return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
 
-export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamSimulation }) {
+export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSimulation: MockExamSimulation; resumableTopicIds?: readonly string[] }) {
 	const router = useRouter();
 	const { setFocusMode } = useSidebar();
 	const [sim, setSim] = useState<MockExamSimulation>(initialSimulation);
@@ -1062,7 +1062,7 @@ export function ExamRunner({ initialSimulation }: { initialSimulation: MockExamS
 			)}
 
 			{isGraded ? (
-				<ExamResultsView simulation={sim} onUpdated={(next) => setSim(next)} />
+				<ExamResultsView simulation={sim} onUpdated={(next) => setSim(next)} resumableTopicIds={resumableTopicIds} />
 			) : (
 			<main className="flex-1 overflow-y-auto px-6 py-5 max-sm:px-3.5">
 				<div className="mx-auto max-w-5xl space-y-5">

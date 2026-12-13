@@ -21,8 +21,118 @@ import { documentToMarkdown } from "../agent/subagents/pdf-markdown.ts";
 import { renderOpenPdfPage } from "../agent/subagents/headless.ts";
 import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
+import type { MaterialCoverageEntry } from "../core/contracts/goals.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { inspectPdfBytes, MAX_INSPECT_PDF_PAGES, type InspectedPdfDocument } from "./pdf-page-inspector.ts";
+
+export interface OnDemandCoverageTracker {
+	onMaterialInspected: NonNullable<GoalMaterialToolHooks["onMaterialInspected"]>;
+	applyToCoverage: (coverage: readonly MaterialCoverageEntry[]) => MaterialCoverageEntry[];
+}
+
+/**
+ * Shared tracker for Coach & Exam Generator: folds on-demand page, visual, AND
+ * page-less text reads (`offsetChars`) back into transparent MaterialCoverageEntry records.
+ */
+export function createOnDemandCoverageTracker(): OnDemandCoverageTracker {
+	const pagesBySource = new Map<string, Set<number>>();
+	const visualsBySource = new Map<string, number>();
+	const textBySource = new Map<string, { maxEnd: number; charsRead: number; totalChars: number; ranges: Array<[number, number]> }>();
+
+	return {
+		onMaterialInspected({ sourceId, pagesRead, visualsInspected, charsRead, offsetStart, offsetEnd, totalChars }) {
+			if (pagesRead.length > 0) {
+				const set = pagesBySource.get(sourceId) ?? new Set<number>();
+				for (const p of pagesRead) set.add(p);
+				pagesBySource.set(sourceId, set);
+			}
+			if (visualsInspected > 0) {
+				visualsBySource.set(sourceId, (visualsBySource.get(sourceId) ?? 0) + visualsInspected);
+			}
+			if (typeof charsRead === "number" && charsRead > 0) {
+				const prev = textBySource.get(sourceId) ?? { maxEnd: 0, charsRead: 0, totalChars: totalChars ?? 0, ranges: [] };
+				const start = typeof offsetStart === "number" ? offsetStart : 0;
+				const end = typeof offsetEnd === "number" ? offsetEnd : start + charsRead;
+				prev.maxEnd = Math.max(prev.maxEnd, end);
+				prev.charsRead += charsRead;
+				if (typeof totalChars === "number" && totalChars > prev.totalChars) prev.totalChars = totalChars;
+				prev.ranges.push([start, end]);
+				textBySource.set(sourceId, prev);
+			}
+		},
+		applyToCoverage(coverage) {
+			return coverage.map((entry) => {
+				const extraPages = pagesBySource.get(entry.sourceId);
+				const extraVisuals = visualsBySource.get(entry.sourceId) ?? 0;
+				const extraText = textBySource.get(entry.sourceId);
+				if (!extraPages?.size && extraVisuals === 0 && !extraText) return entry;
+
+				const nextVisuals = Math.min(entry.visualAssetsTotal, entry.visualAssetsInspected + extraVisuals);
+				const nextCharsTotal = Math.max(entry.charsTotal, extraText?.totalChars ?? 0);
+				const nextCharsIncluded = extraText
+					? Math.min(
+							nextCharsTotal || Math.max(entry.charsIncluded, extraText.maxEnd),
+							Math.max(entry.charsIncluded, extraText.maxEnd, entry.charsIncluded + extraText.charsRead),
+						)
+					: entry.charsIncluded;
+
+				let nextUnits = entry.unitsIncluded;
+				if (extraPages && extraPages.size > 0) {
+					nextUnits = entry.unitsTotal > 0
+						? Math.min(entry.unitsTotal, Math.max(entry.unitsIncluded, extraPages.size))
+						: Math.max(entry.unitsIncluded, extraPages.size);
+				} else if (extraText && nextCharsTotal > 0 && entry.unitsTotal > 0) {
+					nextUnits = Math.min(
+						entry.unitsTotal,
+						Math.max(entry.unitsIncluded, Math.round(entry.unitsTotal * (nextCharsIncluded / nextCharsTotal))),
+					);
+				} else if (extraText && entry.unitsTotal === 0 && nextCharsIncluded > 0) {
+					nextUnits = 1;
+				}
+
+				const notes: string[] = [];
+				if (extraPages && extraPages.size > 0) {
+					notes.push(
+						`Inspected page${extraPages.size === 1 ? "" : "s"} ${[...extraPages].sort((a, b) => a - b).join(", ")} on demand.`,
+					);
+				}
+				if (extraText && extraText.charsRead > 0) {
+					const lastRange = extraText.ranges.at(-1);
+					notes.push(
+						lastRange
+							? `Inspected text section (chars ${lastRange[0]}–${lastRange[1]}) on demand.`
+							: `Inspected ${extraText.charsRead} additional characters on demand.`,
+					);
+				}
+				if (extraVisuals > 0 && (!extraPages || extraPages.size === 0)) {
+					notes.push(
+						`Inspected ${extraVisuals} additional visual item${extraVisuals === 1 ? "" : "s"} on demand.`,
+					);
+				}
+
+				let nextStatus = entry.status;
+				if (
+					entry.status !== "unreadable" &&
+					(nextCharsTotal === 0 || nextCharsIncluded >= nextCharsTotal) &&
+					nextVisuals >= entry.visualAssetsTotal &&
+					(entry.unitsTotal === 0 || nextUnits >= entry.unitsTotal)
+				) {
+					nextStatus = "full";
+				}
+
+				return {
+					...entry,
+					status: nextStatus,
+					unitsIncluded: nextUnits,
+					charsTotal: nextCharsTotal,
+					charsIncluded: nextCharsIncluded,
+					visualAssetsInspected: nextVisuals,
+					warnings: [...entry.warnings, ...notes],
+				};
+			});
+		},
+	};
+}
 
 const MAX_TEXT_PAGES_PER_CALL = 10;
 const MAX_VISION_PAGES_PER_CALL = 4;
@@ -37,10 +147,19 @@ export interface GoalMaterialToolHooks {
 	supportsVision: boolean;
 	imageResizeOptions?: ModelImageResizeOptions;
 	dataDir?: string;
+	/** Optional pre-populated caches (from assembleMaterialBundle) to avoid re-parsing PDFs/docs in the same turn. */
+	initialCaches?: {
+		pdfTriage?: Map<string, InspectedPdfDocument>;
+		docText?: Map<string, string>;
+	};
 	onMaterialInspected?: (info: {
 		sourceId: string;
 		pagesRead: number[];
 		visualsInspected: number;
+		charsRead?: number;
+		offsetStart?: number;
+		offsetEnd?: number;
+		totalChars?: number;
 	}) => void;
 }
 
@@ -88,8 +207,8 @@ export function createGoalMaterialTools(
 	hooks: GoalMaterialToolHooks,
 ): Record<string, AgentTool<any>> {
 	const loadedCache = new Map<string, LoadedSource | { error: string }>();
-	const pdfTriageCache = new Map<string, InspectedPdfDocument>();
-	const docTextCache = new Map<string, string>();
+	const pdfTriageCache = new Map<string, InspectedPdfDocument>(hooks.initialCaches?.pdfTriage);
+	const docTextCache = new Map<string, string>(hooks.initialCaches?.docText);
 	let toolCallsUsed = 0;
 	let visionImagesUsed = 0;
 	let textCharsUsed = 0;
@@ -262,36 +381,93 @@ export function createGoalMaterialTools(
 				if (loaded.mimeType === "application/pdf") {
 					let opened: Awaited<ReturnType<typeof openPdfBytes>> | undefined;
 					try {
-						opened = await openPdfBytes(Uint8Array.from(loaded.bytes), signal);
-						const totalPages = opened.doc.numPages;
-						if (totalPages === 0) {
-							return textResult(`PDF "${loaded.displayName}" has 0 pages.`, true);
-						}
+						const cachedTriage = pdfTriageCache.get(loaded.source.sourceId);
 						const spec = typeof input?.pages === "string" && input.pages.trim() ? input.pages.trim() : "1-5";
-						const parsed = parsePageSpec(spec, totalPages);
-						if (parsed.length === 0) {
-							return textResult(
-								`No valid pages matched "${spec}" for "${loaded.displayName}" (total pages: ${totalPages}).`,
-								true,
-							);
-						}
-						const selected = parsed.slice(0, MAX_TEXT_PAGES_PER_CALL);
-						const truncatedSpec = parsed.length > selected.length;
+						let totalPages: number;
+						let selected: number[];
+						let truncatedSpec: boolean;
+						const mdByPage = new Map<number, { kind: "text" | "scanned_image" | "annotated_handwriting" | "empty" | "unreadable"; markdown: string; needsVision: boolean }>();
 
-						// Extract markdown ONLY for the requested pages (avoids parsing 500-page books into RAM)
-						const mdPages = await documentToMarkdown(opened.doc, selected, signal);
-						const mdByPage = new Map<number, { kind: string; markdown: string }>();
-						for (const p of mdPages) {
-							mdByPage.set(p.number, {
-								kind: p.kind,
-								markdown: p.kind === "text" ? p.markdown.trim() : "",
-							});
+						if (cachedTriage && cachedTriage.pageCount > 0) {
+							totalPages = cachedTriage.pageCount;
+							const parsed = parsePageSpec(spec, totalPages);
+							if (parsed.length === 0) {
+								return textResult(
+									`No valid pages matched "${spec}" for "${loaded.displayName}" (total pages: ${totalPages}).`,
+									true,
+								);
+							}
+							selected = parsed.slice(0, MAX_TEXT_PAGES_PER_CALL);
+							truncatedSpec = parsed.length > selected.length;
+							const visualSet = new Set(cachedTriage.visualPages);
+							const missingFromTriage: number[] = [];
+							for (const pg of selected) {
+								const pageEntry = cachedTriage.pages.find((p) => p.page === pg);
+								if (pageEntry) {
+									mdByPage.set(pg, {
+										kind: pageEntry.classification,
+										markdown: (cachedTriage.pageMarkdown[pg] ?? "").trim(),
+										needsVision: visualSet.has(pg) || pageEntry.classification === "scanned_image" || pageEntry.classification === "annotated_handwriting",
+									});
+								} else {
+									missingFromTriage.push(pg);
+								}
+							}
+							if (missingFromTriage.length > 0) {
+								opened = await openPdfBytes(Uint8Array.from(loaded.bytes), signal);
+								const mdPages = await documentToMarkdown(opened.doc, missingFromTriage, signal);
+								for (const p of mdPages) {
+									const isImg = p.kind === "image-only";
+									mdByPage.set(p.number, {
+										kind: isImg ? "scanned_image" : p.kind === "text" && p.markdown.trim() ? "text" : "empty",
+										markdown: p.kind === "text" ? p.markdown.trim() : "",
+										needsVision: isImg,
+									});
+								}
+							}
+						} else {
+							opened = await openPdfBytes(Uint8Array.from(loaded.bytes), signal);
+							totalPages = opened.doc.numPages;
+							if (totalPages === 0) {
+								return textResult(`PDF "${loaded.displayName}" has 0 pages.`, true);
+							}
+							const parsed = parsePageSpec(spec, totalPages);
+							if (parsed.length === 0) {
+								return textResult(
+									`No valid pages matched "${spec}" for "${loaded.displayName}" (total pages: ${totalPages}).`,
+									true,
+								);
+							}
+							selected = parsed.slice(0, MAX_TEXT_PAGES_PER_CALL);
+							truncatedSpec = parsed.length > selected.length;
+
+							// Extract markdown + detect embedded images/scans ONLY for the requested pages.
+							const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+							const mdPages = await documentToMarkdown(opened.doc, selected, signal);
+							for (const p of mdPages) {
+								const text = p.kind === "text" ? p.markdown.trim() : "";
+								let isVisual = p.kind === "image-only";
+								if (!isVisual && text.length < 40) {
+									try {
+										const pdfPage = await opened.doc.getPage(p.number);
+										const ops = await pdfPage.getOperatorList();
+										if (ops.fnArray.some((fn: number) => fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject)) {
+											isVisual = true;
+										}
+									} catch { /* ignore operator scan error */ }
+								}
+								mdByPage.set(p.number, {
+									kind: isVisual ? "scanned_image" : text ? "text" : "empty",
+									markdown: text,
+									needsVision: isVisual,
+								});
+							}
 						}
 
 						const visualRequested = selected.filter((pg) => {
 							if (input?.renderVision === true) return true;
 							const entry = mdByPage.get(pg);
-							return entry?.kind === "image-only";
+							return Boolean(entry?.needsVision);
 						});
 						const remainingVisionSlots = Math.max(0, MAX_TOOL_VISION_IMAGES_PER_TURN - visionImagesUsed);
 						const toRender = hooks.supportsVision
@@ -299,10 +475,13 @@ export function createGoalMaterialTools(
 							: [];
 
 						const renderedImages: Array<{ page: number; data: string; mimeType: string }> = [];
+						if (toRender.length > 0 && !opened) {
+							opened = await openPdfBytes(Uint8Array.from(loaded.bytes), signal);
+						}
 						for (const pg of toRender) {
 							signal?.throwIfAborted();
 							try {
-								const page = await opened.doc.getPage(pg);
+								const page = await opened!.doc.getPage(pg);
 								const png = await renderOpenPdfPage(page, { dpi: 150, fitLongSide: 1600 }, signal);
 								const processed = await processImage(png, "image/png", {
 									resizeOptions: hooks.imageResizeOptions,
@@ -350,14 +529,16 @@ export function createGoalMaterialTools(
 
 						for (const pg of selected) {
 							const info = mdByPage.get(pg);
-							const kind = info?.kind === "image-only" ? "scanned_image" : info?.markdown ? "text" : "empty";
+							const kind = info?.kind ?? "empty";
 							const md = info?.markdown ?? "";
 							const body =
 								md.length > 0
 									? md.slice(0, Math.max(0, charBudget))
 									: kind === "empty"
 										? "(empty page)"
-										: "(no extractable text — see rendered image if available)";
+										: kind === "unreadable"
+											? "(unreadable page)"
+											: "(no extractable text — see rendered image if available)";
 							if (md.length > 0) {
 								charBudget = Math.max(0, charBudget - body.length);
 								textCharsUsed += body.length;
@@ -416,6 +597,10 @@ export function createGoalMaterialTools(
 							sourceId: loaded.source.sourceId,
 							pagesRead: [],
 							visualsInspected: 0,
+							charsRead: slice.length,
+							offsetStart: offset,
+							offsetEnd: end,
+							totalChars: fullText.length,
 						});
 						return textResult(`${header}\n\n${slice || "(end of document)"}${footer}`);
 					} catch (err) {
@@ -460,6 +645,7 @@ export function createGoalMaterialTools(
 				}
 
 				const hits: string[] = [];
+				const visualHints: string[] = [];
 				for (const src of targets) {
 					if (hits.length >= MAX_SEARCH_HITS) break;
 					const loaded = loadSource(src);
@@ -468,6 +654,9 @@ export function createGoalMaterialTools(
 					if (loaded.mimeType === "application/pdf") {
 						try {
 							const triage = await getPdfTriage(loaded, signal);
+							if (triage.visualPages.length > 0) {
+								visualHints.push(`${loaded.displayName} (id: ${src.sourceId}): scanned/visual pages ${triage.visualPages.slice(0, 12).join(", ")}${triage.visualPages.length > 12 ? "…" : ""}`);
+							}
 							for (const [pgStr, md] of Object.entries(triage.pageMarkdown)) {
 								if (hits.length >= MAX_SEARCH_HITS) break;
 								const idx = md.toLowerCase().indexOf(needle);
@@ -504,10 +693,13 @@ export function createGoalMaterialTools(
 					}
 				}
 
+				const visualFooter = visualHints.length > 0
+					? `\nNote: Text search cannot read scanned/image-only pages. Inspect visually via read_material_pages:\n${visualHints.map((v) => `- ${v}`).join("\n")}`
+					: "";
 				if (hits.length === 0) {
-					return textResult(`No text matches for "${query}". (Scanned/image-only pages can be inspected visually via read_material_pages.)`);
+					return textResult(`No text matches for "${query}".${visualFooter || " (Scanned/image-only pages can be inspected visually via read_material_pages.)"}`);
 				}
-				return textResult(`Search results for "${query}" (${hits.length} hit${hits.length === 1 ? "" : "s"}):\n${hits.join("\n")}`);
+				return textResult(`Search results for "${query}" (${hits.length} hit${hits.length === 1 ? "" : "s"}):\n${hits.join("\n")}${visualFooter}`);
 			},
 		},
 	};

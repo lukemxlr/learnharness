@@ -12,9 +12,11 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatRecord } from "../core/contracts/chat.ts";
+import { isGoalTopicTeachingChat } from "../core/contracts/goals.ts";
 import type {
 	AdjustmentAction,
 	AdjustmentReasonCategory,
+	CompetencyGoalLink,
 	CompetencyRecord,
 	EvidenceAdjustment,
 	EvidenceAssessment,
@@ -1331,9 +1333,35 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 		}
 	}
 
+	const goalLinksByCompetencyId: Record<string, CompetencyGoalLink[]> = {};
+	for (const goal of stores.goalsStore.listGoals()) {
+		if (goal.status !== "active" || goal.nodes.length === 0) continue;
+		const validNodeIds = new Set(goal.nodes.map((n) => n.id));
+		const resumableNodes = new Set<string>();
+		for (const chatId of goal.linkedSessionIds) {
+			const nodeId = isGoalTopicTeachingChat(stores.chatStore.getChat(chatId), goal.id, validNodeIds);
+			if (nodeId) resumableNodes.add(nodeId);
+		}
+		for (const node of goal.nodes) {
+			for (const rawCid of node.competencyIds) {
+				const cid = resolveCanonicalCompetencyId(rawCid, canonicalMap);
+				const list = (goalLinksByCompetencyId[cid] ??= []);
+				if (list.some((l) => l.goalId === goal.id && l.nodeId === node.id)) continue;
+				list.push({
+					goalId: goal.id,
+					goalTitle: goal.title,
+					nodeId: node.id,
+					nodeTitle: node.title,
+					...(resumableNodes.has(node.id) ? { canResume: true } : {}),
+				});
+			}
+		}
+	}
+
 	return {
 		competencies,
 		canonicalCompetencyIds,
+		goalLinksByCompetencyId,
 		evidence: [...evidence].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
 		watchpoints: [...watchpoints].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
 		observations: [...observations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),

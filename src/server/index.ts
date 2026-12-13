@@ -85,7 +85,9 @@ export * from "./backup-guards.ts";
 export * from "./backups-v2.ts";
 export { assertProfileAdmitsOperation, assertProfileReady } from "../store/sqlite/profile-lock.ts";
 export {
-	assembleBackupTransferToFile, clearLibraryTransfer, createLibraryFolder, deleteLibraryEntry, libraryFileResponseHeaders, LibraryValidationError,
+	assembleBackupTransferToFile, clearLibraryTransfer, createLibraryFolder, deleteLibraryEntry,
+	expandLibraryRefsToMaterialSources, expandSessionLibraryAccessToMaterialSources, importChatAttachmentToLibrary,
+	libraryFileResponseHeaders, LibraryValidationError,
 	isLibraryTransferPinned, listLibrary, MAX_LIBRARY_TRANSFER_FILE_BYTES, MAX_LIBRARY_UPLOAD_FILES, MAX_LIBRARY_ZIP_UPLOAD_BYTES,
 	moveOrRenameLibraryEntry, readBackupTransfer, readLibraryDocumentExtracted, readLibraryTransfer,
 	resolveLibraryEntryById, stageLibraryTransferFile, uploadToLibrary, withPinnedLibraryTransfer,

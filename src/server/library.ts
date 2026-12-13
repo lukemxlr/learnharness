@@ -48,8 +48,11 @@ import {
 import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { withAppReadTransaction } from "../store/sqlite/db.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
-import { attachmentResponseHeaders, detectAttachmentMimeType } from "./attachments.ts";
+import { attachmentResponseHeaders, detectAttachmentMimeType, readAttachmentBytes } from "./attachments.ts";
+import { attachmentsOfMessage } from "./attachment-delivery.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
+import { inspectPdfBytes } from "./pdf-page-inspector.ts";
+import { stores } from "./stores.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { guardSourcePath, type LibraryAssetReader, type SessionLibraryPolicy } from "../agent/tools/file-access.ts";
 
@@ -1019,6 +1022,7 @@ export function deleteLibraryEntry(
 		for (const sha of removedHashes) {
 			if (!remainingHashes.has(sha)) {
 				try { fs.rmSync(/* turbopackIgnore: true */ libraryExtractedCachePath(sha, dataDir), { force: true }); } catch { /* ignore */ }
+				try { fs.rmSync(/* turbopackIgnore: true */ libraryExtractedCachePath(`${sha}.pdf`, dataDir), { force: true }); } catch { /* ignore */ }
 			}
 		}
 		emit("library-changed", {});
@@ -1071,9 +1075,14 @@ export interface LibraryUploadFileInput {
 export function uploadToLibrary(input: {
 	files: LibraryUploadFileInput[];
 	parentId?: string | null;
+	/** Optional relative folder path (e.g. "Study Plans/Chemistry Final"); auto-created if missing. */
+	folderPath?: string | null;
+	/** "overwrite" (default) replaces same-path files in-place; "preserve" relinks identical content at the target path and suffixes different content so existing files are never overwritten. */
+	conflictPolicy?: "overwrite" | "preserve";
 	dataDir?: string;
 }): Promise<LibraryUploadResult> {
 	const dataDir = input.dataDir ?? PATHS.data;
+	const conflictPolicy = input.conflictPolicy ?? "overwrite";
 	return enqueueLibraryWork(() => {
 		assertProfilePathWritable(libraryRootDir(dataDir));
 		ensureLibraryDirs(dataDir);
@@ -1086,6 +1095,14 @@ export function uploadToLibrary(input: {
 			const parent = catalog.entries.find((e) => e.id === input.parentId && e.kind === "folder");
 			if (!parent) throw new LibraryValidationError("Destination folder not found.", 404);
 			baseParentRel = parent.relPath;
+		}
+		if (input.folderPath && input.folderPath.trim()) {
+			const parsedFolder = parseSafeRelativeSegments(input.folderPath.trim());
+			if (parsedFolder.skipReason || parsedFolder.segments.length === 0) {
+				throw new LibraryValidationError(parsedFolder.skipReason ?? "Invalid destination folder path.", 400);
+			}
+			const folderRel = parsedFolder.segments.join("/");
+			baseParentRel = baseParentRel ? `${baseParentRel}/${folderRel}` : folderRel;
 		}
 
 		// Expand any top-level .zip archives into flat validated file candidates (no recursive ZIP unpacking!)
@@ -1144,6 +1161,7 @@ export function uploadToLibrary(input: {
 		const byPath = new Map(catalog.entries.map((e) => [e.relPath.toLowerCase(), e]));
 		const added: LibraryEntry[] = [];
 		const updated: LibraryEntry[] = [];
+		const reused: LibraryEntry[] = [];
 		let foldersCreated = 0;
 
 		const ensureFolderChain = (dirSegments: string[]): string | null => {
@@ -1191,7 +1209,8 @@ export function uploadToLibrary(input: {
 				continue;
 			}
 
-			const fileName = parsed.segments.at(-1)!;
+			let segments = [...parsed.segments];
+			let fileName = segments.at(-1)!;
 			const sniffed = detectAttachmentMimeType(cand.bytes, {
 				filename: fileName,
 				declaredMimeType: cand.declaredMimeType,
@@ -1210,17 +1229,66 @@ export function uploadToLibrary(input: {
 				continue;
 			}
 
-			const relPath = parsed.segments.join("/");
-			const existing = byPath.get(relPath.toLowerCase());
-			const conflicts = parsed.segments.some((_, index) => {
-				const candidate = parsed.segments.slice(0, index + 1).join("/");
-				const entry = byPath.get(candidate.toLowerCase());
-				return Boolean(entry && (entry.relPath !== candidate || entry.kind !== (index === parsed.segments.length - 1 ? "file" : "folder")));
-			});
-			if (conflicts) {
-				skipped.push({ path: cand.relativePath, reason: "Conflicts with an existing file or folder name." });
-				continue;
+			const sha256 = createHash("sha256").update(cand.bytes).digest("hex");
+			let relPath = segments.join("/");
+			let existing = byPath.get(relPath.toLowerCase());
+
+			if (conflictPolicy === "preserve") {
+				// Decision A1: Relink identical content at the exact target path; never overwrite existing files.
+				if (existing && existing.kind === "file" && existing.sha256 === sha256) {
+					reused.push(existing);
+					continue;
+				}
+				const dirConflict = segments.slice(0, -1).some((_, index) => {
+					const candidate = segments.slice(0, index + 1).join("/");
+					const entry = byPath.get(candidate.toLowerCase());
+					return Boolean(entry && entry.kind !== "folder");
+				});
+				if (dirConflict) {
+					skipped.push({ path: cand.relativePath, reason: "Conflicts with an existing file in destination folder path." });
+					continue;
+				}
+				const ext = path.posix.extname(fileName);
+				const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+				let suffix = 2;
+				while (
+					byPath.has(relPath.toLowerCase()) ||
+					fs.existsSync(assertWithinRootNoSymlinks(filesRoot, path.join(filesRoot, relPath)))
+				) {
+					const altName = sanitizeLibrarySegment(`${stem} (${suffix})${ext}`) ?? `${stem}_${suffix}${ext}`;
+					segments = [...segments.slice(0, -1), altName];
+					fileName = altName;
+					relPath = segments.join("/");
+					const altExisting = byPath.get(relPath.toLowerCase());
+					if (altExisting && altExisting.kind === "file" && altExisting.sha256 === sha256) {
+						reused.push(altExisting);
+						existing = altExisting;
+						break;
+					}
+					suffix++;
+					if (suffix > 500) {
+						skipped.push({ path: cand.relativePath, reason: "Too many duplicate filenames in target folder." });
+						existing = undefined;
+						break;
+					}
+				}
+				if (existing && existing.kind === "file" && existing.sha256 === sha256 && reused.includes(existing)) {
+					continue;
+				}
+				if (suffix > 500) continue;
+				existing = undefined;
+			} else {
+				const conflicts = segments.some((_, index) => {
+					const candidate = segments.slice(0, index + 1).join("/");
+					const entry = byPath.get(candidate.toLowerCase());
+					return Boolean(entry && (entry.relPath !== candidate || entry.kind !== (index === segments.length - 1 ? "file" : "folder")));
+				});
+				if (conflicts) {
+					skipped.push({ path: cand.relativePath, reason: "Conflicts with an existing file or folder name." });
+					continue;
+				}
 			}
+
 			const absFile = assertWithinRootNoSymlinks(filesRoot, path.join(filesRoot, relPath));
 			if (!existing && fs.existsSync(absFile)) {
 				skipped.push({ path: cand.relativePath, reason: "A server file with this name already exists." });
@@ -1234,11 +1302,10 @@ export function uploadToLibrary(input: {
 				continue;
 			}
 
-			const dirSegments = parsed.segments.slice(0, -1);
+			const dirSegments = segments.slice(0, -1);
 			const parentId = ensureFolderChain(dirSegments);
 			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(absFile), { recursive: true });
 			writeBinaryAtomicSync(absFile, cand.bytes);
-			const sha256 = createHash("sha256").update(cand.bytes).digest("hex");
 			currentTotalBytes += deltaBytes;
 
 			if (existing && existing.kind === "file") {
@@ -1286,11 +1353,66 @@ export function uploadToLibrary(input: {
 		return {
 			added,
 			updated,
+			...(reused.length > 0 ? { reused } : {}),
 			foldersCreated,
 			skipped,
 			totalBytes: currentTotalBytes,
 		};
 	}, dataDir);
+}
+
+/**
+ * Conscious learner transfer of a chat-bound attachment into the Study Library (Q3 / A05).
+ * Strictly verifies the attachment belongs to the given chat and rejects any exam submission
+ * or GoodNotes answer upload so exam artifacts never leak into general study materials.
+ */
+export async function importChatAttachmentToLibrary(
+	chatId: string,
+	attachmentId: string,
+	opts?: { folderPath?: string; dataDir?: string },
+): Promise<{ entry: LibraryEntry; ref: LibraryRef; reused: boolean }> {
+	const dataDir = opts?.dataDir ?? PATHS.data;
+	const chat = stores.chatStore.getChat(chatId);
+	if (!chat) throw new LibraryValidationError("Session not found.", 404);
+	const chatRef = chat.messages.flatMap(attachmentsOfMessage).find((item) => item.id === attachmentId);
+	if (!chatRef) {
+		throw new LibraryValidationError("Attachment does not belong to this session.", 404);
+	}
+	for (const sim of stores.examSimStore.listFullSimulations()) {
+		if (sim.goodNotesUpload?.attachmentId === attachmentId) {
+			throw new LibraryValidationError("Exam submissions cannot be added to the Study Library.", 400);
+		}
+		for (const ans of Object.values(sim.answers)) {
+			if (ans.attachmentIds.includes(attachmentId)) {
+				throw new LibraryValidationError("Exam submissions cannot be added to the Study Library.", 400);
+			}
+		}
+	}
+	const loaded = readAttachmentBytes(attachmentId, dataDir);
+	if (!loaded) {
+		throw new LibraryValidationError("Attachment file could not be found on disk.", 404);
+	}
+	const result = await uploadToLibrary({
+		files: [
+			{
+				relativePath: loaded.meta.filename || chatRef.filename,
+				bytes: loaded.bytes,
+				declaredMimeType: loaded.meta.mimeType,
+			},
+		],
+		folderPath: opts?.folderPath?.trim() || "Chat Imports",
+		conflictPolicy: "preserve",
+		dataDir,
+	});
+	const entry = result.added[0] ?? result.reused?.[0] ?? result.updated[0];
+	if (!entry) {
+		throw new LibraryValidationError(result.skipped[0]?.reason ?? "Could not save attachment to Study Library.", 400);
+	}
+	return {
+		entry,
+		ref: { id: entry.id, kind: "file", labelSnapshot: entry.relPath },
+		reused: Boolean(result.reused?.some((item) => item.id === entry.id)),
+	};
 }
 
 /**
@@ -1336,9 +1458,10 @@ export async function readLibraryDocumentExtracted(
 export function expandLibraryRefsToMaterialSources(
 	refs: readonly LibraryRef[] | undefined,
 	dataDir: string = PATHS.data,
+	preReconciledCatalog?: LibraryCatalog,
 ): MaterialBundleSource[] {
 	if (!refs || refs.length === 0) return [];
-	const catalog = reconcileLibraryCatalog(dataDir);
+	const catalog = preReconciledCatalog ?? reconcileLibraryCatalog(dataDir);
 	const byId = new Map(catalog.entries.map((e) => [e.id, e]));
 	const filesRoot = libraryFilesDir(dataDir);
 	const seenFileIds = new Set<string>();
@@ -1388,12 +1511,52 @@ export function expandLibraryRefsToMaterialSources(
 }
 
 /**
+ * Expands a chat session's active Study Library access policy (`off` | `selected` | `all`)
+ * into scoped `MaterialBundleSource[]` for shared on-demand reading/search tools.
+ * Revoked or deleted entries are never included.
+ */
+export function expandSessionLibraryAccessToMaterialSources(
+	access: SessionLibraryAccess | undefined,
+	dataDir: string = PATHS.data,
+	preReconciledCatalog?: LibraryCatalog,
+): MaterialBundleSource[] {
+	const mode = access?.mode ?? "selected";
+	if (mode === "off") return [];
+	if (mode === "selected" && !access?.allowedIds.length) return [];
+	const catalog = preReconciledCatalog ?? reconcileLibraryCatalog(dataDir);
+	const filesRoot = libraryFilesDir(dataDir);
+	if (mode === "all") {
+		return catalog.entries
+			.filter((e) => e.kind === "file" && Boolean(e.mimeType))
+			.sort((a, b) => a.relPath.localeCompare(b.relPath))
+			.map((entry): MaterialBundleSource => ({
+				sourceKind: "library_file",
+				sourceId: entry.id,
+				displayName: `library://${entry.relPath}`,
+				mimeType: entry.mimeType!,
+				readBytes: () => {
+					const current = readLibraryCatalogRaw(dataDir).entries.find((item) => item.id === entry.id);
+					if (!current || current.sha256 !== entry.sha256) throw new Error("The Library file changed before it could be read.");
+					return fs.readFileSync(assertWithinRootNoSymlinks(filesRoot, path.join(filesRoot, current.relPath)));
+				},
+			}));
+	}
+	const refs: LibraryRef[] = [];
+	for (const id of access?.allowedIds ?? []) {
+		const entry = catalog.entries.find((e) => e.id === id);
+		if (entry) refs.push({ id: entry.id, kind: entry.kind, labelSnapshot: entry.relPath });
+	}
+	return expandLibraryRefsToMaterialSources(refs, dataDir, catalog).filter((src) => Boolean(src.mimeType));
+}
+
+/**
  * Resolves a ChatSettings.libraryAccess object (using stable IDs!) into concrete filesystem paths
  * for the active turn's `AsyncLocalStorage` session policy.
  */
 export function resolveSessionLibraryPolicy(
 	access: SessionLibraryAccess | undefined,
 	dataDir: string = PATHS.data,
+	preReconciledCatalog?: LibraryCatalog,
 ): SessionLibraryPolicy {
 	const filesRoot = path.resolve(/* turbopackIgnore: true */ libraryFilesDir(dataDir));
 	const mode = access?.mode ?? "selected";
@@ -1405,7 +1568,7 @@ export function resolveSessionLibraryPolicy(
 	if (mode === "selected" && ids.length === 0) {
 		return { libraryRoot: filesRoot, mode: "selected", allowedPaths: [] };
 	}
-	reconcileLibraryCatalog(dataDir);
+	if (!preReconciledCatalog) reconcileLibraryCatalog(dataDir);
 	let catalogStamp: string | undefined;
 	let entriesById = new Map<string, LibraryEntry>();
 	let knownPaths = new Set<string>();
@@ -1450,59 +1613,82 @@ export function resolveSessionLibraryPolicy(
 export function buildSessionLibraryPromptBrief(
 	access: SessionLibraryAccess | undefined,
 	dataDir: string = PATHS.data,
+	opts?: {
+		preReconciledCatalog?: LibraryCatalog;
+		materialToolsRegistered?: boolean;
+		goalMaterials?: ReadonlyArray<{ attachmentId: string; filename: string }>;
+	},
 ): string {
+	const lines: string[] = [];
 	const mode = access?.mode ?? "selected";
-	if (mode === "off") return "";
-	if (mode === "selected" && !access?.allowedIds.length) return "";
-	const catalog = reconcileLibraryCatalog(dataDir);
-	const files = catalog.entries.filter((e) => e.kind === "file");
-	if (files.length === 0) return "";
+	const hasLibraryScope = mode === "all" || (mode === "selected" && Boolean(access?.allowedIds.length));
 
-	if (mode === "all") {
-		const topFolders = catalog.entries.filter((e) => e.kind === "folder" && e.parentId === null);
-		const rootFiles = catalog.entries.filter((e) => e.kind === "file" && e.parentId === null);
-		const lines = [
-			`Study Library access for this session: ENTIRE LIBRARY (${files.length} files available read-only under library://).`,
-			"Use ls(\"library://\"), find(pattern, \"library://\"), grep(pattern, \"library://\"), read(\"library://...\"), or pdf(\"library://...\", question) to inspect materials on demand.",
-		];
-		if (topFolders.length > 0) {
-			lines.push(`Top-level folders: ${topFolders.slice(0, 15).map((f) => `library://${f.relPath}/`).join(", ")}`);
-		}
-		if (rootFiles.length > 0) {
-			lines.push(`Root files: ${rootFiles.slice(0, 10).map((f) => `library://${f.relPath}`).join(", ")}`);
-		}
-		return lines.join("\n");
-	}
-
-	const allowedIds = access?.allowedIds ?? [];
-	if (allowedIds.length === 0) return "";
-	const byId = new Map(catalog.entries.map((e) => [e.id, e]));
-	const lines: string[] = [
-		"Study Library materials pinned to this session (read-only under library:// — use read/grep/find/ls/pdf to inspect on demand):",
-	];
-	let count = 0;
-	for (const id of allowedIds) {
-		const entry = byId.get(id);
-		if (!entry) continue;
-		if (entry.kind === "folder") {
-			const children = files.filter((f) => f.relPath.startsWith(`${entry.relPath}/`));
-			lines.push(`- Folder: library://${entry.relPath}/ (${children.length} files)`);
-			for (const child of children.slice(0, 12)) {
-				lines.push(`  - library://${child.relPath} (${child.mimeType ?? "file"}, ${Math.max(1, Math.round((child.sizeBytes ?? 0) / 1024))} KB)`);
-				count++;
+	if (hasLibraryScope) {
+		const catalog = opts?.preReconciledCatalog ?? reconcileLibraryCatalog(dataDir);
+		const files = catalog.entries.filter((e) => e.kind === "file");
+		if (files.length > 0) {
+			if (mode === "all") {
+				const topFolders = catalog.entries.filter((e) => e.kind === "folder" && e.parentId === null);
+				const rootFiles = catalog.entries.filter((e) => e.kind === "file" && e.parentId === null);
+				lines.push(
+					`Study Library access for this session: ENTIRE LIBRARY (${files.length} files available read-only under library://).`,
+					opts?.materialToolsRegistered
+						? "Use search_study_material / read_material_pages (supports PDFs with scanned pages and Office/text docs) or ls/find/grep/read/pdf under library:// to inspect materials on demand."
+						: "Use ls(\"library://\"), find(pattern, \"library://\"), grep(pattern, \"library://\"), read(\"library://...\"), or pdf(\"library://...\", question) to inspect materials on demand.",
+				);
+				if (topFolders.length > 0) {
+					lines.push(`Top-level folders: ${topFolders.slice(0, 15).map((f) => `library://${f.relPath}/`).join(", ")}`);
+				}
+				if (rootFiles.length > 0) {
+					lines.push(`Root files: ${rootFiles.slice(0, 10).map((f) => `library://${f.relPath}`).join(", ")}`);
+				}
+			} else {
+				const allowedIds = access?.allowedIds ?? [];
+				const byId = new Map(catalog.entries.map((e) => [e.id, e]));
+				const pinnedLines: string[] = [];
+				let count = 0;
+				for (const id of allowedIds) {
+					const entry = byId.get(id);
+					if (!entry) continue;
+					if (entry.kind === "folder") {
+						const children = files.filter((f) => f.relPath.startsWith(`${entry.relPath}/`));
+						pinnedLines.push(`- Folder: library://${entry.relPath}/ (${children.length} files)`);
+						for (const child of children.slice(0, 12)) {
+							pinnedLines.push(`  - library://${child.relPath} (id: ${child.id}, ${child.mimeType ?? "file"}, ${Math.max(1, Math.round((child.sizeBytes ?? 0) / 1024))} KB)`);
+							count++;
+						}
+						if (children.length > 12) pinnedLines.push(`  - … (+${children.length - 12} more files; use ls/find or search_study_material)`);
+					} else {
+						pinnedLines.push(`- File: library://${entry.relPath} (id: ${entry.id}, ${entry.mimeType ?? "file"}, ${Math.max(1, Math.round((entry.sizeBytes ?? 0) / 1024))} KB)`);
+						count++;
+					}
+					if (count >= 40) break;
+				}
+				if (pinnedLines.length > 0) {
+					lines.push(
+						opts?.materialToolsRegistered
+							? "Study Library materials pinned to this session (read-only — use search_study_material / read_material_pages for PDFs, scans, and documents, or read/grep/find/ls/pdf under library://):"
+							: "Study Library materials pinned to this session (read-only under library:// — use read/grep/find/ls/pdf to inspect on demand):",
+						...pinnedLines,
+					);
+				}
 			}
-			if (children.length > 12) lines.push(`  - … (+${children.length - 12} more files; use ls/find)`);
-		} else {
-			lines.push(`- File: library://${entry.relPath} (${entry.mimeType ?? "file"}, ${Math.max(1, Math.round((entry.sizeBytes ?? 0) / 1024))} KB)`);
-			count++;
 		}
-		if (count >= 40) break;
 	}
-	return lines.length > 1 ? lines.join("\n") : "";
+
+	if (opts?.goalMaterials?.length && opts.materialToolsRegistered) {
+		lines.push(
+			"Attached study-plan materials available on demand (use search_study_material / read_material_pages with the source ID or filename):",
+			...opts.goalMaterials.slice(0, 20).map((mat) => `- ${mat.filename} (id: ${mat.attachmentId})`),
+		);
+	}
+
+	return lines.join("\n");
 }
 
 /**
  * Helper used by read/grep tools (registered via seam so agent layer never imports server layer directly).
+ * Supports Office/EPUB/HTML/Notebook AND Study Library PDFs (so grep finds PDF text and read never dumps raw PDF binary).
  */
 export async function extractReadableTextForLibraryPath(
 	absPath: string,
@@ -1516,6 +1702,53 @@ export async function extractReadableTextForLibraryPath(
 	const catalog = readLibraryCatalogRaw(dataDir);
 	const entry = catalog.entries.find((e) => e.kind === "file" && e.relPath === posixRel);
 	if (!entry || !entry.mimeType) return null;
+	if (entry.mimeType === "application/pdf") {
+		type CachedLibPdf = { pageCount: number; combinedMarkdown: string; visualPages: number[]; warnings: string[] };
+		const cacheFile = entry.sha256 ? libraryExtractedCachePath(`${entry.sha256}.pdf`, dataDir) : null;
+		let cached: CachedLibPdf | null = null;
+		if (cacheFile) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ cacheFile, "utf8")) as Partial<CachedLibPdf> | null;
+				if (parsed && typeof parsed.combinedMarkdown === "string" && typeof parsed.pageCount === "number") {
+					cached = {
+						pageCount: parsed.pageCount,
+						combinedMarkdown: parsed.combinedMarkdown,
+						visualPages: Array.isArray(parsed.visualPages) ? parsed.visualPages : [],
+						warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+					};
+				}
+			} catch { /* cache miss */ }
+		}
+		if (!cached) {
+			const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved);
+			const inspected = await inspectPdfBytes(new Uint8Array(bytes), { renderVision: false });
+			cached = {
+				pageCount: inspected.pageCount,
+				combinedMarkdown: inspected.combinedMarkdown,
+				visualPages: inspected.visualPages,
+				warnings: inspected.warnings,
+			};
+			if (cacheFile) {
+				assertProfilePathWritable(cacheFile);
+				try {
+					fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(cacheFile), { recursive: true });
+					writeFileAtomicSync(cacheFile, `${JSON.stringify(cached)}\n`, { allowInPlaceFallback: true });
+				} catch { /* best-effort cache */ }
+			}
+		}
+		const visualNote = cached.visualPages.length > 0
+			? `Scanned/visual pages: ${cached.visualPages.join(", ")} (inspect visually via read_material_pages with source="${entry.id}").`
+			: "";
+		const header = [
+			`PDF: library://${entry.relPath} (id: ${entry.id}, ${cached.pageCount} pages)`,
+			visualNote,
+			...cached.warnings,
+		].filter(Boolean).join("\n");
+		return {
+			header,
+			text: cached.combinedMarkdown || "(No extractable text found in this PDF. Use read_material_pages to inspect scanned pages visually.)",
+		};
+	}
 	if (!isDocumentAttachmentMime(entry.mimeType) && entry.mimeType !== "text/html") return null;
 	const extracted = await readLibraryDocumentExtracted(entry, resolved, dataDir);
 	if (!extracted) return null;

@@ -4,6 +4,7 @@
  */
 
 import { Type } from "typebox";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { randomUuid, type ExamRubricCriterion, type ExamTask, type LearningGoal } from "../../core/index.ts";
 import type { PiEngine } from "../models.ts";
 import { runSubmitAgent } from "./submit-agent.ts";
@@ -18,6 +19,7 @@ export interface GenerateExamInput {
 	materialExcerpts?: Array<{ filename: string; text: string }>;
 	materialCoverageSummary?: string;
 	materialImages?: Array<{ label: string; data: string; mimeType: string }>;
+	materialTools?: Record<string, AgentTool<any>>;
 	permittedAids?: string[];
 	focusCompetencies?: Array<{ id: string; title: string; status: string }>;
 	engine?: PiEngine;
@@ -107,7 +109,7 @@ export async function generateMockExamPaper(input: GenerateExamInput): Promise<G
 				]
 					.filter(Boolean)
 					.join("\n\n")
-			: "";
+			: (input.materialCoverageSummary ?? "");
 
 	const prompt = [
 		`Subject: ${input.subject}`,
@@ -140,9 +142,10 @@ export async function generateMockExamPaper(input: GenerateExamInput): Promise<G
 		systemPrompt: SYSTEM_PROMPT,
 		prompt,
 		images: usableImages,
+		...(input.materialTools ? { extraTools: input.materialTools } : {}),
 		engine: input.engine,
 		signal: input.signal,
-		maxTurns: 4,
+		maxTurns: input.materialTools ? 12 : 4,
 		neverSubmitted: "Practice exam generator did not submit a valid exam paper.",
 		onStep: () => {},
 		fill: (raw) => {

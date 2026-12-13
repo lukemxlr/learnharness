@@ -8,19 +8,21 @@ import {
 	isDocumentAttachmentMime,
 	isTextAttachmentMime,
 } from "../core/contracts/attachments.ts";
-import type {
-	GoalKind,
-	GoalStatus,
-	GoalWithReadiness,
-	LearningGoal,
-	MaterialCoverageEntry,
-	RoadmapModule,
-	RoadmapNode,
-	ScopeCoachDraftPlan,
-	ScopeCoachMessage,
-	ScopeContract,
-	ScopeMaterialCoverage,
+import {
+	isGoalTopicTeachingChat,
+	type GoalKind,
+	type GoalStatus,
+	type GoalWithReadiness,
+	type LearningGoal,
+	type MaterialCoverageEntry,
+	type RoadmapModule,
+	type RoadmapNode,
+	type ScopeCoachDraftPlan,
+	type ScopeCoachMessage,
+	type ScopeContract,
+	type ScopeMaterialCoverage,
 } from "../core/contracts/goals.ts";
+import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
@@ -39,10 +41,10 @@ import { withLongRunningProfileOperation } from "../store/sqlite/profile-lock.ts
 import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
-import { createGoalMaterialTools } from "./goal-material-tools.ts";
-import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
+import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
+import { assembleMaterialBundle, type AssembledMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
 import { expandLibraryRefsToMaterialSources } from "./library.ts";
-import type { LibraryRef } from "../core/contracts/library.ts";
+import { syncGoalLibraryAccess, type GoalLibrarySyncMeta, type LibraryRef, type SessionLibraryAccess } from "../core/contracts/library.ts";
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
@@ -72,6 +74,7 @@ export function listGoalsWithReadiness(now = new Date()): GoalWithReadiness[] {
 	const examSims = stores.examSimStore.listFullSimulations();
 	return goals.map((goal) => ({
 		goal,
+		resumableTopicIds: [...topicTeachingChats(goal).keys()],
 		readiness: computeExamReadiness({
 			goal,
 			stateByCompetencyId: stateMap,
@@ -647,12 +650,14 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 async function gatherGoalMaterials(
 	goal: LearningGoal,
 	allowVision: boolean,
+	includeToolGuidance = false,
 ): Promise<{
 	sources: MaterialBundleSource[];
 	text: string;
 	images: ArchitectMaterialImage[];
 	coverage: MaterialCoverageEntry[];
 	warnings: string[];
+	caches?: AssembledMaterialBundle["caches"];
 }> {
 	const attachmentSources: MaterialBundleSource[] = goal.materials.map((mat) => ({
 		sourceKind: "attachment",
@@ -664,6 +669,7 @@ async function gatherGoalMaterials(
 		maxTextChars: 48_000,
 		maxImages: 10,
 		supportsVision: allowVision,
+		includeToolGuidance,
 	});
 	return {
 		sources: allSources,
@@ -671,6 +677,7 @@ async function gatherGoalMaterials(
 		images: bundle.images,
 		coverage: bundle.coverage,
 		warnings: bundle.warnings,
+		caches: bundle.caches,
 	};
 }
 
@@ -817,7 +824,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 		...(action.type === "coach_chat" ? { model: action.model } : {}),
 	});
 	const supportsVision = engine.model.input?.includes("image") ?? false;
-	const gathered = await gatherGoalMaterials(goal, supportsVision);
+	const gathered = await gatherGoalMaterials(goal, supportsVision, action.type === "coach_chat");
 
 	if (action.type === "coach_chat") {
 		const existingCompetencies = stores.learnerStore.listCompetencies();
@@ -832,23 +839,14 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				}
 			: null;
 		const priorHistory = goal.coachMessages ?? [];
-		const onDemandPages = new Map<string, Set<number>>();
-		const onDemandVisuals = new Map<string, number>();
+		const coverageTracker = createOnDemandCoverageTracker();
 		const materialTools =
 			gathered.sources.length > 0
 				? createGoalMaterialTools(gathered.sources, {
 						supportsVision,
 						imageResizeOptions: engine.model.inputLimits?.images?.resize,
-						onMaterialInspected: ({ sourceId, pagesRead, visualsInspected }) => {
-							if (pagesRead.length > 0) {
-								const set = onDemandPages.get(sourceId) ?? new Set<number>();
-								for (const p of pagesRead) set.add(p);
-								onDemandPages.set(sourceId, set);
-							}
-							if (visualsInspected > 0) {
-								onDemandVisuals.set(sourceId, (onDemandVisuals.get(sourceId) ?? 0) + visualsInspected);
-							}
-						},
+						initialCaches: gathered.caches,
+						onMaterialInspected: coverageTracker.onMaterialInspected,
 					})
 				: undefined;
 		const turn = await coachStudyPlanTurn({
@@ -864,26 +862,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 			existingCompetencies,
 			forceDraft: action.forceDraft,
 		});
-		const finalCoverage = gathered.coverage.map((entry) => {
-			const extraPages = onDemandPages.get(entry.sourceId);
-			const extraVisuals = onDemandVisuals.get(entry.sourceId) ?? 0;
-			if (!extraPages?.size && extraVisuals === 0) return entry;
-			const nextVisuals = Math.min(entry.visualAssetsTotal, entry.visualAssetsInspected + extraVisuals);
-			const nextUnits =
-				extraPages && extraPages.size > 0
-					? Math.min(entry.unitsTotal, Math.max(entry.unitsIncluded, extraPages.size))
-					: entry.unitsIncluded;
-			const note =
-				extraPages && extraPages.size > 0
-					? `Coach also inspected page${extraPages.size === 1 ? "" : "s"} ${[...extraPages].sort((a, b) => a - b).join(", ")} on demand.`
-					: `Coach also inspected ${extraVisuals} additional visual item${extraVisuals === 1 ? "" : "s"} on demand.`;
-			return {
-				...entry,
-				unitsIncluded: nextUnits,
-				visualAssetsInspected: nextVisuals,
-				warnings: [...entry.warnings, note],
-			};
-		});
+		const finalCoverage = coverageTracker.applyToCoverage(gathered.coverage);
 		const assistantMsg: ScopeCoachMessage = {
 			id: coachReplyId ?? `cm_${(Date.now() + 1).toString(36)}_${randomUUID().slice(0, 6)}`,
 			role: "assistant",
@@ -1005,14 +984,50 @@ function topicTeachingChats(goal: LearningGoal) {
 	const nodeIds = new Set(goal.nodes.map((node) => node.id));
 	for (const id of goal.linkedSessionIds) {
 		const chat = stores.chatStore.getChat(id);
-		const context = chat?.learningContext;
-		const nodeId = context?.roadmapNodeId;
-		if (!chat || context?.goalId !== goal.id || context.sessionIntent !== "teach" || !nodeId || !nodeIds.has(nodeId)) continue;
+		const nodeId = isGoalTopicTeachingChat(chat, goal.id, nodeIds);
+		if (!chat || !nodeId) continue;
 		const existing = chats.get(nodeId);
 		const hasMessages = chat.messages.length > 0;
 		if (!existing || (!existing.hasMessages && hasMessages)) chats.set(nodeId, { id: chat.id, title: chat.title, hasMessages });
 	}
 	return chats;
+}
+
+function sameLibrarySync(
+	aAccess: SessionLibraryAccess | undefined,
+	aSync: GoalLibrarySyncMeta | undefined,
+	bAccess: SessionLibraryAccess,
+	bSync: GoalLibrarySyncMeta,
+): boolean {
+	if (!aAccess || !aSync) return false;
+	return (
+		aAccess.mode === bAccess.mode &&
+		JSON.stringify(aAccess.allowedIds) === JSON.stringify(bAccess.allowedIds) &&
+		Boolean(aSync.userRestricted) === Boolean(bSync.userRestricted) &&
+		JSON.stringify(aSync.syncedIds) === JSON.stringify(bSync.syncedIds)
+	);
+}
+
+/**
+ * Synchronizes a goal-linked chat's Study Library access with its parent goal's current
+ * `libraryRefs` without widening explicit learner restrictions (`mode === "off"` or
+ * `userRestricted: true`). Persists the updated settings if changed.
+ */
+export function syncChatLibraryAccessWithGoal(chat: ChatRecord): SessionLibraryAccess | undefined {
+	const goalId = chat.learningContext?.goalId;
+	if (!goalId) return chat.settings?.libraryAccess;
+	const goal = stores.goalsStore.getGoal(goalId);
+	if (!goal) return chat.settings?.libraryAccess;
+	const goalAllowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
+	const synced = syncGoalLibraryAccess(chat.settings?.libraryAccess, chat.settings?.goalLibrarySync, goalAllowedIds);
+	if (!sameLibrarySync(chat.settings?.libraryAccess, chat.settings?.goalLibrarySync, synced.libraryAccess, synced.goalLibrarySync)) {
+		stores.chatStore.saveSettings(chat.id, {
+			...chat.settings,
+			libraryAccess: synced.libraryAccess,
+			goalLibrarySync: synced.goalLibrarySync,
+		});
+	}
+	return synced.libraryAccess;
 }
 
 /** Direct core session launch for a goal / roadmap node (replaces private sessionStorage hacks). */
@@ -1021,97 +1036,135 @@ export function launchGoalSession(
 	options: {
 		nodeId?: string;
 		mode: "teach" | "practice" | "blind_retest" | "contrast_drill" | "refresh_check";
+		fresh?: boolean;
 		title?: string;
 		openingPrompt?: string;
 		competencyIds?: string[];
 		hiddenWatchpointIds?: string[];
 	},
 ): { chatId: string; title: string; openingPrompt: string; resumed?: true } {
-	const goal = stores.goalsStore.getGoal(goalId);
-	if (!goal) throw new Error("Goal not found.");
-	const node = options.nodeId ? goal.nodes.find((n) => n.id === options.nodeId) : undefined;
-	const kind = options.mode === "teach" ? undefined : ("practice" as const);
-	const intent: SessionIntent = options.mode;
+	return withAppTransaction(() => {
+		const goal = stores.goalsStore.getGoal(goalId);
+		if (!goal) throw new Error("Goal not found.");
+		const node = options.nodeId ? goal.nodes.find((n) => n.id === options.nodeId) : undefined;
+		const kind = options.mode === "teach" ? undefined : ("practice" as const);
+		const intent: SessionIntent = options.mode;
 
-	const topicTitle = node?.title ?? goal.title;
-	const titlePrefix =
-		options.mode === "blind_retest"
-			? "Check"
-			: options.mode === "contrast_drill"
-				? "Weak Spots"
-				: options.mode === "refresh_check"
-					? "Review"
-					: options.mode === "practice"
-						? "Practice"
-						: goal.subject;
-	const title = options.title?.trim() || `${titlePrefix}: ${topicTitle}`;
+		const topicTitle = node?.title ?? goal.title;
+		const titlePrefix =
+			options.mode === "blind_retest"
+				? "Check"
+				: options.mode === "contrast_drill"
+					? "Weak Spots"
+					: options.mode === "refresh_check"
+						? "Review"
+						: options.mode === "practice"
+							? "Practice"
+							: goal.subject;
+		const title = options.title?.trim() || `${titlePrefix}: ${topicTitle}`;
 
-	const compIds = options.competencyIds?.length ? options.competencyIds : (node?.competencyIds ?? []);
-	const hiddenWatchpointIds =
-		options.hiddenWatchpointIds?.length
-			? options.hiddenWatchpointIds
-			: options.mode === "blind_retest" || options.mode === "contrast_drill"
-				? stores.learnerStore
-						.listWatchpoints()
-						.filter(
-							(w) =>
-								w.status === "active" &&
-								(w.competencyIds.some((id) => compIds.includes(id)) ||
-									w.subject.toLowerCase() === goal.subject.toLowerCase()),
-						)
-						.map((w) => w.id)
+		const compIds = options.competencyIds?.length ? options.competencyIds : (node?.competencyIds ?? []);
+		const hiddenWatchpointIds =
+			options.hiddenWatchpointIds?.length
+				? options.hiddenWatchpointIds
+				: options.mode === "blind_retest" || options.mode === "contrast_drill"
+					? stores.learnerStore
+							.listWatchpoints()
+							.filter(
+								(w) =>
+									w.status === "active" &&
+									(w.competencyIds.some((id) => compIds.includes(id)) ||
+										w.subject.toLowerCase() === goal.subject.toLowerCase()),
+							)
+							.map((w) => w.id)
+					: undefined;
+
+		const learningContext: SessionLearningContext = {
+			goalId: goal.id,
+			...(node ? { roadmapNodeId: node.id } : {}),
+			subject: goal.subject,
+			...(node ? { topic: node.title } : {}),
+			competencyIds: compIds,
+			sessionIntent: intent,
+			...(hiddenWatchpointIds?.length ? { hiddenWatchpointIds } : {}),
+		};
+
+		const materialNames = (goal.materials ?? []).map((m) => m.filename).filter(Boolean).slice(0, 6);
+		const materialHint =
+			materialNames.length > 0 && !(goal.libraryRefs?.length)
+				? ` Goal study materials: ${materialNames.join(", ")}.`
+				: "";
+
+		const openingPrompt =
+			options.openingPrompt?.trim() ||
+			(options.mode === "blind_retest"
+				? `Let's check my knowledge on "${topicTitle}" (${goal.subject}). Give me a fresh problem to solve without hints first.`
+				: options.mode === "contrast_drill"
+					? `Let's practice weak spots around "${topicTitle}" (${goal.subject}) with mixed problems where I have to decide which method to use.`
+					: options.mode === "refresh_check"
+						? `Let's do a quick review check on "${topicTitle}" (${goal.subject}). Pose one unassisted problem to make sure it's still fresh.`
+						: options.mode === "practice"
+							? `Let's practice "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.operators?.length ? ` Skills to test: ${node.operators.join(", ")}.` : ""}${materialHint}`
+							: `Teach me "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.description ? ` Focus: ${node.description}` : ""}${goal.scopeContract.excludedTopics.length ? ` Exclude: ${goal.scopeContract.excludedTopics.join(", ")}.` : ""}${materialHint}`);
+
+		const allowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
+
+		// E2-A: Auto-resume the matching teaching lesson for the same goal + node regardless of
+		// openingPrompt, unless the learner explicitly requested a fresh start (`fresh: true`).
+		// Independent checks and practice modes always start fresh without prior solutions.
+		const existing =
+			node && options.mode === "teach" && !options.fresh
+				? topicTeachingChats(goal).get(node.id)
 				: undefined;
+		if (existing && node) {
+			const existingChat = stores.chatStore.getChat(existing.id);
+			if (existingChat) {
+				const prevCtx = existingChat.learningContext ?? {};
+				const syncedContext: SessionLearningContext = {
+					...prevCtx,
+					goalId: goal.id,
+					roadmapNodeId: node.id,
+					subject: goal.subject,
+					topic: node.title,
+					competencyIds: node.competencyIds.length > 0 ? node.competencyIds : (prevCtx.competencyIds ?? compIds),
+					sessionIntent: "teach",
+				};
+				if (JSON.stringify(prevCtx) !== JSON.stringify(syncedContext)) {
+					stores.chatStore.saveLearningContext?.(existingChat.id, syncedContext);
+				}
+				const synced = syncGoalLibraryAccess(existingChat.settings?.libraryAccess, existingChat.settings?.goalLibrarySync, allowedIds);
+				if (!sameLibrarySync(existingChat.settings?.libraryAccess, existingChat.settings?.goalLibrarySync, synced.libraryAccess, synced.goalLibrarySync)) {
+					stores.chatStore.saveSettings(existingChat.id, {
+						...existingChat.settings,
+						libraryAccess: synced.libraryAccess,
+						goalLibrarySync: synced.goalLibrarySync,
+					});
+				}
+			}
+			return {
+				chatId: existing.id,
+				title: existing.title,
+				openingPrompt: existing.hasMessages ? "" : openingPrompt,
+				resumed: true,
+			};
+		}
 
-	const learningContext: SessionLearningContext = {
-		goalId: goal.id,
-		...(node ? { roadmapNodeId: node.id } : {}),
-		subject: goal.subject,
-		...(node ? { topic: node.title } : {}),
-		competencyIds: compIds,
-		sessionIntent: intent,
-		...(hiddenWatchpointIds?.length ? { hiddenWatchpointIds } : {}),
-	};
-
-	const materialNames = (goal.materials ?? []).map((m) => m.filename).filter(Boolean).slice(0, 6);
-	const materialHint =
-		materialNames.length > 0 && !(goal.libraryRefs?.length)
-			? ` Goal study materials: ${materialNames.join(", ")}.`
-			: "";
-
-	const openingPrompt =
-		options.openingPrompt?.trim() ||
-		(options.mode === "blind_retest"
-			? `Let's check my knowledge on "${topicTitle}" (${goal.subject}). Give me a fresh problem to solve without hints first.`
-			: options.mode === "contrast_drill"
-				? `Let's practice weak spots around "${topicTitle}" (${goal.subject}) with mixed problems where I have to decide which method to use.`
-				: options.mode === "refresh_check"
-					? `Let's do a quick review check on "${topicTitle}" (${goal.subject}). Pose one unassisted problem to make sure it's still fresh.`
-					: options.mode === "practice"
-						? `Let's practice "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.operators?.length ? ` Skills to test: ${node.operators.join(", ")}.` : ""}${materialHint}`
-						: `Teach me "${topicTitle}" for ${goal.title} (${goal.subject}).${node?.description ? ` Focus: ${node.description}` : ""}${goal.scopeContract.excludedTopics.length ? ` Exclude: ${goal.scopeContract.excludedTopics.join(", ")}.` : ""}${materialHint}`);
-
-	const existing = node && options.mode === "teach" && !options.openingPrompt ? topicTeachingChats(goal).get(node.id) : undefined;
-	if (existing) {
-		return { chatId: existing.id, title: existing.title, openingPrompt: existing.hasMessages ? "" : openingPrompt, resumed: true };
-	}
-
-	const chat = stores.chatStore.createChat(title, kind, learningContext, true);
-	const strong = stores.settingsStore.readSettings()?.models?.strong;
-	const allowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
-	if (strong?.model || allowedIds.length) {
+		const chat = stores.chatStore.createChat(title, kind, learningContext, true);
+		const strong = stores.settingsStore.readSettings()?.models?.strong;
 		stores.chatStore.saveSettings(chat.id, {
 			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
 			libraryAccess: { mode: "selected", allowedIds },
+			goalLibrarySync: { syncedIds: allowedIds },
 		});
-	}
 
-	const updatedGoal: LearningGoal = {
-		...goal,
-		linkedSessionIds: [chat.id, ...goal.linkedSessionIds.filter((id) => id !== chat.id)],
-		updatedAt: new Date().toISOString(),
-	};
-	stores.goalsStore.saveGoal(updatedGoal);
-	emitAppDbEvent("goals-changed", { goalId: goal.id });
+		const updatedGoal: LearningGoal = {
+			...goal,
+			linkedSessionIds: [chat.id, ...goal.linkedSessionIds.filter((id) => id !== chat.id)],
+			updatedAt: new Date().toISOString(),
+		};
+		stores.goalsStore.saveGoal(updatedGoal);
+		emitAppDbEvent("goals-changed", { goalId: goal.id });
 
-	return { chatId: chat.id, title: chat.title, openingPrompt };
+		return { chatId: chat.id, title: chat.title, openingPrompt };
+	});
 }

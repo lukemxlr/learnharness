@@ -50,6 +50,7 @@ import { removeExamSimFromActivityIndexNow, updateActivityIndexForExamSim } from
 import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import { getLearnerMemorySnapshot, reconcileWatchpointsSync } from "./learner-memory.ts";
+import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
 import { expandLibraryRefsToMaterialSources } from "./library.ts";
 import { parseLibraryRefArray } from "../core/contracts/library.ts";
@@ -165,10 +166,20 @@ export async function createMockExamSimulation(
 				maxTextChars: 36_000,
 				maxImages: 8,
 				supportsVision: generatorSupportsVision,
+				includeToolGuidance: true,
 			})
 		: null;
 	const materialExcerpts = materialBundle?.excerpts ?? [];
 	const materialImages = materialBundle?.images ?? [];
+	const coverageTracker = createOnDemandCoverageTracker();
+	const materialTools = !input.templateOnly && materialSources.length > 0
+		? createGoalMaterialTools(materialSources, {
+				supportsVision: generatorSupportsVision,
+				imageResizeOptions: generatorEngine?.model.inputLimits?.images?.resize,
+				initialCaches: materialBundle?.caches,
+				onMaterialInspected: coverageTracker.onMaterialInspected,
+			})
+		: undefined;
 
 	const paper = input.templateOnly
 		? buildTemplateMockExamPaper({
@@ -189,11 +200,15 @@ export async function createMockExamSimulation(
 				materialExcerpts,
 				materialCoverageSummary: materialBundle?.coverageSummaryForPrompt,
 				materialImages,
+				materialTools,
 				permittedAids: input.permittedAids ?? goal?.scopeContract.permittedAids,
 				focusCompetencies,
 				engine: generatorEngine,
 				signal: opts?.signal,
 			});
+	const finalCoverage = materialBundle?.coverage.length
+		? coverageTracker.applyToCoverage(materialBundle.coverage)
+		: undefined;
 
 	const now = new Date().toISOString();
 	const answers: Record<string, ExamTaskDraftAnswer> = {};
@@ -216,7 +231,7 @@ export async function createMockExamSimulation(
 		...(input.sourcePrompt ? { sourcePrompt: input.sourcePrompt } : {}),
 		...(input.sourceAttachmentIds?.length ? { sourceAttachmentIds: input.sourceAttachmentIds } : {}),
 		...(libraryRefs.length ? { sourceLibraryRefs: libraryRefs } : {}),
-		...(materialBundle?.coverage.length ? { sourceCoverage: materialBundle.coverage } : {}),
+		...(finalCoverage?.length ? { sourceCoverage: finalCoverage } : {}),
 		status: "in_progress",
 		durationMinutes,
 		permittedAids: paper.permittedAids,

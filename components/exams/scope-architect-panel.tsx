@@ -23,14 +23,13 @@ import {
 	XIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { uploadAttachmentFile } from "@/components/attachment-staging";
 import { Composer } from "@/components/composer";
 import { DictationBar, finishDictation, joinDictation, useDictation } from "@/components/dictation";
 import { ModelControl } from "@/components/model-picker";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
-import { LibraryPicker, libraryRequest, useKnownLibraryIds } from "@/components/library/library-picker";
+import { LibraryPicker, libraryRequest, studyPlanFolderPath, toLibraryRef, useKnownLibraryIds } from "@/components/library/library-picker";
 import { formatDateKey } from "@/components/ui/study-format";
 import {
 	attachmentKindForFile,
@@ -38,6 +37,7 @@ import {
 	type ExamReadinessBreakdown,
 	type GoalWithReadiness,
 	type LearningGoal,
+	type LibraryUploadResult,
 	type ScopeCoachDraftPlan,
 	type ScopeCoachMessage,
 } from "@/src/core";
@@ -404,6 +404,7 @@ export function ScopeArchitectPanel({
 			const uploadedNames: string[] = [];
 			const rejected: string[] = [];
 			const unavailableCloud: string[] = [];
+			const newRefs: Array<ReturnType<typeof toLibraryRef>> = [];
 			for (const file of Array.from(files)) {
 				if (file.name.toLowerCase().endsWith(".icloud") || file.size === 0) {
 					unavailableCloud.push(file.name);
@@ -416,19 +417,29 @@ export function ScopeArchitectPanel({
 					rejected.push(`${file.name} (${ext})`);
 					continue;
 				}
-				const uploaded = await uploadAttachmentFile(file);
-				const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}/architect`, {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({ action: "attach_material", attachmentId: uploaded.id }),
-				});
+				const form = new FormData();
+				form.append("file", file);
+				form.append("folderPath", studyPlanFolderPath(goal.title));
+				form.append("conflictPolicy", "preserve");
+				const res = await fetch("/api/library/upload", { method: "POST", body: form });
 				if (!res.ok) {
 					const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
 					throw new Error(errPayload.error ?? `Could not attach "${file.name}".`);
 				}
-				const data = (await res.json()) as GoalWithReadiness;
-				onUpdated(data);
+				const result = (await res.json()) as LibraryUploadResult;
+				newRefs.push(...[...result.added, ...(result.reused ?? []), ...result.updated].map(toLibraryRef));
 				uploadedNames.push(file.name);
+			}
+			if (newRefs.length > 0) {
+				const merged = [...(goal.libraryRefs ?? [])];
+				const seen = new Set(merged.map((ref) => ref.id));
+				for (const ref of newRefs) {
+					if (!seen.has(ref.id)) {
+						seen.add(ref.id);
+						merged.push(ref);
+					}
+				}
+				await updateLibraryRefs(merged);
 			}
 			const notices: string[] = [];
 			if (uploadedNames.length > 0) {

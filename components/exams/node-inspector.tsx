@@ -75,7 +75,7 @@ export function NodeInspector({
 	saving: boolean;
 	onClose: () => void;
 	onSelectNode?: (nodeId: string) => void;
-	onLaunch: (mode: TopicLaunchMode) => void;
+	onLaunch: (mode: TopicLaunchMode, opts?: { fresh?: boolean }) => void;
 	onSaveNode: (updated: RoadmapNode) => Promise<void>;
 	onDeleteNode: (nodeId: string) => Promise<void>;
 }) {
@@ -359,6 +359,18 @@ export function NodeInspector({
 									)}
 									<span>{secondary.label}</span>
 								</Button>
+								{canResume && (
+									<Button
+										type="button"
+										size="sm"
+										variant="ghost"
+										disabled={launching}
+										onClick={() => onLaunch("teach", { fresh: true })}
+										className="min-h-11 justify-center gap-2"
+									>
+										<span>Start fresh</span>
+									</Button>
+								)}
 							</div>
 
 							{extraModes.length > 0 && (

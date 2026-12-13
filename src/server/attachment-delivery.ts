@@ -16,6 +16,7 @@ import type { QuestionAnswerData } from "../core/question-core.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { readAttachmentBytes, resolveAttachmentFile } from "./attachments.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedVisualAsset } from "./document-extract.ts";
+import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { submissionImagePolicyKey } from "./submission-images.ts";
 
 export type ResolvedAttachmentBlocks = (TextContent | ImageContent)[];
@@ -34,9 +35,10 @@ type ImageEngine = Pick<PiEngine, "model">;
 interface CachedPdfExtraction {
 	version: 1;
 	id: string;
-	kind: "text" | "image-only" | "empty";
+	kind: "text" | "mixed" | "image-only" | "empty";
 	pageCount: number;
 	markdown?: string;
+	visualPages?: number[];
 	renderedPages?: Array<{ page: number; mimeType: "image/png"; data: string }>;
 }
 
@@ -76,7 +78,7 @@ function readPdfCache(dataDir: string, id: string): CachedPdfExtraction | null {
 		const raw = fs.readFileSync(pdfCachePath(dataDir, id), "utf8");
 		const parsed = JSON.parse(raw) as Partial<CachedPdfExtraction> | null;
 		if (!parsed || parsed.version !== 1 || parsed.id !== id) return null;
-		if (parsed.kind !== "text" && parsed.kind !== "image-only" && parsed.kind !== "empty") return null;
+		if (parsed.kind !== "text" && parsed.kind !== "mixed" && parsed.kind !== "image-only" && parsed.kind !== "empty") return null;
 		if (typeof parsed.pageCount !== "number") return null;
 		return parsed as CachedPdfExtraction;
 	} catch {
@@ -164,53 +166,78 @@ async function resolvePdfAttachment(
 
 	let cache = readPdfCache(dataDir, ref.id);
 	if (!cache) {
-		let conversion: Awaited<ReturnType<typeof convertPdf>>;
-		try {
-			conversion = await pdfConvert(new Uint8Array(loaded.bytes), MAX_ATTACHMENT_PDF_PAGES);
-		} catch (error) {
-			const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
-			if (strict) {
-				throw new ChatInputError(`Could not read PDF "${ref.filename}"${detail}. Your input has been kept.`);
+		let markdown = "";
+		let pageCount = 0;
+		let visualPages: number[] = [];
+
+		if (deps.convertPdf) {
+			let conversion: Awaited<ReturnType<typeof convertPdf>>;
+			try {
+				conversion = await pdfConvert(new Uint8Array(loaded.bytes), MAX_ATTACHMENT_PDF_PAGES);
+			} catch (error) {
+				const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
+				if (strict) {
+					throw new ChatInputError(`Could not read PDF "${ref.filename}"${detail}. Your input has been kept.`);
+				}
+				return [{ type: "text", text: `[Attached PDF unreadable: ${ref.filename}]` }];
 			}
-			return [{ type: "text", text: `[Attached PDF unreadable: ${ref.filename}]` }];
-		}
-		if (conversion.kind === "unreadable") {
-			if (strict) {
-				throw new ChatInputError(`Could not read PDF "${ref.filename}". The file may be corrupted or encrypted. Your input has been kept.`);
+			if (conversion.kind === "unreadable") {
+				if (strict) {
+					throw new ChatInputError(`Could not read PDF "${ref.filename}". The file may be corrupted or encrypted. Your input has been kept.`);
+				}
+				return [{ type: "text", text: `[Attached PDF unreadable: ${ref.filename}]` }];
 			}
-			return [{ type: "text", text: `[Attached PDF unreadable: ${ref.filename}]` }];
-		}
-		if (conversion.kind === "too-long") {
-			if (strict) {
-				throw new ChatInputError(`PDF "${ref.filename}" has ${conversion.pageCount} pages, which exceeds the ${MAX_ATTACHMENT_PDF_PAGES}-page limit. Your input has been kept.`);
+			if (conversion.kind === "too-long") {
+				if (strict) {
+					throw new ChatInputError(`PDF "${ref.filename}" has ${conversion.pageCount} pages, which exceeds the ${MAX_ATTACHMENT_PDF_PAGES}-page limit. Your input has been kept.`);
+				}
+				return [{ type: "text", text: `[Attached PDF omitted (${ref.filename}): ${conversion.pageCount} pages exceeds limit]` }];
 			}
-			return [{ type: "text", text: `[Attached PDF omitted (${ref.filename}): ${conversion.pageCount} pages exceeds limit]` }];
+			markdown = pdfJoin(conversion.pages).trim();
+			pageCount = conversion.pages.length;
+			visualPages = conversion.pages.filter((p) => p.kind === "image-only").map((p) => p.number);
+		} else {
+			let inspected: Awaited<ReturnType<typeof inspectPdfBytes>>;
+			try {
+				inspected = await inspectPdfBytes(new Uint8Array(loaded.bytes), {
+					renderVision: false,
+					maxPages: MAX_ATTACHMENT_PDF_PAGES,
+				});
+			} catch (error) {
+				const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
+				if (strict) {
+					throw new ChatInputError(`Could not read PDF "${ref.filename}"${detail}. Your input has been kept.`);
+				}
+				return [{ type: "text", text: `[Attached PDF unreadable: ${ref.filename}]` }];
+			}
+			if (inspected.pageCount === 0 || (inspected.pages.length > 0 && inspected.summary.unreadablePages === inspected.pages.length)) {
+				if (strict) {
+					throw new ChatInputError(`Could not read PDF "${ref.filename}". The file may be corrupted or encrypted. Your input has been kept.`);
+				}
+				return [{ type: "text", text: `[Attached PDF unreadable: ${ref.filename}]` }];
+			}
+			if (inspected.pageCount > MAX_ATTACHMENT_PDF_PAGES) {
+				if (strict) {
+					throw new ChatInputError(`PDF "${ref.filename}" has ${inspected.pageCount} pages, which exceeds the ${MAX_ATTACHMENT_PDF_PAGES}-page limit. Your input has been kept.`);
+				}
+				return [{ type: "text", text: `[Attached PDF omitted (${ref.filename}): ${inspected.pageCount} pages exceeds limit]` }];
+			}
+			markdown = inspected.combinedMarkdown.trim();
+			pageCount = inspected.pageCount;
+			visualPages = inspected.visualPages;
 		}
-		const markdown = pdfJoin(conversion.pages).trim();
-		if (markdown.length > 0) {
-			cache = {
-				version: 1,
-				id: ref.id,
-				kind: "text",
-				pageCount: conversion.pages.length,
-				markdown,
-			};
+
+		if (markdown.length > 0 && visualPages.length > 0) {
+			cache = { version: 1, id: ref.id, kind: "mixed", pageCount, markdown, visualPages };
 			writePdfCache(dataDir, cache);
-		} else if (conversion.pages.some((p) => p.kind === "image-only")) {
-			cache = {
-				version: 1,
-				id: ref.id,
-				kind: "image-only",
-				pageCount: conversion.pages.length,
-			};
+		} else if (markdown.length > 0) {
+			cache = { version: 1, id: ref.id, kind: "text", pageCount, markdown };
+			writePdfCache(dataDir, cache);
+		} else if (visualPages.length > 0) {
+			cache = { version: 1, id: ref.id, kind: "image-only", pageCount, visualPages };
 			writePdfCache(dataDir, cache);
 		} else {
-			cache = {
-				version: 1,
-				id: ref.id,
-				kind: "empty",
-				pageCount: conversion.pages.length,
-			};
+			cache = { version: 1, id: ref.id, kind: "empty", pageCount };
 			writePdfCache(dataDir, cache);
 		}
 	}
@@ -221,17 +248,42 @@ async function resolvePdfAttachment(
 			const excerpt = fullMarkdown.slice(0, MAX_INLINE_PDF_MARKDOWN_CHARS);
 			return [{
 				type: "text",
-				text: `[Attached PDF: ${ref.filename} (${cache.pageCount} pages — showing first ${excerpt.length.toLocaleString("en-US")} of ${fullMarkdown.length.toLocaleString("en-US")} extracted chars)]\n\n${excerpt}\n\n[Note: Remaining ${ (fullMarkdown.length - excerpt.length).toLocaleString("en-US") } chars omitted to protect context budget.]`,
+				text: `[Attached PDF: ${ref.filename} (id: ${ref.id}, ${cache.pageCount} pages — showing first ${excerpt.length.toLocaleString("en-US")} of ${fullMarkdown.length.toLocaleString("en-US")} extracted chars)]\n\n${excerpt}\n\n[Note: Remaining ${(fullMarkdown.length - excerpt.length).toLocaleString("en-US")} chars omitted to protect context budget. Use read_material_pages or search_study_material with source="${ref.id}" to inspect further pages.]`,
 			}];
 		}
-		return [{ type: "text", text: `[Attached PDF: ${ref.filename}]\n\n${fullMarkdown}` }];
+		return [{ type: "text", text: `[Attached PDF: ${ref.filename} (id: ${ref.id})]\n\n${fullMarkdown}` }];
 	}
 	if (cache.kind === "empty") {
 		return [{ type: "text", text: `[Attached PDF: ${ref.filename} — no text or image content was found.]` }];
 	}
 
-	// Scanned / image-only PDF
+	// Mixed PDF (both text pages AND scanned/visual pages) or pure scanned/image-only PDF
+	const visualPages = cache.visualPages?.length
+		? cache.visualPages
+		: Array.from({ length: Math.max(cache.pageCount, 1) }, (_, i) => i + 1);
+	const blocks: ResolvedAttachmentBlocks = [];
+
+	if (cache.kind === "mixed") {
+		const fullMarkdown = cache.markdown ?? "";
+		const truncated = fullMarkdown.length > MAX_INLINE_PDF_MARKDOWN_CHARS;
+		const body = truncated ? fullMarkdown.slice(0, MAX_INLINE_PDF_MARKDOWN_CHARS) : fullMarkdown;
+		const truncNote = truncated
+			? `\n\n[Note: Remaining ${(fullMarkdown.length - body.length).toLocaleString("en-US")} chars omitted to protect context budget. Use read_material_pages or search_study_material with source="${ref.id}" to inspect further pages.]`
+			: "";
+		blocks.push({
+			type: "text",
+			text: `[Attached PDF (mixed text + scanned/visual pages): ${ref.filename} (id: ${ref.id}, ${cache.pageCount} pages; scanned/visual pages: ${visualPages.join(", ")})]\n\n${body}${truncNote}`,
+		});
+	}
+
 	if (!canSeeImages) {
+		if (cache.kind === "mixed") {
+			blocks.push({
+				type: "text",
+				text: `[Note: Pages ${visualPages.join(", ")} in "${ref.filename}" are scanned/visual and cannot be viewed because the selected model (${engine.model.id}) does not support image input.]`,
+			});
+			return blocks;
+		}
 		return [{
 			type: "text",
 			text: `[Attached PDF: ${ref.filename} (${cache.pageCount} page${cache.pageCount === 1 ? "" : "s"}) — this PDF contains only scanned images and no extractable text, and the selected model (${engine.model.id}) does not support image input.]`,
@@ -240,8 +292,7 @@ async function resolvePdfAttachment(
 
 	let renderedPages = cache.renderedPages;
 	if (!renderedPages || renderedPages.length === 0) {
-		const count = Math.min(Math.max(cache.pageCount, 1), MAX_ATTACHMENT_PDF_RENDER_PAGES);
-		const pageNums = Array.from({ length: count }, (_, i) => i + 1);
+		const pageNums = visualPages.slice(0, MAX_ATTACHMENT_PDF_RENDER_PAGES);
 		try {
 			const rendered = await renderPages(resolved.filePath, pageNums, { dpi: 150 });
 			renderedPages = rendered.map((page) => ({
@@ -253,6 +304,13 @@ async function resolvePdfAttachment(
 			writePdfCache(dataDir, cache);
 		} catch (error) {
 			const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
+			if (cache.kind === "mixed") {
+				blocks.push({
+					type: "text",
+					text: `[Note: Scanned/visual pages (${pageNums.join(", ")}) in "${ref.filename}" could not be rendered${detail}.]`,
+				});
+				return blocks;
+			}
 			if (strict) {
 				throw new ChatInputError(`Could not render scanned PDF "${ref.filename}"${detail}. Your input has been kept.`);
 			}
@@ -261,23 +319,45 @@ async function resolvePdfAttachment(
 	}
 
 	const resizeOptions = { ...engine.model.inputLimits?.images?.resize };
-	const imageBlocks: ImageContent[] = [];
+	const imageBlocks: Array<TextContent | ImageContent> = [];
+	let renderedCount = 0;
 	for (const page of renderedPages) {
 		const processed = await processImg(Buffer.from(page.data, "base64"), page.mimeType, { resizeOptions });
 		if (processed.ok) {
+			if (cache.kind === "mixed") {
+				imageBlocks.push({ type: "text", text: `[Scanned/visual page ${page.page} of ${ref.filename}]` });
+			}
 			imageBlocks.push({ type: "image", data: processed.data, mimeType: processed.mimeType });
+			renderedCount++;
 		}
 	}
-	if (imageBlocks.length === 0) {
+	if (renderedCount === 0) {
+		if (cache.kind === "mixed") {
+			blocks.push({
+				type: "text",
+				text: `[Note: Scanned/visual pages in "${ref.filename}" could not be processed for vision.]`,
+			});
+			return blocks;
+		}
 		if (strict) {
 			throw new ChatInputError(`Could not prepare rendered pages for PDF "${ref.filename}". Your input has been kept.`);
 		}
 		return [{ type: "text", text: `[Attached scanned PDF could not be processed: ${ref.filename}]` }];
 	}
+	if (cache.kind === "mixed") {
+		const remainingVisual = visualPages.length - renderedCount;
+		if (remainingVisual > 0) {
+			blocks.push({
+				type: "text",
+				text: `[Showing ${renderedCount} of ${visualPages.length} scanned/visual pages from "${ref.filename}". Use read_material_pages with source="${ref.id}" to view other pages.]`,
+			});
+		}
+		return [...blocks, ...imageBlocks];
+	}
 	return [
 		{
 			type: "text",
-			text: `[Attached PDF (scanned/image-only): ${ref.filename} (${cache.pageCount} page${cache.pageCount === 1 ? "" : "s"}, showing ${imageBlocks.length})]`,
+			text: `[Attached PDF (scanned/image-only): ${ref.filename} (id: ${ref.id}, ${cache.pageCount} page${cache.pageCount === 1 ? "" : "s"}, showing ${renderedCount})]`,
 		},
 		...imageBlocks,
 	];
@@ -458,7 +538,7 @@ export async function resolveSingleAttachment(
 	return [];
 }
 
-function attachmentsOfMessage(message: LhMessage): AttachmentRef[] {
+export function attachmentsOfMessage(message: LhMessage): AttachmentRef[] {
 	const refs: AttachmentRef[] = [];
 	if (message.role === "user" && Array.isArray(message.attachments)) {
 		refs.push(...message.attachments);
@@ -572,7 +652,7 @@ function compactHistoricalBlocksIfLarge(
 		if (block.type === "text" && block.text.length > HISTORICAL_TEXT_COMPACTION_THRESHOLD) {
 			return {
 				type: "text",
-				text: `${block.text.slice(0, MAX_HISTORICAL_TEXT_STUB_CHARS)}\n\n[Earlier attachment "${ref.filename}" condensed to keep context bounded (${block.text.length.toLocaleString("en-US")} chars total).]`,
+				text: `${block.text.slice(0, MAX_HISTORICAL_TEXT_STUB_CHARS)}\n\n[Earlier attachment "${ref.filename}" condensed to keep context bounded (${block.text.length.toLocaleString("en-US")} chars total). Use read_material_pages or search_study_material with source="${ref.id}" to read specific pages or sections on demand.]`,
 			};
 		}
 		return block;

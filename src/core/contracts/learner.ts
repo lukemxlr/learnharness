@@ -254,10 +254,20 @@ export interface SessionLearningContext {
 	memoryDisabled?: boolean;
 }
 
+export interface CompetencyGoalLink {
+	goalId: string;
+	goalTitle: string;
+	nodeId: string;
+	nodeTitle: string;
+	canResume?: boolean;
+}
+
 export interface LearnerMemorySnapshot {
 	competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
 	/** Optional transitive mapping of merged source competency IDs to their canonical active target ID. */
 	canonicalCompetencyIds?: Record<string, string>;
+	/** Active study-plan links per competency ID so Learning Profile launches through the owning goal without guessing. */
+	goalLinksByCompetencyId?: Record<string, CompetencyGoalLink[]>;
 	evidence: EvidenceEntry[];
 	watchpoints: Watchpoint[];
 	observations: LearnerObservation[];

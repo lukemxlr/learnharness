@@ -495,18 +495,32 @@ describe("v0.8.1 Study Plan Coach UI: desktop uploads, DnD, macOS iCloud, librar
 			if (url === "/api/models") {
 				return new Response(JSON.stringify({ models: [{ provider: "claude-code", id: "sonnet", name: "Claude Sonnet" }] }), { status: 200 });
 			}
-			if (url === "/api/attachments" && method === "POST") {
+			if (url === "/api/library/upload" && method === "POST") {
 				return new Response(
 					JSON.stringify({
-						id: "a".repeat(64),
-						filename: "Exam_Review_1.pdf",
-						mimeType: "application/pdf",
-						sizeBytes: 2048,
-						kind: "pdf",
-						url: `/api/attachments/${"a".repeat(64)}`,
+						added: [
+							{
+								id: "lib_f_review1",
+								kind: "file",
+								parentId: "lib_d_plan",
+								name: "Exam_Review_1.pdf",
+								relPath: "Study Plans/Calculus Midterm/Exam_Review_1.pdf",
+								createdAt: "2026-12-01T12:00:00.000Z",
+								updatedAt: "2026-12-01T12:00:00.000Z",
+								sizeBytes: 2048,
+								mimeType: "application/pdf",
+								attachmentKind: "pdf",
+							},
+						],
+						updated: [],
+						reused: [],
+						skipped: [],
 					}),
 					{ status: 200 },
 				);
+			}
+			if (url.endsWith(`/api/goals/${goalData.goal.id}`) && method === "PUT") {
+				return new Response(JSON.stringify(goalData), { status: 200 });
 			}
 			if (url.endsWith("/architect") && method === "POST") {
 				return new Response(JSON.stringify(goalData), { status: 200 });
@@ -556,14 +570,21 @@ describe("v0.8.1 Study Plan Coach UI: desktop uploads, DnD, macOS iCloud, librar
 			assert.equal(pickerClicked, 1, "Clicking paperclip in Coach on Desktop should directly open file upload picker");
 			assert.equal(doc.querySelector('[data-testid="attachment-popup"]'), null, "Should not show desktop local-path menu in Coach");
 
-			// Picking a real PDF uploads via /api/attachments + attach_material (never inserts local path into composer)
+			// Picking a real PDF uploads directly to Study Library (/api/library/upload, preserve policy) and links via PUT /api/goals/:id (never inserts local path into composer)
 			const pdfFile = new File([makeTextPdf(2, "REVIEW")], "Exam_Review_1.pdf", { type: "application/pdf" });
 			Object.defineProperty(picker, "files", { configurable: true, value: [pdfFile] });
 			await act(async () => {
 				picker.dispatchEvent(new win.Event("change", { bubbles: true }));
 			});
-			assert.ok(fetchCalls.some((c) => c.url === "/api/attachments" && c.method === "POST"), "Should upload PDF to /api/attachments");
-			assert.ok(fetchCalls.some((c) => c.url.endsWith("/architect") && c.method === "POST"), "Should attach uploaded material to goal");
+			const uploadCall = fetchCalls.find((c) => c.url === "/api/library/upload" && c.method === "POST");
+			assert.ok(uploadCall, "Should upload PDF directly to /api/library/upload");
+			assert.ok(uploadCall.body instanceof FormData, "Library upload should send FormData");
+			assert.equal(uploadCall.body.get("folderPath"), "Study Plans/Calculus Midterm");
+			assert.equal(uploadCall.body.get("conflictPolicy"), "preserve");
+			assert.ok(
+				fetchCalls.some((c) => c.url === `/api/goals/${goalData.goal.id}` && c.method === "PUT"),
+				"Should link uploaded LibraryRef onto goal via PUT /api/goals/:id",
+			);
 			const editorText = doc.querySelector("[data-file-path-input]")?.textContent ?? "";
 			assert.ok(!editorText.includes("/Users/kael"), "Must never insert raw local path into Coach composer");
 

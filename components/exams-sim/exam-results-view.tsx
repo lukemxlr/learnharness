@@ -40,6 +40,7 @@ import {
 	normalizeBareMathText,
 	taskHasUnresolvedGoodNotesPages,
 	type CriterionGradeResult,
+	type ExamTask,
 	type MockExamSimulation,
 } from "@/src/core";
 import { MarkdownMathView } from "./markdown-math-view";
@@ -55,9 +56,11 @@ const CRITERION_STATUS_LABELS: Record<CriterionGradeResult["status"], string> = 
 export function ExamResultsView({
 	simulation,
 	onUpdated,
+	resumableTopicIds,
 }: {
 	simulation: MockExamSimulation;
 	onUpdated: (sim: MockExamSimulation) => void;
+	resumableTopicIds?: readonly string[];
 }) {
 	const router = useRouter();
 	const grading = simulation.grading;
@@ -628,6 +631,38 @@ export function ExamResultsView({
 		}
 	}
 
+	async function launchTopicLesson(task: ExamTask, opts?: { fresh?: boolean }) {
+		if (!simulation.goalId || !task.roadmapNodeId) return;
+		setBusy(`lesson:${task.id}`);
+		setBanner(null);
+		setBannerRetry(null);
+		try {
+			const res = await fetch(`/api/goals/${encodeURIComponent(simulation.goalId)}/sessions`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					nodeId: task.roadmapNodeId,
+					mode: "teach",
+					...(opts?.fresh ? { fresh: true } : {}),
+					competencyIds: task.competencyIds,
+				}),
+			});
+			const launched = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
+			if (!res.ok || !launched.chatId) {
+				setBanner(launched.error ?? "Could not start a lesson for this topic. Check your AI provider in Settings or retry.");
+				setBannerRetry(() => () => void launchTopicLesson(task, opts));
+				return;
+			}
+			if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt, launched.resumed);
+			router.push(`/chat/${launched.chatId}`);
+		} catch {
+			setBanner("Network error while starting a lesson for this topic. Please try again.");
+			setBannerRetry(() => () => void launchTopicLesson(task, opts));
+		} finally {
+			setBusy(null);
+		}
+	}
+
 	async function practiceMissedTopics() {
 		if (missedTasks.length === 0) return;
 		setBusy("practice");
@@ -892,6 +927,8 @@ export function ExamResultsView({
 					const taskOverrideDraft = overrideDrafts[task.id] ?? { points: String(pts), note: "", error: null };
 					const isUploadingThisTask = uploadingClarifyTaskId === task.id;
 					const isFirstFlaggedTask = firstFlagged?.task.id === task.id;
+					const isMissedTask = missedTasks.some((m) => m.task.id === task.id);
+					const canResumeTask = task.roadmapNodeId ? Boolean(resumableTopicIds?.includes(task.roadmapNodeId)) : false;
 
 					return (
 						<section
@@ -946,6 +983,33 @@ export function ExamResultsView({
 								</div>
 
 								<MarkdownMathView content={result.summaryFeedback} className="text-sm text-muted-foreground" />
+
+								{isMissedTask && simulation.goalId && task.roadmapNodeId && (
+									<div className="flex flex-wrap items-center gap-2">
+										<Button
+											type="button"
+											size="sm"
+											variant="outline"
+											disabled={busy !== null}
+											onClick={() => void launchTopicLesson(task)}
+											className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 gap-1.5 text-xs"
+										>
+											{busy === `lesson:${task.id}` ? "Starting…" : canResumeTask ? "Continue Learning" : "Learn Topic"}
+										</Button>
+										{canResumeTask && (
+											<Button
+												type="button"
+												size="sm"
+												variant="ghost"
+												disabled={busy !== null}
+												onClick={() => void launchTopicLesson(task, { fresh: true })}
+												className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 text-xs"
+											>
+												Start fresh
+											</Button>
+										)}
+									</div>
+								)}
 
 								<div className="space-y-3.5 pt-1">
 									{needsReviewEffective && !isFirstFlaggedTask && (

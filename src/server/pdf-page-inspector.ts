@@ -185,8 +185,11 @@ export async function inspectPdfBytes(
 			options.signal?.throwIfAborted();
 			try {
 				const page = await doc.getPage(i);
-				const content = await page.getTextContent();
-				const rawText = itemsToRawText(content.items as unknown[]).trim();
+				let rawText = markdownByPage.get(i) ?? "";
+				if (!rawText) {
+					const content = await page.getTextContent();
+					rawText = itemsToRawText(content.items as unknown[]).trim();
+				}
 				const md = markdownByPage.get(i) ?? rawText;
 				if (md.length > 0) pageMarkdown[i] = md;
 
@@ -311,6 +314,42 @@ export async function inspectPdfBytes(
 			summary,
 			warnings,
 		};
+	} finally {
+		await opened.task.destroy().catch(() => {});
+	}
+}
+
+export async function renderPdfPagesFromBytes(
+	bytes: Uint8Array,
+	pageNumbers: readonly number[],
+	options: { dpi?: number; fitLongSide?: number; signal?: AbortSignal } = {},
+): Promise<{ renderedPages: RenderedVisionPage[]; warnings: string[] }> {
+	const dpi = options.dpi ?? 150;
+	const fitLongSide = options.fitLongSide ?? 1600;
+	const uniquePages = Array.from(new Set(pageNumbers.filter((n) => Number.isInteger(n) && n >= 1))).sort((a, b) => a - b);
+	if (uniquePages.length === 0) return { renderedPages: [], warnings: [] };
+
+	const opened = await openPdfBytes(bytes, options.signal);
+	const renderedPages: RenderedVisionPage[] = [];
+	const warnings: string[] = [];
+	try {
+		for (const pageNo of uniquePages) {
+			if (pageNo > opened.doc.numPages) continue;
+			options.signal?.throwIfAborted();
+			try {
+				const page = await opened.doc.getPage(pageNo);
+				const png = await renderOpenPdfPage(page, { dpi, fitLongSide }, options.signal);
+				renderedPages.push({
+					page: pageNo,
+					mimeType: "image/png",
+					data: png.toString("base64"),
+				});
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				warnings.push(`Page ${pageNo} could not be rendered to PNG (${msg}).`);
+			}
+		}
+		return { renderedPages, warnings };
 	} finally {
 		await opened.task.destroy().catch(() => {});
 	}

@@ -135,7 +135,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 		void fetchRecommendationsWithSkips(empty);
 	}
 
-	async function startAction(action: RecommendedAction) {
+	async function startAction(action: RecommendedAction, opts?: { fresh?: boolean }) {
 		setLaunchingId(action.id);
 		setError(null);
 		setFailedAction(null);
@@ -145,6 +145,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				return;
 			}
 			const goalId = action.launch.learningContext?.goalId ?? action.goalId;
+			let fallbackLearningContext = action.launch.learningContext;
 			if (goalId) {
 				const intent = action.launch.learningContext?.sessionIntent;
 				const mode =
@@ -166,6 +167,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 								? { nodeId: action.roadmapNodeId }
 								: {}),
 						mode,
+						...(opts?.fresh ? { fresh: true } : {}),
 						title: action.launch.title,
 						openingPrompt: action.launch.openingPrompt,
 						competencyIds: action.launch.learningContext?.competencyIds,
@@ -173,8 +175,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 					}),
 				});
 				if (goalRes.ok) {
-					const launched = (await goalRes.json()) as { chatId: string; openingPrompt?: string };
-					if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt);
+					const launched = (await goalRes.json()) as { chatId: string; openingPrompt?: string; resumed?: boolean };
+					if (launched.openingPrompt) stashOpeningPrompt(launched.chatId, launched.openingPrompt, launched.resumed);
 					router.push(`/chat/${launched.chatId}`);
 					return;
 				}
@@ -184,6 +186,12 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 					setError(payload.error ?? `Could not start "${action.title}" (HTTP ${goalRes.status}). Please try again.`);
 					return;
 				}
+				// Goal was deleted: strip dead goal references from the fallback free session and refresh.
+				const restContext = { ...(action.launch.learningContext ?? {}) };
+				delete restContext.goalId;
+				delete restContext.roadmapNodeId;
+				fallbackLearningContext = restContext;
+				void refresh();
 			}
 			const res = await fetch("/api/chats", {
 				method: "POST",
@@ -191,7 +199,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				body: JSON.stringify({
 					title: action.launch.title,
 					kind: action.launch.kind,
-					learningContext: action.launch.learningContext,
+					learningContext: fallbackLearningContext,
 				}),
 			});
 			if (!res.ok) {
@@ -524,9 +532,21 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												>
 													<PlayIcon className="size-3.5" />
 													<span>
-														{launchingId === heroRecommendation.id ? "Starting…" : "Start Now"}
+														{launchingId === heroRecommendation.id ? "Starting…" : heroRecommendation.resumable ? "Continue Learning" : "Start Now"}
 													</span>
 												</Button>
+												{heroRecommendation.resumable && (
+													<Button
+														type="button"
+														size="sm"
+														variant="outline"
+														disabled={launchingId === heroRecommendation.id}
+														onClick={() => void startAction(heroRecommendation, { fresh: true })}
+														className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-xs"
+													>
+														Start fresh
+													</Button>
+												)}
 												<Button
 													type="button"
 													size="sm"
@@ -563,16 +583,30 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																{action.title}
 															</p>
 														</div>
-														<Button
-															type="button"
-															size="sm"
-															variant="outline"
-															disabled={launchingId === action.id}
-															onClick={() => void startAction(action)}
-															className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 px-3.5 text-xs"
-														>
-															{launchingId === action.id ? "Starting…" : "Start"}
-														</Button>
+														<div className="flex shrink-0 flex-wrap items-center gap-1.5">
+															<Button
+																type="button"
+																size="sm"
+																variant="outline"
+																disabled={launchingId === action.id}
+																onClick={() => void startAction(action)}
+																className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 px-3.5 text-xs"
+															>
+																{launchingId === action.id ? "Starting…" : action.resumable ? "Continue" : "Start"}
+															</Button>
+															{action.resumable && (
+																<Button
+																	type="button"
+																	size="sm"
+																	variant="ghost"
+																	disabled={launchingId === action.id}
+																	onClick={() => void startAction(action, { fresh: true })}
+																	className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 px-3 text-xs"
+																>
+																	Start fresh
+																</Button>
+															)}
+														</div>
 													</div>
 												))}
 											</div>

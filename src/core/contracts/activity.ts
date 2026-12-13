@@ -123,6 +123,8 @@ export interface RecommendedAction {
 	roadmapNodeId?: string;
 	competencyIds?: string[];
 	priorityScore: number;
+	/** True when an active teaching lesson already exists for this goal topic and will resume automatically (E2-A). */
+	resumable?: boolean;
 	launch: RecommendedActionLaunch;
 }
 

@@ -2093,7 +2093,7 @@ export function Chat({
 				</TopBar>
 				{studyPlanTopic && (
 					<div className="min-w-0 shrink-0 border-b border-border px-4 py-1.5 sm:px-6">
-						<Link href={`/exams/${encodeURIComponent(studyPlanTopic.goalId)}?tab=plan&topic=${encodeURIComponent(studyPlanTopic.id)}`}
+						<Link href={`/exams/${encodeURIComponent(studyPlanTopic.goalId)}?tab=plan${studyPlanTopic.id ? `&topic=${encodeURIComponent(studyPlanTopic.id)}` : ""}`}
 							className="block w-fit max-w-full truncate rounded-sm text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2">
 							↖ Study Plan · {studyPlanTopic.title}
 						</Link>
@@ -2237,7 +2237,7 @@ export function Chat({
 																	<PathText text={userText} />
 																</div>
 															)}
-															<SubmittedImages images={userImages} attachments={userAttachments} />
+															<SubmittedImages chatId={chatId} images={userImages} attachments={userAttachments} />
 														</>
 													);
 												})()}

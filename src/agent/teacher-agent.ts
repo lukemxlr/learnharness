@@ -61,6 +61,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	"read_material_pages", "search_study_material",
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -153,6 +154,8 @@ export interface AgentBuildOptions {
 	/** Additive silent-diagnostic Learner Memory context (M1). Never replaces builtin prompt. */
 	memoryBrief?: string;
 	libraryBrief?: string;
+	/** Session-scoped read-only material tools (read_material_pages, search_study_material) when accessible sources exist. */
+	materialTools?: Record<string, AgentTool<any>>;
 	/** Native conversation identity: the existing persisted chat id, reused
 	 * across reconstructed prober, teacher, and practice Agents.
 	 * Debug: when set AND LH_PROVIDER_EVENTS=1, raw provider stream events
@@ -261,6 +264,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		...tools.map((tool) => tool.name === "read" && tool.execute === readTool.execute
 			? { ...tool, execute: createReadTool(engine.model).execute as AgentTool<any>["execute"] }
 			: tool),
+		...(opts.tools === undefined && opts.materialTools ? Object.values(healToolRecord(opts.materialTools)) : []),
 		...(sendToUserApplies(kind, engine.model, opts.tools !== undefined)
 			? [withArgumentHeal(sendToUserTool)]
 			: []),

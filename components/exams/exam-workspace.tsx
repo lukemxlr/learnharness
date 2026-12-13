@@ -86,6 +86,7 @@ export function ExamWorkspace({
 	const [watchpoints, setWatchpoints] = useState(initialWatchpoints);
 	const [evidence, setEvidence] = useState(initialEvidence);
 	const [simulations, setSimulations] = useState(initialSimulations);
+	const [sessions, setSessions] = useState(initialSessions);
 	const [tab, setTab] = useState<WorkspaceTab>(initialData.goal.nodes.length === 0 ? "setup" : "plan");
 	const [coachOpened, setCoachOpened] = useState(initialData.goal.nodes.length === 0);
 	const [roadmapMode, setRoadmapMode] = useState<"graph" | "structure">("structure");
@@ -185,10 +186,11 @@ export function ExamWorkspace({
 
 	const refresh = useCallback(async () => {
 		try {
-			const [gRes, mRes, sRes] = await Promise.all([
+			const [gRes, mRes, sRes, chatsRes] = await Promise.all([
 				fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
 				fetch("/api/learner/memory", { cache: "no-store" }),
 				fetch(`/api/exams/simulations?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
+				fetch(`/api/chats?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
 			]);
 			if (gRes.ok) setData((await gRes.json()) as GoalWithReadiness);
 			if (mRes.ok) {
@@ -206,6 +208,10 @@ export function ExamWorkspace({
 			if (sRes.ok) {
 				const sims = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
 				setSimulations(sims.simulations);
+			}
+			if (chatsRes.ok) {
+				const chats = (await chatsRes.json()) as { chats: ChatListItem[] };
+				setSessions(chats.chats);
 			}
 		} catch {
 			// Keep last loaded workspace state if a background refresh fails transiently
@@ -251,7 +257,7 @@ export function ExamWorkspace({
 		[data.goal.nodes, selectedNodeId],
 	);
 
-	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode) {
+	async function launchSession(nodeId: string | undefined, mode: TopicLaunchMode, opts?: { fresh?: boolean }) {
 		setLaunchingNodeId(nodeId ?? "__next");
 		setBanner(null);
 		setBannerRetry(null);
@@ -259,19 +265,19 @@ export function ExamWorkspace({
 			const res = await fetch(`/api/goals/${encodeURIComponent(data.goal.id)}/sessions`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode }),
+				body: JSON.stringify({ ...(nodeId ? { nodeId } : {}), mode, ...(opts?.fresh ? { fresh: true } : {}) }),
 			});
 			const payload = (await res.json().catch(() => ({}))) as { chatId?: string; openingPrompt?: string; resumed?: boolean; error?: string };
 			if (!res.ok || !payload.chatId) {
 				setBanner(payload.error ?? "Could not start study session. Check your AI provider in Settings or retry.");
-				setBannerRetry(() => () => void launchSession(nodeId, mode));
+				setBannerRetry(() => () => void launchSession(nodeId, mode, opts));
 				return;
 			}
 			if (payload.openingPrompt) stashOpeningPrompt(payload.chatId, payload.openingPrompt, payload.resumed);
 			router.push(`/chat/${payload.chatId}`);
 		} catch {
 			setBanner("Network error while starting study session. Please try again.");
-			setBannerRetry(() => () => void launchSession(nodeId, mode));
+			setBannerRetry(() => () => void launchSession(nodeId, mode, opts));
 		} finally {
 			setLaunchingNodeId(null);
 		}
@@ -608,7 +614,7 @@ export function ExamWorkspace({
 					{ id: "plan" as const, label: "Study Plan" },
 					{ id: "preparation" as const, label: "Readiness & Gaps" },
 					{ id: "setup" as const, label: "Study Plan Coach" },
-					{ id: "sessions" as const, label: `Sessions (${initialSessions.length})` },
+					{ id: "sessions" as const, label: `Sessions (${sessions.length})` },
 					{ id: "practice-exams" as const, label: `Practice Exams (${simulations.length})` },
 				];
 				return (
@@ -889,7 +895,7 @@ export function ExamWorkspace({
 												launchingNodeId={launchingNodeId}
 												resumableTopicIds={data.resumableTopicIds}
 												onSelectNode={(id) => setSelectedNodeId(id)}
-												onLaunchNode={(id, mode) => void launchSession(id, mode)}
+												onLaunchNode={(id, mode, opts) => void launchSession(id, mode, opts)}
 											/>
 										)}
 									</>
@@ -945,13 +951,13 @@ export function ExamWorkspace({
 										Practice Problems
 									</Button>
 								</div>
-								{initialSessions.length === 0 ? (
+								{sessions.length === 0 ? (
 									<p className="rounded-xl border border-border/60 bg-card/80 p-6 text-center text-sm text-muted-foreground">
 										No study sessions linked to this goal yet.
 									</p>
 								) : (
 									<div className="space-y-2">
-										{initialSessions.map((chat) => (
+										{sessions.map((chat) => (
 											<Link
 												key={chat.id}
 												href={`/chat/${chat.id}`}
@@ -1010,7 +1016,7 @@ export function ExamWorkspace({
 											</select>
 										</label>
 									</div>
-									<ExamMaterialPicker refs={libraryRefs} setRefs={setLibraryRefs} attachments={sourceAttachments} setAttachments={setSourceAttachments} onUploading={setUploadingMaterials} disabled={uploadingMaterials || creatingSim} />
+									<ExamMaterialPicker refs={libraryRefs} setRefs={setLibraryRefs} attachments={sourceAttachments} setAttachments={setSourceAttachments} onUploading={setUploadingMaterials} disabled={uploadingMaterials || creatingSim} goalTitle={data.goal.title} />
 									<div className="flex flex-wrap gap-2">
 										<Button
 											type="button"
@@ -1123,7 +1129,7 @@ export function ExamWorkspace({
 						saving={savingNode}
 						onClose={handleCloseInspector}
 						onSelectNode={(id) => setSelectedNodeId(id)}
-						onLaunch={(mode) => void launchSession(selectedNode.id, mode)}
+						onLaunch={(mode, opts) => void launchSession(selectedNode.id, mode, opts)}
 						onSaveNode={saveNode}
 						onDeleteNode={deleteNode}
 					/>

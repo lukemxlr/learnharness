@@ -1,17 +1,35 @@
 import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
-import { pendingPluginQuestionOf, activeProblemOf, normalizeSessionLibraryAccess } from "@/src/core";
+import { pendingPluginQuestionOf, activeProblemOf, normalizeSessionLibraryAccess, syncGoalLibraryAccess } from "@/src/core";
 
 export const dynamic = "force-dynamic";
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
 	const body = await req.json().catch(() => null);
-	const libraryAccess = normalizeSessionLibraryAccess(body?.libraryAccess);
-	if (!libraryAccess) return Response.json({ error: "Invalid Library access settings." }, { status: 400 });
+	const rawAccess = normalizeSessionLibraryAccess(body?.libraryAccess);
+	if (!rawAccess) return Response.json({ error: "Invalid Library access settings." }, { status: 400 });
 	const chat = getChat(id);
 	if (!chat) return Response.json({ error: "Not found" }, { status: 404 });
-	stores.chatStore.saveSettings(id, { ...chat.settings, libraryAccess });
-	return Response.json({ libraryAccess });
+	const goalId = chat.learningContext?.goalId;
+	const goal = goalId ? stores.goalsStore.getGoal(goalId) : null;
+	let goalLibrarySync = chat.settings?.goalLibrarySync;
+	if (goal) {
+		const goalIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
+		const allowedSet = new Set(rawAccess.allowedIds);
+		const narrowed =
+			rawAccess.mode === "off" ||
+			(rawAccess.mode === "selected" && goalIds.some((gid) => !allowedSet.has(gid)));
+		goalLibrarySync = {
+			syncedIds: goalIds,
+			...(narrowed ? { userRestricted: true } : {}),
+		};
+	}
+	stores.chatStore.saveSettings(id, {
+		...chat.settings,
+		libraryAccess: rawAccess,
+		...(goalLibrarySync ? { goalLibrarySync } : {}),
+	});
+	return Response.json({ libraryAccess: rawAccess });
 }
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -51,8 +69,23 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	// re-attach to a running turn; coverage is the chat view's ring meter.
 	// Snapshot bytes have a session-scoped endpoint; do not resend the whole image pool on every poll.
 	const { imageSnapshots: _imageSnapshots, ...record } = chat;
+	const goalForRead = record.learningContext?.goalId
+		? stores.goalsStore.getGoal(record.learningContext.goalId)
+		: null;
+	const effectiveSettings =
+		goalForRead && record.settings
+			? {
+					...record.settings,
+					libraryAccess: syncGoalLibraryAccess(
+						record.settings.libraryAccess,
+						record.settings.goalLibrarySync,
+						goalForRead.libraryRefs?.map((ref) => ref.id) ?? [],
+					).libraryAccess,
+				}
+			: record.settings;
 	return Response.json({
 		...record,
+		...(effectiveSettings ? { settings: effectiveSettings } : {}),
 		messages: chat.messages,
 		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),
 		pluginProblemAvailability: pluginProblemAvailabilityOf(chat, problemResolver),

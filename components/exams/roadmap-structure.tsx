@@ -57,7 +57,7 @@ export function RoadmapStructure({
 	launchingNodeId: string | null;
 	resumableTopicIds?: readonly string[];
 	onSelectNode: (nodeId: string) => void;
-	onLaunchNode: (nodeId: string, mode: TopicLaunchMode) => void;
+	onLaunchNode: (nodeId: string, mode: TopicLaunchMode, opts?: { fresh?: boolean }) => void;
 }) {
 	const [filter, setFilter] = useState<FilterKind>("all");
 
@@ -237,6 +237,14 @@ export function RoadmapStructure({
 														onClick={() => onLaunchNode(node.id, "teach")}
 														className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
 														Continue Learning
+													</Button>
+												)}
+												{canResume && primaryAction.mode === "teach" && (
+													<Button type="button" size="sm" variant="outline"
+														disabled={launchingNodeId === node.id}
+														onClick={() => onLaunchNode(node.id, "teach", { fresh: true })}
+														className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11">
+														Start fresh
 													</Button>
 												)}
 											</div>

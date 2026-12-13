@@ -94,6 +94,8 @@ export interface LibraryUploadSkippedItem {
 export interface LibraryUploadResult {
 	added: LibraryEntry[];
 	updated: LibraryEntry[];
+	/** Existing identical entries relinked without rewriting when conflictPolicy === "preserve". */
+	reused?: LibraryEntry[];
 	foldersCreated: number;
 	skipped: LibraryUploadSkippedItem[];
 	totalBytes: number;
@@ -105,6 +107,13 @@ export interface SessionLibraryAccess {
 	mode: SessionLibraryAccessMode;
 	/** Stable library file/folder IDs permitted when mode === "selected" (also pinned when mode === "all"). */
 	allowedIds: string[];
+}
+
+export interface GoalLibrarySyncMeta {
+	/** Stable library IDs last synced from the session's parent goal (enables delta sync on resume). */
+	syncedIds: string[];
+	/** Set when the learner explicitly narrowed this session's Library access; goal sync then only revokes and never widens. */
+	userRestricted?: boolean;
 }
 
 export const DEFAULT_SESSION_LIBRARY_ACCESS: SessionLibraryAccess = {
@@ -152,4 +161,55 @@ export function normalizeSessionLibraryAccess(raw: unknown): SessionLibraryAcces
 		? Array.from(new Set(rec.allowedIds.filter((id): id is string => isValidLibraryEntryId(id))))
 		: [];
 	return { mode, allowedIds };
+}
+
+/**
+ * Single source of truth for syncing a goal-linked session's Study Library access with
+ * its parent goal's current `libraryRefs`:
+ * - Keeps `libraryAccess` strictly `{ mode, allowedIds }` for contract & test parity.
+ * - Applies additions and revocations when the learner has not narrowed the session.
+ * - Never widens an explicit learner restriction (`mode === "off"` or `userRestricted: true`);
+ *   still revokes items that were previously granted by the goal and removed from it.
+ */
+export function syncGoalLibraryAccess(
+	current: SessionLibraryAccess | undefined,
+	currentSync: GoalLibrarySyncMeta | undefined,
+	goalAllowedIds: readonly string[],
+): { libraryAccess: SessionLibraryAccess; goalLibrarySync: GoalLibrarySyncMeta } {
+	const nextGoalIds = Array.from(new Set(goalAllowedIds.filter((id) => isValidLibraryEntryId(id))));
+	const nextGoalSet = new Set(nextGoalIds);
+	if (!current) {
+		return {
+			libraryAccess: { mode: "selected", allowedIds: nextGoalIds },
+			goalLibrarySync: { syncedIds: nextGoalIds },
+		};
+	}
+	if (current.mode === "off") {
+		return {
+			libraryAccess: { mode: "off", allowedIds: [] },
+			goalLibrarySync: { syncedIds: nextGoalIds, userRestricted: true },
+		};
+	}
+	if (current.mode === "all") {
+		return {
+			libraryAccess: { mode: "all", allowedIds: current.allowedIds },
+			goalLibrarySync: { syncedIds: nextGoalIds },
+		};
+	}
+	const prevSynced = Array.isArray(currentSync?.syncedIds) ? new Set(currentSync.syncedIds) : null;
+	if (currentSync?.userRestricted) {
+		const filtered = current.allowedIds.filter((id) => {
+			if (prevSynced && prevSynced.has(id) && !nextGoalSet.has(id)) return false;
+			return true;
+		});
+		return {
+			libraryAccess: { mode: "selected", allowedIds: filtered },
+			goalLibrarySync: { syncedIds: nextGoalIds, userRestricted: true },
+		};
+	}
+	const userExtras = prevSynced ? current.allowedIds.filter((id) => !prevSynced.has(id)) : [];
+	return {
+		libraryAccess: { mode: "selected", allowedIds: Array.from(new Set([...nextGoalIds, ...userExtras])) },
+		goalLibrarySync: { syncedIds: nextGoalIds },
+	};
 }

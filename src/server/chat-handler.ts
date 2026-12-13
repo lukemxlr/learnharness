@@ -30,7 +30,17 @@ import {
 } from "./jobs.ts";
 import { runPiTurn } from "./pi/ui-stream.ts";
 import { runWithSessionFilePolicy, setFileAccessPolicy, setLibraryAssetReader, setLibraryDocumentTextReader } from "../agent/tools/file-access.ts";
-import { buildSessionLibraryPromptBrief, extractReadableTextForLibraryPath, readLibraryAsset, resolveSessionLibraryPolicy } from "./library.ts";
+import {
+	buildSessionLibraryPromptBrief,
+	expandSessionLibraryAccessToMaterialSources,
+	extractReadableTextForLibraryPath,
+	readLibraryAsset,
+	reconcileLibraryCatalog,
+	resolveSessionLibraryPolicy,
+} from "./library.ts";
+import { createGoalMaterialTools } from "./goal-material-tools.ts";
+import { syncChatLibraryAccessWithGoal } from "./goals.ts";
+import type { MaterialBundleSource } from "./material-bundle.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
 import { providerEventNote } from "../agent/provider-events.ts";
@@ -67,7 +77,7 @@ import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.
 import { emit } from "../core/events.ts";
 import { settledTurnResponse } from "./turn-runs.ts";
 import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
-import { clearLiveTurnAttachments, hydrateMessagesSync, readChatAttachment, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
+import { attachmentsOfMessage, clearLiveTurnAttachments, hydrateMessagesSync, readChatAttachment, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
 import {
 	buildTutorMemoryBriefForChat,
 	cancelPendingLazyMemoryCurator,
@@ -715,9 +725,61 @@ export async function handleChatInput(
 		restoreAutomatic: (automaticIds, retainedIds) => restoreUncommittedAutomatic(chatId, constructed, automaticIds, retainedIds),
 	});
 	let pendingSideBudgetError: Error | undefined;
-	const libraryAccess = record.settings?.libraryAccess;
+	const linkedGoal = record.learningContext?.goalId
+		? stores.goalsStore.getGoal(record.learningContext.goalId)
+		: null;
+	const libraryAccess = linkedGoal
+		? syncChatLibraryAccessWithGoal(record)
+		: record.settings?.libraryAccess;
+	const needsLibraryCatalog =
+		libraryAccess?.mode === "all" ||
+		((libraryAccess?.mode ?? "selected") === "selected" && Boolean(libraryAccess?.allowedIds.length));
+	const reconciledLibrary = needsLibraryCatalog ? reconcileLibraryCatalog() : undefined;
+
+	// Build scoped read-only sources for shared material tools (permitted Library + legacy goal.materials + current chat attachments).
+	const sessionMaterialSources: MaterialBundleSource[] = [];
+	const seenSourceIds = new Set<string>();
+	for (const src of expandSessionLibraryAccessToMaterialSources(libraryAccess, undefined, reconciledLibrary)) {
+		if (seenSourceIds.has(src.sourceId)) continue;
+		seenSourceIds.add(src.sourceId);
+		sessionMaterialSources.push(src);
+	}
+	const activeGoalMaterials = libraryAccess?.mode === "off" ? [] : (linkedGoal?.materials ?? []);
+	for (const mat of activeGoalMaterials) {
+		if (seenSourceIds.has(mat.attachmentId)) continue;
+		seenSourceIds.add(mat.attachmentId);
+		sessionMaterialSources.push({
+			sourceKind: "attachment",
+			sourceId: mat.attachmentId,
+			displayName: mat.filename,
+		});
+	}
+	for (const msg of merged) {
+		for (const att of attachmentsOfMessage(msg)) {
+			if (seenSourceIds.has(att.id)) continue;
+			seenSourceIds.add(att.id);
+			sessionMaterialSources.push({
+				sourceKind: "attachment",
+				sourceId: att.id,
+				displayName: att.filename,
+			});
+		}
+	}
+	const materialTools =
+		sessionMaterialSources.length > 0
+			? createGoalMaterialTools(sessionMaterialSources, {
+					supportsVision: engine.model.input.includes("image"),
+					imageResizeOptions: engine.model.inputLimits?.images?.resize,
+				})
+			: undefined;
+
 	const agentOpts: AgentBuildOptions = {
-		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess),
+		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess, undefined, {
+			preReconciledCatalog: reconciledLibrary,
+			materialToolsRegistered: Boolean(materialTools),
+			goalMaterials: activeGoalMaterials,
+		}),
+		...(materialTools ? { materialTools } : {}),
 		pluginContributions,
 		engine,
 		callPurpose,
@@ -877,7 +939,7 @@ export async function handleChatInput(
 		// LH_PROVIDER_EVENTS=1.
 		providerEventNote(chatId, "turn", `run start (base: ${agentMessages.length} messages)`);
 		const handle = runWithSessionFilePolicy({
-			library: resolveSessionLibraryPolicy(libraryAccess),
+			library: resolveSessionLibraryPolicy(libraryAccess, undefined, reconciledLibrary),
 			readAttachment: (id) => readChatAttachment(id, [...merged, ...(stores.chatStore.getChat(chatId)?.messages ?? []), ...pendingUserSteerMessages(chatId)]),
 		}, () => runPiTurn({
 			agent: constructed,

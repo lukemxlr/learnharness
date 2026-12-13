@@ -1,0 +1,346 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m2-a04-"));
+process.env.LH_DATA_DIR = tempDir;
+process.env.LH_AUTH_FILE = path.join(tempDir, "auth.json");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+bootstrapProfileStorage(tempDir);
+
+const {
+	buildRecommendationsByBudget,
+	newGraphContextMessage,
+	newUserMessage,
+	syncGoalLibraryAccess,
+} = await import("../src/core/index.ts");
+const {
+	createGoal,
+	deleteChatSession,
+	deleteGoal,
+	getGoalWithReadiness,
+	getLearnerMemorySnapshot,
+	launchGoalSession,
+	listGoalsWithReadiness,
+	stores,
+	syncChatLibraryAccessWithGoal,
+	updateGoal,
+	uploadToLibrary,
+} = await import("../src/server/index.ts");
+const { GET: getChatsRoute } = await import("../app/api/chats/route.ts");
+const { PATCH: patchChatRoute } = await import("../app/api/chats/[id]/route.ts");
+const { POST: postGoalSessionRoute } = await import("../app/api/goals/[id]/sessions/route.ts");
+
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe("M2 / A04: E2-A lesson resume, fresh start, permission sync, and isolation", () => {
+	it("auto-resumes the same lesson across Study Plan, Dashboard, Memory, and Exam Results even when openingPrompt is passed, while fresh:true and independent checks start fresh", async () => {
+		const upload = await uploadToLibrary({
+			files: [
+				{ relativePath: "notes-a.md", bytes: Buffer.from("# Nachweisreaktionen\nFehling und Tollens\n", "utf8") },
+				{ relativePath: "notes-b.md", bytes: Buffer.from("# Redox\nOxidationszahlen\n", "utf8") },
+			],
+			folderPath: "Study Plans/Chemie Klausur",
+			conflictPolicy: "preserve",
+			dataDir: tempDir,
+		});
+		const fileA = upload.added.find((e) => e.name === "notes-a.md")!;
+		const fileB = upload.added.find((e) => e.name === "notes-b.md")!;
+
+		const goal = createGoal({
+			kind: "exam",
+			title: "Chemie Klausur",
+			subject: "Chemie",
+			topics: ["Nachweisreaktionen", "Redoxgleichungen"],
+		});
+		const updatedGoal = updateGoal(goal.id, {
+			libraryRefs: [
+				{ id: fileA.id, kind: "file", labelSnapshot: fileA.relPath },
+				{ id: fileB.id, kind: "file", labelSnapshot: fileB.relPath },
+			],
+		})!;
+		const node1 = updatedGoal.nodes[0]!;
+
+		// 1. Initial launch from Study Plan (teach)
+		const first = launchGoalSession(updatedGoal.id, { nodeId: node1.id, mode: "teach" });
+		assert.equal(first.resumed, undefined);
+		assert.ok(first.openingPrompt.length > 0);
+		// Add a real learner message so the lesson has history
+		const chat1 = stores.chatStore.getChat(first.chatId)!;
+		stores.chatStore.saveMessages(chat1.id, [
+			...chat1.messages,
+			newUserMessage("Erkläre mir die Fehling-Probe."),
+		]);
+
+		// 2. Re-open via HTTP route with an explicit openingPrompt (Dashboard / Memory / ExamResults style) -> MUST auto-resume (E2-A)
+		const resumeRes = await postGoalSessionRoute(
+			new Request(`http://localhost/api/goals/${updatedGoal.id}/sessions`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					nodeId: node1.id,
+					mode: "teach",
+					openingPrompt: "Custom opening prompt from Dashboard must NOT force a new lesson",
+				}),
+			}),
+			{ params: Promise.resolve({ id: updatedGoal.id }) },
+		);
+		assert.equal(resumeRes.status, 200);
+		const resumedPayload = (await resumeRes.json()) as { chatId: string; resumed?: boolean; openingPrompt: string };
+		assert.equal(resumedPayload.chatId, first.chatId);
+		assert.equal(resumedPayload.resumed, true);
+		assert.equal(resumedPayload.openingPrompt, "");
+
+		// Verify all views see resumable status from the same single source of truth
+		const goalWithReadiness = getGoalWithReadiness(updatedGoal.id)!;
+		assert.ok(goalWithReadiness.resumableTopicIds?.includes(node1.id));
+		const allGoals = listGoalsWithReadiness();
+		const listed = allGoals.find((g) => g.goal.id === updatedGoal.id)!;
+		assert.ok(listed.resumableTopicIds?.includes(node1.id));
+
+		const memory = getLearnerMemorySnapshot();
+		const compId = node1.competencyIds[0]!;
+		const links = memory.goalLinksByCompetencyId?.[compId] ?? [];
+		assert.equal(links.length, 1);
+		assert.equal(links[0]!.goalId, updatedGoal.id);
+		assert.equal(links[0]!.nodeId, node1.id);
+		assert.equal(links[0]!.canResume, true);
+
+		const recs = buildRecommendationsByBudget({
+			competencies: memory.competencies,
+			watchpoints: memory.watchpoints,
+			goals: allGoals,
+			flashcards: { available: false, enabled: false, totalCards: 0, dueNow: 0, overdueCount: 0, decks: [] },
+		});
+		const roadmapRec = recs["25"].find((r) => r.goalId === updatedGoal.id && r.roadmapNodeId === node1.id);
+		assert.ok(roadmapRec, "Dashboard should recommend the active study plan topic");
+		assert.equal(roadmapRec.resumable, true);
+
+		// 3. Negative counter-case: independent checks and practice mode NEVER resume the teaching lesson
+		for (const mode of ["practice", "blind_retest", "contrast_drill", "refresh_check"] as const) {
+			const launched = launchGoalSession(updatedGoal.id, { nodeId: node1.id, mode });
+			assert.notEqual(launched.chatId, first.chatId, `mode=${mode} must start a fresh session without prior solution`);
+			assert.equal(launched.resumed, undefined);
+			const checkChat = stores.chatStore.getChat(launched.chatId)!;
+			assert.equal(checkChat.kind, "practice");
+			assert.equal(checkChat.learningContext?.sessionIntent, mode);
+			assert.equal(checkChat.messages.length, 0);
+		}
+		// Switching back to teach still resumes C1 with history intact
+		const backToTeach = launchGoalSession(updatedGoal.id, { nodeId: node1.id, mode: "teach" });
+		assert.equal(backToTeach.chatId, first.chatId);
+		assert.equal(backToTeach.resumed, true);
+		assert.equal(stores.chatStore.getChat(first.chatId)!.messages.length, 1);
+
+		// 4. Negative counter-case: explicit `fresh: true` starts a brand-new teaching lesson without losing C1
+		const freshRes = await postGoalSessionRoute(
+			new Request(`http://localhost/api/goals/${updatedGoal.id}/sessions`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ nodeId: node1.id, mode: "teach", fresh: true }),
+			}),
+			{ params: Promise.resolve({ id: updatedGoal.id }) },
+		);
+		assert.equal(freshRes.status, 201);
+		const freshPayload = (await freshRes.json()) as { chatId: string; resumed?: boolean };
+		assert.notEqual(freshPayload.chatId, first.chatId);
+		assert.equal(freshPayload.resumed, undefined);
+		const freshGoal = stores.goalsStore.getGoal(updatedGoal.id)!;
+		assert.ok(freshGoal.linkedSessionIds.includes(first.chatId), "Original lesson history must remain linked");
+		assert.ok(freshGoal.linkedSessionIds.includes(freshPayload.chatId));
+	});
+
+	it("syncs added/revoked materials and scope edits across restart without ever widening explicit learner restrictions", async () => {
+		const upload = await uploadToLibrary({
+			files: [
+				{ relativePath: "a.md", bytes: Buffer.from("File A", "utf8") },
+				{ relativePath: "b.md", bytes: Buffer.from("File B", "utf8") },
+				{ relativePath: "c.md", bytes: Buffer.from("File C", "utf8") },
+				{ relativePath: "d.md", bytes: Buffer.from("File D", "utf8") },
+			],
+			folderPath: "Study Plans/Physik",
+			conflictPolicy: "preserve",
+			dataDir: tempDir,
+		});
+		const fileA = upload.added.find((e) => e.name === "a.md")!;
+		const fileB = upload.added.find((e) => e.name === "b.md")!;
+		const fileC = upload.added.find((e) => e.name === "c.md")!;
+		const fileD = upload.added.find((e) => e.name === "d.md")!;
+
+		const goal = createGoal({
+			kind: "exam",
+			title: "Physik Mechanik",
+			subject: "Physik",
+			topics: ["Kinematik"],
+		});
+		updateGoal(goal.id, {
+			libraryRefs: [
+				{ id: fileA.id, kind: "file", labelSnapshot: fileA.relPath },
+				{ id: fileB.id, kind: "file", labelSnapshot: fileB.relPath },
+			],
+		});
+		const node = stores.goalsStore.getGoal(goal.id)!.nodes[0]!;
+
+		const launched = launchGoalSession(goal.id, { nodeId: node.id, mode: "teach" });
+		stores.chatStore.saveMessages(launched.chatId, [newUserMessage("Start Kinematik")]);
+		assert.deepEqual(stores.chatStore.getChat(launched.chatId)?.settings?.libraryAccess?.allowedIds, [fileA.id, fileB.id]);
+
+		// Add C, revoke B, rename topic, update excludedTopics, then simulate restart
+		updateGoal(goal.id, {
+			libraryRefs: [
+				{ id: fileA.id, kind: "file", labelSnapshot: fileA.relPath },
+				{ id: fileC.id, kind: "file", labelSnapshot: fileC.relPath },
+			],
+			nodes: [{ ...node, title: "Kinematik & Dynamik" }],
+			scopeContract: {
+				...goal.scopeContract,
+				excludedTopics: ["Relativitätstheorie"],
+			},
+		});
+		closeAllAppDbs();
+		releaseAllProfileLocks();
+		bootstrapProfileStorage(tempDir);
+
+		const resumed = launchGoalSession(goal.id, { nodeId: node.id, mode: "teach" });
+		assert.equal(resumed.chatId, launched.chatId);
+		assert.equal(resumed.resumed, true);
+		const afterResume = stores.chatStore.getChat(launched.chatId)!;
+		assert.deepEqual(afterResume.settings?.libraryAccess?.allowedIds, [fileA.id, fileC.id]);
+		assert.equal(afterResume.learningContext?.topic, "Kinematik & Dynamik");
+
+		// Negative counter-case 1: Learner manually narrows session to ONLY [fileA] via PATCH -> adding fileD must NOT widen, revoking fileA MUST revoke!
+		const patchNarrow = await patchChatRoute(
+			new Request(`http://localhost/api/chats/${launched.chatId}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ libraryAccess: { mode: "selected", allowedIds: [fileA.id] } }),
+			}),
+			{ params: Promise.resolve({ id: launched.chatId }) },
+		);
+		assert.equal(patchNarrow.status, 200);
+		assert.equal(stores.chatStore.getChat(launched.chatId)?.settings?.goalLibrarySync?.userRestricted, true);
+
+		// Goal now has [fileC, fileD] (fileA revoked, fileD added)
+		updateGoal(goal.id, {
+			libraryRefs: [
+				{ id: fileC.id, kind: "file", labelSnapshot: fileC.relPath },
+				{ id: fileD.id, kind: "file", labelSnapshot: fileD.relPath },
+			],
+		});
+		const syncedNarrow = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(launched.chatId)!);
+		assert.equal(syncedNarrow?.mode, "selected");
+		assert.deepEqual(syncedNarrow?.allowedIds, [], "Revoked fileA must be removed; neither excluded fileC nor new fileD may widen a user-restricted session");
+
+		// Negative counter-case 2: Learner sets Library access to mode="off" -> resume must NEVER re-enable!
+		const patchOff = await patchChatRoute(
+			new Request(`http://localhost/api/chats/${launched.chatId}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ libraryAccess: { mode: "off", allowedIds: [] } }),
+			}),
+			{ params: Promise.resolve({ id: launched.chatId }) },
+		);
+		assert.equal(patchOff.status, 200);
+		launchGoalSession(goal.id, { nodeId: node.id, mode: "teach" });
+		assert.equal(stores.chatStore.getChat(launched.chatId)?.settings?.libraryAccess?.mode, "off");
+
+		// Pure contract sanity check on syncGoalLibraryAccess
+		const pureRes = syncGoalLibraryAccess(
+			{ mode: "selected", allowedIds: [fileA.id] },
+			{ syncedIds: [fileA.id, fileB.id], userRestricted: true },
+			[fileA.id, fileB.id, fileC.id],
+		);
+		assert.deepEqual(pureRes.libraryAccess, { mode: "selected", allowedIds: [fileA.id] });
+	});
+
+	it("keeps separate plans with the same topic isolated, ignores similar-title chats, excludes graph-context sessions, and handles chat/goal deletion cleanly", async () => {
+		const goalA = createGoal({
+			kind: "exam",
+			title: "Analysis 1",
+			subject: "Mathematik",
+			topics: ["Grenzwerte"],
+		});
+		const goalB = createGoal({
+			kind: "exam",
+			title: "Analysis 1 Nachklausur",
+			subject: "Mathematik",
+			topics: ["Grenzwerte"],
+		});
+		const nodeA = goalA.nodes[0]!;
+		const nodeB = goalB.nodes[0]!;
+
+		const chatA = launchGoalSession(goalA.id, { nodeId: nodeA.id, mode: "teach" });
+		stores.chatStore.saveMessages(chatA.chatId, [newUserMessage("Lerne Grenzwerte für Plan A")]);
+
+		// Plan B with same topic title MUST get its own separate session (never resume Plan A)
+		const chatB = launchGoalSession(goalB.id, { nodeId: nodeB.id, mode: "teach" });
+		assert.notEqual(chatB.chatId, chatA.chatId);
+		assert.equal(chatB.resumed, undefined);
+
+		// A free chat whose title contains "Analysis 1" MUST NOT appear in GET /api/chats?goalId=goalA.id
+		const lookalikeChat = stores.chatStore.createChat("Analysis 1 freie Frage", undefined, undefined, true);
+		const chatsRes = await getChatsRoute(new Request(`http://localhost/api/chats?goalId=${encodeURIComponent(goalA.id)}`));
+		assert.equal(chatsRes.status, 200);
+		const chatsBody = (await chatsRes.json()) as { chats: Array<{ id: string }> };
+		assert.ok(chatsBody.chats.some((c) => c.id === chatA.chatId));
+		assert.equal(chatsBody.chats.some((c) => c.id === lookalikeChat.id), false, "Similar-title chat must never leak into goal sessions");
+		assert.equal(chatsBody.chats.some((c) => c.id === chatB.chatId), false, "Other goal's chat must never leak into goalA sessions");
+
+		// Negative counter-case: a graph-context session is never treated as a resumable goal topic lesson
+		const graphChat = stores.chatStore.createChat("Graph Pick", undefined, {
+			goalId: goalA.id,
+			roadmapNodeId: nodeA.id,
+			sessionIntent: "teach",
+		}, true);
+		stores.chatStore.saveMessages(graphChat.id, [
+			newGraphContextMessage([{ id: "n_1", name: "Limit", statement: "lim f(x) = L" }], []),
+			newUserMessage("Explain from graph"),
+		]);
+		const gFresh = stores.goalsStore.getGoal(goalA.id)!;
+		stores.goalsStore.saveGoal({ ...gFresh, linkedSessionIds: [graphChat.id, ...gFresh.linkedSessionIds] });
+		const resumeNotGraph = launchGoalSession(goalA.id, { nodeId: nodeA.id, mode: "teach" });
+		assert.equal(resumeNotGraph.chatId, chatA.chatId, "Graph-context session must not hijack topic lesson resume");
+
+		// Record real evidence on chatA, then delete chatA -> evidence stays intact, dead link cleared, re-launch starts cleanly
+		stores.learnerStore.appendEvidence({
+			id: "ev_m2_a04_1",
+			dedupeKey: "m2-a04-del-check",
+			at: new Date().toISOString(),
+			chatId: chatA.chatId,
+			goalId: goalA.id,
+			roadmapNodeId: nodeA.id,
+			subject: "Mathematik",
+			topic: "Grenzwerte",
+			competencyIds: nodeA.competencyIds,
+			sourceKind: "practice",
+			promptSummary: "Bestimme den Grenzwert",
+			original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Korrekt", gradingMethod: "ai_assessment" },
+			adjustments: [],
+		});
+		const delChat = await deleteChatSession(chatA.chatId, "preserve-graph");
+		assert.equal(delChat.ok, true);
+		const evAfter = stores.learnerStore.getEvidence("ev_m2_a04_1");
+		assert.ok(evAfter, "Evidence must remain intact after chat deletion");
+		assert.equal(evAfter.chatId, undefined, "Deleted chatId must be cleared from evidence");
+		assert.equal(stores.goalsStore.getGoal(goalA.id)!.linkedSessionIds.includes(chatA.chatId), false);
+		const relaunchAfterDelete = launchGoalSession(goalA.id, { nodeId: nodeA.id, mode: "teach" });
+		assert.notEqual(relaunchAfterDelete.chatId, chatA.chatId);
+		assert.equal(relaunchAfterDelete.resumed, undefined);
+
+		// Delete goalB -> goalB's chat loses dead goalId/roadmapNodeId; goalA remains intact
+		assert.equal(deleteGoal(goalB.id), true);
+		const orphanChatB = stores.chatStore.getChat(chatB.chatId)!;
+		assert.equal(orphanChatB.learningContext?.goalId, undefined);
+		assert.equal(orphanChatB.learningContext?.roadmapNodeId, undefined);
+		assert.ok(stores.goalsStore.getGoal(goalA.id));
+	});
+});

@@ -2,18 +2,18 @@
 
 import { useState } from "react";
 import { ATTACHMENT_INPUT_ACCEPT, type AttachmentRef } from "@/src/core";
-import type { LibraryRef } from "@/src/core";
+import type { LibraryRef, LibraryUploadResult } from "@/src/core";
 import { Button } from "@/components/ui/button";
-import { uploadAttachmentFile } from "@/components/attachment-staging";
-import { LibraryPicker } from "./library-picker";
+import { LibraryPicker, studyPlanFolderPath, toLibraryRef } from "./library-picker";
 
-export function ExamMaterialPicker({ refs, setRefs, attachments, setAttachments, disabled, onUploading }: {
+export function ExamMaterialPicker({ refs, setRefs, attachments, setAttachments, disabled, onUploading, goalTitle }: {
 	refs: LibraryRef[];
 	setRefs: (refs: LibraryRef[]) => void;
 	attachments: AttachmentRef[];
 	setAttachments: (attachments: AttachmentRef[]) => void;
 	disabled?: boolean;
 	onUploading: (busy: boolean) => void;
+	goalTitle?: string;
 }) {
 	const [error, setError] = useState("");
 	return (
@@ -28,16 +28,32 @@ export function ExamMaterialPicker({ refs, setRefs, attachments, setAttachments,
 						if (!files.length) return;
 						setError("");
 						onUploading(true);
-						const uploaded = new Map(attachments.map((file) => [file.id, file]));
+						const merged = [...refs];
+						const seen = new Set(merged.map((ref) => ref.id));
 						try {
 							for (const file of files) {
-								const ref = await uploadAttachmentFile(file);
-								uploaded.set(ref.id, ref);
+								const form = new FormData();
+								form.append("file", file);
+								form.append("folderPath", goalTitle !== undefined ? studyPlanFolderPath(goalTitle) : "Practice Exams");
+								form.append("conflictPolicy", "preserve");
+								const res = await fetch("/api/library/upload", { method: "POST", body: form });
+								if (!res.ok) {
+									const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+									throw new Error(errPayload.error ?? "Could not upload materials.");
+								}
+								const result = (await res.json()) as LibraryUploadResult;
+								for (const entry of [...result.added, ...(result.reused ?? []), ...result.updated]) {
+									const ref = toLibraryRef(entry);
+									if (!seen.has(ref.id)) {
+										seen.add(ref.id);
+										merged.push(ref);
+									}
+								}
 							}
 						} catch (err) {
 							setError(err instanceof Error ? err.message : "Could not upload materials.");
 						} finally {
-							setAttachments([...uploaded.values()]);
+							setRefs(merged);
 							onUploading(false);
 						}
 					}} />

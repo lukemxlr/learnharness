@@ -23,9 +23,16 @@ function profileLifecycleErrorResponse(error: unknown): Response | null {
 	return null;
 }
 
-export async function GET() {
+export async function GET(req: Request) {
 	try {
-		const chats: ChatListItem[] = listChats().map((c) => ({
+		const goalId = new URL(req.url).searchParams.get("goalId")?.trim() || "";
+		let listed = listChats();
+		if (goalId) {
+			const goal = stores.goalsStore.getGoal(goalId);
+			const linkedSet = new Set(goal?.linkedSessionIds ?? []);
+			listed = listed.filter((c) => linkedSet.has(c.id) || c.learningContext?.goalId === goalId);
+		}
+		const chats: ChatListItem[] = listed.map((c) => ({
 			...c,
 			busy: isTurnRunning(c.id),
 			compacting: compactionInFlight(c.id),
