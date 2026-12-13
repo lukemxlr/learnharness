@@ -973,13 +973,13 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	stores.chatStore.saveMessages(chat.id,[
 		call("q","explain",{question:"Why?", correctAnswer:"Committed ionic explanation"}),
 		result("q",{kind:"explain",text:"Learner explanation"}),
-		{ ...call("teach","coding_question",question), lhQuestions: { "0": {
+		{ ...call("teach","coding_question",{...question,question:"Raw prompt",payload:{modelSolution:"Raw key"}}), lhQuestions: { "0": {
 			...identity, occurrence, protocolVersion: 2, variant: "teach", label: "Code", input: question,
 			questionSchema: { type: "object" }, answerSchema: { type: "object" },
 			showThinking: true, requiresAnswerRefinement: false, requiresGrading: true,
 		} } },
 		{ ...result("teach",{...identity,kind:"plugin-question",answeredAt:new Date(tick).toISOString(),
-			answer:{code:"return 2*n"},grading:{result:{status:"passed"}}},"coding_question"), lhQuestionOccurrence: occurrence },
+			thinking:"Wrong draft",answer:{code:"return 2*n"},grading:{result:{status:"passed"}}},"coding_question"), lhQuestionOccurrence: occurrence },
 		call("p","problem",{statement:"Ion?",modelSolution:"Na+"}),result("p",{},"problem"),
 		{id:"hint",role:"assistant",content:[{type:"text",text:"Look at the colour"}]},call("assisted","conclude",{...solved,rung:"R3"}),
 		result("assisted",{},"conclude"),
@@ -1019,7 +1019,10 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	assert.doesNotMatch(prompt,/Earlier|Try addition/);
 	assert.match(prompt,/Committed ionic explanation/);
 	assert.match(prompt,/Learner explanation/);
+	assert.equal(find("teach").promptSummary, "Double n");
+	assert.equal(find("teach").learnerAnswerSummary, JSON.stringify({code:"return 2*n"}));
 	const coding = await recheck(find("teach").id);
+	assert.doesNotMatch(prompt,/Wrong draft|Raw prompt|Raw key/);
 	assert.notEqual(effectiveAssessmentOf(coding!).assessment.rung,"R0");
 	assert.match(prompt,/return n [+] n/);
 	assert.match(prompt,/return 2[*]n/);
@@ -1142,6 +1145,62 @@ it("keeps answers and hints within confirmed attempts across ambiguity, dismissa
 	}
 });
 
+it("retains help on rejected closes and separates sequential close and pose results", async () => {
+	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { effectiveAssessmentOf } = await import("../src/core/contracts/learner.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const solved = { outcome: "solved", rung: "R0", verdict: "Correct" };
+	const call = (id: string, name: string, args: object) => ({ type: "toolCall", id, name, arguments: args });
+	const assistant = (...content: object[]) => ({ role: "assistant", content });
+	const ack = (toolCallId: string, toolName: string, isError = false) => ({ role: "toolResult", toolCallId, toolName, isError, content: [], details: {} });
+	const pose = (id: string) => call(id, "problem", { statement: "Task " + id, modelSolution: "Key " + id });
+	const answer = (id: string) => ({ role: "custom", customType: "practice-thinking", details: { problemCallId: id, text: "Answer " + id } });
+	for (const variant of ["rejected", "missing", "sequential", "reversed", "rejected-next", "missing-next", "double-next"]) {
+		const chat = stores.chatStore.createChat("Attempts", "practice");
+		const help = variant === "rejected" || variant === "missing";
+		const close = ack("first", "conclude"), next = ack("B", "problem", variant === "rejected-next");
+		const messages = [
+			assistant(pose("A")), ack("A", "problem"),
+			...(help ? [assistant({ type: "text", text: "Key A" }, call("bad", "conclude", { outcome: "dismissed" })),
+				...(variant === "rejected" ? [ack("bad", "conclude", true)] : [])] : []),
+			answer("A"),
+			assistant(call("first", "conclude", solved), ...(help ? [] : [pose("B")]), ...(variant === "double-next" ? [pose("C")] : [])),
+			...(help || variant === "missing-next" ? [close] : variant === "reversed" ? [next, close] : [close, next]),
+			...(variant === "double-next" ? [ack("C", "problem")] : []),
+			answer("B"), assistant(call("second", "conclude", solved)), ack("second", "conclude"),
+		];
+		stores.chatStore.saveMessages(chat.id, messages.map((m, i) => ({ ...m, id: String(i), timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
+		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+		for (const [id, label] of [["first", "A"], ["second", "B"]] as const) {
+			const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id && e.toolCallId === id)!;
+			const engine = scriptedToolEngine([{ name: "submit_reevaluation", arguments: { ...solved, missClass: null } }]);
+			const stream = engine.streamFn!;
+			let prompt = "";
+			engine.streamFn = (...args) => { prompt = JSON.stringify(args[1]); return stream(...args); };
+			const recheck = () => adjustEvidenceEntry(entry.id, { action: "re_evaluate", reasonCategory: "other", engine });
+			if (variant === "reversed" || (label === "B" && variant !== "sequential")) {
+				assert.equal(entry.learnerAnswerSummary, undefined);
+				await assert.rejects(recheck(), /cannot reconstruct/i);
+				assert.equal(prompt, "");
+				assert.deepEqual(stores.learnerStore.getEvidence(entry.id), entry);
+				continue;
+			}
+			assert.equal(entry.promptSummary, "Task " + label, variant);
+			assert.equal(entry.learnerAnswerSummary, "Answer " + label);
+			assert.equal(entry.original.rung, help ? "R5" : "R0", variant);
+			const updated = await recheck();
+			for (const field of ["Task", "Key", "Answer"]) {
+				assert.ok(prompt.includes(field + " " + label));
+				assert.ok(!prompt.includes(field + (label === "A" ? " B" : " A")));
+			}
+			if (help) {
+				assert.match(prompt, /originalHintHistory/);
+				assert.equal(effectiveAssessmentOf(updated!).assessment.rung, "R5");
+			}
+		}
+	}
+});
+
 it("rejects ambiguous plugin questions and results outside their own batch before grading", async () => {
 	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
 	const { stores } = await import("../src/server/stores.ts");
@@ -1151,6 +1210,8 @@ it("rejects ambiguous plugin questions and results outside their own batch befor
 	const answer = (id: string) => ({ id, role: "toolResult", toolCallId: "q", toolName: "coding_question",
 		details: { kind: "plugin-question", answer: "answer " + id }, content: [], isError: false });
 	for (const messages of [
+		[question("A"), { ...answer("a"), details: { ...answer("a").details, questionId: "foreign", pluginId: "fixture",
+			typeId: "code", contractVersion: 1, answeredAt: new Date().toISOString(), grading: { result: { status: "passed" } } } }],
 		[question("A"), answer("a"), question("B"), answer("b")],
 		[question("A"), answer("a"), answer("b")],
 		[question("A"), answer("a"), { id: "other", role: "assistant", content: [] }, answer("b")],

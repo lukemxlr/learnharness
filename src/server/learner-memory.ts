@@ -42,7 +42,7 @@ import {
 import { activeProblemOf, pluginQuestionResultMatches } from "../core/native-messages.ts";
 import { readPluginProblemSnapshot, readPluginProblemSubmission } from "../core/plugin-problems.ts";
 import { stripModelValueDebris } from "../core/value-debris.ts";
-import { readPluginQuestionMessageAnnotation } from "../core/plugin-questions.ts";
+import { readPluginQuestionAnswer, readPluginQuestionMessageAnnotation, type PluginQuestionInput, type PluginQuestionAnswer } from "../core/plugin-questions.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import type { PiEngine } from "../agent/models.ts";
 import {
@@ -254,7 +254,10 @@ type Attempt = {
 };
 
 function evidenceAttempts(chat: ChatRecord) {
-	const events = new Map<Message, { owner: Owner; call: Call; contentIndex: number; problem?: Attempt | null }>();
+	const events = new Map<Message, {
+		owner: Owner; call: Call; problem?: Attempt | null;
+		question?: { input: PluginQuestionInput; answer: string; grading: PluginQuestionAnswer["grading"]; diagnostic: boolean };
+	}>();
 	const dismissals = new Map<Message, Attempt>();
 	const calls = new Map<string, number>();
 	const receipts = new Map<string, number>();
@@ -282,29 +285,23 @@ function evidenceAttempts(chat: ChatRecord) {
 				if (next.role === "assistant") break;
 				if (next.role === "toolResult") batch.push(next);
 			}
-			const poses = msg.content.filter(b => b.type === "toolCall" && !nonPoseTools.has(b.name) &&
-				!batch.some(r => r.toolCallId === b.id && r.toolName === b.name && r.isError));
 			const failed = msg.stopReason === "aborted" || msg.stopReason === "error";
-			const closing = msg.content.some(b => b.type === "toolCall" && b.name === "conclude");
 			if (active && failed) active.uncertain = true;
+			let closing = false;
+			let lastTransition = -1;
+			let pendingPose: Message | undefined;
 			for (const [contentIndex, call] of msg.content.entries()) {
-				if (call.type === "text" && active && !closing && call.text.trim()) {
-					active.hints.push(call.text.slice(0, 400));
-					if (call.text.trim() === active.solution) active.revealed = true;
-					else active.uncertain = true;
-				}
 				if (call.type !== "toolCall") continue;
 				const matches = batch.filter(r => r.toolCallId === call.id);
 				const result = matches[0];
 				const pose = !nonPoseTools.has(call.name);
 				if (!result || matches.length !== 1 || result.toolName !== call.name || !call.id ||
 					ownerIds.get(msg.id) !== 1 || msg.content.filter(b => b.type === "toolCall" && b.id === call.id).length !== 1) {
-					if (pose || (closing && matches.length)) active = null;
+					if (pose && !closing) active = null;
+					if (pose && pendingPose) events.delete(pendingPose);
 					continue;
 				}
-				if (result.isError) continue;
-				if (pose) active = null;
-				if (failed || (pose && poses.length > 1)) continue;
+				if (result.isError || failed) continue;
 				const id = key(call.name, call.id);
 				const kind = (result.details as { kind?: string })?.kind;
 				if ((call.name === "conclude" || ["plugin-question", "quiz", "explain"].includes(kind ?? "")) &&
@@ -312,10 +309,36 @@ function evidenceAttempts(chat: ChatRecord) {
 				if (kind === "plugin-question") {
 					const annotation = readPluginQuestionMessageAnnotation(msg, contentIndex);
 					const occurrence = { messageId: msg.id, contentIndex, toolCallId: call.id, toolName: call.name };
-					if ((annotation.status !== "absent" || result.lhQuestionOccurrence) &&
-						!pluginQuestionResultMatches(result, occurrence, annotation)) continue;
+					if (annotation.status !== "posed" || !pluginQuestionResultMatches(result, occurrence, annotation)) continue;
+					const saved = readPluginQuestionAnswer(result.details, annotation.snapshot);
+					if (!saved) continue;
+					const answer = typeof saved.answer === "string" ? saved.answer : JSON.stringify(saved.answer);
+					events.set(result, { owner: msg, call, question: {
+						input: annotation.snapshot.input, answer, grading: saved.grading, diagnostic: annotation.snapshot.variant === "probe",
+					} });
+					continue;
 				}
-				events.set(result, { owner: msg, call, contentIndex });
+				// Sequential practice calls take effect at their ACKs, in call order.
+				if (pose || call.name === "conclude") {
+					const index = batch.indexOf(result);
+					if (index < lastTransition || (pose && pendingPose)) {
+						if (pendingPose) events.delete(pendingPose);
+						if (pose) continue;
+						active = null;
+					}
+					pendingPose = pose ? result : undefined;
+					lastTransition = index;
+					if (call.name === "conclude") closing = true;
+				}
+				events.set(result, { owner: msg, call });
+			}
+			if (active && !closing) {
+				for (const block of msg.content) {
+					if (block.type !== "text" || !block.text.trim()) continue;
+					active.hints.push(block.text.slice(0, 400));
+					if (block.text.trim() === active.solution) active.revealed = true;
+					else active.uncertain = true;
+				}
 			}
 		} else if (msg.role === "toolResult" && !msg.isError) {
 			const event = events.get(msg);
@@ -327,6 +350,7 @@ function evidenceAttempts(chat: ChatRecord) {
 				continue;
 			}
 			const { call, owner } = event;
+			if (event.question) continue;
 			if (call.name === "conclude") {
 				event.problem = hasSnapshot ? null : active;
 				active = undefined;
@@ -378,19 +402,19 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 			msg.role === "toolResult" && (msg.details as { kind?: string })?.kind ===
 				(entry.sourceKind === "practice" ? "plugin-question" : entry.sourceKind)));
 	if (matches.length !== 1) return null;
-	const [result, { owner, call, contentIndex, problem }] = matches[0]!;
+	const [result, { owner, call, question, problem }] = matches[0]!;
 	if (result.role !== "toolResult") return null;
 	if (!isConclusion) {
-		const details = result.details as Partial<QuestionAnswerData> & { answer?: unknown };
-		const annotation = readPluginQuestionMessageAnnotation(owner, contentIndex);
-		if (entry.sourceKind === "practice" && details.answer === undefined) return null;
-		const input = annotation.status === "posed" ? annotation.snapshot.input : call.arguments;
+		const details = result.details as Partial<QuestionAnswerData>;
+		if (entry.sourceKind === "practice" && !question) return null;
+		const input = question?.input ?? call.arguments;
 		const payload = input.payload as { modelSolution?: unknown } | undefined;
-		const key = details?.committed ?? payload?.modelSolution ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details?.explanation;
+		const key = question ? payload?.modelSolution :
+			details.committed ?? payload?.modelSolution ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details.explanation;
 		return {
 			statement: typeof input.question === "string" ? input.question : undefined,
 			modelSolution: typeof key === "string" ? key : undefined,
-			answer: entry.sourceKind === "practice" ? JSON.stringify(details.answer) : details?.text ?? entry.learnerAnswerSummary,
+			answer: question?.answer ?? details?.text ?? entry.learnerAnswerSummary,
 			hintHistory: sideHints(owner.timestamp, result.timestamp).slice(-6),
 		};
 	}
@@ -585,11 +609,9 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 
 			const rawDetails = msg.details as Record<string, unknown>;
 			if (rawDetails.kind === "plugin-question") {
-				const isDiagnostic =
-					posedMeta?.name === "probe" ||
-					posedMeta?.name === "recall" ||
-					posedMeta?.questionType === "predict";
-				const grading = rawDetails.grading as { result?: unknown; error?: string } | undefined;
+				const question = event?.question;
+				const isDiagnostic = question?.diagnostic || question?.input.type === "predict";
+				const grading = question?.grading;
 				let outcome: EvidenceOutcome = "ungraded";
 				let missClass: MissClass | null = null;
 				let verdict = "Submitted plugin check (not auto-graded).";
@@ -618,19 +640,10 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					gradingMethod = "ai_assessment";
 				}
 
-				if (!event) {
-					outcome = "ungraded";
-					missClass = null;
-					verdict = "Cannot verify the original plugin question.";
-				}
-				const compIds = event ? confirmedCompIds() : [];
+				if (!question) verdict = "Cannot verify the original plugin question.";
+				const compIds = question ? confirmedCompIds() : [];
 				const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
-				const answerSummary = !event ? undefined :
-					typeof rawDetails.answer === "string"
-						? rawDetails.answer.trim()
-						: typeof rawDetails.thinking === "string"
-							? rawDetails.thinking.trim()
-							: undefined;
+				const answerSummary = question?.answer;
 
 				pendingEntries.push({
 					id: `ev_${randomUUID().slice(0, 12)}`,
@@ -647,7 +660,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					independence: "automated",
 					questionMode: "composition",
 					...(isDiagnostic ? { isDiagnostic: true } : {}),
-					promptSummary: (posedMeta?.questionText || topic).slice(0, 280),
+					promptSummary: (question?.input.question || topic).slice(0, 280),
 					...(answerSummary ? { learnerAnswerSummary: answerSummary.slice(0, 400) } : {}),
 					original: {
 						outcome,

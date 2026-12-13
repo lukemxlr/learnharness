@@ -238,11 +238,20 @@ describe("A02 target attribution (empty graph)", () => {
 		const compB = compB02();
 		const mk = (suffix: string, competencyIds: string[]) => {
 			const chat = stores.chatStore.createChat(`A02 teach ${suffix}`, undefined, { subject: "Chemistry", topic: "Nachweisreaktionen", competencyIds });
+			const occurrence = { messageId: `tq-${suffix}-3`, contentIndex: 0, toolCallId: `tq-${suffix}-code`, toolName: "coding_question" };
+			const identity = { questionId: "q1", pluginId: "coding-questions", typeId: "coding", contractVersion: 1 };
+			const input = { question: "Implementiere f(n)", type: "check" as const, nodeId: "node", payload: {} };
 			stores.chatStore.saveMessages(chat.id, [
 				{ id: `tq-${suffix}-1`, role: "assistant", stopReason: "toolUse", timestamp: TS(25), content: [{ type: "toolCall", id: `tq-${suffix}-quiz`, name: "quiz", arguments: { question: "Welche Farbe?" } }] },
 				{ id: `tq-${suffix}-2`, role: "toolResult", toolCallId: `tq-${suffix}-quiz`, toolName: "quiz", isError: false, content: [{ type: "text", text: "ok" }], details: { kind: "quiz", tool: "quiz", correct: true, questionText: "Welche Farbe?", answeredAt: "2026-12-12T10:26:00Z" }, timestamp: TS(26) },
-				{ id: `tq-${suffix}-3`, role: "assistant", stopReason: "toolUse", timestamp: TS(27), content: [{ type: "toolCall", id: `tq-${suffix}-code`, name: "coding_question", arguments: { question: "Implementiere f(n)" } }] },
-				{ id: `tq-${suffix}-4`, role: "toolResult", toolCallId: `tq-${suffix}-code`, toolName: "coding_question", isError: false, content: [{ type: "text", text: "passed" }], details: { kind: "plugin-question", questionId: "q1", pluginId: "coding-questions", typeId: "coding", contractVersion: 1, answer: "code", grading: { result: { status: "passed" } }, answeredAt: "2026-12-12T10:28:00Z" }, timestamp: TS(28) },
+				{ id: occurrence.messageId, role: "assistant", stopReason: "toolUse", timestamp: TS(27),
+					content: [{ type: "toolCall", id: occurrence.toolCallId, name: occurrence.toolName, arguments: input }],
+					lhQuestions: { "0": { ...identity, occurrence, protocolVersion: 2, variant: "teach", label: "Coding", input,
+						questionSchema: { type: "object" }, answerSchema: { type: "string" },
+						showThinking: true, requiresAnswerRefinement: false, requiresGrading: true } } },
+				{ id: `tq-${suffix}-4`, role: "toolResult", toolCallId: occurrence.toolCallId, toolName: occurrence.toolName,
+					lhQuestionOccurrence: occurrence, isError: false, content: [{ type: "text", text: "passed" }],
+					details: { kind: "plugin-question", ...identity, answer: "code", grading: { result: { status: "passed" } }, answeredAt: "2026-12-12T10:28:00Z" }, timestamp: TS(28) },
 				{ id: `exp-${suffix}`, role:"assistant", stopReason:"toolUse", timestamp:TS(29), content:[{type:"toolCall",id:"ex",name:"explain",arguments:{question:"Why?"}}] },
 				{ id: "answer", role:"toolResult", toolCallId:"ex", toolName:"explain", isError:false, content:[], timestamp:TS(30), details:{kind:"explain",text:"Ions"} },
 				{ id: "grade", role:"assistant", stopReason:"toolUse", timestamp:TS(31), content:[{type:"toolCall",id:"gr",name:"grade_recall",arguments:{toolCallId:"ex",outcome:"solved",verdict:"Correct"}}] },
