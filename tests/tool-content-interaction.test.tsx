@@ -69,6 +69,13 @@ test("committed-answer reveals keep the first paragraph inline without flattenin
 	const root = createRoot(host);
 	try {
 		await act(async () => root.render(<AnsweredCard answer={answer} input={input} />));
+		const toggle = host.querySelector<HTMLButtonElement>('[data-testid="tucked-model-answer"]')!;
+		assert.ok(toggle, "model answer starts collapsed behind its toggle");
+		assert.equal(toggle.getAttribute("aria-expanded"), "false");
+		assert.equal(host.querySelectorAll("p").length, 1, "model answer stays hidden until toggled");
+		assert.ok(!host.textContent!.includes("First paragraph."), "committed answer text is not spoiled before toggle");
+		await act(async () => toggle.click());
+		assert.equal(toggle.getAttribute("aria-expanded"), "true");
 		const paragraphs = host.querySelectorAll("p");
 		assert.equal(paragraphs.length, 3, "question plus two committed-answer paragraphs");
 		assert.ok(paragraphs[1]!.parentElement!.classList.contains("[&>p:first-child]:inline"));

@@ -1480,9 +1480,15 @@ describe("prompt composition", () => {
 		// the prober's doctrine: the "no rush" framing is gone, quick measurement in
 		const prober = composeInstructions("prober");
 		assert.ok(!prober.includes("There is no rush"), "the old no-rush framing is retired");
-		assert.ok(
-			prober.includes("for the time and effort they spend answering"),
+		assert.match(
+			prober,
+			/Aim for as much insight into the learner's understanding/i,
 			"the probe optimizes evidence for the learner's answering effort",
+		);
+		assert.match(
+			prober,
+			/concise and bounded/i,
+			"probing stays concise and bounded",
 		);
 		assert.ok(!prober.includes("Question principles"), "the teach-phase fragment never composes into the prober");
 	});
