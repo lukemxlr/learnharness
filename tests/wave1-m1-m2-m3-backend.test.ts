@@ -952,6 +952,7 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 });
 
 it("uses confirmed quiz selections for evidence and rechecks even with a legacy thinking summary", async () => {
+	const { deleteChatSession } = await import("../src/server/chats.ts");
 	const { buildAnswer } = await import("../src/core/question-core.ts");
 	const { newAnswerResult } = await import("../src/core/native-messages.ts");
 	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
@@ -990,6 +991,20 @@ it("uses confirmed quiz selections for evidence and rechecks even with a legacy 
 		assert.ok(prompt.includes(expected));
 		assert.doesNotMatch(prompt, /Gamma/);
 		assert.equal(stores.learnerStore.getEvidence(old.id)?.adjustments.length, 1);
+
+		assert.ok((await deleteChatSession(legacy.id, "preserve-graph")).ok);
+		const retained = stores.learnerStore.getEvidence(old.id)!;
+		assert.equal(retained.chatId, undefined);
+		assert.equal(retained.adjustments.length, 1);
+		prompt = "";
+		await assert.rejects(adjustEvidenceEntry(old.id, { action: "re_evaluate", reasonCategory: "other", engine }), /cannot reconstruct/i);
+		assert.equal(prompt, "");
+		assert.deepEqual(stores.learnerStore.getEvidence(old.id), retained);
+
+		stores.chatStore.saveMessages(chat.id, [messages[0]!, newAnswerResult("q", "quiz", { ...answer, answers: [] })]);
+		await assert.rejects(adjustEvidenceEntry(entry.id, { action: "re_evaluate", reasonCategory: "other", engine }), /cannot reconstruct/i);
+		assert.equal(prompt, "");
+		assert.deepEqual(stores.learnerStore.getEvidence(entry.id), entry);
 	}
 });
 
@@ -1023,7 +1038,9 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 		{ ...result("teach",{...identity,kind:"plugin-question",answeredAt:new Date(tick).toISOString(),
 			thinking:"Wrong draft",answer:{code:"return 2*n"},grading:{result:{status:"passed"}}},"coding_question"), lhQuestionOccurrence: occurrence },
 		call("p","problem",{statement:"Ion?",modelSolution:"Na+"}),result("p",{},"problem"),
-		{id:"hint",role:"assistant",content:[{type:"text",text:"Look at the colour"}]},call("assisted","conclude",{...solved,rung:"R3"}),
+		{id:"hint",role:"assistant",content:[{type:"text",text:"Look at the colour"}]},
+		{id:"response",role:"custom",customType:"practice-thinking",details:{problemCallId:"p",text:"Sodium ion"}},
+		call("assisted","conclude",{...solved,rung:"R3"}),
 		result("assisted",{},"conclude"),
 		{ ...call("p","python_task",{}), id:"plugin", content:[{type:"text",text:"Next"}, {type:"toolCall",id:"p",name:"python_task",arguments:{}}] },
 		{ ...result("p",{pluginProblem:snapshot},"python_task"), id:"plugin-ack" },
@@ -1071,6 +1088,7 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	assert.match(prompt,/Try addition/);
 	assert.doesNotMatch(prompt,/Recall clue|Practice clue/);
 	const updated = await recheck(helped!.id);
+	assert.match(prompt,/Sodium ion/);
 	assert.match(prompt,/Na[+]/);
 	assert.match(prompt,/Look at the colour/);
 	assert.equal(effectiveAssessmentOf(updated!).assessment.outcome,"solved_with_hints");
@@ -1281,9 +1299,14 @@ it("keeps a newer learner correction when a slow model finishes", async () => {
 	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
 	const { stores } = await import("../src/server/stores.ts");
 	const chat = stores.chatStore.createChat("Late grade");
-	chat.messages = [{id:"answer",role:"toolResult",toolCallId:"question",toolName:"explain",timestamp:Date.now(),
-		content:[],isError:false,details:{kind:"explain",text:"A"}}];
-	recordTurnEvidence(chat);
+	stores.chatStore.saveMessages(chat.id, [
+		{ id: "pose", role: "assistant", timestamp: Date.now(), content: [
+			{ type: "toolCall", id: "question", name: "explain", arguments: { question: "Why?" } },
+		] },
+		{ id: "answer", role: "toolResult", toolCallId: "question", toolName: "explain", timestamp: Date.now(),
+			content: [], isError: false, details: { kind: "explain", text: "A" } },
+	] as ChatRecord["messages"]);
+	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 	const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id)!;
 	const started = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();

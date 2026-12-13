@@ -389,11 +389,11 @@ function evidenceAttempts(chat: ChatRecord) {
 	return { events, dismissals };
 }
 
-function nativeAnswer(details: Partial<QuestionAnswerData>, fallback?: string) {
+function nativeAnswer(details: Partial<QuestionAnswerData>) {
 	if (details.kind === "quiz" && Array.isArray(details.answers)) {
 		return details.dontKnow ? undefined : details.answers.map(a => a.label).join(", ");
 	}
-	return details.text?.trim() || fallback;
+	return details.text?.trim() || undefined;
 }
 
 function extractReevalOriginalContext(entry: EvidenceEntry) {
@@ -421,7 +421,7 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 		return {
 			statement: typeof input.question === "string" ? input.question : undefined,
 			modelSolution: typeof key === "string" ? key : undefined,
-			answer: question?.answer ?? nativeAnswer(details, entry.learnerAnswerSummary),
+			answer: question?.answer ?? nativeAnswer(details),
 			hintHistory: sideHints(owner.timestamp, result.timestamp).slice(-6),
 		};
 	}
@@ -1354,25 +1354,25 @@ export async function adjustEvidenceEntry(
 		let precomputedReeval: { assessment: EvidenceAssessment; model: string; hasVerifiedContext: boolean } | null = null;
 		if (input.action === "re_evaluate") {
 			const originalContext = extractReevalOriginalContext(initialEntry);
-			if (initialEntry.sourceKind === "practice" && !originalContext) {
-				throw new Error("Cannot reconstruct the original practice task for re-evaluation.");
+			if (!originalContext?.answer?.trim()) {
+				throw new Error("Cannot reconstruct the original learner answer for re-evaluation.");
 			}
 			const engine = input.engine ?? resolveConfiguredRoleEngine("memoryReevaluator", { background: false });
 			const assessment = await runEvidenceReevaluator({
 				engine,
-				entry: originalContext ? {
+				entry: {
 					...initialEntry,
 					promptSummary: originalContext.statement ?? initialEntry.promptSummary,
 					learnerAnswerSummary: originalContext.answer,
-				} : initialEntry,
+				},
 				learnerNote: input.note?.trim() || "Please re-check this assessment fairly.",
 				reasonCategory: input.reasonCategory,
-				...(originalContext ? { originalContext } : {}),
+				originalContext,
 			});
 			precomputedReeval = {
 				assessment,
 				model: `${engine.model.provider}:${engine.model.id}`,
-				hasVerifiedContext: Boolean(originalContext?.modelSolution && originalContext.answer && !originalContext.hintHistory.length && !initialEntry.independence),
+				hasVerifiedContext: Boolean(originalContext.modelSolution && !originalContext.hintHistory.length && !initialEntry.independence),
 			};
 		}
 
