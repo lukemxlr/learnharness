@@ -239,58 +239,151 @@ function sideMessagesDuring(chat: ChatRecord, start: number, end: number) {
 	});
 }
 
-const practiceAuxiliaryTools = new Set(["read", "ls", "find", "grep", "research", "pdf", "list_sessions", "list_propositions", "send_to_user"]);
+const nonPoseTools = new Set([
+	"read", "ls", "find", "grep", "research", "pdf", "list_sessions", "list_propositions", "send_to_user",
+	"conclude", "grade_recall", "quiz", "explain", "probe", "recall",
+]);
 
-/** Extract committed model solution and hint trace from the original chat for fair re-evaluation. */
+type Message = ChatRecord["messages"][number];
+type Owner = Extract<Message, { role: "assistant" }>;
+type Call = Extract<Owner["content"][number], { type: "toolCall" }>;
+type Attempt = {
+	id: string; start: number; statement: string; solution?: string; mode?: string; target?: string[];
+	plugin?: NonNullable<ReturnType<typeof readPluginProblemSnapshot>>;
+	answer?: string; hints: string[]; uncertain?: boolean; revealed?: boolean;
+};
+
+function evidenceAttempts(chat: ChatRecord) {
+	const events = new Map<Message, { owner: Owner; call: Call; contentIndex: number; problem?: Attempt | null }>();
+	const dismissals = new Map<Message, Attempt>();
+	const calls = new Map<string, number>();
+	const receipts = new Map<string, number>();
+	const ownerIds = new Map<string, number>();
+	const key = (name: string, id: string) => (name === "conclude" ? "conclude:" : "question:") + id;
+	const count = (map: Map<string, number>, id: string) => map.set(id, (map.get(id) ?? 0) + 1);
+	for (const m of chat.messages) {
+		if (m.role === "assistant") {
+			count(ownerIds, m.id);
+			for (const b of m.content) if (b.type === "toolCall") count(calls, key(b.name, b.id));
+		} else if (m.role === "toolResult" && !m.isError) {
+			if (m.toolName === "conclude" || ["plugin-question", "quiz", "explain"].includes((m.details as { kind?: string })?.kind ?? ""))
+				count(receipts, key(m.toolName, m.toolCallId));
+		}
+	}
+
+	// undefined = no attempt, null = unresolved activation. Only a fresh valid pose restores attribution.
+	let active: Attempt | null | undefined;
+	const { messages } = chat;
+	for (const [i, msg] of messages.entries()) {
+		if (msg.role === "assistant") {
+			const batch = [];
+			for (let j = i + 1; j < messages.length; j++) {
+				const next = messages[j]!;
+				if (next.role === "assistant") break;
+				if (next.role === "toolResult") batch.push(next);
+			}
+			const poses = msg.content.filter(b => b.type === "toolCall" && !nonPoseTools.has(b.name) &&
+				!batch.some(r => r.toolCallId === b.id && r.toolName === b.name && r.isError));
+			const failed = msg.stopReason === "aborted" || msg.stopReason === "error";
+			const closing = msg.content.some(b => b.type === "toolCall" && b.name === "conclude");
+			if (active && failed) active.uncertain = true;
+			for (const [contentIndex, call] of msg.content.entries()) {
+				if (call.type === "text" && active && !closing && call.text.trim()) {
+					active.hints.push(call.text.slice(0, 400));
+					if (call.text.trim() === active.solution) active.revealed = true;
+					else active.uncertain = true;
+				}
+				if (call.type !== "toolCall") continue;
+				const matches = batch.filter(r => r.toolCallId === call.id);
+				const result = matches[0];
+				const pose = !nonPoseTools.has(call.name);
+				if (!result || matches.length !== 1 || result.toolName !== call.name || !call.id ||
+					ownerIds.get(msg.id) !== 1 || msg.content.filter(b => b.type === "toolCall" && b.id === call.id).length !== 1) {
+					if (pose || (closing && matches.length)) active = null;
+					continue;
+				}
+				if (result.isError) continue;
+				if (pose) active = null;
+				if (failed || (pose && poses.length > 1)) continue;
+				const id = key(call.name, call.id);
+				const kind = (result.details as { kind?: string })?.kind;
+				if ((call.name === "conclude" || ["plugin-question", "quiz", "explain"].includes(kind ?? "")) &&
+					(calls.get(id) !== 1 || receipts.get(id) !== 1)) continue;
+				if (kind === "plugin-question") {
+					const annotation = readPluginQuestionMessageAnnotation(msg, contentIndex);
+					const occurrence = { messageId: msg.id, contentIndex, toolCallId: call.id, toolName: call.name };
+					if ((annotation.status !== "absent" || result.lhQuestionOccurrence) &&
+						!pluginQuestionResultMatches(result, occurrence, annotation)) continue;
+				}
+				events.set(result, { owner: msg, call, contentIndex });
+			}
+		} else if (msg.role === "toolResult" && !msg.isError) {
+			const event = events.get(msg);
+			const saved = msg.details as { pluginProblem?: unknown; kind?: string } | undefined;
+			const hasSnapshot = saved && typeof saved === "object" && "pluginProblem" in saved;
+			if (!event) {
+				// A late or orphaned ACK can invalidate an attempt, never activate one.
+				if (hasSnapshot || msg.toolName === "conclude" || !nonPoseTools.has(msg.toolName)) active = null;
+				continue;
+			}
+			const { call, owner } = event;
+			if (call.name === "conclude") {
+				event.problem = hasSnapshot ? null : active;
+				active = undefined;
+			} else if (hasSnapshot || call.name === "problem") {
+				const plugin = readPluginProblemSnapshot(saved?.pluginProblem);
+				const input = plugin?.input ?? call.arguments;
+				if ((hasSnapshot && !plugin) || typeof input.statement !== "string" || !input.statement.trim()) {
+					active = null;
+					continue;
+				}
+				active = {
+					id: plugin?.problemId ?? call.id, plugin: plugin ?? undefined, start: owner.timestamp,
+					statement: input.statement.trim(), hints: [],
+					solution: typeof input.modelSolution === "string" ? input.modelSolution.trim() : undefined,
+					mode: typeof input.mode === "string" ? input.mode : undefined,
+					target: Array.isArray(input.target) ? input.target.map(String) : undefined,
+				};
+			} else if (!nonPoseTools.has(call.name)) {
+				active = null;
+			}
+		} else if (msg.role === "custom") {
+			if (msg.customType === "problem-dismissed") {
+				if (active) dismissals.set(msg, active);
+				active = undefined;
+			} else if (active && !active.plugin && msg.customType === "practice-thinking") {
+				const draft = msg.details as { problemCallId?: string; text?: string };
+				if (draft?.problemCallId === active.id) active.answer = draft.text;
+			} else if (active?.plugin && msg.customType === "plugin-problem-submission") {
+				const sub = readPluginProblemSubmission(msg.details);
+				if (sub?.problemId === active.id && sub.pluginId === active.plugin.pluginId &&
+					sub.typeId === active.plugin.typeId && sub.contractVersion === active.plugin.contractVersion)
+					active.answer = JSON.stringify(sub.submission);
+			}
+		}
+	}
+	return { events, dismissals };
+}
+
 function extractReevalOriginalContext(entry: EvidenceEntry) {
 	const chat = entry.chatId && stores.chatStore.getChat(entry.chatId);
 	if (!chat || !entry.toolCallId) return null;
-	const messages = chat.messages;
 	const sideHints = (start: number, end: number) => sideMessagesDuring(chat, start, end)
 		.filter(side => side.role === "assistant" && side.text?.trim())
 		.map(side => side.text.slice(0, 400));
 	const isConclusion = entry.dedupeKey === `chat:${chat.id}:conclude:${entry.toolCallId}`;
 	if (!isConclusion && entry.dedupeKey !== `chat:${chat.id}:question:${entry.toolCallId}`) return null;
-
-	// Evidence keys identify a conclusion or question, never a particular duplicate.
-	const targets = messages.flatMap((owner, index) => owner.role === "assistant"
-		? owner.content.flatMap((call, contentIndex) =>
-			call.type === "toolCall" && call.id === entry.toolCallId && isConclusion === (call.name === "conclude")
-				? [{ owner, index, call, contentIndex }] : [])
-		: []);
-	const target = targets[0];
-	if (!target || targets.length !== 1) return null;
-	// An orphan answer can still have produced the same evidence key.
-	const receipts = messages.filter(m => m.role === "toolResult" && !m.isError && m.toolCallId === entry.toolCallId &&
-		(isConclusion ? m.toolName === "conclude" : ["plugin-question", "quiz", "explain"].includes((m.details as { kind?: string })?.kind ?? "")));
-	if (receipts.length !== 1) return null;
-
-	// A result belongs only to the preceding assistant batch. IDs may repeat in later batches.
-	function batchResult(index: number, id: string) {
-		const owner = messages[index];
-		if (owner?.role !== "assistant" || owner.content.filter(c => c.type === "toolCall" && c.id === id).length !== 1) return null;
-		let result;
-		for (let i = index + 1; i < messages.length; i++) {
-			const item = messages[i]!;
-			if (item.role === "assistant") break;
-			if (item.role !== "toolResult" || item.toolCallId !== id) continue;
-			if (result) return null;
-			result = item;
-		}
-		return result;
-	}
-	const { owner, index, call, contentIndex } = target;
-	const result = batchResult(index, call.id);
-	if (!result || result !== receipts[0] || result.toolName !== call.name) return null;
+	const matches = [...evidenceAttempts(chat).events].filter(([msg, e]) =>
+		e.call.id === entry.toolCallId && (isConclusion ? e.call.name === "conclude" :
+			msg.role === "toolResult" && (msg.details as { kind?: string })?.kind ===
+				(entry.sourceKind === "practice" ? "plugin-question" : entry.sourceKind)));
+	if (matches.length !== 1) return null;
+	const [result, { owner, call, contentIndex, problem }] = matches[0]!;
+	if (result.role !== "toolResult") return null;
 	if (!isConclusion) {
 		const details = result.details as Partial<QuestionAnswerData> & { answer?: unknown };
 		const annotation = readPluginQuestionMessageAnnotation(owner, contentIndex);
-		const occurrence = { messageId: owner.id, contentIndex, toolCallId: call.id, toolName: call.name };
-		if (entry.sourceKind === "practice") {
-			if ((result.details as { kind?: string })?.kind !== "plugin-question" || details.answer === undefined) return null;
-			if ((annotation.status !== "absent" || result.lhQuestionOccurrence) &&
-				!pluginQuestionResultMatches(result, occurrence, annotation)) return null;
-		}
+		if (entry.sourceKind === "practice" && details.answer === undefined) return null;
 		const input = annotation.status === "posed" ? annotation.snapshot.input : call.arguments;
 		const payload = input.payload as { modelSolution?: unknown } | undefined;
 		const key = details?.committed ?? payload?.modelSolution ?? call.arguments.correctAnswer ?? call.arguments.answer ?? details?.explanation;
@@ -302,45 +395,11 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 		};
 	}
 
-	// Plugin pose names are unrestricted. Only known non-pose tools can be skipped
-	// when a successful result lacks a saved problem contract.
-	for (let start = index; start >= 0; start--) {
-		const msg = messages[start]!;
-		if (msg.role === "custom" && msg.customType === "problem-dismissed") return null;
-		if (msg.role !== "assistant") continue;
-		for (let bi = (start === index ? contentIndex : msg.content.length) - 1; bi >= 0; bi--) {
-			const pose = msg.content[bi]!;
-			if (pose.type !== "toolCall") continue;
-			const ack = batchResult(start, pose.id);
-			if (ack === null || (ack && ack.toolName !== pose.name)) return null;
-			if (!ack || ack.isError) continue;
-			const saved = ack.details as { pluginProblem?: unknown } | undefined;
-			const plugin = readPluginProblemSnapshot(saved?.pluginProblem);
-			if (!plugin && saved && typeof saved === "object" && "pluginProblem" in saved) return null;
-			if (!plugin && pose.name !== "problem") {
-				if (practiceAuxiliaryTools.has(pose.name)) continue;
-				return null;
-			}
-			if (start === index || pose.name === "conclude" || messages.some(m => m !== msg && m.id === msg.id)) return null;
-			const { statement, modelSolution } = plugin?.input ?? pose.arguments;
-			if (typeof statement !== "string" || !statement.trim()) return null;
-			const hintHistory = sideHints(msg.timestamp, owner.timestamp);
-			let answer: string | undefined;
-			for (const item of messages.slice(start + 1, index)) {
-				if (item.role === "assistant") {
-					for (const b of item.content) if (b.type === "text" && b.text.trim()) hintHistory.push(b.text.slice(0,400));
-				} else if (item.role === "custom" && item.customType === "practice-thinking") {
-					const details = item.details as { problemCallId?: string; text?: string };
-					if (!plugin && details?.problemCallId === pose.id) answer = details.text;
-				} else if (item.role === "custom" && item.customType === "plugin-problem-submission") {
-					const sub = readPluginProblemSubmission(item.details);
-					if (sub && sub.problemId === plugin?.problemId) answer = JSON.stringify(sub.submission);
-				}
-			}
-			return { statement, modelSolution: typeof modelSolution === "string" ? modelSolution : undefined, hintHistory: hintHistory.slice(-6), answer };
-		}
-	}
-	return null;
+	if (!problem || mapPracticeOutcome(call.arguments.outcome) === "dismissed") return null;
+	return {
+		statement: problem.statement, modelSolution: problem.solution, answer: problem.answer,
+		hintHistory: [...sideHints(problem.start, owner.timestamp), ...problem.hints].slice(-6),
+	};
 }
 
 /**
@@ -388,46 +447,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		return ids.length === 1 ? [...ids] : [];
 	};
 
-	// Pre-scan successful tool results and posed question metadata so aborted/errored calls
-	// never pollute the evidence ledger and diagnostic probe/predict checks are flagged.
-	const acknowledged = new Set<string>();
-	const posedCallMeta = new Map<string, { name: string; start: number; questionType?: string; questionText?: string }>();
-	// Plugin practice poses (A02): the host snapshot in the pose ACK is the
-	// authoritative, admission-normalized pose input — its target must reach the
-	// conclude fold exactly like a native `problem` pose.
-	const invalidPoses = new Set<string>();
-	const pluginPoseInputs = new Map<string, { problemId: string; modelSolution?: string; statement?: string; mode?: string; target?: string[] }>();
-	for (const msg of chat.messages) {
-		if (msg.role === "toolResult") {
-			const tcId = msg.toolCallId;
-			if (tcId && !msg.isError) {
-				acknowledged.add(tcId);
-				const snapshot = readPluginProblemSnapshot((msg.details as { pluginProblem?: unknown } | undefined)?.pluginProblem);
-				if (!snapshot && msg.details && typeof msg.details === "object" && "pluginProblem" in msg.details) invalidPoses.add(tcId);
-				if (snapshot) {
-					pluginPoseInputs.set(tcId, {
-						problemId: snapshot.problemId,
-						modelSolution: snapshot.input.modelSolution,
-						statement: snapshot.input.statement,
-						mode: snapshot.input.mode,
-						target: snapshot.input.target ? [...snapshot.input.target] : undefined,
-					});
-				}
-			}
-		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
-			for (const part of msg.content) {
-				if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
-				const call = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
-				if (!call.id || !call.name) continue;
-				posedCallMeta.set(call.id, {
-					name: call.name, start: msg.timestamp,
-					questionType: typeof call.arguments?.type === "string" ? call.arguments.type : undefined,
-					questionText: typeof call.arguments?.question === "string" ? call.arguments.question : undefined,
-				});
-			}
-		}
-	}
-
+	const { events, dismissals } = evidenceAttempts(chat);
 	const pendingEntries: EvidenceEntry[] = [];
 	const answeredExplains: string[] = [];
 	const pendingRecallGrades: Array<{
@@ -439,40 +459,11 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		at: string;
 	}> = [];
 
-	// Track the most recently posed practice problem so `conclude` inherits its statement/mode
-	let invalidPose = false;
-	let latestProblem: { id: string; start: number; solution?: string; revealed?: boolean; uncertain?: boolean; statement: string; mode?: string; target?: string[] } | null = null;
-	// Track last learner thinking text for evidence summary
-	let latestThinkingText = "";
-
 	for (const msg of chat.messages) {
-		const msgTs =
-			typeof (msg as { timestamp?: unknown }).timestamp === "number"
-				? new Date((msg as { timestamp: number }).timestamp).toISOString()
-				: chat.updatedAt || nowIso;
-
-		if (msg.role === "custom" && msg.customType === "practice-thinking") {
-			const thinking = msg.details as { problemCallId?: string; text?: string };
-			if (latestProblem && thinking?.problemCallId === latestProblem.id) {
-				latestThinkingText = thinking.text?.trim().slice(0, 400) ?? "";
-			}
-		}
-
-		if (latestProblem && msg.role === "custom" && msg.customType === "plugin-problem-submission") {
-			const answer = readPluginProblemSubmission(msg.details);
-			if (answer?.problemId === latestProblem.id) latestThinkingText = JSON.stringify(answer.submission).slice(0, 400);
-		}
-		if (latestProblem && msg.role === "assistant") {
-			if (msg.stopReason === "aborted" || msg.stopReason === "error") latestProblem.uncertain = true;
-			if (!msg.content.some(b => b.type === "toolCall" && b.name === "conclude")) {
-				for (const b of msg.content) {
-					if (b.type !== "text" || !b.text.trim()) continue;
-					if (b.text.trim() === latestProblem.solution) latestProblem.revealed = true;
-					else latestProblem.uncertain = true;
-				}
-			}
-		}
-
+		const event = events.get(msg);
+		const timestamp = event && ["conclude", "grade_recall"].includes(event.call.name) ? event.owner.timestamp : msg.timestamp;
+		const msgTs = typeof timestamp === "number" ? new Date(timestamp).toISOString() : chat.updatedAt || nowIso;
+		const latestProblem = event ? event.problem : dismissals.get(msg);
 		if (msg.role === "custom" && msg.customType === "problem-dismissed") {
 			if (latestProblem && (msg.details as {reason?: string}).reason === "stuck") {
 				pendingEntries.push({
@@ -484,144 +475,100 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					adjustments: [],
 				});
 			}
-			latestProblem = null;
-			latestThinkingText = "";
 		}
 
-		// 1. Practice problem pose, conclude, and teach grade_recall tool calls
-		if (msg.role === "assistant" && Array.isArray(msg.content)) {
-			const stopReason = (msg as { stopReason?: string }).stopReason;
-			const turnAbortedOrErrored = stopReason === "error" || stopReason === "aborted";
-			for (const part of msg.content) {
-				if (!part || typeof part !== "object" || (part as { type?: string }).type !== "toolCall") continue;
-				const call = part as { id?: string; name?: string; arguments?: Record<string, unknown> };
-				if (!call.id || !call.name) continue;
-				if (!acknowledged.has(call.id)) continue;
-				if (invalidPoses.has(call.id) || (isPluginPoseName(call.name) && !pluginPoseInputs.has(call.id))) {
-					invalidPose = true;
-					latestProblem = null;
-					latestThinkingText = "";
-					continue;
-				}
-
-				if (call.name === "problem") {
-					if (turnAbortedOrErrored) continue;
-					const args = call.arguments ?? {};
-					latestProblem = {
-						id: call.id, start: msg.timestamp, solution: typeof args.modelSolution === "string" ? args.modelSolution.trim() : undefined,
-						statement: typeof args.statement === "string" ? args.statement.trim() : topic,
-						mode: typeof args.mode === "string" ? args.mode : undefined,
-						target: Array.isArray(args.target) ? args.target.map(String) : undefined,
-					};
-					latestThinkingText = "";
-				} else if (pluginPoseInputs.has(call.id)) {
-					if (turnAbortedOrErrored) continue;
-					const input = pluginPoseInputs.get(call.id)!;
-					latestProblem = {
-						id: input.problemId, start: msg.timestamp, solution: input.modelSolution?.trim(),
-						statement: input.statement?.trim() ? input.statement.trim() : topic,
-						mode: input.mode,
-						target: input.target,
-					};
-					latestThinkingText = "";
-				} else if (call.name === "conclude") {
-					if (turnAbortedOrErrored) continue;
-					const args = call.arguments ?? {};
-					let outcome = mapPracticeOutcome(args.outcome);
-					if (outcome === "dismissed") {
-						latestProblem = null;
-						continue;
-					}
-					// Fail-closed rung validation: missing/invalid/hinted rung on "solved" NEVER counts as unassisted R0!
-					let rung: PracticeRung | null;
-					if (outcome === "solved") {
-						if (args.rung === null) {
-							rung = null;
-						} else if (args.rung === "R0") {
-							rung = "R0";
-						} else {
-							outcome = "solved_with_hints";
-							rung = normalizeRung(args.rung) ?? "R1";
-						}
+		if (event) {
+			const { call, owner } = event;
+			const args = call.arguments;
+			if (call.name === "conclude") {
+				const latestThinkingText = latestProblem?.answer?.trim().slice(0, 400);
+				let outcome = mapPracticeOutcome(args.outcome);
+				if (outcome === "dismissed") continue;
+				// Fail-closed rung validation: missing/invalid/hinted rung on "solved" NEVER counts as unassisted R0!
+				let rung: PracticeRung | null;
+				if (outcome === "solved") {
+					if (args.rung === null) {
+						rung = null;
+					} else if (args.rung === "R0") {
+						rung = "R0";
 					} else {
-						rung = normalizeRung(args.rung);
+						outcome = "solved_with_hints";
+						rung = normalizeRung(args.rung) ?? "R1";
 					}
-					const missClass = normalizeMissClass(args.missClass);
-					const verdict = typeof args.verdict === "string" && args.verdict.trim()
-						? args.verdict.trim()
-						: `Practice concluded (${outcome}).`;
-					const candidateCompIds = ensureTargetCompIds(topic);
-					const compIds = invalidPose && !latestProblem ? [] : resolvePracticeCompetencyIds(
-						latestProblem?.target,
-						candidateCompIds,
-						allCompsAtStart,
-						canonicalIdMap,
-					);
-					const dedupeKey = `chat:${chat.id}:conclude:${call.id}`;
-
-					const exchanges = latestProblem && sideMessagesDuring(chat, latestProblem.start, msg.timestamp);
-					if (latestProblem?.revealed || (latestProblem?.solution && exchanges?.some(side => side.role === "assistant" && side.text?.trim() === latestProblem?.solution))) {
-						if (outcome === "solved") outcome = "solved_with_hints";
-						rung = "R5";
-					}
-					const assisted = outcome === "solved_with_hints" || (rung !== null && rung !== "R0");
-					invalidPose = false;
-					const uncertain = !latestProblem || latestProblem.uncertain || Boolean(exchanges?.length);
-					if (uncertain && !assisted) rung = null;
-					const modeRaw = latestProblem?.mode;
-					const questionMode =
-						modeRaw === "recall" || modeRaw === "discrimination" || modeRaw === "composition"
-							? modeRaw
-							: "recall";
-
-					pendingEntries.push({
-						id: `ev_${randomUUID().slice(0, 12)}`,
-						dedupeKey,
-						at: msgTs,
-						sourceKind: "practice",
-						chatId: chat.id,
-						toolCallId: call.id,
-						...(ctx?.goalId ? { goalId: ctx.goalId } : {}),
-						...(ctx?.roadmapNodeId ? { roadmapNodeId: ctx.roadmapNodeId } : {}),
-						subject,
-						topic,
-						competencyIds: compIds,
-						...(assisted ? { independence: "assisted" as const } : uncertain ? { independence: "uncertain" as const } : {}),
-						questionMode,
-						...(ctx?.sessionIntent === "blind_retest" ? { isBlindRetest: true } : {}),
-						...(ctx?.sessionIntent === "contrast_drill" ? { isContrastDrill: true } : {}),
-						promptSummary: (latestProblem?.statement || topic).slice(0, 280),
-						...(latestThinkingText ? { learnerAnswerSummary: latestThinkingText } : {}),
-						original: {
-							outcome,
-							rung,
-							missClass,
-							verdict,
-							gradingMethod: "ai_assessment",
-						},
-						adjustments: [],
-					});
-					latestProblem = null;
-				} else if (call.name === "grade_recall") {
-					if (turnAbortedOrErrored) continue;
-					const args = call.arguments ?? {};
-					const rawOutcome = args.outcome;
-					if (rawOutcome !== "solved" && rawOutcome !== "partial" && rawOutcome !== "incorrect") continue;
-					const verdict = typeof args.verdict === "string" && args.verdict.trim()
-						? args.verdict.trim()
-						: `Free-recall graded (${rawOutcome}).`;
-					const targetToolCallId = args.toolCallId === undefined ? answeredExplains.at(-1)
-						: typeof args.toolCallId === "string" ? args.toolCallId.trim() : undefined;
-					if (!targetToolCallId || !answeredExplains.includes(targetToolCallId)) continue;
-					pendingRecallGrades.push({
-						callId: call.id,
-						targetToolCallId,
-						outcome: rawOutcome,
-						verdict,
-						missClass: normalizeMissClass(args.missClass),
-						at: msgTs,
-					});
+				} else {
+					rung = normalizeRung(args.rung);
 				}
+				const missClass = normalizeMissClass(args.missClass);
+				const verdict = typeof args.verdict === "string" && args.verdict.trim()
+					? args.verdict.trim()
+					: `Practice concluded (${outcome}).`;
+				const candidateCompIds = ensureTargetCompIds(topic);
+				const compIds = latestProblem === null ? [] : resolvePracticeCompetencyIds(
+					latestProblem?.target,
+					candidateCompIds,
+					allCompsAtStart,
+					canonicalIdMap,
+				);
+				const dedupeKey = `chat:${chat.id}:conclude:${call.id}`;
+
+				const exchanges = latestProblem && sideMessagesDuring(chat, latestProblem.start, owner.timestamp);
+				if (latestProblem?.revealed || (latestProblem?.solution && exchanges?.some(side => side.role === "assistant" && side.text?.trim() === latestProblem?.solution))) {
+					if (outcome === "solved") outcome = "solved_with_hints";
+					rung = "R5";
+				}
+				const assisted = outcome === "solved_with_hints" || (rung !== null && rung !== "R0");
+				const uncertain = !latestProblem || latestProblem.uncertain || Boolean(exchanges?.length);
+				if (uncertain && !assisted) rung = null;
+				const modeRaw = latestProblem?.mode;
+				const questionMode =
+					modeRaw === "recall" || modeRaw === "discrimination" || modeRaw === "composition"
+						? modeRaw
+						: "recall";
+
+				pendingEntries.push({
+					id: `ev_${randomUUID().slice(0, 12)}`,
+					dedupeKey,
+					at: msgTs,
+					sourceKind: "practice",
+					chatId: chat.id,
+					toolCallId: call.id,
+					...(ctx?.goalId ? { goalId: ctx.goalId } : {}),
+					...(ctx?.roadmapNodeId ? { roadmapNodeId: ctx.roadmapNodeId } : {}),
+					subject,
+					topic,
+					competencyIds: compIds,
+					...(assisted ? { independence: "assisted" as const } : uncertain ? { independence: "uncertain" as const } : {}),
+					questionMode,
+					...(ctx?.sessionIntent === "blind_retest" ? { isBlindRetest: true } : {}),
+					...(ctx?.sessionIntent === "contrast_drill" ? { isContrastDrill: true } : {}),
+					promptSummary: (latestProblem?.statement || topic).slice(0, 280),
+					...(latestThinkingText ? { learnerAnswerSummary: latestThinkingText } : {}),
+					original: {
+						outcome,
+						rung,
+						missClass,
+						verdict,
+						gradingMethod: "ai_assessment",
+					},
+					adjustments: [],
+				});
+			} else if (call.name === "grade_recall") {
+				const rawOutcome = args.outcome;
+				if (rawOutcome !== "solved" && rawOutcome !== "partial" && rawOutcome !== "incorrect") continue;
+				const verdict = typeof args.verdict === "string" && args.verdict.trim()
+					? args.verdict.trim()
+					: `Free-recall graded (${rawOutcome}).`;
+				const targetToolCallId = args.toolCallId === undefined ? answeredExplains.at(-1)
+					: typeof args.toolCallId === "string" ? args.toolCallId.trim() : undefined;
+				if (!targetToolCallId || !answeredExplains.includes(targetToolCallId)) continue;
+				pendingRecallGrades.push({
+					callId: call.id,
+					targetToolCallId,
+					outcome: rawOutcome,
+					verdict,
+					missClass: normalizeMissClass(args.missClass),
+					at: msgTs,
+				});
 			}
 		}
 
@@ -630,7 +577,11 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 			if ((msg as { isError?: boolean }).isError === true) continue;
 			const toolCallId = (msg as { toolCallId?: string }).toolCallId;
 			if (!toolCallId) continue;
-			const posedMeta = posedCallMeta.get(toolCallId);
+			const posedMeta = event && {
+				name: event.call.name, start: event.owner.timestamp,
+				questionType: event.call.arguments.type,
+				questionText: typeof event.call.arguments.question === "string" ? event.call.arguments.question : undefined,
+			};
 
 			const rawDetails = msg.details as Record<string, unknown>;
 			if (rawDetails.kind === "plugin-question") {
@@ -667,9 +618,14 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					gradingMethod = "ai_assessment";
 				}
 
-				const compIds = confirmedCompIds();
+				if (!event) {
+					outcome = "ungraded";
+					missClass = null;
+					verdict = "Cannot verify the original plugin question.";
+				}
+				const compIds = event ? confirmedCompIds() : [];
 				const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
-				const answerSummary =
+				const answerSummary = !event ? undefined :
 					typeof rawDetails.answer === "string"
 						? rawDetails.answer.trim()
 						: typeof rawDetails.thinking === "string"

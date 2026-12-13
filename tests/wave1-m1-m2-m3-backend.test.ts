@@ -1005,6 +1005,9 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 	const find = (id:string) => stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id && e.toolCallId===id)!;
 	const exp = find("q"), helped = find("assisted");
+	assert.equal(helped.promptSummary, "Ion?");
+	assert.equal(find("code-end").promptSummary, "Implement f");
+	assert.equal(find("code-end").learnerAnswerSummary, JSON.stringify("Confirmed answer"));
 	const engine = scriptedToolEngine([{name:"submit_reevaluation",arguments:{...solved,missClass:null}}]);
 	let prompt = "";
 	const stream = engine.streamFn!;
@@ -1050,10 +1053,12 @@ it("re-evaluation uses the original explain key and cannot upgrade assisted work
 it("rejects re-evaluation without borrowing a previous solution or answer when the coding snapshot is missing or invalid", async () => {
 	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
 	const { stores } = await import("../src/server/stores.ts");
-	for (const [tool, codeId, details] of [
+	for (const [tool, codeId, details, late] of [
 		["coding_problem", "code", {}], ["coding_problem", "code", { pluginProblem: { problemId: "broken" } }],
 		["coding_problem", "old", {}], ["coding_problem", "old", { pluginProblem: { problemId: "broken" } }],
 		["python_task", "code", {}], ["python_task", "old", {}],
+		["python_task", "code", {}, true], ["python_task", "old", {}, true],
+		["python_task", "code", { pluginProblem: {} }, true], ["python_task", "old", { pluginProblem: {} }, true],
 	] as const) {
 		const chat = stores.chatStore.createChat("Coding", "practice");
 		const messages = [
@@ -1065,12 +1070,16 @@ it("rejects re-evaluation without borrowing a previous solution or answer when t
 			const id = messageId === "code" ? codeId : messageId;
 			return [
 				{ id: messageId, role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] },
+				...(late && messageId === "code" ? [{ id: "gap", role: "assistant", content: [{ type: "text", text: "Wait" }] }] : []),
 				{ id: messageId+"-ack", role: "toolResult", toolCallId: id, toolName: name, details: data, content: [], isError: false },
 				...(messageId === "old" ? [{ id: "draft", role: "custom", customType: "practice-thinking", details: { problemCallId: id, text: "Old answer" } }] : []),
 			];
 		}).map((m, i) => ({ ...m, timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
 		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 		const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id && e.toolCallId === "end")!;
+		assert.equal(entry.promptSummary, "Coding");
+		assert.equal(entry.learnerAnswerSummary, undefined);
+		assert.deepEqual(entry.competencyIds, []);
 		const engine = scriptedToolEngine([{ name: "submit_reevaluation", arguments: {
 			outcome: "solved", rung: "R0", missClass: null, verdict: "Correct",
 		} }]);
@@ -1080,6 +1089,56 @@ it("rejects re-evaluation without borrowing a previous solution or answer when t
 		await assert.rejects(adjustEvidenceEntry(entry.id, { action: "re_evaluate", reasonCategory: "other", engine }), /cannot reconstruct/i);
 		assert.equal(prompt, "");
 		assert.deepEqual(stores.learnerStore.getEvidence(entry.id), entry);
+	}
+});
+
+it("keeps answers and hints within confirmed attempts across ambiguity, dismissal and repeated IDs", async () => {
+	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const chat = stores.chatStore.createChat("Attempts", "practice");
+	const solved = { outcome: "solved", rung: "R0", verdict: "Correct" };
+	const pair = (id: string, name: string, args: object, isError = false) => [
+		{ role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] },
+		{ role: "toolResult", toolCallId: id, toolName: name, details: {}, content: [], isError },
+	];
+	const pose = (label: string) => [
+		...pair("p", "problem", { statement: "Task " + label, modelSolution: "Key " + label }),
+		{ role: "custom", customType: "practice-thinking", details: { problemCallId: "p", text: "Answer " + label } },
+		{ role: "assistant", content: [{ type: "text", text: "Hint " + label }] },
+	];
+	const finish = (id: string) => pair(id, "conclude", solved);
+	const duplicate = pair("x", "python_task", {});
+	const messages = [
+		...pose("A"), ...pair("p", "python_task", {}, true), ...finish("first"),
+		...finish("closed"), ...pose("B"), { role: "custom", customType: "problem-dismissed", details: {} },
+		...finish("dismissed"), ...pose("C"), ...duplicate, duplicate[1], ...finish("duplicate"),
+		...pose("D"), { role: "toolResult", toolCallId: "orphan", toolName: "custom_task", details: {} },
+		...finish("orphaned"), ...pose("E"), ...pair("unknown", "custom_task", {}),
+		...pose("F"), ...finish("fresh"),
+	];
+	stores.chatStore.saveMessages(chat.id, messages.map((m, i) => ({ ...m, id: String(i), timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
+	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	const find = (id: string) => stores.learnerStore.readEvidence().find(e => e.chatId === chat.id && e.toolCallId === id)!;
+	const engine = scriptedToolEngine([{ name: "submit_reevaluation", arguments: { ...solved, missClass: null } }]);
+	const stream = engine.streamFn!;
+	let prompt = "";
+	engine.streamFn = (...args) => { prompt = JSON.stringify(args[1]); return stream(...args); };
+	const recheck = (id: string) => adjustEvidenceEntry(id, { action: "re_evaluate", reasonCategory: "other", engine });
+	for (const id of ["closed", "dismissed", "duplicate", "orphaned"]) {
+		const entry = find(id);
+		assert.equal(entry.learnerAnswerSummary, undefined);
+		await assert.rejects(recheck(entry.id), /cannot reconstruct/i);
+		assert.equal(prompt, "");
+		assert.deepEqual(stores.learnerStore.getEvidence(entry.id), entry);
+	}
+	for (const [id, label] of [["first", "A"], ["fresh", "F"]] as const) {
+		const entry = find(id);
+		assert.equal(entry.promptSummary, "Task " + label);
+		assert.equal(entry.learnerAnswerSummary, "Answer " + label);
+		await recheck(entry.id);
+		for (const field of ["Task", "Key", "Answer", "Hint"]) assert.ok(prompt.includes(field + " " + label));
+		assert.doesNotMatch(prompt, /(?:Task|Key|Answer|Hint) [BCDE]\b/);
+		assert.ok(!prompt.includes("Hint " + (label === "A" ? "F" : "A")));
 	}
 });
 
@@ -1103,6 +1162,9 @@ it("rejects ambiguous plugin questions and results outside their own batch befor
 		stores.chatStore.saveMessages(chat.id, messages.map((m, i) => ({ ...m, timestamp: Date.now() + i })) as unknown as ChatRecord["messages"]);
 		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 		const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id)!;
+		assert.deepEqual(entry.competencyIds, []);
+		assert.equal(entry.original.outcome, "ungraded");
+		assert.equal(entry.learnerAnswerSummary, undefined);
 		const engine = scriptedToolEngine([]);
 		let called = false;
 		engine.streamFn = () => { called = true; throw new Error("unexpected model call"); };
