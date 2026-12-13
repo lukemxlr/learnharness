@@ -14,6 +14,7 @@ import { parseHTML } from "linkedom";
 import { UpdateSettings, updateStatusText, MANUAL_UPDATE_HINT, AUTO_UPDATE_HINT, type UpdateState } from "../components/settings/update-settings.tsx";
 import UpdateBanner from "../components/update-banner.tsx";
 import { SettingsDialogBody, SettingsDialogProvider } from "../components/settings/settings-dialog.tsx";
+import { CURRENT_SETTINGS_VERSION } from "../src/core/index.ts";
 import nextConfig from "../next.config.ts";
 
 const dom = parseHTML("<html><body></body></html>");
@@ -238,7 +239,7 @@ describe("Settings integration", () => {
 		bridge();
 		// A synthetic future sibling exercises the caller's section-preserving
 		// contract without introducing a new product setting or changing its API.
-		const record = { version: 1, general: { autoUpdate: true, futureSibling: "keep" } };
+		const record = { version: CURRENT_SETTINGS_VERSION, general: { autoUpdate: true, futureSibling: "keep" } };
 		const puts: unknown[] = [];
 		globalThis.fetch = async (input, init) => {
 			assert.equal(String(input), init?.method === "PUT" ? "/api/settings/general" : "/api/settings");
@@ -256,7 +257,7 @@ describe("Settings integration", () => {
 
 	it("the shell's navigation request opens General, but opening alone never checks", async () => {
 		const b = bridge();
-		globalThis.fetch = async () => Response.json({ settings: { version: 1 } });
+		globalThis.fetch = async () => Response.json({ settings: { version: CURRENT_SETTINGS_VERSION } });
 		const host = await mount(<SettingsDialogProvider><span>app</span></SettingsDialogProvider>);
 		assert.equal(q(document, "settings-dialog"), null);
 		await b.open();

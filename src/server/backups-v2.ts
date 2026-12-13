@@ -4953,12 +4953,17 @@ export async function restoreFromArchiveSourceV2Async(options: {
 				}
 				throw swapErr;
 			}
-			// Preserve implicit extraction-on for restored pre-v2 file-less backups before admission reopens.
+			// Preserve implicit extraction-on for restored pre-v2 file-less backups before admission reopens,
+			// then flush/close back to DELETE journal mode so no -wal/-shm sidecars remain after replace.
 			if (exclusiveToken) {
-				ensureSettingsV2Initialized(targetDir, openAppDbWithToken(targetDir, exclusiveToken), {
-					existingProfile: true,
-					exclusiveToken,
-				});
+				try {
+					ensureSettingsV2Initialized(targetDir, openAppDbWithToken(targetDir, exclusiveToken), {
+						existingProfile: true,
+						exclusiveToken,
+					});
+				} finally {
+					closeAndFlushLiveDb(targetDir);
+				}
 			}
 			return replaceResult;
 		} finally {

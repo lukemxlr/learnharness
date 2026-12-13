@@ -153,7 +153,7 @@ async function startServer(data) {
 }
 
 async function stopServer() {
-	if (!server || server.exitCode !== null) return;
+	if (!server || server.exitCode !== null || server.signalCode !== null) return;
 	const exited = once(server, "exit");
 	server.kill("SIGTERM");
 	const timer = setTimeout(() => server.kill("SIGKILL"), 5000);
@@ -524,7 +524,7 @@ async function main() {
 }
 
 main().catch(async (error) => {
+	process.exitCode = 1;
 	console.error(error);
 	await stopServer();
-	process.exitCode = 1;
 });

@@ -40,7 +40,9 @@ try {
 			if (build.status !== 0) throw new Error(`SIGTERM fixture build failed: ${command} (${build.status ?? build.signal})`);
 		}
 		env.LH_SIGTERM_STANDALONE_DIR = path.join(fixtureRoot, ".next", "standalone");
-		fs.cpSync(".next/standalone", env.LH_SIGTERM_STANDALONE_DIR, { recursive: true });
+		// Preserve Next's relative external-package symlinks; otherwise cpSync rewrites them
+		// back into the repo checkout, which breaks when concurrent tests rebuild .next.
+		fs.cpSync(".next/standalone", env.LH_SIGTERM_STANDALONE_DIR, { recursive: true, verbatimSymlinks: true });
 	}
 	const result = spawnSync(
 		process.execPath,

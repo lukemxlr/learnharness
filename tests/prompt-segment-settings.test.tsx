@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 import { SettingsDialogProvider, useSettingsDialog } from "../components/settings/settings-dialog.tsx";
 import { promptSegmentName } from "../components/settings/prompt-segment-row.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
-import type { AgentSettings } from "../src/core/index.ts";
+import { CURRENT_SETTINGS_VERSION, type AgentSettings } from "../src/core/index.ts";
 import { installModalDom } from "./modal-dom.ts";
 
 it("derives prompt titles from segment paths without a mapping", () => {
@@ -46,13 +46,13 @@ it("edits one segment with recoverable Settings writes and refreshes without Pro
 		React, window: dom.window, document: dom.document, Element: dom.window.Element,
 		HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string, init?: RequestInit) => {
-			if (url === "/api/settings") return replyJson({ settings: { version: 1, agent } });
+			if (url === "/api/settings") return replyJson({ settings: { version: CURRENT_SETTINGS_VERSION, agent } });
 			if (url === "/api/settings/agent" && init?.method === "PUT") {
 				const next: AgentSettings = JSON.parse(String(init.body));
 				agentWrites.push(next);
 				if (failActivation) return replyJson({ error: "fixture error" }, 503);
 				agent = next;
-				const reply = replyJson({ settings: { version: 1, agent } });
+				const reply = replyJson({ settings: { version: CURRENT_SETTINGS_VERSION, agent } });
 				if (heldAgentAck) await new Promise<void>(resolve => { heldAgentAck = resolve; });
 				return reply;
 			}
