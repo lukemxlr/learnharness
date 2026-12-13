@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 – Stand und Übergabe
 
-**12.12.2026 · M0 abgeschlossen · Planung für M1–M5 genehmigt · M1/A01+A02 integriert.** Die Freigabe umfasst die Produktspezifikation, die Reihenfolge A01–A10 und den risikobasierten Workflow. A01 und A02 sind beauftragt, unabhängig geprüft und nach `develop/v0.9.0` integriert; A03 steht aus.
+**13.12.2026 · M0 abgeschlossen · M1/A01–A03 integriert.** M1 bleibt bis zur Gesamtabnahme offen und im Project auf „In Progress“. Die Gesamtabnahme und M2 stehen aus.
 
 - [Produktspezifikation und Entscheidungen](./v0.9.0-conceptual-spec.md#produktentscheidungen) – E1-A zum Löschen verknüpfter Dateien, E2-A zum Fortsetzen von Lektionen und E3-A zu Karten mit entferntem Graph-Knoten.
 - [Plan für M1–M5](./v0.9.0-implementation-plan.md) – empfohlener erster Produktabschnitt A01–A03, erste durchgängige Lernprobe nach A07.
@@ -51,6 +51,16 @@ A01 ist auf `develop/v0.9.0` integriert (Fast-Forward `93c2f919` → `ecf8c32e`)
 **Zuordnung der nicht-blockierenden Reviewpunkte (keine neuen Anforderungen):** W1 (Plugin-Pose ohne gültigen Snapshot fällt auf untagged/zurückliegendes `latestProblem` zurück) und W2-Rest (Titel-Debris-Asymmetrie in der Auswertung) gehören zum Belegpfad von **A03** (dort sind Plugin-Neubewertung und Belegerfassung ohnehin Prüfgegenstand); W4 (`grade_recall`-Fallback auf letzten `explain`-Eintrag) ist Teil von **A03** (Planbullet zur `grade_recall`-Korrekturstatistik); W5 (Legacy-Repair nur native Poses, fail-closed) wird bei den **A03**-Evidenz-/Rebind-Tests mitgeprüft, ohne eigenen Abnahmeanspruch; W3 (doppelte Graph-Namen lösen first-match auf, dokumentierter Vorvertrag in `chains.ts`) berührt nur die Graph-Spur und ist bei **A09/A10** (Graph-Starts/Ansichten) erneut zu betrachten, falls Graph-Ziele dort angefasst werden; W6 (korrupte Settings-Datei → Factory aus dem Vorvertrag „corrupt = first boot“; künftige Versionssemantik) hat kein laufendes Paket und wird erst bei einer künftigen Settings-Versionsänderung relevant; W7-Testlücken (`explain` teilt den `quiz`-Zweig, `grade_recall` → A03, Snapshot-invalid → W1/A03, `roadmapNodeId`-Graphsession → A04-Starts) folgen derselben Zuordnung.
 
 **Grenzen:** Keine Modellprobe mit echtem Anbieter (Werkzeuge mit gescripteten Modellen ausgeführt); manuelle Extraktion per bestehender Pipeline-/Coverage-Evidenz abgedeckt, nicht per neuem Route-Aufruf; Zwei-Prozess-Neustart der Belege nicht erneut nachgewiesen (SQLite-Store aus M0/A01); volle Suite auf der End-SHA nicht erneut gelaufen (kombinierte Evidenz der gezielten Läufe, unveränderte Pfade aus den Vorläufen).
+
+## M1 · A03 · Verlässliche Lernnachweise (#16)
+
+**13.12.2026 · Kumulatives A03-GO vom Maintainer akzeptiert.** Fast-Forward auf `develop/v0.9.0` von `cccc68e5` auf `b90cc2978931a06f4676e37e8d85d18fddd2ba58`. Der anschließende Dokumentationscommit ändert nur diese Datei. Die stabile Linie bleibt unverändert.
+
+Ersterfassung und Neubewertung ordnen Lernversuche gemeinsam chronologisch zu. Ohne überprüfbare Originalantwort wird eine Neubewertung abgelehnt. Bestehende Belege bleiben erhalten. Bestätigte Hilfe schließt R0 aus, auch bei widersprüchlicher Modellbewertung. Sitzung, Lernverlauf und Node Inspector kennzeichnen Altbelege ohne Migration.
+
+**Unabhängige Abnahme.** Das gezielte GO auf `e059f6e5` schloss den letzten P1. Das kumulative Astra-Medium-Review derselben SHA ergab ein NO-GO wegen widersprüchlicher Hilfestufen (Q4, P2). Das gezielte Astra-Low-Nachreview auf `b90cc297` bestätigte die Behebung und erteilte unter Einbezug der bisherigen Reviews das Gesamt-GO für A03.
+
+**Kombinierte Evidenz.** Frühe Vollsuite mit 6.225 bestandenen, neun übersprungenen und zehn fehlgeschlagenen Tests. Neun Fehler wurden auf der A02-Basis reproduziert, die korrigierte SDK-Referenz mit 4/4 geprüft. Spätere Regressionen 91/91 und 38/38. Auf der abgenommenen SHA 52/52 gezielte Tests, Typprüfung und gezieltes ESLint bestanden. Die WS1-Testdaten enthalten jetzt die erforderliche Plugin-Fragebindung. Keine erneute Vollsuite.
 
 ## Übergabe der genehmigten Planung
 
