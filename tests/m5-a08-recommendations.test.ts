@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, it } from "node:test";
+import type { Watchpoint } from "../src/core/contracts/learner.ts";
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m5-a08-"));
 process.env.LH_DATA_DIR = tempDir;
@@ -20,6 +21,16 @@ after(() => {
 	closeAllAppDbs();
 	releaseAllProfileLocks();
 	fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+it("parses padded, repeated and empty skip IDs identically on both endpoints", async () => {
+	const { GET: dashboard } = await import("../app/api/dashboard/route.ts");
+	const { GET: learner } = await import("../app/api/learner/recommendations/route.ts");
+	const query = "?skip=%20starter:practice%20,,starter:practice%20,%20starter:exam,";
+	const today = await (await dashboard(new Request("http://localhost/api/dashboard" + query))).json();
+	const next = await (await learner(new Request("http://localhost/api/learner/recommendations" + query))).json();
+	assert.deepEqual(today.recommendationsByBudget, next.recommendations);
+	assert.deepEqual(next.recommendations["25"].map((a: { id: string }) => a.id), ["starter:teach"]);
 });
 
 it("keeps the estimate, offers a short warm-up, and selects shared skills only once", () => {
@@ -81,4 +92,39 @@ it("uses the supplied clock and the same refresh intent through session launch",
 	assert.equal(mode, "refresh_check");
 	const { chatId } = launchGoalSession(goal.id, { nodeId: node.id, mode: mode! });
 	assert.equal(stores.chatStore.getChat(chatId)?.learningContext?.sessionIntent, mode);
+});
+
+it("keeps mixed watchpoints relevant without drilling archived skills or splitting the watchpoint", async () => {
+	const { buildRecommendationSnapshot } = await import("../src/core/learner/recommendations.ts");
+	const input = { kind: "learning_goal" as const, subject: "Math" };
+	const active = createGoal({ ...input, title: "Angles", topics: ["Sine"] });
+	const other = createGoal({ ...input, title: "Ratios", topics: ["Cosine"] });
+	const ids = [active, other].map(g => g.nodes[0]!.competencyIds[0]!);
+	const wp: Watchpoint = {
+		id: "mixed", title: "Ratios", subject: input.subject, topic: "Trig", pattern: "Swapped ratios",
+		competencyIds: ids, status: "active", source: "manual", missClass: "discrimination",
+		evidenceIds: [], createdAt: active.createdAt, updatedAt: active.updatedAt,
+	};
+	stores.learnerStore.saveWatchpoints([wp]);
+	updateGoal(other.id, { status: "archived" });
+	const today = getDashboardSnapshot();
+	assert.equal(today.memorySummary.activeWatchpoints, 1);
+	assert.equal(getGoalWithReadiness(active.id)!.readiness.dimensions.activeWatchpoints.count, 1);
+	const check = today.recommendationsByBudget["10"].find(a => a.goalId === active.id);
+	assert.ok(check?.launch.type === "create_session");
+	assert.deepEqual(check.launch.learningContext?.hiddenWatchpointIds, [wp.id]);
+	assert.deepEqual(check.competencyIds, [ids[0]]);
+	// Isolate drill eligibility from the independent-test priority guard.
+	const drills = () => buildRecommendationSnapshot({
+		goals: [active, other].map(g => getGoalWithReadiness(g.id)!),
+		competencies: [], watchpoints: stores.learnerStore.listWatchpoints(), flashcards: today.flashcards,
+	}).recommendations["25"].filter(a => a.kind === "contrast_drill");
+	assert.deepEqual(drills(), []);
+	updateGoal(active.id, { status: "archived" });
+	assert.equal(getDashboardSnapshot().memorySummary.activeWatchpoints, 0);
+	updateGoal(other.id, { status: "active" });
+	assert.equal(getDashboardSnapshot().memorySummary.activeWatchpoints, 1);
+	updateGoal(active.id, { status: "active" });
+	assert.deepEqual(drills().map(a => a.competencyIds), [ids]);
+	assert.deepEqual(stores.learnerStore.listWatchpoints(), [wp]);
 });

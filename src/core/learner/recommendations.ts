@@ -83,7 +83,7 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 	const watchpoints = input.watchpoints
 		.filter(w => w.status === "active")
 		.map(w => ({ ...w, competencyIds: w.competencyIds.map(canonical) }))
-		.filter(w => !w.competencyIds.some(id => excluded.has(id)));
+		.filter(w => !w.competencyIds.length || w.competencyIds.some(id => !excluded.has(id)));
 	const coveredCompIds = new Set<string>();
 
 	// 1. Check My Knowledge (Blind Retests) for competencies with dueState === "blind_retest_due"
@@ -138,7 +138,8 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 	// 2. Practice Weak Spots (Contrast Drills) when discrimination watchpoints or >=2 active watchpoints in a subject exist
 	const activeWpsBySubject = new Map<string, Watchpoint[]>();
 	for (const wp of watchpoints) {
-		if (wp.competencyIds.some(id => coveredCompIds.has(id))) continue;
+		// A mixed watchpoint still matters, but the drill would include its archived targets.
+		if (wp.competencyIds.some(id => excluded.has(id) || coveredCompIds.has(id))) continue;
 		const list = activeWpsBySubject.get(wp.subject) ?? [];
 		list.push(wp);
 		activeWpsBySubject.set(wp.subject, list);

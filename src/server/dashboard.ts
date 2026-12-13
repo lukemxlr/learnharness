@@ -10,6 +10,11 @@ import { listGoalsWithReadiness } from "./goals.ts";
 import { getLearnerMemorySnapshot } from "./learner-memory.ts";
 import { stores } from "./stores.ts";
 
+export function skippedRecommendationIds(req: Request) {
+	const raw = new URL(req.url).searchParams.get("skip") ?? "";
+	return new Set(raw.split(",").map(id => id.trim()).filter(Boolean));
+}
+
 export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<string>) {
 	const memory = getLearnerMemorySnapshot(now);
 	const goals = listGoalsWithReadiness(now, memory);
