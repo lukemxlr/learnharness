@@ -373,6 +373,17 @@ describe("M4 / A07 — Exam follow-up, competency alignment, concurrency safety 
 		assert.deepEqual(practiceSingleChat.learningContext?.competencyIds, [t2CompId]);
 		assert.deepEqual(practiceSingleChat.settings?.libraryAccess, { mode: "selected", allowedIds: [chemNotes.id] });
 
+		// Bulk teach without taskId is rejected cleanly with 400
+		const badBulkTeachRes = await postFollowUp(
+			new Request(`http://localhost/api/exams/simulations/${sim.id}/follow-up`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ mode: "teach" }),
+			}),
+			{ params: Promise.resolve({ id: sim.id }) },
+		);
+		assert.equal(badBulkTeachRes.status, 400);
+
 		// Bulk "Practice Missed Topics" — combines [t1CompId, t2CompId], NEVER mints a "2 Missed Topics" competency!
 		const bulk = await launchExamFollowUpSession(sim.id, { mode: "practice" });
 		assert.ok(bulk);
@@ -616,6 +627,7 @@ describe("M4 / A07 — Exam follow-up, competency alignment, concurrency safety 
 		const graded = await submitAndGradeExamSimulation(sim.id, { engine: grader });
 		const tRes = graded?.grading?.taskResults.find((r) => r.taskId === task.id);
 		assert.equal(tRes?.needsReview, true, "Per-task PDF with >8 pages must be flagged needsReview, never silently truncated");
+		assert.match(tRes?.uncertaintyReason ?? "", /8-page visual grading limit/);
 	});
 
 	it("runs the full Chemistry remediation loop (plan exam error -> teach -> independent variant -> spaced retest) without inflating examSimulationProof count", async () => {

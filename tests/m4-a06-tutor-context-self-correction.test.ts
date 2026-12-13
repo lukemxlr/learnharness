@@ -269,9 +269,16 @@ describe("M4 / A06 — Tutor context, prior knowledge, loop breaker & DE/EN cons
 		const { composeInstructions } = await import("../src/agent/teacher-agent.ts");
 		const { promptOverrides } = await import("../src/store/prompt-overrides.ts");
 
-		// DE vs EN detection + opening prompts
+		// DE vs EN detection + opening prompts (including negative English STEM cognate regression cases)
 		assert.equal(detectContentLanguage(["Chemieklausur Organik", "Chemie"]), "de");
+		assert.equal(detectContentLanguage(["Säure-Base-Titration", "Chemie"]), "de");
 		assert.equal(detectContentLanguage(["Calculus Midterm", "Mathematics"]), "en");
+		assert.equal(detectContentLanguage(["Real Analysis", "Math"]), "en");
+		assert.equal(detectContentLanguage(["Acid-Base Equilibrium", "Chemistry"]), "en");
+		assert.equal(detectContentLanguage(["Definite Integral", "AP Calc"]), "en");
+		assert.equal(detectContentLanguage(["Base 2 Conversion", "CS"]), "en");
+		assert.equal(detectContentLanguage(["Fair Die Probability", "Math"]), "en");
+		assert.equal(detectContentLanguage(["Alkane Nomenclature", "Chemistry"]), "en");
 
 		const deOpen = buildSessionOpeningPrompt({
 			mode: "blind_retest",

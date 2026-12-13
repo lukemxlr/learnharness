@@ -325,7 +325,7 @@ export function saveExamSimulationDraft(
 	const sim = stores.examSimStore.getSimulation(id);
 	if (!sim) return null;
 	if (sim.status === "submitted" || sim.status === "graded" || gradingInFlightIds().has(id)) {
-		throw new Error("Submitted or grading practice exams cannot edit draft answers.");
+		throw new ExamSimConflictError("Submitted or grading practice exams cannot edit draft answers.");
 	}
 	if (patch.goodNotesPages !== undefined && patch.goodNotesAttachmentId !== undefined) {
 		if (!sim.goodNotesUpload || sim.goodNotesUpload.attachmentId !== patch.goodNotesAttachmentId) {
@@ -513,6 +513,7 @@ async function collectGraderAttachments(
 	rasterFailedTaskIds: Set<string>;
 	truncatedTextTaskIds: Set<string>;
 	excludedLimitTaskIds: Set<string>;
+	excludedTaskPdfLimitTaskIds: Set<string>;
 	excludedBlankTaskIds: Set<string>;
 	missingFileTaskIds: Set<string>;
 	missingAttachmentTaskIds: Set<string>;
@@ -526,6 +527,7 @@ async function collectGraderAttachments(
 	const rasterFailedTaskIds = new Set<string>();
 	const truncatedTextTaskIds = new Set<string>();
 	const excludedLimitTaskIds = new Set<string>();
+	const excludedTaskPdfLimitTaskIds = new Set<string>();
 	const excludedBlankTaskIds = new Set<string>();
 	const missingFileTaskIds = new Set<string>();
 	const missingAttachmentTaskIds = new Set<string>();
@@ -726,7 +728,7 @@ async function collectGraderAttachments(
 						(_, i) => i + 1,
 					);
 					if (totalPages > MAX_PER_TASK_PDF_PAGES) {
-						excludedLimitTaskIds.add(task.id);
+						excludedTaskPdfLimitTaskIds.add(task.id);
 					}
 					const rendered = await getHeadless().renderPdfPages(resolved.filePath, pagesToRender, { dpi: 150, fitLongSide: 1600 });
 					if (rendered.length === 0) {
@@ -802,6 +804,7 @@ async function collectGraderAttachments(
 		rasterFailedTaskIds,
 		truncatedTextTaskIds,
 		excludedLimitTaskIds,
+		excludedTaskPdfLimitTaskIds,
 		excludedBlankTaskIds,
 		missingFileTaskIds,
 		missingAttachmentTaskIds,
@@ -1212,6 +1215,7 @@ export async function submitAndGradeExamSimulation(
 			rasterFailedTaskIds,
 			truncatedTextTaskIds,
 			excludedLimitTaskIds,
+			excludedTaskPdfLimitTaskIds,
 			excludedBlankTaskIds,
 			missingFileTaskIds,
 			missingAttachmentTaskIds,
@@ -1260,6 +1264,15 @@ export async function submitAndGradeExamSimulation(
 					uncertaintyReason:
 						tr.uncertaintyReason ??
 						"An uploaded text/code file exceeded the grading character budget and was partially truncated — please review the score or clarify any omitted sections.",
+				};
+			}
+			if (excludedTaskPdfLimitTaskIds.has(tr.taskId)) {
+				return {
+					...tr,
+					needsReview: true,
+					uncertaintyReason:
+						tr.uncertaintyReason ??
+						`An uploaded PDF answer exceeded the ${MAX_PER_TASK_PDF_PAGES}-page visual grading limit — please review or clarify this task.`,
 				};
 			}
 			if (excludedLimitTaskIds.has(tr.taskId)) {
@@ -2328,6 +2341,9 @@ export async function launchExamFollowUpSession(
 		}
 		targetEntries.push({ task, result });
 	} else {
+		if (options.mode === "teach") {
+			throw new ExamSimValidationError("A specific taskId is required to start a topic lesson.");
+		}
 		for (const task of initialSim.tasks) {
 			const result = grading.taskResults.find((r) => r.taskId === task.id);
 			if (result && isExamTaskMissed(initialSim, task, result)) {

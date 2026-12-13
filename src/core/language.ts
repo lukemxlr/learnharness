@@ -6,8 +6,9 @@
 export type ContentLanguage = "de" | "en";
 
 const GERMAN_UMLAUT_RE = /[äöüÄÖÜß]/g;
+// Strictly German function, subject, and exam words (no English/German cognates like base/integral/analysis/die/alkane).
 const GERMAN_SIGNAL_RE =
-	/\b(und|oder|nicht|für|mit|über|durch|nach|auf|aus|bei|vom|zum|zur|der|die|das|den|dem|des|ein|eine|einen|einem|einer|sind|wird|werden|kann|muss|soll|ich|wir|mein|meine|bitte|klausur|prüfung|pruefung|aufgabe|aufgaben|thema|themen|übung|uebung|lösung|loesung|fehler|erklärung|erklaerung|wiederholung|nachweis|reaktion|reaktionen|mathematik|mathe|chemie|physik|biologie|geschichte|deutsch|erdkunde|informatik|wirtschaft|politik|englisch|französisch|latein|lernen|verstehen|üben|ueben|berechnen|begründen|begruenden|bestimmen|skizzieren|herleiten|untersuchen|vergleichen|erklären|erklaeren|hilfsmittel|taschenrechner|formelsammlung|ohne|ausgeschlossen|stoff|kapitel|abschnitt|säure|saeure|base|alkane|gleichung|ableitung|integral|wahrscheinlichkeit|vektoren|analysis|stochastik)\b/gi;
+	/\b(und|oder|nicht|für|mit|über|durch|nach|auf|aus|bei|vom|zum|zur|der|das|dem|des|ein|eine|einen|einem|einer|sind|wird|werden|kann|muss|soll|ich|wir|mein|meine|bitte|klausur|prüfung|pruefung|aufgabe|aufgaben|thema|themen|übung|uebung|lösung|loesung|fehler|erklärung|erklaerung|wiederholung|nachweis|reaktion|reaktionen|nachweisreaktion|nachweisreaktionen|mathematik|mathe|chemie|physik|biologie|geschichte|deutsch|erdkunde|informatik|wirtschaft|politik|englisch|französisch|latein|lernen|verstehen|üben|ueben|berechnen|begründen|begruenden|bestimmen|skizzieren|herleiten|untersuchen|vergleichen|erklären|erklaeren|hilfsmittel|taschenrechner|formelsammlung|ohne|ausgeschlossen|stoff|kapitel|abschnitt|säure|saeure|gleichung|ableitung|wahrscheinlichkeit|vektoren|stochastik|alkanole|organik)\b/gi;
 const ENGLISH_SIGNAL_RE =
 	/\b(the|and|with|for|from|that|this|these|those|which|what|how|why|without|about|into|practice|exam|test|task|topic|topics|lesson|explain|understand|solve|calculate|derive|compare|prove|check|review|missed|hints|score|points|math|mathematics|chemistry|physics|biology|history|calculus|algebra|probability|statistics|geometry|computer|science|economics|literature|permitted|excluded|focus|problem|problems|solution|method)\b/gi;
 
@@ -26,7 +27,7 @@ export function detectContentLanguage(texts: readonly (string | undefined | null
 	const deScore = umlautMatches * 2 + deMatches * 2;
 	const enScore = enMatches * 2;
 
-	if (deScore > 0 && deScore >= enScore) return "de";
+	if (deScore > 0 && (umlautMatches > 0 ? deScore >= enScore : deScore > enScore)) return "de";
 	return "en";
 }
 
