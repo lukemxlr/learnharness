@@ -37,7 +37,7 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { savedSlotsConfigured } from "@/components/setup-cta";
 import { SetupDialog } from "@/components/setup-dialog";
 import { formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
-import type { DashboardSnapshot, RecommendedAction, TimeBudgetMinutes } from "@/src/core";
+import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 const BUDGETS: readonly TimeBudgetMinutes[] = [10, 25, 45];
@@ -734,7 +734,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												</div>
 											</div>
 											<Button asChild size="sm" variant={snapshot.flashcards.dueNow > 0 ? "default" : "outline"}>
-												<Link href="/plugins/flashcards/library">Review</Link>
+												<Link href={snapshot.flashcards.dueNow ? dueFlashcardsHref : "/plugins/flashcards/library"}>{snapshot.flashcards.dueNow ? "Review due" : "Open cards"}</Link>
 											</Button>
 										</section>
 									)}

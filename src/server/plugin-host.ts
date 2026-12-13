@@ -134,7 +134,7 @@ function targets(agents: PluginAgentKind[]): Set<PluginAgentKind> {
 }
 const safeSegment = (p: string) => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(p);
 
-function readState(filename: string): State {
+export function readPluginState(filename: string): State {
 	if (!exists(filename)) return { version: 1, enabled: Object.create(null) };
 	if (!fs.lstatSync(filename).isFile() || fs.lstatSync(filename).isSymbolicLink()) throw new Error("Unsafe plugins-state.json");
 	const value: unknown = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ filename, "utf8"));
@@ -427,7 +427,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		assertOpen();
 		if (initialized) return;
 		assertProfilePathWritable(directory);
-		const state = readState(stateFile); // Never hide corrupt/future state or execute code first.
+		const state = readPluginState(stateFile); // Never hide corrupt/future state or execute code first.
 		fs.mkdirSync(directory, { recursive: true });
 		if (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink()) throw new Error("Unsafe plugins directory");
 		await discover(state);
@@ -607,7 +607,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					await initializeInternal();
 					if (!PLUGIN_ID_PATTERN.test(id) || typeof enabled !== "boolean") throw new PluginHostError(400, "Invalid plugin enable request");
 					const pkg = get(id);
-					const state = readState(stateFile); // Recheck before overwriting externally changed state.
+					const state = readPluginState(stateFile); // Recheck before overwriting externally changed state.
 					state.enabled[id] = enabled; writeState(stateFile, state);
 					if (enabled && pkg.activation?.ready) return;
 					pkg.info.enabled = enabled;
@@ -636,7 +636,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					assertOpen();
 					assertPluginProfileAdmitted(profileDir);
 					await initializeInternal();
-					await discover(readState(stateFile));
+					await discover(readPluginState(stateFile));
 					change();
 				});
 			} finally {

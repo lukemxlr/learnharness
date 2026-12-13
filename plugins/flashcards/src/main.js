@@ -138,20 +138,46 @@ export function activate(ctx) {
       }), ds, { variant: 'default' });
     });
   }
-  function cueFields(root, cue = {}) {
-    return {
-      question: field(root, 'Question (Markdown)', cue.question, 'textarea'),
-      answer: field(root, 'Answer (Markdown)', cue.answer, 'textarea'),
-    };
+  function choices(root, label, options) {
+    const wrapper = el('label', 'fc-field'), select = el('select', 'fc-input');
+    wrapper.append(el('span', 'fc-label', label), select); root.append(wrapper);
+    for (const [value, text] of options) {
+      const option = el('option', '', text); option.value = value; select.append(option);
+    }
+    return select;
   }
-  function createCard(deck, proposition, signal, onCreated) {
+  function cueFields(root, cue = {}, source) {
+    const question = field(root, 'Question (Markdown)', cue.question, 'textarea');
+    const answer = field(root, 'Answer (Markdown)', cue.answer, 'textarea');
+    const solution = choices(root, 'This answer reveals the solution for', [['', 'No solution link']]);
+    solution.disabled = true;
+    ctx.call('competencies').then(items => {
+      for (const c of items) {
+        const option = el('option', '', `${c.subject} \u00b7 ${c.title}`); option.value = c.id;
+        if (source?.competencyIds?.includes(c.id)) solution.firstChild.after(option);
+        else solution.append(option);
+      }
+      const current = Array.from(solution.options).find(o => o.value === cue.solutionFor);
+      if (cue.solutionFor && !current) {
+        const keep = el('option', '', 'Keep previous competency link'); keep.value = cue.solutionFor;
+        solution.append(keep); keep.selected = true;
+      } else (current || solution.firstChild).selected = true;
+      solution.disabled = false;
+    }).catch(() => { solution.parentElement.hidden = true; });
+
+    return { question, answer, solution };
+  }
+  function createCard(deck, proposition, signal, onCreated, source) {
     const requestId = uuid();
     dialog(proposition ? 'Add cue' : 'Create card', signal, ({ root, actions, signal: ds, run, close }) => {
-      const name = proposition ? null : field(root, 'Name', '');
-      const { question, answer } = cueFields(root);
+      const target = source && choices(root, 'Deck', snapshot.decks.map(d => [d.id, d.name]));
+      const name = proposition ? null : field(root, 'Name', source?.label || '');
+      const { question, answer, solution } = cueFields(root, {}, source || proposition?.source);
       button(actions, 'Save', run(async () => {
         const created = await ctx.call(proposition ? 'create-cue' : 'create-card', {
-          ...(proposition ? { propositionId: proposition.id } : { deckId: deck.id, name: name.value }),
+          ...(proposition ? { propositionId: proposition.id } : { deckId: target?.value || deck.id, name: name.value }),
+          ...(source ? { source: { kind: source.kind, id: source.id } } : {}),
+          ...(solution.value ? { solutionFor: solution.value } : {}),
           question: question.value, answer: answer.value, requestId,
         });
         if (ds.aborted) return;
@@ -161,21 +187,23 @@ export function activate(ctx) {
   }
   function editCue(proposition, cue, signal) {
     dialog('Edit cue', signal, ({ root, actions, signal: ds, run, close }) => {
-      const { question, answer } = cueFields(root, cue);
-      button(actions, 'Save', run(async () => { if (await mutate('save-cue', { propositionId: proposition.id, cueId: cue.id, question: question.value, answer: answer.value, version: proposition.version }, ds)) close(); }), ds, { variant: 'default' });
+      const { question, answer, solution } = cueFields(root, cue, proposition.source);
+      button(actions, 'Save', run(async () => { if (await mutate('save-cue', { propositionId: proposition.id, cueId: cue.id, question: question.value, answer: answer.value, ...(solution.disabled ? {} : { solutionFor: solution.value }), version: proposition.version }, ds)) close(); }), ds, { variant: 'default' });
     });
   }
   function deleteContents(scope, signal) {
     const state = snapshot;
     if (!state) return;
     const whole = new Set(scope.propositionIds ?? []);
-    for (const d of state.decks) if (scope.deckIds?.includes(d.id)) for (const id of d.propositionIds) whole.add(id);
+    for (const d of state.decks) if (scope.deckIds?.includes(d.id)) for (const id of d.propositionIds) {
+      if (!state.decks.some(other => !scope.deckIds.includes(other.id) && other.propositionIds.includes(id))) whole.add(id);
+    }
     const selected = new Set(scope.cueIds ?? []);
     const count = state.propositions.reduce((n, p) => n + p.cues.filter(c => !c.deleted && (whole.has(p.id) || selected.has(c.id))).length, 0);
     const request = { ...structuredClone(scope), revision: state.revision, requestId: uuid() };
     dialog('Delete flashcards?', signal, ({ root, actions, signal: ds, run, close }) => {
       const description = el('div', 'fc-muted fc-delete-description'); root.append(description);
-      markdown(description, `${count} ${count === 1 ? 'cue' : 'cues'} will be deleted from every deck. Targets with no remaining cues and their schedules will be removed. Past review statistics are kept. Learning-graph data is unchanged.`, ds);
+      markdown(description, `${count} ${count === 1 ? 'cue' : 'cues'} will be deleted from every deck. ${scope.deckIds?.length ? 'Cards shared with other decks keep their progress there. ' : ''}Targets with no remaining cues and their schedules will be removed. Past review statistics are kept. Learning-graph data is unchanged.`, ds);
       const label = el('label', 'fc-check'), emptyDecks = el('input'); emptyDecks.type = 'checkbox'; emptyDecks.checked = true;
       label.append(emptyDecks, document.createTextNode('Delete empty decks too')); root.append(label);
       const note = el('p', 'fc-muted'); root.append(note);
@@ -194,9 +222,14 @@ export function activate(ctx) {
     });
   }
   function deleteCue(proposition, cue, signal) { deleteContents({ cueIds: [cue.id] }, signal); }
-  function previewCue(proposition, cue, archive, signal) {
+  async function previewCue(proposition, cue, archive, signal) {
+    if (cue.solutionFor) {
+      await ctx.call('reveal-cue', { propositionId: proposition.id, cueId: cue.id, version: proposition.version });
+      if (signal.aborted) return;
+    }
     dialog(proposition.name, signal, ({ root, actions, signal: ds, close }) => {
       root.classList.add('fc-preview-dialog');
+      if (proposition.source) root.append(el('p', 'fc-muted', 'Source \u00b7 ' + proposition.source.label));
       const card = el('div', 'fc-review-card fc-preview-card'), answer = el('div', 'fc-answer');
       markdown(card, cue.question, ds); markdown(answer, cue.answer, ds);
       card.append(answer); root.append(card);
@@ -294,8 +327,11 @@ export function activate(ctx) {
     root.append(toolbar, fileStatus, error, batchArea, deckPanel, dashboardSlot); container.append(root);
     const dashboard = mountDashboard({ container: dashboardSlot, signal });
     tree = mountLibraryTree({ ctx, container: treeSlot, signal, button,
-      onReview: scope => review.open(scope), onPreview: (p, cue, archive) => previewCue(p, cue, archive, signal),
-      onEdit: (p, cue) => editCue(p, cue, signal), onDelete: (p, cue) => deleteCue(p, cue, signal),
+      onReview: scope => review.open(scope), onPreview: (p, cue, archive) => guarded(() => previewCue(p, cue, archive, signal))(),
+      onEdit: (p, cue) => guarded(async () => {
+        if (cue.solutionFor) await ctx.call('reveal-cue', { propositionId: p.id, cueId: cue.id, version: p.version });
+        if (!signal.aborted) editCue(p, cue, signal);
+      })(), onDelete: (p, cue) => deleteCue(p, cue, signal),
       onCreateCard: deck => createCard(deck, null, signal, created => revealCreatedCard(created, deck.id)),
       onCreateCue: (p, deck) => createCard(deck, p, signal, created => revealCreatedCard(created, deck.id)),
       onDeckSettings: deck => editDeck(deck, signal), onMemberships: p => memberships(p, snapshot, signal),
@@ -362,6 +398,32 @@ export function activate(ctx) {
       hasPracticeCards = state.propositions.some(p => !p.archived && p.cues.some(c => !c.deleted)); updateSelection();
       dashboard.update(state.statistics);
     }, signal);
+    const query = new URLSearchParams(globalThis.location?.search);
+    if (query.get('review') === 'due') review.open({ dueOnly: true });
+    const kind = query.get('from'), id = query.get('id');
+    if (kind && id) void guarded(async () => {
+      const source = await ctx.call('card-source', { kind, id });
+      if (signal.aborted) return;
+      const panel = el('section', 'fc-batch');
+      panel.append(el('strong', '', source.label));
+      const actions = el('div', 'fc-actions'); panel.append(actions); root.prepend(panel);
+      button(actions, 'Create card', guarded(() => {
+        if (!snapshot?.decks.length) throw new Error('Create a deck first, then choose Create card.');
+        createCard(snapshot.decks[0], null, signal, revealCreatedCard, source);
+      }), signal);
+      const files = kind === 'library' ? [{ id, label: source.label }] : source.files;
+      if (files?.length) {
+        const file = choices(panel, 'Study Library file', files.map(f => [f.id, f.label]));
+        button(actions, 'Generate from material...', guarded(async () => {
+          const plan = await ctx.call('preflight-library', { kind, id, libraryId: file.value });
+          if (signal.aborted) return;
+          if (plan.existingSourceId) {
+            const opened = await ctx.call('open-file-deck', { sourceId: plan.existingSourceId });
+            if (!signal.aborted) { publish(opened.state); revealDeck(opened.deckId); }
+          } else confirmFileGeneration(plan, plan.notices, signal, state => revealDeck(state.batch?.deckId));
+        }), signal);
+      }
+    })();
     return () => { view.abort(); review.dispose(); tree.dispose(); dashboard.dispose(); root.remove(); };
   }
 

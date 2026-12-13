@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import os from 'node:os';
 import { createRequire } from 'node:module';
 import puppeteer from 'puppeteer-core';
 const plugin = fileURLToPath(new URL('../', import.meta.url)), repo = path.resolve(plugin, '../..');
@@ -30,10 +31,13 @@ function verifyLinks(root, dir = root) { for (const name of fs.readdirSync(dir))
 const sourceDigest = digest(source), builtDigest = digest(built);
 assert.equal(sourceDigest, process.env.LH_APPROVED_HOST_DIGEST);
 assert.equal(JSON.parse(fs.readFileSync(path.join(built, 'manifest.json'))).id, 'flashcards');
-const scratch = fs.realpathSync(fs.mkdtempSync('/tmp/lh-flashcards-tree-native-'));
+const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lh-flashcards-tree-native-')));
 console.log('Evidence:', scratch);
-const home = path.join(scratch, 'home'), data = path.join(home, 'data'), standalone = path.join(scratch, 'standalone'), installed = path.join(data, 'plugins/flashcards');
-const env = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', HOME: home, USERPROFILE: home, TMPDIR: scratch, TMP: scratch, TEMP: scratch, APPDATA: path.join(home, 'config'), LOCALAPPDATA: path.join(home, 'local'), XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), LH_DATA_DIR: data, LH_AUTH_FILE: path.join(home, 'auth.json'), LH_IGNORE_ENV_KEYS: '1', NODE_ENV: 'production' };
+const home = path.join(scratch, 'home'), data = path.join(home, 'data'), standalone = path.join(scratch, 'standalone'), installed = path.join(standalone, 'core-plugins/flashcards');
+const env = { ...(process.platform === 'win32' ? {
+  SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, SystemDrive: process.env.SystemDrive,
+  PATH: path.join(process.env.SystemRoot, 'System32'), PROGRAMFILES: process.env.ProgramFiles,
+} : { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }), LANG: 'en_US.UTF-8', HOME: home, USERPROFILE: home, TMPDIR: scratch, TMP: scratch, TEMP: scratch, APPDATA: path.join(home, 'config'), LOCALAPPDATA: path.join(home, 'local'), XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), LH_DATA_DIR: data, LH_AUTH_FILE: path.join(home, 'auth.json'), LH_IGNORE_ENV_KEYS: '1', NODE_ENV: 'production' };
 const evidence = { source, sourceDigest, builtDigest, assertions: [], errors: [], failedRequests: [], blockedRequests: [], providerRequests: [], microphoneRequests: [], calls: [], screenshots: [] };
 let child, browser, page, stage = 'prepare', injectRenameFailure = false;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -45,8 +49,8 @@ const catalog = http.createServer((req, res) => {
 const listen = async server => { await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); return server.address().port; };
 try {
   fs.cpSync(source, standalone, { recursive: true, verbatimSymlinks: true }); verifyLinks(standalone);
-  fs.mkdirSync(installed, { recursive: true }); fs.cpSync(built, path.join(installed, 'dist'), { recursive: true, dereference: true });
-  assert.equal(digest(path.join(installed, 'dist')), builtDigest);
+  fs.mkdirSync(data, { recursive: true });
+  assert.equal(digest(installed), builtDigest);
   fs.writeFileSync(env.LH_AUTH_FILE, '{}\n');
   const graph = path.join(data, 'graph'); fs.mkdirSync(graph);
   const createdAt = '2026-11-01T00:00:00.000Z', provenance = [{ chatId: 'src_fixture', messageId: '' }];
@@ -58,7 +62,7 @@ try {
   const graphBefore = digest(graph);
   const questions = ['Which identity gives one?', 'Which identity gives **two**?', 'Which identity gives three?'];
   const richAnswer = 'SECRET TWO\n\nInline $1+1=2$.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```js\nconst x = 1 < 2;\n```\n\n```mermaid\ngraph LR\n A-->B\n```';
-  openStore(path.join(installed, 'data')).change(s => {
+  openStore(path.join(data, 'core-plugin-data/flashcards')).change(s => {
     s.decks = [{ id: 'd1', name: 'Foundations', sourceId: 'src_fixture', newLimit: 20, propositionIds: [...nodes.map(n => n.id), 'n_archived'] }, { id: 'd2', name: 'Practice set', newLimit: 20, propositionIds: [nodes[0].id] }];
     for (const [i, n] of nodes.entries()) s.propositions[n.id] = { ...n, snapshot: n, cues: i ? [{ id: 'c3', question: questions[2], answer: 'Three.', latestRating: null }] : [{ id: 'c1', question: questions[0], answer: 'One.', latestRating: null }, { id: 'c2', question: questions[1], answer: richAnswer, latestRating: null }], schedule: createSchedule(), firstReviewedAt: null, learningCueId: null, version: 1 };
     s.propositions.n_archived = { ...nodes[0], id: 'n_archived', name: 'Archived proposition', cues: [{ id: 'c_archive', question: 'Archived cue?', answer: 'Retained.', latestRating: null }], schedule: createSchedule(), firstReviewedAt: null, learningCueId: null, version: 1 };
@@ -69,24 +73,30 @@ try {
   const guard = path.join(scratch, 'imports.mjs');
   fs.writeFileSync(guard, `import {registerHooks} from 'node:module';import {realpathSync} from 'node:fs';import {fileURLToPath} from 'node:url';import path from 'node:path';const roots=${JSON.stringify([standalone, path.join(data, 'plugins')])};registerHooks({resolve(s,c,n){const r=n(s,c);if(r.url.startsWith('file:')){const f=realpathSync(fileURLToPath(r.url));if(!roots.some(root=>f===root||f.startsWith(root+path.sep)))throw Error('Import escaped disposable payload: '+f)}return r}});`);
   const log = fs.openSync(path.join(scratch, 'server.log'), 'w');
-  child = spawn(runtime, ['--import', guard, path.join(standalone, 'server.js')], { cwd: standalone, env: { ...env, ELECTRON_RUN_AS_NODE: '1', PORT: String(port), HOSTNAME: '127.0.0.1' }, stdio: ['ignore', log, log] }); fs.closeSync(log);
+  child = spawn(runtime, ['--import', pathToFileURL(guard).href, path.join(standalone, 'server.js')], { cwd: standalone, windowsHide: true, env: { ...env, ELECTRON_RUN_AS_NODE: '1', PORT: String(port), HOSTNAME: '127.0.0.1' }, stdio: ['ignore', log, log] }); fs.closeSync(log);
   child.on('error', error => evidence.errors.push(error.message));
-  const deadline = Date.now() + 30000;
-  while (true) { assert.equal(child.exitCode, null); try { const response = await fetch(base, { signal: AbortSignal.timeout(1000) }); await response.text(); if (response.ok) break; } catch {} assert.ok(Date.now() < deadline, 'Server boot timeout'); await delay(100); }
+  const deadline = Date.now() + 90000;
+  while (true) { assert.equal(child.exitCode, null); try { const response = await fetch(base + '/api/health', { signal: AbortSignal.timeout(30000) }); await response.text(); if (response.ok) break; } catch {} assert.ok(Date.now() < deadline, 'Server boot timeout'); await delay(100); }
   const api = async (route, method = 'GET', body, extraHeaders = {}) => {
-    const response = await fetch(base + route, { method, headers: { 'content-type': 'application/json', Origin: base, 'Sec-Fetch-Site': 'same-origin', ...extraHeaders }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15000) });
+    const response = await fetch(base + route, { method, headers: { 'content-type': 'application/json', Origin: base, 'Sec-Fetch-Site': 'same-origin', ...extraHeaders }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30000) });
     const text = await response.text(); assert.equal(response.status, 200, `${route}: ${text}`); return { response, payload: JSON.parse(text) };
   };
   const call = async (operation, input = {}) => (await api('/api/plugins/flashcards/call', 'POST', { operation, input })).payload.result;
-  assert.deepEqual((await api('/api/plugins')).payload.plugins.map(p => p.id), ['flashcards']);
+  assert.ok((await api('/api/plugins')).payload.plugins.some(p => p.id === 'flashcards'));
   await api('/api/plugins/flashcards', 'PUT', { enabled: true });
   const provider = await api('/api/custom-provider');
   await api('/api/custom-provider', 'POST', { baseUrl: `http://127.0.0.1:${await listen(catalog)}/v1`, authMode: 'keyless' }, { 'If-Match': provider.response.headers.get('etag') });
   const settingsBefore = (await api('/api/settings')).payload;
-  browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, userDataDir: path.join(scratch, 'chrome-profile'), env, args: ['--disable-background-networking', '--disable-sync', '--no-first-run', '--no-default-browser-check'] });
-  page = await browser.newPage(); page.setDefaultTimeout(15000); await page.setViewport({ width: 1280, height: 900 });
+  browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, pipe: true, timeout: 90000, userDataDir: path.join(scratch, 'chrome-profile'), env, args: ['--disable-background-networking', '--disable-sync', '--no-first-run', '--no-default-browser-check'] });
+  page = await browser.newPage(); page.setDefaultTimeout(30000); await page.setViewport({ width: 1280, height: 900 });
   page.on('pageerror', error => evidence.errors.push(error.message));
-  page.on('requestfailed', r => evidence.failedRequests.push({ stage, url: r.url(), error: r.failure()?.errorText }));
+  page.on('requestfailed', r => {
+    // Next cancels outstanding route prefetches and host reads when navigating away.
+    const url = new URL(r.url());
+    if (r.method() === 'GET' && r.failure()?.errorText === 'net::ERR_ABORTED' &&
+        (url.searchParams.has('_rsc') || url.pathname === '/api/graph/sources')) return;
+    evidence.failedRequests.push({ stage, url: r.url(), error: r.failure()?.errorText });
+  });
   await page.exposeFunction('__flashcardsMicTripwire', () => evidence.microphoneRequests.push(stage));
   await page.evaluateOnNewDocument(() => { if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { await window.__flashcardsMicTripwire(); throw Error('Microphone forbidden'); }; });
   await page.setRequestInterception(true);
@@ -101,6 +111,11 @@ try {
   const button = async (scope, text) => { for (const handle of await page.$$(scope + ' button')) if ((await handle.evaluate(n => n.getAttribute('aria-label') || n.textContent.trim())) === text) { await handle.click(); return; } throw Error(`Missing ${text} in ${scope}`); };
   const row = key => `[data-plugin-tree-row="${key}"]`;
   const shot = async name => { await page.screenshot({ path: path.join(scratch, name + '.png'), fullPage: true }); evidence.screenshots.push(name + '.png'); };
+  stage = 'today';
+  await page.goto(base + '/plugins/flashcards/library?review=due', { waitUntil: 'networkidle2' });
+  await page.waitForFunction(() => document.querySelector('.fc-review-footer')?.textContent.includes('No cards due'));
+  assert.deepEqual(evidence.calls.filter(c => c.operation === 'next-review').at(-1).input, { dueOnly: true });
+  evidence.assertions.push('Today opens the real due queue without admitting new cards.');
   stage = 'tree';
   await page.goto(base + '/plugins/flashcards/library', { waitUntil: 'networkidle2' }); await page.waitForSelector(row('deck:d1'));
   assert.equal(await page.$eval('.fc-selection-actions', n => n.hidden), false);
@@ -114,7 +129,7 @@ try {
   await page.locator(cueOne + ' input[type=checkbox]').click();
   await page.waitForFunction(selector => document.querySelector(selector)?.checked, {}, cueShared + ' input[type=checkbox]');
   assert.equal(await page.$eval(row('deck:d1'), n => n.getBoundingClientRect().y), deckTopBeforeSelection, 'Selection never inserts an action row or moves the tree');
-  assert.deepEqual(await page.$$eval('.fc-scope-actions button', ns => ns.map(n => n.textContent.trim())), ['Review selected', 'Practice selected']);
+  assert.deepEqual(await page.$$eval('.fc-scope-actions button', ns => ns.map(n => n.getAttribute('aria-label') || n.textContent.trim())), ['Review selected', 'Practice selected', 'Delete selected']);
   assert.ok(Math.abs(await actionGap() - 8) < 1, 'Expanded selected labels retain the same button gap');
   assert.equal(await page.$eval(row('deck:d1') + ' input[type=checkbox]', n => n.indeterminate), true);
   assert.equal(await page.$eval(row('deck:d2') + ' input[type=checkbox]', n => n.indeterminate), true);
@@ -206,7 +221,8 @@ try {
   }
   await delay(100);
   assert.equal(evidence.calls.filter(c => c.operation === 'rate-review').length, ratesBeforeSpace, 'Space never grades, including focused native rating buttons');
-  await page.keyboard.down('Meta'); await page.keyboard.press(','); await page.keyboard.up('Meta');
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await page.keyboard.down(mod); await page.keyboard.press(','); await page.keyboard.up(mod);
   await page.waitForSelector('[data-testid=settings-dialog]', { visible: true });
   const beforeKeys = evidence.calls.filter(c => c.operation === 'rate-review').length;
   await page.keyboard.press('3'); await delay(100); assert.equal(evidence.calls.filter(c => c.operation === 'rate-review').length, beforeKeys);
@@ -242,7 +258,7 @@ try {
   if (child && child.exitCode === null) { const exit = once(child, 'exit'); child.kill('SIGTERM'); const force = setTimeout(() => child.kill('SIGKILL'), 3000); await exit; clearTimeout(force); }
   if (catalog.listening) { catalog.closeAllConnections(); await new Promise(resolve => catalog.close(resolve)); }
   evidence.sourceDigestAfter = digest(source); evidence.builtDigestAfter = digest(built);
-  evidence.installedCodeDigestAfter = fs.existsSync(path.join(installed, 'dist')) ? digest(path.join(installed, 'dist')) : null;
+  evidence.installedCodeDigestAfter = fs.existsSync(installed) ? digest(installed) : null;
   if (evidence.sourceDigestAfter !== sourceDigest || evidence.builtDigestAfter !== builtDigest || evidence.installedCodeDigestAfter !== builtDigest) { evidence.passed = false; process.exitCode = 1; evidence.integrityError = 'Host or plugin code bytes changed'; }
   fs.writeFileSync(path.join(scratch, 'result.json'), JSON.stringify(evidence, null, 2));
   console.log('Evidence retained:', scratch);

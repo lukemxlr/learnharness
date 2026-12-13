@@ -18,7 +18,7 @@ const estimate = (input) => Math.ceil(Buffer.byteLength(instructions + JSON.stri
 const fingerprint = (input) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const activeBatch = (s) => s.batches.findLast(b => ['running', 'cancelling'].includes(b.status));
 const memberships = (s, id) => s.decks.filter(d => d.propositionIds.includes(id)).map(d => d.id);
-const isLocal = p => p.origin === 'file' || p.origin === 'manual';
+const { isLocal, liveIds, scopeIds, reviewCues, reviewSelection } = require('./selection.cjs');
 const reviewConfiguration = s => fingerprint({ retention: s.retention, learningSteps: s.learningSteps, relearningSteps: s.relearningSteps, dayStart: s.dayStart, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
 const fail = (message) => { throw new Error(message); };
 function requiredText(value, label) { if (typeof value !== 'string' || !value.trim()) fail(`${label} must not be blank.`); return value; }
@@ -58,7 +58,7 @@ function pack(graph, ids, state) {
   const nodes = new Map(graph.propositions.map(n => [n.id, n]));
   const targets = [...new Set(ids)];
   if (!targets.length) fail('Select at least one proposition.');
-  for (const id of targets) if (!nodes.has(id)) fail(`Selected proposition is no longer in the graph: ${id}`);
+  for (const id of targets) if (!nodes.has(id) || state.propositions[id]?.archived) fail(`Selected proposition is no longer in the graph: ${id}`);
   function assemble(selected) {
     const selectedSet = new Set(selected);
     const chains = graph.chains.filter(c => selectedSet.has(c.conclusion) || c.premises.some(id => selectedSet.has(id)));
@@ -122,7 +122,11 @@ function activate(ctx) {
   const prop = (s, id) => Object.hasOwn(s.propositions, id) ? s.propositions[id] : fail('Proposition not found.');
   const deck = (s, id) => s.decks.find(d => d.id === id) ?? fail('Deck not found.');
   const fileSource = (s, id) => Object.hasOwn(s.fileSources ?? {}, id) ? s.fileSources[id] : fail('File source not found.');
-  function liveIds(s) { return new Set([...graphNow().propositions.map(p => p.id), ...Object.values(s.propositions).filter(isLocal).map(p => p.id)]); }
+  function currentIds() {
+    const ids = new Set(graphNow().propositions.map(p => p.id));
+    if (store.archiveMissing(ids)) notify();
+    return liveIds(store.get(), ids);
+  }
   function counts(s, now) {
     const { start, end } = scheduler.dayBounds(now, s.settings.dayStart);
     const result = Object.fromEntries(s.decks.map(d => [d.id, 0]));
@@ -130,10 +134,11 @@ function activate(ctx) {
     return result;
   }
   function view() {
-    alive(); const s = store.get(), live = liveIds(s), now = Date.now();
+    alive(); const live = currentIds(), s = store.get(), now = Date.now();
     const newCounts = counts(s, now);
+    const due = new Set(reviewSelection(s, live, now).ready.map(p => p.id));
     const propositions = Object.values(s.propositions).map(p => ({ ...p, memberships: memberships(s, p.id), archived: !live.has(p.id) }));
-    const decks = s.decks.map(d => ({ ...d, newToday: newCounts[d.id], due: propositions.filter(p => !p.archived && d.propositionIds.includes(p.id) && p.cues.some(c => !c.deleted) && p.schedule.state !== 0 && scheduler.isDue(p.schedule, now, s.settings.dayStart)).length }));
+    const decks = s.decks.map(d => ({ ...d, newToday: newCounts[d.id], due: [...new Set(d.propositionIds)].filter(id => due.has(id)).length }));
     const b = s.batches.at(-1);
     const batch = b ? { ...b, kind: b.kind ?? 'graph', chunks: b.chunks.map(c => {
       if (applicationErrors.has(c.id)) return { ...c, error: applicationErrors.get(c.id) };
@@ -161,10 +166,17 @@ function activate(ctx) {
         let added = 0;
         if (b.kind === 'file') {
           const source = fileSource(s, b.sourceId), destination = deck(s, source.deckId);
+          if (source.source) {
+            try {
+              if (ctx.flashcardSource(source.source).sha256 !== source.source.sha256) fail('Library file changed.');
+            } catch {
+              c.status = 'failed'; c.error = 'Library file changed or access was revoked.'; finishBatch(s, b); return;
+            }
+          }
           for (const row of task.result.facts) {
             let p = Object.values(s.propositions).find(p => p.origin === 'file' && p.sourceId === source.id && p.statement.trim() === row.statement.trim());
             if (!p) {
-              p = { id: `file:${randomUUID()}`, origin: 'file', sourceId: source.id, name: row.name, statement: row.statement, cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
+              p = { id: `file:${randomUUID()}`, origin: 'file', sourceId: source.id, ...(source.source ? { source: source.source } : {}), name: row.name, statement: row.statement, cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
               s.propositions[p.id] = p; destination.propositionIds.push(p.id);
             }
             const seen = new Set(p.cues.map(c => c.question.trim()));
@@ -172,18 +184,22 @@ function activate(ctx) {
               seen.add(card.question.trim()); p.cues.push({ id: randomUUID(), question: card.question, answer: card.answer, latestRating: null }); p.version++; added++;
             }
           }
-        } else for (const row of task.result.propositions) {
-          const source = task.input.sources.find(x => x.propositionId === row.propositionId);
-          let p = s.propositions[row.propositionId];
-          const seen = new Set((p?.cues ?? []).map(c => c.question.trim()));
-          const additions = row.cards.filter(card => { const q = card.question.trim(); if (seen.has(q)) return false; seen.add(q); return true; });
-          if (!p && additions.length) {
-            let destination = s.decks.find(d => d.sourceId === source.sourceId);
-            if (!destination) { destination = { id: randomUUID(), name: source.label, sourceId: source.sourceId, newLimit: 20, propositionIds: [] }; s.decks.push(destination); }
-            p = { id: row.propositionId, origin: 'graph', name: source.node.name, statement: source.node.statement, snapshot: source.node, cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
-            s.propositions[p.id] = p; destination.propositionIds.push(p.id);
+        } else {
+          const live = new Set(graphNow().propositions.map(n => n.id));
+          for (const row of task.result.propositions) {
+            if (s.propositions[row.propositionId]?.archived || !live.has(row.propositionId)) continue;
+            const source = task.input.sources.find(x => x.propositionId === row.propositionId);
+            let p = s.propositions[row.propositionId];
+            const seen = new Set((p?.cues ?? []).map(c => c.question.trim()));
+            const additions = row.cards.filter(card => { const q = card.question.trim(); if (seen.has(q)) return false; seen.add(q); return true; });
+            if (!p && additions.length) {
+              let destination = s.decks.find(d => d.sourceId === source.sourceId);
+              if (!destination) { destination = { id: randomUUID(), name: source.label, sourceId: source.sourceId, newLimit: 20, propositionIds: [] }; s.decks.push(destination); }
+              p = { id: row.propositionId, origin: 'graph', name: source.node.name, statement: source.node.statement, snapshot: source.node, cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
+              s.propositions[p.id] = p; destination.propositionIds.push(p.id);
+            }
+            if (p) for (const card of additions) { p.cues.push({ id: randomUUID(), question: card.question, answer: card.answer, latestRating: null }); p.version++; added++; }
           }
-          if (p) for (const card of additions) { p.cues.push({ id: randomUUID(), question: card.question, answer: card.answer, latestRating: null }); p.version++; added++; }
         }
         c.status = 'applied'; c.added = added; finishBatch(s, b);
       }, 'batch-changed');
@@ -236,32 +252,43 @@ function activate(ctx) {
   }
   function register(name, handler) { ctx.handle(name, (input = {}) => { alive(); if (!input || typeof input !== 'object' || Array.isArray(input)) fail('Invalid operation input.'); return handler(input); }); }
   register('get-state', view);
+  register('card-source', input => ctx.flashcardSource(input));
   register('get-catalog', () => ctx.inference.catalog());
   register('save-settings', patch => { change(s => { s.settings = validateSettings(patch, s.settings); }); return view(); });
   register('create-deck', ({ name }) => { change(s => s.decks.push({ id: randomUUID(), name: requiredText(name, 'Deck name').trim(), newLimit: 20, propositionIds: [] })); return view(); });
+  const competencies = () => (ctx.learnerMemory?.snapshot().competencies ?? []).filter(c => !c.archived && !c.mergedIntoId);
+  function checkSolution(id) {
+    if (!id) return;
+    if (!competencies().some(c => c.id === id)) fail('Choose an active competency.');
+  }
+  register('competencies', () => competencies().map(({ id, title, subject }) => ({ id, title, subject })));
   function createManualCard(input, newTarget) {
     const requestId = requiredText(input.requestId, 'Request ID');
     const question = requiredText(input.question, 'Question'), answer = requiredText(input.answer, 'Answer');
     const destination = newTarget
       ? { deckId: requiredText(input.deckId, 'Deck ID'), name: requiredText(input.name, 'Name').trim() }
       : { propositionId: requiredText(input.propositionId, 'Target ID') };
-    const hash = fingerprint({ kind: newTarget ? 'create-card' : 'create-cue', ...destination, question, answer });
+    const hash = fingerprint({ kind: newTarget ? 'create-card' : 'create-cue', ...destination, question, answer, solutionFor: input.solutionFor, source: input.source });
     const prior = store.get().creationReceipts?.find(r => r.requestId === requestId);
     if (prior) {
       if (prior.hash !== hash) fail('This request ID was already used for different work.');
       return { state: view(), propositionId: prior.propositionId, cueId: prior.cueId };
     }
+    const source = input.source && ctx.flashcardSource(input.source);
+    if (source) delete source.files;
+    checkSolution(input.solutionFor);
     const created = change(s => {
       let p;
       if (newTarget) {
         const d = deck(s, destination.deckId);
         p = { id: `manual:${randomUUID()}`, origin: 'manual', name: destination.name, statement: '', cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
+        if (source) p.source = source;
         s.propositions[p.id] = p; d.propositionIds.push(p.id);
       } else {
         p = prop(s, destination.propositionId);
-        if (!isLocal(p) && !graphNow().propositions.some(node => node.id === p.id)) fail('The target is no longer in the graph.');
+        if (p.archived || !isLocal(p) && !graphNow().propositions.some(node => node.id === p.id)) fail('The target is no longer in the graph.');
       }
-      const cue = { id: randomUUID(), question, answer, latestRating: null };
+      const cue = { id: randomUUID(), question, answer, latestRating: null, ...(input.solutionFor ? { solutionFor: input.solutionFor } : {}) };
       p.cues.push(cue); p.version++;
       s.creationReceipts ??= [];
       s.creationReceipts.push({ requestId, hash, propositionId: p.id, cueId: cue.id });
@@ -298,7 +325,14 @@ function activate(ctx) {
       if (activeBatch(s)) fail('Wait for generation to finish or cancel it before deleting content.');
       if (s.revision !== scope.revision) fail('The library changed. Reload and confirm the deletion again.');
       const whole = new Set(scope.propositionIds), cueIds = new Set(scope.cueIds), affectedDecks = new Set(scope.deckIds);
-      for (const id of scope.deckIds) for (const pid of deck(s, id).propositionIds) whole.add(pid);
+      for (const id of scope.deckIds) {
+        const d = deck(s, id);
+        for (const pid of d.propositionIds) {
+          if (memberships(s, pid).some(other => !affectedDecks.has(other))) prop(s, pid).version++;
+          else whole.add(pid);
+        }
+        d.propositionIds = [];
+      }
       for (const id of whole) prop(s, id);
       const owners = new Map(Object.values(s.propositions).flatMap(p => p.cues.map(c => [c.id, p.id])));
       for (const id of cueIds) if (!owners.has(id)) fail('Selected card no longer exists.');
@@ -341,9 +375,19 @@ function activate(ctx) {
       p.version++;
     }); return view();
   });
-  register('save-cue', ({ propositionId, cueId, question, answer, version }) => {
+  register('save-cue', ({ propositionId, cueId, question, answer, version, solutionFor }) => {
     requiredText(question, 'Question'); requiredText(answer, 'Answer');
-    change(s => { const p = prop(s, propositionId); if (p.version !== version) fail('This card changed elsewhere. Reload before saving.'); const c = p.cues.find(c => c.id === cueId && !c.deleted) ?? fail('Card not found.'); c.question = question; c.answer = answer; p.version++; }); return view();
+    change(s => {
+      const p = prop(s, propositionId);
+      if (p.version !== version) fail('This card changed elsewhere. Reload before saving.');
+      const c = p.cues.find(c => c.id === cueId && !c.deleted) ?? fail('Card not found.');
+      if (solutionFor !== undefined && solutionFor !== c.solutionFor) {
+        checkSolution(solutionFor);
+        c.solutionFor = solutionFor || null;
+      }
+      c.question = question; c.answer = answer; p.version++;
+    });
+    return view();
   });
   register('delete-cue', ({ propositionId, cueId, version }) => {
     const p = prop(store.get(), propositionId);
@@ -353,7 +397,7 @@ function activate(ctx) {
   });
   register('reorder', ({ kind, id, deckId, propositionId, direction }) => {
     if (![-1, 1].includes(direction)) fail('Invalid order direction.');
-    const live = kind === 'proposition' ? liveIds(store.get()) : null;
+    const live = kind === 'proposition' ? currentIds() : null;
     change(s => {
       const list = kind === 'deck' ? s.decks : kind === 'proposition' ? deck(s, deckId).propositionIds : kind === 'cue' ? prop(s, propositionId).cues : fail('Invalid order kind.');
       const positions = list.flatMap((x, i) => (kind === 'cue' ? !x.deleted : kind === 'proposition' ? live.has(x) : true) ? [i] : []);
@@ -381,13 +425,28 @@ function activate(ctx) {
     for (const [key, value] of preflights) if (Date.now() - value.createdAt > 600000) preflights.delete(key);
     return { id, kind: 'file', name: file.name, chunkCount: plans.length, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name };
   }
+  async function libraryFile(ref) {
+    const data = await ctx.readFlashcardFile(ref);
+    alive();
+    return { ...fileGeneration.validateFileInput(data), source: data.source, notices: data.notices };
+  }
+  register('preflight-library', async ref => {
+    const file = await libraryFile(ref);
+    const resolved = await resolveModel(store.get().settings);
+    const state = store.get();
+    if (activeBatch(state)) fail('A generation batch is already active.');
+    const previous = Object.values(state.fileSources ?? {}).find(s => s.source?.libraryId === file.source.libraryId &&
+      s.source.id === file.source.id && s.source.kind === file.source.kind && s.source.sha256 === file.source.sha256);
+    if (previous) return { existingSourceId: previous.id };
+    return { ...rememberFilePlan(file, resolved, state), notices: file.notices };
+  });
   register('preflight-file', async input => {
     const file = fileGeneration.validateFileInput(input), state = store.get();
-    const previous = Object.values(state.fileSources ?? {}).find(source => source.fingerprint === file.fingerprint);
+    const previous = Object.values(state.fileSources ?? {}).find(source => !source.source && source.fingerprint === file.fingerprint);
     if (previous) return { existingSourceId: previous.id, ...(state.decks.some(d => d.id === previous.deckId) ? { deckId: previous.deckId } : {}), name: previous.name };
     if (activeBatch(state)) fail('A generation batch is already active.');
     const resolved = await resolveModel(state.settings);
-    const latest = store.get(), concurrent = Object.values(latest.fileSources ?? {}).find(source => source.fingerprint === file.fingerprint);
+    const latest = store.get(), concurrent = Object.values(latest.fileSources ?? {}).find(source => !source.source && source.fingerprint === file.fingerprint);
     if (concurrent) return { existingSourceId: concurrent.id, ...(latest.decks.some(d => d.id === concurrent.deckId) ? { deckId: concurrent.deckId } : {}), name: concurrent.name };
     if (activeBatch(latest)) fail('A generation batch is already active.');
     return rememberFilePlan(file, resolved, latest);
@@ -407,7 +466,8 @@ function activate(ctx) {
       ranges = ranges.flatMap(r => c.end <= r.start || c.start >= r.end ? [r] : [r.start < c.start ? { start: r.start, end: c.start } : null, c.end < r.end ? { start: c.end, end: r.end } : null].filter(Boolean));
     }
     if (!ranges.length) fail('No failed file chunks remain to retry.');
-    const source = fileSource(state, batch.sourceId), file = fileGeneration.validateFileInput({ name: source.name, markdown: store.readSource(source.id) });
+    const source = fileSource(state, batch.sourceId);
+    const file = source.source ? await libraryFile(source.source) : fileGeneration.validateFileInput({ name: source.name, markdown: store.readSource(source.id) });
     if (file.fingerprint !== source.fingerprint) fail('The saved file source changed. Retry was not started.');
     const resolved = await resolveModel(state.settings);
     return rememberFilePlan(file, resolved, state, source, ranges, batch.id);
@@ -422,6 +482,7 @@ function activate(ctx) {
     if (accepted) { if (accepted.preflightId !== preflightId) fail('This request ID was already used for different work.'); return view(); }
     if (plan.revision !== store.get().revision || plan.settingsHash !== fingerprint(store.get().settings) || fingerprint(plan.model) !== fingerprint(resolved.spec)) fail('The library or model changed. Run preflight again.');
     if (plan.kind === 'file') {
+      if (plan.file.source && ctx.flashcardSource(plan.file.source).sha256 !== plan.file.source.sha256) fail('Library file changed. Run preflight again.');
       const checked = fileGeneration.validateFileInput(plan.file);
       if (checked.fingerprint !== plan.file.fingerprint) fail('The file changed. Run preflight again.');
       if (plan.retryOf) fileSource(store.get(), plan.sourceId);
@@ -431,13 +492,13 @@ function activate(ctx) {
     }
     const batchId = randomUUID();
     const newSource = plan.kind === 'file' && !Object.hasOwn(store.get().fileSources ?? {}, plan.sourceId);
-    if (newSource) store.writeSource(plan.sourceId, plan.file.markdown);
+    if (newSource && !plan.file.source) store.writeSource(plan.sourceId, plan.file.markdown);
     try {
       change(s => {
         if (activeBatch(s)) fail('A generation batch is already active.');
         if (plan.kind === 'file') {
           s.fileSources ??= {};
-          s.fileSources[plan.sourceId] ??= { id: plan.sourceId, name: plan.file.name, fingerprint: plan.file.fingerprint, deckId: plan.deckId, deckName: plan.file.name, newLimit: 20 };
+          s.fileSources[plan.sourceId] ??= { id: plan.sourceId, name: plan.file.name, ...(plan.file.source ? { source: plan.file.source } : {}), fingerprint: plan.file.fingerprint, deckId: plan.deckId, deckName: plan.file.name, newLimit: 20 };
           const source = fileSource(s, plan.sourceId);
           if (newSource) s.decks.push({ id: source.deckId, name: source.deckName, newLimit: source.newLimit, propositionIds: [] });
           else deck(s, source.deckId);
@@ -478,28 +539,11 @@ function activate(ctx) {
   });
   register('resume-results', () => { reconcile(); return view(); });
 
-  function scopeIds(s, scope) {
-    if (scope.deckIds !== undefined && (!Array.isArray(scope.deckIds) || scope.deckIds.some(id => !s.decks.some(d => d.id === id)))) fail('Selected deck no longer exists.');
-    if (scope.propositionIds !== undefined && !Array.isArray(scope.propositionIds)) fail('Invalid review selection.');
-    if (scope.cueIds !== undefined && (!Array.isArray(scope.cueIds) || scope.cueIds.some(id => typeof id !== 'string'))) fail('Invalid cue selection: use an array of cue IDs.');
-    const ds = scope.deckIds ? s.decks.filter(d => scope.deckIds.includes(d.id)) : s.decks;
-    let ids = [...new Set(ds.flatMap(d => d.propositionIds))];
-    if (scope.propositionIds) ids = ids.filter(id => scope.propositionIds.includes(id));
-    return { decks: ds, ids };
-  }
-  function reviewCues(p, scope) {
-    const active = p.cues.filter(c => !c.deleted);
-    if (scope.cueIds === undefined) return active;
-    const pinned = [1, 3].includes(p.schedule.state) && active.find(c => c.id === p.learningCueId);
-    // Do not switch away from an active learning cue just because it is unselected.
-    if (pinned && !scope.cueIds.includes(pinned.id)) return [];
-    return active.filter(c => scope.cueIds.includes(c.id));
-  }
   function validTicket(id, mustReveal = false, now = Date.now()) {
     const t = tickets.get(id) ?? fail('This review expired. Load the next card.');
     const s = store.get(), p = prop(s, t.propositionId);
     if (p.version !== t.version || reviewConfiguration(s.settings) !== t.settingsHash || scheduler.studyDay(now, s.settings.dayStart) !== t.day) fail('This review changed elsewhere. Load the next card.');
-    if (!isLocal(p) && !graphNow().propositions.some(n => n.id === p.id)) fail('The proposition is no longer in the graph.');
+    if (p.archived || !isLocal(p) && !graphNow().propositions.some(n => n.id === p.id)) fail('The proposition is no longer in the graph.');
     const { ids } = scopeIds(s, t.scope);
     if (!ids.includes(p.id)) fail('The review selection changed. Load the next card.');
     const c = reviewCues(p, t.scope).find(c => c.id === t.cueId) ?? fail('This card is no longer available in the review selection.');
@@ -509,14 +553,13 @@ function activate(ctx) {
     return { t, p, c, s };
   }
   register('next-review', scope => {
-    const s = store.get(), live = liveIds(s), now = Date.now();
-    const selection = scopeIds(s, scope), used = counts(s, now);
-    const candidates = selection.ids.map(id => s.propositions[id]).filter(p => p && live.has(p.id) && reviewCues(p, scope).length);
-    const ready = candidates.filter(p => p.schedule.state !== 0 && scheduler.isDue(p.schedule, now, s.settings.dayStart));
+    const live = currentIds(), s = store.get(), now = Date.now();
+    const { decks, candidates, ready } = reviewSelection(s, live, now, scope);
+    const used = counts(s, now);
     ready.sort((a, b) => ((a.schedule.state === 1 || a.schedule.state === 3) ? 0 : 1) - ((b.schedule.state === 1 || b.schedule.state === 3) ? 0 : 1) || a.schedule.due - b.schedule.due);
     let p = ready[0], admittingDeckId = null;
-    if (!p) {
-      for (const d of selection.decks) {
+    if (!p && !scope.dueOnly) {
+      for (const d of decks) {
         if (used[d.id] >= d.newLimit) continue;
         p = candidates.find(p => p.schedule.state === 0 && d.propositionIds.includes(p.id));
         if (p) { admittingDeckId = d.id; break; }
@@ -530,23 +573,38 @@ function activate(ctx) {
     // consuming allowances, changing schedules, or making additional cue choices.
     let remaining = ready.length;
     const simulated = { ...used }, introduced = new Set();
-    for (const d of selection.decks) for (const candidate of candidates) {
+    for (const d of scope.dueOnly ? [] : decks) for (const candidate of candidates) {
       if (simulated[d.id] >= d.newLimit) break;
       if (candidate.schedule.state !== 0 || introduced.has(candidate.id) || !d.propositionIds.includes(candidate.id)) continue;
       introduced.add(candidate.id); remaining++;
       for (const id of memberships(s, candidate.id)) simulated[id]++;
     }
     const active = reviewCues(p, scope);
-    const chosen = ([1, 3].includes(p.schedule.state) && active.find(c => c.id === p.learningCueId)) || scheduler.chooseCue(active);
+    const chosen = scheduler.chooseCue(active);
     const id = randomUUID();
     tickets.set(id, { id, propositionId: p.id, cueId: chosen.id, version: p.version, settingsHash: reviewConfiguration(s.settings), day: scheduler.studyDay(now, s.settings.dayStart), scope: structuredClone(scope), admittingDeckId, revealed: false });
     return { ticket: { id, propositionId: p.id, cueId: chosen.id, question: chosen.question, propositionName: p.name }, remaining };
   });
+  // Persist the exposure before showing an answer, independently of a later rating.
+  function recordReveal(c, at) {
+    if (c.solutionFor) change(s => {
+      (s.solutionReveals ??= []).push({ competencyId: c.solutionFor, at });
+    });
+  }
+  register('reveal-cue', ({ propositionId, cueId, version }) => {
+    const p = prop(store.get(), propositionId);
+    if (version !== p.version) fail('This card changed elsewhere. Reload before revealing.');
+    const c = p.cues.find(c => c.id === cueId && !c.deleted) ?? fail('Card not found.');
+    recordReveal(c, Date.now());
+    return { answer: c.answer };
+  });
   register('reveal-review', ({ ticketId }) => {
     const now = Date.now();
-    const { t, p, c, s } = validTicket(ticketId, false, now); t.revealed = true;
+    const { t, p, c, s } = validTicket(ticketId, false, now);
     const previews = scheduler.preview(p.schedule, now, s.settings);
-    return { answer: c.answer, intervals: Object.fromEntries([1, 2, 3, 4].map(r => [r, previews[r].state === 2 ? previews[r].scheduled_days * 86400000 : previews[r].due - now])) };
+    recordReveal(c, now);
+    t.revealed = true;
+    return { answer: c.answer, ...(c.solutionFor ? { showsSolution: true } : {}), intervals: Object.fromEntries([1, 2, 3, 4].map(r => [r, previews[r].state === 2 ? previews[r].scheduled_days * 86400000 : previews[r].due - now])) };
   });
   register('rate-review', ({ ticketId, rating, requestId }) => {
     requiredText(requestId, 'Request ID');

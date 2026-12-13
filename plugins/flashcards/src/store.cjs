@@ -49,6 +49,18 @@ function migrate(state) {
   return changed;
 }
 const defaults = () => ({ retention: 0.9, learningSteps: [1, 10], relearningSteps: [10], dayStart: 4, fuzz: false, chunkBudget: 4000, modelOverride: null });
+function missingCards(state, graphIds) {
+  const { isLocal } = require('./selection.cjs');
+  return Object.values(state.propositions).filter(p => !p.archived && !isLocal(p) && !graphIds.has(p.id));
+}
+function archiveMissing(state, graphIds) {
+  const missing = missingCards(state, graphIds);
+  for (const p of missing) { p.archived = true; p.version++; }
+  return missing.length;
+}
+function validateState(state) {
+  if (state.version !== 1 || !Number.isSafeInteger(state.revision) || !Array.isArray(state.decks) || !Array.isArray(state.reviews) || !Array.isArray(state.batches) || !state.propositions || !state.settings) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+}
 function openStore(directory) {
   fs.mkdirSync(directory, { recursive: true });
   const file = path.join(directory, 'flashcards.json');
@@ -58,7 +70,7 @@ function openStore(directory) {
     if (error.code !== 'ENOENT') throw new Error(`Could not read Flashcards data: ${error.message}`);
     state = { version: 1, revision: 0, settings: defaults(), decks: [], propositions: {}, reviews: [], batches: [] };
   }
-  if (state.version !== 1 || !Number.isSafeInteger(state.revision) || !Array.isArray(state.decks) || !Array.isArray(state.reviews) || !Array.isArray(state.batches) || !state.propositions || !state.settings) throw new Error('Unsupported or invalid Flashcards data. No data was changed.');
+  validateState(state);
   const migrated = structuredClone(state);
   if (migrate(migrated)) {
     migrated.revision++;
@@ -69,19 +81,36 @@ function openStore(directory) {
     if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Invalid file source ID.');
     return path.join(directory, 'sources', `${id}.md`);
   };
+  // Graph removal can also commit while the plugin is disabled or between calls.
+  const stamp = () => fs.statSync(file, { throwIfNoEntry: false, bigint: true })?.ino;
+  let inode = stamp();
+  const get = () => {
+    const current = stamp();
+    if (current !== inode) {
+      const fresh = JSON.parse(fs.readFileSync(file, 'utf8'));
+      validateState(fresh);
+      state = fresh; inode = current;
+    }
+    return state;
+  };
   return {
-    get: () => state,
+    get,
+    archiveMissing(graphIds) {
+      if (!missingCards(get(), graphIds).length) return false;
+      this.change(next => archiveMissing(next, graphIds));
+      return true;
+    },
     writeSource(id, markdown) { const file = sourceFile(id); fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); atomicWrite(file, markdown); },
     readSource(id) { return fs.readFileSync(sourceFile(id), 'utf8'); },
     removeSource(id) { try { fs.unlinkSync(sourceFile(id)); } catch (error) { if (error.code !== 'ENOENT') throw error; } },
     change(update) {
-      const next = structuredClone(state);
+      const next = structuredClone(get());
       const result = update(next);
       next.revision++;
       atomicWrite(file, JSON.stringify(next));
-      state = next;
+      state = next; inode = stamp();
       return result;
     },
   };
 }
-module.exports = { openStore, defaults };
+module.exports = { openStore, defaults, archiveMissing };

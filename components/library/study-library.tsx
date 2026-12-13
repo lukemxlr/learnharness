@@ -1,5 +1,6 @@
 "use client";
 
+import { FlashcardLink } from "@/components/flashcard-link";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeftIcon, EllipsisIcon, FileTextIcon, FolderIcon, UploadIcon } from "lucide-react";
@@ -46,6 +47,7 @@ export function usageByEntryFor(
 			chatIds: [...(usage?.chatIds ?? [])],
 			goalIds: [...(usage?.goalIds ?? [])],
 			examSimIds: [...(usage?.examSimIds ?? [])],
+			...(usage?.flashcardIds ? { flashcardIds: [...usage.flashcardIds] } : {}),
 		};
 	}
 	return out;
@@ -62,6 +64,8 @@ export function aggregateUsageFor(
 	for (const id of ids) {
 		const usage = usageById?.[id];
 		if (!usage) continue;
+		for (const cardId of usage.flashcardIds ?? []) if (!(out.flashcardIds ??= []).includes(cardId)) { out.flashcardIds.push(cardId); out.totalRefs++; }
+		for (const [k, v] of Object.entries(usage.flashcardTitles ?? {})) (out.flashcardTitles ??= {})[k] ??= v;
 		for (const chatId of usage.chatIds) if (!out.chatIds.includes(chatId)) { out.chatIds.push(chatId); out.totalRefs++; }
 		for (const goalId of usage.goalIds) if (!out.goalIds.includes(goalId)) { out.goalIds.push(goalId); out.totalRefs++; }
 		for (const examSimId of usage.examSimIds) if (!out.examSimIds.includes(examSimId)) { out.examSimIds.push(examSimId); out.totalRefs++; }
@@ -74,6 +78,8 @@ export function aggregateUsageFor(
 
 function matchesUsage(usage: LibraryUsageSummary, byEntry: LibraryUsageByEntry): boolean {
 	const entries = Object.values(byEntry);
+	const cards = new Set(entries.flatMap(e => e?.flashcardIds ?? []));
+	if (cards.size !== (usage.flashcardIds?.length ?? 0) || usage.flashcardIds?.some(id => !cards.delete(id))) return false;
 	return (["chatIds", "goalIds", "examSimIds"] as const).every((field) => {
 		if (!Array.isArray(usage[field]) || !entries.every((entry) => Array.isArray(entry?.[field]))) return false;
 		const ids = new Set(entries.flatMap((entry) => entry[field]));
@@ -84,6 +90,7 @@ function matchesUsage(usage: LibraryUsageSummary, byEntry: LibraryUsageByEntry):
 /** One display row per affected place: kind + title (fallback when a record has no title). */
 export function libraryUsageRows(usage: LibraryUsageSummary): Array<{ key: string; label: string }> {
 	return [
+		...(usage.flashcardIds ?? []).map(id => ({ key: `card:${id}`, label: `Flashcard: ${usage.flashcardTitles?.[id]?.trim() || "Untitled card"}` })),
 		...usage.chatIds.map((id) => ({ key: `chat:${id}`, label: `Chat: ${usage.chatTitles?.[id]?.trim() || "Untitled chat"}` })),
 		...usage.goalIds.map((id) => ({ key: `goal:${id}`, label: `Study plan: ${usage.goalTitles?.[id]?.trim() || "Untitled study plan"}` })),
 		...usage.examSimIds.map((id) => ({ key: `exam:${id}`, label: `Practice exam: ${usage.examSimTitles?.[id]?.trim() || "Untitled practice exam"}` })),
@@ -314,6 +321,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 				{action.type === "actions" ? <div className="flex flex-col gap-2">
 					<Link className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/chat/new?library=${action.entry.id}`}>Start new lesson with this</Link>
 					<Link className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/exams?library=${action.entry.id}`}>Practice exam from this</Link>
+					{action.entry.kind === "file" && <FlashcardLink from="library" id={action.entry.id} />}
 					{action.entry.kind === "file" && <a className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/api/library/${action.entry.id}/content?download=1`}>Download</a>}
 					{(["rename", "move", "delete"] as const).map((type) => <Button key={type} type="button" variant="outline" className="min-h-11 justify-start" onClick={() => showAction({ type, entry: action.entry })}>{type === "move" ? "Move to folder…" : type === "rename" ? "Rename" : "Delete"}</Button>)}
 				</div> : <form onSubmit={mutate} className="space-y-4">

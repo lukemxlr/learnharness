@@ -75,6 +75,7 @@ function fixture(document) {
       calls.push([operation, input]);
       if (overrides[operation]) return overrides[operation](input);
       if (operation === 'get-state' || operation === 'resume-results') return clone(state);
+      if (operation === 'competencies') return [];
       if (operation === 'get-catalog') return clone(catalog);
       if (operation === 'preflight') return { id: 'pf', propositionCount: input.propositionIds.length, chunkCount: 1, estimatedTokens: 123, modelLabel: 'Test model' };
       if (operation === 'preflight-file' || operation === 'preflight-file-retry') {
@@ -124,7 +125,14 @@ function fixture(document) {
         if (['running', 'cancelling'].includes(state.batch?.status)) throw new Error('Wait for generation to finish or cancel it before deleting content.');
         if (input.revision !== state.revision) throw new Error('The library changed. Reload and confirm the deletion again.');
         const whole = new Set(input.propositionIds ?? []), cues = new Set(input.cueIds ?? []), affected = new Set(input.deckIds ?? []);
-        for (const d of state.decks) if (affected.has(d.id)) for (const id of d.propositionIds) whole.add(id);
+        for (const d of state.decks) if (affected.has(d.id)) {
+          for (const id of d.propositionIds) {
+            const p = state.propositions.find(p => p.id === id);
+            p.memberships = p.memberships.filter(id => !affected.has(id));
+            if (!p.memberships.length) whole.add(id);
+          }
+          d.propositionIds = [];
+        }
         const touched = new Set();
         for (const p of state.propositions) if (whole.has(p.id) || p.cues.some(c => cues.has(c.id))) {
           touched.add(p.id);

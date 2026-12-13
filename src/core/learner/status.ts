@@ -86,7 +86,7 @@ export function resolveLearnerSettings(settings?: LearnerMemorySettings): Requir
 
 /** True when an evidence entry counts as an independent, unassisted proof eligible for Provisional / Consolidated. */
 export function isIndependentUnassistedProof(entry: EvidenceEntry): boolean {
-	if (entry.independence || entry.original.outcome === "solved_with_hints" || (entry.original.rung && entry.original.rung !== "R0")) return false;
+	if (entry.independence || entry.cardAssistedCompetencyIds?.length || entry.original.outcome === "solved_with_hints" || (entry.original.rung && entry.original.rung !== "R0")) return false;
 	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
 	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
 	// Manual overrides NEVER count as independent spaced R0 proofs (Addendum v1.1).
@@ -108,7 +108,7 @@ export function isIndependentUnassistedProof(entry: EvidenceEntry): boolean {
 
 /** True when a graded free-recall explanation demonstrates independent recall (counts for Provisional, never Consolidated alone). */
 export function isIndependentFreeRecallProof(entry: EvidenceEntry): boolean {
-	if (entry.independence || entry.original.outcome === "solved_with_hints" || (entry.original.rung && entry.original.rung !== "R0")) return false;
+	if (entry.independence || entry.cardAssistedCompetencyIds?.length || entry.original.outcome === "solved_with_hints" || (entry.original.rung && entry.original.rung !== "R0")) return false;
 	if (isEvidenceExcluded(entry) || entry.isDiagnostic) return false;
 	if (entry.sourceKind !== "explain" && entry.questionMode !== "free_recall") return false;
 	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
@@ -138,9 +138,17 @@ function isSetbackEvidence(entry: EvidenceEntry): boolean {
 function isHintedOrAssistedEvidence(entry: EvidenceEntry): boolean {
 	if (isEvidenceExcluded(entry)) return false;
 	const { assessment } = effectiveAssessmentOf(entry);
-	if (assessment.outcome === "solved_with_hints") return true;
+	if (entry.independence === "assisted" || assessment.outcome === "solved_with_hints") return true;
 	if (assessment.rung !== null && assessment.rung !== "R0") return true;
 	return false;
+}
+
+// One answer can target several skills. Project its card help before judging a particular skill.
+function evidenceForCompetency(entry: EvidenceEntry, id: string, canonical?: ReadonlyMap<string, string>): EvidenceEntry {
+	if (!entry.cardAssistedCompetencyIds?.length) return entry;
+	const { cardAssistedCompetencyIds, ...answer } = entry;
+	return cardAssistedCompetencyIds.some(cid => resolveCanonicalCompetencyId(cid, canonical) === id)
+		? { ...answer, independence: "assisted" } : answer;
 }
 
 /** Whether a newly captured evidence entry automatically resolves an active watchpoint. */
@@ -150,14 +158,18 @@ export function shouldAutoResolveWatchpoint(
 	canonicalIdMap?: ReadonlyMap<string, string>,
 ): boolean {
 	if (watchpoint.status !== "active") return false;
-	if (!isIndependentUnassistedProof(entry)) return false;
 	if (Date.parse(entry.at) < Date.parse(watchpoint.createdAt)) return false;
 	const entryCanonicalIds = new Set(
 		entry.competencyIds.map((id) => resolveCanonicalCompetencyId(id, canonicalIdMap)),
 	);
-	return watchpoint.competencyIds.some((cid) =>
-		entryCanonicalIds.has(resolveCanonicalCompetencyId(cid, canonicalIdMap)),
-	);
+	return watchpoint.competencyIds.some((cid) => {
+		const id = resolveCanonicalCompetencyId(cid, canonicalIdMap);
+		return entryCanonicalIds.has(id) && isIndependentUnassistedProof(evidenceForCompetency(entry, id, canonicalIdMap));
+	});
+}
+
+export function independentProofGapMs(hours: number): number {
+	return Math.max(1, hours) * HOUR_MS;
 }
 
 /** Count spaced independent proofs where consecutive counted proofs are separated by >= minGapHours. */
@@ -167,7 +179,7 @@ export function countSpacedIndependentProofs(
 ): { count: number; lastProofAt?: string } {
 	if (proofs.length === 0) return { count: 0 };
 	const sorted = [...proofs].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-	const minGapMs = Math.max(1, minGapHours) * HOUR_MS;
+	const minGapMs = independentProofGapMs(minGapHours);
 	let count = 0;
 	let lastCountedMs = -Infinity;
 	let lastProofAt: string | undefined;
@@ -203,6 +215,7 @@ export function deriveCompetencyState(
 
 	const relatedEvidence = allEvidence
 		.filter((e) => matchesCompetency(e.competencyIds))
+		.map(e => evidenceForCompetency(e, canonicalTargetId, options.canonicalIdMap))
 		.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 	const activeEvidence = relatedEvidence.filter((e) => !isEvidenceExcluded(e));
 	const assessedEvidence = activeEvidence.filter((e) => {

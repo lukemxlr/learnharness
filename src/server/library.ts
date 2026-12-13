@@ -586,17 +586,17 @@ export function reconcileLibraryCatalog(
  */
 export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<string, LibraryUsageSummary> {
 	const map: Record<string, LibraryUsageSummary> = {};
-	type OwnerKind = "chat" | "goal" | "examSim";
+	type OwnerKind = "chat" | "goal" | "examSim" | "flashcard";
 	const addRef = (kind: OwnerKind, libraryId: string, ownerId: string, title: string | undefined) => {
 		if (!map[libraryId]) map[libraryId] = { chatIds: [], goalIds: [], examSimIds: [], totalRefs: 0 };
 		const u = map[libraryId]!;
-		const list = kind === "chat" ? u.chatIds : kind === "goal" ? u.goalIds : u.examSimIds;
+		const list = kind === "chat" ? u.chatIds : kind === "goal" ? u.goalIds : kind === "flashcard" ? (u.flashcardIds ??= []) : u.examSimIds;
 		if (!list.includes(ownerId)) {
 			list.push(ownerId);
 			u.totalRefs++;
 		}
 		if (title) {
-			const titles = kind === "chat" ? (u.chatTitles ??= {}) : kind === "goal" ? (u.goalTitles ??= {}) : (u.examSimTitles ??= {});
+			const titles = kind === "chat" ? (u.chatTitles ??= {}) : kind === "goal" ? (u.goalTitles ??= {}) : kind === "flashcard" ? (u.flashcardTitles ??= {}) : (u.examSimTitles ??= {});
 			if (!titles[ownerId]) titles[ownerId] = title;
 		}
 	};
@@ -667,6 +667,17 @@ export function computeLibraryUsageMap(dataDir: string = PATHS.data): Record<str
 		}
 	}, dataDir);
 
+	const file = path.join(/* turbopackIgnore: true */ dataDir, "core-plugin-data", "flashcards", "flashcards.json");
+	if (fs.existsSync(file)) {
+		const state = asRecord(fs.readFileSync(file, "utf8"), "flashcards");
+		for (const card of Object.values(state.propositions ?? {}) as Array<{ id: string; name: string; source?: { libraryId?: string } }>) {
+			const id = card.source?.libraryId;
+			if (id !== undefined) {
+				if (!isValidLibraryEntryId(id) || typeof card.id !== "string") throw new Error("Invalid flashcard source.");
+				addRef("flashcard", id, card.id, titleOf(card.name));
+			}
+		}
+	}
 	return map;
 }
 
@@ -694,6 +705,7 @@ function aggregateLibraryUsage(
 		if (!u) continue;
 		addAll(u.chatIds, out.chatIds, u.chatTitles, () => (out.chatTitles ??= {}));
 		addAll(u.goalIds, out.goalIds, u.goalTitles, () => (out.goalTitles ??= {}));
+		if (u.flashcardIds) addAll(u.flashcardIds, out.flashcardIds ??= [], u.flashcardTitles, () => (out.flashcardTitles ??= {}));
 		addAll(u.examSimIds, out.examSimIds, u.examSimTitles, () => (out.examSimTitles ??= {}));
 	}
 	return out;
@@ -715,7 +727,7 @@ function usageByEntryOf(
 	for (const entryId of entryIds) {
 		const u = map[entryId];
 		out[entryId] = u
-			? { chatIds: [...u.chatIds], goalIds: [...u.goalIds], examSimIds: [...u.examSimIds] }
+			? { chatIds: [...u.chatIds], goalIds: [...u.goalIds], examSimIds: [...u.examSimIds], ...(u.flashcardIds ? { flashcardIds: [...u.flashcardIds] } : {}) }
 			: { chatIds: [], goalIds: [], examSimIds: [] };
 	}
 	return out;
@@ -729,7 +741,7 @@ function validateExpectedUsageShape(expected: unknown): LibraryUsageByEntry {
 		if (!value || typeof value !== "object" || Array.isArray(value)) {
 			throw new LibraryValidationError("Expected usage is invalid.", 400);
 		}
-		for (const field of ["chatIds", "goalIds", "examSimIds"] as const) {
+		for (const field of ["chatIds", "goalIds", "examSimIds", "flashcardIds"] as const) {
 			const ids = (value as Record<string, unknown>)[field];
 			if (ids !== undefined && (!Array.isArray(ids) || ids.some((id) => typeof id !== "string"))) {
 				throw new LibraryValidationError("Expected usage is invalid.", 400);
@@ -747,6 +759,7 @@ function sameEntryUsage(expected: LibraryUsageByEntry, usageMap: Record<string, 
 		const cur = usageMap[entryId] ?? EMPTY_ENTRY_USAGE;
 		if (!sameIdSet(exp.chatIds, cur.chatIds)
 			|| !sameIdSet(exp.goalIds, cur.goalIds)
+			|| !sameIdSet(exp.flashcardIds, cur.flashcardIds ?? [])
 			|| !sameIdSet(exp.examSimIds, cur.examSimIds)) return false;
 	}
 	return true;

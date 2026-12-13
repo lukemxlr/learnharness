@@ -2,6 +2,7 @@
  * M5 Practice Exam Simulation & GoodNotes Workflow Server Service.
  */
 
+import { cardSupport } from "./flashcard-evidence.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -910,6 +911,7 @@ function persistExamEvidenceAndWatchpointInLock(
 	activeCompIds: Set<string>,
 	existingWatchpoints: Watchpoint[],
 	nowIso: string,
+	protect = cardSupport(canonicalMap),
 ): { evidenceId: string; competencyIds: string[]; createdCompetency: boolean; createdWatchpoint: Watchpoint | null } {
 	const { compIds, createdCompetency } = resolveOrCreateExamTaskCompetenciesInLock(
 		sim,
@@ -925,6 +927,7 @@ function persistExamEvidenceAndWatchpointInLock(
 		nowIso,
 	);
 	entry.competencyIds = compIds;
+	protect(entry);
 
 	const stored = stores.learnerStore.appendEvidence(entry);
 
@@ -1142,7 +1145,7 @@ function applyCommittedExamTaskSyncInLock(
 		isManualOverride: item.actor === "learner_override",
 		newAssessment: {
 			outcome,
-			rung: "R0",
+			rung: existing.independence ? null : "R0",
 			missClass,
 			score: Math.round(ratio * 1000) / 1000,
 			verdict:
@@ -1995,6 +1998,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 		const newlyCreatedWatchpoints: Watchpoint[] = [];
 		const existingWatchpoints = stores.learnerStore.listWatchpoints();
 
+		const protect = cardSupport(canonicalMap);
 		for (const entry of entries) {
 			const { evidenceId, competencyIds, createdWatchpoint } = persistExamEvidenceAndWatchpointInLock(
 				sim,
@@ -2004,6 +2008,7 @@ export async function commitExamSimulationToMemory(id: string): Promise<{
 				activeCompIds,
 				existingWatchpoints,
 				nowIso,
+				protect,
 			);
 			if (entry.examTaskId && competencyIds.length > 0) {
 				resolvedCompIdsByTask.set(entry.examTaskId, competencyIds);

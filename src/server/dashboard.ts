@@ -5,6 +5,7 @@
 
 import { buildRecommendationSnapshot, projectActivityEffort, type DashboardSnapshot } from "../core/index.ts";
 import { getOrBuildActivityIndex } from "./activity-index.ts";
+import { recentCardSolutions } from "./flashcard-evidence.ts";
 import { readFlashcardsDueSummary } from "./flashcards-summary.ts";
 import { listGoalsWithReadiness } from "./goals.ts";
 import { getLearnerMemorySnapshot } from "./learner-memory.ts";
@@ -19,7 +20,9 @@ export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<stri
 	const memory = getLearnerMemorySnapshot(now);
 	const goals = listGoalsWithReadiness(now, memory);
 	const flashcards = readFlashcardsDueSummary(undefined, now.getTime());
-	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds });
+	const recentlyShown = recentCardSolutions(new Map(Object.entries(memory.canonicalCompetencyIds ?? {})));
+	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds,
+		recentlyShown: id => recentlyShown(id, now.getTime()) });
 	return { memory, goals, flashcards, ...active };
 }
 

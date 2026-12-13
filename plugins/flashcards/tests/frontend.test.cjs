@@ -111,8 +111,8 @@ test('deck plus creates a named target and first cue together using the existing
   try {
     click(h, 'Create card', rowNode(h, 'deck:d2'));
     const dialog = document.querySelector('[role=dialog]'); assert.equal(dialog.getAttribute('aria-label'), 'Create card');
-    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Name', 'Question (Markdown)', 'Answer (Markdown)']);
-    assert.equal(dialog.querySelectorAll('textarea.fc-input').length, 2); assert.ok(!dialog.querySelector('select'));
+    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Name', 'Question (Markdown)', 'Answer (Markdown)', 'This answer reveals the solution for']);
+    assert.equal(dialog.querySelectorAll('textarea.fc-input').length, 2); assert.ok(dialog.querySelector('select'));
     const [name, question, answer] = dialog.querySelectorAll('.fc-field .fc-input');
     change(name, 'My handwritten target'); change(question, 'A **question**?'); change(answer, '$x=1$');
     assert.equal(operationCalls(h, 'create-card').length, 0);
@@ -138,7 +138,7 @@ test('target plus adds only a question and answer, preserving the target and sho
     const before = structuredClone(h.state.propositions[0]);
     click(h, 'Add cue', rowNode(h, 'deck:d2:p:p1'));
     const dialog = document.querySelector('[role=dialog]'); assert.equal(dialog.getAttribute('aria-label'), 'Add cue');
-    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Question (Markdown)', 'Answer (Markdown)']);
+    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Question (Markdown)', 'Answer (Markdown)', 'This answer reveals the solution for']);
     const [question, answer] = dialog.querySelectorAll('textarea'); change(question, 'Another question'); change(answer, 'Another answer');
     click(h, 'Save', dialog); await flush();
     const input = operationCalls(h, 'create-cue')[0][1]; assert.equal(input.propositionId, 'p1'); assert.equal(input.name, undefined); assert.ok(input.requestId);
@@ -1343,3 +1343,28 @@ if (process.env.FLASHCARDS_BROWSER_FIXTURE) {
   const html = '<!doctype html><html><head><meta charset="utf-8"><style>' + fs.readFileSync(path.join(__dirname, '../src/styles.css'), 'utf8') + '</style></head><body><script type="module">' + source + '\nwindow.h = (' + fixture.toString() + ')(document); activate(window.h.ctx); window.h.mount();</script></body></html>';
   fs.writeFileSync(process.env.FLASHCARDS_BROWSER_FIXTURE, html);
 }
+
+test('Today opens due-only review and source links let the student explicitly link a solution', async () => {
+  globalThis.location = { search: '?review=due' };
+  const h = await setup();
+  try { assert.deepEqual(h.calls.find(([op]) => op === 'next-review')[1], { dueOnly: true }); }
+  finally { h.dispose(); delete globalThis.location; }
+  globalThis.location = { search: '?from=topic&id=comp_ions' };
+  const a = await setup(h => {
+    h.overrides['card-source'] = ref => ({ ...ref, label: 'Ions', competencyIds: [ref.id] });
+    h.overrides.competencies = () => [{ id: 'comp_ions', subject: 'Chemistry', title: 'Ions' }];
+  });
+  try {
+    click(a, 'Create card'); await flush();
+    const dialog = document.querySelector('[role=dialog]');
+    assert.equal(dialog.querySelector('input').value, 'Ions');
+    const select = dialog.querySelectorAll('select')[1];
+    assert.equal(select.value, '');
+    select.options[1].selected = true;
+    for (const field of dialog.querySelectorAll('textarea')) field.value = 'Example';
+    click(a, 'Save', dialog); await flush();
+    const input = a.calls.find(([op]) => op === 'create-card')[1];
+    assert.equal(input.solutionFor, 'comp_ions');
+    assert.deepEqual(input.source, { kind: 'topic', id: 'comp_ions' });
+  } finally { a.dispose(); delete globalThis.location; }
+});

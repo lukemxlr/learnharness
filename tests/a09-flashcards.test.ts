@@ -1,0 +1,295 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, beforeEach, it } from "node:test";
+import type { LhMessage } from "../src/core/native-messages.ts";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-a09-"));
+process.env.LH_DATA_DIR = TEST_ROOT;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+const boot = bootstrapProfileStorage(TEST_ROOT);
+assert.equal(boot.ok, true, "test profile bootstrap must succeed");
+
+const { stores } = await import("../src/server/stores.ts");
+const { ensureCompetency, recordTurnEvidence, getLearnerMemorySnapshot } = await import("../src/server/learner-memory.ts");
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+import { activate } from "../plugins/flashcards/src/backend.cjs";
+import { isIndependentUnassistedProof } from "../src/core/learner/status.ts";
+const { getDashboardSnapshot } = await import("../src/server/dashboard.ts");
+const { flashcardSource } = await import("../src/server/flashcard-sources.ts");
+const directory = path.join(TEST_ROOT, "core-plugin-data", "flashcards");
+const file = path.join(directory, "flashcards.json");
+const disk = () => JSON.parse(fs.readFileSync(file, "utf8"));
+beforeEach(() => {
+	fs.rmSync(file, { force: true });
+	fs.writeFileSync(path.join(TEST_ROOT, "plugins-state.json"), JSON.stringify({ version: 1, enabled: { flashcards: true } }));
+});
+
+function plugin(dataDirectory = directory) {
+	const ops = new Map<string, (input: object) => any>();
+	activate({
+		dataDirectory, flashcardSource, signal: new AbortController().signal, cleanup() {}, events: { emit() {} },
+		workers: { register() {}, list: () => [] },
+		learning: { graph: () => ({ propositions: stores.graphStore.readNodes(), chains: [] }) },
+		learnerMemory: { snapshot: getLearnerMemorySnapshot },
+		handle: (name: string, handler: (input: object) => unknown) => ops.set(name, handler),
+	});
+	return (name: string, input = {}) => ops.get(name)!(input);
+}
+
+function solve(id: string, at: number) {
+	const chat = stores.chatStore.createChat("Check", "practice", { subject: "Chemistry", competencyIds: [id], sessionIntent: "blind_retest" });
+	const messages = [
+		{ role: "assistant", id: "p", stopReason: "toolUse", content: [{ type: "toolCall", id: "p", name: "problem", arguments: { statement: "Identify the ion", modelSolution: "Na+" } }] },
+		{ role: "toolResult", id: "p-ok", toolName: "problem", toolCallId: "p", details: {}, content: [] },
+		{ role: "custom", id: "a", customType: "practice-thinking", details: { problemCallId: "p", text: "Na+" } },
+		{ role: "assistant", id: "c", stopReason: "toolUse", content: [{ type: "toolCall", id: "c", name: "conclude", arguments: { outcome: "solved", rung: "R0", verdict: "Correct" } }] },
+		{ role: "toolResult", id: "c-ok", toolName: "conclude", toolCallId: "c", details: {}, content: [] },
+	].map(m => ({ ...m, timestamp: at })) as LhMessage[];
+	stores.chatStore.saveMessages(chat.id, messages);
+	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	return stores.learnerStore.readEvidence().find(e => e.chatId === chat.id)!;
+}
+
+it("protects only explicit solutions at reveal, across abort, restart, day rollover and the configured proof gap", t => {
+	const now = new Date(2026, 11, 3, 3, 59).getTime();
+	t.mock.method(Date, "now", () => now);
+	stores.settingsStore.writeSettings({ version: 2, learner: { consolidationMinGapHours: 3 } });
+	const skill = (topic: string) => ensureCompetency({ subject: "Chemistry", topic, title: topic }).id;
+	const id = skill("Ions"), other = skill("Acids");
+	const call = plugin();
+	const deckId = call("create-deck", { name: "Chemistry" }).decks[0].id;
+	const input = { name: "Ion", deckId, question: "Ion?", answer: "Na+", requestId: "ion", solutionFor: id };
+	call("create-card", input);
+	const ticketId = call("next-review").ticket.id;
+	assert.equal(isIndependentUnassistedProof(solve(id, now - 1)), true);
+	call("reveal-review", { ticketId });
+	assert.equal(disk().reviews.length, 0);
+	assert.equal(plugin()("get-state").propositions[0].schedule.reps, 0);
+	assert.equal(isIndependentUnassistedProof(solve(other, now + 120000)), true);
+	const supported = solve(id, now + 3 * 3600000 - 1);
+	assert.equal(supported.independence, "assisted");
+	assert.notEqual(supported.original.rung, "R0");
+	assert.equal(isIndependentUnassistedProof(supported), false);
+	const action = (at: number) => getDashboardSnapshot(new Date(at)).recommendationsByBudget["25"]
+		.find(a => a.id === "blind_retest:" + id);
+	assert.match(action(now + 3 * 3600000 - 1)!.reason, /recently saw/);
+	assert.doesNotMatch(action(now + 3 * 3600000)!.reason, /recently saw/);
+	assert.equal(getLearnerMemorySnapshot(new Date(now + 3 * 3600000)).competencies.find(c => c.id === id)?.state.dueState, "blind_retest_due");
+	assert.equal(isIndependentUnassistedProof(solve(id, now + 3 * 3600000)), true);
+});
+
+it("limits help on a mixed answer to the linked competency, including after an ID merge", async () => {
+	const { cardSupport } = await import("../src/server/flashcard-evidence.ts");
+	const { openStore } = await import("../plugins/flashcards/src/store.cjs");
+	const skill = (topic: string) => ensureCompetency({ subject: "Music", topic, title: topic }).id;
+	const id = skill("Rhythm"), other = skill("Pitch"), now = Date.now();
+	const template = solve(skill("Dynamics"), now);
+	openStore(directory).change((s: ReturnType<typeof disk>) => { s.solutionReveals = [{ competencyId: "old", at: now - 1 }]; });
+	const mixed = { ...template, id: "ev_mixed", dedupeKey: "mixed", competencyIds: [id, other] };
+	cardSupport(new Map([["old", id]]))(mixed);
+	stores.learnerStore.appendEvidence(mixed);
+	const snapshot = getLearnerMemorySnapshot();
+	const state = (key: string) => snapshot.competencies.find(c => c.id === key)!.state;
+	assert.equal(state(id).independentProofCount, 0);
+	assert.equal(state(id).dueState, "blind_retest_due");
+	assert.equal(state(other).independentProofCount, 1);
+});
+
+it("Today launches the same due set across shared decks and excludes deckless, new and future targets", t => {
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const call = plugin();
+	const deckId = call("create-deck", { name: "First" }).decks[0].id;
+	call("create-card", { name: "Ion", deckId, question: "Ion?", answer: "Na+", requestId: "ion" });
+	const deckIds = call("create-deck", { name: "Second" }).decks.map((d: {id: string}) => d.id);
+	const ticket = call("next-review").ticket;
+	call("set-memberships", { propositionId: ticket.propositionId, deckIds });
+	const { id: ticketId } = call("next-review").ticket;
+	call("reveal-review", { ticketId });
+	const concurrent = call("next-review").ticket;
+	call("reveal-review", { ticketId: concurrent.id });
+	const rating = { ticketId, requestId: "once", rating: 1 };
+	call("rate-review", rating);
+	call("rate-review", rating);
+	assert.throws(() => call("rate-review", { ...rating, ticketId: concurrent.id, requestId: "again" }));
+	assert.equal(disk().reviews.length, 1);
+	assert.deepEqual(call("get-state").decks.map((d: { newToday: number }) => d.newToday), [1, 1]);
+	call("create-card", { name: "New", deckId: deckIds[0], question: "Fact", answer: "A", requestId: "new" });
+	const snapshot = () => getDashboardSnapshot(new Date(now));
+	assert.equal(snapshot().flashcards.dueNow, 0);
+	now = disk().propositions[ticket.propositionId].schedule.due;
+	const snap = snapshot();
+	assert.equal(snap.flashcards.dueNow, 1);
+	assert.deepEqual(snap.flashcards.decks.map(d => d.due), [1, 1]);
+	assert.deepEqual(snap.recommendationsByBudget["25"].find(a => a.kind === "flashcards")?.launch, { type: "navigate", href: "/plugins/flashcards/library?review=due" });
+	assert.equal(call("next-review", { dueOnly: true }).remaining, 1);
+	const saved = disk();
+	for (const d of saved.decks) d.propositionIds = d.propositionIds.filter((pid: string) => pid !== ticket.propositionId);
+	fs.writeFileSync(file, JSON.stringify(saved));
+	assert.equal(snapshot().flashcards.dueNow, 0);
+	assert.equal(plugin()("next-review", { dueOnly: true }).ticket, null);
+});
+
+it("keeps facts, activity and independent application separate even for many successes on the same topic", async () => {
+	const { getOrBuildActivityIndex } = await import("../src/server/activity-index.ts");
+	const id = ensureCompetency({ subject: "Physics", topic: "Units", title: "Units" }).id;
+	const now = new Date().toISOString();
+	stores.learnerStore.saveWatchpoints([{
+		id: "wp_units", subject: "Physics", topic: "Units", competencyIds: [id], title: "Units",
+		pattern: "Forgot unit", status: "active", missClass: "cue", source: "manual", evidenceIds: [],
+		createdAt: now, updatedAt: now,
+	}]);
+	const call = plugin();
+	const deckId = call("create-deck", { name: "Physics" }).decks[0].id;
+	const before = stores.learnerStore.readEvidence();
+	for (let i = 0; i < 16; i++) {
+		const source = i ? { kind: "topic", id } : { kind: "watchpoint", id: "wp_units" };
+		const card = call("create-card", { deckId, source, name: "Fact", question: "Unit?", answer: "m", requestId: "fact-" + i });
+		assert.deepEqual(disk().propositions[card.propositionId].source.competencyIds, [id]);
+		const ticketId = call("next-review").ticket.id;
+		call("reveal-review", { ticketId });
+		call("rate-review", { ticketId, requestId: "rate-" + i, rating: 4 });
+	}
+	assert.equal(disk().solutionReveals, undefined);
+	assert.equal(getOrBuildActivityIndex().flashcardsWatermark?.reviewCount, 16);
+	assert.deepEqual(stores.learnerStore.readEvidence(), before);
+	assert.equal(getLearnerMemorySnapshot().competencies.find(c => c.id === id)?.state.dueState, "blind_retest_due");
+	assert.equal(isIndependentUnassistedProof(solve(id, Date.now())), true);
+	stores.learnerStore.saveWatchpoints([]);
+});
+
+it("orders a due check ahead of a large revealing queue only for the same canonical competency", async () => {
+	const { buildRecommendationsByBudget } = await import("../src/core/learner/recommendations.ts");
+	const id = ensureCompetency({ subject: "Math", topic: "Area", title: "Area" }).id;
+	const comp = getLearnerMemorySnapshot().competencies.find(c => c.id === id)!;
+	const choices = (solutionCompetencyIds: string[]) => buildRecommendationsByBudget({
+		competencies: [{ ...comp, state: { ...comp.state, dueState: "refresh_due" } }],
+		canonicalCompetencyIds: { merged: id }, goals: [], watchpoints: [],
+		flashcards: { enabled: true, available: true, decks: [], dueNow: 16, overdueCount: 0, totalCards: 16, solutionCompetencyIds },
+	})["25"].map(a => a.kind);
+	assert.deepEqual(choices([id]), ["refresh_check", "flashcards"]);
+	assert.deepEqual(choices(["merged"]), choices([id]));
+	assert.deepEqual(choices(["another"]), ["flashcards", "refresh_check"]);
+	assert.deepEqual(choices([]), choices(["another"]));
+});
+
+it("resolves only the selected Library file with current session access, even if a different id or path is supplied", async () => {
+	const { uploadToLibrary, computeLibraryUsageMap } = await import("../src/server/library.ts");
+	const { readFlashcardFile } = await import("../src/server/flashcard-sources.ts");
+	const [book, secret] = (await uploadToLibrary({ files: ["Ions", "Unrelated"].map(title => ({
+		relativePath: title + ".md", bytes: Buffer.from("# " + title),
+	})) })).added;
+	const chat = stores.chatStore.createChat("Chemistry");
+	stores.chatStore.saveSettings(chat.id, { libraryAccess: { mode: "selected", allowedIds: [book!.id] } });
+	const session = { kind: "session", id: chat.id };
+	const ref = { ...session, libraryId: book!.id };
+	assert.deepEqual(flashcardSource(session).files?.map(f => f.id), [book!.id]);
+	assert.equal((await readFlashcardFile(ref)).markdown.trim(), "# Ions");
+	await assert.rejects(readFlashcardFile({ ...session, libraryId: secret!.id }), /access/i);
+	await assert.rejects(readFlashcardFile({ ...session, libraryId: "../other" }), /access/i);
+	stores.chatStore.saveSettings(chat.id, { libraryAccess: { mode: "off", allowedIds: [] } });
+	await assert.rejects(readFlashcardFile(ref), /access/i);
+	const source = { kind: "library", id: book!.id };
+	assert.equal((await readFlashcardFile(source)).source.libraryId, book!.id);
+	const call = plugin();
+	const deckId = call("create-deck", { name: "Library" }).decks[0].id;
+	const card = { name: "Book", deckId, question: "Q?", answer: "A", requestId: "book" };
+	assert.throws(() => call("create-card", { ...card, source: ref }), /access/i);
+	const { propositionId } = call("create-card", { ...card, source });
+	assert.deepEqual(computeLibraryUsageMap()[book!.id]?.flashcardIds, [propositionId]);
+});
+
+it("keeps a shared schedule on deck removal and persists graph removal with extraction and plugin off through V2 replace and merge", async t => {
+	const { deleteGraphNode } = await import("../src/server/graph.ts");
+	const { createBackupSnapshotV2, restoreBackupSnapshotV2Async } = await import("../src/server/backups-v2.ts");
+	const { openStore } = await import("../plugins/flashcards/src/store.cjs");
+	const { createSchedule } = await import("../plugins/flashcards/src/scheduler.cjs");
+	const node = { id: "n_ion", name: "Ion", statement: "Sodium", aliases: [], provenance: [{ chatId: "source", messageId: "m" }], createdAt: new Date().toISOString() };
+	stores.graphStore.appendNode(node);
+	const store = openStore(directory);
+	store.change((s: ReturnType<typeof disk>) => {
+		s.solutionReveals = [{ competencyId: "ion", at: 20 }];
+		s.propositions[node.id] = { ...node, origin: "graph", snapshot: node, cues: [{ id: "ion-cue", question: "Ion?", answer: "Na+" }], schedule: createSchedule(), version: 1 };
+		for (const id of ["a", "b"]) s.decks.push({ id, name: id, propositionIds: [node.id], newLimit: 5 });
+	});
+	const call = plugin();
+	const { ticket } = call("next-review", { deckIds: ["a"] });
+	call("reveal-review", { ticketId: ticket.id });
+	call("rate-review", { ticketId: ticket.id, requestId: "shared", rating: 4 });
+	const schedule = disk().propositions[node.id].schedule;
+	call("delete-deck", { id: "a" });
+	const before = disk();
+	stores.settingsStore.writeSettings({ version: 2, graph: { enabled: false } });
+	assert.equal(call("get-state").propositions.find((p: { id: string }) => p.id === node.id).archived, false);
+	assert.deepEqual(disk(), before);
+	const active = createBackupSnapshotV2({ reason: "manual", dataDir: TEST_ROOT });
+	fs.writeFileSync(path.join(TEST_ROOT, "plugins-state.json"), JSON.stringify({ version: 1, enabled: {} }));
+	fs.writeFileSync(file, "{broken");
+	assert.throws(() => deleteGraphNode(node.id));
+	assert.ok(stores.graphStore.readNodes().some(n => n.id === node.id));
+	assert.equal(fs.readFileSync(file, "utf8"), "{broken");
+	fs.writeFileSync(file, JSON.stringify(before));
+	const rename = fs.renameSync;
+	const fault = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+		if (to === file) throw new Error("Archive write failed");
+		rename(from, to);
+	});
+	assert.throws(() => deleteGraphNode(node.id), /Archive write failed/);
+	fault.mock.restore();
+	assert.ok(stores.graphStore.readNodes().some(n => n.id === node.id));
+	assert.deepEqual(disk(), before);
+	assert.equal(deleteGraphNode(node.id).ok, true);
+	assert.equal(disk().propositions[node.id].archived, true);
+	assert.equal(deleteGraphNode(node.id).ok, false);
+	// A stale, already-open plugin must never overwrite the graph-side archive.
+	call("save-deck", { id: "b", name: "Remaining" });
+	const archived = createBackupSnapshotV2({ reason: "manual", dataDir: TEST_ROOT });
+	const verify = () => {
+		const state = plugin()("get-state");
+		const card = state.propositions.find((p: { id: string }) => p.id === node.id);
+		assert.deepEqual(card.memberships, ["b"]);
+		assert.deepEqual(card.schedule, schedule);
+		assert.deepEqual(card.cues, before.propositions[node.id].cues);
+		assert.equal(card.archived, true);
+		assert.deepEqual(disk().reviews, before.reviews);
+		assert.deepEqual(disk().solutionReveals, before.solutionReveals);
+	};
+	verify();
+	await restoreBackupSnapshotV2Async({ id: active.id, mode: "merge", dataDir: TEST_ROOT });
+	assert.ok(stores.graphStore.readNodes().some(n => n.id === node.id));
+	verify();
+	fs.writeFileSync(file, JSON.stringify(before));
+	await restoreBackupSnapshotV2Async({ id: archived.id, mode: "replace", dataDir: TEST_ROOT });
+	verify();
+});
+
+it("merge preserves exposures and archives regardless of card version and is idempotent", async () => {
+	const { mergeFlashcardsJson } = await import("../src/server/flashcard-backup.ts");
+	const state = { version: 1, decks: [], propositions: { n_ion: { version: 1, archived: true as boolean | undefined, cues: [] } },
+		solutionReveals: [{ competencyId: "earlier", at: 1 }] };
+	const archived = Buffer.from(JSON.stringify(state));
+	const card = state.propositions.n_ion;
+	card.archived = undefined;
+	card.version += 10;
+	state.solutionReveals = [{ competencyId: "comp_test", at: 20 }];
+	const newer = Buffer.from(JSON.stringify(state));
+	for (const [a,b] of [[archived, newer], [newer, archived]] as const) {
+		const result = mergeFlashcardsJson(a, b);
+		const merged = JSON.parse(result.mergedText);
+		assert.equal(merged.propositions.n_ion.archived, true);
+		assert.ok(merged.solutionReveals.length >= 2);
+		assert.equal(mergeFlashcardsJson(Buffer.from(result.mergedText), b).mergedText, result.mergedText);
+	}
+});

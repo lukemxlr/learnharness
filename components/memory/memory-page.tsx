@@ -12,6 +12,7 @@
  * - Excluded history entries hidden by default behind a clean toggle, readable when revealed
  */
 
+import { FlashcardLink } from "@/components/flashcard-link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -1056,6 +1057,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		</p>
 																	</div>
 																	<div className="flex flex-wrap items-center gap-1.5 max-sm:self-start shrink-0">
+																	<FlashcardLink from="topic" id={comp.id} />
 																	<Button
 																		type="button"
 																		size="sm"
@@ -1308,6 +1310,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														<div className="flex flex-wrap items-center gap-2">
 															{wp.status === "active" ? (
 																<>
+																	{wp.missClass === "cue" && <FlashcardLink from="watchpoint" id={wp.id} />}
 																	<Button
 																		type="button"
 																		size="sm"
@@ -1315,15 +1318,16 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		onClick={() =>
 																			void launchTargetedPractice({
 																				key: wp.id,
-																				title: `Practice Weak Spots: ${wp.topic}`,
+																				title: wp.missClass === "structural" ? `Explain: ${wp.topic}` : `Practice Weak Spots: ${wp.topic}`,
 																				subject: wp.subject,
 																				topic: wp.topic,
 																				competencyIds: wp.competencyIds,
 																				...goalLinkForCompetencies(wp.competencyIds),
 																				hiddenWatchpointIds: [wp.id],
-																				intent: "contrast_drill",
+																				kind: wp.missClass === "structural" ? "teach" : "practice",
+																				intent: wp.missClass === "structural" ? "teach" : "contrast_drill",
 																				openingPrompt: buildSessionOpeningPrompt({
-																					mode: "contrast_drill",
+																					mode: wp.missClass === "structural" ? "teach" : "contrast_drill",
 																					topicTitle: wp.topic,
 																					subject: wp.subject,
 																					languageContext: [wp.title, wp.pattern],
@@ -1332,7 +1336,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		}
 																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 																	>
-																		{launchingId === wp.id ? "Starting…" : "Practice Weak Spots"}
+																		{launchingId === wp.id ? "Starting…" : wp.missClass === "structural" ? "Get an explanation" : "Practice Weak Spots"}
 																	</Button>
 																	<Button
 																		type="button"

@@ -112,6 +112,9 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
         wrapper.append(el("span", "fc-shortcut", hint));
         return handle;
       }
+      function solutionNotice() {
+        footer.append(el("p", "fc-review-meta", "You can keep practicing. A check on this skill counts as independent only after the configured proof interval."));
+      }
       function nextPractice() {
         if (content.signal.aborted) return;
         // Capture this presentation's cue so an overlapping stale control cannot
@@ -119,13 +122,22 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
         const cs = reset(), index = practiceIndex, cue = practiceCards[index];
         if (!cue) { footer.append(el("p", "fc-review-meta", "Practice complete.")); return; }
         const remaining = practiceCards.length - index - 1;
-        const { answer, actions } = question(cue, cs, `${remaining} ${remaining === 1 ? 'card' : 'cards'} remaining`);
+        const { answer, actions, error } = question(cue, cs, `${remaining} ${remaining === 1 ? 'card' : 'cards'} remaining`);
         let revealButton;
-        revealAction = () => {
-          if (revealed || cs.aborted || index !== practiceIndex) return;
+        let pending = false;
+        revealAction = async () => {
+          if (pending || revealed || cs.aborted || index !== practiceIndex) return;
+          if (cue.solutionFor) {
+            pending = true;
+            try { await ctx.call("reveal-cue", { propositionId: cue.propositionId, cueId: cue.cueId, version: cue.version }); }
+            catch (cause) { error.textContent = cause.message; return; }
+            finally { pending = false; }
+            if (cs.aborted || index !== practiceIndex) return;
+          }
           focusOwned(); revealed = true;
           title.textContent = cue.propositionName; title.hidden = false;
           markdown(answer, cue.answer, cs);
+          if (cue.solutionFor) solutionNotice();
           revealButton.dispose(); actions.replaceChildren();
           advanceAction = () => {
             if (cs.aborted || !revealed || index !== practiceIndex) return;
@@ -175,6 +187,7 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
               revealed = true; error.textContent = "";
               title.textContent = ticket.propositionName; title.hidden = false;
               markdown(answer, result.answer, cs);
+              if (result.showsSolution) solutionNotice();
               focusOwned();
               revealButton.dispose(); actions.replaceChildren();
               const ratingButtons = [];

@@ -81,6 +81,8 @@ export interface EvidenceAdjustment {
 export interface EvidenceEntry {
 	/** Observed attempt conditions survive corrections and replay. */
 	independence?: "uncertain" | "assisted" | "automated" | "stuck";
+	/** Only present when card help applies to a subset of a multi-target answer. */
+	cardAssistedCompetencyIds?: string[];
 	id: string;
 	/** Idempotency key preventing duplicate ledger writes on retry/replay. */
 	dedupeKey: string;
@@ -314,7 +316,7 @@ export function formatRungLabel(rung: PracticeRung | null | undefined): string {
 }
 
 export function hasConfirmedSupport(entry: EvidenceEntry, assessment: EvidenceAssessment): boolean {
-	return entry.independence === "assisted" || [entry.original, assessment].some(
+	return entry.independence === "assisted" || !!entry.cardAssistedCompetencyIds?.length || [entry.original, assessment].some(
 		a => a.outcome === "solved_with_hints" || (a.rung && a.rung !== "R0"),
 	);
 }

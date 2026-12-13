@@ -134,6 +134,7 @@ export interface FlashcardsDueSummary {
 	totalCards: number;
 	dueNow: number;
 	overdueCount: number;
+	solutionCompetencyIds?: string[];
 	decks: Array<{ id: string; name: string; due: number; total: number }>;
 	error?: string;
 }

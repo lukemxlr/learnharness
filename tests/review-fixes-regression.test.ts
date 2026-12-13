@@ -912,7 +912,7 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 			const now = Date.parse("2026-11-24T12:00:00Z");
 			fs.writeFileSync(
 				path.join(fcTmp, "plugins-state.json"),
-				JSON.stringify({ plugins: { flashcards: { enabled: true } } }),
+				JSON.stringify({ version: 1, enabled: { flashcards: true } }),
 			);
 			fs.writeFileSync(
 				path.join(fcDir, "flashcards.json"),
@@ -920,10 +920,10 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 					version: 1,
 					decks: [{ id: "d1", name: "Math", propositionIds: ["p_new", "p_arch", "p_due", "p_future"] }],
 					propositions: {
-						p_new: { id: "p_new", cues: [{ id: "c1" }], schedule: { due: now - 100_000, state: 0 } },
-						p_arch: { id: "p_arch", archived: true, cues: [{ id: "c2" }], schedule: { due: now - 100_000, state: 2 } },
-						p_due: { id: "p_due", cues: [{ id: "c3" }], schedule: { due: now - 100_000, state: 2 } },
-						p_future: { id: "p_future", cues: [{ id: "c4" }], schedule: { due: now + 86_400_000, state: 2 } },
+						p_new: { id: "p_new", origin: "manual", cues: [{ id: "c1" }], schedule: { due: now - 100_000, state: 0 } },
+						p_arch: { id: "p_arch", origin: "manual", archived: true, cues: [{ id: "c2" }], schedule: { due: now - 100_000, state: 2 } },
+						p_due: { id: "p_due", origin: "manual", cues: [{ id: "c3" }], schedule: { due: now - 100_000, state: 2 } },
+						p_future: { id: "p_future", origin: "manual", cues: [{ id: "c4" }], schedule: { due: now + 86_400_000, state: 2 } },
 					},
 				}),
 			);

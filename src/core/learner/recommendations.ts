@@ -20,6 +20,8 @@ import type {
 import { topicAction } from "../goals/readiness.ts";
 import { buildSessionOpeningPrompt } from "../language.ts";
 
+export const dueFlashcardsHref = "/plugins/flashcards/library?review=due";
+
 export interface RecommendationInput {
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	watchpoints: readonly Watchpoint[];
@@ -27,6 +29,7 @@ export interface RecommendationInput {
 	flashcards: FlashcardsDueSummary;
 	canonicalCompetencyIds?: LearnerMemorySnapshot["canonicalCompetencyIds"];
 	skippedIds?: ReadonlySet<string>;
+	recentlyShown?: (id: string) => boolean;
 }
 
 function examUrgencyBonus(daysRemaining: number | null | undefined): number {
@@ -85,6 +88,14 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 		.map(w => ({ ...w, competencyIds: w.competencyIds.map(canonical) }))
 		.filter(w => !w.competencyIds.length || w.competencyIds.some(id => !excluded.has(id)));
 	const coveredCompIds = new Set<string>();
+	const practiceNotice = (comp: CompetencyRecord) => input.recentlyShown?.(comp.id) ? {
+		title: `Practice: ${comp.title}`,
+		reason: "You recently saw a solution on a card. You can practice now. The independent check stays open until you solve a fresh problem after the waiting period.",
+	} : {};
+	const revealing = new Set(input.flashcards.solutionCompetencyIds?.map(canonical));
+	const checkFirst = competencies.some(c => c.state.dueState !== "none" && revealing.has(c.id)
+		&& !input.recentlyShown?.(c.id)
+		&& !skipped.has(`${c.state.dueState === "refresh_due" ? "refresh_check" : "blind_retest"}:${c.id}`));
 
 	// 1. Check My Knowledge (Blind Retests) for competencies with dueState === "blind_retest_due"
 	for (const comp of competencies) {
@@ -106,6 +117,7 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 			reason: linkedExam?.daysRemaining != null
 				? `Try solving this without hints ahead of ${linkedExam.title} (${linkedExam.daysRemaining}d left).`
 				: comp.state.dueReason ?? "Solve a fresh problem without hints to lock in your understanding.",
+			...practiceNotice(comp),
 			estimatedMinutes: 10,
 			subject: comp.subject,
 			goalId: activeGoalId,
@@ -200,6 +212,7 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 			kind: "refresh_check",
 			title: `Quick review: ${comp.title}`,
 			reason: comp.state.dueReason ?? "A quick review keeps this topic fresh before it fades.",
+			...practiceNotice(comp),
 			estimatedMinutes: 10,
 			subject: comp.subject,
 			goalId: activeGoalId,
@@ -233,15 +246,15 @@ export function buildRecommendationSnapshot(input: RecommendationInput) {
 			id: "flashcards:due",
 			kind: "flashcards",
 			title: `Review ${input.flashcards.dueNow} due flashcard${input.flashcards.dueNow === 1 ? "" : "s"}`,
-			reason:
+			reason: checkFirst ? "Try the independent check first. These cards may reveal a solution." :
 				input.flashcards.overdueCount > 0
 					? `${input.flashcards.overdueCount} cards are waiting for a quick recall pass.`
 					: "Short spaced-repetition review to keep key facts sharp.",
 			estimatedMinutes: Math.min(20, Math.max(5, Math.ceil(input.flashcards.dueNow * 0.6))),
-			priorityScore: input.flashcards.dueNow >= 15 ? 88 : 74,
+			priorityScore: !checkFirst && input.flashcards.dueNow >= 15 ? 88 : 74,
 			launch: {
 				type: "navigate",
-				href: "/plugins/flashcards/library",
+				href: dueFlashcardsHref,
 			},
 		});
 	}

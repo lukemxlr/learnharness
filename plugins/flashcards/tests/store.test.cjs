@@ -41,8 +41,10 @@ test('converted sources use UUID-only private paths and never embed Markdown in 
   assert.deepEqual(store.get(), before); assert.equal(fs.existsSync(path.join(dir, 'flashcards.json')), false);
   assert.equal(store.readSource(id), markdown);
   assert.deepEqual(fs.readdirSync(path.join(dir, 'sources')), [`${id}.md`]);
-  assert.equal(fs.statSync(path.join(dir, 'sources', `${id}.md`)).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.join(dir, 'sources')).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(path.join(dir, 'sources', `${id}.md`)).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(dir, 'sources')).mode & 0o777, 0o700);
+  }
   for (const unsafe of ['../outside', '/tmp/outside', 'notes.md', '', null]) {
     assert.throws(() => store.writeSource(unsafe, markdown), /Invalid file source ID/);
     assert.throws(() => store.readSource(unsafe), /Invalid file source ID/);
@@ -77,7 +79,7 @@ test('legacy cleanup is atomic, retains live manual cues and text-free receipts,
   try { assert.throws(() => openStore(dir), /Migration save unavailable/); }
   finally { rename.mock.restore(); }
   assert.equal(fs.readFileSync(file, 'utf8'), bytes); assert.deepEqual(fs.readdirSync(dir), ['flashcards.json']);
-  const migrated = openStore(dir).get(); assert.equal(migrated.revision, original.get().revision + 1);
+  const migrated = openStore(dir).get(); assert.equal(migrated.revision, JSON.parse(bytes).revision + 1);
   assert.deepEqual(migrated.propositions.p.cues, [{ id: 'kept', question: 'Kept question', answer: 'Kept answer' }]);
   assert.equal(migrated.propositions.p.learningCueId, null); assert.equal(migrated.propositions.p.version, 2);
   assert.deepEqual(migrated.reviews, [{ id: 'r', propositionId: 'p', cueId: 'gone', rating: 3, at: 123 }]);

@@ -44,6 +44,7 @@ describe("Wave 3 — M4 Dashboard, Start Page & Read-Only Flashcards FSRS-6 Brid
 		const { readFlashcardsDueSummary } = await import("../src/server/flashcards-summary.ts");
 		const now = Date.parse("2026-11-24T12:00:00Z");
 
+		fs.writeFileSync(path.join(isolatedDataDir, "plugins-state.json"), JSON.stringify({ version: 1, enabled: { flashcards: true } }));
 		// 1. Missing files → never throws
 		const missing = readFlashcardsDueSummary(isolatedDataDir, now);
 		assert.equal(missing.dueNow, 0);
@@ -70,16 +71,16 @@ describe("Wave 3 — M4 Dashboard, Start Page & Read-Only Flashcards FSRS-6 Brid
 				version: 1,
 				decks: [{ id: "d1", name: "Physics Core", propositionIds: ["p1", "p2", "p3"] }],
 				propositions: {
-					p1: { id: "p1", cues: [{ id: "c1" }], schedule: { due: dueYesterday, state: 2 } },
-					p2: { id: "p2", cues: [{ id: "c2" }], schedule: { due: dueToday, state: 2 } },
-					p3: { id: "p3", cues: [{ id: "c3" }], schedule: { due: dueNextWeek, state: 2 } },
+					p1: { id: "p1", origin: "manual", cues: [{ id: "c1" }], schedule: { due: dueYesterday, state: 2 } },
+					p2: { id: "p2", origin: "manual", cues: [{ id: "c2" }], schedule: { due: dueToday, state: 2 } },
+					p3: { id: "p3", origin: "manual", cues: [{ id: "c3" }], schedule: { due: dueNextWeek, state: 2 } },
 				},
 			}),
 			"utf8",
 		);
 		fs.writeFileSync(
 			stateFile,
-			JSON.stringify({ plugins: { flashcards: { enabled: false } } }),
+			JSON.stringify({ version: 1, enabled: { flashcards: false } }),
 			"utf8",
 		);
 		const disabled = readFlashcardsDueSummary(isolatedDataDir, now);
@@ -89,7 +90,7 @@ describe("Wave 3 — M4 Dashboard, Start Page & Read-Only Flashcards FSRS-6 Brid
 		// 4. Valid FSRS-6 data with plugin enabled → accurate due counts
 		fs.writeFileSync(
 			stateFile,
-			JSON.stringify({ plugins: { flashcards: { enabled: true } } }),
+			JSON.stringify({ version: 1, enabled: { flashcards: true } }),
 			"utf8",
 		);
 		const live = readFlashcardsDueSummary(isolatedDataDir, now);

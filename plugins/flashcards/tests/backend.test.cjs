@@ -88,7 +88,8 @@ function harness(t, initialGraph = graph('p1')) {
   h.activate = () => {
     h.dispose(); handlers = new Map(); controller = new AbortController();
     activate({ dataDirectory: directory, signal: controller.signal,
-      workers: workers.service, learning: { graph: () => structuredClone(h.graph) },
+      learnerMemory: { snapshot: () => ({ competencies: [{ id: 'skill' }] }) },
+      workers: workers.service, flashcardSource: input => h.source(input), readFlashcardFile: input => h.readFile(input), learning: { graph: () => structuredClone(h.graph) },
       inference: { catalog: async () => { h.catalogReads++; return h.resolveCatalog ? h.resolveCatalog() : structuredClone(h.catalog); } },
       events: { emit() {} }, handle: (name, handler) => handlers.set(name, handler),
       cleanup: fn => { assert.equal(typeof fn, 'function'); cleanups.push(fn); },
@@ -151,14 +152,14 @@ test('content deletion is global and permanent, preserves surviving schedules an
   h.activate(); assert.equal(JSON.stringify(h.disk()).includes('Remove two'), false);
 });
 
-test('content deletion can retain emptied containers; direct deck deletion removes its shared contents without a replacement', async t => {
+test('content deletion can retain emptied containers; deck removal preserves shared contents', async t => {
   const h = harness(t); await h.generate(cards('p1', 'Only cue'));
   await h.call('create-deck', { name: 'Shared' });
   const deckIds = h.state().decks.map(d => d.id);
   await h.call('set-memberships', { propositionId: 'p1', deckIds });
   await h.call('delete-content', { revision: h.state().revision, deckIds: [deckIds[0]], deleteEmptyDecks: false, requestId: 'retain-decks' });
-  assert.equal(h.state().propositions.length, 0); assert.deepEqual(h.state().decks.map(d => d.id), deckIds);
-  assert.ok(h.state().decks.every(d => d.propositionIds.length === 0));
+  assert.equal(h.state().propositions.length, 1); assert.deepEqual(h.state().decks.map(d => d.id), deckIds);
+  assert.deepEqual(h.state().propositions[0].memberships, [deckIds[1]]);
   await h.call('delete-deck', { id: deckIds[0] });
   assert.deepEqual(h.state().decks.map(d => d.id), [deckIds[1]], 'selected empty deck is deleted, unrelated empty decks survive');
 });
@@ -395,8 +396,11 @@ test('file preflight is temporary and validates inputs before catalog access; co
   assert.equal(batch.kind, 'file'); assert.equal(batch.name, input.name); assert.equal(batch.deckId, source.deckId);
   assert.equal(h.state().decks.length, 1); assert.equal(h.state().decks[0].name, input.name);
   const filename = path.join(h.directory, 'sources', `${source.id}.md`);
-  assert.equal(fs.readFileSync(filename, 'utf8'), input.markdown); assert.equal(fs.statSync(filename).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.dirname(filename)).mode & 0o777, 0o700);
+  assert.equal(fs.readFileSync(filename, 'utf8'), input.markdown);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(filename).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(filename)).mode & 0o777, 0o700);
+  }
   const ledger = fs.readFileSync(path.join(h.directory, 'flashcards.json'), 'utf8');
   assert.equal(ledger.includes('UNIQUE SOURCE MARKDOWN'), false); assert.equal(ledger.includes('markdown'), false);
   const task = h.workers.service.list()[0];
@@ -913,8 +917,10 @@ test('cue filters are strict for empty, unknown, deleted or archived selections 
   for (const scope of [{ deckIds: [] }, { propositionIds: [] }]) {
     assert.equal((await h.call('next-review', { ...scope, cueIds: [p.cues[1].id] })).ticket, null);
   }
+  assert.deepEqual(h.disk(), before);
   h.graph.propositions = h.graph.propositions.filter(p => p.id !== 'p1');
   assert.equal((await h.call('next-review', { cueIds: [p.cues[1].id] })).ticket, null);
+  before.propositions.p1.archived = true; before.propositions.p1.version++; before.revision++;
   assert.ok((await h.call('next-review')).ticket);
   assert.deepEqual(h.disk(), before);
 });
@@ -1119,7 +1125,7 @@ test('get-state adds read-only aggregate statistics, deduplicating shared propos
   assert.deepEqual(h.disk(), before);
 });
 
-test('missing graph propositions archive non-destructively and return with the same content and memberships', async t => {
+test('removed graph propositions stay archived across restart and reappearance', async t => {
   const h = harness(t);
   await h.generate(cards('p1', 'Retained cue'));
   const before = h.state().propositions[0];
@@ -1130,11 +1136,12 @@ test('missing graph propositions archive non-destructively and return with the s
   assert.deepEqual(h.state().propositions[0].cues, before.cues);
   h.graph.propositions = [{ ...original, provenance: [{ chatId: 'different-source' }] }];
   const restored = h.state().propositions[0];
-  assert.equal(restored.archived, false);
+  assert.equal(restored.archived, true);
+  h.activate(); assert.equal(h.state().propositions[0].archived, true);
   assert.deepEqual(restored.schedule, before.schedule);
   assert.deepEqual(restored.memberships, before.memberships);
   assert.equal(h.state().decks[0].name, 'Source lesson');
-  assert.equal((await h.call('next-review')).ticket.propositionId, 'p1');
+  assert.equal((await h.call('next-review')).ticket, null);
 });
 
 test('cancellation fences late successful worker results', async t => {
@@ -1212,4 +1219,81 @@ test('settings validate atomically and model resolution fails explicitly without
   await assert.rejects(h.call('preflight', { propositionIds: ['p1'] }), /Configure the cheap model slot/);
   assert.equal(h.workers.starts, 0);
   assert.deepEqual(h.state().propositions, []);
+});
+
+test('Today only admits due reviews, deck removal keeps shared progress and invalidates outstanding tickets', async t => {
+  const h = harness(t);
+  await h.generate(cards('p1', 'Fact'));
+  await h.call('create-deck', { name: 'Other' });
+  const deckIds = h.state().decks.map(d => d.id);
+  await h.call('set-memberships', { propositionId: 'p1', deckIds });
+  assert.equal((await h.call('next-review', { dueOnly: true })).ticket, null);
+  await h.grade({}, 1);
+  const saved = h.disk();
+  t.mock.method(Date, 'now', () => saved.propositions.p1.schedule.due);
+  const { ticket, remaining } = await h.call('next-review', { dueOnly: true });
+  assert.equal(remaining, 1);
+  await h.call('delete-deck', { id: deckIds[0] });
+  await assert.rejects(h.call('reveal-review', { ticketId: ticket.id }), /changed/);
+  h.activate();
+  assert.deepEqual(h.state().propositions[0].memberships, [deckIds[1]]);
+  assert.deepEqual(h.disk().propositions.p1.schedule, saved.propositions.p1.schedule);
+  assert.deepEqual(h.disk().reviews, saved.reviews);
+  await h.grade({ dueOnly: true });
+  assert.equal(h.disk().reviews.length, 2);
+});
+
+test('library generation checks current grants on confirmation and retry and never retains a markdown copy', async t => {
+  const h = harness(t, graph());
+  const ref = { kind: 'session', id: 'lesson', libraryId: 'book' };
+  const source = { ...ref, sha256: 'abc', label: 'Lesson' };
+  let granted = true;
+  h.source = () => { if (!granted) throw new Error('Access revoked'); return source; };
+  h.readFile = () => ({ ...fileInput(), source: h.source(), notices: [] });
+  const plan = await h.call('preflight-library', ref);
+  granted = false;
+  await assert.rejects(h.call('start-generation', { preflightId: plan.id, requestId: 'denied' }), /revoked/);
+  assert.equal(h.workers.starts, 0);
+  granted = true;
+  await h.call('start-generation', { preflightId: plan.id, requestId: 'allowed' });
+  assert.equal(fs.existsSync(path.join(h.directory, 'sources')), false);
+  assert.equal(h.disk().fileSources[h.state().batch.sourceId].source.libraryId, 'book');
+  granted = false;
+  await h.complete(h.workers.service.list()[0], fileResult(fileFact('Late', 'Late fact', 'Late question')));
+  assert.deepEqual(h.state().propositions, []);
+  assert.match(h.state().batch.chunks[0].error, /revoked/);
+  await assert.rejects(h.call('preflight-file-retry', { batchId: h.state().batch.id }), /revoked/);
+});
+
+test('a late graph worker cannot create or extend cards after source removal', async t => {
+  const h = harness(t, graph('p1', 'p2'));
+  await h.generate(cards('p1', 'Existing'));
+  const [task] = await h.start(['p1', 'p2']);
+  h.graph = graph();
+  await h.complete(task, result(cards('p1', 'Extra'), cards('p2', 'New')));
+  assert.deepEqual(h.state().propositions.map(p => [p.archived, p.cues.length]), [[true, 1]]);
+  h.graph = graph('p1');
+  await assert.rejects(h.call('preflight', { propositionIds: ['p1'] }));
+});
+
+test('solution exposure must be durable before an answer or rating, including ungraded practice', async t => {
+  const h = harness(t, graph());
+  const deckId = (await h.call('create-deck', { name: 'Facts' })).decks[0].id;
+  const input = { name: 'Fact', question: 'Q', answer: 'A', requestId: 'manual', deckId };
+  await assert.rejects(h.call('create-card', { ...input, solutionFor: 'missing' }), /active competency/);
+  const { propositionId, cueId } = await h.call('create-card', { ...input, solutionFor: 'skill' });
+  const { ticket } = await h.call('next-review');
+  const failure = t.mock.method(fs, 'renameSync', () => { throw new Error('Storage full'); });
+  await assert.rejects(h.call('reveal-review', { ticketId: ticket.id }), /Storage full/);
+  failure.mock.restore();
+  await assert.rejects(h.call('rate-review', { ticketId: ticket.id, requestId: 'rating', rating: 4 }));
+  assert.equal(h.disk().solutionReveals, undefined);
+  const revealed = await h.call('reveal-review', { ticketId: ticket.id });
+  assert.equal(revealed.showsSolution, true);
+  assert.equal(revealed.answer, 'A');
+  h.activate();
+  const version = h.state().propositions[0].version;
+  await h.call('reveal-cue', { propositionId, cueId, version });
+  assert.deepEqual(h.disk().solutionReveals.map(r => r.competencyId), ['skill', 'skill']);
+  assert.deepEqual(h.disk().reviews, []);
 });

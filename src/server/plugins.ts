@@ -16,6 +16,7 @@ import {
 	endLongRunningProfileOperation,
 	isInsideProfileReloadScope,
 } from "../store/sqlite/profile-lock.ts";
+import { flashcardSource, readFlashcardFile } from "./flashcard-sources.ts";
 import { createPluginLearningData } from "./plugin-learning.ts";
 import { createPluginInference } from "./plugin-inference.ts";
 import { createPluginBackgroundTool, recoverPluginBackgroundJob } from "./plugin-background-tools.ts";
@@ -82,6 +83,7 @@ function createRuntime(waitForBeforeInit?: Promise<void>): Runtime {
 				}
 			};
 			return { learning, inference: inference.inference, agents, workers,
+				...(manifest.id === "flashcards" ? { flashcardSource, readFlashcardFile } : {}),
 				sessions: {
 					create(input) {
 						requireLive();

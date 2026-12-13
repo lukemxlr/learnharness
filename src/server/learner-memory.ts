@@ -63,6 +63,7 @@ import {
 } from "../store/sqlite/profile-lock.ts";
 import { updateActivityIndexForChat } from "./activity-index.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
+import { cardSupport } from "./flashcard-evidence.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
 const DAY_MS = 86_400_000;
@@ -763,6 +764,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		}
 	}
 
+	if (pendingEntries.length) pendingEntries.forEach(cardSupport(canonicalIdMap));
 	return withAppTransaction(() => {
 		const batchResult =
 			pendingEntries.length > 0
@@ -1574,6 +1576,7 @@ export function rebindInferredChatEvidence(
 		const compById = new Map(allComps.map((c) => [c.id, c]));
 		const oldPlaceholderCompIds = new Set<string>();
 
+		const protect = cardSupport(buildCanonicalCompetencyMap(allComps));
 		let reboundCount = 0;
 		const nextEvidence = evidence.map((entry) => {
 			if (entry.chatId !== chatId) return entry;
@@ -1590,12 +1593,14 @@ export function rebindInferredChatEvidence(
 				if (cid !== target.id) oldPlaceholderCompIds.add(cid);
 			}
 			reboundCount++;
-			return {
+			const rebound = {
 				...entry,
 				subject: target.subject,
 				topic: target.topic,
 				competencyIds: [target.id],
 			};
+			protect(rebound);
+			return rebound;
 		});
 
 		if (reboundCount > 0) {

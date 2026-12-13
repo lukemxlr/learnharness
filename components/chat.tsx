@@ -1,5 +1,6 @@
 "use client";
 
+import { FlashcardLink } from "@/components/flashcard-link";
 import type { ProblemSkipReason } from "@/src/core";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
@@ -2062,6 +2063,7 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
+					<FlashcardLink from="session" id={chatId} />
 					<SessionLibraryControl chatId={chatId} initialAccess={initialLibraryAccess} initialAmbiguousIds={initialAmbiguousLibraryIds} />
 					<Hint label="Study Progress for this session" side="bottom">
 						<button

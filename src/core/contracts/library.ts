@@ -60,10 +60,12 @@ export interface LibraryUsageSummary {
 	chatIds: string[];
 	goalIds: string[];
 	examSimIds: string[];
+	flashcardIds?: string[];
 	/** Display titles keyed by the IDs above, when the owning record has one. Absent title = caller fallback. */
 	chatTitles?: Record<string, string>;
 	goalTitles?: Record<string, string>;
 	examSimTitles?: Record<string, string>;
+	flashcardTitles?: Record<string, string>;
 	totalRefs: number;
 }
 
@@ -72,6 +74,7 @@ export interface LibraryEntryUsageIds {
 	chatIds: string[];
 	goalIds: string[];
 	examSimIds: string[];
+	flashcardIds?: string[];
 }
 
 /** Per-entry usage keyed by library entry ID; the expectation a guarded deletion is checked against. */

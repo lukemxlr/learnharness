@@ -71,9 +71,9 @@ export function getOrBuildActivityIndex(): ActivityIndex {
 	const existing = stores.activityIndexStore.readIndex();
 	if (!existing) return rebuildActivityIndexNow();
 
-	// Lightly sync flashcards review count if its revision moved
+	// A restored store may reuse a revision or have no cards at all.
 	const fcWm = readFlashcardsReviewWatermark();
-	if (fcWm && existing.flashcardsWatermark?.revision !== fcWm.revision) {
+	if (JSON.stringify(existing.flashcardsWatermark) !== JSON.stringify(fcWm)) {
 		const updated = recomputeAggregatesFromWatermarks({ ...existing, flashcardsWatermark: fcWm });
 		stores.activityIndexStore.writeIndex(updated);
 		return updated;

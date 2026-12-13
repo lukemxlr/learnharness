@@ -259,17 +259,18 @@ describe("WS-4 Cross-Feature Coherence & Referential Cascades", () => {
 		try {
 			fs.mkdirSync(path.join(fcDir, "core-plugin-data", "flashcards"), { recursive: true });
 			fs.mkdirSync(path.join(fcDir, "graph"), { recursive: true });
+			fs.writeFileSync(path.join(fcDir, "plugins-state.json"), JSON.stringify({ version: 1, enabled: { flashcards: true } }));
 			// Only node_live exists in graph/nodes.jsonl; node_deleted was deleted
 			fs.writeFileSync(
 				path.join(fcDir, "graph", "nodes.jsonl"),
-				`${JSON.stringify({ id: "node_live", name: "Live Prop" })}\n${JSON.stringify({ id: "node_arch", name: "Archived", archived: true })}\n`,
+				`${JSON.stringify({ id: "node_live", name: "Live Prop", statement: "Live", aliases: [], provenance: [], createdAt: new Date().toISOString() })}\n${JSON.stringify({ id: "node_arch", name: "Archived", archived: true })}\n`,
 			);
 			const now = Date.parse("2026-11-25T14:00:00Z");
 			fs.writeFileSync(
 				path.join(fcDir, "core-plugin-data", "flashcards", "flashcards.json"),
 				JSON.stringify({
 					version: 1,
-					decks: [],
+					decks: [{ id: "d", propositionIds: ["node_live", "node_deleted", "node_arch", "manual_card"] }],
 					propositions: {
 						node_live: { id: "node_live", origin: "graph", cues: [{ id: "c1" }], schedule: { state: 2, due: now - 10_000 } },
 						node_deleted: { id: "node_deleted", origin: "graph", cues: [{ id: "c2" }], schedule: { state: 2, due: now - 10_000 } },

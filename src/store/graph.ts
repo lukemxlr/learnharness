@@ -34,7 +34,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { LEDGER_FILES, POSITIONS_FILE, SOURCES_FILE } from "../../config.ts";
+import { archiveMissing } from "../../plugins/flashcards/src/store.cjs";
+import { safePluginDataDirectory } from "./plugin-data-paths.ts";
+import { PATHS, LEDGER_FILES, POSITIONS_FILE, SOURCES_FILE } from "../../config.ts";
 import { assertGraphFormat, ensureGraphFormat } from "./graph-format.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 import { assertProfilePathWritable } from "./sqlite/profile-lock.ts";
@@ -63,7 +65,8 @@ function readRawLines(file: string): unknown[] {
 	let raw: string;
 	try {
 		raw = fs.readFileSync(file, "utf-8");
-	} catch {
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		return []; // no ledger yet — nothing has ever been emitted
 	}
 	const out: unknown[] = [];
@@ -131,6 +134,36 @@ const isCoverageEntry = (v: unknown): v is CoverageEntry =>
 
 // ─── the port implementation ────────────────────────────────────────────────
 
+// Both node deletion and source removal rewrite this ledger, even with Flashcards disabled.
+function prepareCardArchive(nodes: GraphNode[]) {
+	const kept = new Set(nodes.map(n => n.id));
+	if (!graphStore.readNodes().some(n => !kept.has(n.id))) return;
+	const directory = safePluginDataDirectory(PATHS.data, "flashcards", {
+		directory: path.join(/* turbopackIgnore: true */ PATHS.data, "core-plugin-data"), ids: ["flashcards"],
+	});
+	if (!directory) return;
+	const file = path.join(/* turbopackIgnore: true */ directory, "flashcards.json");
+	if (!fs.existsSync(file)) return;
+	if (!fs.lstatSync(file).isFile()) throw new Error("Unsafe Flashcards data");
+	const state = JSON.parse(fs.readFileSync(file, "utf8"));
+	if (state.version !== 1 || !Number.isSafeInteger(state.revision)) throw new Error("Unsupported Flashcards data");
+	if (!archiveMissing(state, kept)) return;
+	state.revision++;
+	const before = fs.readFileSync(LEDGER_FILES.nodes, "utf8");
+	return () => {
+		try {
+			writeFileAtomicSync(file, JSON.stringify(state), { mode: 0o600 });
+		} catch (error) {
+			writeFileAtomicSync(LEDGER_FILES.nodes, before);
+			throw error;
+		}
+	};
+}
+
+export function readGraphNodes(file: string) {
+	return readRawLines(file).filter(isGraphNode);
+}
+
 export const graphStore: GraphStore = {
 	appendNode(node: GraphNode): void {
 		appendLine(LEDGER_FILES.nodes, node);
@@ -139,7 +172,8 @@ export const graphStore: GraphStore = {
 	 *  one line (a later session's LINK-append: phrasings + provenance); the
 	 *  derivation (core/graph.ts getGraph) merges lines by id. */
 	readNodes(): GraphNode[] {
-		return readValid(LEDGER_FILES.nodes, isGraphNode);
+		assertGraphFormat();
+		return readGraphNodes(LEDGER_FILES.nodes);
 	},
 
 	/** Append one chain ASSERTION; readers merge lines by (premises,
@@ -218,6 +252,7 @@ export const graphStore: GraphStore = {
 		coverage?: CoverageEntry[];
 		checkpoints?: SessionCheckpoint[];
 	}): void {
+		const commitArchive = next.nodes && prepareCardArchive(next.nodes);
 		const files = {
 			nodes: LEDGER_FILES.nodes,
 			chains: LEDGER_FILES.chains,
@@ -232,6 +267,7 @@ export const graphStore: GraphStore = {
 			// must see exactly what appendLine would have written.
 			const body = records.map((record) => JSON.stringify(record)).join("\n") + (records.length > 0 ? "\n" : "");
 			writeFileAtomicSync(file, body);
+			if (key === "nodes") commitArchive?.();
 			removeLeftoverTemps(file); // crash leftovers would still hold the purged records
 		}
 	},

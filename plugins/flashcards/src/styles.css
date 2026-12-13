@@ -76,6 +76,8 @@
 .fc-root .fc-review-footer { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 20px; }
 .fc-root .fc-review-footer .fc-actions { justify-content: center; align-items: flex-start; }
 .fc-root .fc-review-footer > p { margin: 0; }
+/* Let the host button's custom palette win over the global unlayered border reset. */
+.fc-root .fc-rating button { border-color: revert-layer; }
 .fc-root .fc-rating { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .fc-root .fc-shortcut { color: var(--muted-foreground, #888); font-size: 11px; }
 .fc-root .fc-review-meta, .fc-root .fc-review-remaining { color: var(--muted-foreground, #888); font-size: 12px; }
