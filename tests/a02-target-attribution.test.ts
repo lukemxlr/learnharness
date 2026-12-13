@@ -11,6 +11,7 @@
  * graph extraction while existing effective settings are preserved.
  */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -88,9 +89,16 @@ function savePoseConclude(chatId: string, opts: {
 	poseId: string; concludeId: string; min: number; poseName?: string; poseArgs: Record<string, unknown>;
 	ackDetails?: unknown; extraBetween?: LhMessage[];
 }) {
+	const plugin = (opts.ackDetails as { pluginProblem?: { problemId: string; pluginId: string; typeId: string; contractVersion: number } } | undefined)?.pluginProblem;
+	const learnerAnswer: LhMessage = plugin
+		? { id: `${opts.poseId}-sub`, role: "custom", customType: "plugin-problem-submission", timestamp: TS(opts.min) + 500,
+			details: { kind: "plugin-problem-submission", problemId: plugin.problemId, pluginId: plugin.pluginId, typeId: plugin.typeId, contractVersion: plugin.contractVersion, submission: "answer", thinking: "", submittedAt: new Date(TS(opts.min) + 500).toISOString() } } as unknown as LhMessage
+		: { id: `${opts.poseId}-ans`, role: "custom", customType: "practice-thinking", timestamp: TS(opts.min) + 500,
+			details: { problemCallId: opts.poseId, text: "Learner answer" } } as unknown as LhMessage;
 	const msgs: LhMessage[] = [
 		{ id: `${opts.poseId}-m`, role: "assistant", stopReason: "toolUse", timestamp: TS(opts.min), content: [{ type: "toolCall", id: opts.poseId, name: opts.poseName ?? "problem", arguments: opts.poseArgs }] } as LhMessage,
 		{ id: `${opts.poseId}-ack`, role: "toolResult", toolCallId: opts.poseId, toolName: opts.poseName ?? "problem", isError: false, content: [{ type: "text", text: "Problem posed" }], ...(opts.ackDetails ? { details: opts.ackDetails } : {}), timestamp: TS(opts.min) } as LhMessage,
+		learnerAnswer,
 		...(opts.extraBetween ?? []),
 		{ id: `${opts.concludeId}-m`, role: "assistant", stopReason: "stop", timestamp: TS(opts.min + 1), content: [{ type: "toolCall", id: opts.concludeId, name: "conclude", arguments: { outcome: "solved", rung: "R0", missClass: null, verdict: "Clean independent solution." } }] } as unknown as LhMessage,
 		{ id: `${opts.concludeId}-ack`, role: "toolResult", toolCallId: opts.concludeId, toolName: "conclude", isError: false, content: [], timestamp: TS(opts.min + 1) },
@@ -317,5 +325,91 @@ describe("A02 target attribution (empty graph)", () => {
 		const optedOut = readSettings();
 		assert.equal(optedOut?.version, 2);
 		assert.equal(optedOut?.graph?.enabled, false, "explicit opt-out survives the stamp untouched");
+	});
+
+	it("preserves implicit extraction-on for existing file-less profiles across first boot, unrelated PUT and restart, unlike new profiles", () => {
+		const runStep = (dataDir: string, code: string) => {
+			const res = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], {
+				env: { ...process.env, LH_DATA_DIR: dataDir, LH_AUTH_FILE: path.join(dataDir, "auth.json") },
+				encoding: "utf8",
+				timeout: 60_000,
+			});
+			assert.ifError(res.error);
+			assert.equal(res.status, 0, res.stderr);
+			return JSON.parse(res.stdout.trim()) as { beforePut: boolean; afterPut: boolean; startPage?: string };
+		};
+		const bootAndPut = `
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
+			import { closeAllAppDbs } from "./src/store/sqlite/db.ts";
+			import { releaseAllProfileLocks } from "./src/store/sqlite/profile-lock.ts";
+			import { effectiveSettings } from "./src/server/stores.ts";
+			import { PUT } from "./app/api/settings/[section]/route.ts";
+			const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+			if (!boot.ok) throw new Error(boot.error);
+			const beforePut = effectiveSettings().graph.enabled;
+			const res = await PUT(new Request("http://test/api/settings/general", {
+				method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ startPage: "dashboard" }),
+			}), { params: Promise.resolve({ section: "general" }) });
+			if (res.status !== 200) throw new Error("PUT failed: " + res.status);
+			const eff = effectiveSettings();
+			closeAllAppDbs(); releaseAllProfileLocks();
+			console.log(JSON.stringify({ beforePut, afterPut: eff.graph.enabled, startPage: eff.general.startPage }));
+		`;
+		const rebootRead = `
+			import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
+			import { closeAllAppDbs } from "./src/store/sqlite/db.ts";
+			import { releaseAllProfileLocks } from "./src/store/sqlite/profile-lock.ts";
+			import { effectiveSettings } from "./src/server/stores.ts";
+			const boot = bootstrapProfileStorage(process.env.LH_DATA_DIR);
+			if (!boot.ok) throw new Error(boot.error);
+			const eff = effectiveSettings();
+			closeAllAppDbs(); releaseAllProfileLocks();
+			console.log(JSON.stringify({ beforePut: eff.graph.enabled, afterPut: eff.graph.enabled, startPage: eff.general.startPage }));
+		`;
+
+		// 1. Existing pre-v2 SQLite profile with a chat and NO settings.json
+		const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-a02-legacy-"));
+		const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-a02-fresh-"));
+		try {
+			fs.writeFileSync(path.join(legacyDir, "auth.json"), "{}\n");
+			fs.writeFileSync(path.join(freshDir, "auth.json"), "{}\n");
+			// Seed a pre-v2 SQLite profile (has a chat, no settings.json, no settings_v2_initialized stamp)
+			const seedRes = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+				import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
+				import { closeAllAppDbs, getAppDb } from "./src/store/sqlite/db.ts";
+				import { releaseAllProfileLocks } from "./src/store/sqlite/profile-lock.ts";
+				import { stores } from "./src/server/stores.ts";
+				bootstrapProfileStorage(process.env.LH_DATA_DIR);
+				stores.chatStore.createChat("Legacy session", "teach");
+				getAppDb(process.env.LH_DATA_DIR).prepare("DELETE FROM schema_meta WHERE key = 'settings_v2_initialized'").run();
+				closeAllAppDbs(); releaseAllProfileLocks();
+			`], { env: { ...process.env, LH_DATA_DIR: legacyDir, LH_AUTH_FILE: path.join(legacyDir, "auth.json") }, encoding: "utf8", timeout: 60_000 });
+			assert.equal(seedRes.status, 0, seedRes.stderr);
+			assert.equal(fs.existsSync(path.join(legacyDir, "settings.json")), false);
+
+			// Legacy file-less profile keeps implicit extraction ON across boot, unrelated PUT and restart
+			assert.deepEqual(runStep(legacyDir, bootAndPut), { beforePut: true, afterPut: true, startPage: "dashboard" });
+			assert.deepEqual(runStep(legacyDir, rebootRead), { beforePut: true, afterPut: true, startPage: "dashboard" });
+
+			// Brand-new profile starts OFF, stays OFF after creating a chat + restart without settings.json, and after unrelated PUT + restart
+			const freshChatRes = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+				import { bootstrapProfileStorage } from "./src/server/profile-bootstrap.ts";
+				import { closeAllAppDbs } from "./src/store/sqlite/db.ts";
+				import { releaseAllProfileLocks } from "./src/store/sqlite/profile-lock.ts";
+				import { effectiveSettings, stores } from "./src/server/stores.ts";
+				bootstrapProfileStorage(process.env.LH_DATA_DIR);
+				stores.chatStore.createChat("New session", "teach");
+				const enabled = effectiveSettings().graph.enabled;
+				closeAllAppDbs(); releaseAllProfileLocks();
+				if (enabled !== false) throw new Error("new profile should start off");
+			`], { env: { ...process.env, LH_DATA_DIR: freshDir, LH_AUTH_FILE: path.join(freshDir, "auth.json") }, encoding: "utf8", timeout: 60_000 });
+			assert.equal(freshChatRes.status, 0, freshChatRes.stderr);
+			assert.equal(fs.existsSync(path.join(freshDir, "settings.json")), false);
+			assert.deepEqual(runStep(freshDir, bootAndPut), { beforePut: false, afterPut: false, startPage: "dashboard" });
+			assert.deepEqual(runStep(freshDir, rebootRead), { beforePut: false, afterPut: false, startPage: "dashboard" });
+		} finally {
+			fs.rmSync(legacyDir, { recursive: true, force: true });
+			fs.rmSync(freshDir, { recursive: true, force: true });
+		}
 	});
 });

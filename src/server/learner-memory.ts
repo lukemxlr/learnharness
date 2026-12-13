@@ -250,7 +250,7 @@ type Call = Extract<Owner["content"][number], { type: "toolCall" }>;
 type Attempt = {
 	id: string; start: number; statement: string; solution?: string; mode?: string; target?: string[];
 	plugin?: NonNullable<ReturnType<typeof readPluginProblemSnapshot>>;
-	answer?: string; hints: string[]; uncertain?: boolean; revealed?: boolean;
+	answer?: string; answered?: boolean; hints: string[]; uncertain?: boolean; revealed?: boolean;
 };
 
 function evidenceAttempts(chat: ChatRecord) {
@@ -376,13 +376,20 @@ function evidenceAttempts(chat: ChatRecord) {
 				if (active) dismissals.set(msg, active);
 				active = undefined;
 			} else if (active && !active.plugin && msg.customType === "practice-thinking") {
-				const draft = msg.details as { problemCallId?: string; text?: string };
-				if (draft?.problemCallId === active.id) active.answer = draft.text;
+				const draft = msg.details as { problemCallId?: string; text?: string; images?: unknown[]; attachments?: unknown[] };
+				if (draft?.problemCallId === active.id) {
+					const hasText = typeof draft.text === "string" && draft.text.trim().length > 0;
+					const hasMedia = (Array.isArray(draft.images) && draft.images.length > 0) || (Array.isArray(draft.attachments) && draft.attachments.length > 0);
+					if (hasText) active.answer = draft.text;
+					if (hasText || hasMedia) active.answered = true;
+				}
 			} else if (active?.plugin && msg.customType === "plugin-problem-submission") {
 				const sub = readPluginProblemSubmission(msg.details);
 				if (sub?.problemId === active.id && sub.pluginId === active.plugin.pluginId &&
-					sub.typeId === active.plugin.typeId && sub.contractVersion === active.plugin.contractVersion)
+					sub.typeId === active.plugin.typeId && sub.contractVersion === active.plugin.contractVersion) {
 					active.answer = JSON.stringify(sub.submission);
+					active.answered = true;
+				}
 			}
 		}
 	}
@@ -549,7 +556,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					rung = "R5";
 				}
 				const assisted = outcome === "solved_with_hints" || (rung !== null && rung !== "R0");
-				const uncertain = !latestProblem || latestProblem.uncertain || Boolean(exchanges?.length);
+				const uncertain = !latestProblem || latestProblem.uncertain || Boolean(exchanges?.length) || (outcome === "solved" && !latestProblem.answered);
 				if (uncertain && !assisted) rung = null;
 				const modeRaw = latestProblem?.mode;
 				const questionMode =

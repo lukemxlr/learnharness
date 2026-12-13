@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
+import { CURRENT_SETTINGS_VERSION } from "../core/settings.ts";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { closeAllAppDbs, openAppDbWithToken } from "../store/sqlite/db.ts";
 import {
 	migrateLegacyProfileToSqlite,
@@ -38,6 +42,27 @@ export type BootstrapProfileResult =
 
 const SHUTDOWN_HOOK_KEY = "__lhProfileShutdownHookRegistered_v1";
 const SHUTDOWN_PROMISE_KEY = "__lhProfileShutdownPromise_v1";
+const SETTINGS_V2_INIT_META_KEY = "settings_v2_initialized";
+const EXISTING_PROFILE_DIRS = ["graph", "library", "themes", "prompts"] as const;
+
+function hasExistingNonDbProfileData(dir: string): boolean {
+	return EXISTING_PROFILE_DIRS.some((name) => {
+		try {
+			return fs.readdirSync(path.join(dir, name)).length > 0;
+		} catch {
+			return false;
+		}
+	});
+}
+
+function isSettingsFileMissing(dir: string): boolean {
+	try {
+		fs.lstatSync(path.join(dir, "settings.json"));
+		return false;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "ENOENT";
+	}
+}
 
 function delayMs(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -182,7 +207,20 @@ export function bootstrapProfileStorage(dataDir: string): BootstrapProfileResult
 		const migration = withExclusiveProfileLockSync(resolvedDir, "startup-bootstrap", (token) => {
 			recoverInterruptedBackupRestoreV2(resolvedDir, token);
 			const migrationResult = migrateLegacyProfileToSqlite(resolvedDir, { _exclusiveToken: token });
-			openAppDbWithToken(resolvedDir, token);
+			const db = openAppDbWithToken(resolvedDir, token);
+			if (!db.prepare("SELECT value FROM schema_meta WHERE key = ?").get(SETTINGS_V2_INIT_META_KEY)) {
+				const existingProfile =
+					migrationResult.status !== "skipped_no_legacy_data" ||
+					hasExistingNonDbProfileData(resolvedDir);
+				if (existingProfile && isSettingsFileMissing(resolvedDir)) {
+					writeFileAtomicSync(
+						path.join(resolvedDir, "settings.json"),
+						JSON.stringify({ version: CURRENT_SETTINGS_VERSION, graph: { enabled: true } }, null, "\t"),
+						{ allowInPlaceFallback: true, exclusiveToken: token },
+					);
+				}
+				db.prepare("INSERT OR IGNORE INTO schema_meta (key, value) VALUES (?, ?)").run(SETTINGS_V2_INIT_META_KEY, "1");
+			}
 			setProfileBootState(resolvedDir, "ready");
 			return migrationResult;
 		});

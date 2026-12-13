@@ -301,6 +301,7 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 					content: [{ type: "toolCall", id: "cd_prob_1", name: "problem", arguments: { statement: "Differentiate x*sin(x)", target: ["Product Rule"] } }],
 				},
 				{ id: "cd_prob_1-ack", role: "toolResult", toolCallId: "cd_prob_1", toolName: "problem", isError: false, content: [], timestamp: Date.now() },
+				{ id: "cd_prob_1-ans", role: "custom", customType: "practice-thinking", details: { problemCallId: "cd_prob_1", text: "sin(x) + x*cos(x)" }, timestamp: Date.parse("2026-11-10T13:01:00Z") },
 				{
 					id: "cd_2",
 					role: "assistant",

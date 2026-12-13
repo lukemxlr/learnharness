@@ -1,9 +1,12 @@
 {
-	"version": 1,
+	"version": 2,
 	"agent": {
 		"tools": {
 			"explain": false
 		}
+	},
+	"graph": {
+		"enabled": true
 	},
 	"models": {
 		"strong": {

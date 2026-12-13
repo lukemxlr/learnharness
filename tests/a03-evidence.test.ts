@@ -63,6 +63,7 @@ it("grades only the preceding answer, never a different or future answer, and ke
 });
 
 const pose = (id = "p") => call(id,"problem",{statement:"Identify the ion",modelSolution:"Na+"});
+const answer = (id = "p", text = "Na+") => ({ id: id+"-ans", role: "custom", customType: "practice-thinking", details: { problemCallId: id, text }, timestamp: time } as unknown as LhMessage);
 it("keeps a corrected assisted outcome off R0 without changing the original", async () => {
 	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
 	const [entry] = capture([pose(), call("clean", "conclude", solved)]);
@@ -89,9 +90,9 @@ it("persists confirmed support despite contradictory conclude rungs", async () =
 const comment = { id:"hint", role:"assistant", timestamp:time+5, content:[{type:"text",text:"Look at the colour."}] } as LhMessage;
 it("keeps earlier questions independent and distinguishes uncertain, supported and invalid plugin poses", () => {
 	const [clean, uncertain, helped, invalid, code] = capture([
-		comment, pose(), call("c","conclude",solved,10),
-		pose("p2"), comment, call("c2","conclude",solved,10),
-		pose("p3"), call("c3","conclude",{...solved,rung:"R2"},10),
+		comment, pose(), answer(), call("c","conclude",solved,10),
+		pose("p2"), answer("p2"), comment, call("c2","conclude",solved,10),
+		pose("p3"), answer("p3"), call("c3","conclude",{...solved,rung:"R2"},10),
 		pose("old"),call("bad","problem_code",{statement:"Code"}),result("bad",{pluginProblem:{}},"problem_code"),call("c4","conclude",solved,10),
 		result("code",{kind:"plugin-question", answer:"x", grading:{result:{status:"passed"}}},"coding_question"),
 	]);
@@ -155,7 +156,7 @@ it("limits side questions to the attempt in normal and blind practice, including
 	for (const sessionIntent of ["practice","blind_retest"] as const) {
 		for (const offset of [-1,5,11]) {
 			const chat = stores.chatStore.createChat("Side","practice",{sessionIntent,topic:"Side"});
-			chat.messages = [pose(),result("p",{},"problem"),call("done","conclude",solved,10),result("done",{},"conclude")];
+			chat.messages = [pose(),result("p",{},"problem"),answer(),call("done","conclude",solved,10),result("done",{},"conclude")];
 			chat.sideChats = [{ messages:[{role:"user",at:new Date(time+offset).toISOString()}] }] as typeof chat.sideChats;
 			recordTurnEvidence(chat);
 			const entry = stores.learnerStore.readEvidence().find(e=>e.chatId===chat.id)!;
@@ -166,7 +167,7 @@ it("limits side questions to the attempt in normal and blind practice, including
 	}
 });
 it("keeps spaced proofs across uncertainty, separates exam refresh and resets after a real setback", () => {
-	const [entry] = capture([pose(),result("p",{},"problem"),call("clean","conclude",solved)],"Spacing");
+	const [entry] = capture([pose(),result("p",{},"problem"),answer(),call("clean","conclude",solved)],"Spacing");
 	const comp = stores.learnerStore.getCompetency(entry!.competencyIds[0]!)!;
 	const at = (hours:number) => new Date(time + hours*3600000).toISOString();
 	const proof = (hours:number) => ({...entry!,id:String(hours),at:at(hours)});
@@ -243,7 +244,7 @@ it("rolls a failed first grade back with the answer and never double-counts its 
 it("keeps the active difficulty and proof together when a correction fails", async () => {
 	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
 	const [miss,proof] = capture([pose(),call("miss","conclude",{outcome:"surrendered",rung:"R2"}),
-		pose("fresh"),call("pass","conclude",solved,1000)],"Correction");
+		pose("fresh"),answer("fresh"),call("pass","conclude",solved,1000)],"Correction");
 	const wp = () => stores.learnerStore.listWatchpoints().find(w=>w.evidenceIds.includes(miss!.id))!;
 	assert.equal(wp().resolvedByEvidenceId,proof!.id);
 	const save = stores.learnerStore.saveWatchpoints;
@@ -269,7 +270,7 @@ it("shows unverified work separately from supported work in the existing session
 
 it("waits for successful conclude and recall results across restart and records retries once", () => {
 	const chat = stores.chatStore.createChat("Retry","practice",{topic:"Retry"});
-	const messages = [pose(),result("p",{},"problem"),call("lost","conclude",solved),
+	const messages = [pose(),result("p",{},"problem"),answer(),call("lost","conclude",solved),
 		result("answer",{kind:"explain",text:"A"}),call("lost-grade","grade_recall",solved)];
 	const replay = () => recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
 	const read = () => stores.learnerStore.readEvidence().filter(e=>e.chatId===chat.id);
@@ -285,7 +286,7 @@ it("waits for successful conclude and recall results across restart and records 
 	assert.equal(read().find(e=>e.toolCallId==="answer")!.adjustments.length,1);
 });
 it("a rejected coding pose cannot replace an acknowledged native task", () => {
-	const [entry] = capture([pose(),call("bad","coding_problem",{}),
+	const [entry] = capture([pose(),answer(),call("bad","coding_problem",{}),
 		{...result("bad",{},"coding_problem"),isError:true} as LhMessage,call("done","conclude",solved)]);
 	assert.equal(entry!.promptSummary,"Identify the ion");
 	assert.ok(isIndependentUnassistedProof(entry!));
@@ -307,8 +308,76 @@ it("splits shared placeholder struggles so a proof for A leaves B open after res
 	const A = rebindInferredChatEvidence(a.chatId!,"Chemistry","Acid A");
 	const B = rebindInferredChatEvidence(b.chatId!,"Chemistry","Base B");
 	rebindInferredChatEvidence(b.chatId!,"Chemistry","Base B");
-	capture([pose(),call("pass","conclude",solved,1000)],"Acid A");
+	capture([pose(),answer(),call("pass","conclude",solved,1000)],"Acid A");
 	closeAllAppDbs();
 	assert.deepEqual(points().filter(w=>w.status==="active").map(w=>[w.competencyIds,w.evidenceIds]),[[[B.targetCompetencyId],[b.id]]]);
 	assert.deepEqual(points().filter(w=>w.status==="resolved").map(w=>w.competencyIds),[[A.targetCompetencyId]]);
+});
+
+it("denies independent R0 proof and watchpoint closure without a learner answer (native and plugin) across restart and replay", async () => {
+	const { reconcileWatchpointsSync } = await import("../src/server/learner-memory.ts");
+	const topic = "NoAnswerGuard";
+	const [miss] = capture([pose("m1"), call("miss-noans", "conclude", { outcome: "surrendered", rung: "R2" })], topic);
+	const wp = () => stores.learnerStore.listWatchpoints().find(w => w.evidenceIds.includes(miss!.id))!;
+	assert.equal(wp().status, "active");
+
+	// Native without answer, whitespace-only, and wrong problemCallId
+	const nativeChat = stores.chatStore.createChat(topic, "practice", { subject: "Chemistry", topic });
+	stores.chatStore.saveMessages(nativeChat.id, acknowledged([
+		pose("n1"), call("nc1", "conclude", solved, 1000),
+		pose("n2"), answer("n2", "   "), call("nc2", "conclude", solved, 2000),
+		pose("n3"), answer("other", "Na+"), call("nc3", "conclude", solved, 3000),
+	]));
+	recordTurnEvidence(stores.chatStore.getChat(nativeChat.id)!);
+
+	// Plugin without plugin-problem-submission (real host-produced plugin snapshot)
+	const { Type } = await import("typebox");
+	const { pluginProblemTools } = await import("../src/agent/plugin-problem-tools.ts");
+	const mkPluginSnapshot = async (problemId: string) => {
+		const gate = { problemActive: false };
+		const [tool] = pluginProblemTools([{
+			pluginId: "a03-plug",
+			definition: { id: "code", label: "Code", contractVersion: 1, tool: { toolName: "problem_code", description: "Pose code" }, problemSchema: Type.Object({}), submissionSchema: Type.String({ minLength: 1 }) } as never,
+			signal: new AbortController().signal,
+			requireActive: () => {},
+		}], nativeChat.id, gate);
+		const res = await tool!.execute(problemId, { statement: "Solve", mode: "recall", modelSolution: "Na+", payload: {} } as never, undefined);
+		return (res.details as { pluginProblem: Record<string, unknown> }).pluginProblem;
+	};
+	const pluginSnapshot = await mkPluginSnapshot("plg-1");
+	const pluginChat = stores.chatStore.createChat(topic, "practice", { subject: "Chemistry", topic });
+	stores.chatStore.saveMessages(pluginChat.id, acknowledged([
+		call("plg-1", "problem_code", { statement: "Solve" }),
+		result("plg-1", { pluginProblem: pluginSnapshot }, "problem_code"),
+		call("pc1", "conclude", solved, 4000),
+	]));
+	recordTurnEvidence(stores.chatStore.getChat(pluginChat.id)!);
+
+	// Restart + replay + reconcile must still deny R0 and keep watchpoint active
+	closeAllAppDbs();
+	recordTurnEvidence(stores.chatStore.getChat(nativeChat.id)!);
+	recordTurnEvidence(stores.chatStore.getChat(pluginChat.id)!);
+	reconcileWatchpointsSync();
+	for (const id of ["nc1", "nc2", "nc3", "pc1"]) {
+		const ev = stores.learnerStore.readEvidence().find(e => e.toolCallId === id)!;
+		assert.equal(ev.independence, "uncertain", `${id} must be uncertain without answer`);
+		assert.equal(ev.original.rung, null, `${id} must clear R0`);
+		assert.equal(isIndependentUnassistedProof(ev), false, `${id} must not count as R0 proof`);
+	}
+	assert.equal(wp().status, "active", "watchpoint stays active without a learner answer");
+
+	// Positive control: plugin submission resolves the watchpoint
+	const pluginSnapshot2 = await mkPluginSnapshot("plg-2");
+	const solvedPluginChat = stores.chatStore.createChat(topic, "practice", { subject: "Chemistry", topic });
+	stores.chatStore.saveMessages(solvedPluginChat.id, acknowledged([
+		call("plg-2", "problem_code", { statement: "Solve" }),
+		result("plg-2", { pluginProblem: pluginSnapshot2 }, "problem_code"),
+		{ id: "plg-2-sub", role: "custom", customType: "plugin-problem-submission", timestamp: time + 4500,
+			details: { kind: "plugin-problem-submission", problemId: pluginSnapshot2.problemId, pluginId: "a03-plug", typeId: "code", contractVersion: 1, submission: "Na+", thinking: "", submittedAt: new Date(time + 4500).toISOString() } } as unknown as LhMessage,
+		call("pc2", "conclude", solved, 5000),
+	]));
+	recordTurnEvidence(stores.chatStore.getChat(solvedPluginChat.id)!);
+	const okEv = stores.learnerStore.readEvidence().find(e => e.toolCallId === "pc2")!;
+	assert.equal(isIndependentUnassistedProof(okEv), true);
+	assert.equal(wp().status, "resolved");
 });

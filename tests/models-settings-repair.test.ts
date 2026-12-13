@@ -49,7 +49,7 @@ async function put(body: unknown) {
 }
 beforeEach(async () => {
 	await connection(false);
-	writeSettingsRecord({ version: 1, models: initial, general: { autoUpdate: false }, graph: { rendering: false } });
+	writeSettingsRecord({ version: 2, models: initial, general: { autoUpdate: false }, graph: { rendering: false } });
 });
 after(() => {
 	if (originalSend) Object.defineProperty(process, "send", originalSend); else delete process.send;
@@ -105,7 +105,7 @@ test("introduced or replaced unknown models still reject, without writing any se
 		assert.equal((await put({ ...initial, strong: { model } })).status, 400);
 		assert.deepEqual(readSettingsRecord(), before);
 	}
-	writeSettingsRecord({ version: 1, models: { strong: initial.strong } });
+	writeSettingsRecord({ version: 2, models: { strong: initial.strong } });
 	assert.equal((await put({ strong: initial.strong, cheap: initial.strong })).status, 400, "a pin saved in one slot cannot authorize another slot");
 	assert.equal((await put(initial)).status, 400, "missing slots cannot introduce disconnected models");
 });

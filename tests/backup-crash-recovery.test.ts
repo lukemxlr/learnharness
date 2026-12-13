@@ -43,7 +43,10 @@ test("recovers the live profile on startup after a process exits during replace"
 		`);
 		assert.ifError(recovered.error);
 		assert.equal(recovered.status, 0, recovered.stderr);
-		assert.equal(fs.readFileSync(path.join(dir, "settings.json"), "utf8"), '{"live":"keep"}');
+		assert.deepEqual(
+			JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8")),
+			{ version: 2, live: "keep", graph: { enabled: true } },
+		);
 		assert.equal(fs.existsSync(path.join(dir, "chats")), false);
 		assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith(".restore-")), []);
 	} finally {
