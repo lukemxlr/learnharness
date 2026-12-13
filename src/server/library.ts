@@ -49,10 +49,7 @@ import { enqueueNamedSerialWork } from "../store/sqlite/queues.ts";
 import { withAppReadTransaction } from "../store/sqlite/db.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts/chat.ts";
 import { attachmentResponseHeaders, detectAttachmentMimeType, readAttachmentBytes } from "./attachments.ts";
-import { attachmentsOfMessage } from "./attachment-delivery.ts";
 import { extractDocumentFromBytes, formatDocumentOutlineHeader, type ExtractedDocument } from "./document-extract.ts";
-import { inspectPdfBytes } from "./pdf-page-inspector.ts";
-import { stores } from "./stores.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { guardSourcePath, type LibraryAssetReader, type SessionLibraryPolicy } from "../agent/tools/file-access.ts";
 
@@ -1376,8 +1373,10 @@ export async function importChatAttachmentToLibrary(
 	opts?: { folderPath?: string; dataDir?: string },
 ): Promise<{ entry: LibraryEntry; ref: LibraryRef; reused: boolean }> {
 	const dataDir = opts?.dataDir ?? PATHS.data;
+	const { stores } = await import("./stores.ts");
 	const chat = stores.chatStore.getChat(chatId);
 	if (!chat) throw new LibraryValidationError("Session not found.", 404);
+	const { attachmentsOfMessage } = await import("./attachment-delivery.ts");
 	const chatRef = chat.messages.flatMap(attachmentsOfMessage).find((item) => item.id === attachmentId);
 	if (!chatRef) {
 		throw new LibraryValidationError("Attachment does not belong to this session.", 404);
@@ -1725,6 +1724,7 @@ export async function extractReadableTextForLibraryPath(
 		}
 		if (!cached) {
 			const bytes = fs.readFileSync(/* turbopackIgnore: true */ resolved);
+			const { inspectPdfBytes } = await import("./pdf-page-inspector.ts");
 			const inspected = await inspectPdfBytes(new Uint8Array(bytes), { renderVision: false });
 			cached = {
 				pageCount: inspected.pageCount,

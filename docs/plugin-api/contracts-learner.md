@@ -7,6 +7,7 @@
 - [AdjustmentAction](#adjustmentaction) — supporting declaration
 - [AdjustmentReasonCategory](#adjustmentreasoncategory) — supporting declaration
 - [CompetencyDerivedState](#competencyderivedstate) — supporting declaration
+- [CompetencyGoalLink](#competencygoallink) — supporting declaration
 - [CompetencyRecord](#competencyrecord) — supporting declaration
 - [CuratorRunState](#curatorrunstate) — supporting declaration
 - [DueState](#duestate) — supporting declaration
@@ -158,6 +159,58 @@ lastIndependentProofAt?: string;
 
 ```ts
 explanation: string;
+```
+
+## CompetencyGoalLink
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export interface CompetencyGoalLink {
+    goalId: string;
+    goalTitle: string;
+    nodeId: string;
+    nodeTitle: string;
+    canResume?: boolean;
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [goalId](#competencygoallink-goalid)
+- [goalTitle](#competencygoallink-goaltitle)
+- [nodeId](#competencygoallink-nodeid)
+- [nodeTitle](#competencygoallink-nodetitle)
+- [canResume](#competencygoallink-canresume)
+
+### CompetencyGoalLink goalId
+
+```ts
+goalId: string;
+```
+
+### CompetencyGoalLink goalTitle
+
+```ts
+goalTitle: string;
+```
+
+### CompetencyGoalLink nodeId
+
+```ts
+nodeId: string;
+```
+
+### CompetencyGoalLink nodeTitle
+
+```ts
+nodeTitle: string;
+```
+
+### CompetencyGoalLink canResume
+
+```ts
+canResume?: boolean;
 ```
 
 ## CompetencyRecord
@@ -752,6 +805,7 @@ export interface LearnerMemorySnapshot {
         state: CompetencyDerivedState;
     }>;
     canonicalCompetencyIds?: Record<string, string>;
+    goalLinksByCompetencyId?: Record<string, CompetencyGoalLink[]>;
     evidence: EvidenceEntry[];
     watchpoints: Watchpoint[];
     observations: LearnerObservation[];
@@ -762,12 +816,13 @@ export interface LearnerMemorySnapshot {
 }
 ```
 
-**Related types:** [CompetencyDerivedState](contracts-learner.md#competencyderivedstate), [CompetencyRecord](contracts-learner.md#competencyrecord), [CuratorRunState](contracts-learner.md#curatorrunstate), [EvidenceEntry](contracts-learner.md#evidenceentry), [LearnerObservation](contracts-learner.md#learnerobservation), [UserAdjustmentStats](contracts-learner.md#useradjustmentstats), [Watchpoint](contracts-learner.md#watchpoint).
+**Related types:** [CompetencyDerivedState](contracts-learner.md#competencyderivedstate), [CompetencyGoalLink](contracts-learner.md#competencygoallink), [CompetencyRecord](contracts-learner.md#competencyrecord), [CuratorRunState](contracts-learner.md#curatorrunstate), [EvidenceEntry](contracts-learner.md#evidenceentry), [LearnerObservation](contracts-learner.md#learnerobservation), [UserAdjustmentStats](contracts-learner.md#useradjustmentstats), [Watchpoint](contracts-learner.md#watchpoint).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [competencies](#learnermemorysnapshot-competencies)
 - [canonicalCompetencyIds](#learnermemorysnapshot-canonicalcompetencyids)
+- [goalLinksByCompetencyId](#learnermemorysnapshot-goallinksbycompetencyid)
 - [evidence](#learnermemorysnapshot-evidence)
 - [watchpoints](#learnermemorysnapshot-watchpoints)
 - [observations](#learnermemorysnapshot-observations)
@@ -790,6 +845,14 @@ Optional transitive mapping of merged source competency IDs to their canonical a
 
 ```ts
 canonicalCompetencyIds?: Record<string, string>;
+```
+
+### LearnerMemorySnapshot goalLinksByCompetencyId
+
+Active study-plan links per competency ID so Learning Profile launches through the owning goal without guessing.
+
+```ts
+goalLinksByCompetencyId?: Record<string, CompetencyGoalLink[]>;
 ```
 
 ### LearnerMemorySnapshot evidence

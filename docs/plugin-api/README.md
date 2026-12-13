@@ -221,6 +221,7 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [AdjustmentAction](contracts-learner.md#adjustmentaction) — `contracts-learner`
 - [AdjustmentReasonCategory](contracts-learner.md#adjustmentreasoncategory) — `contracts-learner`
 - [CompetencyDerivedState](contracts-learner.md#competencyderivedstate) — `contracts-learner`
+- [CompetencyGoalLink](contracts-learner.md#competencygoallink) — `contracts-learner`
 - [CompetencyRecord](contracts-learner.md#competencyrecord) — `contracts-learner`
 - [CuratorRunState](contracts-learner.md#curatorrunstate) — `contracts-learner`
 - [DueState](contracts-learner.md#duestate) — `contracts-learner`
@@ -243,6 +244,7 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [UserAdjustmentStats](contracts-learner.md#useradjustmentstats) — `contracts-learner`
 - [Watchpoint](contracts-learner.md#watchpoint) — `contracts-learner`
 - [WatchpointStatus](contracts-learner.md#watchpointstatus) — `contracts-learner`
+- [GoalLibrarySyncMeta](contracts-library.md#goallibrarysyncmeta) — `contracts-library`
 - [SessionLibraryAccess](contracts-library.md#sessionlibraryaccess) — `contracts-library`
 - [SessionLibraryAccessMode](contracts-library.md#sessionlibraryaccessmode) — `contracts-library`
 - [CatalogDefaults](contracts-models.md#catalogdefaults) — `contracts-models`
@@ -294,4 +296,4 @@ These are reachable through public data, event, inheritance or helper-type relat
 
 Standard JavaScript/DOM types (`Promise`, `AbortSignal`, `File`, `HTMLElement`, and utility types) use their standard contracts. Pi model/messages/tools and TypeBox schemas use the exact peer versions declared by the bundled SDK's `package.json`. Supply those peers when typechecking; they are development types, not permission to import private LearnHarness runtime modules.
 
-Coverage: **141 public types**, **91 supporting declarations**, **1055 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
+Coverage: **141 public types**, **93 supporting declarations**, **1065 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.

@@ -323,10 +323,11 @@ export interface ChatSettings {
     };
     thinkingLevel?: ThinkingLevel;
     libraryAccess?: SessionLibraryAccess;
+    goalLibrarySync?: GoalLibrarySyncMeta;
 }
 ```
 
-**Related types:** [SessionLibraryAccess](contracts-library.md#sessionlibraryaccess).
+**Related types:** [GoalLibrarySyncMeta](contracts-library.md#goallibrarysyncmeta), [SessionLibraryAccess](contracts-library.md#sessionlibraryaccess).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -335,6 +336,7 @@ export interface ChatSettings {
 - [model.id](#chatsettings-modelid)
 - [thinkingLevel](#chatsettings-thinkinglevel)
 - [libraryAccess](#chatsettings-libraryaccess)
+- [goalLibrarySync](#chatsettings-goallibrarysync)
 
 ### ChatSettings model
 
@@ -374,6 +376,14 @@ Per-session Study Library read access restriction (`selected` | `all` | `off`).
 
 ```ts
 libraryAccess?: SessionLibraryAccess;
+```
+
+### ChatSettings goalLibrarySync
+
+Goal-sync metadata for libraryAccess (kept separate so libraryAccess stays strict `{ mode, allowedIds }`).
+
+```ts
+goalLibrarySync?: GoalLibrarySyncMeta;
 ```
 
 ## ChatSummary

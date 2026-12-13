@@ -4,8 +4,52 @@
 
 [API index](README.md) · [Data access and host boundaries](../plugin-authoring.md#backend-and-data)
 
+- [GoalLibrarySyncMeta](#goallibrarysyncmeta) — supporting declaration
 - [SessionLibraryAccess](#sessionlibraryaccess) — supporting declaration
 - [SessionLibraryAccessMode](#sessionlibraryaccessmode) — supporting declaration
+
+## GoalLibrarySyncMeta
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export interface GoalLibrarySyncMeta {
+    syncedIds: string[];
+    userRestricted?: boolean;
+    ambiguousIds?: string[];
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [syncedIds](#goallibrarysyncmeta-syncedids)
+- [userRestricted](#goallibrarysyncmeta-userrestricted)
+- [ambiguousIds](#goallibrarysyncmeta-ambiguousids)
+
+### GoalLibrarySyncMeta syncedIds
+
+Stable library IDs last synced from the session's parent goal (enables delta sync on resume).
+
+```ts
+syncedIds: string[];
+```
+
+### GoalLibrarySyncMeta userRestricted
+
+Set when the learner explicitly narrowed this session's Library access; goal sync then only revokes and never widens.
+
+```ts
+userRestricted?: boolean;
+```
+
+### GoalLibrarySyncMeta ambiguousIds
+
+Legacy grants with unknown provenance (neither in the synced baseline nor in the current goal):
+excluded from effective access until the learner re-grants them in material selection.
+
+```ts
+ambiguousIds?: string[];
+```
 
 ## SessionLibraryAccess
 
