@@ -1,6 +1,6 @@
 # LearnHarness v0.9.0 – Stand und Übergabe
 
-**13.12.2026 · M0 abgeschlossen · M1/A01–A03 integriert.** M1 bleibt bis zur Gesamtabnahme offen und im Project auf „In Progress“. Die Gesamtabnahme und M2 stehen aus.
+**13.12.2026 · M0 und M1 abgeschlossen.** M1 ist kumulativ auf `c52eda1b` abgenommen, auf `develop/v0.9.0` integriert und steht im Project auf „Ready for Release“. Die Veröffentlichung von v0.9.0 und M2 stehen aus.
 
 - [Produktspezifikation und Entscheidungen](./v0.9.0-conceptual-spec.md#produktentscheidungen) – E1-A zum Löschen verknüpfter Dateien, E2-A zum Fortsetzen von Lektionen und E3-A zu Karten mit entferntem Graph-Knoten.
 - [Plan für M1–M5](./v0.9.0-implementation-plan.md) – empfohlener erster Produktabschnitt A01–A03, erste durchgängige Lernprobe nach A07.
@@ -61,6 +61,21 @@ Ersterfassung und Neubewertung ordnen Lernversuche gemeinsam chronologisch zu. O
 **Unabhängige Abnahme.** Das gezielte GO auf `e059f6e5` schloss den letzten P1. Das kumulative Astra-Medium-Review derselben SHA ergab ein NO-GO wegen widersprüchlicher Hilfestufen (Q4, P2). Das gezielte Astra-Low-Nachreview auf `b90cc297` bestätigte die Behebung und erteilte unter Einbezug der bisherigen Reviews das Gesamt-GO für A03.
 
 **Kombinierte Evidenz.** Frühe Vollsuite mit 6.225 bestandenen, neun übersprungenen und zehn fehlgeschlagenen Tests. Neun Fehler wurden auf der A02-Basis reproduziert, die korrigierte SDK-Referenz mit 4/4 geprüft. Spätere Regressionen 91/91 und 38/38. Auf der abgenommenen SHA 52/52 gezielte Tests, Typprüfung und gezieltes ESLint bestanden. Die WS1-Testdaten enthalten jetzt die erforderliche Plugin-Fragebindung. Keine erneute Vollsuite.
+
+## M1 · Gesamtabnahme und Abschluss (#16)
+
+**13.12.2026 · M1 abgeschlossen (`Ready for Release`).** Der Maintainer hat das kumulative M1-Gesamt-GO auf `c52eda1baa75ab397b49e906dbba3cdba7b17f03` akzeptiert. Der Fast-Forward nach `origin/develop/v0.9.0` erfolgt ab `43e077fd` über `49e7dce2` und `c52eda1b` zuzüglich dieses reinen Ergebnis-Dokumentationscommits (der Code-Baum ist gegenüber `c52eda1b` unverändert). Die stabile Linie `origin/main` (`3f5a8090`) bleibt unverändert.
+
+**Reviewkette (unabhängige lesende Reviews):**
+- M1-Gesamtabnahme auf `43e077fd` (GPT-6.3 Astra Medium): **NO-GO** — P1 Selbstständigkeit ohne Schülerantwort (A03), P2 Bestandsprofile ohne `settings.json` (A02), P2 neun veraltete Settings-Testregressionen (A02).
+- Fix `49e7dce2` + gezieltes Nachreview (GPT-6.3 Astra Medium): **NO-GO** — P1, regulärer Bootstrap und neun Testregressionen geschlossen; zwei P2 offen (Live-Replace-Restore dateiloser Alt-Backups in `backups-v2.ts`, Text→Bild-Folgeabgabe in der Neubewertung in `learner-memory.ts`).
+- Fix `c52eda1b` + gezieltes Nachreview (Gemini 4 Neon Medium): **kumulatives M1-Gesamt-GO auf `c52eda1baa75ab397b49e906dbba3cdba7b17f03`** (keine P1/P2 offen).
+
+**Kombinierte Evidenz:** Auf `c52eda1b` 34/34 gezielte Tests (`a02-target-attribution` 11/11 inkl. Live-Replace-Restore Alt- vs. v2-Backup, `a03-evidence` 22/22 inkl. fehlender Antwort und Text→Bild-Neubewertung über Neustart/Replay, `backup-crash-recovery` 1/1), `tsc --noEmit` und gezieltes ESLint je 0 Fehler. Kombiniert mit `49e7dce2` (74/74 gezielte Tests inkl. aller neun behobenen Settings-Testregressionen in `golden-fixtures`, `dictation-language`, `models-settings-repair`, `settings-admission`, `cache-retention`, `backup-crash-recovery` und `ws1-mastery-engine-hardening`), der Zwei-Prozess-Verbundprobe A01–A03 sowie den Vorabnahmen A01–A03 für unveränderte Pfade.
+
+**Nicht blockierender P3-Hinweis:** Eine handbearbeitete, komplett *versionslose* `settings.json` (weder `version: 1` noch `version: 2`) würde im Replace-Staging von `sanitizeStagedSettingsJson` (`src/server/backups-v2.ts:4213`) vor dem Lazy-Stempel auf v2 gehoben; reguläre v1-Dateien (`version: 1`) sind nicht betroffen.
+
+**Prüfgrenzen:** Keine erneute Vollsuite und keine neuen Build-, Plattform- oder Live-Modellproben auf `c52eda1b`. Remote-CI für die Ziel-SHA ist `UNVERIFIED` (Push-CI läuft nur auf `main`). [#16](https://github.com/lukemxlr/learnharness/issues/16) und der Meilenstein M1 sind geschlossen; der Project-Status steht auf `Ready for Release` (Veröffentlichung steht aus). M2 bleibt bis zum gesonderten Auftrag unbegonnen.
 
 ## Übergabe der genehmigten Planung
 
