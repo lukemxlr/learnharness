@@ -9,7 +9,7 @@ process.env.LH_DATA_DIR = tempDir;
 process.env.LH_AUTH_FILE = path.join(tempDir, "auth.json");
 
 const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
-const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { closeAllAppDbs, getAppDb } = await import("../src/store/sqlite/db.ts");
 const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
 bootstrapProfileStorage(tempDir);
 
@@ -507,5 +507,45 @@ describe("M2 / A04: E2-A lesson resume, fresh start, permission sync, and isolat
 		assert.equal(orphanModern.learningContext?.goalId, undefined);
 		assert.deepEqual(orphanModern.settings?.libraryAccess?.allowedIds, [delA.id], "Baseline revocation must survive unlink");
 		assert.equal(orphanModern.settings?.goalLibrarySync?.ambiguousIds, undefined);
+
+		// NO-GO #4 P1-1 & P1-2: stale SQL column reconciliation must NEVER overwrite
+		// settings on rows with corrupt learning_context_json or a different surviving goalId.
+		const db = getAppDb(tempDir);
+		const delGoalG1 = createGoal({ kind: "exam", title: "Drift G1", subject: "Physik", topics: ["Optik"] });
+		updateGoal(delGoalG1.id, { libraryRefs: [delRefA] });
+		const delGoalG2 = createGoal({ kind: "exam", title: "Drift G2", subject: "Physik", topics: ["Akustik"] });
+		updateGoal(delGoalG2.id, { libraryRefs: [delRefX] });
+
+		// P1-1: corrupt learning_context_json + valid settings_json (mode="off" + model override)
+		const corruptChat = stores.chatStore.createChat("Corrupt Ctx Chat", undefined, { goalId: delGoalG1.id }, true);
+		stores.chatStore.saveSettings(corruptChat.id, {
+			model: { provider: "openai", id: "gpt-4o" },
+			libraryAccess: { mode: "off", allowedIds: [] },
+		});
+		db.prepare("UPDATE chats SET learning_context_json = '{bad json' WHERE id = ?").run(corruptChat.id);
+
+		// P1-2: column goal_id = G1, but valid JSON learningContext.goalId = G2 with G2's material + personal extra
+		const crossGoalChat = stores.chatStore.createChat("Cross Goal Chat", undefined, { goalId: delGoalG2.id }, true);
+		stores.chatStore.saveSettings(crossGoalChat.id, {
+			libraryAccess: { mode: "selected", allowedIds: [delX.id] },
+			goalLibrarySync: { syncedIds: [delX.id] },
+		});
+		db.prepare("UPDATE chats SET goal_id = ? WHERE id = ?").run(delGoalG1.id, crossGoalChat.id);
+
+		assert.equal(deleteGoal(delGoalG1.id), true);
+
+		// Corrupt-context chat keeps its exact valid settings (mode="off" and model preserved, never widened to G1's delA)
+		const corruptAfter = stores.chatStore.getChat(corruptChat.id)!;
+		assert.equal(corruptAfter.settings?.libraryAccess?.mode, "off", "Corrupt context must never widen mode='off' settings");
+		assert.deepEqual(corruptAfter.settings?.libraryAccess?.allowedIds, []);
+		assert.deepEqual(corruptAfter.settings?.model, { provider: "openai", id: "gpt-4o" });
+
+		// Cross-goal chat keeps G2 context + G2 settings untouched, while stale SQL goal_id column is reconciled to G2
+		const crossAfter = stores.chatStore.getChat(crossGoalChat.id)!;
+		assert.equal(crossAfter.learningContext?.goalId, delGoalG2.id);
+		assert.deepEqual(crossAfter.settings?.libraryAccess?.allowedIds, [delX.id], "Deleting G1 must never touch G2 session settings");
+		assert.deepEqual(crossAfter.settings?.goalLibrarySync?.syncedIds, [delX.id]);
+		const crossRow = db.prepare("SELECT goal_id FROM chats WHERE id = ?").get(crossGoalChat.id) as { goal_id: string | null };
+		assert.equal(crossRow.goal_id, delGoalG2.id);
 	});
 });
