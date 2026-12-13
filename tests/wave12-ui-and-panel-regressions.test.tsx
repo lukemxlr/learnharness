@@ -91,10 +91,15 @@ it("renders the visual roadmap at readable scale with keyboard-selectable topics
 		{ id: "network", title: "Networking", prerequisites: ["hardware"] },
 	] as LearningGoal["nodes"];
 	const { document } = parseHTML(renderToStaticMarkup(
-		<RoadmapGraph nodes={nodes} selectedNodeId="network" recommendedNodeId="hardware"
+		<RoadmapGraph nodes={nodes} metaByNodeId={new Map([
+				["hardware", { status: "consolidated", dueState: "refresh_due" }],
+				["network", { status: "untested", dueState: "none" }],
+			])} selectedNodeId="network" recommendedNodeId="hardware"
 			onSelectNode={() => {}} expanded={false} onToggleExpand={() => {}} />,
 	));
 	const hardware = document.querySelector('[data-testid="plan-node-hardware"]');
+	assert.match(hardware?.textContent ?? "", /Confident.*Due for Review/);
+	assert.match(document.querySelector('[data-testid="plan-node-network"]')?.textContent ?? "", /Not Started/);
 	assert.equal(hardware?.getAttribute("role"), "button");
 	assert.equal(hardware?.getAttribute("tabindex"), "0");
 	assert.match(hardware?.getAttribute("aria-label") ?? "", /Computer Hardware and System Components.*Up next/);

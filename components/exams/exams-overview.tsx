@@ -39,7 +39,7 @@ import type { AttachmentRef } from "@/src/core";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { formatDaysCountdown, isPastDateKey, todayDateKey } from "@/components/ui/study-format";
-import type { GoalKind, GoalWithReadiness, MockExamSimulationSummary } from "@/src/core";
+import { topicAction, type GoalKind, type GoalWithReadiness, type MockExamSimulationSummary } from "@/src/core";
 import { StatusSegmentBar, StatusSegmentLegend } from "./status-segment-bar";
 import { cn } from "@/lib/utils";
 
@@ -93,7 +93,7 @@ export function ExamsOverview({
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
 	const [goals, setGoals] = useState<GoalWithReadiness[]>(initialGoals);
-	const [simulations, setSimulations] = useState<MockExamSimulationSummary[]>(initialSimulations);
+	const [allSimulations, setSimulations] = useState<MockExamSimulationSummary[]>(initialSimulations);
 	const [createOpen, setCreateOpen] = useState(false);
 	const [quickExamOpen, setQuickExamOpen] = useState(Boolean(initialLibraryRef));
 	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>(initialLibraryRef ? [initialLibraryRef] : []);
@@ -190,20 +190,19 @@ export function ExamsOverview({
 		};
 	}, [openMenuGoalId, openMenuSimId]);
 
+	const refreshId = useRef(0);
 	const refresh = useCallback(async () => {
+		const id = ++refreshId.current;
 		try {
 			const [gRes, sRes] = await Promise.all([
 				fetch("/api/goals", { cache: "no-store" }),
 				fetch("/api/exams/simulations", { cache: "no-store" }),
 			]);
-			if (gRes.ok) {
-				const data = (await gRes.json()) as { goals: GoalWithReadiness[] };
-				setGoals(data.goals);
-			}
-			if (sRes.ok) {
-				const data = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
-				setSimulations(data.simulations);
-			}
+			if (!gRes.ok || !sRes.ok) return;
+			const [plans, exams] = await Promise.all([gRes.json(), sRes.json()]);
+			if (id !== refreshId.current) return;
+			setGoals(plans.goals);
+			setSimulations(exams.simulations);
 		} catch {
 			// Preserve last loaded state if a background refresh fails transiently
 		}
@@ -218,6 +217,8 @@ export function ExamsOverview({
 	const archivedGoals = goals.filter((g) => g.goal.status === "archived");
 	const exams = activeGoals.filter((g) => g.goal.kind === "exam");
 	const learningGoals = activeGoals.filter((g) => g.goal.kind === "learning_goal");
+	const archivedIds = new Set(archivedGoals.map(({ goal }) => goal.id));
+	const simulations = allSimulations.filter(sim => !sim.goalId || !archivedIds.has(sim.goalId));
 	const inProgressSims = simulations.filter((s) => s.status === "in_progress");
 	const placeholders = subjectPlaceholders(subject);
 
@@ -360,6 +361,7 @@ export function ExamsOverview({
 				return;
 			}
 			const updated = (await res.json().catch(() => null)) as GoalWithReadiness | null;
+			refreshId.current++;
 			setGoals((prev) =>
 				prev.map((g) =>
 					g.goal.id === goalId
@@ -395,6 +397,7 @@ export function ExamsOverview({
 				return;
 			}
 			const updated = (await res.json().catch(() => null)) as GoalWithReadiness | null;
+			refreshId.current++;
 			setGoals((prev) => {
 				const next = prev.map((g) =>
 					g.goal.id === goalId
@@ -428,6 +431,7 @@ export function ExamsOverview({
 				setErrorRetry(() => () => void handleDeleteGoal(goalId));
 				return;
 			}
+			refreshId.current++;
 			setGoals((prev) => prev.filter((g) => g.goal.id !== goalId));
 			setConfirmGoalDeleteId(null);
 			setOpenMenuGoalId(null);
@@ -465,11 +469,9 @@ export function ExamsOverview({
 
 	const [failedStudyItem, setFailedStudyItem] = useState<GoalWithReadiness | null>(null);
 
-	function resolveNextAction(item: GoalWithReadiness): { mode: "blind_retest" | "practice" | "teach"; verb: string } {
-		const mode = item.readiness.nextRecommendedMode ?? (item.readiness.dueCounts.blindRetest > 0 ? "blind_retest" : "teach");
-		if (mode === "blind_retest") return { mode, verb: "Check Without Hints" };
-		if (mode === "practice") return { mode, verb: "Quick Review" };
-		return { mode, verb: "Learn" };
+	function resolveNextAction(item: GoalWithReadiness) {
+		const { nextRecommendedMode, nextRecommendedNodeId } = item.readiness;
+		return topicAction(nextRecommendedMode ?? "teach", item.resumableTopicIds?.includes(nextRecommendedNodeId ?? ""));
 	}
 
 	async function studyNext(item: GoalWithReadiness) {
@@ -671,7 +673,7 @@ export function ExamsOverview({
 										{launchingId === goal.id
 											? "Starting…"
 											: nextNode
-												? `${resolveNextAction(item).verb}: ${nextNode.title}`
+												? `${resolveNextAction(item).label}: ${nextNode.title}`
 												: "Study Next Topic"}
 									</span>
 								</Button>

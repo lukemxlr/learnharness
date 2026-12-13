@@ -9,7 +9,7 @@
  * - Hybrid Roadmap defaults to Structured List on iPad (<1024px) and Visual Map on Desktop (>=1024px).
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -38,7 +38,7 @@ import {
 	type ChatListItem,
 	type CompetencyDerivedState,
 	type CompetencyRecord,
-	type DueState,
+	topicDueState,
 	type EvidenceEntry,
 	type GoalWithReadiness,
 	type MockExamSimulationSummary,
@@ -184,7 +184,9 @@ export function ExamWorkspace({
 		}
 	}, []);
 
+	const refreshId = useRef(0);
 	const refresh = useCallback(async () => {
+		const id = ++refreshId.current;
 		try {
 			const [gRes, mRes, sRes, chatsRes] = await Promise.all([
 				fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
@@ -192,27 +194,19 @@ export function ExamWorkspace({
 				fetch(`/api/exams/simulations?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
 				fetch(`/api/chats?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
 			]);
-			if (gRes.ok) setData((await gRes.json()) as GoalWithReadiness);
-			if (mRes.ok) {
-				const mem = (await mRes.json()) as {
-					competencies: Array<CompetencyRecord & { state: CompetencyDerivedState }>;
-					canonicalCompetencyIds?: Record<string, string>;
-					watchpoints: Watchpoint[];
-					evidence?: EvidenceEntry[];
-				};
-				setCompetencies(mem.competencies);
-				if (mem.canonicalCompetencyIds) setCanonicalCompetencyIds(mem.canonicalCompetencyIds);
-				setWatchpoints(mem.watchpoints);
-				if (Array.isArray(mem.evidence)) setEvidence(mem.evidence);
+			const [goal, memory, sims, chats] = await Promise.all(
+				[gRes, mRes, sRes, chatsRes].map(res => res.ok ? res.json() : null),
+			);
+			if (id !== refreshId.current) return;
+			if (goal && memory) {
+				setData(goal);
+				setCompetencies(memory.competencies);
+				setCanonicalCompetencyIds(memory.canonicalCompetencyIds ?? {});
+				setWatchpoints(memory.watchpoints);
+				setEvidence(memory.evidence ?? []);
 			}
-			if (sRes.ok) {
-				const sims = (await sRes.json()) as { simulations: MockExamSimulationSummary[] };
-				setSimulations(sims.simulations);
-			}
-			if (chatsRes.ok) {
-				const chats = (await chatsRes.json()) as { chats: ChatListItem[] };
-				setSessions(chats.chats);
-			}
+			if (sims) setSimulations(sims.simulations);
+			if (chats) setSessions(chats.chats);
 		} catch {
 			// Keep last loaded workspace state if a background refresh fails transiently
 		}
@@ -238,14 +232,9 @@ export function ExamWorkspace({
 		const out = new Map<string, RoadmapNodeDisplayMeta>();
 		for (const node of data.goal.nodes) {
 			const agg = nodeMasteryStatus(node, stateByCompId, canonicalIdMap);
-			const dueState: DueState = agg.dueBlindRetest
-				? "blind_retest_due"
-				: agg.dueRefresh
-					? "refresh_due"
-					: "none";
 			out.set(node.id, {
 				status: agg.status,
-				dueState,
+				dueState: topicDueState(agg),
 				moduleTitle: modMap.get(node.moduleId),
 			});
 		}
@@ -878,6 +867,7 @@ export function ExamWorkspace({
 
 										{roadmapMode === "graph" ? (
 											<RoadmapGraph
+												metaByNodeId={metaByNodeId}
 												nodes={data.goal.nodes}
 												selectedNodeId={selectedNodeId}
 												recommendedNodeId={data.readiness.nextRecommendedNodeId}

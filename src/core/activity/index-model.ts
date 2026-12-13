@@ -367,24 +367,22 @@ function projectWatchpointsAt(watchpoints: readonly Watchpoint[], pointMs: numbe
 	return out;
 }
 
-/** Project the full Activity Insights payload (7-weekday heatmap + Track A Effort + Track B Mastery). */
-export function projectActivityInsights(params: {
+interface EffortInput {
 	index: ActivityIndex;
 	evidence: readonly EvidenceEntry[];
 	competencies: readonly CompetencyRecord[];
-	watchpoints?: readonly Watchpoint[];
-	settings?: LearnerMemorySettings;
 	rangeDays?: number;
 	subjectFilter?: string | null;
 	now?: Date;
-}): ActivityInsightsPayload {
+}
+
+export function projectActivityEffort(params: EffortInput) {
 	const now = params.now ?? new Date();
 	const rangeDays = Math.max(7, Math.min(365, params.rangeDays ?? 84));
 	const subjectFilter = params.subjectFilter?.trim() || null;
 	const subjectFilterLower = subjectFilter ? subjectFilter.toLowerCase() : null;
 	const sameSubject = (candidate?: string | null): boolean =>
 		Boolean(subjectFilterLower && candidate && candidate.trim().toLowerCase() === subjectFilterLower);
-	const allWatchpoints = params.watchpoints ?? [];
 
 	const subjectsByLower = new Map<string, string>();
 	const registerSubject = (raw?: string | null) => {
@@ -576,6 +574,36 @@ export function projectActivityInsights(params: {
 
 	const weeklyEffort = [...weeklyMap.values()].sort((a, b) => a.weekStart.localeCompare(b.weekStart));
 
+	return {
+		rangeDays,
+		subjectFilter,
+		subjects: [...subjectsSet].sort((a, b) => a.localeCompare(b)),
+		heatmapDays,
+		weeklyEffort,
+		weekdayMinutes,
+		hourMinutes,
+		summary: {
+			totalMinutes,
+			activeDays,
+			sessionsTouched: sessionsTouched.size,
+			practiceSolved,
+			flashcardReviews,
+		},
+		indexUpdatedAt: params.index.updatedAt,
+	};
+}
+
+export function projectActivityInsights(params: EffortInput & {
+	watchpoints?: readonly Watchpoint[];
+	settings?: LearnerMemorySettings;
+}): ActivityInsightsPayload {
+	const now = params.now ?? new Date();
+	const effort = projectActivityEffort({ ...params, now });
+	const { rangeDays, subjectFilter, heatmapDays } = effort;
+	const startKey = heatmapDays[0]!.date;
+	const todayKey = heatmapDays.at(-1)!.date;
+	const allWatchpoints = params.watchpoints ?? [];
+
 	// Track B: Verified Mastery Progress sampled across ~12 checkpoints over the range
 	// Pass full `params.competencies` as `allCompetencies` so merged competency evidence resolves cleanly!
 	const filteredComps = params.competencies.filter(
@@ -639,23 +667,8 @@ export function projectActivityInsights(params: {
 	}
 
 	return {
-		rangeDays,
-		subjectFilter,
-		subjects: [...subjectsSet].sort((a, b) => a.localeCompare(b)),
-		heatmapDays,
-		weeklyEffort,
+		...effort,
 		masterySeries,
-		weekdayMinutes,
-		hourMinutes,
-		summary: {
-			totalMinutes,
-			activeDays,
-			sessionsTouched: sessionsTouched.size,
-			practiceSolved,
-			flashcardReviews,
-			consolidatedNow,
-			provisionalNow,
-		},
-		indexUpdatedAt: params.index.updatedAt,
+		summary: { ...effort.summary, consolidatedNow, provisionalNow },
 	};
 }

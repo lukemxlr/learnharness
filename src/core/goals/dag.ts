@@ -232,7 +232,7 @@ export function pickNextRoadmapNode(
 		if (st.status === "provisional_independent") {
 			return {
 				nodeId: node.id,
-				reason: `"${node.title}" is almost confident — one more check without help locks it in.`,
+				reason: `"${node.title}" is almost confident — try a fresh problem without help. Spaced checks build confidence over time.`,
 			};
 		}
 	}

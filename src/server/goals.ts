@@ -23,7 +23,7 @@ import {
 	type ScopeMaterialCoverage,
 } from "../core/contracts/goals.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
-import type { LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
+import type { LearnerMemorySnapshot, LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
@@ -50,7 +50,15 @@ import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
-function deriveStateMap(now = new Date()) {
+function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
+	if (memory) {
+		return {
+			stateMap: new Map(memory.competencies.map(c => [c.id, c.state])),
+			canonicalIdMap: new Map(Object.entries(memory.canonicalCompetencyIds ?? {})),
+			evidence: memory.evidence,
+			watchpoints: memory.watchpoints,
+		};
+	}
 	const competencies = stores.learnerStore.listCompetencies();
 	const evidence = stores.learnerStore.readEvidence();
 	const watchpoints = stores.learnerStore.listWatchpoints();
@@ -69,9 +77,9 @@ function deriveStateMap(now = new Date()) {
 	};
 }
 
-export function listGoalsWithReadiness(now = new Date()): GoalWithReadiness[] {
+export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness[] {
 	const goals = stores.goalsStore.listGoals();
-	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now);
+	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return goals.map((goal) => ({
 		goal,
@@ -88,10 +96,10 @@ export function listGoalsWithReadiness(now = new Date()): GoalWithReadiness[] {
 	}));
 }
 
-export function getGoalWithReadiness(id: string, now = new Date()): GoalWithReadiness | null {
+export function getGoalWithReadiness(id: string, now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness | null {
 	const goal = stores.goalsStore.getGoal(id);
 	if (!goal) return null;
-	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now);
+	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return {
 		goal,

@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, it } from "node:test";
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-m5-a08-"));
+process.env.LH_DATA_DIR = tempDir;
+process.env.LH_AUTH_FILE = path.join(tempDir, "auth.json");
+
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+bootstrapProfileStorage(tempDir);
+
+const { createGoal, getDashboardSnapshot, getGoalWithReadiness, launchGoalSession, stores, updateGoal } =
+	await import("../src/server/index.ts");
+
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+it("keeps the estimate, offers a short warm-up, and selects shared skills only once", () => {
+	const now = new Date("2099-01-01T10:00:00Z");
+	const input = { kind: "exam" as const, subject: "Chemistry", topics: ["Redox"] };
+	const near = createGoal({ ...input, title: "Tomorrow", examDate: "2099-01-02" });
+	const later = createGoal({ ...input, title: "Later", examDate: "2099-02-02" });
+	const node = near.nodes[0]!;
+	const cid = node.competencyIds[0]!;
+	assert.deepEqual(later.nodes[0]!.competencyIds, [cid]);
+	const today = () => getDashboardSnapshot(now).recommendationsByBudget;
+	const first = today();
+	const skipped = getDashboardSnapshot(now, new Set(["starter:practice"]));
+	assert.equal(skipped.recommendationsByBudget["10"][0]?.goalId, near.id);
+	assert.equal(first["10"][0]?.id, "starter:practice");
+	assert.equal(first["10"][1]?.goalId, near.id);
+	assert.equal(first["10"][1]?.estimatedMinutes, node.estimatedMinutes);
+	assert.equal(getDashboardSnapshot(now).heatmap12Weeks.length, 84);
+	assert.equal(first["45"].filter(a => a.competencyIds?.includes(cid)).length, 1);
+	stores.learnerStore.saveWatchpoints([{
+		id: "redox-gap", title: "Signs", subject: near.subject, topic: node.title, pattern: "Signs",
+		competencyIds: [cid], status: "active", source: "manual", missClass: "discrimination",
+		evidenceIds: [], createdAt: now.toISOString(), updatedAt: now.toISOString(),
+	}]);
+	const due = today();
+	for (const actions of Object.values(due)) {
+		assert.equal(actions[0]?.kind, "blind_retest");
+		assert.match(actions[0]!.reason, /Tomorrow/);
+		assert.equal(actions.filter(a => a.competencyIds?.includes(cid)).length, 1);
+	}
+	updateGoal(near.id, { status: "archived" });
+	assert.equal(today()["10"][0]?.goalId, later.id);
+	updateGoal(later.id, { status: "archived" });
+	assert.ok(today()["45"].every(a => !a.competencyIds?.includes(cid)));
+	assert.equal(getDashboardSnapshot(now).memorySummary.dueBlindRetests, 0);
+	updateGoal(near.id, { status: "active" });
+	assert.equal(today()["10"][0]?.goalId, near.id);
+	assert.equal(stores.learnerStore.listWatchpoints().length, 1);
+	const other = createGoal({ ...input, title: "Other", topics: ["Acids"] });
+	const alternatives = getDashboardSnapshot(now, new Set(["blind_retest:" + cid])).recommendationsByBudget["25"];
+	assert.ok(alternatives.some(a => a.goalId === other.id));
+	assert.ok(!alternatives.some(a => a.competencyIds?.includes(cid)));
+});
+
+it("uses the supplied clock and the same refresh intent through session launch", () => {
+	const goal = createGoal({ kind: "learning_goal", subject: "Physics", title: "Motion", topics: ["Velocity"] });
+	const node = goal.nodes[0]!;
+	stores.learnerStore.appendEvidence({
+		id: "proof", dedupeKey: "a08:proof", at: "2099-01-01T00:00:00Z", sourceKind: "practice",
+		goalId: goal.id, roadmapNodeId: node.id, subject: goal.subject, topic: node.title,
+		competencyIds: node.competencyIds, questionMode: "composition", promptSummary: "Find the velocity",
+		original: { outcome: "solved", rung: "R0", missClass: null, verdict: "Correct", gradingMethod: "ai_assessment" },
+		adjustments: [],
+	});
+	const now = new Date("2099-02-01T00:00:00Z");
+	const action = getDashboardSnapshot(now).recommendationsByBudget["10"].find(a => a.goalId === goal.id);
+	assert.equal(action?.kind, "refresh_check");
+	const mode = getGoalWithReadiness(goal.id, now)!.readiness.nextRecommendedMode;
+	assert.equal(mode, "refresh_check");
+	const { chatId } = launchGoalSession(goal.id, { nodeId: node.id, mode: mode! });
+	assert.equal(stores.chatStore.getChat(chatId)?.learningContext?.sessionIntent, mode);
+});

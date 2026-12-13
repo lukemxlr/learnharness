@@ -3,40 +3,42 @@
  * read-only Flashcards summary, recent sessions, and budget-filtered recommendations.
  */
 
-import { buildRecommendationsByBudget, type DashboardSnapshot } from "../core/index.ts";
-import { getActivityInsights } from "./activity-index.ts";
+import { buildRecommendationSnapshot, projectActivityEffort, type DashboardSnapshot } from "../core/index.ts";
+import { getOrBuildActivityIndex } from "./activity-index.ts";
 import { readFlashcardsDueSummary } from "./flashcards-summary.ts";
 import { listGoalsWithReadiness } from "./goals.ts";
 import { getLearnerMemorySnapshot } from "./learner-memory.ts";
 import { stores } from "./stores.ts";
 
-export function getDashboardSnapshot(now = new Date()): DashboardSnapshot {
-	const allGoals = listGoalsWithReadiness(now).filter((g) => g.goal.status === "active");
+export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<string>) {
+	const memory = getLearnerMemorySnapshot(now);
+	const goals = listGoalsWithReadiness(now, memory);
+	const flashcards = readFlashcardsDueSummary(undefined, now.getTime());
+	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds });
+	return { memory, goals, flashcards, ...active };
+}
+
+export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<string>): DashboardSnapshot {
+	const { memory, goals, flashcards, recommendations, competencies, watchpoints } = getStudyRecommendations(now, skippedIds);
+	const allGoals = goals.filter((g) => g.goal.status === "active");
 	const exams = allGoals.filter((g) => g.goal.kind === "exam");
 	const learningGoals = allGoals.filter((g) => g.goal.kind === "learning_goal");
 
-	const activity = getActivityInsights({ rangeDays: 84, now });
-	const flashcards = readFlashcardsDueSummary(undefined, now.getTime());
+	const activity = projectActivityEffort({
+		index: getOrBuildActivityIndex(), evidence: memory.evidence, competencies: memory.competencies, rangeDays: 84, now,
+	});
 	const recentSessions = stores.chatStore
 		.listChats()
 		.slice(0, 6)
 		.map((c) => ({ ...c, busy: false, compacting: false }));
-	const memory = getLearnerMemorySnapshot();
 
-	const recommendationsByBudget = buildRecommendationsByBudget({
-		competencies: memory.competencies,
-		watchpoints: memory.watchpoints,
-		goals: allGoals,
-		flashcards,
-	});
-
-	const activeWatchpoints = memory.watchpoints.filter((w) => w.status === "active").length;
-	const consolidated = memory.competencies.filter((c) => c.state.masteryStatus === "consolidated").length;
-	const provisional = memory.competencies.filter((c) => c.state.masteryStatus === "provisional_independent").length;
-	const withHints = memory.competencies.filter((c) => c.state.masteryStatus === "with_hints").length;
-	const needsPractice = memory.competencies.filter((c) => c.state.masteryStatus === "watchpoint").length;
-	const dueBlindRetests = memory.competencies.filter((c) => c.state.dueState === "blind_retest_due").length;
-	const dueRefreshChecks = memory.competencies.filter((c) => c.state.dueState === "refresh_due").length;
+	const activeWatchpoints = watchpoints.length;
+	const consolidated = competencies.filter((c) => c.state.masteryStatus === "consolidated").length;
+	const provisional = competencies.filter((c) => c.state.masteryStatus === "provisional_independent").length;
+	const withHints = competencies.filter((c) => c.state.masteryStatus === "with_hints").length;
+	const needsPractice = competencies.filter((c) => c.state.masteryStatus === "watchpoint").length;
+	const dueBlindRetests = competencies.filter((c) => c.state.dueState === "blind_retest_due").length;
+	const dueRefreshChecks = competencies.filter((c) => c.state.dueState === "refresh_due").length;
 
 	const isColdStart =
 		exams.length === 0 &&
@@ -52,9 +54,9 @@ export function getDashboardSnapshot(now = new Date()): DashboardSnapshot {
 		heatmap12Weeks: activity.heatmapDays,
 		flashcards,
 		recentSessions,
-		recommendationsByBudget,
+		recommendationsByBudget: recommendations,
 		memorySummary: {
-			totalCompetencies: memory.competencies.length,
+			totalCompetencies: competencies.length,
 			consolidated,
 			provisional,
 			withHints,

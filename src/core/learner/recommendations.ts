@@ -14,8 +14,10 @@ import type { GoalWithReadiness } from "../contracts/goals.ts";
 import type {
 	CompetencyDerivedState,
 	CompetencyRecord,
+	LearnerMemorySnapshot,
 	Watchpoint,
 } from "../contracts/learner.ts";
+import { topicAction } from "../goals/readiness.ts";
 import { buildSessionOpeningPrompt } from "../language.ts";
 
 export interface RecommendationInput {
@@ -23,11 +25,12 @@ export interface RecommendationInput {
 	watchpoints: readonly Watchpoint[];
 	goals: readonly GoalWithReadiness[];
 	flashcards: FlashcardsDueSummary;
+	canonicalCompetencyIds?: LearnerMemorySnapshot["canonicalCompetencyIds"];
 	skippedIds?: ReadonlySet<string>;
 }
 
 function examUrgencyBonus(daysRemaining: number | null | undefined): number {
-	if (daysRemaining === null || daysRemaining === undefined) return 0;
+	if (daysRemaining == null || daysRemaining < 0) return 0;
 	if (daysRemaining <= 3) return 45;
 	if (daysRemaining <= 7) return 30;
 	if (daysRemaining <= 14) return 18;
@@ -38,59 +41,63 @@ function examUrgencyBonus(daysRemaining: number | null | undefined): number {
 export function buildRecommendationsByBudget(
 	input: RecommendationInput,
 ): Record<"10" | "25" | "45", RecommendedAction[]> {
+	return buildRecommendationSnapshot(input).recommendations;
+}
+
+export function buildRecommendationSnapshot(input: RecommendationInput) {
 	const skipped = input.skippedIds ?? new Set<string>();
 	const candidates: RecommendedAction[] = [];
 
-	// Index nearest exam days per competency and active goal IDs (never fall back to deleted/archived goalIds)
+	const canonical = (id: string) => input.canonicalCompetencyIds?.[id] ?? id;
 	const activeGoalIds = new Set<string>();
-	const examByComp = new Map<string, { goalId: string; title: string; daysRemaining: number | null }>();
+	const archivedGoalIds = new Set<string>();
+	const archivedSkills = new Set<string>();
+	const examByComp = new Map<string, { goalId: string; nodeId: string; title: string; daysRemaining: number | null }>();
 	for (const { goal, readiness } of input.goals) {
+		if (goal.status === "archived") {
+			archivedGoalIds.add(goal.id);
+			for (const node of goal.nodes) for (const id of node.competencyIds) archivedSkills.add(canonical(id));
+			continue;
+		}
 		if (goal.status !== "active") continue;
 		activeGoalIds.add(goal.id);
+		const days = readiness.daysRemaining != null && readiness.daysRemaining >= 0 ? readiness.daysRemaining : null;
 		for (const node of goal.nodes) {
-			for (const cid of node.competencyIds) {
+			for (const cid of node.competencyIds.map(canonical)) {
 				const existing = examByComp.get(cid);
-				const days = readiness.daysRemaining;
-				if (
-					!existing ||
-					(days !== null && (existing.daysRemaining === null || days < existing.daysRemaining))
-				) {
-					examByComp.set(cid, { goalId: goal.id, title: goal.title, daysRemaining: days });
+				if (!existing || (days !== null && (existing.daysRemaining === null || days < existing.daysRemaining))) {
+					examByComp.set(cid, { goalId: goal.id, nodeId: node.id, title: goal.title, daysRemaining: days });
 				}
 			}
 		}
 	}
-	const resolveActiveGoalId = (comp: CompetencyRecord, linkedGoalId?: string): string | undefined =>
-		linkedGoalId ?? comp.goalIds.find((id) => activeGoalIds.has(id));
 
-	const activeGoalById = new Map(
-		input.goals.filter((g) => g.goal.status === "active").map((g) => [g.goal.id, g.goal]),
-	);
-	const resolveGoalNodeId = (goalId: string | undefined, comp: CompetencyRecord): string | undefined => {
-		if (!goalId) return undefined;
-		const goal = activeGoalById.get(goalId);
-		if (!goal) return undefined;
-		return (
-			goal.nodes.find((n) => n.competencyIds.includes(comp.id))?.id ??
-			comp.roadmapNodeIds.find((nid) => goal.nodes.some((n) => n.id === nid))
-		);
-	};
-
+	const excluded = new Set([...archivedSkills].filter(id => !examByComp.has(id)));
+	for (const comp of input.competencies) {
+		if (comp.mergedIntoId) continue;
+		if (comp.archived) excluded.add(comp.id);
+		else if (examByComp.has(comp.id) || comp.goalIds.some(id => activeGoalIds.has(id))) excluded.delete(comp.id);
+		else if (comp.goalIds.some(id => archivedGoalIds.has(id))) excluded.add(comp.id);
+	}
+	const competencies = input.competencies.filter(c => !c.mergedIntoId && !excluded.has(c.id));
+	const watchpoints = input.watchpoints
+		.filter(w => w.status === "active")
+		.map(w => ({ ...w, competencyIds: w.competencyIds.map(canonical) }))
+		.filter(w => !w.competencyIds.some(id => excluded.has(id)));
 	const coveredCompIds = new Set<string>();
 
 	// 1. Check My Knowledge (Blind Retests) for competencies with dueState === "blind_retest_due"
-	for (const comp of input.competencies) {
-		if (comp.archived || comp.mergedIntoId) continue;
+	for (const comp of competencies) {
 		if (comp.state.dueState !== "blind_retest_due") continue;
 		const linkedExam = examByComp.get(comp.id);
-		const activeGoalId = resolveActiveGoalId(comp, linkedExam?.goalId);
-		const activeNodeId = resolveGoalNodeId(activeGoalId, comp);
-		const linkedWatchpoints = input.watchpoints
-			.filter((w) => w.status === "active" && w.competencyIds.includes(comp.id))
+		const activeGoalId = linkedExam?.goalId ?? comp.goalIds.find(id => activeGoalIds.has(id));
+		const activeNodeId = linkedExam?.nodeId;
+		const linkedWatchpoints = watchpoints
+			.filter((w) => w.competencyIds.includes(comp.id))
 			.map((w) => w.id);
 		const id = `blind_retest:${comp.id}`;
-		if (skipped.has(id)) continue;
 		coveredCompIds.add(comp.id);
+		if (skipped.has(id)) continue;
 
 		candidates.push({
 			id,
@@ -130,8 +137,8 @@ export function buildRecommendationsByBudget(
 
 	// 2. Practice Weak Spots (Contrast Drills) when discrimination watchpoints or >=2 active watchpoints in a subject exist
 	const activeWpsBySubject = new Map<string, Watchpoint[]>();
-	for (const wp of input.watchpoints) {
-		if (wp.status !== "active") continue;
+	for (const wp of watchpoints) {
+		if (wp.competencyIds.some(id => coveredCompIds.has(id))) continue;
 		const list = activeWpsBySubject.get(wp.subject) ?? [];
 		list.push(wp);
 		activeWpsBySubject.set(wp.subject, list);
@@ -178,15 +185,14 @@ export function buildRecommendationsByBudget(
 	}
 
 	// 3. Due for Review (Refresh Checks)
-	for (const comp of input.competencies) {
-		if (comp.archived || comp.mergedIntoId) continue;
+	for (const comp of competencies) {
 		if (comp.state.dueState !== "refresh_due") continue;
 		const linkedExam = examByComp.get(comp.id);
-		const activeGoalId = resolveActiveGoalId(comp, linkedExam?.goalId);
-		const activeNodeId = resolveGoalNodeId(activeGoalId, comp);
+		const activeGoalId = linkedExam?.goalId ?? comp.goalIds.find(id => activeGoalIds.has(id));
+		const activeNodeId = linkedExam?.nodeId;
 		const id = `refresh_check:${comp.id}`;
-		if (skipped.has(id)) continue;
 		coveredCompIds.add(comp.id);
+		if (skipped.has(id)) continue;
 
 		candidates.push({
 			id,
@@ -248,19 +254,12 @@ export function buildRecommendationsByBudget(
 			const node = goal.nodes.find((n) => n.id === readiness.nextRecommendedNodeId);
 			const id = `roadmap_node:${goal.id}:${readiness.nextRecommendedNodeId}`;
 			const alreadyCoveredByCompRec =
-				node && node.competencyIds.length > 0 && node.competencyIds.every((cid) => coveredCompIds.has(cid));
+				node && node.competencyIds.length > 0 && node.competencyIds.some((cid) => coveredCompIds.has(canonical(cid)));
 			if (node && !skipped.has(id) && !alreadyCoveredByCompRec) {
 				const recMode = readiness.nextRecommendedMode ?? "teach";
 				const isTeach = recMode === "teach";
 				const canResume = isTeach && Boolean(resumableTopicIds?.includes(node.id));
-				const titlePrefix =
-					recMode === "blind_retest"
-						? "Check next"
-						: recMode === "practice"
-							? "Practice next"
-							: canResume
-								? "Continue"
-								: "Study next";
+				const titlePrefix = topicAction(recMode, canResume).label;
 				const openingPrompt = buildSessionOpeningPrompt({
 					mode: recMode,
 					topicTitle: node.title,
@@ -275,11 +274,11 @@ export function buildRecommendationsByBudget(
 					kind: "roadmap_node",
 					title: `${titlePrefix}: ${node.title}`,
 					reason: readiness.nextRecommendedReason || `Next step in ${goal.title}.`,
-					estimatedMinutes: Math.max(15, Math.min(45, node.estimatedMinutes || 25)),
+					estimatedMinutes: node.estimatedMinutes > 0 ? node.estimatedMinutes : 25,
 					subject: goal.subject,
 					goalId: goal.id,
 					roadmapNodeId: node.id,
-					competencyIds: node.competencyIds,
+					competencyIds: node.competencyIds.map(canonical),
 					priorityScore: 76 + bonus,
 					...(canResume ? { resumable: true } : {}),
 					launch: {
@@ -292,7 +291,7 @@ export function buildRecommendationsByBudget(
 							roadmapNodeId: node.id,
 							subject: goal.subject,
 							topic: node.title,
-							competencyIds: node.competencyIds,
+							competencyIds: node.competencyIds.map(canonical),
 							sessionIntent: recMode,
 						},
 					},
@@ -309,6 +308,7 @@ export function buildRecommendationsByBudget(
 		if (
 			goal.kind === "exam" &&
 			readiness.daysRemaining !== null &&
+			readiness.daysRemaining >= 0 &&
 			readiness.daysRemaining <= 14 &&
 			coverageRatio >= 0.4 &&
 			readiness.dimensions.examSimulationProof.completedCount === 0 &&
@@ -331,17 +331,18 @@ export function buildRecommendationsByBudget(
 		}
 	}
 
+	const warmup: RecommendedAction = {
+		id: "starter:practice",
+		kind: "start_session",
+		title: "Quick 10-minute practice warm-up",
+		reason: "Choose one familiar topic and try a short problem without hints.",
+		estimatedMinutes: 10,
+		priorityScore: 50,
+		launch: { type: "navigate", href: "/chat/new?mode=practice" },
+	};
 	if (candidates.length === 0) {
 		candidates.push(
-			{
-				id: "starter:practice",
-				kind: "start_session",
-				title: "Quick 10-minute practice warm-up",
-				reason: "Start practicing a topic to begin tracking what you can solve independently.",
-				estimatedMinutes: 10,
-				priorityScore: 50,
-				launch: { type: "navigate", href: "/chat/new?mode=practice" },
-			},
+			warmup,
 			{
 				id: "starter:exam",
 				kind: "roadmap_node",
@@ -366,18 +367,27 @@ export function buildRecommendationsByBudget(
 	candidates.sort((a, b) => b.priorityScore - a.priorityScore || a.id.localeCompare(b.id));
 
 	const pickForBudget = (budget: TimeBudgetMinutes): RecommendedAction[] => {
-		const fitting = candidates.filter((c) => c.estimatedMinutes <= budget);
-		if (fitting.length > 0) return fitting.slice(0, 3);
-		// If nothing fits strictly within the requested budget, surface the shortest options cleanly
-		// so the UI can explicitly disclose that they exceed the selected slot.
-		return [...candidates]
-			.sort((a, b) => a.estimatedMinutes - b.estimatedMinutes || b.priorityScore - a.priorityScore || a.id.localeCompare(b.id))
-			.slice(0, 3);
+		const seen = new Set<string>();
+		const available = candidates.filter(c => !skipped.has(c.id));
+		const fitting = available.filter(c => c.estimatedMinutes <= budget);
+		if (!fitting.length && available.length) {
+			if (!skipped.has(warmup.id) && warmup.estimatedMinutes <= budget) fitting.push(warmup);
+			fitting.push(...available.sort((a, b) => a.estimatedMinutes - b.estimatedMinutes));
+		}
+		return fitting.filter(action => {
+			if (action.competencyIds?.some(id => seen.has(id))) return false;
+			for (const id of action.competencyIds ?? []) seen.add(id);
+			return true;
+		}).slice(0, 3);
 	};
 
 	return {
-		"10": pickForBudget(10),
-		"25": pickForBudget(25),
-		"45": pickForBudget(45),
+		competencies,
+		watchpoints,
+		recommendations: {
+			"10": pickForBudget(10),
+			"25": pickForBudget(25),
+			"45": pickForBudget(45),
+		},
 	};
 }

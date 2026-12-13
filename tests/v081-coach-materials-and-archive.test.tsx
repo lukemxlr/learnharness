@@ -135,6 +135,7 @@ async function setupDom({ desktop = true }: { desktop?: boolean } = {}) {
 	for (const [name, next] of Object.entries({
 		React,
 		window: win,
+		self: win,
 		document: doc,
 		Node: win.Node,
 		HTMLElement: win.HTMLElement,
@@ -1002,6 +1003,62 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 		);
 	});
 
+	const router = {
+		bfcacheId: "fixture",
+		back() {},
+		forward() {},
+		refresh() {},
+		hmrRefresh() {},
+		push() {},
+		replace() {},
+		async prefetch() {},
+	};
+
+	it("updates Today quietly after a solution and ignores a late pre-solution response", async () => {
+		const { doc, root } = await setupDom({ desktop: false });
+		const { DashboardPage } = await import("../components/dashboard/dashboard-page.tsx");
+		const { ServerEventsProvider } = await import("../components/server-events.tsx");
+		const origFetch = globalThis.fetch;
+		const pending: Array<(r: Response) => void> = [];
+		let notify!: (data: string) => void;
+		const flashcards = { available: false, enabled: false, dueNow: 0, overdueCount: 0, totalCards: 0, decks: [] };
+		const snapshot = (goals: GoalWithReadiness[]) => ({
+			isColdStart: false, exams: goals, learningGoals: [], recentSessions: [], heatmap12Weeks: [], flashcards,
+			recommendationsByBudget: buildRecommendationsByBudget({ goals, flashcards, competencies: [], watchpoints: [] }),
+			memorySummary: { totalCompetencies: 0, consolidated: 0, provisional: 0, activeWatchpoints: 0, dueBlindRetests: 0, dueRefreshChecks: 0 },
+		});
+		const item = makeGoalWithReadiness();
+		const before = snapshot([makeGoalWithReadiness({
+			nodes: item.goal.nodes.map(node => ({ ...node, estimatedMinutes: 20 })),
+		})]);
+		const after = snapshot([item]);
+		globalThis.fetch = async input => String(input).startsWith("/api/dashboard")
+			? new Promise<Response>(resolve => pending.push(resolve))
+			: new Response("{}", { status: 404 });
+		try {
+			await act(async () => root.render(
+				<AppRouterContext.Provider value={router}>
+					<ServerEventsProvider connect={() => ({
+						onEvent(name, cb) { if (name === "learner-memory-changed") notify = cb; },
+						onOpen() {}, close() {},
+					})}>
+						<InteractionLayersProvider><DashboardPage initialSnapshot={before} /></InteractionLayersProvider>
+					</ServerEventsProvider>
+				</AppRouterContext.Provider>,
+			));
+			const title = after.recommendationsByBudget["25"][0]!.title;
+			assert.ok(!doc.body.textContent?.includes(title));
+			await act(async () => { notify("{}"); notify("{}"); });
+			assert.equal(pending.length, 2);
+			await act(async () => pending[1]!(Response.json(after)));
+			await act(async () => pending[0]!(Response.json(before)));
+			assert.ok(doc.body.textContent?.includes(title));
+			assert.equal(doc.querySelector('[role="dialog"]'), null);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+
 	it("surfaces archived exams in ExamsOverview (even when it was the only exam) and restores them via PUT status=active", async () => {
 		const { doc, root } = await setupDom({ desktop: false });
 		const origFetch = globalThis.fetch;
@@ -1027,28 +1084,24 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 		try {
 			const { ExamsOverview } = await import("../components/exams/exams-overview.tsx");
 			const { ServerEventsProvider } = await import("../components/server-events.tsx");
-			const router = {
-				bfcacheId: "fixture",
-				back() {},
-				forward() {},
-				refresh() {},
-				hmrRefresh() {},
-				push() {},
-				replace() {},
-				async prefetch() {},
-			};
 			await act(async () => {
 				root.render(
 					<AppRouterContext.Provider value={router}>
 						<ServerEventsProvider>
 							<InteractionLayersProvider>
-								<ExamsOverview initialGoals={[item]} initialSimulations={[]} />
+								<ExamsOverview initialGoals={[item]} initialSimulations={[{
+									id: "sim-archive", goalId: item.goal.id, title: "Limits mock", subject: item.goal.subject,
+									status: "in_progress", taskCount: 1, totalPoints: 5, durationMinutes: null,
+									scoreRatio: null, needsReviewCount: 0, committedToMemory: false,
+									createdAt: item.goal.createdAt, updatedAt: item.goal.updatedAt,
+								}]} />
 							</InteractionLayersProvider>
 						</ServerEventsProvider>
 					</AppRouterContext.Provider>,
 				);
 			});
 
+			assert.match(doc.body.textContent ?? "", /Limits mock/);
 			// Open "..." menu and click "Archive plan"
 			const moreBtn = doc.querySelector<HTMLButtonElement>(`button[aria-label="More options for ${item.goal.title}"]`)!;
 			await act(async () => {
@@ -1063,6 +1116,7 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 
 			assert.equal(putBodies.at(-1)?.status, "archived");
 
+			assert.doesNotMatch(doc.body.textContent ?? "", /Limits mock/);
 			// Even though it was the ONLY exam, the archived exam is immediately visible (not lost in an empty state!)
 			assert.ok(doc.querySelector('[data-testid="archived-goal-banner"]'), "Should show archive confirmation banner with Undo");
 			const archivedSection = doc.querySelector('[data-testid="archived-goals-section"]');
@@ -1081,6 +1135,7 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 			});
 
 			assert.equal(putBodies.at(-1)?.status, "active");
+			assert.match(doc.body.textContent ?? "", /Limits mock/);
 			assert.equal(doc.querySelector('[data-testid="archived-goal-card"]'), null, "Restored exam leaves Archived list");
 			assert.ok(doc.body.textContent?.includes("Upcoming Exams"), "Restored exam returns to Upcoming Exams");
 		} finally {

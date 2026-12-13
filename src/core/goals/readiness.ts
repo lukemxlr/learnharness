@@ -7,7 +7,7 @@
 
 import type { MockExamSimulation } from "../contracts/exam-sim.ts";
 import type { ExamReadinessBreakdown, LearningGoal, ReadinessConfidence } from "../contracts/goals.ts";
-import type { CompetencyDerivedState, EvidenceEntry, MasteryStatus, Watchpoint } from "../contracts/learner.ts";
+import type { CompetencyDerivedState, DueState, EvidenceEntry, MasteryStatus, Watchpoint } from "../contracts/learner.ts";
 import { isEvidenceExcluded } from "../contracts/learner.ts";
 import { resolveCanonicalCompetencyId } from "../learner/status.ts";
 import { nodeMasteryStatus, pickNextRoadmapNode } from "./dag.ts";
@@ -20,6 +20,28 @@ export function daysUntilDate(isoDate: string | undefined, now = new Date()): nu
 	if (!Number.isFinite(targetMs)) return null;
 	const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
 	return Math.floor((targetMs - todayStart) / DAY_MS);
+}
+
+export function topicDueState(state: ReturnType<typeof nodeMasteryStatus>): DueState {
+	return state.dueBlindRetest ? "blind_retest_due" : state.dueRefresh ? "refresh_due" : "none";
+}
+
+export function topicAction(mode: NonNullable<ExamReadinessBreakdown["nextRecommendedMode"]>, canResume = false) {
+	const labels = {
+		teach: canResume ? "Continue Learning" : "Learn Topic",
+		practice: "Refresh Topic",
+		blind_retest: "Check Without Hints",
+		refresh_check: "Quick Review",
+	};
+	return { mode, label: labels[mode] };
+}
+
+export function recommendedActionForTopic(status: MasteryStatus, dueState: DueState, canResume = false) {
+	if (dueState === "blind_retest_due") return topicAction("blind_retest");
+	if (dueState === "refresh_due") return topicAction("refresh_check");
+	if (status === "untested") return topicAction("teach", canResume);
+	if (status === "consolidated") return topicAction("practice");
+	return topicAction("blind_retest");
 }
 
 export function computeExamReadiness(params: {
@@ -110,13 +132,9 @@ export function computeExamReadiness(params: {
 	const nextPick = pickNextRoadmapNode(goal, stateByCompetencyId, canonicalIdMap);
 	const nextNodeObj = nextPick.nodeId ? goal.nodes.find((n) => n.id === nextPick.nodeId) : null;
 	const nextNodeState = nextNodeObj ? nodeMasteryStatus(nextNodeObj, stateByCompetencyId, canonicalIdMap) : null;
-	const nextRecommendedMode: "blind_retest" | "practice" | "teach" = !nextNodeState
-		? "teach"
-		: nextNodeState.dueBlindRetest || nextNodeState.status === "watchpoint" || nextNodeState.status === "with_hints"
-			? "blind_retest"
-			: nextNodeState.dueRefresh || nextNodeState.status === "provisional_independent" || nextNodeState.status === "consolidated"
-				? "practice"
-				: "teach";
+	const nextRecommendedMode = nextNodeState
+		? recommendedActionForTopic(nextNodeState.status, topicDueState(nextNodeState)).mode
+		: "teach";
 
 	return {
 		goalId: goal.id,

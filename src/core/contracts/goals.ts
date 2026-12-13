@@ -250,7 +250,7 @@ export interface ExamReadinessBreakdown {
 	nextRecommendedNodeId: string | null;
 	nextRecommendedReason: string;
 	/** Recommended study mode matching nextRecommendedNodeId (backwards-compatible optional). */
-	nextRecommendedMode?: "blind_retest" | "practice" | "teach";
+	nextRecommendedMode?: "blind_retest" | "refresh_check" | "practice" | "teach";
 }
 
 export interface GoalWithReadiness {

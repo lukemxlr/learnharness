@@ -11,8 +11,8 @@ import { BookOpenIcon, CheckCircle2Icon, DumbbellIcon, PlayIcon } from "lucide-r
 import { Button } from "@/components/ui/button";
 import {
 	MASTERY_STATUS_LABELS,
-	type DueState,
-	type MasteryStatus,
+	recommendedActionForTopic,
+	type SessionOpeningMode,
 	type RoadmapModule,
 	type RoadmapNode,
 } from "@/src/core";
@@ -21,22 +21,8 @@ import type { RoadmapNodeDisplayMeta } from "./roadmap-graph";
 import { cn } from "@/lib/utils";
 
 type FilterKind = "all" | "focus" | "progress" | "confident";
-export type TopicLaunchMode = "teach" | "practice" | "blind_retest" | "contrast_drill";
-
-/** Recommended action matched honestly to the student's current mastery state on this topic. */
-export function recommendedActionForTopic(
-	status: MasteryStatus,
-	dueState: DueState,
-	canResume = false,
-): { mode: TopicLaunchMode; label: string } {
-	if (dueState === "blind_retest_due") return { mode: "blind_retest", label: "Check Without Hints" };
-	if (status === "watchpoint") return { mode: "contrast_drill", label: "Practice Weak Spots" };
-	if (dueState === "refresh_due") return { mode: "blind_retest", label: "Quick Review" };
-	if (status === "untested") return { mode: "teach", label: canResume ? "Continue Learning" : "Learn Topic" };
-	if (status === "provisional_independent") return { mode: "blind_retest", label: "Check Without Hints" };
-	if (status === "consolidated") return { mode: "practice", label: "Refresh Topic" };
-	return { mode: "practice", label: "Practice" };
-}
+export type TopicLaunchMode = SessionOpeningMode;
+export { recommendedActionForTopic };
 
 export function RoadmapStructure({
 	nodes,

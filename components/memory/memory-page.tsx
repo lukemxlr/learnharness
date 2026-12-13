@@ -12,7 +12,7 @@
  * - Excluded history entries hidden by default behind a clean toggle, readable when revealed
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -37,6 +37,7 @@ import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import {
 	buildSessionOpeningPrompt,
+	recommendedActionForTopic,
 	GRADING_METHOD_LABELS,
 	MASTERY_STATUS_LABELS,
 	effectiveAssessmentOf, attemptQualification,
@@ -199,11 +200,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const [mergeTargetId, setMergeTargetId] = useState<string>("");
 	const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
+	const refreshId = useRef(0);
 	const refresh = useCallback(async (): Promise<boolean> => {
+		const id = ++refreshId.current;
 		try {
 			const res = await fetch("/api/learner/memory", { cache: "no-store" });
 			if (!res.ok) return false;
-			setSnapshot((await res.json()) as LearnerMemorySnapshot);
+			const next = (await res.json()) as LearnerMemorySnapshot;
+			if (id === refreshId.current) setSnapshot(next);
 			return true;
 		} catch {
 			return false;
@@ -225,6 +229,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	);
 
 	useServerEvent("learner-memory-changed", () => void refresh());
+	useServerEvent("goals-changed", () => void refresh());
 	useServerResync(() => void refresh());
 
 	const subjectCompetencies = useMemo(
@@ -975,26 +980,10 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													{group.items.map((comp) => {
 														const visual = MASTERY_VISUALS[comp.state.masteryStatus];
 														const isDue = comp.state.dueState !== "none";
-														const actionLabel =
-															comp.state.dueState === "blind_retest_due"
-																? "Check Without Hints"
-																: comp.state.dueState === "refresh_due"
-																	? "Quick Review"
-																	: comp.state.masteryStatus === "watchpoint"
-																		? "Practice Weak Spots"
-																		: comp.state.masteryStatus === "provisional_independent"
-																			? "Check Without Hints"
-																			: comp.state.masteryStatus === "consolidated"
-																				? "Refresh Topic"
-																				: "Practice";
-														const intent: SessionIntent =
-															comp.state.dueState === "refresh_due"
-																? "refresh_check"
-																: comp.state.dueState === "blind_retest_due" || comp.state.masteryStatus === "provisional_independent"
-																	? "blind_retest"
-																	: comp.state.masteryStatus === "watchpoint"
-																		? "contrast_drill"
-																		: "practice";
+														const action = recommendedActionForTopic(comp.state.masteryStatus, comp.state.dueState);
+														const { label: actionLabel, mode: intent } = action.mode === "teach"
+															? { label: "Practice", mode: "practice" as const }
+															: action;
 														const goalLinks = snapshot.goalLinksByCompetencyId?.[comp.id] ?? [];
 														const singleGoalLink = goalLinks.length === 1 ? goalLinks[0] : undefined;
 														const launchTeach = (link: (typeof goalLinks)[number], fresh = false) =>

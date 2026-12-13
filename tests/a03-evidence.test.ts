@@ -408,3 +408,27 @@ it("clears earlier text answer when a correcting image-only submission follows, 
 	);
 	assert.equal(called, 0, "re-evaluation must never grade the superseded text alone");
 });
+
+it("updates Today after a voluntary drill with help and a fresh independent check", async () => {
+	const { createGoal, launchGoalSession, getDashboardSnapshot } = await import("../src/server/index.ts");
+	const goal = createGoal({ kind: "exam", title: "Elements", subject: "A08", topics: ["Ions"] });
+	const node = goal.nodes[0]!;
+	const cid = node.competencyIds[0]!;
+	const attempt = (mode: "contrast_drill" | "blind_retest", messages: LhMessage[]) => {
+		const { chatId } = launchGoalSession(goal.id, { nodeId: node.id, mode });
+		stores.chatStore.saveMessages(chatId, acknowledged(messages));
+		recordTurnEvidence(stores.chatStore.getChat(chatId)!);
+		return stores.learnerStore.readEvidence().find(e => e.chatId === chatId)!;
+	};
+	const due = () => getDashboardSnapshot(new Date(time + 2000)).exams
+		.find(item => item.goal.id === goal.id)!.readiness.dueCounts.blindRetest;
+	const helped = attempt("contrast_drill", [pose(), { ...comment, content: [{ type: "text", text: "Na+" }] } as LhMessage,
+		call("assisted", "conclude", solved, 10)]);
+	assert.deepEqual(helped.competencyIds, [cid]);
+	assert.equal(isIndependentUnassistedProof(helped), false);
+	assert.equal(due(), 1);
+	const fresh = attempt("blind_retest", [call("new", "problem", { statement: "Identify the anion", modelSolution: "Cl-" }),
+		answer("new", "Cl-"), call("independent", "conclude", solved, 1000)]);
+	assert.equal(isIndependentUnassistedProof(fresh), true);
+	assert.equal(due(), 0);
+});

@@ -12,7 +12,7 @@
  * 3. Clean 3-path Cold Start focused on student goals (no redundant TopBar buttons or dead-end empty graph).
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -56,31 +56,6 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	const { catalog: modelCatalog } = useModelCatalog();
 	const needsAiSetup = !!modelCatalog && !savedSlotsConfigured(modelCatalog.slots);
 
-	const refresh = useCallback(async () => {
-		setRefreshing(true);
-		try {
-			const res = await fetch("/api/dashboard", { cache: "no-store" });
-			if (!res.ok) {
-				setRefreshError("Could not refresh dashboard — showing your last loaded view.");
-				return;
-			}
-			setSnapshot((await res.json()) as DashboardSnapshot);
-			setRefreshError(null);
-		} catch {
-			setRefreshError("Could not refresh dashboard — showing your last loaded view.");
-		} finally {
-			setRefreshing(false);
-		}
-	}, []);
-
-	useServerEvent("learner-memory-changed", () => void refresh());
-	useServerEvent("goals-changed", () => void refresh());
-	useServerEvent("activity-index-changed", () => void refresh());
-	useServerEvent("chats-changed", () => void refresh());
-	useServerEvent("exam-sim-changed", () => void refresh());
-	useServerEvent("plugin-message", () => void refresh());
-	useServerResync(() => void refresh());
-
 	const [skipping, setSkipping] = useState(false);
 	const [skipError, setSkipError] = useState<string | null>(null);
 	const [skipRetry, setSkipRetry] = useState<(() => void) | null>(null);
@@ -90,49 +65,58 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 		return list.filter((item) => !skippedIds.has(item.id)).slice(0, 3);
 	}, [snapshot.recommendationsByBudget, budget, skippedIds]);
 
-	const fetchRecommendationsWithSkips = useCallback(async (nextSkipped: Set<string>): Promise<boolean> => {
-		setSkipping(true);
-		setSkipError(null);
-		setSkipRetry(null);
+	const requestId = useRef(0);
+	const pendingSkips = useRef<Set<string> | null>(null);
+	const refresh = useCallback(async (nextSkipped?: Set<string>) => {
+		const id = ++requestId.current;
+		if (nextSkipped) pendingSkips.current = nextSkipped;
+		const pending = pendingSkips.current;
+		const skip = [...(pending ?? skippedIds)].join(",");
+		setRefreshing(true);
+		setSkipping(!!pending);
 		try {
-			const skipParam = [...nextSkipped].join(",");
-			const url = skipParam
-				? `/api/learner/recommendations?skip=${encodeURIComponent(skipParam)}`
-				: "/api/learner/recommendations";
-			const res = await fetch(url, { cache: "no-store" });
-			if (!res.ok) {
-				setSkipError("Could not load another suggestion right now. Your current suggestion was kept.");
-				setSkipRetry(() => () => void fetchRecommendationsWithSkips(nextSkipped));
-				return false;
-			}
-			const data = (await res.json().catch(() => ({}))) as {
-				recommendations?: DashboardSnapshot["recommendationsByBudget"];
-			};
-			if (!data.recommendations) {
-				setSkipError("Received an unexpected response while refreshing suggestions. Please retry.");
-				setSkipRetry(() => () => void fetchRecommendationsWithSkips(nextSkipped));
-				return false;
-			}
-			setSkippedIds(nextSkipped);
-			setSnapshot((prev) => ({ ...prev, recommendationsByBudget: data.recommendations! }));
-			return true;
+			const res = await fetch(skip ? `/api/dashboard?skip=${encodeURIComponent(skip)}` : "/api/dashboard", { cache: "no-store" });
+			if (!res.ok) throw new Error();
+			const data = await res.json() as DashboardSnapshot;
+			if (id !== requestId.current) return;
+			setSnapshot(data);
+			if (pending) setSkippedIds(pending);
+			setRefreshError(null);
+			setSkipError(null);
+			setSkipRetry(null);
 		} catch {
-			setSkipError("Network error while loading another suggestion. Check your connection and retry.");
-			setSkipRetry(() => () => void fetchRecommendationsWithSkips(nextSkipped));
-			return false;
+			if (id !== requestId.current) return;
+			if (pending) {
+				setSkipError("Could not load another suggestion right now. Your current suggestion was kept.");
+				setSkipRetry(() => () => void refresh(pending));
+			} else {
+				setRefreshError("Could not refresh dashboard. Showing your last loaded view.");
+			}
 		} finally {
-			setSkipping(false);
+			if (id === requestId.current) {
+				pendingSkips.current = null;
+				setRefreshing(false);
+				setSkipping(false);
+			}
 		}
-	}, []);
+	}, [skippedIds]);
+
+	useServerEvent("learner-memory-changed", () => void refresh());
+	useServerEvent("goals-changed", () => void refresh());
+	useServerEvent("activity-index-changed", () => void refresh());
+	useServerEvent("chats-changed", () => void refresh());
+	useServerEvent("exam-sim-changed", () => void refresh());
+	useServerEvent("plugin-message", () => void refresh());
+	useServerResync(() => void refresh());
 
 	function handleSkipAction(actionId: string) {
 		const nextSkipped = new Set([...skippedIds, actionId]);
-		void fetchRecommendationsWithSkips(nextSkipped);
+		void refresh(nextSkipped);
 	}
 
 	function handleResetSkips() {
 		const empty = new Set<string>();
-		void fetchRecommendationsWithSkips(empty);
+		void refresh(empty);
 	}
 
 	async function startAction(action: RecommendedAction, opts?: { fresh?: boolean }) {
@@ -510,7 +494,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 														</span>
 													) : (
 														<span className="text-warning">
-															(shortest option · over your {budget} min slot)
+															(No remaining option fits {budget} min. Start only if you have extra time.)
 														</span>
 													)}
 												</div>

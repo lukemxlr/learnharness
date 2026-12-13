@@ -16,11 +16,12 @@ export default async function ExamDetailPage({ params, searchParams }: {
 }) {
 	const [{ id }, query] = await Promise.all([params, searchParams]);
 	await requirePageAuth(`/exams/${id}`);
-	const data = getGoalWithReadiness(id);
+	const now = new Date();
+	const memory = getLearnerMemorySnapshot(now);
+	const data = getGoalWithReadiness(id, now, memory);
 	if (!data) notFound();
 	const initialTopic = query.tab === "plan" ? data.goal.nodes.find((node) => node.id === query.topic)?.id : undefined;
 
-	const memory = getLearnerMemorySnapshot();
 	const simulations = listExamSimulations(id);
 	const allChats = stores.chatStore.listChats();
 	const linkedSet = new Set(data.goal.linkedSessionIds);
