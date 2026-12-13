@@ -330,10 +330,53 @@ describe("M2 / A04: E2-A lesson resume, fresh start, permission sync, and isolat
 		stores.chatStore.saveSettings(seededRevokedChat.id, { libraryAccess: { mode: "selected", allowedIds: [fileC.id, fileD.id] } });
 		updateGoal(goal.id, { libraryRefs: [{ id: fileC.id, kind: "file", labelSnapshot: fileC.relPath }] });
 		assert.deepEqual(stores.chatStore.getChat(seededManualChat.id)?.settings?.goalLibrarySync?.syncedIds, [fileC.id, fileD.id]);
+		// Seeding must not invent provenance: fileB was allowed but never in the previous
+		// goal refs, so it is ambiguous (manual pin or pre-baseline revocation) and parks.
+		assert.deepEqual(stores.chatStore.getChat(seededManualChat.id)?.settings?.libraryAccess?.allowedIds, [fileC.id]);
+		assert.deepEqual(stores.chatStore.getChat(seededManualChat.id)?.settings?.goalLibrarySync?.ambiguousIds, [fileB.id]);
 		const manualSynced = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(seededManualChat.id)!);
-		assert.deepEqual(manualSynced?.allowedIds, [fileC.id, fileB.id], "fileB was never in the seeded baseline -> known manual extra");
+		assert.deepEqual(manualSynced?.allowedIds, [fileC.id], "Parked grant must not reactivate after the plan change");
+		assert.deepEqual(stores.chatStore.getChat(seededManualChat.id)?.settings?.goalLibrarySync?.ambiguousIds, [fileB.id]);
+		// Conscious re-grant through the existing selection PATCH makes fileB a known manual extra.
+		const seededRegrant = await patchChatRoute(
+			new Request(`http://localhost/api/chats/${seededManualChat.id}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ libraryAccess: { mode: "selected", allowedIds: [fileC.id, fileB.id] } }),
+			}),
+			{ params: Promise.resolve({ id: seededManualChat.id }) },
+		);
+		assert.equal(seededRegrant.status, 200);
+		const manualRegranted = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(seededManualChat.id)!);
+		assert.deepEqual(manualRegranted?.allowedIds, [fileC.id, fileB.id]);
+		assert.equal(stores.chatStore.getChat(seededManualChat.id)?.settings?.goalLibrarySync?.ambiguousIds, undefined);
 		const revokedSynced = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(seededRevokedChat.id)!);
 		assert.deepEqual(revokedSynced?.allowedIds, [fileC.id], "fileD was in the seeded baseline and left the goal -> revoked");
+
+		// Reviewer lifecycle case: GET shows an already-revoked legacy grant as paused
+		// (projection only, nothing persisted), then a plan change happens BEFORE the
+		// first persisting sync. The parked grant must stay parked through seeding.
+		const lifecycleChat = stores.chatStore.createChat("Legacy Lifecycle Lesson", undefined, { goalId: goal.id, roadmapNodeId: node.id, sessionIntent: "teach" }, true);
+		stores.chatStore.saveSettings(lifecycleChat.id, { libraryAccess: { mode: "selected", allowedIds: [fileC.id, fileA.id] } });
+		const lifecycleGet1 = await getChatRoute(new Request(`http://localhost/api/chats/${lifecycleChat.id}`), { params: Promise.resolve({ id: lifecycleChat.id }) });
+		const lifecycleBody1 = (await lifecycleGet1.json()) as { settings?: { libraryAccess?: { allowedIds: string[] }; goalLibrarySync?: { ambiguousIds?: string[] } } };
+		assert.deepEqual(lifecycleBody1.settings?.libraryAccess?.allowedIds, [fileC.id]);
+		assert.deepEqual(lifecycleBody1.settings?.goalLibrarySync?.ambiguousIds, [fileA.id]);
+		assert.deepEqual(stores.chatStore.getChat(lifecycleChat.id)?.settings?.libraryAccess?.allowedIds, [fileC.id, fileA.id], "GET projection must persist nothing");
+		updateGoal(goal.id, {
+			libraryRefs: [
+				{ id: fileC.id, kind: "file", labelSnapshot: fileC.relPath },
+				{ id: fileB.id, kind: "file", labelSnapshot: fileB.relPath },
+			],
+		});
+		assert.deepEqual(stores.chatStore.getChat(lifecycleChat.id)?.settings?.libraryAccess?.allowedIds, [fileC.id], "Seeding must park the ambiguous grant, not keep it allowed");
+		assert.deepEqual(stores.chatStore.getChat(lifecycleChat.id)?.settings?.goalLibrarySync?.ambiguousIds, [fileA.id]);
+		const lifecycleSynced = syncChatLibraryAccessWithGoal(stores.chatStore.getChat(lifecycleChat.id)!);
+		assert.deepEqual(lifecycleSynced?.allowedIds, [fileC.id, fileB.id], "Plan addition applies; parked fileA must not reactivate");
+		const lifecycleGet2 = await getChatRoute(new Request(`http://localhost/api/chats/${lifecycleChat.id}`), { params: Promise.resolve({ id: lifecycleChat.id }) });
+		const lifecycleBody2 = (await lifecycleGet2.json()) as { settings?: { libraryAccess?: { allowedIds: string[] }; goalLibrarySync?: { ambiguousIds?: string[] } } };
+		assert.deepEqual(lifecycleBody2.settings?.libraryAccess?.allowedIds, [fileC.id, fileB.id]);
+		assert.deepEqual(lifecycleBody2.settings?.goalLibrarySync?.ambiguousIds, [fileA.id]);
 	});
 
 	it("keeps separate plans with the same topic isolated, ignores similar-title chats, excludes graph-context sessions, and handles chat/goal deletion cleanly", async () => {

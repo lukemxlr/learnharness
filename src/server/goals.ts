@@ -44,7 +44,7 @@ import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts
 import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type AssembledMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
 import { expandLibraryRefsToMaterialSources } from "./library.ts";
-import { syncGoalLibraryAccess, type GoalLibrarySyncMeta, type LibraryRef, type SessionLibraryAccess } from "../core/contracts/library.ts";
+import { isValidLibraryEntryId, syncGoalLibraryAccess, type GoalLibrarySyncMeta, type LibraryRef, type SessionLibraryAccess } from "../core/contracts/library.ts";
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
@@ -261,11 +261,16 @@ function linkCompetenciesForNodes(goal: LearningGoal, nodes: RoadmapNode[]): Roa
 /**
  * Before a goal's libraryRefs change, secure the PREVIOUS refs as the synced
  * baseline on linked legacy sessions that have none yet. Later syncs can then
- * tell revoked goal grants (in baseline, no longer in goal) apart from known
- * manual extras (never in baseline) instead of treating both as ambiguous.
+ * tell revoked goal grants (in baseline, no longer in goal) apart from manual
+ * extras added AFTER a baseline existed. Grants already allowed but outside
+ * the previous refs have no provenance (manual pin or pre-baseline revocation
+ * are indistinguishable), so seeding must park them in ambiguousIds and drop
+ * them from effective access — a baseline derived from current state alone
+ * must never promote them to manual extras on the next sync.
  */
 function seedLegacyGoalSyncBaseline(goal: LearningGoal, previousGoalIds: string[]) {
 	const linked = new Set(goal.linkedSessionIds);
+	const previousSet = new Set(previousGoalIds);
 	for (const summary of stores.chatStore.listChats()) {
 		if (!linked.has(summary.id) && summary.learningContext?.goalId !== goal.id) continue;
 		const settings = summary.settings;
@@ -273,9 +278,22 @@ function seedLegacyGoalSyncBaseline(goal: LearningGoal, previousGoalIds: string[
 		const access = settings.libraryAccess;
 		if (!access || access.mode !== "selected") continue;
 		if (Array.isArray(settings.goalLibrarySync?.syncedIds)) continue;
+		const keptIds = access.allowedIds.filter((id) => previousSet.has(id));
+		const parkedIds = access.allowedIds.filter((id) => !previousSet.has(id));
+		const ambiguousIds = Array.from(
+			new Set([
+				...(settings.goalLibrarySync?.ambiguousIds ?? []).filter((id) => isValidLibraryEntryId(id)),
+				...parkedIds,
+			]),
+		).filter((id) => !previousSet.has(id));
 		stores.chatStore.saveSettings(summary.id, {
 			...settings,
-			goalLibrarySync: { ...settings.goalLibrarySync, syncedIds: previousGoalIds },
+			libraryAccess: { mode: "selected", allowedIds: keptIds },
+			goalLibrarySync: {
+				...settings.goalLibrarySync,
+				syncedIds: previousGoalIds,
+				...(ambiguousIds.length > 0 ? { ambiguousIds } : {}),
+			},
 		});
 	}
 }
