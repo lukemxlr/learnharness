@@ -33,7 +33,7 @@ const {
 	uploadToLibrary,
 } = await import("../src/server/index.ts");
 const { GET: getChatsRoute } = await import("../app/api/chats/route.ts");
-const { PATCH: patchChatRoute } = await import("../app/api/chats/[id]/route.ts");
+const { GET: getChatRoute, PATCH: patchChatRoute } = await import("../app/api/chats/[id]/route.ts");
 const { POST: postGoalSessionRoute } = await import("../app/api/goals/[id]/sessions/route.ts");
 
 after(() => {
@@ -260,6 +260,23 @@ describe("M2 / A04: E2-A lesson resume, fresh start, permission sync, and isolat
 			[fileA.id, fileB.id, fileC.id],
 		);
 		assert.deepEqual(pureRes.libraryAccess, { mode: "selected", allowedIds: [fileA.id] });
+
+		// Review P2: legacy selected chat without sync meta keeps manually pinned extras on first sync
+		const legacySync = syncGoalLibraryAccess(
+			{ mode: "selected", allowedIds: [fileA.id, fileD.id] },
+			undefined,
+			[fileA.id, fileB.id],
+		);
+		assert.deepEqual(legacySync.libraryAccess, { mode: "selected", allowedIds: [fileA.id, fileB.id, fileD.id] });
+		const legacyResync = syncGoalLibraryAccess(legacySync.libraryAccess, legacySync.goalLibrarySync, [fileA.id, fileB.id]);
+		assert.deepEqual(legacyResync.libraryAccess.allowedIds, [fileA.id, fileB.id, fileD.id], "Preserved manual pin must stay stable across later syncs");
+
+		// Review P3: GET projection synthesizes goal libraryAccess even when the legacy record has no settings
+		const legacyChat = stores.chatStore.createChat("Legacy M2 Lesson", undefined, { goalId: goal.id, roadmapNodeId: node.id, sessionIntent: "teach" }, true);
+		const legacyGet = await getChatRoute(new Request(`http://localhost/api/chats/${legacyChat.id}`), { params: Promise.resolve({ id: legacyChat.id }) });
+		assert.equal(legacyGet.status, 200);
+		const legacyBody = (await legacyGet.json()) as { settings?: { libraryAccess?: { mode: string; allowedIds: string[] } } };
+		assert.deepEqual(legacyBody.settings?.libraryAccess, { mode: "selected", allowedIds: [fileC.id, fileD.id] });
 	});
 
 	it("keeps separate plans with the same topic isolated, ignores similar-title chats, excludes graph-context sessions, and handles chat/goal deletion cleanly", async () => {

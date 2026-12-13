@@ -403,6 +403,7 @@ export function ScopeArchitectPanel({
 		try {
 			const uploadedNames: string[] = [];
 			const rejected: string[] = [];
+			const skippedNotices: string[] = [];
 			const unavailableCloud: string[] = [];
 			const newRefs: Array<ReturnType<typeof toLibraryRef>> = [];
 			for (const file of Array.from(files)) {
@@ -427,8 +428,14 @@ export function ScopeArchitectPanel({
 					throw new Error(errPayload.error ?? `Could not attach "${file.name}".`);
 				}
 				const result = (await res.json()) as LibraryUploadResult;
-				newRefs.push(...[...result.added, ...(result.reused ?? []), ...result.updated].map(toLibraryRef));
-				uploadedNames.push(file.name);
+				const linkedEntries = [...result.added, ...(result.reused ?? []), ...result.updated];
+				if (linkedEntries.length > 0) {
+					newRefs.push(...linkedEntries.map(toLibraryRef));
+					uploadedNames.push(file.name);
+				}
+				for (const skipped of result.skipped ?? []) {
+					skippedNotices.push(`Could not add ${skipped.path}: ${skipped.reason}.`);
+				}
 			}
 			if (newRefs.length > 0) {
 				const merged = [...(goal.libraryRefs ?? [])];
@@ -454,6 +461,9 @@ export function ScopeArchitectPanel({
 				notices.push(
 					`Unsupported file type: ${rejected.join(", ")}. Supported formats: PDF, images, Markdown, text, LaTeX, HTML, code, Jupyter notebooks, Office (.docx, .pptx, .xlsx, .odt, .odp), and EPUB.`,
 				);
+			}
+			if (skippedNotices.length > 0) {
+				notices.push(...skippedNotices);
 			}
 			if (notices.length > 0) setStatusMessage(notices.join(" "));
 		} catch (err) {

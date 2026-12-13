@@ -616,6 +616,134 @@ describe("v0.8.1 Study Plan Coach UI: desktop uploads, DnD, macOS iCloud, librar
 	});
 });
 
+describe("M2 review fix: skipped Study Library uploads are surfaced, never reported as added", () => {
+	it("Coach: skipped upload shows the server reason, reports no addition, and links nothing to the goal", async () => {
+		const { win, doc, root } = await setupDom({ desktop: true });
+		const origFetch = globalThis.fetch;
+		const fetchCalls: Array<{ url: string; method: string }> = [];
+		const goalData = makeGoalWithReadiness({ nodes: [] });
+
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			fetchCalls.push({ url, method });
+			if (url === "/api/models") {
+				return new Response(JSON.stringify({ models: [{ provider: "claude-code", id: "sonnet", name: "Claude Sonnet" }] }), { status: 200 });
+			}
+			if (url === "/api/library/upload" && method === "POST") {
+				return new Response(
+					JSON.stringify({
+						added: [],
+						updated: [],
+						reused: [],
+						skipped: [{ path: "Study Plans/Calculus Midterm/Big.pdf", reason: "File exceeds the 25 MB limit." }],
+						foldersCreated: 0,
+						totalBytes: 0,
+					}),
+					{ status: 200 },
+				);
+			}
+			if (url.endsWith(`/api/goals/${goalData.goal.id}`) && method === "PUT") {
+				return new Response(JSON.stringify(goalData), { status: 200 });
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		}) as typeof fetch;
+
+		try {
+			const { ScopeArchitectPanel } = await import("../components/exams/scope-architect-panel.tsx");
+			await act(async () => {
+				root.render(
+					<InteractionLayersProvider>
+						<FilePathDropZone>
+							<ScopeArchitectPanel goal={goalData.goal} readiness={goalData.readiness} onUpdated={() => {}} />
+						</FilePathDropZone>
+					</InteractionLayersProvider>,
+				);
+			});
+			const attachBtn = doc.querySelector<HTMLButtonElement>('[data-testid="attach-files"]')!;
+			const picker = doc.querySelector<HTMLInputElement>('[data-testid="attach-files-input"]')!;
+			picker.click = () => {};
+			await act(async () => {
+				attachBtn.click();
+			});
+			const pdfFile = new File([makeTextPdf(2, "REVIEW")], "Big.pdf", { type: "application/pdf" });
+			Object.defineProperty(picker, "files", { configurable: true, value: [pdfFile] });
+			await act(async () => {
+				picker.dispatchEvent(new win.Event("change", { bubbles: true }));
+			});
+			assert.ok(
+				doc.body.textContent?.includes("Could not add Study Plans/Calculus Midterm/Big.pdf: File exceeds the 25 MB limit."),
+				"Skipped upload reason must be surfaced to the learner",
+			);
+			assert.ok(!doc.body.textContent?.includes("Added Big.pdf"), "Skipped upload must never be reported as added");
+			assert.equal(
+				fetchCalls.some((c) => c.url.endsWith(`/api/goals/${goalData.goal.id}`) && c.method === "PUT"),
+				false,
+				"Skipped upload must not link anything onto the goal",
+			);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+
+	it("Exam material picker: skipped upload shows the server reason and adds no ref", async () => {
+		const { win, doc, root } = await setupDom({ desktop: true });
+		const origFetch = globalThis.fetch;
+		let capturedRefs: unknown[] | undefined;
+
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "/api/library/upload" && (init?.method ?? "GET") === "POST") {
+				return new Response(
+					JSON.stringify({
+						added: [],
+						updated: [],
+						reused: [],
+						skipped: [{ path: "Practice Exams/Big.pdf", reason: "Quota reached." }],
+						foldersCreated: 0,
+						totalBytes: 0,
+					}),
+					{ status: 200 },
+				);
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		}) as typeof fetch;
+
+		try {
+			const { ExamMaterialPicker } = await import("../components/library/exam-material-picker.tsx");
+			await act(async () => {
+				root.render(
+					<InteractionLayersProvider>
+						<ExamMaterialPicker
+							refs={[]}
+							setRefs={(next) => {
+								capturedRefs = next;
+							}}
+							attachments={[]}
+							setAttachments={() => {}}
+							onUploading={() => {}}
+						/>
+					</InteractionLayersProvider>,
+				);
+			});
+			const input = doc.querySelector<HTMLInputElement>('input[aria-label="Upload exam materials"]')!;
+			assert.ok(input, "exam upload input present");
+			const pdfFile = new File([makeTextPdf(2, "REVIEW")], "Big.pdf", { type: "application/pdf" });
+			Object.defineProperty(input, "files", { configurable: true, value: [pdfFile] });
+			await act(async () => {
+				input.dispatchEvent(new win.Event("change", { bubbles: true }));
+			});
+			assert.ok(
+				doc.body.textContent?.includes("Could not add Practice Exams/Big.pdf: Quota reached."),
+				"Skipped upload reason must be surfaced to the learner",
+			);
+			assert.deepEqual(capturedRefs, [], "Skipped upload must not add any library ref");
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+});
+
 describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence", () => {
 	it("preserves all topics, competencies, materials, and linked sessions across archive and restore", () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-goals-archive-"));

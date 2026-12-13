@@ -30,6 +30,7 @@ export function ExamMaterialPicker({ refs, setRefs, attachments, setAttachments,
 						onUploading(true);
 						const merged = [...refs];
 						const seen = new Set(merged.map((ref) => ref.id));
+						const skippedNotices: string[] = [];
 						try {
 							for (const file of files) {
 								const form = new FormData();
@@ -49,9 +50,14 @@ export function ExamMaterialPicker({ refs, setRefs, attachments, setAttachments,
 										merged.push(ref);
 									}
 								}
+								for (const skipped of result.skipped ?? []) {
+									skippedNotices.push(`Could not add ${skipped.path}: ${skipped.reason}.`);
+								}
 							}
+							if (skippedNotices.length > 0) setError(skippedNotices.join(" "));
 						} catch (err) {
-							setError(err instanceof Error ? err.message : "Could not upload materials.");
+							const message = err instanceof Error ? err.message : "Could not upload materials.";
+							setError(skippedNotices.length > 0 ? `${message} ${skippedNotices.join(" ")}` : message);
 						} finally {
 							setRefs(merged);
 							onUploading(false);

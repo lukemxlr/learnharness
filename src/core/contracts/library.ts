@@ -207,7 +207,10 @@ export function syncGoalLibraryAccess(
 			goalLibrarySync: { syncedIds: nextGoalIds, userRestricted: true },
 		};
 	}
-	const userExtras = prevSynced ? current.allowedIds.filter((id) => !prevSynced.has(id)) : [];
+	// No sync meta (legacy chat): provenance unknown, so preserve current grants outside the goal set instead of dropping manual pins.
+	const userExtras = prevSynced
+		? current.allowedIds.filter((id) => !prevSynced.has(id))
+		: current.allowedIds.filter((id) => !nextGoalSet.has(id));
 	return {
 		libraryAccess: { mode: "selected", allowedIds: Array.from(new Set([...nextGoalIds, ...userExtras])) },
 		goalLibrarySync: { syncedIds: nextGoalIds },
