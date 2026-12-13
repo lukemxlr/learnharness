@@ -276,7 +276,7 @@ function evidenceAttempts(chat: ChatRecord) {
 	const { messages } = chat;
 	for (const [i, msg] of messages.entries()) {
 		if (msg.role === "assistant") {
-			const batch = [];
+			const batch: Extract<Message, { role: "toolResult" }>[] = [];
 			for (let j = i + 1; j < messages.length; j++) {
 				const next = messages[j]!;
 				if (next.role === "assistant") break;
