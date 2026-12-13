@@ -63,6 +63,29 @@ it("grades only the preceding answer, never a different or future answer, and ke
 });
 
 const pose = (id = "p") => call(id,"problem",{statement:"Identify the ion",modelSolution:"Na+"});
+it("keeps a corrected assisted outcome off R0 without changing the original", async () => {
+	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
+	const [entry] = capture([pose(), call("clean", "conclude", solved)]);
+	await adjustEvidenceEntry(entry!.id, { action:"override", reasonCategory:"other",
+		overrideAssessment:{ outcome:"solved_with_hints", rung:"R0" } });
+	const updated = stores.learnerStore.readEvidence().find(e => e.id === entry!.id)!;
+	assert.deepEqual(updated.original, entry!.original);
+	assert.equal(effectiveAssessmentOf(updated).assessment.rung, "R1");
+});
+it("persists confirmed support despite contradictory conclude rungs", async () => {
+	const { concludeTool } = await import("../src/agent/tools/practice.ts");
+	for (const rung of ["R0", null, "R3"] as const) {
+		const args = { outcome: "solvedWithHints", rung, verdict: "With help", missClass: null, retest: false } as const;
+		const gate = { problemActive: true };
+		const ack = await concludeTool(gate).execute("end", args);
+		assert.equal(gate.problemActive, false);
+		const [entry] = capture([pose(), call("end", "conclude", args), { ...result("end", {}, "conclude"), ...ack } as LhMessage]);
+		assert.equal(entry!.original.outcome, "solved_with_hints");
+		assert.equal(entry!.independence, "assisted");
+		assert.equal(entry!.original.rung, rung === "R3" ? "R3" : "R1");
+		assert.equal(isIndependentUnassistedProof(entry!), false);
+	}
+});
 const comment = { id:"hint", role:"assistant", timestamp:time+5, content:[{type:"text",text:"Look at the colour."}] } as LhMessage;
 it("keeps earlier questions independent and distinguishes uncertain, supported and invalid plugin poses", () => {
 	const [clean, uncertain, helped, invalid, code] = capture([

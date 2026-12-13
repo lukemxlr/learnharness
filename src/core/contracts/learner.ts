@@ -303,6 +303,12 @@ export function formatRungLabel(rung: PracticeRung | null | undefined): string {
 	return RUNG_LABELS[rung];
 }
 
+export function hasConfirmedSupport(entry: EvidenceEntry, assessment: EvidenceAssessment): boolean {
+	return entry.independence === "assisted" || [entry.original, assessment].some(
+		a => a.outcome === "solved_with_hints" || (a.rung && a.rung !== "R0"),
+	);
+}
+
 /** Whether an evidence entry is currently excluded by its latest adjustment. */
 export function isEvidenceExcluded(entry: EvidenceEntry): boolean {
 	if (!entry.adjustments.length) return false;

@@ -17,7 +17,7 @@ import type {
 	SessionLearningContext,
 	Watchpoint,
 } from "../contracts/learner.ts";
-import { MASTERY_STATUS_LABELS, DUE_STATE_LABELS, formatRungLabel, effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
+import { MASTERY_STATUS_LABELS, DUE_STATE_LABELS, formatRungLabel, effectiveAssessmentOf, hasConfirmedSupport, isEvidenceExcluded } from "../contracts/learner.ts";
 
 const PANEL_OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 	solved: "Solved",
@@ -34,7 +34,10 @@ export function attemptQualification(entry: EvidenceEntry) {
 	if (entry.independence === "uncertain") return "Independence unverified";
 	if (entry.independence === "automated") return "Automated check only";
 	if (entry.independence === "stuck") return "Help requested";
-	if (effectiveAssessmentOf(entry).isManualOverride) return "Unverified correction";
+	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
+	if (isManualOverride) return "Unverified correction";
+	// Older assessments can claim no help despite confirmed support.
+	if ((!assessment.rung || assessment.rung === "R0") && hasConfirmedSupport(entry, assessment)) return "With hints";
 	return undefined;
 }
 

@@ -46,7 +46,12 @@ it("qualifies the same attempts in the session, learning history and topic inspe
 		independence:id === "manual" ? undefined : id === "automated" ? "automated" : "uncertain",
 		adjustments:id === "manual" ? [{id:"adj",at,actor:"learner",action:"override",reasonCategory:"other",isManualOverride:true,newAssessment:original}] : [],
 	}));
-	const labels = ["Independence unverified","Automated check only","Unverified correction"];
+	for (const rung of ["R0", null] as const) {
+		const id = "help-" + rung;
+		evidence.push({ ...evidence[0]!, id, dedupeKey:id, independence:rung ? "assisted" : undefined,
+			original:{ ...original, outcome:"solved_with_hints", rung } });
+	}
+	const labels = ["Independence unverified","Automated check only","Unverified correction","With hints","With hints"];
 	const panel = buildSessionPanelView({chatId:"chat",activeProblem:false,evidence,competencies:[],watchpoints:[]});
 	assert.deepEqual(panel.recentSessionEvidence.map(e=>e.summaryLabel).sort(),[...labels].sort());
 	const node = {id:"n",moduleId:"m",title:"Groups",description:"",estimatedMinutes:20,competencyIds:["c"],prerequisites:[],operators:[]};
@@ -55,6 +60,7 @@ it("qualifies the same attempts in the session, learning history and topic inspe
 		onLaunch={()=>{}} onSaveNode={async()=>{}} onDeleteNode={async()=>{}} />);
 	for (const label of labels) assert.ok(inspector.includes(label),label);
 	assert.doesNotMatch(inspector,/Without help/);
+	assert.equal(inspector.match(/Solved with Hints \(With hints\)/g)?.length, 2);
 	await withDom(async()=>Response.json({}),async ({render,document})=>{
 		const router = { bfcacheId:"fixture",back(){},forward(){},refresh(){},hmrRefresh(){},push(){},replace(){},async prefetch(){} };
 		await render(<AppRouterContext.Provider value={router}><ServerEventsProvider><MemoryPage initialSnapshot={{

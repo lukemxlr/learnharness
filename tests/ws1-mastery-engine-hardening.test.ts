@@ -340,6 +340,8 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 				topic: "Recursion",
 				competencyIds: [compCode.id],
 			});
+			const occurrence = { messageId: "tc_p1", contentIndex: 0, toolCallId: "code_1", toolName: "coding_question" };
+			const input = { question: "Implement factorial(n)", type: "check", nodeId: "node", payload: {} };
 			stores.chatStore.saveMessages(teachChat.id, [
 				{
 					id: "tc_e1",
@@ -370,10 +372,17 @@ describe("WS-1 Mastery Engine Semantics & Legacy Repair", () => {
 					role: "assistant",
 					stopReason: "toolUse",
 					timestamp: Date.parse("2026-11-10T14:05:00Z"),
-					content: [{ type: "toolCall", id: "code_1", name: "coding_question", arguments: { question: "Implement factorial(n)" } }],
+					content: [{ type: "toolCall", id: "code_1", name: "coding_question", arguments: input }],
+					lhQuestions: { "0": {
+						occurrence, questionId: "q1", pluginId: "coding-questions", typeId: "coding", contractVersion: 1,
+						protocolVersion: 2, variant: "teach", label: "Coding", input,
+						questionSchema: { type: "object" }, answerSchema: { type: "string" },
+						showThinking: true, requiresAnswerRefinement: false, requiresGrading: true,
+					} },
 				},
 				{
 					id: "tc_p2",
+					lhQuestionOccurrence: occurrence,
 					role: "toolResult",
 					toolCallId: "code_1",
 					toolName: "coding_question",

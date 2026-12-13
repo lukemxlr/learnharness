@@ -27,7 +27,7 @@ import type {
 	SessionLearningContext,
 	Watchpoint,
 } from "../core/contracts/learner.ts";
-import { effectiveAssessmentOf, isEvidenceExcluded } from "../core/contracts/learner.ts";
+import { effectiveAssessmentOf, hasConfirmedSupport, isEvidenceExcluded } from "../core/contracts/learner.ts";
 import { emitAppDbEvent, withAppTransaction } from "../store/sqlite/db.ts";
 import { daysUntilDate } from "../core/goals/readiness.ts";
 import { computeUserAdjustmentStats } from "../core/learner/accuracy.ts";
@@ -528,6 +528,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					}
 				} else {
 					rung = normalizeRung(args.rung);
+					if (outcome === "solved_with_hints" && (!rung || rung === "R0")) rung = "R1";
 				}
 				const missClass = normalizeMissClass(args.missClass);
 				const verdict = typeof args.verdict === "string" && args.verdict.trim()
@@ -1433,8 +1434,7 @@ export async function adjustEvidenceEntry(
 				throw new Error("Assessment changed during re-evaluation. Please retry.");
 			}
 			const next = adjustment.newAssessment;
-			if (next && (entry.independence === "assisted" || entry.original.outcome === "solved_with_hints" ||
-				(entry.original.rung && entry.original.rung !== "R0"))) {
+			if (next && hasConfirmedSupport(entry, next)) {
 				if (next.outcome === "solved") next.outcome = "solved_with_hints";
 				if (!next.rung || next.rung === "R0") next.rung = entry.original.rung && entry.original.rung !== "R0" ? entry.original.rung : "R1";
 			} else if (next && (entry.independence || adjustment.isManualOverride) && next.rung === "R0") next.rung = null;
