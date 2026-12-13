@@ -459,5 +459,53 @@ describe("M2 / A04: E2-A lesson resume, fresh start, permission sync, and isolat
 		assert.equal(orphanChatB.learningContext?.goalId, undefined);
 		assert.equal(orphanChatB.learningContext?.roadmapNodeId, undefined);
 		assert.ok(stores.goalsStore.getGoal(goalA.id));
+
+		// NO-GO #3 lifecycle: deleting the goal must persist effective grants BEFORE
+		// unlinking, so parked/revoked legacy grants cannot reactivate as free-chat access.
+		const delUpload = await uploadToLibrary({
+			files: [
+				{ relativePath: "del-a.md", bytes: Buffer.from("A") },
+				{ relativePath: "del-x.md", bytes: Buffer.from("X") },
+			],
+			folderPath: "Study Plans/Del Lifecycle",
+			conflictPolicy: "preserve",
+			dataDir: tempDir,
+		});
+		const delA = delUpload.added.find((e) => e.name === "del-a.md")!;
+		const delX = delUpload.added.find((e) => e.name === "del-x.md")!;
+		const delRefA = { id: delA.id, kind: "file" as const, labelSnapshot: delA.relPath };
+		const delRefX = { id: delX.id, kind: "file" as const, labelSnapshot: delX.relPath };
+
+		// Legacy case: GET pauses delX (projection only), goal deleted before any persisting sync.
+		const delGoalA = createGoal({ kind: "exam", title: "Del Lifecycle A", subject: "Mathematik", topics: ["Grenzwerte"] });
+		updateGoal(delGoalA.id, { libraryRefs: [delRefA] });
+		const delNodeA = stores.goalsStore.getGoal(delGoalA.id)!.nodes[0]!;
+		const legacyDelChat = stores.chatStore.createChat("Legacy Del Lesson", undefined, { goalId: delGoalA.id, roadmapNodeId: delNodeA.id, sessionIntent: "teach" }, true);
+		stores.chatStore.saveSettings(legacyDelChat.id, { libraryAccess: { mode: "selected", allowedIds: [delA.id, delX.id] } });
+		const delGet1 = await getChatRoute(new Request(`http://localhost/api/chats/${legacyDelChat.id}`), { params: Promise.resolve({ id: legacyDelChat.id }) });
+		const delBody1 = (await delGet1.json()) as { settings?: { libraryAccess?: { allowedIds: string[] }; goalLibrarySync?: { ambiguousIds?: string[] } } };
+		assert.deepEqual(delBody1.settings?.libraryAccess?.allowedIds, [delA.id]);
+		assert.deepEqual(delBody1.settings?.goalLibrarySync?.ambiguousIds, [delX.id]);
+		assert.equal(deleteGoal(delGoalA.id), true);
+		const orphanLegacy = stores.chatStore.getChat(legacyDelChat.id)!;
+		assert.equal(orphanLegacy.learningContext?.goalId, undefined);
+		assert.deepEqual(orphanLegacy.settings?.libraryAccess?.allowedIds, [delA.id], "Parked grant must stay excluded after unlink");
+		assert.deepEqual(orphanLegacy.settings?.goalLibrarySync?.ambiguousIds, [delX.id]);
+		assert.deepEqual(orphanLegacy.settings?.goalLibrarySync?.syncedIds, [delA.id]);
+		const delGet2 = await getChatRoute(new Request(`http://localhost/api/chats/${legacyDelChat.id}`), { params: Promise.resolve({ id: legacyDelChat.id }) });
+		const delBody2 = (await delGet2.json()) as { settings?: { libraryAccess?: { allowedIds: string[] } } };
+		assert.deepEqual(delBody2.settings?.libraryAccess?.allowedIds, [delA.id]);
+
+		// Modern case: baseline-known session, material removed from plan, plan deleted before any sync.
+		const delGoalB = createGoal({ kind: "exam", title: "Del Lifecycle B", subject: "Mathematik", topics: ["Grenzwerte"] });
+		updateGoal(delGoalB.id, { libraryRefs: [delRefA, delRefX] });
+		const delNodeB = stores.goalsStore.getGoal(delGoalB.id)!.nodes[0]!;
+		const modernDelChat = launchGoalSession(delGoalB.id, { nodeId: delNodeB.id, mode: "teach" });
+		updateGoal(delGoalB.id, { libraryRefs: [delRefA] });
+		assert.equal(deleteGoal(delGoalB.id), true);
+		const orphanModern = stores.chatStore.getChat(modernDelChat.chatId)!;
+		assert.equal(orphanModern.learningContext?.goalId, undefined);
+		assert.deepEqual(orphanModern.settings?.libraryAccess?.allowedIds, [delA.id], "Baseline revocation must survive unlink");
+		assert.equal(orphanModern.settings?.goalLibrarySync?.ambiguousIds, undefined);
 	});
 });

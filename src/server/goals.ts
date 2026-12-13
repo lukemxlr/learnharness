@@ -22,7 +22,7 @@ import {
 	type ScopeContract,
 	type ScopeMaterialCoverage,
 } from "../core/contracts/goals.ts";
-import type { ChatRecord } from "../core/contracts/chat.ts";
+import type { ChatRecord, ChatSettings } from "../core/contracts/chat.ts";
 import type { LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
@@ -434,10 +434,25 @@ export function deleteGoal(id: string): boolean {
 		// session that belonged to the deleted goal, and stale node-only links
 		// whose node no surviving goal owns. Chats with another surviving goal
 		// are never touched.
+		// Before unlinking, persist the grants effective against the LAST valid
+		// goal (sync is pure/idempotent): after decoupling the turn path reads
+		// raw settings, so revoked/parked grants must already be excluded there.
+		const deletedGoalIds = existing?.libraryRefs?.map((ref) => ref.id) ?? [];
+		const syncedOnUnlink = new Set<string>();
+		const persistSyncedGrantsBeforeUnlink = (chatId: string, settings: ChatSettings | undefined) => {
+			const synced = syncGoalLibraryAccess(settings?.libraryAccess, settings?.goalLibrarySync, deletedGoalIds);
+			stores.chatStore.saveSettings(chatId, {
+				...settings,
+				libraryAccess: synced.libraryAccess,
+				goalLibrarySync: synced.goalLibrarySync,
+			});
+			syncedOnUnlink.add(chatId);
+		};
 		for (const summary of stores.chatStore.listChats()) {
 			const context = summary.learningContext;
 			if (!context) continue;
 			if (context.goalId === id) {
+				persistSyncedGrantsBeforeUnlink(summary.id, summary.settings);
 				const nextContext: SessionLearningContext = { ...context };
 				delete nextContext.goalId;
 				delete nextContext.roadmapNodeId;
@@ -459,15 +474,17 @@ export function deleteGoal(id: string): boolean {
 		// are reconciled via saveLearningContext so columns and JSON stay aligned.
 		const chatFilter = buildGoalOrNodeWhere(id, exclusivelyDeletedNodeIds);
 		const staleChatRows = db
-			.prepare(`SELECT id, learning_context_json FROM chats WHERE ${chatFilter.whereSql}`)
-			.all(...chatFilter.params) as Array<{ id: string; learning_context_json: string | null }>;
+			.prepare(`SELECT id, goal_id, learning_context_json FROM chats WHERE ${chatFilter.whereSql}`)
+			.all(...chatFilter.params) as Array<{ id: string; goal_id: string | null; learning_context_json: string | null }>;
 		for (const row of staleChatRows) {
 			let nextContext: SessionLearningContext = {};
+			let hadGoalLink = row.goal_id === id;
 			if (row.learning_context_json) {
 				try {
 					const parsed = JSON.parse(row.learning_context_json) as unknown;
 					if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
 						nextContext = { ...(parsed as SessionLearningContext) };
+						if (nextContext.goalId === id) hadGoalLink = true;
 						if (nextContext.goalId === id) {
 							delete nextContext.goalId;
 							delete nextContext.roadmapNodeId;
@@ -482,6 +499,10 @@ export function deleteGoal(id: string): boolean {
 				} catch {
 					/* fall back to empty context to clear stale columns */
 				}
+			}
+			if (hadGoalLink && !syncedOnUnlink.has(row.id)) {
+				// Drifted row (column linked, JSON missing/stale): same persist-before-unlink.
+				persistSyncedGrantsBeforeUnlink(row.id, stores.chatStore.getChat(row.id)?.settings);
 			}
 			stores.chatStore.saveLearningContext?.(row.id, nextContext);
 			chatsDirty = true;
