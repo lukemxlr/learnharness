@@ -389,6 +389,13 @@ function evidenceAttempts(chat: ChatRecord) {
 	return { events, dismissals };
 }
 
+function nativeAnswer(details: Partial<QuestionAnswerData>, fallback?: string) {
+	if (details.kind === "quiz" && Array.isArray(details.answers)) {
+		return details.dontKnow ? undefined : details.answers.map(a => a.label).join(", ");
+	}
+	return details.text?.trim() || fallback;
+}
+
 function extractReevalOriginalContext(entry: EvidenceEntry) {
 	const chat = entry.chatId && stores.chatStore.getChat(entry.chatId);
 	if (!chat || !entry.toolCallId) return null;
@@ -414,7 +421,7 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 		return {
 			statement: typeof input.question === "string" ? input.question : undefined,
 			modelSolution: typeof key === "string" ? key : undefined,
-			answer: question?.answer ?? details?.text ?? entry.learnerAnswerSummary,
+			answer: question?.answer ?? nativeAnswer(details, entry.learnerAnswerSummary),
 			hintHistory: sideHints(owner.timestamp, result.timestamp).slice(-6),
 		};
 	}
@@ -711,10 +718,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					? "Marked 'I don't know'."
 					: "Submitted free-recall explanation (not graded yet).";
 
-			const answerSummary =
-				details.text?.trim() ||
-				details.thinking?.trim() ||
-				(Array.isArray(details.answers) ? details.answers.map((a) => a.label).join(", ") : undefined);
+			const answerSummary = nativeAnswer(details);
 
 			pendingEntries.push({
 				id: `ev_${randomUUID().slice(0, 12)}`,

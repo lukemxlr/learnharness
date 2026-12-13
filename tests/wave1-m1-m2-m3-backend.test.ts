@@ -951,6 +951,48 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 	});
 });
 
+it("uses confirmed quiz selections for evidence and rechecks even with a legacy thinking summary", async () => {
+	const { buildAnswer } = await import("../src/core/question-core.ts");
+	const { newAnswerResult } = await import("../src/core/native-messages.ts");
+	const { adjustEvidenceEntry, recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	for (const values of [["a"], ["b", "a"]]) {
+		const chat = stores.chatStore.createChat("Selections");
+		const answer = buildAnswer({
+			id: "q", kind: "quiz", question: "Pick", createdAt: new Date().toISOString(),
+			mode: values.length === 1 ? "single-select" : "multi-select",
+			options: [{ label: "Alpha", value: "a" }, { label: "Beta", value: "b" }, { label: "Gamma", value: "c" }],
+			correctIndices: values.length === 1 ? [1] : [1, 2],
+		}, { values, thinking: "Draft Gamma" }, "quiz");
+		const messages = [
+			{ id: "pose", role: "assistant", timestamp: Date.now(), content: [
+				{ type: "toolCall", id: "q", name: "quiz", arguments: { question: "Pick" } },
+			] },
+			newAnswerResult("q", "quiz", answer),
+		] as ChatRecord["messages"];
+		stores.chatStore.saveMessages(chat.id, messages);
+		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+		const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id)!;
+		const expected = values.length === 1 ? "Alpha" : "Alpha, Beta";
+		assert.equal(entry.learnerAnswerSummary, expected);
+		const legacy = stores.chatStore.createChat("Legacy");
+		stores.chatStore.saveMessages(legacy.id, messages);
+		const { entry: old } = stores.learnerStore.appendEvidence({
+			...entry, id: "old-" + entry.id, chatId: legacy.id, dedupeKey: `chat:${legacy.id}:question:q`, learnerAnswerSummary: "Draft Gamma",
+		});
+		const engine = scriptedToolEngine([{ name: "submit_reevaluation", arguments: {
+			outcome: "solved", rung: "R0", missClass: null, verdict: "Correct",
+		} }]);
+		let prompt = "";
+		const stream = engine.streamFn!;
+		engine.streamFn = (...args) => { prompt = JSON.stringify(args[1].messages); return stream(...args); };
+		await adjustEvidenceEntry(old.id, { action: "re_evaluate", reasonCategory: "other", engine });
+		assert.ok(prompt.includes(expected));
+		assert.doesNotMatch(prompt, /Gamma/);
+		assert.equal(stores.learnerStore.getEvidence(old.id)?.adjustments.length, 1);
+	}
+});
+
 it("re-evaluation uses the original explain key and cannot upgrade assisted work", async () => {
 	const { adjustEvidenceEntry } = await import("../src/server/learner-memory.ts");
 	const { stores } = await import("../src/server/stores.ts");
