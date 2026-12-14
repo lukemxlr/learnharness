@@ -576,3 +576,38 @@ describe("Wave 12 UI & workflow regressions", () => {
 		});
 	});
 });
+
+it("lets learners choose, replace and clear the lesson source without changing the topic", async () => {
+	const { NodeInspector } = await import("../components/exams/node-inspector.tsx");
+	const node = {
+		id: "monitor", moduleId: "m", title: "Monitor design", description: "", estimatedMinutes: 20,
+		competencyIds: [], prerequisites: [], operators: [], sourceRef: "library://Course/Theory.md",
+	};
+	const next = "library://Course/Problems.md";
+	const saved: (string | undefined)[] = [];
+	await withDom(async () => Response.json({}), async ({ render, document, domWindow }) => {
+		await render(<NodeInspector node={node} allNodes={[node]} modules={[]} meta={undefined}
+			sourcePaths={[node.sourceRef, next]} competencies={[]} watchpoints={[]} launching={false}
+			saving={false} onClose={() => {}} onLaunch={() => {}} onDeleteNode={async () => {}}
+			onSaveNode={async updated => {
+				assert.equal(updated.id, node.id);
+				assert.equal(updated.title, node.title);
+				saved.push(updated.sourceRef);
+			}} />);
+		const edit = Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Edit")!;
+		await act(async () => { edit.click(); });
+		const input = document.querySelector<HTMLInputElement>("input[list]")!;
+		assert.equal(input.value, node.sourceRef);
+		assert.deepEqual(Array.from(document.querySelectorAll("datalist option"), o => o.getAttribute("value")), [node.sourceRef, next]);
+		for (const value of [next, ""]) {
+			await act(async () => {
+				Object.getOwnPropertyDescriptor(domWindow.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+				input.dispatchEvent(new domWindow.Event("input", { bubbles: true }));
+			});
+			await act(async () => {
+				document.querySelector("form")!.dispatchEvent(new domWindow.Event("submit", { bubbles: true, cancelable: true }));
+			});
+		}
+		assert.deepEqual(saved, [next, undefined]);
+	});
+});
