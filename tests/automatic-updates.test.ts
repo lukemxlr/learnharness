@@ -74,7 +74,7 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		name: "LearnHarness",
 		setName() {},
 		getPath: () => userData,
-		getVersion: () => "0.8.0",
+		getVersion: (): string => "0.8.0",
 		setPath: (_: string, value: string) => { userData = value; },
 		requestSingleInstanceLock: () => false,
 		quit() {},
