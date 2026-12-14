@@ -1,3 +1,5 @@
+import { sessionReadingBrief } from "./study-index.ts";
+import { expandLibraryRefsToMaterialSources } from "./library.ts";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
 	createPracticeAgent,
@@ -14,7 +16,7 @@ import { SubscriptionRequestCycle, type SubscriptionDispatchLifecycle } from "..
 import { reconstructRequestCause } from "../core/native-messages.ts";
 import { createJobRunner } from "../agent/subagents/runner.ts";
 import { createExtractionPipeline } from "../agent/subagents/extraction.ts";
-import type { ModelRole } from "../../config.ts";
+import { PATHS, type ModelRole } from "../../config.ts";
 import {
 	deliverJobResult,
 	noteSteersDurable,
@@ -38,7 +40,21 @@ import {
 	reconcileLibraryCatalog,
 	resolveSessionLibraryPolicy,
 } from "./library.ts";
-import { createGoalMaterialTools } from "./goal-material-tools.ts";
+import { createGoalMaterialTools, createPlannedSourceReadTracker, type PlannedSourceReadTracker } from "./goal-material-tools.ts";
+import type { PlannedSourceReadStatus } from "../core/contracts/learner.ts";
+
+/** Stores planned-source read status on the session, unless a newer plan replaced it meanwhile. */
+function savePlannedReadStatus(chatId: string, planId: string, readStatus: PlannedSourceReadStatus[]) {
+	try {
+		const context = stores.chatStore.getChat(chatId)?.learningContext;
+		const plan = context?.plannedSession;
+		if (!context || plan?.id !== planId) return;
+		if (JSON.stringify(plan.readStatus ?? []) === JSON.stringify(readStatus)) return;
+		stores.chatStore.saveLearningContext?.(chatId, { ...context, plannedSession: { ...plan, readStatus } });
+	} catch (err) {
+		console.error(`[chat ${chatId}] planned source status could not be saved:`, err);
+	}
+}
 import { syncChatLibraryAccessWithGoal } from "./goals.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { fileAccessPolicy } from "./file-access.ts";
@@ -756,6 +772,30 @@ export async function handleChatInput(
 			displayName: mat.filename,
 		});
 	}
+	const intent = record.learningContext?.sessionIntent;
+	const lessonNode = linkedGoal?.nodes.find(n => n.id === record.learningContext?.roadmapNodeId);
+	const briefMode = intent === "teach" || intent === "practice" || intent === "blind_retest" || intent === "refresh_check" ? intent : undefined;
+	// The plan is re-validated on every turn (open and resume alike): only sources that are
+	// still both goal material and permitted here are offered; the rest are reported as failed.
+	const planned = record.learningContext?.plannedSession;
+	let readingOrder = "";
+	let plannedReads: PlannedSourceReadTracker | undefined;
+	if (lessonNode && linkedGoal && briefMode &&
+		(planned || (libraryAccess?.mode !== "off" && sessionMaterialSources.length))) {
+		const planFiles = new Set(expandLibraryRefsToMaterialSources(linkedGoal.libraryRefs, undefined, reconciledLibrary)
+			.map(source => source.sourceId));
+		const scoped = sessionMaterialSources.filter(s => s.sourceKind === "attachment" || planFiles.has(s.sourceId));
+		const session = await sessionReadingBrief(lessonNode, briefMode, scoped, record.learningContext?.preferExam, {
+			nodes: linkedGoal.nodes, overrides: linkedGoal.materialOverrides, dataDir: PATHS.data,
+			planned, supportsVision: engine.model.input.includes("image"),
+		});
+		readingOrder = session.brief;
+		if (planned && session.readStatus) {
+			savePlannedReadStatus(chatId, planned.id, session.readStatus);
+			plannedReads = createPlannedSourceReadTracker(planned.sources, session.readStatus,
+				statuses => savePlannedReadStatus(chatId, planned.id, statuses));
+		}
+	}
 	for (const msg of merged) {
 		for (const att of attachmentsOfMessage(msg)) {
 			if (seenSourceIds.has(att.id)) continue;
@@ -770,6 +810,7 @@ export async function handleChatInput(
 	const materialTools =
 		sessionMaterialSources.length > 0
 			? createGoalMaterialTools(sessionMaterialSources, {
+					...plannedReads?.hooks,
 					supportsVision: engine.model.input.includes("image"),
 					imageResizeOptions: engine.model.inputLimits?.images?.resize,
 				})
@@ -780,11 +821,12 @@ export async function handleChatInput(
 	// at settle (onFinish), so late attachers see it too.
 	let loopBreakNotice: string | undefined;
 	const agentOpts: AgentBuildOptions = {
-		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess, undefined, {
+		libraryBrief: [readingOrder, buildSessionLibraryPromptBrief(libraryAccess, undefined, {
 			preReconciledCatalog: reconciledLibrary,
 			materialToolsRegistered: Boolean(materialTools),
 			goalMaterials: activeGoalMaterials,
-		}),
+			lesson: !readingOrder && linkedGoal ? { chat: record, goal: linkedGoal } : undefined,
+		})].filter(Boolean).join("\n"),
 		...(materialTools ? { materialTools } : {}),
 		pluginContributions,
 		engine,

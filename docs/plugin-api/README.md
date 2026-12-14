@@ -238,6 +238,13 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [MissClass](contracts-learner.md#missclass) — `contracts-learner`
 - [ObservationKind](contracts-learner.md#observationkind) — `contracts-learner`
 - [ObservationStatus](contracts-learner.md#observationstatus) — `contracts-learner`
+- [PlannedSession](contracts-learner.md#plannedsession) — `contracts-learner`
+- [PlannedSessionSource](contracts-learner.md#plannedsessionsource) — `contracts-learner`
+- [PlannedSourceDrop](contracts-learner.md#plannedsourcedrop) — `contracts-learner`
+- [PlannedSourceDropReason](contracts-learner.md#plannedsourcedropreason) — `contracts-learner`
+- [PlannedSourceReadState](contracts-learner.md#plannedsourcereadstate) — `contracts-learner`
+- [PlannedSourceReadStatus](contracts-learner.md#plannedsourcereadstatus) — `contracts-learner`
+- [PlannedSourceRole](contracts-learner.md#plannedsourcerole) — `contracts-learner`
 - [PracticeRung](contracts-learner.md#practicerung) — `contracts-learner`
 - [SessionIntent](contracts-learner.md#sessionintent) — `contracts-learner`
 - [SessionLearningContext](contracts-learner.md#sessionlearningcontext) — `contracts-learner`
@@ -296,4 +303,4 @@ These are reachable through public data, event, inheritance or helper-type relat
 
 Standard JavaScript/DOM types (`Promise`, `AbortSignal`, `File`, `HTMLElement`, and utility types) use their standard contracts. Pi model/messages/tools and TypeBox schemas use the exact peer versions declared by the bundled SDK's `package.json`. Supply those peers when typechecking; they are development types, not permission to import private LearnHarness runtime modules.
 
-Coverage: **141 public types**, **93 supporting declarations**, **1066 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
+Coverage: **141 public types**, **100 supporting declarations**, **1089 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.

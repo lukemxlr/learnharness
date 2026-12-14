@@ -3,6 +3,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { PATHS } from "../../config.ts";
 import {
 	attachmentExtensionOf,
 	isDocumentAttachmentMime,
@@ -15,6 +16,10 @@ import {
 	type GoalWithReadiness,
 	type LearningGoal,
 	type MaterialCoverageEntry,
+	type MaterialWorth,
+	type MaterialWorthOverride,
+	MATERIAL_OVERRIDE_NOTE_MAX,
+	MATERIAL_OVERRIDES_MAX,
 	type RoadmapModule,
 	type RoadmapNode,
 	type ScopeCoachDraftPlan,
@@ -23,9 +28,15 @@ import {
 	type ScopeMaterialCoverage,
 } from "../core/contracts/goals.ts";
 import type { ChatRecord } from "../core/contracts/chat.ts";
-import type { LearnerMemorySnapshot, LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
+import type {
+	CompetencyDerivedState, CompetencyRecord, LearnerMemorySnapshot, LearnerObservation, PlannedSession, PlannedSessionSource,
+	PlannedSourceDrop, SessionIntent, SessionLearningContext, Watchpoint,
+} from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
-import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
+import { examAnalysisDocuments, inspectStudySources, matchReadings, rateMaterials, studyDigest, suggestSources, type IndexedDocument } from "./study-index.ts";
+import type { StudyCourse, TopicReview } from "../core/goals/study-planner.ts";
+import { analyzeExams, summarizeExamAnalysis } from "../core/goals/exam-analysis.ts";
+import { nodeMasteryStatus, sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
 import { buildSessionOpeningPrompt } from "../core/language.ts";
 import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/learner/status.ts";
@@ -44,8 +55,8 @@ import { extractDocumentFromBytes } from "./document-extract.ts";
 import { buildExamDaysByCompetency, ensureCompetency } from "./learner-memory.ts";
 import { createGoalMaterialTools, createOnDemandCoverageTracker } from "./goal-material-tools.ts";
 import { assembleMaterialBundle, type AssembledMaterialBundle, type MaterialBundleSource } from "./material-bundle.ts";
-import { expandLibraryRefsToMaterialSources } from "./library.ts";
-import { isValidLibraryEntryId, syncGoalLibraryAccess, type GoalLibrarySyncMeta, type LibraryRef, type SessionLibraryAccess } from "../core/contracts/library.ts";
+import { expandLibraryRefsToMaterialSources, expandSessionLibraryAccessToMaterialSources, reconcileLibraryCatalog } from "./library.ts";
+import { isValidLibraryEntryId, syncGoalLibraryAccess, type GoalLibrarySyncMeta, type LibraryCatalog, type LibraryRef, type SessionLibraryAccess } from "../core/contracts/library.ts";
 import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
@@ -719,25 +730,217 @@ export async function attachMaterialToGoal(goalId: string, attachmentId: string)
 	});
 }
 
+/** A planned session as sent by a client, before validation. */
+export type PlannedSessionInput = {
+	objective: string;
+	passCriterion: string;
+	priorReview: string[];
+	sources: Array<{ sourceId: string; role: PlannedSessionSource["role"]; pages?: number[]; exercises?: string[] }>;
+	/** The study calendar task the session is launched for (see parseCalendarTaskRef). */
+	calendarTaskId?: string;
+};
+
+const MAX_PLANNED_SOURCES = 6;
+const planText = (value: unknown, max: number) =>
+	typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
+
+/** Shape-checks an untrusted planned session. Returns undefined when it carries nothing usable. */
+export function parsePlannedSessionInput(raw: unknown): PlannedSessionInput | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const body = raw as Record<string, unknown>;
+	const sources: PlannedSessionInput["sources"] = [];
+	for (const item of Array.isArray(body.sources) ? body.sources : []) {
+		if (!item || typeof item !== "object") continue;
+		const src = item as Record<string, unknown>;
+		const sourceId = planText(src.sourceId, 200);
+		if (!sourceId || sources.some(s => s.sourceId === sourceId)) continue;
+		const pages = Array.isArray(src.pages)
+			? [...new Set(src.pages.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= 100_000))].slice(0, 20) : [];
+		const exercises = Array.isArray(src.exercises)
+			? src.exercises.map(e => planText(e, 60)).filter(Boolean).slice(0, 10) : [];
+		sources.push({ sourceId, role: src.role === "exercise" ? "exercise" : "read",
+			...(pages.length ? { pages } : {}), ...(exercises.length ? { exercises } : {}) });
+		if (sources.length >= MAX_PLANNED_SOURCES) break;
+	}
+	const objective = planText(body.objective, 400);
+	const passCriterion = planText(body.passCriterion, 400);
+	const priorReview = Array.isArray(body.priorReview) ? body.priorReview.map(r => planText(r, 200)).filter(Boolean).slice(0, 6) : [];
+	if (!objective && !passCriterion && !sources.length) return undefined;
+	return { objective, passCriterion, priorReview, sources };
+}
+
+/**
+ * Keeps only planned sources that are part of the goal's material AND already permitted
+ * by the session's Library access. Everything else is dropped and reported; nothing is granted.
+ */
+export function validatePlannedSession(
+	goal: LearningGoal, access: SessionLibraryAccess | undefined, input: PlannedSessionInput,
+): PlannedSession {
+	const catalog = access?.mode === "off" ? undefined : reconcileLibraryCatalog();
+	const material = new Map(planSources(goal, catalog).filter(s => s.sourceKind === "attachment" || s.mimeType)
+		.map(s => [s.sourceId, s.displayName]));
+	const permitted = new Set(access?.mode === "off" ? [] : [
+		...goal.materials.map(m => m.attachmentId),
+		...expandSessionLibraryAccessToMaterialSources(access, undefined, catalog).map(s => s.sourceId),
+	]);
+	const sources: PlannedSessionSource[] = [];
+	const dropped: PlannedSourceDrop[] = [];
+	for (const src of input.sources) {
+		const path = material.get(src.sourceId);
+		if (path === undefined) dropped.push({ sourceId: src.sourceId, reason: "not_in_goal_material" });
+		else if (!permitted.has(src.sourceId)) dropped.push({ sourceId: src.sourceId, reason: "not_permitted" });
+		else sources.push({ ...src, path });
+	}
+	return {
+		id: randomUUID(),
+		objective: input.objective,
+		passCriterion: input.passCriterion,
+		priorReview: input.priorReview,
+		sources,
+		...(dropped.length ? { dropped } : {}),
+		readStatus: sources.map(s => ({ sourceId: s.sourceId, state: "pending" as const, updatedAt: new Date().toISOString() })),
+		...(input.calendarTaskId ? { calendarTaskId: input.calendarTaskId } : {}),
+	};
+}
+
+function planSources(goal: LearningGoal, catalog?: LibraryCatalog): MaterialBundleSource[] {
+	return [
+		...goal.materials.map(m => ({ sourceKind: "attachment" as const, sourceId: m.attachmentId, displayName: m.filename })),
+		...expandLibraryRefsToMaterialSources(goal.libraryRefs, undefined, catalog),
+	];
+}
+
+/**
+ * Sets or clears (`override === null`) the learner's worth rating for one plan source.
+ * The file itself is never touched. Returns null when the goal does not exist and
+ * throws for a source that is not part of the goal's plan.
+ */
+export function setMaterialOverride(
+	goalId: string, sourceId: string, override: { worth: MaterialWorth; note?: string } | null,
+): LearningGoal | null {
+	const existing = stores.goalsStore.getGoal(goalId);
+	if (!existing) return null;
+	const known = new Set(planSources(existing).map(s => s.sourceId));
+	const stale = !!existing.materialOverrides && Object.hasOwn(existing.materialOverrides, sourceId);
+	if (!known.has(sourceId) && (override || !stale)) {
+		throw new Error("This file is not part of the goal's materials.");
+	}
+	// Drop ratings of files that left the plan so the record stays bounded.
+	const overrides: Record<string, MaterialWorthOverride> = {};
+	for (const [key, value] of Object.entries(existing.materialOverrides ?? {})) {
+		if (known.has(key) && key !== sourceId) overrides[key] = value;
+	}
+	if (override) {
+		const note = override.note?.trim().slice(0, MATERIAL_OVERRIDE_NOTE_MAX);
+		overrides[sourceId] = { worth: override.worth, ...(note ? { note } : {}), updatedAt: new Date().toISOString() };
+	}
+	if (Object.keys(overrides).length > MATERIAL_OVERRIDES_MAX) throw new Error("Too many material ratings for one goal.");
+	const next: LearningGoal = { ...existing, updatedAt: new Date().toISOString() };
+	if (Object.keys(overrides).length) next.materialOverrides = overrides;
+	else delete next.materialOverrides;
+	stores.goalsStore.saveGoal(next);
+	emitAppDbEvent("goals-changed", { goalId });
+	return next;
+}
+
+export async function analyzeStudyCourse(id: string, signal?: AbortSignal): Promise<StudyCourse | null> {
+	return withLongRunningProfileOperation("study-calendar", async () => {
+		const goal = stores.goalsStore.getGoal(id);
+		if (!goal || goal.status !== "active") return null;
+		const docs = rateMaterials(await inspectStudySources(planSources(goal), signal, { dataDir: PATHS.data }),
+			goal.nodes, goal.materialOverrides);
+		const latest = stores.goalsStore.getGoal(id);
+		if (!latest || latest.status !== "active" || latest.updatedAt !== goal.updatedAt) return null;
+		const { stateMap, canonicalIdMap, competencies, watchpoints } = deriveStateMap(new Date());
+		// Rated, deduplicated past exams only: answer keys and hidden copies never count twice.
+		const exams = analyzeExams(examAnalysisDocuments(docs), goal.nodes);
+		const review = topicReviews(goal, stateMap, canonicalIdMap, competencies ?? [], watchpoints);
+		return {
+			documents: docs.map(({ pages: _pages, hash: _hash, ...summary }) => summary),
+			examAnalysis: summarizeExamAnalysis(exams),
+			topics: goal.nodes.map(node => {
+				const state = nodeMasteryStatus(node, stateMap, canonicalIdMap);
+				const skills = node.competencyIds.map(cid => stateMap.get(canonicalIdMap.get(cid) ?? cid));
+				return {
+					goalId: id, subject: goal.subject, deadline: goal.examDate, node, status: state.status,
+					nextReview: skills.map(skill => skill?.nextDueAt?.slice(0, 10))
+						.filter((stamp): stamp is string => !!stamp).sort()[0],
+					evidenceAt: skills.map(skill => skill?.lastEvidenceAt)
+						.filter((stamp): stamp is string => !!stamp).sort().at(-1),
+					due: state.dueBlindRetest ? "blind_retest" : state.dueRefresh ? "refresh_check" : null,
+					...matchReadings(node, docs),
+					...(exams.topics[node.id] ? { examStats: exams.topics[node.id] } : {}),
+					review: review.get(node.id),
+				};
+			}),
+		};
+	});
+}
+
+/**
+ * What to review before each topic: prerequisites with their mastery, skills and active
+ * watchpoints that still need practice, and the latest session on the topic.
+ */
+function topicReviews(
+	goal: LearningGoal,
+	stateMap: ReadonlyMap<string, CompetencyDerivedState>,
+	canonicalIdMap: ReadonlyMap<string, string>,
+	competencies: readonly CompetencyRecord[],
+	watchpoints: readonly Watchpoint[],
+): Map<string, TopicReview> {
+	const byId = new Map(goal.nodes.map(node => [node.id, node]));
+	const titles = new Map(competencies.map(c => [c.id, c.title]));
+	const linked = new Set(goal.linkedSessionIds);
+	const lastByNode = new Map<string, { title: string; at: string }>();
+	for (const chat of stores.chatStore.listChats()) {
+		const nodeId = chat.learningContext?.roadmapNodeId;
+		if (!linked.has(chat.id) || chat.learningContext?.goalId !== goal.id || !nodeId || !chat.messageCount) continue;
+		const prev = lastByNode.get(nodeId);
+		if (!prev || chat.updatedAt > prev.at) lastByNode.set(nodeId, { title: chat.title, at: chat.updatedAt });
+	}
+	const out = new Map<string, TopicReview>();
+	for (const node of goal.nodes) {
+		const canonical = node.competencyIds.map(id => canonicalIdMap.get(id) ?? id);
+		const weakSkills = canonical.filter(id => {
+			const status = stateMap.get(id)?.masteryStatus;
+			return status === "watchpoint" || status === "with_hints";
+		}).map(id => titles.get(id)).filter((t): t is string => !!t);
+		for (const w of watchpoints) {
+			if (w.status === "active" && w.competencyIds.some(id => canonical.includes(canonicalIdMap.get(id) ?? id)) && !weakSkills.includes(w.title)) {
+				weakSkills.push(w.title);
+			}
+		}
+		const prerequisites = node.prerequisites.map(id => byId.get(id)).filter((p): p is RoadmapNode => !!p)
+			.map(p => ({ nodeId: p.id, title: p.title, status: nodeMasteryStatus(p, stateMap, canonicalIdMap).status }));
+		const lastSession = lastByNode.get(node.id);
+		out.set(node.id, { prerequisites, weakSkills: weakSkills.slice(0, 4), ...(lastSession ? { lastSession } : {}) });
+	}
+	return out;
+}
+
 async function gatherGoalMaterials(
 	goal: LearningGoal,
 	allowVision: boolean,
 	includeToolGuidance = false,
 ): Promise<{
 	sources: MaterialBundleSource[];
+	index: IndexedDocument[];
 	text: string;
 	images: ArchitectMaterialImage[];
 	coverage: MaterialCoverageEntry[];
 	warnings: string[];
 	caches?: AssembledMaterialBundle["caches"];
 }> {
-	const attachmentSources: MaterialBundleSource[] = goal.materials.map((mat) => ({
-		sourceKind: "attachment",
-		sourceId: mat.attachmentId,
-		displayName: mat.filename,
-	}));
-	const allSources = [...attachmentSources, ...expandLibraryRefsToMaterialSources(goal.libraryRefs)];
-	const bundle = await assembleMaterialBundle(allSources, {
+	const allSources = planSources(goal);
+	const index = rateMaterials(await inspectStudySources(allSources, undefined, { dataDir: PATHS.data }),
+		goal.nodes, goal.materialOverrides);
+	const order = new Map(index.map(d => [d.id, d]));
+	const ordered = allSources.map(src => {
+		const doc = order.get(src.sourceId);
+		return { ...src, planningKind: doc?.duplicate ? "duplicate" as const : doc?.kind,
+			planningWorth: doc?.worth, planningOverride: !!doc?.override };
+	});
+	const bundle = await assembleMaterialBundle(ordered, {
 		maxTextChars: 48_000,
 		maxImages: 10,
 		supportsVision: allowVision,
@@ -745,7 +948,8 @@ async function gatherGoalMaterials(
 	});
 	return {
 		sources: allSources,
-		text: bundle.text,
+		index,
+		text: studyDigest(index) + bundle.text,
 		images: bundle.images,
 		coverage: bundle.coverage,
 		warnings: bundle.warnings,
@@ -945,6 +1149,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				? {
 						proposedPlan: {
 							...turn.proposedPlan,
+							nodes: suggestSources(turn.proposedPlan.nodes, gathered.index),
 							...(gathered.warnings.length > 0 ? { warnings: gathered.warnings } : {}),
 						},
 					}
@@ -1029,7 +1234,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 	return enqueueSqliteGoalWork(() => {
 		const fresh = stores.goalsStore.getGoal(goalId);
 		if (!fresh) throw new Error("Goal not found.");
-		const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
+		const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, suggestSources(plan.nodes, gathered.index));
 		const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 		const updated: LearningGoal = {
 			...fresh,
@@ -1110,12 +1315,15 @@ export function launchGoalSession(
 		nodeId?: string;
 		mode: "teach" | "practice" | "blind_retest" | "contrast_drill" | "refresh_check";
 		fresh?: boolean;
+		preferExam?: boolean;
 		title?: string;
 		openingPrompt?: string;
 		competencyIds?: string[];
 		hiddenWatchpointIds?: string[];
+		/** Spec chosen before launch. Sources are validated against the session's grants; never widened. */
+		plannedSession?: PlannedSessionInput;
 	},
-): { chatId: string; title: string; openingPrompt: string; resumed?: true } {
+): { chatId: string; title: string; openingPrompt: string; resumed?: true; droppedSources?: PlannedSourceDrop[]; planId?: string } {
 	return withAppTransaction(() => {
 		const goal = stores.goalsStore.getGoal(goalId);
 		if (!goal) throw new Error("Goal not found.");
@@ -1152,6 +1360,7 @@ export function launchGoalSession(
 							.map((w) => w.id)
 					: undefined;
 
+		const newAccess: SessionLibraryAccess = { mode: "selected", allowedIds: goal.libraryRefs?.map((ref) => ref.id) ?? [] };
 		const learningContext: SessionLearningContext = {
 			goalId: goal.id,
 			...(node ? { roadmapNodeId: node.id } : {}),
@@ -1159,6 +1368,7 @@ export function launchGoalSession(
 			...(node ? { topic: node.title } : {}),
 			competencyIds: compIds,
 			sessionIntent: intent,
+			...(intent === "practice" && options.preferExam ? { preferExam: true } : {}),
 			...(hiddenWatchpointIds?.length ? { hiddenWatchpointIds } : {}),
 		};
 
@@ -1187,6 +1397,7 @@ export function launchGoalSession(
 		// E2-A: Auto-resume the matching teaching lesson for the same goal + node regardless of
 		// openingPrompt, unless the learner explicitly requested a fresh start (`fresh: true`).
 		// Independent checks and practice modes always start fresh without prior solutions.
+		let planned: PlannedSession | undefined;
 		const existing =
 			node && options.mode === "teach" && !options.fresh
 				? topicTeachingChats(goal).get(node.id)
@@ -1195,6 +1406,9 @@ export function launchGoalSession(
 			const existingChat = stores.chatStore.getChat(existing.id);
 			if (existingChat) {
 				const prevCtx = existingChat.learningContext ?? {};
+				const synced = syncGoalLibraryAccess(existingChat.settings?.libraryAccess, existingChat.settings?.goalLibrarySync, allowedIds);
+				// A new plan replaces the stored one; without one, the stored plan (and its read status) is kept.
+				planned = options.plannedSession && validatePlannedSession(goal, synced.libraryAccess, options.plannedSession);
 				const syncedContext: SessionLearningContext = {
 					...prevCtx,
 					goalId: goal.id,
@@ -1203,11 +1417,11 @@ export function launchGoalSession(
 					topic: node.title,
 					competencyIds: node.competencyIds.length > 0 ? node.competencyIds : (prevCtx.competencyIds ?? compIds),
 					sessionIntent: "teach",
+					...(planned ? { plannedSession: planned } : {}),
 				};
 				if (JSON.stringify(prevCtx) !== JSON.stringify(syncedContext)) {
 					stores.chatStore.saveLearningContext?.(existingChat.id, syncedContext);
 				}
-				const synced = syncGoalLibraryAccess(existingChat.settings?.libraryAccess, existingChat.settings?.goalLibrarySync, allowedIds);
 				if (!sameLibrarySync(existingChat.settings?.libraryAccess, existingChat.settings?.goalLibrarySync, synced.libraryAccess, synced.goalLibrarySync)) {
 					stores.chatStore.saveSettings(existingChat.id, {
 						...existingChat.settings,
@@ -1221,14 +1435,18 @@ export function launchGoalSession(
 				title: existing.title,
 				openingPrompt: existing.hasMessages ? "" : openingPrompt,
 				resumed: true,
+				...(planned?.dropped ? { droppedSources: planned.dropped } : {}),
+				...(planned ? { planId: planned.id } : {}),
 			};
 		}
 
+		const plan = options.plannedSession && validatePlannedSession(goal, newAccess, options.plannedSession);
+		if (plan) learningContext.plannedSession = plan;
 		const chat = stores.chatStore.createChat(title, kind, learningContext, true);
 		const strong = stores.settingsStore.readSettings()?.models?.strong;
 		stores.chatStore.saveSettings(chat.id, {
 			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
-			libraryAccess: { mode: "selected", allowedIds },
+			libraryAccess: newAccess,
 			goalLibrarySync: { syncedIds: allowedIds },
 		});
 
@@ -1240,6 +1458,7 @@ export function launchGoalSession(
 		stores.goalsStore.saveGoal(updatedGoal);
 		emitAppDbEvent("goals-changed", { goalId: goal.id });
 
-		return { chatId: chat.id, title: chat.title, openingPrompt };
+		return { chatId: chat.id, title: chat.title, openingPrompt, ...(plan?.dropped ? { droppedSources: plan.dropped } : {}),
+			...(plan ? { planId: plan.id } : {}) };
 	});
 }

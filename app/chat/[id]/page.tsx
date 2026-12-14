@@ -41,6 +41,7 @@ export default async function ChatPage({
 			chatId={chat.id}
 			title={chat.title}
 			studyPlanTopic={goal ? { goalId: goal.id, id: topic?.id ?? "", title: topic?.title ?? goal.title } : undefined}
+			plannedSession={goal ? chat.learningContext?.plannedSession : undefined}
 			kind={chat.kind ?? "teach"}
 			// Wave D: the record IS native agent history — the client view is
 			// derived app-side (core/view.ts projectView; GET serves the same

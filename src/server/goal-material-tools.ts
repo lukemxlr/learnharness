@@ -22,6 +22,7 @@ import { renderOpenPdfPage } from "../agent/subagents/headless.ts";
 import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes } from "./document-extract.ts";
 import type { MaterialCoverageEntry } from "../core/contracts/goals.ts";
+import type { PlannedSessionSource, PlannedSourceReadStatus } from "../core/contracts/learner.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { inspectPdfBytes, MAX_INSPECT_PDF_PAGES, type InspectedPdfDocument } from "./pdf-page-inspector.ts";
 
@@ -134,6 +135,98 @@ export function createOnDemandCoverageTracker(): OnDemandCoverageTracker {
 	};
 }
 
+export interface PlannedSourceReadTracker {
+	/** Pass to createGoalMaterialTools. Also feeds `coverage`. */
+	hooks: Required<Pick<GoalMaterialToolHooks, "onMaterialInspected" | "onMaterialReadFailed">>;
+	coverage: OnDemandCoverageTracker;
+	statuses: () => PlannedSourceReadStatus[];
+}
+
+const READ_FAILED_PREFIX = "Reading failed: ";
+/** Whether a stored status came from a failed tool read (kept until a read succeeds). */
+export function isToolReadFailure(status: Pick<PlannedSourceReadStatus, "state" | "reason">) {
+	return status.state === "unavailable" && !!status.reason?.startsWith(READ_FAILED_PREFIX);
+}
+
+/**
+ * Records whether the tutor actually read each planned source, on top of the shared
+ * on-demand coverage tracker. A planned source is "read" once all its planned pages
+ * (or any part of a page-less document) were read, "partial" when only some were,
+ * and "unavailable" when reading failed or every planned page was unreadable.
+ */
+export function createPlannedSourceReadTracker(
+	planned: readonly PlannedSessionSource[],
+	initial: readonly PlannedSourceReadStatus[] = [],
+	onChange?: (statuses: PlannedSourceReadStatus[]) => void,
+	coverage: OnDemandCoverageTracker = createOnDemandCoverageTracker(),
+): PlannedSourceReadTracker {
+	const byId = new Map(planned.map((p) => [p.sourceId, p]));
+	const state = new Map<string, PlannedSourceReadStatus>();
+	const okPages = new Map<string, Set<number>>();
+	const badPages = new Map<string, Set<number>>();
+	for (const p of planned) {
+		const prior = initial.find((s) => s.sourceId === p.sourceId);
+		state.set(p.sourceId, prior ? { ...prior } : { sourceId: p.sourceId, state: "pending", updatedAt: new Date().toISOString() });
+		okPages.set(p.sourceId, new Set(prior?.pagesRead ?? []));
+		badPages.set(p.sourceId, new Set(prior?.unreadablePages ?? []));
+	}
+	const list = () => planned.map((p) => state.get(p.sourceId)!);
+	const update = (sourceId: string, next: Omit<PlannedSourceReadStatus, "sourceId" | "updatedAt">) => {
+		const prev = state.get(sourceId)!;
+		const merged: PlannedSourceReadStatus = { sourceId, ...next, updatedAt: new Date().toISOString() };
+		const same = JSON.stringify({ ...prev, updatedAt: "" }) === JSON.stringify({ ...merged, updatedAt: "" });
+		if (same) return;
+		state.set(sourceId, merged);
+		onChange?.(list());
+	};
+	return {
+		coverage,
+		statuses: list,
+		hooks: {
+			onMaterialInspected(info) {
+				coverage.onMaterialInspected(info);
+				const plan = byId.get(info.sourceId);
+				if (!plan) return;
+				const ok = okPages.get(info.sourceId)!;
+				const bad = badPages.get(info.sourceId)!;
+				const unreadable = new Set(info.unreadablePages ?? []);
+				for (const pg of info.pagesRead) {
+					if (unreadable.has(pg)) { if (!ok.has(pg)) bad.add(pg); }
+					else { ok.add(pg); bad.delete(pg); }
+				}
+				const pagesRead = [...ok].sort((a, b) => a - b);
+				const unreadablePages = [...bad].sort((a, b) => a - b);
+				const extra = { ...(pagesRead.length ? { pagesRead } : {}), ...(unreadablePages.length ? { unreadablePages } : {}) };
+				const anyText = (info.charsRead ?? 0) > 0 || info.visualsInspected > 0;
+				if (!plan.pages?.length) {
+					if (pagesRead.length || anyText) update(info.sourceId, { state: "read", ...extra });
+					else if (unreadablePages.length) update(info.sourceId, { state: "unavailable", ...extra,
+						reason: `Pages ${unreadablePages.join(", ")} have no readable text and could not be viewed as images.` });
+					return;
+				}
+				if ((info.charsRead ?? 0) > 0 && !info.pagesRead.length) {
+					update(info.sourceId, { state: "read", ...extra });
+					return;
+				}
+				const done = plan.pages.filter((pg) => ok.has(pg));
+				const failed = plan.pages.filter((pg) => bad.has(pg));
+				if (done.length === plan.pages.length) update(info.sourceId, { state: "read", ...extra });
+				else if (failed.length === plan.pages.length) update(info.sourceId, { state: "unavailable", ...extra,
+					reason: `Planned page${failed.length === 1 ? "" : "s"} ${failed.join(", ")} ${failed.length === 1 ? "has" : "have"} no readable text and could not be viewed as ${failed.length === 1 ? "an image" : "images"}.` });
+				else if (done.length || failed.length) update(info.sourceId, { state: "partial", ...extra,
+					...(failed.length ? { reason: `Planned page${failed.length === 1 ? "" : "s"} ${failed.join(", ")} could not be read.` } : {}) });
+				else update(info.sourceId, { state: state.get(info.sourceId)!.state === "unavailable" ? "pending" : state.get(info.sourceId)!.state, ...extra });
+			},
+			onMaterialReadFailed({ sourceId, reason }) {
+				const prev = state.get(sourceId);
+				if (!prev || prev.state === "read" || prev.state === "partial") return;
+				update(sourceId, { state: "unavailable", reason: READ_FAILED_PREFIX + reason,
+					...(prev.pagesRead ? { pagesRead: prev.pagesRead } : {}), ...(prev.unreadablePages ? { unreadablePages: prev.unreadablePages } : {}) });
+			},
+		},
+	};
+}
+
 const MAX_TEXT_PAGES_PER_CALL = 10;
 const MAX_VISION_PAGES_PER_CALL = 4;
 const MAX_EXTRACT_CHARS_PER_CALL = 24_000;
@@ -160,7 +253,11 @@ export interface GoalMaterialToolHooks {
 		offsetStart?: number;
 		offsetEnd?: number;
 		totalChars?: number;
+		/** Requested PDF pages with no extractable text that were not rendered for visual reading. */
+		unreadablePages?: number[];
 	}) => void;
+	/** A read of a known source failed (missing file, unreadable format, no image support). */
+	onMaterialReadFailed?: (info: { sourceId: string; reason: string }) => void;
 }
 
 interface LoadedSource {
@@ -344,13 +441,16 @@ export function createGoalMaterialTools(
 					);
 				}
 				const loaded = loadSource(matched);
-				if ("error" in loaded) return textResult(`Could not read "${matched.displayName}": ${loaded.error}`, true);
+				const failed = (reason: string, text: string, isError = true) => {
+					hooks.onMaterialReadFailed?.({ sourceId: matched.sourceId, reason });
+					return textResult(text, isError);
+				};
+				if ("error" in loaded) return failed(loaded.error, `Could not read "${matched.displayName}": ${loaded.error}`);
 
 				if (loaded.mimeType.startsWith("image/")) {
 					if (!hooks.supportsVision) {
-						return textResult(
-							`"${loaded.displayName}" is an image, but the currently selected model does not support visual input.`,
-						);
+						return failed("It is an image and the current model cannot read images.",
+							`"${loaded.displayName}" is an image, but the currently selected model does not support visual input.`, false);
 					}
 					if (visionImagesUsed >= MAX_TOOL_VISION_IMAGES_PER_TURN) {
 						return textResult(
@@ -361,7 +461,7 @@ export function createGoalMaterialTools(
 						resizeOptions: hooks.imageResizeOptions,
 					});
 					if (!processed.ok) {
-						return textResult(`Could not prepare image "${loaded.displayName}" for visual inspection.`, true);
+						return failed("The image could not be prepared for viewing.", `Could not prepare image "${loaded.displayName}" for visual inspection.`);
 					}
 					visionImagesUsed++;
 					hooks.onMaterialInspected?.({
@@ -429,7 +529,7 @@ export function createGoalMaterialTools(
 							opened = await openPdfBytes(Uint8Array.from(loaded.bytes), signal);
 							totalPages = opened.doc.numPages;
 							if (totalPages === 0) {
-								return textResult(`PDF "${loaded.displayName}" has 0 pages.`, true);
+								return failed("The PDF has no pages.", `PDF "${loaded.displayName}" has 0 pages.`);
 							}
 							const parsed = parsePageSpec(spec, totalPages);
 							if (parsed.length === 0) {
@@ -546,10 +646,17 @@ export function createGoalMaterialTools(
 							textChunks.push(`--- Page ${pg} (${kind}) ---\n${body}`);
 						}
 
+						const renderedPages = new Set(renderedImages.map((img) => img.page));
+						const unreadablePages = selected.filter((pg) => {
+							const kind = mdByPage.get(pg)?.kind;
+							return (kind === "unreadable" || kind === "scanned_image" || kind === "annotated_handwriting") &&
+								!mdByPage.get(pg)?.markdown && !renderedPages.has(pg);
+						});
 						hooks.onMaterialInspected?.({
 							sourceId: loaded.source.sourceId,
 							pagesRead: selected,
 							visualsInspected: renderedImages.length,
+							...(unreadablePages.length ? { unreadablePages } : {}),
 						});
 
 						const content: Array<TextContent | ImageContent> = [
@@ -561,10 +668,8 @@ export function createGoalMaterialTools(
 						}
 						return { content, details: { ok: true } };
 					} catch (err) {
-						return textResult(
-							`Could not read pages of "${loaded.displayName}": ${err instanceof Error ? err.message : String(err)}`,
-							true,
-						);
+						const reason = err instanceof Error ? err.message : String(err);
+						return failed(reason, `Could not read pages of "${loaded.displayName}": ${reason}`);
 					} finally {
 						await opened?.task.destroy().catch(() => {});
 					}
@@ -604,14 +709,12 @@ export function createGoalMaterialTools(
 						});
 						return textResult(`${header}\n\n${slice || "(end of document)"}${footer}`);
 					} catch (err) {
-						return textResult(
-							`Could not read "${loaded.displayName}": ${err instanceof Error ? err.message : String(err)}`,
-							true,
-						);
+						const reason = err instanceof Error ? err.message : String(err);
+						return failed(reason, `Could not read "${loaded.displayName}": ${reason}`);
 					}
 				}
 
-				return textResult(`Unsupported material format for "${loaded.displayName}" (${loaded.mimeType}).`, true);
+				return failed("Unsupported file format.", `Unsupported material format for "${loaded.displayName}" (${loaded.mimeType}).`);
 			},
 		},
 

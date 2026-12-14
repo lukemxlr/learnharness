@@ -40,6 +40,7 @@ import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { formatDaysCountdown, isPastDateKey, todayDateKey } from "@/components/ui/study-format";
 import { topicAction, type GoalKind, type GoalWithReadiness, type MockExamSimulationSummary } from "@/src/core";
+import { StudyCalendar } from "./study-calendar";
 import { StatusSegmentBar, StatusSegmentLegend } from "./status-segment-bar";
 import { cn } from "@/lib/utils";
 
@@ -1363,6 +1364,10 @@ export function ExamsOverview({
 							{sectionFilter !== "practice" && sectionFilter !== "archived" && activeGoals.length > 0 && <StatusSegmentLegend />}
 						</div>
 						</div>
+					)}
+
+					{!createOpen && !quickExamOpen && (sectionFilter === "plans" || sectionFilter === "all") && activeGoals.length > 0 && (
+						<StudyCalendar goals={activeGoals} />
 					)}
 
 					{/* Empty State (only when there are no active plans, practice exams, OR archived plans) */}

@@ -53,6 +53,7 @@ import {
 	type SourceOrganization,
 } from "../core/source-organization.ts";
 import { sanitizeThemeFile } from "../core/themes.ts";
+import { mergeStudyCalendarRecords, parseStudyCalendarSettings } from "../core/goals/study-calendar.ts";
 import { renameRetryingSync, writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
 	closeAppDb,
@@ -1026,6 +1027,10 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 			]) {
 				optionalStoredString(payload, field, dbPath, location);
 			}
+		}
+		if (key === "study_calendar") {
+			const parsed = parseStudyCalendarSettings(payload);
+			if (!parsed.ok) stagedSemanticFailure(dbPath, location, parsed.error);
 		}
 	}
 }
@@ -2745,6 +2750,26 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
 					)
 					.run(new Date().toISOString(), JSON.stringify(mergedCurator));
+			}
+			// 7b. kv_state: study_calendar (newer record wins, completed sessions are unioned)
+			const incCalendarRow = incomingDb
+				.prepare("SELECT payload_json FROM kv_state WHERE key = 'study_calendar'")
+				.get() as { payload_json: string } | undefined;
+			const incCalendar = incCalendarRow ? parseStudyCalendarSettings(JSON.parse(incCalendarRow.payload_json)) : null;
+			if (incCalendar?.ok) {
+				const exCalendarRow = targetDb
+					.prepare("SELECT payload_json FROM kv_state WHERE key = 'study_calendar'")
+					.get() as { payload_json: string } | undefined;
+				const exCalendar = exCalendarRow ? parseStudyCalendarSettings(JSON.parse(exCalendarRow.payload_json)) : null;
+				const mergedCalendar = exCalendar?.ok
+					? mergeStudyCalendarRecords(exCalendar.settings, incCalendar.settings)
+					: incCalendar.settings;
+				targetDb
+					.prepare(
+						`INSERT INTO kv_state (key, updated_at, payload_json) VALUES ('study_calendar', ?, ?)
+						ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
+					)
+					.run(mergedCalendar.updatedAt, JSON.stringify(mergedCalendar));
 			}
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.
 			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();

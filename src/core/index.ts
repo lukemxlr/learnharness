@@ -124,3 +124,8 @@ export * from "./goals/readiness.ts";
 export * from "./exams-sim/scoring.ts";
 export * from "./exams-sim/markdown-math.ts";
 export * from "./exams-sim/paper-html.ts";
+export * from "./goals/study-planner.ts";
+export * from "./goals/study-calendar.ts";
+export * from "./goals/study-priorities.ts";
+export * from "./goals/adaptive-schedule.ts";
+export * from "./goals/exam-analysis.ts";

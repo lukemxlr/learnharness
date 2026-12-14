@@ -250,10 +250,64 @@ export interface SessionLearningContext {
 	topicSource?: "manual" | "inferred";
 	competencyIds?: string[];
 	sessionIntent?: SessionIntent;
+	/** Choose past papers first for a planned practice session. Never adds grants. */
+	preferExam?: boolean;
 	/** Diagnostic watchpoint IDs targeted by a blind retest or contrast drill. MUST NOT be shown to the student while a problem is active. */
 	hiddenWatchpointIds?: string[];
 	/** "Test Fresh" toggle: suppresses learner memory brief injection for this session. */
 	memoryDisabled?: boolean;
+	/** The session spec chosen in the study calendar before launch. Its sources never add grants. */
+	plannedSession?: PlannedSession;
+}
+
+/** How a planned source is used during the session. */
+export type PlannedSourceRole = "read" | "exercise";
+
+/** One file the learner planned to use, validated against the goal's material and the session's grants. */
+export interface PlannedSessionSource {
+	sourceId: string;
+	/** Server-side display path of the file (never the client's copy). */
+	path: string;
+	role: PlannedSourceRole;
+	/** 1-indexed pages to read first. */
+	pages?: number[];
+	/** Exercise labels as printed in the file, e.g. "Ejercicio 3". */
+	exercises?: string[];
+}
+
+export type PlannedSourceDropReason = "not_in_goal_material" | "not_permitted";
+
+/** A planned source left out at launch. It was never granted. */
+export interface PlannedSourceDrop {
+	sourceId: string;
+	reason: PlannedSourceDropReason;
+}
+
+export type PlannedSourceReadState = "pending" | "read" | "partial" | "unavailable";
+
+/** Whether the tutor read a planned source in this session. */
+export interface PlannedSourceReadStatus {
+	sourceId: string;
+	state: PlannedSourceReadState;
+	pagesRead?: number[];
+	/** Planned pages without extractable text that could not be inspected visually. */
+	unreadablePages?: number[];
+	/** Plain-English reason when the source is unavailable or only partly read. */
+	reason?: string;
+	updatedAt: string;
+}
+
+export interface PlannedSession {
+	/** Changes on every launch so late read reports from an older plan are ignored. */
+	id: string;
+	objective: string;
+	passCriterion: string;
+	priorReview: string[];
+	sources: PlannedSessionSource[];
+	dropped?: PlannedSourceDrop[];
+	readStatus?: PlannedSourceReadStatus[];
+	/** The study calendar task this session was launched for. Its evidence completes that task. */
+	calendarTaskId?: string;
 }
 
 export interface CompetencyGoalLink {

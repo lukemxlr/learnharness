@@ -1106,6 +1106,9 @@ export function ExamWorkspace({
 				{tab === "plan" && selectedNode && (
 					<NodeInspector
 						node={selectedNode}
+						sourcePaths={data.goal.latestMaterialCoverage
+							?.filter(item => item.sourceKind === "library_file" && item.status !== "unreadable")
+							.map(item => item.displayName)}
 						allNodes={data.goal.nodes}
 						modules={data.goal.modules}
 						meta={metaByNodeId.get(selectedNode.id)}

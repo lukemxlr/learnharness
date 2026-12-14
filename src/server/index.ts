@@ -76,6 +76,7 @@ export * from "./role-engine.ts";
 export * from "./learner-memory.ts";
 export * from "./activity-index.ts";
 export * from "./goals.ts";
+export * from "./study-calendar.ts";
 export * from "./flashcards-summary.ts";
 export * from "./dashboard.ts";
 export * from "./exam-pdf-export.ts";

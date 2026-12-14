@@ -90,7 +90,9 @@ const roadmapPlanSchema = Type.Object({
 			optional: Type.Optional(Type.Boolean()),
 			integrativeCheckpoint: Type.Optional(Type.Boolean()),
 			estimatedMinutes: Type.Optional(Type.Number()),
-			sourceRef: Type.Optional(Type.String()),
+			sourceRef: Type.Optional(Type.String({
+				description: "For a topic clearly supported by a Study Library file, copy its exact library:// path from the materials. Use one primary file, never a folder or invented path. Omit when uncertain.",
+			})),
 		}),
 		{ minItems: 1 },
 	),
@@ -391,13 +393,14 @@ export async function coachStudyPlanTurn(params: {
 								title: n.title,
 								optional: Boolean(n.optional),
 								estimatedMinutes: n.estimatedMinutes,
+								sourceRef: n.sourceRef,
 							})),
 						}
 					: undefined,
 			existingDraft: params.goal.draftPlan
 				? {
 						modules: params.goal.draftPlan.modules.map((m) => m.title),
-						topics: params.goal.draftPlan.nodes.map((n) => ({ id: n.id, title: n.title, optional: n.optional })),
+						topics: params.goal.draftPlan.nodes.map((n) => ({ id: n.id, title: n.title, optional: n.optional, sourceRef: n.sourceRef })),
 						excludedTopics: params.goal.draftPlan.scopeContract.excludedTopics,
 						permittedAids: params.goal.draftPlan.scopeContract.permittedAids,
 					}
