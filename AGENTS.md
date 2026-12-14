@@ -38,5 +38,5 @@ Before starting, delegating, or reviewing v0.9.0 work, read [the v0.9.0 status](
 
 ### GitHub workflow (binding)
 
-GitHub is the coordination layer on top of the local process: [Project](https://github.com/users/lukemxlr/projects/1), milestones M0–M5, upstream intake issues.
-Before creating issues, changing Project status, evaluating upstream changes, or syncing branches between public `main` and `develop/v0.9.0`, read [the GitHub workflow](docs/agents/github-workflow.md).
+GitHub is the coordination layer on top of the local process: [Project](https://github.com/users/lukemxlr/projects/1) (ongoing board maintenance is mandatory at every session start, checkpoint, integration, and release), [Discussions](https://github.com/lukemxlr/learnharness/discussions) (community Q&A, ideas, announcements, beta feedback), milestones M0–M5, and upstream intake issues.
+Before creating issues, triaging Discussions, changing Project status, evaluating upstream changes, or syncing branches between public `main` and `develop/v0.9.0`, read [the GitHub workflow](docs/agents/github-workflow.md).
