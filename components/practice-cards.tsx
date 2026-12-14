@@ -2,7 +2,7 @@
 
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { StatusBadge } from "@/components/ui/status-badge";
-import type { ArtifactPartProps, AttachmentRef } from "@/src/core";
+import { RUNG_LABELS, type ArtifactPartProps, type AttachmentRef, type PracticeRung } from "@/src/core";
 
 /**
  * The practice transcript cards (practice sessions, owner design
@@ -255,32 +255,31 @@ function MetadataPopover({
 						style={{ position: "fixed", top: anchor.top, left: anchor.left, zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
 						className="w-80 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
 					>
-				<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-sans text-sm [overflow-wrap:anywhere]">
-						<dt className="text-muted-foreground">Mode</dt>
-						<dd>{mode || "—"}</dd>
-						<dt className="text-muted-foreground">Skills</dt>
-						<dd>
-							{targets.length === 0 ? (
-								"None linked"
-							) : (
-								<span>
-									{targets.map((t, i) => (
-										<span key={t}>
-											{i > 0 && ", "}
-											{names?.[t] ?? t}
-										</span>
-									))}
-								</span>
-							)}
-						</dd>
-						<dt className="text-muted-foreground">Outcome</dt>
-						<dd>{OUTCOME_LABEL[outcome] || outcome || "—"}</dd>
-						<dt className="text-muted-foreground">Hint level</dt>
-						<dd>{rung || "none"}</dd>
-						<dt className="text-muted-foreground">Mistake type</dt>
-						<dd>{miss || "none"}</dd>
-						<dt className="text-muted-foreground">Retest</dt>
-						<dd>{retest === undefined ? "—" : retest ? "yes" : "no"}</dd>
+					<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 font-sans text-[14.5px] [overflow-wrap:anywhere]">
+						{mode && <>
+							<dt className="text-muted-foreground">Mode</dt>
+							<dd>{mode}</dd>
+						</>}
+						{targets.length > 0 && <>
+							<dt className="text-muted-foreground">Skills</dt>
+							<dd>{targets.map(t => names?.[t] ?? t).join(", ")}</dd>
+						</>}
+						{outcome && <>
+							<dt className="text-muted-foreground">Outcome</dt>
+							<dd>{OUTCOME_LABEL[outcome] || outcome}</dd>
+						</>}
+						{rung && <>
+							<dt className="text-muted-foreground">Hint level</dt>
+							<dd>{Object.hasOwn(RUNG_LABELS, rung) ? RUNG_LABELS[rung as PracticeRung] : rung}</dd>
+						</>}
+						{miss && <>
+							<dt className="text-muted-foreground">Mistake type</dt>
+							<dd>{miss}</dd>
+						</>}
+						{retest !== undefined && <>
+							<dt className="text-muted-foreground">Retest</dt>
+							<dd>{retest ? "Yes" : "No"}</dd>
+						</>}
 					</dl>
 					</div>,
 					interactions.getPortalContainer(triggerRef.current)!,

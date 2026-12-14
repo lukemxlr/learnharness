@@ -926,7 +926,7 @@ describe("M2 accepted semantics: paused legacy materials in the existing session
 					</InteractionLayersProvider>,
 				);
 			});
-			const trigger = doc.querySelector<HTMLButtonElement>('button[aria-label="Library access: 1 items"]')!;
+			const trigger = doc.querySelector<HTMLButtonElement>('button[aria-label="Library access: 1 item"]')!;
 			assert.ok(trigger, "library access trigger present");
 			await act(async () => {
 				trigger.click();

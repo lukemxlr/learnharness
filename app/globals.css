@@ -121,10 +121,6 @@
 	/* --font-prose and --font-title live in the NON-inline @theme below:
 	   their utilities must read the runtime variables, not bake in the
 	   defaults and bypass the Appearance reading-font/serif overrides. */
-	--text-xs: 11px;
-	--text-xs--line-height: 1.4;
-	--text-sm: 12.5px;
-	--text-sm--line-height: 1.4;
 	--text-base: 14px;
 	--text-base--line-height: 1.45;
 	--text-lg: 16px;
@@ -708,6 +704,11 @@ body {
    independently, whether titles use serif or the reading family. Non-inline
    utilities read these vars; Source Sans 3 remains the default/loading face. */
 @theme {
+	/* Keep sizes variable so study surfaces can set their reading scale. */
+	--text-xs: 11px;
+	--text-xs--line-height: 1.4;
+	--text-sm: 12.5px;
+	--text-sm--line-height: 1.4;
 	--font-prose: var(--font-sans3), ui-sans-serif, system-ui, sans-serif;
 	--font-title: "lh-cmu", serif;
 }

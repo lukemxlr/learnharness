@@ -58,8 +58,8 @@ export function LibraryDialog({ title, children, onClose }: { title: string; chi
 	return (
 		<HostDialog open aria-label={title} onClose={onClose}
 			backdropProps={{ className: "fixed inset-0 flex items-center justify-center bg-background/80 p-4" }}
-			frame={<div className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-xl border bg-card p-5 shadow-xl [&_button]:min-h-11 [&_button]:min-w-11" />}>
-			<h2 className="mb-4 text-lg font-semibold">{title}</h2>
+			frame={<div className="study-page font-sans max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-xl border bg-card p-5 shadow-xl [&_button]:min-h-11 [&_button]:min-w-11" />}>
+			<h2 className="mb-4 text-xl font-semibold">{title}</h2>
 			{children}
 		</HostDialog>
 	);
@@ -131,7 +131,7 @@ function Selection({ value, onChange, onClose }: {
 					<span className="break-all">{folder.relPath}</span>
 				</div>
 			)}
-			<Input type="search" aria-label="Filter study materials" placeholder="Filter study materials…" value={search} onChange={(e) => setSearch(e.target.value)} />
+			<Input className="min-h-11" type="search" aria-label="Filter study materials" placeholder="Filter study materials…" value={search} onChange={(e) => setSearch(e.target.value)} />
 			<div className="my-3 max-h-[44dvh] overflow-y-auto">
 				{!items && !error && <p role="status" className="py-3 text-sm text-muted-foreground">Loading materials…</p>}
 				{filtered?.length === 0 && <p className="py-3 text-sm text-muted-foreground">{query ? "No matching materials." : folder ? "This folder is empty." : "Your Study Library is empty."}</p>}

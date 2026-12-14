@@ -292,7 +292,7 @@ export function activate(ctx) {
       generationIds = [...ids]; picker.update({ value: generationIds }); updateGenerationButtons();
     } }, { signal }), signal);
     toolbar.append(pickerSlot);
-    generationButton = button(toolbar, 'Generate', () => confirmGeneration(generationIds, signal, showError), signal, { disabled: true, variant: 'default' });
+    generationButton = button(toolbar, 'Generate', () => confirmGeneration(generationIds, signal, showError), signal, { disabled: true });
     fileButton = button(toolbar, 'Generate from file…', () => fileInput.click(), signal, { disabled: !canConvertFiles, title: canConvertFiles ? undefined : 'Update LearnHarness to generate flashcards from files.' });
     toolbar.append(fileInput);
     const deckPanel = el('section', 'fc-deck-panel'), deckToolbar = el('div', 'fc-deck-toolbar');
@@ -381,9 +381,11 @@ export function activate(ctx) {
       if (!batch || (batch.status === 'completed' && !batch.error && !batch.chunks.some(chunk => chunk.error) && !emptyFileResult)) return;
       const bs = batchScope.signal, panel = el('section', 'fc-batch'); batchArea.append(panel);
       if (batch.kind === 'file') panel.append(el('p', 'fc-muted fc-file-name', batch.name));
-      panel.append(el('p', '', `Generation: ${batch.status} · ${batch.completed}/${batch.total} sections · ${batch.added} questions added`));
+      panel.append(el('p', '', `Generation: ${batch.status} · ${batch.completed}/${batch.total} ${batch.total === 1 ? 'section' : 'sections'} · ${batch.added} ${batch.added === 1 ? 'question' : 'questions'} added`));
       if (emptyFileResult) panel.append(el('p', '', 'No flashcards were generated from this file.'));
-      for (const chunk of batch.chunks.filter(chunk => chunk.error)) panel.append(el('p', 'fc-error', `Chunk ${chunk.id}: ${chunk.error}`));
+      batch.chunks.forEach((chunk, index) => {
+        if (chunk.error) panel.append(el('p', 'fc-error', `Section ${index + 1}: ${chunk.error}`));
+      });
       if (batch.error) panel.append(el('p', 'fc-error', batch.error));
       const controls = el('div', 'fc-actions'); panel.append(controls);
       if (activeBatch(batch)) button(controls, 'Cancel generation', guarded(() => mutate('cancel-generation', { batchId: batch.id }, signal)), bs);

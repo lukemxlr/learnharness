@@ -34,7 +34,7 @@ export async function exerciseStudyLibrary(page, origin) {
 		buffer: Buffer.from(material),
 	});
 	await page.getByRole("link", { name: filename }).waitFor();
-	assert.match(await page.getByText("Added 1 files").textContent(), /Added 1 files/);
+	await page.getByText("Added 1 file", { exact: true }).waitFor();
 	const entries = await readLibrary();
 	const folderId = entries.find((entry) => entry.name === course)?.id;
 	const fileId = entries.find((entry) => entry.name === filename)?.id;

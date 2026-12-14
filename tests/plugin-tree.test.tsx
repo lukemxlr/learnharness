@@ -154,7 +154,7 @@ test("selection anywhere, including a collapsed child, reserves a gutter everywh
 	assert.equal(document.querySelectorAll("input").length, 0, "hidden child selection is not mounted");
 	for (const row of document.querySelectorAll("[data-plugin-tree-row]")) {
 		assert.equal(row.children.length, 3);
-		assert.ok(row.firstElementChild?.classList.contains("size-3.5"));
+		assert.ok(row.firstElementChild?.classList.contains("w-8"), "matches the selection label outside the row padding");
 	}
 	assert.equal(document.querySelector('[data-plugin-tree-row="root"] button')?.getAttribute("aria-expanded"), "false");
 });
@@ -165,6 +165,7 @@ test("selection and disclosure are controlled, independent callbacks with no cas
 	const f = await fixture(props([row]));
 	const disclosure = document.querySelector<HTMLButtonElement>('button[aria-label="Expand root"]')!;
 	const checkbox = document.querySelector<HTMLInputElement>('input[aria-label="Select root"]')!;
+	assert.ok(checkbox.closest("label")?.classList.contains("size-11"));
 	assert.equal(checkbox.indeterminate, true);
 	await act(async () => { disclosure.click(); });
 	assert.deepEqual(expanded, [true]); assert.deepEqual(selected, []);

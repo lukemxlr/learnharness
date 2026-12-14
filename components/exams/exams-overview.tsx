@@ -569,7 +569,7 @@ export function ExamsOverview({
 										setOpenMenuGoalId(menuOpen ? null : goal.id);
 										setConfirmGoalDeleteId(null);
 									}}
-									className="flex size-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+									className="flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 								>
 									<MoreHorizontalIcon className="size-4" />
 								</button>
@@ -579,7 +579,7 @@ export function ExamsOverview({
 											type="button"
 											disabled={busyManageId === goal.id}
 											onClick={() => void handleArchiveGoal(goal.id)}
-											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+											className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
 										>
 											<ArchiveIcon className="size-3.5" />
 											<span>{busyManageId === goal.id ? "Archiving…" : "Archive plan"}</span>
@@ -590,7 +590,7 @@ export function ExamsOverview({
 												setConfirmGoalDeleteId(goal.id);
 												setOpenMenuGoalId(null);
 											}}
-											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+											className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
 										>
 											<Trash2Icon className="size-3.5" />
 											<span>Delete plan…</span>
@@ -641,7 +641,7 @@ export function ExamsOverview({
 								variant="destructive"
 								disabled={busyManageId === goal.id}
 								onClick={() => void handleDeleteGoal(goal.id)}
-								className="[@media(pointer:coarse)]:min-h-11"
+								className="min-h-11"
 							>
 								{busyManageId === goal.id ? "Deleting…" : "Delete"}
 							</Button>
@@ -650,7 +650,7 @@ export function ExamsOverview({
 								size="xs"
 								variant="outline"
 								onClick={() => setConfirmGoalDeleteId(null)}
-								className="[@media(pointer:coarse)]:min-h-11"
+								className="min-h-11"
 							>
 								Cancel
 							</Button>
@@ -680,14 +680,14 @@ export function ExamsOverview({
 								<div className="flex flex-wrap items-center gap-1.5">
 									<Link
 										href={`/exams/${goal.id}`}
-										className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+										className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 									>
 										<span>Open Study Plan</span>
 										<ArrowRightIcon className="size-3.5" />
 									</Link>
 									<Link
 										href={`/exams/${goal.id}?tab=practice-exams`}
-										className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+										className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 									>
 										<span>Practice Exams</span>
 										<ArrowRightIcon className="size-3.5" />
@@ -757,7 +757,7 @@ export function ExamsOverview({
 										setOpenMenuGoalId(menuOpen ? null : goal.id);
 										setConfirmGoalDeleteId(null);
 									}}
-									className="flex size-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+									className="flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 								>
 									<MoreHorizontalIcon className="size-4" />
 								</button>
@@ -767,7 +767,7 @@ export function ExamsOverview({
 											type="button"
 											disabled={busy}
 											onClick={() => void handleRestoreGoal(goal.id)}
-											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
+											className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
 										>
 											<ArchiveRestoreIcon className="size-3.5" />
 											<span>{busy ? "Restoring…" : "Restore plan"}</span>
@@ -778,7 +778,7 @@ export function ExamsOverview({
 												setConfirmGoalDeleteId(goal.id);
 												setOpenMenuGoalId(null);
 											}}
-											className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+											className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
 										>
 											<Trash2Icon className="size-3.5" />
 											<span>Delete plan…</span>
@@ -812,7 +812,7 @@ export function ExamsOverview({
 								variant="destructive"
 								disabled={busy}
 								onClick={() => void handleDeleteGoal(goal.id)}
-								className="[@media(pointer:coarse)]:min-h-11"
+								className="min-h-11"
 							>
 								{busy ? "Deleting…" : "Delete"}
 							</Button>
@@ -821,7 +821,7 @@ export function ExamsOverview({
 								size="xs"
 								variant="outline"
 								onClick={() => setConfirmGoalDeleteId(null)}
-								className="[@media(pointer:coarse)]:min-h-11"
+								className="min-h-11"
 							>
 								Cancel
 							</Button>
@@ -835,14 +835,14 @@ export function ExamsOverview({
 							variant="outline"
 							disabled={busy}
 							onClick={() => void handleRestoreGoal(goal.id)}
-							className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+							className="min-h-11 gap-1.5"
 						>
 							<ArchiveRestoreIcon className="size-3.5" />
 							<span>{busy ? "Restoring…" : "Restore"}</span>
 						</Button>
 						<Link
 							href={`/exams/${goal.id}`}
-							className="inline-flex min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+							className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
 						>
 							<span>View Plan</span>
 							<ArrowRightIcon className="size-3.5" />
@@ -902,11 +902,12 @@ export function ExamsOverview({
 							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive"
 						>
 							<span>{error}</span>
-							<div className="flex items-center gap-2">
+							<div className="flex flex-wrap items-center gap-2">
 								{failedStudyItem ? (
 									<Button
 										type="button"
-										size="xs"
+										size="sm"
+										className="min-h-11"
 										variant="outline"
 										disabled={launchingId !== null}
 										onClick={() => void studyNext(failedStudyItem)}
@@ -916,7 +917,8 @@ export function ExamsOverview({
 								) : errorRetry ? (
 									<Button
 										type="button"
-										size="xs"
+										size="sm"
+										className="min-h-11"
 										variant="outline"
 										disabled={creating || creatingQuickExam || busyManageId !== null}
 										onClick={errorRetry}
@@ -926,7 +928,8 @@ export function ExamsOverview({
 								) : null}
 								<Button
 									type="button"
-									size="xs"
+									size="sm"
+									className="min-h-11"
 									variant="ghost"
 									onClick={() => {
 										setError(null);
@@ -949,10 +952,11 @@ export function ExamsOverview({
 							<span>
 								Archived <strong className="font-semibold">{archivedBanner.title}</strong>. Your progress is preserved in Archived.
 							</span>
-							<div className="flex items-center gap-2">
+							<div className="flex flex-wrap items-center gap-2">
 								<Button
 									type="button"
-									size="xs"
+									size="sm"
+									className="min-h-11"
 									variant="outline"
 									disabled={busyManageId === archivedBanner.id}
 									onClick={() => void handleRestoreGoal(archivedBanner.id)}
@@ -961,7 +965,8 @@ export function ExamsOverview({
 								</Button>
 								<Button
 									type="button"
-									size="xs"
+									size="sm"
+									className="min-h-11"
 									variant="ghost"
 									onClick={() => {
 										setSectionFilter("archived");
@@ -972,7 +977,8 @@ export function ExamsOverview({
 								</Button>
 								<Button
 									type="button"
-									size="xs"
+									size="sm"
+									className="min-h-11"
 									variant="ghost"
 									onClick={() => setArchivedBanner(null)}
 								>
@@ -1024,7 +1030,7 @@ export function ExamsOverview({
 										value={quickExamSubject}
 										onChange={(e) => setQuickExamSubject(e.target.value)}
 										placeholder="e.g. Linear Algebra, Biology, Physics"
-										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 								<label className="space-y-1.5 text-xs">
@@ -1034,7 +1040,7 @@ export function ExamsOverview({
 										value={quickExamTitle}
 										onChange={(e) => setQuickExamTitle(e.target.value)}
 										placeholder="e.g. Chapter 4 Practice Quiz"
-										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 							</div>
@@ -1056,7 +1062,7 @@ export function ExamsOverview({
 										onChange={(e) =>
 											setQuickExamDuration(e.target.value === "untimed" ? null : Number(e.target.value))
 										}
-										className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
+										className="min-h-11 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 									>
 										<option value="untimed">Untimed{defaultTimerIsUntimed ? " (Default)" : ""}</option>
 										<option value="30">30 minutes</option>
@@ -1069,7 +1075,7 @@ export function ExamsOverview({
 									<select
 										value={String(quickExamTaskCount)}
 										onChange={(e) => setQuickExamTaskCount(Number(e.target.value))}
-										className="min-h-10 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
+										className="min-h-11 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground"
 									>
 										<option value="3">3 tasks</option>
 										<option value="4">4 tasks</option>
@@ -1088,7 +1094,7 @@ export function ExamsOverview({
 									<button
 										type="button"
 										onClick={() => openSettings("keys")}
-										className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+										className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 									>
 										<SettingsIcon className="size-3.5" />
 										<span>Open AI Providers →</span>
@@ -1155,7 +1161,7 @@ export function ExamsOverview({
 										aria-pressed={kind === "exam"}
 										onClick={() => setKind("exam")}
 										className={cn(
-											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											"min-h-11 min-w-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 											kind === "exam" ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
 										)}
 									>
@@ -1166,7 +1172,7 @@ export function ExamsOverview({
 										aria-pressed={kind === "learning_goal"}
 										onClick={() => setKind("learning_goal")}
 										className={cn(
-											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											"min-h-11 min-w-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 											kind === "learning_goal"
 												? "bg-accent text-foreground"
 												: "text-muted-foreground hover:text-foreground",
@@ -1188,7 +1194,7 @@ export function ExamsOverview({
 									<button
 										type="button"
 										onClick={() => openSettings("keys")}
-										className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+										className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 									>
 										<SettingsIcon className="size-3.5" />
 										<span>Open AI Providers →</span>
@@ -1205,7 +1211,7 @@ export function ExamsOverview({
 										value={subject}
 										onChange={(e) => setSubject(e.target.value)}
 										placeholder="e.g. Biology, Calculus, History"
-										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 								<label className="space-y-1.5 text-xs">
@@ -1218,7 +1224,7 @@ export function ExamsOverview({
 										value={title}
 										onChange={(e) => setTitle(e.target.value)}
 										placeholder={placeholders.title}
-										className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+										className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 									/>
 								</label>
 								{kind === "exam" && (
@@ -1229,7 +1235,7 @@ export function ExamsOverview({
 											min={todayDateKey()}
 											value={examDate}
 											onChange={(e) => setExamDate(e.target.value)}
-											className="min-h-10 [@media(pointer:coarse)]:min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+											className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
 										/>
 									</label>
 								)}
@@ -1344,7 +1350,7 @@ export function ExamsOverview({
 										aria-pressed={sectionFilter === tabOption.id}
 										onClick={() => setSectionFilter(tabOption.id)}
 										className={cn(
-											"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+											"min-h-11 min-w-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 											sectionFilter === tabOption.id
 												? "bg-accent text-foreground"
 												: "text-muted-foreground hover:text-foreground",
@@ -1487,7 +1493,7 @@ export function ExamsOverview({
 																setOpenMenuSimId(simMenuOpen ? null : sim.id);
 																setConfirmSimDeleteId(null);
 															}}
-															className="flex size-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+															className="flex size-11 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
 														>
 															<MoreHorizontalIcon className="size-3.5" />
 														</button>
@@ -1504,7 +1510,7 @@ export function ExamsOverview({
 																setConfirmSimDeleteId(sim.id);
 																setOpenMenuSimId(null);
 															}}
-															className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
+															className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-destructive hover:bg-accent"
 														>
 															<Trash2Icon className="size-3.5" />
 															<span>Delete…</span>
@@ -1537,7 +1543,7 @@ export function ExamsOverview({
 															variant="destructive"
 															disabled={busyManageId === sim.id}
 															onClick={() => void handleDeleteSim(sim.id)}
-															className="[@media(pointer:coarse)]:min-h-11"
+															className="min-h-11"
 														>
 															{busyManageId === sim.id ? "Deleting…" : "Delete"}
 														</Button>
@@ -1546,7 +1552,7 @@ export function ExamsOverview({
 															size="xs"
 															variant="outline"
 															onClick={() => setConfirmSimDeleteId(null)}
-															className="[@media(pointer:coarse)]:min-h-11"
+															className="min-h-11"
 														>
 															Cancel
 														</Button>
@@ -1555,7 +1561,7 @@ export function ExamsOverview({
 											) : featuredInBanner ? (
 												<Link
 													href={`/exams/sim/${sim.id}`}
-													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 text-xs font-medium text-foreground underline underline-offset-4 hover:opacity-80"
+													className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-foreground underline underline-offset-4 hover:opacity-80"
 												>
 													<span>Resume attempt</span>
 													<ArrowRightIcon className="size-3.5" />
@@ -1565,7 +1571,7 @@ export function ExamsOverview({
 													asChild
 													size="sm"
 													variant="outline"
-													className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 w-full justify-center gap-1.5 text-xs"
+													className="min-h-11 w-full justify-center gap-1.5 text-xs"
 												>
 													<Link href={`/exams/sim/${sim.id}`}>
 														<span>
@@ -1590,7 +1596,7 @@ export function ExamsOverview({
 										size="sm"
 										variant="outline"
 										onClick={() => setSimVisibleCount((n) => n + 9)}
-										className="min-h-11 lg:min-h-9"
+										className="min-h-11"
 									>
 										Show more ({listedSimulations.length - simVisibleCount} more of {listedSimulations.length} total)
 									</Button>

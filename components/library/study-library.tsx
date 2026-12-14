@@ -12,6 +12,18 @@ import { ATTACHMENT_INPUT_ACCEPT } from "@/src/core";
 import type { LibraryEntry, LibraryListResponse, LibraryUploadResult, LibraryUsageByEntry, LibraryUsageSummary } from "@/src/core";
 import { LibraryDialog, libraryRequest, type LibraryRequestError } from "./library-picker";
 
+function countLabel(count: number, noun: string) {
+	return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function uploadSummary(report: LibraryUploadResult) {
+	return [
+		report.added.length && `Added ${countLabel(report.added.length, "file")}`,
+		report.updated.length && `Updated ${countLabel(report.updated.length, "file")}`,
+		report.foldersCreated && `Created ${countLabel(report.foldersCreated, "folder")}`,
+	].filter(Boolean).join(" · ") || "No changes made";
+}
+
 function storageSize(bytes: number): string {
 	if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 	if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
@@ -296,12 +308,12 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 					</div>
 					{error && !action && <p role="alert" className="text-sm text-destructive">{error}</p>}
 					{report && <div role="status" className="rounded-lg border px-4 py-3 text-sm">
-						<p>Added {report.added.length} files · Updated {report.updated.length} · Created {report.foldersCreated} folders</p>
+						<p>{uploadSummary(report)}</p>
 						{report.skipped.length > 0 && <details className="mt-2"><summary className="cursor-pointer">{report.skipped.length} skipped</summary>
 							<ul className="mt-1 space-y-1 text-muted-foreground">{report.skipped.map((item, index) => <li key={index}>{item.path} · {item.reason}</li>)}</ul>
 						</details>}
 					</div>}
-					{(visible.length > 0 || search) && <Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Filter Library" placeholder="Filter files and folders…" />}
+					{(visible.length > 0 || search) && <Input className="min-h-11" type="search" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Filter Library" placeholder="Filter files and folders…" />}
 					{visible.length === 0 ? (search && <p className="py-8 text-center text-muted-foreground">No matching items.</p>) :
 						<ul className="divide-y rounded-xl border bg-card/50">
 							{visible.map((entry) => {
@@ -314,7 +326,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 										{entry.kind === "folder"
 											? <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left hover:bg-accent" onClick={() => { setFolderId(entry.id); setSearch(""); }}>{row}</button>
 											: <a className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 hover:bg-accent" href={`/api/library/${entry.id}/content?preview=1`} target="_blank" rel="noreferrer">{row}</a>}
-										<span className="shrink-0 text-xs text-muted-foreground">{entry.kind === "file" ? storageSize(entry.sizeBytes ?? 0) : `${data.entries.filter((child) => child.parentId === entry.id).length} items`}</span>
+										<span className="shrink-0 text-xs text-muted-foreground">{entry.kind === "file" ? storageSize(entry.sizeBytes ?? 0) : countLabel(data.entries.filter((child) => child.parentId === entry.id).length, "item")}</span>
 										{usage > 0 && <span className="hidden text-xs text-muted-foreground sm:inline">Used in {usage}</span>}
 										<Button type="button" variant="ghost" className="min-h-11 min-w-11 px-2" disabled={busy || !platform} aria-label={`Actions for ${entry.name}`} onClick={() => showAction({ type: "actions", entry })}><EllipsisIcon className="size-4" /></Button>
 									</li>
@@ -331,7 +343,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 					{action.entry.kind === "file" && <a className="rounded-md px-3 py-3 text-sm hover:bg-accent" href={`/api/library/${action.entry.id}/content?download=1`}>Download</a>}
 					{(["rename", "move", "delete"] as const).map((type) => <Button key={type} type="button" variant="outline" className="min-h-11 justify-start" onClick={() => showAction({ type, entry: action.entry })}>{type === "move" ? "Move to folder…" : type === "rename" ? "Rename" : "Delete"}</Button>)}
 				</div> : <form onSubmit={mutate} className="space-y-4">
-					{(action.type === "new" || action.type === "rename") && <label className="block space-y-1 text-sm">Name<Input required value={name} onChange={(event) => setName(event.target.value)} /></label>}
+					{(action.type === "new" || action.type === "rename") && <label className="block space-y-1 text-sm">Name<Input className="min-h-11" required value={name} onChange={(event) => setName(event.target.value)} /></label>}
 					{action.type === "move" && <label className="block space-y-1 text-sm">Destination folder
 						<select className="block min-h-11 w-full rounded-md border bg-background px-3" value={target} onChange={(event) => setTarget(event.target.value)}>
 							<option value="">Library</option>

@@ -29,17 +29,17 @@
 .fc-root .fc-selection-summary { display: flex; align-items: center; gap: 8px; margin-left: auto; white-space: nowrap; }
 .fc-root .fc-selection-summary > .fc-muted { min-width: 10ch; text-align: right; }
 .fc-root .fc-tree-viewport { overflow-x: auto; }
-.fc-root .fc-tree-inner { min-width: 38rem; }
+.fc-root .fc-tree-inner { min-width: 44rem; }
 .fc-root .fc-tree-row-content { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
 .fc-root .fc-tree-icon { width: 16px; height: 16px; flex: none; color: var(--muted-foreground, #888); }
 .fc-root .fc-tree-name { flex: 1; display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
-.fc-root .fc-tree-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; font: inherit; text-align: left; }
+.fc-root .fc-tree-label { display: block; min-width: 0; white-space: normal; overflow-wrap: anywhere; color: inherit; font: inherit; text-align: left; }
 .fc-root button.fc-tree-label { cursor: pointer; background: transparent; border: 0; padding: 0; }
 .fc-root button.fc-tree-label:hover { text-decoration: underline; text-underline-offset: 3px; }
 .fc-root .fc-tree-metadata { color: var(--muted-foreground, #888); flex: none; font-size: 13px; }
 .fc-root .fc-tree-metadata:empty { display: none; }
 .fc-root .fc-tree-more { display: inline-flex; flex: none; color: var(--muted-foreground, #888); }
-.fc-root .fc-tree-rename { width: 100%; min-width: 5rem; height: 24px; border: 0; border-bottom: 1px solid var(--ring, #888); border-radius: 0; background: transparent; color: inherit; font: inherit; outline: none; padding: 0; }
+.fc-root .fc-tree-rename { width: 100%; min-width: 5rem; height: 44px; border: 0; border-bottom: 1px solid var(--ring, #888); border-radius: 0; background: transparent; color: inherit; font: inherit; outline: none; padding: 0; }
 .fc-root .fc-tree-rename-error { color: var(--destructive, #dc5555); white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
 .fc-root .fc-dashboard-slot { margin-top: 24px; }
 .fc-root .fc-dashboard-heading { font-size: 16px; font-weight: 600; margin: 0 0 16px; }
