@@ -550,6 +550,7 @@ Supporting declaration used by a public type. This is not an additional runtime 
 ```ts
 export interface EvidenceEntry {
     independence?: "uncertain" | "assisted" | "automated" | "stuck";
+    cardAssistedCompetencyIds?: string[];
     id: string;
     dedupeKey: string;
     at: string;
@@ -581,6 +582,7 @@ export interface EvidenceEntry {
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [independence](#evidenceentry-independence)
+- [cardAssistedCompetencyIds](#evidenceentry-cardassistedcompetencyids)
 - [id](#evidenceentry-id)
 - [dedupeKey](#evidenceentry-dedupekey)
 - [at](#evidenceentry-at)
@@ -611,6 +613,14 @@ Observed attempt conditions survive corrections and replay.
 
 ```ts
 independence?: "uncertain" | "assisted" | "automated" | "stuck";
+```
+
+### EvidenceEntry cardAssistedCompetencyIds
+
+Only present when card help applies to a subset of a multi-target answer.
+
+```ts
+cardAssistedCompetencyIds?: string[];
 ```
 
 ### EvidenceEntry id
