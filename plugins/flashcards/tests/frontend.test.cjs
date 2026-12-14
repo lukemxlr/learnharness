@@ -361,13 +361,20 @@ test('duplicate files reopen and reveal the existing deck, clearing search witho
 });
 
 test('file chunk failures use file retry preflight, with zero-card feedback distinct from successful and graph completions', async () => {
-  const h = await setup();
+  const retryNotice = 'This model can only use the extracted text. Visual pages will be skipped.';
+  const h = await setup(h => {
+    h.overrides['preflight-file-retry'] = async () => ({
+      id: 'pf-file-retry', kind: 'file', name: 'Lecture.pdf', chunkCount: 1, estimatedTokens: 120, modelLabel: 'Test file model',
+      notices: [retryNotice],
+    });
+  });
   try {
     fileBatch(h, { status: 'partial', chunks: [{ id: 'file-chunk', status: 'failed', error: 'Chunk failed' }], failedChunkIds: ['file-chunk'] }); await flush();
     click(h, 'Retry failed…'); await flush();
     assert.deepEqual(operationCalls(h, 'preflight-file-retry').map(([, input]) => input), [{ batchId: 'file-batch' }]);
     assert.equal(operationCalls(h, 'preflight').length, 0); assert.equal(h.conversions.length, 0);
     const confirmation = document.querySelector('[role=dialog]'); assert.ok(confirmation.textContent.includes('Lecture.pdf'));
+    assert.ok(confirmation.textContent.includes(retryNotice), 'retry confirmation shows preflight notices');
     click(h, 'Start', confirmation); await flush();
     assert.equal(operationCalls(h, 'start-generation').at(-1)[1].preflightId, 'pf-file-retry');
     fileBatch(h); await flush();

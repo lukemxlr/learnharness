@@ -328,3 +328,93 @@ it("retains the actual review across equal-version deck edits in either merge di
 		assert.ok(restart("get-state").decks.every((d: {newToday: number}) => d.newToday === 1));
 	}
 });
+
+it("merge preserves both divergent offline reviews while counting each card introduction once", async () => {
+	const { mergeFlashcardsJson } = await import("../src/server/flashcard-backup.ts");
+	const call = plugin();
+	const a = call("create-deck", { name: "One" }).decks[0].id;
+	const b = call("create-deck", { name: "Two" }).decks[1].id;
+	const { propositionId: p1 } = call("create-card", { name: "Shared 1", deckId: a, question: "Q1?", answer: "A1", requestId: "c1" });
+	const { propositionId: p2 } = call("create-card", { name: "Shared 2", deckId: a, question: "Q2?", answer: "A2", requestId: "c2" });
+	call("set-memberships", { propositionId: p1, deckIds: [a, b] });
+	call("set-memberships", { propositionId: p2, deckIds: [a, b] });
+	const base = fs.readFileSync(file);
+
+	// Profile A introduces p1 first (rating 4).
+	const t1 = call("next-review", { propositionIds: [p1] }).ticket.id;
+	call("reveal-review", { ticketId: t1 });
+	call("rate-review", { ticketId: t1, requestId: "offline-a", rating: 4 });
+	const firstReview = disk().reviews[0];
+	const profileA = fs.readFileSync(file);
+
+	// Profile B independently introduces p1 later the same day (rating 3) and also introduces p2.
+	fs.writeFileSync(file, base);
+	const other = plugin();
+	const t2 = other("next-review", { propositionIds: [p1] }).ticket.id;
+	other("reveal-review", { ticketId: t2 });
+	other("rate-review", { ticketId: t2, requestId: "offline-b", rating: 3 });
+	const t3 = other("next-review", { propositionIds: [p2] }).ticket.id;
+	other("reveal-review", { ticketId: t3 });
+	other("rate-review", { ticketId: t3, requestId: "offline-p2", rating: 4 });
+	// Ensure profile B's p1 review has a strictly later timestamp on the same study day.
+	const rawB = disk();
+	const secondReview = rawB.reviews.find((r: { requestId: string }) => r.requestId === "offline-b");
+	secondReview.at = firstReview.at + 60_000;
+	rawB.propositions[p1].firstReviewedAt = secondReview.at;
+	fs.writeFileSync(file, JSON.stringify(rawB));
+	const profileB = fs.readFileSync(file);
+
+	for (const [left, right] of [[profileA, profileB], [profileB, profileA]] as const) {
+		const mergedOnce = mergeFlashcardsJson(left, right);
+		const mergedTwice = mergeFlashcardsJson(Buffer.from(mergedOnce.mergedText), right);
+		assert.equal(mergedTwice.mergedText, mergedOnce.mergedText);
+		assert.equal(mergedTwice.addedOrUpdated, 0);
+		fs.writeFileSync(file, mergedOnce.mergedText);
+
+		const onDisk = disk();
+		const p1Reviews = onDisk.reviews.filter((r: { propositionId: string }) => r.propositionId === p1);
+		assert.equal(p1Reviews.length, 2, "both actual offline reviews remain preserved");
+		assert.equal(p1Reviews.filter((r: { introduced: boolean }) => r.introduced).length, 1, "only earliest introduction stays flagged");
+		assert.equal(p1Reviews.find((r: { introduced: boolean }) => r.introduced).requestId, "offline-a");
+		assert.deepEqual(p1Reviews.find((r: { requestId: string }) => r.requestId === "offline-b").deckIds, []);
+		assert.equal(onDisk.propositions[p1].firstReviewedAt, firstReview.at);
+		assert.deepEqual(onDisk.propositions[p1].schedule, secondReview.after);
+
+		const restart = plugin();
+		const state = restart("get-state");
+		// Negative counterexample: p1 (once) + p2 (distinct card) => newToday === 2, not 3.
+		assert.ok(state.decks.every((d: { newToday: number }) => d.newToday === 2));
+		assert.equal(state.statistics.activity.at(-1).count, 3, "activity still counts all 3 actual reviews");
+		assert.equal(restart("next-review").ticket, null);
+	}
+
+	// Cross-day: if profile A introduced p1 yesterday and profile B offline-introduced p1 today,
+	// today's daily limit must count 0 new cards for p1 (only p2 counts today).
+	const yesterdayState = JSON.parse(profileA.toString("utf8"));
+	yesterdayState.reviews[0].at -= 24 * 60 * 60 * 1000;
+	yesterdayState.propositions[p1].firstReviewedAt = yesterdayState.reviews[0].at;
+	const crossDay = mergeFlashcardsJson(profileB, Buffer.from(JSON.stringify(yesterdayState)));
+	fs.writeFileSync(file, crossDay.mergedText);
+	const crossRestart = plugin();
+	assert.equal(disk().reviews.filter((r: { propositionId: string }) => r.propositionId === p1).length, 2);
+	assert.ok(crossRestart("get-state").decks.every((d: { newToday: number }) => d.newToday === 1));
+
+	// Interaction with legacy duplicate introduced flags on disk, archive stickiness, and solution reveals.
+	const legacyDup = JSON.parse(profileB.toString("utf8"));
+	legacyDup.reviews.push({ ...firstReview });
+	fs.writeFileSync(file, JSON.stringify(legacyDup));
+	assert.ok(plugin()("get-state").decks.every((d: { newToday: number }) => d.newToday === 2));
+
+	const archivedA = JSON.parse(profileA.toString("utf8"));
+	archivedA.propositions[p1].archived = true;
+	archivedA.solutionReveals = [{ competencyId: "comp_a", at: firstReview.at }];
+	const revealedB = JSON.parse(profileB.toString("utf8"));
+	revealedB.solutionReveals = [{ competencyId: "comp_b", at: secondReview.at }];
+	const combined = mergeFlashcardsJson(Buffer.from(JSON.stringify(archivedA)), Buffer.from(JSON.stringify(revealedB)));
+	const parsed = JSON.parse(combined.mergedText);
+	assert.equal(parsed.propositions[p1].archived, true);
+	assert.equal(parsed.solutionReveals.length, 2);
+	assert.equal(parsed.reviews.filter((r: { propositionId: string }) => r.propositionId === p1).length, 2);
+	assert.equal(parsed.reviews.filter((r: { propositionId: string; introduced: boolean }) => r.propositionId === p1 && r.introduced).length, 1);
+	assert.equal(mergeFlashcardsJson(Buffer.from(combined.mergedText), Buffer.from(JSON.stringify(revealedB))).mergedText, combined.mergedText);
+});

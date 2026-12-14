@@ -130,7 +130,11 @@ function activate(ctx) {
   function counts(s, now) {
     const { start, end } = scheduler.dayBounds(now, s.settings.dayStart);
     const result = Object.fromEntries(s.decks.map(d => [d.id, 0]));
-    for (const review of s.reviews) if (review.introduced && review.at >= start && review.at < end) for (const id of review.deckIds) if (id in result) result[id]++;
+    const seen = new Set();
+    for (const review of s.reviews) if (review.introduced && review.at >= start && review.at < end && (review.propositionId == null || !seen.has(review.propositionId))) {
+      if (review.propositionId != null) seen.add(review.propositionId);
+      for (const id of review.deckIds) if (id in result) result[id]++;
+    }
     return result;
   }
   function view() {
@@ -420,10 +424,11 @@ function activate(ctx) {
   });
   function rememberFilePlan(file, resolved, state, source, ranges, retryOf) {
     const plans = fileGeneration.prepareFileChunks({ name: file.name, markdown: file.markdown, chunkBudget: state.settings.chunkBudget, ...(ranges ? { ranges } : {}) });
+    const notices = Array.isArray(file.notices) ? [...file.notices] : file.visualPages?.length ? [] : undefined;
     if (file.visualPages?.length) {
       if (!resolved.entry.input?.includes('image')) {
         if (file.visualOnly) fail('This source requires a model with image input. Choose a vision model or create a card manually.');
-        file.notices.push('This model can only use the extracted text. Visual pages will be skipped.');
+        notices.push('This model can only use the extracted text. Visual pages will be skipped.');
       } else {
         // Offer visual material once per file, not to every chunk of a large document.
         const first = plans.find(p => p.start === 0);
@@ -437,7 +442,7 @@ function activate(ctx) {
     const id = randomUUID(), sourceId = source?.id ?? randomUUID(), deckId = source?.deckId ?? randomUUID();
     preflights.set(id, { kind: 'file', file, sourceId, deckId, retryOf, revision: state.revision, settingsHash: fingerprint(state.settings), model: resolved.spec, plans, createdAt: Date.now() });
     for (const [key, value] of preflights) if (Date.now() - value.createdAt > 600000) preflights.delete(key);
-    return { id, kind: 'file', name: file.name, chunkCount: plans.length, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name };
+    return { id, kind: 'file', name: file.name, chunkCount: plans.length, estimatedTokens: plans.reduce((n, p) => n + p.tokens, 0), modelLabel: resolved.entry.name, ...(notices ? { notices } : {}) };
   }
   async function libraryFile(ref) {
     const data = await ctx.readFlashcardFile(ref);
@@ -452,7 +457,7 @@ function activate(ctx) {
     const previous = Object.values(state.fileSources ?? {}).find(s => s.source?.libraryId === file.source.libraryId &&
       s.source.id === file.source.id && s.source.kind === file.source.kind && s.source.sha256 === file.source.sha256);
     if (previous) return { existingSourceId: previous.id };
-    return { ...rememberFilePlan(file, resolved, state), notices: file.notices };
+    return rememberFilePlan(file, resolved, state);
   });
   register('preflight-file', async input => {
     const file = fileGeneration.validateFileInput(input), state = store.get();

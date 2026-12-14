@@ -150,9 +150,25 @@ export function mergeFlashcardsJson(existingBytes: Buffer | null, incomingBytes:
 				}
 			}
 
+			// Preserve all actual reviews, but keep only the earliest introduction per proposition.
+			const introducedProps = new Set<string>();
+			const duplicateIntroductions = new Set<Record<string, unknown>>();
+			const reviewOrder = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+				(Number(a.at) || 0) - (Number(b.at) || 0)
+				|| (Number((a.after as { reps?: unknown } | undefined)?.reps) || 0) - (Number((b.after as { reps?: unknown } | undefined)?.reps) || 0)
+				|| reviewKey(a).localeCompare(reviewKey(b));
+			for (const review of [...mergedReviews].sort(reviewOrder)) {
+				if (review.introduced !== true || typeof review.propositionId !== "string") continue;
+				if (introducedProps.has(review.propositionId)) duplicateIntroductions.add(review);
+				else introducedProps.add(review.propositionId);
+			}
+			const normalizedReviews = duplicateIntroductions.size
+				? mergedReviews.map((r) => (duplicateIntroductions.has(r) ? { ...r, introduced: false, deckIds: [] } : r))
+				: mergedReviews;
+
 			// Deck and content edits also increment version. Only a review advances FSRS.
 			type RecordedReview = Record<string, unknown> & { at: number; after: { state: number; reps: number } };
-			const chronological = mergedReviews.filter((r): r is RecordedReview =>
+			const chronological = normalizedReviews.filter((r): r is RecordedReview =>
 				typeof r.at === "number" && !!r.after && typeof r.after === "object")
 				.sort((a, b) => a.at - b.at || a.after.reps - b.after.reps || reviewKey(a).localeCompare(reviewKey(b)));
 			for (const review of chronological) {
@@ -205,7 +221,7 @@ export function mergeFlashcardsJson(existingBytes: Buffer | null, incomingBytes:
 				revision: existingRev,
 				decks: mergedDecks,
 				propositions: mergedProps,
-				reviews: mergedReviews,
+				reviews: normalizedReviews,
 				batches: mergedBatches,
 				...(Object.keys(mergedFileSources).length > 0 ? { fileSources: mergedFileSources } : {}),
 			};

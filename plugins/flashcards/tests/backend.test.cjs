@@ -1315,3 +1315,27 @@ test('visual Library pages are requested once with a capable model and scans fai
   await h.call('start-generation', { preflightId: plan.id, requestId: 'visual' });
   assert.equal(h.workers.service.list()[0].input.material.sha256, 'abc');
 });
+
+test('file retry preflight preserves notices after switching to a non-vision model while rejecting scans and revoked access', async t => {
+  const h = harness(t, graph());
+  const source = { kind: 'library', id: 'mixed-pdf', libraryId: 'mixed-pdf', sha256: 'mix1' };
+  let granted = true, visualOnly = false;
+  h.source = () => { if (!granted) throw new Error('Access revoked'); return source; };
+  h.readFile = () => ({ ...fileInput(), source: h.source(), notices: ['Page 2 is scanned.'], visualPages: [2], visualOnly });
+  h.catalog.models[0].input = ['text', 'image'];
+  const initial = await h.call('preflight-library', source);
+  assert.deepEqual(initial.notices, ['Page 2 is scanned.']);
+  await h.call('start-generation', { preflightId: initial.id, requestId: 'mixed-start' });
+  await h.complete(h.workers.service.list()[0], 'Temporary model error', 'failed');
+  const batchId = h.state().batch.id;
+  h.catalog.models[0].input = ['text'];
+  const retry = await h.call('preflight-file-retry', { batchId });
+  assert.deepEqual(retry.notices, [
+    'Page 2 is scanned.',
+    'This model can only use the extracted text. Visual pages will be skipped.',
+  ]);
+  visualOnly = true;
+  await assert.rejects(h.call('preflight-file-retry', { batchId }), /image input/);
+  visualOnly = false; granted = false;
+  await assert.rejects(h.call('preflight-file-retry', { batchId }), /revoked/);
+});
