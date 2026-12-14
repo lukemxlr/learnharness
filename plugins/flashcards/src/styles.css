@@ -1,7 +1,7 @@
 .fc-root { --fc-red: #f87171; --fc-amber: #fbbf24; --fc-green: #4ade80; --fc-blue: #60a5fa; color: var(--foreground, inherit); font-size: 14px; line-height: 1.5; }
-.fc-library { padding: 16px; max-width: 1100px; margin: 0 auto; }
+.fc-library { font-family: var(--font-prose, sans-serif); font-size: 15px; padding: clamp(16px, 3vw, 36px); max-width: 1100px; margin: 0 auto; }
 .fc-root .fc-toolbar, .fc-root .fc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.fc-root .fc-toolbar { margin-bottom: 12px; }
+.fc-root .fc-toolbar { margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--border, #8885); }
 .fc-root .fc-file-status { margin: 0 0 12px; }
 .fc-root .fc-file-status:empty { display: none; }
 .fc-root .fc-file-name { overflow-wrap: anywhere; }

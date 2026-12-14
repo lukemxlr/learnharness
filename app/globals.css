@@ -830,3 +830,50 @@ body {
 		max-height: 16px;
 	}
 }
+
+/* Reading surfaces share a warm ink for orientation and the next action.
+   Keep the user’s theme and reading settings in charge of lesson content. */
+:root { --study-ink: #e8ba79; }
+.light { --study-ink: #864817; }
+
+.study-page, .study-sidebar, .draft-intro {
+	--muted-foreground: color-mix(in srgb, var(--foreground) 70%, var(--background));
+}
+:where(.study-page, .study-sidebar) .text-xs { font-size: 13px; }
+:where(.study-page, .study-sidebar) .text-sm { font-size: 14.5px; }
+.study-sidebar > div {
+	background: color-mix(in srgb, var(--card) 65%, var(--background));
+}
+.study-sidebar nav a[aria-current="page"] {
+	color: var(--study-ink);
+	background: color-mix(in srgb, var(--study-ink) 11%, transparent);
+}
+.study-page nav a[aria-current="page"] {
+	color: var(--study-ink);
+	border-color: currentColor;
+}
+.study-page .study-primary {
+	color: var(--background);
+	background: var(--study-ink);
+	font-size: 16px;
+	font-weight: 600;
+}
+.study-primary:hover { filter: brightness(1.09); }
+.study-focus {
+	background: color-mix(in srgb, var(--study-ink) 7%, var(--card));
+	border-inline-start: 3px solid var(--study-ink);
+}
+.study-start h2 {
+	font-size: clamp(2.25rem, 4vw, 3.75rem);
+	line-height: 1.12;
+}
+.draft-intro h3 {
+	font-size: clamp(1.5rem, 3vw, 2rem);
+	font-weight: 600;
+	letter-spacing: -.025em;
+}
+.draft-intro p {
+	max-width: 28em;
+	font-size: var(--text-lg);
+	text-wrap: balance;
+}

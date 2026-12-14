@@ -1127,7 +1127,7 @@ function SessionsSidebar() {
 			aria-label={isDrawer && open ? "Navigation menu" : undefined}
 			aria-modal={isDrawer && open ? true : undefined}
 			className={cn(
-				"sidebar-motion duration-200 font-sans",
+				"study-sidebar sidebar-motion duration-200 font-sans",
 				focusMode
 					? "hidden"
 					: isDrawer
@@ -1148,8 +1148,8 @@ function SessionsSidebar() {
 							onClick={() => dismissDrawerForNav("/")}
 							className="lh-no-drag flex min-h-11 items-center gap-2 rounded-lg px-2 transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
 						>
-							<LhMark className="size-6 shrink-0" />
-							<span className="font-title text-lg tracking-tight text-foreground">LearnHarness</span>
+							<LhMark className="text-[var(--study-ink)] size-7 shrink-0" />
+							<span className="font-title text-xl tracking-tight text-foreground">LearnHarness</span>
 						</Link>
 					</Hint>
 					{isDrawer ? (
@@ -1247,7 +1247,7 @@ function SessionsSidebar() {
 									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
 							)}
 						>
-							<item.icon className="size-4 shrink-0" />
+							<item.icon className="size-[18px] shrink-0" />
 							<span className="min-w-0 flex-1 truncate leading-tight">{item.label}</span>
 						</Link>
 					))}
@@ -1377,7 +1377,7 @@ function SessionsSidebar() {
 				</div>
 
 				{/* Session list filter — clearly scoped to filtering the list below */}
-				{sessionsExpanded && (
+				{sessionsExpanded && ((chats?.length ?? 0) > 0 || kindFilter !== "all") && (
 				<div data-testid="session-kind-filter-band" className="pb-2">
 				<div
 					role="group"
@@ -1432,7 +1432,7 @@ function SessionsSidebar() {
 						</div>
 					) : rows.length === 0 && (
 						<div className="px-4 py-4 text-xs text-muted-foreground">
-							{query.trim() ? "No sessions match." : "No sessions yet."}
+							{query.trim() || kindFilter !== "all" ? "No sessions match." : "No sessions yet."}
 						</div>
 					)}
 					{/* Empty space below the list: drop here to move out of all folders. */}

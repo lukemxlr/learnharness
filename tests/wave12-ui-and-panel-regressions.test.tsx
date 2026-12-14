@@ -8,6 +8,31 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { computeUserAdjustmentStats } from "../src/core/index.ts";
 import type { LearningGoal, SessionMemoryPanelView } from "../src/core/index.ts";
 
+it("shows a card review even when the daily minute is allocated to another subject", async () => {
+	const { projectActivityInsights, rebuildActivityIndex } = await import("../src/core/activity/index-model.ts");
+	const { ActivityInsightsPage } = await import("../components/activity/activity-insights-page.tsx");
+	const { ServerEventsProvider } = await import("../components/server-events.tsx");
+	const day = "2026-12-10";
+	const index = rebuildActivityIndex({
+		chats: [],
+		flashcardsWatermark: {
+			revision: 1, reviewCount: 2, byDay: { [day]: 2 },
+			groups: { [day]: [{ subject: "Maths", hour: 10, count: 1 }, { subject: "French", hour: 12, count: 1 }] },
+		},
+	});
+	const insights = projectActivityInsights({
+		index, competencies: [], evidence: [], rangeDays: 84,
+		subjectFilter: "French", now: new Date(day + "T13:00:00"),
+	});
+	assert.equal(insights.summary.totalMinutes, 0);
+	const html = renderToStaticMarkup(<ServerEventsProvider><ActivityInsightsPage initialInsights={insights} /></ServerEventsProvider>);
+	assert.doesNotMatch(html, /No study sessions in the past week/);
+	const { document } = parseHTML(html);
+	assert.equal(document.querySelector('[data-date="2026-12-10"]')?.getAttribute("data-level"), "1");
+	assert.equal(document.querySelector('[data-date="2026-12-09"]')?.getAttribute("data-level"), "0");
+	assert.match(document.querySelector('[data-date="2026-12-10"]')?.getAttribute("aria-label") ?? "", /1 card review/);
+});
+
 it("lists due topics as full topic cards with their mastery stage", async () => {
 	const { MemoryPage } = await import("../components/memory/memory-page.tsx");
 	const { ServerEventsProvider } = await import("../components/server-events.tsx");

@@ -242,7 +242,7 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 	}
 
 	return (
-		<div className="flex h-full min-h-0 flex-col">
+		<div className="study-page font-sans flex h-full min-h-0 flex-col">
 			<TopBar>
 				<h1 className="min-w-0 flex-1 truncate font-title text-2xl sm:text-3xl">Study Library</h1>
 				<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{storageSize(data.totalBytes)} / {storageSize(data.quotaBytes)}</span>
@@ -277,9 +277,15 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 						</nav>
 						<Button type="button" variant="outline" className="min-h-11" disabled={busy || !platform} onClick={() => showAction({ type: "new" })}>New folder</Button>
 					</div>
-					<div className="rounded-xl border border-dashed border-border bg-card/60 px-4 py-4">
+					<div className={visible.length || search ? "border-y py-4" : "study-focus rounded-xl p-6 sm:p-10"}>
+						{!visible.length && !search && (
+							<div className="mb-6">
+								<h2 className="font-title text-2xl">Bring your materials into a lesson</h2>
+								<p className="mt-2 text-lg text-muted-foreground">Upload your notes here, then choose From Library in a session.</p>
+							</div>
+						)}
 						<div className="flex flex-wrap gap-2">
-							<Button type="button" className="min-h-11 gap-2" disabled={busy || !platform} onClick={() => filesInput.current?.click()}><UploadIcon className="size-4" />Upload files</Button>
+							<Button type="button" className="study-primary min-h-11 gap-2" disabled={busy || !platform} onClick={() => filesInput.current?.click()}><UploadIcon className="size-4" />Upload files</Button>
 							{platform === "desktop" && <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => folderInput.current?.click()}>Upload folder</Button>}
 							<Button type="button" variant="outline" className="min-h-11" disabled={busy || !platform} onClick={() => zipInput.current?.click()}>Upload ZIP</Button>
 						</div>
@@ -295,8 +301,8 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 							<ul className="mt-1 space-y-1 text-muted-foreground">{report.skipped.map((item, index) => <li key={index}>{item.path} · {item.reason}</li>)}</ul>
 						</details>}
 					</div>}
-					<Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Filter Library" placeholder="Filter files and folders…" />
-					{visible.length === 0 ? <p className="rounded-xl border py-8 text-center text-sm text-muted-foreground">{search ? "No matching items." : "This folder is empty."}</p> :
+					{(visible.length > 0 || search) && <Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Filter Library" placeholder="Filter files and folders…" />}
+					{visible.length === 0 ? (search && <p className="py-8 text-center text-muted-foreground">No matching items.</p>) :
 						<ul className="divide-y rounded-xl border bg-card/50">
 							{visible.map((entry) => {
 								const Icon = entry.kind === "folder" ? FolderIcon : FileTextIcon;

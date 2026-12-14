@@ -640,7 +640,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const isEmpty = snapshot.competencies.length === 0 && snapshot.evidence.length === 0;
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
+		<div className="study-page flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				{returnToPath && (
 					<Link
@@ -719,7 +719,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 										setBanner(null);
 										setBannerRetry(null);
 									}}
-									className="text-xs text-muted-foreground hover:text-foreground"
+									className="min-h-11 min-w-11 text-xs text-muted-foreground hover:text-foreground"
 								>
 									Dismiss
 								</button>
@@ -728,16 +728,16 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 					)}
 
 					{isEmpty ? (
-						<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-4">
-							<BookOpenCheckIcon className="mx-auto size-8 text-muted-foreground" />
+						<div className="mx-auto max-w-2xl py-[10vh] text-center space-y-6">
+							<BookOpenCheckIcon className="mx-auto size-12 text-[var(--study-ink)]" />
 							<div className="space-y-1.5">
-								<h2 className="text-lg font-semibold text-foreground">See what you can do on your own</h2>
-								<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
+								<h2 className="font-title text-3xl text-foreground">See what you can do on your own</h2>
+								<p className="mx-auto max-w-md text-lg text-muted-foreground leading-relaxed">
 									As you practice problems or take practice exams, LearnHarness tracks what you can solve without help and when each topic is ready for a quick review.
 								</p>
 							</div>
 							<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-								<Button asChild size="sm" className="min-h-11">
+								<Button asChild size="sm" className="study-primary min-h-11">
 									<Link href="/chat/new?mode=practice">Practice Problems</Link>
 								</Button>
 								<Button asChild size="sm" variant="outline" className="min-h-11">
@@ -773,7 +773,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								<div
 									role="tablist"
 									aria-label="Learning Profile views"
-									className="flex items-center gap-1 overflow-x-auto border-b border-border/70"
+									className="flex items-center gap-1 overflow-x-auto"
 								>
 									{(
 										[
@@ -824,9 +824,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												);
 											}}
 											className={cn(
-												"min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3.5 py-2 text-sm font-medium transition-colors",
+												"min-h-11 shrink-0 whitespace-nowrap rounded-lg px-3.5 py-2 text-sm font-medium transition-colors",
 												tab === t.id
-													? "border-foreground text-foreground"
+													? "bg-accent text-foreground"
 													: "border-transparent text-muted-foreground hover:text-foreground",
 											)}
 										>
@@ -995,7 +995,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 									) : (
 										groupedCompetencies.map((group) => (
 											<section key={group.key} className="space-y-2.5">
-												<h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+												<h2 className="text-xl font-semibold">
 													{group.title}
 												</h2>
 												<div className="space-y-2">
@@ -1030,7 +1030,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														return (
 															<div
 																key={comp.id}
-																className="rounded-xl border border-border/60 bg-card/85 px-4 py-3.5 space-y-2"
+																className="border-t border-border/70 py-4 space-y-1"
 															>
 																<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
 																	<div className="min-w-0 flex-1 space-y-1">
@@ -1040,7 +1040,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				className="size-2.5 shrink-0 rounded-full"
 																				style={{ backgroundColor: visual.color }}
 																			/>
-																			<h3 className="text-[15px] font-semibold text-foreground">
+																			<h3 className="text-lg font-semibold text-foreground">
 																				{comp.title}
 																			</h3>
 																			{group.key === "__due__" && (
@@ -1101,7 +1101,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				}),
 																			})
 																		}
-																		className="min-h-11 max-sm:self-start shrink-0 gap-1.5"
+																		className="min-h-11 max-sm:self-start shrink-0 gap-1.5 border-[var(--study-ink)] text-[var(--study-ink)]"
 																	>
 																		<DumbbellIcon className="size-3.5" />
 																		<span>{launchingId === comp.id ? "Starting…" : actionLabel}</span>
@@ -1325,7 +1325,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 															<p className="text-xs font-medium text-muted-foreground">
 																{wp.subject} · {wp.topic}
 															</p>
-															<h3 className="text-[15px] font-semibold text-foreground">{wp.title}</h3>
+															<h3 className="text-lg font-semibold text-foreground">{wp.title}</h3>
 															<p className="text-sm text-muted-foreground leading-relaxed">{wp.pattern}</p>
 														</div>
 														<div className="flex flex-wrap items-center gap-2">

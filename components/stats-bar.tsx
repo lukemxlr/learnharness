@@ -127,8 +127,8 @@ export function StatsBar({
 				data-testid="stats-summary"
 				className="flex min-h-11 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 tabular-nums transition-colors hover:text-foreground"
 			>
-				<span className="sr-only">Context <span data-testid="stats-context">{contextLabel}</span></span>
-				<span>{pricedCount > 0 ? "Estimated API cost" : providers.length || cliBilled ? "Plan" : "Usage"}</span>
+				<span className="sr-only">Context <span data-testid="stats-context">{contextLabel}</span>. </span>
+				<span>{pricedCount > 0 ? "Estimated API cost" : providers.length || cliBilled ? "Plan" : "Usage"}</span>{" "}
 				<span data-testid="stats-cost">{costLabel}</span>
 			</button>
 				{open && (

@@ -136,7 +136,7 @@ export function ActivityHeatmapGrid({
 		let activeDays = 0;
 		let totalMinutes = 0;
 		for (const d of days) {
-			if (d.focusedMinutes > 0) {
+			if (d.focusedMinutes > 0 || d.flashcardReviews > 0 || d.practiceSolved > 0) {
 				activeDays += 1;
 				totalMinutes += d.focusedMinutes;
 			}
@@ -175,7 +175,8 @@ export function ActivityHeatmapGrid({
 			<div ref={dailyScrollRef} className="w-full overflow-x-auto p-1">
 				<div className={cn("inline-flex flex-col", gapClass)}>
 					{/* Month labels row */}
-					<div className={cn("flex items-center pl-8", gapClass)}>
+					<div className={cn("flex items-center", gapClass)}>
+						<span aria-hidden="true" className={cn("mr-1 h-4 w-6 shrink-0", !compact && "sticky left-0 z-10 bg-background")} />
 						{monthHeaders.map((label, idx) => (
 							<span
 								key={idx}
@@ -210,7 +211,7 @@ export function ActivityHeatmapGrid({
 									className={cn(
 										"mr-1 flex w-6 shrink-0 items-center justify-end text-[11px] leading-none text-muted-foreground",
 										rowHeightClass,
-										compact ? rowIdx % 2 === 1 && "opacity-0" : "sticky left-0 z-10 bg-card",
+										compact ? rowIdx % 2 === 1 && "opacity-0" : "sticky left-0 z-10 bg-background",
 									)}
 								>
 									{dayName}
@@ -227,9 +228,10 @@ export function ActivityHeatmapGrid({
 											/>
 										);
 									}
-									const level = intensityLevel(bucket.focusedMinutes);
+									const reviews = bucket.flashcardReviews;
+									const level = intensityLevel(bucket.focusedMinutes) || (reviews || bucket.practiceSolved ? 1 : 0);
 									const isSelected = selectedDate === bucket.date;
-									const title = `${formatDateKey(bucket.date)}: ${bucket.focusedMinutes} min`;
+									const title = `${formatDateKey(bucket.date)}: ${bucket.focusedMinutes} min${reviews ? `, ${reviews} card review${reviews === 1 ? "" : "s"}` : ""}`;
 									if (!onSelectDate) {
 										return (
 											<div

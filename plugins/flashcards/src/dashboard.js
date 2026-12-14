@@ -84,6 +84,8 @@ export function mountDashboard({ container, signal }) {
     if (disposed || signal.aborted) return;
     loading.hidden = statistics != null;
     const total = states.reduce((sum, [key]) => sum + count(statistics?.states?.[key]), 0);
+    const hasCounts = rows => Array.isArray(rows) && rows.some(row => count(row.count) > 0);
+    root.hidden = statistics != null && !total && !hasCounts(statistics.due) && !hasCounts(statistics.activity);
     for (const node of stateNodes) {
       const value = count(statistics?.states?.[node.key]);
       node.value.textContent = String(value); node.segment.style.width = `${total ? value / total * 100 : 0}%`;

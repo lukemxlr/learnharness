@@ -2011,9 +2011,9 @@ export function Chat({
 								setRenaming(true);
 							}}
 							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 flex min-h-11 min-w-4 shrink cursor-text items-center truncate rounded-md px-1.5 text-left font-title text-3xl tracking-tight max-sm:text-xl transition-colors hover:bg-accent"
+							className="lh-no-drag -mx-1.5 flex min-h-11 min-w-4 shrink cursor-text items-center overflow-hidden rounded-md px-1.5 text-left font-title text-xl leading-6 tracking-tight xl:text-2xl xl:leading-6 max-sm:text-base transition-colors hover:bg-accent"
 						>
-							<span className="truncate">{titleText}</span>
+							<span className="line-clamp-2 [overflow-wrap:anywhere]">{titleText}</span>
 							</button>
 						</Hint>
 							{/* flex-1 spacer: keeps the chips at the right edge AND stays a
@@ -2055,7 +2055,10 @@ export function Chat({
 							data-testid="phase-chip"
 							data-phase="practice"
 							aria-hidden="true"
-							className="pointer-events-none flex max-[420px]:hidden shrink-0 select-none items-center gap-1.5 rounded-full border border-border/60 bg-card/60 px-2.5 py-0.5 font-sans text-xs font-medium text-muted-foreground"
+							className={cn(
+								"pointer-events-none flex max-[420px]:hidden shrink-0 select-none items-center gap-1.5 font-sans text-xs text-muted-foreground",
+								/^practice\s*:/i.test(titleText) && "hidden",
+							)}
 						>
 							<DumbbellIcon className="size-3" />
 							<span>Practice</span>
@@ -2083,14 +2086,14 @@ export function Chat({
 								});
 							}}
 							className={cn(
-								"lh-no-drag flex min-h-11 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-sans text-xs font-medium transition-colors",
+								"lh-no-drag flex min-h-11 min-w-11 justify-center shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 font-sans text-xs font-medium transition-colors",
 								memoryPanelOpen
-									? "border-foreground/50 bg-accent text-foreground"
-									: "border-border/70 bg-card/70 text-muted-foreground hover:border-border hover:text-foreground",
+									? "bg-accent text-foreground"
+									: "text-muted-foreground hover:bg-accent hover:text-foreground",
 							)}
 						>
 							<BookOpenCheckIcon className="size-3.5 shrink-0" aria-hidden />
-							<span className="max-[420px]:sr-only">Study Progress</span>
+							<span className="max-md:sr-only">Progress</span>
 						</button>
 					</Hint>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />

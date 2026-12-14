@@ -218,7 +218,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 		(snapshot.flashcards.totalCards > 0 || snapshot.flashcards.dueNow > 0);
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
+		<div className="study-page flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Today</h1>
 				{!snapshot.isColdStart && (
@@ -245,7 +245,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									variant="outline"
 									disabled={refreshing}
 									onClick={() => void refresh()}
-									className="[@media(pointer:coarse)]:min-h-11"
+									className="min-h-11 min-w-11"
 								>
 									{refreshing ? "Refreshing…" : "Retry"}
 								</Button>
@@ -254,7 +254,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									size="xs"
 									variant="ghost"
 									onClick={() => setRefreshError(null)}
-									className="[@media(pointer:coarse)]:min-h-11"
+									className="min-h-11 min-w-11"
 								>
 									Dismiss
 								</Button>
@@ -276,7 +276,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										variant="outline"
 										disabled={launchingId !== null}
 										onClick={() => void startAction(failedAction)}
-										className="[@media(pointer:coarse)]:min-h-11"
+										className="min-h-11 min-w-11"
 									>
 										Retry
 									</Button>
@@ -289,7 +289,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										setError(null);
 										setFailedAction(null);
 									}}
-									className="[@media(pointer:coarse)]:min-h-11"
+									className="min-h-11 min-w-11"
 								>
 									Dismiss
 								</Button>
@@ -297,49 +297,45 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 						</div>
 					)}
 
-					{needsAiSetup && (
-						<div
-							data-testid="dashboard-ai-setup-banner"
-							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-foreground/20 bg-card px-4 py-3 text-sm"
-						>
-							<div className="space-y-0.5">
-								<p className="font-medium text-foreground">Set up your tutor</p>
-								<p className="text-xs text-muted-foreground">
-									Use a subscription or an API key to start lessons, practice and study plans.
-								</p>
-							</div>
-							<Button
-								type="button"
-								size="sm"
-								onClick={() => setSetupOpen(true)}
-								className="min-h-11 shrink-0"
-							>
-								Set up tutor
-							</Button>
+					{needsAiSetup && !snapshot.isColdStart && (
+						<div data-testid="dashboard-ai-setup-banner" className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+							<p>Connect your tutor to continue lessons and practice.</p>
+							<Button onClick={() => setSetupOpen(true)} className="study-primary min-h-11">Set up tutor</Button>
 						</div>
 					)}
 
 					{snapshot.isColdStart ? (
-						<section
-							data-testid="dashboard-cold-start"
-							className="rounded-2xl border border-border/60 bg-card/85 p-6 sm:p-8 space-y-6"
-						>
-							<div className="space-y-2">
-								<h2 className="font-title text-2xl sm:text-3xl tracking-tight">What would you like to study?</h2>
-								<p className="max-w-xl text-sm sm:text-base text-muted-foreground leading-relaxed">
-									Start with a question or a problem. You can make a plan later.
-								</p>
+						<section data-testid="dashboard-cold-start" className="study-start mx-auto max-w-4xl">
+							<div className="flex items-center justify-between gap-6 py-8 sm:py-12">
+								<div className="max-w-lg">
+									<h2 className="font-title text-balance tracking-tight">What would you like to study?</h2>
+									{needsAiSetup ? (
+										<div data-testid="dashboard-ai-setup-banner">
+											<p className="my-5 max-w-sm text-lg text-muted-foreground">Connect a subscription or an API key to learn and practice with your tutor.</p>
+											<Button onClick={() => setSetupOpen(true)} className="study-primary min-h-12 gap-3 px-5">
+												Set up tutor <ArrowRightIcon />
+											</Button>
+										</div>
+									) : (
+										<p className="mt-4 text-lg text-muted-foreground">Start with a question or a problem. You can make a plan later.</p>
+									)}
+								</div>
+								<StudyOrbit />
 							</div>
-							<div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+							<div className="divide-y border-y">
 								{[
 									{ href: "/chat/new", Icon: BookOpenIcon, title: "Learn", detail: "Ask a question and work through an example with your tutor.", action: "Start a lesson" },
 									{ href: "/chat/new?mode=practice", Icon: DumbbellIcon, title: "Practice", detail: "Try a problem on your own and ask for hints when you need them.", action: "Start practicing" },
 									{ href: "/exams", Icon: GraduationCapIcon, title: "Make a study plan", detail: "Set a goal and turn your materials into a study schedule.", action: "Plan for an exam or goal" },
 								].map(({ href, Icon, title, detail, action }) => (
-									<Link key={href} href={href} className="group flex flex-col gap-3 rounded-xl border border-border bg-background/70 p-5 transition-colors hover:border-foreground/50 hover:bg-accent/50">
-										<span className="flex items-center gap-3 text-lg font-semibold"><Icon className="size-5" />{title}</span>
-										<span className="flex-1 text-sm leading-relaxed text-muted-foreground">{detail}</span>
-										<span className="inline-flex items-center gap-2 text-sm font-medium">{action}<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-1" /></span>
+									<Link key={href} href={href} className="group flex items-center gap-4 py-5 sm:gap-6 sm:px-3 transition-colors hover:bg-accent/40">
+										<Icon className="size-6 shrink-0 text-[var(--study-ink)]" strokeWidth={1.6} />
+										<span className="flex-1 sm:grid sm:grid-cols-[32%_1fr] sm:items-center sm:gap-3">
+											<span className="block text-xl font-semibold">{title}</span>
+											<span className="text-lg text-muted-foreground">{detail}</span>
+										</span>
+										<span className="sr-only">{action}</span>
+										<ArrowRightIcon className="size-5 transition-transform group-hover:translate-x-1" />
 									</Link>
 								))}
 							</div>
@@ -349,13 +345,13 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 							{/* ZONE 1 (TOP HERO): What should I study right now? Always above the fold on Desktop & iPad Split View */}
 							<section
 								data-testid="dashboard-next-actions"
-								className="rounded-2xl border border-border/60 bg-card/90 p-5 sm:p-6 space-y-4"
+								className="space-y-5"
 							>
 								<div className="flex flex-wrap items-center justify-between gap-3">
 									<div className="space-y-0.5">
-										<h2 className="text-lg font-semibold tracking-tight text-foreground">What to study next</h2>
+										<h2 className="text-2xl font-semibold tracking-tight text-foreground">What to study next</h2>
 										<p className="text-sm text-muted-foreground">
-											Pick your available time and start one focused step.
+											How much time do you have?
 										</p>
 									</div>
 									<div
@@ -399,7 +395,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													variant="outline"
 													disabled={skipping}
 													onClick={skipRetry}
-													className="[@media(pointer:coarse)]:min-h-11"
+													className="min-h-11 min-w-11"
 												>
 													{skipping ? "Retrying…" : "Retry"}
 												</Button>
@@ -440,17 +436,17 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 								) : (
 									<div className="space-y-2.5">
 										{/* #1 Highlighted Hero Recommendation — the single high-contrast primary CTA */}
-										<div className="flex flex-col justify-between gap-4 rounded-xl border border-foreground/20 bg-background/75 p-4 sm:flex-row sm:items-center sm:p-5">
+										<div className="study-focus flex flex-col justify-between gap-5 rounded-xl p-6 sm:flex-row sm:items-center sm:p-8">
 											<div className="min-w-0 flex-1 space-y-1.5">
 												<div className="flex flex-wrap items-center gap-2 text-xs">
-													<span className="rounded-full bg-accent px-2.5 py-0.5 font-medium text-foreground">
+													<span className="font-semibold text-[var(--study-ink)]">
 														Up next · ~{heroRecommendation.estimatedMinutes} min
 													</span>
 													{heroRecommendation.subject && (
 														<span className="text-foreground/75">{heroRecommendation.subject}</span>
 													)}
 													{heroRecommendation.estimatedMinutes <= budget ? (
-														<span className="text-muted-foreground">
+														<span className="sr-only">
 															(fits your {budget} min slot)
 														</span>
 													) : (
@@ -459,7 +455,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 														</span>
 													)}
 												</div>
-												<h3 className="text-base sm:text-lg font-semibold leading-snug text-foreground">
+												<h3 className="font-title text-2xl sm:text-3xl leading-snug text-foreground">
 													{heroRecommendation.title}
 												</h3>
 												<p className="text-sm text-foreground/75 leading-relaxed">
@@ -473,7 +469,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													size="sm"
 													disabled={launchingId === heroRecommendation.id}
 													onClick={() => void startAction(heroRecommendation)}
-													className="flex-1 sm:flex-none min-h-11 px-5 gap-1.5 font-medium"
+													className="study-primary flex-1 sm:flex-none min-h-11 px-5 gap-1.5 font-medium"
 												>
 													<PlayIcon className="size-3.5" />
 													<span>
@@ -511,13 +507,13 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												{alternativeRecommendations.map((action) => (
 													<div
 														key={action.id}
-														className="flex items-center justify-between gap-3 rounded-xl border border-border/40 bg-background/45 px-4 py-3 transition-colors hover:border-border/80"
+														className="flex items-center justify-between gap-3 px-1 py-2"
 													>
 														<div className="min-w-0 flex-1 space-y-0.5">
 															<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 																<span>{action.subject ?? "Alternative"}</span>
 																<span>·</span>
-																<span className="font-mono">~{action.estimatedMinutes} min</span>
+																<span className="tabular-nums">~{action.estimatedMinutes} min</span>
 																{action.estimatedMinutes > budget && (
 															<span className="text-warning">
 																		· over {budget} min
@@ -585,13 +581,13 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 							</section>
 
 							{/* ZONE 2: Calm 2-Column Cockpit (Exams & Goals + Activity & Profile Snapshot) */}
-							<div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.25fr_1fr]">
+							<div className="grid grid-cols-1 gap-7 xl:grid-cols-[1.15fr_1fr]">
 								{/* Exams & Learning Goals */}
-								<section className="rounded-2xl border border-border/60 bg-card/80 p-5 space-y-4">
+								<section className="border-t pt-3 space-y-4">
 									<div className="flex items-center justify-between gap-2">
 										<div className="flex items-center gap-2">
 											<GraduationCapIcon className="size-4 text-muted-foreground" />
-											<h2 className="text-base font-semibold text-foreground">Exams &amp; Goals</h2>
+											<h2 className="text-xl font-semibold text-foreground">Exams &amp; Goals</h2>
 										</div>
 										<Link
 											href="/exams"
@@ -623,7 +619,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													<Link
 														key={goal.id}
 														href={`/exams/${goal.id}`}
-														className="block rounded-xl border border-border/50 bg-background/55 p-4 transition-colors hover:border-border hover:bg-background/80 space-y-2.5"
+														className="block rounded-lg bg-card p-4 transition-colors hover:bg-accent space-y-2.5"
 													>
 														<div className="flex items-start justify-between gap-2">
 															<div className="min-w-0">
@@ -654,11 +650,11 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 
 								{/* Right Column: Recent Activity + Learning Profile (+ Flashcards only when cards exist) */}
 								<div className="space-y-4">
-									<section className="rounded-2xl border border-border/60 bg-card/80 p-5 space-y-3">
+									<section className="border-t pt-3 space-y-3">
 										<div className="flex items-center justify-between gap-2">
 											<div className="flex items-center gap-2">
 												<CalendarDaysIcon className="size-4 text-muted-foreground" />
-												<h2 className="text-base font-semibold text-foreground">Recent Activity</h2>
+												<h2 className="text-xl font-semibold text-foreground">Recent Activity</h2>
 											</div>
 											<Link
 												href="/activity"
@@ -785,5 +781,26 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				onDone={() => setSetupOpen(false)}
 			/>
 		</div>
+	);
+}
+
+/** The two points of the workspace mark on a tilted orbital diagram. */
+function StudyOrbit() {
+	return (
+		<svg viewBox="-145 -125 290 250" aria-hidden="true" fill="none" stroke="currentColor"
+			className="hidden w-[36%] shrink-0 text-[var(--study-ink)] sm:block">
+			<g transform="rotate(-23)">
+				<circle r="88" opacity=".65" />
+				{Array.from({ length: 72 }, (_, i) => (
+					<path key={i} transform={`rotate(${i * 5})`} d={i % 6 ? "M0 94v3" : "M0 92v9"} opacity=".6" />
+				))}
+				<path d="M0 -120V120 M-135 0H135" strokeDasharray="3 5" opacity=".55" />
+				{[28, 55, 76].map(rx => <ellipse key={rx} rx={rx} ry="88" opacity=".45" />)}
+				<ellipse rx="88" ry="27" opacity=".6" />
+				<ellipse rx="142" ry="36" strokeWidth="1.5" />
+				<circle cx="-108" cy="23.4" r="9" fill="currentColor" />
+				<circle cx="108" cy="-23.4" r="9" fill="var(--background)" strokeWidth="2" />
+			</g>
+		</svg>
 	);
 }

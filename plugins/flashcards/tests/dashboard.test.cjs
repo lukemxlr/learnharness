@@ -226,3 +226,15 @@ test('abort and explicit disposal are idempotent, remove only owned DOM and make
   const h = await setup({ aborted: true }); h.dashboard.update(statistics()); h.dashboard.dispose();
   assert.equal(h.root, null); assert.equal(h.container.textContent, 'Keep me');
 });
+
+test('omit empty charts but keep review history when all cards are gone', async () => {
+  const h = await setup();
+  try {
+    h.dashboard.update({ states: {}, due: [], activity: [] });
+    assert.equal(h.root.hidden, true);
+    h.dashboard.update({ states: {}, due: [], activity: statistics().activity });
+    assert.equal(h.root.hidden, false);
+    h.dashboard.update(statistics());
+    assert.equal(h.root.hidden, false);
+  } finally { h.dashboard.dispose(); }
+});

@@ -552,7 +552,7 @@ export function ExamsOverview({
 					<div className="flex items-start justify-between gap-2">
 						<div className="min-w-0 flex-1 space-y-0.5">
 							<p className="text-xs font-medium text-muted-foreground">{goal.subject}</p>
-							<h3 className="text-base font-semibold leading-snug text-foreground">
+							<h3 className="text-xl font-semibold leading-snug text-foreground">
 								{goal.title}
 							</h3>
 						</div>
@@ -666,7 +666,7 @@ export function ExamsOverview({
 									variant={isPrimaryCard ? "default" : "outline"}
 									disabled={launchingId === goal.id}
 									onClick={() => void studyNext(item)}
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 max-w-full"
+									className={cn("min-h-11 gap-1.5 max-w-full", isPrimaryCard && "study-primary")}
 								>
 									<PlayIcon className="size-3.5 shrink-0" />
 									<span className="truncate">
@@ -700,7 +700,7 @@ export function ExamsOverview({
 									asChild
 									size="sm"
 									variant="outline"
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+									className="min-h-11 gap-1.5"
 								>
 									<Link
 										href={
@@ -740,7 +740,7 @@ export function ExamsOverview({
 					<div className="flex items-start justify-between gap-2">
 						<div className="min-w-0 flex-1 space-y-0.5">
 							<p className="text-xs font-medium text-muted-foreground">{goal.subject}</p>
-							<h3 className="text-base font-semibold leading-snug text-foreground">
+							<h3 className="text-xl font-semibold leading-snug text-foreground">
 								{goal.title}
 							</h3>
 						</div>
@@ -854,7 +854,7 @@ export function ExamsOverview({
 	}
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
+		<div className="study-page flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Study Plans</h1>
 				<div className="flex-1" aria-hidden="true" />
@@ -868,7 +868,7 @@ export function ExamsOverview({
 							setQuickExamOpen((v) => !v);
 							setCreateOpen(false);
 						}}
-						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						className="min-h-11 gap-1.5"
 					>
 						<FileTextIcon className="size-4 shrink-0" />
 						<span className="max-sm:hidden">Take a Practice Exam</span>
@@ -885,7 +885,7 @@ export function ExamsOverview({
 							setCreateOpen((v) => !v);
 							setQuickExamOpen(false);
 						}}
-						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						className="min-h-11 gap-1.5"
 					>
 						<PlusIcon className="size-4 shrink-0" />
 						<span className="max-sm:hidden">Plan for an Exam</span>
@@ -995,7 +995,7 @@ export function ExamsOverview({
 									{inProgressSims[0]!.totalPoints} pts
 								</p>
 							</div>
-							<Button asChild size="sm" className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
+							<Button asChild size="sm" className="min-h-11 gap-1.5">
 								<Link href={`/exams/sim/${inProgressSims[0]!.id}`}>
 									<PlayIcon className="size-3.5" />
 									<span>Resume Practice Exam</span>
@@ -1102,7 +1102,7 @@ export function ExamsOverview({
 									size="sm"
 									disabled={creatingQuickExam || uploadingMaterials}
 									onClick={() => void handleCreateQuickExam(false)}
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+									className="min-h-11 gap-1.5"
 								>
 									<SparklesIcon className="size-3.5" />
 									<span>{creatingQuickExam ? "Generating…" : "Generate Practice Exam"}</span>
@@ -1113,7 +1113,7 @@ export function ExamsOverview({
 									variant="outline"
 									disabled={creatingQuickExam || uploadingMaterials}
 									onClick={() => void handleCreateQuickExam(true)}
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+									className="min-h-11"
 								>
 									Instant Starter Exam (Practice Now · AI Needed to Grade)
 								</Button>
@@ -1122,7 +1122,7 @@ export function ExamsOverview({
 									size="sm"
 									variant="ghost"
 									onClick={() => setQuickExamOpen(false)}
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+									className="min-h-11"
 								>
 									Cancel
 								</Button>
@@ -1271,7 +1271,7 @@ export function ExamsOverview({
 									type="submit"
 									size="sm"
 									disabled={creating}
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+									className="min-h-11 gap-1.5"
 								>
 									{useManualTopics && topicsText.trim() ? (
 										<PlusIcon className="size-3.5" />
@@ -1297,7 +1297,7 @@ export function ExamsOverview({
 										variant="outline"
 										disabled={creating}
 										onClick={() => void submitCreateGoal(true)}
-										className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+										className="min-h-11"
 									>
 										Build Manually Instead
 									</Button>
@@ -1307,7 +1307,7 @@ export function ExamsOverview({
 									size="sm"
 									variant="ghost"
 									onClick={() => setCreateOpen(false)}
-									className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+									className="min-h-11"
 								>
 									Cancel
 								</Button>
@@ -1361,15 +1361,15 @@ export function ExamsOverview({
 
 					{/* Empty State (only when there are no active plans, practice exams, OR archived plans) */}
 					{activeGoals.length === 0 && simulations.length === 0 && archivedGoals.length === 0 && !createOpen && !quickExamOpen ? (
-						<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-4">
-							<GraduationCapIcon className="mx-auto size-8 text-muted-foreground" />
+						<div className="mx-auto max-w-2xl py-[10vh] text-center space-y-6">
+							<GraduationCapIcon className="mx-auto size-12 text-[var(--study-ink)]" />
 							<div className="space-y-1.5">
-								<h2 className="text-lg font-semibold text-foreground">Organize what you&apos;re studying</h2>
-								<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
-									Add an upcoming exam or a self-paced goal. Your AI Study Plan Coach will ask a few quick questions, inspect any slides or syllabi you drop in, and build a clear roadmap.
+								<h2 className="font-title text-3xl text-foreground">Organize what you&apos;re studying</h2>
+								<p className="mx-auto max-w-md text-lg text-muted-foreground leading-relaxed">
+									Choose an exam date or learn at your own pace. Add topics yourself or let the AI Study Plan Coach build a plan from your materials.
 								</p>
 							</div>
-							<Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="min-h-11 gap-1.5">
+							<Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="study-primary min-h-11 gap-1.5">
 								<PlusIcon className="size-4" />
 								<span>Plan your first Exam or Goal</span>
 							</Button>
@@ -1383,7 +1383,7 @@ export function ExamsOverview({
 										<CalendarIcon className="size-3.5" />
 										<h2>Upcoming Exams</h2>
 									</div>
-									<div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
+									<div className={cn("grid grid-cols-1 items-start gap-4", exams.length > 1 && "md:grid-cols-2")}>
 										{exams.map((item, idx) =>
 											renderGoalCard(item, idx === 0 && inProgressSims.length === 0),
 										)}

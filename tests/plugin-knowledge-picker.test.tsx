@@ -305,7 +305,7 @@ it("lazily loads the real Chains interface as one nonmodal main-pane view, prese
 	const f = await fixture();
 	try {
 		assert.equal(f.requests.length, 0);
-		assert.equal(f.target.querySelector('[data-testid="practice-props-chip"]')?.textContent, "Pick nodes");
+		assert.equal(f.target.querySelector('[data-testid="practice-props-chip"]')?.textContent, "From Knowledge Graph");
 		await click(f, "practice-props-chip");
 		assert.deepEqual(f.requests.map((r) => r.url), ["/api/graph", "/api/graph/sources"]);
 		const pane = overlay()!.closest<HTMLElement>('[data-plugin-knowledge-picker-pane]'); assert.ok(pane);

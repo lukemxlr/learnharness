@@ -16,6 +16,13 @@ function documentFor(node: React.ReactNode) {
 }
 
 describe("composer action row", () => {
+	it("groups both study sources before tutor setup in the practice draft", () => {
+		const document = documentFor(<DraftShell busy={false} text="" onChange={() => {}} onSend={() => {}}
+			mode="practice" libraryControl={<button>From Library</button>} setupCta={keySetup} />);
+		const buttons = document.querySelectorAll('[data-testid="composer-actions"] button');
+		assert.deepEqual(Array.from(buttons, b => b.textContent), ["From Knowledge Graph", "From Library", "Set up tutor"]);
+	});
+
 	it("renders nothing when neither action exists", () => {
 		assert.equal(renderToStaticMarkup(<ComposerActions picker={false} setup={false} />), "");
 	});
@@ -39,7 +46,7 @@ describe("composer action row", () => {
 			assert.equal(row.children.length, 2);
 			assert.equal(chip.parentElement, row.firstElementChild);
 			assert.equal(row.lastElementChild!.tagName, "BUTTON");
-			assert.equal(chip.textContent, "Pick nodes");
+			assert.equal(chip.textContent, "From Knowledge Graph");
 			assert.equal(document.querySelector('[data-testid="practice-props-clear"]'), null);
 		});
 

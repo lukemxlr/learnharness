@@ -37,8 +37,8 @@ export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_
 	const summary = access.mode === "all" ? "All" : access.mode === "off" ? "Off" : `${access.allowedIds.length} items`;
 	return (
 		<>
-			<Button variant="outline" size="sm" type="button" disabled={!ready} className="gap-1.5" aria-label={`Library access: ${summary}`} onClick={() => setOpen(true)}>
-				<FolderOpenIcon className="size-3.5" /> <span className="max-[440px]:sr-only">Library: {summary}</span>
+			<Button variant="ghost" size="sm" type="button" disabled={!ready} className="min-h-11 min-w-11 gap-1.5 font-sans text-xs text-muted-foreground" aria-label={`Library access: ${summary}`} onClick={() => setOpen(true)}>
+				<FolderOpenIcon className="size-3.5" /> <span className="max-sm:sr-only">Library: {summary}</span>
 			</Button>
 			{open && <LibraryDialog title="Session Library access" onClose={() => { if (!saving) setOpen(false); }}>
 				<fieldset disabled={saving} className="space-y-1">

@@ -73,7 +73,7 @@ function describeDayTotals(day: ActivityDayBucket): string {
 		const subjectSuffix = subjects.length === 1 ? ` · ${subjects[0]}` : "";
 		parts.push(`${Math.round(day.examSimMinutes)} min practice exam${subjectSuffix}`);
 	} else {
-		parts.push(formatMinutes(day.focusedMinutes));
+		if (day.focusedMinutes > 0) parts.push(formatMinutes(day.focusedMinutes));
 		if (subjects.length === 1) {
 			parts.push(subjects[0]!);
 		}
@@ -230,7 +230,8 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 		const minutes = recent.reduce((acc, d) => acc + d.focusedMinutes, 0);
 		const activeDays = recent.filter(hasDayActivity).length;
 		const solved = recent.reduce((acc, d) => acc + d.practiceSolved, 0);
-		return { minutes, activeDays, solved };
+		const reviews = recent.reduce((acc, d) => acc + d.flashcardReviews, 0);
+		return { minutes, activeDays, solved, reviews };
 	}, [insights.heatmapDays]);
 
 	const visibleWeeks = useMemo(() => insights.weeklyEffort.slice(-12), [insights.weeklyEffort]);
@@ -375,7 +376,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	}, [menuOpen]);
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
+		<div className="study-page flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Progress</h1>
 				<div className="flex-1" aria-hidden="true" />
@@ -417,12 +418,12 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 				<div className="mx-auto max-w-5xl space-y-5">
 					<ProgressNav activity />
 					{/* Actionable Weekly Summary Banner */}
-					<section className="rounded-2xl border border-border/60 bg-card/90 p-5 flex flex-wrap items-center justify-between gap-4">
+					<section className="study-focus rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
 						<div className="space-y-1">
 							<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 								Study activity · past 7 days
 							</p>
-							<p className="text-base sm:text-lg font-semibold text-foreground">
+							<p className="text-xl font-semibold text-foreground">
 								{last7DaysSummary.minutes > 0
 									? `${formatMinutes(last7DaysSummary.minutes)} studied across ${last7DaysSummary.activeDays} day${last7DaysSummary.activeDays === 1 ? "" : "s"}${
 											last7DaysSummary.solved > 0
@@ -431,7 +432,9 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										}`
 									: last7DaysSummary.solved > 0
 										? `${last7DaysSummary.solved} problem${last7DaysSummary.solved === 1 ? "" : "s"} solved in the last 7 days`
-										: "No study sessions in the past week"}
+										: last7DaysSummary.reviews > 0
+											? `${last7DaysSummary.reviews} card review${last7DaysSummary.reviews === 1 ? "" : "s"} in the last 7 days`
+											: "No study sessions in the past week"}
 							</p>
 							<p className="text-xs text-muted-foreground">
 								{RANGE_OPTIONS.find((r) => r.days === loadedRangeDays)?.caption ?? `Last ${Math.round(loadedRangeDays / 7)} weeks`}
@@ -531,10 +534,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						</div>
 					)}
 
-					<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
+					<section className="py-2 space-y-4">
 						<div className="flex flex-wrap items-center justify-between gap-3">
 							<div className="flex items-center gap-2.5">
-								<h2 className="text-base font-semibold text-foreground">Study Calendar</h2>
+								<h2 className="text-xl font-semibold text-foreground">Study Calendar</h2>
 								{loadingFilter && (
 									<span role="status" className="text-xs text-muted-foreground">
 										Updating…
@@ -590,7 +593,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						{activeDays.length === 0 ? (
 							<div className="space-y-3 rounded-xl bg-background/60 p-6 text-center">
 								<p className="text-sm text-muted-foreground">No activity for this period. Lessons, practice, exams and card reviews appear here.</p>
-								<Link href="/chat/new" className="inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground">Start a lesson</Link>
+								<Link href="/chat/new" className="study-primary inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground">Start a lesson</Link>
 							</div>
 						) : <ActivityHeatmapGrid
 							days={insights.heatmapDays}
@@ -743,7 +746,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
 							<div className="space-y-2">
 								<div className="flex flex-wrap items-start justify-between gap-2">
-									<h2 className="text-base font-semibold text-foreground">Study Time &amp; Rhythm</h2>
+									<h2 className="text-xl font-semibold text-foreground">Study Time &amp; Rhythm</h2>
 									{visibleWeeks.some((w) => w.totalMinutes > 0) && (
 										<div
 											role="group"
@@ -984,7 +987,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
 							<div className="space-y-2">
 								<div>
-									<h2 className="text-base font-semibold text-foreground">Topics Mastered Without Help</h2>
+									<h2 className="text-xl font-semibold text-foreground">Topics Mastered Without Help</h2>
 									<p className="text-xs text-muted-foreground">
 										{insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0
 											? `${insights.summary.consolidatedNow} topic${insights.summary.consolidatedNow === 1 ? "" : "s"} confirmed across spaced checks · ${insights.summary.provisionalNow} solved once, ready for a second check.`
@@ -1071,9 +1074,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													r="2.5"
 													fill={MASTERY_VISUALS.provisional_independent.color}
 												>
-													<title>
-														{formatDateKey(pt.date)}: {pt.consolidatedCount} Confident, {pt.provisionalCount} Getting There
-													</title>
+													<title>{`${formatDateKey(pt.date)}: ${pt.consolidatedCount} Confident, ${pt.provisionalCount} Getting There`}</title>
 												</circle>
 												<circle
 													cx={masteryChart.xFor(idx)}
@@ -1081,9 +1082,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													r="3"
 													fill={MASTERY_VISUALS.consolidated.color}
 												>
-													<title>
-														{formatDateKey(pt.date)}: {pt.consolidatedCount} Confident
-													</title>
+													<title>{`${formatDateKey(pt.date)}: ${pt.consolidatedCount} Confident`}</title>
 												</circle>
 											</g>
 										))}

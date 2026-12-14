@@ -299,6 +299,9 @@ test.describe("Tier 2 — F8: Electron Remote Security, Preload Isolation & Reco
 				},
 			});
 
+			await expect(page.locator("#server-url")).toBeHidden();
+			await page.locator("#server-heading").click();
+			await expect(page.locator("#server-url")).toBeVisible();
 			await page.locator("#server-url").fill("javascript:alert(1)");
 			await page.locator("#connect-btn").click();
 			await expect(page.locator("#error-text")).toContainText(/http:\/\/ and https:\/\//i);
