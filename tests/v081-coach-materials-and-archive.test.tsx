@@ -1121,6 +1121,8 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 			assert.ok(doc.querySelector('[data-testid="archived-goal-banner"]'), "Should show archive confirmation banner with Undo");
 			const archivedSection = doc.querySelector('[data-testid="archived-goals-section"]');
 			assert.ok(archivedSection, "Archived section must remain visible when archiving the only exam");
+			assert.ok(archivedSection.querySelector("button[aria-expanded]")?.classList.contains("min-h-11"),
+				"The archive toggle has the same 44px touch target as the banner actions");
 			assert.ok(
 				archivedSection.querySelector('[data-testid="archived-goal-card"]')?.textContent?.includes("Calculus Midterm"),
 				"Archived exam card must be visible with Restore button",

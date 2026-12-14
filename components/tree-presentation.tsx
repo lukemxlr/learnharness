@@ -6,6 +6,7 @@ import { ChevronRightIcon } from "lucide-react";
 /** Private presentation only. Callers retain hierarchy, identity and behavior. */
 type RowVariant = "branch" | "compact" | "detail";
 type Layout = { className: string; style?: CSSProperties };
+const branchStep = 36;
 const classes = (...values: (string | undefined | false)[]) => values.filter(Boolean).join(" ");
 
 export function treeRowLayout({ depth = 0, variant = "branch", className, style }: {
@@ -14,7 +15,7 @@ export function treeRowLayout({ depth = 0, variant = "branch", className, style 
 	const padding = depth === 0 ? "px-3" : depth === 1 ? "pl-12 pr-3" : depth === 2 ? "pl-21 pr-3" : "pr-3";
 	return {
 		className: classes("flex", variant === "detail" ? "items-start gap-2 py-1" : variant === "compact" ? "items-center gap-1 py-1" : "items-center gap-1", variant === "branch" ? classes(padding, "py-1.5") : padding, className),
-		style: depth > 2 ? { paddingLeft: 12 + depth * 36, ...style } : style,
+		style: depth > 2 ? { paddingLeft: 12 + depth * branchStep, ...style } : style,
 	};
 }
 
@@ -28,7 +29,7 @@ export function TreeRow({ depth = 0, variant, selectionColumn, selection, disclo
 	// following gap completes the indentation, even when no controls are present.
 	const gap = variant === "detail" ? 8 : 4;
 	return <div {...props} {...treeRowLayout({ depth: 0, variant, className, style })}>
-		{depth > 0 && <span aria-hidden="true" className="shrink-0" style={{ width: depth * 36 - gap }} />}
+		{depth > 0 && <span aria-hidden="true" className="shrink-0" style={{ width: depth * branchStep - gap }} />}
 		{selectionColumn && (selection ?? <TreeSelectionSpacer />)}
 		{disclosure}
 		<div className="min-w-0 flex-1">{children}</div>
@@ -39,7 +40,7 @@ export function TreeRow({ depth = 0, variant, selectionColumn, selection, disclo
 export function treeBranchLayout({ depth = 0, className, style }: {
 	depth?: number; className?: string; style?: CSSProperties;
 } = {}): Layout {
-	return { className: classes("relative", className), style: depth ? { marginLeft: depth * 36, ...style } : style };
+	return { className: classes("relative", className), style: depth ? { marginLeft: depth * branchStep, ...style } : style };
 }
 
 export function TreeSelectionSpacer() {
@@ -77,11 +78,13 @@ export function TreeHeader({ sticky = false, className, ...props }: HTMLAttribut
 /** `through`: the rail runs to the branch's bottom rule instead of stopping at
  * the last row's checkbox — for contents separated by horizontal rules
  * (folders), so the last item's rule still meets the rail. */
-export function TreeGuide({ depth = 0, selectionColumn, variant = "branch", through = false, className, style, ...props }: HTMLAttributes<HTMLDivElement> & {
-	depth?: number; selectionColumn: boolean; variant?: "branch" | "compact"; through?: boolean;
+export function TreeGuide({ depth = 0, selectionColumn, disclosureWidth = 14, selectionWidth = 14, variant = "branch", through = false, className, style, ...props }: HTMLAttributes<HTMLDivElement> & {
+	depth?: number; selectionColumn: boolean; disclosureWidth?: number; selectionWidth?: number; variant?: "branch" | "compact"; through?: boolean;
 }) {
+	// Follow the centre of the disclosure after padding and any selection slot.
+	const start = 12 + (selectionColumn ? selectionWidth + 4 : 0);
 	return <div {...props} className={classes("pointer-events-none absolute", through ? "bottom-0" : "bottom-[8px]", variant === "compact" ? "top-[22px]" : "top-[23px]", "w-px bg-border/50", className)}
-		style={{ left: (selectionColumn ? 37 : 19) + depth * 36, ...style }} />;
+		style={{ left: start + disclosureWidth / 2 + depth * branchStep, ...style }} />;
 }
 
 export function TreeSeparator({ inset = 0, outside = false, className, style, ...props }: HTMLAttributes<HTMLDivElement> & {

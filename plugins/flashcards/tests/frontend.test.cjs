@@ -220,7 +220,7 @@ test('native library, host placements, explicit preflight and no navigation canc
     assert.equal(h.calls.filter(([op]) => op === 'start-generation').length, 0);
     const confirmation = document.querySelector('[role=dialog]');
     const summary = confirmation.querySelector('.fc-muted');
-    assert.equal(summary.textContent, '1 propositions (approximately 123 input tokens)');
+    assert.equal(summary.textContent, '1 graph node (approximately 123 input tokens)');
     assert.deepEqual([...confirmation.querySelectorAll('.fc-dialog > p:not(.fc-error)')].map(p => p.textContent), [summary.textContent], 'one muted summary paragraph, no separate token or cost-warning line');
     assert.equal(/chunks?|Test model|preserving|Work continues|may incur costs| · /i.test(confirmation.textContent), false);
     click(h, 'Start', confirmation); await flush();

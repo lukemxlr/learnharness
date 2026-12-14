@@ -20,20 +20,32 @@ import { RUNG_LABELS, type ArtifactPartProps, type AttachmentRef, type PracticeR
  *   language in a faint user-side shell, never collapsible.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ThinkingBlock } from "@/components/thinking-block";
+import { computeMenuPlacement, type MenuPlacement } from "@/components/menu-shell";
+import { readVisualViewport, subscribeVisualViewport } from "@/components/visual-viewport";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { useInteractionLayers } from "@/components/interaction-layers";
 
-/* TARGET NAMES (owner round 17, 2026-10-06): targets are normalized to
- * opaque node ids at the record seam (owner round 9 — the mastery trace
- * groups on them), so the drawer resolves names at render time. One
- * lazy module-cached fetch of the graph view (the id → name map is a
- * few KB); failures degrade to raw ids — observability never breaks the
- * card. */
+// Graph nodes and tracked skills use separate ID spaces. Resolve only the
+// sources present in this problem and retain the recorded ID on lookup failure.
+async function targetNames(targets: string[]) {
+	const skills = targets.some(id => id.startsWith("comp_"));
+	const graph = targets.some(id => !id.startsWith("comp_"));
+	const [nodes, competencies] = await Promise.all([
+		graph ? nodeNameMap() : {},
+		skills ? fetch("/api/learner/competencies")
+			.then(r => r.ok ? r.json() : { competencies: [] })
+			.then(({ competencies }: { competencies: { id: string; title: string }[] }) =>
+				Object.fromEntries(competencies.map(c => [c.id, c.title])))
+			.catch(() => ({})) : {},
+	]);
+	return { ...nodes, ...competencies };
+}
+
 let nodeNameMapPromise: Promise<Record<string, string>> | null = null;
 function nodeNameMap(): Promise<Record<string, string>> {
 	nodeNameMapPromise ??= fetch("/api/graph")
@@ -154,19 +166,15 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 	);
 }
 
-/* THE METADATA POPOVER (owner round 17 refinement, 2026-10-06 — full
- * transparency): a quiet METADATA trigger at the very bottom of the
- * conclude card (no divider — it just sits there); click opens the
- * info-box register of the graph-view node cards (rounded-xl border
- * bg-card p-4 shadow-lg, opening BELOW the trigger — always); any scroll or
- * click outside closes it (plus Esc, claimed from the layered chain
- * per the popover law). Shows every field the agent filled in both the
- * problem call (mode, targets — names resolved lazily) and the
- * conclude call (outcome, rung, miss class, retest). Statement and
- * modelSolution stay out — they are the visible card. The data keeps
- * the original SMALL register (text-xs rows, mono values — owner
- * correction: the 15px pass was way too large); the trigger matches
- * the eyebrow size; the box opens BELOW the trigger, always. */
+const MODE_LABELS: Record<string, string> = {
+	recall: "Recall", discrimination: "Distinguish concepts", composition: "Combine concepts",
+	multiple_choice: "Multiple choice", free_recall: "Free recall", exam_task: "Exam question",
+};
+const MISTAKE_LABELS: Record<string, string> = {
+	cue: "Missed a clue", discrimination: "Mixed up concepts", execution: "Error in a step",
+	careless: "Slip", structural: "Approach needs revision",
+};
+
 function MetadataPopover({
 	concludeInput,
 	problemInput,
@@ -179,32 +187,52 @@ function MetadataPopover({
 	const rootRef = useRef<HTMLDivElement | null>(null);
 	const panelRef = useRef<HTMLDivElement | null>(null);
 	const interactions = useInteractionLayers();
-	// The portal's anchor (owner fix, 2026-10-06): the box is placed from
-	// the trigger's viewport rect AT OPEN TIME — any scroll closes the
-	// box, so there is nothing to track.
-	const [anchor, setAnchor] = useState<{ top: number; left: number } | null>(null);
+	const [placement, setPlacement] = useState<MenuPlacement | null>(null);
 	const [names, setNames] = useState<Record<string, string> | null>(null);
-	const targets = Array.isArray(problemInput.target)
-		? problemInput.target.filter((t): t is string => typeof t === "string")
+	const target = problemInput.target;
+	const targets = Array.isArray(target)
+		? target.filter((t): t is string => typeof t === "string")
 		: [];
-	// Resolve names only when there is something to resolve.
 	useEffect(() => {
-		if (!open || targets.length === 0 || names) return;
+		if (!open || !Array.isArray(target) || !target.length) return;
 		let alive = true;
-		void nodeNameMap().then((m) => {
-			if (alive) setNames(m);
+		void targetNames(target.filter((t): t is string => typeof t === "string")).then(map => {
+			if (alive) setNames(map);
 		});
-		return () => {
-			alive = false;
-		};
-	}, [open, targets.length, names]);
+		return () => { alive = false; };
+	}, [open, target]);
 
 	const popupLayer = usePopoverDismiss(rootRef, open, () => setOpen(false), { layerRootRef: panelRef });
-	// ANY scroll closes it (owner law): capture-phase, so every scroller
-	// in the tree counts — the transcript's own scroll included.
+	// Keep the portal out of the clipped transcript. Measure again when skill
+	// names arrive or the visible area changes (rotation, keyboard, split view).
+	useLayoutEffect(() => {
+		const panel = panelRef.current;
+		const trigger = triggerRef.current;
+		if (!open || !panel || !trigger) return;
+		const place = () => {
+			const rect = trigger.getBoundingClientRect();
+			const viewport = readVisualViewport(window);
+			const dock = trigger.closest("[data-session-surface]")?.querySelector("[data-dock-viewport]");
+			if (dock) {
+				const bottom = dock.getBoundingClientRect().top;
+				if (bottom > viewport.offsetTop) viewport.height = Math.min(viewport.height, bottom - viewport.offsetTop);
+			}
+			if (rect.bottom <= viewport.offsetTop || rect.top >= viewport.offsetTop + viewport.height) {
+				setOpen(false);
+				return;
+			}
+			setPlacement(computeMenuPlacement(rect, viewport, panel.scrollHeight, "down", "left", panel.offsetWidth));
+		};
+		place();
+		return subscribeVisualViewport(window, place);
+	}, [open, names]);
+
 	useEffect(() => {
 		if (!open) return;
-		const close = () => { if (interactions.isElementEligible(panelRef.current)) setOpen(false); };
+		const close = (event: Event) => {
+			if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
+			if (interactions.isElementEligible(panelRef.current)) setOpen(false);
+		};
 		window.addEventListener("scroll", close, { capture: true, passive: true });
 		return () => window.removeEventListener("scroll", close, { capture: true });
 	}, [open, interactions]);
@@ -222,47 +250,31 @@ function MetadataPopover({
 				type="button"
 				data-testid="metadata-toggle"
 				ref={triggerRef}
-				onClick={() => {
-					setOpen((v) => {
-						if (v) return false;
-						const r = triggerRef.current?.getBoundingClientRect();
-						if (r) {
-							// Below the trigger, always; clamped so the 320px box
-							// never leaves the viewport's right edge.
-							const left = Math.max(8, Math.min(r.left, window.innerWidth - 328));
-							setAnchor({ top: r.bottom + 8, left });
-						}
-						return true;
-					});
-				}}
+				onClick={() => setOpen(v => !v)}
 				aria-expanded={open}
 				className="flex min-h-11 items-center gap-1 font-sans text-sm font-semibold text-foreground/80 transition-colors hover:text-foreground"
 			>
 				Problem details
 			</button>
 			{open &&
-				anchor &&
 				createPortal(
 					<div
 						ref={panelRef}
 						data-testid="metadata-box"
-						// PORTALED TO BODY (owner fix, 2026-10-06): the transcript's
-						// MessageContent boxes carry overflow-hidden — an absolutely
-						// positioned child clips at its own message block's edge (the
-						// cut-off bug). A fixed-position portal sits on top of
-						// EVERYTHING, the dialogs' law. Node-card info-box register;
-						// opening BELOW the trigger — always.
-						style={{ position: "fixed", top: anchor.top, left: anchor.left, zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
-						className="w-80 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
+						style={{
+							position: "fixed", ...placement?.style, maxHeight: placement?.maxHeight, maxWidth: placement?.maxWidth,
+							visibility: placement ? "visible" : "hidden", zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order,
+						}}
+						className="w-80 overflow-y-auto overscroll-contain rounded-xl border bg-card p-4 text-left shadow-lg"
 					>
 					<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 font-sans text-[14.5px] [overflow-wrap:anywhere]">
 						{mode && <>
 							<dt className="text-muted-foreground">Mode</dt>
-							<dd>{mode}</dd>
+							<dd>{Object.hasOwn(MODE_LABELS, mode) ? MODE_LABELS[mode] : mode}</dd>
 						</>}
 						{targets.length > 0 && <>
 							<dt className="text-muted-foreground">Skills</dt>
-							<dd>{targets.map(t => names?.[t] ?? t).join(", ")}</dd>
+							<dd>{names ? targets.map(t => Object.hasOwn(names, t) ? names[t] : t).join(", ") : "Loading…"}</dd>
 						</>}
 						{outcome && <>
 							<dt className="text-muted-foreground">Outcome</dt>
@@ -274,7 +286,7 @@ function MetadataPopover({
 						</>}
 						{miss && <>
 							<dt className="text-muted-foreground">Mistake type</dt>
-							<dd>{miss}</dd>
+							<dd>{Object.hasOwn(MISTAKE_LABELS, miss) ? MISTAKE_LABELS[miss] : miss}</dd>
 						</>}
 						{retest !== undefined && <>
 							<dt className="text-muted-foreground">Retest</dt>

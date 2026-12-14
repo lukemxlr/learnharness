@@ -1637,7 +1637,7 @@ export function ExamsOverview({
 										type="button"
 										aria-expanded={archivedExpanded || (activeGoals.length === 0 && simulations.length === 0)}
 										onClick={() => setArchivedExpanded((v) => !v)}
-										className="flex min-h-10 items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
+										className="flex min-h-11 items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
 									>
 										<ArchiveIcon className="size-3.5" />
 										<span>Archived ({archivedGoals.length})</span>

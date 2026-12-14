@@ -121,7 +121,7 @@ export function activate(ctx) {
       if (signal.aborted) return;
       const requestId = uuid();
       dialog('Generate flashcards', signal, ({ root, actions, signal: ds, run, close }) => {
-        root.append(el('p', 'fc-muted', generationSummary(`${preflight.propositionCount} propositions`, preflight.estimatedTokens)));
+        root.append(el('p', 'fc-muted', generationSummary(`${preflight.propositionCount} graph node${preflight.propositionCount === 1 ? "" : "s"}`, preflight.estimatedTokens)));
         button(actions, 'Start', run(async () => { if (await mutate('start-generation', { preflightId: preflight.id, requestId }, ds)) close(); }), ds, { variant: 'default' });
       });
     } catch (error) { if (!signal.aborted) showError(message(error)); }

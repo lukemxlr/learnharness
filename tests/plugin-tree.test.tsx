@@ -145,8 +145,22 @@ test("hierarchy without disclosure is visible and reserves native guides without
 	assert.equal(document.querySelectorAll("input, button").length, 0);
 	assert.equal(document.querySelector('[data-plugin-tree-row="peer"]')?.children.length, 2, "hierarchy reserves disclosure alignment even on a leaf");
 	const guide = document.querySelector('.w-px') as HTMLElement;
-	assert.equal(guide.style.left, "19px");
+	assert.equal(guide.style.left, "34px");
 	assert.equal(document.querySelectorAll(".border-b").length, 1, "nested rows have no separators");
+});
+
+test("selection stays in one column and the guide follows the parent disclosure", () => {
+	const selection = { label: "Select", checked: false, onChange: noChange };
+	const document = ssr(props([{ key: "root", content: "Root", selection,
+		disclosure: { label: "Expand", expanded: true, onChange: noChange },
+		children: [{ key: "child", content: "Child", selection: { ...selection, disabled: true } }],
+	}], { header: "Name" }));
+	const child = document.querySelector('[data-plugin-tree-row="child"]')!;
+	assert.ok(child.querySelector("label")!.classList.contains("order-first"));
+	assert.ok(child.querySelector("label")!.classList.contains("cursor-not-allowed"));
+	assert.equal(document.querySelector<HTMLElement>(".w-px")!.style.left, "70px");
+	assert.equal(document.querySelector("button")!.style.width, "44px");
+	assert.equal(child.querySelector<HTMLElement>('span[style*="width:44px"]')?.style.width, "44px");
 });
 
 test("selection anywhere, including a collapsed child, reserves a gutter everywhere without inventing checkboxes", () => {
@@ -154,7 +168,8 @@ test("selection anywhere, including a collapsed child, reserves a gutter everywh
 	assert.equal(document.querySelectorAll("input").length, 0, "hidden child selection is not mounted");
 	for (const row of document.querySelectorAll("[data-plugin-tree-row]")) {
 		assert.equal(row.children.length, 3);
-		assert.ok(row.firstElementChild?.classList.contains("w-8"), "matches the selection label outside the row padding");
+		assert.ok(row.firstElementChild?.classList.contains("order-first"));
+		assert.equal((row.firstElementChild as HTMLElement).style.width, "32px", "matches the selection label outside the row padding");
 	}
 	assert.equal(document.querySelector('[data-plugin-tree-row="root"] button')?.getAttribute("aria-expanded"), "false");
 });
@@ -172,7 +187,7 @@ test("selection and disclosure are controlled, independent callbacks with no cas
 	assert.equal(disclosure.getAttribute("aria-expanded"), "false"); assert.equal(document.querySelector('[data-plugin-tree-row="child"]'), null);
 	await f.render(props([{ ...row, disclosure: { ...row.disclosure!, expanded: true } }]));
 	assert.equal(document.querySelectorAll('[data-plugin-tree-row]').length, 2);
-	assert.equal((document.querySelector('.w-px') as HTMLElement).style.left, "37px");
+	assert.equal((document.querySelector('.w-px') as HTMLElement).style.left, "70px");
 	await act(async () => {
 		checkbox.checked = true;
 		checkbox.dispatchEvent(new window.Event("click", { bubbles: true, cancelable: true }));
