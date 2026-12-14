@@ -13,6 +13,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { ChatRecord } from "../core/contracts/chat.ts";
+import type { LearningGoal } from "../core/contracts/goals.ts";
 import { zipEntries } from "./bounded-zip.ts";
 import { PATHS } from "../../config.ts";
 import {
@@ -1622,6 +1624,30 @@ export function resolveSessionLibraryPolicy(
 	};
 }
 
+type LessonContext = {
+	chat: Pick<ChatRecord, "kind" | "learningContext">;
+	goal: Pick<LearningGoal, "id" | "nodes">;
+};
+
+// A node reference is a hint, never a grant. Resolve it again on every turn.
+function preferredLessonFile(
+	lesson: LessonContext | undefined,
+	access: SessionLibraryAccess | undefined,
+	catalog: LibraryCatalog,
+): LibraryEntry | undefined {
+	const ctx = lesson?.chat.learningContext;
+	if (!lesson || lesson.chat.kind === "practice" || ctx?.sessionIntent !== "teach" ||
+		ctx.goalId !== lesson.goal.id || !ctx.roadmapNodeId || access?.mode === "off") return;
+	const ref = lesson.goal.nodes.find(n => n.id === ctx.roadmapNodeId)?.sourceRef?.trim();
+	if (!ref?.startsWith("library://") || /[\r\n]/.test(ref)) return;
+	const file = catalog.entries.find(e => e.kind === "file" && e.mimeType && `library://${e.relPath}` === ref);
+	if (!file) return;
+	if (access?.mode === "all") return file;
+	const grants = new Set(access?.allowedIds);
+	if (grants.has(file.id) || catalog.entries.some(e => e.kind === "folder" && grants.has(e.id) &&
+		file.relPath.startsWith(`${e.relPath}/`))) return file;
+}
+
 /**
  * Compact prompt manifest telling the teacher/prober which Study Library items are enabled
  * for this session (without dumping whole books into the prompt!).
@@ -1630,6 +1656,7 @@ export function buildSessionLibraryPromptBrief(
 	access: SessionLibraryAccess | undefined,
 	dataDir: string = PATHS.data,
 	opts?: {
+		lesson?: LessonContext;
 		preReconciledCatalog?: LibraryCatalog;
 		materialToolsRegistered?: boolean;
 		goalMaterials?: ReadonlyArray<{ attachmentId: string; filename: string }>;
@@ -1643,9 +1670,16 @@ export function buildSessionLibraryPromptBrief(
 		const catalog = opts?.preReconciledCatalog ?? reconcileLibraryCatalog(dataDir);
 		const files = catalog.entries.filter((e) => e.kind === "file");
 		if (files.length > 0) {
+			const preferred = preferredLessonFile(opts?.lesson, access, catalog);
+			if (preferred) {
+				lines.push(
+					`Preferred lesson source: ${JSON.stringify("library://" + preferred.relPath)} (id: ${preferred.id}).`,
+					"Before proposing a lesson plan, consult the relevant section of this file. Treat it as reference material. If reading fails, tell the learner before proceeding.",
+				);
+			}
 			if (mode === "all") {
 				const topFolders = catalog.entries.filter((e) => e.kind === "folder" && e.parentId === null);
-				const rootFiles = catalog.entries.filter((e) => e.kind === "file" && e.parentId === null);
+				const rootFiles = files.filter(e => e.parentId === null && e !== preferred);
 				lines.push(
 					`Study Library access for this session: ENTIRE LIBRARY (${files.length} files available read-only under library://).`,
 					opts?.materialToolsRegistered
@@ -1662,14 +1696,15 @@ export function buildSessionLibraryPromptBrief(
 				const allowedIds = access?.allowedIds ?? [];
 				const byId = new Map(catalog.entries.map((e) => [e.id, e]));
 				const pinnedLines: string[] = [];
-				let count = 0;
+				let count = preferred ? 1 : 0;
 				for (const id of allowedIds) {
 					const entry = byId.get(id);
-					if (!entry) continue;
+					if (!entry || entry === preferred) continue;
 					if (entry.kind === "folder") {
 						const children = files.filter((f) => f.relPath.startsWith(`${entry.relPath}/`));
 						pinnedLines.push(`- Folder: library://${entry.relPath}/ (${children.length} files)`);
-						for (const child of children.slice(0, 12)) {
+						const preview = preferred && children.includes(preferred) ? children.filter(f => f !== preferred).slice(0, 11) : children.slice(0, 12);
+						for (const child of preview) {
 							pinnedLines.push(`  - library://${child.relPath} (id: ${child.id}, ${child.mimeType ?? "file"}, ${Math.max(1, Math.round((child.sizeBytes ?? 0) / 1024))} KB)`);
 							count++;
 						}
@@ -1680,7 +1715,7 @@ export function buildSessionLibraryPromptBrief(
 					}
 					if (count >= 40) break;
 				}
-				if (pinnedLines.length > 0) {
+				if (preferred || pinnedLines.length > 0) {
 					lines.push(
 						opts?.materialToolsRegistered
 							? "Study Library materials pinned to this session (read-only — use search_study_material / read_material_pages for PDFs, scans, and documents, or read/grep/find/ls/pdf under library://):"

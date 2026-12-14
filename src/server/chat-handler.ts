@@ -784,6 +784,7 @@ export async function handleChatInput(
 			preReconciledCatalog: reconciledLibrary,
 			materialToolsRegistered: Boolean(materialTools),
 			goalMaterials: activeGoalMaterials,
+			lesson: linkedGoal ? { chat: record, goal: linkedGoal } : undefined,
 		}),
 		...(materialTools ? { materialTools } : {}),
 		pluginContributions,

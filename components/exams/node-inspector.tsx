@@ -6,7 +6,7 @@
  * (eliminating the 4-button wall and matching the topic's actual recommendation!).
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { BookOpenIcon, ChevronDownIcon, DumbbellIcon, PlayIcon, Trash2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,6 +44,7 @@ const OUTCOME_LABELS: Record<EvidenceOutcome, string> = {
 
 export function NodeInspector({
 	node,
+	sourcePaths = [],
 	allNodes,
 	modules,
 	meta,
@@ -62,6 +63,7 @@ export function NodeInspector({
 	onDeleteNode,
 }: {
 	node: RoadmapNode | null;
+	sourcePaths?: readonly string[];
 	allNodes: readonly RoadmapNode[];
 	modules: readonly RoadmapModule[];
 	meta: RoadmapNodeDisplayMeta | undefined;
@@ -81,6 +83,8 @@ export function NodeInspector({
 }) {
 	const [tab, setTab] = useState<InspectorTab>("overview");
 	const [title, setTitle] = useState("");
+	const sourceListId = useId();
+	const [sourceRef, setSourceRef] = useState("");
 	const [description, setDescription] = useState("");
 	const [moduleId, setModuleId] = useState("");
 	const [optional, setOptional] = useState(false);
@@ -190,6 +194,7 @@ export function NodeInspector({
 		if (!node) return;
 		setTitle(node.title);
 		setDescription(node.description);
+		setSourceRef(node.sourceRef ?? "");
 		setModuleId(node.moduleId);
 		setOptional(Boolean(node.optional));
 		setEstimatedMinutes(node.estimatedMinutes || 25);
@@ -510,6 +515,7 @@ export function NodeInspector({
 									...node,
 									title: title.trim() || node.title,
 									description: description.trim(),
+									sourceRef: sourceRef.trim() || undefined,
 									moduleId: moduleId || node.moduleId,
 									optional,
 									estimatedMinutes: Math.max(5, Math.min(240, estimatedMinutes)),
@@ -535,6 +541,23 @@ export function NodeInspector({
 									onChange={(e) => setDescription(e.target.value)}
 									className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
 								/>
+							</label>
+							<label className="block space-y-1">
+								<span className="font-medium text-muted-foreground">Lesson source</span>
+								<input
+									type="text"
+									list={sourceListId}
+									value={sourceRef}
+									onChange={(e) => setSourceRef(e.target.value)}
+									placeholder="library://Course/Lecture.pdf"
+									className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+								/>
+								<datalist id={sourceListId}>
+									{sourcePaths.map(path => <option key={path} value={path} />)}
+								</datalist>
+								<span className="block text-muted-foreground">
+									Choose or paste an exact library:// file path. The tutor can prioritize it only if the session has access.
+								</span>
 							</label>
 							{modules.length > 0 && (
 								<label className="block space-y-1">
