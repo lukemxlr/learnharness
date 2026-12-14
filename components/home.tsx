@@ -387,16 +387,17 @@ export function Home({
 										key={m}
 										type="button"
 										data-testid={`home-mode-${m}`}
+										aria-pressed={mode === m}
 										onClick={() => setMode(m)}
 										className={
-											"flex min-h-10 lg:min-h-0 [@media(pointer:coarse)]:min-h-10 items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
+											"flex min-h-11 items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
 											(mode === m
 												? "bg-accent text-foreground"
 												: "text-muted-foreground hover:text-foreground")
 										}
 									>
 										{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}
-										{m === "teach" ? "Teach" : "Practice"}
+										{m === "teach" ? "Learn" : "Practice"}
 									</button>
 								))}
 							</div>
@@ -420,10 +421,10 @@ export function Home({
 				<Link
 					href="/dashboard"
 					data-testid="graph-open-dashboard"
-					className="pointer-events-auto lh-no-drag inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:border-border hover:text-foreground"
+					className="pointer-events-auto lh-no-drag inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:border-border hover:text-foreground"
 				>
 					<LayoutDashboardIcon className="size-3.5" />
-					<span>Dashboard</span>
+					<span>Today</span>
 				</Link>
 				{/* The graph's folder filter portals here (view only; graph
 				    rendering on). Empty when GraphView renders no control. */}

@@ -3,7 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-wJyWHFzagU6kMGXcjfHMWEpOlCvETh+tD6crqGzp+v8='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none';">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-L4CZ5PpcxT7xM+hRFpT1GM8gmtH6euJRD0oVv4MKTsY='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none';">
 	<title>Choose how to run LearnHarness</title>
 	<style>
 		:root {
@@ -40,14 +40,14 @@
 		main {
 			flex: 1;
 			display: flex;
-			align-items: center;
+			align-items: safe center;
 			justify-content: center;
 			padding: 20px 24px 32px;
 			overflow-y: auto;
 		}
 		.shell {
 			width: 100%;
-			max-width: 780px;
+			max-width: 560px;
 		}
 		.header {
 			text-align: center;
@@ -65,7 +65,7 @@
 		}
 		.grid {
 			display: grid;
-			grid-template-columns: repeat(2, minmax(0, 1fr));
+			grid-template-columns: 1fr;
 			gap: 16px;
 			align-items: stretch;
 		}
@@ -196,6 +196,10 @@
 			display: flex;
 			justify-content: center;
 		}
+		button, input[type="url"], summary { min-height: 44px; }
+		summary { display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+		summary::before { content: "+"; margin-right: 10px; }
+		details[open] summary::before { content: "−"; }
 		button {
 			padding: 9px 16px;
 			border-radius: 8px;
@@ -225,26 +229,24 @@
 	<main>
 		<div class="shell">
 			<div class="header">
-				<h1 id="setup-heading">How would you like to run LearnHarness?</h1>
-				<p>Choose standalone local mode on this computer or connect to your self-hosted LearnHarness server.</p>
+				<h1 id="setup-heading">Welcome to LearnHarness</h1>
+				<p>Where would you like to keep your study materials?</p>
 			</div>
 
 			<div class="grid">
 				<section class="card" aria-labelledby="local-heading">
-					<h2 id="local-heading">Run locally</h2>
-					<p>Store your chats, knowledge graph, and API keys directly on this computer with zero server setup.</p>
-					<div class="callout">
-						<strong>Start local, move later:</strong> Don’t worry — you can seamlessly migrate your local chats, knowledge graph, and flashcards to a server anytime in Settings.
-					</div>
+					<h2 id="local-heading">On this computer</h2>
+					<p>Start here if you’re new. Your lessons, cards and files stay on this computer. AI features still use your chosen provider.</p>
+					<p>You can move your data to a server later in Settings.</p>
 					<div class="spacer"></div>
 					<div class="actions">
 						<button id="use-local-btn" type="button" class="primary">Use locally</button>
 					</div>
 				</section>
 
-				<section class="card" aria-labelledby="server-heading">
-					<h2 id="server-heading">Connect to a server</h2>
-					<p>Sync sessions, live streams, and iPad drawings through your self-hosted server (supports HTTPS, Cloudflare Access, LAN, and Tailscale).</p>
+				<details class="card" id="server-options">
+					<summary id="server-heading">Connect to an existing server</summary>
+					<p>Enter your LearnHarness address to continue studying across devices.</p>
 					<form id="setup-form" novalidate>
 						<label for="server-url">Server URL</label>
 						<input id="server-url" name="serverUrl" type="url" placeholder="https://learnharness.example.com" autocomplete="url" spellcheck="false" required>
@@ -255,21 +257,19 @@
 							</label>
 							<div class="checkbox-hint">Only enable on your own trusted home or Tailscale network (restarts the app once).</div>
 						</div>
-						<div id="error-text" class="error" role="alert" aria-live="polite"></div>
 						<div class="actions">
 							<button id="connect-btn" type="submit" class="primary">Connect</button>
 						</div>
 					</form>
 					<div class="docs-box">
-						<strong>Don’t have a server set up yet?</strong>
-						Follow the step-by-step Linux / Proxmox LXC guide (including prebuilt server bundles, Cloudflare Tunnel, and Tailscale HTTPS).
 						<div>
 							<button id="open-docs-btn" type="button" class="docs-link-btn">Open server setup guide</button>
 						</div>
 					</div>
-				</section>
+				</details>
 			</div>
 
+			<div id="error-text" class="error" role="alert" aria-live="polite"></div>
 			<div class="footer-actions">
 				<button id="cancel-btn" type="button" hidden>Cancel</button>
 			</div>
@@ -324,6 +324,7 @@
 			const state = await bridge.getState();
 			if (state && typeof state.serverUrl === "string" && state.serverUrl) {
 				input.value = state.serverUrl;
+				document.getElementById("server-options").open = true;
 			}
 			updateLanMicVisibility();
 			if (state && state.allowInsecureLanMic === true && !lanMicRow.hidden) {

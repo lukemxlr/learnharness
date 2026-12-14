@@ -612,6 +612,13 @@ describe("Wave 1 — M1 Idempotent Turn Capture, M2 500-Session Benchmark & M3 S
 			],
 			nowIso: "2026-11-24T12:00:00Z",
 		});
+		const mathEffort = projectActivityInsights({
+			index: mixedIndex, evidence: [], competencies: [], rangeDays: 14,
+			subjectFilter: " mathematics ", now: new Date("2026-11-24T12:00:00Z"),
+		});
+		assert.equal(mathEffort.summary.sessionsTouched, 1);
+		assert.equal(mathEffort.hourMinutes[new Date("2026-11-23T14:24:00Z").getHours()], 24);
+		assert.equal(mathEffort.hourMinutes.reduce((a, b) => a + b), mathEffort.summary.totalMinutes);
 		const bioInsights = projectActivityInsights({
 			index: mixedIndex,
 			evidence: [],

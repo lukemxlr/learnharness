@@ -153,6 +153,23 @@ test("cold saved disconnected pins still enter the provider stage, without any m
 	assert.deepEqual(stages, ["setup-stage-loading", "setup-stage-keys"]);
 });
 
+test("one image-capable tutor fills every empty role and saves only on confirmation", async () => {
+	installFetch();
+	const fresh = catalog();
+	fresh.slots = { strong: null, cheap: null, vision: null };
+	await warm(fresh);
+	await render(<><Reader />{setup()}</>);
+	await answer(1, fresh);
+	await click("setup-trigger-strong");
+	await click("model-option-claude-opus-5-5");
+	assert.equal(writes.length, 0);
+	await click("setup-save");
+	assert.equal(writes.length, 1);
+	for (const slot of ["strong", "cheap", "vision"] as const) {
+		assert.deepEqual(writes[0]?.[slot]?.model, { provider: b.provider, id: b.id });
+	}
+});
+
 for (const count of [0, 1, 2]) test(`connecting with ${count} saved slots only requires the missing slots; stale identities/thinking survive`, async () => {
 	installFetch(); const before = catalog(false);
 	if (count < 1) before.slots.strong = null;
@@ -166,7 +183,7 @@ for (const count of [0, 1, 2]) test(`connecting with ${count} saved slots only r
 	await act(async () => notifySettingsSaved("keys")); await answer(2, connected);
 	assert.ok(element("setup-stage-pickers")); assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null); assert.equal(closed, 0);
 	for (const slot of ["strong", "cheap", "vision"] as const) {
-		if (before.slots[slot]) continue;
+		if (before.slots[slot] || (count === 0 && slot !== "strong")) continue;
 		await click(`setup-trigger-${slot}`); await click("model-option-claude-opus-5-5");
 	}
 	if (count > 0) assert.equal(element("setup-thinking-strong").textContent?.trim(), "xhigh▾");

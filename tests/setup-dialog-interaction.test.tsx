@@ -161,12 +161,14 @@ describe("setup polish interactions", () => {
 
 	it("model and thinking dropdowns keep outside-click dismissal and model guidance uses two sentences", async () => {
 		await mount({ keyed: true });
-		assert.equal(element('[data-testid="setup-stage-pickers"] > p').textContent, "Pick the model for each tier. All three are required before chats can start.");
+		assert.equal(element('[data-testid="setup-stage-pickers"] > p').textContent, "Choose a tutor that can read images. You can use it for every task or choose separate models.");
 		await click(element('[data-testid="setup-trigger-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
 		assert.equal(document.querySelector('[data-testid="setup-menu-strong"]'), null);
 		await click(element('[data-testid="setup-trigger-strong"]'));
 		await click(element('[data-testid="model-option-fixture-text"]'));
+		assert.match(element('[data-testid="setup-stage-pickers"]').textContent ?? "", /cannot read images/);
+		assert.ok(element('[data-testid="setup-save"]').hasAttribute("disabled"));
 		await click(element('[data-testid="setup-thinking-strong"]'));
 		assert.ok(document.querySelector('[data-testid="setup-thinking-menu-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
@@ -176,6 +178,8 @@ describe("setup polish interactions", () => {
 
 	it("the vision slot filters out built-in text-only models (image-capable or custom only)", async () => {
 		await mount({ keyed: true });
+		await click(element('[data-testid="setup-trigger-strong"]'));
+		await click(element('[data-testid="model-option-fixture-text"]'));
 		await click(element('[data-testid="setup-trigger-vision"]'));
 		// The text-only openrouter fixture is neither image-capable nor a custom-
 		// endpoint model, so the vision slot filters it out (built-ins must report

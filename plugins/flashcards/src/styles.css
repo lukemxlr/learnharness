@@ -6,6 +6,7 @@
 .fc-root .fc-file-status:empty { display: none; }
 .fc-root .fc-file-name { overflow-wrap: anywhere; }
 .fc-root [hidden] { display: none !important; }
+.fc-root button, .fc-root .fc-input, .fc-root .fc-check { min-height: 44px; min-width: 44px; }
 .fc-root .fc-button, .fc-root .fc-picker { display: inline-flex; }
 .fc-root .fc-input { display: block; width: 100%; border: 1px solid var(--border, #8886); border-radius: 6px; padding: 7px 10px; background: var(--background, transparent); color: inherit; font: inherit; }
 .fc-root textarea.fc-input { min-height: 130px; resize: vertical; }

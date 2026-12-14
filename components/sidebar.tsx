@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BookOpenCheckIcon, CalendarDaysIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderOpenIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
+import { BookOpenCheckIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderOpenIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -27,7 +27,7 @@ import { useNotifyHub, useServerEvent, useServerResync } from "@/components/serv
 import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
-import { PluginWidgets } from "@/components/plugins";
+import { PluginWidgets, usePlugins } from "@/components/plugins";
 import { PluginSidebarNavItems } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
@@ -583,6 +583,8 @@ function SessionsSidebar() {
 	const pathname = usePathname();
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
+	const { snapshot } = usePlugins();
+	const cardsDisabled = snapshot.plugins.some(({ info }) => info.origin === "core" && info.id === "flashcards" && !info.enabled);
 
 	/* New session (owner, 2026-09-13): NO POST — the button opens the
 	   sessionless draft view; the session is created only when the first
@@ -733,11 +735,11 @@ function SessionsSidebar() {
 	   walked row, or the FIRST match when nothing is walked (owner,
 	   2026-10-10 — the quick-open pattern: ⌘⇧F, type, Enter, done). The
 	   Alt+↑/↓/↵ global cycle was RETIRED the same round: barely used,
-	   felt laggy. The selection is a row index into `shown`, so the walk
+	   felt laggy. Live reordering preserves the selected ID. The walk
 	   follows whatever the query + kind filter leave. Mouse and keyboard
 	   coexist: hovering doesn't claim, a click or an open clears the
 	   selection. */
-	const [kbdIndex, setKbdIndex] = useState<number | null>(null);
+	const [kbdId, setKbdId] = useState<string | null>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const drawerRef = useRef<HTMLElement>(null);
@@ -836,11 +838,10 @@ function SessionsSidebar() {
 	}, [open, toggle, interactions]);
 
 	// Keep the kbd-selected row in view.
-	const kbdId = kbdIndex === null ? null : shown?.[kbdIndex]?.id ?? null;
 	useEffect(() => {
 		if (kbdId === null) return;
 		listRef.current?.querySelector(`[data-session-id="${CSS.escape(kbdId)}"]`)?.scrollIntoView({ block: "nearest" });
-	}, [kbdId]);
+	}, [kbdId, shown]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -1068,7 +1069,7 @@ function SessionsSidebar() {
 							active={pathname === `/chat/${c.id}`}
 							kbdSelected={kbdId === c.id}
 							onOpen={() => {
-								setKbdIndex(null);
+								setKbdId(null);
 								dismissDrawerForNav(`/chat/${c.id}`);
 								router.push(`/chat/${c.id}`);
 							}}
@@ -1194,7 +1195,7 @@ function SessionsSidebar() {
 						{
 							href: "/dashboard",
 							testid: "nav-dashboard",
-							label: "Dashboard",
+							label: "Today",
 							tooltip: "Today's study recommendations and active goals",
 							icon: LayoutDashboardIcon,
 							active: pathname === "/dashboard" || pathname === "/",
@@ -1202,7 +1203,7 @@ function SessionsSidebar() {
 						{
 							href: "/exams",
 							testid: "nav-exams",
-							label: "Exams & Goals",
+							label: "Study Plans",
 							tooltip: "Study plans, roadmaps, and practice exams",
 							icon: GraduationCapIcon,
 							active: Boolean(pathname?.startsWith("/exams")),
@@ -1218,18 +1219,10 @@ function SessionsSidebar() {
 						{
 							href: "/memory",
 							testid: "nav-learning-profile",
-							label: "Learning Profile",
+							label: "Progress",
 							tooltip: "Mastery, weak spots & due reviews",
 							icon: BookOpenCheckIcon,
-							active: pathname === "/memory",
-						},
-						{
-							href: "/activity",
-							testid: "nav-activity",
-							label: "Activity",
-							tooltip: "Study calendar, weekly hours, and progress over time",
-							icon: CalendarDaysIcon,
-							active: pathname === "/activity",
+							active: pathname === "/memory" || pathname === "/activity",
 						},
 						{
 							href: "/graph",
@@ -1248,7 +1241,7 @@ function SessionsSidebar() {
 							title={item.tooltip}
 							onClick={() => dismissDrawerForNav(item.href)}
 							className={cn(
-								"flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
+								"flex min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
 								item.active
 									? "bg-accent text-foreground"
 									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -1258,6 +1251,12 @@ function SessionsSidebar() {
 							<span className="min-w-0 flex-1 truncate leading-tight">{item.label}</span>
 						</Link>
 					))}
+					{cardsDisabled && (
+						<button type="button" className="flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+							onClick={() => { closeDrawer(); openSettings("core-plugins"); }}>
+							<PlusIcon className="size-4" />Set up Flashcards
+						</button>
+					)}
 					<PluginSidebarNavItems onRun={() => dismissDrawerForNav()} />
 				</nav>
 
@@ -1269,10 +1268,10 @@ function SessionsSidebar() {
 							data-testid="new-session"
 							title="Start a guided AI lesson on a new topic"
 							onClick={() => void newSession()}
-							className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							<PlusIcon className="size-3.5 shrink-0" />
-							<span className="truncate">New Lesson</span>
+							<span className="truncate">Learn</span>
 							<span className="sr-only">create a new teaching session</span>
 						</button>
 						<button
@@ -1283,10 +1282,10 @@ function SessionsSidebar() {
 								dismissDrawerForNav();
 								router.push("/chat/new?mode=practice");
 							}}
-							className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							<DumbbellIcon className="size-3.5 shrink-0" />
-							<span className="truncate">Practice Problems</span>
+							<span className="truncate">Practice</span>
 							<span className="sr-only">create a new practice problem session</span>
 						</button>
 					</div>
@@ -1298,7 +1297,7 @@ function SessionsSidebar() {
 						type="button"
 						onClick={() => setSessionsExpanded((v) => !v)}
 						aria-expanded={sessionsExpanded}
-						className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+						className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
 					>
 						<ChevronDownIcon className={cn("size-3.5 transition-transform", !sessionsExpanded && "-rotate-90")} />
 						<span>Sessions</span>
@@ -1315,7 +1314,7 @@ function SessionsSidebar() {
 								value={query}
 								onChange={(e) => {
 									setQuery(e.target.value);
-									setKbdIndex(null);
+									setKbdId(null);
 								}}
 								onKeyDown={(e) => {
 									if (e.key === "Escape") {
@@ -1331,24 +1330,24 @@ function SessionsSidebar() {
 									if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 										e.preventDefault();
 										const dir = e.key === "ArrowDown" ? 1 : -1;
-										setKbdIndex((i) =>
-											i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
-											);
+										const index = shown!.findIndex(chat => chat.id === kbdId);
+										const next = index < 0 ? (dir === 1 ? 0 : n - 1) : (index + dir + n) % n;
+										setKbdId(shown![next]!.id);
 										return;
 									}
 									if (e.key === "Enter") {
-										const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
+										const target = kbdId === null ? shown![0] : shown!.find(chat => chat.id === kbdId);
 										if (!target) return;
 										e.preventDefault();
 										dismissDrawerForNav(`/chat/${target.id}`);
 										router.push(`/chat/${target.id}`);
-										setKbdIndex(null);
+										setKbdId(null);
 										e.currentTarget.blur();
 									}
 								}}
 								aria-placeholder="Search…"
 								aria-label="Search sessions"
-								className="h-7 max-lg:h-10 [@media(pointer:coarse)]:h-10 rounded-md border-border/70 bg-card/70 pl-6 text-xs max-lg:text-[16px]"
+								className="h-11 rounded-md border-border/70 bg-card/70 pl-6 text-xs max-lg:text-[16px]"
 							/>
 							{query === "" && (
 								<span
@@ -1369,7 +1368,7 @@ function SessionsSidebar() {
 								aria-label="Add folder"
 								data-testid="sidebar-add-folder"
 								onClick={() => setCreatingFolder({ parentId: null })}
-								className="flex size-7 max-lg:size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
 								<FolderPlusIcon className="size-3.5 shrink-0" />
 							</button>
@@ -1392,9 +1391,9 @@ function SessionsSidebar() {
 							type="button"
 							aria-pressed={kindFilter === f}
 							data-testid={`kind-filter-${f}`}
-							onClick={() => setFilter(f)}
+							onClick={() => { setKbdId(null); setFilter(f); }}
 							className={cn(
-								"flex-1 min-h-10 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+								"flex-1 min-h-11 rounded-md px-2 py-1 text-xs font-medium transition-colors",
 								kindFilter === f
 									? "bg-accent text-foreground"
 									: "text-muted-foreground hover:text-foreground",
@@ -1465,7 +1464,7 @@ function SessionsSidebar() {
 									openSettings();
 								}}
 								data-testid="settings-entry"
-								className="flex min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
 								<SettingsIcon className="size-4 shrink-0" />
 								<span>Settings</span>

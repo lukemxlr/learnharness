@@ -18,7 +18,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			await loginBrowser(page, stack.baseUrl);
 			// Default start page is Dashboard
 			await page.goto(`${stack.baseUrl}/`, { waitUntil: "load" });
-			await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+			await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
 
 			// Switch to Knowledge Graph
 			await page.getByTestId("nav-knowledge-graph").click();
@@ -47,7 +47,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			expect(receivesClick).toBe(true);
 			await page.mouse.click(point.x, point.y);
 			await expect(page).toHaveURL(/\/dashboard$/);
-			await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+			await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
 			expect(pageErrors).toEqual([]);
 		} finally {
 			await context.close();

@@ -856,7 +856,7 @@ export function ExamsOverview({
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Exams &amp; Goals</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Study Plans</h1>
 				<div className="flex-1" aria-hidden="true" />
 				<div className="flex items-center gap-2">
 					<Button

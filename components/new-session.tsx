@@ -208,8 +208,8 @@ export function DraftShell({
 									title={mode === "practice" ? "New practice session" : "New session"}
 									description={
 										mode === "practice"
-											? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
-											: "The teacher will open by probing what you already know."
+											? "Describe a topic, paste a problem or choose ideas from your knowledge graph."
+											: "Ask a question or share what you already know. Your tutor will start there."
 									}
 								/>
 							</ConversationContent>

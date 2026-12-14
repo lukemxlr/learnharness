@@ -185,6 +185,22 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 	};
 }
 
+// Round once per day. Partition that estimate without charging another minute
+// for each change of hour or subject. Legacy counts have no known hour.
+function cardActivity(index: ActivityIndex, day: string, count: number) {
+	const groups = index.flashcardsWatermark?.groups?.[day] ?? [{ subject: "Flashcards", hour: -1, count }];
+	const total = Math.max(1, Math.round(count * 0.4));
+	let seen = 0;
+	let allocated = 0;
+	return groups.map(group => {
+		seen += group.count;
+		const next = Math.round(total * seen / count);
+		const minutes = next - allocated;
+		allocated = next;
+		return { ...group, minutes };
+	});
+}
+
 /** Recompute aggregates (`days`, `weekdayMinutes`, `hourMinutes`) cleanly from stored watermarks. */
 export function recomputeAggregatesFromWatermarks(index: ActivityIndex, nowIso = new Date().toISOString()): ActivityIndex {
 	const days: Record<string, ActivityDayBucket> = {};
@@ -232,10 +248,12 @@ export function recomputeAggregatesFromWatermarks(index: ActivityIndex, nowIso =
 			const bucket = getDay(dateKey);
 			bucket.flashcardReviews += count;
 			// Estimate ~0.4 focused minutes per flashcard review (min 1m if any reviewed)
-			const estMinutes = Math.max(1, Math.round(count * 0.4));
-			bucket.focusedMinutes += estMinutes;
-			bucket.bySubjectMinutes["Flashcards"] = (bucket.bySubjectMinutes["Flashcards"] ?? 0) + estMinutes;
-			weekdayMinutes[weekdayIndexMon0(dateKey)]! += estMinutes;
+			for (const { subject, hour, minutes } of cardActivity(index, dateKey, count)) {
+				bucket.focusedMinutes += minutes;
+				bucket.bySubjectMinutes[subject] = (bucket.bySubjectMinutes[subject] ?? 0) + minutes;
+				weekdayMinutes[weekdayIndexMon0(dateKey)]! += minutes;
+				if (hour >= 0) hourMinutes[hour]! += minutes;
+			}
 		}
 	}
 
@@ -504,6 +522,10 @@ export function projectActivityEffort(params: EffortInput) {
 				: Math.max(0, raw.practiceSolved - (capturedPracticeSolvedTotalByDay.get(dateKey) ?? 0));
 		const effectiveDaySolved = wmSolved + practiceEvSolved + nonPracticeEvSolved;
 
+		const reviews = subjectFilter && raw.flashcardReviews
+			? cardActivity(params.index, dateKey, raw.flashcardReviews).reduce(
+				(sum, group) => sum + (sameSubject(group.subject) ? group.count : 0), 0)
+			: raw.flashcardReviews;
 		const dayBucket: ActivityDayBucket = subjectFilter
 			? {
 					date: dateKey,
@@ -512,7 +534,7 @@ export function projectActivityEffort(params: EffortInput) {
 					practiceSolved: effectiveDaySolved,
 					practiceAttempts: filteredAttemptsByDay.get(dateKey) ?? 0,
 					examSimMinutes: filteredExamSimMinsByDay.get(dateKey) ?? 0,
-					flashcardReviews: subjectFilter === "Flashcards" ? raw.flashcardReviews : 0,
+					flashcardReviews: reviews,
 					bySubjectMinutes: filteredBySubject,
 					sessionIds: filteredSessionIdsByDay.get(dateKey) ?? [],
 					examSimIds: filteredExamSimIdsByDay.get(dateKey) ?? [],
@@ -527,10 +549,8 @@ export function projectActivityEffort(params: EffortInput) {
 
 		totalMinutes += focusedMinutes;
 		practiceSolved += effectiveDaySolved;
-		if (focusedMinutes > 0 || (!subjectFilter && raw.flashcardReviews > 0)) activeDays++;
-		if (!subjectFilter || subjectFilter === "Flashcards") {
-			flashcardReviews += raw.flashcardReviews;
-		}
+		if (focusedMinutes > 0 || reviews > 0) activeDays++;
+		flashcardReviews += reviews;
 
 		const wk = weekStartMon(dateKey);
 		const weekBucket = weeklyMap.get(wk) ?? { weekStart: wk, totalMinutes: 0, bySubject: {} };
@@ -546,7 +566,7 @@ export function projectActivityEffort(params: EffortInput) {
 	const hourMinutes = Array.from({ length: 24 }, () => 0);
 
 	for (const [chatId, wm] of Object.entries(params.index.sessionWatermarks)) {
-		if (subjectFilter && wm.subject !== subjectFilter) continue;
+		if (subjectFilter && !sameSubject(wm.subject)) continue;
 		for (const [dateKey, contrib] of Object.entries(wm.dayContributions)) {
 			if (!rangeDateKeys.has(dateKey)) continue;
 			sessionsTouched.add(chatId);
@@ -560,15 +580,20 @@ export function projectActivityEffort(params: EffortInput) {
 
 	for (const simWm of Object.values(params.index.examSimWatermarks)) {
 		if (simWm.minutes <= 0 || !rangeDateKeys.has(simWm.date)) continue;
-		if (subjectFilter && simWm.subject !== subjectFilter) continue;
+		if (subjectFilter && !sameSubject(simWm.subject)) continue;
 		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
+		const hour = new Date(simWm.updatedAt).getHours();
+		if (Number.isFinite(hour)) hourMinutes[hour]! += simWm.minutes;
 	}
 
-	if ((!subjectFilter || subjectFilter === "Flashcards") && params.index.flashcardsWatermark?.byDay) {
+	if (params.index.flashcardsWatermark?.byDay) {
 		for (const [dateKey, count] of Object.entries(params.index.flashcardsWatermark.byDay)) {
 			if (count <= 0 || !rangeDateKeys.has(dateKey)) continue;
-			const estMinutes = Math.max(1, Math.round(count * 0.4));
-			weekdayMinutes[weekdayIndexMon0(dateKey)]! += estMinutes;
+			for (const { subject, hour, minutes } of cardActivity(params.index, dateKey, count)) {
+				if (subjectFilter && !sameSubject(subject)) continue;
+				weekdayMinutes[weekdayIndexMon0(dateKey)]! += minutes;
+				if (hour >= 0) hourMinutes[hour]! += minutes;
+			}
 		}
 	}
 
@@ -607,7 +632,7 @@ export function projectActivityInsights(params: EffortInput & {
 	// Track B: Verified Mastery Progress sampled across ~12 checkpoints over the range
 	// Pass full `params.competencies` as `allCompetencies` so merged competency evidence resolves cleanly!
 	const filteredComps = params.competencies.filter(
-		(c) => !c.archived && !c.mergedIntoId && (!subjectFilter || c.subject === subjectFilter),
+		(c) => !c.archived && !c.mergedIntoId && (!subjectFilter || c.subject.trim().toLowerCase() === subjectFilter.toLowerCase()),
 	);
 	const sampleStepDays = Math.max(1, Math.floor(rangeDays / 12));
 	const masterySeries: ActivityMasteryPoint[] = [];

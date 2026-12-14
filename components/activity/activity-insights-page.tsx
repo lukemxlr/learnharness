@@ -1,5 +1,7 @@
 "use client";
 
+import { ProgressNav } from "@/components/progress-nav";
+
 /**
  * M2 Student-Friendly Activity & Progress Over Time (/activity).
  *
@@ -57,6 +59,10 @@ function formatWeekTick(dateKey: string): string {
 	return dateKey.slice(5);
 }
 
+function hasDayActivity(day: ActivityDayBucket) {
+	return day.focusedMinutes > 0 || day.practiceSolved > 0 || day.flashcardReviews > 0;
+}
+
 function describeDayTotals(day: ActivityDayBucket): string {
 	const hasSessions = day.sessionIds.length > 0;
 	const hasExam = day.examSimMinutes > 0;
@@ -91,14 +97,14 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const [insights, setInsights] = useState<ActivityInsightsPayload>(initialInsights);
 	const [rangeDays, setRangeDays] = useState<number>(initialInsights.rangeDays || 365);
 	const [loadedRangeDays, setLoadedRangeDays] = useState<number>(initialInsights.rangeDays || 365);
-	const [subjectFilter, setSubjectFilter] = useState<string>("");
-	const [loadedSubject, setLoadedSubject] = useState<string>("");
+	const [subjectFilter, setSubjectFilter] = useState(initialInsights.subjectFilter ?? "");
+	const [loadedSubject, setLoadedSubject] = useState(initialInsights.subjectFilter ?? "");
 	const [loadingFilter, setLoadingFilter] = useState(false);
 	const [filterError, setFilterError] = useState<string | null>(null);
 	const fetchSeqRef = useRef(0);
 	const abortRef = useRef<AbortController | null>(null);
 	const [selectedDay, setSelectedDay] = useState<ActivityDayBucket | null>(() => {
-		const active = [...initialInsights.heatmapDays].reverse().find((d) => d.focusedMinutes > 0);
+		const active = [...initialInsights.heatmapDays].reverse().find(hasDayActivity);
 		return active ?? initialInsights.heatmapDays.at(-1) ?? null;
 	});
 	const [selectedWeekStart, setSelectedWeekStart] = useState<string | null>(null);
@@ -152,8 +158,6 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 			setLoadedSubject(subject);
 			setSelectedWeekStart(null);
 			setSelectedDay((prev) => {
-				const hasDayActivity = (d: ActivityDayBucket) =>
-					d.focusedMinutes > 0 || d.practiceSolved > 0 || d.flashcardReviews > 0;
 				const latestActive = [...next.heatmapDays].reverse().find(hasDayActivity);
 				if (prev) {
 					const found = next.heatmapDays.find((d) => d.date === prev.date);
@@ -172,6 +176,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 
 	useEffect(() => () => abortRef.current?.abort(), []);
 
+	useServerEvent("chats-changed", () => void fetchInsights(rangeDays, subjectFilter));
 	useServerEvent("activity-index-changed", () => void fetchInsights(rangeDays, subjectFilter));
 	useServerEvent("learner-memory-changed", () => void fetchInsights(rangeDays, subjectFilter));
 	useServerEvent("plugin-message", () => void fetchInsights(rangeDays, subjectFilter));
@@ -223,7 +228,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const last7DaysSummary = useMemo(() => {
 		const recent = insights.heatmapDays.slice(-7);
 		const minutes = recent.reduce((acc, d) => acc + d.focusedMinutes, 0);
-		const activeDays = recent.filter((d) => d.focusedMinutes > 0).length;
+		const activeDays = recent.filter(hasDayActivity).length;
 		const solved = recent.reduce((acc, d) => acc + d.practiceSolved, 0);
 		return { minutes, activeDays, solved };
 	}, [insights.heatmapDays]);
@@ -329,7 +334,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	const activeRangeCaption = RANGE_OPTIONS.find((o) => o.days === rangeDays)?.caption ?? `Last ${rangeDays} days`;
 
 	const activeDays = useMemo(
-		() => insights.heatmapDays.filter((d) => d.focusedMinutes > 0).sort((a, b) => a.date.localeCompare(b.date)),
+		() => insights.heatmapDays.filter(hasDayActivity).sort((a, b) => a.date.localeCompare(b.date)),
 		[insights.heatmapDays],
 	);
 
@@ -372,7 +377,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Activity</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Progress</h1>
 				<div className="flex-1" aria-hidden="true" />
 				<div className="relative" data-activity-menu>
 					<button
@@ -380,7 +385,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						aria-label="Activity data options"
 						aria-expanded={menuOpen}
 						onClick={() => setMenuOpen((v) => !v)}
-						className="flex size-10 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<MoreHorizontalIcon className="size-4" />
 					</button>
@@ -389,7 +394,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							<button
 								type="button"
 								onClick={exportJson}
-								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
+								className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent"
 							>
 								<DownloadIcon className="size-3.5" />
 								<span>Download Activity (JSON)</span>
@@ -398,7 +403,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 								type="button"
 								disabled={rebuilding}
 								onClick={() => void rebuildIndex()}
-								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+								className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
 							>
 								<RefreshCwIcon className={cn("size-3.5", rebuilding && "animate-spin")} />
 								<span>{rebuilding ? "Refreshing…" : "Refresh activity totals"}</span>
@@ -410,11 +415,12 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
+					<ProgressNav activity />
 					{/* Actionable Weekly Summary Banner */}
 					<section className="rounded-2xl border border-border/60 bg-card/90 p-5 flex flex-wrap items-center justify-between gap-4">
 						<div className="space-y-1">
 							<p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-								Your past 7 days
+								Study activity · past 7 days
 							</p>
 							<p className="text-base sm:text-lg font-semibold text-foreground">
 								{last7DaysSummary.minutes > 0
@@ -425,7 +431,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										}`
 									: last7DaysSummary.solved > 0
 										? `${last7DaysSummary.solved} problem${last7DaysSummary.solved === 1 ? "" : "s"} solved in the last 7 days`
-										: "No recorded study sessions in the last 7 days yet"}
+										: "No study sessions in the past week"}
 							</p>
 							<p className="text-xs text-muted-foreground">
 								{RANGE_OPTIONS.find((r) => r.days === loadedRangeDays)?.caption ?? `Last ${Math.round(loadedRangeDays / 7)} weeks`}
@@ -436,20 +442,9 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										? ` · This week: ${formatMinutes(latestActiveWeek.totalMinutes)}`
 										: ` · Last active week (${formatWeekTick(latestActiveWeek.weekStart)}): ${formatMinutes(latestActiveWeek.totalMinutes)}`
 									: ""}
-								{(insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) && (
-									<>
-										{" "}·{" "}
-										<span className="font-medium text-foreground">
-											{insights.summary.consolidatedNow} topic{insights.summary.consolidatedNow === 1 ? "" : "s"} confirmed without help
-											{insights.summary.provisionalNow > 0
-												? `, ${insights.summary.provisionalNow} still to confirm`
-												: ""}
-										</span>
-									</>
-								)}
 							</p>
 						</div>
-						<Button asChild size="sm" variant="outline" className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5">
+						<Button asChild size="sm" variant="outline" className="min-h-11 gap-1.5">
 							<Link
 								href={
 									loadedSubject && loadedSubject.toLowerCase() === "flashcards"
@@ -485,7 +480,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									variant="outline"
 									disabled={rebuilding}
 									onClick={() => void rebuildIndex()}
-									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+									className="min-h-11"
 								>
 									{rebuilding ? "Rebuilding…" : "Retry rebuild"}
 								</Button>
@@ -494,7 +489,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									size="xs"
 									variant="ghost"
 									onClick={() => setRebuildError(null)}
-									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+									className="min-h-11"
 								>
 									Dismiss
 								</Button>
@@ -515,7 +510,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									variant="outline"
 									disabled={loadingFilter}
 									onClick={() => void fetchInsights(rangeDays, subjectFilter)}
-									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+									className="min-h-11"
 								>
 									Retry
 								</Button>
@@ -528,7 +523,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										setSubjectFilter(loadedSubject);
 										setFilterError(null);
 									}}
-									className="min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11"
+									className="min-h-11"
 								>
 									Reset filter
 								</Button>
@@ -559,7 +554,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												void fetchInsights(opt.days, subjectFilter);
 											}}
 											className={cn(
-												"min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+												"min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 												rangeDays === opt.days
 													? "bg-accent text-foreground"
 													: "text-muted-foreground hover:text-foreground",
@@ -570,7 +565,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									))}
 								</div>
 
-								{insights.subjects.length > 0 && (
+								{(insights.subjects.length > 0 || subjectFilter) && (
 									<select
 										value={subjectFilter}
 										aria-label="Filter activity by subject"
@@ -578,9 +573,10 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											setSubjectFilter(e.target.value);
 											void fetchInsights(rangeDays, e.target.value);
 										}}
-										className="min-h-9 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background/70 px-3 py-1 text-xs text-foreground"
+										className="min-h-11 rounded-lg border border-border bg-background/70 px-3 py-1 text-xs text-foreground"
 									>
 										<option value="">All Subjects</option>
+										{subjectFilter && !insights.subjects.includes(subjectFilter) && <option value={subjectFilter}>{subjectFilter}</option>}
 										{insights.subjects.map((subj) => (
 											<option key={subj} value={subj}>
 												{subj}
@@ -591,14 +587,19 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 							</div>
 						</div>
 
-						<ActivityHeatmapGrid
+						{activeDays.length === 0 ? (
+							<div className="space-y-3 rounded-xl bg-background/60 p-6 text-center">
+								<p className="text-sm text-muted-foreground">No activity for this period. Lessons, practice, exams and card reviews appear here.</p>
+								<Link href="/chat/new" className="inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground">Start a lesson</Link>
+							</div>
+						) : <ActivityHeatmapGrid
 							days={insights.heatmapDays}
 							rangeLabel={activeRangeCaption}
 							selectedDate={selectedDay?.date ?? null}
 							onSelectDate={(bucket) => setSelectedDay(bucket)}
-						/>
+						/>}
 
-						{selectedDay && (
+						{selectedDay && activeDays.length > 0 && (
 							<div
 								data-testid="activity-day-detail"
 								className="min-w-0 border-t border-border/50 pt-4 text-xs space-y-3"
@@ -609,7 +610,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											{formatDateKey(selectedDay.date)}
 										</span>
 										<span className="text-muted-foreground">
-											{selectedDay.focusedMinutes > 0
+											{hasDayActivity(selectedDay)
 												? describeDayTotals(selectedDay)
 												: "No recorded study activity on this day."}
 										</span>
@@ -622,7 +623,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												title="Jump to previous day with study activity"
 												disabled={!prevActiveDay}
 												onClick={() => stepActiveDay(-1)}
-												className="inline-flex min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+												className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 											>
 												<ChevronLeftIcon className="size-3.5" />
 												<span>Prev</span>
@@ -633,7 +634,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 												title="Jump to next day with study activity"
 												disabled={!nextActiveDay}
 												onClick={() => stepActiveDay(1)}
-												className="inline-flex min-h-9 lg:min-h-7 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+												className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
 											>
 												<span>Next</span>
 												<ChevronRightIcon className="size-3.5" />
@@ -666,7 +667,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 											const dayItems: Array<{ key: string; href: string; label: string; kind: "Session" | "Practice exam" }> = [
 												...selectedDay.sessionIds.map((sid, idx) => ({
 													key: `chat:${sid}`,
-													href: `/chat/${sid}`,
+													href: `/chat/${encodeURIComponent(sid)}`,
 													label: insights.sessionTitles?.[sid] || `Study session ${idx + 1}`,
 													kind: "Session" as const,
 												})),
@@ -695,7 +696,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 															<Link
 																key={item.key}
 																href={item.href}
-																className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+																className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 															>
 																<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
 																	{item.kind}
@@ -707,7 +708,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													</div>
 													{extraItems.length > 0 && (
 														<details className="text-xs">
-															<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+															<summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
 																<span>Show {extraItems.length} more from this day</span>
 															</summary>
 															<div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -715,7 +716,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 																	<Link
 																		key={item.key}
 																		href={item.href}
-																		className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+																		className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 																	>
 																		<span className="text-[10px] uppercase tracking-wide text-muted-foreground shrink-0">
 																			{item.kind}
@@ -737,7 +738,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 					</section>
 
 					{/* Two-Track Trend Charts: Study Time & Rhythm vs. Topics Mastered Without Help */}
-					<div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+					{(insights.summary.activeDays > 0 || insights.summary.consolidatedNow > 0 || insights.summary.provisionalNow > 0) && <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
 						{/* Chart 1: Study Time & Rhythm */}
 						<section className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-3.5">
 							<div className="space-y-2">
@@ -757,7 +758,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													setWeeklyDisplayMode("bars");
 												}}
 												className={cn(
-													"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
+													"min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
 													weeklyDisplayMode === "bars"
 														? "bg-accent text-foreground"
 														: "text-muted-foreground hover:text-foreground",
@@ -773,7 +774,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													setWeeklyDisplayMode("list");
 												}}
 												className={cn(
-													"min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
+													"min-h-11 rounded-md px-2.5 py-1 font-medium transition-colors",
 													weeklyDisplayMode === "list"
 														? "bg-accent text-foreground"
 														: "text-muted-foreground hover:text-foreground",
@@ -1139,7 +1140,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 										</text>
 									</svg>
 									<details className="rounded-lg border border-border/50 bg-background/40 px-3 py-2 text-xs text-muted-foreground">
-										<summary className="flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center cursor-pointer font-medium text-foreground/85 hover:text-foreground">
+										<summary className="flex min-h-11 items-center cursor-pointer font-medium text-foreground/85 hover:text-foreground">
 											View mastery timeline table ({masteryChart.pts.length} checkpoints)
 										</summary>
 										<div className="mt-2 max-h-40 overflow-y-auto">
@@ -1169,17 +1170,17 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									<p>
 										Solve practice checks without hints to watch your mastery progress grow here.
 									</p>
-									<Link href="/memory" className="inline-block font-medium text-foreground underline">
-										Open Learning Profile
+									<Link href="/memory" className="inline-flex min-h-11 items-center font-medium text-foreground underline">
+										See skills &amp; weak spots
 									</Link>
 								</div>
 							)}
 
 							<p className="rounded-xl border border-border/50 bg-background/50 px-3.5 py-2.5 text-xs text-muted-foreground leading-relaxed">
-								Time spent shows your steady routine; topics mastered shows what you can reliably solve on your own on exam day.
+								Study time measures effort. Skills are confirmed through separate checks without help.
 							</p>
 						</section>
-					</div>
+					</div>}
 				</div>
 			</main>
 		</div>

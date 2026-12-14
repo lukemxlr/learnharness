@@ -1,5 +1,7 @@
 "use client";
 
+import { ProgressNav } from "@/components/progress-nav";
+
 /**
  * M1 Student-Friendly Learning Profile Page (/memory).
  *
@@ -128,7 +130,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const { open: openSettings } = useSettingsDialog();
 	const [snapshot, setSnapshot] = useState<LearnerMemorySnapshot>(initialSnapshot);
 	const [tab, setTab] = useState<TabId>("topics");
-	const [subjectFilter, setSubjectFilter] = useState("");
+	const [subjectFilter, selectSubject] = useState("");
 	const subjectOptions = useMemo(() => {
 		const options = new Map<string, string>();
 		for (const label of snapshot.subjects) {
@@ -138,7 +140,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 		return options;
 	}, [snapshot.subjects]);
 	const matchesSubject = useCallback((subject?: string | null) => !subjectFilter || subjectKey(subject) === subjectFilter, [subjectFilter]);
-	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+	const [statusFilter, selectStatus] = useState<StatusFilter>("all");
 	const [showResolvedWp, setShowResolvedWp] = useState(false);
 	const [showExcludedHistory, setShowExcludedHistory] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
@@ -148,16 +150,33 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const [returnToPath, setReturnToPath] = useState<string | null>(null);
 	const [focusTopicQuery, setFocusTopicQuery] = useState<string | null>(null);
 
+	function updateFilters(changes: Record<string, string | null>) {
+		const params = new URLSearchParams(window.location.search);
+		for (const [key, value] of Object.entries(changes)) {
+			if (value) params.set(key, value);
+			else params.delete(key);
+		}
+		window.history.replaceState(window.history.state, "", window.location.pathname + (params.size ? "?" + params : "") + (window.location.hash || ""));
+	}
+	function setSubjectFilter(value: string) {
+		selectSubject(value);
+		updateFilters({ subject: value });
+	}
+	function setStatusFilter(value: StatusFilter) {
+		selectStatus(value);
+		updateFilters({ due: value === "due" ? "1" : null });
+	}
+
 	// Honor deep-link filters (?subject=..., ?due=1, ?topic=..., ?returnTo=/chat/...)
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const params = new URLSearchParams(window.location.search);
 		const subj = subjectKey(params.get("subject"));
 		if (subjectOptions.has(subj)) {
-			setSubjectFilter(subj);
+			selectSubject(subj);
 		}
 		if (params.get("due") === "1") {
-			setStatusFilter("due");
+			selectStatus("due");
 		}
 		const topic = params.get("topic");
 		if (topic && topic.trim()) {
@@ -627,13 +646,13 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 					<Link
 						href={returnToPath}
 						aria-label="Back to session"
-						className="inline-flex min-h-10 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+						className="inline-flex min-h-11 [@media(pointer:coarse)]:min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 					>
 						<ArrowLeftIcon aria-hidden="true" className="size-3.5" />
 						<span className="max-sm:sr-only">Back to session</span>
 					</Link>
 				)}
-				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Learning Profile</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Progress</h1>
 				<div className="flex-1" aria-hidden="true" />
 				<div className="relative flex shrink-0 items-center gap-1.5" data-memory-menu>
 					<Button
@@ -641,7 +660,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						variant="outline"
 						size="sm"
 						onClick={() => openSettings("study")}
-						className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+						className="min-h-11 gap-1.5"
 					>
 						<SlidersHorizontalIcon className="size-3.5" />
 						<span>Review Speed</span>
@@ -651,7 +670,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						aria-label="More Learning Profile options"
 						aria-expanded={menuOpen}
 						onClick={() => setMenuOpen((v) => !v)}
-						className="flex size-10 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex size-11 items-center justify-center rounded-lg border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<MoreHorizontalIcon className="size-4" />
 					</button>
@@ -661,7 +680,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 								type="button"
 								disabled={curatorBusy}
 								onClick={() => void runCurator()}
-								className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
+								className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-accent disabled:opacity-50"
 							>
 								<RefreshCwIcon className={cn("size-3.5", curatorBusy && "animate-spin")} />
 								<span>{curatorBusy ? "Updating notes…" : "Update AI study notes"}</span>
@@ -673,6 +692,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-5xl space-y-5">
+					<ProgressNav />
 					{curatorBusy && !banner && (
 						<p role="status" className="rounded-xl border border-border bg-card px-4 py-2.5 text-sm">
 							Updating study notes…
@@ -711,7 +731,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 						<div className="rounded-2xl border border-border/60 bg-card/85 p-8 text-center space-y-4">
 							<BookOpenCheckIcon className="mx-auto size-8 text-muted-foreground" />
 							<div className="space-y-1.5">
-								<h2 className="text-lg font-semibold text-foreground">Your Learning Profile builds automatically</h2>
+								<h2 className="text-lg font-semibold text-foreground">See what you can do on your own</h2>
 								<p className="mx-auto max-w-md text-sm text-muted-foreground leading-relaxed">
 									As you practice problems or take practice exams, LearnHarness tracks what you can solve without help and when each topic is ready for a quick review.
 								</p>
@@ -737,10 +757,11 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 										type="button"
 										onClick={() => {
 											setFocusTopicQuery(null);
-											setSubjectFilter("");
-											setStatusFilter("all");
+											selectSubject("");
+											selectStatus("all");
+											updateFilters({ subject: null, due: null, topic: null });
 										}}
-										className="text-foreground underline underline-offset-2"
+										className="min-h-11 text-foreground underline underline-offset-2"
 									>
 										Show all topics
 									</button>
@@ -821,9 +842,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												<button
 													type="button"
 													aria-pressed={statusFilter === "due"}
-													onClick={() => setStatusFilter((prev) => (prev === "due" ? "all" : "due"))}
+													onClick={() => setStatusFilter(statusFilter === "due" ? "all" : "due")}
 													className={cn(
-														"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+														"inline-flex min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
 														statusFilter === "due"
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
@@ -874,9 +895,9 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 															type="button"
 															title={stat.hint}
 															aria-pressed={active}
-															onClick={() => setStatusFilter((prev) => (prev === stat.id ? "all" : stat.id))}
+															onClick={() => setStatusFilter(statusFilter === stat.id ? "all" : stat.id)}
 															className={cn(
-																"inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+																"inline-flex min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
 																active
 																	? "border-foreground/50 bg-accent text-foreground"
 																	: "border-border/60 bg-card/80 text-muted-foreground hover:border-border hover:text-foreground",
@@ -892,7 +913,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 												<button
 													type="button"
 													onClick={() => setStatusFilter("all")}
-													className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center px-2 py-1 text-xs text-muted-foreground underline hover:text-foreground"
+													className="inline-flex min-h-11 items-center px-2 py-1 text-xs text-muted-foreground underline hover:text-foreground"
 												>
 													Show all
 												</button>
@@ -923,7 +944,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													type="button"
 													onClick={() => setSubjectFilter("")}
 													className={cn(
-														"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-9 [@media(pointer:coarse)]:min-h-11",
+														"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-11",
 														!subjectFilter
 															? "border-foreground/50 bg-accent text-foreground"
 															: "border-border/70 text-muted-foreground hover:text-foreground",
@@ -937,7 +958,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														type="button"
 														onClick={() => setSubjectFilter(key)}
 														className={cn(
-															"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-9 [@media(pointer:coarse)]:min-h-11",
+															"rounded-full border px-3 py-1 text-xs font-medium transition-colors min-h-11",
 															subjectFilter === key
 																? "border-foreground/50 bg-accent text-foreground"
 																: "border-border/70 text-muted-foreground hover:text-foreground",
@@ -1080,7 +1101,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				}),
 																			})
 																		}
-																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 max-sm:self-start shrink-0 gap-1.5"
+																		className="min-h-11 max-sm:self-start shrink-0 gap-1.5"
 																	>
 																		<DumbbellIcon className="size-3.5" />
 																		<span>{launchingId === comp.id ? "Starting…" : actionLabel}</span>
@@ -1093,7 +1114,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				variant="outline"
 																				disabled={launchingId === `${comp.id}:teach:${singleGoalLink.goalId}:${singleGoalLink.nodeId}:resume`}
 																				onClick={() => launchTeach(singleGoalLink)}
-																				className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
+																				className="min-h-11 gap-1.5"
 																			>
 																				<span>{singleGoalLink.canResume ? "Continue Learning" : "Learn Topic"}</span>
 																			</Button>
@@ -1104,7 +1125,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																					variant="ghost"
 																					disabled={launchingId === `${comp.id}:teach:${singleGoalLink.goalId}:${singleGoalLink.nodeId}:fresh`}
 																					onClick={() => launchTeach(singleGoalLink, true)}
-																					className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+																					className="min-h-11"
 																				>
 																					<span>Start fresh</span>
 																				</Button>
@@ -1115,7 +1136,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																</div>
 
 																<details className="group pl-4.5 text-xs text-muted-foreground">
-																	<summary className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 w-full cursor-pointer list-none select-none items-center gap-1.5 py-1.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
+																	<summary className="flex min-h-11 w-full cursor-pointer list-none select-none items-center gap-1.5 py-1.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
 																		<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 																		<span>Topic details &amp; options</span>
 																	</summary>
@@ -1139,7 +1160,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																							variant="outline"
 																							disabled={launchingId === `${comp.id}:teach:${link.goalId}:${link.nodeId}:resume`}
 																							onClick={() => launchTeach(link)}
-																							className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
+																							className="min-h-11 px-2.5 text-xs"
 																						>
 																							{link.canResume ? "Continue Learning" : "Learn Topic"}
 																						</Button>
@@ -1150,7 +1171,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																								variant="ghost"
 																								disabled={launchingId === `${comp.id}:teach:${link.goalId}:${link.nodeId}:fresh`}
 																								onClick={() => launchTeach(link, true)}
-																								className="min-h-9 [@media(pointer:coarse)]:min-h-11 px-2.5 text-xs"
+																								className="min-h-11 px-2.5 text-xs"
 																							>
 																								Start fresh
 																							</Button>
@@ -1167,7 +1188,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																							value={mergeTargetId}
 																							onChange={(e) => setMergeTargetId(e.target.value)}
 																							aria-label="Target topic to merge into"
-																							className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+																							className="min-h-11 rounded-lg border border-border bg-background px-2.5 py-1 text-xs text-foreground"
 																						>
 																							<option value="">Choose target topic…</option>
 																							{subjectCompetencies
@@ -1190,7 +1211,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																						<button
 																							type="button"
 																							onClick={() => setMergeSourceId(null)}
-																							className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 text-xs hover:text-foreground"
+																							className="min-h-11 rounded-md px-2 text-xs hover:text-foreground"
 																						>
 																							Cancel
 																						</button>
@@ -1203,7 +1224,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																							setMergeSourceId(comp.id);
 																							setMergeTargetId("");
 																						}}
-																						className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-foreground underline"
+																						className="inline-flex min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-foreground underline"
 																					>
 																						<MergeIcon className="size-3" />
 																						<span>Combine with a duplicate topic</span>
@@ -1227,7 +1248,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																					<button
 																						type="button"
 																						onClick={() => setDeleteConfirmId(null)}
-																						className="min-h-9 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 text-xs hover:text-foreground"
+																						className="min-h-11 rounded-md px-2 text-xs hover:text-foreground"
 																					>
 																						Cancel
 																					</button>
@@ -1240,7 +1261,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																						setMergeSourceId(null);
 																						setDeleteConfirmId(comp.id);
 																					}}
-																					className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-destructive underline"
+																					className="inline-flex min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-destructive underline"
 																				>
 																					<Trash2Icon className="size-3" />
 																					<span>Delete topic</span>
@@ -1334,7 +1355,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																				}),
 																			})
 																		}
-																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+																		className="min-h-11"
 																	>
 																		{launchingId === wp.id ? "Starting…" : wp.missClass === "structural" ? "Get an explanation" : "Practice Weak Spots"}
 																	</Button>
@@ -1344,7 +1365,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																		variant="outline"
 																		disabled={busyMutationId === wp.id}
 																		onClick={() => void updateWatchpoint(wp.id, "resolved")}
-																		className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
+																		className="min-h-11"
 																	>
 																		{busyMutationId === wp.id ? "Saving…" : "Mark Resolved"}
 																	</Button>
@@ -1356,7 +1377,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 																	variant="outline"
 																	disabled={busyMutationId === wp.id}
 																	onClick={() => void updateWatchpoint(wp.id, "active")}
-																	className="min-h-9 [@media(pointer:coarse)]:min-h-11 text-xs"
+																	className="min-h-11 text-xs"
 																>
 																	{busyMutationId === wp.id ? "Saving…" : "Reopen"}
 																</Button>
@@ -1364,7 +1385,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														</div>
 													</div>
 													<details className="group text-xs text-muted-foreground">
-														<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+														<summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
 															<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 															<span>Details</span>
 														</summary>
@@ -1456,7 +1477,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 														<p className="text-sm text-muted-foreground leading-relaxed">{eff.assessment.verdict}</p>
 
 														<details className="group text-xs text-muted-foreground">
-															<summary className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+															<summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
 																<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 																<span>Details &amp; correction options</span>
 															</summary>

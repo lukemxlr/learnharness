@@ -31,18 +31,32 @@ function readFlashcardsReviewWatermark(dataDir: string = PATHS.data): ActivityIn
 		if (!fs.existsSync(/* turbopackIgnore: true */ file)) return undefined;
 		const parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file, "utf8")) as {
 			revision?: number;
-			reviews?: Array<{ at?: number | string }>;
+			reviews?: Array<{ at?: number | string; propositionId?: string }>;
+			propositions?: Record<string, { source?: { subject?: string } }>;
 		};
 		if (!parsed || !Array.isArray(parsed.reviews)) return undefined;
 		const byDay: Record<string, number> = {};
+		const days = new Map<string, Map<string, { subject: string; hour: number; count: number }>>();
 		for (const rev of parsed.reviews) {
 			if (!rev || (typeof rev.at !== "number" && typeof rev.at !== "string")) continue;
-			const dateKey = toDateKey(rev.at);
+			const date = new Date(rev.at);
+			if (!Number.isFinite(date.getTime())) continue;
+			const dateKey = toDateKey(date);
+			const label = rev.propositionId ? parsed.propositions?.[rev.propositionId]?.source?.subject : undefined;
+			const subject = (typeof label === "string" && label.trim()) || "Flashcards";
+			const hour = date.getHours();
+			const groups = days.get(dateKey) ?? new Map();
+			days.set(dateKey, groups);
+			const key = JSON.stringify([subject.toLowerCase(), hour]);
+			const group = groups.get(key) ?? { subject, hour, count: 0 };
+			group.count++;
+			groups.set(key, group);
 			byDay[dateKey] = (byDay[dateKey] ?? 0) + 1;
 		}
 		return {
 			revision: typeof parsed.revision === "number" ? parsed.revision : 0,
 			reviewCount: parsed.reviews.length,
+			groups: Object.fromEntries([...days].map(([day, groups]) => [day, [...groups.values()]])),
 			byDay,
 		};
 	} catch {

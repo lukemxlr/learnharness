@@ -428,11 +428,13 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 		assert.ok(composerHtml.includes("size-10") && composerHtml.includes("min-h-11") && composerHtml.includes("rounded-[10px]"));
 	});
 
-	it("renders session-search without native HTML placeholder and only animates after a sidebar toggle", async () => {
+	it("keeps the selected session through a live reorder, avoids native placeholders and only animates after a toggle", async () => {
 		setupDom({ width: 1440, height: 900 });
+		const chats = ["alpha", "beta"].map(id => ({ id, title: "Same topic", updatedAt: id === "alpha" ? "2026-10-02T00:00:00Z" : "2026-10-01T00:00:00Z" }));
+		const opened: string[] = [];
 		globalThis.fetch = (async (input: RequestInfo | URL) => {
 			const url = String(input);
-			if (url.startsWith("/api/chats")) return Response.json({ chats: [] });
+			if (url.startsWith("/api/chats")) return Response.json({ chats });
 			if (url.startsWith("/api/plugins")) return Response.json({ plugins: [], directory: "/tmp" });
 			if (url.startsWith("/api/settings")) return Response.json({ settings: { version: 1 } });
 			return Response.json({});
@@ -443,7 +445,7 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 			forward() {},
 			refresh() {},
 			hmrRefresh() {},
-			push() {},
+			push(path: string) { opened.push(path); },
 			replace() {},
 			async prefetch() {},
 		};
@@ -469,6 +471,20 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 		assert.ok(searchInput, "session-search input rendered");
 		assert.equal(searchInput.getAttribute("placeholder"), null, "must avoid native HTML placeholder on persistent sidebar search");
 		assert.equal(searchInput.getAttribute("aria-placeholder"), "Search…");
+		const press = async (key: string) => act(async () => {
+			searchInput.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key }));
+		});
+		const first = document.querySelector("[data-session-id]")?.getAttribute("data-session-id");
+		assert.ok(first);
+		await press("ArrowDown");
+		chats.reverse();
+		chats[0]!.updatedAt = "2026-10-03T00:00:00Z";
+		await act(async () => {
+			window.dispatchEvent(new CustomEvent("lh:turn-state", { detail: { id: first, running: false } }));
+		});
+		assert.notEqual(document.querySelector("[data-session-id]")?.getAttribute("data-session-id"), first);
+		await press("Enter");
+		assert.deepEqual(opened, ["/chat/" + first]);
 		const shell = document.querySelector(".overscroll-none");
 		assert.ok(shell && !shell.className.includes("transition-[width"), "no slide-in transition on initial mount");
 		const closeSidebar = document.querySelector<HTMLButtonElement>('[aria-label="Close sidebar"]');

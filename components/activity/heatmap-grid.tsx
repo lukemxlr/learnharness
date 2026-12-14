@@ -149,29 +149,10 @@ export function ActivityHeatmapGrid({
 			: "No study logged yet";
 
 	const isYearRange = columns.length > 32;
-	const isLongRange = columns.length > 20;
 	const dailyScrollRef = useRef<HTMLDivElement>(null);
-	const cellSize = compact
-		? "size-3.5 sm:size-4"
-		: isYearRange
-			? "size-3.5 sm:size-[15px] [@media(pointer:coarse)]:size-7"
-			: isLongRange
-				? "size-5 [@media(pointer:coarse)]:size-9"
-				: "size-5 sm:size-6 [@media(pointer:coarse)]:size-10";
-	const cellWidthClass = compact
-		? "w-3.5 sm:w-4"
-		: isYearRange
-			? "w-3.5 sm:w-[15px] [@media(pointer:coarse)]:w-7"
-			: isLongRange
-				? "w-5 [@media(pointer:coarse)]:w-9"
-				: "w-5 sm:w-6 [@media(pointer:coarse)]:w-10";
-	const rowHeightClass = compact
-		? "h-3.5 sm:h-4"
-		: isYearRange
-			? "h-3.5 sm:h-[15px] [@media(pointer:coarse)]:h-7"
-			: isLongRange
-				? "h-5 [@media(pointer:coarse)]:h-9"
-				: "h-5 sm:h-6 [@media(pointer:coarse)]:h-10";
+	const cellSize = compact ? "size-3.5 sm:size-4" : "size-11";
+	const cellWidthClass = compact ? "w-3.5 sm:w-4" : "w-11";
+	const rowHeightClass = compact ? "h-3.5 sm:h-4" : "h-11";
 	const gapClass = compact || isYearRange ? "gap-1" : "gap-1.5";
 
 	// Reveal the selected date without scrolling the surrounding Activity page.
@@ -185,7 +166,7 @@ export function ActivityHeatmapGrid({
 		}
 		const viewport = el.getBoundingClientRect();
 		const cell = selected.getBoundingClientRect();
-		if (cell.left < viewport.left) el.scrollLeft += cell.left - viewport.left - 4;
+		if (cell.left < viewport.left + 32) el.scrollLeft += cell.left - viewport.left - 36;
 		else if (cell.right > viewport.right) el.scrollLeft += cell.right - viewport.right + 4;
 	}, [selectedDate, columns.length]);
 
@@ -229,7 +210,7 @@ export function ActivityHeatmapGrid({
 									className={cn(
 										"mr-1 flex w-6 shrink-0 items-center justify-end text-[11px] leading-none text-muted-foreground",
 										rowHeightClass,
-										rowIdx % 2 === 1 && "opacity-0",
+										compact ? rowIdx % 2 === 1 && "opacity-0" : "sticky left-0 z-10 bg-card",
 									)}
 								>
 									{dayName}

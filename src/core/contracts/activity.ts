@@ -47,7 +47,13 @@ export interface ActivityIndex {
 	updatedAt: string;
 	sessionWatermarks: Record<string, ActivitySessionWatermark>;
 	examSimWatermarks: Record<string, { updatedAt: string; date: string; minutes: number; subject: string }>;
-	flashcardsWatermark?: { revision: number; reviewCount: number; byDay: Record<string, number> };
+	flashcardsWatermark?: {
+		revision: number;
+		reviewCount: number;
+		byDay: Record<string, number>;
+		/** Absent in older indexes. Only explicit sources supply a subject. */
+		groups?: Record<string, { subject: string; hour: number; count: number }[]>;
+	};
 	days: Record<string, ActivityDayBucket>;
 	/** Mon=0 .. Sun=6 total focused minutes. */
 	weekdayMinutes: [number, number, number, number, number, number, number];

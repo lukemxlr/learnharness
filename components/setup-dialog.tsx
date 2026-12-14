@@ -161,9 +161,9 @@ export function SetupKeysBody({
 	onCustomSaved?: () => void;
 }) {
 	return (
-		<div className="flex flex-col gap-3 px-6 py-5" data-testid="setup-stage-keys">
+		<div className="flex flex-col gap-4 font-sans [&_button]:min-h-11" data-testid="setup-stage-keys">
 			<p className="text-xs text-muted-foreground">
-				Choose your AI provider and paste its API key. You’ll pick your models next.
+				Connect a subscription below or use an API key. Your provider charges separately for API use.
 			</p>
 			<div className="flex flex-col gap-2">
 				<div ref={menuAnchor} className="relative max-w-96">
@@ -173,7 +173,7 @@ export function SetupKeysBody({
 						data-testid="setup-key-provider"
 						aria-expanded={menuOpen}
 						onClick={onToggleMenu}
-						className="flex h-7 w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+						className="flex h-11 w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 					>
 						<span className="min-w-0 flex-1 truncate text-left">{provider ? provider.label : "Pick a provider…"}</span>
 						<span aria-hidden className="text-muted-foreground">
@@ -208,14 +208,14 @@ export function SetupKeysBody({
 								data-testid="setup-key-input"
 								disabled={saving}
 								autoFocus
-								className="h-7 max-lg:h-11 [@media(pointer:coarse)]:h-11 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs max-lg:text-[16px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+								className="h-11 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs max-lg:text-[16px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
 							/>
 							<button
 								type="button"
 								onClick={onSave}
 								disabled={saving || !value.trim()}
 								data-testid="setup-key-save"
-								className="min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 shrink-0 rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+								className="min-h-11 shrink-0 rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 							>
 								{saving ? "Saving…" : "Save key"}
 							</button>
@@ -262,8 +262,10 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	const { catalog, failed, refresh } = useModelCatalog();
 	const providerStageSeen = useRef(false);
 	const connectionCloseRequested = useRef(false);
-	const [picked, setPicked] = useState(() => prefillFromSlots(catalog?.models ?? [], catalog?.slots));
-	const [levels, setLevels] = useState(() => prefillLevels(catalog));
+	const [customize, setCustomize] = useState(false);
+	const [pickedTutor, setPickedTutor] = useState(false);
+	const [draft, setPicked] = useState(() => prefillFromSlots(catalog?.models ?? [], catalog?.slots));
+	const [draftLevels, setLevels] = useState(() => prefillLevels(catalog));
 	const editedSlots = useRef(new Set<ModelSlotName>());
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -359,6 +361,19 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	// closing an already-configured setup. No saved model/thinking writes.
 	if (closeAfterConnection) return null;
 
+	const main = catalog?.models.find(m => m.id === draft.strong?.id && m.provider === draft.strong.provider);
+	const picked = { ...draft };
+	const levels = { ...draftLevels };
+	// Derive defaults from a deliberate pick. Never overwrite saved or edited roles.
+	if (main && pickedTutor) {
+		for (const role of ["cheap", "vision"] as const) {
+			if (picked[role] || (role === "vision" && !main.input.includes("image"))) continue;
+			picked[role] = main;
+			levels[role] = populateLevel(undefined, main.supportedLevels);
+		}
+	}
+	const needsVision = !!main && !main.input.includes("image") && !picked.vision;
+	const showRoles = customize || needsVision || !!draft.cheap || !!draft.vision || !!catalog?.slots.strong;
 	const allPicked = SLOT_ORDER.every((s) => picked[s]);
 
 	/** Stage 1's save: PUT the pasted key, dispatch the keys signal, and
@@ -434,7 +449,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	return <HostDialog open onClose={() => { onClose(); return "closed"; }} aria-label="Set up your models"
 		backdropProps={{ className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80", "data-testid": "setup-backdrop" }}
 		frame={<div data-testid="setup-dialog"
-			className="settings-dialog-pop flex max-h-[85vh] w-[640px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			className="settings-dialog-pop font-sans flex max-h-[85vh] w-[640px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
 			onClick={(e) => e.stopPropagation()} />}>
 				<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-5">
 					<h2 className="font-title text-2xl tracking-tight">Set up your models</h2>
@@ -444,7 +459,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 						aria-label="Close setup"
 						data-testid="setup-close"
 						onClick={onClose}
-						className="ml-auto text-muted-foreground transition-colors hover:text-foreground"
+						className="ml-auto size-11 shrink-0 text-muted-foreground transition-colors hover:text-foreground"
 					>
 						✕
 					</button>
@@ -453,7 +468,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 
 				{failed && (
 					<p role="alert" data-testid="setup-catalog-error" className="px-6 py-3 text-sm text-foreground">
-						Model catalog could not be loaded. Check the connection and retry. <button type="button" data-testid="setup-retry" className="underline" onClick={refresh}>Retry</button>
+						Model catalog could not be loaded. Check the connection and retry. <button type="button" data-testid="setup-retry" className="min-h-11 min-w-11 underline" onClick={refresh}>Retry</button>
 					</p>
 				)}
 				{stage === "loading" ? (
@@ -463,9 +478,12 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 				) : (
 					<div className="flex flex-col gap-4 overflow-y-auto px-6 py-5" data-testid="setup-stage-pickers">
 						<p className="text-xs text-muted-foreground">
-							Pick the model for each tier. All three are required before chats can start.
+							Choose a tutor that can read images. You can use it for every task or choose separate models.
 						</p>
+						{needsVision && <p role="status" className="text-sm">{main?.provider === CUSTOM_PROVIDER.id ? "Image support is unknown for this endpoint." : "This tutor cannot read images."} Choose a model for PDFs and diagrams below or switch tutors.</p>}
+						{!showRoles && <button type="button" className="min-h-11 self-start text-sm underline underline-offset-4" onClick={() => setCustomize(true)}>Choose separate models</button>}
 						{SLOT_ORDER.map((slot) => {
+							if (slot !== "strong" && !showRoles) return null;
 							const entry = picked[slot];
 							const level = levels[slot];
 							const metadata = catalog?.models.find((m) => m.id === entry?.id && m.provider === entry.provider);
@@ -499,7 +517,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												data-testid={`setup-trigger-${slot}`}
 												aria-expanded={openMenu?.slot === slot && openMenu.kind === "model"}
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "model" ? null : { slot, kind: "model" })}
-												className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 min-w-40 w-full items-center gap-1 rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+												className="flex min-h-11 min-w-0 w-full items-center gap-1 rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 											>
 												<span className="min-w-0 flex-1 truncate">{entry ? prettyModel(entry.id) : "Pick a model…"}</span>
 												<span aria-hidden className="text-muted-foreground">
@@ -532,6 +550,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 														vision={slot === "vision"}
 														onPick={(m) => {
 															editedSlots.current.add(slot);
+															if (slot === "strong") setPickedTutor(true);
 															setPicked((prev) => ({ ...prev, [slot]: m }));
 															// Auto-populate (chunk 2, owner: "populate
 															// everywhere"): no explicit level → the
@@ -558,7 +577,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												aria-expanded={openMenu?.slot === slot && openMenu.kind === "thinking"}
 												disabled={!entry}
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "thinking" ? null : { slot, kind: "thinking" })}
-												className="flex h-7 w-24 items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+												className="flex h-11 w-24 items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 											>
 												<span className="min-w-0 flex-1 truncate text-left">
 													{entry ? (level ? THINKING_LABEL[level] ?? level : "…") : "—"}
@@ -581,6 +600,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 														effectiveLevel={level}
 														onPick={(lv) => {
 															editedSlots.current.add(slot);
+															if (entry) setPicked(prev => ({ ...prev, [slot]: entry }));
 															setLevels((prev) => ({ ...prev, [slot]: lv as ThinkingLevel }));
 															setOpenMenu(null);
 														}}
@@ -592,13 +612,18 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 								</div>
 							);
 						})}
+						{!showRoles && main && <div className="space-y-2 text-sm text-muted-foreground">
+							<p>Also used for background tasks, flashcards and PDFs. API rates or plan limits apply to these tasks too.</p>
+							<ChatGPTBackgroundAccess provider={main.provider} />
+							<NativeSubscriptionBackgroundAccess provider={main.provider} />
+						</div>}
 						<div className="flex items-center gap-3">
 							<button
 								type="button"
 								data-testid="setup-save"
 								disabled={!allPicked || saving}
 								onClick={() => void save()}
-								className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+								className="min-h-11 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
 							>
 								{saving ? "Saving…" : "Save models"}
 							</button>

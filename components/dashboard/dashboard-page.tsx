@@ -34,7 +34,7 @@ import { StatusSegmentBar, StatusSegmentLegend } from "@/components/exams/status
 import { useModelCatalog } from "@/components/model-catalog";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { savedSlotsConfigured } from "@/components/setup-cta";
+import { savedSlotsConfigured, strongKeyless } from "@/components/setup-cta";
 import { SetupDialog } from "@/components/setup-dialog";
 import { formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
@@ -54,7 +54,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	const [refreshing, setRefreshing] = useState(false);
 	const [setupOpen, setSetupOpen] = useState(false);
 	const { catalog: modelCatalog } = useModelCatalog();
-	const needsAiSetup = !!modelCatalog && !savedSlotsConfigured(modelCatalog.slots);
+	const needsAiSetup = !!modelCatalog && (!savedSlotsConfigured(modelCatalog.slots) || strongKeyless(modelCatalog));
 
 	const [skipping, setSkipping] = useState(false);
 	const [skipError, setSkipError] = useState<string | null>(null);
@@ -220,7 +220,13 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	return (
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
-				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Dashboard</h1>
+				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Today</h1>
+				{!snapshot.isColdStart && (
+					<nav aria-label="Free study" className="ml-auto flex gap-1">
+						<Link href="/chat/new" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><BookOpenIcon className="size-4" />Learn</Link>
+						<Link href="/chat/new?mode=practice" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><DumbbellIcon className="size-4" />Practice</Link>
+					</nav>
+				)}
 			</TopBar>
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
@@ -297,18 +303,18 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-foreground/20 bg-card px-4 py-3 text-sm"
 						>
 							<div className="space-y-0.5">
-								<p className="font-medium text-foreground">Connect an AI provider to get started</p>
+								<p className="font-medium text-foreground">Set up your tutor</p>
 								<p className="text-xs text-muted-foreground">
-									Connect ChatGPT, Claude, or an API key once so your tutor, practice coach, and study planner are ready.
+									Use a subscription or an API key to start lessons, practice and study plans.
 								</p>
 							</div>
 							<Button
 								type="button"
 								size="sm"
 								onClick={() => setSetupOpen(true)}
-								className="min-h-10 [@media(pointer:coarse)]:min-h-11 shrink-0"
+								className="min-h-11 shrink-0"
 							>
-								Set up AI provider
+								Set up tutor
 							</Button>
 						</div>
 					)}
@@ -319,68 +325,23 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 							className="rounded-2xl border border-border/60 bg-card/85 p-6 sm:p-8 space-y-6"
 						>
 							<div className="space-y-2">
-								<h2 className="font-title text-2xl sm:text-3xl tracking-tight">Welcome to LearnHarness</h2>
+								<h2 className="font-title text-2xl sm:text-3xl tracking-tight">What would you like to study?</h2>
 								<p className="max-w-xl text-sm sm:text-base text-muted-foreground leading-relaxed">
-									Choose how you want to start today. As you learn and practice, your dashboard automatically organizes your exams, study progress, and next best review steps.
+									Start with a question or a problem. You can make a plan later.
 								</p>
 							</div>
 							<div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
-								<Link
-									href="/exams"
-									className="group flex flex-col justify-between gap-4 rounded-xl border border-foreground/25 bg-background/70 p-5 transition-colors hover:border-foreground/50 hover:bg-background"
-								>
-									<div className="space-y-2">
-										<div className="flex size-10 items-center justify-center rounded-lg bg-accent text-foreground">
-											<GraduationCapIcon className="size-5" />
-										</div>
-										<p className="text-base font-semibold text-foreground">Plan an Exam or Goal</p>
-										<p className="text-sm text-muted-foreground leading-relaxed">
-											Chat with your AI Study Plan Coach, attach lecture slides or syllabi, and build a clear roadmap.
-										</p>
-									</div>
-									<span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-										<span>Set up a plan</span>
-										<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
-									</span>
-								</Link>
-
-								<Link
-									href="/chat/new"
-									className="group flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-background/50 p-5 transition-colors hover:border-border hover:bg-background/80"
-								>
-									<div className="space-y-2">
-										<div className="flex size-10 items-center justify-center rounded-lg bg-accent/70 text-foreground">
-											<BookOpenIcon className="size-5" />
-										</div>
-										<p className="text-base font-semibold text-foreground">Learn a Topic</p>
-										<p className="text-sm text-muted-foreground leading-relaxed">
-											Understand any concept step-by-step with clear explanations, examples, and quick check-ins.
-										</p>
-									</div>
-									<span className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground group-hover:text-foreground">
-										<span>Start a lesson</span>
-										<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
-									</span>
-								</Link>
-
-								<Link
-									href="/chat/new?mode=practice"
-									className="group flex flex-col justify-between gap-4 rounded-xl border border-border/60 bg-background/50 p-5 transition-colors hover:border-border hover:bg-background/80"
-								>
-									<div className="space-y-2">
-										<div className="flex size-10 items-center justify-center rounded-lg bg-accent/70 text-foreground">
-											<DumbbellIcon className="size-5" />
-										</div>
-										<p className="text-base font-semibold text-foreground">Practice Problems</p>
-										<p className="text-sm text-muted-foreground leading-relaxed">
-											Test yourself on fresh problems with adaptive hints and track what you can solve on your own.
-										</p>
-									</div>
-									<span className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground group-hover:text-foreground">
-										<span>Start practicing</span>
-										<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
-									</span>
-								</Link>
+								{[
+									{ href: "/chat/new", Icon: BookOpenIcon, title: "Learn", detail: "Ask a question and work through an example with your tutor.", action: "Start a lesson" },
+									{ href: "/chat/new?mode=practice", Icon: DumbbellIcon, title: "Practice", detail: "Try a problem on your own and ask for hints when you need them.", action: "Start practicing" },
+									{ href: "/exams", Icon: GraduationCapIcon, title: "Make a study plan", detail: "Set a goal and turn your materials into a study schedule.", action: "Plan for an exam or goal" },
+								].map(({ href, Icon, title, detail, action }) => (
+									<Link key={href} href={href} className="group flex flex-col gap-3 rounded-xl border border-border bg-background/70 p-5 transition-colors hover:border-foreground/50 hover:bg-accent/50">
+										<span className="flex items-center gap-3 text-lg font-semibold"><Icon className="size-5" />{title}</span>
+										<span className="flex-1 text-sm leading-relaxed text-muted-foreground">{detail}</span>
+										<span className="inline-flex items-center gap-2 text-sm font-medium">{action}<ArrowRightIcon className="size-4 transition-transform group-hover:translate-x-1" /></span>
+									</Link>
+								))}
 							</div>
 						</section>
 					) : (
@@ -411,7 +372,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												aria-pressed={budget === m}
 												onClick={() => setBudget(m)}
 												className={cn(
-													"min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+													"min-h-11 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
 													budget === m
 														? "bg-accent text-foreground shadow-xs"
 														: "text-muted-foreground hover:text-foreground",
@@ -449,7 +410,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													setSkipError(null);
 													setSkipRetry(null);
 												}}
-												className="min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-md px-2 text-muted-foreground hover:text-foreground"
+												className="min-h-11 rounded-md px-2 text-muted-foreground hover:text-foreground"
 											>
 												Dismiss
 											</button>
@@ -526,7 +487,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 														variant="outline"
 														disabled={launchingId === heroRecommendation.id}
 														onClick={() => void startAction(heroRecommendation, { fresh: true })}
-														className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 px-3 text-xs"
+														className="min-h-11 px-3 text-xs"
 													>
 														Start fresh
 													</Button>
@@ -537,7 +498,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													variant="ghost"
 													disabled={skipping}
 													onClick={() => handleSkipAction(heroRecommendation.id)}
-													className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 text-xs text-muted-foreground hover:text-foreground"
+													className="min-h-11 text-xs text-muted-foreground hover:text-foreground"
 												>
 													{skipping ? "Loading…" : "Show another"}
 												</Button>
@@ -574,7 +535,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																variant="outline"
 																disabled={launchingId === action.id}
 																onClick={() => void startAction(action)}
-																className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 px-3.5 text-xs"
+																className="min-h-11 shrink-0 px-3.5 text-xs"
 															>
 																{launchingId === action.id ? "Starting…" : action.resumable ? "Continue" : "Start"}
 															</Button>
@@ -585,7 +546,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																	variant="ghost"
 																	disabled={launchingId === action.id}
 																	onClick={() => void startAction(action, { fresh: true })}
-																	className="min-h-10 lg:min-h-8 [@media(pointer:coarse)]:min-h-11 shrink-0 px-3 text-xs"
+																	className="min-h-11 shrink-0 px-3 text-xs"
 																>
 																	Start fresh
 																</Button>
@@ -614,7 +575,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										</div>
 										<Link
 											href={`/chat/${latestSession.id}`}
-											className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+											className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
 										>
 											<span>Resume</span>
 											<ArrowRightIcon className="size-3.5" />
@@ -634,7 +595,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										</div>
 										<Link
 											href="/exams"
-											className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+											className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
 										>
 											<span>View all</span>
 											<ArrowRightIcon className="size-3.5" />
@@ -701,7 +662,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											</div>
 											<Link
 												href="/activity"
-												className="inline-flex min-h-9 [@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+												className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
 											>
 												<span>Insights</span>
 												<ArrowRightIcon className="size-3.5" />
@@ -746,7 +707,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										<div className="flex items-center justify-between gap-3">
 											<div className="flex items-center gap-2 min-w-0">
 												<BookOpenCheckIcon className="size-4 shrink-0 text-muted-foreground" />
-												<span className="text-base font-semibold text-foreground">Learning Profile</span>
+												<span className="text-base font-semibold text-foreground">Skills &amp; weak spots</span>
 											</div>
 											<span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
 												<span>Open</span>

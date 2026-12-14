@@ -183,7 +183,7 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
     }
     tree.update({ rows });
     for (const [key, refresh] of mounted) if (seen.has(key)) refresh();
-    empty.textContent = rows.length ? '' : query ? 'No matching flashcards.' : 'No flashcards yet. Pick knowledge or upload a file above to generate your first cues.';
+    empty.textContent = rows.length ? '' : query ? 'No matching flashcards.' : 'Create a deck to write your own cards, or generate cards from a file or your knowledge graph.';
     empty.hidden = !!rows.length;
     onSelection(selection());
   }

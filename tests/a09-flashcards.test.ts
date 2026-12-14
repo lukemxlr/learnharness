@@ -26,6 +26,7 @@ after(() => {
 
 import { activate } from "../plugins/flashcards/src/backend.cjs";
 import { isIndependentUnassistedProof } from "../src/core/learner/status.ts";
+const { getActivityInsights } = await import("../src/server/activity-index.ts");
 const { getDashboardSnapshot } = await import("../src/server/dashboard.ts");
 const { flashcardSource } = await import("../src/server/flashcard-sources.ts");
 const directory = path.join(TEST_ROOT, "core-plugin-data", "flashcards");
@@ -125,6 +126,11 @@ it("Today launches the same due set across shared decks and excludes deckless, n
 	call("rate-review", rating);
 	assert.throws(() => call("rate-review", { ...rating, ticketId: concurrent.id, requestId: "again" }));
 	assert.equal(disk().reviews.length, 1);
+	const at = new Date(disk().reviews[0].at);
+	const activity = getActivityInsights({ subjectFilter: "flashcards", now: at });
+	assert.equal(activity.summary.flashcardReviews, 1);
+	assert.equal(activity.hourMinutes[at.getHours()], 1);
+	assert.equal(getActivityInsights({ subjectFilter: "Unrelated", now: at }).summary.flashcardReviews, 0);
 	assert.deepEqual(call("get-state").decks.map((d: { newToday: number }) => d.newToday), [1, 1]);
 	call("create-card", { name: "New", deckId: deckIds[0], question: "Fact", answer: "A", requestId: "new" });
 	const snapshot = () => getDashboardSnapshot(new Date(now));
@@ -164,6 +170,10 @@ it("keeps facts, activity and independent application separate even for many suc
 	}
 	assert.equal(disk().solutionReveals, undefined);
 	assert.equal(getOrBuildActivityIndex().flashcardsWatermark?.reviewCount, 16);
+	const activity = getActivityInsights({ subjectFilter: "PHYSICS" });
+	assert.equal(activity.summary.flashcardReviews, 16);
+	assert.equal(activity.hourMinutes.reduce((sum, minutes) => sum + minutes, 0), 6);
+	assert.equal(getActivityInsights({ subjectFilter: "Flashcards" }).summary.flashcardReviews, 0);
 	assert.deepEqual(stores.learnerStore.readEvidence(), before);
 	assert.equal(getLearnerMemorySnapshot().competencies.find(c => c.id === id)?.state.dueState, "blind_retest_due");
 	assert.equal(isIndependentUnassistedProof(solve(id, Date.now())), true);

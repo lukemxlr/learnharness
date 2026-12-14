@@ -27,6 +27,7 @@ it("lists due topics as full topic cards with their mastery stage", async () => 
 			}} /></ServerEventsProvider>
 		</AppRouterContext.Provider>,
 	);
+	assert.match(html, /href="\/activity"/);
 	assert.match(html, /Due for Review \(1\)/);
 	assert.match(html, /<h3[^>]*>TCP\/UDP<\/h3>/);
 	assert.equal([...html.matchAll(/<option\b[^>]*>informatik<\/option>/gi)].length, 1);
@@ -61,12 +62,21 @@ it("qualifies the same attempts in the session, learning history and topic inspe
 	for (const label of labels) assert.ok(inspector.includes(label),label);
 	assert.doesNotMatch(inspector,/Without help/);
 	assert.equal(inspector.match(/Solved with Hints \(With hints\)/g)?.length, 2);
-	await withDom(async()=>Response.json({}),async ({render,document})=>{
+	await withDom(async()=>Response.json({}),async ({render,document,domWindow})=>{
+		domWindow.location.search = "?subject=Math&topic=Groups&due=1&returnTo=/chat/chat";
+		let url = domWindow.location.pathname + domWindow.location.search;
+		Object.defineProperty(domWindow, "history", { configurable: true, value: {
+			replaceState(_state: unknown, _title: string, next: string) { url = String(next); },
+		}});
 		const router = { bfcacheId:"fixture",back(){},forward(){},refresh(){},hmrRefresh(){},push(){},replace(){},async prefetch(){} };
 		await render(<AppRouterContext.Provider value={router}><ServerEventsProvider><MemoryPage initialSnapshot={{
 			evidence, competencies:[], watchpoints:[], observations:[], curatorState:{}, adjustmentStats:computeUserAdjustmentStats(evidence),
 			subjects:["Math"], topicsBySubject:{Math:["Groups"]},
 		}} /></ServerEventsProvider></AppRouterContext.Provider>);
+		const clear = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Show all topics"));
+		assert.ok(clear);
+		await act(async () => clear.click());
+		assert.deepEqual([...new URL(url, "http://localhost").searchParams], [["returnTo", "/chat/chat"]]);
 		const history = [...document.querySelectorAll("button")].find(b=>b.textContent?.includes("History"));
 		assert.ok(history);
 		await act(async()=>history.click());
