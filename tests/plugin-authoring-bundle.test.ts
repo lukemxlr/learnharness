@@ -76,6 +76,23 @@ function fixture(run: (root: string) => void) {
 	} finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
+it("keeps compatible example minima and exact prerelease metadata, refusing invalid or incompatible examples", () => fixture(root => {
+	const version = "0.9.0-beta.1+build.007";
+	fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version }));
+	const entries = unzip(fs.readFileSync(buildPluginAuthoring({ root }).archive));
+	assert.equal(JSON.parse(entries.get("learnharness-plugins/bundle.json")!.toString()).appVersion, version);
+	for (const id of AUTHORING_EXAMPLES) {
+		const file = `examples/plugins/${id}/dist/manifest.json`;
+		assert.deepEqual(JSON.parse(entries.get(`learnharness-plugins/${file}`)!.toString()), JSON.parse(fs.readFileSync(path.join(root, file), "utf8")));
+	}
+	const file = path.join(root, "examples/plugins", AUTHORING_EXAMPLES[0]!, "dist/manifest.json");
+	const original = JSON.parse(fs.readFileSync(file, "utf8"));
+	for (const minAppVersion of ["0.9.0", "1.0.0", "0.8.0-beta.1"]) {
+		fs.writeFileSync(file, JSON.stringify({ ...original, minAppVersion }));
+		assert.throws(() => buildPluginAuthoring({ root }), /Requires LearnHarness|numeric/);
+	}
+}));
+
 it("produces the complete rooted skill, matching versions, current example layout and no repository-only files", () => fixture(root => {
 	const built = buildPluginAuthoring({ root });
 	assert.deepEqual(built.metadata, { appVersion: "9.8.7", pluginApiVersion: 1, sdkVersion: "1.0.0" });

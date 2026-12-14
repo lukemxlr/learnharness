@@ -47,7 +47,10 @@ not supported runtime imports for plugin code.
 
 ## Package discovery, installation and lifecycle
 
-Manifest API version is 1; app/package versions are numeric `x.y.z`. Validate identity,
+Manifest API version is 1. Plugin versions and minimum app versions are numeric `x.y.z`.
+The host accepts SemVer prereleases below the corresponding final and ignores build
+metadata for precedence. Prerelease authoring bundles keep each compatible example's
+declared minimum and record the full host version in bundle metadata. Validate identity,
 paths, compatibility and built entries before executing code. Disabled packages are
 inspected without evaluation. New core and community plugins default to disabled;
 explicit enable/disable choices share `plugins-state.json` and survive app updates.

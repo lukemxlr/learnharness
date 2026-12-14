@@ -395,6 +395,16 @@ export interface PluginFrontendModule {
 	activate(context: PluginFrontendContext): void | PluginCleanup | Promise<void | PluginCleanup>;
 }
 
+/** Only the host can carry SemVer suffixes. Manifest minima always denote finals. */
+export function parsePluginHostVersion(value: string) {
+	const match = typeof value === "string" && /^(\d+\.\d+\.\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
+	if (!match || !match[1] || match[1].split(".").some(part => /^0\d/.test(part)) ||
+		match[2]?.split(".").some(part => /^0\d+$/.test(part))) {
+		throw new Error("Invalid LearnHarness app version");
+	}
+	return { core: match[1], prerelease: !!match[2] };
+}
+
 /** No loosely coercing malformed manifests or executing incompatible packages. */
 export function parsePluginManifest(value: unknown, folder: string, appVersion: string): PluginManifest {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("manifest.json must be an object");
@@ -404,12 +414,14 @@ export function parsePluginManifest(value: unknown, folder: string, appVersion: 
 	for (const key of ["name", "version", "minAppVersion"] as const) {
 		if (typeof m[key] !== "string" || !m[key].trim()) throw new Error(`Manifest ${key} is required`);
 	}
-	const version = (s: unknown): number[] => {
+	const version = (s: unknown): bigint[] => {
 		if (typeof s !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(s)) throw new Error("Versions must have three numeric components (x.y.z)");
-		return s.split(".").map(Number);
+		return s.split(".").map(BigInt);
 	};
 	version(m.version);
-	const required = version(m.minAppVersion), actual = version(appVersion);
+	const host = parsePluginHostVersion(appVersion);
+	const required = version(m.minAppVersion), actual = version(host.core);
+	if (host.prerelease && host.core === m.minAppVersion) throw new Error(`Requires LearnHarness ${m.minAppVersion} or newer`);
 	for (let i = 0; i < 3; i++) {
 		if (actual[i]! > required[i]!) break;
 		if (actual[i]! < required[i]!) throw new Error(`Requires LearnHarness ${m.minAppVersion} or newer`);
