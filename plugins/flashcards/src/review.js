@@ -107,7 +107,7 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
         return { answer, actions, error };
       }
       function control(parent, label, action, cs, hint, options = {}) {
-        const wrapper = el("div", "fc-rating"); parent.append(wrapper);
+        const wrapper = el("div", hint === "Space" ? "fc-rating fc-reveal" : "fc-rating"); parent.append(wrapper);
         const handle = button(wrapper, label, action, cs, options);
         wrapper.append(el("span", "fc-shortcut", hint));
         return handle;

@@ -68,8 +68,8 @@ export function ProblemCard({ part }: ArtifactPartProps) {
 	const statement = typeof input.statement === "string" ? input.statement : "";
 	return (
 		<div data-testid="problem-card" className="lh-card-enter my-1 rounded-xl border bg-card p-4">
-			<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Problem</div>
-			<div className="lh-prose text-[15px]">
+			<div className="mb-1 font-sans text-sm font-semibold text-foreground/80">Problem</div>
+			<div className="lh-prose text-base">
 				<ToolContentResponse>{statement}</ToolContentResponse>
 			</div>
 		</div>
@@ -120,19 +120,16 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 
 	return (
 		<div data-testid="conclude-card" className="lh-card-enter relative my-1 rounded-xl border bg-card p-4">
-			{/* The heading row (owner round 3, 2026-10-05): plain 'Concluded'
-			    eyebrow + the outcome in the quiz cards' EXACT chip register —
-			    no more two same-weight headings stacked. */}
-			<div className="mb-1 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-				Concluded
+			{/* Keep the result distinct from the original question. */}
+			<div className="mb-1 flex items-center gap-2 font-sans text-sm font-semibold text-foreground/80">
+				Feedback
 				{(OUTCOME_LABEL[outcome] ?? "") !== "" && outcome !== "dismissed" && (
 					<StatusBadge text={OUTCOME_LABEL[outcome] ?? ""} color={OUTCOME_COLOR[outcome]} />
 				)}
 			</div>
-			{/* The verdict — plain prose under the heading, no 'Verdict:' label
-			    (owner round 3): the same quiet 50% register as quiz explanations. */}
+			{/* Feedback stays readable alongside the original solution. */}
 			{verdict.length > 0 && (
-				<div className="text-sm text-foreground/50">
+				<div className="font-sans text-base text-foreground">
 					<ToolContentResponse>{verdict}</ToolContentResponse>
 				</div>
 			)}
@@ -142,8 +139,8 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 				<>
 					<div className="my-3 border-t" />
 					<div>
-						<div className="mb-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">Model solution</div>
-						<div className="lh-prose text-[15px]">
+						<div className="mb-0.5 font-sans text-sm font-semibold text-foreground/80">Model solution</div>
+						<div className="lh-prose text-base">
 							<ToolContentResponse>{reveal}</ToolContentResponse>
 						</div>
 					</div>
@@ -239,9 +236,9 @@ function MetadataPopover({
 					});
 				}}
 				aria-expanded={open}
-				className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground"
+				className="flex min-h-11 items-center gap-1 font-sans text-sm font-semibold text-foreground/80 transition-colors hover:text-foreground"
 			>
-				Metadata
+				Problem details
 			</button>
 			{open &&
 				anchor &&
@@ -258,13 +255,13 @@ function MetadataPopover({
 						style={{ position: "fixed", top: anchor.top, left: anchor.left, zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
 						className="w-80 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
 					>
-				<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+				<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-sans text-sm [overflow-wrap:anywhere]">
 						<dt className="text-muted-foreground">Mode</dt>
-						<dd className="font-mono">{mode || "—"}</dd>
-						<dt className="text-muted-foreground">Targets</dt>
-						<dd className="font-mono">
+						<dd>{mode || "—"}</dd>
+						<dt className="text-muted-foreground">Skills</dt>
+						<dd>
 							{targets.length === 0 ? (
-								"untagged"
+								"None linked"
 							) : (
 								<span>
 									{targets.map((t, i) => (
@@ -277,13 +274,13 @@ function MetadataPopover({
 							)}
 						</dd>
 						<dt className="text-muted-foreground">Outcome</dt>
-						<dd className="font-mono">{outcome || "—"}</dd>
-						<dt className="text-muted-foreground">Hint rung</dt>
-						<dd className="font-mono">{rung || "none"}</dd>
-						<dt className="text-muted-foreground">Miss class</dt>
-						<dd className="font-mono">{miss || "none"}</dd>
+						<dd>{OUTCOME_LABEL[outcome] || outcome || "—"}</dd>
+						<dt className="text-muted-foreground">Hint level</dt>
+						<dd>{rung || "none"}</dd>
+						<dt className="text-muted-foreground">Mistake type</dt>
+						<dd>{miss || "none"}</dd>
 						<dt className="text-muted-foreground">Retest</dt>
-						<dd className="font-mono">{retest === undefined ? "—" : retest ? "yes" : "no"}</dd>
+						<dd>{retest === undefined ? "—" : retest ? "yes" : "no"}</dd>
 					</dl>
 					</div>,
 					interactions.getPortalContainer(triggerRef.current)!,

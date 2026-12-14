@@ -109,24 +109,27 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
           if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void commit(); }
         }, { signal: mountSignal });
         labelSlot.append(error);
-        button(root, 'Review', run(() => onReview({ deckIds: [record.deck.id] })), mountSignal, { size: 'xs', variant: 'outline' });
+        button(root, 'Review', run(() => onReview({ deckIds: [record.deck.id] })), mountSignal, { size: 'sm', variant: 'ghost' });
       } else if (record.kind === 'cue') {
         label.addEventListener('click', event => { event.stopPropagation(); onPreview(record.p, record.cue, record.archive); }, { signal: mountSignal });
       }
       if (!record.archive && record.kind !== 'archive') {
         const more = el('span', 'fc-tree-more'); root.append(more);
         if (record.kind === 'deck' || record.kind === 'proposition') {
-          const label = record.kind === 'deck' ? 'Create card' : 'Add cue';
+          const label = record.kind === 'deck' ? 'Create card' : 'Add question';
           button(more, label, run(() => record.kind === 'deck' ? onCreateCard(record.deck) : onCreateCue(record.p, record.deck)), mountSignal, { icon: plusIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: label });
         }
-        const actionsLabel = `${record.kind === 'deck' ? 'Deck' : record.kind === 'proposition' ? 'Proposition' : 'Cue'} actions`;
+        const actionsLabel = `${record.kind === 'deck' ? 'Deck' : record.kind === 'proposition' ? 'Card' : 'Question'} actions`;
         button(more, actionsLabel, () => { ctx.ui.openMenu(more, { label: actionsLabel, items: menuItems(record) }, { signal: mountSignal }); }, mountSignal, { icon: settingsIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: actionsLabel });
       }
       function refresh() {
-        const title = record.kind === 'deck' ? record.deck.name : record.kind === 'proposition' ? record.p.name : record.kind === 'cue' ? record.cue.question.replace(/\s+/g, ' ').trim() || 'Cue' : 'Archive';
+        const title = record.kind === 'deck' ? record.deck.name : record.kind === 'proposition' ? record.p.name : record.kind === 'cue' ? record.cue.question.replace(/\s+/g, ' ').trim() || 'Question' : 'Archive';
         label.textContent = title;
         label.title = record.kind === 'proposition' ? record.p.statement || title : record.kind === 'deck' ? 'Rename deck' : title;
-        metadata.textContent = record.kind === 'proposition' ? `${record.p.cues.filter(c => !c.deleted).length} cues` : '';
+        if (record.kind === 'proposition') {
+          const count = record.p.cues.filter(c => !c.deleted).length;
+          metadata.textContent = `${count} question${count === 1 ? '' : 's'}`;
+        }
         if (draft) {
           label.hidden = draft.editing;
           if (draft.editing) { if (input.parentElement !== labelSlot) labelSlot.prepend(input); if (input.value !== draft.value) input.value = draft.value; }
@@ -144,7 +147,7 @@ export function mountLibraryTree({ ctx, container, signal, button, onReview, onP
     return content(key);
   }
   let tree = ctx.ui.mountTree(inner, { label: 'Flashcards library', header: 'Name', rows: [], columns: [
-    { key: 'propositions', header: 'Propositions', width: '6.5rem', align: 'right' },
+    { key: 'propositions', header: 'Cards', width: '4rem', align: 'right' },
     { key: 'due', header: 'Due', width: '3rem', align: 'right' },
     { key: 'new', header: 'New today', width: '6rem', align: 'right' },
   ] }, { signal });

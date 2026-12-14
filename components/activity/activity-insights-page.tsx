@@ -88,7 +88,7 @@ function describeDayTotals(day: ActivityDayBucket): string {
 		parts.push(`${day.practiceSolved} problem${day.practiceSolved === 1 ? "" : "s"} solved`);
 	}
 	if (day.flashcardReviews > 0) {
-		parts.push(`${day.flashcardReviews} flashcards`);
+		parts.push(`${day.flashcardReviews} flashcard${day.flashcardReviews === 1 ? "" : "s"}`);
 	}
 	return parts.join(" · ");
 }

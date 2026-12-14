@@ -640,7 +640,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 	const isEmpty = snapshot.competencies.length === 0 && snapshot.evidence.length === 0;
 
 	return (
-		<div className="study-page flex h-dvh flex-col bg-background text-foreground font-sans">
+		<div className="study-page flex [&_button]:min-h-11 [&_button]:min-w-11 h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				{returnToPath && (
 					<Link
@@ -709,7 +709,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 							<span>{banner}</span>
 							<div className="flex items-center gap-2">
 								{bannerRetry && (
-									<Button type="button" size="xs" variant="outline" onClick={bannerRetry}>
+									<Button type="button" size="sm" className="min-h-11 min-w-11" variant="outline" onClick={bannerRetry}>
 										Retry
 									</Button>
 								)}
@@ -1720,7 +1720,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													</div>
 												</div>
 												<details className="group text-xs text-muted-foreground">
-													<summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+													<summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
 														<ChevronDownIcon className="size-3.5 transition-transform group-open:rotate-180" />
 														<span>Details</span>
 													</summary>

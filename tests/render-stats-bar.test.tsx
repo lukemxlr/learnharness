@@ -38,11 +38,9 @@ describe("stats bar", () => {
 		assert.ok(!html.includes('data-testid="stats-summary"'), "no summary button pre-chat");
 		assert.ok(!html.includes('data-testid="stats-context"'), "no context figure pre-chat");
 		assert.ok(!html.includes('data-testid="stats-cost"'), "no cost figure pre-chat");
-		// no turns, no settings, catalog not loaded → both control labels
-		// "—" (the thinking button shows just the level, like the model
-		// button shows just the model name — no prefix, no dot separator)
-		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>—<\/span>/);
-		assert.match(html, /data-testid="stats-thinking"[^>]*>\s*<span[^>]*>—<\/span>/);
+		// Unresolved controls name their purpose without suggesting a selected value.
+		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>Model<\/span>/);
+		assert.match(html, /data-testid="stats-thinking"[^>]*>\s*<span[^>]*>Thinking<\/span>/);
 		assert.ok(!html.includes("aria-hidden>·"), "no dot between the controls");
 		// the control reads as a button: pill border + dropdown chevron
 		assert.match(html, /data-testid="stats-model"[^>]*rounded-full[^>]*>/);
@@ -62,10 +60,10 @@ describe("stats bar", () => {
 		// each turn 10k×0.15 + 1k×0.5 = $0.002 → two = $0.0040
 		assert.match(html, /Estimated API cost/);
 		assert.match(html, /data-testid="stats-cost">\$0\.0040</);
-		// model button label: SSR (record fetch not run yet) reads "—" —
+		// model button label: SSR (record fetch not run yet) reads "Model" —
 		// the strong slot arrives client-side via GET /api/settings; the
 		// turn log below still folds the ACTUAL models billed
-		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>—<\/span>/);
+		assert.match(html, /data-testid="stats-model"[^>]*>\s*<span[^>]*>Model<\/span>/);
 	});
 
 	it("shows — for cost when every turn is unpriceable, never a fake $0", () => {

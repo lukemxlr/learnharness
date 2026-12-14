@@ -289,7 +289,7 @@ export function ModelControl({ chatId, onModelChange, coach }: {
 					data-testid="stats-model"
 					onClick={() => openMenu("model")}
 					aria-expanded={open === "model"}
-				>{effectiveId ? prettyModel(effectiveId) : "—"}</ModelPickerPill>
+				>{effectiveId ? prettyModel(effectiveId) : "Model"}</ModelPickerPill>
 			</Hint>
 			<Hint
 				// "Thinking" + its real shortcut via the registry (owner interlude
@@ -301,12 +301,13 @@ export function ModelControl({ chatId, onModelChange, coach }: {
 			>
 				<ModelPickerPill
 					data-testid="stats-thinking"
+					disabled={entry === undefined}
 					onClick={() => {
 						if (entry === undefined) return;
 						openMenu("thinking");
 					}}
 					aria-expanded={open === "thinking"}
-				>{effectiveLevel === undefined ? "—" : (THINKING_LABEL[effectiveLevel] ?? effectiveLevel)}</ModelPickerPill>
+				>{effectiveLevel === undefined ? "Thinking" : (THINKING_LABEL[effectiveLevel] ?? effectiveLevel)}</ModelPickerPill>
 			</Hint>
 
 			{/* The shared dropdown body (extracted 2026-09-20): the agent
@@ -327,10 +328,10 @@ export function ModelControl({ chatId, onModelChange, coach }: {
 						onPick={pickModel}
 						footer={
 							catalog && catalog.models.length === 0
-								? "No models — add a provider key in Keys"
+								? "Connect a subscription or API key in Settings to choose a model."
 								: chatId
 									? "This session's model"
-									: "Strong tier — the default for new sessions"
+									: "Default model for new sessions"
 						}
 					/>
 				</MenuShell>

@@ -114,7 +114,7 @@ describe("the practice transcript cards", () => {
 		assert.match(html, /data-testid="conclude-card"/);
 		assert.match(html, /Solved with hints/);
 		assert.match(html, /Pair them; each pair is even\./, "the committed solution, verbatim");
-		assert.match(html, /Concluded/); // the plain eyebrow (owner round 3)
+		assert.match(html, /Feedback/); // the plain eyebrow (owner round 3)
 		assert.match(html, /Solved/); // the outcome rides the quiz chip
 		assert.match(html, /Model solution/); // the labeled hero after the divider
 		assert.ok(html.indexOf("Solved") < html.indexOf("Model solution"), "chip at the top");
@@ -149,7 +149,7 @@ describe("the practice transcript cards", () => {
 			/>,
 		);
 		assert.ok(html.includes('data-testid="metadata-toggle"'), "the trigger row");
-		assert.match(html, /Metadata/, "the label (CSS renders it mono-caps)");
+		assert.match(html, /Problem details/, "learner-facing detail label");
 		assert.ok(!html.includes('data-testid="metadata-box"'), "the info box is CLOSED until clicked — no rows in the markup");
 		assert.ok(!html.includes("border-t \"/>"), "no separate divider — the trigger just sits at the bottom");
 		// The open face (info-box rows at the model solution's 15px) is a

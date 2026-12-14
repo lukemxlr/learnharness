@@ -34,7 +34,7 @@ export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_
 			setSaving(false);
 		}
 	}
-	const summary = access.mode === "all" ? "All" : access.mode === "off" ? "Off" : `${access.allowedIds.length} items`;
+	const summary = access.mode === "all" ? "All" : access.mode === "off" ? "Off" : `${access.allowedIds.length} item${access.allowedIds.length === 1 ? "" : "s"}`;
 	return (
 		<>
 			<Button variant="ghost" size="sm" type="button" disabled={!ready} className="min-h-11 min-w-11 gap-1.5 font-sans text-xs text-muted-foreground" aria-label={`Library access: ${summary}`} onClick={() => setOpen(true)}>
@@ -42,7 +42,7 @@ export function SessionLibraryControl({ chatId, initialAccess = DEFAULT_SESSION_
 			</Button>
 			{open && <LibraryDialog title="Session Library access" onClose={() => { if (!saving) setOpen(false); }}>
 				<fieldset disabled={saving} className="space-y-1">
-					<legend className="mb-2 text-sm text-muted-foreground">Changes apply to the next turn.</legend>
+					<legend className="mb-2 text-sm text-muted-foreground">Choose what your tutor can read starting with your next message.</legend>
 					{([["selected", "Selected materials only"], ["all", "Entire Study Library"], ["off", "Off"]] as const).map(([mode, label]) => (
 						<label key={mode} className="flex min-h-11 items-center gap-3 px-2 text-sm">
 							<input type="radio" name="study-library-access" checked={access.mode === mode} onChange={() => {

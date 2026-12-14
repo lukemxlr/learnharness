@@ -877,7 +877,7 @@ export function ExamsOverview({
 					<Button
 						type="button"
 						size="sm"
-						variant={createOpen || (inProgressSims.length > 0 && !quickExamOpen) ? "outline" : "default"}
+						variant="outline"
 						title="Create a multi-week study roadmap and review schedule for an upcoming exam or goal"
 						aria-expanded={createOpen}
 						aria-controls="create-goal-form"

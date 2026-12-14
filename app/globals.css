@@ -63,6 +63,7 @@
 	/* The theme accent (rings, toggles, the selected theme card). The
 	   shadcn --accent above is the HOVER surface, not this. */
 	--lh-accent: #8d8d8d;
+	--study-ink: #e8ba79;
 	/* The strong line ink: plan-map outlines, callout borders, the LH mark. */
 	--lh-line-strong: #e6e6e6;
 	/* Emphasis inks default to the REGULAR TEXT COLOR (owner ruling,
@@ -833,14 +834,16 @@ body {
 
 /* Reading surfaces share a warm ink for orientation and the next action.
    Keep the user’s theme and reading settings in charge of lesson content. */
-:root { --study-ink: #e8ba79; }
-.light { --study-ink: #864817; }
 
 .study-page, .study-sidebar, .draft-intro {
 	--muted-foreground: color-mix(in srgb, var(--foreground) 70%, var(--background));
 }
-:where(.study-page, .study-sidebar) .text-xs { font-size: 13px; }
-:where(.study-page, .study-sidebar) .text-sm { font-size: 14.5px; }
+@layer components {
+	.study-page, .study-sidebar {
+		--text-xs: 13px;
+		--text-sm: 14.5px;
+	}
+}
 .study-sidebar > div {
 	background: color-mix(in srgb, var(--card) 65%, var(--background));
 }
@@ -852,7 +855,7 @@ body {
 	color: var(--study-ink);
 	border-color: currentColor;
 }
-.study-page .study-primary {
+.study-primary {
 	color: var(--background);
 	background: var(--study-ink);
 	font-size: 16px;

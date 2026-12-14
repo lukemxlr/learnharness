@@ -469,7 +469,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 													size="sm"
 													disabled={launchingId === heroRecommendation.id}
 													onClick={() => void startAction(heroRecommendation)}
-													className="study-primary flex-1 sm:flex-none min-h-11 px-5 gap-1.5 font-medium"
+													variant={needsAiSetup ? "outline" : "default"}
+													className={cn("flex-1 sm:flex-none min-h-11 px-5 gap-1.5 font-medium", !needsAiSetup && "study-primary")}
 												>
 													<PlayIcon className="size-3.5" />
 													<span>

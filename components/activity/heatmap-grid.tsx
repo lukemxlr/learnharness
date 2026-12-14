@@ -185,7 +185,7 @@ export function ActivityHeatmapGrid({
 									cellWidthClass,
 								)}
 							>
-								{label}
+								{compact && idx === 0 && monthHeaders[1] ? null : label}
 							</span>
 						))}
 					</div>

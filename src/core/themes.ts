@@ -276,6 +276,8 @@ export function themeVars(c: ThemeColors, mode: ThemeMode): Record<string, strin
 		"--input": c.border,
 		"--ring": c.accent,
 		"--lh-accent": c.accent,
+		"--study-ink": c.accent === DEFAULT_THEME.colors.accent && mode === "dark"
+			? "#e8ba79" : "color-mix(in srgb, var(--lh-accent) 65%, var(--foreground))",
 		"--lh-line-strong": c.text,
 		"--lh-ink-strong": c.bold,
 		"--lh-ink-italic": c.italic,

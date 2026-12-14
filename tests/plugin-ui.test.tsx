@@ -419,7 +419,7 @@ describe("controlled plugin UI", () => {
 	it("shared model/thinking triggers own their canonical chrome typography", () => {
 		const { document } = parseHTML(renderToStaticMarkup(<ModelPickerPill>Fixture model</ModelPickerPill>));
 		const trigger = document.querySelector("button")!;
-		for (const token of ["font-ui", "text-xs"]) assert.ok(trigger.classList.contains(token), token);
+		for (const token of ["font-sans", "text-sm", "min-h-11"]) assert.ok(trigger.classList.contains(token), token);
 		const label = trigger.querySelector("span")!;
 		for (const token of ["text-card-foreground", "truncate"]) assert.ok(label.classList.contains(token), token);
 		const chevron = trigger.querySelector("[aria-hidden]")!;

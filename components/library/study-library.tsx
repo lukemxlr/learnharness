@@ -280,8 +280,8 @@ export function StudyLibrary({ initial }: { initial: LibraryListResponse }) {
 					<div className={visible.length || search ? "border-y py-4" : "study-focus rounded-xl p-6 sm:p-10"}>
 						{!visible.length && !search && (
 							<div className="mb-6">
-								<h2 className="font-title text-2xl">Bring your materials into a lesson</h2>
-								<p className="mt-2 text-lg text-muted-foreground">Upload your notes here, then choose From Library in a session.</p>
+								<h2 className="font-title text-2xl">{activeFolderId ? "This folder is empty" : "Bring your materials into a lesson"}</h2>
+								<p className="mt-2 text-lg text-muted-foreground">{activeFolderId ? "Upload files here or move them from another folder." : "Upload your notes here, then choose which files to share with your tutor in each session."}</p>
 							</div>
 						)}
 						<div className="flex flex-wrap gap-2">

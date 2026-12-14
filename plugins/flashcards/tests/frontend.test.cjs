@@ -23,7 +23,7 @@ function rowNode(h, key) { const node = [...h.app.querySelectorAll('[data-fixtur
 function openAll(h) { for (const item of allRows(tree(h).props.rows)) if (item.disclosure && !item.disclosure.expanded) item.disclosure.onChange(true); }
 function select(h, key, checked = true) { row(h, key).selection.onChange(checked); }
 function menu(h, key) {
-  const kind = key.includes(':cue:') ? 'Cue' : key.includes(':p:') ? 'Proposition' : 'Deck';
+  const kind = key.includes(':cue:') ? 'Question' : key.includes(':p:') ? 'Card' : 'Deck';
   click(h, `${kind} actions`, rowNode(h, key)); return document.querySelector('[role=menu]');
 }
 function closeSurface(h) { const surface = h.handles.findLast(handle => handle.kind === 'surface' && !handle.disposed); assert.ok(surface); click(h, 'Close', surface.container); }
@@ -91,7 +91,7 @@ test('manual creation uses icon-only plus controls directly left of deck and act
   const h = await setup();
   try {
     openAll(h);
-    for (const [id, labels] of [['deck:d1', ['Create card', 'Deck actions']], ['deck:d2', ['Create card', 'Deck actions']], ['deck:d1:p:p1', ['Add cue', 'Proposition actions']], ['deck:d1:p:p1:cue:c1', ['Cue actions']]]) {
+    for (const [id, labels] of [['deck:d1', ['Create card', 'Deck actions']], ['deck:d2', ['Create card', 'Deck actions']], ['deck:d1:p:p1', ['Add question', 'Card actions']], ['deck:d1:p:p1:cue:c1', ['Question actions']]]) {
       const buttons = [...rowNode(h, id).querySelectorAll('.fc-tree-more button')];
       assert.deepEqual(buttons.map(button => button.getAttribute('aria-label')), labels);
       for (const button of buttons) {
@@ -111,7 +111,7 @@ test('deck plus creates a named target and first cue together using the existing
   try {
     click(h, 'Create card', rowNode(h, 'deck:d2'));
     const dialog = document.querySelector('[role=dialog]'); assert.equal(dialog.getAttribute('aria-label'), 'Create card');
-    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Name', 'Question (Markdown)', 'Answer (Markdown)', 'This answer reveals the solution for']);
+    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Name', 'Question', 'Answer', 'This answer reveals the solution for']);
     assert.equal(dialog.querySelectorAll('textarea.fc-input').length, 2); assert.ok(dialog.querySelector('select'));
     const [name, question, answer] = dialog.querySelectorAll('.fc-field .fc-input');
     change(name, 'My handwritten target'); change(question, 'A **question**?'); change(answer, '$x=1$');
@@ -136,9 +136,9 @@ test('target plus adds only a question and answer, preserving the target and sho
   try {
     sharedCards(h); await flush(); openAll(h);
     const before = structuredClone(h.state.propositions[0]);
-    click(h, 'Add cue', rowNode(h, 'deck:d2:p:p1'));
-    const dialog = document.querySelector('[role=dialog]'); assert.equal(dialog.getAttribute('aria-label'), 'Add cue');
-    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Question (Markdown)', 'Answer (Markdown)', 'This answer reveals the solution for']);
+    click(h, 'Add question', rowNode(h, 'deck:d2:p:p1'));
+    const dialog = document.querySelector('[role=dialog]'); assert.equal(dialog.getAttribute('aria-label'), 'Add question');
+    assert.deepEqual([...dialog.querySelectorAll('.fc-label')].map(node => node.textContent), ['Question', 'Answer', 'This answer reveals the solution for']);
     const [question, answer] = dialog.querySelectorAll('textarea'); change(question, 'Another question'); change(answer, 'Another answer');
     click(h, 'Save', dialog); await flush();
     const input = operationCalls(h, 'create-cue')[0][1]; assert.equal(input.propositionId, 'p1'); assert.equal(input.name, undefined); assert.ok(input.requestId);
@@ -186,7 +186,7 @@ test('late manual-save responses do not close a newer editor or navigate after t
   const h = await setup();
   try {
     openAll(h); const pending = deferred(); h.overrides['create-cue'] = () => pending.promise;
-    click(h, 'Add cue', rowNode(h, 'deck:d1:p:p1')); const old = document.querySelector('[role=dialog]');
+    click(h, 'Add question', rowNode(h, 'deck:d1:p:p1')); const old = document.querySelector('[role=dialog]');
     const [question, answer] = old.querySelectorAll('textarea'); change(question, 'Question'); change(answer, 'Answer'); click(h, 'Save', old); await flush();
     click(h, 'Cancel', old); click(h, 'Create card', rowNode(h, 'deck:d2')); const newer = document.querySelector('[role=dialog]');
     const search = h.app.querySelector('input[type=search]'); search.value = 'preserve search';
@@ -212,7 +212,7 @@ test('native library, host placements, explicit preflight and no navigation canc
     }
     assert.equal(tree(h).props.label, 'Flashcards library');
     assert.equal(tree(h).props.header, 'Name');
-    assert.deepEqual(tree(h).props.columns.map(column => column.header), ['Propositions', 'Due', 'New today']);
+    assert.deepEqual(tree(h).props.columns.map(column => column.header), ['Cards', 'Due', 'New today']);
     assert.deepEqual(row(h, 'deck:d1').cells, { propositions: '1', due: '1', new: '0 / 20' });
     assert.ok(h.app.textContent.includes('Notes'));
     assert.equal(h.markdowns.length, 0, 'collapsed library mounts no card content');
@@ -232,7 +232,7 @@ test('native library, host placements, explicit preflight and no navigation canc
   } finally { h.dispose(); }
 });
 
-test('deck panel groups search, Create deck, selection and tree separately from generation', async () => {
+test('daily review precedes generation and the searchable deck list', async () => {
   const h = await setup();
   try {
     const toolbar = h.app.querySelector('.fc-toolbar'), panel = h.app.querySelector('section.fc-deck-panel');
@@ -242,7 +242,9 @@ test('deck panel groups search, Create deck, selection and tree separately from 
     const deckToolbar = panel.querySelector('.fc-deck-toolbar'); assert.ok(deckToolbar);
     assert.equal(deckToolbar.querySelector('input[type=search]'), h.app.querySelector('input[type=search]'));
     assert.deepEqual([...deckToolbar.querySelectorAll('button')].map(button => button.textContent), ['Create deck']);
-    assert.ok(panel.contains(h.app.querySelector('.fc-selection-actions')));
+    const selection = h.app.querySelector('.fc-selection-actions');
+    assert.equal(selection.nextElementSibling, toolbar);
+    assert.equal(selection.querySelector('.fc-selection-summary').hidden, true);
     assert.ok(panel.contains(tree(h).container));
     assert.equal(panel.contains(toolbar), false);
   } finally { h.dispose(); }
@@ -671,7 +673,7 @@ test('scheduled review marks visible content before its RPC and keeps its headin
   } finally { h.dispose(); }
 });
 
-test('outlined deck Review keeps QA separate from controls and bottom counts; ratings use four custom color palettes', async () => {
+test('deck Review keeps QA separate from controls and bottom counts; ratings use four custom color palettes', async () => {
   const h = await setup();
   try {
     const inline = h.handles.find(handle => handle.kind === 'button' && handle.props.label === 'Review');
@@ -724,7 +726,7 @@ test('outlined deck Review keeps QA separate from controls and bottom counts; ra
     assert.equal(rates.length, 2); assert.equal(rates[0][1].requestId, rates[1][1].requestId);
     assert.equal(stage.querySelector('h2'), title); assert.equal(title.textContent, ''); assert.equal(title.hidden, true);
     assert.equal(surfaceRoot(h).textContent.includes('SECRET ANSWER'), false);
-    assert.equal(inline.props.variant, 'outline');
+    assert.equal(inline.props.variant, 'ghost');
   } finally { h.dispose(); }
 });
 
@@ -786,7 +788,7 @@ test('cue menu editor retains failed drafts and sends version; preview and Archi
     assert.equal(h.calls.length, calls, 'preview installs no review keyboard behavior');
     click(h, 'Edit', preview);
     assert.equal(preview.isConnected, false);
-    const editor = document.querySelector('[role=dialog]'); assert.equal(editor.getAttribute('aria-label'), 'Edit cue');
+    const editor = document.querySelector('[role=dialog]'); assert.equal(editor.getAttribute('aria-label'), 'Edit question');
     assert.equal(editor.querySelector('textarea').value, 'Question **one**?');
     click(h, 'Cancel', editor);
     click(h, 'Question **one**?', rowNode(h, 'deck:d1:p:p1:cue:c1'));
@@ -794,7 +796,7 @@ test('cue menu editor retains failed drafts and sends version; preview and Archi
     h.state.propositions[0].archived = true; h.state.revision++; h.notify(); await flush(); openAll(h);
     assert.ok(h.app.textContent.includes('Archive'));
     assert.equal(row(h, 'archive:p:p1:cue:c1').selection, undefined);
-    assert.equal(rowNode(h, 'archive:p:p1:cue:c1').querySelector('button[title="Cue actions"]'), null);
+    assert.equal(rowNode(h, 'archive:p:p1:cue:c1').querySelector('button[title="Question actions"]'), null);
     click(h, 'Question **one**?', rowNode(h, 'archive:p:p1:cue:c1'));
     preview = document.querySelector('[role=dialog]'); assertPreview(preview);
     assert.equal([...preview.querySelectorAll('button')].some(button => ['Edit', 'Delete'].includes(button.textContent)), false);
@@ -827,7 +829,7 @@ test('bulk deletion deduplicates shared content and removes only affected empty 
       sharedCards(h); h.state.decks.push({ id: 'untouched', name: 'Unrelated empty', propositionIds: [], newLimit: 20, newToday: 0, due: 0 });
       h.state.revision++; h.notify(); await flush(); select(h, 'deck:d1'); select(h, 'deck:d2');
       click(h, 'Delete selected'); const confirmation = document.querySelector('[role=dialog]');
-      assert.ok(confirmation.textContent.includes('2 cues will be deleted'));
+      assert.ok(confirmation.textContent.includes('2 questions will be deleted'));
       confirmation.querySelector('input[type=checkbox]').checked = cleanup;
       click(h, 'Delete', confirmation); await flush();
       const input = h.calls.findLast(([op]) => op === 'delete-content')[1];
@@ -1247,7 +1249,7 @@ test('every row menu uses an accessible icon-only gear with explicit icon geomet
   const h = await setup();
   try {
     openAll(h);
-    const occurrences = [['deck:d1', 'Deck actions'], ['deck:d2', 'Deck actions'], ['deck:d1:p:p1', 'Proposition actions'], ['deck:d1:p:p1:cue:c1', 'Cue actions']];
+    const occurrences = [['deck:d1', 'Deck actions'], ['deck:d2', 'Deck actions'], ['deck:d1:p:p1', 'Card actions'], ['deck:d1:p:p1:cue:c1', 'Question actions']];
     for (const [key, label] of occurrences) {
       const node = rowNode(h, key);
       const gear = h.handles.find(handle => handle.kind === 'button' && !handle.disposed && node.contains(handle.container) && handle.props.label === label);

@@ -2011,7 +2011,7 @@ export function Chat({
 								setRenaming(true);
 							}}
 							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 flex min-h-11 min-w-4 shrink cursor-text items-center overflow-hidden rounded-md px-1.5 text-left font-title text-xl leading-6 tracking-tight xl:text-2xl xl:leading-6 max-sm:text-base transition-colors hover:bg-accent"
+							className="lh-no-drag -mx-1.5 flex min-h-11 min-w-4 shrink cursor-text items-center overflow-hidden rounded-md px-1.5 text-left font-title text-xl leading-6 tracking-tight xl:text-2xl xl:leading-8 max-sm:text-base transition-colors hover:bg-accent"
 						>
 							<span className="line-clamp-2 [overflow-wrap:anywhere]">{titleText}</span>
 							</button>
@@ -2484,7 +2484,7 @@ export function Chat({
 										type="button"
 										data-testid="setup-cta"
 										onClick={() => setSetupOpen(true)}
-										className="min-h-10 rounded-lg border border-border bg-card/95 px-3.5 py-1.5 font-sans text-xs font-medium text-foreground shadow-sm transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
+										className="study-primary min-h-11 rounded-lg px-4 font-sans"
 									>
 										Set up your models
 									</button>

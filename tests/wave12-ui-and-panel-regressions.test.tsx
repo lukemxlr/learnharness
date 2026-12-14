@@ -33,6 +33,36 @@ it("shows a card review even when the daily minute is allocated to another subje
 	assert.match(document.querySelector('[data-date="2026-12-10"]')?.getAttribute("aria-label") ?? "", /1 card review/);
 });
 
+it("keeps both progress error actions touch-sized and usable", async () => {
+	const { MemoryPage } = await import("../components/memory/memory-page.tsx");
+	const { ServerEventsProvider } = await import("../components/server-events.tsx");
+	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
+	let attempts = 0;
+	await withDom(async (url) => {
+		if (String(url).includes("/curator/run")) attempts++;
+		return Response.json({ error: "Try later" }, { status: 503 });
+	}, async ({ render, document }) => {
+		await render(<AppRouterContext.Provider value={router}><ServerEventsProvider><MemoryPage initialSnapshot={{
+			competencies: [], evidence: [], watchpoints: [], observations: [], curatorState: {},
+			adjustmentStats: computeUserAdjustmentStats([]), subjects: [], topicsBySubject: {},
+		}} /></ServerEventsProvider></AppRouterContext.Provider>);
+		const button = (label: string) => {
+			const target = [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") || b.textContent) === label);
+			assert.ok(target, label);
+			return target;
+		};
+		await act(async () => button("More Learning Profile options").click());
+		await act(async () => button("Update AI study notes").click());
+		for (const label of ["Retry", "Dismiss"]) {
+			assert.match(button(label).className, /min-h-11/);
+			assert.match(button(label).className, /min-w-11/);
+			await act(async () => button(label).click());
+		}
+		assert.equal(attempts, 2);
+		assert.equal(document.querySelector('[role="alert"]'), null);
+	});
+});
+
 it("lists due topics as full topic cards with their mastery stage", async () => {
 	const { MemoryPage } = await import("../components/memory/memory-page.tsx");
 	const { ServerEventsProvider } = await import("../components/server-events.tsx");

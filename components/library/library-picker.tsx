@@ -58,7 +58,7 @@ export function LibraryDialog({ title, children, onClose }: { title: string; chi
 	return (
 		<HostDialog open aria-label={title} onClose={onClose}
 			backdropProps={{ className: "fixed inset-0 flex items-center justify-center bg-background/80 p-4" }}
-			frame={<div className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-xl border bg-card p-5 shadow-xl" />}>
+			frame={<div className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-xl border bg-card p-5 shadow-xl [&_button]:min-h-11 [&_button]:min-w-11" />}>
 			<h2 className="mb-4 text-lg font-semibold">{title}</h2>
 			{children}
 		</HostDialog>

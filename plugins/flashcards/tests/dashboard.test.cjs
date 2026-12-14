@@ -38,7 +38,7 @@ test('library-wide dashboard shows labeled current-state counts and neutral char
     assert.deepEqual(segments.map(node => node.dataset.state), ['new', 'learning', 'review', 'relearning']);
     assert.deepEqual(segments.map(node => node.style.width), ['20%', '30%', '40%', '10%']);
     assert.equal(h.root.querySelector('.fc-state-bar').getAttribute('aria-hidden'), 'true');
-    assert.ok(h.root.textContent.includes('Active propositions with at least one cue.'));
+    assert.ok(h.root.textContent.includes('Each card counts once, even if it has several questions.'));
     assert.deepEqual([...h.root.querySelectorAll('.fc-chart h3')].map(node => node.textContent), ['Scheduled due', 'Scheduled reviews']);
     assert.equal(h.root.querySelectorAll('.fc-chart-grid > .fc-chart').length, 2);
     assert.deepEqual([...h.root.querySelectorAll('.fc-chart figcaption')].map(node => node.textContent), [

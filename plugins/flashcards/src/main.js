@@ -147,8 +147,8 @@ export function activate(ctx) {
     return select;
   }
   function cueFields(root, cue = {}, source) {
-    const question = field(root, 'Question (Markdown)', cue.question, 'textarea');
-    const answer = field(root, 'Answer (Markdown)', cue.answer, 'textarea');
+    const question = field(root, 'Question', cue.question, 'textarea');
+    const answer = field(root, 'Answer', cue.answer, 'textarea');
     const solution = choices(root, 'This answer reveals the solution for', [['', 'No solution link']]);
     solution.disabled = true;
     ctx.call('competencies').then(items => {
@@ -159,7 +159,7 @@ export function activate(ctx) {
       }
       const current = Array.from(solution.options).find(o => o.value === cue.solutionFor);
       if (cue.solutionFor && !current) {
-        const keep = el('option', '', 'Keep previous competency link'); keep.value = cue.solutionFor;
+        const keep = el('option', '', 'Keep previous skill link'); keep.value = cue.solutionFor;
         solution.append(keep); keep.selected = true;
       } else (current || solution.firstChild).selected = true;
       solution.disabled = false;
@@ -169,7 +169,7 @@ export function activate(ctx) {
   }
   function createCard(deck, proposition, signal, onCreated, source) {
     const requestId = uuid();
-    dialog(proposition ? 'Add cue' : 'Create card', signal, ({ root, actions, signal: ds, run, close }) => {
+    dialog(proposition ? 'Add question' : 'Create card', signal, ({ root, actions, signal: ds, run, close }) => {
       const target = source && choices(root, 'Deck', snapshot.decks.map(d => [d.id, d.name]));
       const name = proposition ? null : field(root, 'Name', source?.label || '');
       const { question, answer, solution } = cueFields(root, {}, source || proposition?.source);
@@ -186,7 +186,7 @@ export function activate(ctx) {
     });
   }
   function editCue(proposition, cue, signal) {
-    dialog('Edit cue', signal, ({ root, actions, signal: ds, run, close }) => {
+    dialog('Edit question', signal, ({ root, actions, signal: ds, run, close }) => {
       const { question, answer, solution } = cueFields(root, cue, proposition.source);
       button(actions, 'Save', run(async () => { if (await mutate('save-cue', { propositionId: proposition.id, cueId: cue.id, question: question.value, answer: answer.value, ...(solution.disabled ? {} : { solutionFor: solution.value }), version: proposition.version }, ds)) close(); }), ds, { variant: 'default' });
     });
@@ -203,7 +203,7 @@ export function activate(ctx) {
     const request = { ...structuredClone(scope), revision: state.revision, requestId: uuid() };
     dialog('Delete flashcards?', signal, ({ root, actions, signal: ds, run, close }) => {
       const description = el('div', 'fc-muted fc-delete-description'); root.append(description);
-      markdown(description, `${count} ${count === 1 ? 'cue' : 'cues'} will be deleted from every deck. ${scope.deckIds?.length ? 'Cards shared with other decks keep their progress there. ' : ''}Targets with no remaining cues and their schedules will be removed. Past review statistics are kept. Learning-graph data is unchanged.`, ds);
+      markdown(description, `${count} ${count === 1 ? 'question' : 'questions'} will be deleted from every deck. ${scope.deckIds?.length ? 'Cards shared with other decks keep their progress there. ' : ''}Cards with no remaining questions and their schedules will be removed. Past review statistics are kept. Learning-graph data is unchanged.`, ds);
       const label = el('label', 'fc-check'), emptyDecks = el('input'); emptyDecks.type = 'checkbox'; emptyDecks.checked = true;
       label.append(emptyDecks, document.createTextNode('Delete empty decks too')); root.append(label);
       const note = el('p', 'fc-muted'); root.append(note);
@@ -256,7 +256,7 @@ export function activate(ctx) {
   }
   function editDeck(deck, signal) {
     dialog(deck ? 'Deck settings' : 'Create deck', signal, ({ root, actions, signal: ds, run, close }) => {
-      const name = field(root, 'Deck name', deck?.name || ''), limit = deck ? field(root, 'New propositions per day', deck.newLimit, 'number') : null;
+      const name = field(root, 'Deck name', deck?.name || ''), limit = deck ? field(root, 'New cards per day', deck.newLimit, 'number') : null;
       if (limit) { limit.min = '0'; limit.step = '1'; }
       button(actions, deck ? 'Save' : 'Create', run(async () => {
         if (!name.value.trim()) throw new Error('Enter a deck name.');
@@ -304,13 +304,14 @@ export function activate(ctx) {
     selectionSummary.append(selectionCount); selectionActions.append(scopeActions, selectionSummary);
     let selection = { cueIds: [], propositionIds: [], count: 0 }, tree, hasPracticeCards = false;
     const currentScope = () => selection.count ? { cueIds: [...selection.cueIds], propositionIds: [...selection.propositionIds] } : {};
-    const reviewAction = button(scopeActions, 'Review all', () => review.open(currentScope()), signal);
-    const practiceAction = button(scopeActions, 'Practice all', () => practice(currentScope()), signal, { disabled: true });
+    const reviewAction = button(scopeActions, 'Review all', () => review.open(currentScope()), signal, { title: 'Review due and new cards on your schedule' });
+    const practiceAction = button(scopeActions, 'Practice all', () => practice(currentScope()), signal, { disabled: true, title: 'Practice without changing your schedule' });
     const deleteSlot = el('span', 'fc-delete-selected');
     const deleteAction = button(deleteSlot, 'Delete selected', () => deleteContents({ cueIds: [...selection.cueIds], propositionIds: [...selection.emptyPropositionIds], deckIds: [...selection.emptyDeckIds] }, signal), signal, { icon: trashIcon, iconOnly: true, size: 'icon-sm', variant: 'ghost', title: 'Delete selected' });
     const clearSelection = button(selectionSummary, 'Clear', () => tree.clearSelection(), signal, { variant: 'ghost', disabled: true });
     const updateSelection = () => {
       const selected = selection.count > 0;
+      selectionSummary.hidden = !selected;
       selectionCount.textContent = `${selection.count} selected`;
       reviewAction.update({ label: selected ? 'Review selected' : 'Review all', disabled: selected && !selection.cueIds.length });
       practiceAction.update({ label: selected ? 'Practice selected' : 'Practice all', disabled: selected ? !selection.cueIds.length : !hasPracticeCards });
@@ -322,9 +323,9 @@ export function activate(ctx) {
     updateSelection();
     deckToolbar.append(searchLabel);
     button(deckToolbar, 'Create deck', () => editDeck(null, signal), signal);
-    deckPanel.append(deckToolbar, selectionActions, treeSlot);
+    deckPanel.append(deckToolbar, treeSlot);
     const dashboardSlot = el('div', 'fc-dashboard-slot');
-    root.append(toolbar, fileStatus, error, batchArea, deckPanel, dashboardSlot); container.append(root);
+    root.append(error, selectionActions, toolbar, fileStatus, batchArea, deckPanel, dashboardSlot); container.append(root);
     const dashboard = mountDashboard({ container: dashboardSlot, signal });
     tree = mountLibraryTree({ ctx, container: treeSlot, signal, button,
       onReview: scope => review.open(scope), onPreview: (p, cue, archive) => guarded(() => previewCue(p, cue, archive, signal))(),
@@ -380,7 +381,7 @@ export function activate(ctx) {
       if (!batch || (batch.status === 'completed' && !batch.error && !batch.chunks.some(chunk => chunk.error) && !emptyFileResult)) return;
       const bs = batchScope.signal, panel = el('section', 'fc-batch'); batchArea.append(panel);
       if (batch.kind === 'file') panel.append(el('p', 'fc-muted fc-file-name', batch.name));
-      panel.append(el('p', '', `Generation: ${batch.status} · ${batch.completed}/${batch.total} chunks · ${batch.added} cues added`));
+      panel.append(el('p', '', `Generation: ${batch.status} · ${batch.completed}/${batch.total} sections · ${batch.added} questions added`));
       if (emptyFileResult) panel.append(el('p', '', 'No flashcards were generated from this file.'));
       for (const chunk of batch.chunks.filter(chunk => chunk.error)) panel.append(el('p', 'fc-error', `Chunk ${chunk.id}: ${chunk.error}`));
       if (batch.error) panel.append(el('p', 'fc-error', batch.error));

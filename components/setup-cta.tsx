@@ -84,7 +84,7 @@ export function ZeroKeysPill({ onOpen, inline = false }: { onOpen: () => void; i
 			type="button"
 			data-testid="setup-cta-keys"
 			onClick={onOpen}
-			className="min-h-11 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+			className="study-primary min-h-11 rounded-lg px-4 font-sans transition-opacity hover:opacity-90"
 		>
 			Set up tutor
 		</button>
