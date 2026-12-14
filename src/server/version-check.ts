@@ -19,13 +19,37 @@ export function parseSemverTriplet(raw: string | null | undefined): [number, num
 	return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
-/** True strictly when candidate is a newer major.minor.patch than current. Pure. */
+function parseSemverParts(raw: string | null | undefined): { core: [number, number, number]; pre: string[] | null } | null {
+	if (typeof raw !== "string") return null;
+	const clean = raw.trim().replace(/^v/i, "").split("+")[0] ?? "";
+	const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(clean);
+	if (!match) return null;
+	return {
+		core: [Number(match[1]), Number(match[2]), Number(match[3])],
+		pre: match[4] ? match[4].split(".") : null,
+	};
+}
+
+/** True strictly when candidate is a newer SemVer (including prerelease precedence) than current. Pure. */
 export function isNewerSemver(candidate: string | null | undefined, current: string | null | undefined): boolean {
-	const a = parseSemverTriplet(candidate);
-	const b = parseSemverTriplet(current);
+	const a = parseSemverParts(candidate);
+	const b = parseSemverParts(current);
 	if (!a || !b) return false;
 	for (let i = 0; i < 3; i++) {
-		if (a[i]! !== b[i]!) return a[i]! > b[i]!;
+		if (a.core[i]! !== b.core[i]!) return a.core[i]! > b.core[i]!;
+	}
+	if (!a.pre && !b.pre) return false;
+	if (!a.pre) return true;
+	if (!b.pre) return false;
+	for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+		if (i >= a.pre.length) return false;
+		if (i >= b.pre.length) return true;
+		const ai = a.pre[i]!, bi = b.pre[i]!;
+		if (ai === bi) continue;
+		const aNum = /^\d+$/.test(ai), bNum = /^\d+$/.test(bi);
+		if (aNum && bNum) return Number(ai) > Number(bi);
+		if (aNum !== bNum) return !aNum;
+		return ai > bi;
 	}
 	return false;
 }

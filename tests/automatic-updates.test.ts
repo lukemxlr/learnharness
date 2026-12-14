@@ -361,4 +361,29 @@ describe("startup, timer, trusted IPC and menu wiring", () => {
 		await new Promise((r) => setImmediate(r));
 		assert.equal(f.state().status, "up-to-date");
 	});
+
+	it("orders prerelease versions below the matching final and never offers downgrades", async () => {
+		const f = fixture();
+		f.app.getVersion = () => "0.9.0-beta.1";
+		let latestTag = "v0.8.2";
+		f.run("isUnsignedMacAppBundle = () => true;");
+		(f.run("globalThis") as Record<string, unknown>).fetch = async () => ({
+			ok: true, status: 200, json: async () => ({ tag_name: latestTag }),
+		});
+		f.run("setupAutoUpdater()");
+		await f.check(true);
+		await new Promise((r) => setImmediate(r));
+		assert.equal(f.state().status, "up-to-date", "must not downgrade 0.9.0-beta.1 to 0.8.2");
+
+		latestTag = "v0.9.0";
+		await f.check(true);
+		await new Promise((r) => setImmediate(r));
+		assert.equal(f.state().status, "available", "0.9.0 final must be newer than 0.9.0-beta.1");
+		assert.equal(f.state().version, "0.9.0");
+
+		assert.equal(f.run(`isNewerVersion("0.9.0-beta.2", "0.9.0-beta.1")`), true);
+		assert.equal(f.run(`isNewerVersion("0.9.0-rc.1", "0.9.0-beta.1")`), true);
+		assert.equal(f.run(`isNewerVersion("0.9.0-beta.1", "0.9.0")`), false);
+		assert.equal(f.run(`isNewerVersion("0.9.0+build.1", "0.9.0")`), false);
+	});
 });

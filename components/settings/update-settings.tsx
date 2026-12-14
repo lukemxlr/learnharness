@@ -14,7 +14,7 @@ export type UpdateState = {
 
 export const APP_VERSION = process.env.LH_VERSION ?? "";
 const HOMEPAGE = process.env.LH_HOMEPAGE ?? "";
-export const MANUAL_UPDATE_HINT = "Checking downloads available updates. Downloaded updates install when you quit the app.";
+export const MANUAL_UPDATE_HINT = "Checking looks for newer releases. Signed builds download and install on quit; unsigned builds link to GitHub Releases.";
 export const AUTO_UPDATE_HINT = "Check at startup and every 24 hours. Turning this off does not stop updates already in progress or ready to install.";
 const UPDATE_ERROR = "Couldn’t check for updates. Try again later.";
 
@@ -165,7 +165,7 @@ export function UpdateSettings({
 							<span className="mt-1 block text-foreground" role="status" data-testid="server-update-notice">
 								Server update available (v{serverUpdate.latestVersion}). Run{" "}
 								<code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
-									sudo bash /opt/learnharness/src/scripts/update-server.sh
+									sudo bash /opt/learnharness/src/scripts/update-server.sh v{serverUpdate.latestVersion}
 								</code>{" "}
 								on your server.
 							</span>

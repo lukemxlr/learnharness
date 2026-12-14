@@ -976,7 +976,8 @@ fi
 
 rm -rf "$PREV_DIR"
 
-if [ -d "${INSTALL_ROOT}/src/.git" ]; then
+# Skip syncing origin/main on prerelease tags so /opt/learnharness/src is not pulled to an older stable main.
+if [ -d "${INSTALL_ROOT}/src/.git" ] && [[ "$VERSION" != *-* ]]; then
   git -C "${INSTALL_ROOT}/src" fetch --quiet origin main 2>/dev/null || true
   git -C "${INSTALL_ROOT}/src" pull --ff-only --quiet origin main 2>/dev/null || true
 fi

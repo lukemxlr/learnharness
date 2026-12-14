@@ -169,6 +169,12 @@ describe("v0.7.3 server version-check, split desktop/server version UI, remote a
 		assert.equal(isNewerSemver("0.7.4", "0.7.3"), true);
 		assert.equal(isNewerSemver("0.7.3", "0.7.3"), false);
 		assert.equal(isNewerSemver("0.7.2", "0.7.3"), false);
+		assert.equal(isNewerSemver("0.9.0", "0.9.0-beta.1"), true);
+		assert.equal(isNewerSemver("0.9.0-beta.2", "0.9.0-beta.1"), true);
+		assert.equal(isNewerSemver("0.9.0-rc.1", "0.9.0-beta.1"), true);
+		assert.equal(isNewerSemver("0.9.0-beta.1", "0.9.0"), false);
+		assert.equal(isNewerSemver("0.8.2", "0.9.0-beta.1"), false);
+		assert.equal(isNewerSemver("0.9.0+build.1", "0.9.0"), false);
 		assert.equal(githubRepoSlugFromHomepage("https://github.com/lukemxlr/learnharness"), "lukemxlr/learnharness");
 		assert.equal(githubRepoSlugFromHomepage("https://example.com/a/b"), null);
 

@@ -1174,19 +1174,35 @@ let useGithubReleaseCheck = false; // unsigned macOS .dmg builds have no latest-
 // The revision lets late subscribers reject an older in-flight IPC snapshot.
 let updateState = { status: "idle", version: null, revision: 0 };
 
-function parseSemverTuple(raw) {
-	const clean = String(raw || "").trim().replace(/^v/i, "").split("-")[0];
-	const parts = clean.split(".").map((p) => Number.parseInt(p, 10));
-	if (parts.length < 2 || parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
-	return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+function parseSemver(raw) {
+	const clean = String(raw || "").trim().replace(/^v/i, "").split("+")[0];
+	const match = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(clean);
+	if (!match) return null;
+	return {
+		core: [Number(match[1]), Number(match[2]), Number(match[3] || 0)],
+		pre: match[4] ? match[4].split(".") : null,
+	};
 }
 
 function isNewerVersion(candidate, current) {
-	const a = parseSemverTuple(candidate);
-	const b = parseSemverTuple(current);
+	const a = parseSemver(candidate);
+	const b = parseSemver(current);
 	if (!a || !b) return false;
 	for (let i = 0; i < 3; i++) {
-		if (a[i] !== b[i]) return a[i] > b[i];
+		if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i];
+	}
+	if (!a.pre && !b.pre) return false;
+	if (!a.pre) return true;
+	if (!b.pre) return false;
+	for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+		if (i >= a.pre.length) return false;
+		if (i >= b.pre.length) return true;
+		const ai = a.pre[i], bi = b.pre[i];
+		if (ai === bi) continue;
+		const aNum = /^\d+$/.test(ai), bNum = /^\d+$/.test(bi);
+		if (aNum && bNum) return Number(ai) > Number(bi);
+		if (aNum !== bNum) return !aNum;
+		return ai > bi;
 	}
 	return false;
 }
@@ -1214,7 +1230,7 @@ function checkGithubReleaseUpdate() {
 			const data = await res.json();
 			const tag = typeof data?.tag_name === "string" ? data.tag_name.trim() : "";
 			const latest = tag.replace(/^v/i, "");
-			if (!parseSemverTuple(latest)) throw new Error(`invalid release tag: ${tag || "(empty)"}`);
+			if (!parseSemver(latest)) throw new Error(`invalid release tag: ${tag || "(empty)"}`);
 			if (isNewerVersion(latest, currentVersion)) {
 				reportUpdateStatus("available", latest);
 			} else {
