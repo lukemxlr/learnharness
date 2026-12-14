@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { PLUGIN_ID_PATTERN, parsePluginManifest } from "../core/plugins.ts";
@@ -543,6 +543,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 	}
 
 	return {
+		hostId: randomUUID(),
 		initialize: async () => {
 			assertOpen();
 			const opToken = isInsideProfileReloadScope(profileDir)

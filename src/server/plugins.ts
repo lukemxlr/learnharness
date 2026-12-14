@@ -14,9 +14,10 @@ import {
 	assertProfileReady,
 	beginLongRunningProfileOperation,
 	endLongRunningProfileOperation,
+	getMaintenancePhase,
 	isInsideProfileReloadScope,
 } from "../store/sqlite/profile-lock.ts";
-import { flashcardSource, readFlashcardFile } from "./flashcard-sources.ts";
+import { flashcardSource, flashcardWorkerMaterial, readFlashcardFile } from "./flashcard-sources.ts";
 import { createPluginLearningData } from "./plugin-learning.ts";
 import { createPluginInference } from "./plugin-inference.ts";
 import { createPluginBackgroundTool, recoverPluginBackgroundJob } from "./plugin-background-tools.ts";
@@ -76,6 +77,7 @@ function createRuntime(waitForBeforeInit?: Promise<void>): Runtime {
 				store: createPluginTaskRecordStore(path.join(/* turbopackIgnore: true */ dataDirectory, "tasks")),
 				engineFor: inference.engineFor, onUsage: inference.onUsage, signal,
 				onChange: workerActivity,
+				...(manifest.id === "flashcards" ? { materialFor: flashcardWorkerMaterial } : {}),
 			});
 			const requireLive = () => {
 				if (signal.aborted) {
@@ -118,7 +120,7 @@ function createRuntime(waitForBeforeInit?: Promise<void>): Runtime {
 			};
 		},
 		subscribeEvents: subscribe,
-		onChange: () => emit("plugins-changed", {}),
+		onChange: () => { if (getMaintenancePhase(PATHS.data) !== "reloading") emit("plugins-changed", {}); },
 		onNotification: (notification) => emit("plugin-message", notification),
 	});
 	// Defer recovery/activation until the process-wide holder is published.

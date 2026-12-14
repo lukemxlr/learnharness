@@ -1249,7 +1249,8 @@ test('library generation checks current grants on confirmation and retry and nev
   const source = { ...ref, sha256: 'abc', label: 'Lesson' };
   let granted = true;
   h.source = () => { if (!granted) throw new Error('Access revoked'); return source; };
-  h.readFile = () => ({ ...fileInput(), source: h.source(), notices: [] });
+  let name = 'lesson.md';
+  h.readFile = () => ({ ...fileInput(), name, source: h.source(), notices: [] });
   const plan = await h.call('preflight-library', ref);
   granted = false;
   await assert.rejects(h.call('start-generation', { preflightId: plan.id, requestId: 'denied' }), /revoked/);
@@ -1257,12 +1258,17 @@ test('library generation checks current grants on confirmation and retry and nev
   granted = true;
   await h.call('start-generation', { preflightId: plan.id, requestId: 'allowed' });
   assert.equal(fs.existsSync(path.join(h.directory, 'sources')), false);
+  assert.equal(h.workers.service.list()[0].input.material.libraryId, 'book');
   assert.equal(h.disk().fileSources[h.state().batch.sourceId].source.libraryId, 'book');
   granted = false;
   await h.complete(h.workers.service.list()[0], fileResult(fileFact('Late', 'Late fact', 'Late question')));
   assert.deepEqual(h.state().propositions, []);
   assert.match(h.state().batch.chunks[0].error, /revoked/);
   await assert.rejects(h.call('preflight-file-retry', { batchId: h.state().batch.id }), /revoked/);
+  granted = true; name = 'renamed.md';
+  assert.ok((await h.call('preflight-file-retry', { batchId: h.state().batch.id })).id);
+  source.sha256 = 'different';
+  await assert.rejects(h.call('preflight-file-retry', { batchId: h.state().batch.id }), /changed/);
 });
 
 test('a late graph worker cannot create or extend cards after source removal', async t => {
@@ -1296,4 +1302,16 @@ test('solution exposure must be durable before an answer or rating, including un
   await h.call('reveal-cue', { propositionId, cueId, version });
   assert.deepEqual(h.disk().solutionReveals.map(r => r.competencyId), ['skill', 'skill']);
   assert.deepEqual(h.disk().reviews, []);
+});
+
+test('visual Library pages are requested once with a capable model and scans fail clearly without one', async t => {
+  const h = harness(t, graph());
+  const source = { kind: 'library', id: 'pdf', libraryId: 'pdf', sha256: 'abc' };
+  h.source = () => source;
+  h.readFile = () => ({ ...fileInput(), source, notices: [], visualPages: [2], visualOnly: true });
+  await assert.rejects(h.call('preflight-library', source), /image input/);
+  h.catalog.models[0].input = ['text', 'image'];
+  const plan = await h.call('preflight-library', source);
+  await h.call('start-generation', { preflightId: plan.id, requestId: 'visual' });
+  assert.equal(h.workers.service.list()[0].input.material.sha256, 'abc');
 });

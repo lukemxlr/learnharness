@@ -36,7 +36,8 @@ function fixture(t: TestContext, script: Script = () => message([submit("answer"
 	const deps: PluginWorkerServiceDeps = { store, signal: activation.signal, onChange: () => { changes++; }, onUsage: (_model, value) => billed.push(value),
 		engineFor: (...args) => {
 			bound.push(args);
-			return { model: { api: "fixture", provider: pin.provider, id: pin.id } as never, level: "medium", streamFn: (_m, context, opts) => {
+			return { model: { api: "fixture", provider: pin.provider, id: pin.id, input: ["text"] } as never, level: "medium", streamFn: (_m, context, opts) => {
+				args[3]?.();
 				const stream = new AssistantMessageEventStream();
 				const index = calls.length; calls.push(structuredClone(context));
 				const aborted = () => { const m = message([], "aborted"); stream.push({ type: "error", reason: "aborted", error: m }); stream.end(m); };
@@ -326,4 +327,34 @@ test("native reusable runner honestly requires an engine or role and never start
 	await assert.rejects(runSubagent([], { systemPrompt: "", prompt: "explicit", maxTurns: 1 }), /engine or configured model role/);
 	const aborted = new AbortController(); aborted.abort();
 	await assert.rejects(runSubagent([], { systemPrompt: "", prompt: "explicit", maxTurns: 1, abortSignal: aborted.signal }), { name: "AbortError" });
+});
+
+test("rechecks material after admission and between worker requests", async t => {
+	const { configureWorkerRequestAdmission } = await import("../src/agent/worker-request-admission.ts");
+	configureWorkerRequestAdmission(() => 1);
+	t.after(() => configureWorkerRequestAdmission(() => 8));
+	const gate = deferred<AssistantMessage>();
+	const blocker = fixture(t, () => gate.promise);
+	blocker.register();
+	const first = blocker.service.start("worker", options());
+	await tick();
+	assert.equal(blocker.calls.length, 1);
+	let allowed = true;
+	const f = fixture(t, (_, index) => {
+		if (index) return message([submit("unexpected")]);
+		allowed = false;
+		return message([submit("invalid")]);
+	}, { materialFor: () => ({ authorize() { if (!allowed) throw Error("Access revoked"); }, tools: () => [] }) });
+	f.register({ validateResult(result) { if (result === "invalid") throw Error("Retry"); } });
+	const queued = f.service.start("worker", options());
+	await tick();
+	allowed = false;
+	gate.resolve(message([submit("done")]));
+	await blocker.service.wait(first.id);
+	assert.equal((await f.service.wait(queued.id)).status, "failed");
+	assert.equal(f.calls.length, 0);
+	allowed = true;
+	const retry = f.service.start("worker", options({ requestId: "another" }));
+	assert.equal((await f.service.wait(retry.id)).status, "failed");
+	assert.equal(f.calls.length, 1);
 });

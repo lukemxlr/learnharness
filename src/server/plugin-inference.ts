@@ -22,7 +22,7 @@ export interface PluginInferenceDeps {
 }
 export interface PluginInferenceAdapter {
 	inference: PluginInference;
-	engineFor(model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions): Promise<PiEngine>;
+	engineFor(model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions, authorize?: () => void): Promise<PiEngine>;
 	onUsage(model: PluginModelSpec, usage: Usage): void;
 }
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -116,7 +116,7 @@ export function createPluginInference(
 		fs.mkdirSync(directory, { recursive: true });
 		fs.appendFileSync(path.join(/* turbopackIgnore: true */ directory, "usage.jsonl"), `${JSON.stringify(row)}\n`, { mode: 0o600 });
 	};
-	const engineFor = async (model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions): Promise<PiEngine> => {
+	const engineFor = async (model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions, authorize?: () => void): Promise<PiEngine> => {
 		check(signal);
 		const boundOptions = optionsFor(options);
 		const spec = modelSpec(model), classified = purposeOf(purpose);
@@ -137,7 +137,7 @@ export function createPluginInference(
 				let admitted = !subscription(spec.provider);
 				const lifecycle: SubscriptionDispatchLifecycle = {
 					captured: () => { check(combined); },
-					beforeDispatch: () => { check(combined); admitted = true; },
+					beforeDispatch: () => { check(combined); authorize?.(); admitted = true; },
 					noDispatch: () => { /* No admission is not a billed provider call. */ },
 				};
 				const finalize = (message: AssistantMessage) => {
@@ -158,6 +158,8 @@ export function createPluginInference(
 					const engine = await bounded(current.engineForSpec(spec, classified === "background", lifecycle), combined);
 					if (engine.model.provider !== spec.provider || engine.model.id !== spec.id) throw new Error("Inference engine changed the explicitly selected model");
 					const providerOptions: SimpleStreamOptions = { ...safe, signal: combined, reasoning: engine.level === "off" ? undefined : engine.level, ...(typeof sessionId === "string" && sessionId.length > 0 ? { sessionId } : {}) };
+					// The worker permit and current engine can both have waited since confirmation.
+					authorize?.();
 					source = engine.streamFn(engine.model, context, providerOptions);
 					combined.addEventListener("abort", stopSource, { once: true });
 					if (combined.aborted) stopSource();

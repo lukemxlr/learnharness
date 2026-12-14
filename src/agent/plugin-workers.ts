@@ -18,7 +18,8 @@ export type PluginWorkerActivityMetadata = Pick<PluginTaskRecord,
 
 export interface PluginWorkerServiceDeps {
 	store: PluginTaskRecordStore;
-	engineFor(model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions): PiEngine | Promise<PiEngine>;
+	engineFor(model: PluginModelSpec, purpose: PluginCallPurpose, options?: PluginInferenceOptions, authorize?: () => void): PiEngine | Promise<PiEngine>;
+	materialFor?: (input: unknown) => { authorize(): void; tools(vision: boolean): AgentTool<any>[] } | undefined;
 	onUsage?: (model: PluginModelSpec, usage: Usage) => void;
 	signal?: AbortSignal;
 	onChange?: (metadata: PluginWorkerActivityMetadata) => void;
@@ -171,12 +172,14 @@ export function createPluginWorkerService(deps: PluginWorkerServiceDeps): Plugin
 			if (disposed || terminal(t.record)) return;
 			commit(t, { ...t.record, status: "running", activity: "starting" });
 			active();
-			const engine = await abortable(deps.engineFor(clone(t.record.model), t.record.purpose, clone(t.record.options)), t.controller.signal);
+			const material = deps.materialFor?.(t.record.input);
+			const engine = await abortable(deps.engineFor(clone(t.record.model), t.record.purpose, clone(t.record.options),
+				...(material ? [material.authorize] : [])), t.controller.signal);
 			active();
 			const context: PluginWorkerContext = Object.freeze({ taskId: t.record.id, input: freeze(json(t.record.input)), signal: t.controller.signal });
 			const resultValidator = validatePluginSchema(d.resultSchema);
 			const names = new Set(["submit_result"]);
-			const tools = (d.tools?.(context) ?? []).map((tool): AgentTool<any> => {
+			const tools = [...(d.tools?.(context) ?? []), ...(material?.tools(engine.model.input.includes("image")) ?? [])].map((tool): AgentTool<any> => {
 				if (typeof tool.name !== "string" || !tool.name.length) throw new Error("Worker tool name is required");
 				if (names.has(tool.name)) throw new Error(`Duplicate/reserved worker tool name: ${tool.name}`);
 				names.add(tool.name); validatePluginSchema(tool.parameters);

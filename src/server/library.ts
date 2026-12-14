@@ -1709,7 +1709,7 @@ export function buildSessionLibraryPromptBrief(
 export async function extractReadableTextForLibraryPath(
 	absPath: string,
 	dataDir: string = PATHS.data,
-): Promise<{ text: string; header?: string } | null> {
+): Promise<{ text: string; header?: string; visualPages?: number[] } | null> {
 	const filesRoot = path.resolve(/* turbopackIgnore: true */ libraryFilesDir(dataDir));
 	const resolved = path.resolve(/* turbopackIgnore: true */ absPath);
 	const rel = path.relative(filesRoot, resolved);
@@ -1763,6 +1763,7 @@ export async function extractReadableTextForLibraryPath(
 		].filter(Boolean).join("\n");
 		return {
 			header,
+			visualPages: cached.visualPages,
 			text: cached.combinedMarkdown || "(No extractable text found in this PDF. Use read_material_pages to inspect scanned pages visually.)",
 		};
 	}

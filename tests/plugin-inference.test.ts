@@ -509,3 +509,18 @@ test("Claude Code explicit pins retain host availability gating without forwardi
 	await assert.rejects(f.adapter.inference.complete(request(pin)), /Claude Code is unavailable.*Settings/);
 	assert.equal(f.calls.length, 1, "unavailable CLI never dispatches or falls back to an API provider");
 });
+
+test("rechecks a worker grant after async engine resolution immediately before sending", async t => {
+	const f = fixture(t);
+	let allowed = true;
+	const engine = await f.adapter.engineFor(spec, "user", undefined, () => {
+		if (!allowed) throw new Error("Access revoked");
+	});
+	const resolve = f.deps.engineForSpec;
+	f.deps.engineForSpec = (...args) => { allowed = false; return resolve(...args); };
+	const stream = engine.streamFn(engine.model, normalizeContext(request().context));
+	const result = await stream.result();
+	assert.equal(result.stopReason, "error");
+	assert.match(result.errorMessage!, /revoked/);
+	assert.equal(f.calls.length, 0);
+});

@@ -100,7 +100,7 @@ const isProvenancePoint = (v: unknown): v is ProvenancePoint =>
 	isRecord(v) && isString(v.chatId) && isString(v.messageId);
 
 
-const isGraphNode = (v: unknown): v is GraphNode =>
+export const isGraphNode = (v: unknown): v is GraphNode =>
 	isRecord(v) &&
 	isString(v.id) &&
 	isString(v.name) &&

@@ -39,6 +39,7 @@ export function attemptQualification(entry: EvidenceEntry) {
 	if (entry.independence === "stuck") return "Help requested";
 	const { assessment, isManualOverride } = effectiveAssessmentOf(entry);
 	if (isManualOverride) return "Unverified correction";
+	if (entry.cardAssistedCompetencyIds?.length) return "Card help on some skills";
 	// Older assessments can claim no help despite confirmed support.
 	if ((!assessment.rung || assessment.rung === "R0") && hasConfirmedSupport(entry, assessment)) return "With hints";
 	return undefined;

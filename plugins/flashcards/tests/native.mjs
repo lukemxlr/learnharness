@@ -38,7 +38,7 @@ const env = { ...(process.platform === 'win32' ? {
   SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, SystemDrive: process.env.SystemDrive,
   PATH: path.join(process.env.SystemRoot, 'System32'), PROGRAMFILES: process.env.ProgramFiles,
 } : { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }), LANG: 'en_US.UTF-8', HOME: home, USERPROFILE: home, TMPDIR: scratch, TMP: scratch, TEMP: scratch, APPDATA: path.join(home, 'config'), LOCALAPPDATA: path.join(home, 'local'), XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), LH_DATA_DIR: data, LH_AUTH_FILE: path.join(home, 'auth.json'), LH_IGNORE_ENV_KEYS: '1', NODE_ENV: 'production' };
-const evidence = { source, sourceDigest, builtDigest, assertions: [], errors: [], failedRequests: [], blockedRequests: [], providerRequests: [], microphoneRequests: [], calls: [], screenshots: [] };
+const evidence = { source, sourceDigest, builtDigest, assertions: [], errors: [], failedRequests: [], cancelledRestoreReads: [], blockedRequests: [], providerRequests: [], microphoneRequests: [], calls: [], screenshots: [] };
 let child, browser, page, stage = 'prepare', injectRenameFailure = false;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const catalog = http.createServer((req, res) => {
@@ -77,9 +77,9 @@ try {
   child.on('error', error => evidence.errors.push(error.message));
   const deadline = Date.now() + 90000;
   while (true) { assert.equal(child.exitCode, null); try { const response = await fetch(base + '/api/health', { signal: AbortSignal.timeout(30000) }); await response.text(); if (response.ok) break; } catch {} assert.ok(Date.now() < deadline, 'Server boot timeout'); await delay(100); }
-  const api = async (route, method = 'GET', body, extraHeaders = {}) => {
+  const api = async (route, method = 'GET', body, extraHeaders = {}, expected = 200) => {
     const response = await fetch(base + route, { method, headers: { 'content-type': 'application/json', Origin: base, 'Sec-Fetch-Site': 'same-origin', ...extraHeaders }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30000) });
-    const text = await response.text(); assert.equal(response.status, 200, `${route}: ${text}`); return { response, payload: JSON.parse(text) };
+    const text = await response.text(); assert.equal(response.status, expected, `${route}: ${text}`); return { response, payload: JSON.parse(text) };
   };
   const call = async (operation, input = {}) => (await api('/api/plugins/flashcards/call', 'POST', { operation, input })).payload.result;
   assert.ok((await api('/api/plugins')).payload.plugins.some(p => p.id === 'flashcards'));
@@ -95,6 +95,11 @@ try {
     const url = new URL(r.url());
     if (r.method() === 'GET' && r.failure()?.errorText === 'net::ERR_ABORTED' &&
         (url.searchParams.has('_rsc') || url.pathname === '/api/graph/sources')) return;
+    // Disposing the old host aborts its outstanding reads. Never excuse a mutation or a follow-up read.
+    if (stage === 'replace-dispose' && url.pathname === '/api/plugins/flashcards/call' && r.method() === 'POST' &&
+        r.failure()?.errorText === 'net::ERR_ABORTED' && JSON.parse(r.postData()).operation === 'get-state') {
+      evidence.cancelledRestoreReads.push('get-state'); return;
+    }
     evidence.failedRequests.push({ stage, url: r.url(), error: r.failure()?.errorText });
   });
   await page.exposeFunction('__flashcardsMicTripwire', () => evidence.microphoneRequests.push(stage));
@@ -247,6 +252,39 @@ try {
   assert.equal(await page.$eval('.fc-tree-viewport', n => n.scrollWidth >= n.clientWidth), true);
   evidence.assertions.push('Real navigation disposes review; reentry does not reopen it. Narrow tree retains its columns inside caller-owned horizontal scrolling.');
   assert.equal(digest(graph), graphBefore); assert.deepEqual((await api('/api/settings')).payload, settingsBefore);
+  stage = 'live-replace';
+  const restored = await call('get-state');
+  const backup = (await api('/api/backups', 'POST', { label: 'Before editing' }, {}, 201)).payload.backup;
+  const peer = await browser.newPage();
+  peer.on('pageerror', error => evidence.errors.push(error.message));
+  await peer.setRequestInterception(true);
+  peer.on('request', request => {
+    if (request.url().startsWith(base + '/') || /^(data:|blob:)/.test(request.url())) return void request.continue();
+    evidence.blockedRequests.push(request.url()); void request.abort();
+  });
+  await peer.goto(base + '/plugins/flashcards/library', { waitUntil: 'networkidle2' });
+  const waitName = (tab, name) => tab.waitForFunction(value =>
+    document.querySelector('[data-plugin-tree-row="deck:d1"]')?.textContent.includes(value), {}, name);
+  await call('save-deck', { id: 'd1', name: 'Before restore' });
+  await call('save-deck', { id: 'd1', name: 'Latest draft' });
+  for (const tab of [page, peer]) await waitName(tab, 'Latest draft');
+  await button('.fc-selection-actions', 'Review all');
+  await page.waitForSelector('.fc-review-card');
+  // Let visibility-driven reads from opening the other tab settle before taking the exclusive lock.
+  const clients = [page, peer];
+  await Promise.all(clients.map(tab => tab.waitForNetworkIdle({ concurrency: 1 })));
+  stage = 'replace-dispose';
+  const refreshed = clients.map(tab => tab.waitForResponse(r => r.url() === base + '/api/activity' && r.ok()));
+  await api('/api/backups/' + backup.id + '/restore', 'POST', { mode: 'replace', dryRun: false });
+  await page.waitForSelector('.fc-review-surface', { hidden: true });
+  for (const tab of [page, peer]) await waitName(tab, restored.decks[0].name);
+  await Promise.all(refreshed);
+  stage = 'restored-edit';
+  assert.equal((await call('get-state')).revision, restored.revision);
+  await call('save-deck', { id: 'd1', name: 'Restored edit' });
+  for (const tab of [page, peer]) await waitName(tab, 'Restored edit');
+  await peer.close();
+  evidence.assertions.push('Both clients accept a lower live-restore revision, close stale review state and receive the next edit.');
   assert.deepEqual(evidence.errors, []); assert.deepEqual(evidence.blockedRequests, []); assert.deepEqual(evidence.failedRequests, []); assert.deepEqual(evidence.microphoneRequests, []);
   assert.ok(evidence.providerRequests.every(r => r.method === 'GET' && r.path === '/v1/models'));
   evidence.passed = true; console.log('PASS', evidence.assertions);

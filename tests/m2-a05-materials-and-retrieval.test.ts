@@ -624,3 +624,31 @@ describe("M2 / A05: Study Library storage, shared material tools, mixed PDFs, re
 		assert.equal(studyPlanFolderPath("   "), "Study Plans/Untitled Plan");
 	});
 });
+
+it("serves only selected visual PDF pages to Flashcards with live access", async () => {
+	const { readFlashcardFile, flashcardWorkerMaterial } = await import("../src/server/flashcard-sources.ts");
+	const { added } = await uploadToLibrary({ files: [
+		{ relativePath: "mixed-card.pdf", bytes: tinyPdf([{ runs: [{ text: "Typed page about oxygen, atoms and ions in chemistry", x: 50, y: 720 }] }, { image: true }]) },
+		{ relativePath: "scan-card.pdf", bytes: tinyPdf([{ image: true }]) },
+	] });
+	const chat = stores.chatStore.createChat("Card reading");
+	for (const [i, book] of added.entries()) {
+		stores.chatStore.saveSettings(chat.id, { libraryAccess: { mode: "selected", allowedIds: [book.id] } });
+		const data = await readFlashcardFile({ kind: "session", id: chat.id, libraryId: book.id });
+		assert.ok(data.visualPages?.includes(i ? 1 : 2));
+		const input = { material: data.source };
+		const task = flashcardWorkerMaterial(input)!;
+		const read = task.tools(true)[0]!;
+		assert.equal(read.name, "read_material_pages");
+		const page = { source: book.id, pages: i ? "1" : "2", renderVision: true };
+		const result = await read.execute("page", page);
+		assert.ok(result.content.some(c => c.type === "image"));
+		const secret = await read.execute("secret", { ...page, source: added[1-i]!.id });
+		assert.ok(!secret.content.some(c => c.type === "image"));
+		const text = flashcardWorkerMaterial(input)!;
+		assert.ok(!(await text.tools(false)[0]!.execute("text", page)).content.some(c => c.type === "image"));
+		stores.chatStore.saveSettings(chat.id, { libraryAccess: { mode: "off", allowedIds: [] } });
+		assert.throws(task.authorize, /access/i);
+		await assert.rejects(read.execute("revoked", page), /access/i);
+	}
+});

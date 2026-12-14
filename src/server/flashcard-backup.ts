@@ -1,3 +1,20 @@
+import { archiveMissing } from "../../plugins/flashcards/src/store.cjs";
+import { isGraphNode } from "../store/graph.ts";
+
+// Resolve implicit v1 archives against each original graph, before either can supply missing nodes.
+export function preserveCardArchives(bytes: Buffer, visitNodes: (visit: (node: unknown) => void) => void): Buffer {
+	let state;
+	try { state = JSON.parse(bytes.toString("utf8")); } catch { return bytes; }
+	if (state?.version !== 1 || !state.propositions || !Array.isArray(state.decks)) return bytes;
+	const live = new Set<string>();
+	visitNodes(node => {
+		if (isGraphNode(node) && Object.hasOwn(state.propositions, node.id)) live.add(node.id);
+	});
+	if (!archiveMissing(state, live)) return bytes;
+	state.revision = (state.revision ?? 0) + 1;
+	return Buffer.from(JSON.stringify(state));
+}
+
 export function countFlashcardsJson(bytes: Buffer | undefined): number {
 	if (!bytes) return 0;
 	try {
@@ -48,6 +65,7 @@ export function mergeFlashcardsJson(existingBytes: Buffer | null, incomingBytes:
 			Array.isArray(existing.decks) &&
 			Array.isArray(incoming.decks)
 		) {
+			const before = JSON.stringify(existing);
 			const mergedProps: Record<string, Record<string, unknown>> = {
 				...(existing.propositions as Record<string, Record<string, unknown>>),
 			};
@@ -132,6 +150,28 @@ export function mergeFlashcardsJson(existingBytes: Buffer | null, incomingBytes:
 				}
 			}
 
+			// Deck and content edits also increment version. Only a review advances FSRS.
+			type RecordedReview = Record<string, unknown> & { at: number; after: { state: number; reps: number } };
+			const chronological = mergedReviews.filter((r): r is RecordedReview =>
+				typeof r.at === "number" && !!r.after && typeof r.after === "object")
+				.sort((a, b) => a.at - b.at || a.after.reps - b.after.reps || reviewKey(a).localeCompare(reviewKey(b)));
+			for (const review of chronological) {
+				const id = String(review.propositionId);
+				if (!Object.hasOwn(mergedProps, id)) continue;
+				const card = mergedProps[id]!;
+				const schedule = review.after;
+				const cue = Array.isArray(card.cues) && card.cues.find(c => !c.deleted && c.id === review.cueId);
+				card.schedule = schedule;
+				if (review.introduced || card.firstReviewedAt == null) {
+					card.firstReviewedAt = Math.min(Number(card.firstReviewedAt ?? review.at), Number(review.at));
+				}
+				card.learningCueId = cue && [1, 3].includes(schedule.state) ? cue.id : null;
+				if (cue) {
+					cue.latestRating = review.rating;
+					cue.lastReviewedAt = review.at;
+				}
+			}
+
 			const existingBatches = Array.isArray(existing.batches) ? (existing.batches as Array<Record<string, unknown>>) : [];
 			const incomingBatches = Array.isArray(incoming.batches) ? (incoming.batches as Array<Record<string, unknown>>) : [];
 			const seenBatches = new Set(existingBatches.map((b) => String(b.id ?? "")));
@@ -169,7 +209,7 @@ export function mergeFlashcardsJson(existingBytes: Buffer | null, incomingBytes:
 				batches: mergedBatches,
 				...(Object.keys(mergedFileSources).length > 0 ? { fileSources: mergedFileSources } : {}),
 			};
-			if (JSON.stringify(merged) === JSON.stringify(existing)) return { mergedText: existingBytes.toString("utf8"), addedOrUpdated: 0 };
+			if (JSON.stringify(merged) === before) return { mergedText: existingBytes.toString("utf8"), addedOrUpdated: 0 };
 			merged.revision = Math.max(existingRev, incomingRev) + 1;
 			return { mergedText: JSON.stringify(merged), addedOrUpdated };
 		}

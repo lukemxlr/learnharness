@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import { stores } from "./stores.ts";
 import { syncChatLibraryAccessWithGoal } from "./goals.ts";
-import { expandSessionLibraryAccessToMaterialSources, extractReadableTextForLibraryPath, isPlainTextLibraryEntry, resolveLibraryEntryById } from "./library.ts";
+import { createGoalMaterialTools } from "./goal-material-tools.ts";
+import { expandLibraryRefsToMaterialSources, expandSessionLibraryAccessToMaterialSources, extractReadableTextForLibraryPath, isPlainTextLibraryEntry, resolveLibraryEntryById } from "./library.ts";
 import { MAX_DOCUMENT_FILE_BYTES } from "./plugin-documents.ts";
 
 interface SourceRequest { kind: string; id: string; libraryId?: string }
@@ -54,12 +55,38 @@ export async function readFlashcardFile(request: SourceRequest) {
 	if (!file || file.entry.sha256 !== source.sha256) throw new Error("Select an available Library file.");
 	const { entry, absPath } = file;
 	if ((entry.sizeBytes ?? 0) > MAX_DOCUMENT_FILE_BYTES) throw new Error("Too big. Max 25 MiB.");
-	const doc = isPlainTextLibraryEntry(entry)
+	const image = entry.mimeType?.startsWith("image/");
+	const doc = image ? { text: "", visualPages: [1], header: "Image source" } : isPlainTextLibraryEntry(entry)
 		? { text: fs.readFileSync(absPath, "utf8"), header: "" }
 		: await extractReadableTextForLibraryPath(absPath);
-	if (!doc?.text.trim() || doc.text.startsWith("(No extractable text found")) {
+	const visualOnly = !doc?.text.trim() || doc.text.startsWith("(No extractable text found");
+	if (!doc || (visualOnly && !doc.visualPages?.length)) {
 		throw new Error("No readable text. Check the original and create a card manually.");
 	}
 	if (flashcardSource(request).sha256 !== source.sha256) throw new Error("Library file changed.");
-	return { source, name: entry.name, markdown: doc.text, notices: doc.header ? [doc.header] : [] };
+	return { source, name: entry.name, markdown: visualOnly ? "Visual source only." : doc.text,
+		visualOnly, visualPages: doc.visualPages, notices: doc.header ? [doc.header] : [] };
+}
+
+// Only the core Flashcards backend supplies this reference, never a path or a client grant.
+export function flashcardWorkerMaterial(input: unknown) {
+	const ref = (input as { material?: CardSource } | null)?.material;
+	if (!ref) return;
+	const authorize = () => {
+		const current = flashcardSource(ref);
+		if (!ref.libraryId || !ref.sha256 || current.libraryId !== ref.libraryId || current.sha256 !== ref.sha256) {
+			throw new Error("Library file changed or access was revoked.");
+		}
+	};
+	authorize();
+	return { authorize, tools(supportsVision: boolean) {
+		const sources = expandLibraryRefsToMaterialSources([{ id: ref.libraryId!, kind: "file" }]);
+		const read = createGoalMaterialTools(sources, { supportsVision }).read_material_pages!;
+		return [{ ...read, execute: async (...args: Parameters<typeof read.execute>) => {
+			authorize();
+			const result = await read.execute(...args);
+			authorize();
+			return result;
+		} }];
+	} };
 }

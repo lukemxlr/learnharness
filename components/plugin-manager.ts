@@ -128,6 +128,7 @@ export class PluginFrontendManager {
 	private cleanupErrors = new Map<string, string>();
 	private rendererMounts = new WeakMap<object, Set<() => void>>();
 	private submissionPredicateErrors = new WeakMap<object, string>();
+	private hostId?: string;
 	private requestGeneration = 0;
 	private mutations = 0;
 	private disposed = false;
@@ -233,8 +234,13 @@ export class PluginFrontendManager {
 		if (this.disposed || this.mutations) return;
 		const generation = ++this.requestGeneration;
 		try {
-			const body = await this.json("/api/plugins") as { plugins: PluginInfo[]; directory: string; conflicts?: { id: string; error: string }[] };
+			const body = await this.json("/api/plugins") as { hostId?: string; plugins: PluginInfo[]; directory: string; conflicts?: { id: string; error: string }[] };
 			if (this.disposed || generation !== this.requestGeneration) return;
+			// A profile restore replaces the host even when plugin assets are unchanged.
+			if (this.hostId && this.hostId !== body.hostId) {
+				for (const life of [...this.lives.values()]) this.stop(life);
+			}
+			this.hostId = body.hostId;
 			this.reconcile(body.plugins);
 			this.publish({ directory: body.directory, conflicts: body.conflicts ?? [], loading: false, ...(clearError ? { error: undefined } : {}) });
 		} catch (error) {

@@ -1362,3 +1362,36 @@ it("rolls inferred chat, evidence and watchpoint back together, then retries onc
 	assert.deepEqual(wp().competencyIds,ev().competencyIds);
 	assert.equal(wp().status,"active");
 });
+
+it("preserves independent skill B when re-evaluating an answer with card help only for A", async () => {
+	const { ensureCompetency, recordTurnEvidence, adjustEvidenceEntry, getLearnerMemorySnapshot } = await import("../src/server/learner-memory.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const { openStore } = await import("../plugins/flashcards/src/store.cjs");
+	const ids = ["Salt", "Water"].map(topic => ensureCompetency({ subject: "Mixed", topic, title: topic }).id);
+	const now = Date.now(), at = new Date(now - 1000).toISOString();
+	openStore(path.join(isolatedDataDir, "core-plugin-data/flashcards")).change((s: {solutionReveals: unknown[]}) => {
+		s.solutionReveals = [{ competencyId: ids[0], at: now - 1 }];
+	});
+	const points: Watchpoint[] = ids.map(id => ({ id: "wp_" + id, subject: "Mixed", topic: "Chemistry",
+		competencyIds: [id], title: "Check", pattern: "Mistake", status: "active", missClass: "execution",
+		source: "manual", evidenceIds: [], createdAt: at, updatedAt: at }));
+	stores.learnerStore.saveWatchpoints([...stores.learnerStore.listWatchpoints(), ...points]);
+	const chat = stores.chatStore.createChat("Mixed", "practice", { subject: "Mixed", competencyIds: ids });
+	const solved = { outcome: "solved", rung: "R0", verdict: "Correct", missClass: null };
+	stores.chatStore.saveMessages(chat.id, [
+		{ role: "assistant", id: "pose", content: [{ type: "toolCall", id: "p", name: "problem", arguments: { statement: "Dissolve?", target: ids, modelSolution: "Yes" } }] },
+		{ role: "toolResult", id: "ack", toolName: "problem", toolCallId: "p", details: {}, content: [] },
+		{ role: "custom", id: "a", customType: "practice-thinking", details: { problemCallId: "p", text: "Yes" } },
+		{ role: "assistant", id: "end", content: [{ type: "toolCall", id: "c", name: "conclude", arguments: solved }] },
+		{ role: "toolResult", id: "ack2", toolName: "conclude", toolCallId: "c", details: {}, content: [] },
+	].map(m => ({ ...m, timestamp: now })) as ChatRecord["messages"]);
+	recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+	const entry = stores.learnerStore.readEvidence().find(e => e.chatId === chat.id)!;
+	assert.deepEqual(entry.cardAssistedCompetencyIds, [ids[0]]);
+	await adjustEvidenceEntry(entry.id, { action: "re_evaluate", reasonCategory: "other",
+		engine: scriptedToolEngine([{ name: "submit_reevaluation", arguments: solved }]) });
+	closeAllAppDbs();
+	const memory = getLearnerMemorySnapshot();
+	assert.deepEqual(ids.map(id => memory.competencies.find(c => c.id === id)?.state.independentProofCount), [0,1]);
+	assert.deepEqual(points.map(p => stores.learnerStore.listWatchpoints().find(w => w.id === p.id)?.status), ["active","resolved"]);
+});

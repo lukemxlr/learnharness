@@ -55,7 +55,7 @@ function validUnicode(text) {
   }
   return true;
 }
-function validateFileInput(input) {
+function validateFileInput(input, source) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('File input must be an object.');
   const { name, markdown } = input;
   nonblank(name, 'File name');
@@ -63,7 +63,8 @@ function validateFileInput(input) {
   if (typeof markdown !== 'string' || !markdown.trim()) fail('Source Markdown must not be empty.');
   if (!validUnicode(markdown)) fail('Source Markdown must contain valid Unicode, without unpaired surrogates.');
   if (Buffer.byteLength(markdown, 'utf8') > 2 * 1024 * 1024) fail('Source Markdown exceeds the 2 MiB UTF-8 limit.');
-  const fingerprint = createHash('sha256').update(JSON.stringify([name, markdown]), 'utf8').digest('hex');
+  const identity = source ? [source.kind, source.id, source.libraryId, source.sha256, markdown] : [name, markdown];
+  const fingerprint = createHash('sha256').update(JSON.stringify(identity), 'utf8').digest('hex');
   return { name, markdown, fingerprint };
 }
 const estimate = prompt => Math.ceil(Buffer.byteLength(instructions + JSON.stringify(resultSchema) + prompt, 'utf8') / 3) + 256;
@@ -106,4 +107,4 @@ function prepareFileChunks(options) {
   return chunks;
 }
 
-module.exports = { instructions, resultSchema, validateResult, validateFileInput, prepareFileChunks };
+module.exports = { instructions, resultSchema, validateResult, validateFileInput, prepareFileChunks, estimate };

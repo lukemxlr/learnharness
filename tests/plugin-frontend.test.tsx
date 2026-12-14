@@ -740,3 +740,23 @@ describe("plugin frontend surface and native importer", () => {
 		assert.doesNotMatch(provider, /new EventSource|setInterval/);
 	});
 });
+
+it("replaces open Flashcards lifecycles in both clients on host change, even at the same code revision", async () => {
+	let hostId = "before";
+	const clients = [0, 1].map(() => {
+		const signals: AbortSignal[] = [];
+		const { manager } = fixture({ activate(ctx) { signals.push(ctx.signal); } },
+			{ fetch: async () => Response.json({ plugins: [info("flashcards")], directory: "/test", hostId }) });
+		return { manager, signals };
+	});
+	for (const { manager } of clients) { await manager.reload(); await tick(); }
+	hostId = "restored";
+	for (const { manager, signals } of clients) {
+		await manager.reload(); await tick();
+		assert.ok(signals[0]!.aborted);
+		assert.equal(signals.length, 2);
+		await manager.reload(); await tick();
+		assert.equal(signals.length, 2);
+		manager.dispose();
+	}
+});

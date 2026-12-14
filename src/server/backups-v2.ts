@@ -6,7 +6,7 @@
  * the legacy JSON pipeline (`src/server/backups.ts`).
  */
 
-import { countFlashcardsJson, mergeFlashcardsJson } from "./flashcard-backup.ts";
+import { countFlashcardsJson, mergeFlashcardsJson, preserveCardArchives } from "./flashcard-backup.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -3660,26 +3660,34 @@ function prepareMergedFilesInStaging(opts: {
 
 	// 3. core-plugin-data (including Flashcards v1 merge)
 	const incomingPluginEntries = dataEntries.filter((e) => e.path.startsWith("core-plugin-data/"));
-	if (incomingPluginEntries.length > 0) {
+	const cardPath = "core-plugin-data/flashcards/flashcards.json";
+	const incomingCards = incomingPluginEntries.find(e => e.path === cardPath);
+	const incomingNodes = incomingGraphEntries.find(e => e.path === "graph/nodes.jsonl");
+	const targetCards = path.join(/* turbopackIgnore: true */ targetDir, cardPath);
+	const targetNodes = path.join(/* turbopackIgnore: true */ targetDir, "graph", "nodes.jsonl");
+	const withArchives = (bytes: Buffer, nodes?: string) => preserveCardArchives(bytes, visit => {
+		if (nodes && fs.existsSync(nodes)) forEachJsonlRecordInFileSync(nodes, visit);
+	});
+	const existing = (incomingCards || incomingNodes) && fs.existsSync(targetCards) ? fs.readFileSync(targetCards) : null;
+	const original = existing && withArchives(existing, targetNodes);
+	if (incomingPluginEntries.length > 0 || existing !== original) {
 		const targetPluginDir = path.join(/* turbopackIgnore: true */ targetDir, "core-plugin-data");
 		const outPluginDir = path.join(/* turbopackIgnore: true */ mergedOutDir, "core-plugin-data");
 		cloneTreeCopy(targetPluginDir, outPluginDir);
 		for (const entry of incomingPluginEntries) {
+			if (entry === incomingCards) continue;
 			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, ...entry.path.split("/"));
 			fs.mkdirSync(/* turbopackIgnore: true */ path.dirname(dest), { recursive: true });
-			if (entry.path === "core-plugin-data/flashcards/flashcards.json") {
-				const existingBytes = fs.existsSync(/* turbopackIgnore: true */ dest)
-					? fs.readFileSync(/* turbopackIgnore: true */ dest)
-					: null;
-				const incomingBytes = fs.readFileSync(/* turbopackIgnore: true */ entry.diskPath);
-				const { mergedText, addedOrUpdated } = mergeFlashcardsJson(existingBytes, incomingBytes);
-				flashcardsRestored = addedOrUpdated;
-				if (mergedText !== existingBytes?.toString("utf8")) {
-					writeFileAtomicSync(dest, mergedText, { exclusiveToken });
-				}
-			} else if (!fs.existsSync(/* turbopackIgnore: true */ dest)) {
-				linkOrCopyFile(entry.diskPath, dest);
-			}
+			if (!fs.existsSync(/* turbopackIgnore: true */ dest)) linkOrCopyFile(entry.diskPath, dest);
+		}
+		const merged = incomingCards && mergeFlashcardsJson(original,
+			withArchives(fs.readFileSync(incomingCards.diskPath), incomingNodes?.diskPath));
+		flashcardsRestored = merged?.addedOrUpdated ?? 0;
+		const text = merged?.mergedText ?? original?.toString("utf8");
+		if (text !== undefined && text !== existing?.toString("utf8")) {
+			const dest = path.join(/* turbopackIgnore: true */ mergedOutDir, cardPath);
+			fs.mkdirSync(path.dirname(dest), { recursive: true });
+			writeFileAtomicSync(dest, text, { exclusiveToken, mode: 0o600 });
 		}
 		if (fs.existsSync(/* turbopackIgnore: true */ outPluginDir)) mergedTopItems.add("core-plugin-data");
 	}
@@ -4819,14 +4827,6 @@ export async function restoreFromArchiveSourceV2Async(options: {
 		setMaintenancePhase(targetDir, "reloading");
 		try {
 			return await withProfileReloadScope(targetDir, async () => {
-				emit("activity-index-changed", {});
-				emit("chats-changed", {});
-				emit("jobs-changed", {});
-				emit("sources-changed", {});
-				emit("learner-memory-changed", {});
-				emit("goals-changed", {});
-				emit("exam-sim-changed", {});
-				emit("library-changed", {});
 				if (options.postCommitReload) {
 					try {
 						await options.postCommitReload();
@@ -4841,6 +4841,16 @@ export async function restoreFromArchiveSourceV2Async(options: {
 			});
 		} finally {
 			setMaintenancePhase(targetDir, "idle");
+			// Subscribers immediately read the profile. Publish only once those reads are admitted.
+			if (options.postCommitReload) emit("plugins-changed", {});
+			emit("activity-index-changed", {});
+			emit("chats-changed", {});
+			emit("jobs-changed", {});
+			emit("sources-changed", {});
+			emit("learner-memory-changed", {});
+			emit("goals-changed", {});
+			emit("exam-sim-changed", {});
+			emit("library-changed", {});
 		}
 	});
 }

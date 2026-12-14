@@ -233,7 +233,7 @@ export function isInsideAdmittedLocalWork(dataDir?: string): boolean {
 }
 
 /**
- * Run the internal post-commit reload section (`emit(...)` + `reloadPluginsAfterDataChange()`)
+ * Run the internal post-commit plugin reload before notifying external readers
  * inside a narrow, explicit reload scope for `dataDir` while external routes remain blocked (`409`).
  */
 export async function withProfileReloadScope<T>(dataDir: string, fn: () => Promise<T> | T): Promise<T> {

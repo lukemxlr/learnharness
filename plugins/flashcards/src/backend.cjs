@@ -420,6 +420,20 @@ function activate(ctx) {
   });
   function rememberFilePlan(file, resolved, state, source, ranges, retryOf) {
     const plans = fileGeneration.prepareFileChunks({ name: file.name, markdown: file.markdown, chunkBudget: state.settings.chunkBudget, ...(ranges ? { ranges } : {}) });
+    if (file.visualPages?.length) {
+      if (!resolved.entry.input?.includes('image')) {
+        if (file.visualOnly) fail('This source requires a model with image input. Choose a vision model or create a card manually.');
+        file.notices.push('This model can only use the extracted text. Visual pages will be skipped.');
+      } else {
+        // Offer visual material once per file, not to every chunk of a large document.
+        const first = plans.find(p => p.start === 0);
+        if (first) {
+          first.prompt += '\nUse read_material_pages for relevant visual pages only. Source ID: ' + file.source.libraryId +
+            '. Available visual pages: ' + file.visualPages.join(', ') + '. Do not infer facts from unread pages.';
+          first.tokens = fileGeneration.estimate(first.prompt);
+        }
+      }
+    }
     const id = randomUUID(), sourceId = source?.id ?? randomUUID(), deckId = source?.deckId ?? randomUUID();
     preflights.set(id, { kind: 'file', file, sourceId, deckId, retryOf, revision: state.revision, settingsHash: fingerprint(state.settings), model: resolved.spec, plans, createdAt: Date.now() });
     for (const [key, value] of preflights) if (Date.now() - value.createdAt > 600000) preflights.delete(key);
@@ -428,7 +442,7 @@ function activate(ctx) {
   async function libraryFile(ref) {
     const data = await ctx.readFlashcardFile(ref);
     alive();
-    return { ...fileGeneration.validateFileInput(data), source: data.source, notices: data.notices };
+    return { ...fileGeneration.validateFileInput(data, data.source), source: data.source, notices: data.notices, visualOnly: data.visualOnly, visualPages: data.visualPages };
   }
   register('preflight-library', async ref => {
     const file = await libraryFile(ref);
@@ -483,7 +497,7 @@ function activate(ctx) {
     if (plan.revision !== store.get().revision || plan.settingsHash !== fingerprint(store.get().settings) || fingerprint(plan.model) !== fingerprint(resolved.spec)) fail('The library or model changed. Run preflight again.');
     if (plan.kind === 'file') {
       if (plan.file.source && ctx.flashcardSource(plan.file.source).sha256 !== plan.file.source.sha256) fail('Library file changed. Run preflight again.');
-      const checked = fileGeneration.validateFileInput(plan.file);
+      const checked = fileGeneration.validateFileInput(plan.file, plan.file.source);
       if (checked.fingerprint !== plan.file.fingerprint) fail('The file changed. Run preflight again.');
       if (plan.retryOf) fileSource(store.get(), plan.sourceId);
     } else {
@@ -518,7 +532,9 @@ function activate(ctx) {
           if (store.get().batches.find(b => b.id === batchId).cancelRequested) return;
           const p = plan.plans[index];
           // Leave output sizing and context fit to native Pi/provider handling.
-          const task = ctx.workers.start(plan.kind === 'file' ? 'generate-file-facts-v1' : 'generate-cues-v1', { requestId: chunk.requestId, input: plan.kind === 'file' ? { ...p.input, sourceId: plan.sourceId } : p.input, prompt: p.prompt, model: plan.model, purpose: 'user', options: { timeoutMs: 120000, maxRetries: 0 } });
+          const ref = plan.file?.source;
+          const material = ref && { kind: ref.kind, id: ref.id, libraryId: ref.libraryId, sha256: ref.sha256 };
+          const task = ctx.workers.start(plan.kind === 'file' ? 'generate-file-facts-v1' : 'generate-cues-v1', { requestId: chunk.requestId, input: plan.kind === 'file' ? { ...p.input, sourceId: plan.sourceId, ...(material ? { material } : {}) } : p.input, prompt: p.prompt, model: plan.model, purpose: 'user', options: { timeoutMs: 120000, maxRetries: 0 } });
           change(s => { const c = s.batches.find(b => b.id === batchId).chunks.find(c => c.id === chunk.id); c.taskId = task.id; c.status = 'queued'; }, 'batch-changed');
           watch(batchId, chunk.id, task.id);
         } catch (error) {

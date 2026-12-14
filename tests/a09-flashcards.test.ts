@@ -267,8 +267,14 @@ it("keeps a shared schedule on deck removal and persists graph removal with extr
 		assert.deepEqual(disk().solutionReveals, before.solutionReveals);
 	};
 	verify();
+	// A legacy store or an interruption after the node rewrite has no explicit flag yet.
+	fs.writeFileSync(file, JSON.stringify(before));
+	const implicit = createBackupSnapshotV2({ reason: "manual", dataDir: TEST_ROOT });
 	await restoreBackupSnapshotV2Async({ id: active.id, mode: "merge", dataDir: TEST_ROOT });
 	assert.ok(stores.graphStore.readNodes().some(n => n.id === node.id));
+	verify();
+	fs.writeFileSync(file, JSON.stringify(before));
+	await restoreBackupSnapshotV2Async({ id: implicit.id, mode: "merge", dataDir: TEST_ROOT });
 	verify();
 	fs.writeFileSync(file, JSON.stringify(before));
 	await restoreBackupSnapshotV2Async({ id: archived.id, mode: "replace", dataDir: TEST_ROOT });
@@ -291,5 +297,34 @@ it("merge preserves exposures and archives regardless of card version and is ide
 		assert.equal(merged.propositions.n_ion.archived, true);
 		assert.ok(merged.solutionReveals.length >= 2);
 		assert.equal(mergeFlashcardsJson(Buffer.from(result.mergedText), b).mergedText, result.mergedText);
+	}
+});
+
+it("retains the actual review across equal-version deck edits in either merge direction", async () => {
+	const { mergeFlashcardsJson } = await import("../src/server/flashcard-backup.ts");
+	const call = plugin();
+	const a = call("create-deck", { name: "One" }).decks[0].id;
+	const b = call("create-deck", { name: "Two" }).decks[1].id;
+	const { propositionId } = call("create-card", { name: "Shared", deckId: a, question: "Q?", answer: "A", requestId: "one" });
+	call("set-memberships", { propositionId, deckIds: [a,b] });
+	const original = fs.readFileSync(file);
+	call("delete-deck", { id: a });
+	const edited = fs.readFileSync(file);
+	fs.writeFileSync(file, original);
+	const other = plugin();
+	const ticketId = other("next-review").ticket.id;
+	other("reveal-review", { ticketId });
+	other("rate-review", { ticketId, requestId: "once", rating: 4 });
+	const reviewed = fs.readFileSync(file);
+	const expected = disk().propositions[propositionId];
+	for (const [left, right] of [[edited, reviewed], [reviewed, edited]] as const) {
+		const merged = mergeFlashcardsJson(left, right).mergedText;
+		fs.writeFileSync(file, mergeFlashcardsJson(Buffer.from(merged), right).mergedText);
+		const restart = plugin();
+		assert.deepEqual(disk().propositions[propositionId].schedule, expected.schedule);
+		assert.equal(disk().propositions[propositionId].firstReviewedAt, expected.firstReviewedAt);
+		assert.equal(disk().reviews.length, 1);
+		assert.equal(restart("next-review").ticket, null);
+		assert.ok(restart("get-state").decks.every((d: {newToday: number}) => d.newToday === 1));
 	}
 });

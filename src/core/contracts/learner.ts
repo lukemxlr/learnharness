@@ -316,7 +316,7 @@ export function formatRungLabel(rung: PracticeRung | null | undefined): string {
 }
 
 export function hasConfirmedSupport(entry: EvidenceEntry, assessment: EvidenceAssessment): boolean {
-	return entry.independence === "assisted" || !!entry.cardAssistedCompetencyIds?.length || [entry.original, assessment].some(
+	return entry.independence === "assisted" || [entry.original, assessment].some(
 		a => a.outcome === "solved_with_hints" || (a.rung && a.rung !== "R0"),
 	);
 }

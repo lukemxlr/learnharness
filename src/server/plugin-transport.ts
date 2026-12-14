@@ -15,6 +15,7 @@ import type { PluginFrontendContext, PluginInfo } from "../core/plugins.ts";
 
 /** Thin HTTP adapter, separately injectable so its tests never boot plugins. */
 export interface PluginTransportHost {
+	hostId?: string;
 	list(): PluginInfo[];
 	conflicts(): { id: string; error: string }[];
 	refresh(): Promise<void>;
@@ -68,7 +69,7 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 			);
 		}
 	};
-	const catalog = (host: PluginTransportHost) => ({ plugins: host.list(), directory: deps.directory, conflicts: host.conflicts() });
+	const catalog = (host: PluginTransportHost) => ({ hostId: host.hostId, plugins: host.list(), directory: deps.directory, conflicts: host.conflicts() });
 	return {
 		list: () => guarded(async () => json(catalog(await deps.getHost()))),
 		refresh: (request: Request) => guarded(async () => {

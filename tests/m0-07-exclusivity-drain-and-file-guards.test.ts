@@ -968,6 +968,13 @@ describe("M0-07 Final Review Blockers 1, 2, 3 & 5 (TDD regressions)", () => {
 		const reloadEntered = deferred();
 		const releaseReload = deferred();
 		let internalReloadWriteOk = false;
+		const { subscribe } = await import("../src/core/events.ts");
+		const notifications: string[] = [];
+		const unsubscribe = subscribe(({ type }) => {
+			if (type === "plugins-changed" || type === "chats-changed" || type === "sources-changed") {
+				notifications.push(type + "/" + getMaintenancePhase(DATA_DIR));
+			}
+		});
 
 		const restorePromise = restoreFromArchiveSourceV2Async({
 			source: baselineArchive,
@@ -1007,7 +1014,8 @@ describe("M0-07 Final Review Blockers 1, 2, 3 & 5 (TDD regressions)", () => {
 		assert.equal(reloadAttRes.status, 409, `expected 409 during reloading, got ${reloadAttRes.status}`);
 
 		releaseReload.release();
-		await restorePromise;
+		await restorePromise.finally(unsubscribe);
+		assert.deepEqual(notifications.sort(), ["chats-changed/idle", "plugins-changed/idle", "sources-changed/idle"]);
 
 		assert.equal(internalReloadWriteOk, true, "internal postCommitReload scope must succeed during reloading");
 		assert.equal(getMaintenancePhase(DATA_DIR), "idle");
