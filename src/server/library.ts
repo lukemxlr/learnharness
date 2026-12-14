@@ -1491,6 +1491,7 @@ export function expandLibraryRefsToMaterialSources(
 		out.push({
 				sourceKind: "library_file",
 				sourceId: entry.id,
+				contentHash: entry.sha256,
 				displayName: `library://${entry.relPath}`,
 				mimeType: entry.mimeType,
 				readBytes: () => {
@@ -1550,6 +1551,7 @@ export function expandSessionLibraryAccessToMaterialSources(
 			.map((entry): MaterialBundleSource => ({
 				sourceKind: "library_file",
 				sourceId: entry.id,
+				contentHash: entry.sha256,
 				displayName: `library://${entry.relPath}`,
 				mimeType: entry.mimeType!,
 				readBytes: () => {

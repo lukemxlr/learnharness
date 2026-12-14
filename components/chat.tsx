@@ -2,6 +2,8 @@
 
 import { FlashcardLink } from "@/components/flashcard-link";
 import type { ProblemSkipReason } from "@/src/core";
+import type { PlannedSession } from "@/src/core";
+import { SessionPlanStatus } from "@/components/session-plan-status";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
@@ -283,6 +285,7 @@ export function Chat({
 	initialLibraryAccess,
 	initialAmbiguousLibraryIds,
 	studyPlanTopic,
+	plannedSession,
 	kind = "teach",
 }: {
 	chatId: string;
@@ -310,6 +313,8 @@ export function Chat({
 	initialLibraryAccess?: SessionLibraryAccess;
 	initialAmbiguousLibraryIds?: string[];
 	studyPlanTopic?: { goalId: string; id: string; title: string };
+	/** Spec chosen in the study calendar before launch, with planned-source read status. */
+	plannedSession?: PlannedSession;
 }) {
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
@@ -2104,6 +2109,7 @@ export function Chat({
 							className="block w-fit max-w-full truncate rounded-sm text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2">
 							↖ Study Plan · {studyPlanTopic.title}
 						</Link>
+						{plannedSession && <SessionPlanStatus chatId={chatId} initial={plannedSession} refreshKey={status} />}
 					</div>
 				)}
 

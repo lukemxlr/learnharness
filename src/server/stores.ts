@@ -17,6 +17,7 @@ import { createSqliteLearnerStore } from "../store/sqlite/learner.ts";
 import { createSqliteGoalsStore } from "../store/sqlite/goals.ts";
 import { createSqliteActivityIndexStore } from "../store/sqlite/activity-index.ts";
 import { createSqliteExamSimStore } from "../store/sqlite/exam-sim.ts";
+import { createSqliteStudyCalendarStore } from "../store/sqlite/study-calendar.ts";
 import { graphStore } from "../store/graph.ts";
 import { sourceOrganizationStore } from "../store/source-organization.ts";
 import { settingsStore } from "../store/settings.ts";
@@ -37,6 +38,7 @@ export const stores = {
 	goalsStore: createSqliteGoalsStore(),
 	activityIndexStore: createSqliteActivityIndexStore(),
 	examSimStore: createSqliteExamSimStore(),
+	studyCalendarStore: createSqliteStudyCalendarStore(),
 };
 
 export type Stores = typeof stores;

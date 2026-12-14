@@ -11,12 +11,18 @@
 
 import type { AttachmentMimeType } from "../core/contracts/attachments.ts";
 import { attachmentExtensionOf, isDocumentAttachmentMime, isTextAttachmentMime } from "../core/contracts/attachments.ts";
-import type { MaterialCoverageEntry, MaterialCoverageStatus } from "../core/contracts/goals.ts";
+import type { MaterialCoverageEntry, MaterialCoverageStatus, MaterialWorth } from "../core/contracts/goals.ts";
 import { readAttachmentBytes } from "./attachments.ts";
 import { extractDocumentFromBytes, type ExtractedVisualAsset } from "./document-extract.ts";
 import { inspectPdfBytes, renderPdfPagesFromBytes, type InspectedPdfDocument } from "./pdf-page-inspector.ts";
 
 export interface MaterialBundleSource {
+	contentHash?: string;
+	planningKind?: import("../core/goals/study-planner.ts").ReadingKind | "duplicate";
+	/** Effective worth from the study index (learner override or computed rating). */
+	planningWorth?: MaterialWorth;
+	/** True when planningWorth is the learner's own override rather than the computed rating. */
+	planningOverride?: boolean;
 	sourceKind: MaterialCoverageEntry["sourceKind"];
 	sourceId: string;
 	displayName: string;
@@ -53,6 +59,33 @@ const EXAM_SPECIFIC_NAME_RE =
 	/(?:^|[\s._/-])(review|syllabus|exam|midterm|final|klausur|quiz|mock|practice|cheat[-_ ]?sheet|study[-_ ]?guide|summary|rubric|outline|problem[-_ ]?set|homework|assignment|recap|prep|prüfung|pruefung|altklausur)(?:$|[\s._/-])/i;
 const REFERENCE_BOOK_NAME_RE =
 	/(?:^|[\s._/-])(text[-_ ]?book|book|handbook|manual|encyclopedia|compendium|reference|edition|lehrbuch|skript[-_ ]?gesamt)(?:$|[\s._/-])/i;
+/*
+ * Spanish names, matched against the accent-folded name. Deliberately narrow:
+ * "parciales" (derivadas parciales), "final" alone (proyecto final de grado is
+ * already covered by the English list) and bare month names (calendario enero)
+ * are NOT exam signals; a month only counts next to a year (junio 2023, 2023-enero).
+ */
+const SPANISH_EXAM_SPECIFIC_NAME_RE =
+	/(?:^|[\s._/-])(exam[eé]n(?:es)?|parcial(?:[\s._-]?\d)?|(?:primer|segundo|tercer)[\s._-]parcial|convocatoria|extraordinari[oa]|ordinari[oa]|simulacro|repaso|resumen(?:es)?|temario|gu[ií]a[\s._-](?:docente|de[\s._-]estudio)|soluci[oó]n(?:es)?|solucionario|resuelt[oa]s|ejercicios|problemas|bolet[ií]n|hoja[\s._-]de[\s._-](?:problemas|ejercicios)|relaci[oó]n[\s._-]de[\s._-](?:problemas|ejercicios)|tarea|entregable)(?:$|[\s._/-])/i;
+const SPANISH_EXAM_SESSION_RE =
+	/(?:^|[\s._/-])(?:(?:ene(?:ro)?|feb(?:rero)?|jun(?:io)?|jul(?:io)?|sep(?:t(?:iembre)?)?|dic(?:iembre)?)[\s._-]*(?:19|20)\d{2}|(?:19|20)\d{2}[\s._-]*(?:ene(?:ro)?|feb(?:rero)?|jun(?:io)?|jul(?:io)?|sep(?:t(?:iembre)?)?|dic(?:iembre)?))(?:$|[\s._/-])/i;
+const SPANISH_REFERENCE_NAME_RE =
+	/(?:^|[\s._/-])(libro(?:s)?|manual(?:es)?|bibliograf[ií]a|compendio|enciclopedia|edici[oó]n|referencia|texto[\s._-]base)(?:$|[\s._/-])/i;
+
+const foldAccents = (name: string) => name.normalize("NFD").replace(/\p{M}/gu, "");
+
+/** Exam-specific (past papers, solutions, problem sheets, syllabus, review) by file name, English/German/Spanish. */
+export function isExamSpecificName(name: string) {
+	const folded = foldAccents(name);
+	return EXAM_SPECIFIC_NAME_RE.test(name) || EXAM_SPECIFIC_NAME_RE.test(folded) ||
+		SPANISH_EXAM_SPECIFIC_NAME_RE.test(folded) || SPANISH_EXAM_SESSION_RE.test(folded);
+}
+
+/** Bulky reference books by file name, English/German/Spanish. */
+export function isReferenceBookName(name: string) {
+	const folded = foldAccents(name);
+	return REFERENCE_BOOK_NAME_RE.test(name) || SPANISH_REFERENCE_NAME_RE.test(folded);
+}
 
 function classifyMaterialRelevance(item: {
 	displayName: string;
@@ -60,13 +93,17 @@ function classifyMaterialRelevance(item: {
 	unitsTotal: number;
 	charsTotal: number;
 	unitKind: MaterialCoverageEntry["unitKind"];
+	worth?: MaterialWorth;
 }): { tier: RelevanceTier; weight: number } {
+	// The study index rating (or the learner's override) is more informed than the file name.
+	if (item.worth === "essential") return { tier: "exam_specific", weight: 3 };
+	if (item.worth === "on_demand") return { tier: "reference", weight: 1 };
 	const name = item.displayName.split("/").pop() ?? item.displayName;
-	if (EXAM_SPECIFIC_NAME_RE.test(name)) {
+	if (isExamSpecificName(name)) {
 		return { tier: "exam_specific", weight: 3 };
 	}
 	if (
-		REFERENCE_BOOK_NAME_RE.test(name) ||
+		isReferenceBookName(name) ||
 		item.charsTotal >= 100_000 ||
 		(item.unitKind === "pages" && item.unitsTotal >= 80)
 	) {
@@ -104,8 +141,8 @@ interface PreparedSourceItem {
 
 function filenameRelevanceWeight(displayName: string): number {
 	const name = displayName.split("/").pop() ?? displayName;
-	if (EXAM_SPECIFIC_NAME_RE.test(name)) return 3;
-	if (REFERENCE_BOOK_NAME_RE.test(name)) return 1;
+	if (isExamSpecificName(name)) return 3;
+	if (isReferenceBookName(name)) return 1;
 	return 2;
 }
 
@@ -119,6 +156,33 @@ export function preRankMaterialSources(sources: readonly MaterialBundleSource[])
 		.map((source, index) => ({ source, index, weight: filenameRelevanceWeight(source.displayName) }))
 		.sort((a, b) => b.weight - a.weight || a.index - b.index)
 		.map((entry) => entry.source);
+}
+
+const WORTH_ORDER: Record<MaterialWorth, number> = { essential: 0, complementary: 1, on_demand: 2, redundant: 3, discarded: 4 };
+const worthOrder = (s: MaterialBundleSource) => WORTH_ORDER[s.planningWorth ?? "complementary"];
+
+// A folder of past papers must not displace the syllabus, lectures or worksheets.
+// Within each kind, essential files come first; on-demand files only fill the remaining slots.
+export function balancePlanSources(sources: readonly MaterialBundleSource[]) {
+	const first = [["syllabus"], ["exam"], ["theory", "lesson"], ["exercise", "lab"]];
+	const ranked = sources.map((s, i) => ({ s, i })).sort((a, b) => worthOrder(a.s) - worthOrder(b.s) || a.i - b.i).map(e => e.s);
+	const leading = ranked.filter(s => s.planningWorth !== "on_demand");
+	const groups = first.map(k => leading.filter(s => k.includes(s.planningKind ?? "")));
+	const out: MaterialBundleSource[] = [];
+	for (let i = 0; i < Math.max(...groups.map(g => g.length)); i++) {
+		for (const group of groups) if (group[i]) out.push(group[i]!);
+	}
+	const placed = new Set(out);
+	return out.concat(ranked.filter(s => !placed.has(s)));
+}
+
+/** Held out of the initial brief: redundant/discarded files, and copies, notices and answer keys unless the learner rated them useful. */
+function heldOutReason(s: MaterialBundleSource): string | null {
+	if (s.planningWorth === "redundant" || s.planningWorth === "discarded") {
+		return `${s.planningWorth}${s.planningOverride ? " by you" : ""}`;
+	}
+	if (s.planningOverride) return null;
+	return s.planningKind === "duplicate" || s.planningKind === "admin" || s.planningKind === "solution" ? s.planningKind : null;
 }
 
 export async function assembleMaterialBundle(
@@ -140,10 +204,24 @@ export async function assembleMaterialBundle(
 	const pdfTriageCache = new Map<string, InspectedPdfDocument>();
 	const docTextCache = new Map<string, string>();
 
-	const rankedSources = sources.length > maxSources ? preRankMaterialSources(sources) : sources;
-	const activeSources = rankedSources.slice(0, maxSources);
-	if (rankedSources.length > maxSources) {
-		for (const source of rankedSources.slice(maxSources)) {
+	const rankedSources = sources.some(s => s.planningKind)
+		? balancePlanSources(sources)
+		: sources.length > maxSources ? preRankMaterialSources(sources) : sources;
+	const deferred = rankedSources.filter(s => heldOutReason(s) !== null);
+	const deferredIds = new Set(deferred.map(s => s.sourceId));
+	const eligible = rankedSources.filter(s => !deferredIds.has(s.sourceId));
+	for (const src of deferred) {
+		coverage.push({
+			sourceKind: src.sourceKind, sourceId: src.sourceId, displayName: src.displayName,
+			format: attachmentExtensionOf(src.displayName) || "unknown",
+			status: "partial_budget", unitKind: "lines", unitsTotal: 0, unitsIncluded: 0,
+			charsTotal: 0, charsIncluded: 0, visualAssetsTotal: 0, visualAssetsInspected: 0,
+			warnings: [`Held out of the initial study brief (${heldOutReason(src)}). Original retained.`],
+		});
+	}
+	const activeSources = eligible.slice(0, maxSources);
+	if (eligible.length > maxSources) {
+		for (const source of eligible.slice(maxSources)) {
 			coverage.push({
 				sourceKind: source.sourceKind, sourceId: source.sourceId, displayName: source.displayName,
 				format: attachmentExtensionOf(source.displayName) || "unknown",
@@ -154,7 +232,7 @@ export async function assembleMaterialBundle(
 			});
 		}
 		warnings.push(
-			`${rankedSources.length - maxSources} additional source file(s) exceeded the ${maxSources}-file generation limit and were not included.`,
+			`${eligible.length - maxSources} additional source file(s) exceeded the ${maxSources}-file generation limit and were not included.`,
 		);
 	}
 
@@ -228,6 +306,7 @@ export async function assembleMaterialBundle(
 					unitsTotal: inspected.pageCount,
 					charsTotal: fullText.length,
 					unitKind: "pages",
+					worth: src.planningWorth,
 				});
 				prepared.push({
 					source: { ...src, displayName, mimeType },
@@ -285,6 +364,7 @@ export async function assembleMaterialBundle(
 				unitsTotal: 1,
 				charsTotal: 0,
 				unitKind: "images",
+				worth: src.planningWorth,
 			});
 			prepared.push({
 				source: { ...src, displayName, mimeType },
@@ -325,6 +405,7 @@ export async function assembleMaterialBundle(
 					unitsTotal: doc.unitsTotal,
 					charsTotal: doc.text.length,
 					unitKind: doc.unitKind,
+					worth: src.planningWorth,
 				});
 				prepared.push({
 					source: { ...src, displayName, mimeType },

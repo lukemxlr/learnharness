@@ -4,7 +4,7 @@ import {
 	parseLibraryRefArray,
 	type ExamSimSourceMode,
 } from "@/src/core";
-import { createMockExamSimulation, listExamSimulations } from "@/src/server";
+import { createMockExamSimulation, listExamSimulations, parseCalendarTaskRef, recordCalendarLaunch } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +43,11 @@ export async function POST(req: Request) {
 			...(body.templateOnly === true ? { templateOnly: true } : {}),
 			...(Array.isArray(body.topics) ? { topics: body.topics.map(String) } : {}),
 		});
+		// A mock exam planned in the study calendar: its grading and saved results complete the task and update the plan.
+		const calendarTask = parseCalendarTaskRef(body.calendarTask);
+		if (calendarTask && simulation.goalId) {
+			await recordCalendarLaunch({ ...calendarTask, kind: "mock_exam" }, { kind: "exam_sim", id: simulation.id, goalId: simulation.goalId, mode: "mock_exam" });
+		}
 		return Response.json({ simulation }, { status: 201 });
 	} catch (err) {
 		if (err instanceof ModelsNotConfiguredError || err instanceof ProviderKeyMissingError) {

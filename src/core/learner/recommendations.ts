@@ -32,7 +32,8 @@ export interface RecommendationInput {
 	recentlyShown?: (id: string) => boolean;
 }
 
-function examUrgencyBonus(daysRemaining: number | null | undefined): number {
+/** Ranking bonus for an exam this many days away (0 when past or unknown). Shared with the study calendar priorities. */
+export function examUrgencyBonus(daysRemaining: number | null | undefined): number {
 	if (daysRemaining == null || daysRemaining < 0) return 0;
 	if (daysRemaining <= 3) return 45;
 	if (daysRemaining <= 7) return 30;

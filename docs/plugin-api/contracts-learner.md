@@ -24,6 +24,13 @@
 - [MissClass](#missclass) — supporting declaration
 - [ObservationKind](#observationkind) — supporting declaration
 - [ObservationStatus](#observationstatus) — supporting declaration
+- [PlannedSession](#plannedsession) — supporting declaration
+- [PlannedSessionSource](#plannedsessionsource) — supporting declaration
+- [PlannedSourceDrop](#plannedsourcedrop) — supporting declaration
+- [PlannedSourceDropReason](#plannedsourcedropreason) — supporting declaration
+- [PlannedSourceReadState](#plannedsourcereadstate) — supporting declaration
+- [PlannedSourceReadStatus](#plannedsourcereadstatus) — supporting declaration
+- [PlannedSourceRole](#plannedsourcerole) — supporting declaration
 - [PracticeRung](#practicerung) — supporting declaration
 - [SessionIntent](#sessionintent) — supporting declaration
 - [SessionLearningContext](#sessionlearningcontext) — supporting declaration
@@ -1088,6 +1095,276 @@ Supporting declaration used by a public type. This is not an additional runtime 
 export type ObservationStatus = "unconfirmed" | "confirmed" | "archived";
 ```
 
+## PlannedSession
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export interface PlannedSession {
+    id: string;
+    objective: string;
+    passCriterion: string;
+    priorReview: string[];
+    sources: PlannedSessionSource[];
+    dropped?: PlannedSourceDrop[];
+    readStatus?: PlannedSourceReadStatus[];
+    calendarTaskId?: string;
+}
+```
+
+**Related types:** [PlannedSessionSource](contracts-learner.md#plannedsessionsource), [PlannedSourceDrop](contracts-learner.md#plannedsourcedrop), [PlannedSourceReadStatus](contracts-learner.md#plannedsourcereadstatus).
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [id](#plannedsession-id)
+- [objective](#plannedsession-objective)
+- [passCriterion](#plannedsession-passcriterion)
+- [priorReview](#plannedsession-priorreview)
+- [sources](#plannedsession-sources)
+- [dropped](#plannedsession-dropped)
+- [readStatus](#plannedsession-readstatus)
+- [calendarTaskId](#plannedsession-calendartaskid)
+
+### PlannedSession id
+
+Changes on every launch so late read reports from an older plan are ignored.
+
+```ts
+id: string;
+```
+
+### PlannedSession objective
+
+```ts
+objective: string;
+```
+
+### PlannedSession passCriterion
+
+```ts
+passCriterion: string;
+```
+
+### PlannedSession priorReview
+
+```ts
+priorReview: string[];
+```
+
+### PlannedSession sources
+
+```ts
+sources: PlannedSessionSource[];
+```
+
+### PlannedSession dropped
+
+```ts
+dropped?: PlannedSourceDrop[];
+```
+
+### PlannedSession readStatus
+
+```ts
+readStatus?: PlannedSourceReadStatus[];
+```
+
+### PlannedSession calendarTaskId
+
+The study calendar task this session was launched for. Its evidence completes that task.
+
+```ts
+calendarTaskId?: string;
+```
+
+## PlannedSessionSource
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+One file the learner planned to use, validated against the goal's material and the session's grants.
+
+```ts
+export interface PlannedSessionSource {
+    sourceId: string;
+    path: string;
+    role: PlannedSourceRole;
+    pages?: number[];
+    exercises?: string[];
+}
+```
+
+**Related types:** [PlannedSourceRole](contracts-learner.md#plannedsourcerole).
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [sourceId](#plannedsessionsource-sourceid)
+- [path](#plannedsessionsource-path)
+- [role](#plannedsessionsource-role)
+- [pages](#plannedsessionsource-pages)
+- [exercises](#plannedsessionsource-exercises)
+
+### PlannedSessionSource sourceId
+
+```ts
+sourceId: string;
+```
+
+### PlannedSessionSource path
+
+Server-side display path of the file (never the client's copy).
+
+```ts
+path: string;
+```
+
+### PlannedSessionSource role
+
+```ts
+role: PlannedSourceRole;
+```
+
+### PlannedSessionSource pages
+
+1-indexed pages to read first.
+
+```ts
+pages?: number[];
+```
+
+### PlannedSessionSource exercises
+
+Exercise labels as printed in the file, e.g. "Ejercicio 3".
+
+```ts
+exercises?: string[];
+```
+
+## PlannedSourceDrop
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+A planned source left out at launch. It was never granted.
+
+```ts
+export interface PlannedSourceDrop {
+    sourceId: string;
+    reason: PlannedSourceDropReason;
+}
+```
+
+**Related types:** [PlannedSourceDropReason](contracts-learner.md#plannedsourcedropreason).
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [sourceId](#plannedsourcedrop-sourceid)
+- [reason](#plannedsourcedrop-reason)
+
+### PlannedSourceDrop sourceId
+
+```ts
+sourceId: string;
+```
+
+### PlannedSourceDrop reason
+
+```ts
+reason: PlannedSourceDropReason;
+```
+
+## PlannedSourceDropReason
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export type PlannedSourceDropReason = "not_in_goal_material" | "not_permitted";
+```
+
+## PlannedSourceReadState
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export type PlannedSourceReadState = "pending" | "read" | "partial" | "unavailable";
+```
+
+## PlannedSourceReadStatus
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+Whether the tutor read a planned source in this session.
+
+```ts
+export interface PlannedSourceReadStatus {
+    sourceId: string;
+    state: PlannedSourceReadState;
+    pagesRead?: number[];
+    unreadablePages?: number[];
+    reason?: string;
+    updatedAt: string;
+}
+```
+
+**Related types:** [PlannedSourceReadState](contracts-learner.md#plannedsourcereadstate).
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [sourceId](#plannedsourcereadstatus-sourceid)
+- [state](#plannedsourcereadstatus-state)
+- [pagesRead](#plannedsourcereadstatus-pagesread)
+- [unreadablePages](#plannedsourcereadstatus-unreadablepages)
+- [reason](#plannedsourcereadstatus-reason)
+- [updatedAt](#plannedsourcereadstatus-updatedat)
+
+### PlannedSourceReadStatus sourceId
+
+```ts
+sourceId: string;
+```
+
+### PlannedSourceReadStatus state
+
+```ts
+state: PlannedSourceReadState;
+```
+
+### PlannedSourceReadStatus pagesRead
+
+```ts
+pagesRead?: number[];
+```
+
+### PlannedSourceReadStatus unreadablePages
+
+Planned pages without extractable text that could not be inspected visually.
+
+```ts
+unreadablePages?: number[];
+```
+
+### PlannedSourceReadStatus reason
+
+Plain-English reason when the source is unavailable or only partly read.
+
+```ts
+reason?: string;
+```
+
+### PlannedSourceReadStatus updatedAt
+
+```ts
+updatedAt: string;
+```
+
+## PlannedSourceRole
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+How a planned source is used during the session.
+
+```ts
+export type PlannedSourceRole = "read" | "exercise";
+```
+
 ## PracticeRung
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
@@ -1119,12 +1396,14 @@ export interface SessionLearningContext {
     topicSource?: "manual" | "inferred";
     competencyIds?: string[];
     sessionIntent?: SessionIntent;
+    preferExam?: boolean;
     hiddenWatchpointIds?: string[];
     memoryDisabled?: boolean;
+    plannedSession?: PlannedSession;
 }
 ```
 
-**Related types:** [SessionIntent](contracts-learner.md#sessionintent).
+**Related types:** [PlannedSession](contracts-learner.md#plannedsession), [SessionIntent](contracts-learner.md#sessionintent).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -1135,8 +1414,10 @@ export interface SessionLearningContext {
 - [topicSource](#sessionlearningcontext-topicsource)
 - [competencyIds](#sessionlearningcontext-competencyids)
 - [sessionIntent](#sessionlearningcontext-sessionintent)
+- [preferExam](#sessionlearningcontext-preferexam)
 - [hiddenWatchpointIds](#sessionlearningcontext-hiddenwatchpointids)
 - [memoryDisabled](#sessionlearningcontext-memorydisabled)
+- [plannedSession](#sessionlearningcontext-plannedsession)
 
 ### SessionLearningContext goalId
 
@@ -1180,6 +1461,14 @@ competencyIds?: string[];
 sessionIntent?: SessionIntent;
 ```
 
+### SessionLearningContext preferExam
+
+Choose past papers first for a planned practice session. Never adds grants.
+
+```ts
+preferExam?: boolean;
+```
+
 ### SessionLearningContext hiddenWatchpointIds
 
 Diagnostic watchpoint IDs targeted by a blind retest or contrast drill. MUST NOT be shown to the student while a problem is active.
@@ -1194,6 +1483,14 @@ hiddenWatchpointIds?: string[];
 
 ```ts
 memoryDisabled?: boolean;
+```
+
+### SessionLearningContext plannedSession
+
+The session spec chosen in the study calendar before launch. Its sources never add grants.
+
+```ts
+plannedSession?: PlannedSession;
 ```
 
 ## UserAdjustmentStats

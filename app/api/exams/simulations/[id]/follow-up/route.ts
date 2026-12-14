@@ -1,4 +1,4 @@
-import { ExamSimConflictError, ExamSimValidationError, launchExamFollowUpSession } from "@/src/server";
+import { ExamSimConflictError, ExamSimValidationError, launchExamFollowUpSession, parseCalendarTaskRef, recordCalendarLaunch, stores } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +20,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		});
 		if (!launched) {
 			return Response.json({ error: "Graded practice exam not found" }, { status: 404 });
+		}
+		// A study calendar follow-up of a task missed in a mock exam: the session's evidence then completes it.
+		const calendarTask = parseCalendarTaskRef(body.calendarTask);
+		const sim = calendarTask && taskId ? stores.examSimStore.getSimulation(id) : null;
+		const nodeId = sim?.tasks.find(t => t.id === taskId)?.roadmapNodeId;
+		if (calendarTask && sim?.goalId && nodeId) {
+			await recordCalendarLaunch(calendarTask, { kind: "chat", id: launched.chatId, goalId: sim.goalId, nodeId, mode });
 		}
 		return Response.json(launched, { status: 201 });
 	} catch (err) {

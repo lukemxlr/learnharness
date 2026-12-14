@@ -445,6 +445,7 @@ describe("AC1 live store cutover, side-effect-free imports and boot gate", () =>
 			"learnerStore",
 			"settingsStore",
 			"sourceOrganizationStore",
+			"studyCalendarStore",
 			"themeStore",
 		]);
 	});

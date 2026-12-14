@@ -34,6 +34,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
+	if (new URL(req.url).searchParams.get("view") === "plan") {
+		// Planned session spec and read status only, refreshed by the chat view after each turn.
+		const chat = getChat(id);
+		return chat
+			? Response.json({ plannedSession: chat.learningContext?.plannedSession ?? null }, { headers: { "Cache-Control": "no-store" } })
+			: Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+	}
 	if (new URL(req.url).searchParams.get("view") === "stats") {
 		// Stats refreshes don't adopt history or need plugin availability.
 		const chat = getChat(id);

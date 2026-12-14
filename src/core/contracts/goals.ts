@@ -168,6 +168,27 @@ export interface AdvisoryPivot {
 	dismissed?: boolean;
 }
 
+/**
+ * How much a course file is worth studying for this goal. Computed from the
+ * file's kind, syllabus topic coverage, duplicates or newer versions, exam
+ * relevance and readability; the learner can override it per file.
+ */
+export type MaterialWorth = "essential" | "complementary" | "on_demand" | "redundant" | "discarded";
+export const MATERIAL_WORTH_VALUES: readonly MaterialWorth[] = ["essential", "complementary", "on_demand", "redundant", "discarded"];
+export const MATERIAL_OVERRIDE_NOTE_MAX = 500;
+export const MATERIAL_OVERRIDES_MAX = 2000;
+
+export function isMaterialWorth(value: unknown): value is MaterialWorth {
+	return typeof value === "string" && (MATERIAL_WORTH_VALUES as readonly string[]).includes(value);
+}
+
+/** The learner's own rating for one plan source, keyed by its source id. Files are never deleted. */
+export interface MaterialWorthOverride {
+	worth: MaterialWorth;
+	note?: string;
+	updatedAt: string;
+}
+
 export interface LearningGoal {
 	id: string;
 	kind: GoalKind;
@@ -182,6 +203,8 @@ export interface LearningGoal {
 	libraryRefs?: LibraryRef[];
 	/** Most recent transparent coverage report across attachments + linked library materials. */
 	latestMaterialCoverage?: MaterialCoverageEntry[];
+	/** Learner overrides of the computed material worth, keyed by plan source id (attachment or library entry id). */
+	materialOverrides?: Record<string, MaterialWorthOverride>;
 	scopeContract: ScopeContract;
 	modules: RoadmapModule[];
 	nodes: RoadmapNode[];

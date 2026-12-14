@@ -341,6 +341,15 @@ export interface ActivityIndexStore {
 	clearIndex(): void;
 }
 
+// ─── StudyCalendarStore — M4 Study calendar settings (kv_state "study_calendar") ──
+
+/** One global record: availability, per-date minutes, subject choices and checkmarks. */
+export interface StudyCalendarStore {
+	/** The stored record, or null before the first write. Invalid stored data reads as null. */
+	readCalendar(): import("./goals/study-calendar.ts").StudyCalendarSettings | null;
+	writeCalendar(settings: import("./goals/study-calendar.ts").StudyCalendarSettings): void;
+}
+
 // ─── ExamSimStore — M5 Mock Exam Simulations (data/exams-sim) ────────────────
 
 export interface ExamSimStore {
