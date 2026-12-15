@@ -29,6 +29,11 @@ export type StudyTopic = {
 	examStats?: TopicExamStats;
 	/** What the learner's memory says to look at before this topic. */
 	review?: TopicReview;
+	/**
+	 * The theory lesson of each direct prerequisite (best match first). Used as the theory to read when the
+	 * topic itself matches no lesson, e.g. an exercise-only topic built on an earlier lecture.
+	 */
+	prerequisiteTheory?: Reading[];
 };
 /** Prerequisites, weak skills and the previous session for a topic, from the learner's memory. */
 export type TopicReview = {
@@ -87,15 +92,42 @@ export function normalizeStudyText(text: string) {
 		.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
+/** Separates words glued to numbers in already-normalized text: "02 sesiones03 04" → "02 sesiones 03 04". */
+export function splitNumbers(text: string) {
+	return text.replace(/(\p{L})(\p{N})/gu, "$1 $2").replace(/(\p{N})(\p{L})/gu, "$1 $2");
+}
+
+/** A timed mock exam topic ("Simulacro cronometrado 1", "Mock exam 2"). */
+export function isMockTopic(node: Pick<RoadmapNode, "title">) {
+	return /\b(simulacros?|mock exams?)\b/.test(normalizeStudyText(node.title));
+}
+
+/** The file to practise with: a problem sheet first, then a lab assignment, then a past exam. */
+export function practiceReading(sources: readonly Reading[]): Reading | undefined {
+	return sources.find(s => s.kind === "exercise" && s.exercise) ?? sources.find(s => s.kind === "exercise") ??
+		sources.find(s => isPracticeKind(s.kind)) ?? sources.find(s => s.kind === "exam");
+}
+
+/** The topic's own teaching file: its lecture, else a generic lesson file. */
+export function ownTheoryReading(topic: Pick<StudyTopic, "sources">): Reading | undefined {
+	return topic.sources.find(s => s.kind === "theory") ?? topic.sources.find(s => isTeachingKind(s.kind));
+}
+
+/** The theory to read next to practice: the topic's own lecture, else its prerequisite's lecture. */
+export function theoryReading(topic: Pick<StudyTopic, "sources" | "prerequisiteTheory">): Reading | undefined {
+	return ownTheoryReading(topic) ?? topic.prerequisiteTheory?.[0];
+}
+
 const LAB_RE = /\b(practicas?|laboratorios?|labs?|guion(?:es)?|enunciado de (?:la )?practica|lab (?:sessions?|assignments?|sheets?|manual)|labwork|praktikum)\b/;
 const EXERCISE_RE = /\b(problemas|ejercicios|enunciados?|sesiones|boletin(?:es)?|hojas? de (?:problemas|ejercicios)|relacion(?:es)? de (?:problemas|ejercicios)|exercises?|worksheets?|problem sets?|problems?|homework|ubungen|ubungsblatt)\b/;
 const REFERENCE_RE = /\b(bibliografia|textbooks?|handbook|manual|reference|libros?|lehrbuch)\b/;
 const THEORY_RE = /\b(teoria|apuntes|transparencias|diapositivas|slides?|(?:tema|temas|leccion|lecture|chapter|capitulo|unidad|unit) ?\d+|tema|leccion(?:es)?|lectures?|lecture notes|notes|vorlesung|skript)\b/;
 
 export function classifyReading(path: string, heading = ""): ReadingKind {
-	const name = normalizeStudyText(path.split("/").pop() ?? "");
-	const full = normalizeStudyText(path);
-	const folders = normalizeStudyText(path.split("/").slice(0, -1).join(" "));
+	// "02-Sesiones03-04.pdf" and "05-Leccion05.pdf" name a problem sheet and a lecture: split glued numbers.
+	const name = splitNumbers(normalizeStudyText(path.split("/").pop() ?? ""));
+	const full = splitNumbers(normalizeStudyText(path));
+	const folders = splitNumbers(normalizeStudyText(path.split("/").slice(0, -1).join(" ")));
 	const head = normalizeStudyText(heading.slice(0, 180));
 	const text = name + " " + head;
 	if (/\b(sol|soluc|solucion(?:es)?|resuelt[oa]s?|solutions?|answers?|losungen?)\b/.test(name) ||
@@ -196,9 +228,9 @@ export function tasksForTopic(topic: StudyTopic): CalendarTask[] {
 	function add(mode: TopicTaskMode, minutes: number, reason: string, source?: Reading) {
 		const pastPaper = mode === "practice" && tasks.some(t => t.mode === "practice");
 		const preferred = source ?? (mode === "practice"
-			? (pastPaper ? sources.find(s => s.kind === "exam") : sources.find(s => isPracticeKind(s.kind))) ??
+			? (pastPaper ? sources.find(s => s.kind === "exam") : practiceReading(sources)) ??
 				sources.find(s => s.kind === "exam") ?? sources[0]
-			: mode === "teach" ? sources[0] : undefined);
+			: mode === "teach" ? (isMockTopic(node) ? sources.find(s => s.kind === "exam") : ownTheoryReading(topic)) ?? sources[0] : undefined);
 		const stage = tasks.length;
 		const pastExam = mode === "practice" && !!source && source.kind === "exam";
 		tasks.push({ id: JSON.stringify([topic.goalId, node.id, mode, stage, status, due, topic.evidenceAt]), topic, mode,
@@ -247,9 +279,8 @@ function plannedFrom(r: Reading, role: PlannedSourceRole): PlannedSource {
 export function planSession(topic: StudyTopic, mode: TopicTaskMode, minutes: number, primary?: Reading, pastExam = false):
 	Pick<CalendarTask, "objective" | "priorReview" | "passCriterion" | "sources"> {
 	const title = topic.node.title;
-	const teaching = topic.sources.find(s => isTeachingKind(s.kind));
-	const exercise = primary && (isPracticeKind(primary.kind) || primary.kind === "exam") ? primary
-		: topic.sources.find(s => isPracticeKind(s.kind) && s.exercise) ?? topic.sources.find(s => isPracticeKind(s.kind) || s.kind === "exam");
+	const teaching = theoryReading(topic);
+	const exercise = primary && (isPracticeKind(primary.kind) || primary.kind === "exam") ? primary : practiceReading(topic.sources);
 	const sources: PlannedSource[] = [];
 	const push = (r: Reading | undefined, role: PlannedSourceRole) => {
 		if (r && !sources.some(s => s.id === r.id)) sources.push(plannedFrom(r, role));
@@ -257,9 +288,22 @@ export function planSession(topic: StudyTopic, mode: TopicTaskMode, minutes: num
 	const skills = topic.node.operators.map(o => o.trim()).filter(Boolean).slice(0, 3);
 	const target = exercise ? (exercise.exercise ? `${exercise.exercise} of ${fileLabel(exercise.path)}` : `an exercise from ${where(exercise)}`) : "";
 	let objective: string, passCriterion: string;
+	if (isMockTopic(topic.node) && mode !== "blind_retest" && mode !== "refresh_check") {
+		// A mock exam is sat, not taught: real past-exam exercises, timed, without notes.
+		const paper = primary?.kind === "exam" ? primary : topic.sources.find(s => s.kind === "exam") ?? exercise;
+		const time = Math.max(minutes, topic.node.estimatedMinutes || 0);
+		const what = paper ? (paper.exercise ? `${paper.exercise} of ${fileLabel(paper.path)}` : `the exercises from ${where(paper)} named in the topic`) : "past-exam exercises on these topics";
+		push(paper, "exercise");
+		return {
+			objective: `Sit ${title} under exam conditions: solve ${what} in ${time} minutes, without notes or hints.`,
+			passCriterion: `Finish within ${time} minutes without hints, scoring at least half the points; then go through every mistake.`,
+			sources, priorReview: priorReviewFor(topic, "practice"),
+		};
+	}
 	switch (mode) {
 		case "teach": {
-			const lesson = primary ?? teaching;
+			// A lesson is taught from the topic's own files; a prerequisite's lecture is only read next to practice.
+			const lesson = primary && isTeachingKind(primary.kind) ? primary : ownTheoryReading(topic) ?? primary ?? teaching;
 			push(lesson, "read");
 			push(exercise, "exercise");
 			objective = `Learn ${title}${lesson ? ` from ${where(lesson)}` : ""}` +
@@ -381,7 +425,7 @@ const NEXT_STEP_BONUS = 1000;
 export function adaptTopicTasks(topic: StudyTopic, tasks: CalendarTask[], perf?: TopicPerformance): CalendarTask[] {
 	if (!perf || topic.status === "consolidated") return tasks;
 	if (perf.outcome === "not_passed") {
-		const source = topic.sources.find(s => isPracticeKind(s.kind)) ?? topic.sources.find(s => s.kind === "exam") ?? topic.sources[0];
+		const source = practiceReading(topic.sources) ?? topic.sources[0];
 		const plan = planSession(topic, "practice", 20, source);
 		const what = perf.mode === "mock_exam" ? "mock exam" : "session";
 		const followUp: CalendarTask = {
@@ -440,9 +484,8 @@ export function planTopicLaunch(topic: StudyTopic, mode: TopicTaskMode, opts: {
 	if (own) return { task: own, calendar: false };
 	const minutes = mode === "teach" ? Math.max(10, Math.min(60, topic.node.estimatedMinutes)) : mode === "practice" ? 20 : 15;
 	const source = mode === "practice"
-		? (opts.preferExam ? topic.sources.find(s => s.kind === "exam") : undefined) ?? topic.sources.find(s => isPracticeKind(s.kind)) ??
-			topic.sources.find(s => s.kind === "exam") ?? topic.sources[0]
-		: mode === "teach" ? topic.sources.find(s => isTeachingKind(s.kind)) ?? topic.sources[0] : undefined;
+		? (opts.preferExam ? topic.sources.find(s => s.kind === "exam") : undefined) ?? practiceReading(topic.sources) ?? topic.sources[0]
+		: mode === "teach" ? ownTheoryReading(topic) ?? topic.sources[0] : undefined;
 	const pastExam = mode === "practice" && !!opts.preferExam && source?.kind === "exam";
 	return { calendar: false, task: {
 		id: JSON.stringify(["launch", topic.goalId, topic.node.id, mode]), topic, mode, minutes, stage: 0, source,

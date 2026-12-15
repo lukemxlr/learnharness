@@ -34,7 +34,7 @@ import type {
 } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { examAnalysisDocuments, inspectStudySources, matchReadings, rateMaterials, studyDigest, suggestSources, type IndexedDocument } from "./study-index.ts";
-import type { StudyCourse, TopicReview } from "../core/goals/study-planner.ts";
+import { isMockTopic, type StudyCourse, type StudyTopic, type TopicReview } from "../core/goals/study-planner.ts";
 import { analyzeExams, summarizeExamAnalysis } from "../core/goals/exam-analysis.ts";
 import { nodeMasteryStatus, sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
@@ -855,10 +855,7 @@ export async function analyzeStudyCourse(id: string, signal?: AbortSignal): Prom
 		// Rated, deduplicated past exams only: answer keys and hidden copies never count twice.
 		const exams = analyzeExams(examAnalysisDocuments(docs), goal.nodes);
 		const review = topicReviews(goal, stateMap, canonicalIdMap, competencies ?? [], watchpoints);
-		return {
-			documents: docs.map(({ pages: _pages, hash: _hash, ...summary }) => summary),
-			examAnalysis: summarizeExamAnalysis(exams),
-			topics: goal.nodes.map(node => {
+		const topics: StudyTopic[] = goal.nodes.map(node => {
 				const state = nodeMasteryStatus(node, stateMap, canonicalIdMap);
 				const skills = node.competencyIds.map(cid => stateMap.get(canonicalIdMap.get(cid) ?? cid));
 				return {
@@ -872,7 +869,20 @@ export async function analyzeStudyCourse(id: string, signal?: AbortSignal): Prom
 					...(exams.topics[node.id] ? { examStats: exams.topics[node.id] } : {}),
 					review: review.get(node.id),
 				};
-			}),
+			});
+		// A topic built on an earlier lecture reads that lecture when it matches none itself (Linda exercises → Lección 5).
+		const byNode = new Map(topics.map(t => [t.node.id, t]));
+		for (const topic of topics) {
+			// Mock exams are not lectures: their matched theory is incidental.
+			const theory = topic.node.prerequisites.map(id => byNode.get(id)).filter(p => p && !isMockTopic(p.node))
+				.map(p => p!.sources.find(s => s.kind === "theory"))
+				.filter((r): r is NonNullable<typeof r> => !!r);
+			if (theory.length) topic.prerequisiteTheory = theory;
+		}
+		return {
+			documents: docs.map(({ pages: _pages, hash: _hash, ...summary }) => summary),
+			examAnalysis: summarizeExamAnalysis(exams),
+			topics,
 		};
 	});
 }

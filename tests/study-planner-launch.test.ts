@@ -71,3 +71,35 @@ test("with the exam close, never-studied topics outrank short blind retests of s
 		start, [60, 60, 60, 60, 60, 60, 60]);
 	assert.notEqual(far.days[0]!.tasks[0]?.topic.node.id, "n10");
 });
+
+test("glued numbers in file names: '02-Sesiones03-04' is a problem sheet and '05-Leccion05' a lecture", async () => {
+	const { classifyReading } = await import("../src/core/goals/study-planner.ts");
+	assert.equal(classifyReading("02-Sesiones03-04.pdf"), "exercise");
+	assert.equal(classifyReading("03-Sesiones07-08.pdf"), "exercise");
+	assert.equal(classifyReading("05-Leccion05 (1).pdf"), "theory");
+	assert.equal(classifyReading("Leccion04 (1).pdf"), "theory");
+});
+
+test("practice uses the problem sheet before the lab, and reads the prerequisite's lecture when the topic has none", () => {
+	const lab: Reading = { id: "lab5", path: "library://course/Enunciado práctica 5.pdf", kind: "lab", page: 1, score: 30, reason: "Lab" };
+	const monitors = topic("n6", { status: "watchpoint", sources: [lesson, lab, sheet] });
+	const practice = planTopicLaunch(monitors, "practice").task;
+	assert.deepEqual(practice.sources.map(s => [s.id, s.role]), [["sheet", "exercise"], ["lesson13", "read"]]);
+	// Linda exercises: only a session sheet matches; the theory comes from the prerequisite (Lección 5).
+	const leccion11: Reading = { id: "l11", path: "library://course/05-Leccion05.pdf", kind: "theory", page: 1, score: 50, reason: "Lesson" };
+	const linda = topic("n17", { status: "watchpoint", sources: [sheet, exam], prerequisiteTheory: [leccion11] });
+	assert.deepEqual(planTopicLaunch(linda, "practice").task.sources.map(s => [s.id, s.role]), [["sheet", "exercise"], ["l11", "read"]]);
+	assert.deepEqual(planTopicLaunch(linda, "blind_retest").task.sources.map(s => s.id), ["sheet"], "a blind check reads no theory");
+	// A lesson is taught from the topic's own file, never from a prerequisite's lecture.
+	const review = topic("n13", { sources: [{ ...sheet, id: "repaso", exercise: undefined }], prerequisiteTheory: [leccion11] });
+	assert.equal(planTopicLaunch(review, "teach").task.sources[0]?.id, "repaso");
+});
+
+test("a mock exam topic is sat under exam conditions, not taught", () => {
+	const mock = topic("n11", { sources: [lesson, exam],
+		node: { id: "n11", moduleId: "m", title: "Simulacro cronometrado 1: semáforos y monitores", description: "", operators: [], competencyIds: [], prerequisites: [], estimatedMinutes: 80 } });
+	const plan = planTopicLaunch(mock, "teach").task;
+	assert.match(plan.objective, /^Sit Simulacro cronometrado 1: semáforos y monitores under exam conditions: solve Ejercicio 2 of Colección de exámenes in 80 minutes/);
+	assert.match(plan.passCriterion, /^Finish within 80 minutes without hints/);
+	assert.deepEqual(plan.sources.map(s => [s.id, s.role]), [["exams", "exercise"]]);
+});

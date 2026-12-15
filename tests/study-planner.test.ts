@@ -133,3 +133,19 @@ test("excludes timetable and abbreviated answer files, and finds Spanish nominal
 	const found = matchReadings({ ...topic.node, title: "Decidibilidad, reconocibilidad y reducciones" }, docs);
 	assert.deepEqual(found.sources.map(r => r.id), ["Notes.md"]);
 });
+
+test("a file named in the topic description is matched, and glued session numbers match the topic's range", async () => {
+	const files = [
+		file("Repaso - Cuestiones y ejercicios de concurrencia.md", "Concurrencia frente a paralelismo"),
+		file("03-Sesiones07-08.md", "Pares e impares con Linda"),
+		file("Otro.md", "Nada que ver"),
+	];
+	const docs = await inspectStudySources(files);
+	const review = { title: "Repaso de errores y esquemas clave", description: "20 dic. Repaso - Cuestiones y ejercicios de concurrencia. Repite sin mirar." };
+	assert.deepEqual(matchReadings(review, docs).sources.map(s => s.id), ["Repaso - Cuestiones y ejercicios de concurrencia.md"]);
+	const linda = { title: "Linda: ejercicios de las sesiones 15-16 (pares/impares y pantano)", description: "" };
+	const sheet = matchReadings(linda, docs).sources[0];
+	assert.equal(sheet?.id, "03-Sesiones07-08.md");
+	assert.equal(sheet?.kind, "exercise");
+	assert.equal(sheet?.reason, "Matching lesson number");
+});

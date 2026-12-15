@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-	classifyReading, isPracticeKind, isTeachingKind, normalizeStudyText, topicKeys, topicMatchThreshold, topicTermHits,
+	classifyReading, isPracticeKind, isTeachingKind, normalizeStudyText, splitNumbers, topicKeys, topicMatchThreshold, topicTermHits,
 	type DocumentSummary, type Reading, type ReadingKind,
 } from "../core/goals/study-planner.ts";
 import type { ExamDocument } from "../core/goals/exam-analysis.ts";
@@ -183,6 +183,7 @@ export function matchReadings(node: Pick<RoadmapNode, "title" | "description" | 
 	const lab = !!labTitle || /^(?:practicas?|laboratorios?|labs?|guion)\b/.test(title);
 	const months = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split(" ");
 	const month = months.findIndex(m => title.includes(m)) + 1;
+	const described = " " + normalizeStudyText(node.description ?? "") + " ";
 	const results: Reading[] = [];
 	for (const doc of docs) {
 		const explicit = doc.path === node.sourceRef && doc.path.startsWith("library://");
@@ -190,7 +191,10 @@ export function matchReadings(node: Pick<RoadmapNode, "title" | "description" | 
 		if (doc.kind === "solution" || (doc.kind === "admin" && !usable(doc.override?.worth))) continue;
 		// Redundant or discarded files are skipped, unless the topic explicitly points at an automatically redundant one.
 		if (hiddenFromPlan(doc) && !(explicit && !doc.override)) continue;
-		const path = normalizeStudyText(doc.path.replace(/^library:\/\/[^/]+\//, "").replace(/\.[^.]+$/, ""));
+		const path = splitNumbers(normalizeStudyText(doc.path.replace(/^library:\/\/[^/]+\//, "").replace(/\.[^.]+$/, "")));
+		// The topic's description names this file ("Repaso - Cuestiones y ejercicios de concurrencia").
+		const base = normalizeStudyText((doc.path.split("/").pop() ?? "").replace(/\.[^.]+$/, ""));
+		const mentioned = base.length >= 12 && described.includes(" " + base + " ");
 		const hits = (text: string) => topicTermHits(keys, text);
 		const named = hits(path);
 		const sessionRange = range && path.includes(range[0]);
@@ -215,19 +219,19 @@ export function matchReadings(node: Pick<RoadmapNode, "title" | "description" | 
 		}
 		const specialized = keys.some(k => k.length > 10 && k.endsWith("bilidad") &&
 			doc.pages.some(p => pageText(p).includes(k.slice(0, -7) + "ble")));
-		if (!explicit && !sessionRange && !lectureNumber && !sameLab && !specialized && !paper &&
+		if (!explicit && !mentioned && !sessionRange && !lectureNumber && !sameLab && !specialized && !paper &&
 			(!keys.length || Math.max(named, strongest) < topicMatchThreshold(keys))) continue;
 		if (mock && years.length && !paper && !explicit) continue;
 		const complete = keys.length && (named === keys.length || strongest === keys.length);
 		const practiceSheet = doc.kind === "exercise" && /\b(sesiones|worksheet|problem set)\b/.test(path);
 		const score = (explicit ? 1000 : 0) + (complete ? 28 : 0) + named * 5 + best + priority[doc.kind] +
-			(practiceSheet ? 4 : 0) + (sessionRange ? 90 : 0) + (lectureNumber ? 70 : 0) + (sameLab ? 70 : 0) +
+			(practiceSheet ? 4 : 0) + (sessionRange ? 90 : 0) + (lectureNumber ? 70 : 0) + (sameLab ? 70 : 0) + (mentioned ? 80 : 0) +
 			(paper ? 60 : 0) + recency + (monthMatch ? 40 : 0) +
 			(lab && doc.kind === "lab" ? 36 : lab && doc.kind === "exercise" ? 20 : 0) + worthBonus(doc.worth) -
 			(/\b(presentacion de la asignatura|course overview|objetivos)\b/.test(path) ? 26 : 0);
 		results.push({ id: doc.id, path: doc.path, kind: doc.kind, score, page: page?.number,
 			...(isPracticeKind(doc.kind) || doc.kind === "exam" ? exerciseInfo(page, keys) : {}),
-			reason: explicit ? "Topic source" : sameLab ? "Matching lab number" : sessionRange || lectureNumber ? "Matching lesson number" :
+			reason: explicit ? "Topic source" : mentioned ? "Named in the topic" : sameLab ? "Matching lab number" : sessionRange || lectureNumber ? "Matching lesson number" :
 				paper ? "Matching past paper" : named ? "Topic in file path" : "Topic in document text" });
 	}
 	results.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));

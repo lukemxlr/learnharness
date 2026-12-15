@@ -55,7 +55,8 @@ function savePlannedReadStatus(chatId: string, planId: string, readStatus: Plann
 		console.error(`[chat ${chatId}] planned source status could not be saved:`, err);
 	}
 }
-import { syncChatLibraryAccessWithGoal } from "./goals.ts";
+import { syncChatLibraryAccessWithGoal, validatePlannedSession } from "./goals.ts";
+import { planGoalSessionLaunchSafely } from "./session-launch-plan.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
 import { fileAccessPolicy } from "./file-access.ts";
 import { collectToolCallIds } from "./pi/call-ids.ts";
@@ -777,7 +778,20 @@ export async function handleChatInput(
 	const briefMode = intent === "teach" || intent === "practice" || intent === "blind_retest" || intent === "refresh_check" ? intent : undefined;
 	// The plan is re-validated on every turn (open and resume alike): only sources that are
 	// still both goal material and permitted here are offered; the rest are reported as failed.
-	const planned = record.learningContext?.plannedSession;
+	let planned = record.learningContext?.plannedSession;
+	// A topic session that has no plan (opened before plans existed, or created outside the goal launch) gets
+	// one on its next turn, from the same planner, validated against this session's own grants. Never linked to
+	// a calendar task, and never blocks the turn: on failure or timeout the session goes on without a plan.
+	if (!planned && lessonNode && linkedGoal && briefMode && libraryAccess?.mode !== "off") {
+		const auto = await planGoalSessionLaunchSafely(linkedGoal.id, lessonNode.id, briefMode,
+			record.learningContext?.preferExam ? { preferExam: true } : {});
+		const latest = stores.chatStore.getChat(chatId)?.learningContext;
+		if (auto && latest && !latest.plannedSession) {
+			const { calendarTaskId: _unlinked, ...input } = auto.plannedSession;
+			planned = validatePlannedSession(linkedGoal, libraryAccess, input);
+			stores.chatStore.saveLearningContext?.(chatId, { ...latest, plannedSession: planned });
+		}
+	}
 	let readingOrder = "";
 	let plannedReads: PlannedSourceReadTracker | undefined;
 	if (lessonNode && linkedGoal && briefMode &&

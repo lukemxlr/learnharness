@@ -82,7 +82,9 @@ test("calendar analysis → teaching turn → material read → resume after rev
 		fauxAssistantMessage([fauxText("Study the monitor example.")]),
 	]);
 	await turn(session.openingPrompt);
-	assert.match(prompts[0]!, /Current topic reading order/);
+	// A session launched without a plan is planned on its first turn by the calendar's planner.
+	assert.ok(stores.chatStore.getChat(session.chatId)!.learningContext!.plannedSession, "planned on the first turn");
+	assert.match(prompts[0]!, /Session plan/);
 	assert.match(prompts[0]!, /zz-lecture.md/);
 	assert.ok(toolOutputs.some(text => text.includes("synthetic_read_marker")));
 	const prior = stores.chatStore.getChat(session.chatId)!;
@@ -94,5 +96,7 @@ test("calendar analysis → teaching turn → material read → resume after rev
 	const before = prompts.length;
 	await turn("Continue");
 	assert.ok(prompts.length > before);
-	assert.doesNotMatch(prompts.at(-1)!, /Current topic reading order|zz-lecture.md/);
+	// Access revoked: nothing is offered to read, and the planned lecture is reported as no longer readable.
+	assert.doesNotMatch(prompts.at(-1)!, /Current topic reading order/);
+	assert.match(prompts.at(-1)!, /could NOT be read[^]*zz-lecture\.md/);
 });
