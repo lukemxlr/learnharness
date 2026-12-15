@@ -297,12 +297,22 @@ export interface PlannedSourceReadStatus {
 	updatedAt: string;
 }
 
+/** A prior-review item about another roadmap topic (a prerequisite): evidence from its review probes belongs to that topic. */
+export interface PriorReviewTarget {
+	/** The priorReview item text this target belongs to. */
+	item: string;
+	nodeId: string;
+	competencyIds: string[];
+}
+
 export interface PlannedSession {
 	/** Changes on every launch so late read reports from an older plan are ignored. */
 	id: string;
 	objective: string;
 	passCriterion: string;
 	priorReview: string[];
+	/** The priorReview items about another topic, with that topic's node and competencies. */
+	priorReviewTargets?: PriorReviewTarget[];
 	sources: PlannedSessionSource[];
 	dropped?: PlannedSourceDrop[];
 	readStatus?: PlannedSourceReadStatus[];

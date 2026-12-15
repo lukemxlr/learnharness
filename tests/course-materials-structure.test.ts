@@ -161,7 +161,7 @@ test("exercises a mock exam names by id become its timed sources, in the Markdow
 	const planned = sit.sources.find(s => s.role === "exercise")!;
 	assert.deepEqual(planned.exercises, ["E119", "E124"]);
 	assert.deepEqual(planned.pages, paper.pages);
-	assert.match(sit.objective, /solve E119 and E124 of Colección de enunciados in \d+ minutes/);
+	assert.match(sit.objective, /resolver E119 y E124 de Colección de enunciados en \d+ minutos/);
 
 	// The exam analysis links the named exercises to the mock too.
 	const analysis = analyzeExams([{ id: collection.id, path: collection.path, pages: collection.pages }],

@@ -94,8 +94,8 @@ test("every entry point opens a topic session with a planned session (fictitious
 
 	// (a) Study Plan topic list: { nodeId, mode } (exam-workspace launchSession).
 	const a = await launch({ nodeId: n1!.id, mode: "teach" });
-	assert.match(plan(a.chatId)!.objective, /^Learn Modelo relacional: claves from Tema 1 - Modelo relacional, p\. 2/);
-	assert.deepEqual(sources(a.chatId)[0], [tema1, "read", [2]], "the lecture, at the page about the topic");
+	assert.match(plan(a.chatId)!.objective, /^Aprender Modelo relacional: claves con Tema 1 - Modelo relacional, p\. 1/);
+	assert.deepEqual(sources(a.chatId)[0], [tema1, "read", [1]], "a lesson starts at its first page");
 
 	// (b) Map node → topic inspector: the same route, e.g. practice on a topic.
 	const b = await launch({ nodeId: n2!.id, mode: "practice" });
@@ -107,7 +107,7 @@ test("every entry point opens a topic session with a planned session (fictitious
 
 	// A mock exam is sat under exam conditions with a past-exam exercise.
 	const mock = await launch({ nodeId: n4!.id, mode: "teach" });
-	assert.match(plan(mock.chatId)!.objective, /^Sit Simulacro cronometrado 1 under exam conditions/);
+	assert.match(plan(mock.chatId)!.objective, /^Hacer Simulacro cronometrado 1 en condiciones de examen/);
 	assert.equal(plan(mock.chatId)!.sources[0]?.sourceId, exams);
 
 	// (c) Study calendar: the browser plans from the study course and sends the plan with its calendar task.

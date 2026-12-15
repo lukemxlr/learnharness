@@ -1,5 +1,5 @@
 import type { MaterialWorth, MaterialWorthOverride, RoadmapNode } from "../contracts/goals.ts";
-import { MASTERY_STATUS_LABELS, type MasteryStatus, type PlannedSourceRole } from "../contracts/learner.ts";
+import { MASTERY_STATUS_LABELS, type MasteryStatus, type PlannedSourceRole, type PriorReviewTarget } from "../contracts/learner.ts";
 import { EXERCISE_TYPE_LABELS, type ExamAnalysisSummary, type ExamExerciseRef, type ExamOverlap, type TopicExamStats } from "./exam-analysis.ts";
 
 export type ReadingKind = "syllabus" | "exam" | "exercise" | "lab" | "theory" | "lesson" | "solution" | "reference" | "admin";
@@ -11,6 +11,10 @@ export type Reading = {
 	exercises?: string[];
 	/** Heading of the section `page` refers to, for Markdown/text sections. */
 	section?: string;
+	/** A lesson's main section headings, from its contents page or section headings (no LLM). */
+	outline?: string[];
+	/** Page a teach session starts at: the lesson's first page, or the one section the topic names. */
+	start?: number;
 };
 export type DocumentSummary = {
 	id: string; path: string; kind: ReadingKind; reason: string; duplicate?: boolean; visual?: boolean;
@@ -50,7 +54,7 @@ export type StudyTopic = {
 };
 /** Prerequisites, weak skills and the previous session for a topic, from the learner's memory. */
 export type TopicReview = {
-	prerequisites: { nodeId: string; title: string; status: MasteryStatus }[];
+	prerequisites: { nodeId: string; title: string; status: MasteryStatus; competencyIds?: string[] }[];
 	/** Skills and active watchpoints of this topic that still need practice. */
 	weakSkills: string[];
 	lastSession?: { title: string; at: string };
@@ -85,6 +89,8 @@ export type CalendarTask = {
 	objective: string;
 	/** What to review quickly before starting. Empty when nothing needs review. */
 	priorReview: string[];
+	/** The priorReview items about another topic, with its node and competencies (review evidence goes there). */
+	priorReviewTargets?: PriorReviewTarget[];
 	/** Measurable check, aligned with the mastery signals (hints used, check questions answered). */
 	passCriterion: string;
 	/** Files, pages and exercises for this session, in reading order. */
@@ -99,6 +105,28 @@ export function isTeachingKind(kind: ReadingKind) {
 export function isPracticeKind(kind: ReadingKind) {
 	return kind === "exercise" || kind === "lab";
 }
+
+/** PDF text with accents split off their letter ("Introducci´on") rejoined for display ("Introducción"). */
+export function rejoinAccents(text: string) {
+	const marks: Record<string, string> = { "´": "\u0301", "`": "\u0300", "¨": "\u0308", "˜": "\u0303" };
+	return text.replace(/([´`¨˜])\s?(\p{L})/gu, (_, m: string, l: string) => (l === "ı" ? "i" : l) + marks[m]).replace(/ı/g, "i").normalize("NFC");
+}
+
+export type CourseLanguage = "es" | "en";
+const SPANISH_RE = /\b(el|la|los|las|del|de|y|en|con|para|por|una?|lecci[oó]n|tema|ejercicios?|teor[ií]a|pr[aá]cticas?|ex[aá]men(es)?|algoritmos?|sistemas?|introducci[oó]n|apuntes|transparencias|enunciados|colecci[oó]n)\b/gi;
+const ENGLISH_RE = /\b(the|and|of|to|with|for|in|an?|lesson|lecture|chapter|exercises?|theory|practice|exams?|notes|slides|introduction|problems?)\b/gi;
+/** The course language, from the topic's titles and its material's names and contents headings. Defaults to English. */
+export function courseLanguage(texts: readonly (string | undefined)[]): CourseLanguage {
+	const joined = rejoinAccents(texts.filter(Boolean).join(" "));
+	const es = (joined.match(SPANISH_RE)?.length ?? 0) + 2 * (joined.match(/[ñ¿¡áéíóú]/gi)?.length ?? 0);
+	return es >= 3 && es > (joined.match(ENGLISH_RE)?.length ?? 0) ? "es" : "en";
+}
+export function topicLanguage(topic: Pick<StudyTopic, "node" | "sources">): CourseLanguage {
+	return courseLanguage([topic.node.title, topic.node.description, ...topic.sources.slice(0, 4).flatMap(s => [s.path, ...(s.outline ?? [])])]);
+}
+const STATUS_ES: Record<MasteryStatus, string> = {
+	untested: "sin empezar", watchpoint: "necesita práctica", with_hints: "con pistas", provisional_independent: "casi", consolidated: "dominado",
+};
 
 export function normalizeStudyText(text: string) {
 	// PDF text layers often split accents off their letter ("teor´ıa", "dise˜no"): rejoin them first.
@@ -318,10 +346,12 @@ export function tasksForTopic(topic: StudyTopic): CalendarTask[] {
 const fileLabel = (path: string) => (path.split("/").pop() ?? path).replace(/\.[^.]+$/, "");
 const where = (r: Pick<Reading, "path" | "page">) => fileLabel(r.path) + (r.page ? ", p. " + r.page : "");
 /** "E119 and E124" or "Ejercicio 2": every exercise a reading names. */
-const exerciseNames = (r: Pick<Reading, "exercise" | "exercises">) => {
+const exerciseNames = (r: Pick<Reading, "exercise" | "exercises">, lang: CourseLanguage = "en") => {
 	const list = r.exercises?.length ? r.exercises : r.exercise ? [r.exercise] : [];
-	return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list.at(-1) : list[0] ?? "";
+	return list.length > 1 ? list.slice(0, -1).join(", ") + (lang === "es" ? " y " : " and ") + list.at(-1) : list[0] ?? "";
 };
+const joinList = (items: string[], lang: CourseLanguage) =>
+	items.length > 1 ? items.slice(0, -1).join(", ") + (lang === "es" ? " y " : " and ") + items.at(-1) : items[0] ?? "";
 
 function plannedFrom(r: Reading, role: PlannedSourceRole): PlannedSource {
 	const pages = r.pages?.length ? r.pages : r.page ? [r.page] : [];
@@ -336,8 +366,9 @@ function plannedFrom(r: Reading, role: PlannedSourceRole): PlannedSource {
  * and no weak points, so the check stays blind.
  */
 export function planSession(topic: StudyTopic, mode: TopicTaskMode, minutes: number, primary?: Reading, pastExam = false):
-	Pick<CalendarTask, "objective" | "priorReview" | "passCriterion" | "sources"> {
+	Pick<CalendarTask, "objective" | "priorReview" | "priorReviewTargets" | "passCriterion" | "sources"> {
 	const title = topic.node.title;
+	const es = topicLanguage(topic) === "es";
 	const teaching = theoryReading(topic);
 	const exercise = primary && (isPracticeKind(primary.kind) || primary.kind === "exam") ? primary : practiceReading(topic.sources);
 	const sources: PlannedSource[] = [];
@@ -345,38 +376,60 @@ export function planSession(topic: StudyTopic, mode: TopicTaskMode, minutes: num
 		if (r && !sources.some(s => s.id === r.id)) sources.push(plannedFrom(r, role));
 	};
 	const skills = topic.node.operators.map(o => o.trim()).filter(Boolean).slice(0, 3);
-	const target = exercise ? (exercise.exercise ? `${exerciseNames(exercise)} of ${fileLabel(exercise.path)}` : `an exercise from ${where(exercise)}`) : "";
+	const names = (r: Reading) => exerciseNames(r, es ? "es" : "en");
+	const target = exercise ? (exercise.exercise ? `${names(exercise)} ${es ? "de" : "of"} ${fileLabel(exercise.path)}` : `${es ? "un ejercicio de" : "an exercise from"} ${where(exercise)}`) : "";
+	const review = priorReviewFor(topic, mode, es);
 	let objective: string, passCriterion: string;
 	if (isMockTopic(topic.node) && mode !== "blind_retest" && mode !== "refresh_check") {
 		// A mock exam is sat, not taught: real past-exam exercises, timed, without notes.
 		const paper = primary?.kind === "exam" ? primary : topic.sources.find(s => s.kind === "exam") ?? exercise;
 		const time = Math.max(minutes, topic.node.estimatedMinutes || 0);
-		const what = paper ? (paper.exercise ? `${exerciseNames(paper)} of ${fileLabel(paper.path)}` : `the exercises from ${where(paper)} named in the topic`) : "past-exam exercises on these topics";
+		const what = paper ? (paper.exercise ? `${names(paper)} ${es ? "de" : "of"} ${fileLabel(paper.path)}`
+			: es ? `los ejercicios de ${where(paper)} que nombra el tema` : `the exercises from ${where(paper)} named in the topic`)
+			: es ? "ejercicios de exámenes anteriores de estos temas" : "past-exam exercises on these topics";
 		push(paper, "exercise");
-		return {
+		const practiceReview = priorReviewFor(topic, "practice", es);
+		return es ? {
+			objective: `Hacer ${title} en condiciones de examen: resolver ${what} en ${time} minutos, sin apuntes ni pistas.`,
+			passCriterion: `Terminar en ${time} minutos sin pistas, con al menos la mitad de los puntos; después repasar cada error.`,
+			sources, ...practiceReview,
+		} : {
 			objective: `Sit ${title} under exam conditions: solve ${what} in ${time} minutes, without notes or hints.`,
 			passCriterion: `Finish within ${time} minutes without hints, scoring at least half the points; then go through every mistake.`,
-			sources, priorReview: priorReviewFor(topic, "practice"),
+			sources, ...practiceReview,
 		};
 	}
 	switch (mode) {
 		case "teach": {
 			// A lesson is taught from the topic's own files; a prerequisite's lecture is only read next to practice.
-			const lesson = primary && isTeachingKind(primary.kind) ? primary : ownTheoryReading(topic) ?? primary ?? teaching;
+			const chosen = primary && isTeachingKind(primary.kind) ? primary : ownTheoryReading(topic) ?? primary ?? teaching;
+			// A lesson starts at its first page, unless the topic names one of its sections.
+			const lesson = chosen?.start !== undefined && isTeachingKind(chosen.kind) ? { ...chosen, page: chosen.start, pages: undefined } : chosen;
 			push(lesson, "read");
 			push(exercise, "exercise");
-			objective = `Learn ${title}${lesson ? ` from ${where(lesson)}` : ""}` +
-				(skills.length ? ` and be able to ${skills.join(", ")}` : " and explain it in your own words") + ".";
-			passCriterion = `Explain ${title} in your own words and answer at least 2 of 3 check questions correctly.`;
+			const outline = (lesson?.outline ?? []).slice(0, 6);
+			if (es) {
+				objective = `Aprender ${title}${lesson ? ` con ${where(lesson)}` : ""}` +
+					(outline.length ? ` (${joinList(outline, "es")})` : "") + " y saber explicarlo con tus palabras.";
+				passCriterion = `Explicar ${title} con tus palabras y acertar al menos 2 de 3 preguntas de comprobación.`;
+			} else {
+				objective = `Learn ${title}${lesson ? ` from ${where(lesson)}` : ""}` + (outline.length ? ` (${joinList(outline, "en")})` : "") +
+					(skills.length ? ` and be able to ${skills.join(", ")}` : " and explain it in your own words") + ".";
+				passCriterion = `Explain ${title} in your own words and answer at least 2 of 3 check questions correctly.`;
+			}
 			break;
 		}
 		case "practice": {
 			push(exercise ?? primary, "exercise");
 			push(teaching, "read");
 			if (pastExam && exercise) {
-				objective = `Solve ${target} under exam conditions in ${minutes} minutes.`;
-				passCriterion = `Solve ${target} without hints in ${minutes} minutes` +
-					(exercise.points ? `, scoring at least ${Math.ceil(exercise.points / 2)} of ${exercise.points} points.` : ".");
+				objective = es ? `Resolver ${target} en condiciones de examen en ${minutes} minutos.` : `Solve ${target} under exam conditions in ${minutes} minutes.`;
+				passCriterion = (es ? `Resolver ${target} sin pistas en ${minutes} minutos` : `Solve ${target} without hints in ${minutes} minutes`) +
+					(exercise.points ? (es ? `, con al menos ${Math.ceil(exercise.points / 2)} de ${exercise.points} puntos.`
+						: `, scoring at least ${Math.ceil(exercise.points / 2)} of ${exercise.points} points.`) : ".");
+			} else if (es) {
+				objective = target ? `Aplicar ${title} resolviendo ${target}.` : `Aplicar ${title} en un ejercicio de práctica.`;
+				passCriterion = `Resolver ${target || "un ejercicio"} con como mucho una pequeña pista y sin ver la solución.`;
 			} else {
 				objective = target ? `Apply ${title} by solving ${target}.` : `Apply ${title} to a practice exercise.`;
 				passCriterion = `Solve ${target || "one exercise"} with at most one small nudge and no worked solution.`;
@@ -385,27 +438,37 @@ export function planSession(topic: StudyTopic, mode: TopicTaskMode, minutes: num
 		}
 		case "blind_retest":
 			push(exercise, "exercise");
-			objective = `Recall ${title} from memory, without notes or hints.`;
-			passCriterion = `Solve ${target || "a fresh problem on this topic"} without hints. This counts as an independent check.`;
+			objective = es ? `Recordar ${title} de memoria, sin apuntes ni pistas.` : `Recall ${title} from memory, without notes or hints.`;
+			passCriterion = es ? `Resolver ${target || "un problema nuevo de este tema"} sin pistas. Cuenta como comprobación independiente.`
+				: `Solve ${target || "a fresh problem on this topic"} without hints. This counts as an independent check.`;
 			break;
 		case "refresh_check":
 			push(teaching ?? primary, "read");
 			push(exercise, "exercise");
-			objective = `Refresh ${title} with a short recap${teaching ? ` of ${where(teaching)}` : ""}, then confirm you still master it.`;
-			passCriterion = `Answer at least 2 of 3 recall questions without help.`;
+			objective = es ? `Repasar ${title} con un breve resumen${teaching ? ` de ${where(teaching)}` : ""} y confirmar que lo sigues dominando.`
+				: `Refresh ${title} with a short recap${teaching ? ` of ${where(teaching)}` : ""}, then confirm you still master it.`;
+			passCriterion = es ? "Responder sin ayuda al menos 2 de 3 preguntas de memoria." : `Answer at least 2 of 3 recall questions without help.`;
 			break;
 	}
-	return { objective, passCriterion, sources, priorReview: priorReviewFor(topic, mode) };
+	return { objective, passCriterion, sources, ...review };
 }
 
-function priorReviewFor(topic: StudyTopic, mode: TopicTaskMode) {
+/** What to review before a session, in the course language. Items about a prerequisite carry its node and competencies. */
+function priorReviewFor(topic: StudyTopic, mode: TopicTaskMode, es = false): Pick<CalendarTask, "priorReview" | "priorReviewTargets"> {
 	const review = topic.review;
-	if (!review || mode === "blind_retest") return [];
-	const out = review.prerequisites.filter(p => p.status !== "consolidated").slice(0, 2)
-		.map(p => `Prerequisite: ${p.title} (${MASTERY_STATUS_LABELS[p.status]})`);
-	for (const skill of review.weakSkills.slice(0, 2)) out.push(`Weak point: ${skill}`);
-	if (review.lastSession && mode !== "teach") out.push(`Previous session: ${review.lastSession.title} (${review.lastSession.at.slice(0, 10)})`);
-	return out;
+	if (!review || mode === "blind_retest") return { priorReview: [] };
+	const out: string[] = [];
+	const targets: PriorReviewTarget[] = [];
+	for (const p of review.prerequisites.filter(p => p.status !== "consolidated").slice(0, 2)) {
+		const item = es ? `Requisito previo: ${p.title} (${STATUS_ES[p.status]})` : `Prerequisite: ${p.title} (${MASTERY_STATUS_LABELS[p.status]})`;
+		out.push(item);
+		targets.push({ item, nodeId: p.nodeId, competencyIds: [...(p.competencyIds ?? [])] });
+	}
+	for (const skill of review.weakSkills.slice(0, 2)) out.push(`${es ? "Punto débil" : "Weak point"}: ${skill}`);
+	if (review.lastSession && mode !== "teach") {
+		out.push(`${es ? "Sesión anterior" : "Previous session"}: ${review.lastSession.title} (${review.lastSession.at.slice(0, 10)})`);
+	}
+	return { priorReview: out, ...(targets.length ? { priorReviewTargets: targets } : {}) };
 }
 
 /** Minutes a condensed teach session takes when the learner turns a lesson into a short review. */
@@ -487,13 +550,16 @@ export function adaptTopicTasks(topic: StudyTopic, tasks: CalendarTask[], perf?:
 		const source = practiceReading(topic.sources) ?? topic.sources[0];
 		const plan = planSession(topic, "practice", 20, source);
 		const what = perf.mode === "mock_exam" ? "mock exam" : "session";
+		const es = topicLanguage(topic) === "es";
 		const followUp: CalendarTask = {
 			id: JSON.stringify(["follow_up", perf.taskId, topic.goalId, topic.node.id]), topic, mode: "practice", minutes: 20, stage: 0,
 			earliest: shiftDay(perf.date, 1), kind: "follow_up", source, ...(perf.examFollowUp ? { examFollowUp: perf.examFollowUp } : {}),
 			reason: `Follow-up: the ${what} on ${perf.date} did not meet its pass criterion${perf.summary ? ` (${perf.summary})` : ""}`,
 			...plan,
-			objective: `Close the gaps from the last ${what} on ${topic.node.title}: ${plan.objective.charAt(0).toLowerCase()}${plan.objective.slice(1)}`,
-			priorReview: [`What went wrong in the ${what} on ${perf.date}`, ...plan.priorReview].slice(0, 4),
+			objective: (es ? `Cerrar los fallos ${perf.mode === "mock_exam" ? "del último simulacro" : "de la última sesión"} de ${topic.node.title}: `
+				: `Close the gaps from the last ${what} on ${topic.node.title}: `) + plan.objective.charAt(0).toLowerCase() + plan.objective.slice(1),
+			priorReview: [es ? `Qué falló ${perf.mode === "mock_exam" ? "en el simulacro" : "en la sesión"} del ${perf.date}` : `What went wrong in the ${what} on ${perf.date}`,
+				...plan.priorReview].slice(0, 4),
 		};
 		return [followUp, ...tasks];
 	}

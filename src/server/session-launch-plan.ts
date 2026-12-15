@@ -30,6 +30,7 @@ export function localDateKey(now = new Date()) {
 export function plannedSessionInputFor(task: CalendarTask): PlannedSessionInput {
 	return {
 		objective: task.objective, passCriterion: task.passCriterion, priorReview: task.priorReview,
+		...(task.priorReviewTargets?.length ? { priorReviewTargets: task.priorReviewTargets.map(t => ({ item: t.item, nodeId: t.nodeId })) } : {}),
 		sources: task.sources.map(s => ({ sourceId: s.id, role: s.role, ...(s.pages?.length ? { pages: s.pages } : {}),
 			...(s.exercises?.length ? { exercises: s.exercises } : {}) })),
 	};

@@ -32,6 +32,7 @@
 - [PlannedSourceReadStatus](#plannedsourcereadstatus) — supporting declaration
 - [PlannedSourceRole](#plannedsourcerole) — supporting declaration
 - [PracticeRung](#practicerung) — supporting declaration
+- [PriorReviewTarget](#priorreviewtarget) — supporting declaration
 - [SessionIntent](#sessionintent) — supporting declaration
 - [SessionLearningContext](#sessionlearningcontext) — supporting declaration
 - [UserAdjustmentStats](#useradjustmentstats) — supporting declaration
@@ -1105,6 +1106,7 @@ export interface PlannedSession {
     objective: string;
     passCriterion: string;
     priorReview: string[];
+    priorReviewTargets?: PriorReviewTarget[];
     sources: PlannedSessionSource[];
     dropped?: PlannedSourceDrop[];
     readStatus?: PlannedSourceReadStatus[];
@@ -1112,7 +1114,7 @@ export interface PlannedSession {
 }
 ```
 
-**Related types:** [PlannedSessionSource](contracts-learner.md#plannedsessionsource), [PlannedSourceDrop](contracts-learner.md#plannedsourcedrop), [PlannedSourceReadStatus](contracts-learner.md#plannedsourcereadstatus).
+**Related types:** [PlannedSessionSource](contracts-learner.md#plannedsessionsource), [PlannedSourceDrop](contracts-learner.md#plannedsourcedrop), [PlannedSourceReadStatus](contracts-learner.md#plannedsourcereadstatus), [PriorReviewTarget](contracts-learner.md#priorreviewtarget).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -1120,6 +1122,7 @@ export interface PlannedSession {
 - [objective](#plannedsession-objective)
 - [passCriterion](#plannedsession-passcriterion)
 - [priorReview](#plannedsession-priorreview)
+- [priorReviewTargets](#plannedsession-priorreviewtargets)
 - [sources](#plannedsession-sources)
 - [dropped](#plannedsession-dropped)
 - [readStatus](#plannedsession-readstatus)
@@ -1149,6 +1152,14 @@ passCriterion: string;
 
 ```ts
 priorReview: string[];
+```
+
+### PlannedSession priorReviewTargets
+
+The priorReview items about another topic, with that topic's node and competencies.
+
+```ts
+priorReviewTargets?: PriorReviewTarget[];
 ```
 
 ### PlannedSession sources
@@ -1371,6 +1382,46 @@ Supporting declaration used by a public type. This is not an additional runtime 
 
 ```ts
 export type PracticeRung = "R0" | "R1" | "R2" | "R3" | "R4" | "R5";
+```
+
+## PriorReviewTarget
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+A prior-review item about another roadmap topic (a prerequisite): evidence from its review probes belongs to that topic.
+
+```ts
+export interface PriorReviewTarget {
+    item: string;
+    nodeId: string;
+    competencyIds: string[];
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [item](#priorreviewtarget-item)
+- [nodeId](#priorreviewtarget-nodeid)
+- [competencyIds](#priorreviewtarget-competencyids)
+
+### PriorReviewTarget item
+
+The priorReview item text this target belongs to.
+
+```ts
+item: string;
+```
+
+### PriorReviewTarget nodeId
+
+```ts
+nodeId: string;
+```
+
+### PriorReviewTarget competencyIds
+
+```ts
+competencyIds: string[];
 ```
 
 ## SessionIntent

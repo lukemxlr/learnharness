@@ -57,8 +57,8 @@ test("a topic-list launch ({ nodeId, mode }) gets the calendar planner's session
 	assert.equal(first.autoPlanned, true);
 	const stored = plan(first.chatId)!;
 	assert.ok(stored, "plannedSession is set for a topic-list launch");
-	assert.match(stored.objective, /^Learn Algoritmos de consenso from Lección 7 - Algoritmos de consenso/);
-	assert.match(stored.passCriterion, /at least 2 of 3 check questions/);
+	assert.match(stored.objective, /^Aprender Algoritmos de consenso con Lección 7 - Algoritmos de consenso/);
+	assert.match(stored.passCriterion, /al menos 2 de 3 preguntas de comprobación/);
 	assert.equal(stored.sources[0]?.sourceId, lesson.id);
 	assert.equal(stored.sources[0]?.path, "library://Course/Lección 7 - Algoritmos de consenso.md", "path resolved by the server");
 	assert.ok(!stored.sources.some(s => s.sourceId === diary.id), "never a file outside the goal's material");
@@ -90,7 +90,7 @@ test("a topic-list launch ({ nodeId, mode }) gets the calendar planner's session
 
 	// Practice and contrast drills from the topic list.
 	const practice = await launch({ nodeId, mode: "practice" });
-	assert.ok(plan(practice.chatId)?.objective.startsWith("Apply") || plan(practice.chatId)?.objective.startsWith("Solve"));
+	assert.ok(plan(practice.chatId)?.objective.startsWith("Aplicar") || plan(practice.chatId)?.objective.startsWith("Resolver"));
 	const drill = await launch({ nodeId, mode: "contrast_drill" });
 	assert.equal(plan(drill.chatId), undefined, "contrast drills are not a planner mode");
 

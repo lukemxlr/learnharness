@@ -31,7 +31,7 @@ import { isIndependentFreeRecallProof, isIndependentUnassistedProof } from "../l
 import { isExamTaskMissed } from "../exams-sim/scoring.ts";
 import {
 	type CalendarNextStep, type CalendarTask, type CalendarTaskKind, type CalendarTaskMode, type ScheduleOptions, type StudyTopic, type TopicPerformance,
-	dayCapacity, examPriority, isHighExamWeight, isTopicLeftOut, planKey, planSession, plannedTasksForTopic, shiftDay,
+	dayCapacity, examPriority, isHighExamWeight, isTopicLeftOut, planKey, planSession, plannedTasksForTopic, shiftDay, topicLanguage,
 } from "./study-planner.ts";
 
 // ─── Links between calendar tasks and real sessions ──────────────────────────
@@ -557,10 +557,13 @@ export function examPrepTasks(input: ExamPrepInput): CalendarTask[] {
 			let earliest = from(window);
 			if (topic.nextReview && topic.nextReview > earliest && topic.nextReview < deadline) earliest = topic.nextReview;
 			const plan = planSession(topic, "refresh_check", minutes);
+			const es = topicLanguage(topic) === "es";
 			out.push({ id: JSON.stringify(["final_review", goalId, topic.node.id, deadline, 0]), topic, mode: "refresh_check", minutes, stage: 0,
 				earliest, kind: "final_review", reason: `Final review before the exam${why ? ` · ${why}` : ""}`,
-				...plan, objective: `Review ${topic.node.title} before the ${subject} exam on ${deadline}, then confirm you can still answer without notes.`,
-				priorReview: [...(cards ? [`Your due flashcards first (${cards} due in Flashcards)`] : []), ...plan.priorReview].slice(0, 4) });
+				...plan, objective: es ? `Repasar ${topic.node.title} antes del examen de ${subject} del ${deadline} y confirmar que aún respondes sin apuntes.`
+					: `Review ${topic.node.title} before the ${subject} exam on ${deadline}, then confirm you can still answer without notes.`,
+				priorReview: [...(cards ? [es ? `Primero tus flashcards pendientes (${cards} en Flashcards)` : `Your due flashcards first (${cards} due in Flashcards)`] : []),
+					...plan.priorReview].slice(0, 4) });
 		}
 		const mock = mockExamPlan(start, deadline, capacity);
 		if (!mock.count) continue;

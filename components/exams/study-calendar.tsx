@@ -602,6 +602,7 @@ function CoverageRow({ coverage: c }: { coverage: SubjectCoverage }) {
 function plannedSessionBody(task: CalendarTask) {
 	return {
 		objective: task.objective, passCriterion: task.passCriterion, priorReview: task.priorReview,
+		...(task.priorReviewTargets?.length ? { priorReviewTargets: task.priorReviewTargets.map(t => ({ item: t.item, nodeId: t.nodeId })) } : {}),
 		sources: task.sources.map(s => ({ sourceId: s.id, role: s.role, ...(s.pages ? { pages: s.pages } : {}), ...(s.exercises ? { exercises: s.exercises } : {}) })),
 	};
 }

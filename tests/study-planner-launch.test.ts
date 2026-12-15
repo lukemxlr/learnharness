@@ -23,8 +23,8 @@ test("an untested topic started from the topic list gets the calendar's teach pl
 	const plan = planTopicLaunch(t, "teach");
 	assert.equal(plan.calendar, true);
 	assert.equal(plan.task.id, tasksForTopic(t).find(x => x.mode === "teach")!.id, "same id as the calendar task, so evidence links");
-	assert.match(plan.task.objective, /^Learn Lección 7: algoritmos de consenso from Lección 7 - Algoritmos de consenso, p\. 1 and be able to explicar Paxos\.$/);
-	assert.equal(plan.task.passCriterion, "Explain Lección 7: algoritmos de consenso in your own words and answer at least 2 of 3 check questions correctly.");
+	assert.match(plan.task.objective, /^Aprender Lección 7: algoritmos de consenso con Lección 7 - Algoritmos de consenso, p\. 1 y saber explicarlo con tus palabras\.$/);
+	assert.equal(plan.task.passCriterion, "Explicar Lección 7: algoritmos de consenso con tus palabras y acertar al menos 2 de 3 preguntas de comprobación.");
 	assert.deepEqual(plan.task.sources.map(s => [s.id, s.role, s.pages]), [["lesson13", "read", [1]], ["exams", "exercise", [12]]]);
 });
 
@@ -32,7 +32,7 @@ test("a topic not in the calendar still gets a plan, unlinked", () => {
 	const t = topic("n10");
 	const left = planTopicLaunch(t, "teach", { options: { dropped: new Set([planKey("conc", "n10")]) } });
 	assert.equal(left.calendar, false, "left out of the calendar: no calendar task to complete");
-	assert.match(left.task.objective, /^Learn Lección 7/);
+	assert.match(left.task.objective, /^Aprender Lección 7/);
 	const done = new Set(tasksForTopic(t).map(x => x.id));
 	assert.equal(planTopicLaunch(t, "teach", { done }).calendar, false, "already checked off: planned again, not linked");
 	// A consolidated topic has no teach task in its plan: one is built for the requested mode.
@@ -99,7 +99,7 @@ test("a mock exam topic is sat under exam conditions, not taught", () => {
 	const mock = topic("n11", { sources: [lesson, exam],
 		node: { id: "n11", moduleId: "m", title: "Simulacro cronometrado 1: semáforos y monitores", description: "", operators: [], competencyIds: [], prerequisites: [], estimatedMinutes: 80 } });
 	const plan = planTopicLaunch(mock, "teach").task;
-	assert.match(plan.objective, /^Sit Simulacro cronometrado 1: semáforos y monitores under exam conditions: solve Ejercicio 2 of Colección de exámenes in 80 minutes/);
-	assert.match(plan.passCriterion, /^Finish within 80 minutes without hints/);
+	assert.match(plan.objective, /^Hacer Simulacro cronometrado 1: semáforos y monitores en condiciones de examen: resolver Ejercicio 2 de Colección de exámenes en 80 minutos/);
+	assert.match(plan.passCriterion, /^Terminar en 80 minutos sin pistas/);
 	assert.deepEqual(plan.sources.map(s => [s.id, s.role]), [["exams", "exercise"]]);
 });

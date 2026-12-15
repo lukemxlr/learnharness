@@ -735,6 +735,8 @@ export type PlannedSessionInput = {
 	objective: string;
 	passCriterion: string;
 	priorReview: string[];
+	/** Which priorReview items are about another topic (node id only; competencies come from the goal). */
+	priorReviewTargets?: Array<{ item: string; nodeId: string }>;
 	sources: Array<{ sourceId: string; role: PlannedSessionSource["role"]; pages?: number[]; exercises?: string[] }>;
 	/** The study calendar task the session is launched for (see parseCalendarTaskRef). */
 	calendarTaskId?: string;
@@ -766,7 +768,10 @@ export function parsePlannedSessionInput(raw: unknown): PlannedSessionInput | un
 	const passCriterion = planText(body.passCriterion, 400);
 	const priorReview = Array.isArray(body.priorReview) ? body.priorReview.map(r => planText(r, 200)).filter(Boolean).slice(0, 6) : [];
 	if (!objective && !passCriterion && !sources.length) return undefined;
-	return { objective, passCriterion, priorReview, sources };
+	const priorReviewTargets = (Array.isArray(body.priorReviewTargets) ? body.priorReviewTargets : [])
+		.map(t => t && typeof t === "object" ? { item: planText((t as Record<string, unknown>).item, 200), nodeId: planText((t as Record<string, unknown>).nodeId, 100) } : undefined)
+		.filter((t): t is { item: string; nodeId: string } => !!t?.nodeId && priorReview.includes(t.item)).slice(0, 6);
+	return { objective, passCriterion, priorReview, ...(priorReviewTargets.length ? { priorReviewTargets } : {}), sources };
 }
 
 /**
@@ -796,11 +801,20 @@ export function validatePlannedSession(
 		objective: input.objective,
 		passCriterion: input.passCriterion,
 		priorReview: input.priorReview,
+		...priorReviewTargetsOf(goal, input),
 		sources,
 		...(dropped.length ? { dropped } : {}),
 		readStatus: sources.map(s => ({ sourceId: s.sourceId, state: "pending" as const, updatedAt: new Date().toISOString() })),
 		...(input.calendarTaskId ? { calendarTaskId: input.calendarTaskId } : {}),
 	};
+}
+
+/** Review targets on topics of this goal only, with that topic's competencies taken from the goal, never from the client. */
+function priorReviewTargetsOf(goal: LearningGoal, input: PlannedSessionInput): Pick<PlannedSession, "priorReviewTargets"> {
+	const nodes = new Map(goal.nodes.map(n => [n.id, n]));
+	const targets = (input.priorReviewTargets ?? []).filter(t => input.priorReview.includes(t.item) && nodes.has(t.nodeId))
+		.map(t => ({ item: t.item, nodeId: t.nodeId, competencyIds: [...nodes.get(t.nodeId)!.competencyIds] }));
+	return targets.length ? { priorReviewTargets: targets } : {};
 }
 
 function planSources(goal: LearningGoal, catalog?: LibraryCatalog): MaterialBundleSource[] {
@@ -924,7 +938,8 @@ function topicReviews(
 			}
 		}
 		const prerequisites = node.prerequisites.map(id => byId.get(id)).filter((p): p is RoadmapNode => !!p)
-			.map(p => ({ nodeId: p.id, title: p.title, status: nodeMasteryStatus(p, stateMap, canonicalIdMap).status }));
+			.map(p => ({ nodeId: p.id, title: p.title, status: nodeMasteryStatus(p, stateMap, canonicalIdMap).status,
+				competencyIds: [...new Set(p.competencyIds.map(id => canonicalIdMap.get(id) ?? id))] }));
 		const lastSession = lastByNode.get(node.id);
 		out.set(node.id, { prerequisites, weakSkills: weakSkills.slice(0, 4), ...(lastSession ? { lastSession } : {}) });
 	}

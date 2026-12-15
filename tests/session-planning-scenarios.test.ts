@@ -65,8 +65,8 @@ test("planned sessions without an exam date, without calendar settings, and afte
 	const node = first.nodes[0]!.id;
 	const teach = await launch(first.id, { nodeId: node, mode: "teach" });
 	assert.ok(teach, "planned without an exam date or saved calendar settings");
-	assert.deepEqual(teach.sources.map(s => [s.sourceId, s.role, s.pages ?? []]), [[theory, "read", [2]], [sheet, "exercise", [1]]]);
-	assert.match(teach.objective, /^Learn Enrutamiento: tablas de rutas from Tema 3 - Enrutamiento, p\. 2/);
+	assert.deepEqual(teach.sources.map(s => [s.sourceId, s.role, s.pages ?? []]), [[theory, "read", [1]], [sheet, "exercise", [1]]]);
+	assert.match(teach.objective, /^Aprender Enrutamiento: tablas de rutas con Tema 3 - Enrutamiento, p\. 1/);
 	assert.ok(teach.passCriterion && teach.readStatus?.length === 2);
 	const practice = await launch(first.id, { nodeId: node, mode: "practice" });
 	assert.deepEqual(practice!.sources.map(s => [s.sourceId, s.role]), [[sheet, "exercise"], [theory, "read"]], "practice reads its theory");
@@ -94,5 +94,5 @@ test("planned sessions without an exam date, without calendar settings, and afte
 	assert.deepEqual(before.map(f => fs.statSync(path.join(cache, f)).mtimeMs), stamps);
 	assert.ok(!course!.documents.some(d => d.override), "ratings belong to the deleted plan and do not carry over");
 	const again = await launch(second.id, { nodeId: second.nodes[0]!.id, mode: "teach" });
-	assert.deepEqual(again!.sources.map(s => [s.sourceId, s.pages ?? []]), [[theory, [2]], [sheet, [1]]], "same plan as before");
+	assert.deepEqual(again!.sources.map(s => [s.sourceId, s.pages ?? []]), [[theory, [1]], [sheet, [1]]], "same plan as before");
 });

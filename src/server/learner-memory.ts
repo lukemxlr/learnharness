@@ -44,6 +44,8 @@ import {
 import { activeProblemOf, pluginQuestionResultMatches } from "../core/native-messages.ts";
 import { readPluginProblemSnapshot, readPluginProblemSubmission } from "../core/plugin-problems.ts";
 import { stripModelValueDebris } from "../core/value-debris.ts";
+import { phaseAt3Lh } from "../core/phases.ts";
+import { reviewTargetOfQuestion } from "../core/goals/review-evidence.ts";
 import { readPluginQuestionAnswer, readPluginQuestionMessageAnnotation, type PluginQuestionInput, type PluginQuestionAnswer } from "../core/plugin-questions.ts";
 import type { QuestionAnswerData } from "../core/question-core.ts";
 import type { PiEngine } from "../agent/models.ts";
@@ -445,6 +447,31 @@ function extractReevalOriginalContext(entry: EvidenceEntry) {
 	};
 }
 
+/** The planned prior-review topics of a goal session other than its own topic, with their text for matching. */
+function warmUpReviewTopics(chat: ChatRecord) {
+	const ctx = chat.learningContext;
+	const targets = (ctx?.plannedSession?.priorReviewTargets ?? []).filter((t) => t.nodeId !== ctx?.roadmapNodeId);
+	const goal = targets.length && ctx?.goalId ? stores.goalsStore.getGoal(ctx.goalId) : undefined;
+	if (!goal) return undefined;
+	const titles = new Map(stores.learnerStore.listCompetencies().map((c) => [c.id, c.title]));
+	const nodeText = (nodeId: string | undefined) => {
+		const node = goal.nodes.find((n) => n.id === nodeId);
+		return node ? [node.title, node.description ?? "", ...node.competencyIds.map((id) => titles.get(id) ?? "")].join(" ") : "";
+	};
+	const reviews = targets.map((target) => ({ target, text: [target.item, nodeText(target.nodeId)].join(" ") }));
+	return { sessionText: [ctx?.topic ?? "", nodeText(ctx?.roadmapNodeId)].join(" "), reviews };
+}
+
+/** Index of the first message in the teach phase (the phase only moves forward: probe → plan → teach). */
+function firstTeachIndex(chat: ChatRecord) {
+	let lo = 0, hi = chat.messages.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (phaseAt3Lh(chat.messages, mid) === "teach") hi = mid; else lo = mid + 1;
+	}
+	return lo;
+}
+
 /**
  * Deterministic, idempotent Layer-1 evidence capture after `persistTurn(...)`.
  * Runs for BOTH `teach` and `practice` sessions without touching any LLM.
@@ -490,6 +517,19 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		return ids.length === 1 ? [...ids] : [];
 	};
 
+	// Warm-up review (planned prior review of another topic): a diagnostic question asked before teaching
+	// that is about a review topic is evidence on that topic only, with the same single-competency
+	// fail-closed rule; when it matches several review topics equally, no competency gets credit.
+	const reviewTopics = warmUpReviewTopics(chat);
+	const teachStart = reviewTopics ? firstTeachIndex(chat) : 0;
+	const reviewCredit = (msgIndex: number, question: string | undefined) => {
+		if (!reviewTopics || msgIndex >= teachStart || !question) return undefined;
+		const target = reviewTargetOfQuestion(question, reviewTopics.sessionText, reviewTopics.reviews);
+		if (target === undefined) return undefined;
+		const ids = [...new Set((target?.competencyIds ?? []).map((id) => resolveCanonicalCompetencyId(id, canonicalIdMap)).filter((id) => activeCompIds.has(id)))];
+		return { competencyIds: ids.length === 1 ? ids : [], ...(target ? { roadmapNodeId: target.nodeId } : {}) };
+	};
+
 	const { events, dismissals } = evidenceAttempts(chat);
 	const pendingEntries: EvidenceEntry[] = [];
 	const answeredExplains: string[] = [];
@@ -502,7 +542,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 		at: string;
 	}> = [];
 
-	for (const msg of chat.messages) {
+	for (const [msgIndex, msg] of chat.messages.entries()) {
 		const event = events.get(msg);
 		const timestamp = event && ["conclude", "grade_recall"].includes(event.call.name) ? event.owner.timestamp : msg.timestamp;
 		const msgTs = typeof timestamp === "number" ? new Date(timestamp).toISOString() : chat.updatedAt || nowIso;
@@ -661,7 +701,8 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				}
 
 				if (!question) verdict = "Cannot verify the original plugin question.";
-				const compIds = question ? confirmedCompIds() : [];
+				const review = isDiagnostic ? reviewCredit(msgIndex, question?.input.question) : undefined;
+				const compIds = review ? review.competencyIds : question ? confirmedCompIds() : [];
 				const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
 				const answerSummary = question?.answer;
 
@@ -673,7 +714,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 					chatId: chat.id,
 					toolCallId,
 					...(ctx?.goalId ? { goalId: ctx.goalId } : {}),
-					...(ctx?.roadmapNodeId ? { roadmapNodeId: ctx.roadmapNodeId } : {}),
+					...(review ? (review.roadmapNodeId ? { roadmapNodeId: review.roadmapNodeId } : {}) : ctx?.roadmapNodeId ? { roadmapNodeId: ctx.roadmapNodeId } : {}),
 					subject,
 					topic,
 					competencyIds: compIds,
@@ -706,7 +747,8 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				posedMeta?.name === "recall" ||
 				posedMeta?.questionType === "predict";
 
-			const compIds = confirmedCompIds();
+			const review = isDiagnostic ? reviewCredit(msgIndex, details.questionText || posedMeta?.questionText) : undefined;
+			const compIds = review ? review.competencyIds : confirmedCompIds();
 			const dedupeKey = `chat:${chat.id}:question:${toolCallId}`;
 
 			const isQuiz = details.kind === "quiz";
@@ -741,7 +783,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				chatId: chat.id,
 				toolCallId,
 				...(ctx?.goalId ? { goalId: ctx.goalId } : {}),
-				...(ctx?.roadmapNodeId ? { roadmapNodeId: ctx.roadmapNodeId } : {}),
+				...(review ? (review.roadmapNodeId ? { roadmapNodeId: review.roadmapNodeId } : {}) : ctx?.roadmapNodeId ? { roadmapNodeId: ctx.roadmapNodeId } : {}),
 				subject,
 				topic,
 				competencyIds: compIds,
