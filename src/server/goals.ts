@@ -1322,8 +1322,15 @@ export function launchGoalSession(
 		hiddenWatchpointIds?: string[];
 		/** Spec chosen before launch. Sources are validated against the session's grants; never widened. */
 		plannedSession?: PlannedSessionInput;
+		/**
+		 * Spec built by the server (planGoalSessionLaunch) for a launch that brought none. Validated the same way.
+		 * Used for a new session, or a resumed one that has no stored plan; a stored plan is never replaced by it.
+		 */
+		fallbackPlannedSession?: PlannedSessionInput;
 	},
-): { chatId: string; title: string; openingPrompt: string; resumed?: true; droppedSources?: PlannedSourceDrop[]; planId?: string } {
+): { chatId: string; title: string; openingPrompt: string; resumed?: true; droppedSources?: PlannedSourceDrop[]; planId?: string;
+	/** The server-built fallback plan was stored on the session. */
+	autoPlanned?: true } {
 	return withAppTransaction(() => {
 		const goal = stores.goalsStore.getGoal(goalId);
 		if (!goal) throw new Error("Goal not found.");
@@ -1398,6 +1405,7 @@ export function launchGoalSession(
 		// openingPrompt, unless the learner explicitly requested a fresh start (`fresh: true`).
 		// Independent checks and practice modes always start fresh without prior solutions.
 		let planned: PlannedSession | undefined;
+		let autoPlanned = false;
 		const existing =
 			node && options.mode === "teach" && !options.fresh
 				? topicTeachingChats(goal).get(node.id)
@@ -1408,7 +1416,10 @@ export function launchGoalSession(
 				const prevCtx = existingChat.learningContext ?? {};
 				const synced = syncGoalLibraryAccess(existingChat.settings?.libraryAccess, existingChat.settings?.goalLibrarySync, allowedIds);
 				// A new plan replaces the stored one; without one, the stored plan (and its read status) is kept.
-				planned = options.plannedSession && validatePlannedSession(goal, synced.libraryAccess, options.plannedSession);
+				// A session that never had a plan gets the server-built one.
+				const input = options.plannedSession ?? (prevCtx.plannedSession ? undefined : options.fallbackPlannedSession);
+				planned = input && validatePlannedSession(goal, synced.libraryAccess, input);
+				autoPlanned = !!planned && !options.plannedSession;
 				const syncedContext: SessionLearningContext = {
 					...prevCtx,
 					goalId: goal.id,
@@ -1437,10 +1448,12 @@ export function launchGoalSession(
 				resumed: true,
 				...(planned?.dropped ? { droppedSources: planned.dropped } : {}),
 				...(planned ? { planId: planned.id } : {}),
+				...(autoPlanned ? { autoPlanned: true as const } : {}),
 			};
 		}
 
-		const plan = options.plannedSession && validatePlannedSession(goal, newAccess, options.plannedSession);
+		const planInput = options.plannedSession ?? options.fallbackPlannedSession;
+		const plan = planInput && validatePlannedSession(goal, newAccess, planInput);
 		if (plan) learningContext.plannedSession = plan;
 		const chat = stores.chatStore.createChat(title, kind, learningContext, true);
 		const strong = stores.settingsStore.readSettings()?.models?.strong;
@@ -1459,6 +1472,6 @@ export function launchGoalSession(
 		emitAppDbEvent("goals-changed", { goalId: goal.id });
 
 		return { chatId: chat.id, title: chat.title, openingPrompt, ...(plan?.dropped ? { droppedSources: plan.dropped } : {}),
-			...(plan ? { planId: plan.id } : {}) };
+			...(plan ? { planId: plan.id } : {}), ...(plan && !options.plannedSession ? { autoPlanned: true as const } : {}) };
 	});
 }

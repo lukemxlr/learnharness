@@ -129,9 +129,10 @@ test("when time does not fit, topics are ranked and concrete options free the mi
 	assert.equal(afterDrop.plannedMinutes, before.plannedMinutes - drop.minutes, "applying frees exactly the minutes it claims");
 	assert.deepEqual(drop.projected[0], afterDrop);
 	assert.ok(afterDrop.coverage > before.coverage);
-	assert.deepEqual(drop.nodeIds, ["opt", "weak", "low2"]);
+	// New topics are packed first with the exam this close (NEW_TOPIC_BONUS), so two topics free enough time.
+	assert.deepEqual(drop.nodeIds, ["opt", "weak"]);
 	assert.equal(afterDrop.coverage, 1, "everything left fits once the low-weight topics are out");
-	assert.equal(afterDrop.topicsLeftOut, 3);
+	assert.equal(afterDrop.topicsLeftOut, 2);
 
 	const shorten = proposal.options[1]!;
 	const applied = applyPriorityOption(input.settings, shorten);

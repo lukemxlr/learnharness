@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+	NEW_TOPIC_BONUS, planKey, planTopicLaunch, scheduleStudy, shiftDay, tasksForTopic, type Reading, type StudyTopic,
+} from "../src/core/goals/study-planner.ts";
+
+const start = "2027-01-04"; // Monday
+const lesson: Reading = { id: "lesson13", path: "library://course/Lección 7 - Algoritmos de consenso.pdf", kind: "theory", page: 1, score: 9, reason: "Lesson" };
+const exam: Reading = { id: "exams", path: "library://course/Colección de exámenes.pdf", kind: "exam", page: 12, score: 4, reason: "Past exam", exercise: "Ejercicio 2", points: 3 };
+const sheet: Reading = { id: "sheet", path: "library://course/Problemas consenso.pdf", kind: "exercise", page: 3, score: 5, reason: "Problems", exercise: "Problema 1" };
+
+function topic(id: string, over: Partial<StudyTopic> = {}): StudyTopic {
+	return {
+		goalId: "conc", subject: "Concurrencia", deadline: shiftDay(start, 6), status: "untested", due: null, exams: 0, sources: [lesson, exam],
+		node: { id, moduleId: "m", title: "Lección 7: algoritmos de consenso", description: "", operators: ["explicar Paxos"],
+			competencyIds: [], prerequisites: [], estimatedMinutes: 40 },
+		...over,
+	};
+}
+
+test("an untested topic started from the topic list gets the calendar's teach plan and its calendar task", () => {
+	const t = topic("n10");
+	const plan = planTopicLaunch(t, "teach");
+	assert.equal(plan.calendar, true);
+	assert.equal(plan.task.id, tasksForTopic(t).find(x => x.mode === "teach")!.id, "same id as the calendar task, so evidence links");
+	assert.match(plan.task.objective, /^Learn Lección 7: algoritmos de consenso from Lección 7 - Algoritmos de consenso, p\. 1 and be able to explicar Paxos\.$/);
+	assert.equal(plan.task.passCriterion, "Explain Lección 7: algoritmos de consenso in your own words and answer at least 2 of 3 check questions correctly.");
+	assert.deepEqual(plan.task.sources.map(s => [s.id, s.role, s.pages]), [["lesson13", "read", [1]], ["exams", "exercise", [12]]]);
+});
+
+test("a topic not in the calendar still gets a plan, unlinked", () => {
+	const t = topic("n10");
+	const left = planTopicLaunch(t, "teach", { options: { dropped: new Set([planKey("conc", "n10")]) } });
+	assert.equal(left.calendar, false, "left out of the calendar: no calendar task to complete");
+	assert.match(left.task.objective, /^Learn Lección 7/);
+	const done = new Set(tasksForTopic(t).map(x => x.id));
+	assert.equal(planTopicLaunch(t, "teach", { done }).calendar, false, "already checked off: planned again, not linked");
+	// A consolidated topic has no teach task in its plan: one is built for the requested mode.
+	const consolidated = topic("n3", { status: "consolidated" });
+	const built = planTopicLaunch(consolidated, "teach");
+	assert.equal(built.calendar, false);
+	assert.equal(built.task.mode, "teach");
+	assert.equal(built.task.sources[0]?.id, "lesson13");
+});
+
+test("practice and retest launches pick the task of that mode; preferExam picks the past-exam exercise", () => {
+	const t = topic("n10", { sources: [lesson, sheet, exam], exams: 2 });
+	assert.equal(planTopicLaunch(t, "practice").task.sources[0]?.id, "sheet");
+	const examPlan = planTopicLaunch(t, "practice", { preferExam: true });
+	assert.equal(examPlan.task.source?.kind, "exam");
+	const retest = planTopicLaunch(t, "blind_retest");
+	assert.equal(retest.task.mode, "blind_retest");
+	assert.deepEqual(retest.task.priorReview, [], "blind retests stay blind");
+});
+
+test("with the exam close, never-studied topics outrank short blind retests of studied topics", () => {
+	const studied = Array.from({ length: 6 }, (_, i) => topic("s" + i, {
+		status: "watchpoint", due: "blind_retest", evidenceAt: "2027-01-01T10:00:00Z", sources: [sheet],
+		node: { id: "s" + i, moduleId: "m", title: "Studied topic " + i, description: "", operators: [], competencyIds: [], prerequisites: [], estimatedMinutes: 30 },
+	}));
+	const fresh = topic("n10");
+	// 60 minutes a day for 5 days before the exam: not everything fits.
+	const { days, pending } = scheduleStudy([...studied, fresh], start, [60, 60, 60, 60, 60, 60, 60]);
+	const first = days[0]!.tasks;
+	assert.equal(first[0]?.topic.node.id, "n10", "the new topic's lesson comes first");
+	assert.equal(first[0]?.mode, "teach");
+	assert.ok(!pending.some(t => t.topic.node.id === "n10" && t.mode === "teach"), "the new topic is not pushed out");
+	assert.ok(NEW_TOPIC_BONUS > 28 + 16, "beats a due retest of a weak topic");
+	// Far from the exam the bonus does not apply: due retests keep their usual priority.
+	const far = scheduleStudy([...studied, topic("n10", { deadline: shiftDay(start, 60) })].map(t => ({ ...t, deadline: shiftDay(start, 60) })),
+		start, [60, 60, 60, 60, 60, 60, 60]);
+	assert.notEqual(far.days[0]!.tasks[0]?.topic.node.id, "n10");
+});

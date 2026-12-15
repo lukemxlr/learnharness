@@ -202,6 +202,7 @@ export function RoadmapStructure({
 													variant={isRecommended ? "default" : "outline"}
 													disabled={launchingNodeId === node.id}
 													onClick={() => onLaunchNode(node.id, primaryAction.mode)}
+													title="Start now, whatever the calendar date. The session gets its planned objective, pages and pass criterion."
 													className="min-h-11 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5"
 												>
 													{primaryAction.mode === "teach" ? (

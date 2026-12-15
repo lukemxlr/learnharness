@@ -7,7 +7,7 @@ import {
 	EXERCISE_TYPE_LABELS, MATERIAL_OVERRIDE_NOTE_MAX, MATERIAL_WORTH_VALUES, STUDY_CALENDAR_BROWSER_KEY, SUBJECT_PRIORITY_VALUES,
 	CALENDAR_LINK_OUTCOME_LABELS, SNAPSHOT_DAYS_AHEAD, calendarNextStep, dueFlashcardsHref,
 	applyPriorityOption, completedTasks, defaultStudyCalendar, parseStudyCalendarSettings, proposeStudyPriorities, pruneCompletions, readBrowserStudyCalendar, scheduleCalendar, shiftDay,
-	slotOf, subjectPlan, withDateMinutes, withSubjectPlan,
+	planKey, slotOf, subjectPlan, withDateMinutes, withSubjectPlan,
 	type CalendarTask, type CalendarTaskKind, type FlashcardsDueSummary, type RecommendedAction, type DocumentSummary, type GoalWithReadiness, type MaterialWorth, type MissedSession, type PlannedSlot, type PriorityOption, type PriorityProposal,
 	type StudyCalendarSettings, type StudyCourse, type StudyTopic, type SubjectCoverage, type SubjectPriority,
 } from "@/src/core";
@@ -427,7 +427,8 @@ function CalendarBody({ goals }: { goals: GoalWithReadiness[] }) {
 			<div className="flex flex-wrap items-center gap-2">
 				<div className="min-w-0 flex-1"><span className="text-xs text-muted-foreground">{t.topic.subject} · {modes[t.mode]} · {t.minutes} min{t.kind && t.kind !== "mock_exam" ? ` · ${kindLabels[t.kind]}` : ""}</span>
 					<h4 className="text-sm font-medium">{t.topic.node.title}</h4></div>
-				<button className={button} disabled={launching || !!progress} onClick={() => void launch(t)}>{t.mode === "mock_exam" ? "Start mock exam" : "Start"}</button>
+				<button className={button} disabled={launching || !!progress} onClick={() => void launch(t)}
+					title={day > today ? "Start this session now, ahead of schedule" : undefined}>{t.mode === "mock_exam" ? "Start mock exam" : day > today ? "Start now" : "Start"}</button>
 				<button className={button} title="Mark done by hand. Sessions started here are completed from their results." disabled={day !== today || !!progress || !editable} onClick={() => save({ ...calendar, done: { ...calendar.done, [t.id]: { date: today, minutes: t.minutes, subject: t.topic.subject.slice(0, 300), title: t.topic.node.title.slice(0, 300) } } })}>Done</button>
 			</div>
 			{t.missedOn && <p className="text-xs font-medium text-warning">Missed on {t.missedOn} · rescheduled first</p>}
@@ -464,6 +465,7 @@ function CalendarBody({ goals }: { goals: GoalWithReadiness[] }) {
 			<span>{link.subject} · {link.title} · <span className="text-muted-foreground">{CALENDAR_LINK_OUTCOME_LABELS[link.outcome]} in your session, reopened by you</span></span>
 			<button className={button} disabled={!editable} onClick={() => save({ ...calendar, reopened: (calendar.reopened ?? []).filter(r => r !== id) })}>Count it again</button></div>)}
 		{applied && <p role="status" className="text-xs">{applied}</p>}
+		{!progress && !!pending.length && <UnscheduledTopics pending={pending} disabled={launching} onStart={t => void launch(t)} />}
 		{!!pending.length && <PriorityPanel pending={pending} proposal={proposal} disabled={!editable} onApply={apply} />}
 		<ExamAnalysisSection courses={courses} loading={!!progress} />
 		<details className="text-xs"><summary className="cursor-pointer">Material review · {courses.reduce((n,c) => n+c.documents.length,0)} files</summary>
@@ -486,6 +488,26 @@ function MissedPanel({ missed, days, pending }: { missed: MissedSession[]; days:
 			{when.has(m.taskId) ? <span>moved to {when.get(m.taskId)}</span> : unscheduled.has(m.taskId)
 				? <span className="text-warning">does not fit before the exam, see the options below</span> : <span>beyond the planned days</span>}</li>)}</ul>
 	</details>;
+}
+
+/** Topics with a session that does not fit before the exam: each can still be started now, with its full plan. */
+function UnscheduledTopics({ pending, disabled, onStart }: { pending: CalendarTask[]; disabled: boolean; onStart: (task: CalendarTask) => void }) {
+	const first = new Map<string, CalendarTask>();
+	for (const t of pending) {
+		const key = t.mode === "mock_exam" ? t.id : planKey(t.topic.goalId, t.topic.node.id);
+		if (!first.has(key)) first.set(key, t);
+	}
+	const tasks = [...first.values()];
+	return <section aria-label="Not scheduled before the exam" className="space-y-2 rounded-lg border border-border p-3 text-xs">
+		<h3 className="text-sm font-semibold">Not scheduled before the exam · {tasks.length} topic{tasks.length === 1 ? "" : "s"}</h3>
+		<p className="text-muted-foreground">These do not fit in your time before the exam. You can still start any of them now: the session gets its full plan.</p>
+		<ul className="space-y-2">{tasks.map(t => <li key={t.id} className="flex flex-wrap items-center gap-2">
+			<span className="min-w-0 flex-1 break-words"><strong>{t.topic.node.title}</strong>
+				<span className="text-muted-foreground"> · {t.topic.subject} · {modes[t.mode]} · {t.minutes} min</span></span>
+			<button className={button} disabled={disabled} onClick={() => onStart(t)}
+				aria-label={`Start now: ${t.topic.node.title}`}>{t.mode === "mock_exam" ? "Start mock exam" : "Start now"}</button>
+		</li>)}</ul>
+	</section>;
 }
 
 const clampMinutes = (value: string) => Math.min(1440, Math.max(0, Math.round(Number(value) || 0)));

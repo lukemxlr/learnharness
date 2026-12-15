@@ -1,4 +1,4 @@
-import { launchGoalSession, parseCalendarTaskRef, parsePlannedSessionInput, recordCalendarLaunch } from "@/src/server";
+import { launchGoalSession, parseCalendarTaskRef, parsePlannedSessionInput, planGoalSessionLaunchSafely, recordCalendarLaunch } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -27,9 +27,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 	const calendarTask = parseCalendarTaskRef(body.calendarTask);
 	const parsedPlan = parsePlannedSessionInput(body.plannedSession);
 	const plannedSession = parsedPlan && calendarTask ? { ...parsedPlan, calendarTaskId: calendarTask.id } : parsedPlan;
+	const nodeId = typeof body.nodeId === "string" && body.nodeId.trim() ? body.nodeId.trim() : undefined;
+	// A launch without a plan (topic list, map, Today) gets one from the calendar's planner, whatever the date.
+	// Planning never blocks the session: on failure or timeout it starts without a plan.
+	const auto = !plannedSession && nodeId && mode !== "contrast_drill"
+		? await planGoalSessionLaunchSafely(id, nodeId, mode, { ...(body.preferExam === true ? { preferExam: true } : {}) })
+		: undefined;
 	try {
 		const launched = launchGoalSession(id, {
-			...(typeof body.nodeId === "string" && body.nodeId.trim() ? { nodeId: body.nodeId.trim() } : {}),
+			...(nodeId ? { nodeId } : {}),
 			mode,
 			...(body.preferExam === true ? { preferExam: true } : {}),
 			...(body.fresh === true ? { fresh: true } : {}),
@@ -38,10 +44,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			...(Array.isArray(body.competencyIds) ? { competencyIds: body.competencyIds.filter((x): x is string => typeof x === "string") } : {}),
 			...(Array.isArray(body.hiddenWatchpointIds) ? { hiddenWatchpointIds: body.hiddenWatchpointIds.filter((x): x is string => typeof x === "string") } : {}),
 			...(plannedSession ? { plannedSession } : {}),
+			...(auto ? { fallbackPlannedSession: auto.plannedSession } : {}),
 		});
-		if (calendarTask && mode !== "contrast_drill") {
-			await recordCalendarLaunch(calendarTask, { kind: "chat", id: launched.chatId, ...(launched.planId ? { planId: launched.planId } : {}),
-				goalId: id, ...(typeof body.nodeId === "string" && body.nodeId.trim() ? { nodeId: body.nodeId.trim() } : {}), mode });
+		// The server-built plan links its calendar task only when it was stored on this session.
+		const link = calendarTask ?? (launched.autoPlanned ? auto?.calendarTask : undefined);
+		if (link && mode !== "contrast_drill") {
+			await recordCalendarLaunch(link, { kind: "chat", id: launched.chatId, ...(launched.planId ? { planId: launched.planId } : {}),
+				goalId: id, ...(nodeId ? { nodeId } : {}), mode });
 		}
 		return Response.json(launched, { status: launched.resumed ? 200 : 201 });
 	} catch (err) {

@@ -412,6 +412,44 @@ export function plannedTasksForTopic(topic: StudyTopic, opts: ScheduleOptions = 
 		: task);
 }
 
+/** A session planned for a launch outside the calendar day view (topic list, map, Today). */
+export type LaunchSessionPlan = {
+	task: CalendarTask;
+	/** True when `task` is one of the calendar's own pending tasks, so launching it can complete that task. */
+	calendar: boolean;
+};
+
+/**
+ * Plans a session on one topic started from anywhere (topic list, map, Today), whatever the calendar date:
+ * the calendar's own pending task of that mode when there is one (any date, also one that does not fit
+ * before the exam), else the topic's plan ignoring checkmarks and plan choices, else a plan built for the
+ * requested mode. The plan always comes from the same planner as the calendar.
+ */
+export function planTopicLaunch(topic: StudyTopic, mode: TopicTaskMode, opts: {
+	options?: ScheduleOptions; done?: ReadonlySet<string>; preferExam?: boolean;
+} = {}): LaunchSessionPlan {
+	const pick = (list: readonly CalendarTask[]) => {
+		const own = list.filter(t => t.mode === mode && !t.examFollowUp && t.kind !== "mock_exam" && t.kind !== "final_review");
+		if (mode !== "practice") return own[0];
+		return (opts.preferExam ? own.find(t => t.source?.kind === "exam") : own.find(t => t.source?.kind !== "exam")) ?? own[0];
+	};
+	const pending = plannedTasksForTopic(topic, opts.options).filter(t => !opts.done?.has(t.id));
+	const scheduled = pick(pending);
+	if (scheduled) return { task: scheduled, calendar: true };
+	const own = pick(tasksForTopic(topic));
+	if (own) return { task: own, calendar: false };
+	const minutes = mode === "teach" ? Math.max(10, Math.min(60, topic.node.estimatedMinutes)) : mode === "practice" ? 20 : 15;
+	const source = mode === "practice"
+		? (opts.preferExam ? topic.sources.find(s => s.kind === "exam") : undefined) ?? topic.sources.find(s => isPracticeKind(s.kind)) ??
+			topic.sources.find(s => s.kind === "exam") ?? topic.sources[0]
+		: mode === "teach" ? topic.sources.find(s => isTeachingKind(s.kind)) ?? topic.sources[0] : undefined;
+	const pastExam = mode === "practice" && !!opts.preferExam && source?.kind === "exam";
+	return { calendar: false, task: {
+		id: JSON.stringify(["launch", topic.goalId, topic.node.id, mode]), topic, mode, minutes, stage: 0, source,
+		reason: "Started from the topic list", ...planSession(topic, mode, minutes, source, pastExam),
+	} };
+}
+
 /** Minutes available on a date: 0 on a day off, else the date's own minutes, else the weekday default. */
 export function dayCapacity(date: string, weekly: readonly number[], daysOff: ReadonlySet<string> = new Set(),
 	dateMinutes: Readonly<Record<string, number>> = {}) {
@@ -419,6 +457,19 @@ export function dayCapacity(date: string, weekly: readonly number[], daysOff: Re
 	const weekday = (new Date(date + "T12:00:00Z").getUTCDay() + 6) % 7;
 	const own = Object.hasOwn(dateMinutes, date) ? dateMinutes[date] : undefined;
 	return Math.max(0, Math.min(1440, Math.round(own ?? weekly[weekday] ?? 0)));
+}
+
+/**
+ * Score added to a topic never studied yet (mastery still untested) when its exam is within
+ * NEW_TOPIC_WINDOW_DAYS: its lesson outranks short blind retests and reviews of topics already studied
+ * (a due retest of a weak topic scores 28 + 16), so new topics are not pushed out of the schedule.
+ * Every session of the topic gets it, so topics that are all new keep their usual order between them.
+ */
+export const NEW_TOPIC_BONUS = 50;
+export const NEW_TOPIC_WINDOW_DAYS = 21;
+function newTopicBonus(task: CalendarTask, remaining: number) {
+	if (task.kind || task.topic.status !== "untested" || remaining > NEW_TOPIC_WINDOW_DAYS) return 0;
+	return NEW_TOPIC_BONUS;
 }
 
 /** How far back the subject balance looks, in days, besides the current day. */
@@ -477,7 +528,7 @@ export function scheduleStudy(topics: StudyTopic[], start: string, weekly: numbe
 				if (last !== undefined && i - last < (task.mode === "blind_retest" ? 2 : 1) && remaining > 1) continue;
 				const score = 160 / Math.max(1, remaining) + (t.due && !task.stage ? 28 : 0) +
 					(t.status === "watchpoint" ? 16 : t.status === "with_hints" ? 10 : 0) +
-					examPriority(t) + (t.node.optional ? -24 : 0) + (opts.goalBonus?.[t.goalId] ?? 0) +
+					examPriority(t) + (t.node.optional ? -24 : 0) + (opts.goalBonus?.[t.goalId] ?? 0) + newTopicBonus(task, remaining) +
 					(task.missedOn ? MISSED_BONUS : 0) + (task.kind === "follow_up" ? FOLLOW_UP_BONUS : 0) + (task.kind === "mock_exam" ? MOCK_EXAM_BONUS : 0) +
 					(i === 0 && t === stepTopic ? NEXT_STEP_BONUS : 0) -
 					// Suggested (inferred) prerequisites are soft: they only delay a topic a little.
