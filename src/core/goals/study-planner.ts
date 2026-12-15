@@ -1,10 +1,16 @@
 import type { MaterialWorth, MaterialWorthOverride, RoadmapNode } from "../contracts/goals.ts";
 import { MASTERY_STATUS_LABELS, type MasteryStatus, type PlannedSourceRole } from "../contracts/learner.ts";
-import { EXERCISE_TYPE_LABELS, type ExamAnalysisSummary, type ExamExerciseRef, type TopicExamStats } from "./exam-analysis.ts";
+import { EXERCISE_TYPE_LABELS, type ExamAnalysisSummary, type ExamExerciseRef, type ExamOverlap, type TopicExamStats } from "./exam-analysis.ts";
 
 export type ReadingKind = "syllabus" | "exam" | "exercise" | "lab" | "theory" | "lesson" | "solution" | "reference" | "admin";
 export type Reading = {
 	id: string; path: string; kind: ReadingKind; page?: number; score: number; reason: string; exercise?: string; points?: number;
+	/** Several pages or sections of the file, e.g. the exercises a topic names by id. `page` is the first one. */
+	pages?: number[];
+	/** Several exercises of the file (ids or labels), e.g. "E119" and "E124" for a mock exam. `exercise` is the first one. */
+	exercises?: string[];
+	/** Heading of the section `page` refers to, for Markdown/text sections. */
+	section?: string;
 };
 export type DocumentSummary = {
 	id: string; path: string; kind: ReadingKind; reason: string; duplicate?: boolean; visual?: boolean;
@@ -15,6 +21,13 @@ export type DocumentSummary = {
 	nearDuplicate?: boolean;
 	/** Older, draft or download-copy version. `by` names the newer sibling when there is one. Never deleted. */
 	obsolete?: { reason: string; by?: string };
+	/**
+	 * Past exams whose exercises also appear in another file (the same collection as PDF and Markdown).
+	 * They are counted once in the exam analysis; nothing is deleted.
+	 */
+	overlaps?: ExamOverlap[];
+	/** A file that only lists exercises of other past-exam files by id: not counted as a sitting. */
+	examIndex?: boolean;
 	/** Effective worth: the learner's override when present, else the computed rating. */
 	worth?: MaterialWorth;
 	/** Computed rating and its human-readable justification, kept even when overridden. */
@@ -88,7 +101,8 @@ export function isPracticeKind(kind: ReadingKind) {
 }
 
 export function normalizeStudyText(text: string) {
-	return text.replace(/´([aeiou])/gi, "$1").normalize("NFKD").replace(/\p{M}/gu, "")
+	// PDF text layers often split accents off their letter ("teor´ıa", "dise˜no"): rejoin them first.
+	return text.replace(/[´`¨˜]\s?(\p{L})/gu, "$1").replace(/ı/g, "i").normalize("NFKD").replace(/\p{M}/gu, "")
 		.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
@@ -148,7 +162,7 @@ export function classifyReading(path: string, heading = ""): ReadingKind {
 }
 
 const stop = new Set([
-	"apartados apartado lecciones problemas basicos problema simulacro cronometrado completo examen coleccion anteriores errores frecuentes",
+	"apartados apartado lecciones problemas basicos problema simulacro cronometrado completo examen coleccion anteriores errores frecuentes extra",
 	"asignatura material provisional desde entre sin los las para sus una unos unas solo extra tipo tipos el la al un se es por del sobre con de",
 	"como uno en que leccion tema sesion sesiones ejercicios ejercicio diseno introduccion repaso teoria practica practicas final parte",
 	"the and for with design exercises lecture lesson review topic notes problems practice",
@@ -161,6 +175,44 @@ export function studyTerms(text: string) {
 export function topicKeys(node: Pick<RoadmapNode, "title" | "description">) {
 	const terms = studyTerms(node.title);
 	return terms.length ? terms : studyTerms(node.description).slice(0, 6);
+}
+
+const CONNECTORS = new Set("con de del y e en para por sobre a al the of and with for in on to".split(" "));
+
+/**
+ * The topic's head concept: the terms of its title before ":" (or " - ", " — "), else of its leading noun phrase
+ * (the words before the first connector such as "con", "de", "y"). Generic words ("ejercicios", "lección 12")
+ * leave it empty. "Monitores: master-worker y puente" → ["monitores"]; "Paso de testigo: problemas" → ["paso", "testigo"].
+ */
+export function headConcept(node: Pick<RoadmapNode, "title">) {
+	const title = node.title.replace(/\([^)]*\)/g, " ");
+	const split = title.match(/^(.+?)\s*(?::|\s[-–—]\s)/);
+	if (split) return studyTerms(split[1]!).slice(0, 4);
+	const words = normalizeStudyText(title).split(" ");
+	const end = words.findIndex((w, i) => i > 0 && CONNECTORS.has(w));
+	return studyTerms(words.slice(0, end < 0 ? words.length : end).join(" ")).slice(0, 4);
+}
+
+/** Whether every term of `concept` occurs, in any singular/plural form, in already-normalized `text`. */
+export function hasConcept(concept: readonly string[], text: string) {
+	return concept.length > 0 && topicTermHits(concept, text, true) === concept.length;
+}
+
+/** Terms of the description that the title does not have: secondary, lower-weight keys. */
+export function descriptionKeys(node: Pick<RoadmapNode, "title" | "description">) {
+	const title = new Set(topicKeys(node).flatMap(inflections));
+	return studyTerms(node.description ?? "").filter(t => !title.has(t) && !/\d/.test(t)).slice(0, 12);
+}
+
+/** Exercise ids a text names: "E119", "[E124]", "E7". Upper-case E followed by 1–4 digits. */
+export function exerciseIds(text: string) {
+	return [...new Set([...(text ?? "").matchAll(/(?<![\p{L}\p{N}])E(\d{1,4})(?![\p{L}\p{N}])/gu)].map(m => canonicalExerciseId("E" + m[1]!)))];
+}
+
+/** Canonical form of an exercise id: "E7" and "E007" are the same exercise. */
+export function canonicalExerciseId(id: string) {
+	const m = id.match(/^\[?E(\d{1,4})\]?$/i);
+	return m ? "E" + String(Number(m[1])).padStart(3, "0") : id;
 }
 
 /** Plural/singular variants for inflection-tolerant matching ("arbol" ↔ "arboles", "monitor" ↔ "monitores"). */
@@ -265,10 +317,17 @@ export function tasksForTopic(topic: StudyTopic): CalendarTask[] {
 
 const fileLabel = (path: string) => (path.split("/").pop() ?? path).replace(/\.[^.]+$/, "");
 const where = (r: Pick<Reading, "path" | "page">) => fileLabel(r.path) + (r.page ? ", p. " + r.page : "");
+/** "E119 and E124" or "Ejercicio 2": every exercise a reading names. */
+const exerciseNames = (r: Pick<Reading, "exercise" | "exercises">) => {
+	const list = r.exercises?.length ? r.exercises : r.exercise ? [r.exercise] : [];
+	return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list.at(-1) : list[0] ?? "";
+};
 
 function plannedFrom(r: Reading, role: PlannedSourceRole): PlannedSource {
-	return { id: r.id, path: r.path, kind: r.kind, role, ...(r.page ? { pages: [r.page] } : {}),
-		...(role === "exercise" && r.exercise ? { exercises: [r.exercise] } : {}) };
+	const pages = r.pages?.length ? r.pages : r.page ? [r.page] : [];
+	const exercises = r.exercises?.length ? r.exercises : r.exercise ? [r.exercise] : [];
+	return { id: r.id, path: r.path, kind: r.kind, role, ...(pages.length ? { pages } : {}),
+		...(role === "exercise" && exercises.length ? { exercises } : {}) };
 }
 
 /**
@@ -286,13 +345,13 @@ export function planSession(topic: StudyTopic, mode: TopicTaskMode, minutes: num
 		if (r && !sources.some(s => s.id === r.id)) sources.push(plannedFrom(r, role));
 	};
 	const skills = topic.node.operators.map(o => o.trim()).filter(Boolean).slice(0, 3);
-	const target = exercise ? (exercise.exercise ? `${exercise.exercise} of ${fileLabel(exercise.path)}` : `an exercise from ${where(exercise)}`) : "";
+	const target = exercise ? (exercise.exercise ? `${exerciseNames(exercise)} of ${fileLabel(exercise.path)}` : `an exercise from ${where(exercise)}`) : "";
 	let objective: string, passCriterion: string;
 	if (isMockTopic(topic.node) && mode !== "blind_retest" && mode !== "refresh_check") {
 		// A mock exam is sat, not taught: real past-exam exercises, timed, without notes.
 		const paper = primary?.kind === "exam" ? primary : topic.sources.find(s => s.kind === "exam") ?? exercise;
 		const time = Math.max(minutes, topic.node.estimatedMinutes || 0);
-		const what = paper ? (paper.exercise ? `${paper.exercise} of ${fileLabel(paper.path)}` : `the exercises from ${where(paper)} named in the topic`) : "past-exam exercises on these topics";
+		const what = paper ? (paper.exercise ? `${exerciseNames(paper)} of ${fileLabel(paper.path)}` : `the exercises from ${where(paper)} named in the topic`) : "past-exam exercises on these topics";
 		push(paper, "exercise");
 		return {
 			objective: `Sit ${title} under exam conditions: solve ${what} in ${time} minutes, without notes or hints.`,

@@ -15,14 +15,18 @@ import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { assertProfilePathWritable } from "../store/sqlite/profile-lock.ts";
 
 /** Bump whenever extraction output changes (page Markdown converter, page caps, flags). */
-export const STUDY_INDEX_CONVERTER_VERSION = 1;
+export const STUDY_INDEX_CONVERTER_VERSION = 2;
 /** A single entry larger than this is not persisted (it still serves from memory). */
 export const STUDY_INDEX_MAX_ENTRY_BYTES = 4 * 1024 * 1024;
 /** Total bounds for the directory; the least recently used entries are pruned beyond them. */
 export const STUDY_INDEX_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 export const STUDY_INDEX_MAX_ENTRIES = 4000;
 
-export type StudyIndexPage = { number?: number; text: string };
+/**
+ * One indexed unit: a PDF page, or a section of a Markdown/text document (numbered like pages, with its
+ * heading path and anchor so plans and tools can name it).
+ */
+export type StudyIndexPage = { number?: number; text: string; heading?: string; anchor?: string };
 export type StudyIndexExtraction = { pages: StudyIndexPage[]; visual: boolean; limited: boolean };
 
 type Entry = StudyIndexExtraction & { version: number; hash: string };
@@ -41,7 +45,8 @@ function entryPath(dataDir: string, hash: string) {
 function validPage(page: unknown): page is StudyIndexPage {
 	if (!page || typeof page !== "object") return false;
 	const p = page as Record<string, unknown>;
-	return typeof p.text === "string" && (p.number === undefined || (Number.isInteger(p.number) && (p.number as number) > 0));
+	return typeof p.text === "string" && (p.number === undefined || (Number.isInteger(p.number) && (p.number as number) > 0)) &&
+		(p.heading === undefined || typeof p.heading === "string") && (p.anchor === undefined || typeof p.anchor === "string");
 }
 
 export function readPersistedExtraction(dataDir: string, hash: string): StudyIndexExtraction | null {
@@ -55,7 +60,8 @@ export function readPersistedExtraction(dataDir: string, hash: string): StudyInd
 		if (typeof parsed.visual !== "boolean" || typeof parsed.limited !== "boolean") return null;
 		if (!Array.isArray(parsed.pages) || !parsed.pages.every(validPage)) return null;
 		return {
-			pages: parsed.pages.map(p => (p.number === undefined ? { text: p.text } : { number: p.number, text: p.text })),
+			pages: parsed.pages.map(p => ({ ...(p.number === undefined ? {} : { number: p.number }), text: p.text,
+				...(p.heading === undefined ? {} : { heading: p.heading }), ...(p.anchor === undefined ? {} : { anchor: p.anchor }) })),
 			visual: parsed.visual,
 			limited: parsed.limited,
 		};

@@ -33,7 +33,7 @@ import type {
 	PlannedSourceDrop, SessionIntent, SessionLearningContext, Watchpoint,
 } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
-import { examAnalysisDocuments, inspectStudySources, matchReadings, rateMaterials, studyDigest, suggestSources, type IndexedDocument } from "./study-index.ts";
+import { applyExamOverlaps, examAnalysisDocuments, inspectStudySources, matchCourseReadings, rateMaterials, studyDigest, suggestSources, type IndexedDocument } from "./study-index.ts";
 import { isMockTopic, type StudyCourse, type StudyTopic, type TopicReview } from "../core/goals/study-planner.ts";
 import { analyzeExams, summarizeExamAnalysis } from "../core/goals/exam-analysis.ts";
 import { nodeMasteryStatus, sanitizeRoadmapNodes } from "../core/goals/dag.ts";
@@ -854,6 +854,9 @@ export async function analyzeStudyCourse(id: string, signal?: AbortSignal): Prom
 		const { stateMap, canonicalIdMap, competencies, watchpoints } = deriveStateMap(new Date());
 		// Rated, deduplicated past exams only: answer keys and hidden copies never count twice.
 		const exams = analyzeExams(examAnalysisDocuments(docs), goal.nodes);
+		// The same exercises in two files count once; the review says so and the copy is no longer essential.
+		applyExamOverlaps(docs, exams);
+		const matched = matchCourseReadings(goal.nodes, docs);
 		const review = topicReviews(goal, stateMap, canonicalIdMap, competencies ?? [], watchpoints);
 		const topics: StudyTopic[] = goal.nodes.map(node => {
 				const state = nodeMasteryStatus(node, stateMap, canonicalIdMap);
@@ -865,7 +868,7 @@ export async function analyzeStudyCourse(id: string, signal?: AbortSignal): Prom
 					evidenceAt: skills.map(skill => skill?.lastEvidenceAt)
 						.filter((stamp): stamp is string => !!stamp).sort().at(-1),
 					due: state.dueBlindRetest ? "blind_retest" : state.dueRefresh ? "refresh_check" : null,
-					...matchReadings(node, docs),
+					...matched.get(node.id)!,
 					...(exams.topics[node.id] ? { examStats: exams.topics[node.id] } : {}),
 					review: review.get(node.id),
 				};

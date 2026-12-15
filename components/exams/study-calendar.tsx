@@ -646,6 +646,7 @@ function ExamAnalysisCourse({ course }: { course: StudyCourse }) {
 	return <div className="mt-2 space-y-1 border-t border-border pt-2">
 		<p className="break-words"><strong>{subject}</strong> · {summary.sittings.length} sittings ({summary.sittings.map(s => s.label).join(", ")}) · {summary.exercises} exercises
 			{summary.unmatched ? ` · ${summary.unmatched} not matched to a topic` : ""}
+			{summary.duplicates ? ` · ${summary.duplicates} found in two files, counted once` : ""}
 			{summary.weightBasis === "mixed" ? " · some exercises have no printed points; they count as the paper's average" : ""}</p>
 		<ul className="space-y-2">{seen.map(t => {
 			const s = t.examStats;
@@ -692,6 +693,10 @@ function MaterialRow({ doc, disabled, onSave }: {
 		<p className="text-muted-foreground">{doc.reason}</p>
 		{doc.obsolete && <p className="text-warning">Older version · {doc.obsolete.reason}{doc.obsolete.by ? " · current: " + doc.obsolete.by : ""}</p>}
 		{doc.nearDuplicate && doc.duplicateOf && <p className="text-warning">Same text as {doc.duplicateOf}</p>}
+		{doc.overlaps?.map(o => <p key={o.withId} className="text-warning">
+			Overlaps with {o.withPath.split("/").pop()}: same exercises{o.ids ? " " + o.ids : ""} ({o.shared} of {o.total}) · {o.countedHere ? "counted once, from this file" : "counted once, from the other file"}
+		</p>)}
+		{doc.examIndex && <p className="text-muted-foreground">Index of exercises in other past-exam files · not counted as a sitting</p>}
 		{doc.worth && <p>
 			<strong className={cn((doc.worth === "redundant" || doc.worth === "discarded") && "text-warning")}>{worthLabels[doc.worth]}</strong>
 			{doc.override ? " · your rating" : " · suggested"}

@@ -11,9 +11,14 @@
  */
 
 import type { RoadmapNode } from "../contracts/goals.ts";
-import { inflections, normalizeStudyText, topicKeys, topicMatchThreshold, topicTermHits } from "./study-planner.ts";
+import {
+	canonicalExerciseId, exerciseIds, hasConcept, headConcept, inflections, isMockTopic, normalizeStudyText, studyTerms, topicKeys, topicMatchThreshold,
+	topicTermHits,
+} from "./study-planner.ts";
+import { headingTitle, markdownHeadings } from "./text-sections.ts";
 
-export type ExamDocument = { id: string; path: string; pages: { number?: number; text: string }[] };
+/** Pages of a past exam; Markdown/text exams come as sections with their heading path. */
+export type ExamDocument = { id: string; path: string; pages: { number?: number; text: string; heading?: string }[] };
 
 export type ExerciseType = "theory" | "short_questions" | "problem" | "code" | "proof" | "trace" | "design";
 export const EXERCISE_TYPE_LABELS: Record<ExerciseType, string> = {
@@ -32,8 +37,15 @@ export type ExamSitting = {
 
 export type ExamExercise = {
 	id: string; documentId: string; path: string; sitting: string;
-	/** "Ejercicio 3", "Problema 2", "Question 1" … or "Whole exam" when the paper has no exercise headings. */
+	/**
+	 * "Ejercicio 3", "Problema 2", "Question 1" … or "Whole exam" when the paper has no exercise headings.
+	 * An exercise with an id in its heading ("## Ejercicio 3 · [E119]") is labelled by its id ("E119").
+	 */
 	label: string; number?: number; page?: number; heading: string;
+	/** Canonical exercise id ("E119") when the heading carries one. */
+	exerciseId?: string;
+	/** Exercise types or topics from the document's own index by type ("Índice por tipo" → "Monitores"). */
+	categories?: string[];
 	/** Points printed on the exercise (or the sum of its sub-parts' points). */
 	points?: number; subparts: number; words: number;
 	type: ExerciseType;
@@ -49,6 +61,21 @@ export type ExamExercise = {
 export type ExamExerciseRef = {
 	documentId: string; path: string; sitting: string; label: string; page?: number; points?: number;
 	type: ExerciseType; difficulty: DifficultyLevel;
+};
+/**
+ * The same exercises in two past-exam files (a PDF collection and its Markdown version). Counted once,
+ * in the better-structured file (`countedHere`); nothing is deleted.
+ */
+export type ExamOverlap = {
+	documentId: string; path: string;
+	/** The other file. */
+	withId: string; withPath: string;
+	/** Exercises of this file found in the other one, out of this file's exercises. */
+	shared: number; total: number;
+	/** Whether the shared exercises are counted (and referenced) from this file. */
+	countedHere: boolean;
+	/** Exercise ids of the shared exercises, compressed ("E001–E045, E050"), when they have ids. */
+	ids?: string;
 };
 export type TopicPrerequisite = { nodeId: string; title: string; inferred: boolean; evidence: string };
 export type ExamTrend = "rising" | "steady" | "falling" | "unknown";
@@ -81,17 +108,25 @@ export type ExamAnalysis = {
 	weightBasis: WeightBasis;
 	topics: Record<string, TopicExamStats>;
 	inferredPrerequisites: InferredPrerequisite[];
+	/** Exercises found again in another file and counted once (not in `exercises`). */
+	duplicates: number;
+	overlaps: ExamOverlap[];
+	/** Files that only list exercises of other files (an index by id): not counted as sittings. */
+	indexes: string[];
 };
 
 /** Compact form sent with a study course: the per-topic numbers travel on each topic. */
 export type ExamAnalysisSummary = {
 	sittings: Pick<ExamSitting, "label" | "year">[]; exercises: number; unmatched: number; weightBasis: WeightBasis;
+	/** Exercises found in two files and counted once. */
+	duplicates?: number;
 };
 
 export function summarizeExamAnalysis(analysis: ExamAnalysis): ExamAnalysisSummary {
 	return {
 		sittings: analysis.sittings.map(s => ({ label: s.label, ...(s.year ? { year: s.year } : {}) })),
 		exercises: analysis.exercises.length, unmatched: analysis.unmatched, weightBasis: analysis.weightBasis,
+		...(analysis.duplicates ? { duplicates: analysis.duplicates } : {}),
 	};
 }
 
@@ -114,10 +149,14 @@ function dateInfo(text: string, fileName = false): DateInfo {
 	const t = normalizeStudyText(text);
 	let month: number | undefined;
 	let year: number | undefined;
+	// "02/02/12": a slash date with a two-digit year (checked on the raw text, the separators matter).
+	const short = text.match(/(?<!\d)(\d{1,2})\/(\d{1,2})\/(\d{2})(?!\d)/);
+	if (short && Number(short[2]) >= 1 && Number(short[2]) <= 12) { year = 2000 + Number(short[3]); month = Number(short[2]); }
 	// Full dates: 2026 01 09 or 09 01 2026 (normalized from 2026-01-09, 09/01/2026 …).
 	const iso = t.match(/\b((?:19|20)\d{2}) (\d{1,2}) (\d{1,2})\b/);
 	const dmy = t.match(/\b(\d{1,2}) (\d{1,2}) ((?:19|20)\d{2})\b/);
-	if (iso && Number(iso[2]) >= 1 && Number(iso[2]) <= 12) { year = Number(iso[1]); month = Number(iso[2]); }
+	if (year) { /* two-digit slash date above */ }
+	else if (iso && Number(iso[2]) >= 1 && Number(iso[2]) <= 12) { year = Number(iso[1]); month = Number(iso[2]); }
 	else if (dmy && Number(dmy[2]) >= 1 && Number(dmy[2]) <= 12) { year = Number(dmy[3]); month = Number(dmy[2]); }
 	if (!month) {
 		const name = t.split(" ").find(w => Object.hasOwn(MONTHS, w));
@@ -142,30 +181,52 @@ function dateInfo(text: string, fileName = false): DateInfo {
 		session = (partial[2] === "parcial" ? "Parcial" : "Midterm") + (num ? " " + num : "");
 	} else if (/\bextraordinari[ao]\b/.test(t)) session = "Extraordinaria";
 	else if (/\bordinari[ao]\b/.test(t)) session = "Ordinaria";
+	else if (/\b(?:(\d)a?|primera|segunda|tercera) conv(?:ocatoria)?\b/.test(t)) {
+		const m = t.match(/\b(?:(\d)a?|(primera|segunda|tercera)) conv(?:ocatoria)?\b/)!;
+		session = "Convocatoria " + (m[1] ?? { primera: "1", segunda: "2", tercera: "3" }[m[2]!]);
+	}
 	else if (/\b(?:recuperacion|resit|retake)\b/.test(t)) session = "Resit";
 	// A bare "final" only counts in a file name: in a paper's text it is usually prose ("final answer").
 	else if (/\b(?:examen final|final exam)\b/.test(t) || (fileName && /\bfinal\b/.test(t))) session = "Final";
 	return { year, month, session };
 }
 
-function sittingOf(doc: ExamDocument): DateInfo & { key: string; label: string } {
+type Sitting = DateInfo & { key: string; label: string };
+
+function sittingFrom(info: DateInfo, fallback: string, docId: string): Sitting {
+	const label = [info.session, info.month ? MONTH_LABELS[info.month - 1] : undefined, info.year].filter(Boolean).join(" ");
+	// Without a month or session, two papers of one year may be different sittings: keep them apart.
+	const key = info.month || info.session ? [info.year ?? "", info.month ?? "", info.session ?? ""].join("|") : "doc:" + docId;
+	return { ...info, key, label: label || fallback };
+}
+
+function sittingOf(doc: ExamDocument): Sitting {
 	const name = doc.path.split("/").pop()!.replace(/\.[A-Za-z0-9]{1,5}$/, "");
 	const fromName = dateInfo(name, true);
 	const header = dateInfo(doc.pages[0]?.text.slice(0, 400) ?? "");
-	const info = {
+	return sittingFrom({
 		year: fromName.year ?? header.year, month: fromName.month ?? header.month, session: fromName.session ?? header.session,
-	};
-	const label = [info.session, info.month ? MONTH_LABELS[info.month - 1] : undefined, info.year].filter(Boolean).join(" ");
-	// Without a month or session, two papers of one year may be different sittings: keep them apart.
-	const key = info.month || info.session ? [info.year ?? "", info.month ?? "", info.session ?? ""].join("|") : "doc:" + doc.id;
-	return { ...info, key, label: label || name };
+	}, name, doc.id);
+}
+
+/** A heading or page header that names one sitting: a year plus a month or a session ("1ª Convocatoria … 2 de febrero de 2022"). */
+function sittingHeading(text: string): Sitting | undefined {
+	if (text.length > 160) return undefined;
+	const info = dateInfo(text);
+	return info.year && (info.month || info.session) ? sittingFrom(info, text, "") : undefined;
 }
 
 // ---------------------------------------------------------------------------
 // Exercise splitting and points
 // ---------------------------------------------------------------------------
 
-const HEADING = /^[\s#*_>|-]*(?:(ejercicio|problema|pregunta|cuesti[oó]n|exercise|question|problem|task|aufgabe)\s*(?:n[º°o]?\.?\s*|#\s*)?(\d{1,2}|[IVX]{1,4})|(E)(\d{1,2}))(?![.,]\d)(?=$|[\s.,:)\-–—(*_[])/i;
+const HEADING = /^[\s#*_>|-]*(?:(ejercicio|problema|pregunta|cuesti[oó]n|exercise|question|problem|task|aufgabe)\s*(?:n[º°o]?\.?\s*|#\s*)?(\d{1,3}|[IVX]{1,4})|(E)(\d{1,2}))(?![.,]\d)(?=$|[\s.,:)\-–—(*_[])/i;
+/** An exercise id at the start of a line ("E119.", "[E119]", "**E7**"), never in a list item. */
+const ID_HEADING = /^[\s#*_>|]*\[?E(\d{1,4})\]?(?![.,]\d)(?=$|[\s.,:)\-–—(*_\]])/;
+/** An exercise id later in an exercise heading: "## Ejercicio 3 (1.5 ptos.) · [E119]". */
+const BRACKET_ID = /\[E(\d{1,4})\]/;
+const MD_HEADING = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const POINTS = [
 	/(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:puntos?|ptos?\.?|pts?\.?|points?|punkte|pkt\.?|marks?)(?![a-z])/i,
 	/[([]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*p\.?\s*[)\]]/i,
@@ -185,7 +246,49 @@ export function parsePoints(line: string): number | undefined {
 	return undefined;
 }
 
-type RawBlock = { label: string; number?: number; page?: number; lines: string[] };
+/**
+ * The exercise a heading line starts, if any: its label, number and id. Ids are recognised as
+ * "E119", "[E119]" at the start of a line or "[E119]" later in an exercise heading ("Ejercicio 3 · [E119]").
+ */
+export function exerciseHeading(line: string): { label: string; number: number; id?: string } | undefined {
+	const m = line.match(HEADING);
+	const roman = m?.[2] && /^[IVX]+$/i.test(m[2]) ? m[2] : undefined;
+	// Roman numerals only in capitals, so "Pregunta i" in prose is not a heading.
+	const word = m && !(roman && (roman !== roman.toUpperCase() || !ROMAN[roman])) ? m : undefined;
+	// "### Anexo en C++ ([E005], …)" mentions an exercise; only an exercise heading carries its id further on.
+	const idDigits = line.match(ID_HEADING)?.[1] ?? (word ? line.match(BRACKET_ID)?.[1] : undefined);
+	if (!word && !idDigits) return undefined;
+	const id = idDigits ? canonicalExerciseId("E" + idDigits) : undefined;
+	if (word && word[1]) {
+		const num = roman ? ROMAN[roman]! : Number(word[2]);
+		const label = word[1][0]!.toUpperCase() + word[1].slice(1).toLowerCase() + " " + num;
+		return { label: idDigits ? "E" + idDigits : label, number: num, ...(id ? { id } : {}) };
+	}
+	const digits = idDigits ?? word![4]!;
+	return idDigits ? { label: "E" + digits, number: Number(digits), id: id! } : { label: "Exercise " + Number(digits), number: Number(digits) };
+}
+
+/** Canonical ids of the exercises whose headings appear in `text`. */
+export function headingExerciseIds(text: string) {
+	const ids: string[] = [];
+	let fence: string | undefined;
+	for (const line of text.split(/\r?\n/)) {
+		const f = line.match(FENCE)?.[1];
+		if (f) { if (!fence) fence = f[0]!; else if (f[0] === fence) fence = undefined; continue; }
+		if (fence) continue;
+		const id = exerciseHeading(line)?.id;
+		if (id && !ids.includes(id)) ids.push(id);
+	}
+	return ids;
+}
+
+type RawBlock = {
+	label: string; number?: number; page?: number; lines: string[]; id?: string;
+	/** The sitting named by the enclosing heading or the page header (collections of several exams). */
+	sitting?: Sitting;
+	/** Heading level when the exercise starts at a Markdown heading. */
+	level?: number;
+};
 
 function blockBody(block: RawBlock) {
 	return block.lines.slice(1).join("\n");
@@ -196,19 +299,34 @@ function splitBlocks(doc: ExamDocument): RawBlock[] {
 	const blocks: RawBlock[] = [];
 	let current: RawBlock | undefined;
 	const preamble: string[] = [];
+	const stack: { level: number; title: string; sitting?: Sitting }[] = [];
+	let fence: string | undefined;
 	for (const page of doc.pages) {
-		for (const line of page.text.split(/\r?\n/)) {
-			const m = line.match(HEADING);
-			const roman = m?.[2] && /^[IVX]+$/i.test(m[2]) ? m[2] : undefined;
-			// Roman numerals only in capitals, so "Pregunta i" in prose is not a heading.
-			if (m && !(roman && (roman !== roman.toUpperCase() || !ROMAN[roman]))) {
-				const word = m[1] ?? "E";
-				const num = roman ? ROMAN[roman]! : Number(m[2] ?? m[4]);
-				const label = (word === "E" ? "Exercise" : word[0]!.toUpperCase() + word.slice(1).toLowerCase()) + " " + num;
-				current = { label, number: num, page: page.number, lines: [line.trim()] };
+		const lines = page.text.split(/\r?\n/);
+		// A running page header ("CONC 1ª Convocatoria 21-22 (02/02/22)") within the first lines names the sitting.
+		const header = lines.filter(l => l.trim()).slice(0, 4);
+		const pageSitting = MD_HEADING.test(header[0] ?? "") ? undefined
+			: header.map(l => sittingHeading(l.trim())).find(Boolean);
+		for (const line of lines) {
+			const f = line.match(FENCE)?.[1];
+			if (f) { if (!fence) fence = f[0]!; else if (f[0] === fence) fence = undefined; }
+			const md = !fence && !f ? line.match(MD_HEADING) : null;
+			const ex = !fence && !f ? exerciseHeading(line) : undefined;
+			if (md) {
+				const level = md[1]!.length;
+				while (stack.length && stack.at(-1)!.level >= level) stack.pop();
+				const title = headingTitle(md[2]!);
+				stack.push({ level, title, sitting: ex ? undefined : sittingHeading(title) });
+				// Another heading at the exercise's level or above ("## Anexo", "## Solución", "# Next sitting") ends it.
+				if (!ex && current?.level !== undefined && level <= current.level) { current = undefined; continue; }
+			}
+			if (ex) {
+				const sitting = stack.find(h => h.sitting)?.sitting ?? pageSitting;
+				current = { label: ex.label, number: ex.number, page: page.number, lines: [line.trim()],
+					...(ex.id ? { id: ex.id } : {}), ...(sitting ? { sitting } : {}), ...(md ? { level: md[1]!.length } : {}) };
 				blocks.push(current);
 			} else if (current) current.lines.push(line);
-			else preamble.push(line);
+			else if (!blocks.length) preamble.push(line);
 		}
 	}
 	if (!blocks.length) {
@@ -357,19 +475,83 @@ export function analyzeExams(docs: readonly ExamDocument[], nodes: readonly Node
 	const minSupport = options.minPrerequisiteSupport ?? 2;
 	const practiceLimit = options.practiceLimit ?? 6;
 	const sittings = new Map<string, ExamSitting>();
-	const exercises: ExamExercise[] = [];
+	let exercises: ExamExercise[] = [];
 	const keys = new Map(nodes.map(n => [n.id, topicKeys(n)]));
 	const docMeans = new Map<string, number | undefined>();
+	// Exercises a topic names by id ("Busca E119 y E124"): linked to that topic whatever their terms.
+	const namedBy = new Map<string, string[]>();
+	for (const node of nodes) for (const id of exerciseIds(node.description ?? "")) namedBy.set(id, [...namedBy.get(id) ?? [], node.id]);
+	const prepared = docs.map(doc => ({ doc, blocks: splitBlocks(doc), categories: typeIndex(doc) }));
+	const knownIds = new Set(prepared.flatMap(p => p.blocks.flatMap(b => b.id ? [b.id] : [])));
+	const indexes: string[] = [];
+	const categoryNodes = new Map<string, string[]>();
+	const nodesForCategory = (category: string) => {
+		let hit = categoryNodes.get(category);
+		if (!hit) categoryNodes.set(category, hit = nodes.filter(n => !isMockTopic(n) && fitsCategory(n, category)).map(n => n.id));
+		return hit;
+	};
 
-	for (const doc of docs) {
-		const blocks = splitBlocks(doc);
-		if (!blocks.length) continue;
-		const sitting = sittingOf(doc);
-		const entry = sittings.get(sitting.key) ?? {
-			key: sitting.key, label: sitting.label, year: sitting.year, month: sitting.month, session: sitting.session, documents: [],
+	type Match = { id: string; hits: number; ratio: number; count: number; first: number };
+	const byNodeId = new Map(nodes.map(n => [n.id, n]));
+	const heads = new Map(nodes.map(n => [n.id, headConcept(n)]));
+	/**
+	 * Main topics of an exercise listed in the file's own index by type. Candidates are the topics of its
+	 * type whose head concept (else enough title terms) the exercise uses, plus topics it matches strongly on
+	 * their own terms ("100 clientes y 3 tipos de recursos"). Topics sharing a head concept ("Monitores" and
+	 * "Monitores: master-worker") keep only the most specific match; different concepts are all kept.
+	 */
+	const typedTopics = (hinted: Set<string>, matches: Match[], norm: string) => {
+		const score = (id: string): Match => matches.find(m => m.id === id) ?? (() => {
+			const k = keys.get(id)!;
+			const hits = k.length ? topicTermHits(k, norm, true) : 0;
+			return { id, hits, ratio: k.length ? hits / k.length : 0, ...mentions(k, norm) };
+		})();
+		const uses = (m: Match) => {
+			const head = heads.get(m.id)!;
+			return head.length ? hasConcept(head, norm) : m.hits >= topicMatchThreshold(keys.get(m.id)!);
 		};
-		entry.documents.push(doc.id);
-		sittings.set(sitting.key, entry);
+		const candidates = [
+			...[...hinted].map(score).filter(m => m.hits > 0 && uses(m)),
+			...matches.filter(m => !hinted.has(m.id) && !isMockTopic(byNodeId.get(m.id)!) && m.hits >= 3 && m.ratio >= 0.6 && uses(m)),
+		];
+		const order = (m: Match) => [m.hits, m.ratio, m.count, -m.first];
+		const better = (a: number[], b: number[]) => { for (let j = 0; j < a.length; j++) if (a[j] !== b[j]) return a[j]! > b[j]! ? 1 : -1; return 0; };
+		const pick = (list: Match[]) => {
+			const top = list.reduce<number[] | undefined>((best, m) => !best || better(order(m), best) > 0 ? order(m) : best, undefined);
+			return list.filter(m => top && better(order(m), top) === 0).map(m => m.id);
+		};
+		if (!candidates.length) return pick([...hinted].map(score).filter(m => m.hits > 0));
+		const groups = new Map<string, Match[]>();
+		for (const m of candidates) {
+			const head = heads.get(m.id)!;
+			const key = head.length ? [...head].sort().join(" ") : "#" + m.id;
+			groups.set(key, [...groups.get(key) ?? [], m]);
+		}
+		return [...groups.values()].flatMap(pick);
+	};
+
+	for (const { doc, blocks, categories } of prepared) {
+		if (!blocks.length) continue;
+		// A file without exercise headings that lists ids of exercises found in other files is an index, not a sitting.
+		if (blocks.length === 1 && blocks[0]!.label === "Whole exam" &&
+			exerciseIds(doc.pages.map(p => p.text).join("\n")).filter(id => knownIds.has(id)).length >= 3) {
+			indexes.push(doc.id);
+			continue;
+		}
+		const sitting = sittingOf(doc);
+		// A collection of several exams: each exercise belongs to the sitting named by its heading or page header.
+		const own = new Set(blocks.map(b => b.sitting?.key).filter(Boolean));
+		// An exercise on a page without its own header continues the sitting before it.
+		if (own.size >= 2) blocks.reduce<Sitting | undefined>((last, b) => (b.sitting ??= last), undefined);
+		const sittingFor = (block: RawBlock) => (own.size >= 2 && block.sitting) || sitting;
+		for (const block of blocks) {
+			const at = sittingFor(block);
+			const entry = sittings.get(at.key) ?? {
+				key: at.key, label: at.label, year: at.year, month: at.month, session: at.session, documents: [],
+			};
+			if (!entry.documents.includes(doc.id)) entry.documents.push(doc.id);
+			sittings.set(at.key, entry);
+		}
 		const parsed = blocks.map(block => {
 			const sub = subpartInfo(block);
 			return { block, sub, points: headingPoints(block) ?? sub.points };
@@ -389,17 +571,37 @@ export function analyzeExams(docs: readonly ExamDocument[], nodes: readonly Node
 			// Main topic: best term coverage, then most mentions, then mentioned first ("Implementa un monitor … con semáforos").
 			const rank = (m: typeof matches[number]) => [m.ratio, m.hits, m.count, -m.first];
 			const better = (a: number[], b: number[]) => { for (let j = 0; j < a.length; j++) if (a[j] !== b[j]) return a[j]! > b[j]! ? 1 : -1; return 0; };
-			const top = matches.reduce<number[] | undefined>((best, m) => !best || better(rank(m), best) > 0 ? rank(m) : best, undefined);
-			const primary = matches.filter(m => top && better(rank(m), top) === 0).map(m => m.id);
+			// The file's own index by type is authoritative: the main topic is one of the topics of its type.
+			const cats = block.id ? categories.get(block.id) ?? [] : [];
+			const hinted = new Set(cats.flatMap(nodesForCategory));
+			let primary: string[];
+			if (hinted.size) primary = typedTopics(hinted, matches, norm);
+			else {
+				const top = matches.reduce<number[] | undefined>((best, m) => !best || better(rank(m), best) > 0 ? rank(m) : best, undefined);
+				primary = matches.filter(m => top && better(rank(m), top) === 0).map(m => m.id);
+			}
+			for (const nodeId of block.id ? namedBy.get(block.id) ?? [] : []) if (!primary.includes(nodeId)) primary.push(nodeId);
+			const at = sittingFor(block);
 			exercises.push({
-				id: `${doc.id}#${i}`, documentId: doc.id, path: doc.path, sitting: sitting.key, label: block.label, number: block.number,
+				id: `${doc.id}#${i}`, documentId: doc.id, path: doc.path, sitting: at.key, label: block.label, number: block.number,
 				page: block.page, heading: block.lines[0]!.replace(/[#*_]+/g, "").trim().slice(0, 120), points, subparts: sub.count,
+				...(block.id ? { exerciseId: block.id } : {}), ...(cats.length ? { categories: cats } : {}),
 				words: wordCount(text), type, types,
 				difficulty: estimateDifficulty({ text, points, averagePoints: average, subparts: sub.count, type }),
 				topics: primary, related: matches.map(m => m.id).filter(id => !primary.includes(id)),
 			});
 		}
 	}
+
+	// The same exercise in two files (a PDF collection and its Markdown version) counts once.
+	const texts = new Map<string, string>();
+	for (const { doc, blocks } of prepared) for (const [i, block] of blocks.entries()) texts.set(`${doc.id}#${i}`, block.lines.join("\n"));
+	const structured = new Set(docs.filter(d => d.pages.some(p => p.heading)).map(d => d.id));
+	const { duplicateOf, overlaps } = findDuplicateExercises(exercises, texts, structured, new Map(docs.map(d => [d.id, d.path])));
+	exercises = exercises.filter(e => !duplicateOf.has(e.id));
+	// A sitting left with no exercise of its own (all counted in another file) is still the same sitting: keep it only when used.
+	const used = new Set(exercises.map(e => e.sitting));
+	for (const key of [...sittings.keys()]) if (!used.has(key)) sittings.delete(key);
 
 	// Weight: printed points; exercises without points take their paper's average, else the overall average.
 	const allKnown = exercises.map(e => e.points).filter((p): p is number => p !== undefined);
@@ -470,7 +672,158 @@ export function analyzeExams(docs: readonly ExamDocument[], nodes: readonly Node
 	}
 	return {
 		sittings: ordered, exercises, unmatched: exercises.filter(e => !e.topics.length).length, weightBasis, topics, inferredPrerequisites,
+		duplicates: duplicateOf.size, overlaps, indexes,
 	};
+}
+
+
+// ---------------------------------------------------------------------------
+// Index by type, and the same exercises in two files
+// ---------------------------------------------------------------------------
+
+/**
+ * A document's own index by type: under a heading such as "Índice por tipo" (or "Index by topic"), each
+ * sub-heading is a type and the exercise ids listed under it belong to it. Returns id → types.
+ */
+export function typeIndex(doc: ExamDocument): Map<string, string[]> {
+	const out = new Map<string, string[]>();
+	let indexLevel: number | undefined;
+	let category: string | undefined;
+	let fence: string | undefined;
+	for (const page of doc.pages) for (const line of page.text.split(/\r?\n/)) {
+		const f = line.match(FENCE)?.[1];
+		if (f) { if (!fence) fence = f[0]!; else if (f[0] === fence) fence = undefined; continue; }
+		if (fence) continue;
+		const md = line.match(MD_HEADING);
+		if (md) {
+			const level = md[1]!.length;
+			const title = headingTitle(md[2]!);
+			const norm = normalizeStudyText(title);
+			if (indexLevel !== undefined && level > indexLevel) { category = title; continue; }
+			indexLevel = undefined;
+			category = undefined;
+			if (/\b(?:indice|index|indices)\b/.test(norm) && /\b(?:tipos?|types?|temas?|topics?|categorias?|categories)\b/.test(norm)) indexLevel = level;
+			continue;
+		}
+		if (!category) continue;
+		for (const id of exerciseIds(line)) {
+			const list = out.get(id) ?? [];
+			if (!list.includes(category)) list.push(category);
+			out.set(id, list);
+		}
+	}
+	return out;
+}
+
+/** Whether a topic belongs to an index type: most of its head concept (else its title terms) is in the type's name. */
+function fitsCategory(node: Node, category: string) {
+	const concept = headConcept(node).length ? headConcept(node) : topicKeys(node);
+	if (!concept.length) return false;
+	const text = studyTerms(category).join(" ");
+	return topicTermHits(concept, text, true) >= Math.max(1, Math.ceil(concept.length * 0.4));
+}
+
+const SHINGLE = 5;
+function shingles(text: string) {
+	const words = normalizeStudyText(text).split(" ").filter(Boolean);
+	const out = new Set<string>();
+	for (let i = 0; i + SHINGLE <= words.length; i++) out.add(words.slice(i, i + SHINGLE).join(" "));
+	return out;
+}
+
+/** "E001–E045, E050" from canonical ids. */
+export function idRanges(ids: readonly string[]) {
+	const nums = [...new Set(ids.map(id => Number(id.slice(1))))].filter(Number.isFinite).sort((a, b) => a - b);
+	const width = Math.max(3, ...ids.map(id => id.length - 1));
+	const fmt = (n: number) => "E" + String(n).padStart(width, "0");
+	const parts: string[] = [];
+	for (let i = 0; i < nums.length;) {
+		let j = i;
+		while (j + 1 < nums.length && nums[j + 1] === nums[j]! + 1) j++;
+		parts.push(j > i ? `${fmt(nums[i]!)}–${fmt(nums[j]!)}` : fmt(nums[i]!));
+		i = j + 1;
+	}
+	return parts.join(", ");
+}
+
+/**
+ * Finds exercises that appear in two files: the same id in the same sitting, or the same statement
+ * (most of the shorter text's 5-word sequences found in the other). The copy in the better-structured
+ * file is kept: one with an exercise id, then one from a sectioned (Markdown/text) file, then the longer.
+ */
+function findDuplicateExercises(exercises: ExamExercise[], texts: Map<string, string>, structured: Set<string>, paths: Map<string, string>) {
+	const sets = new Map(exercises.map(e => [e.id, shingles(texts.get(e.id) ?? "")]));
+	const postings = new Map<string, number[]>();
+	for (const [i, e] of exercises.entries()) for (const sh of sets.get(e.id)!) {
+		const list = postings.get(sh);
+		if (list) list.push(i); else postings.set(sh, [i]);
+	}
+	const strength = (e: ExamExercise) => [e.exerciseId ? 1 : 0, structured.has(e.documentId) ? 1 : 0, e.words];
+	const prefer = (a: ExamExercise, b: ExamExercise) => {
+		const x = strength(a), y = strength(b);
+		for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return x[k]! > y[k]! ? a : b;
+		return a.id < b.id ? a : b;
+	};
+	const pairs: { a: number; b: number; score: number }[] = [];
+	const byKey = new Map<string, number[]>();
+	for (const [i, e] of exercises.entries()) if (e.exerciseId) byKey.set(e.exerciseId + "|" + e.sitting, [...byKey.get(e.exerciseId + "|" + e.sitting) ?? [], i]);
+	for (const list of byKey.values()) for (const a of list) for (const b of list) {
+		if (a < b && exercises[a]!.documentId !== exercises[b]!.documentId) pairs.push({ a, b, score: 2 });
+	}
+	for (const [i, e] of exercises.entries()) {
+		const own = sets.get(e.id)!;
+		if (own.size < 8) continue;
+		const shared = new Map<number, number>();
+		for (const sh of own) {
+			const list = postings.get(sh)!;
+			// Boilerplate repeated in many exercises ("loop forever", a common header) says nothing.
+			if (list.length > 24) continue;
+			for (const j of list) if (j > i && exercises[j]!.documentId !== e.documentId) shared.set(j, (shared.get(j) ?? 0) + 1);
+		}
+		for (const [j, n] of shared) {
+			const other = sets.get(exercises[j]!.id)!;
+			if (other.size < 8) continue;
+			const score = n / Math.min(own.size, other.size);
+			if (score >= 0.5) pairs.push({ a: i, b: j, score });
+		}
+	}
+	pairs.sort((x, y) => y.score - x.score);
+	const duplicateOf = new Map<string, string>();
+	const keptFor = new Map<string, Set<string>>();
+	for (const { a, b } of pairs) {
+		const x = exercises[a]!, y = exercises[b]!;
+		if (duplicateOf.has(x.id) || duplicateOf.has(y.id)) continue;
+		const kept = prefer(x, y);
+		const dropped = kept === x ? y : x;
+		// One copy per other file: a kept exercise absorbs at most one exercise of each other file.
+		const taken = keptFor.get(kept.id) ?? new Set<string>();
+		if (taken.has(dropped.documentId)) continue;
+		taken.add(dropped.documentId);
+		keptFor.set(kept.id, taken);
+		duplicateOf.set(dropped.id, kept.id);
+	}
+	const byId = new Map(exercises.map(e => [e.id, e]));
+	const totals = new Map<string, number>();
+	for (const e of exercises) totals.set(e.documentId, (totals.get(e.documentId) ?? 0) + 1);
+	const links = new Map<string, { dropped: string; kept: string; ids: string[]; count: number }>();
+	for (const [droppedId, keptId] of duplicateOf) {
+		const dropped = byId.get(droppedId)!, kept = byId.get(keptId)!;
+		const key = dropped.documentId + "|" + kept.documentId;
+		const link = links.get(key) ?? { dropped: dropped.documentId, kept: kept.documentId, ids: [], count: 0 };
+		link.count++;
+		const id = kept.exerciseId ?? dropped.exerciseId;
+		if (id) link.ids.push(id);
+		links.set(key, link);
+	}
+	const overlaps: ExamOverlap[] = [];
+	for (const link of links.values()) {
+		const ids = link.ids.length ? { ids: idRanges(link.ids) } : {};
+		overlaps.push({ documentId: link.dropped, path: paths.get(link.dropped) ?? link.dropped, withId: link.kept, withPath: paths.get(link.kept) ?? link.kept,
+			shared: link.count, total: totals.get(link.dropped) ?? link.count, countedHere: false, ...ids });
+		overlaps.push({ documentId: link.kept, path: paths.get(link.kept) ?? link.kept, withId: link.dropped, withPath: paths.get(link.dropped) ?? link.dropped,
+			shared: link.count, total: totals.get(link.kept) ?? link.count, countedHere: true, ...ids });
+	}
+	return { duplicateOf, overlaps };
 }
 
 /** Occurrences of a topic's terms (any inflection) and the word position of the first one. */

@@ -24,6 +24,7 @@ import { extractDocumentFromBytes } from "./document-extract.ts";
 import type { MaterialCoverageEntry } from "../core/contracts/goals.ts";
 import type { PlannedSessionSource, PlannedSourceReadStatus } from "../core/contracts/learner.ts";
 import type { MaterialBundleSource } from "./material-bundle.ts";
+import { sectionAt, splitTextSections, type TextSection } from "../core/goals/text-sections.ts";
 import { inspectPdfBytes, MAX_INSPECT_PDF_PAGES, type InspectedPdfDocument } from "./pdf-page-inspector.ts";
 
 export interface OnDemandCoverageTracker {
@@ -369,6 +370,16 @@ export function createGoalMaterialTools(
 		return inspected;
 	}
 
+	const sectionCache = new Map<string, TextSection[]>();
+	/** Sections of a text document, numbered exactly as the study index and session plans number them. */
+	async function getDocumentSections(loaded: LoadedSource): Promise<TextSection[]> {
+		const cached = sectionCache.get(loaded.source.sourceId);
+		if (cached) return cached;
+		const sections = splitTextSections(await getDocumentText(loaded));
+		sectionCache.set(loaded.source.sourceId, sections);
+		return sections;
+	}
+
 	async function getDocumentText(loaded: LoadedSource): Promise<string> {
 		const cached = docTextCache.get(loaded.source.sourceId);
 		if (cached !== undefined) return cached;
@@ -387,7 +398,8 @@ export function createGoalMaterialTools(
 		pages: Type.Optional(
 			Type.String({
 				description:
-					"For PDFs: 1-indexed page spec such as '2-6', '1,3,5', or '7'. Max 10 text pages or 4 vision-rendered pages per call.",
+					"For PDFs: 1-indexed page spec such as '2-6', '1,3,5', or '7'. Max 10 text pages or 4 vision-rendered pages per call. " +
+					"For Markdown/text documents: section numbers in the same syntax, as given by the session plan (sections follow the document's headings).",
 			}),
 		),
 		renderVision: Type.Optional(
@@ -427,7 +439,7 @@ export function createGoalMaterialTools(
 			name: "read_material_pages",
 			label: "read_material_pages",
 			description:
-				"Read specific pages of an attached or Library PDF (extracting text and optionally rendering scanned/diagram pages as images), inspect an attached image, or read a character range of a text/Office/EPUB study document.",
+				"Read specific pages of an attached or Library PDF (extracting text and optionally rendering scanned/diagram pages as images), inspect an attached image, or read numbered sections or a character range of a text/Office/EPUB study document.",
 			parameters: readParams,
 			execute: async (_toolCallId, input, signal) => {
 				const limitMsg = consumeToolCall();
@@ -683,6 +695,37 @@ export function createGoalMaterialTools(
 								`Text extraction budget (${MAX_TOOL_TEXT_CHARS_PER_TURN} chars/turn) reached. Reply using the excerpts already read.`,
 							);
 						}
+						const spec = typeof input?.pages === "string" && input.pages.trim() && input?.offsetChars === undefined ? input.pages.trim() : "";
+						if (spec) {
+							// Numbered sections, as the study index and the session plan number them.
+							const sections = await getDocumentSections(loaded);
+							const parsed = parsePageSpec(spec, sections.length);
+							if (!parsed.length) {
+								return textResult(`No valid sections matched "${spec}" for "${loaded.displayName}" (total sections: ${sections.length}).`, true);
+							}
+							const selected = parsed.slice(0, MAX_TEXT_PAGES_PER_CALL);
+							let budget = Math.min(remainingTextBudget, MAX_EXTRACT_CHARS_PER_CALL);
+							const chunks = [`Document: ${loaded.displayName} (${sections.length} sections; showing section${selected.length === 1 ? "" : "s"} ${selected.join(", ")})`];
+							if (parsed.length > selected.length) chunks.push(`Note: Limited to ${MAX_TEXT_PAGES_PER_CALL} sections per call. Call read_material_pages again for further sections.`);
+							let chars = 0;
+							for (const n of selected) {
+								const section = sections[n - 1]!;
+								const body = section.text.slice(0, Math.max(0, budget));
+								budget = Math.max(0, budget - body.length);
+								chars += body.length;
+								const title = section.path.length ? " · " + section.path.join(" › ") : "";
+								chunks.push(`--- Section ${n}${title} (chars ${section.start}–${section.start + section.text.length}) ---\n${body || "(text budget reached)"}` +
+									(body.length < section.text.length ? `\n[Section truncated. Call read_material_pages with offsetChars=${section.start + body.length} to continue.]` : ""));
+							}
+							textCharsUsed += chars;
+							const first = sections[selected[0]! - 1]!, last = sections[selected.at(-1)! - 1]!;
+							hooks.onMaterialInspected?.({
+								sourceId: loaded.source.sourceId, pagesRead: selected, visualsInspected: 0, charsRead: chars,
+								offsetStart: first.start, offsetEnd: last.start + last.text.length,
+								totalChars: (await getDocumentText(loaded)).length,
+							});
+							return textResult(chunks.join("\n\n"));
+						}
 						const fullText = await getDocumentText(loaded);
 						const offset = Math.max(0, Math.floor(Number(input?.offsetChars ?? 0) || 0));
 						const maxChars = Math.min(
@@ -776,6 +819,7 @@ export function createGoalMaterialTools(
 					} else if (isTextAttachmentMime(loaded.mimeType) || isDocumentAttachmentMime(loaded.mimeType)) {
 						try {
 							const text = await getDocumentText(loaded);
+							const sections = await getDocumentSections(loaded);
 							const lower = text.toLowerCase();
 							let from = 0;
 							let fileHits = 0;
@@ -786,7 +830,9 @@ export function createGoalMaterialTools(
 									.slice(Math.max(0, idx - 80), Math.min(text.length, idx + needle.length + 140))
 									.replace(/\s+/g, " ")
 									.trim();
-								hits.push(`- ${loaded.displayName} (id: ${src.sourceId}) · offset ${idx}: …${snippet}…`);
+								const section = sections.length > 1 ? sectionAt(sections, idx) : undefined;
+								const where = section ? ` · section ${section.number}${section.heading ? ` (${section.heading.slice(0, 80)})` : ""}` : "";
+								hits.push(`- ${loaded.displayName} (id: ${src.sourceId})${where} · offset ${idx}: …${snippet}…`);
 								from = idx + needle.length;
 								fileHits++;
 							}
