@@ -6,7 +6,7 @@
  */
 
 import { calendarPlan } from "../core/goals/study-priorities.ts";
-import { planTopicLaunch, type CalendarTask, type TopicTaskMode } from "../core/goals/study-planner.ts";
+import { planTopicLaunch, type CalendarTask, type ScheduleOptions, type TopicTaskMode } from "../core/goals/study-planner.ts";
 import { analyzeStudyCourse, type PlannedSessionInput } from "./goals.ts";
 import { readStudyCalendar, type CalendarTaskRef } from "./study-calendar.ts";
 
@@ -46,11 +46,20 @@ export async function planGoalSessionLaunch(goalId: string, nodeId: string, mode
 	const topic = course?.topics.find(t => t.node.id === nodeId);
 	if (!course || !topic) return undefined;
 	const today = localDateKey(opts.now);
-	const { settings } = readStudyCalendar();
-	const plan = calendarPlan({ topics: course.topics, start: today, settings, examPrep: true });
-	const { task, calendar } = planTopicLaunch(topic, mode as TopicTaskMode, {
-		options: plan.options, done: new Set(plan.completed.keys()), ...(opts.preferExam ? { preferExam: true } : {}),
-	});
+	// The plan never depends on the calendar: its settings (saved or not) only decide whether this launch
+	// stands for one of its pending tasks. Any calendar problem leaves the session planned but unlinked.
+	let schedule: { options?: ScheduleOptions; done?: ReadonlySet<string> } = {};
+	try {
+		const { settings } = readStudyCalendar();
+		const plan = calendarPlan({ topics: course.topics, start: today, settings, examPrep: true });
+		schedule = { options: plan.options, done: new Set(plan.completed.keys()) };
+	} catch (err) {
+		console.warn(`[sessions] calendar unavailable for ${goalId}/${nodeId}; planning without it:`, err instanceof Error ? err.message : err);
+	}
+	const linkable = !!schedule.options;
+	const planned = planTopicLaunch(topic, mode as TopicTaskMode, { ...schedule, ...(opts.preferExam ? { preferExam: true } : {}) });
+	const { task } = planned;
+	const calendar = linkable && planned.calendar;
 	const calendarTask: CalendarTaskRef | undefined = calendar ? {
 		id: task.id, date: today, minutes: task.minutes, subject: task.topic.subject.slice(0, 300), title: task.topic.node.title.slice(0, 300),
 		mode: task.mode, ...(task.kind ? { kind: task.kind } : {}), status: task.topic.status,
