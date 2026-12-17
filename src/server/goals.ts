@@ -34,7 +34,8 @@ import type {
 } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { applyExamOverlaps, examAnalysisDocuments, inspectStudySources, matchCourseReadings, rateMaterials, studyDigest, suggestSources, type IndexedDocument } from "./study-index.ts";
-import { isMockTopic, type StudyCourse, type StudyTopic, type TopicReview } from "../core/goals/study-planner.ts";
+import { courseLanguage, isMockTopic, type StudyCourse, type StudyTopic, type TopicReview } from "../core/goals/study-planner.ts";
+import { sessionBudgetNote, type StudyBudget } from "../core/goals/study-now.ts";
 import { analyzeExams, summarizeExamAnalysis } from "../core/goals/exam-analysis.ts";
 import { nodeMasteryStatus, sanitizeRoadmapNodes } from "../core/goals/dag.ts";
 import { computeExamReadiness } from "../core/goals/readiness.ts";
@@ -1355,6 +1356,8 @@ export function launchGoalSession(
 		 * Used for a new session, or a resumed one that has no stored plan; a stored plan is never replaced by it.
 		 */
 		fallbackPlannedSession?: PlannedSessionInput;
+		/** Minutes and energy the learner has today: added to the opening message so the tutor sizes the session. */
+		budget?: StudyBudget;
 	},
 ): { chatId: string; title: string; openingPrompt: string; resumed?: true; droppedSources?: PlannedSourceDrop[]; planId?: string;
 	/** The server-built fallback plan was stored on the session. */
@@ -1426,6 +1429,8 @@ export function launchGoalSession(
 					...goal.scopeContract.permittedAids,
 				],
 			});
+		const budgetNote = sessionBudgetNote(options.budget, courseLanguage([goal.subject, goal.title, node?.title, node?.description]));
+		const opening = budgetNote ? `${openingPrompt}\n\n${budgetNote}` : openingPrompt;
 
 		const allowedIds = goal.libraryRefs?.map((ref) => ref.id) ?? [];
 
@@ -1472,7 +1477,7 @@ export function launchGoalSession(
 			return {
 				chatId: existing.id,
 				title: existing.title,
-				openingPrompt: existing.hasMessages ? "" : openingPrompt,
+				openingPrompt: existing.hasMessages ? (budgetNote ?? "") : opening,
 				resumed: true,
 				...(planned?.dropped ? { droppedSources: planned.dropped } : {}),
 				...(planned ? { planId: planned.id } : {}),
@@ -1499,7 +1504,7 @@ export function launchGoalSession(
 		stores.goalsStore.saveGoal(updatedGoal);
 		emitAppDbEvent("goals-changed", { goalId: goal.id });
 
-		return { chatId: chat.id, title: chat.title, openingPrompt, ...(plan?.dropped ? { droppedSources: plan.dropped } : {}),
+		return { chatId: chat.id, title: chat.title, openingPrompt: opening, ...(plan?.dropped ? { droppedSources: plan.dropped } : {}),
 			...(plan ? { planId: plan.id } : {}), ...(plan && !options.plannedSession ? { autoPlanned: true as const } : {}) };
 	});
 }

@@ -42,6 +42,11 @@ export type CalendarPlanInput = {
 	flashcardsDue?: number;
 	/** The recommendation snapshot's next step (calendarNextStep): it goes first today when it fits. */
 	nextStep?: CalendarNextStep | null;
+	/**
+	 * Flexible plan: a session planned for a past day and not done is not debt. It is not reported as missed
+	 * nor pushed ahead of everything else; its topic simply keeps the priority its mastery and exam weight give it.
+	 */
+	flexible?: boolean;
 };
 
 const adaptiveCache = new WeakMap<CalendarPlanInput, AdaptivePlan>();
@@ -54,8 +59,14 @@ export function calendarPlan(input: CalendarPlanInput): AdaptivePlan {
 	if (cached) return cached;
 	const plan = adaptivePlan({ topics: input.topics, start: input.start, weekly: input.settings.weekly, state: input.settings,
 		base: scheduleOptionsFor(input.settings), examPrep: input.examPrep, flashcardsDue: input.flashcardsDue, nextStep: input.nextStep });
-	adaptiveCache.set(input, plan);
-	return plan;
+	const result: AdaptivePlan = input.flexible ? { ...plan, options: withoutMissed(plan.options), missed: [] } : plan;
+	adaptiveCache.set(input, result);
+	return result;
+}
+
+function withoutMissed(options: AdaptivePlan["options"]): AdaptivePlan["options"] {
+	const { missed: _missed, ...rest } = options;
+	return rest;
 }
 
 /**

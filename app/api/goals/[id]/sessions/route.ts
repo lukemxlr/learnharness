@@ -1,3 +1,4 @@
+import { parseStudyBudget } from "@/src/core";
 import { launchGoalSession, parseCalendarTaskRef, parsePlannedSessionInput, planGoalSessionLaunchSafely, recordCalendarLaunch } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 		plannedSession?: unknown;
 		/** The study calendar task this session is for: its evidence then completes the task. */
 		calendarTask?: unknown;
+		/** Minutes and energy for today ("Study now"): the tutor sizes the session to them. */
+		budget?: unknown;
 	};
 	const mode =
 		body.mode === "practice" ||
@@ -25,6 +28,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			? body.mode
 			: "teach";
 	const calendarTask = parseCalendarTaskRef(body.calendarTask);
+	const budget = parseStudyBudget(body.budget);
 	const parsedPlan = parsePlannedSessionInput(body.plannedSession);
 	const plannedSession = parsedPlan && calendarTask ? { ...parsedPlan, calendarTaskId: calendarTask.id } : parsedPlan;
 	const nodeId = typeof body.nodeId === "string" && body.nodeId.trim() ? body.nodeId.trim() : undefined;
@@ -45,6 +49,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			...(Array.isArray(body.hiddenWatchpointIds) ? { hiddenWatchpointIds: body.hiddenWatchpointIds.filter((x): x is string => typeof x === "string") } : {}),
 			...(plannedSession ? { plannedSession } : {}),
 			...(auto ? { fallbackPlannedSession: auto.plannedSession } : {}),
+			...(budget ? { budget } : {}),
 		});
 		// The server-built plan links its calendar task only when it was stored on this session.
 		const link = calendarTask ?? (launched.autoPlanned ? auto?.calendarTask : undefined);

@@ -127,5 +127,6 @@ export * from "./exams-sim/paper-html.ts";
 export * from "./goals/study-planner.ts";
 export * from "./goals/study-calendar.ts";
 export * from "./goals/study-priorities.ts";
+export * from "./goals/study-now.ts";
 export * from "./goals/adaptive-schedule.ts";
 export * from "./goals/exam-analysis.ts";

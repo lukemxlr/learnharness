@@ -49,6 +49,7 @@ import { RoadmapGraph, type RoadmapNodeDisplayMeta } from "./roadmap-graph";
 import { recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
+import { StudyNow } from "./study-now";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
 import { ExamMaterialPicker } from "@/components/library/exam-material-picker";
 import type { LibraryRef } from "@/src/core";
@@ -769,6 +770,7 @@ export function ExamWorkspace({
 									</div>
 								) : (
 									<>
+										<StudyNow goalId={data.goal.id} subject={data.goal.subject} />
 										<div className="flex flex-wrap items-center justify-between gap-3">
 											<div
 												role="group"

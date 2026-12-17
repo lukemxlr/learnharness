@@ -32,7 +32,7 @@ export function StudyCalendar({ goals }: { goals: GoalWithReadiness[] }) {
 		<button type="button" className="flex w-full items-center gap-3 p-4 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
 			<CalendarDays className="size-5 text-muted-foreground" />
 			<span className="flex-1"><strong className="block text-sm">Study calendar</strong>
-				<span className="text-xs text-muted-foreground">Plan all subjects around your exams and available time</span></span>
+				<span className="text-xs text-muted-foreground">Optional · a suggested plan by day. Skipping a day leaves nothing pending: the plan just recalculates.</span></span>
 			<span className="text-xs">{open ? "Close" : "Open"}</span>
 		</button>
 		{open && <CalendarBody goals={goals} />}
@@ -261,7 +261,7 @@ function CalendarBody({ goals }: { goals: GoalWithReadiness[] }) {
 
 	const plan = useMemo(() => ({ topics: courses.flatMap(c => c.topics), documents: courses.flatMap(c => c.documents),
 		start: today, settings: calendar, examPrep: true, flashcardsDue: advice.flashcards?.enabled ? advice.flashcards.dueNow : 0,
-		nextStep: calendarNextStep(advice.next) }), [courses, calendar, today, advice]);
+		nextStep: calendarNextStep(advice.next), flexible: true }), [courses, calendar, today, advice]);
 	const { days, pending, missed, nextStep } = useMemo(() => scheduleCalendar(plan), [plan]);
 	const completions = useMemo(() => completedTasks(calendar), [calendar]);
 	// What is planned for today and the next days is recorded on the server, so a session not done by then
