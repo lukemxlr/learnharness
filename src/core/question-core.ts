@@ -756,6 +756,9 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 	if (req.confidenceTouched !== undefined && typeof req.confidenceTouched !== "boolean") {
 		throw new TypeError("confidenceTouched must be a boolean");
 	}
+	if (req.confidence !== undefined && (typeof req.confidence !== "number" || !Number.isFinite(req.confidence))) {
+		throw new TypeError("confidence must be a finite number");
+	}
 	const base: QuestionAnswerData = {
 		kind: qd.kind,
 		...(tool ? { tool } : {}),
@@ -849,7 +852,7 @@ export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, un
 	// information the model needs for its next move. (dontKnow implies
 	// incorrect and carries no confidence: both stay implicit.)
 	if (ad.correct !== undefined && !ad.dontKnow) out.correct = ad.correct;
-	if (ad.confidence !== undefined && !ad.dontKnow && ad.confidenceTouched !== false) out.confidence = ad.confidence;
+	if (typeof ad.confidence === "number" && Number.isFinite(ad.confidence) && !ad.dontKnow && (ad.confidenceTouched === undefined || ad.confidenceTouched === true)) out.confidence = ad.confidence;
 	// Two DISTINCT thinking channels, clearly keyed so the model never
 	// conflates them (owner 2026-10-03): reasoning on the question vs
 	// thinking while reading the teaching. `note` is the pre-rename key —

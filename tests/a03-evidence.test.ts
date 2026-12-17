@@ -430,6 +430,20 @@ it("keeps the raw confidence value and touched flag distinct in learner memory",
 		assert.equal(entry.confidenceTouched, expected);
 		assert.equal(entry.original.outcome, "solved");
 	}
+	const malformed = { ...legacy, confidence: "50" as never, confidenceTouched: "false" as never };
+	const dontKnow = { ...buildAnswer(qd, { dontKnow: true }), confidence: 50, confidenceTouched: false };
+	const entries = capture([
+		call("q_bad", "quiz", { type: "check", question: "Which ion?", options: [{ label: "Na+", value: "na" }, { label: "Cl-", value: "cl" }], correctAnswer: "Na+", explanation: "Sodium." }),
+		result("q_bad", malformed, "quiz"),
+		call("q_idk", "quiz", { type: "check", question: "Which ion?", options: [{ label: "Na+", value: "na" }, { label: "Cl-", value: "cl" }], correctAnswer: "Na+", explanation: "Sodium." }),
+		result("q_idk", dontKnow, "quiz"),
+	]);
+	const malformedEntry = entries.find(e => e.toolCallId === "q_bad")!;
+	assert.equal(malformedEntry.confidence, undefined);
+	assert.equal(malformedEntry.confidenceTouched, undefined);
+	const idkEntry = entries.find(e => e.toolCallId === "q_idk")!;
+	assert.equal(idkEntry.confidence, undefined);
+	assert.equal(idkEntry.confidenceTouched, undefined);
 });
 
 it("updates Today after a voluntary drill with help and a fresh independent check", async () => {

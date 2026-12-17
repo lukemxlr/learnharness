@@ -9,7 +9,10 @@ import { ThinkingCard } from "../components/practice-cards.tsx";
 import { AnsweredCard } from "../components/answered-card.tsx";
 import { ChatSessionComposer, enterAction } from "../components/composer.tsx";
 import { QuestionDock } from "../components/question-dock.tsx";
+import { Chat } from "../components/chat.tsx";
 import { buildAnswer, validatePluginBuiltinSubmissionAnswer, type QuestionData, type QuestionAnswerData, type AnswerRequest } from "../src/core/index.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
+import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
 Object.assign(globalThis, { React });
 const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
@@ -47,7 +50,7 @@ let cleanup: (() => Promise<void>) | undefined;
 let restore: (() => void) | undefined;
 afterEach(async () => { await cleanup?.(); restore?.(); cleanup = undefined; restore = undefined; });
 
-test("quiz dock keeps untouched 50 distinct from chosen 50 on direct submit and plugin preparation", async () => {
+test("quiz dock keeps untouched 50 distinct from chosen 50 on direct submit", async () => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [key, value] of Object.entries({ React, window: dom.window, document: dom.document, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, navigator: { userAgent: "", platform: "" }, IS_REACT_ACT_ENVIRONMENT: true })) {
@@ -65,16 +68,84 @@ test("quiz dock keeps untouched 50 distinct from chosen 50 on direct submit and 
 		await submit();
 		assert.equal(direct?.confidence, 50); assert.equal(direct?.confidenceTouched, touched);
 	}
-	let rendered: QuestionData | undefined, raw: AnswerRequest | undefined;
-	for (const touched of [false, true] as const) {
-		await act(async () => root.render(<QuestionDock key={`prepared-${touched}`} toolName="quiz" toolCallId={`prepared-${touched}`} input={input} expanded onExpand={() => {}} initialDraft={draft(touched)} onPrepareSubmission={capture => { rendered = capture.question; raw = capture.capture(); }} onSubmit={() => assert.fail("must prepare before grading")} />));
-		await submit();
-		assert.equal(raw?.confidence, 50); assert.equal(raw?.confidenceTouched, touched);
-		const preparedAnswer = { values: raw!.values ?? [], ...(raw!.confidence !== undefined ? { confidence: raw!.confidence } : {}), ...(raw!.confidenceTouched !== undefined ? { confidenceTouched: raw!.confidenceTouched } : {}), images: [] };
-		const request = validatePluginBuiltinSubmissionAnswer(rendered!, preparedAnswer);
-		assert.equal(request.confidence, 50); assert.equal(request.confidenceTouched, touched);
-		const graded = buildAnswer(rendered!, request, "quiz");
-		assert.equal(graded.confidence, 50); assert.equal(graded.confidenceTouched, touched);
+});
+
+test("production Chat keeps untouched 50 distinct from chosen 50 through plugin preparation", async () => {
+	const savedObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+	Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
+	try {
+		for (const touched of [false, true] as const) {
+			const chatId = `confidence-${touched}`;
+			const messages: LhMessage[] = [{
+				id: "question", role: "assistant", api: "openai-completions", provider: "fixture", model: "fixture", timestamp: 1,
+				stopReason: "toolUse", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				content: [{ type: "text", text: "Synthetic lesson." }, { type: "toolCall", id: "pending", name: "quiz", arguments: { type: "predict", question: "Choose the result", options: [{ label: "One", value: "one" }, { label: "Two", value: "two" }], correctAnswer: "one", explanation: "Fixture" } }],
+			}];
+			let posted: { input?: { type?: string; answer?: Record<string, unknown> } } | undefined;
+			let fixture: Awaited<ReturnType<typeof mountPluginChrome>> | undefined;
+			try {
+				fixture = await mountPluginChrome({ activate() {} }, <Chat chatId={chatId} title="Synthetic lesson" initialMessages={messages} />, {
+					pathname: `/chat/${chatId}`,
+					prepareDom(dom) {
+						const prototype = dom.window.HTMLElement.prototype;
+						const saved = [
+							[dom.window, "location"], [dom.window, "localStorage"], [dom.window, "matchMedia"], [prototype, "getAnimations"], [prototype, "offsetWidth"], [prototype, "scrollIntoView"],
+						].map(([object, key]) => ({ object: object as object, key: key as string, descriptor: Object.getOwnPropertyDescriptor(object, key as string) }));
+						const values = new Map<string, string>();
+						Object.defineProperty(dom.window, "location", { configurable: true, value: new URL(`http://fixture/chat/${chatId}`) });
+						Object.defineProperty(dom.window, "localStorage", { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) } });
+						Object.defineProperty(dom.window, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
+						Object.defineProperty(prototype, "getAnimations", { configurable: true, value: () => [] });
+						Object.defineProperty(prototype, "offsetWidth", { configurable: true, get() { return this.clientWidth; } });
+						Object.defineProperty(prototype, "scrollIntoView", { configurable: true, value() {} });
+						return () => { for (const { object, key, descriptor } of saved) { if (descriptor) Object.defineProperty(object, key, descriptor); else Reflect.deleteProperty(object, key); } };
+					},
+					fetch: async (input, init) => {
+						const url = String(input);
+						if (url === "/api/chat" && init?.method === "POST") {
+							posted = JSON.parse(String(init.body));
+							return Response.json({ ok: true });
+						}
+						if (url === "/api/models") return Response.json({ providers: [], models: [], slots: {} });
+						if (url === "/api/settings") return Response.json({});
+						if (url === `/api/chats/${chatId}/side-chats`) return Response.json({ threads: [] });
+						if (url === `/api/jobs?chatId=${chatId}`) return Response.json({ jobs: [], turnInFlight: false });
+						if (url === `/api/chats/${chatId}`) return Response.json({ id: chatId, messages, turnInFlight: false });
+						if (url === `/api/chats/${chatId}/stream`) return new Response("data: [DONE]\n\n", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+						throw new Error(`Unexpected fixture request: ${url}`);
+					},
+				});
+				const document = fixture.document;
+				const option = document.querySelector<HTMLElement>('[data-testid="question-dock"] [data-question-options] [data-kbdrow="0"]');
+				assert.ok(option, "pending quiz renders its production dock option");
+				await act(async () => { option.dispatchEvent(new window.Event("click", { bubbles: true })); });
+				if (touched) {
+					const press = (key: string) => act(async () => {
+						const event = new window.Event("keydown", { bubbles: true, cancelable: true });
+						Object.assign(event, { key, altKey: false, metaKey: false, ctrlKey: false });
+						document.dispatchEvent(event);
+					});
+					await press("ArrowRight");
+					await press("ArrowLeft");
+					assert.equal(document.querySelector('[data-testid="confidence-value"]')?.textContent, "50%");
+				}
+				const form = document.querySelector<HTMLFormElement>('[data-testid="question-dock"] form')!;
+				await act(async () => { form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+				const deadline = performance.now() + 5_000;
+				while (!posted && performance.now() < deadline) {
+					await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+				}
+				assert.ok(posted, "production Chat posted the answer");
+				assert.equal(posted.input?.type, "answer");
+				assert.equal(posted.input?.answer?.confidence, 50);
+				assert.equal(posted.input?.answer?.confidenceTouched, touched);
+			} finally {
+				await fixture?.close();
+			}
+		}
+	} finally {
+		if (savedObserver) Object.defineProperty(globalThis, "ResizeObserver", savedObserver);
+		else Reflect.deleteProperty(globalThis, "ResizeObserver");
 	}
 });
 
