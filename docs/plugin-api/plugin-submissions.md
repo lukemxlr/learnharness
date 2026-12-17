@@ -84,6 +84,7 @@ export interface PluginBuiltinSubmissionAnswer {
     readonly other?: string;
     readonly text?: string;
     readonly confidence?: number;
+    readonly confidenceTouched?: boolean;
     readonly images: readonly Readonly<ImageContent>[];
 }
 ```
@@ -95,6 +96,7 @@ export interface PluginBuiltinSubmissionAnswer {
 - [other](#pluginbuiltinsubmissionanswer-other)
 - [text](#pluginbuiltinsubmissionanswer-text)
 - [confidence](#pluginbuiltinsubmissionanswer-confidence)
+- [confidenceTouched](#pluginbuiltinsubmissionanswer-confidencetouched)
 - [images](#pluginbuiltinsubmissionanswer-images)
 
 ### PluginBuiltinSubmissionAnswer dontKnow
@@ -125,6 +127,12 @@ readonly text?: string;
 
 ```ts
 readonly confidence?: number;
+```
+
+### PluginBuiltinSubmissionAnswer confidenceTouched
+
+```ts
+readonly confidenceTouched?: boolean;
 ```
 
 ### PluginBuiltinSubmissionAnswer images

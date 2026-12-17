@@ -9,7 +9,7 @@ import { ThinkingCard } from "../components/practice-cards.tsx";
 import { AnsweredCard } from "../components/answered-card.tsx";
 import { ChatSessionComposer, enterAction } from "../components/composer.tsx";
 import { QuestionDock } from "../components/question-dock.tsx";
-import { buildAnswer, validatePluginBuiltinSubmissionAnswer, type QuestionData, type AnswerRequest } from "../src/core/index.ts";
+import { buildAnswer, validatePluginBuiltinSubmissionAnswer, type QuestionData, type QuestionAnswerData, type AnswerRequest } from "../src/core/index.ts";
 
 Object.assign(globalThis, { React });
 const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
@@ -46,6 +46,37 @@ test("pending image input makes an empty between-problems composer send rather t
 let cleanup: (() => Promise<void>) | undefined;
 let restore: (() => void) | undefined;
 afterEach(async () => { await cleanup?.(); restore?.(); cleanup = undefined; restore = undefined; });
+
+test("quiz dock keeps untouched 50 distinct from chosen 50 on direct submit and plugin preparation", async () => {
+	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	const previous = new Map<string, PropertyDescriptor | undefined>();
+	for (const [key, value] of Object.entries({ React, window: dom.window, document: dom.document, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, navigator: { userAgent: "", platform: "" }, IS_REACT_ACT_ENVIRONMENT: true })) {
+		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	}
+	restore = () => { for (const [key, descriptor] of previous) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete (globalThis as Record<string, unknown>)[key]; };
+	const { createRoot } = await import("react-dom/client"); const root = createRoot(document.getElementById("root")!);
+	cleanup = async () => { await act(async () => root.unmount()); };
+	const input = { question: "Which?", options: [{ label: "Left", value: "left" }, { label: "Right", value: "right" }], correctAnswer: "right", explanation: "Because" };
+	const draft = (touched?: boolean) => ({ selection: { selected: new Set([1]), otherSelected: false, dontKnow: false }, thinking: "", other: "", text: "", confidenceIndex: 2, ...(touched !== undefined ? { confidenceTouched: touched } : {}) });
+	const submit = async () => act(async () => { document.querySelector("form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })); });
+	let direct: QuestionAnswerData | undefined;
+	for (const touched of [false, true] as const) {
+		await act(async () => root.render(<QuestionDock key={`direct-${touched}`} toolName="quiz" toolCallId={`direct-${touched}`} input={input} expanded onExpand={() => {}} initialDraft={draft(touched)} onSubmit={answer => { direct = answer; }} />));
+		await submit();
+		assert.equal(direct?.confidence, 50); assert.equal(direct?.confidenceTouched, touched);
+	}
+	let rendered: QuestionData | undefined, raw: AnswerRequest | undefined;
+	for (const touched of [false, true] as const) {
+		await act(async () => root.render(<QuestionDock key={`prepared-${touched}`} toolName="quiz" toolCallId={`prepared-${touched}`} input={input} expanded onExpand={() => {}} initialDraft={draft(touched)} onPrepareSubmission={capture => { rendered = capture.question; raw = capture.capture(); }} onSubmit={() => assert.fail("must prepare before grading")} />));
+		await submit();
+		assert.equal(raw?.confidence, 50); assert.equal(raw?.confidenceTouched, touched);
+		const preparedAnswer = { values: raw!.values ?? [], ...(raw!.confidence !== undefined ? { confidence: raw!.confidence } : {}), ...(raw!.confidenceTouched !== undefined ? { confidenceTouched: raw!.confidenceTouched } : {}), images: [] };
+		const request = validatePluginBuiltinSubmissionAnswer(rendered!, preparedAnswer);
+		assert.equal(request.confidence, 50); assert.equal(request.confidenceTouched, touched);
+		const graded = buildAnswer(rendered!, request, "quiz");
+		assert.equal(graded.confidence, 50); assert.equal(graded.confidenceTouched, touched);
+	}
+});
 
 test("builtin pending input enables an initially empty selection and crosses preparation as raw rendered/shuffled input", async () => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");

@@ -753,6 +753,9 @@ function formatOptionRef(options: QuizOption[], index: number): string {
  * agent will see. Quiz answers are graded here; ask answers are not.
  */
 export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string): QuestionAnswerData {
+	if (req.confidenceTouched !== undefined && typeof req.confidenceTouched !== "boolean") {
+		throw new TypeError("confidenceTouched must be a boolean");
+	}
 	const base: QuestionAnswerData = {
 		kind: qd.kind,
 		...(tool ? { tool } : {}),
@@ -846,7 +849,7 @@ export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, un
 	// information the model needs for its next move. (dontKnow implies
 	// incorrect and carries no confidence: both stay implicit.)
 	if (ad.correct !== undefined && !ad.dontKnow) out.correct = ad.correct;
-	if (ad.confidence !== undefined) out.confidence = ad.confidence;
+	if (ad.confidence !== undefined && !ad.dontKnow && ad.confidenceTouched !== false) out.confidence = ad.confidence;
 	// Two DISTINCT thinking channels, clearly keyed so the model never
 	// conflates them (owner 2026-10-03): reasoning on the question vs
 	// thinking while reading the teaching. `note` is the pre-rename key —

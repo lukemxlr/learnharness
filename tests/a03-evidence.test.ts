@@ -27,6 +27,8 @@ after(() => {
 import { computeUserAdjustmentStats } from "../src/core/learner/accuracy.ts";
 import { isIndependentUnassistedProof, deriveCompetencyState } from "../src/core/learner/status.ts";
 import { effectiveAssessmentOf } from "../src/core/contracts/learner.ts";
+import { buildAnswer, type QuestionData } from "../src/core/question-core.ts";
+import { validatePluginBuiltinSubmissionAnswer } from "../src/core/plugin-submissions.ts";
 
 const time = Date.parse("2026-01-01T10:00:00Z");
 function call(id: string, name: string, args: object, offset = 0) {
@@ -407,6 +409,27 @@ it("clears earlier text answer when a correcting image-only submission follows, 
 		/Cannot reconstruct the original learner answer/,
 	);
 	assert.equal(called, 0, "re-evaluation must never grade the superseded text alone");
+});
+
+it("keeps the raw confidence value and touched flag distinct in learner memory", () => {
+	const qd: QuestionData = {
+		id: "q_conf", kind: "quiz", question: "Which ion?", mode: "single-select",
+		options: [{ label: "Na+", value: "na" }, { label: "Cl-", value: "cl" }],
+		correctIndices: [1], createdAt: new Date(time).toISOString(),
+	};
+	const untouched = buildAnswer(qd, { values: ["na"], confidence: 50, confidenceTouched: false });
+	const touched = buildAnswer(qd, validatePluginBuiltinSubmissionAnswer(qd, { values: ["na"], confidence: 50, confidenceTouched: true, images: [] }));
+	const legacy = buildAnswer(qd, { values: ["na"], confidence: 50 });
+	for (const [answer, expected] of [[untouched, false], [touched, true], [legacy, undefined]] as const) {
+		const entries = capture([
+			call("q_conf", "quiz", { type: "check", question: "Which ion?", options: [{ label: "Na+", value: "na" }, { label: "Cl-", value: "cl" }], correctAnswer: "Na+", explanation: "Sodium." }),
+			result("q_conf", answer, "quiz"),
+		]);
+		const entry = entries.find(e => e.toolCallId === "q_conf")!;
+		assert.equal(entry.confidence, 50);
+		assert.equal(entry.confidenceTouched, expected);
+		assert.equal(entry.original.outcome, "solved");
+	}
 });
 
 it("updates Today after a voluntary drill with help and a fresh independent check", async () => {

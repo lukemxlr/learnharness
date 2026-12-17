@@ -10,6 +10,7 @@ import {
 	MASTERY_STATUS_LABELS,
 	ROLE_SLOT,
 	buildAnswer,
+	compactAnswerForModel,
 	effectiveAssessmentOf,
 	formatRungLabel,
 	isEvidenceExcluded,
@@ -144,10 +145,24 @@ describe("Wave 0 — Shared Contracts, Settings & Roles", () => {
 		const untouched = buildAnswer(qd, { values: ["4"], confidence: 50, confidenceTouched: false });
 		assert.equal(untouched.confidence, 50);
 		assert.equal(untouched.confidenceTouched, false);
+		assert.equal(Object.hasOwn(compactAnswerForModel(untouched), "confidence"), false, "untouched default is not a self-statement");
 
 		const touched = buildAnswer(qd, { values: ["4"], confidence: 50, confidenceTouched: true });
 		assert.equal(touched.confidence, 50);
 		assert.equal(touched.confidenceTouched, true);
+		assert.equal(compactAnswerForModel(touched).confidence, 50);
+
+		const legacy = buildAnswer(qd, { values: ["4"], confidence: 50 });
+		assert.equal(legacy.confidenceTouched, undefined);
+		assert.equal(compactAnswerForModel(legacy).confidence, 50, "legacy answers without the flag stay compatible");
+
+		const dontKnow = buildAnswer(qd, { dontKnow: true, confidence: 50, confidenceTouched: false });
+		assert.equal(dontKnow.confidence, undefined);
+		assert.equal(dontKnow.confidenceTouched, undefined);
+		assert.equal(Object.hasOwn(compactAnswerForModel(dontKnow), "confidence"), false);
+		assert.equal(Object.hasOwn(compactAnswerForModel({ ...touched, dontKnow: true }), "confidence"), false);
+
+		assert.throws(() => buildAnswer(qd, { values: ["4"], confidence: 50, confidenceTouched: "yes" as never }), /confidenceTouched/);
 	});
 
 	it("preserves original evidence assessment while resolving latest audit adjustments", () => {

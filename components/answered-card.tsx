@@ -271,9 +271,10 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId }: { answe
 			    control". Same paint, same ticks, same ramp, same % read-out as the
 			    live dock. Quiz answers only, and only when a confidence exists:
 			    "I don't know" sent none (its slider was grayed out), explain and
-			    ask never had one, and records from before the feature carry no
-			    field — nothing to show, nothing rendered. */}
-			{isQuiz && answer.confidence != null && (
+			    ask never had one, untouched defaults are not a self-statement,
+			    and records from before the feature carry no field — nothing to
+			    show, nothing rendered. */}
+			{isQuiz && !answer.dontKnow && answer.confidence != null && answer.confidenceTouched !== false && (
 				<div className="mt-3 flex items-center gap-3" data-testid="answered-confidence">
 					<ConfidenceRail value={answer.confidence} className="min-w-0 flex-1" />
 					{/* Sized for "100%", shorter values centered (as on the question card). */}

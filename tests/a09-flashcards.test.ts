@@ -428,3 +428,68 @@ it("merge preserves both divergent offline reviews while counting each card intr
 	assert.equal(parsed.reviews.filter((r: { propositionId: string; introduced: boolean }) => r.propositionId === p1 && r.introduced).length, 1);
 	assert.equal(mergeFlashcardsJson(Buffer.from(combined.mergedText), Buffer.from(JSON.stringify(revealedB))).mergedText, combined.mergedText);
 });
+
+it("learning Good steps advance once and persist across plugin restart", t => {
+	let now = +new Date(2026, 0, 2, 12);
+	t.mock.method(Date, "now", () => now);
+	const call = plugin();
+	const deckId = call("create-deck", { name: "Steps" }).decks[0].id;
+	const { propositionId } = call("create-card", { name: "Fact", deckId, question: "Q?", answer: "A", requestId: "steps" });
+	const first = call("next-review").ticket;
+	assert.equal(first.propositionId, propositionId);
+	call("reveal-review", { ticketId: first.id });
+	call("rate-review", { ticketId: first.id, requestId: "again", rating: 1 });
+	assert.equal(disk().propositions[propositionId].schedule.state, 1);
+	now += 60_000;
+	const second = call("next-review").ticket;
+	assert.equal(second.propositionId, propositionId);
+	call("reveal-review", { ticketId: second.id });
+	call("rate-review", { ticketId: second.id, requestId: "good-1", rating: 3 });
+	let schedule = disk().propositions[propositionId].schedule;
+	assert.equal(schedule.state, 1);
+	assert.equal(schedule.learning_steps, 1);
+	assert.equal(schedule.due, now + 10 * 60_000);
+	now += 10 * 60_000;
+	const restarted = plugin();
+	const third = restarted("next-review").ticket;
+	assert.equal(third?.propositionId, propositionId);
+	restarted("reveal-review", { ticketId: third.id });
+	restarted("rate-review", { ticketId: third.id, requestId: "good-2", rating: 3 });
+	schedule = disk().propositions[propositionId].schedule;
+	assert.equal(schedule.state, 2);
+	assert.equal(schedule.learning_steps, 0);
+	assert.ok(schedule.dueDay);
+});
+
+it("merge replays recorded historical review snapshots without migrating schedules", async t => {
+	const { mergeFlashcardsJson } = await import("../src/server/flashcard-backup.ts");
+	let now = +new Date(2026, 0, 2, 12);
+	t.mock.method(Date, "now", () => now);
+	const call = plugin();
+	const deckId = call("create-deck", { name: "History" }).decks[0].id;
+	const { propositionId } = call("create-card", { name: "Fact", deckId, question: "Q?", answer: "A", requestId: "history" });
+	const base = fs.readFileSync(file);
+	const first = call("next-review").ticket;
+	call("reveal-review", { ticketId: first.id });
+	call("rate-review", { ticketId: first.id, requestId: "again", rating: 1 });
+	now += 60_000;
+	const second = call("next-review").ticket;
+	call("reveal-review", { ticketId: second.id });
+	call("rate-review", { ticketId: second.id, requestId: "good", rating: 3 });
+	const legacy = disk();
+	const goodReview = legacy.reviews.find((r: { requestId: string }) => r.requestId === "good");
+	// Pre-fix Good graduated early and recorded state 2 in its after snapshot.
+	const historicalAfter = {
+		...goodReview.after, state: 2, learning_steps: 0, scheduled_days: 1,
+		due: +new Date(2026, 0, 3, 4), dueDay: "2026-01-03",
+	};
+	goodReview.after = historicalAfter;
+	legacy.propositions[propositionId].schedule = historicalAfter;
+	legacy.propositions[propositionId].learningCueId = null;
+	const legacyBytes = Buffer.from(JSON.stringify(legacy));
+	const merged = JSON.parse(mergeFlashcardsJson(legacyBytes, base).mergedText);
+	assert.deepEqual(merged.propositions[propositionId].schedule, historicalAfter);
+	assert.equal(merged.reviews.length, 2);
+	assert.deepEqual(merged.reviews.find((r: { requestId: string }) => r.requestId === "good").after, historicalAfter);
+	assert.equal(mergeFlashcardsJson(Buffer.from(JSON.stringify(merged)), base).mergedText, JSON.stringify(merged));
+});
