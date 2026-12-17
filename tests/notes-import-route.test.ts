@@ -40,14 +40,42 @@ function request(names: string[]) {
 	return new Request("http://localhost/api/graph/import", { method: "POST", body: form });
 }
 
+function deferred() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((done) => { resolve = done; });
+	return { promise, resolve };
+}
+
+function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs = 5000): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`)), timeoutMs);
+		promise.then(
+			(value) => { clearTimeout(timer); resolve(value); },
+			(error: unknown) => { clearTimeout(timer); reject(error); },
+		);
+	});
+}
+
 it("route keeps three-worker batching, request positions and mixed per-file outcomes/config details", async () => {
 	let active = 0;
 	let peak = 0;
+	const firstThreeStarted = deferred();
+	const firstThreeGate = deferred();
+	const laterFileStarted = deferred();
+	const slowGate = deferred();
+	let firstThree = 0;
 	const outcomeOf: Record<string, NotesImportErrorType["outcome"]> = { "failed.md": "failed", "partial.md": "partial", "aborted.md": "aborted", "busy.md": "busy" };
 	extraction.importNotes = async ({ filePath }) => {
 		active++; peak = Math.max(peak, active);
 		try {
-			await new Promise((resolve) => setTimeout(resolve, filePath === "slow.md" ? 200 : 1));
+			if (firstThree < 3) {
+				firstThree++;
+				if (firstThree === 3) firstThreeStarted.resolve();
+				await firstThreeGate.promise;
+			}
+			if (filePath === "slow.md") await slowGate.promise;
+			// Reaching index 3 proves a later result was pushed before index 0 finishes.
+			if (filePath === "failed.md") laterFileStarted.resolve();
 			if (filePath === "models.md") throw new ModelsNotConfiguredError(["cheap"]);
 			if (filePath === "key.md") throw new ProviderKeyMissingError("openai", ["cheap"]);
 			if (filePath in outcomeOf) throw new NotesImportError(outcomeOf[filePath]!, { nodes: 2, chains: 1 }, `synthetic ${filePath}`);
@@ -56,7 +84,18 @@ it("route keeps three-worker batching, request positions and mixed per-file outc
 		} finally { active--; }
 	};
 	const names = ["slow.md", "same.md", "same.md", "failed.md", "partial.md", "aborted.md", "busy.md", "models.md", "key.md", "unknown.md"];
-	const response = await POST(request(names));
+	const responsePromise = POST(request(names));
+	try {
+		await withTimeout(firstThreeStarted.promise, "the first three import calls");
+		assert.equal(active, 3, "exactly three workers run the first batch");
+		assert.equal(peak, 3);
+		firstThreeGate.resolve();
+		await withTimeout(laterFileStarted.promise, "a later file before index 0");
+	} finally {
+		firstThreeGate.resolve();
+		slowGate.resolve();
+	}
+	const response = await withTimeout(responsePromise, "the import route response");
 	assert.equal(response.status, 200);
 	const { results } = await response.json();
 	assert.equal(peak, 3);
