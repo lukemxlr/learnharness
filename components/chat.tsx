@@ -3121,6 +3121,8 @@ export function DockOverlay({
 	const keyboardInset = vv.bottomInset;
 	const keyboardOpenRef = useRef(false);
 	keyboardOpenRef.current = keyboardInset > 40;
+	const splitRef = useRef(split);
+	splitRef.current = split;
 
 	const geometryAtRef = useRef(0);
 	useIsoLayoutEffect(() => {
@@ -3390,7 +3392,10 @@ export function DockOverlay({
 				// folded on stick-to-bottom's catch-up transients; a real fold
 				// needs the distance AND stick-to-bottom agreeing the learner
 				// left the bottom. Never auto-fold while the onscreen keyboard is open.
-				if (d > COLLAPSE_DIST && !expandIntentRef.current && !atBottomRef.current && !keyboardOpenRef.current) setExpanded(false);
+				// Never in split view either: the dock sits beside the transcript,
+				// covers none of it, and the learner scrolls up to reread the
+				// explanation WHILE answering (owner, 2026-12-09).
+				if (d > COLLAPSE_DIST && !expandIntentRef.current && !atBottomRef.current && !keyboardOpenRef.current && !splitRef.current) setExpanded(false);
 			} else if (d < EXPAND_DIST) {
 				// Teach checks stay collapsed until the learner opens them (W5): the
 				// at-bottom auto-expand would pop the form over the teaching.
