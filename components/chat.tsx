@@ -102,7 +102,7 @@ import { PluginProblemDock, type PluginProblemDockProps } from "./plugin-problem
 import { practiceProblemForCall } from "@/src/core";
 import { PluginProblemSubmitted } from "./plugin-problem-submitted";
 import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
-import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
+import { ThinkingCard, ProblemCard, SplitDockedProblemContext, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
 import { TopBar } from "@/components/top-bar";
 import { SessionLibraryControl } from "@/components/library/session-library-access";
@@ -2174,6 +2174,7 @@ export function Chat({
 				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
 					<SessionMessageNavigation />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
+					<SplitDockedProblemContext.Provider value={split && activeProblem ? activeProblem.toolCallId : null}>
 					<ConversationContent className="min-h-full gap-0 p-0">
 						<div data-session-find-root="" data-split={split ? "" : undefined} className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4${split ? " lh-split-transcript" : ""}`}>
 							{messages.length === 0 && !busy && (
@@ -2466,6 +2467,7 @@ export function Chat({
 						{/* In split view the dock sits beside the transcript, not over it. */}
 						<div aria-hidden data-testid="dock-spacer" style={{ height: split ? SPLIT_DOCK_RESERVE_PX : dockReserve }} />
 				</ConversationContent>
+					</SplitDockedProblemContext.Provider>
 				{/* The dock: an overlay sibling of the scroller (the
 				    use-stick-to-bottom pattern). The scroll-down button lives
 				    INSIDE the overlay now (owner refinement round, 2026-09-24):

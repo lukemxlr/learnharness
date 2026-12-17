@@ -18,7 +18,7 @@ import { renderWithInteractionLayers as renderToStaticMarkup } from "./interacti
 import { describe, it } from "node:test";
 
 import { PracticeDock } from "../components/practice-dock.tsx";
-import { ConcludeCard, ProblemCard, ThinkingCard } from "../components/practice-cards.tsx";
+import { ConcludeCard, ProblemCard, SplitDockedProblemContext, ThinkingCard } from "../components/practice-cards.tsx";
 import { GraphContextCard } from "../components/graph-context-card.tsx";
 import { newGraphContextMessage } from "../src/core/native-messages.ts";
 import { projectView } from "../src/core/view.ts";
@@ -81,6 +81,26 @@ describe("PracticeDock", () => {
 // ── the transcript cards ─────────────────────────────────────────────────────
 
 describe("the practice transcript cards", () => {
+	it("ProblemCard folded (split view): one line pointing right, the statement lives only in the dock", () => {
+		const html = renderToStaticMarkup(
+			<ProblemCard folded part={part({ input: { statement: "Prove the parity claim.", mode: "recall", modelSolution: "Pair them." } })} />,
+		);
+		assert.match(html, /data-testid="problem-card"/);
+		assert.match(html, /data-folded/);
+		assert.match(html, /on the right/);
+		assert.doesNotMatch(html, /Prove the parity claim\./, "the statement is not repeated beside the dock");
+	});
+
+	it("ProblemCard folds only the problem docked in split view (SplitDockedProblemContext)", () => {
+		const card = (toolCallId: string) => (
+			<SplitDockedProblemContext.Provider value="call-open">
+				<ProblemCard part={part({ toolCallId, input: { statement: "Prove the parity claim.", mode: "recall", modelSolution: "x" } })} />
+			</SplitDockedProblemContext.Provider>
+		);
+		assert.match(renderToStaticMarkup(card("call-open")), /on the right/);
+		assert.match(renderToStaticMarkup(card("call-earlier")), /Prove the parity claim\./, "earlier problems stay open");
+	});
+
 	it("ProblemCard: ALWAYS OPEN, the 'Problem' eyebrow + the statement — the commitment NEVER renders", () => {
 		const html = renderToStaticMarkup(
 			<ProblemCard
