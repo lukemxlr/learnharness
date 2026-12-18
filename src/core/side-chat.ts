@@ -390,7 +390,7 @@ function answeredQuestionMarkdown(result: ToolResultMessage, input: Record<strin
 	if (isQuiz && !answer.dontKnow && typeof answer.correct === "boolean") {
 		lines.push(`Verdict: ${answer.correct ? "correct" : "incorrect"}.`);
 	}
-	if (typeof answer.confidence === "number") lines.push(`The learner's stated confidence: ${answer.confidence}%.`);
+	if (!answer.dontKnow && typeof answer.confidence === "number" && answer.confidenceTouched !== false) lines.push(`The learner's stated confidence: ${answer.confidence}%.`);
 	const thinking = answer.thinking ?? answer.note;
 	if (typeof thinking === "string" && thinking.trim()) lines.push(`*The learner's thinking:* ${thinking.trim()}`);
 	if (answer.explanation) lines.push(`**Explanation shown to the learner:** ${answer.explanation}`);

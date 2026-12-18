@@ -748,8 +748,8 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				questionMode: isQuiz ? "multiple_choice" : "free_recall",
 				...(posedMeta && sideMessagesDuring(chat, posedMeta.start, msg.timestamp).length ? { independence: "uncertain" as const } : {}),
 				...(isDiagnostic ? { isDiagnostic: true } : {}),
-				...(details.confidence !== undefined ? { confidence: details.confidence } : {}),
-				...(details.confidenceTouched !== undefined ? { confidenceTouched: details.confidenceTouched } : {}),
+				...(!details.dontKnow && typeof details.confidence === "number" && Number.isFinite(details.confidence) ? { confidence: details.confidence } : {}),
+				...(!details.dontKnow && typeof details.confidenceTouched === "boolean" ? { confidenceTouched: details.confidenceTouched } : {}),
 				promptSummary: (details.questionText || posedMeta?.questionText || topic).slice(0, 280),
 				...(answerSummary ? { learnerAnswerSummary: answerSummary.slice(0, 400) } : {}),
 				original: {

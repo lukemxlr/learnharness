@@ -144,6 +144,22 @@ describe("side lesson document", () => {
 		assert.match(doc, /I counted wrong/);
 	});
 
+	it("does not attribute an untouched 50 as stated confidence, but keeps deliberate and legacy 50", () => {
+		const document = (confidenceTouched?: boolean) => sideChatLessonDocument([
+			assistant([call("q", "quiz", {
+				...QUIZ_ARGS, question: "What is 2+2?", correctAnswer: "4",
+				options: [{ label: "4", value: "4" }, { label: "3", value: "3" }],
+			})]),
+			result("q", "quiz", {
+				...answeredQuiz(), confidence: 50,
+				...(confidenceTouched !== undefined ? { confidenceTouched } : {}),
+			}),
+		]);
+		assert.doesNotMatch(document(false), /stated confidence/i, "untouched default is not a self-statement");
+		assert.match(document(true), /stated confidence: 50%/);
+		assert.match(document(undefined), /stated confidence: 50%/, "legacy answers without the flag stay compatible");
+	});
+
 	it("shows the OPEN check without its key, explanation or committed answer", () => {
 		const doc = sideChatLessonDocument([
 			assistant([text("Derivatives measure change."), call("q2", "quiz", QUIZ_ARGS), call("q3", "explain", { type: "check", nodeId: "n", question: "Explain the slope.", correctAnswer: "SECRET-COMMITTED" })]),

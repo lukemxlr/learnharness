@@ -3,6 +3,7 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { AnsweredCard } from "../components/answered-card.tsx";
 import { questionCardStandIn } from "../components/question-dock.tsx";
@@ -118,6 +119,23 @@ test("answered card: a remount reuses its solved layout; adaptation off keeps to
 		assert.equal(card.querySelector(":scope > .grid"), null);
 		assert.equal(measurements, 0);
 	} finally { await act(async () => off.root.unmount()); off.host.remove(); }
+});
+
+test("answered card hides an untouched 50 but keeps deliberate 50 and legacy answers", () => {
+	const qd = quizQD();
+	const untouched = buildAnswer(qd, { values: ["Zero"], confidence: 50, confidenceTouched: false });
+	assert.equal(untouched.confidence, 50);
+	const untouchedHtml = renderToStaticMarkup(<AnsweredCard answer={untouched} input={quizInput} />);
+	assert.ok(!untouchedHtml.includes("answered-confidence"), "untouched default is not shown as a self-statement");
+	assert.ok(!untouchedHtml.includes("50%"));
+
+	const touched = buildAnswer(qd, { values: ["Zero"], confidence: 50, confidenceTouched: true });
+	const touchedHtml = renderToStaticMarkup(<AnsweredCard answer={touched} input={quizInput} />);
+	assert.ok(touchedHtml.includes("answered-confidence"));
+	assert.ok(touchedHtml.includes("50%"));
+
+	const legacy = buildAnswer(qd, { values: ["Zero"], confidence: 50 });
+	assert.ok(renderToStaticMarkup(<AnsweredCard answer={legacy} input={quizInput} />).includes("answered-confidence"));
 });
 
 test("the question card stand-in mirrors the pending card: options, I don't know, confidence", () => {

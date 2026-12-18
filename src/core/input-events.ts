@@ -266,14 +266,28 @@ export function parseChatInput(input: unknown): ChatInput {
 				throw new ChatInputError("answer input requires the graded answer object");
 			}
 			const answer = i.answer as QuestionAnswerData;
+			if (answer.confidence !== undefined && (typeof answer.confidence !== "number" || !Number.isFinite(answer.confidence))) {
+				throw new ChatInputError("answer confidence must be a finite number");
+			}
+			if (answer.confidenceTouched !== undefined && typeof answer.confidenceTouched !== "boolean") {
+				throw new ChatInputError("answer confidenceTouched must be a boolean");
+			}
 			const images = parseImageChannels(answer.images);
 			const attachments = parseAttachments(answer.attachments);
 			const occurrence = parseOptionalOccurrence(i.occurrence, Boolean(images || attachments));
-			const { images: _images, attachments: _attachments, ...fields } = answer;
+			const { images: _images, attachments: _attachments, confidence, confidenceTouched, ...fields } = answer;
 			return {
 				type: "answer",
 				toolCallId: i.toolCallId,
-				answer: { ...fields, ...(images ? { images } : {}), ...(attachments ? { attachments } : {}) },
+				answer: {
+					...fields,
+					...(answer.dontKnow === true ? {} : {
+						...(confidence !== undefined ? { confidence } : {}),
+						...(confidenceTouched !== undefined ? { confidenceTouched } : {}),
+					}),
+					...(images ? { images } : {}),
+					...(attachments ? { attachments } : {}),
+				},
 				...(occurrence ? { occurrence } : {}),
 			};
 		}

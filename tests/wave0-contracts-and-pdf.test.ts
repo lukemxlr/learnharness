@@ -10,9 +10,11 @@ import {
 	MASTERY_STATUS_LABELS,
 	ROLE_SLOT,
 	buildAnswer,
+	compactAnswerForModel,
 	effectiveAssessmentOf,
 	formatRungLabel,
 	isEvidenceExcluded,
+	parseChatInput,
 	resolveRoleSpec,
 	resolveSettings,
 	sanitizeExamSimulationForClient,
@@ -144,10 +146,77 @@ describe("Wave 0 — Shared Contracts, Settings & Roles", () => {
 		const untouched = buildAnswer(qd, { values: ["4"], confidence: 50, confidenceTouched: false });
 		assert.equal(untouched.confidence, 50);
 		assert.equal(untouched.confidenceTouched, false);
+		assert.equal(Object.hasOwn(compactAnswerForModel(untouched), "confidence"), false, "untouched default is not a self-statement");
 
 		const touched = buildAnswer(qd, { values: ["4"], confidence: 50, confidenceTouched: true });
 		assert.equal(touched.confidence, 50);
 		assert.equal(touched.confidenceTouched, true);
+		assert.equal(compactAnswerForModel(touched).confidence, 50);
+
+		const legacy = buildAnswer(qd, { values: ["4"], confidence: 50 });
+		assert.equal(legacy.confidenceTouched, undefined);
+		assert.equal(compactAnswerForModel(legacy).confidence, 50, "legacy answers without the flag stay compatible");
+
+		const dontKnow = buildAnswer(qd, { dontKnow: true, confidence: 50, confidenceTouched: false });
+		assert.equal(dontKnow.confidence, undefined);
+		assert.equal(dontKnow.confidenceTouched, undefined);
+		assert.equal(Object.hasOwn(compactAnswerForModel(dontKnow), "confidence"), false);
+		assert.equal(Object.hasOwn(compactAnswerForModel({ ...touched, dontKnow: true }), "confidence"), false);
+
+		assert.throws(() => buildAnswer(qd, { values: ["4"], confidence: 50, confidenceTouched: "yes" as never }), /confidenceTouched/);
+
+		for (const invalid of [
+			{ ...touched, confidence: null as never },
+			{ ...touched, confidence: "50" as never },
+			{ ...touched, confidence: Number.NaN },
+			{ ...touched, confidenceTouched: "false" as never },
+		]) {
+			assert.equal(Object.hasOwn(compactAnswerForModel(invalid), "confidence"), false);
+		}
+	});
+
+	it("rejects invalid confidence field types at the chat input boundary", () => {
+		const base = { type: "answer", toolCallId: "q1", answer: { kind: "quiz", questionText: "2 + 2 = ?", dontKnow: false, answers: [] } };
+		for (const invalid of [
+			{ confidenceTouched: "false" },
+			{ confidenceTouched: null },
+			{ confidence: "50" },
+			{ confidence: Number.NaN },
+			{ confidence: Number.POSITIVE_INFINITY },
+		]) {
+			assert.throws(() => parseChatInput({ ...base, answer: { ...base.answer, ...invalid } }), /confidence/i);
+		}
+		const parsed = parseChatInput({ ...base, answer: { ...base.answer, confidence: 50, confidenceTouched: false } });
+		assert.equal(parsed.type, "answer");
+		if (parsed.type === "answer") {
+			assert.equal(parsed.answer.confidence, 50);
+			assert.equal(parsed.answer.confidenceTouched, false);
+		}
+	});
+
+	it("drops confidence fields from chat answers marked dontKnow", () => {
+		const parsed = parseChatInput({ type: "answer", toolCallId: "q1", answer: { kind: "quiz", questionText: "2 + 2 = ?", dontKnow: true, answers: [], confidence: 50, confidenceTouched: true } });
+		assert.equal(parsed.type, "answer");
+		if (parsed.type !== "answer") assert.fail("expected answer input");
+		assert.equal(parsed.answer.dontKnow, true);
+		assert.equal(Object.hasOwn(parsed.answer, "confidence"), false);
+		assert.equal(Object.hasOwn(parsed.answer, "confidenceTouched"), false);
+	});
+
+	it("buildAnswer requires finite numeric confidence instead of coercing invalid values", () => {
+		const qd: QuestionData = {
+			id: "q_conf_type",
+			kind: "quiz",
+			question: "2 + 2 = ?",
+			mode: "single-select",
+			options: [{ label: "3", value: "3" }, { label: "4", value: "4" }],
+			correctIndices: [2],
+			createdAt: "2026-11-24T12:00:00Z",
+		};
+		for (const confidence of [null, true, false, "50", Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+			assert.throws(() => buildAnswer(qd, { values: ["4"], confidence: confidence as never }), /confidence/);
+		}
+		assert.throws(() => buildAnswer(qd, { dontKnow: true, confidence: null as never }), /confidence/);
 	});
 
 	it("preserves original evidence assessment while resolving latest audit adjustments", () => {

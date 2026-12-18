@@ -26,7 +26,7 @@ describe("submission immutable boundary", () => {
 		if (prepared.type === "answer") assert.deepEqual(prepared.answer.values, ["a"]);
 	});
 	it("rejects unknown identity/grading fields, wrong types, accessors and nonfinite JSON", () => {
-		for (const invalid of [null, undefined, { ...submission(), sessionId: "other" }, submission({ type: "text" }), submission({ answer: answer({ correct: true }) }), submission({ answer: answer({ confidence: Infinity }) }), submission({ thinking: { text: "", images: [], path: "x.png" } }), submission({ answer: answer({ values: [1] }) }), submission({ answer: answer({ text: undefined }) }), Object.defineProperty(submission(), "secret", { enumerable: true, get() { throw new Error("not invoked"); } })]) assert.throws(() => preparePluginSubmission(invalid, target));
+		for (const invalid of [null, undefined, { ...submission(), sessionId: "other" }, submission({ type: "text" }), submission({ answer: answer({ correct: true }) }), submission({ answer: answer({ confidence: Infinity }) }), submission({ answer: answer({ confidenceTouched: "false" }) }), submission({ answer: answer({ confidenceTouched: null }) }), submission({ thinking: { text: "", images: [], path: "x.png" } }), submission({ answer: answer({ values: [1] }) }), submission({ answer: answer({ text: undefined }) }), Object.defineProperty(submission(), "secret", { enumerable: true, get() { throw new Error("not invoked"); } })]) assert.throws(() => preparePluginSubmission(invalid, target));
 	});
 	it("rejects nonempty inapplicable channels but permits explicit empty DTO channels", () => {
 		assert.doesNotThrow(() => preparePluginSubmission(submission(), target));
@@ -87,8 +87,31 @@ describe("raw builtin answer validation uses existing grader", () => {
 		assert.equal(graded.confidence, 100);
 		assert.equal(buildAnswer(question, validatePluginBuiltinSubmissionAnswer(question, answer({ dontKnow: true, values: [], confidence: 50 }))).confidence, undefined);
 	});
+	it("preserves confidenceTouched through validation and distinguishes untouched from deliberate 50", () => {
+		for (const touched of [false, true] as const) {
+			const raw = answer({ values: ["a"], confidence: 50, confidenceTouched: touched });
+			const prepared = preparePluginSubmission(submission({ answer: raw }), target);
+			assert.ok(prepared.type === "answer");
+			assert.equal(prepared.answer.confidence, 50);
+			assert.equal(prepared.answer.confidenceTouched, touched);
+			const request = validatePluginBuiltinSubmissionAnswer(question, raw);
+			assert.equal(request.confidence, 50);
+			assert.equal(request.confidenceTouched, touched);
+			const graded = buildAnswer(question, request);
+			assert.equal(graded.confidence, 50);
+			assert.equal(graded.confidenceTouched, touched);
+		}
+		const legacy = buildAnswer(question, validatePluginBuiltinSubmissionAnswer(question, answer({ values: ["a"], confidence: 50 })));
+		assert.equal(legacy.confidence, 50);
+		assert.equal(legacy.confidenceTouched, undefined);
+		const idk = buildAnswer(question, validatePluginBuiltinSubmissionAnswer(question, answer({ dontKnow: true, values: [], confidence: 50, confidenceTouched: false })));
+		assert.equal(idk.confidence, undefined);
+		assert.equal(idk.confidenceTouched, undefined);
+		const ask = { ...question, kind: "ask" as const };
+		assert.throws(() => validatePluginBuiltinSubmissionAnswer(ask, answer({ values: ["a"], confidenceTouched: false })), /quiz/);
+	});
 	it("rejects duplicate/unknown values, cardinality, incompatible fields and missing selection even with images", () => {
-		for (const invalid of [{ values: ["a", "a"] }, { values: ["missing"] }, { values: ["a", "b"] }, { values: ["a"], dontKnow: true }, { other: "other" }, { text: "answer" }, { images: [image] }, { values: ["a"], confidence: NaN }]) assert.throws(() => validatePluginBuiltinSubmissionAnswer(question, answer(invalid)));
+		for (const invalid of [{ values: ["a", "a"] }, { values: ["missing"] }, { values: ["a", "b"] }, { values: ["a"], dontKnow: true }, { other: "other" }, { text: "answer" }, { images: [image] }, { values: ["a"], confidence: NaN }, { values: ["a"], confidenceTouched: "yes" }, { values: ["a"], confidence: 50, confidenceTouched: null }]) assert.throws(() => validatePluginBuiltinSubmissionAnswer(question, answer(invalid)));
 	});
 	it("allows empty inapplicable placeholders and answer-image-only text answers, not thinking substitutes", () => {
 		assert.doesNotThrow(() => validatePluginBuiltinSubmissionAnswer(question, answer({ values: ["a"], other: "  ", text: "", dontKnow: false })));
