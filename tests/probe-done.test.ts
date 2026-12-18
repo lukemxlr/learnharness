@@ -137,6 +137,20 @@ describe("probe_done: the probe→planning seam", () => {
 		assert.equal(delivered.length, 0);
 	});
 
+	it("REFUSES a second conclusion in the same turn before transcript persistence", async () => {
+		const chatId = newChat("Probe: twice in one turn");
+		const delivered: SteerMessage[] = [];
+		const tools = probeDoneTool({ chatId, chatStore, deliver: (s) => delivered.push(s) });
+
+		const first = await execute(tools, { assessment: ASSESSMENT });
+		const second = await execute(tools, { assessment: ASSESSMENT });
+		assert.equal(first.ok, true);
+		assert.equal(second.ok, false);
+		assert.match(second.error!, /already concluded/i);
+		assert.equal(delivered.length, 1, "the same turn queues one handoff");
+		assert.equal(chatStore.getChat(chatId)!.messages.length, 0, "the guard covers the pre-persistence window");
+	});
+
 	it("REFUSES an unknown chat defensively", async () => {
 		const tools = probeDoneTool({ chatId: "chat_nonexistent", chatStore, deliver: () => {} });
 		const res = await execute(tools, { assessment: ASSESSMENT });
