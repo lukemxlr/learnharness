@@ -47,6 +47,12 @@ function probeConcluded(messages: readonly LhMessage[]): boolean {
  * builds the TEACHER agent. Bare calls and refused results keep probing.
  */
 export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<any>> {
+	// The canonical transcript is persisted only when the surrounding turn
+	// settles. A model can still emit a second probe_done in the same turn
+	// before that write, so retain the successful conclusion in this tool
+	// instance as well as in the durable record.
+	let concludedInTurn = false;
+
 	return {
 		probe_done: {
 			name: "probe_done",
@@ -75,9 +81,13 @@ export function probeDoneTool(ctx: ProbeDoneContext): Record<string, AgentTool<a
 							"probe_done only fires with no question outstanding.",
 					};
 				}
-				if (probeConcluded(record.messages)) {
+				if (concludedInTurn || probeConcluded(record.messages)) {
 					return { ok: false, error: "The probe is already concluded — probe_done fires exactly once." };
 				}
+				// Claim the one successful conclusion before queueing the wake. A
+				// delivery failure is recoverable, but a second call in this turn
+				// must never create another assessment or handoff.
+				concludedInTurn = true;
 				try {
 					ctx.deliver(buildProbeHandoffSteer(ctx.chatId));
 				} catch (err) {
