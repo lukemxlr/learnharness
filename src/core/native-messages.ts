@@ -146,11 +146,12 @@ export function isSideQuestionMarker(m: LhMessage | AgentMessage | undefined): b
 }
 
 /** Neutral record markers never terminate or break a trailing tool-result
- *  batch: closed side threads, compaction dividers, and UI-only plan blocks. */
+ *  batch: side-question markers (closed or still-replying helper threads),
+ *  compaction dividers, and UI-only plan blocks. */
 function isNeutralTailMarker(m: LhMessage | AgentMessage | undefined): boolean {
 	if ((m as { role?: string } | undefined)?.role !== "custom") return false;
 	const type = (m as LhMarkerMessage).customType;
-	return type === "side-question" || type === "side-question-told" || type === "compaction" || type === "plan-block";
+	return isSideQuestionMarker(m) || type === "compaction" || type === "plan-block";
 }
 
 function tailIgnoringNeutralMarkers<T>(messages: readonly T[]): readonly T[] {

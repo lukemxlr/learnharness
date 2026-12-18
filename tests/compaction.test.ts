@@ -289,22 +289,142 @@ describe("compactionCutIndex", () => {
 		assert.notEqual(messages[cut]!.id, "a_failed_problem");
 	});
 
-	it("keeps a successful active-problem pose pinned inside the retained tail", () => {
-		const posed = {
+	const problemPose = (stopReason = "toolUse"): LhMessage =>
+		({
 			id: "a_problem",
 			role: "assistant",
-			content: [{ type: "toolCall", id: "call_p", name: "problem", arguments: { statement: "Prove it", mode: "recall" } }],
-			stopReason: "toolUse",
+			content: [{
+				type: "toolCall",
+				id: "call_p",
+				name: "problem",
+				arguments: { statement: "Prove it", mode: "recall", modelSolution: "COMMITTED-MODEL-SOLUTION" },
+			}],
+			stopReason,
 			timestamp: 2,
-		} as unknown as LhMessage;
-		const messages = [big("u0", 16), posed, big("u1", 16), big("u2", 16)];
+		}) as unknown as LhMessage;
+	const toolAck = (id: string, callId: string, toolName: string, isError = false): LhMessage =>
+		({
+			id,
+			role: "toolResult",
+			toolCallId: callId,
+			toolName,
+			content: [{ type: "text", text: isError ? "Failed." : "Acknowledged." }],
+			isError,
+			timestamp: 3,
+		}) as unknown as LhMessage;
+	const concludeCall = (callId: string, stopReason = "toolUse"): LhMessage =>
+		({
+			id: "a_conclude",
+			role: "assistant",
+			content: [{ type: "toolCall", id: callId, name: "conclude", arguments: { outcome: "solved" } }],
+			stopReason,
+			timestamp: 4,
+		}) as unknown as LhMessage;
+
+	it("keeps a successful active-problem pose pinned inside the retained tail", () => {
+		const posed = problemPose();
+		const messages = [big("u0", 16), posed, toolAck("r_problem", "call_p", "problem"), big("u1", 16), big("u2", 16)];
 		const cut = compactionCutIndex(messages, 2_000);
 		assert.equal(cut, 1);
 		assert.equal(messages[cut]!.id, "a_problem");
 		const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: posed.id, tokensBefore: 1000, at: "fixture" });
 		const wire = JSON.stringify(toLlmMessages([...messages, marker] as never));
 		assert.match(wire, /"name":"problem"/, "the active problem call stays in the retained model context");
+		assert.match(wire, /COMMITTED-MODEL-SOLUTION/, "the hidden model solution survives compaction");
 		assert.doesNotMatch(wire, /u0:/, "the dropped span stays out of the model context");
+	});
+
+	it("does not pin a problem whose pose result failed", () => {
+		const posed = problemPose();
+		const messages = [big("u0", 16), posed, toolAck("r_problem", "call_p", "problem", true), big("u1", 16), big("u2", 16)];
+		const cut = compactionCutIndex(messages, 2_000);
+		assert.equal(cut, 4);
+		assert.notEqual(messages[cut]!.id, "a_problem");
+	});
+
+	it("keeps a successful active problem pinned across a failed conclude result", () => {
+		const posed = problemPose();
+		const messages = [
+			big("u0", 16),
+			posed,
+			toolAck("r_problem", "call_p", "problem"),
+			concludeCall("call_c"),
+			toolAck("r_conclude", "call_c", "conclude", true),
+			big("u1", 16),
+			big("u2", 16),
+		];
+		const cut = compactionCutIndex(messages, 2_000);
+		assert.equal(cut, 1);
+		assert.equal(messages[cut]!.id, "a_problem");
+		const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: messages[cut]!.id, tokensBefore: 1000, at: "fixture" });
+		const wire = JSON.stringify(toLlmMessages([...messages, marker] as never));
+		assert.match(wire, /COMMITTED-MODEL-SOLUTION/, "a failed conclude keeps the task and its model solution");
+	});
+
+	it("unpins an active problem after a successful conclude result", () => {
+		const posed = problemPose();
+		const messages = [
+			big("u0", 16),
+			posed,
+			toolAck("r_problem", "call_p", "problem"),
+			concludeCall("call_c"),
+			toolAck("r_conclude", "call_c", "conclude"),
+			big("u1", 16),
+			big("u2", 16),
+		];
+		const cut = compactionCutIndex(messages, 2_000);
+		assert.equal(cut, 6);
+		const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: messages[cut]!.id, tokensBefore: 1000, at: "fixture" });
+		const wire = JSON.stringify(toLlmMessages([...messages, marker] as never));
+		assert.doesNotMatch(wire, /COMMITTED-MODEL-SOLUTION/, "a concluded problem may be summarized away");
+	});
+
+	it("keeps the owning assistant when a side-question marker splits a mixed tool group", () => {
+		const mixed: LhMessage = {
+			id: "a_mix",
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "call_plan", name: "plan_init", arguments: { nodes: [] } },
+				{ type: "toolCall", id: "call_quiz", name: "quiz", arguments: { question: "Q?" } },
+			],
+			stopReason: "toolUse",
+			timestamp: 2,
+		} as never;
+		const planResult: LhMessage = {
+			id: "r_plan",
+			role: "toolResult",
+			toolCallId: "call_plan",
+			toolName: "plan_init",
+			content: [{ type: "text", text: `Plan created. ${"p".repeat(40_000)}` }],
+			isError: false,
+			timestamp: 3,
+		} as never;
+		const planBlock = newPlanBlockMessage("call_plan", { nodes: [] }) as unknown as LhMessage;
+		const sideQuestion: LhMessage = {
+			id: "side-open",
+			role: "custom",
+			customType: "side-question",
+			content: "Helper reply arriving alongside the lesson",
+			display: false,
+			details: {},
+			timestamp: 4,
+		} as LhMessage;
+		const quizAnswer = newAnswerResult("call_quiz", "quiz", {
+			kind: "quiz", questionText: "Q?", dontKnow: true, answers: [], answeredAt: "fixture",
+		}) as unknown as LhMessage;
+		const messages = [big("u0", 16), mixed, planResult, planBlock, sideQuestion, quizAnswer];
+		const cut = compactionCutIndex(messages, 2_000);
+		assert.equal(cut, 1, "the cut retreats to the assistant owning the retained quiz result");
+		assert.equal(messages[cut]!.id, "a_mix");
+		const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: messages[cut]!.id, tokensBefore: 1000, at: "fixture" });
+		const record = [...messages, marker] as LhMessage[];
+		assert.equal(needsContinuation(record), true, "the quiz answer still owes its reaction");
+		const wire = toLlmMessages(record as never);
+		const assistant = wire.find((m) => m.role === "assistant") as { content?: Array<{ type?: string; id?: string }> } | undefined;
+		const callIds = assistant?.content?.filter((b) => b.type === "toolCall").map((b) => b.id) ?? [];
+		assert.ok(callIds.includes("call_quiz"), "the owner tool call rides with its retained answer");
+		assert.ok(wire.some((m) => m.role === "toolResult" && m.toolCallId === "call_quiz"), "the real quiz answer stays in the kept tail");
+		assert.doesNotMatch(JSON.stringify(wire), /u0:/, "the pre-cut span is still dropped");
 	});
 });
 

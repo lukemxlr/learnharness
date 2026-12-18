@@ -39,7 +39,7 @@ import type { PlanTree } from "./contracts/plan.ts";
 import { derivePlanStatusesLh, derivedNodeStatus } from "./contracts/plan.ts";
 import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
-import { newMessageId } from "./native-messages.ts";
+import { PRACTICE_CONCLUDE_TOOL, newMessageId, practiceProblemForCall } from "./native-messages.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
 
@@ -274,16 +274,53 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 		if ((before.role === "custom" && before.customType === "compaction") || cutMessage(before)) break;
 		cut--;
 	}
-	// Pin any still-active (unconcluded) practice `problem` pose inside the retained tail
-	// so its hidden `modelSolution` is never dropped before the learner finishes the problem.
-	let activeProblemIdx = -1;
-	for (let i = start; i < messages.length; i++) {
+	// A cut inside a tool group must keep the assistant call owning any
+	// retained result (for example a side-question marker between results).
+	const retainedResultIds = new Set<string>();
+	for (let i = cut; i < messages.length; i++) {
 		const m = messages[i]!;
+		if (m.role === "toolResult") retainedResultIds.add(m.toolCallId);
+	}
+	if (retainedResultIds.size > 0) {
+		for (let i = start; i < cut; i++) {
+			const m = messages[i]!;
+			if (m.role !== "assistant" || !Array.isArray(m.content) || isFailedAssistant(m)) continue;
+			const ownsRetainedResult = (m.content as Array<{ type?: string; id?: string }>).some(
+				(b) => b?.type === "toolCall" && typeof b.id === "string" && retainedResultIds.has(b.id),
+			);
+			if (ownsRetainedResult) {
+				cut = i;
+				break;
+			}
+		}
+	}
+	// Pin any still-active practice problem inside the retained tail so its
+	// hidden `modelSolution` survives. Mirrors activeProblemOf: only clean
+	// result acks activate or conclude, failed/aborted assistants stay excluded.
+	const cleanResults = new Set<string>();
+	for (const m of messages) {
+		if (m.role === "toolResult" && !m.isError) cleanResults.add(m.toolCallId);
+	}
+	let activeProblemIdx = -1;
+	scan: for (let i = messages.length - 1; i >= start; i--) {
+		const m = messages[i]!;
+		if (m.role === "custom") {
+			if (m.customType === "problem-dismissed") break;
+			continue;
+		}
 		if (m.role !== "assistant" || !Array.isArray(m.content) || isFailedAssistant(m)) continue;
-		for (const b of m.content as Array<{ type?: string; name?: string }>) {
-			if (b?.type !== "toolCall") continue;
-			if (b.name === "problem") activeProblemIdx = i;
-			else if (b.name === "conclude") activeProblemIdx = -1;
+		for (let bi = m.content.length - 1; bi >= 0; bi--) {
+			const b = m.content[bi]! as { type?: string; id?: string; name?: string };
+			if (b?.type !== "toolCall" || typeof b.id !== "string" || typeof b.name !== "string") continue;
+			if (b.name === PRACTICE_CONCLUDE_TOOL) {
+				if (cleanResults.has(b.id)) break scan;
+				continue;
+			}
+			const occurrence = { messageId: m.id, contentIndex: bi, toolCallId: b.id, toolName: b.name };
+			if (cleanResults.has(b.id) && practiceProblemForCall(messages, occurrence)) {
+				activeProblemIdx = i;
+				break scan;
+			}
 		}
 	}
 	if (activeProblemIdx >= start && activeProblemIdx < cut) {
