@@ -52,6 +52,18 @@ export function stashOpeningPrompt(
 	}
 }
 
+/**
+ * A note stashed for a session that already has a conversation (a resumed lesson
+ * launched with today's time and energy) cannot be the opening message, so it is
+ * returned for the composer as a draft. A stash whose text the conversation already
+ * contains is a delivered opening whose acknowledgment was lost: never offered again.
+ */
+export function resumeNoteDraft(entry: OpeningPrompt | undefined, userTexts: readonly string[]): string | undefined {
+	const text = entry?.text.trim();
+	if (!entry || !text || entry.attachments?.length) return undefined;
+	return userTexts.some(said => said.includes(text)) ? undefined : entry.text;
+}
+
 export function readOpeningPromptEntry(id: string): OpeningPrompt | undefined {
 	try {
 		const value = globalThis.sessionStorage.getItem(keyFor(id));

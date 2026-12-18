@@ -97,9 +97,13 @@ export function studyNow(topics: readonly StudyTopic[], today: string, budget: S
 	if (weakest) {
 		const mode: TopicTaskMode = shortMode === "refresh_check" ? "refresh_check" : weakest.due === "blind_retest" ? "blind_retest" : "practice";
 		const share = Math.round(weight(weakest) * 100);
+		// Without weak topics the card falls back to a fading one, which may be solid: say why it is due, not that it is weak.
+		const idle = WEAK.has(weakest.status) ? undefined : weakest.evidenceAt ? daysBetween(weakest.evidenceAt, today) : undefined;
+		const weighs = share ? (es ? ` y pesa un ${share}% del examen` : ` and it is ${share}% of the exam`) : "";
 		choices.push({ kind: "weak", nodeId: weakest.node.id, title: weakest.node.title, mode, minutes: budget.minutes,
-			why: es ? `Aún no lo resuelves sin ayuda${share ? ` y pesa un ${share}% del examen` : ""}.`
-				: `You cannot solve it unaided yet${share ? ` and it is ${share}% of the exam` : ""}.` });
+			why: idle !== undefined
+				? (es ? `Hace ${idle} días que no lo practicas${weighs}.` : `You have not practised it for ${idle} days${weighs}.`)
+				: (es ? `Aún no lo resuelves sin ayuda${weighs}.` : `You cannot solve it unaided yet${weighs}.`) });
 	}
 
 	// Past-exam practice: the heaviest topic not yet solid (a different one from the weak spot when possible).

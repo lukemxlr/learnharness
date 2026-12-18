@@ -45,7 +45,7 @@ import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
-import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { clearOpeningPrompt, readOpeningPromptEntry, resumeNoteDraft, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { subscribeVisualViewport, useVisualViewport } from "@/components/visual-viewport";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
@@ -1048,10 +1048,15 @@ export function Chat({
 				const openingAttachments = entry?.attachments ?? [];
 				const hasOpening = prompt.length > 0 || openingAttachments.length > 0;
 				const hasConversation = initialMessages.some(m => m.role === "user" || m.role === "assistant");
-				if (hasConversation || !hasOpening) {
-					if (hasConversation) clearOpeningPrompt(chatId);
+				if (hasConversation) {
+					// A resumed lesson's note (today's time and energy) is left in the composer, never sent on its own.
+					const note = resumeNoteDraft(entry, initialMessages.map(m => m.role !== "user" ? "" :
+						typeof m.content === "string" ? m.content : m.content.map(part => part.type === "text" ? part.text : "").join("\n")));
+					clearOpeningPrompt(chatId);
+					if (note && !textRef.current) applyText(note);
 					return;
 				}
+				if (!hasOpening) return;
 				openingDraftRef.current = prompt;
 				if (entry?.attempted || initiallyInFlight) {
 					applyText(prompt); // Interrupted start: the learner explicitly resends.

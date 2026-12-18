@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
-import { clearOpeningPrompt, readOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt } from "../components/opening-prompt.ts";
+import { afterEach, beforeEach, describe, it, test } from "node:test";
+import { clearOpeningPrompt, readOpeningPrompt, readOpeningPromptEntry, resumeNoteDraft, stashOpeningPrompt } from "../components/opening-prompt.ts";
 import { SessionStarter } from "../components/start-session.ts";
 
 const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
@@ -120,4 +120,12 @@ describe("new-session create and handover", () => {
 			assert.equal(data.size, 0);
 		}
 	});
+});
+
+test("a resumed lesson's note becomes a draft, never a delivered opening offered again", () => {
+	const note = { text: "Hoy tengo unos 20 minutos y voy cansado.", attempted: true };
+	assert.equal(resumeNoteDraft(note, ["Explícame monitores", ""]), note.text);
+	assert.equal(resumeNoteDraft(note, ["Empieza.\n\nHoy tengo unos 20 minutos y voy cansado."]), undefined);
+	assert.equal(resumeNoteDraft({ text: "  ", attempted: true }, []), undefined);
+	assert.equal(resumeNoteDraft(undefined, []), undefined);
 });

@@ -69,3 +69,11 @@ test("flexible calendar: a past planned session not done is not reported as miss
 	assert.deepEqual(calendarPlan({ ...base, flexible: true }).missed, []);
 	assert.equal(calendarPlan({ ...base, flexible: true }).options.missed, undefined);
 });
+
+test("without weak topics, the weak-spot card offers a fading topic as due, not as weak", () => {
+	const solidOnly = [topic("d", "Semáforos", "consolidated", { weight: 0.12, evidenceAt: "2026-12-05" }), topic("f", "Consenso", "untested")];
+	const weak = studyNow(solidOnly, "2026-12-17", { minutes: 45, energy: "normal" }).choices.find(c => c.kind === "weak");
+	assert.equal(weak?.nodeId, "d");
+	assert.match(weak?.why ?? "", /12 (días|days)/);
+	assert.doesNotMatch(weak?.why ?? "", /sin ayuda|unaided/);
+});
