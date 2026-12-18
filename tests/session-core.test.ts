@@ -1735,6 +1735,109 @@ describe("needsContinuation (the native lastAssistantMessageIsCompleteWithToolCa
 	it("an orphan result (no asking assistant) never continues", () => {
 		assert.equal(needsContinuation([userText("u1", "topic"), resultMsg("call-x")]), false);
 	});
+
+	it("a real answer still continues exactly once after reload when neutral markers follow it", async () => {
+		const quiz = assistantWithCall("a1", "call-q1", "quiz");
+		const answered = {
+			...newAnswerResult("call-q1", "quiz", { kind: "quiz", questionText: "Q?", dontKnow: true, answers: [], answeredAt: "fixture" }),
+			id: "r_call-q1",
+		} as LhMessage;
+		const markers: [string, LhMessage][] = [
+			["compaction", newCompactionMarker("SUMMARY", { firstKeptMessageId: "a1", tokensBefore: 1000, at: "fixture" }) as unknown as LhMessage],
+			["plan-block", newPlanBlockMessage("plan-1", { nodes: [] }) as unknown as LhMessage],
+			["closed side question", {
+				id: "side-closed", role: "custom", customType: "side-question", content: "Recorded learner–helper conversation update",
+				display: false, details: {}, timestamp: 2,
+			} as LhMessage],
+		];
+		for (const [label, marker] of markers) {
+			const record = [userText("u1", "topic"), quiz, answered, marker];
+			let posts = 0;
+			const bodies: string[] = [];
+			const m = model({
+				initialMessages: record,
+				fetch: dietFetch({ onPost: (body) => { posts++; bodies.push(body); }, stream: () => sseResponse("[DONE]") }),
+			});
+			await m.continueIfOwed(record);
+			assert.equal(posts, 1, `${label}: exactly one continuation after reload`);
+			assert.deepEqual(JSON.parse(bodies[0]!).input, { type: "continue" });
+			assert.equal(needsContinuation(record), true, `${label}: the real answer still owes its reaction`);
+		}
+	});
+
+	it("a real answer still continues after reload when neutral markers sit inside the tool-result batch", async () => {
+		const quizAnswer = {
+			...newAnswerResult("call_quiz", "quiz", { kind: "quiz", questionText: "Q?", dontKnow: true, answers: [], answeredAt: "fixture" }),
+			id: "r_call_quiz",
+		} as LhMessage;
+		const compaction = newCompactionMarker("SUMMARY", { firstKeptMessageId: "a_mix", tokensBefore: 1000, at: "fixture" }) as unknown as LhMessage;
+		const planBlock = newPlanBlockMessage("call_plan", { nodes: [] }) as unknown as LhMessage;
+		const closedSide: LhMessage = {
+			id: "side-closed", role: "custom", customType: "side-question", content: "Recorded learner–helper conversation update",
+			display: false, details: {}, timestamp: 2,
+		} as LhMessage;
+		const mixed: LhMessage = {
+			...assistantWithCall("a_mix", "call_plan", "plan_init"),
+			content: [
+				{ type: "toolCall", id: "call_plan", name: "plan_init", arguments: { nodes: [] } },
+				{ type: "toolCall", id: "call_quiz", name: "quiz", arguments: { question: "Q?" } },
+			],
+		} as LhMessage;
+		const planResult: LhMessage = {
+			id: "r_plan", role: "toolResult", toolCallId: "call_plan", toolName: "plan_init",
+			content: [{ type: "text", text: "Plan created." }], details: null, isError: false, timestamp: 2,
+		} as LhMessage;
+		const cases: [string, LhMessage[]][] = [
+			["compaction between pose and answer", [userText("u1", "topic"), assistantWithCall("a1", "call_quiz", "quiz"),
+				newCompactionMarker("SUMMARY", { firstKeptMessageId: "a1", tokensBefore: 1000, at: "fixture" }) as unknown as LhMessage, quizAnswer]],
+			["plan-block, closed side question and compaction inside a mixed batch", [userText("u1", "topic"), mixed, planResult, planBlock, closedSide, compaction, quizAnswer]],
+		];
+		for (const [label, record] of cases) {
+			let posts = 0;
+			const m = model({
+				initialMessages: record,
+				fetch: dietFetch({ onPost: () => posts++, stream: () => sseResponse("[DONE]") }),
+			});
+			await m.continueIfOwed(record);
+			assert.equal(posts, 1, `${label}: exactly one continuation after reload`);
+			assert.equal(needsContinuation(record), true, `${label}: the real answer still owes its reaction`);
+		}
+	});
+
+	it("never auto-continues after reload when neutral markers follow a pause, open question, or fresh practice pose", async () => {
+		const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: "u1", tokensBefore: 1000, at: "fixture" }) as unknown as LhMessage;
+		const planBlock = newPlanBlockMessage("plan-1", { nodes: [] }) as unknown as LhMessage;
+		const quizPose = assistantWithCall("a1", "call-q1", "quiz");
+		const dismissed = {
+			...newAnswerResult("call-q1", "quiz", dismissedAnswer("quiz", "Q?")),
+			id: "r_call-q1",
+		} as LhMessage;
+		const openQuestion = assistantWithCall("a2", "call-q2", "quiz");
+		const problemPose = {
+			...assistantWithCall("a3", "call-p1", "problem"),
+			content: [{ type: "toolCall", id: "call-p1", name: "problem", arguments: { statement: "Prove it", mode: "recall" } }],
+		} as LhMessage;
+		const problemAck: LhMessage = {
+			id: "r_call-p1", role: "toolResult", toolCallId: "call-p1", toolName: "problem",
+			content: [{ type: "text", text: "Problem posed — the turn ends here." }], details: null, isError: false, timestamp: 2,
+		} as LhMessage;
+		const cases: [string, LhMessage[]][] = [
+			["dismissal", [userText("u1", "topic"), quizPose, dismissed, marker, planBlock]],
+			["open question", [userText("u1", "topic"), openQuestion, marker]],
+			["fresh practice pose", [userText("u1", "topic"), problemPose, problemAck, marker]],
+		];
+		for (const [label, record] of cases) {
+			let posts = 0;
+			const m = model({
+				initialMessages: record,
+				fetch: async () => { posts++; return new Response("Unexpected automatic request", { status: 500 }); },
+			});
+			await m.continueIfOwed(record);
+			assert.equal(posts, 0, `${label}: no automatic continuation after reload`);
+			assert.equal(needsContinuation(record), false, label);
+		}
+		assert.equal(endsInDismissal(cases[0]![1]), true);
+	});
 });
 
 // ─── the dismissal pause (owner design 2026-10-03, "A2") ────────────────────

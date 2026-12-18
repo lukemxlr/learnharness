@@ -3,13 +3,19 @@ import { describe, it } from "node:test";
 import {
 	activeCompactionOf,
 	calculateContextTokens,
+	dismissedAnswer,
+	endsInDismissal,
+	endsInQuestionRecovery,
 	estimateContextTokens,
 	estimateMessageTokens,
 	buildCompactionPrompt,
 	compactionCutIndex,
 	estimateTokens,
 	keptIndexFor,
+	needsContinuation,
+	newAnswerResult,
 	newCompactionMarker,
+	newPlanBlockMessage,
 	newUserMessage,
 	planTreeToText,
 	serializeForSummary,
@@ -184,6 +190,121 @@ describe("compactionCutIndex", () => {
 
 	it("whole history within budget keeps everything (zero cut)", () => {
 		assert.equal(compactionCutIndex([newUserMessage("hi")], 100), 0);
+	});
+
+	const failedAssistant = (id: string, stopReason: "error" | "aborted", text = ""): LhMessage =>
+		({
+			id,
+			role: "assistant",
+			content: text ? [{ type: "text", text }] : [],
+			stopReason,
+			timestamp: 3,
+		}) as never;
+
+	const planBlock = (id: string): LhMessage =>
+		({ id, role: "custom", customType: "plan-block", content: "", display: true, details: {}, timestamp: 3 }) as never;
+
+	it("does not land on a trailing errored assistant after an oversized tool result", () => {
+		const messages = [
+			big("u0", 16),
+			assistantWithCall("a_tool", "call_big"),
+			resultFor("call_big", "r".repeat(20_000)),
+			failedAssistant("a_fail", "error"),
+		];
+		const cut = compactionCutIndex(messages, 4_000);
+		assert.equal(cut, 1);
+		assert.equal(messages[cut]!.id, "a_tool");
+	});
+
+	it("skips a trailing aborted assistant with large partial text for both cut points and tail budget", () => {
+		const oversizedResult = [
+			big("u0", 16),
+			assistantWithCall("a_tool", "call_big"),
+			resultFor("call_big", "r".repeat(20_000)),
+			failedAssistant("a_abort", "aborted", "p".repeat(40_000)),
+		];
+		const oversizedCut = compactionCutIndex(oversizedResult, 4_000);
+		assert.equal(oversizedCut, 1);
+		assert.equal(oversizedResult[oversizedCut]!.id, "a_tool");
+
+		const smallResult = [
+			big("u0", 16),
+			big("u1", 8),
+			assistantWithCall("a_tool", "call_small"),
+			resultFor("call_small", "ok"),
+			failedAssistant("a_abort", "aborted", "p".repeat(40_000)),
+		];
+		const smallCut = compactionCutIndex(smallResult, 2_000);
+		assert.equal(smallCut, 1, "aborted partial text must not exhaust keepRecentTokens or drop real turns");
+		assert.equal((smallResult[smallCut] as { content: string }).content.startsWith("u1"), true);
+	});
+
+	it("never lands on a failed assistant before a user turn, even across adjacent plan-block metadata", () => {
+		const direct = [big("u0", 16), failedAssistant("a_fail", "error"), big("u1", 16)];
+		assert.equal(compactionCutIndex(direct, 2_000), 2);
+		assert.notEqual(direct[compactionCutIndex(direct, 2_000)]!.id, "a_fail");
+
+		const withPlanBlock = [big("u0", 16), failedAssistant("a_fail", "error"), planBlock("pb1"), big("u1", 16)];
+		const planCut = compactionCutIndex(withPlanBlock, 2_000);
+		assert.equal(planCut, 2, "metadata sweep keeps the plan block but stops before the failed assistant");
+		assert.notEqual(withPlanBlock[planCut]!.id, "a_fail");
+
+		const withLargeErrorText = [
+			big("u0", 16),
+			big("u1", 16),
+			failedAssistant("a_fail", "error", "e".repeat(20_000)),
+			newUserMessage("short"),
+		];
+		const errorTextCut = compactionCutIndex(withLargeErrorText, 2_000);
+		assert.equal(errorTextCut, 1, "failed assistant text neither becomes the cut nor consumes tail budget");
+	});
+
+	it("returns start safely when all suffix candidates are failed or aborted assistants", () => {
+		assert.equal(compactionCutIndex([failedAssistant("a_fail", "error")], 100), 0);
+		assert.equal(
+			compactionCutIndex([failedAssistant("a_fail", "error"), failedAssistant("a_abort", "aborted", "partial")], 100),
+			0,
+		);
+		const prevFailed = failedAssistant("a_prev_fail", "error");
+		const marker = newCompactionMarker("prev summary", {
+			firstKeptMessageId: prevFailed.id,
+			tokensBefore: 100_000,
+			at: "t",
+		});
+		const chained = [big("u0", 8), prevFailed, marker, failedAssistant("a_abort", "aborted", "partial")];
+		assert.equal(compactionCutIndex(chained, 100), 1);
+	});
+
+	it("never pins a failed assistant as the retained active-problem boundary", () => {
+		const failedProblem = {
+			id: "a_failed_problem",
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call_pf", name: "problem", arguments: { statement: "x", mode: "recall" } }],
+			stopReason: "error",
+			timestamp: 3,
+		} as unknown as LhMessage;
+		const messages = [big("u0", 16), failedProblem, big("u1", 16)];
+		const cut = compactionCutIndex(messages, 2_000);
+		assert.equal(cut, 2);
+		assert.notEqual(messages[cut]!.id, "a_failed_problem");
+	});
+
+	it("keeps a successful active-problem pose pinned inside the retained tail", () => {
+		const posed = {
+			id: "a_problem",
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call_p", name: "problem", arguments: { statement: "Prove it", mode: "recall" } }],
+			stopReason: "toolUse",
+			timestamp: 2,
+		} as unknown as LhMessage;
+		const messages = [big("u0", 16), posed, big("u1", 16), big("u2", 16)];
+		const cut = compactionCutIndex(messages, 2_000);
+		assert.equal(cut, 1);
+		assert.equal(messages[cut]!.id, "a_problem");
+		const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: posed.id, tokensBefore: 1000, at: "fixture" });
+		const wire = JSON.stringify(toLlmMessages([...messages, marker] as never));
+		assert.match(wire, /"name":"problem"/, "the active problem call stays in the retained model context");
+		assert.doesNotMatch(wire, /u0:/, "the dropped span stays out of the model context");
 	});
 });
 
@@ -495,5 +616,88 @@ describe("tutor citations leaving the record", () => {
 		const text = serializeForSummary([newUserMessage(`see ${link}`)]);
 		assert.ok(text.includes("[LEARNER] see \n\n> Tutor quote:\n> x y"));
 		assert.ok(!text.includes("lh-citation:"));
+	});
+});
+
+describe("continuation, dismissal and recovery state across neutral markers", () => {
+	const marker = (firstKeptMessageId = "a1") =>
+		newCompactionMarker("SUMMARY", { firstKeptMessageId, tokensBefore: 200_000, at: "t" }) as unknown as LhMessage;
+	const quizAnswer = (callId: string) => newAnswerResult(callId, "quiz", {
+		kind: "quiz", questionText: "Q?", dontKnow: true, answers: [], answeredAt: "fixture",
+	}) as unknown as LhMessage;
+	const closedSide = { id: "side-closed", role: "custom", customType: "side-question",
+		content: "Recorded learner–helper conversation update", display: false, details: {}, timestamp: 2 } as LhMessage;
+
+	it("keeps the owed reaction when compaction lands between a posed quiz and the learner's answer", () => {
+		const posed = assistantWithCall("a1", "call_q1");
+		assert.equal(needsContinuation([posed, marker(), quizAnswer("call_q1")]), true);
+	});
+
+	it("keeps the owed reaction when plan-block, closed side question and compaction sit inside a mixed plan_init + quiz batch", () => {
+		const mixed: LhMessage = {
+			id: "a_mix",
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "call_plan", name: "plan_init", arguments: { nodes: [] } },
+				{ type: "toolCall", id: "call_quiz", name: "quiz", arguments: { question: "Q?" } },
+			],
+			timestamp: 1,
+		} as never;
+		const planResult: LhMessage = {
+			id: "r_plan",
+			role: "toolResult",
+			toolCallId: "call_plan",
+			toolName: "plan_init",
+			content: [{ type: "text", text: "Plan created." }],
+			isError: false,
+			timestamp: 2,
+		} as never;
+		const planBlock = newPlanBlockMessage("call_plan", { nodes: [] }) as unknown as LhMessage;
+		assert.equal(needsContinuation([mixed, planResult, planBlock, closedSide, marker("a_mix"), quizAnswer("call_quiz")]), true);
+	});
+
+	it("keeps the owed reaction when neutral markers append at the tail after an answered quiz", () => {
+		const posed = assistantWithCall("a1", "call_q2");
+		const answered = quizAnswer("call_q2");
+		assert.equal(needsContinuation([posed, answered, marker()]), true);
+		assert.equal(needsContinuation([posed, answered, newPlanBlockMessage("call_plan", {}) as unknown as LhMessage]), true);
+		assert.equal(needsContinuation([posed, answered, closedSide]), true);
+	});
+
+	it("keeps dismissal pause and suppresses continuation when neutral markers follow a dismissal", () => {
+		const posed = assistantWithCall("a1", "call_q3");
+		const dismissed = newAnswerResult("call_q3", "quiz", dismissedAnswer("quiz", "Q?")) as unknown as LhMessage;
+		const planBlock = newPlanBlockMessage("call_q3", {}) as unknown as LhMessage;
+		for (const tail of [[marker()], [planBlock], [marker(), planBlock], [closedSide]]) {
+			const record = [posed, dismissed, ...tail];
+			assert.equal(endsInDismissal(record), true);
+			assert.equal(needsContinuation(record), false);
+		}
+	});
+
+	it("keeps question-recovery pause and suppresses continuation when neutral markers follow its error result", () => {
+		const posed = assistantWithCall("a1", "malformed_quiz");
+		const replacement = {
+			...resultFor("malformed_quiz", "The learner requested a replacement."),
+			isError: true,
+			details: { questionRecovery: true },
+		} as LhMessage;
+		const planBlock = newPlanBlockMessage("call_quiz", {}) as unknown as LhMessage;
+		for (const tail of [[marker()], [planBlock], [marker(), planBlock]]) {
+			const record = [posed, replacement, ...tail];
+			assert.equal(endsInQuestionRecovery(record), true);
+			assert.equal(needsContinuation(record), false);
+		}
+	});
+
+	it("does not treat an automatic steer marker as neutral state", () => {
+		const posed = assistantWithCall("a1", "call_auto");
+		const answered = quizAnswer("call_auto");
+		const steer: LhMessage = {
+			id: "steer_job_1", role: "custom", customType: "subagent-steer", content: "Research finished.",
+			display: true, details: { jobId: "job_1", kind: "research" }, timestamp: 2,
+		} as LhMessage;
+		assert.equal(needsContinuation([posed, answered, steer]), false);
+		assert.equal(endsInDismissal([posed, answered, steer]), false);
 	});
 });
