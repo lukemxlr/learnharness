@@ -62,6 +62,15 @@ describe("WS-6 AI Loop Breaker, Language Consistency, Practice Compaction & Turn
 		const messages: LhMessage[] = [
 			newUserMessage("Early turn"),
 			problemMsg,
+			{
+				id: "r_problem",
+				role: "toolResult",
+				toolCallId: "tc_prob_1",
+				toolName: "problem",
+				content: [{ type: "text", text: "Acknowledged." }],
+				isError: false,
+				timestamp: 3,
+			},
 			newUserMessage("Attempt 1: " + "a".repeat(20_000)),
 			newUserMessage("Attempt 2: " + "b".repeat(20_000)),
 			newUserMessage("Attempt 3: " + "c".repeat(20_000)),
@@ -69,7 +78,7 @@ describe("WS-6 AI Loop Breaker, Language Consistency, Practice Compaction & Turn
 
 		// Even with a tiny keepRecentTokens budget, the unconcluded `problem` message (index 1) MUST be kept!
 		const cut = compactionCutIndex(messages, 1_000);
-		assert.ok(cut <= 1, `Expected cut <= 1 to keep active problem pose, got ${cut}`);
+		assert.equal(cut, 1);
 
 		// serializeForSummary must truncate huge toolCall arguments cleanly
 		const serialized = serializeForSummary([problemMsg]);
