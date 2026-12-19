@@ -39,7 +39,7 @@ import type { PlanTree } from "./contracts/plan.ts";
 import { derivePlanStatusesLh, derivedNodeStatus } from "./contracts/plan.ts";
 import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
-import { PRACTICE_CONCLUDE_TOOL, newMessageId, practiceProblemForCall } from "./native-messages.ts";
+import { activeProblemOccurrenceOf, newMessageId } from "./native-messages.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
 
@@ -294,37 +294,11 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 			}
 		}
 	}
-	// Pin any still-active practice problem inside the retained tail so its
-	// hidden `modelSolution` survives. Mirrors activeProblemOf: only clean
-	// result acks activate or conclude, failed/aborted assistants stay excluded.
-	const cleanResults = new Set<string>();
-	for (const m of messages) {
-		if (m.role === "toolResult" && !m.isError) cleanResults.add(m.toolCallId);
-	}
-	let activeProblemIdx = -1;
-	scan: for (let i = messages.length - 1; i >= start; i--) {
-		const m = messages[i]!;
-		if (m.role === "custom") {
-			if (m.customType === "problem-dismissed") break;
-			continue;
-		}
-		if (m.role !== "assistant" || !Array.isArray(m.content) || isFailedAssistant(m)) continue;
-		for (let bi = m.content.length - 1; bi >= 0; bi--) {
-			const b = m.content[bi]! as { type?: string; id?: string; name?: string };
-			if (b?.type !== "toolCall" || typeof b.id !== "string" || typeof b.name !== "string") continue;
-			if (b.name === PRACTICE_CONCLUDE_TOOL) {
-				if (cleanResults.has(b.id)) break scan;
-				continue;
-			}
-			const occurrence = { messageId: m.id, contentIndex: bi, toolCallId: b.id, toolName: b.name };
-			if (cleanResults.has(b.id) && practiceProblemForCall(messages, occurrence)) {
-				activeProblemIdx = i;
-				break scan;
-			}
-		}
-	}
-	if (activeProblemIdx >= start && activeProblemIdx < cut) {
-		cut = activeProblemIdx;
+	// Keep the active pose and its hidden model solution in the retained tail.
+	const active = activeProblemOccurrenceOf(messages);
+	if (active) {
+		const pose = messages.findIndex(m => m.id === active.messageId);
+		if (pose >= start && pose < cut) cut = pose;
 	}
 	return cut;
 }

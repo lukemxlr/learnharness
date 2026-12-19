@@ -637,17 +637,14 @@ function activeProblemCallOf(messages: readonly LhMessage[]): { occurrence: Plug
 		}
 		if (role === "assistant") {
 			const assistant = m as AssistantMessage & { id: string };
+			if (assistant.stopReason === "error" || assistant.stopReason === "aborted" || !Array.isArray(assistant.content)) continue;
 			for (let bi = assistant.content.length - 1; bi >= 0; bi--) {
 				const block = assistant.content[bi]!;
-				if (block.type !== "toolCall") continue;
-				if (block.name === PRACTICE_CONCLUDE_TOOL) {
-					if (cleanCallIds.has(block.id)) return null; // a CLEAN conclude frees
-					continue; // errored/dangling conclude: the free never happened
-				}
+				if (block?.type !== "toolCall" || !cleanCallIds.has(block.id)) continue;
+				if (block.name === PRACTICE_CONCLUDE_TOOL) return null;
 				const occurrence = { messageId: m.id, contentIndex: bi, toolCallId: block.id, toolName: block.name };
 				const problem = practiceProblemForCall(messages, occurrence);
-				if (problem && cleanCallIds.has(block.id)) return { occurrence, ...problem };
-				// errored/dangling pose — it did not go through; keep scanning
+				if (problem) return { occurrence, ...problem };
 			}
 			continue;
 		}

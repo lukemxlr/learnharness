@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	activeCompactionOf,
+	activeProblemOf,
 	calculateContextTokens,
 	dismissedAnswer,
 	endsInDismissal,
@@ -321,9 +322,28 @@ describe("compactionCutIndex", () => {
 			timestamp: 4,
 		}) as unknown as LhMessage;
 
+	for (const reason of ["error", "aborted"]) {
+		it(`ignores a problem from an ${reason} turn even with a clean result`, () => {
+			const messages = [big("u0", 16), problemPose(reason), toolAck("r_problem", "call_p", "problem"), big("u1", 16), big("u2", 16)];
+			assert.equal(activeProblemOf(messages), null);
+			assert.equal(compactionCutIndex(messages, 2_000), 4);
+		});
+
+		it(`keeps the problem active and pinned when an ${reason} turn has a clean conclude result`, () => {
+			const messages = [
+				big("u0", 16), problemPose(), toolAck("r_problem", "call_p", "problem"),
+				concludeCall("call_c", reason), toolAck("r_conclude", "call_c", "conclude"),
+				big("u1", 16), big("u2", 16),
+			];
+			assert.equal(activeProblemOf(messages)?.toolCallId, "call_p");
+			assert.equal(compactionCutIndex(messages, 2_000), 1);
+		});
+	}
+
 	it("keeps a successful active-problem pose pinned inside the retained tail", () => {
 		const posed = problemPose();
 		const messages = [big("u0", 16), posed, toolAck("r_problem", "call_p", "problem"), big("u1", 16), big("u2", 16)];
+		assert.equal(activeProblemOf(messages)?.toolCallId, "call_p");
 		const cut = compactionCutIndex(messages, 2_000);
 		assert.equal(cut, 1);
 		assert.equal(messages[cut]!.id, "a_problem");
@@ -337,6 +357,7 @@ describe("compactionCutIndex", () => {
 	it("does not pin a problem whose pose result failed", () => {
 		const posed = problemPose();
 		const messages = [big("u0", 16), posed, toolAck("r_problem", "call_p", "problem", true), big("u1", 16), big("u2", 16)];
+		assert.equal(activeProblemOf(messages), null);
 		const cut = compactionCutIndex(messages, 2_000);
 		assert.equal(cut, 4);
 		assert.notEqual(messages[cut]!.id, "a_problem");
@@ -353,6 +374,7 @@ describe("compactionCutIndex", () => {
 			big("u1", 16),
 			big("u2", 16),
 		];
+		assert.equal(activeProblemOf(messages)?.toolCallId, "call_p");
 		const cut = compactionCutIndex(messages, 2_000);
 		assert.equal(cut, 1);
 		assert.equal(messages[cut]!.id, "a_problem");
@@ -372,6 +394,7 @@ describe("compactionCutIndex", () => {
 			big("u1", 16),
 			big("u2", 16),
 		];
+		assert.equal(activeProblemOf(messages), null);
 		const cut = compactionCutIndex(messages, 2_000);
 		assert.equal(cut, 6);
 		const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: messages[cut]!.id, tokensBefore: 1000, at: "fixture" });
