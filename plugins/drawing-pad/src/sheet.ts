@@ -134,8 +134,8 @@ export function mountSheet(
     }
   };
 
-  const canUndo = () => !disposed && !signal.aborted && !staging && !isInteracting() && currentDraft().strokes.length > 0;
-  const canRedo = () => !disposed && !signal.aborted && !staging && !isInteracting() && currentDraft().redoStack.length > 0;
+  const canUndo = () => !disposed && !signal.aborted && !staging && !isInteracting() && (currentDraft().strokes.length > 0 || !!currentDraft().beforeClear);
+  const canRedo = () => !disposed && !signal.aborted && !staging && !isInteracting() && (currentDraft().redoStack.length > 0 || !!currentDraft().afterClear);
   const undoHistory = () => { if (canUndo()) sheets.undo(state, currentDraft()); };
   const redoHistory = () => { if (canRedo()) sheets.redo(state, currentDraft()); };
   const clearCanvas = () => {
@@ -417,8 +417,8 @@ export function mountSheet(
     // Bottom pill controls
     const busy = isInteracting();
     const focused = document.activeElement;
-    undoBtn.disabled = staging || busy || !draft.strokes.length;
-    redoBtn.disabled = staging || busy || !draft.redoStack.length;
+    undoBtn.disabled = !canUndo();
+    redoBtn.disabled = !canRedo();
     clearBtn.disabled = staging || busy || (!draft.strokes.length && !draft.redoStack.length && isDefaultCamera);
     // Disabling a focused control drops keyboard shortcuts out of the sheet.
     if (!busy && !staging && [undoBtn, redoBtn, clearBtn].some(button => button === focused && button.disabled)) {
@@ -877,6 +877,11 @@ export function mountSheet(
     disposed = true;
     cancelCanvasFrame();
     commitActive();
+    const draft = state.drafts.get(questionKey);
+    if (draft) {
+      delete draft.beforeClear;
+      delete draft.afterClear;
+    }
     activeTouches.clear();
     pinchGesture = undefined;
     touchGestureLock = false;

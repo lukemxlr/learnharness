@@ -31,7 +31,9 @@ fence names. Do not install this build into a Community `plugins/drawing-pad/` f
 - The bottom floating pill toolbar provides **Undo**, **Redo**, **Pen**, **Eraser**,
   **Hand**, **Clear**, ink color swatches (**Black ink**, **White ink**, **Blue ink**,
   **Red ink**, **Green ink**, **Yellow ink**), and a **Stroke width** slider (`2`–`16` px).
-  Drawing a new stroke after Undo clears the Redo stack.
+  Drawing a new stroke after Undo clears the Redo stack. Undo can restore
+  cleared ink and its zoom and position while the sheet stays open. Closing
+  the sheet discards the Clear history.
 - Pointer input supports **mouse**, **touch**, and pressure-sensitive **pen** (stylus)
   events with `touch-action: none` and pointer capture; secondary touches during an
   active stroke are ignored. **Hand** or right-mouse drag pans the centered world origin

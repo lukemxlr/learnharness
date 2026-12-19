@@ -17,6 +17,9 @@ import { resolvePaperTheme, type PaperTheme } from "./theme.ts";
 export interface Draft {
   id: number;
   revision: number;
+  // Clear separates stroke histories only while this sheet is mounted.
+  beforeClear?: Draft;
+  afterClear?: Draft;
   sessionId: string;
   questionKey: string;
   strokes: Stroke[];
@@ -340,6 +343,7 @@ export class Sheets {
       ...draft,
       revision: draft.revision + 1,
       strokes,
+      afterClear: undefined,
       redoStack: [],
       hasInk: visibleStrokes(strokes).length > 0,
     };
@@ -348,9 +352,29 @@ export class Sheets {
     this.publish("ink");
   }
 
+  private undoOrRedoClear(state: SessionSheet, current: Draft, undo: boolean): void {
+    const saved = undo ? current.beforeClear : current.afterClear;
+    if (!saved) return;
+    const next: Draft = {
+      ...current,
+      revision: current.revision + 1,
+      strokes: saved.strokes,
+      redoStack: saved.redoStack,
+      hasInk: saved.hasInk,
+      pan: saved.pan,
+      zoom: saved.zoom,
+      beforeClear: undo ? saved.beforeClear : { ...current, afterClear: undefined },
+      afterClear: undo ? { ...current, beforeClear: undefined } : saved.afterClear,
+    };
+    state.drafts.set(current.questionKey, next);
+    savePersistedDraft(next);
+    this.publish("ink");
+  }
+
   undo(state: SessionSheet, draft: Draft): void {
     const current = state.drafts.get(draft.questionKey);
-    if (!current || !current.strokes.length) return;
+    if (!current) return;
+    if (!current.strokes.length) return this.undoOrRedoClear(state, current, true);
     const popped = current.strokes.at(-1)!;
     const strokes = current.strokes.slice(0, -1);
     const next: Draft = {
@@ -367,7 +391,8 @@ export class Sheets {
 
   redo(state: SessionSheet, draft: Draft): void {
     const current = state.drafts.get(draft.questionKey);
-    if (!current || !current.redoStack.length) return;
+    if (!current) return;
+    if (!current.redoStack.length) return this.undoOrRedoClear(state, current, false);
     const restored = current.redoStack.at(-1)!;
     const strokes = [...current.strokes, restored];
     const next: Draft = {
@@ -388,6 +413,8 @@ export class Sheets {
     const next: Draft = {
       ...current,
       revision: current.revision + 1,
+      beforeClear: current.strokes.length ? { ...current, redoStack: [], afterClear: undefined } : current.beforeClear,
+      afterClear: undefined,
       strokes: [],
       redoStack: [],
       pan: { x: 0, y: 0 },

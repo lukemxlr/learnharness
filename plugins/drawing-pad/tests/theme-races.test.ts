@@ -378,6 +378,44 @@ it("keeps shortcuts on the sheet when a focused history button becomes disabled"
   }),
 );
 
+it("undoes Clear only while open, without exporting or persisting cleared ink", () =>
+  withFakeDom(({ rootEl, markdownCalls, storage }) => {
+    const sheets = new Sheets(() => {}, () => {});
+    const state = sheets.session("clear", "practice");
+    const mount = () => mountSheet(rootEl as unknown as HTMLElement, fakeCtx(markdownCalls), sheets, state, "q",
+      { type: "text" } as PluginSessionViewInput, new AbortController().signal, async () => {});
+    const mounted = mount();
+    const canvas = rootEl.querySelector("canvas.drawing-pad-ink")!;
+    const clear = rootEl.querySelector('[aria-label="Clear"]')!;
+    strokeOn(canvas, "pen");
+    sheets.setCamera(state, state.drafts.get("q")!, { x: 25, y: 30 }, 2);
+    const original = sheets.capture(state, "q")!.signature;
+    clear.click();
+    assert.ok(clear.disabled);
+    assert.equal(sheets.capture(state, "q"), undefined);
+    assert.equal(storage.has(draftStorageKey("clear", "q")), false);
+    assert.ok(mounted.canUndo());
+    mounted.undo();
+    assert.equal(sheets.capture(state, "q")?.signature, original);
+    assert.equal(state.drafts.get("q")!.zoom, 2);
+    assert.ok(mounted.canRedo());
+    mounted.redo();
+    assert.equal(sheets.capture(state, "q"), undefined);
+    strokeOn(canvas, "pen", 200);
+    mounted.undo();
+    mounted.undo();
+    assert.equal(sheets.capture(state, "q")?.signature, original);
+    strokeOn(canvas, "pen", 250);
+    assert.equal(mounted.canRedo(), false);
+    clear.click();
+    mounted.dispose();
+    const reopened = mount();
+    assert.equal(reopened.canUndo(), false);
+    assert.equal(sheets.capture(state, "q"), undefined);
+    reopened.dispose();
+  }),
+);
+
 it("keeps surface open with inline error and preserves local draft if stageSubmissionImage throws", () =>
   withFakeDom(async ({ rootEl, storage, markdownCalls }) => {
     const sheets = new Sheets(() => {}, () => {});
