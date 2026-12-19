@@ -416,9 +416,14 @@ export function mountSheet(
 
     // Bottom pill controls
     const busy = isInteracting();
+    const focused = document.activeElement;
     undoBtn.disabled = staging || busy || !draft.strokes.length;
     redoBtn.disabled = staging || busy || !draft.redoStack.length;
     clearBtn.disabled = staging || busy || (!draft.strokes.length && !draft.redoStack.length && isDefaultCamera);
+    // Disabling a focused control drops keyboard shortcuts out of the sheet.
+    if (!busy && !staging && [undoBtn, redoBtn, clearBtn].some(button => button === focused && button.disabled)) {
+      viewport.focus({ preventScroll: true });
+    }
 
     penBtn.setAttribute("aria-pressed", String(state.tool === "pen"));
     eraserBtn.setAttribute("aria-pressed", String(state.tool === "eraser"));

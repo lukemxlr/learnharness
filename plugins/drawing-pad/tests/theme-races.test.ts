@@ -75,7 +75,7 @@ class FakeElement {
     return this.children.some(child => child.contains(other));
   }
   closest() { return null; }
-  focus() {}
+  focus() { Object.assign(document, { activeElement: this }); }
   getBoundingClientRect() {
     return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight, right: this.clientWidth, bottom: this.clientHeight };
   }
@@ -99,6 +99,7 @@ class FakeElement {
   }
   click() {
     if (this.disabled) return;
+    this.focus();
     this.dispatchEvent({ type: "click" });
   }
   setPointerCapture() {
@@ -346,6 +347,33 @@ it("mounts Bild 1 controls, keeps Question collapsed initially, isolates Karoras
     assert.equal(state.drafts.get("q1")!.strokes.length, 0);
     assert.equal(addBtn.disabled, true);
 
+    mounted.dispose();
+  }),
+);
+
+it("keeps shortcuts on the sheet when a focused history button becomes disabled", () =>
+  withFakeDom(({ rootEl, markdownCalls }) => {
+    const sheets = new Sheets(() => {}, () => {});
+    const state = sheets.session("focus", "teaching");
+    const mounted = mountSheet(rootEl as unknown as HTMLElement, fakeCtx(markdownCalls), sheets, state, "composer",
+      { type: "text" } as PluginSessionViewInput, new AbortController().signal, async () => {});
+    const canvas = rootEl.querySelector("canvas.drawing-pad-ink")!;
+    const undo = rootEl.querySelector('[aria-label="Undo"]')!;
+    const redo = rootEl.querySelector('[aria-label="Redo"]')!;
+    const sheet = rootEl.querySelector(".drawing-pad-viewport")!;
+    strokeOn(canvas, "mouse");
+    strokeOn(canvas, "mouse", 150);
+    undo.click();
+    assert.equal(document.activeElement, undo);
+    undo.click();
+    assert.equal(document.activeElement, sheet);
+    redo.click();
+    assert.equal(document.activeElement, redo);
+    redo.click();
+    assert.equal(document.activeElement, sheet);
+    rootEl.querySelector('[aria-label="Clear"]')!.click();
+    assert.equal(document.activeElement, sheet);
+    assert.ok(mounted.canUseEditingShortcuts());
     mounted.dispose();
   }),
 );
