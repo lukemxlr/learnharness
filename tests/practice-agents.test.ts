@@ -418,6 +418,12 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.ok(prompt.indexOf("# The practice session") < prompt.indexOf("## Formatting"), "formatting rides as the appendix");
 	});
 
+	it("keeps every problem statement out of the accompanying chat text", () => {
+		const prompt = composeInstructions("practice");
+		assert.match(prompt, /every problem[^.]*at most one short line of orientation/i);
+		assert.match(prompt, /never repeat the statement, code, tables, or data in chat/i);
+	});
+
 	it("base precedes doctrine (00- sorts before 10-)", () => {
 		const prompt = composeInstructions("practice");
 		assert.ok(prompt.indexOf("The agent") < prompt.indexOf("# The practice session"));
