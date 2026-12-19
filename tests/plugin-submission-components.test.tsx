@@ -118,6 +118,9 @@ test("production Chat keeps untouched 50 distinct from chosen 50 through plugin 
 				const document = fixture.document;
 				const option = document.querySelector<HTMLElement>('[data-testid="question-dock"] [data-question-options] [data-kbdrow="0"]');
 				assert.ok(option, "pending quiz renders its production dock option");
+				const slider = document.querySelector('[data-testid="confidence-slider"]')!;
+				assert.match(slider.getAttribute("aria-label")!, /optional/i);
+				assert.equal(slider.getAttribute("aria-valuetext"), "Not set");
 				await act(async () => { option.dispatchEvent(new window.Event("click", { bubbles: true })); });
 				if (touched) {
 					const press = (key: string) => act(async () => {
@@ -127,6 +130,7 @@ test("production Chat keeps untouched 50 distinct from chosen 50 through plugin 
 					});
 					await press("ArrowRight");
 					await press("ArrowLeft");
+					assert.equal(slider.getAttribute("aria-valuetext"), "50 percent");
 					assert.equal(document.querySelector('[data-testid="confidence-value"]')?.textContent, "50%");
 				}
 				const form = document.querySelector<HTMLFormElement>('[data-testid="question-dock"] form')!;
