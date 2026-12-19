@@ -856,6 +856,10 @@ body {
 	color: var(--study-ink);
 	border-color: currentColor;
 }
+.study-today :is(a, button):focus-visible {
+	outline: 2px solid var(--foreground);
+	outline-offset: 2px;
+}
 .study-primary {
 	color: var(--background);
 	background: var(--study-ink);

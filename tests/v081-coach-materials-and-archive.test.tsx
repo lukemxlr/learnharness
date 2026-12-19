@@ -1023,7 +1023,12 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 		let notify!: (data: string) => void;
 		const flashcards = { available: false, enabled: false, dueNow: 0, overdueCount: 0, totalCards: 0, decks: [] };
 		const snapshot = (goals: GoalWithReadiness[]) => ({
-			isColdStart: false, exams: goals, learningGoals: [], recentSessions: [], heatmap12Weeks: [], flashcards,
+			isColdStart: false, exams: goals, learningGoals: [], heatmap12Weeks: [], flashcards,
+			recentSessions: [{
+				id: "recent", title: "Buffer calculations", kind: "practice" as const, phase: "probe" as const,
+				createdAt: "2026-12-01", updatedAt: "2026-12-02", messageCount: 3,
+				pendingQuestion: false, pendingProblem: true, busy: false, compacting: false,
+			}],
 			recommendationsByBudget: buildRecommendationsByBudget({ goals, flashcards, competencies: [], watchpoints: [] }),
 			memorySummary: { totalCompetencies: 0, consolidated: 0, provisional: 0, activeWatchpoints: 0, dueBlindRetests: 0, dueRefreshChecks: 0 },
 		});
@@ -1046,13 +1051,17 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 					</ServerEventsProvider>
 				</AppRouterContext.Provider>,
 			));
+			const resume = doc.querySelector('a[href="/chat/recent"]');
+			assert.equal(resume?.getAttribute("aria-label"), "Resume Buffer calculations");
+			assert.equal(doc.querySelector('nav[aria-label="Free study"] a[href="/chat/new"]')?.textContent, "Learn");
+			assert.equal(doc.querySelector('nav[aria-label="Free study"] a[href="/chat/new?mode=practice"]')?.textContent, "Practice");
 			const title = after.recommendationsByBudget["25"][0]!.title;
 			assert.ok(!doc.body.textContent?.includes(title));
 			await act(async () => { notify("{}"); notify("{}"); });
 			assert.equal(pending.length, 2);
 			await act(async () => pending[1]!(Response.json(after)));
 			await act(async () => pending[0]!(Response.json(before)));
-			assert.ok(doc.body.textContent?.includes(title));
+			assert.equal(doc.querySelector('[data-testid="dashboard-next-actions"] h3')?.textContent, title);
 			assert.equal(doc.querySelector('[role="dialog"]'), null);
 		} finally {
 			globalThis.fetch = origFetch;
