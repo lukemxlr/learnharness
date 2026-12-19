@@ -57,6 +57,7 @@ const {
 	steerDelivered,
 	buildProbeHandoffSteer,
 } = await import("../src/core/contracts.ts");
+const { newCompactionMarker, newPlanBlockMessage } = await import("../src/core/index.ts");
 const { composeInstructions, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { createTeacherTools } = await import("../src/agent/tools.ts");
 const { webTools } = await import("../src/agent/tools/web.ts");
@@ -1106,6 +1107,55 @@ describe("wake pipeline (src/server/jobs.ts)", () => {
 		settleSteers(chatId, afterUser);
 
 		await waitFor(() => fired > 0, 8000, "wake after the pause lifts");
+		await delivery;
+		await waitFor(() => jobStore.getJob(jobId)!.status !== "running", 8000, "job flip after the held wake");
+		assert.equal(jobStore.getJob(jobId)!.status, "done");
+	});
+
+	for (const pause of ["dismissal", "question recovery"] as const) it(`the ${pause} pause survives compaction and plan-block markers after the resolution`, async () => {
+		const { chatId, jobId, steer } = setup();
+		let fired = 0;
+		setTurnRunner(async () => {
+			fired++;
+			return 200;
+		});
+		chatStore.saveMessages(chatId, [
+			{ id: "u1", role: "user", content: "hello", timestamp: 1 } as never,
+			{
+				id: "a1",
+				role: "assistant",
+				content: [{ type: "toolCall", id: "quiz-call", name: "quiz", arguments: { question: "q" } as never }],
+				api: "openai-completions",
+				provider: "openrouter",
+				model: "test",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				stopReason: "toolUse",
+				timestamp: 1,
+			} as never,
+			{
+				id: "r1",
+				role: "toolResult",
+				toolCallId: "quiz-call",
+				toolName: "quiz",
+				content: [{ type: "text", text: pause === "dismissal" ? "skipped" : "Replacement requested" }],
+				details: pause === "dismissal" ? { kind: "quiz", questionText: "q", dontKnow: false, answers: [], dismissed: true, answeredAt: "t" } : { questionRecovery: true },
+				isError: pause === "question recovery",
+				timestamp: 1,
+			} as never,
+			newCompactionMarker("Earlier history summary", { firstKeptMessageId: "a1", tokensBefore: 100_000, at: "fixture" }),
+			newPlanBlockMessage("call-plan", { nodes: [] }),
+		] as never);
+
+		const delivery = deliverJobResult(steer);
+		await delay(1200);
+		assert.equal(fired, 0, `no wake while the session sits ${pause}-paused behind neutral markers`);
+		assert.equal(jobStore.getJob(jobId)!.delivery?.status, "pending", "the delivery holds (queued, not lost)");
+
+		const record = chatStore.getChat(chatId)!;
+		const afterUser = [...record.messages, { id: "u2", role: "user", content: "moving on", timestamp: 2 } as never];
+		chatStore.saveMessages(chatId, afterUser);
+		settleSteers(chatId, afterUser);
+		await waitFor(() => fired > 0, 8000, "wake after the marked pause lifts");
 		await delivery;
 		await waitFor(() => jobStore.getJob(jobId)!.status !== "running", 8000, "job flip after the held wake");
 		assert.equal(jobStore.getJob(jobId)!.status, "done");

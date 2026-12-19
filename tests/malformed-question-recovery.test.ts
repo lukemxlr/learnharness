@@ -33,7 +33,8 @@ const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { chatStore } = stores;
 const { SessionModel } = await import("../components/session-core.ts");
-const { pendingQuestionOf, danglingQuestionOf, hasUnresolvedQuestion, malformedQuestionsOf, newUserMessage, newAnswerResult, needsContinuation, nativeInputCause } = await import("../src/core/native-messages.ts");
+const { pendingQuestionOf, danglingQuestionOf, hasUnresolvedQuestion, malformedQuestionsOf, newUserMessage, newAnswerResult, needsContinuation, endsInQuestionRecovery, nativeInputCause } = await import("../src/core/native-messages.ts");
+const { newCompactionMarker } = await import("../src/core/compaction.ts");
 const { findPendingToolCall } = await import("../src/core/pending.ts");
 const { projectView } = await import("../src/core/view.ts");
 const { parseQuestionInput } = await import("../src/core/tool-parts.ts");
@@ -209,6 +210,24 @@ test("interrupted recovery write-ahead stays paused on reopen until explicit inp
 	assert.equal(histories.length, 1);
 	assert.deepEqual(chatStore.getChat(id)!.messages.slice(0, reopened.length), reopened);
 	assert.equal(pendingQuestionOf(chatStore.getChat(id)!.messages)?.toolCallId, "replacement");
+});
+
+test("interrupted recovery stays paused after compaction appends behind its error result", async () => {
+	const before = [newUserMessage("fixture"), assistant()];
+	const id = configured(before);
+	const checkpoint = [...before, ...inputAppends({ messages: before }, recover())];
+	const marker = newCompactionMarker("SUMMARY", { firstKeptMessageId: "fixture-assistant", tokensBefore: 1000, at: "fixture" });
+	const reopened: LhMessage[] = [...checkpoint, marker];
+	chatStore.saveMessages(id, reopened);
+	let posts = 0;
+	const model = new SessionModel({ chatId: id, initialMessages: reopened, fetch: async () => {
+		posts++;
+		return new Response("Unexpected automatic request", { status: 500 });
+	} });
+	await model.continueIfOwed(reopened);
+	assert.equal(posts, 0, "the recovery click still does not authorize an automatic restart");
+	assert.equal(needsContinuation(reopened), false);
+	assert.equal(endsInQuestionRecovery(reopened), true, "the recovery pause ignores the compaction divider");
 });
 
 test("ordinary answer and validation/length error result batches still owe continuation", () => {

@@ -39,7 +39,7 @@ import type { PlanTree } from "./contracts/plan.ts";
 import { derivePlanStatusesLh, derivedNodeStatus } from "./contracts/plan.ts";
 import { COMPACTED_HISTORY_HEADER } from "./contracts/chat.ts";
 import type { LhMessage, LhMarkerMessage } from "./native-messages.ts";
-import { newMessageId } from "./native-messages.ts";
+import { activeProblemOccurrenceOf, newMessageId } from "./native-messages.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, ToolResultMessage, SystemMessage } from "@earendil-works/pi-ai";
 
@@ -217,9 +217,18 @@ export function estimateTokens(messages: readonly (LhMessage | AgentMessage)[], 
 
 // ─── the cut walk ────────────────────────────────────────────────────────────
 
+/** Ignore incomplete generations when choosing and sizing a new cut.
+ * Pi's provider conversion skips them, and Retry can omit eligible errors
+ * from its temporary prefix. This does not change any provider's replay. */
+function isFailedAssistant(message: LhMessage): boolean {
+	return message.role === "assistant" && (message.stopReason === "error" || message.stopReason === "aborted");
+}
+
 /** Model-visible entry adapter for the local Pi 1.4.0 cutoff port.
  * Compaction entries are boundaries, not ordinary cut candidates; UI-only
- * markers have no context, just like native metadata entries. */
+ * markers have no context, just like native metadata entries.
+ * Failed/aborted assistants remain non-null here so the backward metadata
+ * sweep stops before walking onto them. */
 function cutMessage(message: LhMessage): LhMessage | null {
 	if (message.role !== "custom") return message;
 	if (["compaction", "plan-block", "problem-dismissed"].includes(message.customType)) return null;
@@ -242,14 +251,15 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 	const points: number[] = [];
 	for (let i = start; i < messages.length; i++) {
 		const message = cutMessage(messages[i]!);
-		if (message && (message.role === "user" || message.role === "assistant" || message.role === "custom")) points.push(i);
+		if (message && !isFailedAssistant(message) && (message.role === "user" || message.role === "assistant" || message.role === "custom")) points.push(i);
 	}
 	if (!points.length) return start;
 	let cut = points[0]!;
 	let accumulated = 0;
 	for (let i = messages.length - 1; i >= start; i--) {
 		const message = cutMessage(messages[i]!);
-		const tokens = message ? estimateMessageTokens(message, model) : 0;
+		if (!message || isFailedAssistant(message)) continue;
+		const tokens = estimateMessageTokens(message, model);
 		if (tokens === 0) continue;
 		accumulated += tokens;
 		if (accumulated >= keepRecentTokens) {
@@ -264,20 +274,31 @@ export function compactionCutIndex(messages: readonly LhMessage[], keepRecentTok
 		if ((before.role === "custom" && before.customType === "compaction") || cutMessage(before)) break;
 		cut--;
 	}
-	// Pin any still-active (unconcluded) practice `problem` pose inside the retained tail
-	// so its hidden `modelSolution` is never dropped before the learner finishes the problem.
-	let activeProblemIdx = -1;
-	for (let i = start; i < messages.length; i++) {
+	// A cut inside a tool group must keep the assistant call owning any
+	// retained result (for example a side-question marker between results).
+	const retainedResultIds = new Set<string>();
+	for (let i = cut; i < messages.length; i++) {
 		const m = messages[i]!;
-		if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
-		for (const b of m.content as Array<{ type?: string; name?: string }>) {
-			if (b?.type !== "toolCall") continue;
-			if (b.name === "problem") activeProblemIdx = i;
-			else if (b.name === "conclude") activeProblemIdx = -1;
+		if (m.role === "toolResult") retainedResultIds.add(m.toolCallId);
+	}
+	if (retainedResultIds.size > 0) {
+		for (let i = start; i < cut; i++) {
+			const m = messages[i]!;
+			if (m.role !== "assistant" || !Array.isArray(m.content) || isFailedAssistant(m)) continue;
+			const ownsRetainedResult = (m.content as Array<{ type?: string; id?: string }>).some(
+				(b) => b?.type === "toolCall" && typeof b.id === "string" && retainedResultIds.has(b.id),
+			);
+			if (ownsRetainedResult) {
+				cut = i;
+				break;
+			}
 		}
 	}
-	if (activeProblemIdx >= start && activeProblemIdx < cut) {
-		cut = activeProblemIdx;
+	// Keep the active pose and its hidden model solution in the retained tail.
+	const active = activeProblemOccurrenceOf(messages);
+	if (active) {
+		const pose = messages.findIndex(m => m.id === active.messageId);
+		if (pose >= start && pose < cut) cut = pose;
 	}
 	return cut;
 }
