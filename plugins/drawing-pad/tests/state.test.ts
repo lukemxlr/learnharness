@@ -114,11 +114,23 @@ it("retains excluded and newer practice work until that exact drawing is acknowl
   sheets.accepted("practice", "q", ["old"]);
   assert.equal(sheets.openDraft(state, "q", 1).strokes.length, 2);
   sheets.markStaged(sheets.capture(state, "q")!, "latest");
+  sheets.markStaged(sheets.capture(state, "q")!, "removed-copy");
   sheets.accepted("practice", "q", ["old"]);
   assert.ok(store.has(key));
   sheets.accepted("practice", "q", ["other", "latest"]);
   assert.equal(store.has(key), false);
   assert.equal(sheets.openDraft(state, "q", 1).strokes.length, 0);
+}));
+
+it("clears the open teaching draft by accepted attachment after a turn change", () => withMockStorage(store => {
+  const sheets = new Sheets(() => {}, () => {});
+  const state = sheets.session("lesson", "teaching");
+  sheets.commitStroke(state, sheets.openDraft(state, "next", 1), stroke(20));
+  sheets.commitStroke(state, sheets.openDraft(state, "original", 1), stroke(10));
+  sheets.markStaged(sheets.capture(state, "original")!, "added-after-turn");
+  sheets.accepted("lesson", "next", ["added-after-turn"]);
+  assert.equal(store.has(draftStorageKey("lesson", "original")), false);
+  assert.ok(store.has(draftStorageKey("lesson", "next")));
 }));
 
 it("clear and accepted submission delete only the targeted draft from localStorage", () => withMockStorage((store) => {

@@ -1874,7 +1874,7 @@ export function Chat({
 	});
 
 	const onSend = () => {
-		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller) || submissionRunner.occupied) return;
+		if (!isInteractionScopeEligible(sessionFindScopeRef.current, controller, "direct") || submissionRunner.occupied) return;
 		if (openingDraftRef.current !== null) { deliverOpeningPrompt(textRef.current.trim(), true); return; }
 		void prepareText();
 	};

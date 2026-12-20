@@ -10,6 +10,10 @@ import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "..
 import { findCurrentSurfaceBoundary, findSurfaceBoundary } from "../components/plugin-surface-targets.ts";
 import { isInteractionScopeEligible } from "../components/plugin-input-focus.ts";
 import { HostDialog } from "../components/host-dialog.tsx";
+import { SessionFind } from "../components/session-find.tsx";
+import { kbdEventForAction } from "../src/core/index.ts";
+import { SelectionToolbar } from "../components/selection-toolbar.tsx";
+import { Quote } from "lucide-react";
 import { SideThreadPanel, SideThreadPopover } from "../components/side-thread.tsx";
 import { installModalDom } from "./modal-dom.ts";
 import type { PluginSurfaceProps, PluginSurfaceTarget, PluginUi, PluginUiContent, PluginWidgetHandle } from "../src/core/plugin-ui.ts";
@@ -24,7 +28,7 @@ const { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } = await impor
 for (const [key, descriptor] of bootstrapGlobals) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
 
 type Handle = PluginWidgetHandle<PluginSurfaceProps>;
-interface ViewOptions { active?: boolean; viewKey?: string; nativeView?: boolean; settings?: boolean; retainedHidden?: boolean; helper?: boolean; pinned?: boolean; tooltipContainer?: HTMLElement }
+interface ViewOptions { find?: boolean; cite?: () => boolean; active?: boolean; viewKey?: string; nativeView?: boolean; settings?: boolean; retainedHidden?: boolean; helper?: boolean; pinned?: boolean; tooltipContainer?: HTMLElement }
 interface Fixture {
 	ui: PluginUi;
 	store: ReturnType<typeof createPluginUiStore>;
@@ -36,6 +40,7 @@ interface Fixture {
 	openCurrent(title: string, content?: PluginUiContent, ui?: PluginUi): Promise<Handle>;
 	escape(target?: HTMLElement): Promise<void>;
 	readonly helperCloses: number;
+	readonly questions: string[];
 }
 function NativeFocus() {
 	const root = useRef<HTMLDivElement>(null);
@@ -61,20 +66,22 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 	let token: PluginSurfaceTarget | undefined;
 	let controller!: InteractionLayersController;
 	let helperCloses = 0;
-	let state: Required<Omit<ViewOptions, "tooltipContainer">> & Pick<ViewOptions, "tooltipContainer"> = { active: true, viewKey: "session-a", nativeView: false, settings: false, retainedHidden: false, helper: false, pinned: false };
+	const questions: string[] = [];
+	let state: ViewOptions & Required<Omit<ViewOptions, "tooltipContainer" | "find" | "cite">> = { active: true, viewKey: "session-a", nativeView: false, settings: false, retainedHidden: false, helper: false, pinned: false };
 	function Boundary() {
 		controller = useInteractionLayers();
 		const body = useRef<HTMLDivElement>(null);
 		token = usePageSurfaceBoundary({ active: state.active, viewKey: state.viewKey, bodyRef: body });
 		const chromeStyle = useSurfaceChromeStyle(token);
 		return <><button data-chrome="">Top bar</button><aside>Sidebar</aside>
-			<main data-host-main="" style={{ isolation: "isolate" }}><div ref={body} data-session-body="" className="relative flex min-h-0 flex-1">
+			<main data-host-main="" style={{ isolation: "isolate" }}>{state.find && <SessionFind scopeRef={body} scrollContextRef={{ current: null }} />}<div ref={body} data-session-body="" className="relative flex min-h-0 flex-1">
 				<div data-native-body=""><h2 tabIndex={-1}>Session</h2><input data-native-input="" /><button>Native Submit</button></div>
 				{onMount && <DirectViewMount ui={ui} mount={onMount} />}
+				{state.cite && <SelectionToolbar viewport={body.current} actions={[{ id: "cite", label: "Cite", ariaLabel: "Cite", icon: Quote, visible: () => true, onSelect: state.cite }]} />}
 				{state.pinned && <SideThreadPanel><textarea /></SideThreadPanel>}
 				{state.helper && <SideThreadPopover state={{ threadId: "helper", segmentId: "segment", messages: [], answering: false, streamText: "", mode: "popover", anchor: { kind: "element", element: document.body } }} chatId="fixture"
 					composer={() => document.querySelector("[data-native-input]")} draft="Retained helper draft"
-					onAsk={async () => true} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => { helperCloses++; }} />}
+					onAsk={async text => { questions.push(text); return true; }} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => { helperCloses++; }} />}
 				<SurfaceRegion target={token}>{state.nativeView && <NativeFocus />}</SurfaceRegion>
 			</div><div data-floating-chrome="" style={chromeStyle}>Floating page chrome</div></main>
 			{state.tooltipContainer && createPortal(<TooltipProvider><Tooltip open><TooltipTrigger>Owned hint trigger</TooltipTrigger><TooltipContent>Owned passive hint</TooltipContent></Tooltip></TooltipProvider>, state.tooltipContainer)}
@@ -82,7 +89,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 		</>;
 	}
 	const fixture: Fixture = {
-		ui, store, lifetime, get controller() { return controller; }, get helperCloses() { return helperCloses; },
+		ui, store, lifetime, questions, get controller() { return controller; }, get helperCloses() { return helperCloses; },
 		target() { assert.ok(token); return token; },
 		async render(options) {
 			state = { ...state, ...options };
@@ -115,6 +122,71 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 		}
 	}
 }
+it("Escape in Session Find closes only Find beside Drawing Pad", async () => withFixture(async f => {
+	const body = findSurfaceBoundary(f.target())!.body;
+	body.setAttribute("data-session-workspace", "");
+	await f.render({ find: true });
+	const pad = f.store.createUi({ signal: f.lifetime.signal, pluginId: "drawing-pad" });
+	await f.open("Drawing pad", inputContent("Sheet"), pad);
+	body.querySelector<HTMLInputElement>("[data-native-input]")!.focus();
+	const prototype = window.HTMLInputElement.prototype;
+	const select = prototype.select;
+	try {
+		prototype.select = () => {};
+		await act(async () => { window.dispatchEvent(new window.Event(kbdEventForAction("find"))); });
+		const input = document.querySelector<HTMLInputElement>('[aria-label="Find in session"]')!;
+		assert.equal(document.activeElement, input);
+		await f.escape(input);
+		assert.ok(!input.isConnected);
+		assert.ok(body.hasAttribute("data-drawing-alongside"));
+	} finally { prototype.select = select; }
+}));
+
+it("offers Cite for a transcript selection while Drawing Pad retains focus", async () => withFixture(async f => {
+	const body = findSurfaceBoundary(f.target())!.body;
+	body.setAttribute("data-session-workspace", "");
+	let cited = false;
+	await f.render({ cite: () => cited = true });
+	const pad = f.store.createUi({ signal: f.lifetime.signal, pluginId: "drawing-pad" });
+	await f.open("Drawing pad", inputContent("Sheet"), pad);
+	const message = document.createElement("p");
+	message.setAttribute("data-source-message-id", "lesson");
+	message.textContent = "Tutor";
+	body.append(message);
+	// linkedom has no live text selection or line boxes.
+	const text = message.firstChild!;
+	const rect = { left: 10, top: 10, right: 100, bottom: 30, width: 90, height: 20 };
+	Object.assign(body, { getBoundingClientRect: () => rect });
+	Object.assign(message, { clientWidth: 90, clientHeight: 20, clientTop: 0, clientLeft: 0, getBoundingClientRect: () => rect });
+	const range = { startContainer: text, endContainer: text, commonAncestorContainer: text, startOffset: 0, endOffset: 5,
+		cloneRange: () => range, intersectsNode: () => true, setStart() {}, setEnd() {}, selectNodeContents() {},
+		toString: () => "Tutor", getClientRects: () => [rect], getBoundingClientRect: () => rect };
+	Object.assign(document, { createRange: () => range });
+	const original = window.getSelection;
+	try {
+		Object.assign(window, { getSelection: () => ({ rangeCount: 1, getRangeAt: () => range, removeAllRanges() {} }) });
+		await act(async () => {
+			document.dispatchEvent(new window.Event("selectionchange"));
+			await new Promise(resolve => setTimeout(resolve, 30));
+		});
+		const cite = document.querySelector<HTMLButtonElement>('[data-testid="selection-toolbar"] button');
+		assert.ok(cite);
+		await act(async () => cite.click());
+		assert.ok(cited);
+	} finally { window.getSelection = original; }
+}));
+
+it("sends a side question without moving focus out of Drawing Pad on WebKit", async () => withFixture(async f => {
+	findSurfaceBoundary(f.target())!.body.setAttribute("data-session-workspace", "");
+	await f.render({ helper: true });
+	const pad = f.store.createUi({ signal: f.lifetime.signal, pluginId: "drawing-pad" });
+	await f.open("Drawing pad", inputContent("Sheet"), pad);
+	const send = document.querySelector<HTMLButtonElement>('[aria-label="Send side question"]')!;
+	assert.ok(document.activeElement?.closest("[data-plugin-session-surface]"));
+	await act(async () => send.click());
+	assert.deepEqual(f.questions, ["Retained helper draft"]);
+}));
+
 it("keeps the session and dictation usable beside Drawing Pad while other surfaces still cover both", async () => withFixture(async f => {
 	const body = findSurfaceBoundary(f.target())!.body;
 	body.setAttribute("data-session-workspace", "");

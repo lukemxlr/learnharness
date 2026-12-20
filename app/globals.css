@@ -875,6 +875,16 @@ body {
 	height: calc(100% - var(--sheet-height));
 	top: auto;
 }
+/* Resolve both panes against the workspace below the session header. */
+@media (width < 64rem) {
+	[data-drawing-alongside] > aside {
+		position: absolute;
+	}
+}
+/* Keep the sheet and its popup host below the floating side question (60). */
+[data-drawing-alongside] > [data-session-surface-region] {
+	z-index: 51;
+}
 [data-drawing-alongside] [data-plugin-session-surface-frame] {
 	height: var(--sheet-height);
 	bottom: auto;

@@ -125,7 +125,7 @@ export function SelectionToolbar({ viewport, actions }: { viewport: HTMLElement 
 	useEffect(() => {
 		if (!viewport) return;
 		const clear = () => setState(null);
-		const eligible = () => isInteractionScopeEligible(viewport, controller);
+		const eligible = () => isInteractionScopeEligible(viewport, controller, "direct");
 		const unsubscribe = controller?.subscribe(() => { if (!eligible()) clear(); });
 		const update = (pointer: SelectionActionPoint | null) => {
 			if (!eligible()) { clear(); return; }
@@ -159,7 +159,7 @@ export function SelectionToolbar({ viewport, actions }: { viewport: HTMLElement 
 		const focusToolbar = (event: KeyboardEvent) => {
 			const toolbar = toolbarRef.current;
 			if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;
-			if (!toolbar || !eligible() || toolbar.contains(event.target as Node)) return;
+			if (!toolbar || !isInteractionScopeEligible(viewport, controller) || toolbar.contains(event.target as Node)) return;
 			const first = toolbar.querySelector<HTMLButtonElement>("button:not([disabled])");
 			if (!first) return;
 			event.preventDefault();
@@ -202,7 +202,7 @@ export function SelectionToolbar({ viewport, actions }: { viewport: HTMLElement 
 		>
 			<SelectionToolbarButtons capture={state.capture} actions={actions.map(action => ({
 				...action,
-				onSelect: capture => isInteractionScopeEligible(viewport, controller) && action.onSelect(capture),
+				onSelect: capture => isInteractionScopeEligible(viewport, controller, "direct") && action.onSelect(capture),
 			}))} onDone={done} />
 		</div>,
 		document.body,

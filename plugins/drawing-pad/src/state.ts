@@ -37,7 +37,7 @@ export interface SessionSheet {
   readonly id: string;
   readonly kind: "teaching" | "practice";
   readonly drafts: Map<string, Draft>;
-  readonly staged: Map<string, { attachmentId: string; revision: number }>;
+  readonly staged: Map<string, { attachmentIds: Set<string>; revision: number }>;
   activeQuestionKey?: string;
   tool: Tool;
   penColor: string;
@@ -492,7 +492,10 @@ export class Sheets {
   markStaged({ session, draft }: Capture, attachmentId: string): void {
     const current = session.drafts.get(draft.questionKey);
     if (current?.id !== draft.id || current.revision !== draft.revision) return;
-    session.staged.set(draft.questionKey, { attachmentId, revision: draft.revision });
+    const previous = session.staged.get(draft.questionKey);
+    const attachmentIds = previous?.revision === draft.revision ? previous.attachmentIds : new Set<string>();
+    attachmentIds.add(attachmentId);
+    session.staged.set(draft.questionKey, { attachmentIds, revision: draft.revision });
   }
 
   pending(state: SessionSheet): boolean {
@@ -522,12 +525,19 @@ export class Sheets {
 
   accepted(sessionId: string, questionKey: string, attachmentIds: readonly string[] = []): void {
     const state = this.sessions.get(sessionId);
-    const staged = state?.staged.get(questionKey);
-    if (!state || !staged || !attachmentIds.includes(staged.attachmentId)) return;
-    if (state.drafts.get(questionKey)?.revision !== staged.revision) return;
-    state.drafts.delete(questionKey);
-    state.staged.delete(questionKey);
-    removePersistedDraft(sessionId, questionKey);
+    if (!state || !attachmentIds.length) return;
+    let cleared = false;
+    // An open teaching sheet can stage into a later turn than its draft key.
+    for (const [key, staged] of state.staged) {
+      if (state.kind === "practice" && key !== questionKey) continue;
+      if (!attachmentIds.some(id => staged.attachmentIds.has(id))) continue;
+      if (state.drafts.get(key)?.revision !== staged.revision) continue;
+      state.drafts.delete(key);
+      state.staged.delete(key);
+      removePersistedDraft(sessionId, key);
+      cleared = true;
+    }
+    if (!cleared) return;
     this.publish("sheet");
   }
 

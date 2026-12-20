@@ -95,9 +95,9 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160) scroll.scrollTop = scroll.scrollHeight;
 	}, [state.messages, state.streamText]);
 	const submit = async () => {
-		if (state.answering || !isInteractionScopeEligible(inputRef.current, controller)) return;
+		if (state.answering || !isInteractionScopeEligible(inputRef.current, controller, "direct")) return;
 		if (dictation?.active) await dictation.finish();
-		if (!isInteractionScopeEligible(inputRef.current, controller)) return;
+		if (!isInteractionScopeEligible(inputRef.current, controller, "direct")) return;
 		// A dictation flush updates the saved draft synchronously, before
 		// React commits its new prop. Never submit the pre-flush local text.
 		const sent = readDraft?.() ?? draftRef.current;
