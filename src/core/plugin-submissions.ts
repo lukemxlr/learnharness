@@ -61,6 +61,8 @@ export type PluginSubmissionContext = PluginSubmissionTarget & {
 	/** Detached current browser history, including potentially streamed content. */
 	readonly messages: readonly Immutable<LhMessage>[];
 	readonly signal: AbortSignal;
+	/** Frozen IDs of host attachments included in this accepted request. Available inside onAccepted on supporting hosts. */
+	readonly acceptedAttachmentIds?: readonly string[];
 	/** Live, best-effort acknowledgment notification; not a durable event. */
 	onAccepted(callback: () => void | Promise<void>): void;
 };

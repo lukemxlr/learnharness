@@ -77,9 +77,9 @@ const OTHER_PLACEHOLDER = "Type your own answer…";
 // The confidence row has no separator: its padding (CONFIDENCE_ROW_PAD,
 // question-layout.ts) centers the slider between the last option (whose
 // list ends in 8px) and whatever follows — 8+6 above, 14 below (owner).
-const QC_CONFIDENCE_ROW = "flex items-center gap-3";
+const QC_CONFIDENCE_ROW = "grid grid-cols-[1fr_auto] items-center gap-x-3 @md:flex";
 const QC_CONFIDENCE_LABEL = "shrink-0 text-xs font-medium uppercase tracking-wide";
-const QC_CONFIDENCE_TRACK = "relative h-11 min-w-0 flex-1";
+const QC_CONFIDENCE_TRACK = "relative col-span-2 row-start-2 h-11 min-w-0 flex-1";
 // Balanced gaps (owner): the rail is inset 8px in its track on both ends,
 // so label→rail is the 12px flex gap + 8px. The slot fits "100%" exactly,
 // so rail→"100%" is that same 12px + 8px; shorter values sit CENTERED in
@@ -147,7 +147,7 @@ export function questionCardStandIn(doc: Document, c: QuestionCardContent): { qu
 	const confidence = c.kind === "quiz"
 		? el("div", CONFIDENCE_ROW_PAD,
 			el("div", QC_CONFIDENCE_ROW,
-				el("span", QC_CONFIDENCE_LABEL, "Confidence"),
+				el("span", QC_CONFIDENCE_LABEL, "Confidence (optional)"),
 				el("div", QC_CONFIDENCE_TRACK),
 				el("span", QC_CONFIDENCE_VALUE, "50%")))
 		: null;
@@ -568,7 +568,7 @@ function QuestionDockForm({
 	const submit = () => {
 		if (!canSubmit || compactionRunning || preparing || uploading) return;
 		if (onPrepareSubmission) {
-			onPrepareSubmission({ question: qd, isCurrent: () => mounted.current && currentQuestion.current === qd && isInteractionScopeEligible(rootRef.current, controller), capture: captureRequest });
+			onPrepareSubmission({ question: qd, isCurrent: () => mounted.current && currentQuestion.current === qd && isInteractionScopeEligible(rootRef.current, controller, "direct"), capture: captureRequest });
 			return;
 		}
 		/* FINISH DICTATION FIRST (owner, 2026-10-01): Enter may arrive while
@@ -852,7 +852,7 @@ function QuestionDockForm({
 							sel.dontKnow ? "text-muted-foreground/50" : "text-muted-foreground",
 						)}
 					>
-						Confidence
+						Confidence (optional)
 					</span>
 					<div
 						className={cn(QC_CONFIDENCE_TRACK, sel.dontKnow && "opacity-40")}
@@ -881,8 +881,8 @@ function QuestionDockForm({
 							step={1}
 							value={CONFIDENCE_STOPS[confIdx]}
 							disabled={sel.dontKnow}
-							aria-label="Confidence — the probability your selected answer is correct"
-							aria-valuetext={`${CONFIDENCE_STOPS[confIdx]} percent`}
+							aria-label="Confidence (optional) — the probability your selected answer is correct"
+							aria-valuetext={sel.dontKnow || !confTouched ? "Not set" : `${CONFIDENCE_STOPS[confIdx]} percent`}
 							title="The probability your selected answer is correct — 50% is a coin flip. Adjust with ←/→."
 							data-testid="confidence-slider"
 							onChange={(e) => {
@@ -901,7 +901,7 @@ function QuestionDockForm({
 							}}
 							style={{ color: CONFIDENCE_COLORS[confIdx] }}
 							className={cn(
-								"absolute inset-0 h-11 w-full cursor-pointer appearance-none bg-transparent outline-none",
+								"absolute inset-0 h-11 w-full cursor-pointer appearance-none rounded-md bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring",
 								"[&::-webkit-slider-runnable-track]:h-11 [&::-webkit-slider-runnable-track]:bg-transparent",
 								"[&::-webkit-slider-thumb]:mt-[13.5px] [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-current",
 								"[&::-moz-range-track]:h-11 [&::-moz-range-track]:bg-transparent",
@@ -921,7 +921,7 @@ function QuestionDockForm({
 							sel.dontKnow && "text-muted-foreground/50",
 						)}
 					>
-						{sel.dontKnow ? "—" : `${CONFIDENCE_STOPS[confIdx]}%`}
+						{sel.dontKnow || !confTouched ? "—" : `${CONFIDENCE_STOPS[confIdx]}%`}
 					</span>
 				</div>
 			</div>

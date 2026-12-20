@@ -15,13 +15,20 @@ export function hasLegacyInteractionForeground(doc: Document, scope?: HTMLElemen
 }
 
 /** Strict command scope: covered/hidden fields never receive Find, Enter or Tab. */
-export function isInteractionScopeEligible(scope: HTMLElement | null, controller?: InteractionLayersController | null): boolean {
+export function isInteractionScopeEligible(scope: HTMLElement | null, controller?: InteractionLayersController | null, action: "command" | "direct" = "command"): boolean {
 	if (!isInteractionElementVisible(scope)) return false;
 	if (!controller) return !hasLegacyInteractionForeground(scope.ownerDocument, scope);
 	if (!controller.isElementEligible(scope)) return false;
 	const foreground = controller.getTopLayer();
 	// Content views retain sidebar pointer access, but own content-area keys.
 	if (foreground?.kind === "view") {
+		const sheet = foreground.rootRef.current;
+		const workspace = sheet?.closest("[data-drawing-alongside]");
+		if (workspace) {
+			// Global dictation is available even with the pen active. Answer keys stay with the focused pane.
+			if (scope === scope.ownerDocument.body) return true;
+			if (workspace.contains(scope) && !sheet?.contains(scope)) return action === "direct" || !sheet?.contains(scope.ownerDocument.activeElement);
+		}
 		const owner = controller.ownerOf(scope);
 		if (!owner || !controller.belongsTo(owner.id, foreground.id)) return false;
 	}

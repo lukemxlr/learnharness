@@ -91,7 +91,11 @@ const ctx = {
   registerAction(value) { action = value; refresh(); return () => { action = undefined; topButton.textContent = "Disabled"; }; },
   placeAction(value) { window.fixture.placement = value; return () => {}; },
   refreshActions: refresh, refreshSubmissions() {},
-  async stageSubmissionImage(_target, image) { window.fixture.stagedImages.push(image); },
+  async stageSubmissionImage(_target, image, onStaged) {
+    const id = crypto.randomUUID();
+    window.fixture.stagedImages.push({ ...image, id });
+    onStaged?.(id);
+  },
   registerSubmissionInterceptor(value) { interceptor = value; return () => { interceptor = undefined; }; },
   registerSettings(schema) { updateSettings(schema); return { update(next) { updateSettings(next); }, dispose() { settingsSchema = undefined; } }; },
   async call(name, value) {
@@ -251,7 +255,8 @@ window.fixture = {
   pending() { return interceptor.hasPendingInput(fullInput()); },
   async submit({ accept = true, defer = false, cancel = false } = {}) {
     const callbacks = [], owner = new AbortController();
-    const promise = interceptor.intercept(submissionFor(), { ...fullInput(), messages: clone(histories.get(currentSession) ?? []), signal: owner.signal,
+    const ids = window.fixture.stagedImages.map(image => image.id);
+    const promise = interceptor.intercept(submissionFor(), { ...fullInput(), get acceptedAttachmentIds() { return ids; }, messages: clone(histories.get(currentSession) ?? []), signal: owner.signal,
       onAccepted(fn) { callbacks.push(fn); } });
     if (cancel) owner.abort(new DOMException("Fixture cancelled", "AbortError"));
     let result;

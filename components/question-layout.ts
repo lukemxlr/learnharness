@@ -179,7 +179,7 @@ export const QUESTION_COLUMN_PAD = "pl-4 pr-3 pt-3 pb-2";
  *  confidence share its 16px sides (live area and probe alike). */
 export const STACKED_AREA_PAD = "px-4 pt-3";
 /** The confidence row's vertical rhythm, in either arrangement. */
-export const CONFIDENCE_ROW_PAD = "pt-1.5 pb-3.5";
+export const CONFIDENCE_ROW_PAD = "@container pt-1.5 pb-3.5";
 export const ANSWER_COLUMN_FRAME = "flex flex-col justify-center";
 export const ANSWER_OPTIONS_PAD = "pl-3 pr-4 pt-3";
 /** The confidence row's sides in the answer column (matches the options). */

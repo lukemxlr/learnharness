@@ -340,6 +340,7 @@ Public SDK type, exported as `PluginSubmissionContext`. Import with `import type
 export type PluginSubmissionContext = PluginSubmissionTarget & {
     readonly messages: readonly Immutable<LhMessage>[];
     readonly signal: AbortSignal;
+    readonly acceptedAttachmentIds?: readonly string[];
     onAccepted(callback: () => void | Promise<void>): void;
 };
 ```
@@ -350,6 +351,7 @@ export type PluginSubmissionContext = PluginSubmissionTarget & {
 
 - [messages](#pluginsubmissioncontext-messages)
 - [signal](#pluginsubmissioncontext-signal)
+- [acceptedAttachmentIds](#pluginsubmissioncontext-acceptedattachmentids)
 - [onAccepted](#pluginsubmissioncontext-onaccepted)
 
 ### PluginSubmissionContext messages
@@ -364,6 +366,14 @@ readonly messages: readonly Immutable<LhMessage>[];
 
 ```ts
 readonly signal: AbortSignal;
+```
+
+### PluginSubmissionContext acceptedAttachmentIds
+
+Frozen IDs of host attachments included in this accepted request. Available inside onAccepted on supporting hosts.
+
+```ts
+readonly acceptedAttachmentIds?: readonly string[];
 ```
 
 ### PluginSubmissionContext onAccepted

@@ -32,7 +32,7 @@ export const sidebarRowBox = (depth: number) => ({ marginLeft: sidebarRuleInset(
 /** Folder rows (and the new-folder row): the same box, the chevron pulled in. */
 export const sidebarFolderBox = (depth: number) => ({ marginLeft: sidebarRuleInset(depth), paddingLeft: sidebarRowPadding(depth) - CHEVRON_INSET - sidebarRuleInset(depth) });
 
-export const SIDEBAR_COMPACT_ROW = "h-8";
+export const SIDEBAR_COMPACT_ROW = "h-8 [@media(pointer:coarse)]:h-11";
 export const sidebarNameFont = (compact: boolean) => compact ? "font-ui font-normal text-sm leading-5" : "font-prose font-normal text-(length:--lh-prose-size)";
 
 export function SidebarFolderRule({ depth, edge }: { depth: number; edge: "top" | "bottom" }) {

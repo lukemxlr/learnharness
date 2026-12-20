@@ -1,4 +1,5 @@
 .drawing-pad-root {
+  container: drawing-pad / size;
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -167,7 +168,7 @@
 .drawing-pad-question-drawer {
   flex: 0 0 auto;
   z-index: 15;
-  max-height: 32vh;
+  max-height: min(32%, 12rem);
   overflow-y: auto;
   background: var(--card, #1c1c1c);
   color: var(--foreground, #f8fafc);
@@ -206,7 +207,7 @@
   overscroll-behavior: contain;
 }
 
-@media (min-width: 768px) {
+@container drawing-pad (min-width: 768px) {
   .drawing-pad-main {
     flex-direction: row;
   }
@@ -449,7 +450,7 @@
   color: var(--muted-foreground);
 }
 
-@media (max-width: 640px) {
+@container drawing-pad (max-width: 767px) {
   .drawing-pad-topbar {
     padding: calc(4px + env(safe-area-inset-top, 0px)) calc(54px + env(safe-area-inset-right, 0px)) 4px calc(6px + env(safe-area-inset-left, 0px));
     gap: 4px;
@@ -469,6 +470,7 @@
     padding: 0 12px;
   }
 
+  .drawing-pad-top-btn > svg + .drawing-pad-top-text,
   .drawing-pad-btn-label {
     display: none;
   }
@@ -477,7 +479,7 @@
     flex-wrap: nowrap;
     justify-content: flex-start;
     overflow-x: auto;
-    max-width: calc(100vw - 16px);
+    max-width: 100%;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
@@ -494,6 +496,22 @@
     width: 60px;
   }
 }
+@container drawing-pad (max-height: 300px) {
+  .drawing-pad-topbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin-right: 54px;
+    padding: 4px;
+  }
+
+  .drawing-pad-topbar-left,
+  .drawing-pad-topbar-right {
+    flex: none;
+  }
+
+  .drawing-pad-pill-wrap { bottom: 4px; }
+}
+
 /* Offscreen reference containers must render content even if content-visibility:auto applies. */
 .drawing-pad-reference * {
   content-visibility: visible !important;

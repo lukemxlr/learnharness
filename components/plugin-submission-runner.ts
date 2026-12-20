@@ -59,6 +59,7 @@ export class SubmissionAttempt {
 	private callbacks: { owner: SubmissionInterceptorRegistration; callback: () => void | Promise<void> }[] = [];
 	private cleanups: (() => void)[] = [];
 	private finished = false;
+	private acceptedAttachmentIds?: readonly string[];
 	private lastOwner?: SubmissionInterceptorRegistration;
 	phase: "preparing" | "delivering" | "finished" = "preparing";
 	constructor(readonly target: PluginSubmissionTarget, private registrations: readonly SubmissionInterceptorRegistration[], private current: () => boolean, private release: () => void, private changed: () => void) {
@@ -83,9 +84,13 @@ export class SubmissionAttempt {
 		const history = this.registrations.length ? copyPluginSubmissionHistory(messages) : [];
 		for (const owner of this.registrations) {
 			this.check(); let open = true;
-			const context = Object.freeze({ ...this.target, messages: history, signal: this.signal, onAccepted: (callback: () => void | Promise<void>) => {
-				if (open && !this.signal.aborted && owner.isCurrent() && typeof callback === "function") this.callbacks.push({ owner, callback });
-			} }) as PluginSubmissionContext;
+			const attempt = this;
+			const context = Object.freeze({ ...this.target, messages: history, signal: this.signal,
+				get acceptedAttachmentIds() { return attempt.acceptedAttachmentIds; },
+				onAccepted: (callback: () => void | Promise<void>) => {
+					if (open && !this.signal.aborted && owner.isCurrent() && typeof callback === "function") this.callbacks.push({ owner, callback });
+				},
+			}) as PluginSubmissionContext;
 			try {
 				this.lastOwner = owner;
 				const returned = owner.interceptor.intercept(result, context);
@@ -114,8 +119,9 @@ export class SubmissionAttempt {
 	}
 	/** Freeze observer registration before the first POST. */
 	deliver() { this.check(); this.phase = "delivering"; this.changed(); }
-	accepted = () => {
+	accepted = (attachmentIds: readonly string[] = []) => {
 		if (this.finished) return;
+		this.acceptedAttachmentIds = Object.freeze([...attachmentIds]);
 		const callbacks = [...this.callbacks]; this.finish();
 		for (const { owner, callback } of callbacks) {
 			if (!owner.isCurrent()) continue;

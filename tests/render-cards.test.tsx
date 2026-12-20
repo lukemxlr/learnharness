@@ -173,7 +173,8 @@ describe("render smoke tests", () => {
 		assert.ok(html.includes('data-testid="thinking-field"'), "thinking field present");
 		assert.match(html, /YOUR THINKING/, "labeled as the learner's voice (all caps, owner round 3)");
 		assert.match(html, /Why this answer\? Whatever comes to mind/, "placeholder invites, not apologizes (owner, placeholder round 2026-10-07)");
-		assert.ok(!html.includes("optional"), "the field is never called optional");
+		assert.match(html, /Confidence \(optional\)/);
+		assert.doesNotMatch(html.replaceAll("Confidence (optional)", ""), /optional/i, "only confidence is labeled optional");
 		assert.match(html, /Submit answer/, "send becomes Submit answer");
 		assert.match(html, /↵ submits · ⇧↵ newline/, "the standard chord is discoverable (owner round 5)");
 		// The v1 desync bug: options are buttons with ARIA roles, not native inputs.

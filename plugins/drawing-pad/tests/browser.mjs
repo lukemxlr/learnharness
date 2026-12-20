@@ -62,7 +62,26 @@ try {
     await new Promise(resolve => { process.once("SIGINT", resolve); process.once("SIGTERM", resolve); });
   } else {
   browser = await puppeteer.launch({ executablePath: chrome, headless: true, userDataDir: path.join(evidence, "profile"), args: ["--no-sandbox"] });
-  page = await browser.newPage(); await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+  page = await browser.newPage();
+  await page.setViewport({ width: 820, height: 1180 });
+  const workspaceCss = fs.readFileSync(path.join(repo, "app/globals.css"), "utf8")
+    .split("/* Drawing Pad workspace */")[1].split("/* End Drawing Pad workspace */")[0];
+  await page.setContent(`<style>body{margin:0}aside{position:fixed;inset:0 0 0 auto;z-index:50}
+    [data-plugin-session-surface-frame]{position:absolute;inset:0;box-sizing:border-box;z-index:101}
+    ${workspaceCss}</style><main data-drawing-alongside style="position:relative;top:60px;height:calc(100dvh - 60px)">
+    <button id="floating" style="position:fixed;top:100px;left:100px;z-index:60">Side question</button>
+    <aside><button>Unpin</button><button>Close</button></aside>
+    <div data-session-surface-region style="position:absolute;inset:0"><div data-plugin-session-surface-frame></div></div></main>`);
+  assert.equal(await page.evaluate(() => document.querySelector("aside").getBoundingClientRect().top),
+    await page.evaluate(() => document.querySelector("[data-plugin-session-surface-frame]").getBoundingClientRect().bottom));
+  group("portrait side question header starts below the sheet and top bar");
+  assert.equal(await page.evaluate(() => {
+    const button = document.querySelector("#floating");
+    const { left, top } = button.getBoundingClientRect();
+    return document.elementFromPoint(left + 10, top + 10) === button;
+  }), true);
+  group("floating side question stays clickable over the sheet");
+  await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
   page.on("pageerror", error => errors.push(error.stack ?? String(error)));
   page.on("console", message => { if (message.type() === "error" && !message.text().includes("favicon.ico")) errors.push(message.text()); });

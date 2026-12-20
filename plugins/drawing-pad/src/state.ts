@@ -17,6 +17,9 @@ import { resolvePaperTheme, type PaperTheme } from "./theme.ts";
 export interface Draft {
   id: number;
   revision: number;
+  // Clear separates stroke histories only while this sheet is mounted.
+  beforeClear?: Draft;
+  afterClear?: Draft;
   sessionId: string;
   questionKey: string;
   strokes: Stroke[];
@@ -34,7 +37,7 @@ export interface SessionSheet {
   readonly id: string;
   readonly kind: "teaching" | "practice";
   readonly drafts: Map<string, Draft>;
-  readonly stagedKeys: Set<string>;
+  readonly staged: Map<string, { attachmentIds: Set<string>; revision: number }>;
   activeQuestionKey?: string;
   tool: Tool;
   penColor: string;
@@ -279,7 +282,7 @@ export class Sheets {
         id,
         kind,
         drafts: new Map(),
-        stagedKeys: new Set(),
+        staged: new Map(),
         tool: "pen",
         penColor: "auto",
         strokeWidth: DEFAULT_STROKE_WIDTH,
@@ -340,6 +343,7 @@ export class Sheets {
       ...draft,
       revision: draft.revision + 1,
       strokes,
+      afterClear: undefined,
       redoStack: [],
       hasInk: visibleStrokes(strokes).length > 0,
     };
@@ -348,9 +352,29 @@ export class Sheets {
     this.publish("ink");
   }
 
+  private undoOrRedoClear(state: SessionSheet, current: Draft, undo: boolean): void {
+    const saved = undo ? current.beforeClear : current.afterClear;
+    if (!saved) return;
+    const next: Draft = {
+      ...current,
+      revision: current.revision + 1,
+      strokes: saved.strokes,
+      redoStack: saved.redoStack,
+      hasInk: saved.hasInk,
+      pan: saved.pan,
+      zoom: saved.zoom,
+      beforeClear: undo ? saved.beforeClear : { ...current, afterClear: undefined },
+      afterClear: undo ? { ...current, beforeClear: undefined } : saved.afterClear,
+    };
+    state.drafts.set(current.questionKey, next);
+    savePersistedDraft(next);
+    this.publish("ink");
+  }
+
   undo(state: SessionSheet, draft: Draft): void {
     const current = state.drafts.get(draft.questionKey);
-    if (!current || !current.strokes.length) return;
+    if (!current) return;
+    if (!current.strokes.length) return this.undoOrRedoClear(state, current, true);
     const popped = current.strokes.at(-1)!;
     const strokes = current.strokes.slice(0, -1);
     const next: Draft = {
@@ -367,7 +391,8 @@ export class Sheets {
 
   redo(state: SessionSheet, draft: Draft): void {
     const current = state.drafts.get(draft.questionKey);
-    if (!current || !current.redoStack.length) return;
+    if (!current) return;
+    if (!current.redoStack.length) return this.undoOrRedoClear(state, current, false);
     const restored = current.redoStack.at(-1)!;
     const strokes = [...current.strokes, restored];
     const next: Draft = {
@@ -388,6 +413,8 @@ export class Sheets {
     const next: Draft = {
       ...current,
       revision: current.revision + 1,
+      beforeClear: current.strokes.length ? { ...current, redoStack: [], afterClear: undefined } : current.beforeClear,
+      afterClear: undefined,
       strokes: [],
       redoStack: [],
       pan: { x: 0, y: 0 },
@@ -395,7 +422,7 @@ export class Sheets {
       hasInk: false,
     };
     state.drafts.set(draft.questionKey, next);
-    state.stagedKeys.delete(draft.questionKey);
+    state.staged.delete(draft.questionKey);
     removePersistedDraft(state.id, draft.questionKey);
     this.publish("ink");
   }
@@ -462,8 +489,13 @@ export class Sheets {
     this.publish("tool");
   }
 
-  markStaged(state: SessionSheet, questionKey: string): void {
-    state.stagedKeys.add(questionKey);
+  markStaged({ session, draft }: Capture, attachmentId: string): void {
+    const current = session.drafts.get(draft.questionKey);
+    if (current?.id !== draft.id || current.revision !== draft.revision) return;
+    const previous = session.staged.get(draft.questionKey);
+    const attachmentIds = previous?.revision === draft.revision ? previous.attachmentIds : new Set<string>();
+    attachmentIds.add(attachmentId);
+    session.staged.set(draft.questionKey, { attachmentIds, revision: draft.revision });
   }
 
   pending(state: SessionSheet): boolean {
@@ -491,16 +523,21 @@ export class Sheets {
     };
   }
 
-  accepted(sessionId: string, questionKey: string, submissionType?: PluginSubmissionTarget["type"]): void {
+  accepted(sessionId: string, questionKey: string, attachmentIds: readonly string[] = []): void {
     const state = this.sessions.get(sessionId);
-    if (submissionType === "thinking" || submissionType === "plugin-problem-submission") {
-      if (state && !state.stagedKeys.has(questionKey)) return;
+    if (!state || !attachmentIds.length) return;
+    let cleared = false;
+    // An open teaching sheet can stage into a later turn than its draft key.
+    for (const [key, staged] of state.staged) {
+      if (state.kind === "practice" && key !== questionKey) continue;
+      if (!attachmentIds.some(id => staged.attachmentIds.has(id))) continue;
+      if (state.drafts.get(key)?.revision !== staged.revision) continue;
+      state.drafts.delete(key);
+      state.staged.delete(key);
+      removePersistedDraft(sessionId, key);
+      cleared = true;
     }
-    if (state) {
-      state.drafts.delete(questionKey);
-      state.stagedKeys.delete(questionKey);
-    }
-    removePersistedDraft(sessionId, questionKey);
+    if (!cleared) return;
     this.publish("sheet");
   }
 
@@ -515,7 +552,7 @@ export class Sheets {
       removePersistedDraft(state.id, key);
     }
     state.drafts.clear();
-    state.stagedKeys.clear();
+    state.staged.clear();
     state.tool = "pen";
     this.newProblem(state);
     this.publish("sheet");

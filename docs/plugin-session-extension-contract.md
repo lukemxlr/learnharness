@@ -72,6 +72,13 @@ a plugin error, not failure of an accepted submission. Snapshot eligible callbac
 delivery, invoke without blocking native stream consumption on async observers, and continue
 after individual observer failure. Late registrations/canceled-owner callbacks do not run.
 
+On supporting hosts, `stageSubmissionImage(target, image, onStaged)` reports the
+attachment ID to the optional third argument and still returns `Promise<void>`.
+Inside the zero-argument `onAccepted` callback, `context.acceptedAttachmentIds` is
+a frozen list of host attachment IDs included with this request. An empty list
+means none were included. An absent list supplies no evidence of delivery.
+Only clear a draft when its staged ID is present and the draft is still current.
+
 ## 4. Registration and ordering
 
 ```ts

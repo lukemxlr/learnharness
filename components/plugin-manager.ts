@@ -78,7 +78,7 @@ export interface PluginHost {
 	openSettings?(pluginId: string): void;
 	createUi?(options: { signal: AbortSignal; pluginId?: string; onError: (error: unknown) => void }): import("@/src/core/plugin-ui").PluginUi;
 	style?(url: string, onError: () => void): PluginCleanup;
-	stageSubmissionImage?(target: PluginSurfaceTarget, image: PluginStagedImageInput): Promise<void>;
+	stageSubmissionImage?(target: PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (attachmentId: string) => void): Promise<void>;
 }
 
 export function pluginViewPath(pluginId: string, viewId: string): string {
@@ -388,11 +388,11 @@ export class PluginFrontendManager {
 			},
 			refreshActions: () => { if (this.current(life)) this.publish(); },
 			refreshSubmissions: () => { if (this.current(life)) this.publish(); },
-			stageSubmissionImage: async (target, image) => {
+			stageSubmissionImage: async (target, image, onStaged) => {
 				if (!this.current(life)) throw new Error("Plugin is no longer active");
 				const validated = validatePluginStagedImageInput(image);
 				if (!thisManager.host.stageSubmissionImage) throw new Error("Attachment staging is unavailable");
-				await thisManager.host.stageSubmissionImage(target, validated);
+				await thisManager.host.stageSubmissionImage(target, validated, id => { if (this.current(life)) onStaged?.(id); });
 			},
 			registerSubmissionInterceptor: (definition: PluginSubmissionInterceptor) => {
 				if (!this.current(life)) return () => {};

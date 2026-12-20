@@ -169,7 +169,7 @@ export function SessionFind({ scopeRef, scrollContextRef }: {
 					event.preventDefault();
 					step(event.shiftKey ? -1 : 1);
 				} else if (event.key === "Escape") {
-					if (!isInteractionScopeEligible(inputRef.current, controller)) return;
+					if (!isInteractionScopeEligible(scopeRef.current, controller)) return;
 					controller?.claimEscape(event);
 					event.preventDefault();
 					event.stopPropagation();

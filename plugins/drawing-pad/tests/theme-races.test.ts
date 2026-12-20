@@ -75,7 +75,7 @@ class FakeElement {
     return this.children.some(child => child.contains(other));
   }
   closest() { return null; }
-  focus() {}
+  focus() { Object.assign(document, { activeElement: this }); }
   getBoundingClientRect() {
     return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight, right: this.clientWidth, bottom: this.clientHeight };
   }
@@ -99,6 +99,7 @@ class FakeElement {
   }
   click() {
     if (this.disabled) return;
+    this.focus();
     this.dispatchEvent({ type: "click" });
   }
   setPointerCapture() {
@@ -347,6 +348,71 @@ it("mounts Bild 1 controls, keeps Question collapsed initially, isolates Karoras
     assert.equal(addBtn.disabled, true);
 
     mounted.dispose();
+  }),
+);
+
+it("keeps shortcuts on the sheet when a focused history button becomes disabled", () =>
+  withFakeDom(({ rootEl, markdownCalls }) => {
+    const sheets = new Sheets(() => {}, () => {});
+    const state = sheets.session("focus", "teaching");
+    const mounted = mountSheet(rootEl as unknown as HTMLElement, fakeCtx(markdownCalls), sheets, state, "composer",
+      { type: "text" } as PluginSessionViewInput, new AbortController().signal, async () => {});
+    const canvas = rootEl.querySelector("canvas.drawing-pad-ink")!;
+    const undo = rootEl.querySelector('[aria-label="Undo"]')!;
+    const redo = rootEl.querySelector('[aria-label="Redo"]')!;
+    const sheet = rootEl.querySelector(".drawing-pad-viewport")!;
+    strokeOn(canvas, "mouse");
+    strokeOn(canvas, "mouse", 150);
+    undo.click();
+    assert.equal(document.activeElement, undo);
+    undo.click();
+    assert.equal(document.activeElement, sheet);
+    redo.click();
+    assert.equal(document.activeElement, redo);
+    redo.click();
+    assert.equal(document.activeElement, sheet);
+    rootEl.querySelector('[aria-label="Clear"]')!.click();
+    assert.equal(document.activeElement, sheet);
+    assert.ok(mounted.canUseEditingShortcuts());
+    mounted.dispose();
+  }),
+);
+
+it("undoes Clear only while open, without exporting or persisting cleared ink", () =>
+  withFakeDom(({ rootEl, markdownCalls, storage }) => {
+    const sheets = new Sheets(() => {}, () => {});
+    const state = sheets.session("clear", "practice");
+    const mount = () => mountSheet(rootEl as unknown as HTMLElement, fakeCtx(markdownCalls), sheets, state, "q",
+      { type: "text" } as PluginSessionViewInput, new AbortController().signal, async () => {});
+    const mounted = mount();
+    const canvas = rootEl.querySelector("canvas.drawing-pad-ink")!;
+    const clear = rootEl.querySelector('[aria-label="Clear"]')!;
+    strokeOn(canvas, "pen");
+    sheets.setCamera(state, state.drafts.get("q")!, { x: 25, y: 30 }, 2);
+    const original = sheets.capture(state, "q")!.signature;
+    clear.click();
+    assert.ok(clear.disabled);
+    assert.equal(sheets.capture(state, "q"), undefined);
+    assert.equal(storage.has(draftStorageKey("clear", "q")), false);
+    assert.ok(mounted.canUndo());
+    mounted.undo();
+    assert.equal(sheets.capture(state, "q")?.signature, original);
+    assert.equal(state.drafts.get("q")!.zoom, 2);
+    assert.ok(mounted.canRedo());
+    mounted.redo();
+    assert.equal(sheets.capture(state, "q"), undefined);
+    strokeOn(canvas, "pen", 200);
+    mounted.undo();
+    mounted.undo();
+    assert.equal(sheets.capture(state, "q")?.signature, original);
+    strokeOn(canvas, "pen", 250);
+    assert.equal(mounted.canRedo(), false);
+    clear.click();
+    mounted.dispose();
+    const reopened = mount();
+    assert.equal(reopened.canUndo(), false);
+    assert.equal(sheets.capture(state, "q"), undefined);
+    reopened.dispose();
   }),
 );
 

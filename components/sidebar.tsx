@@ -432,7 +432,7 @@ export function SessionRow({
 		<>
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1 font-sans">
-				<span className={cn("block leading-snug", compact ? cn("truncate", sidebarNameFont(true)) : "line-clamp-2 text-[13.5px] text-foreground")}>{chat.title}</span>
+				<span className={cn("block leading-snug", compact ? cn("truncate", sidebarNameFont(true)) : "line-clamp-2 text-sm text-foreground")}>{chat.title}</span>
 				{!compact && <span className="mt-0.5 block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
@@ -1243,7 +1243,7 @@ function SessionsSidebar() {
 							className={cn(
 								"flex min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
 								item.active
-									? "bg-accent text-foreground"
+									? "bg-accent font-semibold text-foreground"
 									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
 							)}
 						>
@@ -1262,13 +1262,13 @@ function SessionsSidebar() {
 
 				{/* Group 2: Start a New Session (always a clean 2-button row, unaffected by plugins) */}
 				<div className="border-t border-border/50 px-3 py-2.5">
-					<div data-testid="sidebar-actions" className="grid grid-cols-2 gap-1.5">
+					<div role="group" aria-label="Start a new session" data-testid="sidebar-actions" className="grid grid-cols-2 gap-2">
 						<button
 							type="button"
 							data-testid="new-session"
 							title="Start a guided AI lesson on a new topic"
 							onClick={() => void newSession()}
-							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							<PlusIcon className="size-3.5 shrink-0" />
 							<span className="truncate">Learn</span>
@@ -1282,7 +1282,7 @@ function SessionsSidebar() {
 								dismissDrawerForNav();
 								router.push("/chat/new?mode=practice");
 							}}
-							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-accent"
 						>
 							<DumbbellIcon className="size-3.5 shrink-0" />
 							<span className="truncate">Practice</span>
@@ -1292,7 +1292,7 @@ function SessionsSidebar() {
 				</div>
 
 				{/* Group 3: Recent & Saved Sessions (collapsible so workspace nav stays calm) */}
-				<div className="mx-3 mb-2 mt-2 flex items-center gap-1.5 border-t border-border/50 pt-3">
+				<div className="mx-3 mb-2 flex items-center gap-1.5 border-t border-border pt-3">
 					<button
 						type="button"
 						onClick={() => setSessionsExpanded((v) => !v)}
@@ -1352,7 +1352,7 @@ function SessionsSidebar() {
 							{query === "" && (
 								<span
 									aria-hidden="true"
-									className="pointer-events-none absolute inset-y-0 left-6 right-2 flex items-center truncate text-xs max-lg:text-[16px] text-muted-foreground/60"
+									className="pointer-events-none absolute inset-y-0 left-6 right-2 flex items-center truncate text-xs max-lg:text-[16px] text-muted-foreground"
 								>
 									Search…
 								</span>

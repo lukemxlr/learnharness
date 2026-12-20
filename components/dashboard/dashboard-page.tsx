@@ -218,7 +218,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 		(snapshot.flashcards.totalCards > 0 || snapshot.flashcards.dueNow > 0);
 
 	return (
-		<div className="study-page flex h-dvh flex-col bg-background text-foreground font-sans">
+		<div className="study-page study-today flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Today</h1>
 				{!snapshot.isColdStart && (
@@ -349,7 +349,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 							>
 								<div className="flex flex-wrap items-center justify-between gap-3">
 									<div className="space-y-0.5">
-										<h2 className="text-2xl font-semibold tracking-tight text-foreground">What to study next</h2>
+										<h2 className="font-title text-2xl tracking-tight text-foreground">What to study next</h2>
 										<p className="text-sm text-muted-foreground">
 											How much time do you have?
 										</p>
@@ -436,10 +436,10 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 								) : (
 									<div className="space-y-2.5">
 										{/* #1 Highlighted Hero Recommendation — the single high-contrast primary CTA */}
-										<div className="study-focus flex flex-col justify-between gap-5 rounded-xl p-6 sm:flex-row sm:items-center sm:p-8">
+										<div className="study-focus flex flex-col justify-between gap-5 rounded-xl p-5 sm:flex-row sm:items-center sm:p-8">
 											<div className="min-w-0 flex-1 space-y-1.5">
 												<div className="flex flex-wrap items-center gap-2 text-xs">
-													<span className="font-semibold text-[var(--study-ink)]">
+													<span className="font-mono font-medium text-[var(--study-ink)]">
 														Up next · ~{heroRecommendation.estimatedMinutes} min
 													</span>
 													{heroRecommendation.subject && (
@@ -455,10 +455,10 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 														</span>
 													)}
 												</div>
-												<h3 className="font-title text-2xl sm:text-3xl leading-snug text-foreground">
+												<h3 className="font-title text-2xl sm:text-3xl leading-snug text-foreground [overflow-wrap:anywhere]">
 													{heroRecommendation.title}
 												</h3>
-												<p className="text-sm text-foreground/75 leading-relaxed">
+												<p className="max-w-prose text-base leading-relaxed text-foreground/90">
 													{heroRecommendation.reason}
 												</p>
 											</div>
@@ -558,21 +558,22 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 
 								{/* Compact "Continue where you left off" bar with session date */}
 								{latestSession && (
-									<div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3 text-sm">
-										<div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
-											<span className="shrink-0 text-xs font-medium uppercase tracking-wide">
+									<div className="flex items-center justify-between gap-3 border-t border-border pt-4">
+										<div className="grid min-w-0 gap-1 text-muted-foreground">
+											<span className="text-xs font-medium uppercase tracking-wide">
 												Continue last session:
 											</span>
-											<span className="truncate font-medium text-foreground">{latestSession.title}</span>
+											<span className="line-clamp-2 font-semibold text-foreground [overflow-wrap:anywhere]">{latestSession.title}</span>
 											{latestSession.updatedAt && (
 												<span className="text-xs text-muted-foreground">
-													· {formatShortDate(latestSession.updatedAt)}
+													{formatShortDate(latestSession.updatedAt)}
 												</span>
 											)}
 										</div>
 										<Link
 											href={`/chat/${latestSession.id}`}
-											className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+											aria-label={`Resume ${latestSession.title}`}
+											className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium text-foreground hover:bg-accent"
 										>
 											<span>Resume</span>
 											<ArrowRightIcon className="size-3.5" />

@@ -12,6 +12,28 @@ function owner(intercept: SubmissionInterceptorRegistration["interceptor"]["inte
 	return { pluginId: "fixture", pluginName: "Fixture", interceptor: { id: "capture", intercept }, signal: options.signal ?? new AbortController().signal, isCurrent: options.current ?? (() => true), report: options.report ?? (() => {}) };
 }
 
+test("accepted attachment IDs belong to one delivery and preserve zero-argument observers", async () => {
+	const runner = new PluginSubmissionRunner();
+	const receipts: (readonly string[] | undefined)[] = [];
+	let legacy = 0;
+	const registration = owner((_input, context) => {
+		assert.equal(context.acceptedAttachmentIds, undefined);
+		context.onAccepted(function () { assert.equal(arguments.length, 0); legacy++; });
+		context.onAccepted(() => { receipts.push(context.acceptedAttachmentIds); });
+	});
+	for (const ids of [["sent"], [], null]) {
+		const attempt = runner.begin(target, [registration], () => true)!;
+		await attempt.prepare(input, []);
+		attempt.deliver();
+		if (ids) attempt.accepted(ids);
+		else attempt.refused();
+		attempt.accepted(["late"]);
+	}
+	assert.equal(legacy, 2);
+	assert.deepEqual(receipts, [["sent"], []]);
+	assert.ok(Object.isFrozen(receipts[0]));
+});
+
 test("reserves before dictation finalization, captures final input/history and never duplicates", async () => {
 	const runner = new PluginSubmissionRunner(); const final = deferred<void>(); let text = "before", calls = 0;
 	const registration = owner((value, context) => { calls++; assert.equal(value.type, "text"); if (value.type === "text") assert.equal(value.content.text, "after"); assert.ok(Object.isFrozen(context.messages[0])); assert.equal(context.surfaceTarget, target.surfaceTarget); });

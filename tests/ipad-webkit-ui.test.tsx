@@ -315,6 +315,10 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 		assert.ok(backdrop, "backdrop renders when overlay drawer is open");
 		const moreBtn = document.querySelector<HTMLButtonElement>('[data-testid="session-row-more"]');
 		assert.ok(moreBtn, "touch session-row-more button renders without requiring right-click");
+		const starts = aside.querySelector('[role="group"][aria-label="Start a new session"]');
+		assert.ok(starts?.querySelector('[data-testid="new-session"]'));
+		assert.ok(starts?.querySelector('[data-testid="new-session-practice"]'));
+		assert.ok(aside.querySelector('nav[aria-label="Learning workspace"] a[href="/dashboard"]'));
 
 		// Backdrop click dismisses drawer
 		await act(async () => {

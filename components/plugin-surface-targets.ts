@@ -12,7 +12,7 @@ export interface SurfaceBoundary {
 }
 const boundaries = new WeakMap<PluginSurfaceTarget, SurfaceBoundary>();
 const currentPages = new WeakMap<Document, SurfaceBoundary>();
-const stagingHandlers = new WeakMap<PluginSurfaceTarget, (image: PluginStagedImageInput) => Promise<void>>();
+const stagingHandlers = new WeakMap<PluginSurfaceTarget, (image: PluginStagedImageInput) => Promise<string | void>>();
 
 export function registerSurfaceBoundary(body: HTMLElement, signal: AbortSignal, controller: InteractionLayersController): SurfaceBoundary {
 	const target = Object.freeze({}) as PluginSurfaceTarget;
@@ -53,7 +53,7 @@ export function requireSurfaceBoundary(target: PluginSurfaceTarget | undefined):
 
 export function registerSurfaceStaging(
 	target: PluginSurfaceTarget | undefined,
-	handler: (image: PluginStagedImageInput) => Promise<void>,
+	handler: (image: PluginStagedImageInput) => Promise<string | void>,
 ): () => void {
 	if (!target) return () => {};
 	stagingHandlers.set(target, handler);
@@ -62,9 +62,10 @@ export function registerSurfaceStaging(
 	};
 }
 
-export async function stageOnSurface(target: PluginSurfaceTarget, image: PluginStagedImageInput): Promise<void> {
+export async function stageOnSurface(target: PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (id: string) => void): Promise<void> {
 	const boundary = findSurfaceBoundary(target);
 	const handler = boundary ? stagingHandlers.get(target) : undefined;
 	if (!handler) throw new Error("No active submission surface is available for staging.");
-	await handler(image);
+	const id = await handler(image);
+	if (id) onStaged?.(id);
 }

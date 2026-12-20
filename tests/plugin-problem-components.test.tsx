@@ -1,3 +1,4 @@
+import { InteractionLayersProvider, useInteractionLayer } from "../components/interaction-layers.tsx";
 import React, { act } from "react";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
@@ -33,7 +34,13 @@ async function dom() {
   cleanup = async () => { await act(async () => { root.unmount(); }); };
   return async (element: React.ReactNode) => { await act(async () => { root.render(element); }); };
 }
-async function fixture(options: { missing?: boolean; available?: boolean; ready?: boolean; prepare?: PreparePluginProblemSubmission } = {}) {
+function Sheet() {
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  useInteractionLayer({ kind: "view", enabled: true, rootRef, onClose: () => "blocked" });
+  return <div id="sheet" tabIndex={-1} ref={rootRef} />;
+}
+
+async function fixture(options: { sheet?: boolean; missing?: boolean; available?: boolean; ready?: boolean; prepare?: PreparePluginProblemSubmission } = {}) {
   const renderRoot = await dom();
   const draft: PluginProblemDraft = { submission: { status: "empty" }, thinking: "original thinking" };
   const state = { expanded: true, ready: options.ready ?? true, available: options.available ?? true, mounts: 0, disposals: 0, inputs: [] as unknown[], updates: [] as boolean[] };
@@ -46,7 +53,10 @@ async function fixture(options: { missing?: boolean; available?: boolean; ready?
     return { update(value) { state.updates.push(value.active); }, focus() { textarea.focus(); }, dispose() { state.disposals++; } };
   } } };
   const prepare: PreparePluginProblemSubmission = options.prepare ?? (async (capture, valid, accepted) => { assert.equal(valid(), true); state.inputs.push(capture()); accepted(); return true; });
-  const render = () => renderRoot(<PluginProblemDockContent snapshot={snapshot} occurrence={occurrence} chatId="chat" draft={draft} expanded={state.expanded} ready={state.ready} available={state.available} reconciliation="ready" registration={registration} onExpand={() => { state.expanded = true; }} prepareSubmission={prepare} send={async () => { throw Error("interceptors must not be bypassed"); }} />);
+  const render = () => {
+    const dock = <PluginProblemDockContent snapshot={snapshot} occurrence={occurrence} chatId="chat" draft={draft} expanded={state.expanded} ready={state.ready} available={state.available} reconciliation="ready" registration={registration} onExpand={() => { state.expanded = true; }} prepareSubmission={prepare} send={async () => { throw Error("interceptors must not be bypassed"); }} />;
+    return renderRoot(options.sheet ? <InteractionLayersProvider><Sheet />{dock}</InteractionLayersProvider> : dock);
+  };
   await render();
   const submit = async () => { await act(async () => { (document.querySelector('[data-testid="practice-send"]') as HTMLElement).click(); }); };
   return { state, draft, render, submit, get editorProps() { return editorProps; }, replaceRegistration(next?: ProblemRendererRegistration) { registration = next; } };
@@ -98,6 +108,18 @@ async function preparingFixture() {
   const release = async (index = 0) => { const gate = gates[index]!; await act(async () => { gate.release(); await gate.done; }); };
   return { state, draft, deliveries, errors, gates, render, submit, shortcut, release, get runner() { return runner; } };
 }
+
+test("button submission with focus in a sheet requires alongside drawing", async () => {
+  const f = await fixture({ sheet: true });
+  const sheet = document.getElementById("sheet")!;
+  sheet.focus();
+  await f.submit();
+  assert.equal(f.state.inputs.length, 0);
+  sheet.parentElement!.setAttribute("data-drawing-alongside", "");
+  await f.submit();
+  assert.equal(document.activeElement, sheet);
+  assert.equal(f.state.inputs.length, 1);
+});
 
 test("practice reservation survives its own preparing re-render, captures after dictation and blocks duplicate submits", async () => {
   const f = await preparingFixture();

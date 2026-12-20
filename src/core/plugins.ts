@@ -320,8 +320,8 @@ export interface PluginFrontendContext {
 	registerSubmissionInterceptor(definition: PluginSubmissionInterceptor): () => void;
 	/** Notify the host when plugin-owned pending submission input changes. */
 	refreshSubmissions(): void;
-	/** Stage an image into the active submission target's attachment preview tray on the supplied surface without submitting a turn. */
-	stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput): Promise<void>;
+	/** Stage an image into the active submission target's attachment preview tray without sending. The optional callback receives the host attachment ID after staging. */
+	stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (attachmentId: string) => void): Promise<void>;
 	/** Register a lazy settings-body mount; returns unregister. Only one settings
 	 * registration is allowed per activation. Mount signal scopes its child UI. */
 	registerSettings(mount: PluginView["mount"]): () => void;
