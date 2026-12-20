@@ -92,8 +92,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
         mimeType: "image/png",
         data: png.data,
         filename: "drawing.png",
-      });
-      sheets.markStaged(state, questionKey);
+      }, id => sheets.markStaged(captured, id));
       if (!pad.closed) close(pad);
     };
 
@@ -280,12 +279,6 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
 
   cleanups.push(
     ctx.onAppEvent(event => {
-      const raw = event as { type?: string; chatId?: string; sessionId?: string; questionKey?: string };
-      if (raw.type === "submission") {
-        const sid = raw.sessionId ?? raw.chatId;
-        if (sid && raw.questionKey) sheets.accepted(sid, raw.questionKey);
-        return;
-      }
       if (event.type !== "turn-settled" && event.type !== "record-changed") return;
       const state = sheets.sessions.get(event.chatId);
       if (state?.kind === "practice") void refreshPoses(state, ctx.signal).catch(report);
@@ -336,7 +329,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
           const key = questionKeyForSubmissionTarget(subContext);
           subContext.onAccepted(() => {
             if (!disposed && !ctx.signal.aborted) {
-              sheets.accepted(subContext.sessionId, key, subContext.type);
+              sheets.accepted(subContext.sessionId, key, subContext.acceptedAttachmentIds);
             }
           });
         },

@@ -756,7 +756,7 @@ export interface PluginFrontendContext {
     refreshActions(): void;
     registerSubmissionInterceptor(definition: PluginSubmissionInterceptor): () => void;
     refreshSubmissions(): void;
-    stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput): Promise<void>;
+    stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (attachmentId: string) => void): Promise<void>;
     registerSettings(mount: PluginView["mount"]): () => void;
     registerSettings(schema: import("./plugin-ui.ts").PluginSettingsSchema): import("./plugin-ui.ts").PluginWidgetHandle<import("./plugin-ui.ts").PluginSettingsSchema>;
     registerSettings(settings: PluginSettingsRegistration): (() => void) | import("./plugin-ui.ts").PluginWidgetHandle<import("./plugin-ui.ts").PluginSettingsSchema>;
@@ -935,16 +935,17 @@ refreshSubmissions(): void;
 
 ### PluginFrontendContext stageSubmissionImage
 
-Stage an image into the active submission target's attachment preview tray on the supplied surface without submitting a turn.
+Stage an image into the active submission target's attachment preview tray without sending. The optional callback receives the host attachment ID after staging.
 
 ```ts
-stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput): Promise<void>;
+stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (attachmentId: string) => void): Promise<void>;
 ```
 
 | Parameter | Type |
 | --- | --- |
 | `target` | `import("./plugin-ui.ts").PluginSurfaceTarget` |
 | `image` | `PluginStagedImageInput` |
+| `onStaged?` | `(attachmentId: string) => void` |
 
 **Returns:** `Promise<void>`.
 

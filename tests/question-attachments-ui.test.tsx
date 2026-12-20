@@ -235,8 +235,12 @@ describe("QuestionDock, PracticeDock, transcript attachments & host staging", ()
 		const received: string[] = [];
 		const unregister = registerSurfaceStaging(boundary.target, async (img) => {
 			received.push(`${img.mimeType}:${img.filename}`);
+			return "drawing-id";
 		});
-		await stageOnSurface(boundary.target, { mimeType: "image/png", data: "AAAA", filename: "pad.png" });
+		let stagedId: string | undefined;
+		const result = await stageOnSurface(boundary.target, { mimeType: "image/png", data: "AAAA", filename: "pad.png" }, id => { stagedId = id; });
+		assert.equal(result, undefined);
+		assert.equal(stagedId, "drawing-id");
 		assert.deepEqual(received, ["image/png:pad.png"]);
 
 		unregister();

@@ -747,6 +747,7 @@ export function Chat({
 				}
 				return { ...prev, [targetKey]: { ...cur, items: [...cur.items, ref], error: null } };
 			});
+			return ref.id;
 		});
 	}, [surfaceTarget]);
 
@@ -896,7 +897,7 @@ export function Chat({
 			// Save newer native edits without changing the prepared payload.
 			capture(); saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current });
 			attempt.deliver();
-			return send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, () => { clearTargetAttachments(questionKey, stagedIds); attempt.accepted(); }, original.key, attempt.refused);
+			return send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, () => { clearTargetAttachments(questionKey, stagedIds); attempt.accepted(stagedIds); }, original.key, attempt.refused);
 		});
 	};
 	const thinkingTarget = (): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
@@ -916,7 +917,7 @@ export function Chat({
 			const stagedIds = staged.map((item) => item.id);
 			if (!prepared.content.text.trim() && !prepared.content.images.length && !staged.length) throw new Error("Thinking text or attachments are required. Your input has been kept.");
 			attempt.deliver();
-			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}), ...(staged.length ? { attachments: staged } : {}) }, () => { clear(captured); clearTargetAttachments(practiceKey, stagedIds); attempt.accepted(); }, undefined, attempt.refused);
+			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}), ...(staged.length ? { attachments: staged } : {}) }, () => { clear(captured); clearTargetAttachments(practiceKey, stagedIds); attempt.accepted(stagedIds); }, undefined, attempt.refused);
 		});
 	};
 	const pluginProblemTarget = (): Extract<PluginSubmissionTarget, { type: "plugin-problem-submission" }> | undefined => {
@@ -978,7 +979,7 @@ export function Chat({
 			if (!prepared.content.text.trim() && !prepared.content.images.length && !staged.length) throw new Error("Message text or attachments are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
-			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); clearTargetAttachments("composer", stagedIds); openingAccepted?.(); attempt.accepted(); };
+			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); clearTargetAttachments("composer", stagedIds); openingAccepted?.(); attempt.accepted(stagedIds); };
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused, staged);
 			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}), ...(staged.length ? { attachments: staged } : {}) }, accepted, undefined, attempt.refused);

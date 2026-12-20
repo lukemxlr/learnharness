@@ -37,7 +37,7 @@ export interface SessionSheet {
   readonly id: string;
   readonly kind: "teaching" | "practice";
   readonly drafts: Map<string, Draft>;
-  readonly stagedKeys: Set<string>;
+  readonly staged: Map<string, { attachmentId: string; revision: number }>;
   activeQuestionKey?: string;
   tool: Tool;
   penColor: string;
@@ -282,7 +282,7 @@ export class Sheets {
         id,
         kind,
         drafts: new Map(),
-        stagedKeys: new Set(),
+        staged: new Map(),
         tool: "pen",
         penColor: "auto",
         strokeWidth: DEFAULT_STROKE_WIDTH,
@@ -422,7 +422,7 @@ export class Sheets {
       hasInk: false,
     };
     state.drafts.set(draft.questionKey, next);
-    state.stagedKeys.delete(draft.questionKey);
+    state.staged.delete(draft.questionKey);
     removePersistedDraft(state.id, draft.questionKey);
     this.publish("ink");
   }
@@ -489,8 +489,10 @@ export class Sheets {
     this.publish("tool");
   }
 
-  markStaged(state: SessionSheet, questionKey: string): void {
-    state.stagedKeys.add(questionKey);
+  markStaged({ session, draft }: Capture, attachmentId: string): void {
+    const current = session.drafts.get(draft.questionKey);
+    if (current?.id !== draft.id || current.revision !== draft.revision) return;
+    session.staged.set(draft.questionKey, { attachmentId, revision: draft.revision });
   }
 
   pending(state: SessionSheet): boolean {
@@ -518,15 +520,13 @@ export class Sheets {
     };
   }
 
-  accepted(sessionId: string, questionKey: string, submissionType?: PluginSubmissionTarget["type"]): void {
+  accepted(sessionId: string, questionKey: string, attachmentIds: readonly string[] = []): void {
     const state = this.sessions.get(sessionId);
-    if (submissionType === "thinking" || submissionType === "plugin-problem-submission") {
-      if (state && !state.stagedKeys.has(questionKey)) return;
-    }
-    if (state) {
-      state.drafts.delete(questionKey);
-      state.stagedKeys.delete(questionKey);
-    }
+    const staged = state?.staged.get(questionKey);
+    if (!state || !staged || !attachmentIds.includes(staged.attachmentId)) return;
+    if (state.drafts.get(questionKey)?.revision !== staged.revision) return;
+    state.drafts.delete(questionKey);
+    state.staged.delete(questionKey);
     removePersistedDraft(sessionId, questionKey);
     this.publish("sheet");
   }
@@ -542,7 +542,7 @@ export class Sheets {
       removePersistedDraft(state.id, key);
     }
     state.drafts.clear();
-    state.stagedKeys.clear();
+    state.staged.clear();
     state.tool = "pen";
     this.newProblem(state);
     this.publish("sheet");

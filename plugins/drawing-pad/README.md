@@ -46,8 +46,9 @@ fence names. Do not install this build into a Community `plugins/drawing-pad/` f
   the surface remains open with an inline error and the draft is preserved.
 - Per-question drafts persist locally in `window.localStorage` keyed by
   `(sessionId, questionKey)` so drafts survive closing Draw and page reloads without
-  leaking across questions or sessions. **Clear** or accepted submission of that
-  question removes only that question's local draft.
+  leaking across questions or sessions. **Clear** removes that draft. Acceptance
+  clears it only when the host confirms the staged attachment ID for the current
+  revision. Removing a preview, sending text alone or editing after staging keeps the draft.
 
 ## Keyboard shortcuts
 
