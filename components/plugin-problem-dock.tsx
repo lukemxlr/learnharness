@@ -77,7 +77,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
       const now = current.current;
       return now.key === before.key && lease.current === handle && !!handle?.ready && owner.current === now.registration && ownerKey.current === now.key &&
         now.ready && now.available && now.reconciliation === "ready" && now.expanded && !now.compactionRunning && !!now.registration && !failed &&
-        now.draft.submission.status === "ready" && isInteractionScopeEligible(root.current, controller);
+        now.draft.submission.status === "ready" && isInteractionScopeEligible(root.current, controller, "direct");
     };
     // Preparation blocks admission, not the attempt that just reserved it.
     // The shared runner sets props.preparing before asynchronous capture resumes.

@@ -1,3 +1,4 @@
+import { InteractionLayersProvider, useInteractionLayer } from "../components/interaction-layers.tsx";
 import React, { act, useRef, useState } from "react";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
@@ -32,7 +33,13 @@ let cleanup: (() => Promise<void>) | undefined;
 let restore: (() => void) | undefined;
 afterEach(async () => { await cleanup?.(); restore?.(); cleanup = undefined; restore = undefined; });
 
-async function fixture(options: { prepareSubmission?: PreparePluginQuestionSubmission; keyboard?: boolean; thinking?: boolean; check?: boolean; missing?: boolean; available?: boolean; append?: boolean; asyncMount?: boolean; deferPublication?: boolean; ready?: boolean; reconciliation?: "ready" | "syncing" | "failed"; editorFails?: boolean; handleKeyDown?: PluginQuestionEditorHandle["handleKeyDown"]; question?: PluginQuestionRenderer["mountQuestion"] } = {}) {
+function Sheet() {
+	const rootRef = React.useRef<HTMLDivElement>(null);
+	useInteractionLayer({ kind: "view", enabled: true, rootRef, onClose: () => "blocked" });
+	return <div id="sheet" tabIndex={-1} ref={rootRef} />;
+}
+
+async function fixture(options: { sheet?: boolean; prepareSubmission?: PreparePluginQuestionSubmission; keyboard?: boolean; thinking?: boolean; check?: boolean; missing?: boolean; available?: boolean; append?: boolean; asyncMount?: boolean; deferPublication?: boolean; ready?: boolean; reconciliation?: "ready" | "syncing" | "failed"; editorFails?: boolean; handleKeyDown?: PluginQuestionEditorHandle["handleKeyDown"]; question?: PluginQuestionRenderer["mountQuestion"] } = {}) {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	let active: Element = dom.document.body;
 	Object.defineProperty(dom.document, "activeElement", { get: () => active });
@@ -72,12 +79,30 @@ async function fixture(options: { prepareSubmission?: PreparePluginQuestionSubmi
 		</>;
 	}
 	const { createRoot } = await import("react-dom/client"); const root = createRoot(document.getElementById("root")!);
-	const render = async () => { await act(async () => { root.render(<Harness />); }); };
+	const render = async () => { await act(async () => { root.render(options.sheet ? <InteractionLayersProvider><Sheet /><Harness /></InteractionLayersProvider> : <Harness />); }); };
 	cleanup = async () => { await act(async () => { root.unmount(); }); };
 	await render();
 	const commandSubmit = async () => { await act(async () => { capturePluginQuestionKey({ key: "Enter", ctrlKey: true, target: document.getElementById("plugin-editor"), preventDefault() {} } as unknown as KeyboardEvent); }); };
 	return { state, draft, render, delivery, mount, get registration() { return registration; }, replaceRegistration(next: QuestionRendererRegistration | undefined) { registration = next; }, commandSubmit, get editorProps() { return editorProps; }, get dictation() { return dictation; }, get socket() { return Socket.all.at(-1)!; } };
 }
+
+test("button submission with focus in a sheet requires alongside drawing", async () => {
+	const f = await fixture({ sheet: true });
+	const sheet = document.getElementById("sheet")!;
+	sheet.focus();
+	const button = document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+	// Linkedom does not perform native form submission on click.
+	button.addEventListener("click", () => button.closest("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+	const submit = async () => { await act(async () => { button.click(); }); };
+	await submit();
+	assert.equal(f.state.sent.length, 0);
+	sheet.parentElement!.setAttribute("data-drawing-alongside", "");
+	await f.commandSubmit();
+	assert.equal(f.state.sent.length, 0);
+	await submit();
+	assert.equal(document.activeElement, sheet);
+	assert.equal(f.state.sent.length, 1);
+});
 
 test("silent plugin preparation keeps its submit latch and current draft without adding progress controls", async () => {
 	const gate = deferred<void>(); let preparations = 0, captured: ChatInput | undefined;
