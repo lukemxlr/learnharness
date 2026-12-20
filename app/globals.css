@@ -864,6 +864,39 @@ body {
 	outline: 2px solid var(--foreground);
 	outline-offset: 2px;
 }
+/* Drawing Pad workspace */
+[data-drawing-alongside] {
+	container: session-workspace / inline-size;
+	--sheet-height: max(0px, (100% - var(--lh-vv-bottom-inset, 0px)) / 2);
+}
+/* Keep the dock anchored at the bottom, including above the software keyboard. */
+[data-drawing-alongside] > :is([role="log"], aside) {
+	align-self: flex-end;
+	height: calc(100% - var(--sheet-height));
+	top: auto;
+}
+[data-drawing-alongside] [data-plugin-session-surface-frame] {
+	height: var(--sheet-height);
+	bottom: auto;
+	border-bottom: 1px solid var(--border);
+}
+[data-drawing-alongside] [data-plugin-session-surface][inert] {
+	visibility: hidden;
+}
+@container session-workspace (min-width: 56rem) {
+	[data-drawing-alongside]:not(:has(> aside)) > [role="log"] {
+		height: 100%;
+		margin-right: 50%;
+	}
+	[data-drawing-alongside]:not(:has(> aside)) [data-plugin-session-surface-frame] {
+		left: 50%;
+		height: auto;
+		bottom: var(--lh-vv-bottom-inset, 0px);
+		border-bottom: 0;
+		border-left: 1px solid var(--border);
+	}
+}
+/* End Drawing Pad workspace */
 .study-primary {
 	color: var(--background);
 	background: var(--study-ink);

@@ -10,7 +10,7 @@ import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "..
 import { findCurrentSurfaceBoundary, findSurfaceBoundary } from "../components/plugin-surface-targets.ts";
 import { isInteractionScopeEligible } from "../components/plugin-input-focus.ts";
 import { HostDialog } from "../components/host-dialog.tsx";
-import { SideThreadPopover } from "../components/side-thread.tsx";
+import { SideThreadPanel, SideThreadPopover } from "../components/side-thread.tsx";
 import { installModalDom } from "./modal-dom.ts";
 import type { PluginSurfaceProps, PluginSurfaceTarget, PluginUi, PluginUiContent, PluginWidgetHandle } from "../src/core/plugin-ui.ts";
 
@@ -24,7 +24,7 @@ const { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } = await impor
 for (const [key, descriptor] of bootstrapGlobals) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
 
 type Handle = PluginWidgetHandle<PluginSurfaceProps>;
-interface ViewOptions { active?: boolean; viewKey?: string; nativeView?: boolean; settings?: boolean; retainedHidden?: boolean; helper?: boolean; tooltipContainer?: HTMLElement }
+interface ViewOptions { active?: boolean; viewKey?: string; nativeView?: boolean; settings?: boolean; retainedHidden?: boolean; helper?: boolean; pinned?: boolean; tooltipContainer?: HTMLElement }
 interface Fixture {
 	ui: PluginUi;
 	store: ReturnType<typeof createPluginUiStore>;
@@ -61,7 +61,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 	let token: PluginSurfaceTarget | undefined;
 	let controller!: InteractionLayersController;
 	let helperCloses = 0;
-	let state: Required<Omit<ViewOptions, "tooltipContainer">> & Pick<ViewOptions, "tooltipContainer"> = { active: true, viewKey: "session-a", nativeView: false, settings: false, retainedHidden: false, helper: false };
+	let state: Required<Omit<ViewOptions, "tooltipContainer">> & Pick<ViewOptions, "tooltipContainer"> = { active: true, viewKey: "session-a", nativeView: false, settings: false, retainedHidden: false, helper: false, pinned: false };
 	function Boundary() {
 		controller = useInteractionLayers();
 		const body = useRef<HTMLDivElement>(null);
@@ -71,6 +71,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 			<main data-host-main="" style={{ isolation: "isolate" }}><div ref={body} data-session-body="" className="relative flex min-h-0 flex-1">
 				<div data-native-body=""><h2 tabIndex={-1}>Session</h2><input data-native-input="" /><button>Native Submit</button></div>
 				{onMount && <DirectViewMount ui={ui} mount={onMount} />}
+				{state.pinned && <SideThreadPanel><textarea /></SideThreadPanel>}
 				{state.helper && <SideThreadPopover state={{ threadId: "helper", segmentId: "segment", messages: [], answering: false, streamText: "", mode: "popover", anchor: { kind: "element", element: document.body } }} chatId="fixture"
 					composer={() => document.querySelector("[data-native-input]")} draft="Retained helper draft"
 					onAsk={async () => true} onStop={() => {}} onExpand={() => {}} onFloat={() => {}} onClose={() => { helperCloses++; }} />}
@@ -114,6 +115,36 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>, onMount?: (
 		}
 	}
 }
+it("keeps the session and dictation usable beside Drawing Pad while other surfaces still cover both", async () => withFixture(async f => {
+	const body = findSurfaceBoundary(f.target())!.body;
+	body.setAttribute("data-session-workspace", "");
+	await f.render({ pinned: true });
+	const pinned = body.querySelector<HTMLTextAreaElement>("aside textarea")!;
+	const native = body.querySelector<HTMLInputElement>("[data-native-input]")!;
+	native.value = "thinking aloud";
+	pinned.value = "Pinned draft";
+	const pad = f.store.createUi({ signal: f.lifetime.signal, pluginId: "drawing-pad" });
+	const handle = await f.open("Drawing pad", inputContent("Sheet"), pad);
+	assert.ok(!native.closest("[inert]"));
+	assert.equal(isInteractionScopeEligible(document.body, f.controller), true, "global dictation stays available");
+	assert.equal(isInteractionScopeEligible(native, f.controller), false, "sheet keys must not submit an answer");
+	native.focus();
+	assert.equal(isInteractionScopeEligible(native, f.controller), true);
+	pinned.focus();
+	assert.equal(isInteractionScopeEligible(pinned, f.controller), true);
+	const cover = await f.open("Other plugin", inputContent("Covered"));
+	assert.ok(native.closest("[inert]"));
+	assert.equal(isInteractionScopeEligible(document.body, f.controller), false);
+	await act(async () => cover.dispose());
+	assert.ok(!native.closest("[inert]"));
+	assert.equal(native.value, "thinking aloud");
+	assert.ok(pinned.isConnected);
+	assert.equal(pinned.value, "Pinned draft");
+	await act(async () => handle.dispose());
+	assert.equal(body.hasAttribute("data-drawing-alongside"), false);
+	assert.equal(native.isConnected, true);
+}));
+
 it("an already-open floating helper is native session content: covered and inactive, then restored without losing its draft", async () => withFixture(async f => {
 	await f.render({ helper: true });
 	const boundary = findSurfaceBoundary(f.target())!;

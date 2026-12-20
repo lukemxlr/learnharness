@@ -59,9 +59,14 @@ export function SurfaceRegion({ target, children }: { target: PluginSurfaceTarge
 		const reconcile = () => {
 			const views = controller.getSnapshot().filter(layer => layer.kind === "view" && !!layer.rootRef.current && stack.contains(layer.rootRef.current));
 			const foreground = views.at(-1)?.rootRef.current;
+			const alongside = boundary.body.hasAttribute("data-session-workspace") &&
+				foreground?.getAttribute("data-plugin-shortcut-owner") === "drawing-pad";
+			boundary.body.toggleAttribute("data-drawing-alongside", alongside);
 			const covered = new Set<HTMLElement>();
 			if (foreground) {
-				for (const child of boundary.body.children) if (child !== stack && child instanceof HTMLElement) covered.add(child);
+				if (!alongside) {
+					for (const child of boundary.body.children) if (child !== stack && child instanceof HTMLElement) covered.add(child);
+				}
 				for (const view of views) if (view.rootRef.current && view.rootRef.current !== foreground) covered.add(view.rootRef.current);
 			}
 			for (const element of retained.keys()) if (!covered.has(element)) restore(element);
@@ -85,7 +90,10 @@ export function SurfaceRegion({ target, children }: { target: PluginSurfaceTarge
 		return () => {
 			unsubscribe();
 			boundary.body.removeEventListener("focusin", remember);
-			if (boundary.stack === stack) boundary.stack = null;
+			if (boundary.stack === stack) {
+				boundary.body.removeAttribute("data-drawing-alongside");
+				boundary.stack = null;
+			}
 			for (const element of retained.keys()) restore(element);
 		};
 	}, [target, stack, controller]);

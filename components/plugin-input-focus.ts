@@ -22,6 +22,13 @@ export function isInteractionScopeEligible(scope: HTMLElement | null, controller
 	const foreground = controller.getTopLayer();
 	// Content views retain sidebar pointer access, but own content-area keys.
 	if (foreground?.kind === "view") {
+		const sheet = foreground.rootRef.current;
+		const workspace = sheet?.closest("[data-drawing-alongside]");
+		if (workspace) {
+			// Global dictation is available even with the pen active. Answer keys stay with the focused pane.
+			if (scope === scope.ownerDocument.body) return true;
+			if (workspace.contains(scope) && !sheet?.contains(scope)) return !sheet?.contains(scope.ownerDocument.activeElement);
+		}
 		const owner = controller.ownerOf(scope);
 		if (!owner || !controller.belongsTo(owner.id, foreground.id)) return false;
 	}
