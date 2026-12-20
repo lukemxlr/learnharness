@@ -109,6 +109,7 @@ it("limits help on a mixed answer to the linked competency, including after an I
 });
 
 it("Today launches the same due set across shared decks and excludes deckless, new and future targets", t => {
+	stores.learnerStore.saveCompetencies([]);
 	let now = Date.now();
 	t.mock.method(Date, "now", () => now);
 	const call = plugin();
