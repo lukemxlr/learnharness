@@ -20,7 +20,7 @@ import { RUNG_LABELS, type ArtifactPartProps, type AttachmentRef, type PracticeR
  *   language in a faint user-side shell, never collapsible.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ThinkingBlock } from "@/components/thinking-block";
@@ -71,13 +71,30 @@ export interface PracticeThinkingData {
 	attachments?: readonly AttachmentRef[];
 }
 
-export function ProblemCard({ part }: ArtifactPartProps) {
+/** Split view (chat.tsx): the tool call id of the open problem shown in full
+ *  in the dock beside the transcript, or null. Its transcript card folds to
+ *  one line instead of repeating the statement side by side. */
+export const SplitDockedProblemContext = createContext<string | null>(null);
+
+export function ProblemCard({ part, folded: foldedProp = false }: ArtifactPartProps & {
+	/** Fold regardless of the context (tests, explicit callers). */
+	folded?: boolean;
+}) {
+	const docked = useContext(SplitDockedProblemContext);
+	const folded = foldedProp || (!!docked && part.toolCallId === docked);
 	// Always open, no chevron (owner round, 2026-10-05): the record IS the
 	// statement — same container + eyebrow discipline as the answered card
 	// and the dock (which mirrors this in Slice D). The commitment never
 	// renders — only the call's statement.
 	const input = (part.input ?? {}) as { statement?: string };
 	const statement = typeof input.statement === "string" ? input.statement : "";
+	if (folded) {
+		return (
+			<div data-testid="problem-card" data-folded="" className="my-1 rounded-xl border border-dashed px-4 py-2 font-sans text-sm text-muted-foreground">
+				<span className="font-semibold text-foreground/80">Problem</span> · on the right
+			</div>
+		);
+	}
 	return (
 		<div data-testid="problem-card" className="lh-card-enter my-1 rounded-xl border bg-card p-4">
 			<div className="mb-1 font-sans text-sm font-semibold text-foreground/80">Problem</div>
