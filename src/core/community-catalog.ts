@@ -34,7 +34,7 @@ export function parseCommunityFeed(data: unknown, appVersion: string, coreIds: r
 	function reason(r: z.infer<typeof release>) {
 		if (r.apiVersion !== PLUGIN_API_VERSION) return `Requires plugin API ${r.apiVersion}. This app supports API ${PLUGIN_API_VERSION}.`;
 		const order = compareCommunityVersions(host.core, r.minAppVersion);
-		if (order < 0 || (order === 0 && host.prerelease)) return `Requires LearnHarness ${r.minAppVersion} or newer. Current version is ${appVersion}.`;
+		if (order < 0) return `Requires LearnHarness ${r.minAppVersion} or newer. Current version is ${appVersion}.`;
 		return null;
 	}
 	return feed.parse(data).plugins.map(({ releases, ...info }) => {

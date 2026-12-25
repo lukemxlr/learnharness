@@ -551,7 +551,6 @@ export function parsePluginManifest(value: unknown, folder: string, appVersion: 
 	version(m.version);
 	const host = parsePluginHostVersion(appVersion);
 	const required = version(m.minAppVersion), actual = version(host.core);
-	if (host.prerelease && host.core === m.minAppVersion) throw new Error(`Requires LearnHarness ${m.minAppVersion} or newer`);
 	for (let i = 0; i < 3; i++) {
 		if (actual[i]! > required[i]!) break;
 		if (actual[i]! < required[i]!) throw new Error(`Requires LearnHarness ${m.minAppVersion} or newer`);

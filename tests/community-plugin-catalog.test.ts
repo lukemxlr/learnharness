@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseCommunityFeed } from "../src/core/community-catalog.ts";
 import { readCommunityCatalog } from "../src/server/community-plugin-catalog.ts";
+import { isCommunityCatalogEnabled } from "../src/server/plugins.ts";
 
 const release = {
 	version: "1.0.0", apiVersion: 1, minAppVersion: "0.8.0", publishedAt: "2026-10-10T00:00:00Z",
@@ -22,19 +23,20 @@ const entry = {
 const feed = (...plugins: unknown[]) => ({ schemaVersion: 1, plugins });
 const parse = (data: unknown) => parseCommunityFeed(data, "0.9.0-beta.1", ["flashcards"]);
 
-test("catalog distinguishes beta, stable, API and empty listings, newest compatible first", () => {
-	const newer = { ...release, version: "2.0.0", tag: "2.0.0", minAppVersion: "0.9.0" };
-	const data = feed({ ...entry, releases: [newer, release] },
-		{ ...entry, id: "future", releases: [newer] },
+test("catalog distinguishes compatible prerelease, future, API and empty listings, newest compatible first", () => {
+	const matching = { ...release, version: "2.0.0", tag: "2.0.0", minAppVersion: "0.9.0" };
+	const futureRelease = { ...release, version: "3.0.0", tag: "3.0.0", minAppVersion: "0.9.1" };
+	const data = feed({ ...entry, releases: [futureRelease, matching, release] },
+		{ ...entry, id: "future", releases: [futureRelease] },
 		{ ...entry, id: "api", releases: [{ ...release, apiVersion: 2 }] },
 		{ ...entry, id: "empty", releases: [] });
 	const [ok, future, api, empty] = parse(data);
-	assert.equal(ok?.release?.version, "1.0.0");
+	assert.equal(ok?.release?.version, "2.0.0");
 	assert.equal(ok?.reason, null);
-	assert.match(future!.reason!, /0\.9\.0/);
+	assert.match(future!.reason!, /0\.9\.1/);
 	assert.match(api!.reason!, /API 2/);
 	assert.match(empty!.reason!, /No release/);
-	assert.equal(parseCommunityFeed(data, "0.9.0", [])[0]?.release?.version, "2.0.0");
+	assert.equal(parseCommunityFeed(data, "0.9.1", [])[0]?.release?.version, "3.0.0");
 });
 
 test("rejects malformed, ambiguous or reserved catalog entries as a unit", () => {
@@ -112,7 +114,7 @@ test("reject changed bytes, unsafe archives, API and manifest discrepancies befo
 	assert.equal(verify(zip).size, 2);
 	assert.throws(() => verify(Buffer.concat([zip, zip]), digest(zip)), /checksum/);
 	for (const invalid of [Buffer.from("broken"), archive({ id: "other" }), archive({ apiVersion: 2 }),
-		archive({ minAppVersion: "0.9.0" }), archive({ version: "1.1.0" }), archive({ main: "missing.js" }),
+		archive({ minAppVersion: "0.9.1" }), archive({ version: "1.1.0" }), archive({ main: "missing.js" }),
 		archive({}, { "../escape": strToU8("x") }), archive({}, { "data/x": strToU8("x") }),
 		archive({}, { "MAIN.js": strToU8("x") }), Buffer.alloc(16 * 1024 * 1024 + 1)]) {
 		assert.throws(() => verify(invalid));
@@ -148,4 +150,13 @@ test("a failed state commit restores the previous dist before returning", t => {
 	}, tree), /state write failed/);
 	assert.equal(catalogTreeDigest(dist), tree);
 	assert.deepEqual(fs.readdirSync(directory), [entry.id]);
+});
+
+test("community catalog is enabled by default on desktop and authenticated web, disabled on unauthenticated web or when explicitly opted out", () => {
+	assert.equal(isCommunityCatalogEnabled({}, false, false), true);
+	assert.equal(isCommunityCatalogEnabled({}, true, true), true);
+	assert.equal(isCommunityCatalogEnabled({}, true, false), false);
+	assert.equal(isCommunityCatalogEnabled({ LH_COMMUNITY_CATALOG: "0" }, false, false), false);
+	assert.equal(isCommunityCatalogEnabled({ LH_COMMUNITY_CATALOG: "0" }, true, true), false);
+	assert.equal(isCommunityCatalogEnabled({ LH_COMMUNITY_CATALOG: "1" }, false, false), true);
 });

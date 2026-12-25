@@ -4,11 +4,11 @@ import { parsePluginManifest } from "../src/core/plugins.ts";
 
 const manifest = { apiVersion: 1, id: "example-plugin", name: "Example", version: "1.0.0", minAppVersion: "0.3.7", main: "main.js", backend: "backend.cjs", styles: "styles.css" };
 describe("plugin package contract", () => {
-	it("orders prerelease hosts below the corresponding final without lowering the numeric minimum", () => {
+	it("allows prerelease hosts for the matching core version while still rejecting higher minimums", () => {
 		const load = (app: string, minAppVersion: string) => parsePluginManifest({ ...manifest, minAppVersion }, manifest.id, app);
 		for (const app of ["0.9.0-beta.1", "0.9.0-rc.1+build.007", "0.9.0-0", "0.9.0-01a.x-y"]) {
 			assert.doesNotThrow(() => load(app, "0.8.99"));
-			assert.throws(() => load(app, "0.9.0"), /Requires LearnHarness/);
+			assert.doesNotThrow(() => load(app, "0.9.0"));
 			assert.throws(() => load(app, "0.9.1"), /Requires LearnHarness/);
 		}
 		for (const app of ["0.9.0", "0.9.0+build-1.007", "0.9.1-beta.1", "0.10.0-rc.2"]) {

@@ -12,13 +12,12 @@ assert.ok(path.basename(home).startsWith("lh-p1-") && path.basename(PATHS.data) 
 assert.ok(["save", "disable", "reactivate"].includes(step));
 const version = JSON.parse(fs.readFileSync(path.join(PATHS.root, "package.json"))).version;
 PATHS.root = home;
-const shared = ["coding-questions", "drawing-pad", "flashcards", "rich-code-blocks"];
-for (const id of [...shared, "session-notes"]) {
+const shared = ["coding-questions", "drawing-pad", "flashcards", "rich-code-blocks", "session-notes"];
+for (const id of shared) {
 	const manifest = JSON.parse(fs.readFileSync(path.join(home, "core-plugins", id, "manifest.json")));
 	const check = () => parsePluginManifest(manifest, id, version);
 	assert.equal(manifest.minAppVersion, id === "session-notes" ? "0.9.0" : "0.4.1");
-	if (id === "session-notes") assert.throws(check, /Requires LearnHarness 0\.9\.0 or newer/);
-	else check();
+	check();
 }
 const note = path.join(PATHS.data, "core-plugin-data/session-notes/chat_mxykfdd5_ff7740eb.md");
 const original = fs.readFileSync("tests/fixtures/upstream-v0.9.3/core-plugin-data/session-notes/chat_mxykfdd5_ff7740eb.md");
@@ -28,19 +27,18 @@ let host, ui;
 try {
 	host = await (await import("../../src/server/plugins.ts")).getPluginHost();
 	assert.deepEqual(host.list().map(p => p.id).sort(), shared);
-	await assert.rejects(host.call("session-notes", "read-note", { sessionId: "chat_mxykfdd5_ff7740eb" }), /Unknown plugin/);
-	await assert.rejects(host.call("session-notes", "save-note", {
-		sessionId: "chat_mxykfdd5_ff7740eb", expected: null, text: "Must not replace the original",
-	}), /Unknown plugin/);
+	const loaded = await host.call("session-notes", "read-note", { sessionId: "chat_mxykfdd5_ff7740eb" });
+	assert.equal(loaded.text, original.toString("utf8"));
 	if (phase === "frontend") ui = await (await import("./plugin-browser.mjs")).frontend(host, home);
 	const settings = id => host.call(id, id === "flashcards" ? "get-state" : "get-settings", {});
+	const settingsIds = ["drawing-pad", "flashcards", "rich-code-blocks"];
 	async function verify(enabled) {
 		assert.ok(host.list().every(p => p.enabled === enabled));
 		const question = host.resolveQuestionType("coding-questions", "code", 1);
 		assert.equal(question.status, enabled ? "available" : "unavailable");
 		assert.equal(host.resolveProblemType("coding-questions", "code", 1).status, question.status);
 		if (!enabled) {
-			for (const id of shared.slice(1)) await assert.rejects(settings(id), /disabled or unavailable/);
+			for (const id of settingsIds) await assert.rejects(settings(id), /disabled or unavailable/);
 		} else {
 			assert.equal((await settings("drawing-pad")).imageScale, 68);
 			assert.equal((await settings("rich-code-blocks")).technicalDiagrams, true);
