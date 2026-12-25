@@ -23,6 +23,8 @@ import {
 } from "../helpers/drawing-pad.mjs";
 import {
 	bootStack,
+	singleTutorRequest,
+	prepareStack,
 	composerInput,
 	createChatSession,
 	loginApi,
@@ -222,8 +224,7 @@ test.describe("Tier 2 — F9: Attachment Edge Cases, Errors & Multi-Modal Paste"
 			await page.getByRole("button", { name: /Submit answer/i }).click();
 
 			await expect(page.getByText(/VISION_ECHO count=2/)).toBeVisible({ timeout: 15_000 });
-			const ledger = await stack.mock.getRequests();
-			const last = ledger.requests[ledger.requests.length - 1];
+			const last = await singleTutorRequest(stack.mock);
 			expect(last.images.length).toBe(2);
 			const hashes = last.images.map((img) => img.sha256);
 			expect(hashes.some((h) => h.includes(shaPaste))).toBe(true);
@@ -292,7 +293,7 @@ test.describe("Tier 2 — F9: Attachment Edge Cases, Errors & Multi-Modal Paste"
 			await stack.mock.clearRequests();
 			await submitBtn.click();
 			await expect(page.getByText(/VISION_ECHO count=1/)).toBeVisible({ timeout: 15_000 });
-			expect((await stack.mock.getRequests()).requests.at(-1).images.length).toBe(1);
+			expect((await singleTutorRequest(stack.mock)).images.length).toBe(1);
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -658,7 +659,7 @@ test.describe("Tier 2 — F11: iPad Edge Responsive & Keyboard Interaction Cases
 	});
 
 	test("T2-F11-04: Long code/math prose & wide table contained at 375x1024", async ({ browser }) => {
-		const stack = await bootStack();
+		const stack = await prepareStack();
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-SPLIT-1"]));
 		const page = await context.newPage();
 		try {
@@ -696,7 +697,10 @@ test.describe("Tier 2 — F11: iPad Edge Responsive & Keyboard Interaction Cases
 				"utf8",
 			);
 
+			await stack.ctrl.start();
 			await loginBrowser(page, stack.baseUrl);
+			const chat = await page.request.get(`${stack.baseUrl}/api/chats/${wideChatId}`);
+			expect(chat.status()).toBe(200);
 			await page.goto(`${stack.baseUrl}/chat/${wideChatId}`);
 			await expect(page.getByText(/Wide Equation|Energy/i).first()).toBeVisible();
 			await assertScrollableContainerContained(page, "main");

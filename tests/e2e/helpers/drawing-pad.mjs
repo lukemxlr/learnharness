@@ -50,7 +50,23 @@ export async function assertCanvasTouchActionNone(canvasLocator) {
 	expect(touchAction).toBe("none");
 }
 
+// The surface mounts full-size before the workspace docks it alongside the
+// lesson. Wait for ResizeObserver and the pad's next paint, not just visibility.
+export async function waitForDrawingLayout(canvas) {
+	await expect.poll(() => canvas.evaluate(async (c) => {
+		const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+		await frame();
+		const { clientWidth, clientHeight } = c;
+		await frame();
+		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		return c.isConnected && clientWidth > 0 && clientHeight > 0 &&
+			c.clientWidth === clientWidth && c.clientHeight === clientHeight &&
+			c.width === Math.round(clientWidth * dpr) && c.height === Math.round(clientHeight * dpr);
+	}), { message: "Drawing buffer must match the stable canvas layout" }).toBe(true);
+}
+
 export async function getCanvasSnapshot(canvasLocator) {
+	await waitForDrawingLayout(canvasLocator);
 	const dataUrl = await canvasLocator.evaluate((c) => c.toDataURL("image/png"));
 	const match = /^data:image\/png;base64,(.+)$/i.exec(dataUrl);
 	if (!match) {
@@ -195,6 +211,7 @@ export async function openDrawingPad(page) {
 	}
 	const canvas = drawingCanvas(page);
 	await expect(canvas).toBeVisible();
+	await waitForDrawingLayout(canvas);
 	return canvas;
 }
 

@@ -37,7 +37,32 @@ export function syntheticFixtureDir() {
 	return path.join(resolveRepoDir(), "tests", "fixtures", "e2e-synthetic");
 }
 
+// A title/topic request can finish after the tutor, even after clearRequests().
+export async function tutorRequests(mock) {
+	const { requests } = await mock.getRequests();
+	return requests.filter((request) => !request.tools?.some((tool) =>
+		(tool.function?.name ?? tool.name) === "submit_session_metadata"));
+}
+
+export async function singleTutorRequest(mock) {
+	const tutors = await tutorRequests(mock);
+	expect(tutors.length, "Expected exactly one tutor request").toBe(1);
+	return tutors[0];
+}
+
 export async function bootStack(options = {}) {
+	const stack = await prepareStack(options);
+	try {
+		await stack.ctrl.start(options.startOptions || {});
+		return stack;
+	} catch (err) {
+		await stack.cleanup().catch(() => {});
+		throw err;
+	}
+}
+
+// Legacy JSON must be complete before the first server boot creates SQLite.
+export async function prepareStack(options = {}) {
 	const mock = await startMockProvider(options.mockOptions);
 	const ctrl = new ServerController(options.serverOptions);
 	try {
@@ -50,12 +75,11 @@ export async function bootStack(options = {}) {
 				password: options.password || DEFAULT_USER.password,
 			});
 		}
-		const { baseUrl, port } = await ctrl.start(options.startOptions || {});
 		return {
 			mock,
 			ctrl,
-			baseUrl,
-			port,
+			get baseUrl() { return ctrl.baseUrl; },
+			get port() { return ctrl.port; },
 			async cleanup() {
 				await ctrl.cleanup();
 				await mock.close();

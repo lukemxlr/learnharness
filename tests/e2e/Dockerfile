@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 # Dual-Node E2E Runner:
-# - Node v20.16.0 (base image) runs @playwright/test@1.46.1 + WebKit 18.0 (/ms-playwright/webkit-2051)
-# - Node v26.13.1 (/opt/node26/bin/node) runs LearnHarness Next.js standalone server & CLIs
+# - Keep the Playwright image tag aligned with tests/e2e/package.json (WebKit 26.0).
+# - Node 26 (/opt/node26/bin/node) runs LearnHarness Next.js standalone server & CLIs
 
-FROM mcr.microsoft.com/playwright:noble
+FROM mcr.microsoft.com/playwright:v1.56.1-noble
 
 COPY --from=node:26-bookworm-slim /usr/local/bin/node /opt/node26/bin/node
 COPY --from=node:26-bookworm-slim /usr/local/lib/node_modules /opt/node26/lib/node_modules

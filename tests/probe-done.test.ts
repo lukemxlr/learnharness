@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import { probeDoneTool } from "../src/agent/tools/probe.ts";
 import type { SteerMessage } from "../src/core/contracts.ts";
+import { newCompactionMarker } from "../src/core/index.ts";
 import { hasProbeDone, type LhMessage } from "../src/core/native-messages.ts";
 import { phaseAt3Lh } from "../src/core/phases.ts";
 import { HANDOFF_TEXT } from "../src/core/contracts.ts";
@@ -69,6 +70,16 @@ async function execute(tools: ReturnType<typeof probeDoneTool>, input: unknown) 
 }
 
 describe("probe_done: the probe→planning seam", () => {
+	it("delivers once before persistence and keeps independent chats eligible", async () => {
+		const delivered: SteerMessage[] = [];
+		const make = () => probeDoneTool({ chatId: newChat("Probe: simultaneous"), chatStore, deliver: s => delivered.push(s) });
+		const tools = make();
+		const results = await Promise.all([tools, tools, make()].map(t => execute(t, { assessment: ASSESSMENT })));
+		assert.deepEqual(results.map(r => r.ok), [true, false, true]);
+		assert.equal(new Set(delivered.map(s => s.id)).size, 2);
+		assert.equal(delivered.length, 2);
+	});
+
 	it("ok path: records the assessment and queues the handoff steer (deterministic id)", async () => {
 		const chatId = newChat("Probe: ok");
 		const delivered: SteerMessage[] = [];
@@ -115,6 +126,9 @@ describe("probe_done: the probe→planning seam", () => {
 		assert.equal(res.ok, false);
 		assert.match(res.error!, /question is still open/i);
 		assert.equal(delivered.length, 0, "nothing queued on refusal");
+		chatStore.saveMessages(chatId, []);
+		assert.equal((await execute(tools, { assessment: ASSESSMENT })).ok, true);
+		assert.equal(delivered.length, 1);
 	});
 
 	it("REFUSES a second conclusion — probe_done fires exactly once", async () => {
@@ -158,6 +172,14 @@ describe("probe_done: the probe→planning seam", () => {
 		});
 		const res = await execute(tools, { assessment: ASSESSMENT });
 		assert.equal(res.ok, true, "ok:true even when the queue is lost — the next client message constructs the teacher off the transcript seam");
+		assert.equal((await execute(tools, { assessment: ASSESSMENT })).ok, false);
+		chatStore.saveMessages(chatId, [assistantWithCall("probe", "probe_done", { assessment: ASSESSMENT }), probeResult(),
+			newCompactionMarker("Prior knowledge", { firstKeptMessageId: "probe-result", tokensBefore: 1000, at: "fixture" }),
+		]);
+		const saved = chatStore.getChat(chatId)!.messages;
+		assert.equal(phaseAt3Lh(saved, 2), "plan");
+		const reloaded = probeDoneTool({ chatId, chatStore, deliver: () => assert.fail("duplicate wake") });
+		assert.equal((await execute(reloaded, { assessment: ASSESSMENT })).ok, false);
 	});
 });
 

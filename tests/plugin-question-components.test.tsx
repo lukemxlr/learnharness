@@ -13,7 +13,7 @@ import { DictationBar, useDictation, type Dictation } from "../components/dictat
 import { capturePluginQuestionKey, pluginQuestionKeySuppressed } from "../components/plugin-question-keys.ts";
 import type { PluginQuestionDraft } from "../components/session-core.ts";
 import type { QuestionRendererRegistration } from "../components/plugin-manager.ts";
-import type { ChatInput } from "../src/core/index.ts";
+import { MAX_ATTACHMENT_IMAGE_BYTES, type ChatInput } from "../src/core/index.ts";
 import type { PluginQuestionEditorProps, PluginQuestionEditorHandle, PluginQuestionSnapshot, PluginQuestionRenderer } from "../src/core/plugin-questions.ts";
 
 const saved: PluginQuestionSnapshot = { protocolVersion: 1, pluginId: "fixture", typeId: "code", label: "Code", variant: "probe", questionId: "q1", contractVersion: 1, occurrence: { messageId: "a", contentIndex: 0, toolCallId: "call", toolName: "code" }, input: { question: "Public question", payload: { reference: "PRIVATE_REFERENCE" } }, questionSchema: { type: "object" }, answerSchema: { type: "string" }, showThinking: false, requiresAnswerRefinement: false };
@@ -47,6 +47,16 @@ async function fixture(options: { sheet?: boolean; prepareSubmission?: PreparePl
 	dom.window.HTMLElement.prototype.blur = function () { if (active === this) active = dom.document.body; };
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [key, value] of Object.entries({ React, window: dom.window, document: dom.document, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} },
+		FileReader: class {
+			result = "";
+			onload?: () => void;
+			readAsDataURL(file: File) {
+				void file.arrayBuffer().then(bytes => {
+					this.result = "data:" + file.type + ";base64," + Buffer.from(bytes).toString("base64");
+					this.onload?.();
+				});
+			}
+		},
 		navigator: { userAgent: "", platform: "", mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } }, WebSocket: Socket, AudioContext: AudioGraph, AudioWorkletNode: Worklet,
 		fetch: async (url: string) => { if (url === "/api/stt/token") return Response.json({ token: "fake" }); assert.equal(url, "/api/settings"); return Response.json({ settings: { version: 1, dictation: { language: "en" } } }); },
 	})) { previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { configurable: true, writable: true, value }); }
@@ -556,6 +566,104 @@ for (const check of [false, true]) test(`healthy ${check ? "teach" : "probe"} th
 	assert.equal(document.getElementById("plugin-editor")?.closest("form"), null, "arbitrary plugin DOM stays outside the host form");
 	assert.equal(Array.from(document.querySelectorAll("button")).some(button => button.textContent === "Dismiss question"), false);
 	assert.equal(f.state.dismissed, 0);
+});
+
+function pasteThinking(files: File[]) {
+	const event = new window.Event("paste", { bubbles: true, cancelable: true });
+	Object.defineProperty(event, "clipboardData", { value: { files, getData: () => "" } });
+	document.querySelector<HTMLElement>('[data-testid="thinking-field"] [data-file-path-input]')!.dispatchEvent(event);
+}
+
+test("thinking images can be removed, survive refusal and retry once on their own channel", async () => {
+	const attempts: ChatInput[] = [];
+	const f = await fixture({ thinking: true, prepareSubmission: async capture => {
+		attempts.push(capture());
+		return attempts.length > 1;
+	} });
+	f.draft.thinking = "reason";
+	const file = new File(["abc"], "example.png", { type: "image/png" });
+	await act(async () => pasteThinking([file]));
+	const remove = document.querySelector<HTMLButtonElement>('[aria-label="Remove image 1"]');
+	assert.ok(remove);
+	await act(async () => remove.click());
+	assert.equal(document.querySelector('[aria-label="Remove image 1"]'), null);
+	await act(async () => pasteThinking([file]));
+	await f.commandSubmit();
+	assert.ok(document.querySelector('[aria-label="Remove image 1"]'));
+	await f.commandSubmit();
+	assert.equal(attempts.length, 2);
+	for (const attempt of attempts) {
+		assert.equal(attempt.type, "plugin-question-answer");
+		if (attempt.type !== "plugin-question-answer") continue;
+		assert.equal(attempt.thinking, "reason");
+		assert.deepEqual(attempt.images, { thinking: [{ type: "image", data: "YWJj", mimeType: "image/png" }] });
+	}
+});
+
+test("a slow file selection blocks submit, reports overlapping paste and cannot cross questions", async () => {
+	const f = await fixture({ thinking: true });
+	const gate = deferred<ArrayBuffer>();
+	const file = new File(["abc"], "a.png", { type: "image/png" });
+	Object.defineProperty(file, "arrayBuffer", { value: () => gate.promise });
+	const picker = document.querySelector<HTMLInputElement>('[data-testid="thinking-field"] input[type="file"]')!;
+	Object.defineProperty(picker, "files", { value: [file] });
+	await act(async () => { picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
+	await f.commandSubmit();
+	assert.equal(f.state.sent.length, 0);
+	await act(async () => pasteThinking([file]));
+	assert.match(document.querySelector('[data-testid="thinking-field"] [role="alert"]')?.textContent ?? "", /paste again/i);
+	f.state.snapshot = { ...f.state.snapshot, occurrence: { ...f.state.snapshot.occurrence, messageId: "replacement" } };
+	await f.render();
+	await act(async () => gate.resolve(new ArrayBuffer(3)));
+	assert.equal(f.draft.thinkingImages, undefined);
+	assert.equal(document.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled, false);
+});
+
+test("late acceptance leaves newer thinking text untouched and captures one image", async () => {
+	const gate = deferred<boolean>();
+	const attempts: ChatInput[] = [];
+	const f = await fixture({ thinking: true, prepareSubmission: async capture => {
+		attempts.push(capture());
+		return gate.promise;
+	} });
+	await act(async () => pasteThinking([new File(["abc"], "a.png", { type: "image/png" })]));
+	await f.commandSubmit();
+	await f.commandSubmit();
+	const input = document.querySelector<HTMLElement>('[data-testid="thinking-field"] [data-file-path-input]')!;
+	await act(async () => {
+		input.textContent = "new text";
+		input.dispatchEvent(new window.Event("input", { bubbles: true }));
+		gate.resolve(true);
+	});
+	assert.equal(attempts.length, 1);
+	assert.equal(attempts[0]?.type === "plugin-question-answer" && attempts[0].images?.thinking?.length, 1);
+	assert.equal(f.draft.thinking, "new text");
+});
+
+test("thinking applies the attachment limit before reading files", async () => {
+	const f = await fixture({ thinking: true });
+	const file = new File(["abc"], "a.png", { type: "image/png" });
+	// Stub only the reported size. The picker should reject before reading bytes.
+	let size = MAX_ATTACHMENT_IMAGE_BYTES + 1;
+	Object.defineProperty(file, "size", { get: () => size });
+	await act(async () => pasteThinking([file]));
+	assert.equal(f.draft.thinkingImages?.length, undefined);
+	assert.match(document.querySelector('[data-testid="thinking-field"] [role="alert"]')?.textContent ?? "", /20 MiB/);
+	size--;
+	await act(async () => pasteThinking([file]));
+	assert.equal(f.draft.thinkingImages?.length, 1);
+});
+
+test("thinking rejects unsupported files and never sends images on a hidden channel", async () => {
+	const f = await fixture({ thinking: true });
+	await act(async () => pasteThinking([new File(["abc"], "note.pdf", { type: "application/pdf" })]));
+	assert.ok(document.querySelector('[data-testid="thinking-field"] [role="alert"]'));
+	await act(async () => pasteThinking([new File(["abc"], "a.png", { type: "image/png" })]));
+	f.state.snapshot = { ...f.state.snapshot, showThinking: false };
+	await f.render();
+	await f.commandSubmit();
+	assert.equal(f.state.sent.length, 1);
+	assert.equal("images" in f.state.sent[0]!, false);
 });
 
 test("framed PathInput preserves the thinking ref, typed draft and native editing keys", async () => {

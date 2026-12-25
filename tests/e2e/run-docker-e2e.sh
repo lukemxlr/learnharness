@@ -110,6 +110,7 @@ if [[ "$BUILD_APP" -eq 1 ]]; then
     else
       echo "[e2e] Reusing cached Node 26 dependencies (lockfile hash matched)."
     fi
+    "$NODE26_BIN" --import tsx tests/e2e/check-profile.mjs
     npm run build
     "$NODE26_BIN" scripts/build-server.mjs
   )
@@ -146,6 +147,7 @@ if [[ "$RUN_TIER1" -eq 1 ]]; then
 fi
 if [[ "$RUN_TIER2" -eq 1 ]]; then
   add_tier_specs "tier2" "specs/tier2-*.spec.mjs"
+  PW_ARGS+=("specs/upstream-transfer.spec.mjs")
 fi
 if [[ "$RUN_TIER3" -eq 1 ]]; then
   add_tier_specs "tier3" "specs/tier3-*.spec.mjs"

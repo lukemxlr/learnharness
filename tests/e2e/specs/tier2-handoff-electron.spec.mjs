@@ -11,6 +11,8 @@ import {
 import { resolveRepoDir, ServerController } from "../harness/server-controller.mjs";
 import {
 	bootStack,
+	tutorRequests,
+	singleTutorRequest,
 	composerInput,
 	createChatSession,
 	loginApi,
@@ -59,8 +61,7 @@ test.describe("Tier 2 — F7: Multi-Device Stream Handoff & Edge Recovery", () =
 			await pageB.goto(`${stack.baseUrl}/chat/${chat.id}`, { waitUntil: "domcontentloaded" });
 			await expect(pageB.getByText("Chunk 25/25:")).toBeVisible({ timeout: 15_000 });
 
-			const ledger = await stack.mock.getRequests();
-			expect(ledger.count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await ctxA.close().catch(() => {});
 			await ctxB.close().catch(() => {});
@@ -98,7 +99,7 @@ test.describe("Tier 2 — F7: Multi-Device Stream Handoff & Edge Recovery", () =
 						});
 						if (r.status !== 200) return false;
 						const j = await r.json();
-						return j.turnInFlight === false && (await stack.mock.getRequests()).count === 1;
+						return j.turnInFlight === false && (await tutorRequests(stack.mock)).length === 1;
 					},
 					{ timeout: 20_000 },
 				)
@@ -116,7 +117,7 @@ test.describe("Tier 2 — F7: Multi-Device Stream Handoff & Edge Recovery", () =
 			abortStream = false;
 			await page.reload({ waitUntil: "domcontentloaded" });
 			await expect(page.getByText("Chunk 25/25:")).toBeVisible({ timeout: 15_000 });
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -143,7 +144,7 @@ test.describe("Tier 2 — F7: Multi-Device Stream Handoff & Edge Recovery", () =
 
 			await expect(page.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 			await expect(page.getByText("Chunk 25/25:")).toHaveCount(1);
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -189,7 +190,7 @@ test.describe("Tier 2 — F7: Multi-Device Stream Handoff & Edge Recovery", () =
 				expect(ipadLandPage.getByText("Chunk 25/25:")).toHaveCount(1),
 			]);
 
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await deskCtx.close();
 			await ipadPortCtx.close();

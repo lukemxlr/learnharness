@@ -1,3 +1,4 @@
+import { crc32, deflateSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import * as fs from "node:fs";
@@ -52,6 +53,24 @@ function registerModels() {
 }
 registerModels();
 stores.settingsStore.writeSettings({ version: 1, graph: { enabled: false }, models: { strong: { model: { provider, id: model.id } } } });
+function largePng(): ImageContent {
+	// 1024 x 1024 RGBA, filter byte per scanline, no compression.
+	function chunk(type: string, bytes: Buffer) {
+		const block = Buffer.alloc(bytes.length + 12);
+		block.writeUInt32BE(bytes.length);
+		block.write(type, 4);
+		bytes.copy(block, 8);
+		block.writeUInt32BE(crc32(block.subarray(4, -4)), block.length - 4);
+		return block;
+	}
+	const data = Buffer.concat([
+		Buffer.from("89504e470d0a1a0a", "hex"),
+		chunk("IHDR", Buffer.from("00000400000004000806000000", "hex")),
+		chunk("IDAT", deflateSync(Buffer.alloc(1024 * 4097), { level: 0 })),
+		chunk("IEND", Buffer.alloc(0)),
+	]).toString("base64");
+	return { type: "image", mimeType: "image/png", data };
+}
 function image(width = 8, height = 4): ImageContent {
 	const canvas = createCanvas(width, height);
 	const ctx = canvas.getContext("2d"); ctx.fillStyle = "#11bb66"; ctx.fillRect(0, 0, width, height);
@@ -122,7 +141,7 @@ test("image preparation reuses the processor defaults when the actual engine has
 test("new turn admission uses the actual Strong conversation engine for prober, teacher and practice and persists normalized native bytes", async () => {
 	for (const kind of ["prober", "teacher", "practice"] as const) {
 		const chat = stores.chatStore.createChat(`Synthetic ${kind}`, kind === "practice" ? "practice" : undefined);
-		const original = image(); contexts = [];
+		const original = kind === "prober" ? largePng() : image(); contexts = [];
 		faux.setResponses([fauxAssistantMessage("Offline response")]);
 		const response = await handleChatInput(chat.id, { type: "text", text: "", images: [original] }, options => {
 			assert.equal(options.engine?.model.id, "vision");
@@ -136,8 +155,8 @@ test("new turn admission uses the actual Strong conversation engine for prober, 
 		assert.equal(accepted.role, "user");
 		const acceptedImage = (accepted.content as ImageContent[])[0]!;
 		assert.notEqual(acceptedImage.data, original.data);
-		assert.deepEqual(dimensions(acceptedImage), [2, 1]);
-		assert(JSON.stringify(contexts).includes(acceptedImage.data), "normalized native bytes must actually reach the model");
+		assert.deepEqual(dimensions(acceptedImage), kind === "prober" ? [2, 2] : [2, 1]);
+		assert.equal(JSON.stringify(contexts).split(acceptedImage.data).length - 1, 1, "normalized image must reach the model exactly once");
 		assert(!JSON.stringify(accepted.content).includes("[Image"), "processor hints never become learner text");
 	}
 });

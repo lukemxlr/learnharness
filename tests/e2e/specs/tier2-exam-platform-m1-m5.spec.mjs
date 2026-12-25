@@ -74,7 +74,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 					kind: "exam",
 					title: "Calculus WebKit Exam",
 					subject: "Calculus",
-					examDate: "2026-12-15",
+					examDate: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10),
 					topics: ["Integration by Parts", "Taylor Series"],
 				}),
 			});
@@ -220,23 +220,54 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 		}
 	});
 
-	test("T2-EXAM-03: Memory, Activity & Exams responsive layout + drawers on iPad Portrait (820x1180) and Split View (507x1180)", async ({
+	for (const pace of ["fast", "paced", "menu"]) test("T2-EXAM-03 " + pace + ": Memory, Activity & Exams responsive layout + drawers on iPad Portrait (820x1180) and Split View (507x1180)", async ({
 		browser,
 	}) => {
+		test.slow();
 		const stack = await bootStack();
 		const pageErrors = [];
 		try {
 			for (const vpKey of ["VP-MD-PORT", "VP-SPLIT-2"]) {
 				const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX[vpKey]));
 				const page = await context.newPage();
-				page.on("pageerror", (err) => pageErrors.push(`${vpKey}: ${err.message}`));
+				let action = "login";
+				const requests = new Map();
+				page.on("request", (req) => requests.set(req, action));
+				page.on("requestfailed", (req) => console.warn(vpKey, pace, requests.get(req), "during", action,
+					new URL(req.url()).pathname, req.failure()?.errorText));
+				page.on("pageerror", (err) => pageErrors.push(`${vpKey} ${pace} ${action}: ${err.message}`));
 				try {
 					await loginBrowser(page, stack.baseUrl);
-					for (const route of ["/", "/dashboard", "/exams", "/memory", "/activity"]) {
-						await page.goto(`${stack.baseUrl}${route}`, { waitUntil: "load" });
+					// Keep rapid document loads as a distinct regression test. The
+					// in-app route to Insights goes through Today.
+					const menu = page.getByRole("button", { name: "Open menu", exact: true });
+					const routes = [
+						["/", "Today"],
+						["/dashboard", "Today", "nav-dashboard"],
+						["/exams", "Study Plans", "nav-exams"],
+						["/memory", "Progress", "nav-learning-profile"],
+						...(pace === "menu" ? [["/dashboard", "Today", "nav-dashboard"]] : []),
+						["/activity", "Progress"],
+					];
+					for (const [route, heading, link] of routes) {
+						action = "navigate to " + route;
+						if (pace === "menu" && link) {
+							await menu.tap();
+							await page.getByTestId(link).tap();
+							await expect(page.getByRole("button", { name: "Close menu" })).toBeHidden();
+						} else if (pace === "menu" && route === "/activity") {
+							await page.getByRole("link", { name: "Insights", exact: true }).tap();
+						} else if (pace !== "menu") {
+							await page.goto(`${stack.baseUrl}${route}`, { waitUntil: "load" });
+						}
+						await expect(page).toHaveURL(stack.baseUrl + route);
+						await expect(page.getByRole("heading", { name: heading, exact: true, level: 1 })).toBeVisible();
+						// Model reading time independently of background requests and live streams.
+						if (pace === "paced") await page.waitForTimeout(2000);
 						await assertNoHorizontalOverflow(page);
-						await expect(page.getByRole("button", { name: "Open menu" })).toBeVisible();
+						await expect(menu).toBeVisible();
 						await assertTouchTargets(page, ['[data-testid="sidebar-menu-trigger"]']);
+						console.log(vpKey, pace, route, "layout, menu and touch checks passed");
 					}
 				} finally {
 					await context.close();

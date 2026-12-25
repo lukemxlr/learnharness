@@ -91,3 +91,19 @@ it("plugin HTTP adapter uses typed host errors and keeps code assets uncached", 
 	host.asset = () => { throw new PluginHostError(404, "Asset unavailable"); };
 	assert.equal((await transport.asset("example", ["data", "private.json"])).status, 404);
 });
+
+it("catalog actions require host opt-in and explicit source, version and digest", async () => {
+	const { host, calls, transport } = fixture();
+	const selection = { action: "install", id: "angles", version: "1.2.3", repository: "owner/angles", sha256: "a".repeat(64) };
+	host.changeCatalog = async body => { calls.push(body); };
+	for (const body of [selection, { action: "browse" }]) assert.equal((await transport.refresh(request(body))).status, 400);
+	const allowed = createPluginTransport({ getHost: async () => host, directory: "/temporary/plugins",
+		catalogFetch: async () => Response.json({ schemaVersion: 1, plugins: [] }) });
+	assert.deepEqual(await (await allowed.refresh(request({ action: "browse" }))).json(), []);
+	for (const bad of [{ id: "../bad" }, { repository: "invalid" }, { sha256: "bad" }, { action: "update" }, { action: "remove" }]) {
+		assert.equal((await allowed.refresh(request({ ...selection, ...bad }))).status, 400);
+	}
+	assert.deepEqual(calls, []);
+	assert.equal((await allowed.refresh(request(selection))).status, 200);
+	assert.deepEqual(calls, [selection]);
+});

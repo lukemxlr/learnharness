@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { ServerController } from "../harness/server-controller.mjs";
 import {
 	bootStack,
+	prepareStack,
 	loginApi,
 	loginBrowser,
 	syntheticFixtureDir,
@@ -470,7 +471,7 @@ test.describe("Tier 1 — F6: Safe Profile Export/Import & Windows Attachment Mi
 	});
 
 	test("T1-F6-03: Full --apply migration restores chats, graph, themes, prompts, and attachments", async ({ browser }) => {
-		const stack = await bootStack({ seedProfile: false });
+		const stack = await prepareStack({ seedProfile: false });
 		const bundleDir = path.join(stack.ctrl.rootDir, "bundle");
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 		const page = await context.newPage();
@@ -492,8 +493,9 @@ test.describe("Tier 1 — F6: Safe Profile Export/Import & Windows Attachment Mi
 				stack.ctrl.dataDir,
 				"--apply",
 			]);
-			expect(imp.code).toBe(0);
+			expect(imp.code, imp.stderr).toBe(0);
 
+			await stack.ctrl.start();
 			const { cookie } = await loginApi(stack.baseUrl);
 			const chatsRes = await fetch(`${stack.baseUrl}/api/chats`, { headers: { Cookie: cookie } });
 			expect(chatsRes.status).toBe(200);
@@ -522,7 +524,7 @@ test.describe("Tier 1 — F6: Safe Profile Export/Import & Windows Attachment Mi
 	});
 
 	test("T1-F6-04: Reachable attachment ingested into bundle/<sha256> and served via API", async () => {
-		const stack = await bootStack({ seedProfile: false });
+		const stack = await prepareStack({ seedProfile: false });
 		const sourceProfile = path.join(stack.ctrl.rootDir, "win-src");
 		const bundleDir = path.join(stack.ctrl.rootDir, "win-bundle");
 		try {
@@ -559,8 +561,9 @@ test.describe("Tier 1 — F6: Safe Profile Export/Import & Windows Attachment Mi
 				stack.ctrl.dataDir,
 				"--apply",
 			]);
-			expect(imp.code).toBe(0);
+			expect(imp.code, imp.stderr).toBe(0);
 
+			await stack.ctrl.start();
 			const { cookie } = await loginApi(stack.baseUrl);
 			const attRes = await fetch(`${stack.baseUrl}/api/attachments/${expectedSha}`, {
 				headers: { Cookie: cookie },

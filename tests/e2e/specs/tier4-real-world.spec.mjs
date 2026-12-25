@@ -26,6 +26,8 @@ import {
 } from "../helpers/drawing-pad.mjs";
 import {
 	bootStack,
+	singleTutorRequest,
+	prepareStack,
 	composerInput,
 	createChatSession,
 	DEFAULT_USER,
@@ -108,7 +110,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await ipadPage.goto(`${stack.baseUrl}/chat/${chat.id}`);
 			await expect(ipadPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 			await expect(deskPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 
 			// Tutor poses Free-Response question; iPad draws on Light paper inside Dark app
 			await stack.mock.admin({ chunkDelayMs: 5 });
@@ -151,7 +153,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await ipadPage.getByRole("button", { name: /Submit answer/i }).click();
 
 			await expect(ipadPage.getByText(/VISION_ECHO count=1/)).toBeVisible({ timeout: 15_000 });
-			expect((await stack.mock.getRequests()).requests.at(-1).images.length).toBe(1);
+			expect((await singleTutorRequest(stack.mock)).images.length).toBe(1);
 			await expect(ipadPage.locator("main img").first()).toBeVisible();
 			await expect(deskPage.getByText(/VISION_ECHO count=1/)).toBeVisible({ timeout: 15_000 });
 			await expect(deskPage.locator("main img").first()).toBeVisible();
@@ -169,7 +171,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 	});
 
 	test("T4-02: Windows Profile Migration -> LXC Production Cutover", async ({ browser }) => {
-		const stack = await bootStack({ seedProfile: false, initAuth: false, mockOptions: { chunkDelayMs: 5 } });
+		const stack = await prepareStack({ seedProfile: false, initAuth: false, mockOptions: { chunkDelayMs: 5 } });
 		const srcProfile = path.join(stack.ctrl.rootDir, "win-profile");
 		const bundleDir = path.join(stack.ctrl.rootDir, "bundle");
 		const dryRunTarget = path.join(stack.ctrl.rootDir, "dry-target");
@@ -221,7 +223,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 				stack.ctrl.dataDir,
 				"--apply",
 			]);
-			expect(imp1.code).toBe(0);
+			expect(imp1.code, imp1.stderr).toBe(0);
 			const chatsBefore = fs.readdirSync(path.join(stack.ctrl.dataDir, "chats")).sort();
 			const nodesBefore = fs.readFileSync(path.join(stack.ctrl.dataDir, "graph", "nodes.jsonl"), "utf8");
 
@@ -234,11 +236,12 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 				stack.ctrl.dataDir,
 				"--apply",
 			]);
-			expect(imp2.code).toBe(0);
+			expect(imp2.code, imp2.stderr).toBe(0);
 			expect(fs.readdirSync(path.join(stack.ctrl.dataDir, "chats")).sort()).toEqual(chatsBefore);
 			expect(fs.readFileSync(path.join(stack.ctrl.dataDir, "graph", "nodes.jsonl"), "utf8")).toBe(nodesBefore);
 
 			await stack.ctrl.initAuth({ username: DEFAULT_USER.username, password: DEFAULT_USER.password });
+			await stack.ctrl.start();
 			const { cookie } = await loginApi(stack.baseUrl);
 			const cpGet = await fetch(`${stack.baseUrl}/api/custom-provider`, { headers: { Cookie: cookie } });
 			await fetch(`${stack.baseUrl}/api/custom-provider`, {
@@ -301,7 +304,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await composerInput(page).fill("Explain page 2 trajectory equation");
 			await page.getByRole("button", { name: "Send" }).click();
 			await expect(page.getByText(/Synthetic tutor response/i)).toBeVisible({ timeout: 15_000 });
-			expect(JSON.stringify((await stack.mock.getRequests()).requests.at(-1))).toContain(
+			expect(JSON.stringify((await singleTutorRequest(stack.mock)))).toContain(
 				"Projectile trajectory equation",
 			);
 
@@ -345,7 +348,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await stack.mock.clearRequests();
 			await page.getByRole("button", { name: /Submit answer/i }).click();
 			await expect(page.getByText(/VISION_ECHO count=1/)).toBeVisible({ timeout: 15_000 });
-			const last = (await stack.mock.getRequests()).requests.at(-1);
+			const last = await singleTutorRequest(stack.mock);
 			expect(last.images.length).toBe(1);
 			expect(JSON.stringify(last.messages)).toContain("ay = -g throughout flight");
 		} finally {
@@ -384,16 +387,12 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await applyViewport(page, "VP-SPLIT-1");
 			await assertNoHorizontalOverflow(page);
 
-			const openBtn = page.getByRole("button", { name: /Open (?:menu|sidebar)/i });
-			if (await openBtn.isVisible().catch(() => false)) {
-				await openBtn.tap();
-				await expect(page.getByTestId("new-session")).toBeVisible();
-				await assertNoHorizontalOverflow(page);
-				const closeBtn = page.getByRole("button", { name: /Close sidebar/i });
-				if (await closeBtn.isVisible().catch(() => false)) {
-					await closeBtn.tap();
-				}
-			}
+			await page.getByRole("button", { name: "Open menu", exact: true }).tap();
+			const session = page.getByTestId("new-session");
+			await expect(session).toBeVisible();
+			await assertNoHorizontalOverflow(page);
+			await page.getByRole("button", { name: "Close menu", exact: true }).tap();
+			await expect(session).toBeHidden();
 			await assertClosedSidebarNotOverlapping(page);
 
 			await assertTouchTargets(page, ['[data-testid="question-dock"] button']);
@@ -414,7 +413,7 @@ test.describe("Tier 4 — Real-World End-to-End Application Scenarios", () => {
 			await stack.mock.clearRequests();
 			await submitBtn.click();
 			await expect(page.getByText(/VISION_ECHO count=1/)).toBeVisible({ timeout: 15_000 });
-			expect((await stack.mock.getRequests()).requests.at(-1).images.length).toBe(1);
+			expect((await singleTutorRequest(stack.mock)).images.length).toBe(1);
 		} finally {
 			await context.close();
 			await stack.cleanup();

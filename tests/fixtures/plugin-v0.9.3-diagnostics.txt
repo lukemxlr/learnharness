@@ -1,0 +1,21 @@
+plugins/coding-questions/src/editor.ts(216,5): error TS2353: Object literal may only specify known properties, and 'getPreferredContentWidth' does not exist in type 'PluginQuestionEditorHandle'.
+plugins/coding-questions/src/main.ts(30,5): error TS2353: Object literal may only specify known properties, and 'formatGradingBadge' does not exist in type 'PluginQuestionRenderer<CodingQuestionPayload, string>'.
+plugins/coding-questions/src/main.ts(30,5): error TS2353: Object literal may only specify known properties, and 'formatGradingBadge' does not exist in type 'PluginQuestionRenderer<JsonValue, JsonValue>'.
+plugins/coding-questions/src/main.ts(57,5): error TS2353: Object literal may only specify known properties, and 'formatProcessingBadge' does not exist in type 'PluginProblemRenderer<CodingPayload, string>'.
+plugins/coding-questions/src/main.ts(57,5): error TS2353: Object literal may only specify known properties, and 'formatProcessingBadge' does not exist in type 'PluginProblemRenderer<JsonValue, JsonValue>'.
+plugins/drawing-pad/src/main.ts(1,125): error TS2305: Module '"learnharness-plugin-api"' has no exported member 'PluginSidePanelContext'.
+plugins/drawing-pad/src/main.ts(1,73): error TS2305: Module '"learnharness-plugin-api"' has no exported member 'PluginPageWindowRegistration'.
+plugins/drawing-pad/src/main.ts(269,20): error TS2339: Property 'registerPageWindow' does not exist on type 'PluginFrontendContext'.
+plugins/drawing-pad/src/main.ts(270,32): error TS2339: Property 'registerPageWindow' does not exist on type 'PluginFrontendContext'.
+plugins/drawing-pad/src/main.ts(282,132): error TS2353: Object literal may only specify known properties, and 'iconOnly' does not exist in type '{ id: string; actionId: string; location: "top-bar"; sessions?: ("practice" | "teaching")[] | undefined; views?: string[] | undefined; }'.
+plugins/session-notes/src/editor.ts(277,42): error TS2339: Property 'highlightCode' does not exist on type 'PluginUi'.
+plugins/session-notes/src/editor.ts(356,46): error TS7006: Parameter 'event' implicitly has an 'any' type.
+plugins/session-notes/src/editor.ts(9,53): error TS2344: Type '"highlightCode" | "registerEditorTabHandler"' does not satisfy the constraint 'keyof PluginUi'.
+plugins/session-notes/src/highlighting.ts(1,15): error TS2305: Module '"learnharness-plugin-api"' has no exported member 'PluginCodeHighlightRange'.
+plugins/session-notes/src/highlighting.ts(11,54): error TS2339: Property 'highlightCode' does not exist on type 'PluginUi'.
+plugins/session-notes/src/main.ts(155,21): error TS2339: Property 'registerSidePanel' does not exist on type 'PluginFrontendContext'.
+plugins/session-notes/src/main.ts(157,11): error TS7006: Parameter 'container' implicitly has an 'any' type.
+plugins/session-notes/src/main.ts(157,22): error TS7006: Parameter 'context' implicitly has an 'any' type.
+plugins/session-notes/src/main.ts(181,109): error TS2353: Object literal may only specify known properties, and 'iconOnly' does not exist in type '{ id: string; actionId: string; location: "top-bar"; sessions?: ("practice" | "teaching")[] | undefined; views?: string[] | undefined; }'.
+plugins/session-notes/src/main.ts(182,7): error TS2339: Property 'registerSelectionAction' does not exist on type 'PluginFrontendContext'.
+plugins/session-notes/src/main.ts(183,10): error TS7006: Parameter 'selection' implicitly has an 'any' type.

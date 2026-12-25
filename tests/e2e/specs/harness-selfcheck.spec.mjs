@@ -11,6 +11,7 @@ import {
 	assertNoHorizontalOverflow,
 	assertPopoversInViewport,
 	assertTouchTargets,
+	singleTutorRequest,
 	viewportContextOptions,
 } from "../helpers/e2e-session.mjs";
 import {
@@ -20,6 +21,15 @@ import {
 	buildSample3PagePdf,
 	createVectorDiagramPng,
 } from "../helpers/test-assets.mjs";
+
+test("Tutor request accounting ignores metadata but rejects missing and duplicate turns", async () => {
+	const tutor = { images: [{ sha256: "sample" }] };
+	const metadata = { tools: [{ type: "function", function: { name: "submit_session_metadata" } }] };
+	const mock = (...requests) => ({ getRequests: async () => ({ requests }) });
+	expect(await singleTutorRequest(mock(metadata, tutor, metadata))).toBe(tutor);
+	await expect(singleTutorRequest(mock(metadata))).rejects.toThrow("Expected exactly one tutor request");
+	await expect(singleTutorRequest(mock(tutor, metadata, tutor))).rejects.toThrow("Expected exactly one tutor request");
+});
 
 function buildStair350Html() {
 	const stair350 = [];

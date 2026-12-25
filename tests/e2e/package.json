@@ -13,6 +13,6 @@
     "test:tier4": "playwright test specs/tier4-*.spec.mjs"
   },
   "dependencies": {
-    "@playwright/test": "1.46.1"
+    "@playwright/test": "1.56.1"
   }
 }

@@ -1,3 +1,4 @@
+import { referenceTest } from "./helpers/plugin-reference.ts";
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
@@ -760,3 +761,61 @@ it("replaces open Flashcards lifecycles in both clients on host change, even at 
 		manager.dispose();
 	}
 });
+
+it("page windows register once per activation and delegate open/close/prune to host", async () => {
+	let ctx!: PluginFrontendContext;
+	const opened: string[] = [];
+	const closed: string[] = [];
+	let pruned = 0;
+	const f = fixture({ activate(context) { ctx = context; } }, {
+		pathname: () => "/plugins/fixture/view",
+		openRegisteredPageWindow: (source) => {
+			opened.push(`${source.pluginId}:${source.id}:${source.presentation}:${source.dockable}`);
+			return { dispose() {} };
+		},
+		closeRegisteredPageWindow: (source) => { closed.push(`${source.pluginId}:${source.id}`); },
+		prunePageWindowIntents: () => { pruned++; },
+	});
+	f.manager.reconcile([info()]);
+	await tick();
+	const definition = { id: "p1", title: "Test", presentation: "surface" as const, dockable: true, mount() {} };
+	const registration = ctx.registerPageWindow(definition);
+	assert.throws(() => ctx.registerPageWindow(definition), /Duplicate/);
+	registration.open();
+	registration.close();
+	assert.deepEqual(opened, ["fixture:p1:surface:true"]);
+	assert.deepEqual(closed, ["fixture:p1"]);
+	assert.equal(f.manager.getRegisteredPageWindow("fixture", "p1")?.id, "p1");
+	registration.dispose();
+	assert.equal(f.manager.getRegisteredPageWindow("fixture", "p1"), undefined);
+	assert.ok(pruned >= 1);
+	await f.manager.dispose();
+});
+
+it("registered side panels register once per activation and delegate open/prune to host", async () => {
+	let ctx!: PluginFrontendContext;
+	const opened: string[] = [];
+	let pruned = 0;
+	const f = fixture({ activate(context) { ctx = context; } }, {
+		pathname: () => "/plugins/fixture/view",
+		openRegisteredSidePanel: (source) => {
+			opened.push(`${source.pluginId}:${source.id}:${source.title}`);
+			return { dispose() {} };
+		},
+		pruneSidePanelIntents: () => { pruned++; },
+	});
+	f.manager.reconcile([info()]);
+	await tick();
+	const definition = { id: "p1", title: "Notes", mount() {} };
+	const registration = ctx.registerSidePanel(definition);
+	assert.throws(() => ctx.registerSidePanel(definition), /Duplicate/);
+	registration.open();
+	assert.deepEqual(opened, ["fixture:p1:Notes"]);
+	assert.equal(f.manager.getRegisteredSidePanel("fixture", "p1")?.id, "p1");
+	registration.dispose();
+	assert.equal(f.manager.getRegisteredSidePanel("fixture", "p1"), undefined);
+	assert.ok(pruned >= 1);
+	await f.manager.dispose();
+});
+
+referenceTest("frontend");

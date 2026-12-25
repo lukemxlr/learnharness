@@ -15,6 +15,14 @@ const answer = <T extends object = Record<never, never>>(extra: T = {} as T) => 
 const submission = (extra = {}) => ({ type: "answer", answer: answer({ values: ["a"] }), thinking: empty(), readingThinking: empty(), ...extra });
 
 describe("submission immutable boundary", () => {
+	it("accepts a multi-megabyte base64 payload without stack growth and rejects a malformed tail", () => {
+		const data = "abcd".repeat(1024 * 1024);
+		assert.equal(preparePluginSubmissionImage({ ...image, data }).data, data);
+		for (const tail of ["!", "===", "=AAA", "Zh==", "Zm9="]) {
+			assert.throws(() => preparePluginSubmissionImage({ ...image, data: data.slice(0, -4) + tail }), /base64/);
+		}
+	});
+
 	it("detaches and recursively freezes hook data without mutating plugin objects", () => {
 		const original = submission();
 		const prepared = preparePluginSubmission(original, target);

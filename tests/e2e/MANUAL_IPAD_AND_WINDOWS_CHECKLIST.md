@@ -10,13 +10,23 @@ Use this checklist for acceptance on physical iPadOS hardware, in an isolated Wi
 
 | Capability | Docker test scenario | Manual check on hardware, in a VM, or with the live account |
 |---|---|---|
-| Viewport layout, overflow, touch targets (`>=44x44` CSS px), `visualViewport` shrink simulation | (`Tier 1–4` in WebKit 18 across all 8 iPad presets + `320x1024` + `1440x900`) | Real iPadOS Safari dynamic toolbar collapse, physical onscreen/hardware keyboard height & safe-area notch/home-indicator insets |
+| Viewport layout, overflow, touch targets (`>=44x44` CSS px), `visualViewport` shrink simulation | (`Tier 1–4` in WebKit 26.0 across all 8 iPad presets + `320x1024` + `1440x900`) | Real iPadOS Safari dynamic toolbar collapse, physical onscreen/hardware keyboard height & safe-area notch/home-indicator insets |
 | Drawing Pad pointer parity (`mouse`/`touch`/`pen`), Karoraster, colors/widths, Light paper in Dark app, export contrast | (synthetic `PointerEvent`s + PNG pixel contrast verification) | Real Apple Pencil palm rejection, tilt/pressure feel, iPadOS Scribble/zoom gesture interference |
 | Clipboard image/text paste & file inputs | (`ClipboardEvent("paste")` + `setInputFiles` + SHA-256 `/api/attachments`) | Real Windows `Win+Shift+S` OS clipboard + `Ctrl+V`; real iPadOS Photos/Camera/Files system sheets |
 | Electron remote config, preload isolation & reconnect/setup UI | (`electron-harness.mjs` under Node 26 + WebKit HTML checks) | Real NSIS Windows installer, OS window frame/tray/zoom shortcuts, live auto-updater against test feed |
 | Auth gate, proxy headers, headless OAuth PKCE & migration idempotency | (`mock-provider.mjs`, `ServerController`, synthetic fixture profile) | Live Proxmox Linux LXC `systemd` service, real Cloudflare Tunnel HTTPS, real ChatGPT Plus login, real profile export/import |
 
 ---
+
+## E2 - Private main composer draft (Safari and isolated Windows VM)
+
+- [ ] Reopen the same side conversation after reload. Check its own text, then clear it, reload and verify that it stays empty.
+- [ ] Type a free response, stage a drawing and reload. Check the text and one loaded preview. Remove the preview and reload again. The text should remain and the preview should stay absent. Reattach and submit once.
+- [ ] In the remote Windows app, type a main draft, stop the test server, reload offline and reconnect to the same server. Return to the session and verify its draft. Repeat once. Change Server URL must close the old tab.
+
+- [ ] Repeat in a free session and a planned lesson. Enter a distinctive synthetic main draft, open a side question, type a different draft and close it. Reload in the same tab within one hour. Verify only the main draft returns to the main field.
+- [ ] Open the same chat in an independent browser. Verify the shared history is visible and the private draft is absent. Edit there, then reload the first browser and verify its original draft remains.
+- [ ] Clear the field and reload. Repeat after successful send, then after signing out and back in. Verify the field stays empty. Record OS, browser or Electron version and outcome.
 
 ## Section A — Real iPadOS Safari & Apple Pencil (R4, R5, F12)
 

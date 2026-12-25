@@ -33,7 +33,7 @@
 		]
 	},
 	"imageSnapshots": {
-		"1111111111111111111111111111111111111111111111111111111111111111": {
+		"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460": {
 			"mimeType": "image/png",
 			"data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
 			"width": 1,
@@ -119,7 +119,7 @@
 				"path": "C:\\Users\\Synth\\Notes\\vector.png",
 				"caption": "Synthetic projectile velocity vector diagram",
 				"mimeType": "image/png",
-				"snapshotId": "1111111111111111111111111111111111111111111111111111111111111111",
+				"snapshotId": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
 				"width": 1,
 				"height": 1
 			},
@@ -141,7 +141,7 @@
 				"path": "C:\\Users\\Synth\\Notes\\missing.png",
 				"caption": "Intentional missing image reference for migration diagnostics",
 				"mimeType": "image/png",
-				"snapshotId": "1111111111111111111111111111111111111111111111111111111111111111",
+				"snapshotId": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
 				"width": 1,
 				"height": 1
 			},

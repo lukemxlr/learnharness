@@ -52,6 +52,10 @@ describe("one durable side companion", () => {
 		assert.equal(reduce(open(), { type: "close" }), null);
 		assert.deepEqual(open().messages, thread.messages);
 	});
+	it("reopening from closed honors a remembered pin mode (#1397)", () => {
+		const reopened = reduce(null, { type: "open", segmentId: "lesson", anchor, thread, mode: "panel" })!;
+		assert.equal(reopened.mode, "panel");
+	});
 	it("can float again after docking, without discarding the conversation", () => {
 		const state = reduce(reduce(open(), { type: "mode", mode: "panel" }), { type: "mode", mode: "popover" });
 		assert.deepEqual(state?.messages, thread.messages);

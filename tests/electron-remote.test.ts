@@ -435,6 +435,7 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 			loadURL(u: string) { this.loadedUrl = u; this.webContents.mainFrame = { url: u }; }
 			loadFile(f: string) { this.loadedFile = f; this.webContents.mainFrame = { url: `file://${f}` }; }
 			once(event: string, listener: (...args: unknown[]) => void) { return super.once(event, listener); }
+			hide() { this.shown = false; }
 			show() { this.shown = true; }
 			close() { this.destroyed = true; this.emit("closed"); }
 			isDestroyed() { return this.destroyed; }
@@ -699,7 +700,7 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 
 			// Main-frame failure opens remote-reconnect.html in setup window
 			remoteWinA.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", originA, true);
-			assert.equal(remoteWinA.isDestroyed(), true);
+			assert.equal(remoteWinA.isDestroyed(), false, "keep the tab's sessionStorage during reconnect");
 			const reconnectWin = m.windows.at(-1)!;
 			assert.ok(reconnectWin.loadedFile.endsWith("remote-reconnect.html"));
 			assert.ok(reconnectWin.options.webPreferences.preload.endsWith("preload-setup.cjs"));
@@ -710,7 +711,9 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 				senderFrame: reconnectWin.webContents.mainFrame,
 			});
 			assert.deepEqual(JSON.parse(JSON.stringify(reconnectRes)), { ok: true, serverUrl: originA });
-			const remoteWinA2 = m.windows.at(-1)!;
+			assert.ok(reconnectWin.isDestroyed());
+			const remoteWinA2 = remoteWinA;
+			assert.equal(remoteWinA2.isDestroyed(), false);
 			assert.equal(remoteWinA2.loadedUrl, originA);
 
 			// Remote context menu on frameless window exposes Change Server URL…, Reload, and Reconnect
@@ -729,6 +732,7 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 			changeUrlMenuItem.click!();
 			const menuSetupWin = m.windows.at(-1)!;
 			assert.ok(menuSetupWin.loadedFile.endsWith("setup.html"));
+			assert.ok(remoteWinA2.isDestroyed(), "server changes discard the previous tab");
 
 			// Stale remoteWinA2 did-fail-load must be a no-op once no longer currentRemoteWindow
 			(remoteWinA2 as unknown as { destroyed: boolean }).destroyed = false;
@@ -759,7 +763,8 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 				sender: reconnectWinB.webContents,
 				senderFrame: reconnectWinB.webContents.mainFrame,
 			});
-			const remoteWinB2 = m.windows.at(-1)!;
+			const remoteWinB2 = remoteWinB;
+			assert.equal(remoteWinB2.isDestroyed(), false);
 
 			// 8. Remote-mode auto-update preference persists cleanly in remote-config.json
 			const preAuto = await m.handleMap.get("lh:remote:get-auto-update")!({

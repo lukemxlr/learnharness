@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 import { resolveRepoDir, ServerController } from "../harness/server-controller.mjs";
 import {
 	bootStack,
+	tutorRequests,
 	composerInput,
 	createChatSession,
 	DEFAULT_USER,
@@ -393,7 +394,9 @@ test.describe("Tier 2 — F2: Mock Provider Faults, Isolation & Concurrency", ()
 
 			await loginBrowser(page, stack.baseUrl);
 			await page.goto(`${stack.baseUrl}/chat/new`);
+			await expect(composerInput(page)).toBeVisible();
 			await page.getByTestId("stats-model").click();
+			await expect(page.getByTestId("stats-model")).toHaveAttribute("aria-expanded", "true");
 			await expect(page.getByTestId("model-menu")).toBeVisible();
 			await expect(page.getByTestId("model-menu")).toContainText(/No models/i);
 			expect(pageErrors).toEqual([]);
@@ -496,8 +499,7 @@ test.describe("Tier 2 — F2: Mock Provider Faults, Isolation & Concurrency", ()
 			expect(chatBText).toContain("Prompt-Beta-222");
 			expect(chatBText).not.toContain("Prompt-Alpha-111");
 
-			const ledger = await stack.mock.getRequests();
-			expect(ledger.count).toBe(2);
+			expect(await tutorRequests(stack.mock)).toHaveLength(2);
 		} finally {
 			await stack.cleanup();
 		}

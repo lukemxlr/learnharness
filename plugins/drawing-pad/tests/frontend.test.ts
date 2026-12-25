@@ -264,3 +264,41 @@ it("scopes .drawing-pad-root in its own stacking context below the host Close bu
   assert.match(body, /\bisolation\s*:\s*isolate\s*;/, ".drawing-pad-root must set isolation: isolate");
   assert.match(body, /\bz-index\s*:\s*0\s*;/, ".drawing-pad-root must set z-index: 0");
 });
+
+it("registers a dockable surface page window when host supports registerPageWindow with close", async () => {
+  const f = fixture();
+  let registered: Record<string, unknown> | undefined;
+  const opens: unknown[] = [];
+  const closes: unknown[] = [];
+  let disposedWindow = 0;
+  (f.ctx as unknown as Record<string, unknown>).registerPageWindow = (def: Record<string, unknown>) => {
+    registered = def;
+    return {
+      open(target: unknown) { opens.push(target); return { dispose() {} }; },
+      close(target: unknown) { closes.push(target); },
+      dispose() { disposedWindow++; },
+    };
+  };
+  const off = await activate(f.ctx);
+  try {
+    assert.ok(registered);
+    assert.equal(registered.id, "drawing-pad");
+    assert.equal(registered.presentation, "surface");
+    assert.equal(registered.background, "opaque");
+    assert.equal(registered.dockable, true);
+    const draw = f.actions.get("draw")!;
+    const target = {} as PluginActionContext & { surfaceTarget: unknown };
+    const context = {
+      placement: "top-bar", surface: "session", sessionId: "s1", kind: "teaching",
+      surfaceTarget: target, view: { messages: [], input: { type: "text" } },
+    } as unknown as PluginActionContext;
+    await draw.run(context);
+    assert.deepEqual(opens, [target]);
+    assert.equal(f.surface(), undefined, "uses registered page window instead of ad hoc openSurface");
+    await draw.run(context);
+    assert.deepEqual(closes, [target]);
+  } finally {
+    off();
+  }
+  assert.equal(disposedWindow, 1);
+});

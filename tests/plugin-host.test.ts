@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { zipSync, strToU8 } from "fflate";
+import { createHash } from "node:crypto";
+import { referenceTest } from "./helpers/plugin-reference.ts";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -481,4 +485,141 @@ test("document conversion preserves ordinary conversion errors and host disposal
 	const rejected = assert.rejects(f.host.convertDocument("example", documentRequest()), status(503));
 	await f.host.dispose(); assert.equal(captured.aborted, true);
 	pending.resolve(documentResult); await rejected;
+});
+
+referenceTest("host");
+
+function exampleRelease(version: string, id = "u62-example") {
+	const repository = "local/example";
+	const manifest = { apiVersion: 1, id, name: "Example", version, minAppVersion: "0.3.0", backend: "backend.cjs" };
+	const zip = Buffer.from(zipSync({
+		"manifest.json": strToU8(JSON.stringify(manifest)),
+		"backend.cjs": strToU8(`exports.activate = ctx => { ctx.handle("version", () => "${version}"); };`),
+	}));
+	const sha256 = createHash("sha256").update(zip).digest("hex");
+	const selection = { id, repository, version, sha256 };
+	const release = { ...manifest, sha256, tag: version, asset: "plugin.zip", publishedAt: "2026-01-01T00:00:00Z" };
+	const fetcher: typeof fetch = async url => String(url).endsWith(".json")
+		? Response.json({ schemaVersion: 1, plugins: [{ id, repository, name: "Example", description: "Test", author: "Local", releases: [release] }] })
+		: new Response(new Uint8Array(zip));
+	return { selection, fetcher };
+}
+
+test("catalog keeps installs off, preserves the running build on cancellation and retains data after removal", async t => {
+	const f = fixture(t);
+	const first = exampleRelease("1.0.0"), second = exampleRelease("1.1.0");
+	const { id } = first.selection;
+	const signal = new AbortController().signal;
+	await f.host.initialize();
+	await f.host.changeCatalog({ action: "install", ...first.selection }, signal, first.fetcher);
+	const installed = f.host.list()[0]!;
+	assert.equal(installed.enabled, false);
+	assert.equal(installed.repository, first.selection.repository);
+	assert.equal(f.servicesCreated(), 0);
+	await f.host.setEnabled(id, true);
+	assert.equal(await f.host.call(id, "version"), "1.0.0");
+	const data = path.join(f.directory, id, "data", "note.txt");
+	fs.mkdirSync(path.dirname(data), { recursive: true });
+	fs.writeFileSync(data, "keep");
+	const update = { action: "update" as const, ...second.selection, revision: installed.revision };
+	const abort = new AbortController();
+	await assert.rejects(f.host.changeCatalog(update, abort.signal, async (url, init) => {
+		const response = await second.fetcher(url, init);
+		if (String(url).endsWith(".zip")) abort.abort();
+		return response;
+	}), /abort/i);
+	assert.equal(abort.signal.aborted, true);
+	assert.equal(await f.host.call(id, "version"), "1.0.0");
+	await f.host.setEnabled(id, false);
+	await assert.rejects(f.host.changeCatalog(update, signal, async (url, init) =>
+		String(url).endsWith(".zip") ? new Response("changed") : second.fetcher(url, init)), /checksum/);
+	assert.equal(f.host.list()[0]?.revision, installed.revision);
+	await f.host.changeCatalog(update, signal, second.fetcher);
+	await assert.rejects(f.host.setEnabled(id, true), /restart/i);
+	await f.host.dispose();
+	const restarted = createPluginHost(f.deps);
+	t.after(() => restarted.dispose());
+	await restarted.initialize();
+	const current = restarted.list()[0]!;
+	assert.equal(current.enabled, false);
+	assert.equal(current.manifest?.version, "1.1.0");
+	await assert.rejects(restarted.setEnabled(id, true), /restart/i);
+	await restarted.dispose();
+	// Only a fresh process unloads the old native CommonJS module.
+	execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+		import assert from "node:assert/strict";
+		import { createPluginHost } from "./src/server/plugin-host.ts";
+		const host = createPluginHost({ directory: process.argv[1], appVersion: "0.3.7",
+			createServices: () => ({ agents: { dispose() {} }, workers: { dispose() {} } }) });
+		await host.initialize();
+		const id = process.argv[2];
+		await host.setEnabled(id, true);
+		assert.equal(await host.call(id, "version"), "1.1.0");
+		await host.setEnabled(id, false);
+		const remove = { action: "remove", id, repository: "local/example", revision: host.list()[0].revision };
+		const offline = async () => { throw new Error("Removal must be offline"); };
+		await assert.rejects(host.changeCatalog({ ...remove, revision: process.argv[3] }, new AbortController().signal, offline));
+		await host.changeCatalog(remove, new AbortController().signal, offline);
+		assert.equal(host.list().length, 0);
+		await host.dispose();
+	`, f.directory, id, installed.revision], { timeout: 60000 });
+	assert.equal(fs.readFileSync(data, "utf8"), "keep");
+	assert.equal(fs.existsSync(path.join(f.directory, id, "dist")), false);
+});
+
+test("catalog cannot overwrite a local or Core plugin or a locally changed build", async t => {
+	const f = fixture(t);
+	const local = f.plugin("local");
+	const core = f.plugin("builtin");
+	const host = createPluginHost({ ...f.deps, core: { ids: ["builtin"], directory: path.join(f.root, "core"), dataDirectory: path.join(f.root, "data") } });
+	t.after(() => host.dispose());
+	await host.initialize();
+	const signal = new AbortController().signal;
+	for (const id of ["local", "builtin"]) {
+		const pkg = exampleRelease("1.0.0", id);
+		await assert.rejects(host.changeCatalog({ action: "install", ...pkg.selection }, signal, pkg.fetcher));
+	}
+	for (const dir of [local, core]) assert.ok(fs.existsSync(path.join(dir, "backend.cjs")));
+	const first = exampleRelease("1.0.0"), second = exampleRelease("2.0.0");
+	await host.changeCatalog({ action: "install", ...first.selection }, signal, first.fetcher);
+	const { id } = first.selection;
+	const revision = host.list().find(row => row.id === id)!.revision;
+	const edit = path.join(f.directory, id, "dist", "extra.txt");
+	fs.writeFileSync(edit, "local edit");
+	await assert.rejects(host.changeCatalog({ action: "update", ...second.selection, revision }, signal, second.fetcher));
+	await assert.rejects(host.changeCatalog({ action: "remove", ...first.selection, revision }, signal, first.fetcher));
+	assert.equal(fs.readFileSync(edit, "utf8"), "local edit");
+});
+
+test("cold start restores the previous attested dist after an interrupted swap and refuses ambiguous files", async t => {
+	const f = fixture(t);
+	const first = exampleRelease("1.0.0");
+	const { id } = first.selection;
+	await f.host.initialize();
+	await f.host.changeCatalog({ action: "install", ...first.selection }, new AbortController().signal, first.fetcher);
+	await f.host.dispose();
+	const dist = path.join(f.directory, id, "dist");
+	const stage = fs.mkdtempSync(path.join(f.directory, ".catalog-stage-"));
+	const candidate = path.join(stage, id, "dist");
+	fs.cpSync(dist, candidate, { recursive: true });
+	fs.writeFileSync(path.join(candidate, "backend.cjs"), "throw new Error('never load')");
+	fs.renameSync(dist, path.join(stage, "old-dist"));
+	fs.cpSync(candidate, dist, { recursive: true });
+	const recovered = createPluginHost(f.deps);
+	t.after(() => recovered.dispose());
+	await recovered.initialize();
+	assert.equal(recovered.list()[0]?.status, "disabled");
+	assert.match(fs.readFileSync(path.join(dist, "backend.cjs"), "utf8"), /1\.0\.0/);
+	assert.equal(fs.existsSync(stage), false);
+	await recovered.dispose();
+	const unknown = fs.mkdtempSync(path.join(f.directory, ".catalog-stage-"));
+	fs.cpSync(dist, path.join(unknown, id, "dist"), { recursive: true });
+	fs.cpSync(dist, path.join(unknown, "old-dist"), { recursive: true });
+	fs.writeFileSync(path.join(dist, "backend.cjs"), "local change");
+	const blocked = createPluginHost(f.deps);
+	t.after(() => blocked.dispose());
+	await blocked.initialize();
+	assert.equal(blocked.list()[0]?.status, "error");
+	assert.equal(fs.readFileSync(path.join(dist, "backend.cjs"), "utf8"), "local change");
+	assert.equal(fs.existsSync(unknown), true);
 });

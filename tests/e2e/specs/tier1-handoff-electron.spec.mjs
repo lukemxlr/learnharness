@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 import { resolveRepoDir, runNode26Cli } from "../harness/server-controller.mjs";
 import {
 	bootStack,
+	singleTutorRequest,
 	composerInput,
 	createChatSession,
 	loginApi,
@@ -115,8 +116,7 @@ test.describe("Tier 1 — F7: Live Stream Keepalive & Multi-Device Resync Handof
 			await expect(ipadPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 			await expect(desktopPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 
-			const ledger = await stack.mock.getRequests();
-			expect(ledger.count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await desktopCtx.close();
 			await ipadCtx.close();
@@ -161,7 +161,7 @@ test.describe("Tier 1 — F7: Live Stream Keepalive & Multi-Device Resync Handof
 			});
 
 			await expect(ipadPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await desktopCtx.close();
 			await ipadCtx.close();
@@ -194,7 +194,7 @@ test.describe("Tier 1 — F7: Live Stream Keepalive & Multi-Device Resync Handof
 			await page.getByRole("button", { name: "Send" }).click();
 
 			await expect(page.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 			const chunkMatches = await page.getByText("Chunk 25/25:").count();
 			expect(chunkMatches).toBe(1);
 		} finally {

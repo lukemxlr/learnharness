@@ -1,3 +1,4 @@
+import { applyViewport } from "../helpers/viewport-matrix.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,6 +10,7 @@ import {
 	assertPopoversInViewport,
 	assertTouchTargets,
 	bootStack,
+	singleTutorRequest,
 	composerInput,
 	createChatSession,
 	loginApi,
@@ -115,8 +117,8 @@ test.describe("Tier 1 — F9: Chat & Question Attachments (Images, PDFs, Ctrl+V)
 			await page.getByRole("button", { name: "Send" }).click();
 
 			await expect(page.getByText(new RegExp(`sha256=${shaPrefix}`))).toBeVisible({ timeout: 15_000 });
-			const ledger = await stack.mock.getRequests();
-			expect(ledger.requests[ledger.requests.length - 1].images.length).toBe(1);
+			const tutor = await singleTutorRequest(stack.mock);
+			expect(tutor.images.length).toBe(1);
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -153,8 +155,8 @@ test.describe("Tier 1 — F9: Chat & Question Attachments (Images, PDFs, Ctrl+V)
 			await page.getByRole("button", { name: "Send" }).click();
 
 			await expect(page.getByText(/Synthetic tutor response/i)).toBeVisible({ timeout: 15_000 });
-			const ledger = await stack.mock.getRequests();
-			const rawReq = JSON.stringify(ledger.requests[ledger.requests.length - 1]);
+			const tutor = await singleTutorRequest(stack.mock);
+			const rawReq = JSON.stringify(tutor);
 			expect(rawReq).toContain("Projectile trajectory equation");
 		} finally {
 			await context.close();
@@ -224,8 +226,7 @@ test.describe("Tier 1 — F9: Chat & Question Attachments (Images, PDFs, Ctrl+V)
 			await page.getByRole("button", { name: /Submit answer/i }).click();
 			await expect(page.getByText(/VISION_ECHO count=1/)).toBeVisible({ timeout: 15_000 });
 
-			const ledger = await stack.mock.getRequests();
-			const turnReq = ledger.requests[ledger.requests.length - 1];
+			const turnReq = await singleTutorRequest(stack.mock);
 			expect(turnReq.images.length).toBe(1);
 			expect(JSON.stringify(turnReq.messages)).toContain("Gravity accelerates downward");
 		} finally {
@@ -259,8 +260,8 @@ test.describe("Tier 1 — F9: Chat & Question Attachments (Images, PDFs, Ctrl+V)
 			await submitBtn.click();
 
 			await expect(page.getByText(/received 1 image/i)).toBeVisible({ timeout: 15_000 });
-			const ledger = await stack.mock.getRequests();
-			expect(ledger.requests[ledger.requests.length - 1].images.length).toBe(1);
+			const tutor = await singleTutorRequest(stack.mock);
+			expect(tutor.images.length).toBe(1);
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -305,7 +306,7 @@ test.describe("Tier 1 — F9: Chat & Question Attachments (Images, PDFs, Ctrl+V)
 });
 
 test.describe("Tier 1 — F10: Overhauled Drawing Pad (Bild 3 -> Bild 1)", () => {
-	test("T1-F10-01: Overhauled Drawing Pad full-canvas layout, Karoraster grid, and collapsible Question", async ({ browser }) => {
+	test("T1-F10-01: Drawing Pad portrait split layout, Karoraster grid, and collapsible Question", async ({ browser }) => {
 		const stack = await bootStack({ mockOptions: { chunkDelayMs: 5 } });
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-MD-PORT"]));
 		const page = await context.newPage();
@@ -324,7 +325,13 @@ test.describe("Tier 1 — F10: Overhauled Drawing Pad (Bild 3 -> Bild 1)", () =>
 			await expect(canvas).toBeVisible();
 			const box = await canvas.boundingBox();
 			expect(box.width).toBeGreaterThan(700);
-			expect(box.height).toBeGreaterThan(600);
+			// Portrait shares the workspace equally with the lesson. The tool
+			// strip and border use 62 CSS px of the drawing pane.
+			const workspace = await page.locator("[data-session-workspace][data-drawing-alongside]").boundingBox();
+			const frame = await page.locator("[data-plugin-session-surface-frame]").boundingBox();
+			expect(Math.abs(frame.height - workspace.height / 2)).toBeLessThanOrEqual(1);
+			expect(box.height).toBeGreaterThanOrEqual(frame.height - 64);
+			expect(box.height).toBeGreaterThan(480);
 
 			// Toggle Karoraster grid & Question context bar
 			await toggleKarorasterGrid(page);
@@ -582,12 +589,12 @@ test.describe("Tier 1 — F11: iPadOS Safari / WebKit Responsive Shell & Touch E
 			await page.goto(`${stack.baseUrl}/chat/chat_synth_teach_01`);
 			await assertNoHorizontalOverflow(page);
 
-			const openBtn = page.getByRole("button", { name: /Open (?:menu|sidebar)/i });
-			if (await openBtn.isVisible()) {
-				await openBtn.tap();
-			}
-			await expect(page.getByTestId("new-session")).toBeVisible();
+			await page.getByRole("button", { name: "Open menu", exact: true }).tap();
+			const session = page.getByTestId("new-session");
+			await expect(session).toBeVisible();
 			await assertNoHorizontalOverflow(page);
+			await page.getByRole("button", { name: "Close menu", exact: true }).tap();
+			await expect(session).toBeHidden();
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -653,7 +660,8 @@ test.describe("Tier 1 — F11: iPadOS Safari / WebKit Responsive Shell & Touch E
 		try {
 			await loginBrowser(page, stack.baseUrl);
 			await page.goto(`${stack.baseUrl}/chat/chat_synth_teach_01`);
-			await assertTouchTargets(page, ['[aria-label="Open sidebar"]', '[data-testid="stats-model"]']);
+			await expect(page.getByRole("button", { name: "Open menu", exact: true })).toBeVisible();
+			await assertTouchTargets(page, ['[aria-label="Open menu"]', '[data-testid="stats-model"]']);
 			const prose = page.getByText(/trajectory forms a parabola/i).first();
 			await expect(prose).toBeVisible();
 			await prose.tap();
@@ -699,9 +707,8 @@ test.describe("Tier 1 — F11: iPadOS Safari / WebKit Responsive Shell & Touch E
 			await closeDrawingPad(page);
 			await expect(canvas).toBeHidden();
 
-			await page.setViewportSize({ width: 1180, height: 820 });
-			await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1180, 820]);
-			await page.setViewportSize({ width: 375, height: 1024 });
+			await applyViewport(page, "VP-MD-LAND");
+			await applyViewport(page, "VP-SPLIT-1");
 
 			await expect(page.getByRole("radio").nth(1)).toHaveAttribute("aria-checked", "true");
 			await expect(questionInput(page, "thinking")).toContainText("Preserved orientation reasoning");

@@ -167,7 +167,8 @@ it("offers Cite for a transcript selection while Drawing Pad retains focus", asy
 		Object.assign(window, { getSelection: () => ({ rangeCount: 1, getRangeAt: () => range, removeAllRanges() {} }) });
 		await act(async () => {
 			document.dispatchEvent(new window.Event("selectionchange"));
-			await new Promise(resolve => setTimeout(resolve, 30));
+			// Let the observer's zero-delay task schedule its layout frame first.
+			await new Promise<void>(resolve => setTimeout(() => window.requestAnimationFrame(() => resolve()), 0));
 		});
 		const cite = document.querySelector<HTMLButtonElement>('[data-testid="selection-toolbar"] button');
 		assert.ok(cite);

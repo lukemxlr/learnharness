@@ -53,7 +53,9 @@ function fakeModel(id = "mock-m4-a06"): Model<any> {
 }
 
 describe("M4 / A06 — Tutor context, prior knowledge, loop breaker & DE/EN consistency", () => {
-	it("includes exam date, excluded topics, permitted aids, plan section, and prior-knowledge signal with and without prior evidence (and survives compaction)", async () => {
+	it("includes exam date, excluded topics, permitted aids, plan section, and prior-knowledge signal with and without prior evidence (and survives compaction)", async t => {
+		// Keep the fixture between the prior evidence and the scheduled exam.
+		t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-15T12:00:00Z") });
 		const { createGoal, launchGoalSession, updateGoal } = await import("../src/server/goals.ts");
 		const { buildTutorMemoryBriefForChat } = await import("../src/server/learner-memory.ts");
 		const { stores } = await import("../src/server/stores.ts");

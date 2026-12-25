@@ -11,6 +11,14 @@ describe("placeSideThread", () => {
 		assert.equal(p.maxHeight, Math.min(0.6 * 900, 790 - 8 - 8));
 	});
 
+	it("overlaps a tall dock only as much as needed instead of collapsing to a thin strip (#1397)", () => {
+		const p = placeSideThread({ kind: "dock", rect: { left: 300, right: 1000, top: 40, bottom: 860 }, viewport, contentHeight: 300 });
+		assert.equal(p.maxHeight, SIDE_THREAD_MIN_HEIGHT);
+		assert.equal(p.style.left, 300);
+		assert.equal(p.style.width, 700);
+		assert.equal(p.style.bottom, viewport.height - 8 - SIDE_THREAD_MIN_HEIGHT);
+	});
+
 	it("opens below a passage, and flips above when the content no longer fits below", () => {
 		const rect = { left: 900, right: 1300, top: 520, bottom: 545 };
 		const small = placeSideThread({ kind: "rect", rect, viewport, contentHeight: 200 });

@@ -399,10 +399,13 @@ export class ServerController {
 			...(options.extraEnv || {}),
 		});
 
+		// On Windows child.kill("SIGTERM") forcibly terminates the process.
+		// Use the packaged Electron shutdown protocol instead.
+		const windows = process.platform === "win32";
 		const child = spawn(this.node26Bin, [serverJs], {
 			cwd: this.standaloneDir,
 			env,
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: windows ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
 		});
 		this.process = child;
 		child.stdout.on("data", (d) => this._appendLog(`[stdout] ${d.toString("utf8").trimEnd()}`));
@@ -471,26 +474,27 @@ export class ServerController {
 	async stop(graceMs = 5000) {
 		const child = this.process;
 		if (!child) return { code: 0, signal: null };
-		child.kill("SIGTERM");
-		const result = await Promise.race([
-			this._exitPromise,
-			new Promise((resolve) =>
-				setTimeout(() => {
-					try {
-						child.kill("SIGKILL");
-					} catch {
-						/* ignore */
-					}
-					resolve({ code: null, signal: "SIGKILL" });
-				}, graceMs),
-			),
-		]);
-		this.process = null;
-		return result;
+		if (child.connected) child.send({ type: "lh:shutdown" });
+		else child.kill("SIGTERM");
+		const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+		try {
+			return await this._exitPromise;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	async crash() {
+		if (!this.process) throw new Error("No running server");
+		this.process.kill("SIGKILL");
+		return this._exitPromise;
 	}
 
 	async restart(overrideOptions = {}) {
-		await this.stop();
+		const exit = await this.stop();
+		if (exit.signal || exit.code !== 0) {
+			throw new Error("Server did not shut down cleanly: " + JSON.stringify(exit));
+		}
 		return this.start({ ...(this.lastStartOptions || {}), ...overrideOptions, port: this.port });
 	}
 

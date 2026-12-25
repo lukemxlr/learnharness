@@ -1,3 +1,4 @@
+import { referenceTest } from "./helpers/plugin-reference.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -114,3 +115,5 @@ void [stop, input, invalid];
 		assert.equal(check.status, 0, String(check.stdout) + String(check.stderr));
 	} finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+referenceTest("types");

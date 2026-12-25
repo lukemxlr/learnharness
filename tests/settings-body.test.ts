@@ -289,7 +289,7 @@ describe("SETTINGS_SECTIONS (the route's section map)", () => {
 	it("maps all supported record sections including learner", () => {
 		assert.deepEqual(
 			Object.keys(SETTINGS_SECTIONS),
-			["general", "chat", "agent", "appearance", "graph", "compaction", "models", "dictation", "claudeCode", "learner"],
+			["general", "chat", "agent", "appearance", "graph", "compaction", "models", "dictation", "claudeCode", "antigravity", "learner"],
 		);
 	});
 });

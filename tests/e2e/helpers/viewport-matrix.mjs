@@ -1,3 +1,5 @@
+import { expect } from "@playwright/test";
+import { drawingCanvas, waitForDrawingLayout } from "./drawing-pad.mjs";
 import { VIEWPORT_MATRIX, viewportContextOptions } from "./e2e-session.mjs";
 
 export { VIEWPORT_MATRIX, viewportContextOptions };
@@ -49,11 +51,17 @@ export async function applyViewport(page, keyOrPreset) {
 	if (!vp || !Number.isFinite(vp.width) || !Number.isFinite(vp.height)) {
 		throw new Error(`Invalid viewport preset: ${String(keyOrPreset)}`);
 	}
+	const canvas = drawingCanvas(page);
+	const drawing = await canvas.isVisible();
+	const start = Date.now();
+	const label = `${vp.width}x${vp.height}, drawing ${drawing ? "open" : "closed"}`;
+	console.log("Resize started", label);
 	await page.setViewportSize({ width: vp.width, height: vp.height });
-	// Wait two animation frames so WebKit finishes post-resize reflow before geometry assertions.
-	await page.evaluate(
-		() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-	);
+	await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([vp.width, vp.height]);
+	// Let the responsive shell reflow before measuring the drawing buffer.
+	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	if (drawing) await waitForDrawingLayout(canvas);
+	console.log("Resize complete", label, Date.now() - start, "ms");
 	return vp;
 }
 

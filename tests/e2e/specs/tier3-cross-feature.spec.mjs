@@ -20,6 +20,8 @@ import {
 } from "../helpers/drawing-pad.mjs";
 import {
 	bootStack,
+	singleTutorRequest,
+	prepareStack,
 	composerInput,
 	createChatSession,
 	discoverCustomProviderModels,
@@ -178,7 +180,7 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 			await expect(ipadPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 			await expect(deskPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await deskCtx.close();
 			await ipadCtx.close();
@@ -272,7 +274,7 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 	});
 
 	test("T3-06 (F6+F1): Profile Migration + SHA-256 Attachment Store", async () => {
-		const stack = await bootStack({ seedProfile: false });
+		const stack = await prepareStack({ seedProfile: false });
 		const srcProfile = path.join(stack.ctrl.rootDir, "src-profile");
 		const bundleDir = path.join(stack.ctrl.rootDir, "bundle");
 		try {
@@ -301,8 +303,9 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 				stack.ctrl.dataDir,
 				"--apply",
 			]);
-			expect(imp.code).toBe(0);
+			expect(imp.code, imp.stderr).toBe(0);
 
+			await stack.ctrl.start();
 			const { cookie } = await loginApi(stack.baseUrl);
 			for (const [sha, expected] of [
 				[vectorSha, vectorBytes],
@@ -320,7 +323,7 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 	});
 
 	test("T3-07 (F6+F4): Migrated Profile + Fresh Single-Account Login", async ({ browser }) => {
-		const stack = await bootStack({ seedProfile: false, initAuth: false });
+		const stack = await prepareStack({ seedProfile: false, initAuth: false });
 		const bundleDir = path.join(stack.ctrl.rootDir, "bundle");
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-DESK-REF"]));
 		const page = await context.newPage();
@@ -341,10 +344,11 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 				stack.ctrl.dataDir,
 				"--apply",
 			]);
-			expect(imp.code).toBe(0);
+			expect(imp.code, imp.stderr).toBe(0);
 
 			await stack.ctrl.initAuth({ username: "migrateduser", password: "MigratedPassword123!" });
 
+			await stack.ctrl.start();
 			expect((await fetch(`${stack.baseUrl}/api/chats`)).status).toBe(401);
 			expect((await fetch(`${stack.baseUrl}/api/graph`)).status).toBe(401);
 
@@ -365,7 +369,7 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 	});
 
 	test("T3-08 (F6+F9): Migrated Session + New Multi-Device Attachment", async ({ browser }) => {
-		const stack = await bootStack({ seedProfile: false, mockOptions: { chunkDelayMs: 5 } });
+		const stack = await prepareStack({ seedProfile: false, mockOptions: { chunkDelayMs: 5 } });
 		const bundleDir = path.join(stack.ctrl.rootDir, "bundle");
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-DESK-REF"]));
 		const page = await context.newPage();
@@ -386,9 +390,10 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 				stack.ctrl.dataDir,
 				"--apply",
 			]);
-			expect(imp.code).toBe(0);
+			expect(imp.code, imp.stderr).toBe(0);
 
 			// Bind custom provider to mock server after migration
+			await stack.ctrl.start();
 			const { cookie } = await loginApi(stack.baseUrl);
 			const cpGet = await fetch(`${stack.baseUrl}/api/custom-provider`, { headers: { Cookie: cookie } });
 			await fetch(`${stack.baseUrl}/api/custom-provider`, {
@@ -454,7 +459,7 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 			await expect(ipadPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 			await expect(deskPage.getByText("Chunk 25/25:")).toBeVisible({ timeout: 25_000 });
 
-			expect((await stack.mock.getRequests()).count).toBe(1);
+			await singleTutorRequest(stack.mock);
 		} finally {
 			await deskCtx.close();
 			await ipadCtx.close();
@@ -542,8 +547,8 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 			await page.getByRole("button", { name: /Submit answer/i }).click();
 			await expect(page.getByText(/VISION_ECHO count=2/)).toBeVisible({ timeout: 15_000 });
 
-			const ledger = await stack.mock.getRequests();
-			expect(ledger.requests.at(-1).images.length).toBe(2);
+			const tutor = await singleTutorRequest(stack.mock);
+			expect(tutor.images.length).toBe(2);
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -657,6 +662,20 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 
 			await addDrawingToAnswer(ipadPage);
 			await questionInput(ipadPage, "answer").fill("[ECHO_VISION] synced drawing");
+			await ipadPage.reload();
+			await expect(questionInput(ipadPage, "answer")).toHaveText("[ECHO_VISION] synced drawing");
+			await expect(ipadPage.getByTestId("question-dock").locator("img")).toHaveCount(1);
+			await expect(questionInput(deskPage, "answer")).toHaveText("");
+			await expect(deskPage.getByTestId("question-dock").locator("img")).toHaveCount(0);
+			const dock = ipadPage.getByTestId("question-dock");
+			await expect.poll(() => dock.locator("img").evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+			await dock.getByRole("button", { name: /Remove .*png/i }).click();
+			await expect(dock.locator("img")).toHaveCount(0);
+			await ipadPage.reload();
+			await expect(questionInput(ipadPage, "answer")).toHaveText("[ECHO_VISION] synced drawing");
+			await expect(dock.locator("img")).toHaveCount(0);
+			await openDrawingPad(ipadPage);
+			await addDrawingToAnswer(ipadPage);
 			await ipadPage.getByRole("button", { name: /Submit answer/i }).click();
 
 			await expect(ipadPage.getByText(/VISION_ECHO count=1/)).toBeVisible({ timeout: 15_000 });
@@ -697,8 +716,8 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 			await page.getByRole("button", { name: "Send" }).click();
 
 			await expect(page.getByText(/Synthetic tutor response/i)).toBeVisible({ timeout: 15_000 });
-			const ledger = await stack.mock.getRequests();
-			expect(JSON.stringify(ledger.requests.at(-1))).toContain("Projectile trajectory equation");
+			const tutor = await singleTutorRequest(stack.mock);
+			expect(JSON.stringify(tutor)).toContain("Projectile trajectory equation");
 		} finally {
 			await context.close();
 			await stack.cleanup();
@@ -736,4 +755,151 @@ test.describe("Tier 3 — Cross-Feature Pairwise Integrations", () => {
 			await stack.cleanup();
 		}
 	});
+});
+
+for (const planned of [false, true]) {
+	test(`E2: private composer draft in ${planned ? "planned lesson" : "free session"}`, async ({ browser }) => {
+		test.slow();
+		const stack = await bootStack();
+		const tablet = await browser.newContext(viewportContextOptions("VP-MD-PORT"));
+		const desktop = await browser.newContext(viewportContextOptions("VP-DESK-REF"));
+		try {
+			const { cookie } = await loginApi(stack.baseUrl);
+			const other = await createChatSession(stack.baseUrl, cookie, { title: "Other session" });
+			const page = await tablet.newPage();
+			await loginBrowser(page, stack.baseUrl);
+			let id;
+			if (planned) {
+				const res = await page.request.post(stack.baseUrl + "/api/goals", {
+					data: { kind: "exam", title: "A4 Chemistry", subject: "Chemistry", topics: ["Redox"] },
+				});
+				expect(res.status()).toBe(201);
+				const { goal } = await res.json();
+				const lesson = await page.request.post(stack.baseUrl + "/api/goals/" + goal.id + "/sessions", {
+					data: { mode: "teach", nodeId: goal.nodes[0].id },
+				});
+				expect(lesson.status()).toBe(201);
+				id = (await lesson.json()).chatId;
+			} else {
+				id = (await createChatSession(stack.baseUrl, cookie)).id;
+			}
+			const url = stack.baseUrl + "/chat/" + id;
+			await page.goto(url);
+			const input = composerInput(page);
+			await input.fill("Explain oxidation");
+			await page.getByRole("button", { name: "Send", exact: true }).click();
+			const answer = page.getByText(/Synthetic tutor response/i).first();
+			await expect(answer).toBeVisible({ timeout: 15000 });
+			const draft = "Private draft " + id;
+			await input.fill(draft);
+			await answer.tap();
+			await page.getByTestId("side-conversation-button").first().tap();
+			const side = page.getByTestId("side-thread-input");
+			await expect(side).toHaveValue("");
+			await side.fill("Side only");
+			await page.getByRole("button", { name: "Close side conversation" }).tap();
+			await expect(input).toHaveText(draft);
+			await answer.tap();
+			await page.getByTestId("side-conversation-button").first().tap();
+			await expect(side).toHaveValue("Side only");
+			await page.getByRole("button", { name: "Close side conversation" }).tap();
+			await expect(input).toHaveText(draft);
+			await page.reload();
+			await expect(input).toHaveText(draft);
+			await answer.tap();
+			await page.getByTestId("side-conversation-button").first().tap();
+			await expect(side).toHaveValue("Side only");
+			await side.fill("");
+			await page.getByRole("button", { name: "Close side conversation" }).tap();
+			await page.reload();
+			await answer.tap();
+			await page.getByTestId("side-conversation-button").first().tap();
+			await expect(side).toHaveValue("");
+			await page.getByRole("button", { name: "Close side conversation" }).tap();
+			const second = await desktop.newPage();
+			await loginBrowser(second, stack.baseUrl);
+			await second.goto(url);
+			await expect(second.getByText(/Synthetic tutor response/i).first()).toBeVisible();
+			await expect(composerInput(second)).toHaveText("");
+			await composerInput(second).fill("Desktop only");
+			await second.reload();
+			await expect(composerInput(second)).toHaveText("Desktop only");
+			await page.goto(stack.baseUrl + "/chat/" + other.id);
+			await expect(input).toHaveText("");
+			await page.goto(url);
+			await expect(input).toHaveText(draft);
+			const history = await page.request.get(stack.baseUrl + "/api/chats/" + id);
+			expect(history.ok()).toBe(true);
+			expect(await history.text()).not.toContain(draft);
+			expect(JSON.stringify(await stack.mock.getRequests())).not.toContain(draft);
+			await page.getByRole("button", { name: "Send", exact: true }).click();
+			await expect(input).toHaveText("");
+			await page.reload();
+			await expect(input).toHaveText("");
+		} finally {
+			await tablet.close();
+			await desktop.close();
+			await stack.cleanup();
+		}
+	});
+}
+
+test("E2: failed delivery, delayed acceptance, discard and logout", async ({ page }) => {
+	test.slow();
+	const stack = await bootStack();
+	try {
+		const { cookie } = await loginApi(stack.baseUrl);
+		const chat = await createChatSession(stack.baseUrl, cookie);
+		const url = stack.baseUrl + "/chat/" + chat.id;
+		await loginBrowser(page, stack.baseUrl);
+		await page.goto(url);
+		const input = composerInput(page);
+		const send = page.getByRole("button", { name: "Send", exact: true });
+		await input.fill("Keep after failure");
+		await page.route("**/api/chat", route => route.fulfill({ status: 400, body: "Rejected by test" }), { times: 1 });
+		const failure = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.status() === 400);
+		await send.click();
+		await failure;
+		await expect(input).toHaveText("Keep after failure");
+		await page.reload();
+		await expect(input).toHaveText("Keep after failure");
+
+		// Hold just the POST until the next edit, then let the real server accept it.
+		let release;
+		const pending = new Promise(resolve => { release = resolve; });
+		await page.route("**/api/chat", async route => {
+			await pending;
+			await route.continue();
+		}, { times: 1 });
+		const sent = page.waitForRequest("**/api/chat");
+		await send.click();
+		await sent;
+		try {
+			await input.press("End");
+			await input.pressSequentially(" edited");
+			await expect(input).toHaveText("Keep after failure edited");
+		} finally {
+			release();
+		}
+		await expect(page.getByText(/Synthetic tutor response/i).first()).toBeVisible({ timeout: 15000 });
+		await expect(input).toHaveText("Keep after failure edited");
+		await page.reload();
+		await expect(input).toHaveText("Keep after failure edited");
+		await input.press("Control+a");
+		await input.press("Backspace");
+		await expect(input).toHaveText("");
+		await page.reload();
+		await expect(input).toHaveText("");
+		await input.fill("Private before logout");
+		await page.getByTestId("settings-entry").click();
+		await page.getByTestId("settings-nav-general").click();
+		await page.getByTestId("settings-sign-out").click();
+		await expect(page).toHaveURL(/\/login/);
+		expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("lh:composer:")))).toEqual([]);
+		await loginBrowser(page, stack.baseUrl);
+		await page.goto(url);
+		await expect(input).toHaveText("");
+	} finally {
+		await stack.cleanup();
+	}
 });

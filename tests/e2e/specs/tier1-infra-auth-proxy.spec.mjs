@@ -11,6 +11,7 @@ import {
 } from "../harness/server-controller.mjs";
 import {
 	bootStack,
+	singleTutorRequest,
 	composerInput,
 	createChatSession,
 	DEFAULT_USER,
@@ -295,9 +296,7 @@ test.describe("Tier 1 — F2: Isolated Test LLM Provider & Synthetic Fixtures", 
 				streamText.includes(`sha256=${expectedShaPrefix}`) || chatJson.includes(`sha256=${expectedShaPrefix}`),
 			).toBe(true);
 
-			const ledger = await stack.mock.getRequests();
-			expect(ledger.count).toBeGreaterThanOrEqual(1);
-			const last = ledger.requests[ledger.requests.length - 1];
+			const last = await singleTutorRequest(stack.mock);
 			expect(last.images.length).toBeGreaterThanOrEqual(1);
 			expect(last.images[0].sha256).toContain(expectedShaPrefix);
 		} finally {
