@@ -63,6 +63,11 @@ export async function refreshConnectionCatalog(
 	provider?: string,
 	options?: { force?: boolean; ttlMs?: number },
 ): Promise<void> {
+	// Discovery owns its TTL and in-flight work. Always let it check for revoked opt-in.
+	if (provider === ANTIGRAVITY_PROVIDER) {
+		await refreshAntigravityCatalog({ force: options?.force });
+		return;
+	}
 	const cache = getCatalogRefreshCache();
 	const key = provider ?? "*";
 	const ttlMs = options?.ttlMs ?? DEFAULT_CATALOG_TTL_MS;
@@ -84,9 +89,6 @@ export async function refreshConnectionCatalog(
 			? refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses"))
 			: Promise.resolve(),
 		!provider || nativeSubscriptionId(provider) ? refreshSubscriptionModels() : Promise.resolve(),
-		// Native Antigravity discovery is explicit on-demand only — never block the
-		// shared picker GET on an unasked CLI spawn.
-		provider === ANTIGRAVITY_PROVIDER ? refreshAntigravityCatalog({ force }) : Promise.resolve(),
 	]).then(() => {
 		cache.lastRefreshedAt.set(key, Date.now());
 	}).finally(() => {

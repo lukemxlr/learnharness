@@ -56,7 +56,7 @@ export function defaultRunAcp(args: string[], options: RunAcpBinaryOptions): Chi
 	const binary = getAntigravityBinary();
 	// On POSIX the owned group includes AGY's per-session worker. Never send
 	// group signals to an injected runner or an arbitrary existing process.
-	return binary ? spawn(binary, args, { cwd: options.cwd, env: { ...options.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" }, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"], windowsHide: true }) : null;
+	return binary ? spawn(binary, args, { cwd: options.cwd, env: options.env, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"], windowsHide: true }) : null;
 }
 
 export function createAssistantSnapshot(model: Model<Api>): AssistantMessage & Pick<LhMessage, "cliContextWindow" | "cliContextUsed"> {
@@ -824,7 +824,7 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 					signal.throwIfAborted();
 					if (runAcp === defaultRunAcp && !antigravityRuntimeAllowed()) throw new Error(RUNTIME_UNAVAILABLE);
 					if (chatId && (liveChatSessions.has(chatId) || retiringSessions.has(chatId))) throw new Error(RETIREMENT_FAILED);
-					const env = externalCliEnv();
+					const env = { ...externalCliEnv(), AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
 					if (!mutationStarted) {
 						// Registration/occurrence and current reference checks immediately
 						// precede the host acceptance. No await through consumption and spawn.
