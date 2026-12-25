@@ -8,6 +8,11 @@ export type PluginUiCallback<T = void> = (value: T) => void | Promise<void>;
 /** Required caller lifetime, combined with plugin activation and any owning host
  * surface lifetime. Pass a per-mount signal for UI inside a view. */
 export interface PluginWidgetOptions { signal: AbortSignal }
+/** Opening-time options for a covering surface or floating window only. */
+export interface PluginDockableWidgetOptions extends PluginWidgetOptions {
+	/** Opt in to the host's Pin control when the owning page can show its right panel. Defaults to false. */
+	dockable?: boolean;
+}
 /** Control one registration/mount; handles do not persist plugin values. */
 export interface PluginWidgetHandle<Props> {
 	/** Shallow-merge props and callbacks; replace whole nested objects/arrays.
@@ -18,6 +23,118 @@ export interface PluginWidgetHandle<Props> {
 	 * UI content signals abort and cleanup runs; explicit overlay disposal is not
 	 * a user close notification and does not call onClose. */
 	dispose(): void;
+}
+/** Interactive widget focus, suitable for a question/problem editor's focus hook.
+ * Does nothing before render, after disposal, or when disabled or covered. */
+export interface PluginFocusableWidgetHandle<Props> extends PluginWidgetHandle<Props> { focus(): void }
+
+export interface PluginToggleProps {
+	/** Accessible name; supply any visible label in your own layout. */
+	label: string;
+	checked: boolean;
+	onChange: PluginUiCallback<boolean>;
+	disabled?: boolean;
+	title?: string;
+}
+export interface PluginSelectOption { value: string; label: string; disabled?: boolean }
+export interface PluginSelectProps {
+	/** Accessible name; supply any visible label in your own layout. */
+	label: string;
+	value: string;
+	options: readonly PluginSelectOption[];
+	onChange: PluginUiCallback<string>;
+	disabled?: boolean;
+}
+export interface PluginSliderProps {
+	label: string;
+	value: number;
+	min: number;
+	max: number;
+	step?: number;
+	/** Override the visible numeric value, not the controlled range value. */
+	display?: string;
+	showLabel?: boolean;
+	onChange: PluginUiCallback<number>;
+	disabled?: boolean;
+}
+export interface PluginCheckboxProps {
+	/** Accessible name; supply any visible label in your own layout. */
+	label: string;
+	checked: boolean;
+	indeterminate?: boolean;
+	onChange: PluginUiCallback<boolean>;
+	disabled?: boolean;
+}
+export interface PluginTextFieldProps {
+	label: string;
+	/** Live browser string, including empty strings. No trimming or coercion. */
+	value: string;
+	onChange: PluginUiCallback<string>;
+	placeholder?: string;
+	disabled?: boolean;
+	readOnly?: boolean;
+}
+export interface PluginInputProps extends PluginTextFieldProps {
+	/** Number input uses the browser's number editor, still exposing string values. */
+	type?: "text" | "number";
+	min?: number;
+	max?: number;
+	step?: number;
+}
+export interface PluginTextareaProps extends PluginTextFieldProps { rows?: number }
+export interface PluginDisclosureProps {
+	label: string;
+	expanded: boolean;
+	onChange: PluginUiCallback<boolean>;
+	/** Collapsing unmounts content and aborts its signal. Retain drafts yourself. */
+	content: PluginUiContent;
+	disabled?: boolean;
+}
+export interface PluginChoiceContent {
+	/** Stable unique occurrence key. */
+	key: string;
+	/** Accessible name, also rendered as plain text unless overridden. */
+	label: string;
+	letter?: string;
+	/** Optional secondary Markdown. */
+	description?: string;
+	/** Built-in Markdown in place of the visible label. Mutually exclusive with content. */
+	markdown?: string;
+	/** Rich noninteractive presentation in place of the visible label. */
+	content?: PluginUiContent;
+}
+export interface PluginChoiceOption extends PluginChoiceContent { disabled?: boolean }
+export interface PluginOptionListProps {
+	/** Accessible group name, not a visible heading. */
+	label: string;
+	mode: "single" | "multiple";
+	options: readonly PluginChoiceOption[];
+	/** Explicit selection by key. Single mode permits zero or one key. */
+	selected: readonly string[];
+	onChange: PluginUiCallback<readonly string[]>;
+	disabled?: boolean;
+}
+export interface PluginAnsweredOption extends PluginChoiceContent {
+	selected: boolean;
+	/** Omit for ungraded presentation. Explicit paint only, not a host verdict. */
+	correct?: boolean;
+}
+export interface PluginAnsweredOptionsProps {
+	label: string;
+	options: readonly PluginAnsweredOption[];
+}
+export type PluginConfidenceValue = 0 | 30 | 50 | 70 | 90 | 100;
+export interface PluginConfidencePickerProps {
+	label: string;
+	value: PluginConfidenceValue;
+	onChange: PluginUiCallback<PluginConfidenceValue>;
+	disabled?: boolean;
+}
+export interface PluginConfidenceReadoutProps {
+	/** Accessible name. */
+	label: string;
+	/** Finite percentage from 0–100. */
+	value: number;
 }
 export interface PluginModelValue { provider: string; id: string }
 export interface PluginModelPickerProps {
@@ -126,6 +243,23 @@ export interface PluginSurfaceProps {
 	content: PluginUiContent;
 	onClose?: () => void | Promise<void>;
 }
+/** A page-owned nonmodal window with host drag, resize and close controls. */
+export interface PluginFloatingWindowProps {
+	/** Accessible name and visible window caption. Also labels the tab when pinned. */
+	title: string;
+	content: PluginUiContent;
+	/** User close only, not an asynchronous veto. */
+	onClose?: () => void | Promise<void>;
+}
+/** Nonmodal right-panel content. The host owns the shared split, active tab,
+ * width and close affordance. No native/session state or sizing authority. */
+export interface PluginSidePanelProps {
+	/** Accessible name and tab label. */
+	title: string;
+	content: PluginUiContent;
+	/** User close only, not an asynchronous veto. */
+	onClose?: () => void | Promise<void>;
+}
 /** Modal content with host close/focus handling and no visible host title row.
  * User close notifies onClose, not an async veto; disposal/abort only cleans up. */
 export interface PluginDialogProps {
@@ -146,6 +280,16 @@ export interface PluginMenuProps {
 	preferredSide?: "up" | "down";
 	onClose?: () => void | Promise<void>;
 }
+export interface PluginPopoverProps {
+	/** Accessible nonblank dialog label; does not create a visible heading. */
+	title: string;
+	content: PluginUiContent;
+	preferredSide?: "up" | "down";
+	align?: "left" | "right";
+	/** Called on user dismissal (Escape, outside pointer, or same-anchor toggle);
+	 * not called on dispose, abort, anchor detachment/hiding, or origin retirement. */
+	onClose?: () => void | Promise<void>;
+}
 interface PluginSettingsRowBase<T> {
 	key: string;
 	label: string;
@@ -161,11 +305,31 @@ export type PluginSettingsRow =
 	| (PluginSettingsRowBase<string> & { type: "dropdown"; options: { value: string; label: string }[] })
 	| (PluginSettingsRowBase<number> & { type: "number" | "slider"; min?: number; max?: number; step?: number });
 export interface PluginSettingsSchema { rows: PluginSettingsRow[] }
+/** One exact source snapshot and its code-fence language or alias. */
+export interface PluginHighlightCodeProps { text: string; language: string }
+/** A half-open UTF-16 range into the original source. Null inherits the editor's ink. */
+export interface PluginCodeHighlightRange {
+	readonly from: number;
+	readonly to: number;
+	readonly light: string | null;
+	readonly dark: string | null;
+}
+/** Highlighted ranges are sorted and nonoverlapping. Gaps are unstyled. */
+export type PluginHighlightCodeResult =
+	| { readonly status: "highlighted"; readonly ranges: readonly PluginCodeHighlightRange[] }
+	| { readonly status: "plain"; readonly reason: "unsupported-language" | "too-large" | "unavailable" };
+
 /** Controlled host presentation: plugins own values, persistence and accepted-value
- * updates. Every method returns a shallow-update/idempotent-dispose handle and is
+ * updates. Each widget returns a shallow-update/idempotent-dispose handle and is
  * scoped to options.signal plus activation; aborted scopes produce inert handles.
  * Async interaction failures are reported by the host, not silently saved. */
 export interface PluginUi {
+	/** Offer Tab and Shift+Tab to the focused editor inside this activation's mounted content.
+	 * Return true to consume the key. Disposal, removal and abort release the handler. */
+	registerEditorTabHandler(editor: HTMLElement, handle: (event: KeyboardEvent) => boolean, options: PluginWidgetOptions): { dispose(): void };
+	/** Resolve exact UTF-16 ranges for both themes or a plain fallback. Abort cancels the caller. */
+	highlightCode(props: PluginHighlightCodeProps, options: PluginWidgetOptions): Promise<PluginHighlightCodeResult>;
+
 	/** Mount host-catalog model selection; returns a controlled picker handle.
 	 * Does not change core defaults, silently refresh accounts or choose a fallback. */
 	mountModelPicker(container: HTMLElement, props: PluginModelPickerProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginModelPickerProps>;
@@ -195,6 +359,39 @@ export interface PluginUi {
 	/** Mount a plain-text status badge, not grading or automatic placement. Returns
 	 * an update/dispose handle; invalid text/color props reject atomically. */
 	mountBadge(container: HTMLElement, props: PluginBadgeProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginBadgeProps>;
+	/** Mount a controlled on/off switch; returns a focusable handle. Does not
+	 * persist settings or mutate checked state until update(). */
+	mountToggle(container: HTMLElement, props: PluginToggleProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginToggleProps>;
+	/** Mount a controlled single-choice dropdown; returns a focusable handle.
+	 * Options must have unique values and include value. */
+	mountSelect(container: HTMLElement, props: PluginSelectProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginSelectProps>;
+	/** Mount a controlled numeric range slider; returns a focusable handle. Value
+	 * must lie within finite min/max bounds and align with step. */
+	mountSlider(container: HTMLElement, props: PluginSliderProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginSliderProps>;
+	/** Mount a controlled segmented choice group; returns a focusable handle.
+	 * Arrow keys move and propose the next enabled option locally. */
+	mountSegmentedControl(container: HTMLElement, props: PluginSelectProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginSelectProps>;
+	/** Mount a controlled tri-state checkbox; returns a focusable handle. */
+	mountCheckbox(container: HTMLElement, props: PluginCheckboxProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginCheckboxProps>;
+	/** Mount a controlled single-line text or number input; returns a focusable
+	 * handle. Browser string values are passed without trimming or coercion. */
+	mountInput(container: HTMLElement, props: PluginInputProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginInputProps>;
+	/** Mount a controlled multi-line textarea; returns a focusable handle. */
+	mountTextarea(container: HTMLElement, props: PluginTextareaProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginTextareaProps>;
+	/** Mount a controlled disclosure section; returns a focusable handle.
+	 * Collapsing unmounts content and aborts its mount signal. */
+	mountDisclosure(container: HTMLElement, props: PluginDisclosureProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginDisclosureProps>;
+	/** Mount a controlled single- or multi-choice option list using native row
+	 * geometry; returns a focusable handle. Arrow keys walk locally without
+	 * publishing selection or taking dock/submit Enter ownership. */
+	mountOptionList(container: HTMLElement, props: PluginOptionListProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginOptionListProps>;
+	/** Mount static answered-option rows with explicit selected/correctness paint. */
+	mountAnsweredOptions(container: HTMLElement, props: PluginAnsweredOptionsProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginAnsweredOptionsProps>;
+	/** Mount a controlled 6-stop confidence slider (0, 30, 50, 70, 90, 100);
+	 * returns a focusable handle with focused range-key stepping. */
+	mountConfidencePicker(container: HTMLElement, props: PluginConfidencePickerProps, options: PluginWidgetOptions): PluginFocusableWidgetHandle<PluginConfidencePickerProps>;
+	/** Mount a static confidence readout bar for any finite percentage 0–100. */
+	mountConfidenceReadout(container: HTMLElement, props: PluginConfidenceReadoutProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginConfidenceReadoutProps>;
 	/** Mount controlled settings fields and return their handle; no automatic reads
 	 * or saves. Validation/range failures stay inline without onChange persistence;
 	 * pending async saves disable their row and failures are shown. */
@@ -216,6 +413,10 @@ export interface PluginUi {
 	 * an inert handle. Other owners/anchors are independent. Abort/dispose does not
 	 * call onClose; detached anchors/expired scopes return inert handles. */
 	openMenu(anchor: HTMLElement, props: PluginMenuProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginMenuProps>;
+	/** Open an anchored freeform content popover and return its handle. Same UI
+	 * owner + exact anchor toggles an existing popover closed, calls its latest
+	 * onClose once, and returns an inert handle. Separate from openMenu. */
+	openPopover(anchor: HTMLElement, props: PluginPopoverProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginPopoverProps>;
 	/** Open a modal with accessible title and plugin-owned content; returns its
 	 * handle. Content gets a mount signal and sync/async cleanup. Host owns close,
 	 * Escape and focus; title does not create a visible heading. */
@@ -223,10 +424,20 @@ export interface PluginUi {
 	/** Capture the active host page once, for this surface's whole lifetime; return
 	 * an overlay handle. Page leave/hide expires it, not a later page after awaits.
 	 * A missing live boundary throws; already-aborted signals return inert handles first. */
-	openSurface(props: PluginSurfaceProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginSurfaceProps>;
+	openSurface(props: PluginSurfaceProps, options: PluginDockableWidgetOptions): PluginWidgetHandle<PluginSurfaceProps>;
 	/** Bind explicitly to an existing page instance, including native submission
 	 * targets; returns an overlay handle. Targets are opaque, nonpersistent and do
 	 * not revive on re-entry. Missing/expired targets throw unless already aborted;
 	 * covered bodies stay mounted, with host-owned stacking/interaction/focus. */
-	openSurface(target: PluginSurfaceTarget, props: PluginSurfaceProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginSurfaceProps>;
+	openSurface(target: PluginSurfaceTarget, props: PluginSurfaceProps, options: PluginDockableWidgetOptions): PluginWidgetHandle<PluginSurfaceProps>;
+	/** Open a resizable floating window owned by the active page. */
+	openFloatingWindow(props: PluginFloatingWindowProps, options: PluginDockableWidgetOptions): PluginWidgetHandle<PluginFloatingWindowProps>;
+	/** Open a floating window on the exact live page identified by target. */
+	openFloatingWindow(target: PluginSurfaceTarget, props: PluginFloatingWindowProps, options: PluginDockableWidgetOptions): PluginWidgetHandle<PluginFloatingWindowProps>;
+	/** Open a nonmodal entry in the current page's shared right panel. Its body
+	 * reflows beside the page; inactive tabs retain mounted content. Page departure,
+	 * abort and disposal remove this entry without a user-close callback. */
+	openSidePanel(props: PluginSidePanelProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginSidePanelProps>;
+	/** Bind to an exact live page target; stale targets never retarget on return. */
+	openSidePanel(target: PluginSurfaceTarget, props: PluginSidePanelProps, options: PluginWidgetOptions): PluginWidgetHandle<PluginSidePanelProps>;
 }

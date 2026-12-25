@@ -1,4 +1,5 @@
 "use client";
+import { signOutComposerDrafts } from "../composer-draft";
 /**
  * THE SETTINGS DIALOG (settings-app wave, 2026-09-20): the thin settings
  * page graduated into the designed surface — a centered modal over
@@ -770,6 +771,7 @@ function AccountSessionRow() {
 				className="min-h-11 px-3"
 				onClick={async () => {
 					setSigningOut(true);
+					signOutComposerDrafts();
 					await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
 					window.location.assign("/login");
 				}}

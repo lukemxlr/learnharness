@@ -1,5 +1,6 @@
 "use client";
 
+import { useEditorWidthPreference, type EditorWidthPreference } from "./plugin-editor-width";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { clonePluginQuestionJson, freezePluginQuestionValue, pluginQuestionOccurrenceKey,
   type ChatInput, type PluginProblemSnapshot, type PluginProblemMountContext, type PluginSubmissionOccurrence } from "@/src/core";
@@ -19,6 +20,7 @@ export function problemMountContext(snapshot: PluginProblemSnapshot, chatId: str
     input: freezePluginQuestionValue(clonePluginQuestionJson(snapshot.input)) as unknown as PluginProblemSnapshot["input"], signal });
 }
 export interface PluginProblemDockProps {
+  widthPreference?: EditorWidthPreference;
   viewReader?: import("./session-view-readers").ViewReaderRef<{ available: boolean }>;
   snapshot: PluginProblemSnapshot; occurrence: PluginSubmissionOccurrence; chatId: string; draft: PluginProblemDraft;
   expanded: boolean; onExpand(): void; ready: boolean; available: boolean;
@@ -67,6 +69,8 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
     catch { generation.fail(); }
     return () => { if (lease.current === generation) lease.current = null; generation.dispose(); container.remove(); };
   }, [key, chatId, mountRegistration]);
+  const widthLease = sameLease && mountRegistration && available && !failed && lease.current?.props.chatId === chatId ? lease.current : null;
+  useEditorWidthPreference(widthLease, expanded && ready && reconciliation === "ready", props.widthPreference);
   useLayoutEffect(() => {
     if (lease.current && (owner.current !== registration || ownerKey.current !== key || !mountRegistration)) { lease.current.dispose(); lease.current = null; }
     lease.current?.update(draft.submission, expanded && ready && reconciliation === "ready" && available && !failed);

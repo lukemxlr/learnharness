@@ -1,8 +1,9 @@
 "use client";
 
+import { useEditorWidthPreference, type EditorWidthPreference } from "./plugin-editor-width";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from "react";
 import type { ChatInput } from "@/src/core";
-import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
+import { MAX_ATTACHMENT_IMAGE_BYTES, pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
 import type { QuestionRendererRegistration } from "./plugin-manager";
 import { usePlugins } from "./plugins";
@@ -20,7 +21,23 @@ import { Button } from "./ui/button";
 
 const keyOf = (snapshot: PluginQuestionSnapshot) => pluginQuestionOccurrenceKey(snapshot.occurrence);
 
+const imageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const maxThinkingImages = 4;
+function readThinkingImage(file: File) {
+	return new Promise<{ type: "image"; mimeType: string; data: string }>((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => {
+			const data = typeof reader.result === "string" && reader.result.split(",")[1];
+			if (!data) return reject(new Error("Empty image"));
+			resolve({ type: "image", mimeType: file.type, data });
+		};
+		reader.onabort = reader.onerror = () => reject(new Error("Image read failed"));
+		reader.readAsDataURL(file);
+	});
+}
+
 interface PluginQuestionDockProps {
+	widthPreference?: EditorWidthPreference;
 	viewReader?: import("./session-view-readers").ViewReaderRef<{ available: boolean }>;
 	snapshot: PluginQuestionSnapshot; chatId: string; draft: PluginQuestionDraft; expanded: boolean; reveal: boolean; onExpand(): void;
 	prepareSubmission?: PreparePluginQuestionSubmission;
@@ -34,7 +51,7 @@ export function PluginQuestionDock(props: PluginQuestionDockProps) {
 }
 
 /** Host-only component seam for deterministic DOM/capture fixtures, not SDK. */
-export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft, expanded, reveal, onExpand, ready, reconciliation, available, readingRef, onMicAvailable, send, dismiss, registration, prepareSubmission }: PluginQuestionDockProps & { registration?: QuestionRendererRegistration }) {
+export function PluginQuestionDockContent({ viewReader, widthPreference, snapshot, chatId, draft, expanded, reveal, onExpand, ready, reconciliation, available, readingRef, onMicAvailable, send, dismiss, registration, prepareSubmission }: PluginQuestionDockProps & { registration?: QuestionRendererRegistration }) {
 	const controller = useOptionalInteractionLayers();
 	const root = useRef<HTMLDivElement>(null);
 	const editor = useRef<HTMLDivElement>(null);
@@ -56,6 +73,40 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 	}, [viewReader]);
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, draft.answer, draft.thinking, draft.readingThinking, failed, available, registration]);
 	const key = pluginQuestionOccurrenceKey(snapshot.occurrence);
+	const pendingRead = useRef<symbol | null>(null);
+	const [imageError, setImageError] = useState("");
+	useLayoutEffect(() => {
+		setImageError("");
+		render();
+		return () => { pendingRead.current = null; };
+	}, [draft, key, chatId, snapshot.showThinking]);
+	async function addImages(files: File[]) {
+		if (!files.length || !snapshot.showThinking) return;
+		if (latch.current || pendingRead.current) {
+			setImageError("Please wait for the current operation to finish, then paste again.");
+			return;
+		}
+		if (files.length + (draft.thinkingImages?.length ?? 0) > maxThinkingImages) {
+			setImageError("Attach up to four images.");
+			return;
+		}
+		if (files.some(file => !imageTypes.includes(file.type) || !file.size || file.size > MAX_ATTACHMENT_IMAGE_BYTES)) {
+			setImageError("Choose PNG, JPEG, WebP or GIF images up to 20 MiB each.");
+			return;
+		}
+		setImageError("");
+		const read = Symbol();
+		pendingRead.current = read;
+		render();
+		try {
+			const images = await Promise.all(files.map(readThinkingImage));
+			if (pendingRead.current === read) draft.thinkingImages = [...(draft.thinkingImages ?? []), ...images];
+		} catch {
+			if (pendingRead.current === read) setImageError("Could not read the image. Try again.");
+		} finally {
+			if (pendingRead.current === read) { pendingRead.current = null; render(); }
+		}
+	}
 	const canonicalReady = reconciliation === "ready";
 	// Unknown availability during reconciliation is not revocation. Retain
 	// only an already-admitted generation with the same live registration;
@@ -78,6 +129,8 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 		catch { generation.fail(); }
 		return () => { if (lease.current === generation) lease.current = null; generation.dispose(); container.remove(); };
 	}, [key, chatId, mountRegistration]);
+	const widthLease = sameLease && mountRegistration && available && !failed && lease.current?.props.chatId === chatId ? lease.current : null;
+	useEditorWidthPreference(widthLease, expanded && !reveal && canonicalReady && ready, widthPreference);
 	useLayoutEffect(() => {
 		if (lease.current && (leaseRegistration.current !== registration || leaseKey.current !== key || !mountRegistration)) { lease.current.dispose(); lease.current = null; }
 		lease.current?.update(draft.answer, expanded && canonicalReady && ready && !reveal && !failed);
@@ -86,7 +139,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 	const submit = useCallback(async () => {
 		const before = current.current;
 		const handle = lease.current;
-		if (latch.current || before.reconciliation !== "ready" || !before.ready || !before.expanded || before.reveal || !before.available || !before.registration || leaseRegistration.current !== before.registration || leaseKey.current !== keyOf(before.snapshot) || before.failed || !handle?.ready || !isInteractionScopeEligible(root.current, controller, "direct")) return;
+		if (pendingRead.current || latch.current || before.reconciliation !== "ready" || !before.ready || !before.expanded || before.reveal || !before.available || !before.registration || leaseRegistration.current !== before.registration || leaseKey.current !== keyOf(before.snapshot) || before.failed || !handle?.ready || !isInteractionScopeEligible(root.current, controller, "direct")) return;
 		latch.current = true; setSubmitting(true);
 		try {
 			const valid = () => {
@@ -98,6 +151,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 				if (!valid() || now.draft.answer.status !== "ready") throw new Error("Question is no longer ready");
 				return { type: "plugin-question-answer", questionId: now.snapshot.questionId, occurrence: now.snapshot.occurrence, answer: now.draft.answer.value,
 					...(now.snapshot.showThinking ? { thinking: now.draft.thinking } : {}),
+					...(now.snapshot.showThinking && now.draft.thinkingImages?.length ? { images: { thinking: now.draft.thinkingImages } } : {}),
 					...(now.snapshot.variant === "teach" && now.snapshot.input.type === "check" ? { readingThinking: now.draft.readingThinking } : {}),
 				};
 			};
@@ -143,7 +197,7 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 	const micAvailable = reveal || snapshot.showThinking || (!!registration && leaseRegistration.current === registration && !!lease.current?.speech && available && !failed);
 	useEffect(() => { onMicAvailable(micAvailable); return () => onMicAvailable(false); }, [micAvailable, onMicAvailable]);
 	const unavailable = canonicalReady && (!available || !registration || failed);
-	const canSubmit = canonicalReady && ready && available && !!registration && leaseRegistration.current === registration && leaseKey.current === key && !failed && !!lease.current?.ready && draft.answer.status === "ready" && !submitting;
+	const canSubmit = !pendingRead.current && canonicalReady && ready && available && !!registration && leaseRegistration.current === registration && leaseKey.current === key && !failed && !!lease.current?.ready && draft.answer.status === "ready" && !submitting;
 	return <div ref={root} data-testid="plugin-question-dock">
 		{!expanded && <QuestionDockBar toolName="explain" question={snapshot.input.question} toolLabel={snapshot.label} variant={reveal ? "reveal" : "collapsed"} onExpand={() => { void finishDictation().then(onExpand); }} />}
 		<div className={expanded ? "dock-variant" : "invisible h-0 overflow-hidden"}>
@@ -160,13 +214,34 @@ export function PluginQuestionDockContent({ viewReader, snapshot, chatId, draft,
 					className={snapshot.showThinking ? "rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50" : undefined}>
 					{snapshot.showThinking && <>
 						<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Your thinking</div>
-						<PathInput ref={thinking} value={draft.thinking} onValueChange={value => { draft.thinking = value; render(); }} onKeyDown={event => {
+						{!!draft.thinkingImages?.length && <div className="flex flex-wrap gap-2 px-2.5 pt-2">
+							{draft.thinkingImages.map((image, index) => <div key={index} className="relative">
+								{/* eslint-disable-next-line @next/next/no-img-element */}
+								<img src={`data:${image.mimeType};base64,${image.data}`} alt={`Image ${index + 1}`} className="h-20 max-w-36 rounded-md object-contain" />
+								<button type="button" aria-label={`Remove image ${index + 1}`} disabled={submitting}
+									className="absolute right-0 top-0 size-11 rounded-full border bg-background" onClick={() => {
+										draft.thinkingImages = draft.thinkingImages?.filter((_, i) => i !== index);
+										setImageError("");
+										render();
+									}}>×</button>
+							</div>)}
+						</div>}
+						{imageError && <p role="alert" className="px-2.5 text-sm text-destructive">{imageError}</p>}
+						<PathInput ref={thinking} onPasteFiles={addImages} value={draft.thinking} onValueChange={value => { draft.thinking = value; render(); }} onKeyDown={event => {
 							if (composingQuestionKey(event) || pluginQuestionKeySuppressed(event)) return;
 							if (!isInteractionScopeEligible(event.currentTarget, controller)) return;
 							if (event.key === "Enter" && !event.altKey && (!event.shiftKey || event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }
 						}} className="field-sizing-content lh-input max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground/70" placeholder="Your thinking" />
 					</>}
 					<div className="flex items-center justify-between gap-2 p-1">
+						{snapshot.showThinking && <label className="relative flex min-h-11 items-center px-2 text-sm focus-within:ring-2">
+							{pendingRead.current ? "Reading…" : "Add image"}
+							<input type="file" multiple accept={imageTypes.join(",")} disabled={submitting || !!pendingRead.current}
+								className="absolute inset-0 w-full cursor-pointer opacity-0" onChange={event => {
+									void addImages(Array.from(event.currentTarget.files ?? []));
+									event.currentTarget.value = "";
+								}} />
+						</label>}
 						<span aria-hidden className="hidden sm:inline pl-1.5 text-xs text-muted-foreground">↵ submits · ⇧↵ newline</span>
 						{unavailable && <Button type="button" variant="ghost" className="min-h-11" disabled={!ready || submitting} onClick={() => { if (latch.current) return; latch.current = true; void finishDictation().then(dismiss).catch(() => {}).finally(() => { latch.current = false; }); }}>Dismiss question</Button>}
 						<Button type="submit" disabled={!canSubmit} className="ml-auto min-h-11 h-11 rounded-[6px] px-3.5 text-sm font-medium">Submit answer</Button>

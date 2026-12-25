@@ -1,7 +1,11 @@
+import { createHash } from "node:crypto";
+import { cookies } from "next/headers";
+import { PATHS } from "../../../config";
 import { notFound } from "next/navigation";
-import { Chat } from "@/components/chat";
+import { ChatFromSeed } from "@/components/chat";
+import { serializeSessionSeed } from "@/components/session-seed";
 import { slotsConfigured, syncGoalLibraryAccess } from "@/src/core";
-import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, stores, turnFailure } from "@/src/server";
+import { USER_AUTH_COOKIE_NAME, compactionInFlight, getChat, isTurnRunning, projectNativePoseMessages, readDispatchJobStatuses, readSettingsRecord, stores, turnFailure } from "@/src/server";
 import { requirePageAuth } from "../../_lib/auth.ts";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +18,10 @@ export default async function ChatPage({
 	searchParams: Promise<{ prompt?: string }>;
 }) {
 	const [{ id }, { prompt }] = await Promise.all([params, searchParams]);
-	await requirePageAuth(`/chat/${encodeURIComponent(id)}`);
+	const auth = await requirePageAuth(`/chat/${encodeURIComponent(id)}`);
+	// Partition tab storage by profile and login without exposing the cookie or data path.
+	const session = auth.authenticated ? (await cookies()).get(USER_AUTH_COOKIE_NAME)?.value : null;
+	const draftScope = createHash("sha256").update(JSON.stringify([PATHS.data, auth.username, session])).digest("hex");
 	const chat = getChat(id);
 	if (!chat) notFound();
 	const { goalId, roadmapNodeId } = chat.learningContext ?? {};
@@ -35,17 +42,21 @@ export default async function ChatPage({
 	// over the settings record, server-read — the same gate home/new read. The
 	// server's 503 stays the truth; this only decides whether the pill rides.
 	const record = readSettingsRecord();
+	const inFlight = isTurnRunning(chat.id);
+	const seedJson = serializeSessionSeed({
+		// Same projection and JSON representation as GET /api/chats/[id].
+		messages: projectNativePoseMessages(chat, inFlight),
+		jobs: readDispatchJobStatuses(chat.id),
+	});
 	return (
-		<Chat
-			key={chat.id}
+		<ChatFromSeed
+			key={draftScope + chat.id}
+			draftScope={draftScope}
 			chatId={chat.id}
 			title={chat.title}
 			studyPlanTopic={goal ? { goalId: goal.id, id: topic?.id ?? "", title: topic?.title ?? goal.title } : undefined}
 			kind={chat.kind ?? "teach"}
-			// Wave D: the record IS native agent history — the client view is
-			// derived app-side (core/view.ts projectView; GET serves the same
-			// native messages).
-			initialMessages={chat.messages}
+			seedJson={seedJson}
 			initialLibraryAccess={effectiveLibraryAccess}
 			initialAmbiguousLibraryIds={ambiguousLibraryIds}
 			initialError={turnFailure(chat.id)}
@@ -53,7 +64,7 @@ export default async function ChatPage({
 			initialPrompt={prompt}
 			// A teacher turn that outlived its client: the remounted view must
 			// attach (busy shimmer + poll), never resurrect the stale record.
-			initiallyInFlight={isTurnRunning(chat.id)}
+			initiallyInFlight={inFlight}
 			initiallyCompacting={compactionInFlight(chat.id)}
 		/>
 	);

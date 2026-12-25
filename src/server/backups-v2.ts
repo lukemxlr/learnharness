@@ -1308,6 +1308,56 @@ function collectManagedV2Files(dataDir: string): ManagedV2DiskFile[] {
 	return files;
 }
 
+/** Reuse the restore preview's WAL-safe reader without checkpointing the live
+ * profile or rotating its backups. The caller owns an empty private directory. */
+export function stageTransferSnapshot(dataDir: string, stage: string) {
+	if (!fs.lstatSync(stage).isDirectory() || fs.readdirSync(stage).length) throw new Error("Expected empty transfer staging directory");
+	assertDryRunProfileAccess(dataDir);
+	assertNoActiveWorkForRestore(dataDir);
+	const dbPath = resolveAppDbPath(dataDir);
+	for (const file of [dbPath, dbPath + "-wal", dbPath + "-journal"]) {
+		if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Linked database file");
+	}
+	if (!fs.statSync(dbPath).isFile()) throw new Error("Missing SQLite profile");
+	const items = [...V2_FILE_MANAGED_TOP_FILES, ...V2_FILE_MANAGED_TOP_DIRS, "library"];
+	const before = items.map(item => fingerprintManagedItem(dataDir, item));
+	const token = createReadOnlyDbSnapshotForDryRun(dataDir, resolveAppDbPath(stage), stage);
+	const files = collectManagedV2Files(dataDir);
+	for (const file of files) {
+		if (file.path.startsWith("core-plugin-data/") && /\.(?:[cm]?js|[cm]?ts|jsx|tsx|wasm|node|exe|dll|cmd|bat|ps1|sh)$/i.test(file.path)) {
+			throw new Error("Executable plugin data cannot be transferred");
+		}
+		const digest = copyFileAndHashSha256(file.diskPath, path.join(stage, file.path));
+		if (digest !== hashFileStreamedSha256(file.diskPath)) throw new BackupConflictError("File changed during transfer");
+	}
+	for (const entry of iterateLibraryArchiveDiskEntries(dataDir, false, false, size => {
+		if (size > resolveLibraryQuotaBytes()) throw new Error("Study Library exceeds its storage quota.");
+	})) {
+		if ("bytes" in entry) {
+			fs.mkdirSync(path.join(stage, "library"), { recursive: true });
+			fs.writeFileSync(path.join(stage, LIBRARY_ARCHIVE_CATALOG), entry.bytes, { flag: "wx" });
+		} else if (copyFileAndHashSha256(entry.diskPath, path.join(stage, "library", "files", entry.relPath)) !== entry.expectedSha256) {
+			throw new BackupConflictError("Library file changed during transfer");
+		}
+	}
+	const hash = createHash("sha256").update(JSON.stringify(token));
+	for (const fp of before) hash.update(JSON.stringify([fp.kind, [...fp.files]]));
+	return {
+		revision: hash.digest("hex"),
+		paths: files.map(file => file.path),
+		verify() {
+			assertDryRunProfileAccess(dataDir);
+			assertNoActiveWorkForRestore(dataDir);
+			assertDryRunDbConsistencyUnchanged(dataDir, token);
+			items.forEach((item, index) => {
+				if (!fingerprintsEqual(before[index]!, fingerprintManagedItem(dataDir, item))) {
+					throw new BackupConflictError("Profile changed during transfer: " + item);
+				}
+			});
+		},
+	};
+}
+
 function backupsDirFor(dataDir: string): string {
 	return path.join(/* turbopackIgnore: true */ path.resolve(/* turbopackIgnore: true */ dataDir), BACKUPS_SUBDIR);
 }
@@ -3865,7 +3915,7 @@ interface ManagedMergeBaseline {
 	items: Map<string, ManagedItemFingerprint>;
 }
 
-function hashFileStreamedSha256(filePath: string): string {
+export function hashFileStreamedSha256(filePath: string): string {
 	const hash = createHash("sha256");
 	const buf = Buffer.allocUnsafe(64 * 1024);
 	const fd = fs.openSync(/* turbopackIgnore: true */ filePath, "r");

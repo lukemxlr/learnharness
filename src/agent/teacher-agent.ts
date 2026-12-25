@@ -1,4 +1,6 @@
-import { Agent } from "@earendil-works/pi-agent-core";
+import { createAppAgent } from "./app-agent.ts";
+import { ANTIGRAVITY_PROVIDER } from "./antigravity/constants.ts";
+import type { AcpFrontendOptions } from "./antigravity/acp-agent.ts";
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult } from "./tool-execute.ts";
 import { providerEventObserver } from "./provider-events.ts";
@@ -166,6 +168,12 @@ export interface AgentBuildOptions {
 	 *  <chatId>.jsonl via providerEventObserver — the GLM-truncation /
 	 *  DeepSeek-id incident layer. Absent or env-off → no observer. */
 	chatId?: string;
+	/** Test seam for Antigravity ACP runs. */
+	runAcp?: AcpFrontendOptions["runAcp"];
+	/** Native ACP resume/handoff hooks supplied by the server host. */
+	acpResume?: Pick<AcpFrontendOptions, "resume" | "invalidateResume" | "historyHandoff">;
+	/** Fires once when an Antigravity prompt actually dispatches. */
+	onNativePromptDispatched?: AcpFrontendOptions["onPromptDispatched"];
 }
 
 /**
@@ -297,7 +305,8 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// the normal no-observer path (tests, env-off).
 	const providerEvents = opts.chatId ? providerEventObserver(opts.chatId, kind) : undefined;
 	const seenInputs = new Set((opts.messages ?? []).map((m) => (m as { id?: string }).id).filter(Boolean));
-	const agent = new Agent({
+	const nativeAcp = engine.model.provider === ANTIGRAVITY_PROVIDER;
+	const agent = createAppAgent({
 		identity: APP_IDENTITY,
 		sessionId: opts.chatId,
 		initialState: {
@@ -386,9 +395,19 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 				throw error;
 			}
 		},
+	}, {
+		chatId: opts.chatId, onUsage: opts.onUsage, runAcp: opts.runAcp, ...opts.acpResume,
+		// Main tutoring/practice turns must actually reply or call a LearnHarness
+		// tool. Background and worker adapters have independent completion rules.
+		requireVisibleReply: nativeAcp && !!opts.chatId,
+		onPromptDispatched: opts.onNativePromptDispatched,
+		...(questionLedger ? {
+			annotatedQuestionToolNames: questionLedger.tools.map(tool => tool.name),
+			attestAnnotatedQuestionAck: (assistant, call, result) => questionLedger.attestNativeAck(assistant, call, result),
+		} : {}),
 	});
 	questionLedger?.bind(agent);
-	if (opts.onUsage) {
+	if (opts.onUsage && !nativeAcp) {
 		agent.subscribe((event: AgentEvent) => {
 			if (event.type === "message_end" && event.message.role === "assistant" && "usage" in event.message) {
 				// A cancelled call is not a billed step (partial/estimated

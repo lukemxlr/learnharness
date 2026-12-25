@@ -63,7 +63,8 @@ import type { ChatGPTControlBridge, LocalMigrationResult, LocalMigrationSummary,
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
 import { readVisualViewport, subscribeVisualViewport, syncVisualViewportVars } from "@/components/visual-viewport";
-const SIDEBAR_AUTOCLOSE = 928;
+import type { DesktopUIPreferences } from "@/components/ui-preferences";
+export const SIDEBAR_AUTOCLOSE = 928;
 const DRAWER_BREAKPOINT = 1024;
 
 // Module scope, guarded for SSR (the server has no navigator).
@@ -97,7 +98,8 @@ declare global {
 			openSubscriptionBrowser?: (action: string) => Promise<void>;
 			chatgpt?: ChatGPTControlBridge;
 			subscriptions?: NativeSubscriptionControlBridge;
-			expandWindow: () => void;
+			uiPreferences?: DesktopUIPreferences;
+			expandWindow: (minimumCssWidth?: number) => void;
 			/** Native chrome follows the active theme (theme wave): main sets
 			 *  themeSource and repaints the window background / overlay. */
 			setAppearance?: (a: { mode: ThemeMode; background: string }) => void;
@@ -119,6 +121,7 @@ declare global {
 
 const SidebarContext = createContext<{
 	open: boolean;
+	requestedOpen: boolean;
 	isDrawer: boolean;
 	isElectron: boolean;
 	focusMode: boolean;
@@ -127,6 +130,7 @@ const SidebarContext = createContext<{
 	closeDrawer: () => void;
 }>({
 	open: false,
+	requestedOpen: false,
 	isDrawer: false,
 	isElectron: false,
 	focusMode: false,
@@ -289,8 +293,8 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	const sidebarContextValue = useMemo(
-		() => ({ open: effectiveOpen, isDrawer, isElectron, focusMode, setFocusMode, toggle, closeDrawer }),
-		[effectiveOpen, isDrawer, isElectron, focusMode, toggle, closeDrawer],
+		() => ({ open: effectiveOpen, requestedOpen: desktopOpen, isDrawer, isElectron, focusMode, setFocusMode, toggle, closeDrawer }),
+		[effectiveOpen, desktopOpen, isDrawer, isElectron, focusMode, toggle, closeDrawer],
 	);
 
 	return (

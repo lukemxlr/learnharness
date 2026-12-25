@@ -2,8 +2,11 @@ import type {
   PluginAction,
   PluginActionContext,
   PluginFrontendContext,
+  PluginPageWindowRegistration,
   PluginSettingsSchema,
+  PluginSidePanelContext,
   PluginSurfaceProps,
+  PluginSurfaceTarget,
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import { abortable } from "./abort.ts";
@@ -26,9 +29,19 @@ interface OpenPad {
   closed: boolean;
 }
 
+interface PagePad {
+  session: SessionSheet;
+  questionKey: string;
+  signal: AbortSignal;
+  mounted: MountedSheet;
+}
+
 export async function activate(ctx: PluginFrontendContext): Promise<() => void> {
   let disposed = false;
   let open: OpenPad | undefined;
+  let pageWindow: PluginPageWindowRegistration | undefined;
+  const pagePads = new Map<PluginSurfaceTarget, PagePad>();
+  const pendingOpens = new WeakSet<PluginSurfaceTarget>();
   let current: Settings | undefined;
   let settings: PluginWidgetHandle<PluginSettingsSchema> | undefined;
   const cleanups: (() => void)[] = [];
@@ -46,8 +59,78 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     },
     (state) => {
       if (open?.session === state) close(open);
+      for (const [target, pad] of pagePads) if (pad.session === state && !pad.signal.aborted) closeOpening(target);
     },
   );
+
+  function livePagePad(target: PluginSurfaceTarget): PagePad | undefined {
+    const pad = pagePads.get(target);
+    return pad && !pad.signal.aborted ? pad : undefined;
+  }
+
+  function closeOpening(target: PluginSurfaceTarget): void {
+    pendingOpens.delete(target);
+    pageWindow?.close(target);
+  }
+
+  function mountPagePad(container: HTMLElement, context: PluginSidePanelContext): void | (() => void) {
+    if (disposed || ctx.signal.aborted || context.signal.aborted) return;
+    if (context.surface !== "session") throw new Error("Drawing Pad requires a session view.");
+    const { sessionId, kind, surfaceTarget: target, signal, view } = context;
+    pendingOpens.delete(target);
+    const hadState = sheets.sessions.has(sessionId);
+    const state = sheets.session(sessionId, kind);
+    const questionKey = questionKeyForInput(view.input);
+    const path = ctx.app.pathname();
+    const mapped = pageSessions.get(path) === sessionId;
+    pageSessions.set(path, sessionId);
+    sheets.observePoses(state, acceptedPoseKeys(view.messages), !hadState);
+
+    let mounted: MountedSheet | undefined;
+    const addToAnswer = async () => {
+      if (disposed || signal.aborted) return;
+      mounted?.flush();
+      const captured = sheets.capture(state, questionKey);
+      if (!captured) return;
+      const png = await exportSheet(captured, signal);
+      if (disposed || signal.aborted) return;
+      await ctx.stageSubmissionImage(target, {
+        mimeType: "image/png",
+        data: png.data,
+        filename: "drawing.png",
+      }, id => sheets.markStaged(captured, id));
+      if (!signal.aborted && !disposed) closeOpening(target);
+    };
+
+    mounted = mountSheet(
+      container,
+      ctx,
+      sheets,
+      state,
+      questionKey,
+      view.input,
+      signal,
+      addToAnswer,
+    );
+    if (signal.aborted || disposed) {
+      mounted.dispose();
+      return;
+    }
+    const pad: PagePad = { session: state, questionKey, signal, mounted };
+    pagePads.set(target, pad);
+    const release = () => {
+      mounted?.dispose();
+      if (pagePads.get(target) !== pad) return;
+      pagePads.delete(target);
+    };
+    signal.addEventListener("abort", release, { once: true });
+    if (!mapped && sheets.pending(state)) ctx.refreshActions();
+    return () => {
+      signal.removeEventListener("abort", release);
+      release();
+    };
+  }
+
   function close(pad: OpenPad): void {
     if (pad.closed) return;
     pad.closed = true;
@@ -60,6 +143,16 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
   function toggle(context: SessionAction): void {
     if (!context.view) {
       throw new Error("This LearnHarness build does not expose the session view context required by Drawing Pad.");
+    }
+    if (pageWindow) {
+      const target = context.surfaceTarget;
+      if (pendingOpens.has(target) || livePagePad(target)) closeOpening(target);
+      else {
+        pendingOpens.add(target);
+        try { pageWindow.open(target); }
+        catch (error) { pendingOpens.delete(target); throw error; }
+      }
+      return;
     }
     const hadState = sheets.sessions.has(context.sessionId);
     const state = sheets.session(context.sessionId, context.kind);
@@ -150,18 +243,9 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
   };
 
   function editingPad(context: PluginActionContext): MountedSheet | undefined {
-    if (
-      disposed ||
-      ctx.signal.aborted ||
-      context.surface !== "session" ||
-      !open ||
-      open.closed ||
-      open.session.id !== context.sessionId ||
-      open.session.kind !== context.kind
-    ) {
-      return;
-    }
-    const mounted = open.mounted;
+    if (disposed || ctx.signal.aborted || context.surface !== "session") return;
+    const mounted = livePagePad(context.surfaceTarget)?.mounted ??
+      (open && !open.closed && open.session.id === context.sessionId && open.session.kind === context.kind ? open.mounted : undefined);
     return mounted?.canUseEditingShortcuts() ? mounted : undefined;
   }
 
@@ -266,6 +350,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     for (const cleanup of cleanups.splice(0)) cleanup();
     settings?.dispose();
     sheets.dispose();
+    pagePads.clear();
     pageSessions.clear();
   };
 
@@ -301,6 +386,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
       if (nextKey !== lastPaletteKey) {
         lastPaletteKey = nextKey;
         open?.mounted?.refresh();
+        for (const pad of pagePads.values()) if (!pad.signal.aborted) pad.mounted.refresh();
         ctx.refreshActions();
       }
     });
@@ -311,6 +397,22 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
   try {
     await refreshSettings();
     if (disposed || ctx.signal.aborted) return dispose;
+    if (typeof ctx.registerPageWindow === "function") {
+      const registration = ctx.registerPageWindow({
+        id: "drawing-pad",
+        title: "Drawing pad",
+        presentation: "surface",
+        background: "opaque",
+        dockable: true,
+        mount: mountPagePad,
+      });
+      if (typeof registration.close === "function") {
+        pageWindow = registration;
+        cleanups.push(() => registration.dispose());
+      } else {
+        registration.dispose();
+      }
+    }
     cleanups.push(ctx.registerAction(action));
     cleanups.push(ctx.registerAction(undoAction));
     cleanups.push(ctx.registerAction(redoAction));

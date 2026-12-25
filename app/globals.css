@@ -660,11 +660,98 @@ body {
 	--lh-wco-right: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
 }
 .lh-electron .lh-wco-gutter {
+	padding-right: calc(0.75rem + min(var(--lh-wco-right, 0px), max(0px, calc(var(--lh-header-right, 100vw) - 100vw + var(--lh-wco-right, 0px)))));
+}
+.lh-right-panel {
+	width: var(--lh-panel-width);
+}
+/* Paint the divider without giving the collapsing flex item a minimum
+   border-box width. A snapped border cannot cancel a CSS pixel of margin
+   at fractional zoom (#1619). */
+.lh-right-panel::before {
+	content: "";
+	position: absolute;
+	inset: 0 auto 0 0;
+	border-left: 1px solid var(--border);
+	pointer-events: none;
+}
+@layer base {
+	.lh-right-panel[hidden][data-right-panel-retained] { display: flex !important; }
+	[data-right-panel-reveal][hidden][data-right-panel-retained] { display: inline-flex !important; }
+}
+.lh-right-panel[data-right-panel-motion] {
+	overflow: hidden;
+	transition-property: width, opacity;
+	transition-duration: 200ms;
+	transition-timing-function: var(--default-transition-timing-function);
+}
+.lh-right-panel[hidden]:not([data-right-panel-motion]), [data-right-panel-reveal][hidden]:not([data-right-panel-motion]) {
+	visibility: hidden;
+}
+.lh-right-panel[hidden] {
+	overflow: hidden;
+	width: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+[data-right-panel-reveal][data-right-panel-motion] {
+	display: inline-flex;
+	overflow: hidden;
+	transition-property: width, margin, opacity, color, background-color;
+	transition-duration: 200ms;
+	transition-timing-function: var(--default-transition-timing-function);
+}
+[data-right-panel-reveal][hidden] {
+	width: 0;
+	margin-left: -0.75rem;
+	margin-right: 0;
+	padding-inline: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+[data-right-panel-reveal].lh-wco-reveal[hidden] {
+	margin-left: auto;
+	margin-right: -0.5rem;
+}
+.lh-electron [data-right-panel-header] > header {
 	padding-right: calc(0.75rem + var(--lh-wco-right, 0px));
 }
-.lh-electron .lh-wco-floating {
-	right: calc(0.5rem + var(--lh-wco-right, 0px));
-	max-width: max(0px, calc(100% - 5.5rem - var(--lh-wco-right, 0px)));
+.lh-electron header.lh-wco-gutter:has(> [data-right-panel-reveal]:not([hidden])) {
+	padding-right: calc(0.75rem + var(--lh-wco-right, 0px));
+}
+header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
+	display: flex;
+	flex: 1 1 0%;
+	min-width: 0;
+	align-items: center;
+	gap: 0.75rem;
+	height: 100%;
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	scrollbar-width: thin;
+}
+.lh-electron .lh-drag:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow][data-top-bar-overflow] {
+	-webkit-app-region: no-drag;
+}
+.lh-wco-floating {
+	right: calc(0.5rem + var(--lh-wco-right, 0px) + var(--lh-panel-reveal-offset, 0px));
+	max-width: max(0px, calc(100% - 5.5rem - var(--lh-wco-right, 0px) - var(--lh-panel-reveal-offset, 0px)));
+}
+.lh-wco-reveal {
+	margin-right: var(--lh-wco-right, 0px);
+}
+[data-page-frame]:has([data-right-panel-reveal]:not([hidden])) [data-graph-right-chrome] {
+	--lh-panel-reveal-offset: 3rem;
+}
+[data-page-surface-corner-pin] {
+	--lh-surface-corner-right: 2.5rem;
+	right: var(--lh-surface-corner-right);
+}
+[data-page-frame]:has(> [data-right-panel]:is([hidden], [data-right-panel-motion])):has(.lh-wco-reveal) :is([data-page-surface-corner-close], [data-page-surface-corner-pin]) {
+	right: calc(var(--lh-surface-corner-right, 0.5rem) + var(--lh-wco-right, 0px) + var(--lh-panel-reveal-offset, 0px));
+}
+[data-page-frame]:has(.lh-wco-reveal:is(:not([hidden]), [data-right-panel-motion])) :is([data-page-surface-corner-close], [data-page-surface-corner-pin]) {
+	--lh-panel-reveal-offset: 3rem;
 }
 
 /* A closed graph rail starts below the floating toggle/native lights band.

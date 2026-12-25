@@ -1,6 +1,9 @@
 import type { PluginGraphFileData, PluginLearningData } from "../core/plugins.ts";
+import type { ChatRecord, SideChatThread } from "../core/contracts/chat.ts";
 import type { ChatStore, GraphStore } from "../core/ports.ts";
 import { graphSnapshot } from "../core/graph.ts";
+import { projectNativePoseMessages } from "./antigravity-pose.ts";
+import type { StoredChatRecord } from "../core/antigravity-resume.ts";
 
 export interface PluginLearningDeps {
 	directory: string;
@@ -9,6 +12,7 @@ export interface PluginLearningDeps {
 	isBusy(id: string): boolean;
 	isCompacting(id: string): boolean;
 	readMetadata(name: "render-settings.json" | "format.json"): unknown;
+	projectSideThreads?(record: StoredChatRecord): SideChatThread[];
 }
 
 /** A deliberately thin, read-only facade. Every read is fresh; this is not a
@@ -27,10 +31,13 @@ export function createPluginLearningData(deps: PluginLearningDeps): PluginLearni
 	};
 	return {
 		directory: deps.directory,
-		listSessions: () => deps.chatStore.listChats().map((s) => ({ ...s, busy: deps.isBusy(s.id), compacting: deps.isCompacting(s.id) })),
+		listSessions: () => deps.chatStore.listChats(record => projectNativePoseMessages(record, deps.isBusy(record.id))).map((s) => ({ ...s, busy: deps.isBusy(s.id), compacting: deps.isCompacting(s.id) })),
 		getSession: (id) => {
 			if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("Invalid learning session id");
-			return deps.chatStore.getChat(id);
+			const stored = deps.chatStore.getChat(id);
+			if (!stored) return null;
+			const { antigravityResume: _nativeSession, ...record } = stored;
+			return { ...record, messages: projectNativePoseMessages(stored, deps.isBusy(id)), ...(record.sideChats && deps.projectSideThreads ? { sideChats: deps.projectSideThreads(stored) } : {}) } as ChatRecord;
 		},
 		graph: () => graphSnapshot({ chatStore: deps.chatStore, graphStore: deps.graphStore }),
 		readGraphFile: (name) => {

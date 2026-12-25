@@ -21,6 +21,7 @@ import type { PluginProblemTypeDefinition, PluginProblemRenderer } from "./plugi
 export type * from "./plugin-problems.ts";
 import type { PluginSubmissionInterceptor } from "./plugin-submissions.ts";
 export type * from "./plugin-submissions.ts";
+import { normalizePluginIcon } from "./plugin-icon.ts";
 
 export const PLUGIN_API_VERSION = 1 as const;
 export const PLUGIN_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -34,6 +35,8 @@ export interface PluginManifest {
 	minAppVersion: string;
 	description?: string;
 	author?: string;
+	/** Optional Lucide kebab-case name; missing or unsupported names display Puzzle. */
+	icon?: string;
 	/** Bundled browser ES module. Entry paths must not address plugin data. */
 	main?: string;
 	/** Bundled Node CommonJS module. Node builtins are available. */
@@ -44,6 +47,8 @@ export interface PluginInfo {
 	id: string;
 	/** Host-owned package provenance; never read from a plugin manifest. */
 	origin: "core" | "community";
+	/** Verified catalog origin of the installed build. */
+	repository?: string;
 	manifest?: PluginManifest;
 	enabled: boolean;
 	status: "disabled" | "active" | "error";
@@ -223,6 +228,41 @@ export type PluginPageActionContext =
 		readonly view: import("./plugin-view-context.ts").PluginSessionViewContext }
 	| { surface: "plugin-view"; pluginId: string; viewId: string }
 	| { surface: "app"; pathname: string };
+export type PluginSidePanelContext = (Extract<PluginPageActionContext, { surface: "session" | "plugin-view" }> |
+	{ surface: "home" } | { surface: "draft"; kind: "teaching" | "practice" }) & {
+	readonly surfaceTarget: import("./plugin-ui.ts").PluginSurfaceTarget;
+	readonly signal: AbortSignal;
+};
+/** Register a page-owned window factory, not a separate desktop window. */
+export interface PluginRegisteredPageWindow {
+	/** Stable, plugin-local ID. Never encode drafts or content. */
+	id: string;
+	title: string;
+	/** Presentation before Pin and after Unpin. Defaults to floating. */
+	presentation?: "floating" | "surface";
+	/** Cover background before Pin and after Unpin when presentation is surface.
+	 * Defaults to dimmed. Does not affect floating windows or pinned tabs. */
+	background?: "dimmed" | "opaque";
+	/** Offer host Pin in pages with an exact right panel. Off by default. */
+	dockable?: boolean;
+	/** Fresh content and signal on each page entry. Pin and Unpin keep this
+	 * same live mount. Return cleanup and scope child UI to context.signal. */
+	mount(container: HTMLElement, context: PluginSidePanelContext): void | PluginCleanup | Promise<void | PluginCleanup>;
+}
+export interface PluginPageWindowRegistration {
+	/** Open once per registration and live page. An explicit open selects the
+	 * tab of a pinned opening, including a restored pin, and requests that the
+	 * right panel show, subject to narrow-width suppression. Omit the target
+	 * to capture the current page synchronously. An expired explicit target
+	 * throws. The handle closes and forgets this opening only. */
+	open(target?: import("./plugin-ui.ts").PluginSurfaceTarget): { dispose(): void };
+	/** Close and forget this registration's opening on the live page without
+	 * selecting or revealing its tab. No opening on that page is a no-op.
+	 * Omit the target to capture the current page; an expired explicit target throws. */
+	close(target?: import("./plugin-ui.ts").PluginSurfaceTarget): void;
+	/** Unregister, abort live mounts and forget this window on all pages. */
+	dispose(): void;
+}
 export type PluginActionContext =
 	| ({ placement: "top-bar" } & Exclude<PluginPageActionContext, { surface: "app" }>)
 	| ({ placement: "keyboard" } & PluginPageActionContext)
@@ -244,7 +284,7 @@ export interface PluginAction {
 /** Registration alone never creates chrome. Each placement is explicit. */
 export type PluginActionPlacement =
 	| { id: string; actionId: string; location: "sidebar" | "graph" }
-	| { id: string; actionId: string; location: "top-bar"; sessions?: ("teaching" | "practice")[]; views?: string[] };
+	| { id: string; actionId: string; location: "top-bar"; sessions?: ("teaching" | "practice")[]; views?: string[]; iconOnly?: boolean };
 export type PluginSettingsRegistration = PluginView["mount"] | import("./plugin-ui.ts").PluginSettingsSchema;
 export interface PluginCodeBlockProps {
 	language: string;
@@ -292,9 +332,94 @@ export interface PluginStagedImageInput {
 	/** Optional display filename for the staged attachment preview. */
 	readonly filename?: string;
 }
+export interface PluginRegisteredSidePanel {
+	/** Stable, plugin-local ID. One opening per exact view; never encode drafts or content. */
+	id: string;
+	title: string;
+	/** Mount in the current view. Leaving it closes the panel and releases its DOM.
+	 * Return cleanup, and scope child UI/work to the supplied mount signal. */
+	mount(container: HTMLElement, context: PluginSidePanelContext): void | PluginCleanup | Promise<void | PluginCleanup>;
+}
+export interface PluginSidePanelRegistration {
+	/** Remember an opening in the exact live view, selecting it if already open.
+	 * Without a target, capture the current view synchronously at this call.
+	 * An expired explicit target throws. The returned handle closes/forgets
+	 * only this opening; old or expired handles cannot affect later openings. */
+	open(target?: import("./plugin-ui.ts").PluginSurfaceTarget): { dispose(): void };
+	/** Unregister, abort mounts and close this panel's active openings. */
+	dispose(): void;
+}
+/** Source of a selection in a native session transcript. */
+export type PluginSelectionSource = { readonly kind: "message"; readonly messageId: string };
+/** Detached tutor-text selection. No live DOM or browser range is exposed. */
+export interface PluginSelection {
+	/** The selected passage reconstructed as Markdown for an admitted run.
+	 * Omitted from predicates and when conversion is uncertain; fall back to text.
+	 * Atomic Markdown blocks are the same as in text. Prose links keep only labels.
+	 * run may receive a different frozen object than the selection predicates. */
+	readonly markdown?: string;
+	/** Selected text as used by Ask and Cite: rendered prose and ordinary code,
+	 * TeX formulas and blocks with host-provided Markdown source. */
+	readonly text: string;
+	readonly source: PluginSelectionSource;
+	/** UTF-16 offsets into the whitespace-normalized projected message text, with
+	 * up to 32 normalized units of context on each side. */
+	readonly selector: Readonly<{ start: number; end: number; prefix: string; suffix: string }>;
+	readonly sessionId: string;
+	readonly kind: "teaching" | "practice";
+	/** Exact invocation page for page-owned surfaces and companion entries. */
+	readonly surfaceTarget: import("./plugin-ui.ts").PluginSurfaceTarget;
+	/** Expires on page departure, action unregister or plugin deactivation,
+	 * not selection dismissal, action settlement or temporary page coverage. */
+	readonly signal: AbortSignal;
+}
+/** A button alongside native Cite and Ask on selected tutor text. */
+export interface PluginSelectionAction {
+	id: string;
+	name: string;
+	/** Defaults to name. */
+	ariaLabel?: string;
+	/** Trusted plugin SVG markup. If absent, the host uses Puzzle. */
+	icon?: string;
+	/** Pure synchronous availability predicate; defaults to true. */
+	visible?: (selection: PluginSelection) => boolean;
+	/** Pure synchronous predicate; a nonblank reason replaces the label and
+	 * disables the button. A null or blank result leaves it enabled. */
+	disabledLabel?: (selection: PluginSelection) => string | null;
+	/** Admission rechecks the live selection and page. An accepted invocation
+	 * dismisses the toolbar immediately and stays single-flight until settled.
+	 * Thrown or rejected errors are reported by the host. */
+	run(selection: PluginSelection): void | Promise<void>;
+}
+export interface PluginTopBarMountContext {
+	/** Expires on departure, unregistration, disable, or placement unmount. */
+	readonly signal: AbortSignal;
+	/** The exact page instance containing this mount. */
+	readonly surfaceTarget: import("./plugin-ui.ts").PluginSurfaceTarget;
+	/** Capture current context from this page, or undefined after expiry. Session
+	 * snapshots are detached at read time, not captured when the item mounts. */
+	readContext(): Extract<PluginActionContext, { placement: "top-bar" }> | undefined;
+}
+/** An explicitly placed compact top-bar control, not a registered action. */
+export interface PluginTopBarItem {
+	id: string;
+	/** Accessible item name, also visible beside the control in overflow. */
+	label: string;
+	sessions?: ("teaching" | "practice")[];
+	/** IDs of this plugin's own views only. At least one target is required. */
+	views?: string[];
+	/** Reserved width in CSS pixels, positive and at most 192. Height is 36px. */
+	width: number;
+	/** Mount into the host-bounded slot; return optional sync/async cleanup.
+	 * The same control can mount in the bar or in More, but never both. */
+	mount(container: HTMLElement, context: PluginTopBarMountContext): void | PluginCleanup | Promise<void | PluginCleanup>;
+}
+
 /** Frontend activation scope, once per enabled plugin per window. Registrations,
  * subscriptions and UI expire with this activation; backend work is server-owned. */
 export interface PluginFrontendContext {
+	registerSidePanel(panel: PluginRegisteredSidePanel): PluginSidePanelRegistration;
+	registerSelectionAction(action: PluginSelectionAction): () => void;
 	readonly manifest: PluginManifest;
 	/** Aborted when this window's activation ends. Use shorter per-mount signals
 	 * for view widgets and cooperative async work. */
@@ -305,6 +430,8 @@ export interface PluginFrontendContext {
 	/** Register a plugin-owned body view with host chrome. Invalid/duplicate IDs
 	 * throw; returned unregister removes the view without deleting plugin data. */
 	registerView(view: PluginView): () => void;
+	/** Register content for the existing session or plugin-view surface. */
+	registerPageWindow(window: PluginRegisteredPageWindow): PluginPageWindowRegistration;
 	/** Register an invokable action and optional shortcut, but no button placement.
 	 * Invalid/duplicate registrations throw. Returns unregister; shortcut scope and
 	 * default are captured here, not changed by refreshActions. */
@@ -312,6 +439,9 @@ export interface PluginFrontendContext {
 	/** Place an already registered action in explicit host chrome. Invalid targets
 	 * or duplicate placement IDs throw. Returns unregister for this placement only. */
 	placeAction(placement: PluginActionPlacement): () => void;
+	/** Register an explicitly placed compact top-bar control (at most 192×36px)
+	 * for targeted sessions or own views. Invalid/duplicate registrations throw. */
+	registerTopBarItem(item: PluginTopBarItem): () => void;
 	/** Explicitly notify the host when dynamic action enabled state changes. */
 	refreshActions(): void;
 	/** Register learner-input preparation under this plugin's identity. Invalid or
@@ -434,7 +564,8 @@ export function parsePluginManifest(value: unknown, folder: string, appVersion: 
 	}
 	if (!m.main && !m.backend) throw new Error("A plugin needs a main or backend entry");
 	if (m.styles && !m.main) throw new Error("styles requires a frontend main entry");
+	const icon = normalizePluginIcon(m.icon);
 	return { apiVersion: 1, id: folder, name: m.name as string, version: m.version as string, minAppVersion: m.minAppVersion as string,
-		...(m.description !== undefined ? { description: m.description as string } : {}), ...(m.author !== undefined ? { author: m.author as string } : {}),
+		...(m.description !== undefined ? { description: m.description as string } : {}), ...(m.author !== undefined ? { author: m.author as string } : {}), ...(icon ? { icon } : {}),
 		...(m.main ? { main: m.main as string } : {}), ...(m.backend ? { backend: m.backend as string } : {}), ...(m.styles ? { styles: m.styles as string } : {}) };
 }

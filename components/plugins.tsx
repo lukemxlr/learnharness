@@ -8,6 +8,9 @@ import { PluginFrontendManager, type PluginHost, type PluginMount, type PluginSn
 import { createPluginUiStore, PluginUiHost } from "@/components/plugin-ui-host";
 import { BUILTIN_MERMAID_LANGUAGE, reservedToolRendererNames } from "@/components/plugin-renderers";
 import { stageOnSurface } from "@/components/plugin-surface-targets";
+import { rightPanelLayouts } from "./right-panel-layout";
+import { openRegisteredSidePanel } from "./right-panel-restoration";
+import { closeRegisteredPageWindow, openRegisteredPageWindow } from "./registered-page-windows";
 
 const EMPTY: PluginSnapshot = { plugins: [], codeBlocks: [], toolRenderers: [], directory: "", conflicts: [], loading: true, refreshing: false };
 const emptySubscribe = () => () => {};
@@ -18,7 +21,17 @@ const PluginsContext = createContext<{ manager: PluginFrontendManager | null; sn
  * activation lifetime, while a genuine provider teardown still disposes. */
 export function createPluginWindowOwner(host: PluginHost) {
 	const uiStore = createPluginUiStore();
-	const manager = new PluginFrontendManager({ ...host, createUi: host.createUi ?? uiStore.createUi });
+	const manager = new PluginFrontendManager({ ...host, createUi: host.createUi ?? uiStore.createUi,
+		openRegisteredSidePanel: host.openRegisteredSidePanel ?? openRegisteredSidePanel,
+		openRegisteredPageWindow: host.openRegisteredPageWindow ?? ((source, target) => openRegisteredPageWindow(uiStore, source, target)),
+		closeRegisteredPageWindow: host.closeRegisteredPageWindow ?? closeRegisteredPageWindow,
+		prunePageWindowIntents: host.prunePageWindowIntents ?? (keep => {
+			if (typeof document !== "undefined") rightPanelLayouts(document).prunePageWindows(keep);
+		}),
+		pruneSidePanelIntents: host.pruneSidePanelIntents ?? (keep => {
+			if (typeof document !== "undefined") rightPanelLayouts(document).prunePlugins(keep);
+		}),
+	});
 	let leases = 0;
 	let generation = 0;
 	let disposed = false;

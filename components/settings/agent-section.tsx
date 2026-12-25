@@ -55,8 +55,7 @@ import { useInteractionLayers } from "@/components/interaction-layers";
 import { useSettingsSaved } from "@/components/settings-signal";
 import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
 import { ChevronDownIcon, RefreshCw } from "lucide-react";
-import { refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
-import type { ModelCatalogRefreshOutcome } from "@/src/core";
+import { CATALOG_REFRESH_MESSAGES, refreshRemoteModelCatalog, useModelCatalog } from "@/components/model-catalog";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { PromptSegmentDialog, type PromptDeleteOutcome, type PromptSaveOutcome } from "./prompt-segment-dialog";
@@ -128,14 +127,6 @@ export function composeRoleOverride(
 /** The owner's final toggleable-tool list (confirm with the user before
  *  changing — the Teacher stream settled this 2026-09-19). */
 export const TOGGLE_TOOLS = ["research", "demo", "visual", "pdf"] as const;
-
-const CATALOG_REFRESH_MESSAGES: Record<ModelCatalogRefreshOutcome | "pending" | "failed", string> = {
-	pending: "Refreshing…",
-	updated: "Model catalog updated.",
-	unchanged: "No catalog changes found.",
-	"no-providers": "No configured providers support catalog refresh.",
-	failed: "Could not refresh. Your current catalog is still available.",
-};
 
 function ModelCatalogRefreshRow() {
 	const [state, setState] = useState<keyof typeof CATALOG_REFRESH_MESSAGES>();

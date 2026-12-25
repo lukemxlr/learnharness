@@ -50,6 +50,16 @@ contextBridge.exposeInMainWorld("lh", {
 	// uploads, copies, or DOM File IPC to main; sandbox/isolation stay on.
 	getPathForFile: (file) => webUtils.getPathForFile(file),
 	chooseAttachmentFolder: () => ipcRenderer.invoke("lh:attachment:pick", "folder"),
+	// Host-owned preferences only. Main checks the exact sender and key/codec.
+	uiPreferences: {
+		// One cached snapshot per renderer document, before any layout action.
+		read: key => {
+			const result = ipcRenderer.sendSync("lh:ui-preferences:read", key);
+			if (result?.ok !== true) throw new Error("UI preference profile unavailable.");
+			return result.value;
+		},
+		write: (key, raw) => ipcRenderer.invoke("lh:ui-preferences:write", key, raw),
+	},
 	...(process.argv?.includes("--lh-web-subscriptions") ? {
 		subscriptionTransport: "web",
 		openSubscriptionBrowser: (action) => ipcRenderer.invoke("lh:subscriptions:web-browser", action),
@@ -83,7 +93,7 @@ contextBridge.exposeInMainWorld("lh", {
 			return () => ipcRenderer.removeListener("lh:subscriptions:changed", listener);
 		},
 	},
-	expandWindow: () => ipcRenderer.send("lh:expand-window"),
+	expandWindow: (minimumCssWidth) => minimumCssWidth === undefined ? ipcRenderer.send("lh:expand-window") : ipcRenderer.send("lh:expand-window", minimumCssWidth),
 	changeServerUrl: () => ipcRenderer.invoke("lh:local:switch-to-server"),
 	setAppearance: (a) => ipcRenderer.send("lh:appearance", a),
 	onZoom: (cb) => {

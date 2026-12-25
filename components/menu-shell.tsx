@@ -168,28 +168,43 @@ export function MenuShell({
 	anchorTestid,
 	getAnchorRect,
 	testid,
+	menuId,
+	menuLabel,
 	preferredSide,
 	align = "right",
+	fitViewport = false,
 	menuClass,
 	children,
 	onClose,
+	onTab,
 	ownerId,
+	highlightOptions = true,
 }: {
 	anchorRef?: RefObject<HTMLElement | null>;
 	anchorTestid?: string;
 	getAnchorRect?: () => AnchorRect | null;
 	/** The menu body's own testid (sites assert it). */
 	testid: string;
+	/** Optional semantic menu identity/name for a menu-button trigger. */
+	menuId?: string;
+	menuLabel?: string;
 	/** Which way the menu opens from the anchor when both sides fit. */
 	preferredSide: MenuSide;
 	/** Which anchor edge the menu's horizontal position keys off. */
 	align?: MenuAlign;
+	/** Keep a menu near either viewport edge in bounds regardless of anchor width. */
+	fitViewport?: boolean;
 	/** The menu body classes: width, border, bg, padding, text — the
 	 *  shell adds position, z-index, the height cap, and scrolling. */
 	menuClass: string;
 	children: ReactNode;
 	onClose?: (reason: CloseReason) => CloseOutcome | void;
+	/** Opt-in local Tab disposition; native Tab never navigates the host. */
+	onTab?: () => void;
 	ownerId?: string;
+	/** General content popovers (e.g. quotation cards) use the shell's
+	 * placement but must not inherit dropdown option styling. */
+	highlightOptions?: boolean;
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
 	const [placed, setPlaced] = useState<MenuPlacement | null>(null);
@@ -241,6 +256,12 @@ export function MenuShell({
 		if (!controller.isElementEligible(menuRef.current)) return;
 		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 		const { key } = e;
+		if (onTab && key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			e.preventDefault();
+			e.stopPropagation();
+			onTab();
+			return;
+		}
 		if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
 		const buttons = Array.from(
 			menuRef.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [],
@@ -285,7 +306,7 @@ export function MenuShell({
 				el.scrollHeight + extraListHeight,
 				preferredSide,
 				align,
-				el.offsetWidth || el.getBoundingClientRect().width,
+				fitViewport ? (el.offsetWidth || el.getBoundingClientRect().width) : (el.offsetWidth || el.getBoundingClientRect().width),
 			);
 			setPlaced(p);
 		};
@@ -311,8 +332,12 @@ export function MenuShell({
 		return createPortal(
 			<InteractionLayerOwner.Provider value={layer.id}><div
 				ref={menuRef}
+				id={menuId}
+				role={menuLabel === undefined ? undefined : "menu"}
+				aria-label={menuLabel}
 				data-testid={testid}
 				data-lh-menu=""
+				data-lh-menu-options={highlightOptions ? "" : undefined}
 				style={{ position: "fixed", left: 0, top: 0, visibility: "hidden" }}
 				className={menuClass}
 			>
@@ -324,8 +349,12 @@ export function MenuShell({
 	return createPortal(
 		<InteractionLayerOwner.Provider value={layer.id}><div
 			ref={menuRef}
+			id={menuId}
+			role={menuLabel === undefined ? undefined : "menu"}
+			aria-label={menuLabel}
 			data-testid={testid}
 			data-lh-menu=""
+			data-lh-menu-options={highlightOptions ? "" : undefined}
 			tabIndex={-1}
 			onKeyDown={onBodyKeyDown}
 			style={{

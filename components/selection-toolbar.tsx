@@ -3,10 +3,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
+import { PluginIcon } from "@/components/plugin-icon";
+import type { FrontendPlugin, PluginFrontendManager } from "./plugin-manager";
+import { selectionActionsFor, type SelectionPage } from "./selection-action-registry";
 import { Button } from "./ui/button";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
-import { captureSelection, type CapturedSelection } from "./selection-text";
+import { captureSelection, sameSelection, type CapturedSelection } from "./selection-text";
 import { readVisualViewport } from "./visual-viewport";
 import {
 	isSelectionRectVisible, observeSelectionActions, resolveSelectionActionPosition,
@@ -18,13 +21,32 @@ export interface SelectionAction {
 	id: string;
 	label: string;
 	ariaLabel: string;
-	icon: LucideIcon;
+	icon?: LucideIcon;
+	pluginSvg?: string;
+	pluginIcon?: string;
 	/** A reason the action can't run for this selection (e.g. "Shorten
 	 *  selection"): shown instead of the label, button disabled. */
 	disabledLabel?: (capture: CapturedSelection) => string | null;
 	visible: (capture: CapturedSelection) => boolean;
 	/** Return true when handled: the selection clears and the toolbar closes. */
 	onSelect: (capture: CapturedSelection) => boolean;
+}
+
+export function pluginSelectionButtons(plugins: readonly FrontendPlugin[], manager: PluginFrontendManager | null, page: SelectionPage): SelectionAction[] {
+	return selectionActionsFor([], plugins, manager, page).map(action => ({
+		id: action.key, label: action.name, ariaLabel: action.ariaLabel ?? action.name,
+		icon: undefined, pluginSvg: typeof action.icon === "string" ? action.icon : undefined, pluginIcon: action.pluginIcon,
+		visible: capture => !!action.availability(capture),
+		disabledLabel: capture => {
+			const state = action.availability(capture);
+			return state?.busy ? action.name : state?.disabledLabel ?? null;
+		},
+		onSelect: capture => {
+			if (!capture.viewport) return false;
+			const live = captureSelection(capture.viewport, capture.viewport.ownerDocument.defaultView?.getSelection() ?? null);
+			return !!live && sameSelection(capture, live) && action.invoke(live);
+		},
+	}));
 }
 
 export function runSelectionAction(action: SelectionAction, capture: CapturedSelection): boolean {
@@ -55,7 +77,9 @@ export function SelectionToolbarButtons({ capture, actions, onDone }: {
 						onPointerDown={(event) => event.preventDefault()}
 						onClick={() => { if (runSelectionAction(action, capture)) onDone(); }}
 					>
-						<Icon aria-hidden="true" className="size-3.5" />
+						{action.pluginSvg
+							? <span aria-hidden="true" className="inline-flex size-3.5 [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: action.pluginSvg }} />
+							: Icon ? <Icon aria-hidden="true" className="size-3.5" /> : <PluginIcon name={action.pluginIcon} className="size-3.5" />}
 						{disabled ?? action.label}
 					</Button>
 				);

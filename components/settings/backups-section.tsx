@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DownloadIcon, HardDriveUploadIcon, RotateCcwIcon, ShieldCheckIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SettingsRow } from "./controls.tsx";
+import { ProfileSwitch } from "./profile-switch.tsx";
 import {
 	randomUuid,
 	type BackupCounts,
@@ -268,6 +269,7 @@ export function BackupsAndMigrationSection() {
 
 	return (
 		<>
+			<ProfileSwitch disabled={!!busy} />
 			{localProfile?.hasData && (
 				<SettingsRow
 					label="Migrate local data to server"

@@ -11,6 +11,8 @@ import { clearTurnFailure } from "./turn-runs.ts";
 import { discardChatDeliveries } from "./jobs.ts";
 import { sideChats } from "./side-chat.ts";
 import { removeChatFromActivityIndexNow } from "./activity-index.ts";
+import { projectNativePoseMessages } from "./antigravity-pose.ts";
+import { closeLiveAcpSession } from "../agent/antigravity/acp-agent.ts";
 
 /**
  * Server-side chat entries for the transport layer (app/api/chats*,
@@ -24,7 +26,8 @@ import { removeChatFromActivityIndexNow } from "./activity-index.ts";
  * argument.
  */
 
-export const { createChat, getChat, listChats } = stores.chatStore;
+export const { createChat, getChat } = stores.chatStore;
+export const listChats = () => stores.chatStore.listChats(record => projectNativePoseMessages(record));
 export { titleFromPrompt };
 export type { ChatDeleteMode, ChatDeletionStats } from "../core/graph-deletion.ts";
 
@@ -238,6 +241,7 @@ function finishChatRecordDeletion(chatId: string): number {
 	if (chatDeleted) {
 		discardChatDeliveries(chatId);
 		clearTurnFailure(chatId);
+		void closeLiveAcpSession(chatId);
 		sideChats.stopAll(chatId); // a running side answer has nowhere left to land
 	}
 	return jobsRemoved;

@@ -1,5 +1,6 @@
 "use client";
 
+import type { composerDraft } from "./composer-draft";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-readers";
 import { ArrowDownIcon, ChevronRightIcon, PaperclipIcon, PlayIcon } from "lucide-react";
@@ -7,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { finishDictation, isDictationActive, joinDictation, useDictationTarget } from "@/components/dictation";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
-import { isInteractionScopeEligible } from "./plugin-input-focus";
+import { isInteractionScopeEligible, isPluginWidgetLocalKey } from "./plugin-input-focus";
+import { isFocusedThinSelectKey } from "./thin-select-keys";
 import { PathInput, pathInputClassName } from "@/components/path-input";
 import { extractPastedAttachmentFiles, StagedAttachments } from "@/components/attachment-staging";
 import { MalformedQuestion } from "@/components/malformed-question";
@@ -195,6 +197,7 @@ export interface QuestionDockProps {
 	hasPendingInput?: (question: QuestionData) => boolean;
 	preparing?: boolean;
 	/** Restore only this call's unconfirmed submission after recovery. */
+	savedAnswer?: ReturnType<ReturnType<typeof composerDraft>["field"]>;
 	initialDraft?: QuestionFormDraft;
 	onSaveDraft?: (draft: QuestionFormDraft) => void;
 	/** Escape in a question field stops dictation (STT wave) — threaded
@@ -243,6 +246,7 @@ export function QuestionDock({
 	onPrepareSubmission,
 	hasPendingInput,
 	preparing,
+	savedAnswer,
 	initialDraft,
 	onSaveDraft,
 	onEscape,
@@ -309,6 +313,7 @@ export function QuestionDock({
 					onPrepareSubmission={onPrepareSubmission}
 					hasPendingInput={hasPendingInput}
 					preparing={preparing}
+					savedAnswer={savedAnswer}
 					initialDraft={initialDraft}
 					onSaveDraft={onSaveDraft}
 					onEscape={onEscape}
@@ -410,6 +415,7 @@ function QuestionDockForm({
 	onPrepareSubmission,
 	hasPendingInput,
 	preparing,
+	savedAnswer,
 	initialDraft,
 	onSaveDraft,
 	onEscape,
@@ -502,6 +508,19 @@ function QuestionDockForm({
 	 * in time — submit reads these, kept current at every write site. */
 	const thinkingTextRef = useRef(initialDraft?.thinking ?? "");
 	const answerTextRef = useRef(initialDraft?.text ?? "");
+	useIsoLayoutEffect(() => {
+		if (initialDraft || !savedAnswer) return;
+		const value = savedAnswer.read();
+		if (!value) return;
+		if (qd.mode === "text") {
+			answerTextRef.current = value;
+			setText(value);
+		} else {
+			thinkingTextRef.current = value;
+			setThinking(value);
+		}
+	}, [savedAnswer, initialDraft, qd.mode]);
+
 	// Confidence (owner, 2026-10-01): an index into CONFIDENCE_STOPS,
 	// resting at 50 — a real coin flip by definition, untouched or
 	// deliberate (the same number, the same meaning). The dock unmounts
@@ -525,13 +544,15 @@ function QuestionDockForm({
 					const v = joinDictation(answerTextRef.current, t);
 					answerTextRef.current = v;
 					setText(v);
+					savedAnswer?.save(v);
 				} else {
 					const v = joinDictation(thinkingTextRef.current, t);
 					thinkingTextRef.current = v;
 					setThinking(v);
+					savedAnswer?.save(v);
 				}
 			},
-			[qd.mode],
+			[qd.mode, savedAnswer],
 		),
 		// Released while a teach check sits unrevealed (owner 2026-10-03):
 		// the reading-thinking field owns dictated speech during the reading.
@@ -716,7 +737,7 @@ function QuestionDockForm({
 			}
 			// Keys from a typing surface keep their meaning (arrows move
 			// the caret, space types).
-			if (typing || modded) return;
+			if (typing || modded || e.isComposing || isFocusedThinSelectKey(e, controller) || isPluginWidgetLocalKey(e)) return;
 			if (e.key === "ArrowDown") {
 				e.preventDefault();
 				const next = Math.min((kbdIdx ?? -1) + 1, rowCount - 1);
@@ -1186,6 +1207,7 @@ function QuestionDockForm({
 							onPasteFiles={handlePasteFiles}
 							onValueChange={(value) => {
 								answerTextRef.current = value;
+								savedAnswer?.save(value);
 								setText(value);
 							}}
 							onKeyDown={(e) => {
@@ -1217,6 +1239,7 @@ function QuestionDockForm({
 							onPasteFiles={handlePasteFiles}
 							onValueChange={(value) => {
 								thinkingTextRef.current = value;
+								savedAnswer?.save(value);
 								setThinking(value);
 							}}
 							onKeyDown={(e) => {

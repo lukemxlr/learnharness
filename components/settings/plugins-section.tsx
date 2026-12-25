@@ -1,6 +1,8 @@
 "use client";
 
+import { CatalogAction, catalogRequest, CommunityCatalog } from "./community-catalog";
 import { RefreshCw, Settings } from "lucide-react";
+import { PluginIdentityIcon } from "@/components/plugin-icon";
 import { usePlugins } from "@/components/plugins";
 import type { FrontendPlugin } from "@/components/plugin-manager";
 import { Button } from "@/components/ui/button";
@@ -8,13 +10,16 @@ import { SettingsRow, SettingsSection, Toggle } from "./controls";
 
 export const PLUGIN_TRUST_WARNING = "Only enable plugins you trust. Plugins run trusted local code with broad file and network access; they are not sandboxed. A broken plugin may require restarting LearnHarness.";
 
-export function PluginsSection({ onOpenSettings, origin = "community" }: { onOpenSettings?: (pluginId: string) => void; origin?: "core" | "community" }) {
+export function PluginsSection({ onOpenSettings, catalog, origin = "community" }: { catalog?: React.ReactNode; onOpenSettings?: (pluginId: string) => void; origin?: "core" | "community" }) {
 	const { manager, snapshot } = usePlugins();
 	const core = origin === "core";
 	const plugins = snapshot.plugins.filter(plugin => plugin.info.origin === origin);
 	return <SettingsSection title={core ? "Core plugins" : "Community plugins"} testid={core ? "section-core-plugins" : "section-plugins"}>
 		{!core && <>
 		<p className="font-prose text-sm text-muted-foreground">{PLUGIN_TRUST_WARNING}</p>
+		{catalog ?? (snapshot.catalogAvailable && manager && <CommunityCatalog
+			load={signal => catalogRequest({ action: "browse" }, signal)}
+			installed={plugins.map(plugin => plugin.info)} refresh={() => manager.reload()} />)}
 		<details data-testid="plugin-install-help" className="text-xs text-muted-foreground">
 			<summary className="w-fit cursor-pointer list-none text-muted-foreground underline underline-offset-2 hover:text-foreground [&::-webkit-details-marker]:hidden">How to install a plugin</summary>
 			<ol className="mt-2 list-decimal space-y-2 pl-5">
@@ -53,15 +58,20 @@ function PluginRow({ plugin, onSettings }: { plugin: FrontendPlugin; onSettings:
 	const { manager, snapshot } = usePlugins();
 	const { info } = plugin;
 	const name = info.manifest?.name ?? info.id;
+	const nameWithIcon = <span className="inline-flex min-w-0 items-center gap-2"><PluginIdentityIcon info={info} className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 break-words">{name}</span></span>;
 	return <div className="border-t border-border/60 pt-3" data-testid={`plugin-${info.id}`}>
-		<SettingsRow label={name} hint={[info.origin === "community" ? info.manifest?.version : undefined, plugin.busy ? "Saving…" : plugin.error ? "Error" : plugin.phase === "loading" ? "Loading…" : info.enabled ? "Enabled" : "Disabled"].filter(Boolean).join(" · ")}>
+		{info.repository && <p className="break-all text-sm">Source · github.com/{info.repository}. Enabling runs code on the host computer with file and network access.</p>}
+		<SettingsRow label={nameWithIcon} hint={[info.origin === "community" ? info.manifest?.version : undefined, plugin.busy ? "Saving…" : plugin.error ? "Error" : plugin.phase === "loading" ? "Loading…" : info.enabled ? "Enabled" : "Disabled"].filter(Boolean).join(" · ")}>
 			<div className="flex shrink-0 items-center gap-2">
 				{info.enabled && <button type="button" aria-label={`Settings for ${name}`} title={`Settings for ${name}`}
 					className="flex size-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					onClick={onSettings}><Settings className="size-3.5" aria-hidden="true" /></button>}
-				<Toggle label={`Enable ${name}`} checked={info.enabled} disabled={!manager || plugin.busy || snapshot.refreshing || (!info.manifest && !info.enabled)} onChange={enabled => void manager?.setEnabled(info.id, enabled)} />
+				<Toggle label={`Enable ${name}`} checked={info.enabled} disabled={!manager || plugin.busy || snapshot.refreshing || (!info.enabled && (!info.manifest || !!(info.repository && info.error)))} onChange={enabled => void manager?.setEnabled(info.id, enabled)} />
 			</div>
 		</SettingsRow>
+		{snapshot.catalogAvailable && manager && info.repository && info.manifest && !info.enabled && !info.error &&
+			<CatalogAction key={info.revision} action="remove" refresh={() => manager.reload()}
+				selection={{ id: info.id, repository: info.repository, revision: info.revision, version: info.manifest.version }} />}
 		{info.manifest?.description && <p className="mt-1 font-prose text-sm text-muted-foreground">{info.manifest.description}</p>}
 		{plugin.error && <p role="alert" className="mt-2 break-words text-xs text-destructive">{plugin.error}</p>}
 	</div>;

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fitGraphView, fitZoomFor, pinchGraphView, zoomedGraphView, type Point2D, type Viewport } from "@/components/pan-zoom";
@@ -9,7 +9,7 @@ import { useAppearance } from "@/components/settings/appearance";
 import { MermaidError } from "@/components/mermaid-error";
 import { Hint } from "@/components/ui/hint";
 import { SvgImage } from "@/components/artifacts/svg-image";
-import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers";
+import { InteractionLayerOwner, useInteractionLayer, useInteractionLayers } from "./interaction-layers";
 
 /**
  * SESSION-SCOPED OVERLAYS (owner wave, 2026-09-19): the "fullscreen"
@@ -38,6 +38,8 @@ export interface SessionImage {
 	src: string;
 	width: number;
 	height: number;
+	label?: string;
+	opener?: HTMLButtonElement;
 }
 
 export const SessionMermaidContext = createContext<{
@@ -128,10 +130,38 @@ export function MermaidOverlay({
 	}, [rawSvg, chart, image, attempt, resolvedMode]);
 
 	const rootRef = useRef<HTMLDivElement>(null);
+	const overlayId = useId();
+	const controller = useInteractionLayers();
+	const opener = image?.opener;
+	const entered = useRef(false);
+	const dismissed = useRef(false);
+	const dismiss = () => { dismissed.current = true; onClose(); };
+	const focusImage = useCallback(() => {
+		if (controller.getTopLayer()?.id === overlayId) rootRef.current?.focus({ preventScroll: true });
+	}, [controller, overlayId]);
+	// Check authority before layer cleanup, then return after the page cover
+	// releases its inert siblings. Route changes and newer focus win.
+	useLayoutEffect(() => {
+		const frame = rootRef.current;
+		return () => {
+			if (!opener || !frame || !dismissed.current || controller.getTopLayer()?.id !== overlayId) return;
+			const { activeElement, body } = frame.ownerDocument;
+			if (activeElement && activeElement !== body && activeElement !== opener && !frame.contains(activeElement)) return;
+			const generation = controller.getGeneration() + 1;
+			const revision = controller.getFocusRevision();
+			queueMicrotask(() => controller.restoreFocus(opener, generation, revision));
+		};
+	}, [controller, overlayId, opener]);
 	const layer = useInteractionLayer({
-		kind: "view", enabled: true, rootRef,
-		onClose: () => { onClose(); return "closed"; },
+		id: overlayId, kind: "view", enabled: true, rootRef,
+		onClose: () => { dismiss(); return "closed"; },
+		focusInitial: opener ? focusImage : undefined,
 	});
+	useLayoutEffect(() => {
+		if (!opener || !layer.isTop || entered.current) return;
+		entered.current = true;
+		focusImage();
+	}, [opener, layer.isTop, focusImage]);
 
 	// ── pan/zoom viewport (same wiring as the plan popup) ──
 	const viewportRef = useRef<HTMLDivElement>(null);
@@ -264,6 +294,7 @@ export function MermaidOverlay({
 			style={{ zIndex: 100 + layer.order }}
 			role="region"
 			aria-label={`${mediaName} focus`}
+			tabIndex={opener ? -1 : undefined}
 		>
 			<div className="mb-2 flex items-center gap-2">
 				<span className="text-sm font-medium">{mediaName}</span>
@@ -271,7 +302,7 @@ export function MermaidOverlay({
 				<Hint label="Close" binding="escape" side="left">
 <button
 					type="button"
-					onClick={onClose}
+					onClick={dismiss}
 					aria-label="Close"
 					data-testid="mermaid-overlay-close"
 					className="ml-auto rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -320,7 +351,7 @@ export function MermaidOverlay({
 							{image ? (
 								// Reuse the figure viewport without re-encoding or inverting raster bytes.
 								// eslint-disable-next-line @next/next/no-img-element
-								<img src={image.src} alt="Submitted image" draggable={false} className="block h-auto w-full" />
+								<img src={image.src} alt={image.label ?? "Submitted image"} draggable={false} className="block h-auto w-full" />
 							) : rawSvg !== undefined ? (
 								<div
 									data-lh-overlay-chart

@@ -94,7 +94,7 @@ export function SessionMemoryPanel({
 	}, []);
 
 	useEffect(() => {
-		if (typeof window === "undefined") return;
+		if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
 		const mq = window.matchMedia("(max-width: 1023px)");
 		const sync = () => setIsOverlay(mq.matches);
 		sync();

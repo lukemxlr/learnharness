@@ -14,18 +14,55 @@ import {
 } from "../../core/contracts.ts";
 import { activeProblemOf, danglingQuestionOf, type LhMessage } from "../../core/native-messages.ts";
 import { phaseAt3Lh, type Phase3 } from "../../core/phases.ts";
-import type { ChatStore } from "../../core/ports.ts";
+import { sameAntigravityResume, validAntigravityResume, type AntigravityResumeReference, type StoredChatRecord } from "../../core/antigravity-resume.ts";
+import type { ChatStore, ChatWriteOptions } from "../../core/ports.ts";
 import { emitAppDbEvent, getAppDb, withAppReadTransaction, withAppTransaction } from "./db.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]+$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const AGY_RESUME_PREFIX = "antigravity_resume:";
+const AGY_SIDE_RESUME_PREFIX = "antigravity_side_resume:";
 
 /**
  * The JSON adapter persists `modifiedAt` alongside the contract record. The SQLite
  * adapter only keeps it in the `modified_at` column, so every observable read/write
  * result must project it back for adapter parity.
  */
-type PersistedChatRecord = ChatRecord & { modifiedAt?: string };
+type PersistedChatRecord = StoredChatRecord & { modifiedAt?: string };
+
+function readKvJson<T>(db: DatabaseSync, key: string): T | undefined {
+	const row = db.prepare("SELECT payload_json FROM kv_state WHERE key = ?").get(key) as { payload_json: string } | undefined;
+	if (!row) return undefined;
+	try { return JSON.parse(row.payload_json) as T; } catch { return undefined; }
+}
+
+function writeKvJson(db: DatabaseSync, key: string, value: unknown, now: string): void {
+	db.prepare(
+		`INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
+	).run(key, now, JSON.stringify(value));
+}
+
+function deleteKvKey(db: DatabaseSync, key: string): void {
+	db.prepare("DELETE FROM kv_state WHERE key = ?").run(key);
+}
+
+function readMainResume(db: DatabaseSync, id: string, messageCount: number): AntigravityResumeReference | undefined {
+	const raw = readKvJson<unknown>(db, `${AGY_RESUME_PREFIX}${id}`);
+	return validAntigravityResume(raw, messageCount) ? raw : undefined;
+}
+
+function readSideResumes(db: DatabaseSync, id: string, threads: readonly SideChatThread[] | undefined): Record<string, AntigravityResumeReference> {
+	const raw = readKvJson<unknown>(db, `${AGY_SIDE_RESUME_PREFIX}${id}`);
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const byId = new Map((threads ?? []).map(t => [t.id, t]));
+	const out: Record<string, AntigravityResumeReference> = {};
+	for (const [threadId, ref] of Object.entries(raw as Record<string, unknown>)) {
+		const thread = byId.get(threadId);
+		if (thread && validAntigravityResume(ref, thread.messages.length)) out[threadId] = ref;
+	}
+	return out;
+}
 
 function parseOptionalJson<T>(raw: string | null): T | undefined {
 	if (raw === null || raw === undefined) return undefined;
@@ -128,6 +165,7 @@ function hydrateChatRecord(db: DatabaseSync, row: ChatRow): PersistedChatRecord 
 	const settings = parseOptionalJson<ChatSettings>(row.settings_json);
 	const learningContext = parseOptionalJson<SessionLearningContext>(row.learning_context_json);
 	const sideChats = parseOptionalJson<SideChatThread[]>(row.side_chats_json);
+	const antigravityResume = readMainResume(db, row.id, messages.length);
 
 	const record: PersistedChatRecord = {
 		id: row.id,
@@ -145,6 +183,7 @@ function hydrateChatRecord(db: DatabaseSync, row: ChatRow): PersistedChatRecord 
 		...(settings ? { settings } : {}),
 		...(learningContext ? { learningContext } : {}),
 		...(sideChats && sideChats.length > 0 ? { sideChats } : {}),
+		...(antigravityResume ? { antigravityResume } : {}),
 		version: row.version,
 	};
 	return record;
@@ -208,7 +247,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		return created;
 	}
 
-	function getChat(id: string): ChatRecord | null {
+	function getChat(id: string): StoredChatRecord | null {
 		if (!SAFE_ID_RE.test(id)) return null;
 		try {
 			// Header, messages and image snapshots must share one SQLite read
@@ -225,10 +264,10 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 	}
 
 	/**
-	 * Reads ONLY the lightweight `chats` metadata table — NEVER touches
-	 * `chat_messages` or `chat_image_snapshots`.
+	 * Reads ONLY the lightweight `chats` metadata table unless `projectMessages`
+	 * is provided (e.g. live native pose failure projection for the sidebar).
 	 */
-	function listChats(): ChatSummary[] {
+	function listChats(projectMessages?: (record: StoredChatRecord) => readonly LhMessage[]): ChatSummary[] {
 		const db = getAppDb(dataDir);
 		const rows = db
 			.prepare(
@@ -248,6 +287,18 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 			try {
 				const settings = parseOptionalJson<ChatSettings>(row.settings_json);
 				const learningContext = parseOptionalJson<SessionLearningContext>(row.learning_context_json);
+				let pendingQuestion = row.pending_question === 1;
+				let pendingProblem = row.pending_problem === 1;
+				if (projectMessages && (pendingQuestion || pendingProblem)) {
+					const full = getChat(row.id);
+					if (full) {
+						const projected = projectMessages(full);
+						if (projected !== full.messages) {
+							pendingQuestion = danglingQuestionOf(projected) !== null;
+							pendingProblem = activeProblemOf(projected) !== null;
+						}
+					}
+				}
 				const summary: ChatSummary = {
 					id: row.id,
 					title: row.title,
@@ -256,8 +307,8 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 					kind: row.kind === "practice" ? "practice" : "teach",
 					messageCount: row.message_count,
 					phase: row.phase as Phase3,
-					pendingQuestion: row.pending_question === 1,
-					pendingProblem: row.pending_problem === 1,
+					pendingQuestion,
+					pendingProblem,
 					...(settings ? { settings } : {}),
 					...(learningContext ? { learningContext } : {}),
 				};
@@ -269,9 +320,25 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		return summaries;
 	}
 
-	function saveMessages(id: string, messages: LhMessage[]): void {
+	function saveMessages(id: string, messages: LhMessage[], _options?: ChatWriteOptions): void {
 		withAppTransaction((db) => {
 			requireChatRow(db, id);
+			const prevRow = db.prepare("SELECT messages_json FROM chat_messages WHERE chat_id = ?").get(id) as
+				| { messages_json: string }
+				| undefined;
+			const prevMessages = prevRow ? (JSON.parse(prevRow.messages_json) as LhMessage[]) : [];
+			const existingRef = readMainResume(db, id, prevMessages.length);
+			if (existingRef && (messages.length < existingRef.messageCount ||
+				JSON.stringify(messages.slice(0, existingRef.messageCount)) !== JSON.stringify(prevMessages.slice(0, existingRef.messageCount)) ||
+				messages.slice(existingRef.messageCount).some(m => m.role === "custom" && m.customType === "compaction"))) {
+				deleteKvKey(db, `${AGY_RESUME_PREFIX}${id}`);
+			}
+			const hasSideResume = readKvJson<unknown>(db, `${AGY_SIDE_RESUME_PREFIX}${id}`) !== undefined;
+			if (hasSideResume && (messages.length < prevMessages.length ||
+				JSON.stringify(messages.slice(0, prevMessages.length)) !== JSON.stringify(prevMessages) ||
+				messages.slice(prevMessages.length).some(m => m.role === "custom" && m.customType === "compaction"))) {
+				deleteKvKey(db, `${AGY_SIDE_RESUME_PREFIX}${id}`);
+			}
 			const now = new Date().toISOString();
 			const phase = phaseAt3Lh(messages);
 			const pendingQuestion = danglingQuestionOf(messages) !== null ? 1 : 0;
@@ -288,6 +355,23 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 				`INSERT INTO chat_messages (chat_id, messages_json) VALUES (?, ?)
 				ON CONFLICT(chat_id) DO UPDATE SET messages_json = excluded.messages_json`,
 			).run(id, JSON.stringify(messages));
+		}, dataDir);
+	}
+
+	function saveAntigravityResume(id: string, reference?: AntigravityResumeReference): void {
+		withAppTransaction((db) => {
+			requireChatRow(db, id);
+			const msgRow = db.prepare("SELECT messages_json FROM chat_messages WHERE chat_id = ?").get(id) as
+				| { messages_json: string }
+				| undefined;
+			const messageCount = msgRow ? (JSON.parse(msgRow.messages_json) as LhMessage[]).length : 0;
+			const key = `${AGY_RESUME_PREFIX}${id}`;
+			if (reference) {
+				if (!validAntigravityResume(reference, messageCount)) throw new Error("Invalid Antigravity resume reference");
+				writeKvJson(db, key, { sessionId: reference.sessionId, messageCount: reference.messageCount, fingerprint: reference.fingerprint }, new Date().toISOString());
+			} else {
+				deleteKvKey(db, key);
+			}
 		}, dataDir);
 	}
 
@@ -362,7 +446,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		}, dataDir);
 	}
 
-	function appendTurnUsage(id: string, entry: TurnUsage): void {
+	function appendTurnUsage(id: string, entry: TurnUsage, _options?: ChatWriteOptions): void {
 		withAppTransaction((db) => {
 			const row = requireChatRow(db, id);
 			const turns = parseOptionalJson<TurnUsage[]>(row.turns_json) ?? [];
@@ -414,6 +498,8 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		if (!SAFE_ID_RE.test(id)) return false;
 		const removed = withAppTransaction((db) => {
 			const result = db.prepare("DELETE FROM chats WHERE id = ?").run(id);
+			deleteKvKey(db, `${AGY_RESUME_PREFIX}${id}`);
+			deleteKvKey(db, `${AGY_SIDE_RESUME_PREFIX}${id}`);
 			return Number(result.changes) > 0;
 		}, dataDir);
 
@@ -424,13 +510,23 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 	function updateSideChats(
 		id: string,
 		update: (threads: SideChatThread[]) => SideChatThread[],
+		_options?: ChatWriteOptions,
 	): SideChatThread[] | null {
 		if (!SAFE_ID_RE.test(id)) return null;
 		return withAppTransaction((db) => {
 			const row = readChatRow(db, id);
 			if (!row) return null;
 			const current = parseOptionalJson<SideChatThread[]>(row.side_chats_json) ?? [];
-			const next = update(current);
+			const existingResumes = readSideResumes(db, id, current);
+			const next = update(current.map(thread => structuredClone(thread)));
+			const keptResumes: Record<string, AntigravityResumeReference> = {};
+			for (const thread of next) {
+				const old = current.find(entry => entry.id === thread.id);
+				const ref = existingResumes[thread.id];
+				if (ref && old && JSON.stringify(thread.anchor) === JSON.stringify(old.anchor) && thread.createdAt === old.createdAt && JSON.stringify(thread.messages.slice(0, ref.messageCount)) === JSON.stringify(old.messages.slice(0, ref.messageCount))) {
+					keptResumes[thread.id] = ref;
+				}
+			}
 			const now = new Date().toISOString();
 			db.prepare("UPDATE chats SET version = ?, side_chats_json = ?, modified_at = ? WHERE id = ?").run(
 				CURRENT_CHAT_VERSION,
@@ -438,7 +534,59 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 				now,
 				id,
 			);
+			const sideKey = `${AGY_SIDE_RESUME_PREFIX}${id}`;
+			if (Object.keys(keptResumes).length > 0) writeKvJson(db, sideKey, keptResumes, now);
+			else deleteKvKey(db, sideKey);
 			return next;
+		}, dataDir);
+	}
+
+	function getSideAntigravityResume(id: string, threadId: string): AntigravityResumeReference | undefined {
+		if (!SAFE_ID_RE.test(id)) return undefined;
+		try {
+			return withAppReadTransaction((db) => {
+				const row = readChatRow(db, id);
+				if (!row) return undefined;
+				const threads = parseOptionalJson<SideChatThread[]>(row.side_chats_json);
+				return readSideResumes(db, id, threads)[threadId];
+			}, dataDir);
+		} catch {
+			return undefined;
+		}
+	}
+
+	function saveSideAntigravityResume(
+		id: string,
+		thread: SideChatThread,
+		expected: AntigravityResumeReference | undefined,
+		reference?: AntigravityResumeReference,
+		messages?: SideChatThread["messages"],
+	): void {
+		withAppTransaction((db) => {
+			const row = readChatRow(db, id);
+			const threads = row ? (parseOptionalJson<SideChatThread[]>(row.side_chats_json) ?? []) : [];
+			const stored = threads.find(entry => entry.id === thread.id);
+			const resumes = row ? readSideResumes(db, id, threads) : {};
+			if (!row || !stored || stored.createdAt !== thread.createdAt || JSON.stringify(stored.anchor) !== JSON.stringify(thread.anchor) || JSON.stringify(stored.messages) !== JSON.stringify(thread.messages) || !sameAntigravityResume(resumes[thread.id], expected)) {
+				throw new Error("Native side thread or reference changed or was removed");
+			}
+			if (messages) stored.messages = messages;
+			if (reference) {
+				if (!validAntigravityResume(reference, stored.messages.length)) throw new Error("Invalid Antigravity resume reference");
+				resumes[thread.id] = { sessionId: reference.sessionId, messageCount: reference.messageCount, fingerprint: reference.fingerprint };
+			} else {
+				delete resumes[thread.id];
+			}
+			const now = new Date().toISOString();
+			db.prepare("UPDATE chats SET version = ?, side_chats_json = ?, modified_at = ? WHERE id = ?").run(
+				CURRENT_CHAT_VERSION,
+				threads.length > 0 ? JSON.stringify(threads) : null,
+				now,
+				id,
+			);
+			const sideKey = `${AGY_SIDE_RESUME_PREFIX}${id}`;
+			if (Object.keys(resumes).length > 0) writeKvJson(db, sideKey, resumes, now);
+			else deleteKvKey(db, sideKey);
 		}, dataDir);
 	}
 
@@ -446,6 +594,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		createChat,
 		getChat,
 		listChats,
+		saveAntigravityResume,
 		saveMessages,
 		saveImageSnapshot,
 		saveTree,
@@ -456,5 +605,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		appendTurnUsage,
 		appendExtractionUsage,
 		updateSideChats,
+		getSideAntigravityResume,
+		saveSideAntigravityResume,
 	};
 }

@@ -23,7 +23,7 @@
 
 import { emit } from "../core/events.ts";
 import { beginLongRunningProfileOperation, endLongRunningProfileOperation } from "../store/sqlite/profile-lock.ts";
-import { clearTurnFailure } from "./turn-runs.ts";
+import { clearTurnFailureNotice } from "./turn-runs.ts";
 
 interface TurnOwner {
 	token: object;
@@ -77,7 +77,7 @@ export function beginTurn(chatId: string, preparationOwner?: object): boolean {
 	// Class A admission: no new turn starts during draining/exclusive/reloading,
 	// quarantine, shutdown, or before the profile is ready.
 	const opToken = beginLongRunningProfileOperation(undefined, `turn:${chatId}`);
-	clearTurnFailure(chatId);
+	clearTurnFailureNotice(chatId);
 	if (preparationOwner) owners().set(chatId, { token: preparationOwner, preparing: true });
 	else owners().delete(chatId);
 	turnOpTokens().set(chatId, opToken);

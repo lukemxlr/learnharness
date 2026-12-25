@@ -1,3 +1,7 @@
+import { compareCommunityVersions, checksumPattern, repositoryPattern } from "../core/community-catalog.ts";
+import { downloadSelectedRelease, type CatalogSelection } from "./community-plugin-catalog.ts";
+import { verifyCommunityPluginPackage } from "./community-plugin-package.ts";
+import { COMMUNITY_STAGE_PREFIX, catalogTreeDigest, publishCatalogFiles, publishCatalogInstall, removeCatalogFiles, recoverCatalogPublications, retireCatalogRecovery } from "./community-plugin-files.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -120,7 +124,10 @@ interface Package {
 	blocked?: boolean;
 	contributionWarning?: string;
 }
-interface State { version: 1; enabled: Record<string, boolean> }
+interface Install { repository: string; tree: string; revision: string; removed?: boolean }
+interface State { version: 1; enabled: Record<string, boolean>; catalog?: Record<string, Install> }
+type CatalogChange = (CatalogSelection & { action: "install" }) | (CatalogSelection & { action: "update"; revision: string })
+	| { action: "remove"; id: string; repository: string; revision: string };
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 const exists = (p: string) => { try { fs.lstatSync(p); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; } };
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -144,7 +151,17 @@ export function readPluginState(filename: string): State {
 		if (!PLUGIN_ID_PATTERN.test(id) || typeof flag !== "boolean") throw new Error("Invalid plugins-state.json enabled entry");
 		enabled[id] = flag;
 	}
-	return { version: 1, enabled };
+	if (value.catalog === undefined) return { version: 1, enabled };
+	if (!object(value.catalog)) throw new Error("Invalid plugin catalog state");
+	const catalog: Record<string, Install> = Object.create(null);
+	for (const [id, item] of Object.entries(value.catalog)) {
+		if (!PLUGIN_ID_PATTERN.test(id) || !object(item) || typeof item.repository !== "string" || !repositoryPattern.test(item.repository)
+			|| typeof item.tree !== "string" || !checksumPattern.test(item.tree) || typeof item.revision !== "string" || !checksumPattern.test(item.revision)) {
+			throw new Error("Invalid plugin catalog record");
+		}
+		catalog[id] = { repository: item.repository, tree: item.tree, revision: item.revision, ...(item.removed === true ? { removed: true } : {}) };
+	}
+	return { version: 1, enabled, catalog };
 }
 function writeState(filename: string, state: State): void {
 	// Atomic write asserts profile writability before it creates the temp file.
@@ -200,6 +217,9 @@ const mimeTypes: Record<string, string> = {
 	".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
 	".woff": "font/woff", ".woff2": "font/woff2", ".ico": "image/x-icon", ".txt": "text/plain; charset=utf-8",
 };
+
+// The native CommonJS loader retains modules across host recreation.
+const loadedCatalogBuilds = new Map<string, string>();
 
 /** Injectable, trusted-local-code host. Importing this module does no IO. */
 export function createPluginHost(deps: PluginHostDependencies) {
@@ -363,6 +383,11 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					const sidecar = path.join(process.cwd(), "scripts", "plugin-loader.cjs");
 					const nativeRequire = createRequire(sidecar);
 					const loader = nativeRequire(sidecar) as { load(filename: string): PluginBackendModule };
+					if (pkg.info.repository) {
+						const tree = catalogTreeDigest(pkg.directory);
+						if (!tree || tree !== readPluginState(stateFile).catalog?.[pkg.info.id]?.tree) throw new Error("Catalog build changed");
+						loadedCatalogBuilds.set(pkg.directory, tree);
+					}
 					pkg.backend = loader.load(entry);
 					if (!pkg.backend || typeof pkg.backend.activate !== "function") throw new Error("Plugin backend must export activate(context)");
 				}
@@ -381,11 +406,15 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		}
 	}
 
+	const recoveryErrors: Record<string, string> = Object.create(null);
+	const needsRestart = new Set<string>();
 	async function discover(state: State): Promise<void> {
-		const installationErrors = deps.installationErrors ?? {};
+		const installationErrors = { ...deps.installationErrors, ...recoveryErrors };
 		const failed = (id: string) => Object.hasOwn(installationErrors, id);
 		const communityIds = fs.readdirSync(/* turbopackIgnore: true */ directory).filter(id => {
+			if (id.startsWith(COMMUNITY_STAGE_PREFIX)) return false;
 			const stat = fs.lstatSync(path.join(/* turbopackIgnore: true */ directory, id));
+			if (stat.isDirectory() && state.catalog?.[id]?.removed && !exists(path.join(/* turbopackIgnore: true */ directory, id, "dist"))) return false;
 			return stat.isDirectory() || stat.isSymbolicLink();
 		});
 		conflicts = communityIds.filter(id => coreIds.has(id)).sort().map(id => ({ id, error: `Community package ${id} was skipped: this ID is reserved for a Core plugin. Its files were not changed.` }));
@@ -398,6 +427,18 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				if (failed(id)) throw new Error(`Plugin startup failed: ${installationErrors[id]}`);
 				if (origin === "core") pluginRoot(core!.directory);
 				candidate = snapshot(root, id, deps.appVersion, origin);
+				const installed = state.catalog?.[id];
+				if (origin === "community" && installed && !installed.removed) {
+					if (candidate.info.revision !== installed.revision || catalogTreeDigest(candidate.directory) !== installed.tree) throw new Error("Catalog build changed locally");
+					candidate.info.repository = installed.repository;
+					const loaded = loadedCatalogBuilds.get(candidate.directory);
+					if (loaded && loaded !== installed.tree) {
+						needsRestart.add(id);
+						candidate.blocked = true;
+						candidate.info.error = "Restart required before enabling the updated plugin";
+						candidate.info.status = "error";
+					}
+				}
 			} catch (e) {
 				candidate = { rootDirectory: root, directory: origin === "core" ? root : path.join(/* turbopackIgnore: true */ root, "dist"), files: new Map(), info: { id, origin, enabled: false, status: "error", error: errorText(e), revision: "" }, blocked: true };
 			}
@@ -430,6 +471,17 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		const state = readPluginState(stateFile); // Never hide corrupt/future state or execute code first.
 		fs.mkdirSync(directory, { recursive: true });
 		if (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink()) throw new Error("Unsafe plugins directory");
+		if (state.catalog) {
+			const recovery = recoverCatalogPublications(directory, state.catalog, coreIds, {
+				allowCompletion: false, proveSettingsCandidate: () => false,
+				commit() { throw new Error("Manual updates require explicit confirmation"); },
+			});
+			Object.assign(recoveryErrors, recovery.errors);
+			for (const [id, transaction] of recovery.publications) {
+				try { retireCatalogRecovery(transaction, state.catalog[id]!.tree, true); }
+				catch { recoveryErrors[id] = "Review the interrupted catalog update before continuing."; }
+			}
+		}
 		await discover(state);
 		initialized = true; change();
 	}
@@ -592,6 +644,70 @@ export function createPluginHost(deps: PluginHostDependencies) {
 			assertOpen();
 			return [...packages.values()].map(({ info }) => ({ ...info, ...(info.manifest ? { manifest: { ...info.manifest } } : {}) })).sort((a, b) => a.id.localeCompare(b.id));
 		},
+		async changeCatalog(request: CatalogChange, signal: AbortSignal, fetcher: typeof fetch) {
+			assertOpen();
+			const { id, repository, action } = request;
+			if (!PLUGIN_ID_PATTERN.test(id) || id.length > 80 || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(id)
+				|| coreIds.has(id) || !repositoryPattern.test(repository)) throw new PluginHostError(400, "Invalid or reserved plugin");
+			const token = beginLongRunningIfTrackedProfile(profileDir, "plugin-catalog");
+			try {
+				assertPluginProfileAdmitted(profileDir);
+				signal.throwIfAborted();
+				const download = request.action === "remove" ? null : await downloadSelectedRelease(request, signal, fetcher);
+				const files = download && verifyCommunityPluginPackage(download.zip, download.selected, deps.appVersion);
+				return await enqueue(async () => {
+					assertOpen();
+					assertPluginProfileAdmitted(profileDir);
+					await initializeInternal();
+					signal.throwIfAborted();
+					pluginRoot(directory);
+					const state = readPluginState(stateFile);
+					const previous = state.catalog?.[id];
+					const current = packages.get(id);
+					const root = path.join(/* turbopackIgnore: true */ directory, id);
+					const dist = path.join(/* turbopackIgnore: true */ root, "dist");
+					if (needsRestart.has(id) || recoveryErrors[id] || current?.restart || current?.activation || current?.info.enabled) {
+						throw new PluginHostError(409, "Disable the plugin or resolve pending changes first");
+					}
+					const save = (install: Install) => {
+						signal.throwIfAborted();
+						writeState(stateFile, { version: 1, enabled: { ...state.enabled, [id]: false }, catalog: { ...state.catalog, [id]: install } });
+					};
+					if (action === "install" && files) {
+						const retained = fs.lstatSync(root, { bigint: true, throwIfNoEntry: false });
+						if (current || (previous && previous.repository !== repository) || (retained && (!previous?.removed || !retained.isDirectory() || exists(dist)))) {
+							throw new PluginHostError(409, "A local package already owns this ID");
+						}
+						publishCatalogInstall(directory, id, files, retained, (staged, tree) => {
+							const revision = snapshot(staged, id, deps.appVersion, "community").info.revision;
+							save({ repository, tree, revision });
+							return () => writeState(stateFile, state);
+						});
+					} else {
+						pluginRoot(root);
+						if (request.action === "install" || !previous || previous.removed || previous.repository !== repository
+							|| current?.info.repository !== repository || previous.revision !== request.revision
+							|| current.info.revision !== previous.revision || catalogTreeDigest(dist) !== previous.tree) {
+							throw new PluginHostError(409, "The selected catalog build is no longer installed");
+						}
+						if (request.action === "remove") {
+							removeCatalogFiles(directory, id, previous.tree, () => save({ ...previous, removed: true }));
+							packages.delete(id);
+						} else if (files) {
+							if (compareCommunityVersions(request.version, current.info.manifest!.version) <= 0) throw new PluginHostError(409, "Expected a newer release");
+							publishCatalogFiles(directory, id, files, tree => {
+								const revision = snapshot(root, id, deps.appVersion, "community").info.revision;
+								if (catalogTreeDigest(dist, files) !== tree) throw new Error("Published package changed");
+								save({ repository, tree, revision });
+							}, previous.tree);
+							needsRestart.add(id);
+						}
+					}
+					await discover(readPluginState(stateFile));
+					change();
+				});
+			} finally { if (token) endLongRunningProfileOperation(token, profileDir); }
+		},
 		async setEnabled(id: string, enabled: boolean): Promise<void> {
 			assertOpen();
 			const opToken = beginLongRunningIfTrackedProfile(profileDir, "plugin-set-enabled");
@@ -609,6 +725,8 @@ export function createPluginHost(deps: PluginHostDependencies) {
 					if (!PLUGIN_ID_PATTERN.test(id) || typeof enabled !== "boolean") throw new PluginHostError(400, "Invalid plugin enable request");
 					const pkg = get(id);
 					const state = readPluginState(stateFile); // Recheck before overwriting externally changed state.
+					if (enabled && needsRestart.has(id)) throw new PluginHostError(409, "Restart required before enabling the updated plugin");
+					if (enabled && pkg.info.repository && catalogTreeDigest(pkg.directory) !== state.catalog?.[id]?.tree) throw new PluginHostError(409, "Catalog build changed locally");
 					state.enabled[id] = enabled; writeState(stateFile, state);
 					if (enabled && pkg.activation?.ready) return;
 					pkg.info.enabled = enabled;

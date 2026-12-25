@@ -1,3 +1,7 @@
+import { readCommunityCatalog } from "./community-plugin-catalog.ts";
+import { checksumPattern, repositoryPattern } from "../core/community-catalog.ts";
+import { PLUGIN_ID_PATTERN } from "../core/plugins.ts";
+import type { createPluginHost } from "./plugin-host.ts";
 import path from "node:path";
 import { isPluginHostError } from "./plugin-host.ts";
 import { apiRequestRefusal } from "./desktop-access.ts";
@@ -16,6 +20,7 @@ import type { PluginFrontendContext, PluginInfo } from "../core/plugins.ts";
 /** Thin HTTP adapter, separately injectable so its tests never boot plugins. */
 export interface PluginTransportHost {
 	hostId?: string;
+	changeCatalog?: ReturnType<typeof createPluginHost>["changeCatalog"];
 	list(): PluginInfo[];
 	conflicts(): { id: string; error: string }[];
 	refresh(): Promise<void>;
@@ -32,7 +37,7 @@ async function objectBody(request: Request): Promise<Record<string, unknown>> {
 	if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("Expected a JSON object");
 	return body as Record<string, unknown>;
 }
-export function createPluginTransport(deps: { getHost(): Promise<PluginTransportHost>; directory: string }) {
+export function createPluginTransport(deps: { getHost(): Promise<PluginTransportHost>; directory: string; catalogFetch?: typeof fetch }) {
 	const profileDir = path.resolve(/* turbopackIgnore: true */ deps.directory, "..");
 	const statusOf = (error: unknown): number => {
 		if (error instanceof InputError) return 400;
@@ -69,11 +74,35 @@ export function createPluginTransport(deps: { getHost(): Promise<PluginTransport
 			);
 		}
 	};
-	const catalog = (host: PluginTransportHost) => ({ hostId: host.hostId, plugins: host.list(), directory: deps.directory, conflicts: host.conflicts() });
+	const catalog = (host: PluginTransportHost) => ({ ...(deps.catalogFetch ? { catalogAvailable: true } : {}), hostId: host.hostId, plugins: host.list(), directory: deps.directory, conflicts: host.conflicts() });
 	return {
 		list: () => guarded(async () => json(catalog(await deps.getHost()))),
 		refresh: (request: Request) => guarded(async () => {
 			const body = await objectBody(request);
+			if (deps.catalogFetch && body.action === "browse") {
+				return json(await readCommunityCatalog(true, request.signal, deps.catalogFetch));
+			}
+			if (deps.catalogFetch && (body.action === "install" || body.action === "update" || body.action === "remove")) {
+				const { id, repository, version, revision, sha256, action } = body;
+				if (typeof id !== "string" || id.length > 80 || !PLUGIN_ID_PATTERN.test(id)
+					|| typeof repository !== "string" || !repositoryPattern.test(repository)) throw new InputError("Invalid catalog selection");
+				assertProfileMutationAdmitted();
+				const host = await deps.getHost();
+				if (!host.changeCatalog) throw new InputError("Catalog is unavailable");
+				if (action === "remove") {
+					if (typeof revision !== "string" || !checksumPattern.test(revision)) throw new InputError("Invalid installed revision");
+					await host.changeCatalog({ id, repository, action, revision }, request.signal, deps.catalogFetch);
+				} else {
+					if (typeof sha256 !== "string" || !checksumPattern.test(sha256) || typeof version !== "string") throw new InputError("Invalid release");
+					const selected = { id, repository, version, sha256 };
+					if (action === "install") await host.changeCatalog({ ...selected, action }, request.signal, deps.catalogFetch);
+					else {
+						if (typeof revision !== "string" || !checksumPattern.test(revision)) throw new InputError("Invalid installed revision");
+						await host.changeCatalog({ ...selected, action, revision }, request.signal, deps.catalogFetch);
+					}
+				}
+				return json({ ok: true });
+			}
 			if (body.action !== "refresh") throw new InputError("Expected action: refresh");
 			assertProfileMutationAdmitted();
 			const host = await deps.getHost();

@@ -1,4 +1,4 @@
-import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver } from "@/src/server";
+import { compactionInFlight, deleteChatSession, getChat, isTurnRunning, sessionCoverage, sessionCost, stores, turnFailure, type ChatDeleteMode, pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, type QuestionTypeResolver, getPluginQuestionTypeResolver, getPluginHost, pluginProblemAvailabilityOf, type ProblemTypeResolver, projectNativePoseMessages, sideChats } from "@/src/server";
 import { pendingPluginQuestionOf, activeProblemOf, normalizeSessionLibraryAccess, syncGoalLibraryAccess } from "@/src/core";
 
 export const dynamic = "force-dynamic";
@@ -45,14 +45,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	let chat = getChat(id);
 	if (!chat) return Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
 	let questionResolver: QuestionTypeResolver | undefined;
-	if (pendingPluginQuestionOf(chat.messages)) {
+	if (pendingPluginQuestionOf(projectNativePoseMessages(chat))) {
 		try { questionResolver = await getPluginQuestionTypeResolver(); } catch { /* unavailable fallback */ }
 		// No awaited plugin startup may separate this read from the response projection.
 		chat = getChat(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
 	}
 	let problemResolver: ProblemTypeResolver | undefined;
-	if (activeProblemOf(chat.messages)?.pluginProblem) {
+	if (activeProblemOf(projectNativePoseMessages(chat))?.pluginProblem) {
 		try { problemResolver = (await getPluginHost()).resolveProblemType; } catch { /* unavailable fallback */ }
 		chat = getChat(id);
 		if (!chat) return Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
@@ -68,7 +68,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 	// (core/view.ts projectView). turnInFlight lets a returning client
 	// re-attach to a running turn; coverage is the chat view's ring meter.
 	// Snapshot bytes have a session-scoped endpoint; do not resend the whole image pool on every poll.
-	const { imageSnapshots: _imageSnapshots, ...record } = chat;
+	const { imageSnapshots: _imageSnapshots, antigravityResume: _nativeSession, ...record } = chat;
+	const projectedMessages = projectNativePoseMessages(chat);
+	const projected = { ...record, messages: projectedMessages, ...(record.sideChats ? { sideChats: sideChats.projectThreads(chat) } : {}) };
 	const goalForRead = record.learningContext?.goalId
 		? stores.goalsStore.getGoal(record.learningContext.goalId)
 		: null;
@@ -88,11 +90,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 				}
 			: record.settings;
 	return Response.json({
-		...record,
+		...projected,
 		...(effectiveSettings ? { settings: effectiveSettings } : {}),
-		messages: chat.messages,
-		pluginQuestionAvailability: pluginQuestionAvailabilityOf(chat, questionResolver),
-		pluginProblemAvailability: pluginProblemAvailabilityOf(chat, problemResolver),
+		pluginQuestionAvailability: pluginQuestionAvailabilityOf(projected, questionResolver),
+		pluginProblemAvailability: pluginProblemAvailabilityOf(projected, problemResolver),
 		pricing: sessionCost(chat),
 		turnInFlight: isTurnRunning(id),
 		// Also reaches idle views that missed the failing turn's stream.

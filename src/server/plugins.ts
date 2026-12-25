@@ -1,3 +1,5 @@
+import { browserOnlyMode } from "./desktop-access.ts";
+import { isAuthRequired } from "./user-auth.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS, GRAPH_FORMAT_FILE, RENDER_SETTINGS_FILE } from "../../config.ts";
@@ -31,6 +33,7 @@ import { stores } from "./stores.ts";
 import { getLearnerMemorySnapshot } from "./learner-memory.ts";
 import { isTurnRunning } from "./turn-liveness.ts";
 import { compactionInFlight } from "./compaction.ts";
+import { sideChats } from "./side-chat.ts";
 
 export const pluginDirectory = path.join(/* turbopackIgnore: true */ PATHS.data, "plugins");
 // Explicitly staged by build-server, not discovered by Next's filesystem tracer.
@@ -50,6 +53,7 @@ function createRuntime(waitForBeforeInit?: Promise<void>): Runtime {
 	const learning = createPluginLearningData({
 		directory: PATHS.data, chatStore: stores.chatStore, graphStore: stores.graphStore,
 		isBusy: isTurnRunning, isCompacting: compactionInFlight,
+		projectSideThreads: sideChats.projectThreads,
 		readMetadata(name) {
 			assertGraphFormat();
 			try { return JSON.parse(fs.readFileSync(name === "format.json" ? GRAPH_FORMAT_FILE : RENDER_SETTINGS_FILE, "utf8")); }
@@ -224,4 +228,11 @@ export async function getPluginAgentContributions(): Promise<NonNullable<AgentBu
 export async function getPluginQuestionTypeResolver(): Promise<Host["resolveQuestionType"]> {
 	return (await getPluginHost()).resolveQuestionType;
 }
-export const pluginTransport = createPluginTransport({ getHost: getPluginHost, directory: pluginDirectory });
+// Enabling a downloaded plugin runs trusted code on this machine. Never
+// expose catalog writes to clients of an unauthenticated network server.
+export const pluginTransport = createPluginTransport({
+	getHost: getPluginHost, directory: pluginDirectory,
+	get catalogFetch() {
+		return process.env.LH_COMMUNITY_CATALOG === "1" && (!browserOnlyMode() || isAuthRequired()) ? fetch : undefined;
+	},
+});

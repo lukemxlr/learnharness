@@ -1253,6 +1253,16 @@ export function hasActiveLongRunningOperations(dataDir?: string): boolean {
 	return Boolean(state && state.activeLongRunningOps.size > 0);
 }
 
+/** A private transfer snapshot has no future boot. Drop its lifecycle entry
+ * only after its lease and all database handles have been released. */
+export function forgetTransferSnapshot(dataDir: string): void {
+	const { key } = resolveCanonicalProfileDir(dataDir);
+	if (getLockRegistry().has(key) || getLifecycleRegistry().get(key)?.activeLongRunningOps.size) {
+		throw new Error("Cannot discard an active transfer snapshot");
+	}
+	getLifecycleRegistry().delete(key);
+}
+
 /** Reset the in-memory lifecycle state for `dataDir` (test helper only). */
 export function resetProfileLifecycleForTest(dataDir?: string): void {
 	const { key } = resolveCanonicalProfileDir(dataDir);
