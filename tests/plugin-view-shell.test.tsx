@@ -29,7 +29,7 @@ describe("plugin view host shell", () => {
 		const region = document.querySelector("[data-session-surface-region]"); assert.ok(region);
 		assert.equal(region.parentElement, viewport.parentElement);
 		assert.equal(viewport.contains(region), false);
-		const shell = document.querySelector("header")?.parentElement; assert.ok(shell);
+		const shell = document.querySelector("header")?.closest("[data-page-frame]"); assert.ok(shell);
 		assert.ok(shell.classList.contains("h-dvh"));
 		assert.ok(!shell.classList.contains("overflow-y-auto"), "the full page is not the scroll owner");
 	});

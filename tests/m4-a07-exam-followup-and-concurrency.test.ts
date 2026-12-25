@@ -630,7 +630,8 @@ describe("M4 / A07 — Exam follow-up, competency alignment, concurrency safety 
 		assert.match(tRes?.uncertaintyReason ?? "", /8-page visual grading limit/);
 	});
 
-	it("runs the full Chemistry remediation loop (plan exam error -> teach -> independent variant -> spaced retest) without inflating examSimulationProof count", async () => {
+	it("runs the full Chemistry remediation loop (plan exam error -> teach -> independent variant -> spaced retest) without inflating examSimulationProof count", async t => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T10:00:00Z") });
 		const { createGoal } = await import("../src/server/goals.ts");
 		const {
 			commitExamSimulationToMemory,
@@ -646,7 +647,8 @@ describe("M4 / A07 — Exam follow-up, competency alignment, concurrency safety 
 		const goal = createGoal({
 			kind: "exam",
 			title: "Chemieklausur Q1",
-			subject: "Chemie",
+			// Keep this timeline independent of the spontaneous exam on the same topic.
+			subject: "Chemie Q1",
 			examDate: "2027-01-10",
 			topics: ["Fehling- und Tollens-Probe", "Alkanole"],
 		});
@@ -734,6 +736,7 @@ describe("M4 / A07 — Exam follow-up, competency alignment, concurrency safety 
 		assert.notEqual(teachFresh?.chatId, teachLaunch1.chatId, "fresh: true starts a new lesson");
 
 		// 2. Launch per-task independent practice variant and solve unassisted (R0) on Day 1
+		t.mock.timers.setTime(Date.parse("2026-12-21T09:59:00Z"));
 		const practiceLaunch1 = await launchExamFollowUpSession(sim.id, { taskId: t1.id, mode: "practice" });
 		assert.ok(practiceLaunch1);
 		stores.chatStore.saveMessages(
@@ -747,12 +750,14 @@ describe("M4 / A07 — Exam follow-up, competency alignment, concurrency safety 
 				verdict: "Fehling und Tollens sauber unterschieden.",
 			}),
 		);
+		t.mock.timers.setTime(Date.parse("2026-12-21T10:01:00Z"));
 		recordTurnEvidence(stores.chatStore.getChat(practiceLaunch1.chatId)!);
 
 		snap = getLearnerMemorySnapshot(new Date("2026-12-21T11:00:00Z"));
 		assert.equal(snap.competencies.find((c) => c.id === comp1)!.state.masteryStatus, "provisional_independent");
 
 		// 3. Spaced independent retest (+36h later, controlled clock) -> consolidated + watchpoint resolved
+		t.mock.timers.setTime(Date.parse("2026-12-23T09:59:00Z"));
 		const practiceLaunch2 = await launchExamFollowUpSession(sim.id, { taskId: t1.id, mode: "practice" });
 		assert.ok(practiceLaunch2);
 		stores.chatStore.saveMessages(
@@ -766,6 +771,7 @@ describe("M4 / A07 — Exam follow-up, competency alignment, concurrency safety 
 				verdict: "Erneut selbstständig und zeitversetzt korrekt gelöst.",
 			}),
 		);
+		t.mock.timers.setTime(Date.parse("2026-12-23T10:01:00Z"));
 		recordTurnEvidence(stores.chatStore.getChat(practiceLaunch2.chatId)!);
 
 		snap = getLearnerMemorySnapshot(new Date("2026-12-23T12:00:00Z"));

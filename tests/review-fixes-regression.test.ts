@@ -285,7 +285,8 @@ describe("Review Fix Regression Suite — All P0/P1/P2 E2E Scenarios", () => {
 		);
 	});
 
-	it("2. Competency merge (including chained A -> B -> C) preserves ALL prior evidence in mastery & 6-dimension readiness", async () => {
+	it("2. Competency merge (including chained A -> B -> C) preserves ALL prior evidence in mastery & 6-dimension readiness", async t => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-06T10:00:00Z") });
 		const { ensureCompetency, getLearnerMemorySnapshot, mergeCompetencies } = await import(
 			"../src/server/learner-memory.ts"
 		);

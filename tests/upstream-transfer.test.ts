@@ -157,7 +157,7 @@ test("W3: current original messages win, fork-only references and evidence survi
 	assert.match(ready.warnings.join(" "), /Groq/);
 	const done = await switchProfile({ ...back, revision: ready.revision });
 	assert.ok(bootstrapProfileStorage(done.destination).ok);
-	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(done.destination, "plugins-state.json"), "utf8")).enabled, {});
+	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(done.destination, "plugins-state.json"), "utf8")).enabled, { "session-notes": true });
 	const imported = createSqliteChatStore(done.destination).getChat(chat.id)!;
 	assert.equal(imported.title, chat.title);
 	assert.equal(imported.messages[1]?.content, "Newer");

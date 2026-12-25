@@ -48,6 +48,8 @@ async function fixture(frontend?: PluginFrontendModule) {
 	const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 	Object.assign(globalThis, globals);
 	const restoreModal = installModalDom(dom);
+	const storage = Object.getOwnPropertyDescriptor(dom.window, "localStorage");
+	Object.defineProperty(dom.window, "localStorage", { configurable: true, value: { getItem: () => null } });
 	const errors: string[] = [], originalError = console.error;
 	console.error = (...args) => { errors.push(args.map(String).join(" ")); };
 	const root = createRoot(document.querySelector("#root")!);
@@ -69,6 +71,8 @@ async function fixture(frontend?: PluginFrontendModule) {
 			finally {
 				restoreModal();
 				for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+				if (storage) Object.defineProperty(dom.window, "localStorage", storage);
+				else Reflect.deleteProperty(dom.window, "localStorage");
 				console.error = originalError;
 				assert.deepEqual(errors, [], "render/update/dispose causes no console errors or stale updates");
 			}

@@ -260,7 +260,7 @@ describe("M0-07-T3 AC1: immediate 409 conflict on Class-A operations", () => {
 		const compRun = ensureCompacted(
 			{
 				chatStore: fakeChatStore as never,
-				engine: { model: undefined } as never,
+				engine: { model: { provider: "test" } } as never,
 				modelId: "test:model",
 				kind: "teach",
 				thresholdTokens: 10,

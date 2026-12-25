@@ -243,19 +243,19 @@ describe("AgentSection (thin SSR)", () => {
 		assert.equal(rows[0], "graph-tools-row", "graph tools is the FIRST row of the Tools group");
 		// (the apostrophe in "sessions'" HTML-escapes — match up to it)
 		assert.ok(html.includes("Lets the tutor consult your Knowledge Graph between sessions"), "the describing hint");
-		assert.ok((html.split('data-testid="graph-tools-row"')[1] ?? "").includes('aria-checked="true"'), "absent = on");
-		const rowHtml = html.split('data-testid="graph-tools-row"')[1]?.split('data-testid="tool-row-')[0] ?? "";
-		assert.ok(!rowHtml.includes("opacity-40"), "lit while the graph is on (the search row may dim — no keys in SSR)");
+		const row = parseHTML(html).document.querySelector('[data-testid="graph-tools-row"]');
+		assert.ok(row?.querySelector('[aria-checked="true"]'), "absent = on");
+		assert.ok(row && !row.classList.contains("opacity-40"), "lit while the graph is on");
 	});
 
 	it("graph disabled dims the graph-tools row with the honest hint (the predicate composes)", () => {
 		const html = renderToStaticMarkup(
 			<AgentSection agent={undefined} models={undefined} graph={{ enabled: false }} onSectionChange={() => true} onModelsChange={() => {}} />,
 		);
-		const row = html.split('data-testid="graph-tools-row"')[1]?.split('data-testid="tool-row-')[0] ?? "";
-		assert.ok(row.includes("opacity-40"), "row dims when the graph is off");
-		assert.ok(row.includes("Graph is disabled"), "the reason hint replaces the description");
-		assert.ok(row.includes("disabled"), "toggle untouchable while the graph is off");
+		const row = parseHTML(html).document.querySelector('[data-testid="graph-tools-row"]');
+		assert.ok(row?.classList.contains("opacity-40"), "row dims when the graph is off");
+		assert.ok(row?.textContent?.includes("Graph is disabled"), "the reason hint replaces the description");
+		assert.ok(row?.querySelector("[disabled]"), "toggle untouchable while the graph is off");
 	});
 
 	it("an explicit graphTools off shows stored-off (the record never lies)", () => {

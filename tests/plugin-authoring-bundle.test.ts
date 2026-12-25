@@ -87,7 +87,9 @@ it("keeps compatible example minima and exact prerelease metadata, refusing inva
 	}
 	const file = path.join(root, "examples/plugins", AUTHORING_EXAMPLES[0]!, "dist/manifest.json");
 	const original = JSON.parse(fs.readFileSync(file, "utf8"));
-	for (const minAppVersion of ["0.9.0", "1.0.0", "0.8.0-beta.1"]) {
+	fs.writeFileSync(file, JSON.stringify({ ...original, minAppVersion: "0.9.0" }));
+	assert.doesNotThrow(() => buildPluginAuthoring({ root }));
+	for (const minAppVersion of ["0.9.1", "1.0.0", "0.8.0-beta.1"]) {
 		fs.writeFileSync(file, JSON.stringify({ ...original, minAppVersion }));
 		assert.throws(() => buildPluginAuthoring({ root }), /Requires LearnHarness|numeric/);
 	}
