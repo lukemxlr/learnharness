@@ -38,3 +38,4 @@ graphify-out/
 # and contain local paths). Keep evidence bundles outside the repository.
 artifacts/
 .scratch/
+.lh-transfers-*/
