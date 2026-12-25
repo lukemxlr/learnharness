@@ -6,6 +6,8 @@
 
 | Frage | Maßgebliche Quelle |
 |---|---|
+| Was soll über Releases hinweg mit Upstream kompatibel bleiben? | [Produktvision und Kompatibilität](../PRODUKTVISION.md) für Wechsel in beide Richtungen, Plugins und gleichwertige Lernwege auf Desktop und iPad |
+| Welche Arbeit folgt aus den Prüfungen A2–A4? | [Versionsübergreifender Umsetzungsplan](../superpowers/plans/2026-12-22-lernarbeit-und-kompatibilitaet.md) mit Reihenfolge, Abnahmekriterien und offenen Entscheidungen |
 | Welches Verhalten schulden wir dem Schüler? | [Produktspezifikation](./v0.9.0-conceptual-spec.md), einschließlich der genehmigten Entscheidungen E1-A, E2-A und E3-A |
 | Welche Änderung liefert es und wie prüfen wir sie? | [Umsetzungsplan](./v0.9.0-implementation-plan.md), ergänzt um den freigegebenen Umfang im Issue |
 | Wer arbeitet woran, was ist blockiert, was ist veröffentlicht? | [GitHub Project](https://github.com/users/lukemxlr/projects/1) für den Status, [Issues und PRs](https://github.com/lukemxlr/learnharness/issues) für abgegrenzte Aufgaben und Verweise |

@@ -28,6 +28,8 @@ Before applying or triaging labels, read [the label mapping](docs/agents/triage-
 
 ### Domain docs
 
+Before proposing or reviewing product, data, plugin, or upstream changes, read the [fork's product and compatibility principles](docs/PRODUKTVISION.md). Distinguish intended compatibility from verified support for specific versions.
+
 LearnHarness uses a single-context layout.
 Before exploring the codebase or naming domain concepts, read [the domain docs guide](docs/agents/domain.md).
 

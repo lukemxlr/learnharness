@@ -6,6 +6,8 @@ This repository is an independent fork of [LearnHarness](https://github.com/amos
 
 ## Before starting
 
+Read our [product and compatibility principles](docs/PRODUKTVISION.md) (German). We aim to keep transfers possible in both directions with upstream, support its plugins, and make learning work equally well on desktop and iPad. Describe any affected workflows, compatibility limits, and what you tested.
+
 Check existing issues and PRs before starting larger work:
 
 - [Issues](https://github.com/lukemxlr/learnharness/issues): bug reports and concrete implementation work.

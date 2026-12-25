@@ -1,5 +1,13 @@
 # Documentation
 
+See [Switching between the fork and LearnHarness v0.9.3](v0.9.0/W3-PROFILWECHSEL.md) (German) for the guided transfer, recovery steps and known limitations.
+
+Start with the [product and compatibility principles](PRODUKTVISION.md) (German) for the fork's long-term direction.
+The [feature map](v0.9.0/A2-FUNKTIONSLANDKARTE.md) (German) compares the learning workflows and architecture with upstream v0.9.3.
+The [compatibility report](v0.9.0/A3-KOMPATIBILITAET.md) (German) records profile transfer and plugin tests, including the limits of switching back.
+The [desktop and iPad workflow review](v0.9.0/A4-PRODUKTPRUEFUNG.md) (German) covers session continuity, draft loss and outstanding hardware checks.
+The [implementation plan after A2–A4](superpowers/plans/2026-12-22-lernarbeit-und-kompatibilitaet.md) (German) sets out the next tasks, acceptance tests and open decisions across releases.
+
 ## User guides
 
 - [Getting started](getting-started.md) — connections, models, sessions, dictation, files, and notes imports.
