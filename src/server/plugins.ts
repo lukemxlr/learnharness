@@ -228,11 +228,22 @@ export async function getPluginAgentContributions(): Promise<NonNullable<AgentBu
 export async function getPluginQuestionTypeResolver(): Promise<Host["resolveQuestionType"]> {
 	return (await getPluginHost()).resolveQuestionType;
 }
+/** Community catalog is enabled by default on desktop and authenticated web servers.
+ * Set LH_COMMUNITY_CATALOG=0 to explicitly disable it. Unauthenticated browser-only servers
+ * never expose catalog writes because enabling a plugin runs trusted code on the host. */
+export function isCommunityCatalogEnabled(
+	env: Readonly<Record<string, string | undefined>> = process.env,
+	browserOnly = browserOnlyMode(),
+	authRequired = isAuthRequired(),
+): boolean {
+	return env.LH_COMMUNITY_CATALOG !== "0" && (!browserOnly || authRequired);
+}
+
 // Enabling a downloaded plugin runs trusted code on this machine. Never
 // expose catalog writes to clients of an unauthenticated network server.
 export const pluginTransport = createPluginTransport({
 	getHost: getPluginHost, directory: pluginDirectory,
 	get catalogFetch() {
-		return process.env.LH_COMMUNITY_CATALOG === "1" && (!browserOnlyMode() || isAuthRequired()) ? fetch : undefined;
+		return isCommunityCatalogEnabled() ? fetch : undefined;
 	},
 });
