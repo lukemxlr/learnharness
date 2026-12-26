@@ -718,10 +718,13 @@ describe("M0-07-T1 AC5: differentiated lock/boot/quarantine health contract", ()
 				"-e",
 				`
 				import { register } from "./instrumentation.ts";
+				import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
+				setDefaultAutoSelectFamilyAttemptTimeout(250);
 				await register();
+				const attemptTimeout = getDefaultAutoSelectFamilyAttemptTimeout();
 				const catalog = globalThis[Symbol.for("lh.remote-model-catalog")];
 				const plugins = globalThis.__lhPlugins;
-				process.stdout.write("CHILD " + JSON.stringify({ catalog: catalog !== undefined, plugins: plugins !== undefined }) + "\\n");
+				process.stdout.write("CHILD " + JSON.stringify({ catalog: catalog !== undefined, plugins: plugins !== undefined, attemptTimeout }) + "\\n");
 				process.exit(0);
 				`,
 			],
@@ -735,7 +738,7 @@ describe("M0-07-T1 AC5: differentiated lock/boot/quarantine health contract", ()
 		assert.equal(child.status, 0, child.stderr);
 		const line = child.stdout.split(/\r?\n/).find((l) => l.startsWith("CHILD "));
 		assert.ok(line, `missing CHILD result: ${child.stdout}`);
-		assert.deepEqual(JSON.parse(line.slice("CHILD ".length)), { catalog: false, plugins: false });
+		assert.deepEqual(JSON.parse(line.slice("CHILD ".length)), { catalog: false, plugins: false, attemptTimeout: 2000 });
 		assert.match(child.stderr, /Profile storage bootstrap failed/i);
 		assert.equal(fs.existsSync(resolveAppDbPath(dir)), false, "failed boot must not open/create a DB");
 	});
