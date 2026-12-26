@@ -224,6 +224,14 @@ function toolSchemaProps(toolDef) {
 function buildDeterministicAction(body, images, latestTurnText) {
 	const latestText = latestTurnText || "";
 
+	if (latestText.includes("[TRIGGER_PRACTICE_DRAFT]") && findToolSchema(body.tools, "problem")) {
+		return {
+			kind: "tool_call",
+			name: "problem",
+			arguments: { statement: "Berechne 17 + 8.", mode: "recall", modelSolution: "17 + 8 = 25." },
+		};
+	}
+
 	if (latestText.includes("[TRIGGER_MC]")) {
 		const quizTool = findToolSchema(body.tools, "quiz");
 		const probeTool = findToolSchema(body.tools, "probe");

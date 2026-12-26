@@ -1043,6 +1043,15 @@ describe("answer submission recovery", () => {
 		assert.equal(m.getState().nativeMessages.some(m => m.role === "toolResult"), false);
 	});
 
+	it("retires Practice drafts only when the server confirms the dismissal", async () => {
+		for (const status of [503, 200]) {
+			const m = model({ fetch: async () => Response.json({}, { status }) });
+			let accepted = 0;
+			await m.dismissProblem("p1", "later", () => { accepted++; });
+			assert.equal(accepted, status === 200 ? 1 : 0);
+		}
+	});
+
 	it("does not undo an acknowledged dismissal when an unrelated send's record read fails", async () => {
 		const m = model({ initialMessages: [question], fetch: async (url) => {
 			if (String(url).endsWith("/dismiss") || String(url) === "/api/chat") return Response.json({ ok: true });

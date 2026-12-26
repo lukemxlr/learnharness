@@ -1233,7 +1233,7 @@ export class SessionModel {
 	 *  ask-style dismissal — the UI-only marker lands optimistically, then
 	 *  the SILENT route persists it (no turn, no wake). The composer
 	 *  returns; the conclude synthesis rides the user's next input. */
-	async dismissProblem(problemCallId: string, reason?: ProblemSkipReason): Promise<void> {
+	async dismissProblem(problemCallId: string, reason?: ProblemSkipReason, onAccepted?: () => void): Promise<void> {
 		if (!this.readyRef) return;
 		this.invalidateCanonicalReads();
 		this.mutate(() => {
@@ -1247,6 +1247,7 @@ export class SessionModel {
 			});
 			if (!res.ok) throw new Error(`The dismissal failed (${res.status}).`);
 			this.invalidateCanonicalReads();
+			onAccepted?.();
 		} catch (err) {
 			this.setError((err as Error).message);
 		}

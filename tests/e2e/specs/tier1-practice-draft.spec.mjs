@@ -1,0 +1,208 @@
+import fs from "node:fs";
+import path from "node:path";
+import { buildSample3PagePdf, createSolidPng } from "../helpers/test-assets.mjs";
+import { expect, test } from "@playwright/test";
+import { prepareStack, composerInput, createChatSession, loginApi, loginBrowser, tutorRequests, viewportContextOptions } from "../helpers/e2e-session.mjs";
+import { addDrawingToAnswer, analyzePngPixels, closeDrawingPad, drawCanvasStroke, getCanvasSnapshot, openDrawingPad } from "../helpers/drawing-pad.mjs";
+
+const text = "Ich zerlege 8 in 3 und 5.";
+
+async function returnViaToday(page, chatId) {
+	const today = page.getByTestId("nav-dashboard");
+	if (!(await today.isVisible())) await page.getByTestId("sidebar-menu-trigger").click();
+	await today.click();
+	await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
+	const row = page.locator(`[data-session-id="${chatId}"]`);
+	if (!(await today.isVisible())) await page.getByTestId("sidebar-menu-trigger").click();
+	await row.click();
+	await expect(page).toHaveURL(new RegExp(`/chat/${chatId}$`));
+}
+
+async function prepareSheet(page) {
+	const canvas = await openDrawingPad(page);
+	await drawCanvasStroke(page, canvas, { points: [[0.2, 0.5], [0.7, 0.5]] });
+	const a = await getCanvasSnapshot(canvas);
+	expect(analyzePngPixels(a.buffer).strokePixelCount).toBeGreaterThan(0);
+	await addDrawingToAnswer(page);
+	const preview = page.getByTestId("practice-dock").getByTestId("staged-attachment-item").locator("img");
+	await expect(preview).toHaveCount(1);
+	await expect.poll(() => preview.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+	const src = await preview.getAttribute("src");
+	expect(src).toBeTruthy();
+
+	// B belongs to the editable sheet only. Reopening must not silently replace A.
+	const reopened = await openDrawingPad(page);
+	await drawCanvasStroke(page, reopened, { points: [[0.4, 0.2], [0.4, 0.8]] });
+	const ab = await getCanvasSnapshot(reopened);
+	expect(analyzePngPixels(ab.buffer).strokePixelCount).toBeGreaterThan(analyzePngPixels(a.buffer).strokePixelCount);
+	await closeDrawingPad(page);
+	await expect(preview).toHaveAttribute("src", src);
+	return { src, ink: ab.buffer };
+}
+
+for (const viewport of ["VP-DESK-REF", "VP-MD-PORT"]) {
+	test.describe(viewport, () => {
+		test.use(viewportContextOptions(viewport));
+		for (const scenario of ["panel", "text + image", "text", "image", "files", "retry"]) {
+			const control = scenario === "panel";
+			const id = control ? "01" : scenario === "files" ? "03" : scenario === "retry" ? "04" : "02";
+			test(`T1-PRACTICE-DRAFT-${id}: ${control ? "Study Progress" : "Today and history"} / ${scenario}`, async ({ page }) => {
+				test.setTimeout(120_000);
+				const stack = await prepareStack({ mockOptions: { chunkDelayMs: 5 } });
+				try {
+					if (scenario === "files") {
+						fs.writeFileSync(path.join(stack.ctrl.dataDir, "plugins-state.json"),
+							JSON.stringify({ version: 1, enabled: { "drawing-pad": false } }));
+					}
+					await stack.ctrl.start();
+					const { cookie } = await loginApi(stack.baseUrl);
+					const chat = await createChatSession(stack.baseUrl, cookie, { title: "Entwurf A", kind: "practice" });
+					await loginBrowser(page, stack.baseUrl);
+					await page.goto(`${stack.baseUrl}/chat/${chat.id}`);
+					await composerInput(page).fill("[TRIGGER_PRACTICE_DRAFT]");
+					await page.getByRole("button", { name: "Send" }).click();
+
+					const dock = page.getByTestId("practice-dock");
+					const field = dock.getByTestId("practice-thinking-field").locator('[data-file-path-input][contenteditable="true"]');
+					const items = dock.getByTestId("staged-attachment-item");
+					const send = dock.getByTestId("practice-send");
+					await expect(dock.getByText("Berechne 17 + 8.")).toBeVisible();
+					await expect(page.getByTestId("question-dock")).toHaveCount(0);
+					const problem = await dock.getAttribute("data-problem");
+					expect(problem).toBeTruthy();
+					const expectedText = scenario === "image" ? "" : text;
+					if (expectedText) await field.fill(expectedText);
+					if (scenario === "files") {
+						await expect(page.locator('[data-plugin-action="drawing-pad/draw"]')).toHaveCount(0);
+						const input = dock.getByTestId("practice-attach-input");
+						const photo = { name: "photo.png", mimeType: "image/png", buffer: createSolidPng(32, 32, [220, 38, 38, 255]) };
+						const pdf = { name: "work.pdf", mimeType: "application/pdf", buffer: buildSample3PagePdf() };
+						await input.setInputFiles([photo, pdf]);
+						await expect(items).toHaveCount(2);
+						await returnViaToday(page, chat.id);
+						await expect(field).toHaveText(text);
+						await expect(items).toHaveCount(2);
+						await dock.getByRole("button", { name: "Remove photo.png" }).click();
+						await field.press("Control+a");
+						await field.press("Backspace");
+						await expect(field).toHaveText("");
+						await expect(field).toHaveAttribute("data-empty", "true");
+						await returnViaToday(page, chat.id);
+						await expect(field).toHaveText("");
+						await expect(items).toHaveCount(1);
+						await expect(send).toBeEnabled();
+						await dock.getByRole("button", { name: "Remove work.pdf" }).click();
+						await returnViaToday(page, chat.id);
+						await expect(items).toHaveCount(0);
+						await input.setInputFiles(pdf);
+						await expect(items).toHaveCount(1);
+						let release;
+						const hold = new Promise(resolve => { release = resolve; });
+						await page.route("**/api/attachments", async route => { await hold; await route.continue(); }, { times: 1 });
+						try {
+							await input.setInputFiles(photo);
+							await expect(dock.getByTestId("attachment-uploading")).toBeVisible();
+							await returnViaToday(page, chat.id);
+						} finally { release(); }
+						await expect(dock.getByTestId("attachment-uploading")).toHaveCount(0);
+						await expect(items).toHaveCount(1);
+						await expect(items).toContainText("work.pdf");
+						await expect(send).toBeEnabled();
+						const practiceKeys = () => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.includes(":practice:")));
+						expect(await practiceKeys()).toHaveLength(1);
+						await dock.getByText("Berechne 17 + 8.").click();
+						await page.keyboard.press("Escape");
+						const dismissed = page.waitForResponse(r => r.url().endsWith("/dismiss"));
+						await page.getByRole("button", { name: "Try later" }).click();
+						expect((await dismissed).ok()).toBe(true);
+						await expect.poll(practiceKeys).toHaveLength(0);
+						await composerInput(page).fill("[TRIGGER_PRACTICE_DRAFT]");
+						await page.getByRole("button", { name: "Send", exact: true }).click();
+						await expect(dock).toBeVisible();
+						await expect(dock).not.toHaveAttribute("data-problem", problem);
+						await expect(field).toHaveText("");
+						await expect(items).toHaveCount(0);
+						return;
+					}
+					const sheet = scenario === "text" ? null : await prepareSheet(page);
+					await expect(field).toHaveText(expectedText);
+					await expect(items).toHaveCount(sheet ? 1 : 0);
+					await expect(send).toBeEnabled();
+					await stack.mock.clearRequests();
+
+					if (scenario === "retry") {
+						await page.route("**/api/chat", route => route.fulfill({ status: 400, body: "Rejected by test" }), { times: 1 });
+						const refused = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.status() === 400);
+						await send.click();
+						await refused;
+						await expect(field).toHaveText(text);
+					}
+					if (control) {
+						await page.getByTestId("session-memory-toggle").click();
+						await expect(page.getByTestId("session-memory-panel")).toBeVisible();
+						await page.getByRole("button", { name: "Close Study Progress panel" }).click();
+						await expect(page.getByTestId("session-memory-panel")).toBeHidden();
+					} else {
+						await returnViaToday(page, chat.id);
+					}
+
+					await expect(dock).toHaveAttribute("data-problem", problem);
+					await expect(field).toBeVisible();
+					// Collect all symptoms even when the first assertion fails.
+					await expect.soft(field).toHaveText(expectedText, { timeout: 2000 });
+					await expect.soft(items).toHaveCount(sheet ? 1 : 0, { timeout: 2000 });
+					await expect.soft(send).toBeEnabled({ timeout: 2000 });
+					if (sheet) {
+						if (await items.count()) {
+							await expect.soft(items.locator("img")).toHaveAttribute("src", sheet.src);
+							await expect.poll(() => items.locator("img").evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+						}
+						const current = await getCanvasSnapshot(await openDrawingPad(page));
+						expect.soft(current.buffer.equals(sheet.ink), "Editable sheet still contains A+B").toBe(true);
+					}
+					expect(await tutorRequests(stack.mock)).toHaveLength(0);
+					if (scenario === "retry") {
+						await closeDrawingPad(page);
+						// Keep the successful POST alive across an unmount. On tablet,
+						// change just the text in the reopened dock before acceptance.
+						let release;
+						const hold = new Promise(resolve => { release = resolve; });
+						await page.route("**/api/chat", async route => { await hold; await route.continue(); }, { times: 1 });
+						const storedKey = await page.evaluate(() => Object.keys(sessionStorage).find(key => key.includes(":practice:")));
+						const occurrence = JSON.parse(decodeURIComponent(storedKey.split(":practice:")[1]));
+						const request = page.waitForRequest("**/api/chat");
+						const nextText = viewport === "VP-MD-PORT" ? text + " 25!" : "";
+						try {
+							await send.click();
+							await request;
+							await returnViaToday(page, chat.id);
+							await expect(field).toHaveText(text);
+							await expect(items).toHaveCount(1);
+							if (nextText) {
+								await field.press("End");
+								await field.pressSequentially(" 25!");
+								await expect(field).toHaveText(nextText);
+							}
+						} finally { release(); }
+						const accepted = await (await request).response();
+						expect(accepted.ok()).toBe(true);
+						const { input } = accepted.request().postDataJSON();
+						expect(input.type).toBe("thinking");
+						expect(input.text).toBe(text);
+						expect(input.occurrence.toolCallId).toBe(problem);
+						expect([input.occurrence.messageId, input.occurrence.contentIndex, input.occurrence.toolCallId, input.occurrence.toolName]).toEqual(occurrence);
+						expect(input.attachments.map(item => item.id)).toEqual([sheet.src.split("/").pop()]);
+						await expect(field).toHaveText(nextText);
+						await expect(items).toHaveCount(0);
+						await expect.poll(async () => (await tutorRequests(stack.mock)).length).toBe(1);
+						await returnViaToday(page, chat.id);
+						await expect(field).toHaveText(nextText);
+						await expect(items).toHaveCount(0);
+					}
+				} finally {
+					await stack.cleanup();
+				}
+			});
+		}
+	});
+}

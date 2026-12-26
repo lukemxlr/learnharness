@@ -5,7 +5,7 @@ import type { ProblemSkipReason } from "@/src/core";
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import { composerDraft, DRAFT_LOGOUT, clearComposerDrafts } from "./composer-draft";
+import { type PracticeDraftSlot, composerDraft, DRAFT_LOGOUT, clearComposerDrafts } from "./composer-draft";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
@@ -540,6 +540,12 @@ export function Chat({
 		window.addEventListener("lh:kbd-abort-turn", onAbort);
 		return () => window.removeEventListener("lh:kbd-abort-turn", onAbort);
 	}, [controller]);
+	const storedDraft = useMemo(() => draftScope ? composerDraft(draftScope, chatId) : null, [draftScope, chatId]);
+	const activeProblem = activeProblemOf(nativeMessages);
+	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
+	const practiceId = activeProblemOccurrence
+		? pluginQuestionOccurrenceKey(activeProblemOccurrence) : null;
+	const practiceDraft = useMemo(() => practiceId && !activeProblem?.pluginProblem ? storedDraft?.practice(practiceId) : undefined, [practiceId, activeProblem?.pluginProblem, storedDraft]);
 	const confirmAbort = useCallback(
 		(mode: AbortMode, reason?: ProblemSkipReason) => {
 			const pluginQuestion = pluginAbortTarget.current;
@@ -579,11 +585,11 @@ export function Chat({
 			// discard also kills the running turn (same park + settle law).
 			const problem = activeProblemRef.current;
 			if (problem) {
-				void dismissProblem(problem.toolCallId, reason);
+				void dismissProblem(problem.toolCallId, reason, practiceDraft?.discard);
 				if (busyRef.current) abortInFlightTurn();
 			}
 		},
-		[abortInFlightTurn, dismissQuestion, dismissProblem, closeAbortAsk],
+		[abortInFlightTurn, dismissQuestion, dismissProblem, closeAbortAsk, practiceDraft],
 	);
 	// Mount continuation: if the stored transcript ends with a fulfilled tool
 	// (a job result landed while no client was open), resume the lesson — the
@@ -614,7 +620,6 @@ export function Chat({
 	useServerEvent("plugins-changed", () => {
 		if ((pluginOwnsDock || pluginProblemIdentity) && status !== "submitted" && status !== "streaming") void reconcile();
 	});
-	const storedDraft = useMemo(() => draftScope ? composerDraft(draftScope, chatId) : null, [draftScope, chatId]);
 	const pending = findPendingToolCall(messages, pendingQuestionOf(nativeMessages));
 	const pendingKey = pending?.key;
 	const savedAnswer = useMemo(() => pendingKey ? storedDraft?.field("answer", pendingKey) : undefined, [storedDraft, pendingKey]);
@@ -641,8 +646,6 @@ export function Chat({
 	// same dock-ownership rule as a pending question — an active problem
 	// replaces the composer. Computed from the NATIVE record (the fold is
 	// the gate the tools themselves read), not the projected view.
-	const activeProblem = activeProblemOf(nativeMessages);
-	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
 	const activeProblemRef = useRef(activeProblem);
 	activeProblemRef.current = activeProblem;
 
@@ -675,7 +678,17 @@ export function Chat({
 	}, [resumeStream]);
 
 	const questionTargetKey = pending ? `question:${pending.key}` : null;
-	const practiceTargetKey = activeProblem ? `practice:${activeProblem.toolCallId}` : null;
+	const practiceTargetKey = practiceId ? `practice:${practiceId}` : null;
+	const canonicalProblem = activeProblemOccurrenceOf(canonicalMessages);
+	const canonicalPracticeId = canonicalProblem ? pluginQuestionOccurrenceKey(canonicalProblem) : null;
+	const previousPractice = useRef(canonicalPracticeId);
+	useEffect(() => {
+		// A blocked pose can temporarily disappear without being concluded.
+		if (!canonicalPracticeId && activeProblemOf(canonicalMessages, true)) return;
+		const previous = previousPractice.current;
+		if (previous && previous !== canonicalPracticeId) storedDraft?.practice(previous).discard();
+		previousPractice.current = canonicalPracticeId;
+	}, [canonicalMessages, canonicalPracticeId, storedDraft]);
 	const activeDockTargetKey = questionTargetKey ?? practiceTargetKey ?? (!pluginOwnsDock ? "composer" : null);
 	const activeTargetKeyRef = useRef<string | null>(activeDockTargetKey);
 	activeTargetKeyRef.current = activeDockTargetKey;
@@ -695,6 +708,26 @@ export function Chat({
 			return { ...prev, [key]: { items: [...draftAttachments], uploadingCount: 0, error: null } };
 		});
 	}, [pending?.key, questionDraft, savedImages]);
+
+	useIsoLayoutEffect(() => {
+		if (!practiceDraft || !practiceTargetKey) return;
+		const items = practiceDraft.read().attachments;
+		if (items.length) setStagedByTarget(prev => prev[practiceTargetKey] ? prev : {
+			...prev, [practiceTargetKey]: { items: [...items], uploadingCount: 0, error: null },
+		});
+		return practiceDraft.onAccepted(parts => {
+			if (!parts.attachments) return;
+			setStagedByTarget(prev => {
+				const bucket = prev[practiceTargetKey];
+				if (!bucket?.items.length) return prev;
+				return { ...prev, [practiceTargetKey]: { ...bucket, items: [], error: null } };
+			});
+		});
+	}, [practiceDraft, practiceTargetKey]);
+	const practiceItems = practiceTargetKey ? stagedByTarget[practiceTargetKey]?.items : undefined;
+	useIsoLayoutEffect(() => {
+		if (practiceItems) practiceDraft?.saveAttachments(practiceItems);
+	}, [practiceDraft, practiceItems]);
 
 	const stagedImages = questionTargetKey ? stagedByTarget[questionTargetKey]?.items : undefined;
 	useIsoLayoutEffect(() => {
@@ -813,20 +846,34 @@ export function Chat({
 	// read from the text by the agent, not declared here. Starts a turn;
 	// the dock stays mounted (the problem is still active until the agent
 	// concludes).
-	const submitThinking = useCallback(
-		(text: string) => {
-			const problem = activeProblemRef.current;
-			if (!problem) return;
-			const targetKey = `practice:${problem.toolCallId}`;
-			const staged = [...(stagedByTargetRef.current[targetKey]?.items ?? [])];
-			const ids = staged.map((item) => item.id);
-			void send(
-				{ type: "thinking", problemCallId: problem.toolCallId, text, ...(staged.length ? { attachments: staged } : {}) },
-				() => { clearTargetAttachments(targetKey, ids); },
-			);
-		},
-		[send, clearTargetAttachments],
-	);
+	// Capture each revision at the same time as its payload. The dock may
+	// have unmounted by the time the server acknowledges this submission.
+	function capturePracticeSelection(key: string) {
+		const items = stagedByTargetRef.current[key]?.items;
+		const staged = items ?? [];
+		const selection = practiceDraft?.read();
+		return {
+			staged,
+			accept(textRevision?: string) {
+				if (selection) practiceDraft?.accept({ ...selection, textRevision });
+				if (!items?.length || selection?.attachmentRevision) return;
+				setStagedByTarget(prev => {
+					const bucket = prev[key];
+					if (bucket?.items !== items) return prev;
+					return { ...prev, [key]: { ...bucket, items: [], error: null } };
+				});
+			},
+		};
+	}
+	const submitThinking = (text: string, accepted: () => void) => {
+		if (!practiceTargetKey || !activeProblemOccurrence || activeProblem?.pluginProblem) return;
+		const { staged, accept } = capturePracticeSelection(practiceTargetKey);
+		const revision = practiceDraft?.read().textRevision;
+		void send(
+			{ type: "thinking", problemCallId: activeProblemOccurrence.toolCallId, occurrence: activeProblemOccurrence, text, ...(staged.length ? { attachments: staged } : {}) },
+			() => { accept(revision); accepted(); },
+		);
+	};
 
 	// Teach-phase check (W5, vision §2): a pending QUIZ that lands once a
 	// plan node is OCCUPIED (phaseAt3 "teach") starts collapsed behind a
@@ -976,16 +1023,22 @@ export function Chat({
 	const prepareThinking: PrepareThinkingSubmission = (capture, clear) => {
 		const target = thinkingTarget();
 		if (!target || busyRef.current || compacting) return;
-		const practiceKey = `practice:${target.problem.occurrence.toolCallId}`;
+		const practiceKey = practiceTargetKey;
+		if (!practiceKey) return;
 		if ((stagedByTargetRef.current[practiceKey]?.uploadingCount ?? 0) > 0) return;
 		let captured = "";
-		void runSubmission(target, () => ({ type: "thinking", content: { text: captured = capture(), images: [] } }), () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
+		let textRevision: string | undefined;
+		void runSubmission(target, () => {
+			captured = capture();
+			textRevision = practiceDraft?.read().textRevision;
+			return { type: "thinking", content: { text: captured, images: [] } };
+		}, () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
 			if (prepared.type !== "thinking") return false;
-			const staged = [...(stagedByTargetRef.current[practiceKey]?.items ?? [])];
+			const { staged, accept } = capturePracticeSelection(practiceKey);
 			const stagedIds = staged.map((item) => item.id);
 			if (!prepared.content.text.trim() && !prepared.content.images.length && !staged.length) throw new Error("Thinking text or attachments are required. Your input has been kept.");
 			attempt.deliver();
-			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}), ...(staged.length ? { attachments: staged } : {}) }, () => { clear(captured); clearTargetAttachments(practiceKey, stagedIds); attempt.accepted(stagedIds); }, undefined, attempt.refused);
+			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}), ...(staged.length ? { attachments: staged } : {}) }, () => { accept(textRevision); clear(captured); attempt.accepted(stagedIds); }, undefined, attempt.refused);
 		});
 	};
 	const pluginProblemTarget = (): Extract<PluginSubmissionTarget, { type: "plugin-problem-submission" }> | undefined => {
@@ -2588,6 +2641,8 @@ export function Chat({
 					onUploadQuestionFiles={questionTargetKey ? (files) => { void uploadFilesForTarget(questionTargetKey, files); } : undefined}
 					onRemoveQuestionAttachment={questionTargetKey ? (id, index) => removeTargetAttachment(questionTargetKey, id, index) : undefined}
 					onDismissQuestionUploadError={questionTargetKey ? () => dismissTargetError(questionTargetKey) : undefined}
+					practiceDraft={practiceDraft}
+					practiceTargetKey={practiceTargetKey}
 					practiceAttachments={practiceBucket.items}
 					practiceUploading={practiceBucket.uploadingCount > 0}
 					practiceUploadError={practiceBucket.error}
@@ -2947,6 +3002,8 @@ export function DockOverlay({
 	onUploadQuestionFiles,
 	onRemoveQuestionAttachment,
 	onDismissQuestionUploadError,
+	practiceDraft,
+	practiceTargetKey,
 	practiceAttachments,
 	practiceUploading,
 	practiceUploadError,
@@ -3008,6 +3065,8 @@ export function DockOverlay({
 	onUploadQuestionFiles?: (files: File[]) => void;
 	onRemoveQuestionAttachment?: (id: string, index: number) => void;
 	onDismissQuestionUploadError?: () => void;
+	practiceDraft?: PracticeDraftSlot;
+	practiceTargetKey?: string | null;
 	practiceAttachments?: readonly AttachmentRef[];
 	practiceUploading?: boolean;
 	practiceUploadError?: string | null;
@@ -3025,7 +3084,7 @@ export function DockOverlay({
 	practice: { toolCallId: string; input: unknown } | null;
 	pluginPractice?: Omit<PluginProblemDockProps, "expanded" | "onExpand">;
 	/** (commit, text) — the practice dock's two submit lanes. */
-	onSubmitThinking: (text: string) => void;
+	onSubmitThinking: (text: string, accepted: () => void) => void;
 	/** Teach-phase pending question: arrives collapsed behind the reveal button (W5). */
 	requiresReveal: boolean;
 	/** The reading-thinking draft (owner 2026-10-03) — owned by ChatView so
@@ -3647,6 +3706,8 @@ export function DockOverlay({
 								<PluginProblemDock {...pluginPractice} widthPreference={widthPreference} viewReader={customViewReader} expanded={expanded} onExpand={() => { setExpanded(true); void suppressFoldDuringReveal(); }} />
 							) : practice ? (
 								<PracticeDock
+									key={practiceTargetKey}
+									practiceDraft={practiceDraft}
 									viewReader={practiceViewReader}
 									problemCallId={practice.toolCallId}
 									input={practice.input as { statement: string }}

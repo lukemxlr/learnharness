@@ -117,3 +117,123 @@ test("local files and invalid or unavailable storage cannot leak or resurrect ea
 	draft.save("unavailable");
 	assert.equal(draft.read(), "");
 });
+
+const idA = "a".repeat(64);
+const photo = { id: idA, filename: "A.png", url: "/api/attachments/" + idA, mimeType: "image/png", kind: "image", sizeBytes: 120 } as const;
+
+test("Practice validates metadata and isolates the chat, tab and login", () => {
+	const storage = tab();
+	const slot = composerDraft("alice", "one", storage).practice("p");
+	slot.saveText("25");
+	const extra = { ...photo, data: "RAW_BYTES" };
+	slot.saveAttachments([extra]);
+	assert.deepEqual(slot.read().attachments, [photo]);
+	assert.ok(!storage.getItem(storage.key(0)!)!.includes("RAW_BYTES"));
+	assert.equal(composerDraft("alice", "two", storage).practice("p").read().text, "");
+	assert.equal(composerDraft("alice", "one", tab()).practice("p").read().text, "");
+	for (const bad of [{ ...photo, url: "https://example.org" }, { ...photo, filename: "../a" }]) {
+		slot.saveAttachments([bad]);
+		assert.deepEqual(slot.read().attachments, []);
+		assert.equal(slot.read().text, "25");
+	}
+	slot.saveText("C:\\private\\test");
+	assert.equal(slot.read().text, "");
+	slot.saveText("25");
+	assert.equal(composerDraft("bob", "one", storage).practice("p").read().text, "");
+	assert.equal(slot.read().text, "");
+	slot.saveText("25");
+	storage.setItem(storage.key(0)!, "{");
+	assert.equal(slot.read().text, "");
+	slot.saveText("25");
+	clearComposerDrafts(storage);
+	assert.equal(slot.read().text, "");
+	for (const broken of [{ ...tab(), getItem() { throw Error(); } }, { ...tab(), setItem() { throw Error(); } }]) {
+		const unavailable = composerDraft("alice", "one", broken).practice("p");
+		unavailable.saveText("25");
+		unavailable.saveAttachments([photo]);
+		assert.equal(unavailable.read().text, "");
+	}
+});
+
+test("Practice confirms text and selection independently, including reselection", () => {
+	const slot = composerDraft("alice", "one", tab()).practice("p");
+	slot.saveText("25");
+	const textOnly = slot.read();
+	slot.saveAttachments([photo]);
+	slot.accept(textOnly);
+	assert.deepEqual(slot.read().attachments, [photo]);
+	slot.saveText("26");
+	const sent = slot.read();
+	slot.saveAttachments([]);
+	assert.equal(slot.read().text, "26");
+	slot.saveAttachments([photo]);
+	slot.accept(sent);
+	slot.accept(sent);
+	assert.deepEqual(slot.read().attachments, [photo]);
+	assert.equal(slot.read().text, "");
+	const again = slot.read();
+	slot.saveText("new");
+	slot.accept(again);
+	assert.equal(slot.read().text, "new");
+	assert.deepEqual(slot.read().attachments, []);
+});
+
+test("practice keeps selected references by occurrence and expires without refresh on read", () => {
+  const storage = tab();
+  let now = 100;
+  const open = () => composerDraft("alice", "one", storage, () => now);
+  const a = JSON.stringify(["m1", 0, "p1", "problem"]);
+  const b = JSON.stringify(["m2", 0, "p1", "problem"]);
+  const id = "a".repeat(64), pdfId = "b".repeat(64);
+  const image = { id, filename: "A.png", url: "/api/attachments/" + id,
+    mimeType: "image/png", kind: "image", sizeBytes: 120 } as const;
+  const pdf = { id: pdfId, filename: "Blatt.pdf", url: "/api/attachments/" + pdfId,
+    mimeType: "application/pdf", kind: "pdf", sizeBytes: 240 } as const;
+  open().practice(a).saveText("  17 + 3\n+ 5  ");
+  open().practice(a).saveAttachments([image, pdf]);
+  assert.equal(open().practice(a).read().text, "  17 + 3\n+ 5  ");
+  assert.deepEqual(open().practice(a).read().attachments, [image, pdf]);
+  assert.equal(open().practice(b).read().text, "");
+  assert.deepEqual(open().practice(b).read().attachments, []);
+  now += DRAFT_TTL - 1;
+  assert.equal(open().practice(a).read().attachments.length, 2);
+  now++;
+  assert.equal(open().practice(a).read().text, "");
+  assert.deepEqual(open().practice(a).read().attachments, []);
+});
+
+test("practice accepts only the captured revision, even for retyped text", () => {
+  const storage = tab();
+  const open = () => composerDraft("alice", "one", storage).practice("p");
+  open().saveText("25");
+  const sent = open().read();
+  open().saveText("");
+  open().saveText("25");
+  const newer = open().read();
+  assert.notEqual(newer.textRevision, sent.textRevision);
+  open().accept(sent);
+  assert.equal(open().read().text, "25");
+  open().accept(newer);
+  assert.equal(open().read().text, "");
+});
+
+test("late acceptance reaches only the reopened matching task and unchanged parts", () => {
+	const storage = tab();
+	const open = () => composerDraft("a", "chat", storage);
+	const original = open().practice("p");
+	original.saveText("25");
+	original.saveAttachments([photo]);
+	const sent = original.read();
+	const reopened = open().practice("p");
+	const events: unknown[] = [];
+	const stop = reopened.onAccepted(parts => events.push(parts));
+	const other = open().practice("q").onAccepted(() => assert.fail("wrong task"));
+	reopened.saveText("new");
+	original.accept(sent);
+	original.accept(sent);
+	assert.deepEqual(events, [{ text: false, attachments: true }]);
+	stop();
+	other();
+	original.accept(reopened.read());
+	assert.equal(events.length, 1);
+});

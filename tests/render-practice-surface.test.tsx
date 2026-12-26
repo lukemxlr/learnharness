@@ -39,6 +39,15 @@ const part = (over: Partial<ArtifactPartProps["part"]>): ArtifactPartProps["part
 // ── the dock ─────────────────────────────────────────────────────────────────
 
 describe("PracticeDock", () => {
+	it("allows an attachment-only submission", () => {
+		const id = "a".repeat(64);
+		const html = renderToStaticMarkup(<PracticeDock problemCallId="p" input={{ statement: "17+8" }}
+			expanded onExpand={() => {}} onSubmit={() => {}}
+			attachments={[{ id, filename: "A.pdf", url: "/api/attachments/" + id, mimeType: "application/pdf", kind: "pdf", sizeBytes: 120 }]} />);
+		const button = html.match(/<button[^>]*data-testid="practice-send"[^>]*>/)?.[0];
+		assert.ok(button && !/\sdisabled[=>]/.test(button));
+	});
+
 	it("expanded: statement renders, the two lanes sit in the thinking field", () => {
 		const html = renderToStaticMarkup(
 			<PracticeDock

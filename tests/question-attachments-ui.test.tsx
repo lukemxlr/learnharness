@@ -150,6 +150,33 @@ describe("QuestionDock, PracticeDock, transcript attachments & host staging", ()
 		assert.match(doc.querySelector('[role="alert"]')?.textContent ?? "", /File exceeds 20 MiB limit/);
 	});
 
+	it("PracticeDock direct submit keeps the text until acceptance and ignores a late acknowledgement", async () => {
+		let acknowledge: (() => void) | undefined;
+		const { doc, win } = await mountNode(
+			<PracticeDock problemCallId="p" input={{ statement: "17 + 8" }} expanded onExpand={() => {}}
+				onSubmit={(text, accepted) => { assert.equal(text, "25"); acknowledge = accepted; }} />,
+		);
+		const field = doc.querySelector<HTMLElement>("[data-file-path-input]")!;
+		const send = doc.querySelector<HTMLButtonElement>('[data-testid="practice-send"]')!;
+		async function type(text: string) {
+			await act(async () => {
+				field.textContent = text;
+				field.dispatchEvent(new win.Event("input", { bubbles: true }));
+			});
+		}
+		await type("25");
+		await act(async () => send.click());
+		assert.ok(acknowledge);
+		assert.equal(field.textContent, "25");
+		await type("26");
+		await act(async () => acknowledge!());
+		assert.equal(field.textContent, "26");
+		await type("25");
+		await act(async () => send.click());
+		await act(async () => acknowledge!());
+		assert.equal(field.textContent, "");
+	});
+
 	it("PracticeDock enables submit with attachment alone and disables while uploading", async () => {
 		const { doc, draw } = await mountNode(
 			<PracticeDock

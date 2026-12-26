@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { PracticeDraftSlot } from "./composer-draft";
 import type { ViewReaderRef } from "./session-view-readers";
 import { ChevronRightIcon, ImagePlusIcon } from "lucide-react";
 import { ATTACHMENT_INPUT_ACCEPT, type AttachmentRef } from "@/src/core";
@@ -46,7 +47,8 @@ export interface PracticeDockProps {
 	expanded: boolean;
 	onExpand: () => void;
 	/** text — POST {type:"thinking"} (one lane; the register is read from the text). */
-	onSubmit: (text: string) => void;
+	onSubmit: (text: string, accepted: () => void) => void;
+	practiceDraft?: PracticeDraftSlot;
 	onPrepareSubmission?: PrepareThinkingSubmission;
 	/** Host-owned alternative editor. The native statement/thinking/controls stay shared. */
 	customInput?: {
@@ -73,7 +75,7 @@ export interface PracticeDockProps {
 	onDismissUploadError?: () => void;
 }
 
-export function PracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError }: PracticeDockProps) {
+export function PracticeDock({ practiceDraft, viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -83,12 +85,26 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 	const [nativeThinking, setNativeThinking] = useState("");
 	const custom = useRef(customInput); custom.current = customInput;
 	const thinking = customInput ? customInput.thinking : nativeThinking;
-	const setThinking = (value: string) => { if (custom.current) custom.current.onThinkingChange(value); else setNativeThinking(value); };
+	const setThinking = useCallback((value: string) => {
+		if (custom.current) return custom.current.onThinkingChange(value);
+		setNativeThinking(value);
+		practiceDraft?.saveText(value);
+	}, [practiceDraft]);
 	// Ref MIRRORS the field ("nothing gets lost", the question-dock
 	// discipline): a submit resuming after `await finishDictation()` reads
 	// the tail, never a stale closure.
 	const thinkingRef = useRef(thinking); thinkingRef.current = thinking;
 	const editRevision = useRef(0);
+	useLayoutEffect(() => {
+		if (!practiceDraft || editRevision.current) return;
+		thinkingRef.current = practiceDraft.read().text;
+		setNativeThinking(thinkingRef.current);
+		return practiceDraft.onAccepted(parts => {
+			if (!parts.text) return;
+			thinkingRef.current = "";
+			setNativeThinking("");
+		});
+	}, [practiceDraft]);
 	useLayoutEffect(() => {
 		if (!viewReader) return;
 		const read = () => thinkingRef.current;
@@ -103,7 +119,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 				thinkingRef.current = v; editRevision.current++;
 				setThinking(v);
 			},
-			[],
+			[setThinking],
 		),
 		true,
 	);
@@ -116,15 +132,18 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput && !hasAttachmentsRef.current)) return;
 			let capturedRevision = editRevision.current;
 			prepare(() => { capturedRevision = editRevision.current; return customInput ? thinkingRef.current : thinkingRef.current.trim(); }, captured => {
-				if (editRevision.current === capturedRevision && (customInput ? thinkingRef.current : thinkingRef.current.trim()) === captured) { thinkingRef.current = ""; setThinking(""); }
+				if (editRevision.current === capturedRevision && (customInput ? thinkingRef.current : thinkingRef.current.trim()) === captured) { thinkingRef.current = ""; if (customInput) setThinking(""); else setNativeThinking(""); }
 			});
 			return;
 		}
 		const text = thinkingRef.current.trim();
 		if (text.length === 0 && !hasAttachmentsRef.current) return;
-		thinkingRef.current = "";
-		setThinking("");
-		onSubmit(text);
+		const revision = editRevision.current;
+		onSubmit(text, () => {
+			if (editRevision.current !== revision) return;
+			thinkingRef.current = "";
+			setNativeThinking("");
+		});
 	};
 
 	/* ENTER SUBMITS FROM ANYWHERE (owner round 6, 2026-10-05): dictation
