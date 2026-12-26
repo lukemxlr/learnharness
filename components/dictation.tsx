@@ -476,7 +476,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 			wsRef.current = ws;
 
 			ws.addEventListener("open", () => {
-				if (gen !== genRef.current) return;
+				if (gen !== genRef.current || wsRef.current !== ws) return;
 				// Mitigation A: everything captured during the handshake (or a
 				// reconnect gap) goes out now, in order — Deepgram accepts
 				// faster-than-realtime sends.
@@ -485,14 +485,19 @@ export function useDictation({ append, destination = "primary", disabled = false
 				setPhase("recording");
 			});
 			ws.addEventListener("message", (ev) => {
-				if (gen !== genRef.current) return;
+				if (gen !== genRef.current || wsRef.current !== ws) return;
 				let msg: any;
 				try {
 					msg = JSON.parse(ev.data as string);
 				} catch {
 					return;
 				}
-				if (msg.type === "Results") {
+				if (msg?.type === "Error") {
+					setError("Deepgram transcription failed");
+					cleanup();
+					return;
+				}
+				if (msg?.type === "Results") {
 					const text: string | undefined = msg.channel?.alternatives?.[0]?.transcript;
 					// Only finals stream (interim_results=false). DEFERRED (owner
 					// round 2): they buffer here and reach the input once, at
@@ -501,10 +506,12 @@ export function useDictation({ append, destination = "primary", disabled = false
 				}
 			});
 			ws.addEventListener("close", (ev) => {
-				if (gen !== genRef.current) return;
-				if (ev.code === 1000) {
-					// Our own CloseStream landing: finalize now — the stop path's
-					// safety net stays as the no-close backstop only.
+				if (gen !== genRef.current || wsRef.current !== ws) return;
+				wsRef.current = null;
+				if (ev.code === 1000 || phaseRef.current === "stopping") {
+					if (ev.code !== 1000) setError(`Deepgram connection lost (${ev.code})`);
+					// Stop already released the mic. A reconnect cannot recover
+					// more audio and would strand finish() until its safety timer.
 					cleanup();
 					return;
 				}

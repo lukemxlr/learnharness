@@ -374,3 +374,59 @@ test("microphone permission resolving after unmount immediately stops the late s
 	assert.equal(Socket.all.length, 0);
 	assert.equal(isDictationActive(), false);
 });
+
+test("a terminal recognition error releases the mic and delivers earlier finals only once", async () => {
+	const f = await fixture(); await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const socket = Socket.all[0]!;
+	await act(async () => {
+		socket.open();
+		socket.final("Keep");
+		socket.final("these words");
+		socket.dispatchEvent(Object.assign(new Event("message"), {
+			data: JSON.stringify({ type: "Error", description: "provider detail" }),
+		}));
+	});
+	assert.deepEqual(f.state.appends, ["Keep these words"]);
+	assert.equal(f.dictation.phase, "idle");
+	assert.match(f.dictation.error!, /Deepgram/);
+	assert.equal(f.state.stops, 1);
+	await act(async () => { socket.final("late"); socket.end(1006); await finishDictation(); });
+	assert.equal(Socket.all.length, 1);
+	assert.deepEqual(f.state.appends, ["Keep these words"]);
+});
+
+test("dropping the socket during Stop settles finish without starting another recording", async () => {
+	const f = await fixture(); await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const socket = Socket.all[0]!;
+	let done!: Promise<void>;
+	await act(async () => {
+		socket.open();
+		socket.final("before");
+		done = finishDictation();
+		socket.final("stop");
+		socket.end(1006);
+	});
+	assert.equal(Socket.all.length, 1);
+	assert.equal(f.dictation.phase, "idle");
+	await done;
+	assert.deepEqual(f.state.appends, ["before stop"]);
+});
+
+test("a failed reconnect keeps both sets of finals and ignores the retired socket", async () => {
+	const f = await fixture(); await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const first = Socket.all[0]!;
+	await act(async () => { first.open(); first.final("first"); first.end(1006); });
+	const second = Socket.all[1]!;
+	await act(async () => {
+		second.open();
+		first.final("stale");
+		second.final("second");
+		second.end(1006);
+	});
+	assert.equal(f.dictation.phase, "idle");
+	assert.match(f.dictation.error!, /connection lost/);
+	assert.deepEqual(f.state.appends, ["first second"]);
+});
