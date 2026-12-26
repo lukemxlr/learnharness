@@ -34,7 +34,7 @@ import { ContextWindowProbe } from "./context-window.ts";
 import { addLiveProcess, getLiveProcess, removeLiveProcess, type LiveProcess } from "./live-processes.ts";
 import { configurationForReuse, conversationForReuse } from "./reuse-context.ts";
 import { markRejectedSendToUser, type SendToUserRejection } from "./rejected-output.ts";
-import { createToolBridge, MCP_TOOL_PREFIX, toolNameFromMcp, type PendingToolCall, type ToolBridge } from "./tool-bridge.ts";
+import { BRIDGE_SERVER_NAME, createToolBridge, MCP_TOOL_PREFIX, toolNameFromMcp, type PendingToolCall, type ToolBridge } from "./tool-bridge.ts";
 import { toClaudeInput, toStreamJsonLine } from "./transcript.ts";
 
 type RunClaudeOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal };
@@ -74,6 +74,7 @@ const ABORT_MESSAGE = "Request was aborted";
 const START_FAILED_MESSAGE = "claude CLI failed to start";
 const NO_STOP_REASON_MESSAGE = "claude CLI ended the message without a stop reason";
 const NOT_STREAMED_MESSAGE = "claude CLI finished without streaming its response";
+const BRIDGE_UNREACHABLE_MESSAGE = "Claude Code could not reach the LearnHarness tool bridge, so this turn was stopped before the tutor replied.";
 const NOT_SIGNED_IN_ERROR = "authentication_failed";
 
 export function toEffort(level: ThinkingLevel | undefined): AnthropicEffort {
@@ -548,6 +549,7 @@ class ClaudeProcess implements LiveProcess {
 	private workerOwner: AbortSignal | undefined;
 	private sourceCalls: ToolCall[] = [];
 	private sourceComplete = false;
+	private missingBridge = false;
 	private admitted: PendingToolCall[] = [];
 	private readonly cancelledIds = new Set<string>();
 	private pendingError: string | undefined;
@@ -725,6 +727,19 @@ class ClaudeProcess implements LiveProcess {
 		if (this.contextProbe?.handle(JSON.parse(line))) return;
 		const event = parseCliLine(line);
 		if (!event) return;
+		if (event.type === "init") {
+			const declared = this.bridge.allowedTools;
+			const server = event.mcpServers.find((entry) => entry.name === BRIDGE_SERVER_NAME);
+			this.missingBridge = declared.length > 0 && (server?.status !== "connected" || declared.some((name) => !event.tools.includes(name)));
+			// A signed-out CLI also reports an empty init. Preserve its authentication
+			// error, but stop before accepting any model output without the bridge.
+			if (server && this.missingBridge) this.fail(BRIDGE_UNREACHABLE_MESSAGE);
+			return;
+		}
+		if (this.missingBridge && (event.type === "messageStart" || event.type === "blockStart")) {
+			this.fail(BRIDGE_UNREACHABLE_MESSAGE);
+			return;
+		}
 		if (event.type === "toolResults") {
 			if (event.ids.some((id) => this.sourceCalls.some((call) => call.id === id))) {
 				this.fail("claude CLI refused a harness tool call before MCP admission");

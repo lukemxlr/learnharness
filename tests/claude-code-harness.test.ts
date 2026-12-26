@@ -66,6 +66,11 @@ function streamEvent(event: object): string {
 	return JSON.stringify({ type: "stream_event", event });
 }
 
+// The recorded init describes a tool-free CLI, unlike the teacher in these scenarios.
+function readTextFixtureLines(): string[] {
+	return readFileSync(TEXT_FIXTURE, "utf8").trim().split("\n").filter((line) => JSON.parse(line).subtype !== "init");
+}
+
 function toAskScenario(): string[] {
 	return [
 		streamEvent({ type: "message_start", message: { usage: {} } }),
@@ -201,7 +206,7 @@ test("disabled opt-in refuses a saved CLI chat before write-ahead, liveness, or 
 });
 
 test("switching off blocks future requests but does not interrupt an already admitted CLI turn", async (t) => {
-	const scenario = [JSON.stringify({ fake: "checkpoint" }), JSON.stringify({ fake: "wait-for-message" }), ...readFileSync(TEXT_FIXTURE, "utf8").trim().split("\n")];
+	const scenario = [JSON.stringify({ fake: "checkpoint" }), JSON.stringify({ fake: "wait-for-message" }), ...readTextFixtureLines()];
 	const fakeRun = createFakeRun(t, [scenario]);
 	const run = fakeRun.runClaude;
 	let ready!: (child: ChildProcessWithoutNullStreams) => void;
@@ -320,7 +325,7 @@ test("a question answered after the idle timeout starts a fresh CLI process that
 	liveProcessIdleTimeoutMs.current = 300;
 	t.after(() => (liveProcessIdleTimeoutMs.current = LIVE_PROCESS_IDLE_TIMEOUT_MS));
 
-	const fakeRun = createFakeRun(t, [toAskScenario(), readFileSync(TEXT_FIXTURE, "utf8").split("\n").filter(Boolean)]);
+	const fakeRun = createFakeRun(t, [toAskScenario(), readTextFixtureLines()]);
 	const agentFactory = createAgentFactory(fakeRun);
 	const chatId = createClaudeCodeChat(t);
 
