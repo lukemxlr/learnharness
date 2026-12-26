@@ -155,8 +155,16 @@ export function DraftShell({
 		Array.from(document.querySelectorAll<HTMLElement>('[data-testid="composer"] [data-file-path-input]')),
 		[]);
 	useFieldCycle(cycleComposer);
+	// A run keeps its starting destination. Read edits made since that click,
+	// including an input event that React has not rendered yet.
+	const latestText = useRef(text);
+	latestText.current = text;
+	const changeText = (value: string) => {
+		latestText.current = value;
+		onChange(value);
+	};
 	const dictation = useDictation({
-		append: (t) => onChange(joinDictation(text, t)),
+		append: (t) => changeText(joinDictation(latestText.current, t)),
 	});
 	// A LIVE dictation keeps the composer sendable ("nothing gets lost"
 	// round, owner 2026-10-01): the spoken text is deferred in the run's
@@ -233,7 +241,7 @@ export function DraftShell({
 									<Composer
 										busy={busy}
 										value={text}
-										onChange={onChange}
+										onChange={changeText}
 										onSend={handleSend}
 										onStop={() => {}}
 										canSend={canSend}
