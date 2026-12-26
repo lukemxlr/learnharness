@@ -40,6 +40,7 @@ const TMP_DATA = mkdtempSync(join(tmpdir(), "lh-claude-code-stream-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 after(() => rmSync(TMP_DATA, { recursive: true, force: true }));
 
+const { isNarrationBlock } = await import("../src/agent/narration-guard.ts");
 const { parseCliLine } = await import("../src/agent/claude-code/cli-events.ts");
 const { ClaudeCodeError } = await import("../src/agent/claude-code/constants.ts");
 const { rejectedSendToUserReason } = await import("../src/agent/claude-code/rejected-output.ts");
@@ -381,6 +382,36 @@ test("thinking deltas map to thinking_*", async (t) => {
 		{ type: "thinking", thinking: "Sockets are endpoints." },
 		{ type: "text", text: "An endpoint." },
 	]);
+});
+
+test("signature deltas land on the thinking block so the narration guard recognizes it", async (t) => {
+	const signature = Buffer.from("\u0008\u0001narration-summary").toString("base64");
+	const split = Math.floor(signature.length / 8) * 4;
+	const { events } = await runScenario(t, [
+		streamEvent({ type: "message_start", message: { usage: {} } }),
+		streamEvent({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Feedback for the learner." } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: signature.slice(0, split) } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: signature.slice(split) } }),
+		streamEvent({ type: "content_block_stop", index: 0 }),
+		streamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: {} }),
+		streamEvent({ type: "message_stop" }),
+	]);
+
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	assert.deepEqual(done.message.content, [
+		{ type: "thinking", thinking: "Feedback for the learner.", thinkingSignature: signature },
+	]);
+	const [block] = done.message.content;
+	assert.ok(block);
+	assert.equal(isNarrationBlock(block), true);
+});
+
+test("parseCliLine maps a signature_delta to a signatureDelta event", () => {
+	const line = streamEvent({ type: "content_block_delta", index: 2, delta: { type: "signature_delta", signature: "c2ln" } });
+
+	assert.deepEqual(parseCliLine(line), { type: "signatureDelta", index: 2, signature: "c2ln" });
 });
 
 test("tool scenario ends with toolcall_end (Claude's tool_use id, unprefixed name) and done(toolUse)", async (t) => {

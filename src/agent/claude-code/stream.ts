@@ -255,6 +255,14 @@ class ClaudeTurn {
 				return;
 			}
 
+			case "signatureDelta": {
+				const block = this.getBlock(event.index)?.block;
+				if (block?.type !== "thinking") return;
+
+				block.thinkingSignature = (block.thinkingSignature ?? "") + event.signature;
+				return;
+			}
+
 			case "toolInputDelta": {
 				const found = this.getBlock(event.index);
 				if (!found) return;

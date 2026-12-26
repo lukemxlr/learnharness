@@ -431,3 +431,27 @@ for (const rejection of ["bare-name", "invalid-json"] as const) test(`a send_to_
 	assert.ok(question > prose[0]!, "the message comes before the question");
 	assert.equal(fakeRun.children.length, 1);
 });
+
+test("signed narration without delivered prose blocks a question and lets the teacher retry", async (t) => {
+	const signature = Buffer.from("narration-summary").toString("base64");
+	const firstId = "toolu_ask_without_explanation";
+	const scenario = [
+		...toolBatch([
+			streamEvent({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "Feedback for the learner." } }),
+			streamEvent({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature } }),
+			streamEvent({ type: "content_block_stop", index: 0 }),
+		], toolUseLines(1, firstId, "mcp__learnharness__ask_user_question", ASK_INPUT)),
+		JSON.stringify({ fake: "call", id: firstId, name: "ask_user_question", arguments: ASK_INPUT }),
+		...toAskScenario(),
+	];
+	const fakeRun = createFakeRun(t, [scenario]);
+	const chatId = createClaudeCodeChat(t);
+	await runChatTurn(chatId, { type: "text", text: "teach me sockets" }, createAgentFactory(fakeRun));
+
+	const messages = chatStore.getChat(chatId)?.messages ?? [];
+	const rejection = messages.find((message) => message.role === "toolResult" && message.toolCallId === firstId);
+	assert.ok(rejection?.role === "toolResult" && rejection.isError);
+	assert.match(JSON.stringify(rejection.content), /narration but no delivered learner-facing prose/);
+	assert.equal(danglingQuestionOf(messages)?.toolCallId, ASK_ID);
+	assert.equal(fakeRun.children.length, 1);
+});
