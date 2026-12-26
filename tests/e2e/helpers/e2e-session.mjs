@@ -1271,6 +1271,11 @@ async function runDomGeometryCheck(page, { mode, selectors }) {
 					let domBlockedCollected = false;
 
 					let realEfpCalls = 0;
+					// WebKit tests a 1px box for ordinary elements, but evaluates clip-path
+					// at the point itself. Center the box on each sample while keeping
+					// cache keys and gaps in the original CSS coordinates.
+					const inset = clip.hasAnyClipPath ? 0 : 0.5;
+					const hitAtCenter = (x, y) => document.elementFromPoint(Math.max(0, x - inset), Math.max(0, y - inset));
 					const hitsAt = (x, y) => {
 						if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return false;
 						const ix = Math.trunc(x);
@@ -1281,7 +1286,7 @@ async function runDomGeometryCheck(page, { mode, selectors }) {
 							const cached = flatHitCache[idx];
 							if (cached !== 0) return cached === 2;
 							realEfpCalls++;
-							const hit = document.elementFromPoint(x, y);
+							const hit = hitAtCenter(x, y);
 							const ok = Boolean(hit && (hit === el || el.contains(hit)));
 							flatHitCache[idx] = ok ? 2 : 1;
 							if (!ok) {
@@ -1295,7 +1300,7 @@ async function runDomGeometryCheck(page, { mode, selectors }) {
 							const cached = subpixelHitCache.get(key);
 							if (cached !== undefined) return cached;
 							realEfpCalls++;
-							const hit = document.elementFromPoint(x, y);
+							const hit = hitAtCenter(x, y);
 							const ok = Boolean(hit && (hit === el || el.contains(hit)));
 							subpixelHitCache.set(key, ok);
 							if (!ok) {
@@ -1305,7 +1310,7 @@ async function runDomGeometryCheck(page, { mode, selectors }) {
 							return ok;
 						}
 						realEfpCalls++;
-						const hit = document.elementFromPoint(x, y);
+						const hit = hitAtCenter(x, y);
 						if (!hit) return false;
 						if (hit === el || el.contains(hit)) return true;
 						if (!blockerTag) blockerTag = hit.tagName.toLowerCase();
@@ -2983,10 +2988,14 @@ async function runDomGeometryCheck(page, { mode, selectors }) {
 							const vRun = vHint || maxContigLineSpan(visTop, visBottom, (y) => hitsAt(cx, y));
 							if (vRun.maxSpan < 43.95) return false;
 
-							const cIx0 = Math.ceil(cx - halfCore);
-							const cIx1 = Math.floor(cx + halfCore);
-							const cIy0 = Math.ceil(cy - halfCore);
-							const cIy1 = Math.floor(cy + halfCore);
+							// hitsAt samples pixel centers (i + 0.5). Express the center in
+							// index coordinates too, so the mask never probes the far edge.
+							const gridX = cx - 0.5;
+							const gridY = cy - 0.5;
+							const cIx0 = Math.ceil(gridX - halfCore);
+							const cIx1 = Math.floor(gridX + halfCore);
+							const cIy0 = Math.ceil(gridY - halfCore);
+							const cIy1 = Math.floor(gridY + halfCore);
 							if (cIx1 - cIx0 + 1 < 28 || cIy1 - cIy0 + 1 < 28) return false;
 							for (let iy = cIy0; iy <= cIy1; iy++) {
 								if ((iy & 3) === 0 && performance.now() > targetDeadline) return false;
@@ -2996,17 +3005,17 @@ async function runDomGeometryCheck(page, { mode, selectors }) {
 								}
 							}
 
-							const rIx0 = Math.ceil(cx - circR);
-							const rIx1 = Math.floor(cx + circR);
-							const rIy0 = Math.ceil(cy - circR);
-							const rIy1 = Math.floor(cy + circR);
+							const rIx0 = Math.ceil(gridX - circR);
+							const rIx1 = Math.floor(gridX + circR);
+							const rIy0 = Math.ceil(gridY - circR);
+							const rIy1 = Math.floor(gridY + circR);
 							let circTotal = 0;
 							for (let iy = rIy0; iy <= rIy1; iy++) {
 								if ((iy & 3) === 0 && performance.now() > targetDeadline) return false;
-								const dy = iy - cy;
+								const dy = iy - gridY;
 								const py = iy + 0.5;
 								for (let ix = rIx0; ix <= rIx1; ix++) {
-									const dx = ix - cx;
+									const dx = ix - gridX;
 									if (dx * dx + dy * dy <= circR * circR) {
 										circTotal++;
 										if (!hitsAt(ix + 0.5, py)) return false;

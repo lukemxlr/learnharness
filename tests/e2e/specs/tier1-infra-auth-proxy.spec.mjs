@@ -54,7 +54,9 @@ test.describe("Tier 1 — F1: Docker Runner & Attachment Store Contract", () => 
 			expect(loginFont.length).toBeGreaterThan(0);
 
 			await loginBrowser(page, stack.baseUrl);
-			await page.goto(`${stack.baseUrl}/chat/chat_synth_teach_01`, { waitUntil: "networkidle" });
+			// The chat keeps /api/events open. Wait for rendered content and fonts.
+			await page.goto(`${stack.baseUrl}/chat/chat_synth_teach_01`);
+			await expect(page.getByTestId("composer")).toBeVisible();
 			const chatFonts = await page.evaluate(async () => {
 				await document.fonts.ready;
 				return {

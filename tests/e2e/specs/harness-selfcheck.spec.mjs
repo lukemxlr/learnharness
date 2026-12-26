@@ -783,6 +783,18 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 		expect(pdfStr.trimEnd().endsWith("%%EOF")).toBe(true);
 	});
 
+	test("DOM geometry: rounded 44px targets at half-pixel offsets", async ({ page }) => {
+		await page.setContent(`
+			<style>button { position: absolute; width: 44px; height: 44px; border-radius: 10px; }</style>
+			<button id="half-x" style="left: 31.5px; top: 20px">X</button>
+			<button id="half-y" style="left: 100px; top: 20.5px">Y</button>
+			<button id="covered" style="left: 180.5px; top: 20px">Z</button>
+			<div style="position: absolute; left: 200px; top: 40px; width: 4px; height: 4px"></div>
+		`);
+		await assertTouchTargets(page, ["#half-x", "#half-y"]);
+		await expect(assertTouchTargets(page, ["#covered"])).rejects.toThrow(/occluded/);
+	});
+
 	test("DOM geometry 4a: core touch targets, clipping, opacity, and occlusion in WebKit", async ({ browser }) => {
 		const touchCtx = await browser.newContext(viewportContextOptions("VP-MD-PORT"));
 		const touchPage = await touchCtx.newPage();
@@ -798,7 +810,8 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 					</style>
 				</head>
 				<body style="margin:0;position:relative;height:1180px;">
-					<button id="ok" style="width:48px;height:48px;">OK</button>
+					<!-- The fixed container-type probe can occupy the viewport origin. -->
+					<button id="ok" style="margin-left:64px;width:48px;height:48px;">OK</button>
 					<button id="exact-44" style="width:44px;height:44px;padding:0;border:0;">44</button>
 					<div style="opacity:0"><button id="ancestor-op-zero" style="width:48px;height:48px;">AOZ</button></div>
 					<button id="offscreen-left" style="position:fixed;left:-200px;top:20px;width:48px;height:48px;">OL</button>
@@ -865,7 +878,7 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 						<button id="vis-override" style="visibility:visible;width:48px;height:48px;">VO</button>
 					</div>
 					<button id="calc-ok" style="width:48px;height:48px;clip-path:inset(0px calc(0% + 1px));">COK</button>
-					<button id="circle-44" style="width:44px;height:44px;border-radius:50%;padding:0;border:0;">C44</button>
+					<button id="circle-44" style="display:block;width:44px;height:44px;border-radius:50%;padding:0;border:0;">C44</button>
 					<div style="position:fixed;left:160px;top:450px;width:30px;height:30px;overflow:hidden;will-change:container-type;">
 						<button id="wc-ct-escaped" style="position:fixed;left:560px;top:450px;width:48px;height:48px;">WCTE</button>
 					</div>
@@ -1160,7 +1173,7 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 		const touchPage = await touchCtx.newPage();
 		try {
 			// 2b-v (MD). Subpixel left/top edge strips, clear prefix before blocker, quadrant circle, 4x350 <5s
-			await touchPage.setContent(`<!doctype html><html><body style="margin:0;position:relative;width:400px;height:300px;">
+			await touchPage.setContent(`<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;position:relative;width:400px;height:300px;">
 				<button id="sp1" style="position:absolute;left:10.1px;top:10px;width:44px;height:44px;padding:0;border:0;">SP1</button>
 				<div style="position:absolute;left:10px;top:25px;width:1px;height:2px;z-index:10;"></div>
 				<button id="sp2" style="position:absolute;left:10px;top:80.1px;width:44px;height:44px;padding:0;border:0;">SP2</button>
@@ -1885,12 +1898,15 @@ server.listen(${port}, "127.0.0.1", () => console.log("READY"));
 
 			await lgPage.setContent(`<!doctype html><html><head><style>
 				.sc{position:fixed;left:0;top:0;width:100px;height:100px;overflow:auto;filter:blur(0px);pointer-events:none;}
-				.sc::after{content:"";position:fixed;left:19.5px;top:19.5px;width:2px;height:2px;pointer-events:auto;}
+				/* The filter makes .sc the containing block. Scroll 300px to reach y=19.5. */
+				.sc::after{content:"";position:fixed;left:19.5px;top:319.5px;width:2px;height:2px;pointer-events:auto;}
 				.sp{height:600px;}
 			</style></head><body style="margin:0;"><button id="edge-fixedcb-scroll-pseudo-PURE" style="position:fixed;left:0;top:0;width:44px;height:44px;padding:0;border:0;">B</button>${dense160}<div class="sc" id="sc"><div class="sp"></div></div></body></html>`);
-			await lgPage.evaluate(() => {
+			const blocker = await lgPage.evaluate(() => {
 				document.getElementById("sc").scrollTop = 300;
+				return document.elementFromPoint(20, 20)?.id;
 			});
+			expect(blocker).toBe("sc");
 			await expect(assertTouchTargets(lgPage, ["#edge-fixedcb-scroll-pseudo-PURE"])).rejects.toThrow();
 
 			await lgPage.setContent(`<!doctype html><html><body style="margin:0;"><button id="edge-fixed-auto-z-sc-PURE" style="position:relative;z-index:0;width:44px;height:44px;padding:0;border:0;">B</button>${dense160}<div style="position:fixed;left:0;top:0;pointer-events:none;"><div style="position:static;margin-left:19.5px;margin-top:19.5px;width:2px;height:2px;pointer-events:auto;"></div></div></body></html>`);

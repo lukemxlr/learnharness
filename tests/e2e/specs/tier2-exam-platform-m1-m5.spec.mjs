@@ -3,6 +3,61 @@ import { bootStack, loginApi, loginBrowser } from "../helpers/e2e-session.mjs";
 import { assertNoHorizontalOverflow, assertTouchTargets } from "../helpers/layout-assertions.mjs";
 import { VIEWPORT_MATRIX, viewportContextOptions } from "../helpers/viewport-matrix.mjs";
 
+// WebKit can report a cancelled fetch as a pageerror even before it reaches
+// Playwright's network layer. Pair it once, in the outgoing document only.
+async function trackExamErrors(page, errors, prefix = () => "") {
+	const marker = "lh-exam-unload:";
+	let start;
+	page.on("pageerror", (error) => errors.push(prefix() + error.message));
+	page.on("console", (event) => {
+		if (event.type() !== "debug" || !event.text().startsWith(marker)) return;
+		const payload = event.text().slice(marker.length);
+		if (payload === "start") {
+			start = errors.length;
+		} else if (start !== undefined) {
+			for (const url of JSON.parse(payload)) {
+				const message = prefix() + "/" + url + " due to access control checks.";
+				const index = errors.indexOf(message, start);
+				if (index >= 0) {
+					console.log("WebKit background GET failed during unload:", url);
+					errors.splice(index, 1);
+				}
+			}
+			start = undefined;
+		}
+	});
+
+	await page.addInitScript((marker) => {
+		if (window !== window.top) return;
+		let leaving = false;
+		const failed = [];
+		window.addEventListener("beforeunload", () => {
+			leaving = true;
+			console.debug(marker + "start");
+		});
+		window.addEventListener("pagehide", () => {
+			console.debug(marker + JSON.stringify(failed));
+			leaving = false;
+			failed.length = 0;
+		});
+		const fetch = window.fetch;
+		window.fetch = function (input, init) {
+			const result = fetch.call(this, input, init);
+			if ((init?.method ?? input?.method ?? "GET") !== "GET") return result;
+			const url = new URL(input?.url ?? input, document.baseURI);
+			const background = /^\/api\/(models|subscriptions|activity|themes|plugins)$/.test(url.pathname);
+			const prefetch = !url.pathname.startsWith("/api/") && url.searchParams.has("_rsc");
+			if (url.origin !== location.origin || !(background || prefetch)) return result;
+			return result.catch((error) => {
+				if (leaving && error instanceof TypeError && error.message === "Load failed") {
+					failed.push(url.host + url.pathname + url.search);
+				}
+				throw error;
+			});
+		};
+	}, marker);
+}
+
 test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)", () => {
 	test("T2-EXAM-01: Dashboard <-> Graph navigation + Start Page = Graph still keeps /dashboard reachable", async ({
 		browser,
@@ -62,9 +117,9 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-MD-PORT"]));
 		const page = await context.newPage();
 		const pageErrors = [];
-		page.on("pageerror", (err) => pageErrors.push(err.message));
 
 		try {
+			await trackExamErrors(page, pageErrors);
 			const { cookie } = await loginApi(stack.baseUrl);
 			// Create an exam goal via API with a math topic
 			const createGoalRes = await fetch(`${stack.baseUrl}/api/goals`, {
@@ -235,8 +290,10 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 				page.on("request", (req) => requests.set(req, action));
 				page.on("requestfailed", (req) => console.warn(vpKey, pace, requests.get(req), "during", action,
 					new URL(req.url()).pathname, req.failure()?.errorText));
-				page.on("pageerror", (err) => pageErrors.push(`${vpKey} ${pace} ${action}: ${err.message}`));
 				try {
+					const prefix = () => `${vpKey} ${pace} ${action}: `;
+					if (pace === "fast") await trackExamErrors(page, pageErrors, prefix);
+					else page.on("pageerror", (err) => pageErrors.push(prefix() + err.message));
 					await loginBrowser(page, stack.baseUrl);
 					// Keep rapid document loads as a distinct regression test. The
 					// in-app route to Insights goes through Today.

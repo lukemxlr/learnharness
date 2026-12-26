@@ -755,7 +755,10 @@ test.describe("Tier 1 — F12: Playwright WebKit iPad Viewport Matrix & Manual C
 				await loginBrowser(page, stack.baseUrl);
 				await page.goto(`${stack.baseUrl}/chat/chat_synth_teach_01`);
 				await assertNoHorizontalOverflow(page);
-				await page.getByTestId("stats-model").click();
+				// Loading the session replaces the placeholder and moves the trigger.
+				const model = page.getByTestId("stats-model");
+				await expect(model).toContainText("gpt-test-1");
+				await model.click();
 				await expect(page.getByTestId("model-menu")).toBeVisible();
 				await assertPopoversInViewport(page);
 				await page.keyboard.press("Escape");
