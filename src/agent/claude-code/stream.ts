@@ -28,7 +28,7 @@ import { externalCliEnv } from "../../core/auth-env.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { offerWorkerContinuation } from "../worker-request-admission.ts";
 import { ClaudeLaunchError, createClaudeLauncher } from "./launch.ts";
-import { parseCliLine, type CliBlock, type CliEvent, type CliUsage } from "./cli-events.ts";
+import { parseCliLine, type CliBlock, type CliEvent, type CliStopDetails, type CliUsage } from "./cli-events.ts";
 import { ClaudeCodeError } from "./constants.ts";
 import { ContextWindowProbe } from "./context-window.ts";
 import { addLiveProcess, getLiveProcess, removeLiveProcess, type LiveProcess } from "./live-processes.ts";
@@ -150,6 +150,13 @@ function diagnosticIdentifier(value: string | undefined): string {
 	return typeof value === "string" && value.length > 0 && value.length <= 128 && !/[^A-Za-z0-9_.:-]/.test(value) ? value : "unknown";
 }
 
+function formatRefusalMessage(details?: CliStopDetails): string {
+	const category = details?.category?.trim();
+	const explanation = details?.explanation?.trim();
+	const label = category ? `${REFUSAL_MESSAGE} (${category})` : REFUSAL_MESSAGE;
+	return explanation ? `${label}: ${explanation}` : label;
+}
+
 class ClaudeTurn {
 	private readonly output: AssistantMessage & Pick<LhMessage, "cliContextWindow">;
 	private readonly contentIndexes = new Map<number, number>();
@@ -158,6 +165,9 @@ class ClaudeTurn {
 	private readonly intents: ToolCall[] = [];
 	/** Where the current CLI message began, so an abandoned attempt can be rolled back. */
 	private messageStart: { content: number; intents: number; stopReason: StopReason } = { content: 0, intents: 0, stopReason: "pending" };
+	private refusalDetails: CliStopDetails | undefined;
+	private messageOpen = false;
+	private assistantRefused = false;
 	/** The current message called a harness tool by its bare name; the CLI rejects that call itself. */
 	skippedBareCall = false;
 	/** The CLI abandoned the last message and has not started its retry yet. */
@@ -177,10 +187,19 @@ class ClaudeTurn {
 	handle(event: CliEvent): void {
 		if (this.finished) return;
 
+		// An explicit assistant refusal is terminal. Allow the current stream's final
+		// usage and block closures to arrive, but never advance to another message.
+		if (this.assistantRefused && (event.type === "messageStart" || event.type === "messageAbandoned" || event.type === "resultError" || event.type === "resultSuccess")) {
+			this.finish();
+			return;
+		}
+
 		switch (event.type) {
 			case "messageStart":
+				this.messageOpen = true;
 				this.skippedBareCall = false;
 				this.awaitingRetry = false;
+				this.refusalDetails = undefined;
 				this.messageStart = { content: this.output.content.length, intents: this.intents.length, stopReason: this.output.stopReason };
 				this.updateUsage(event.usage);
 				this.start();
@@ -233,10 +252,12 @@ class ClaudeTurn {
 
 			case "messageDelta":
 				this.updateUsage(event.usage);
-				if (event.stopReason) this.setStopReason(event.stopReason);
+				if (event.stopDetails) this.refusalDetails = { ...this.refusalDetails, ...event.stopDetails };
+				if (event.stopReason && !this.assistantRefused) this.setStopReason(event.stopReason);
 				return;
 
 			case "messageStop":
+				this.messageOpen = false;
 				// Tool intent is not execution admission. The process publishes only
 				// calls that actually reach the authenticated MCP bridge.
 				if (this.output.stopReason !== "toolUse") this.finish();
@@ -248,6 +269,15 @@ class ClaudeTurn {
 
 			case "assistantError":
 				this.fail(getAssistantErrorMessage(event.error, event.text), "error");
+				return;
+
+			case "assistantRefusal":
+				if (event.stopDetails) this.refusalDetails = { ...this.refusalDetails, ...event.stopDetails };
+				this.assistantRefused = true;
+				this.output.stopReason = "error";
+				// Complete assistant lines can precede message_delta and message_stop.
+				// A non-streamed refusal, on the other hand, needs no stream terminator.
+				if (!this.messageOpen) this.finish();
 				return;
 
 			case "resultError":
@@ -296,10 +326,12 @@ class ClaudeTurn {
 
 	/** Drop the abandoned attempt; the CLI's retried message streams the whole response again. */
 	private abandonMessage(): void {
+		this.messageOpen = false;
 		this.output.content.splice(this.messageStart.content);
 		this.intents.splice(this.messageStart.intents);
 		this.output.stopReason = this.messageStart.stopReason;
 		delete this.output.errorMessage;
+		this.refusalDetails = undefined;
 		this.contentIndexes.clear();
 		this.partialJson.clear();
 		this.toolBlocks.clear();
@@ -409,11 +441,21 @@ class ClaudeTurn {
 		this.output.stopReason = mapped;
 	}
 
+	endOnClose(message: string): void {
+		if (this.assistantRefused) this.finish();
+		else this.fail(message, "error");
+	}
+
 	private finish(): void {
+		if (this.finished) return;
+		if (this.assistantRefused) {
+			this.fail(formatRefusalMessage(this.refusalDetails), "error");
+			return;
+		}
 		const { stopReason } = this.output;
 
 		if (stopReason === "error") {
-			this.fail(this.output.errorMessage ?? REFUSAL_MESSAGE, "error");
+			this.fail(this.output.errorMessage ?? formatRefusalMessage(this.refusalDetails), "error");
 			return;
 		}
 
@@ -685,7 +727,7 @@ class ClaudeProcess implements LiveProcess {
 		// Keep the abort listener until that error is consumed or retired.
 		if (!this.pendingError || !this.workerOwner) this.setSignal(undefined);
 		if (this.stderr.trim()) console.error("claude CLI stderr:", this.stderr.trim());
-		this.turn.fail(message, "error");
+		this.turn.endOnClose(message);
 		removeTurnResources(this.bridge, this.files).catch((error: unknown) => {
 			console.error("claude CLI cleanup failed:", error);
 		});
