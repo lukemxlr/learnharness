@@ -234,6 +234,8 @@ export function rmsToMeter(rms: number): number {
  * window, one pending question, one target at a time.
  */
 let questionTarget: ((text: string) => void | Promise<void>) | null = null;
+/** The claimant's own saved draft, see DictationDestination.keep. */
+let questionKeep: ((text: string) => void) | undefined;
 let composerTarget: ((text: string) => void) | null = null;
 
 /** File references use the very same default destination as dictation,
@@ -270,6 +272,7 @@ export function usePluginQuestionDictationTarget(append: (text: string) => void 
 	useEffect(() => {
 		if (!claimed) return;
 		questionTarget = append;
+		questionKeep = undefined;
 		return () => {
 			if (questionTarget === append) {
 				// Cancel/discard an obsolete capture before releasing its destination.
@@ -280,19 +283,28 @@ export function usePluginQuestionDictationTarget(append: (text: string) => void 
 	}, [append, claimed]);
 }
 
-export function useDictationTarget(append: (text: string) => void, claimed: boolean) {
+export function useDictationTarget(append: (text: string) => void, claimed: boolean, keep?: (text: string) => void) {
 	useEffect(() => {
 		if (!claimed) return;
 		questionTarget = append;
+		questionKeep = keep;
 		return () => {
-			if (questionTarget === append) questionTarget = null;
+			if (questionTarget !== append) return;
+			questionTarget = null;
+			questionKeep = undefined;
 		};
-	}, [append, claimed]);
+	}, [append, claimed, keep]);
 }
 
 export type DictationPhase = "idle" | "connecting" | "recording" | "stopping";
 
-export interface DictationDestination { id: string; append: (text: string) => void | Promise<void> }
+export interface DictationDestination {
+	id: string;
+	append: (text: string) => void | Promise<void>;
+	/** Navigation ended the run: save the recognized speech to this
+	 *  destination's own stored draft. It must not touch the live page. */
+	keep?: (text: string) => void;
+}
 
 export type Dictation = {
 	phase: DictationPhase;
@@ -338,8 +350,10 @@ export type Dictation = {
  * Explicit plugin controllers never claim the primary target or finisher;
  * their asynchronous transcript delivery is part of finishing.
  */
-export function useDictation({ append, destination = "primary", disabled = false }: {
+export function useDictation({ append, keep, destination = "primary", disabled = false }: {
 	append: (text: string) => void;
+	/** See DictationDestination.keep. Omit it where the page stores no draft. */
+	keep?: (text: string) => void;
 	/** Explicit destinations never register or consult the core primary target. */
 	destination?: "primary" | "explicit";
 	disabled?: boolean;
@@ -363,6 +377,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 	/** Fresh fallback for the next start; a live run retains its own target. */
 	const appendRef = useRef(append);
 	appendRef.current = append;
+	const keepRef = useRef(keep);
+	keepRef.current = keep;
 	useEffect(() => {
 		if (!primary) return;
 		const target = (text: string) => appendRef.current(text);
@@ -544,7 +560,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 			setError(DICTATION_ACTIVE_ELSEWHERE);
 			return;
 		}
-		const target = destination ?? { id: "main", append: primary ? questionTarget ?? appendRef.current : (text: string) => appendRef.current(text) };
+		const target: DictationDestination = destination ?? (primary
+			? questionTarget
+				? { id: "main", append: questionTarget, keep: questionKeep }
+				: { id: "main", append: appendRef.current, keep: keepRef.current }
+			: { id: "main", append: (text: string) => appendRef.current(text) });
 		destinationRef.current = target;
 		setDestinationId(target.id);
 		recordingOwner = owner;
@@ -742,7 +762,10 @@ export function useDictation({ append, destination = "primary", disabled = false
 		return () => {
 			// Navigation cancels capture: invalidate every pending await before
 			// releasing resources, and never append into a different page's input.
+			// Speech already recognized goes to the departing draft, if it has one.
+			const spoken = bufferRef.current.join(" ");
 			bufferRef.current = [];
+			if (spoken) destinationRef.current?.keep?.(spoken);
 			cleanup(false);
 		};
 	}, [cleanup]);

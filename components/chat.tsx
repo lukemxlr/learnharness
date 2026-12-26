@@ -1223,6 +1223,7 @@ export function Chat({
 			applyText(next);
 			storedDraft?.save(next);
 		},
+		keep: (t) => storedDraft?.save(joinDictation(textRef.current, t)),
 		disabled: pluginOwnsDock && !pluginMicAvailable,
 	});
 	const dictation: Dictation = { ...recording,
@@ -1350,7 +1351,8 @@ export function Chat({
 		const owns = recording.destinationId === destinationId;
 		return { phase: owns ? recording.phase : "idle" as const, active: owns && recording.active,
 			blocked: !owns && recording.active, error: owns ? recording.error : null, levelRef: recording.levelRef,
-			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text), true) }),
+			toggle: () => recording.toggleFor({ id: destinationId, append: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text), true),
+				keep: (text) => sideThread.saveDraft(id, joinDictation(sideThread.draftFor(id), text)) }),
 			finish: () => recording.finishFor(destinationId) };
 	};
 	const renderSideEntry = (sourceMessageId?: string) => {
