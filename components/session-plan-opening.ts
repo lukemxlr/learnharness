@@ -1,8 +1,11 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { PluginSurfaceTarget } from "@/src/core";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
 
 export const NATIVE_PLAN_IDENTITY = ["native-plan"] as const;
+
+const noPanel = () => undefined;
+const noSubscription = () => () => {};
 
 /** A Plan cover is live-only. Only a pinned Plan (with a real source in this
  * exact session) is admitted from layout memory. */
@@ -10,7 +13,7 @@ export function useSessionPlanOpening(target: PluginSurfaceTarget | undefined, h
 	const [opening, setOpening] = useState<{ target: typeof target; restored: boolean } | null>(null);
 	const current = opening?.target === target ? opening : null;
 	const docked = useRef(false);
-	const open = () => setOpening(previous => previous?.target === target ? previous : { target, restored: false });
+	const open = () => setOpening(previous => previous && previous.target === target ? previous : { target, restored: false });
 	const close = useCallback(() => {
 		findSurfaceBoundary(target)?.rightPanel?.forgetIntent(NATIVE_PLAN_IDENTITY);
 		docked.current = false;
@@ -36,5 +39,19 @@ export function useSessionPlanOpening(target: PluginSurfaceTarget | undefined, h
 		restore();
 		return off;
 	}, [target, hasPlan, sourceReady]);
-	return { open, close, isOpen: current !== null && hasPlan, isRestored: current?.restored ?? false, docked, onDockChange };
+	// A restored pin can be mounted behind another tab. The chip toggles
+	// visibility, while the panel's own Close action still forgets the pin.
+	const isOpen = current !== null && hasPlan;
+	const panel = isOpen ? findSurfaceBoundary(target)?.rightPanel : undefined;
+	const snapshot = useSyncExternalStore(panel?.subscribe ?? noSubscription, panel?.getSnapshot ?? noPanel, noPanel);
+	const pin = snapshot?.entries.find(entry => entry.identity?.[0] === NATIVE_PLAN_IDENTITY[0]);
+	const expanded = pin ? snapshot!.visible && snapshot!.active === pin.id : isOpen;
+	const toggle = () => {
+		if (pin && panel) {
+			if (expanded) panel.hide();
+			else { panel.select(pin.id); panel.show(); }
+		} else if (isOpen) close();
+		else open();
+	};
+	return { open, close, toggle, expanded, isOpen, isRestored: current?.restored ?? false, docked, onDockChange };
 }

@@ -9,6 +9,7 @@ import { findCurrentSurfaceBoundary } from "../components/plugin-surface-targets
 import { rightPanelLayouts, type PanelLayout } from "../components/right-panel-layout.ts";
 import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY } from "../components/right-panel-state.ts";
 import { NATIVE_PLAN_IDENTITY } from "../components/session-plan-opening.ts";
+import { planBlocksFor } from "../src/core/plan-blocks.ts";
 import type { LhMessage, PlanTree, SideChatThread, PluginSidePanelRegistration } from "../src/core/index.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 
@@ -234,6 +235,49 @@ const planMessages: LhMessage[] = [
 const planLayout: PanelLayout = { entries: [{ id: NATIVE_PLAN_IDENTITY }, { id: pluginIdentity }],
 	recent: [NATIVE_PLAN_IDENTITY, pluginIdentity], active: pluginIdentity, visible: true };
 const planPopup = () => document.querySelector<HTMLElement>('[data-testid="plan-popup"]');
+
+test("the Plan chip toggles the popup, including when opened from the transcript", async () => {
+	const turn = planMessages.slice(0, 2);
+	const f = await fixture(undefined, { recordMessages: [...turn, ...planBlocksFor([], turn, planTree, turn), ...messages] });
+	try {
+		const chip = document.querySelector<HTMLButtonElement>('[data-testid="plan-chip"]')!;
+		await f.click(chip);
+		assert.ok(planPopup());
+		await f.click(chip);
+		assert.ok(!planPopup(), "a second click closes the plan");
+		assert.equal(chip.getAttribute("aria-expanded"), "false");
+		await f.clickSelector('[data-testid="plan-block-full"]');
+		assert.ok(planPopup());
+		assert.equal(chip.getAttribute("aria-expanded"), "true");
+		await f.click(chip);
+		assert.ok(!planPopup());
+		await f.click(chip);
+		await f.clickSelector('[data-testid="plan-popup-close"]');
+		assert.equal(chip.getAttribute("aria-expanded"), "false");
+		f.assertReadOnly();
+	} finally { await f.close(); }
+});
+
+test("the Plan chip reveals and hides a pinned tab without discarding its pin", async () => {
+	const f = await fixture(stored(planLayout, 2), { recordMessages: planMessages });
+	try {
+		const chip = document.querySelector<HTMLButtonElement>('[data-testid="plan-chip"]')!;
+		const pinned = planPopup();
+		assert.ok(pinned);
+		assert.equal(chip.getAttribute("aria-expanded"), "false", "another tab is active");
+		await f.click(chip);
+		assert.deepEqual(f.layout().active, NATIVE_PLAN_IDENTITY);
+		assert.equal(chip.getAttribute("aria-expanded"), "true");
+		await f.click(chip);
+		assert.equal(f.panel().getSnapshot().visible, false);
+		assert.equal(chip.getAttribute("aria-expanded"), "false");
+		assert.ok(f.layout().entries.some(entry => entry.id[0] === NATIVE_PLAN_IDENTITY[0]));
+		await f.click(chip);
+		assert.equal(f.panel().getSnapshot().visible, true);
+		assert.ok(planPopup() === pinned);
+		f.assertReadOnly();
+	} finally { await f.close(); }
+});
 
 test("actual Chat restores Plan straight into its tab from saved session content; Unpin returns only a live cover", async () => {
 	const f = await fixture(stored(planLayout, 2), { recordMessages: planMessages });

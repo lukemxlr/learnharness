@@ -1577,7 +1577,7 @@ export function Chat({
 	// (invisible, clickable) button in the bottom-right whenever a question
 	// was pending with no plan yet (owner report, UI round 2026-10-01).
 	const hasPlan = useMemo(() => planExists(messages), [messages]);
-	const { isOpen: planOpen, isRestored: planRestored, open: openPlan, close: closePlan, docked: planDocked, onDockChange: onPlanDockChange } =
+	const { isOpen: planOpen, isRestored: planRestored, open: openPlan, close: closePlan, toggle: togglePlan, expanded: planExpanded, docked: planDocked, onDockChange: onPlanDockChange } =
 		useSessionPlanOpening(surfaceTarget, hasPlan, !busy && reconciliation === "ready");
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.
@@ -2168,20 +2168,24 @@ export function Chat({
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
 					{planTree && (
-						<Hint label="Open the full plan" side="bottom">
-<button
-							type="button"
-							data-testid="plan-chip"
-							onClick={(e) => {
-								blurAfterPointerClick(e);
-								openPlan();
-							}}
-							className="lh-no-drag flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:border-border hover:text-foreground"
-						>
-							<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
-							<span className="max-[400px]:sr-only">Plan</span>
-						</button>
-</Hint>
+						<Hint label={planExpanded ? "Close the plan" : "Open the full plan"} side="bottom">
+							<button
+								type="button"
+								data-testid="plan-chip"
+								aria-expanded={planExpanded}
+								onClick={(e) => {
+									blurAfterPointerClick(e);
+									togglePlan();
+								}}
+								className={cn(
+									"lh-no-drag flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide transition-colors",
+									planExpanded ? "border-border bg-accent text-foreground" : "border-border/80 text-muted-foreground hover:border-border hover:text-foreground",
+								)}
+							>
+								<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
+								<span className="max-[400px]:sr-only">Plan</span>
+							</button>
+						</Hint>
 					)}
 					{/* The extraction ring (owner-locked redesign, 2026-09-24): fills
 					    with uncovered vs the chunk threshold, pulses while a run is in
