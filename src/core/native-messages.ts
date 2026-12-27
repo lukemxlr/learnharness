@@ -1140,11 +1140,9 @@ export function reconstructRequestCause(messages: readonly LhMessage[]): Reconst
 	return resolve();
 }
 
-export function needsContinuation(record: readonly LhMessage[]): boolean {
-	const messages = tailIgnoringNeutralMarkers(record);
-	if (pluginQuestionCallsOf(messages).some(call => call.status === "answerable" || call.status === "unreadable")) return false;
+function trailingToolResultStart(messages: readonly LhMessage[]): number | undefined {
 	const last = messages[messages.length - 1];
-	if (!last || (last as { role?: string }).role !== "toolResult") return false;
+	if (!last || (last as { role?: string }).role !== "toolResult") return undefined;
 	// The trailing results batch (contiguous modulo neutral record markers
 	// such as compaction dividers, UI-only plan blocks, and closed side notes).
 	let start = messages.length - 1;
@@ -1155,6 +1153,27 @@ export function needsContinuation(record: readonly LhMessage[]): boolean {
 	) {
 		start--;
 	}
+	return start;
+}
+
+/** Only an unconsumed successful probe at the tail owes a planning wake.
+ * A later answer in the same batch still needs its own normal reaction. */
+export function probeHandoffOwed(record: readonly LhMessage[]): boolean {
+	const messages = tailIgnoringNeutralMarkers(record);
+	const start = trailingToolResultStart(messages);
+	if (start === undefined || messages[start - 1]?.role !== "assistant") return false;
+	const concluded = probeDoneResultIds(messages.slice(start - 1));
+	if (!concluded.size || endsInDismissal(messages) || endsInQuestionRecovery(messages) || hasUnresolvedQuestion(messages)) return false;
+	const index = messages.findLastIndex(message => concluded.has(message.id));
+	return !messages.slice(index + 1).some((message, offset) =>
+		nativeInputCause(message, messages.slice(0, index + 1 + offset)) === "learner");
+}
+
+export function needsContinuation(record: readonly LhMessage[]): boolean {
+	const messages = tailIgnoringNeutralMarkers(record);
+	if (pluginQuestionCallsOf(messages).some(call => call.status === "answerable" || call.status === "unreadable")) return false;
+	const start = trailingToolResultStart(messages);
+	if (start === undefined || probeHandoffOwed(messages)) return false;
 	// The dismissal rule (A2 + owner ruling 2026-10-03, round-1 incident):
 	// the batch's LAST resolution decides. Ending on a dismissal = the
 	// user signaled STOP — no wake, no reaction owed now; the answers'

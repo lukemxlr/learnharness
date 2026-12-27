@@ -60,6 +60,7 @@
 import {
 	buildAbortSteer,
 	buildJobFailureSteer,
+	buildProbeHandoffSteer,
 	buildSubagentSteer,
 	isSubagentFailure,
 	steerDelivered,
@@ -68,7 +69,7 @@ import {
 	type SteerMessage,
 } from "../core/contracts.ts";
 import type { TurnInput, UserSteerInput } from "../core/input-events.ts";
-import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, type LhMessage } from "../core/native-messages.ts";
+import { hasUnresolvedQuestion, endsInDismissal, endsInQuestionRecovery, newUserSteer, probeHandoffOwed, type LhMessage } from "../core/native-messages.ts";
 import { prepareSteerAttachments } from "./attachment-delivery.ts";
 import { prepareSubmissionImages, submissionImagePolicyKey } from "./submission-images.ts";
 import { fireJobAbort, isJobLive } from "../agent/subagents/aborts.ts";
@@ -246,7 +247,8 @@ function queueSteer(chatId: string, steer: SteerMessage): QueuedSteer {
 	// Recovery/registration may own an entry with no waiting caller.
 	void promise.catch(() => undefined);
 	const entry: QueuedSteer = { steer, promise, resolve, reject };
-	queue.push(entry);
+	if (steer.customType === "probe-handoff") queue.unshift(entry);
+	else queue.push(entry);
 	state().queues.set(chatId, queue);
 	return entry;
 }
@@ -594,6 +596,12 @@ async function pump(chatId: string): Promise<void> {
 				return;
 			}
 
+			// A genuine job delivery may beat the first mount after a restart.
+			// Include the missing handoff in this same wake, before the job.
+			if (fresh.kind !== "practice" && !fire.some(entry => entry.steer.customType === "probe-handoff")) {
+				const handoff = queueOwedHandoff(chatId, fresh.messages);
+				if (handoff && !handoff.waking && !handoff.deferred) fire.unshift(handoff);
+			}
 			// Keep ownership through the wake. The flag excludes cargo from
 			// its own live-agent handoff while duplicate callers share it.
 			for (const entry of fire) entry.waking = true;
@@ -694,6 +702,23 @@ function normalizeLegacyResult(job: JobRecord): JobRecord {
 	}) ?? job;
 }
 
+/** The probe has no job row. Recreate only its deterministic marker, and
+ * reuse the registry for simultaneous mounts and in-flight deliveries. */
+function queueOwedHandoff(chatId: string, messages: LhMessage[]): QueuedSteer | undefined {
+	if (isTurnRunning(chatId) || !probeHandoffOwed(messages)) return;
+	const steer = buildProbeHandoffSteer(chatId);
+	if (steerDelivered(messages, steer.id)) return;
+	return queueSteer(chatId, steer);
+}
+
+/** Called only from the mounted chat's explicit POST, never a status read. */
+export function recoverProbeHandoff(chatId: string, messages: LhMessage[]): boolean {
+	if (!queueOwedHandoff(chatId, messages)) return false;
+	restorePendingDeliveries(chatId);
+	void pump(chatId);
+	return true;
+}
+
 /** Restore known obligations only; old terminal records are never replayed. */
 function restorePendingDeliveries(chatId: string): void {
 	const record = stores.chatStore.getChat(chatId);
@@ -772,8 +797,14 @@ export function recoverStaleJobs(): void {
 		for (const chat of stores.chatStore.listChats()) {
 			for (const job of stores.jobStore.listJobs(chat.id)) {
 				if (isJobLive(job.id)) continue; // never re-run beside live computation
-				if (!stores.chatStore.getChat(job.chatId)) continue;
-				if (isTurnRunning(job.chatId)) continue;
+				const record = stores.chatStore.getChat(job.chatId);
+				if (!record || isTurnRunning(job.chatId)) continue;
+				// This sweep runs on status reads. Reconcile durable receipts, but
+				// leave work behind a lost handoff for mount or a live delivery.
+				if (record.kind !== "practice" && probeHandoffOwed(record.messages)) {
+					noteSteersDurable(job.chatId, record.messages);
+					break;
+				}
 				const recovered = normalizeLegacyResult(job);
 				if (recovered.delivery?.status === "pending") {
 					restorePendingDeliveries(job.chatId);

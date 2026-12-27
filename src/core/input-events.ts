@@ -63,7 +63,7 @@ export type ChatInput =
 	| PluginProblemSubmissionInput
 	| { type: "text"; text: string; images?: ImageContent[]; attachments?: AttachmentRef[] }
 	| { type: "answer"; toolCallId: string; answer: QuestionAnswerData; occurrence?: PluginSubmissionOccurrence }
-	| { type: "continue" }
+	| { type: "continue"; recoverProbeHandoff?: true }
 	/** The failed-turn retry (issue #110): the banner's Retry button. */
 	| { type: "retry" }
 	/** Explicit replacement of the current malformed question batch. */
@@ -292,7 +292,7 @@ export function parseChatInput(input: unknown): ChatInput {
 			};
 		}
 		case "continue":
-			return { type: "continue" };
+			return i.recoverProbeHandoff === true ? { type: "continue", recoverProbeHandoff: true } : { type: "continue" };
 		case "retry":
 			return { type: "retry" };
 		case "retry-question":

@@ -20,6 +20,7 @@ import {
 	noteSteersDurable,
 	pendingUserSteerMessages,
 	reconcileUserSteers,
+	recoverProbeHandoff,
 	registerLiveAgent,
 	restoreUncommittedAutomatic,
 	setJobRespawn,
@@ -339,6 +340,11 @@ export async function handleChatInput(
 	}
 	if ((input.type === "plugin-question-answer" || input.type === "plugin-problem-submission" || input.type === "continue") && isTurnRunning(chatId))
 		return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
+	if (input.type === "continue" && input.recoverProbeHandoff) {
+		if (record.kind === "practice" || !recoverProbeHandoff(chatId, record.messages))
+			return Response.json({ error: "Probe handoff is no longer owed" }, { status: 409 });
+		return settledTurnResponse();
+	}
 	if (input.type === "continue" && !needsContinuation(record.messages) && pendingProblemDismissalOf(record.messages) === null)
 		return Response.json({ error: "Continuation is no longer owed" }, { status: 409 });
 	let questionResolver: QuestionTypeResolver | undefined;

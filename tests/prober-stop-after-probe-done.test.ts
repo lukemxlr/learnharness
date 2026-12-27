@@ -55,15 +55,20 @@ after(() => {
 
 const { createPracticeAgent, createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { probeDoneTool } = await import("../src/agent/tools/probe.ts");
-const { SEND_TO_USER_TOOL, hasProbeDone, hasUnresolvedQuestion, endsInDismissal } = await import("../src/core/native-messages.ts");
+const { SEND_TO_USER_TOOL, hasProbeDone, hasUnresolvedQuestion, endsInDismissal, newAnswerResult } = await import("../src/core/native-messages.ts");
 const { HANDOFF_TEXT } = await import("../src/core/contracts.ts");
 const { dismissAppends } = await import("../src/core/input-events.ts");
 const { dismissedAnswer } = await import("../src/core/question-core.ts");
 const { phaseAt3Lh } = await import("../src/core/phases.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { chatStore, jobStore } = stores;
-const { handleChatInput } = await import("../src/server/chat-handler.ts");
-const { deliverJobResult, discardChatDeliveries, setTurnRunner } = await import("../src/server/jobs.ts");
+const { handleChatInput, handleChatRequest } = await import("../src/server/chat-handler.ts");
+const { projectView } = await import("../src/core/view.ts");
+const { SessionModel } = await import("../components/session-core.ts");
+const { newCompactionMarker } = await import("../src/core/compaction.ts");
+const { activityFeed } = await import("../src/server/observability.ts");
+const { buildProbeHandoffSteer, buildSubagentSteer } = await import("../src/core/contracts.ts");
+const { deliverJobResult, discardChatDeliveries, listJobs, recoverStaleJobs, setJobRespawn, setTurnRunner } = await import("../src/server/jobs.ts");
 const { runningTurn } = await import("../src/server/turn-runs.ts");
 const { isTurnRunning } = await import("../src/server/turn-liveness.ts");
 
@@ -105,6 +110,18 @@ function openProbeQuestionMessage(): LhMessage {
 		], { stopReason: "toolUse" }),
 		id: "m-open-q",
 	} as LhMessage;
+}
+
+function concludedProbePair(): [LhMessage, Extract<LhMessage, { role: "toolResult" }>] {
+	const call = {
+		...fauxAssistantMessage([fauxToolCall("probe_done", { assessment: ASSESSMENT }, { id: "pd" })], { stopReason: "toolUse" }),
+		id: "pd-call",
+	} as LhMessage;
+	const result: Extract<LhMessage, { role: "toolResult" }> = {
+		role: "toolResult", id: "pd-result", toolCallId: "pd", toolName: "probe_done",
+		content: [{ type: "text", text: "Concluded." }], isError: false, details: { ok: true }, timestamp: Date.now(),
+	};
+	return [call, result];
 }
 
 describe("issue #461: prober stops cleanly after probe_done", () => {
@@ -275,27 +292,46 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 		});
 	}
 
-	for (const withQuestion of [false, true]) {
-		it(`a successful conclusion in a mixed result batch ${withQuestion ? "holds the handoff behind question and dismissal gates" : "wakes the teacher's planning turn"}`, { timeout: 15_000 }, async () => {
+	for (const mode of ["live", "offline", "question", "restart", "mixed-restart", "job-recovery", "late-job"] as const) {
+		const withQuestion = mode === "question";
+		const hasJob = mode === "job-recovery" || mode === "late-job";
+		const restarted = mode === "restart" || mode === "mixed-restart" || hasJob;
+		const mixedBatch = !restarted || mode === "mixed-restart";
+		const title = {
+			live: "wakes the teacher's planning turn",
+			offline: "wakes the teacher even without a mounted client",
+			question: "holds the handoff behind question and dismissal gates",
+			restart: "recovers the handoff on mount after losing the queue",
+			"mixed-restart": "recovers the handoff after losing a mixed batch's queue",
+			"job-recovery": "recovers the handoff before a pending job in the same wake",
+			"late-job": "recovers the handoff before a newly finished job in the same wake",
+		}[mode];
+		it(`a successful conclusion ${title}`, { timeout: 15_000 }, async () => {
 			const chatId = chatStore.createChat("Probe handoff integration").id;
 			chatStore.saveSettings(chatId, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
 			const prober = scripted("openrouter", "z-ai/glm-5.3-flash", [
 				fauxAssistantMessage([
 					fauxToolCall("probe_done", { assessment: ASSESSMENT }, { id: "pd-ok" }),
-					fauxToolCall("probe_done", { assessment: { strands: [] } }, { id: "pd-invalid" }),
+					...(mixedBatch ? [fauxToolCall("probe_done", { assessment: { strands: [] } }, { id: "pd-invalid" })] : []),
 					...(withQuestion ? [fauxToolCall("probe", PROBE_QUESTION, { id: "late-probe-q" })] : []),
 				], { stopReason: "toolUse" }),
 				fauxAssistantMessage("Unwanted second prober call."),
 			]);
+			const planningContexts: boolean[] = [];
+			const jobContexts: boolean[] = [];
+			const brief = "A recovered background research brief.";
 			const teacher = scripted("openrouter", "z-ai/glm-5.3-flash", [
 				...(withQuestion ? [fauxAssistantMessage("Understood, moving on.")] : []),
-				(context) => {
-					assert.ok(context.messages.some((message) => message.role === "user" && JSON.stringify(message.content).includes(HANDOFF_TEXT)), "teacher receives the actual handoff instruction");
-					return fauxAssistantMessage([
-						fauxToolCall("plan_init", { mermaid: "graph TD\n  secant[Secant slopes] --> tangent[Tangent slopes]\n" }, { id: "plan" }),
-					], { stopReason: "toolUse" });
-				},
-				fauxAssistantMessage("Here is the plan."),
+				...Array.from({ length: 2 }, (_, index): FauxResponseStep[] => [
+					(context) => {
+						planningContexts.push(context.messages.some((message) => message.role === "user" && JSON.stringify(message.content).includes(HANDOFF_TEXT)));
+						jobContexts.push(context.messages.some(message => message.role === "user" && JSON.stringify(message.content).includes(brief)));
+						return fauxAssistantMessage([
+							fauxToolCall("plan_init", { mermaid: "graph TD\n  secant[Secant slopes] --> tangent[Tangent slopes]\n" }, { id: index === 0 ? "plan" : "duplicate-plan" }),
+						], { stopReason: "toolUse" });
+					},
+					fauxAssistantMessage("Here is the plan."),
+				]).flat(),
 			]);
 			const queued: SteerMessage[] = [];
 			const selections: boolean[] = [];
@@ -303,6 +339,7 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 			let wakes = 0;
 			let wakeFinished = false;
 			let wakeStatus: number | undefined;
+			const attemptedChats: string[] = [];
 			const factory: NonNullable<Parameters<typeof handleChatInput>[2]> = (opts) => {
 				selections.push(opts.teaching);
 				const ctx = { chatId, chatStore, jobStore, spawn: () => assert.fail("unexpected background job") };
@@ -310,7 +347,9 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 					? createTeacherAgent(ctx, { ...opts, engine: teacher.engine })
 					: createProberAgent({ ...ctx, deliver: (steer) => {
 						queued.push(steer);
-						void deliverJobResult(steer).then(() => { delivered = true; });
+						// The restart case models loss of just the in-memory queue,
+						// preserving the exact persisted prober result.
+						if (!restarted) void deliverJobResult(steer).then(() => { delivered = true; });
 					} }, { ...opts, engine: prober.engine });
 			};
 			async function turn(input: TurnInput) {
@@ -322,9 +361,12 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 			// Only replace the model/runner seam. Real chat admission, tool execution,
 			// persistence, settlement, handoff queue, wake gates and planning tool.
 			setTurnRunner(async (cid, input) => {
+				attemptedChats.push(cid);
 				assert.equal(cid, chatId);
 				assert.equal(input.type, "steers");
-				assert.deepEqual(input.steers, queued);
+				if (!restarted) assert.deepEqual(input.steers, queued);
+				// Reconstructed markers keep all fields except construction time.
+				assert.deepEqual(input.steers.map((steer, i) => ({ ...steer, timestamp: queued[i]?.timestamp })), queued);
 				assert.equal(isTurnRunning(chatId), false, "prober has settled before the wake");
 				wakes++;
 				wakeStatus = await turn(input);
@@ -338,7 +380,11 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 				assert.deepEqual(selections, [false]);
 				assert.ok(hasProbeDone(concluded.messages));
 				assert.equal(phaseAt3Lh(concluded.messages), "plan");
-				assert.ok(concluded.messages.some((m) => m.role === "toolResult" && m.toolCallId === "pd-invalid" && m.isError));
+				if (mixedBatch) assert.ok(concluded.messages.some((m) => m.role === "toolResult" && m.toolCallId === "pd-invalid" && m.isError));
+				if (mode === "mixed-restart") {
+					const last = concluded.messages.at(-1);
+					assert.ok(last?.role === "toolResult" && last.toolCallId === "pd-invalid", "the clean probe result is not the last sibling");
+				}
 				assert.equal(queued.length, 1);
 				assert.equal(queued[0]!.customType, "probe-handoff");
 				assert.equal(delivered, false);
@@ -346,6 +392,10 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 
 				if (withQuestion) {
 					assert.ok(hasUnresolvedQuestion(concluded.messages));
+					const answer = newAnswerResult("late-probe-q", "probe", {
+						kind: "quiz", questionText: PROBE_QUESTION.question, dontKnow: true, answers: [], answeredAt: new Date().toISOString(),
+					});
+					assert.equal(SessionModel.needsContinuation([...concluded.messages, answer]), true, "a later real sibling answer still owes a reaction");
 					await delay(1600); // longer than the idle grace + poll interval
 					assert.equal(wakes, 0, "an unanswered question holds the wake");
 					assert.equal(delivered, false);
@@ -361,19 +411,68 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 					assert.equal(wakes, 0, "a dismissal holds the wake even without an open question");
 					assert.equal(delivered, false);
 					assert.equal(await turn({ type: "text", text: "Let's move on." }), 200);
+				} else if (mode !== "offline") {
+					if (mode === "mixed-restart") {
+						concluded.messages.push(newCompactionMarker("Prior knowledge", { firstKeptMessageId: concluded.messages.at(-1)!.id, tokensBefore: 1000, at: "fixture" }));
+						chatStore.saveMessages(chatId, concluded.messages);
+					}
+					assert.equal(SessionModel.needsContinuation(concluded.messages), false, "sync must not compete with the server wake");
+					assert.equal(await turn({ type: "continue" }), 409, "stale clients cannot start a second planning turn");
+					if (restarted) assert.equal(wakes, 0, "no queue survived the restart");
+					if (hasJob) {
+						// A restored or newly finished job shares the wake.
+						// The planning handoff must come first.
+						const result = { brief, sources: [] };
+						const pendingJob = (cid: string) => {
+							const job = jobStore.createJob({ kind: "research", chatId: cid, toolCallId: "fixture-research" });
+							return jobStore.updateJob(job.id, { status: "done", result, delivery: { kind: "result", status: "pending" } })!;
+						};
+						queued.push(buildSubagentSteer(pendingJob(chatId), result));
+						if (mode === "late-job") void deliverJobResult(queued[1]!);
+					}
+					if (mode !== "late-job") {
+						// Two mounts share the same server queue, including after a restart.
+						const mount = async () => {
+							const client = new SessionModel({ chatId, initialMessages: concluded.messages });
+							client.send = async (input) => {
+								const res = await handleChatRequest(new Request("http://test/api/chat", {
+									method: "POST", body: JSON.stringify({ chatId, input }),
+								}), factory);
+								assert.equal(res.status, 200);
+								return true;
+							};
+							await client.continueIfOwed(concluded.messages, "mount");
+						};
+						await Promise.all([mount(), mount()]);
+					}
 				}
 
 				for (let i = 0; i < 200 && !wakeFinished; i++) await delay(25);
 				assert.ok(wakeFinished, "the queued handoff must wake a new planning turn");
 				assert.equal(wakeStatus, 200);
 				assert.equal(wakes, 1);
-				assert.equal(delivered, true);
+				if (!restarted) assert.equal(delivered, true);
 				assert.deepEqual(selections, withQuestion ? [false, true, true] : [false, true]);
 				assert.equal(prober.faux.state.callCount, 1);
 				assert.equal(teacher.faux.state.callCount, withQuestion ? 3 : 2);
 				const saved = chatStore.getChat(chatId)!;
 				assert.equal(saved.messages.filter((m) => m.id === queued[0]!.id).length, 1);
+				assert.deepEqual(saved.messages.slice(0, concluded.messages.length), concluded.messages, "the wake only appends to saved history");
 				assert.ok(saved.messages.findIndex((m) => m.id === queued[0]!.id) > concluded.messages.length - 1);
+				assert.deepEqual(planningContexts, [true], "the only planning request must contain the actual handoff instruction");
+				assert.deepEqual(jobContexts, [hasJob]);
+				if (hasJob) {
+					assert.deepEqual(saved.messages.slice(concluded.messages.length, concluded.messages.length + 2).map(m => m.id), queued.map(m => m.id), "handoff precedes the recovered job result");
+				}
+				assert.equal(saved.messages.filter(m => m.role === "toolResult" && m.toolName === "plan_init").length, 1);
+				assert.equal(saved.messages.filter(m => m.role === "custom" && m.customType === "plan-block").length, 1);
+				assert.equal(projectView(saved.messages).flatMap(m => m.parts).filter(p => p.type === "data-probe-handoff").length, 1);
+				listJobs(chatId);
+				listJobs(chatId);
+				await delay(1100);
+				assert.equal(wakes, 1, "repeated status reads after delivery must not wake again");
+				assert.equal(await turn({ type: "continue", recoverProbeHandoff: true }), 409, "a stale mount cannot replay a delivered handoff");
+				assert.deepEqual(attemptedChats, [chatId], "only the chat with a genuine pending wake starts a turn");
 				assert.ok(saved.messages.some((m) => m.role === "toolResult" && m.toolCallId === "plan" && !m.isError && (m.details as { ok?: boolean })?.ok));
 				assert.deepEqual(saved.tree?.nodes.map((n) => n.id), ["secant", "tangent"]);
 				assert.match(JSON.stringify(saved.messages), /Here is the plan/);
@@ -382,6 +481,111 @@ describe("issue #461: prober stops cleanly after probe_done", () => {
 			}
 		});
 	}
+
+	it("mount recovery does not replay non-terminal, refused, unmatched or already delivered probe conclusions", async () => {
+		const [call, result] = concludedProbePair();
+		const closing = { ...fauxAssistantMessage("The probe is complete."), id: "old-closing" } as LhMessage;
+		const withSibling = {
+			...fauxAssistantMessage([
+				fauxToolCall("probe_done", { assessment: ASSESSMENT }, { id: "pd" }),
+				fauxToolCall("probe", PROBE_QUESTION, { id: "sibling" }),
+			], { stopReason: "toolUse" }), id: "pd-and-sibling",
+		} as LhMessage;
+		const laterAnswer = newAnswerResult("sibling", "probe", {
+			kind: "quiz", questionText: PROBE_QUESTION.question, dontKnow: true, answers: [], answeredAt: new Date().toISOString(),
+		});
+		const cases: Array<{ name: string; messages: (chatId: string) => LhMessage[]; continuation: boolean }> = [
+			{ name: "old closing turn", messages: () => [call, result, closing], continuation: false },
+			{ name: "already delivered", messages: id => [call, result, buildProbeHandoffSteer(id)], continuation: false },
+			{ name: "later learner answer", messages: () => [withSibling, result, laterAnswer], continuation: true },
+			{ name: "refused", messages: () => [call, { ...result, details: { ok: false } }], continuation: true },
+			{ name: "errored", messages: () => [call, { ...result, isError: true }], continuation: true },
+			{ name: "unmatched", messages: () => [call, { ...result, toolCallId: "other" }], continuation: false },
+			{ name: "bare call", messages: () => [call], continuation: false },
+		];
+		let wakes = 0;
+		setTurnRunner(async () => { wakes++; return 200; });
+		const chats = cases.map(({ name, messages, continuation }) => {
+			const { id } = chatStore.createChat(name);
+			chatStore.saveSettings(id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
+			const original = messages(id);
+			chatStore.saveMessages(id, original);
+			assert.equal(SessionModel.needsContinuation(original), continuation, name);
+			return { id, original };
+		});
+		try {
+			for (const { id } of chats) {
+				const response = await handleChatInput(id, { type: "continue", recoverProbeHandoff: true },
+					() => assert.fail("a stale mount cannot dispatch"));
+				assert.equal(response.status, 409);
+			}
+			await delay(1600);
+			assert.equal(wakes, 0);
+			for (const { id, original } of chats) assert.deepEqual(chatStore.getChat(id)!.messages, original);
+		} finally {
+			for (const { id } of chats) discardChatDeliveries(id);
+		}
+	});
+
+	it("a status sweep cannot start planning or restart workers in an unopened probe", async () => {
+		const { id } = chatStore.createChat("Unopened probe with pending jobs");
+		const messages: LhMessage[] = concludedProbePair();
+		const stale = jobStore.createJob({ kind: "research", chatId: id, toolCallId: "stale" });
+		const brief = { brief: "Previously delivered", sources: [] };
+		jobStore.updateJob(stale.id, { status: "done", result: brief, delivery: { kind: "result", status: "pending" } });
+		messages.unshift(buildSubagentSteer(stale, brief));
+		chatStore.saveMessages(id, messages);
+		const pending = jobStore.createJob({ kind: "research", chatId: id, toolCallId: "pending" });
+		jobStore.updateJob(pending.id, { status: "done", result: { brief: "Fixture", sources: [] }, delivery: { kind: "result", status: "pending" } });
+		jobStore.createJob({ kind: "research", chatId: id, toolCallId: "orphan" });
+		const calls: string[] = [];
+		setJobRespawn(jobId => { calls.push(jobId); });
+		setTurnRunner(async cid => { calls.push(cid); return 503; });
+		try {
+			// listJobs disables its production sweep under NODE_ENV=test.
+			recoverStaleJobs();
+			await delay(1100);
+			assert.deepEqual(calls, []);
+			assert.equal(jobStore.getJob(pending.id)?.delivery?.status, "pending");
+			assert.equal(jobStore.getJob(stale.id)?.delivery?.status, "delivered");
+			assert.deepEqual(chatStore.getChat(id)!.messages, messages);
+		} finally {
+			discardChatDeliveries(id);
+			jobStore.deleteJobsForChat(id);
+		}
+	});
+
+	it("polling and ordinary sync never start planning, including after a failed handoff", async () => {
+		const { id } = chatStore.createChat("Unopened probe");
+		chatStore.saveSettings(id, { model: { provider: "openrouter", id: "z-ai/glm-5.3-flash" } });
+		const messages = concludedProbePair();
+		chatStore.saveMessages(id, messages);
+		const client = new SessionModel({ chatId: id, initialMessages: messages });
+		let posts = 0;
+		client.send = async () => { posts++; return true; };
+		let wakes = 0;
+		setTurnRunner(async () => { wakes++; return 503; });
+		try {
+			const poll = async () => {
+				activityFeed();
+				listJobs(id);
+				await client.continueIfOwed(messages);
+			};
+			await poll();
+			await delay(1100);
+			assert.equal(posts, 0);
+			assert.equal(wakes, 0);
+			await assert.rejects(deliverJobResult(buildProbeHandoffSteer(id)), /503/);
+			await poll();
+			await poll();
+			await delay(1100);
+			assert.equal(posts, 0);
+			assert.equal(wakes, 1);
+			assert.deepEqual(chatStore.getChat(id)!.messages, messages);
+		} finally {
+			discardChatDeliveries(id);
+		}
+	});
 
 	it("preserves teacher and practice agent stopping behavior unchanged", async () => {
 		const quizInput = {
