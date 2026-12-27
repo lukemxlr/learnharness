@@ -399,7 +399,7 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 		const onMap = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
 		const externalOpened: string[] = [];
 		const localCalls: string[] = [];
-		let menuTemplate: Array<{ label?: string; role?: string; accelerator?: string; click?: () => void; submenu?: Array<{ label?: string; accelerator?: string; click?: () => void }> }> = [];
+		let menuTemplate: Array<{ enabled?: boolean; label?: string; role?: string; accelerator?: string; click?: () => void; submenu?: Array<{ label?: string; accelerator?: string; click?: () => void }> }> = [];
 		let contextMenuCalls = 0;
 		let permissionRequestHandler!: (wc: unknown, perm: string, cb: (ok: boolean) => void, details: { requestingUrl?: string }) => void;
 		let permissionCheckHandler!: (wc: unknown, perm: string, origin: string) => boolean;
@@ -411,6 +411,8 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 			mainFrame = { url: "" };
 			sent: unknown[][] = [];
 			reloads = 0;
+			replacements: string[] = [];
+			replaceMisspelling(word: string) { this.replacements.push(word); }
 			setWindowOpenHandler(fn: (details: { url: string }) => { action: string }) { this.windowOpenHandler = fn; }
 			send(...args: unknown[]) { this.sent.push(args); }
 			reload() { this.reloads++; }
@@ -528,6 +530,7 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 			externalOpened,
 			localCalls,
 			getMenuTemplate: () => menuTemplate,
+			localWindow: () => runInNewContext('createWindow("http://127.0.0.1:9000")', context) as FakeWindow,
 			getContextMenuCalls: () => contextMenuCalls,
 			checkPermissionRequest: (perm: string, requestingUrl: string | undefined) =>
 				new Promise<boolean>((resolve) => {
@@ -540,6 +543,24 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 				}),
 		};
 	}
+
+	it("local editing offers spelling replacements and respects edit flags", async () => {
+		const m = bootRemoteMain(mkTempDir("lh-el-spelling-"));
+		await m.bootPromise;
+		const wc = m.localWindow().webContents;
+		wc.emit("context-menu", {}, { isEditable: false });
+		assert.equal(m.getContextMenuCalls(), 0);
+		wc.emit("context-menu", {}, { isEditable: true, misspelledWord: "misspeled", dictionarySuggestions: ["misspelled", "dispelled"], editFlags: { canPaste: true } });
+		assert.equal(m.getContextMenuCalls(), 1);
+		const items = m.getMenuTemplate();
+		assert.equal(items.find(item => item.role === "paste")?.enabled, true);
+		assert.equal(items.find(item => item.role === "copy")?.enabled, false);
+		assert.equal(items.some(item => item.label === "Reconnect"), false);
+		items.find(item => item.label === "dispelled")!.click!();
+		assert.deepEqual(wc.replacements, ["dispelled"]);
+		wc.emit("context-menu", {}, { isEditable: true, misspelledWord: "qzxv", dictionarySuggestions: [] });
+		assert.equal(m.getMenuTemplate().find(item => item.label === "No Spelling Suggestions")?.enabled, false);
+	});
 
 	it("remote mode skips local server/OAuth/updater/DATA_DIR, isolates preloads across windows, pins origin/CSP, and recovers on failure", async () => {
 		const serverA = http.createServer((req, res) => {
@@ -717,9 +738,14 @@ describe("electron/main.cjs remote isolation, dynamic origin, CSP, and reconnect
 			assert.equal(remoteWinA2.loadedUrl, originA);
 
 			// Remote context menu on frameless window exposes Change Server URL…, Reload, and Reconnect
-			remoteWinA2.webContents.emit("context-menu", {}, { isEditable: true });
+			remoteWinA2.webContents.emit("context-menu", {}, { isEditable: true, misspelledWord: "misspeled", dictionarySuggestions: ["misspelled"] });
 			assert.equal(m.getContextMenuCalls(), 1);
 			const ctxItems = m.getMenuTemplate();
+			assert.ok(ctxItems.some(item => item.role === "undo"));
+			const correction = ctxItems.find(item => item.label === "misspelled");
+			assert.ok(correction?.click);
+			correction.click();
+			assert.deepEqual(remoteWinA2.webContents.replacements, ["misspelled"]);
 			assert.ok(ctxItems.some((item) => item.role === "paste"), "editable context menu should include paste role");
 			const reloadItem = ctxItems.find((item) => item.label === "Reload");
 			const reconnectMenuItem = ctxItems.find((item) => item.label === "Reconnect");

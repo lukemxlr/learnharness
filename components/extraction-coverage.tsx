@@ -309,6 +309,7 @@ export function CoverageRing({ chatId, refreshKey = 0 }: { chatId: string; refre
 				<button
 					type="button"
 					data-testid="coverage-ring"
+					aria-label="How much of this session isn't mapped yet"
 					onClick={() => setOpen((o) => !o)}
 					aria-expanded={open}
 					className="relative -m-1.5 flex size-11 min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-80"

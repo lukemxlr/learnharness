@@ -929,23 +929,34 @@ function createWindow(url, opts = {}) {
 			log(`remote load failed (${errorCode}): ${lastRemoteError}`);
 			openReconnectWindow();
 		});
-		win.webContents.on("context-menu", (_event, params) => {
-			if (win.isDestroyed?.() || win !== currentRemoteWindow) return;
-			const template = [];
-			if (params?.isEditable) {
-				template.push(
-					{ role: "undo" },
-					{ role: "redo" },
-					{ type: "separator" },
-					{ role: "cut" },
-					{ role: "copy" },
-					{ role: "paste" },
-					{ role: "selectAll" },
-					{ type: "separator" },
-				);
-			} else if (params?.selectionText) {
-				template.push({ role: "copy" }, { type: "separator" });
+	}
+
+	win.webContents.on("context-menu", (_event, params) => {
+		const current = () => !win.isDestroyed?.() && (!isRemote || win === currentRemoteWindow);
+		if (!current() || (!isRemote && !params.isEditable)) return;
+		const template = [];
+		if (params.isEditable) {
+			if (params.misspelledWord) {
+				const suggestions = params.dictionarySuggestions ?? [];
+				for (const word of suggestions) {
+					template.push({ label: word, click: () => { if (current()) win.webContents.replaceMisspelling(word); } });
+				}
+				if (!suggestions.length) template.push({ label: "No Spelling Suggestions", enabled: false });
+				template.push({ type: "separator" });
 			}
+			if (isRemote) template.push({ role: "undo" }, { role: "redo" }, { type: "separator" });
+			const flags = params.editFlags;
+			template.push(
+				{ role: "cut", enabled: !flags || Boolean(flags.canCut) },
+				{ role: "copy", enabled: !flags || Boolean(flags.canCopy) },
+				{ role: "paste", enabled: !flags || Boolean(flags.canPaste) },
+				{ role: "selectAll", enabled: !flags || Boolean(flags.canSelectAll) },
+			);
+		} else if (params.selectionText) {
+			template.push({ role: "copy" });
+		}
+		if (isRemote) {
+			if (template.length) template.push({ type: "separator" });
 			template.push(
 				{
 					label: "Change Server URL…",
@@ -971,12 +982,9 @@ function createWindow(url, opts = {}) {
 					},
 				},
 			);
-			const menu = Menu.buildFromTemplate(template);
-			if (typeof menu?.popup === "function") {
-				menu.popup({ window: win });
-			}
-		});
-	}
+		}
+		Menu.buildFromTemplate(template).popup({ window: win, frame: params.frame ?? undefined, sourceType: params.menuSourceType });
+	});
 
 	opts.beforeLoad?.(win);
 	void win.loadURL(url);

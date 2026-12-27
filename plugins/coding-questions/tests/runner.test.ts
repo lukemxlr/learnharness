@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import childProcess, { spawnSync } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -133,6 +134,22 @@ process.stdin.on('end', () => console.log(JSON.stringify({cwd: process.cwd(), fi
   await assertEmptyWorkspace(f.dataDirectory, f.questionId);
 });
 
+test("checks launch with a hidden Windows console and no shell", async (t) => {
+  const f = await fixture(t);
+  const spawn = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  try {
+    const result = await runTests({ ...f, tests: nodeTests("process.stdout.write('ok')") });
+    assert.equal(result.stdout, "ok");
+    const options = spawn.mock.calls[0]!.arguments[2];
+    assert.equal(options?.shell, false);
+    assert.equal(options?.windowsHide, true);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("passes argv literally with no shell expansion and inherits environment", async (t) => {
   const f = await fixture(t);
   const args = ["hello world", "*", "$HOME", "$(echo injected)", "; echo injected", "\"quotes\"", ""];
@@ -215,8 +232,7 @@ test("UTF-8 output caps drop only incomplete truncated suffixes and preserve com
     const width = Buffer.byteLength(character);
     for (let retained = 1; retained < width; retained++) {
       const prefix = "a".repeat(65536 - retained);
-      const output = prefix + character + "tail";
-      const result = await runTests({ ...f, tests: nodeTests(`const output = ${JSON.stringify(output)}; process.stdout.write(output); process.stderr.write(output);`) });
+      const result = await runTests({ ...f, tests: nodeTests(`const output = "a".repeat(${65536 - retained}) + ${JSON.stringify(character + "tail")}; process.stdout.write(output); process.stderr.write(output);`) });
       assert.equal(result.status, "passed");
       for (const stream of [result.stdout, result.stderr]) {
         assert.equal(stream, prefix);
@@ -228,7 +244,7 @@ test("UTF-8 output caps drop only incomplete truncated suffixes and preserve com
     }
     const complete = "a".repeat(65536 - width) + character;
     for (const suffix of ["", "extra"]) {
-      const result = await runTests({ ...f, tests: nodeTests(`const output = ${JSON.stringify(complete + suffix)}; process.stdout.write(output); process.stderr.write(output);`) });
+      const result = await runTests({ ...f, tests: nodeTests(`const output = "a".repeat(${65536 - width}) + ${JSON.stringify(character + suffix)}; process.stdout.write(output); process.stderr.write(output);`) });
       assert.equal(result.stdout, complete);
       assert.equal(result.stderr, complete);
       assert.equal(Buffer.byteLength(result.stdout), 65536);
