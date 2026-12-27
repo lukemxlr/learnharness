@@ -18,6 +18,7 @@ import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
 	needsContinuation,
+	probeHandoffOwed,
 	activeProblemOf,
 	activeProblemOccurrenceOf,
 	pendingQuestionOf,
@@ -1352,8 +1353,13 @@ export class SessionModel {
 
 	/** Automatic mount/sync continuation is never permission to retry a
 	 * failed turn. Read current model truth, not a stale React closure. */
-	async continueIfOwed(record: readonly LhMessage[]): Promise<void> {
-		if (this.readyRef && !this.automaticContinuationBlocked && this.getState().error === null && needsContinuation(record)) {
+	async continueIfOwed(record: readonly LhMessage[], trigger: "mount" | "sync" = "sync"): Promise<void> {
+		if (!this.readyRef || this.automaticContinuationBlocked || this.getState().error !== null) return;
+		// Only opening the chat can restore a lost handoff. Status updates
+		// must never compete with the server wake or retry a failed one.
+		if (trigger === "mount" && probeHandoffOwed(record)) {
+			await this.send({ type: "continue", recoverProbeHandoff: true });
+		} else if (needsContinuation(record)) {
 			await this.send({ type: "continue" });
 		}
 	}

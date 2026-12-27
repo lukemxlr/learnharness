@@ -602,7 +602,7 @@ export function Chat({
 	useEffect(() => {
 		if (mountContinuation.current) return;
 		mountContinuation.current = true;
-		if (!turnInFlight) continueIfOwed(initialMessages);
+		if (!turnInFlight) continueIfOwed(initialMessages, "mount");
 		// mount-only by design (turnInFlight read at initial value)
 	}, []);
 

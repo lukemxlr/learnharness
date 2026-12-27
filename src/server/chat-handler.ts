@@ -20,6 +20,7 @@ import {
 	noteSteersDurable,
 	pendingUserSteerMessages,
 	reconcileUserSteers,
+	recoverProbeHandoff,
 	registerLiveAgent,
 	restoreUncommittedAutomatic,
 	setJobRespawn,
@@ -339,6 +340,11 @@ export async function handleChatInput(
 	}
 	if ((input.type === "plugin-question-answer" || input.type === "plugin-problem-submission" || input.type === "continue") && isTurnRunning(chatId))
 		return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
+	if (input.type === "continue" && input.recoverProbeHandoff) {
+		if (record.kind === "practice" || !recoverProbeHandoff(chatId, record.messages))
+			return Response.json({ error: "Probe handoff is no longer owed" }, { status: 409 });
+		return settledTurnResponse();
+	}
 	if (input.type === "continue" && !needsContinuation(record.messages) && pendingProblemDismissalOf(record.messages) === null)
 		return Response.json({ error: "Continuation is no longer owed" }, { status: 409 });
 	let questionResolver: QuestionTypeResolver | undefined;
@@ -968,8 +974,8 @@ export async function handleChatInput(
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
-	// split, no plan/question/job tools; the whole registry is
-	// problem + conclude. buildAgent stays honored (the test seam is
+	// split, no plan/question tools; problem + conclude and the practice
+	// side-tool registry. buildAgent stays honored (the test seam is
 	// uniform across kinds).
 	const constructed: TeachingAgent = buildAgent
 		? buildAgent({ ...agentOpts, teaching })
