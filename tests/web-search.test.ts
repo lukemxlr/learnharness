@@ -72,6 +72,33 @@ describe("web_search on the injected port (web.ts)", () => {
 		assert.ok(Array.isArray(second.details), "the live provider answered on the very next call");
 	});
 
+	it("web_fetch converts a readable HTML article to Markdown without a network fallback", async (t) => {
+		const { web_fetch } = createWebTools(() => null);
+		const fallback = t.mock.method(globalThis, "fetch", async () => {
+			throw new Error("Unexpected network request");
+		});
+		const html = [
+			"<html><head><title>LearnHarness Biology</title></head><body><article>",
+			"<h1>LearnHarness Biology</h1><p>",
+			"Plants use sunlight, water and carbon dioxide to produce sugar. ".repeat(12),
+			"<strong>Light &amp; energy</strong></p>",
+			"<script>hiddenExample()</script></article></body></html>",
+		].join("");
+		const previous = safeFetchOverride.current;
+		safeFetchOverride.current = async () => new Response(html, { headers: { "content-type": "text/html" } });
+		try {
+			const result = await web_fetch!.execute!("article", { url: "https://example.com/article" });
+			const markdown = String(result.details);
+			assert.equal(fallback.mock.callCount(), 0);
+			assert.match(markdown, /^# LearnHarness Biology\n/);
+			assert.match(markdown, /Plants use sunlight/);
+			assert.match(markdown, /\*\*Light & energy\*\*/);
+			assert.doesNotMatch(markdown, /hiddenExample|<strong>/);
+		} finally {
+			safeFetchOverride.current = previous;
+		}
+	});
+
 	it("web_fetch needs no search engine — it stays independent", async () => {
 		const { web_fetch } = createWebTools(() => null);
 		assert.ok(web_fetch, "web_fetch present with no provider");
