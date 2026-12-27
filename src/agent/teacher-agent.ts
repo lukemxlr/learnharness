@@ -4,7 +4,16 @@ import type { AcpFrontendOptions } from "./antigravity/acp-agent.ts";
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult } from "./tool-execute.ts";
 import { providerEventObserver } from "./provider-events.ts";
-import type { Message, Usage } from "@earendil-works/pi-ai";
+import {
+	createAssistantMessageEventStream,
+	type Api,
+	type AssistantMessage,
+	type Message,
+	type Model,
+	type StreamFunction,
+	type Usage,
+} from "@earendil-works/pi-ai";
+import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
 import { effectivePromptSegments } from "./prompt-segments.ts";
@@ -259,6 +268,101 @@ function makeQuestionStopper(kind: AgentKind) {
 	};
 }
 
+function isEmptyLengthResponse(message: AssistantMessage): boolean {
+	if (message.stopReason !== "length") return false;
+	return !message.content.some(
+		(block) =>
+			block.type === "toolCall" ||
+			(block.type === "text" && block.text.trim().length > 0),
+	);
+}
+
+function emptyLengthErrorMessage(model: Model<Api>): string {
+	// The engine's model metadata is not necessarily the limit used by the
+	// provider for this call (custom endpoint pins can change mid-run).
+	const customGuidance = model.provider === CUSTOM_PROVIDER.id
+		? " Check the model's maximum output in Settings → Providers → Custom endpoint."
+		: "";
+	return `The model hit an output limit before this response produced a reply. Lower the thinking level if supported.${customGuidance} If Retry isn't available, send a new message to continue.`;
+}
+
+function normalizeEmptyLengthResponse(message: AssistantMessage, model: Model<Api>): AssistantMessage {
+	if (!isEmptyLengthResponse(message)) return message;
+	return {
+		...message,
+		stopReason: "error",
+		errorMessage: emptyLengthErrorMessage(model),
+	};
+}
+
+/**
+ * Guard foreground turns against silent empty length-truncated responses
+ * (issue #642): when a model spends its entire output budget on thinking
+ * (or emits no visible text and no tool calls) and stops with `length`,
+ * surface it as a retryable provider error instead of ending the turn
+ * silently. Partial visible text and truncated tool calls pass through
+ * untouched (pi-agent-core handles truncated tool calls via error results).
+ */
+function guardEmptyLengthStream(streamFn: StreamFunction): StreamFunction {
+	return (model, context, options) => {
+		const source = streamFn(model, context, options);
+		const output = createAssistantMessageEventStream();
+		void (async () => {
+			let terminal = false;
+			try {
+				for await (const event of source) {
+					if (event.type === "done") {
+						terminal = true;
+						const normalized = normalizeEmptyLengthResponse(event.message, model);
+						output.push(
+							normalized === event.message
+								? event
+								: { type: "error", reason: "error", error: normalized },
+						);
+					} else {
+						if (event.type === "error") terminal = true;
+						output.push(event);
+					}
+				}
+				if (!terminal) {
+					const final = await source.result();
+					output.end(normalizeEmptyLengthResponse(final, model));
+					return;
+				}
+			} catch (err) {
+				if (!terminal) {
+					const reason = options?.signal?.aborted ? "aborted" : "error";
+					output.push({
+						type: "error",
+						reason,
+						error: {
+							role: "assistant",
+							api: model.api,
+							provider: model.provider,
+							model: model.id,
+							content: [],
+							usage: {
+								input: 0,
+								output: 0,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 0,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+							stopReason: reason,
+							errorMessage: err instanceof Error ? err.message : String(err),
+							timestamp: Date.now(),
+						},
+					});
+				}
+			} finally {
+				output.end();
+			}
+		})();
+		return output;
+	};
+}
+
 function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: AgentTool<any, any>[], nodeExists?: (nodeId: string) => boolean,
 	practice?: { gate: PracticeGate; graphNodes: PracticeToolContext["graphNodes"]; competencies: PracticeToolContext["competencies"] }) {
 	// Practice never reaches the role fallback (the handler ALWAYS injects
@@ -316,7 +420,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			tools: contributions ? [...builtinTools, ...contributions.tools, ...(questionLedger?.tools ?? []), ...problemTools] : builtinTools,
 			messages: opts.messages ?? [],
 		},
-		streamFn: engine.streamFn,
+		streamFn: guardEmptyLengthStream(engine.streamFn),
 		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// Both policies share the SDK hook: preserve delivered-prose tracking
 		// and exact plugin occurrence binding rather than overwriting either.
