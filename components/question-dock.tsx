@@ -557,6 +557,10 @@ function QuestionDockForm({
 		// Released while a teach check sits unrevealed (owner 2026-10-03):
 		// the reading-thinking field owns dictated speech during the reading.
 		dictationClaim,
+		useCallback(
+			(t: string) => savedAnswer?.save(joinDictation(qd.mode === "text" ? answerTextRef.current : thinkingTextRef.current, t)),
+			[qd.mode, savedAnswer],
+		),
 	);
 
 	const toggle = (idx: number) => setSel(toggleOption(selectMode, sel, idx));

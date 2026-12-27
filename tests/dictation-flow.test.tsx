@@ -59,6 +59,8 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		stops: 0,
 		appends: [] as string[],
 		claimed: undefined as ((text: string) => void) | undefined,
+		keep: undefined as ((text: string) => void) | undefined,
+		claimedKeep: undefined as ((text: string) => void) | undefined,
 	};
 	Socket.all = [];
 	const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -99,8 +101,8 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 	let setting!: ReturnType<typeof useDictationLanguage>;
 	function Harness() {
 		const claimed = state.claimed;
-		useDictationTarget(React.useCallback((text: string) => claimed?.(text), [claimed]), !!claimed);
-		latest = useDictation({ append: (text) => state.appends.push(text) });
+		useDictationTarget(React.useCallback((text: string) => claimed?.(text), [claimed]), !!claimed, state.claimedKeep);
+		latest = useDictation({ append: (text) => state.appends.push(text), keep: state.keep });
 		setting = useDictationLanguage();
 		state.active = useDictationActive();
 		return null;
@@ -361,6 +363,46 @@ test("unmount during recording stops resources and discards the departing page's
 	assert.deepEqual(f.state.appends, []);
 });
 
+test("unmount keeps recognized speech once in the draft of the field that started the run", async () => {
+	for (const source of ["composer", "question", "side"] as const) {
+		const f = await fixture();
+		const kept: string[] = [];
+		const keep = (name: string) => (text: string) => { kept.push(`${name}: ${text}`); };
+		f.state.keep = keep("composer");
+		if (source === "question") {
+			f.state.claimed = (text) => f.state.appends.push(text);
+			f.state.claimedKeep = keep("question");
+		}
+		await f.mount();
+		const side = { id: "side:one", append: (text: string) => { f.state.appends.push(text); }, keep: keep("side") };
+		await act(async () => { if (source === "side") f.dictation.toggleFor(side); else f.dictation.toggle(); });
+		const socket = Socket.all[0]!;
+		await act(async () => { socket.open(); socket.final("first part"); socket.final("second part"); });
+		await f.unmount();
+		await act(async () => { socket.final("late event"); socket.end(1006); });
+		assert.deepEqual(kept, [`${source}: first part second part`]);
+		assert.deepEqual(f.state.appends, []);
+		assert.equal(isDictationActive(), false);
+		restore?.(); dispose = undefined; restore = undefined;
+	}
+});
+
+test("Esc and a finished run leave nothing to keep on unmount", async () => {
+	const f = await fixture();
+	const kept: string[] = [];
+	f.state.keep = (text) => { kept.push(text); };
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => { Socket.all[0]!.open(); Socket.all[0]!.final("discard me"); });
+	await act(async () => { f.dictation.cancel(); });
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => { Socket.all[1]!.open(); Socket.all[1]!.final("delivered"); });
+	await act(async () => { f.dictation.stop(); Socket.all[1]!.end(1000); });
+	await f.unmount();
+	assert.deepEqual(f.state.appends, ["delivered"]);
+	assert.deepEqual(kept, []);
+});
+
 test("microphone permission resolving after unmount immediately stops the late stream", async () => {
 	const f = await fixture();
 	await f.mount();
@@ -373,4 +415,60 @@ test("microphone permission resolving after unmount immediately stops the late s
 	assert.equal(f.state.stops, 1);
 	assert.equal(Socket.all.length, 0);
 	assert.equal(isDictationActive(), false);
+});
+
+test("a terminal recognition error releases the mic and delivers earlier finals only once", async () => {
+	const f = await fixture(); await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const socket = Socket.all[0]!;
+	await act(async () => {
+		socket.open();
+		socket.final("Keep");
+		socket.final("these words");
+		socket.dispatchEvent(Object.assign(new Event("message"), {
+			data: JSON.stringify({ type: "Error", description: "provider detail" }),
+		}));
+	});
+	assert.deepEqual(f.state.appends, ["Keep these words"]);
+	assert.equal(f.dictation.phase, "idle");
+	assert.match(f.dictation.error!, /Deepgram/);
+	assert.equal(f.state.stops, 1);
+	await act(async () => { socket.final("late"); socket.end(1006); await finishDictation(); });
+	assert.equal(Socket.all.length, 1);
+	assert.deepEqual(f.state.appends, ["Keep these words"]);
+});
+
+test("dropping the socket during Stop settles finish without starting another recording", async () => {
+	const f = await fixture(); await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const socket = Socket.all[0]!;
+	let done!: Promise<void>;
+	await act(async () => {
+		socket.open();
+		socket.final("before");
+		done = finishDictation();
+		socket.final("stop");
+		socket.end(1006);
+	});
+	assert.equal(Socket.all.length, 1);
+	assert.equal(f.dictation.phase, "idle");
+	await done;
+	assert.deepEqual(f.state.appends, ["before stop"]);
+});
+
+test("a failed reconnect keeps both sets of finals and ignores the retired socket", async () => {
+	const f = await fixture(); await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	const first = Socket.all[0]!;
+	await act(async () => { first.open(); first.final("first"); first.end(1006); });
+	const second = Socket.all[1]!;
+	await act(async () => {
+		second.open();
+		first.final("stale");
+		second.final("second");
+		second.end(1006);
+	});
+	assert.equal(f.dictation.phase, "idle");
+	assert.match(f.dictation.error!, /connection lost/);
+	assert.deepEqual(f.state.appends, ["first second"]);
 });

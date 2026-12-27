@@ -7,6 +7,12 @@ export async function register() {
 		if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD) {
 			return;
 		}
+		// Give slow IPv4 connections time to succeed when DNS64 also returns
+		// an unreachable IPv6 address. Respect longer operator overrides.
+		const net = await import("node:net");
+		if (net.getDefaultAutoSelectFamilyAttemptTimeout() < 2000) {
+			net.setDefaultAutoSelectFamilyAttemptTimeout(2000);
+		}
 		const { PATHS } = await import("./config.ts");
 		const { bootstrapProfileStorage } = await import("./src/server/profile-bootstrap.ts");
 		const boot = bootstrapProfileStorage(PATHS.data);
