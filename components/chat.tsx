@@ -681,13 +681,11 @@ export function Chat({
 	const practiceTargetKey = practiceId ? `practice:${practiceId}` : null;
 	const canonicalProblem = activeProblemOccurrenceOf(canonicalMessages);
 	const canonicalPracticeId = canonicalProblem ? pluginQuestionOccurrenceKey(canonicalProblem) : null;
-	const previousPractice = useRef(canonicalPracticeId);
 	useEffect(() => {
-		// A blocked pose can temporarily disappear without being concluded.
+		// A session can advance while unmounted. Only the confirmed record
+		// retires drafts, never an optimistic dismissal or a blocked pose.
 		if (!canonicalPracticeId && activeProblemOf(canonicalMessages, true)) return;
-		const previous = previousPractice.current;
-		if (previous && previous !== canonicalPracticeId) storedDraft?.practice(previous).discard();
-		previousPractice.current = canonicalPracticeId;
+		storedDraft?.retainPractice(canonicalPracticeId);
 	}, [canonicalMessages, canonicalPracticeId, storedDraft]);
 	const activeDockTargetKey = questionTargetKey ?? practiceTargetKey ?? (!pluginOwnsDock ? "composer" : null);
 	const activeTargetKeyRef = useRef<string | null>(activeDockTargetKey);
@@ -759,6 +757,7 @@ export function Chat({
 			const cur = prev[targetKey];
 			if (!cur) return prev;
 			const nextItems = cur.items.filter((item, i) => !(i === index && item.id === id));
+			if (nextItems.length === cur.items.length) return prev;
 			return { ...prev, [targetKey]: { ...cur, items: nextItems } };
 		});
 	}, []);
@@ -796,7 +795,7 @@ export function Chat({
 			return {
 				...prev,
 				[targetKey]: {
-					items: nextItems,
+					items: nextItems.length === cur.items.length ? cur.items : nextItems,
 					uploadingCount: Math.max(0, cur.uploadingCount - files.length),
 					error: lastError,
 				},
@@ -856,7 +855,9 @@ export function Chat({
 			staged,
 			accept(textRevision?: string) {
 				if (selection) practiceDraft?.accept({ ...selection, textRevision });
-				if (!items?.length || selection?.attachmentRevision) return;
+				// Storage may have expired since capture. The live array still
+				// identifies this selection, even if the same file was re-added.
+				if (!items?.length) return;
 				setStagedByTarget(prev => {
 					const bucket = prev[key];
 					if (bucket?.items !== items) return prev;

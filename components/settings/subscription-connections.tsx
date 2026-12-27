@@ -1,4 +1,5 @@
 "use client";
+import { startWhenActive } from "@/components/document-start";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionProviderId, type NativeSubscriptionStatus } from "@/src/core";
 import { Button } from "@/components/ui/button";
@@ -43,12 +44,12 @@ export function NativeSubscriptionUIProvider({ children }: { children: React.Rea
 			statusesRef.current = accepted; setStatuses(accepted);
 		} catch { if (mounted.current && request === sequence.current) setError("The desktop connection is unavailable. Retry when the app is ready."); }
 	}
-	useEffect(() => {
+	useEffect(() => startWhenActive(() => {
 		mounted.current = true; void refresh();
 		const off = bridge?.onChange(() => { void refresh(); notifySettingsSaved("keys"); });
 		return () => { mounted.current = false; generation.current++; off?.(); };
 		// The root-lifetime subscriber reads current state through refs.
-	}, [bridge]);
+	}), [bridge]);
 	useEffect(() => { setPromptValue(""); }, [prompt?.id]);
 	function open(providerId: NativeSubscriptionProviderId) {
 		if (operation || statusesRef.current.some((s) => s.pending)) return;

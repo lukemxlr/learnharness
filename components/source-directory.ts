@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OrganizationAction, SourceDirectory } from "@/src/core";
+import { startWhenActive } from "@/components/document-start";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 
 /**
@@ -38,8 +39,10 @@ export function useSourceDirectory(enabled: boolean) {
 
 	useEffect(() => {
 		if (!enabled) return;
-		void read();
-		return () => { version.current++; request.current?.abort(); request.current = null; };
+		return startWhenActive(() => {
+			void read();
+			return () => { version.current++; request.current?.abort(); request.current = null; };
+		});
 	}, [enabled, read]);
 	useServerEvent("sources-changed", () => { if (enabled) void read(); });
 	useServerEvent("chats-changed", () => { if (enabled) void read(); });

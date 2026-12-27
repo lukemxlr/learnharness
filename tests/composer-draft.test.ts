@@ -202,6 +202,25 @@ test("practice keeps selected references by occurrence and expires without refre
   assert.deepEqual(open().practice(a).read().attachments, []);
 });
 
+test("reopening a session retires obsolete Practice slots without touching other fields or sessions", () => {
+	const storage = tab();
+	const open = () => composerDraft("alice", "one", storage);
+	const other = composerDraft("alice", "other", storage);
+	const previous = JSON.stringify(["a", 0, "p", "problem"]);
+	const current = JSON.stringify(["b", 0, "p", "problem"]);
+	open().save("main");
+	open().practice(previous).saveText("old");
+	open().practice(current).saveText("new");
+	other.practice(previous).saveText("other");
+	open().retainPractice(current);
+	assert.equal(open().practice(previous).read().text, "");
+	assert.equal(open().practice(current).read().text, "new");
+	open().retainPractice(null);
+	assert.equal(open().practice(current).read().text, "");
+	assert.equal(open().read(), "main");
+	assert.equal(other.practice(previous).read().text, "other");
+});
+
 test("practice accepts only the captured revision, even for retyped text", () => {
   const storage = tab();
   const open = () => composerDraft("alice", "one", storage).practice("p");
@@ -217,6 +236,34 @@ test("practice accepts only the captured revision, even for retyped text", () =>
   assert.equal(open().read().text, "");
 });
 
+test("late acceptance after expiry reaches restored parts but spares a new selection", () => {
+	for (const reselect of [false, true]) {
+		let now = 1;
+		const storage = tab();
+		const open = () => composerDraft("a", "chat", storage, () => now).practice("p");
+		const original = open();
+		original.saveText("25");
+		original.saveAttachments([photo]);
+		const sent = original.read();
+		const reopened = open();
+		reopened.read();
+		const events: unknown[] = [];
+		const stop = reopened.onAccepted(parts => events.push(parts));
+		try {
+			now += DRAFT_TTL;
+			assert.equal(open().read().text, "");
+			if (reselect) {
+				reopened.saveAttachments([]);
+				reopened.saveAttachments([photo]);
+			}
+			original.accept(sent);
+			original.accept(sent);
+			assert.deepEqual(events, [{ text: true, attachments: !reselect }]);
+			assert.deepEqual(open().read().attachments, reselect ? [photo] : []);
+		} finally { stop(); }
+	}
+});
+
 test("late acceptance reaches only the reopened matching task and unchanged parts", () => {
 	const storage = tab();
 	const open = () => composerDraft("a", "chat", storage);
@@ -225,6 +272,7 @@ test("late acceptance reaches only the reopened matching task and unchanged part
 	original.saveAttachments([photo]);
 	const sent = original.read();
 	const reopened = open().practice("p");
+	reopened.read();
 	const events: unknown[] = [];
 	const stop = reopened.onAccepted(parts => events.push(parts));
 	const other = open().practice("q").onAccepted(() => assert.fail("wrong task"));

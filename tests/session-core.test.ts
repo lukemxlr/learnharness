@@ -1044,8 +1044,8 @@ describe("answer submission recovery", () => {
 	});
 
 	it("retires Practice drafts only when the server confirms the dismissal", async () => {
-		for (const status of [503, 200]) {
-			const m = model({ fetch: async () => Response.json({}, { status }) });
+		for (const status of [503, 202, 200]) {
+			const m = model({ fetch: async () => Response.json({ parked: status === 202 }, { status }) });
 			let accepted = 0;
 			await m.dismissProblem("p1", "later", () => { accepted++; });
 			assert.equal(accepted, status === 200 ? 1 : 0);

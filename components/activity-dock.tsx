@@ -1,5 +1,6 @@
 "use client";
 
+import { startWhenActive } from "@/components/document-start";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIcon, BotIcon, FileTextIcon, PenToolIcon, PlayIcon, SearchIcon, SquareIcon, WaypointsIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -119,7 +120,7 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 	refreshRef.current = refresh;
 	const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-	useEffect(() => {
+	useEffect(() => startWhenActive(() => {
 		let alive = true;
 		void (async () => {
 			try {
@@ -136,7 +137,7 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 		return () => {
 			alive = false;
 		};
-	}, [nonce]);
+	}), [nonce]);
 
 	// Announcements → one trailing fetch per burst (the S4 debounce law).
 	const scheduleAnnouncedFetch = () => {

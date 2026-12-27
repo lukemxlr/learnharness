@@ -1,6 +1,8 @@
 import React, { act, useState } from "react";
 (globalThis as Record<string, unknown>).React = React;
 
+import { runInNewContext } from "node:vm";
+import { readSidebarLayout, sidebarBootScript } from "../components/sidebar-boot.ts";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
@@ -111,6 +113,25 @@ function setupDom(viewport = { width: 820, height: 1180 }) {
 }
 
 describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
+	it("reserves the same sidebar width at boot and hydration across desktop breakpoints", () => {
+		for (const electron of [false, true]) for (const width of [927, 928, 960, 1023, 1024]) {
+			for (const stored of [null, "0", "1"]) {
+				const root = { clientWidth: width, dataset: {} as Record<string, string> };
+				const win = {
+					document: { documentElement: root }, innerWidth: width,
+					navigator: { userAgent: electron ? "Electron" : "Safari" },
+					lh: electron ? { expandWindow() {} } : undefined,
+					localStorage: { getItem: () => stored },
+				};
+				runInNewContext(sidebarBootScript, { window: win });
+				const expected = stored !== "0" && width >= (electron ? 928 : 1024);
+				assert.equal(root.dataset.lhSidebarOpen === "1", expected);
+				const layout = readSidebarLayout(win as unknown as Window);
+				assert.equal(layout.requested && !layout.narrow && !layout.drawer, expected);
+			}
+		}
+	});
+
 	it("computeMenuPlacement clamps wide menus horizontally on Split-View and respects visualViewport shrink", () => {
 		// 5-arg signature backward-compatible (omits maxWidth so deepEqual callers stay identical)
 		const compat = computeMenuPlacement(
@@ -306,6 +327,7 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 		// Open the drawer and check its backdrop, semantics, and touch controls.
 		const openBtn = document.querySelector<HTMLButtonElement>('[aria-label="Open menu"]')!;
 		assert.ok(openBtn, "Open menu toggle button renders");
+		assert.ok(openBtn.classList.contains("duration-0"));
 		await act(async () => {
 			openBtn.click();
 		});
@@ -491,12 +513,18 @@ describe("M5 iPadOS / WebKit UI & Responsive Primitives", () => {
 		assert.deepEqual(opened, ["/chat/" + first]);
 		const shell = document.querySelector(".overscroll-none");
 		assert.ok(shell && !shell.className.includes("transition-[width"), "no slide-in transition on initial mount");
+		// A duration alone transitions all properties, even without transition-[width].
+		assert.ok(!document.querySelector(".sidebar-motion.duration-200"));
+		assert.ok(!shell.className.includes("duration-200"));
 		const closeSidebar = document.querySelector<HTMLButtonElement>('[aria-label="Close sidebar"]');
 		assert.ok(closeSidebar);
 		await act(async () => {
 			closeSidebar.click();
 		});
+		assert.ok(shell.className.includes("[&_.sidebar-motion]:duration-200"));
 		assert.ok(shell.className.includes("transition-[width"), "sidebar motion transition enabled after toggling");
+		await act(async () => { window.dispatchEvent(new Event("resize")); });
+		assert.ok(!shell.className.includes("duration-200"), "resize must not animate the sidebar");
 	});
 
 	it("locks html/body against iPadOS document rubber-banding while containing inner scrollers", async () => {

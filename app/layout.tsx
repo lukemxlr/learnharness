@@ -3,6 +3,7 @@ import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
+import { sidebarBootScript } from "@/components/sidebar-boot";
 import { AppShell, SidebarProvider } from "@/components/sidebar";
 import { ActivityProvider } from "@/components/activity-dock";
 import { ServerEventsProvider } from "@/components/server-events";
@@ -66,6 +67,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			style={vars as React.CSSProperties}
 			suppressHydrationWarning
 		>
+			<head>
+				{/* A hard navigation can start before client modules or React effects run. */}
+				{shellActive && <script dangerouslySetInnerHTML={{ __html:
+					"window.addEventListener('beforeunload',function(){window.__lhLeaving=true});" + sidebarBootScript,
+				}} />}
+			</head>
 			<body className="fixed inset-0 h-dvh w-full overflow-hidden overscroll-none antialiased">
 				{shellActive ? (
 					<>

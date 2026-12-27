@@ -20,6 +20,7 @@
  * with the other navigations — mod+, pushes /settings from anywhere.)
  */
 
+import { startWhenActive } from "@/components/document-start";
 import {
 	createContext,
 	useCallback,
@@ -236,9 +237,9 @@ export function AppearanceProvider({
 	}, []);
 
 	// One catalog read per app load (the imported customs).
-	useEffect(() => {
+	useEffect(() => startWhenActive(() => {
 		void refreshThemes();
-	}, [refreshThemes]);
+	}), [refreshThemes]);
 
 	const onAppearanceChange = useCallback((next: AppearanceSettings | undefined) => {
 		// There is no startup settings GET to race this save: the layout

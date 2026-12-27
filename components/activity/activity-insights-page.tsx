@@ -449,6 +449,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						</div>
 						<Button asChild size="sm" variant="outline" className="min-h-11 gap-1.5">
 							<Link
+								prefetch={false}
 								href={
 									loadedSubject && loadedSubject.toLowerCase() === "flashcards"
 										? "/plugins/flashcards/library"
@@ -593,7 +594,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 						{activeDays.length === 0 ? (
 							<div className="space-y-3 rounded-xl bg-background/60 p-6 text-center">
 								<p className="text-sm text-muted-foreground">No activity for this period. Lessons, practice, exams and card reviews appear here.</p>
-								<Link href="/chat/new" className="study-primary inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground">Start a lesson</Link>
+								<Link prefetch={false} href="/chat/new" className="study-primary inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground">Start a lesson</Link>
 							</div>
 						) : <ActivityHeatmapGrid
 							days={insights.heatmapDays}
@@ -697,6 +698,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 													<div className="flex flex-wrap items-center gap-2">
 														{visibleItems.map((item) => (
 															<Link
+																prefetch={false}
 																key={item.key}
 																href={item.href}
 																className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
@@ -717,6 +719,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 															<div className="mt-1.5 flex flex-wrap items-center gap-2">
 																{extraItems.map((item) => (
 																	<Link
+																		prefetch={false}
 																		key={item.key}
 																		href={item.href}
 																		className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-background/70 px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
@@ -1169,7 +1172,7 @@ export function ActivityInsightsPage({ initialInsights }: { initialInsights: Act
 									<p>
 										Solve practice checks without hints to watch your mastery progress grow here.
 									</p>
-									<Link href="/memory" className="inline-flex min-h-11 items-center font-medium text-foreground underline">
+									<Link prefetch={false} href="/memory" className="inline-flex min-h-11 items-center font-medium text-foreground underline">
 										See skills &amp; weak spots
 									</Link>
 								</div>

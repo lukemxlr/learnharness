@@ -52,10 +52,21 @@ export function signOutComposerDrafts() {
 export function composerDraft(scope: string, chatId: string, storage = currentTab(), now = Date.now) {
 	const owner = prefix + encodeURIComponent(scope) + ":";
 	const root = owner + encodeURIComponent(chatId);
+	const practicePrefix = root + ":practice:";
 	return {
 		...draftSlot(storage, owner, root, now),
 		practice(id: string) {
-			return practiceSlot(storage, owner, root + ":practice:" + encodeURIComponent(id), now);
+			return practiceSlot(storage, owner, practicePrefix + encodeURIComponent(id), now);
+		},
+		retainPractice(active: string | null) {
+			if (!storage) return;
+			const keep = active === null ? null : practicePrefix + encodeURIComponent(active);
+			try {
+				for (let i = storage.length - 1; i >= 0; i--) {
+					const key = storage.key(i);
+					if (key?.startsWith(practicePrefix) && key !== keep) storage.removeItem(key);
+				}
+			} catch { /* Tab storage can be blocked. */ }
 		},
 		field(kind: "side" | "answer" | "images", id: string) {
 			return draftSlot(storage, owner, root + ":" + kind + ":" + encodeURIComponent(id), now);
@@ -124,9 +135,29 @@ function decodePractice(raw: string | null, now: number) {
 // A POST can finish after the chat has been remounted in this tab.
 // Only report the parts actually retired, never the draft contents.
 type AcceptedParts = { text: boolean; attachments: boolean };
-const practiceListeners = new Set<(store: Storage, key: string, parts: AcceptedParts) => void>();
+type Revisions = Pick<PracticeSnapshot, "textRevision" | "attachmentRevision">;
+const practiceListeners = new Set<(store: Storage, key: string, sent: Revisions) => void>();
+
+function matchingParts(sent: Revisions, current: Revisions) {
+	return {
+		text: !!sent.textRevision && sent.textRevision === current.textRevision,
+		attachments: !!sent.attachmentRevision && sent.attachmentRevision === current.attachmentRevision,
+	};
+}
 
 function practiceSlot(storage: Storage | undefined, owner: string, key: string, now: () => number) {
+	// A restored dock can outlive the storage TTL. Keep only the revisions
+	// it actually displays, independently for text and attachments.
+	const live: Revisions = {};
+	const listeners = new Set<(parts: AcceptedParts) => void>();
+	function notify(store: Storage, target: string, sent: Revisions) {
+		if (store !== storage || target !== key) return;
+		const parts = matchingParts(sent, live);
+		if (!parts.text && !parts.attachments) return;
+		if (parts.text) delete live.textRevision;
+		if (parts.attachments) delete live.attachmentRevision;
+		for (const listener of listeners) listener(parts);
+	}
 	function entry() {
 		try { return decodePractice(storage?.getItem(key) ?? null, now()); } catch { return; }
 	}
@@ -144,40 +175,46 @@ function practiceSlot(storage: Storage | undefined, owner: string, key: string, 
 		discard,
 		read(): PracticeSnapshot {
 			prune(storage, owner, now());
-			return current();
+			const value = current();
+			live.textRevision = value.textRevision;
+			live.attachmentRevision = value.attachmentRevision;
+			return value;
 		},
 		saveText(text: string) {
 			const prev = current();
 			if (privatePath(text)) text = "";
+			live.textRevision = prev.textRevision;
 			if (prev.text === text) return;
-			write({ ...prev, text, saved: now(), textRevision: crypto.getRandomValues(new Uint32Array(4)).join("-") });
+			live.textRevision = crypto.getRandomValues(new Uint32Array(4)).join("-");
+			write({ ...prev, text, saved: now(), textRevision: live.textRevision });
 		},
 		saveAttachments(items: readonly AttachmentRef[]) {
 			const prev = current();
 			let attachments: AttachmentRef[];
 			try { attachments = parseAttachmentRefArray(items); } catch { attachments = []; }
+			live.attachmentRevision = prev.attachmentRevision;
 			if (JSON.stringify(prev.attachments) === JSON.stringify(attachments)) return;
-			write({ ...prev, attachments, saved: now(), attachmentRevision: crypto.getRandomValues(new Uint32Array(4)).join("-") });
+			live.attachmentRevision = crypto.getRandomValues(new Uint32Array(4)).join("-");
+			write({ ...prev, attachments, saved: now(), attachmentRevision: live.attachmentRevision });
 		},
 		onAccepted(listener: (parts: AcceptedParts) => void) {
-			const notify = (store: Storage, target: string, parts: AcceptedParts) => {
-				if (store === storage && target === key) listener(parts);
-			};
+			listeners.add(listener);
 			practiceListeners.add(notify);
-			return () => { practiceListeners.delete(notify); };
+			return () => {
+				listeners.delete(listener);
+				if (!listeners.size) practiceListeners.delete(notify);
+			};
 		},
 		accept(sent: PracticeSnapshot) {
+			if (!storage) return;
 			const prev = entry();
-			if (!prev) return;
-			const text = !!sent.textRevision && sent.textRevision === prev.textRevision;
-			const attachments = !!sent.attachmentRevision && sent.attachmentRevision === prev.attachmentRevision;
-			if (!storage || (!text && !attachments)) return;
-			write({
+			const { text, attachments } = matchingParts(sent, prev ?? {});
+			if (prev && (text || attachments)) write({
 				...prev,
 				...(text && { text: "", textRevision: "" }),
 				...(attachments && { attachments: [], attachmentRevision: "" }),
 			});
-			for (const notify of practiceListeners) notify(storage, key, { text, attachments });
+			for (const notify of practiceListeners) notify(storage, key, { textRevision: sent.textRevision, attachmentRevision: sent.attachmentRevision });
 		},
 	};
 }

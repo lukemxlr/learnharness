@@ -506,6 +506,7 @@ export function ExamWorkspace({
 		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<Link
+					prefetch={false}
 					href="/exams"
 					aria-label="Back to Exams and Goals"
 					className="flex size-10 [@media(pointer:coarse)]:size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"

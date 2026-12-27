@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { startWhenActive } from "@/components/document-start";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
@@ -41,7 +42,7 @@ import { StartupMessage, type StartupMessageOffer } from "@/components/startup-m
  * layout) and across reloads (localStorage).
  */
 
-const STORAGE_KEY = "lh:sidebar-open";
+import { SIDEBAR_STORAGE_KEY as STORAGE_KEY, SIDEBAR_AUTOCLOSE, readSidebarLayout } from "@/components/sidebar-boot";
 
 /*
  * Narrow-window behavior (owner, 2026-09-17): below SIDEBAR_AUTOCLOSE the
@@ -64,11 +65,7 @@ import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
 import { readVisualViewport, subscribeVisualViewport, syncVisualViewportVars } from "@/components/visual-viewport";
 import type { DesktopUIPreferences } from "@/components/ui-preferences";
-export const SIDEBAR_AUTOCLOSE = 928;
-const DRAWER_BREAKPOINT = 1024;
-
-// Module scope, guarded for SSR (the server has no navigator).
-const IS_ELECTRON = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+export { SIDEBAR_AUTOCLOSE };
 
 declare global {
 	interface Window {
@@ -167,6 +164,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		};
 	}, [hub]);
 	// Start closed & non-Electron so server and client first-render ALWAYS agree (zero hydration mismatch).
+	const [ready, setReady] = useState(false);
 	const [desktopOpen, setDesktopOpen] = useState(false);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
@@ -176,7 +174,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const [motionEnabled, setMotionEnabled] = useState(false);
 
 	useEffect(() => {
-		const hasElectronBridge = IS_ELECTRON && typeof window.lh?.expandWindow === "function";
+		const { electron: hasElectronBridge, requested, narrow, drawer } = readSidebarLayout(window);
 		setIsElectron(hasElectronBridge);
 		if (hasElectronBridge) {
 			document.documentElement.classList.add("lh-electron");
@@ -193,19 +191,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		const off = window.lh?.onZoom?.(setZoomVar);
 		void window.lh?.getZoom?.().then(setZoomVar);
 
-		const stored = localStorage.getItem(STORAGE_KEY);
-		// Default: open on desktop/landscape; overlay drawer on narrow/tablet starts closed.
-		setDesktopOpen(stored === null ? true : stored === "1");
-		if (hasElectronBridge) {
-			setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
-			setIsDrawer(false);
-		} else {
-			const cw = document.documentElement.clientWidth;
-			const vw = cw > 0 ? Math.min(window.innerWidth, cw) : window.innerWidth;
-			const drawer = vw < DRAWER_BREAKPOINT;
-			setIsDrawer(drawer);
-			if (drawer) setDrawerOpen(false);
-		}
+		setReady(true);
+		setDesktopOpen(requested);
+		setNarrow(narrow);
+		setIsDrawer(drawer);
 		return () => {
 			off?.();
 		};
@@ -216,19 +205,14 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// switch to a true overlay drawer that defaults closed and never squeezes <main>.
 	useEffect(() => {
 		const onResize = () => {
-			if (IS_ELECTRON && typeof window.lh?.expandWindow === "function") {
-				setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
-				return;
-			}
-			const cw = document.documentElement.clientWidth;
-			const vw = cw > 0 ? Math.min(window.innerWidth, cw) : window.innerWidth;
-			const nextDrawer = vw < DRAWER_BREAKPOINT;
+			setMotionEnabled(false);
+			const { narrow, drawer: nextDrawer } = readSidebarLayout(window);
+			setNarrow(narrow);
 			setIsDrawer((prev) => {
 				if (nextDrawer && !prev) setDrawerOpen(false);
 				return nextDrawer;
 			});
 		};
-		onResize();
 		window.addEventListener("resize", onResize);
 		const vv = window.visualViewport;
 		vv?.addEventListener?.("resize", onResize);
@@ -249,7 +233,15 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 				? drawerOpen
 				: desktopOpen;
 
+	// A later automatic layout change must never inherit toggle motion.
+	useEffect(() => {
+		if (!motionEnabled) return;
+		const end = setTimeout(() => setMotionEnabled(false), 200);
+		return () => clearTimeout(end);
+	}, [motionEnabled, desktopOpen, drawerOpen]);
+
 	const closeDrawer = useCallback(() => {
+		setMotionEnabled(false);
 		setDrawerOpen(false);
 	}, []);
 
@@ -300,7 +292,15 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	return (
 		<SidebarContext.Provider value={sidebarContextValue}>
 			{/* Transitions only enable after an explicit user toggle — guarantees zero slide-in clipping on initial load or resize */}
-			<div className={cn("flex h-dvh w-full overflow-hidden overscroll-none", motionEnabled && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform]")}>{children}</div>
+			<div
+				data-sidebar-boot={ready ? undefined : ""}
+				className={cn(
+					"flex h-dvh w-full overflow-hidden overscroll-none",
+					motionEnabled && !focusMode && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform] [&_.sidebar-motion]:duration-200",
+				)}
+			>
+				{children}
+			</div>
 		</SidebarContext.Provider>
 	);
 }
@@ -323,7 +323,7 @@ export function SidebarToggle() {
 	return (
 		<span
 			className={cn(
-				"sidebar-motion lh-no-drag relative flex h-11 shrink-0 items-center justify-center overflow-hidden duration-200",
+				"sidebar-motion lh-no-drag relative flex h-11 shrink-0 items-center justify-center overflow-hidden",
 				open ? "w-0 -mr-3" : isDrawer ? "w-auto mr-0 lh-closed-toggle" : "w-11 mr-0 lh-closed-toggle",
 			)}
 		>
@@ -337,7 +337,7 @@ export function SidebarToggle() {
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
 				className={cn(
-					"sidebar-motion min-h-11 duration-200 font-sans",
+					"sidebar-motion min-h-11 duration-0 font-sans",
 					isDrawer ? "gap-1.5 px-2.5 text-sm font-medium text-muted-foreground hover:text-foreground" : "size-11",
 					open ? "pointer-events-none opacity-0" : "opacity-100",
 				)}
@@ -849,9 +849,8 @@ function SessionsSidebar() {
 
 	useEffect(() => {
 		if (!open) return;
-		void refresh();
-		// Opening + navigation refetch; while open, the events channel owns
-		// freshness (S6) — no interval, nothing standing.
+		// Opening and navigation refetch. Events keep the open list fresh.
+		return startWhenActive(() => { void refresh(); });
 	}, [open, pathname, refresh]);
 
 	/* ── Folders (approved plan): drag to move, right-click a folder for
@@ -1131,7 +1130,7 @@ function SessionsSidebar() {
 			aria-label={isDrawer && open ? "Navigation menu" : undefined}
 			aria-modal={isDrawer && open ? true : undefined}
 			className={cn(
-				"study-sidebar sidebar-motion duration-200 font-sans",
+				"study-sidebar sidebar-motion font-sans",
 				focusMode
 					? "hidden"
 					: isDrawer

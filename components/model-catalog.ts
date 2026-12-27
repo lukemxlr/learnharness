@@ -1,5 +1,6 @@
 "use client";
 
+import { startWhenActive } from "@/components/document-start";
 import { useCallback, useEffect, useState } from "react";
 import { ANTIGRAVITY_MINIMUM_VERSION, parseAntigravityVersion, type AntigravityStatus, type ModelCatalogHttpRefreshResponse, type ModelCatalogHttpResponse, type ModelCatalogRefreshOutcome } from "@/src/core";
 import { onSettingsSaved } from "@/components/settings-signal";
@@ -134,7 +135,7 @@ export function useModelCatalog(): {
 	forceRefresh: (provider?: string) => Promise<boolean>;
 } {
 	const [snapshot, setSnapshot] = useState(() => ({ catalog: catalogCache, failed: catalogError }));
-	useEffect(() => {
+	useEffect(() => startWhenActive(() => {
 		const first = catalogReaders.size === 0;
 		const read = () => setSnapshot({ catalog: catalogCache, failed: catalogError });
 		catalogReaders.add(read);
@@ -149,7 +150,7 @@ export function useModelCatalog(): {
 		} else fetchCatalog();
 		read();
 		return () => { catalogReaders.delete(read); if (!catalogReaders.size) { stopCatalogSignals?.(); stopCatalogSignals = undefined; } };
-	}, []);
+	}), []);
 	const refresh = useCallback(() => fetchCatalog(true), []);
 	const forceRefresh = useCallback((provider?: string) => forceRefreshCatalog(provider), []);
 	return { ...snapshot, refresh, forceRefresh };

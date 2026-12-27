@@ -690,12 +690,27 @@ describe("plugin frontend surface and native importer", () => {
 		Object.assign(globalThis, { window: dom.window, document: dom.document });
 		try {
 			const imported: string[] = [];
+			window.__lhLeaving = true;
+			const stopped = new AbortController();
+			const cancelled = importPluginModule("/disabled.js", stopped.signal);
+			stopped.abort();
+			await assert.rejects(cancelled, { name: "AbortError" });
 			const loading = importPluginModule("/api/plugins/fixture/assets/main.js?revision=1");
+			await tick();
+			assert.equal(document.querySelector("script"), null);
+			window.__lhLeaving = false;
+			window.dispatchEvent(new dom.window.Event("lh:document-resumed"));
+			await tick();
 			const script = document.querySelector("script")!;
 			assert.equal(script.getAttribute("type"), "module");
 			assert.equal(imported.length, 0);
 			window.__lhImportPlugin = async url => { imported.push(url); return { activate() {} }; };
+			window.__lhLeaving = true;
 			script.dispatchEvent(new dom.window.Event("load"));
+			await tick();
+			assert.equal(imported.length, 0);
+			window.__lhLeaving = false;
+			window.dispatchEvent(new dom.window.Event("lh:document-resumed"));
 			await loading;
 			assert.deepEqual(imported, ["/api/plugins/fixture/assets/main.js?revision=1"]);
 		} finally {

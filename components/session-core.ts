@@ -1247,7 +1247,9 @@ export class SessionModel {
 			});
 			if (!res.ok) throw new Error(`The dismissal failed (${res.status}).`);
 			this.invalidateCanonicalReads();
-			onAccepted?.();
+			// A parked dismissal can be dropped at settle. Only the canonical
+			// record can confirm it then.
+			if (res.status === 200) onAccepted?.();
 		} catch (err) {
 			this.setError((err as Error).message);
 		}

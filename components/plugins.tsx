@@ -1,5 +1,6 @@
 "use client";
 
+import { startWhenActive } from "@/components/document-start";
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { SERVER_EVENT_TYPES, type PluginFrontendModule, type ServerEvent } from "@/src/core";
@@ -61,10 +62,28 @@ declare global {
 	}
 }
 
+// Don't retain a disabled plugin while waiting for the old page to resume.
+function waitForDocument(signal?: AbortSignal) {
+	return new Promise<void>((resolve, reject) => {
+		signal?.throwIfAborted();
+		const cancel = startWhenActive(() => {
+			signal?.removeEventListener("abort", abort);
+			resolve();
+		});
+		function abort() {
+			cancel();
+			reject(signal?.reason);
+		}
+		signal?.addEventListener("abort", abort, { once: true });
+	});
+}
+
 /** The external module must be imported by the BROWSER, not rewritten into a
  * Next/Webpack chunk. This public module installs the native import wrapper;
  * await its load event before ever asking it to import a package asset. */
-export async function importPluginModule(url: string): Promise<PluginFrontendModule> {
+export async function importPluginModule(url: string, signal?: AbortSignal): Promise<PluginFrontendModule> {
+	if (window.__lhLeaving) await waitForDocument(signal);
+	signal?.throwIfAborted();
 	if (!window.__lhImportPlugin) {
 		window.__lhPluginLoader ??= new Promise<void>((resolve, reject) => {
 			const script = document.createElement("script");
@@ -78,8 +97,14 @@ export async function importPluginModule(url: string): Promise<PluginFrontendMod
 			document.head.appendChild(script);
 		}).catch(error => { window.__lhPluginLoader = undefined; throw error; });
 		await window.__lhPluginLoader;
+		if (window.__lhLeaving) await waitForDocument(signal);
+		signal?.throwIfAborted();
 	}
-	return window.__lhImportPlugin!(url);
+	const frontend = await window.__lhImportPlugin!(url);
+	// The module can finish loading after departure. Its activation can
+	// immediately start a settings request, so wait for the same document.
+	if (window.__lhLeaving) await waitForDocument(signal);
+	return frontend;
 }
 
 export function PluginsProvider({ children }: { children: ReactNode }) {
@@ -90,7 +115,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 	routerRef.current = router;
 	const [manager, setManager] = useState<PluginFrontendManager | null>(null);
 	const [uiStore, setUiStore] = useState<ReturnType<typeof createPluginUiStore> | null>(null);
-	useEffect(() => {
+	useEffect(() => startWhenActive(() => {
 		if (!window.__lhPluginWindow || window.__lhPluginWindow.disposed) {
 			window.__lhPluginWindow = createPluginWindowOwner({
 				reservedCodeBlockLanguages: [BUILTIN_MERMAID_LANGUAGE], reservedToolNames: reservedToolRendererNames(),
@@ -98,19 +123,19 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 				pathname: () => window.location.pathname, navigate: path => routerRef.current.push(path),
 				openSettings: pluginId => window.dispatchEvent(new CustomEvent("lh:open-plugin-settings", { detail: pluginId })),
 				stageSubmissionImage: stageOnSurface,
-				style: (url, onError) => {
+				style: (url, onError) => startWhenActive(() => {
 					const link = document.createElement("link");
 					link.rel = "stylesheet"; link.href = url; link.onerror = onError;
 					document.head.appendChild(link);
 					return () => { link.onerror = null; link.remove(); };
-				},
+				}),
 			});
 		}
 		const owner = window.__lhPluginWindow;
 		setManager(owner.manager);
 		setUiStore(owner.uiStore);
 		return owner.acquire();
-	}, []);
+	}), []);
 	useEffect(() => {
 		if (!manager) return;
 		const offs = SERVER_EVENT_TYPES.map(type => hub.subscribe(type, payload => {

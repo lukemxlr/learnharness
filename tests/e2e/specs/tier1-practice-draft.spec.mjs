@@ -7,11 +7,12 @@ import { addDrawingToAnswer, analyzePngPixels, closeDrawingPad, drawCanvasStroke
 
 const text = "Ich zerlege 8 in 3 und 5.";
 
-async function returnViaToday(page, chatId) {
+async function returnViaToday(page, chatId, whileAway) {
 	const today = page.getByTestId("nav-dashboard");
 	if (!(await today.isVisible())) await page.getByTestId("sidebar-menu-trigger").click();
 	await today.click();
 	await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
+	await whileAway?.();
 	const row = page.locator(`[data-session-id="${chatId}"]`);
 	if (!(await today.isVisible())) await page.getByTestId("sidebar-menu-trigger").click();
 	await row.click();
@@ -43,9 +44,9 @@ async function prepareSheet(page) {
 for (const viewport of ["VP-DESK-REF", "VP-MD-PORT"]) {
 	test.describe(viewport, () => {
 		test.use(viewportContextOptions(viewport));
-		for (const scenario of ["panel", "text + image", "text", "image", "files", "retry"]) {
+		for (const scenario of ["panel", "text + image", "text", "image", "files", "retry", "away", "expiry", "expiry after Today"]) {
 			const control = scenario === "panel";
-			const id = control ? "01" : scenario === "files" ? "03" : scenario === "retry" ? "04" : "02";
+			const id = control ? "01" : scenario === "files" ? "03" : scenario === "retry" ? "04" : scenario === "away" ? "05" : scenario.startsWith("expiry") ? "06" : "02";
 			test(`T1-PRACTICE-DRAFT-${id}: ${control ? "Study Progress" : "Today and history"} / ${scenario}`, async ({ page }) => {
 				test.setTimeout(120_000);
 				const stack = await prepareStack({ mockOptions: { chunkDelayMs: 5 } });
@@ -72,6 +73,88 @@ for (const viewport of ["VP-DESK-REF", "VP-MD-PORT"]) {
 					expect(problem).toBeTruthy();
 					const expectedText = scenario === "image" ? "" : text;
 					if (expectedText) await field.fill(expectedText);
+					if (scenario === "away") {
+						const keys = () => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.includes(":practice:")));
+						await expect.poll(keys).toHaveLength(1);
+						// A parked dismissal alone is not definitive. Simulate both
+						// outcomes by leaving the record intact or settling off-screen.
+						const dismiss = "**/api/chats/" + chat.id + "/dismiss";
+						await page.route(dismiss, route => route.fulfill({ status: 202, json: { parked: true } }), { times: 1 });
+						// Escape inside the editor is reserved for dictation.
+						await dock.getByText("Berechne 17 + 8.").click();
+						await page.keyboard.press("Escape");
+						const parked = page.waitForResponse(dismiss);
+						await page.getByRole("button", { name: "Try later" }).click();
+						expect((await parked).status()).toBe(202);
+						await expect(composerInput(page)).toBeVisible();
+						await expect.poll(keys).toHaveLength(1);
+						if (viewport === "VP-MD-PORT") {
+							await returnViaToday(page, chat.id);
+							await expect(field).toHaveText(text);
+							return;
+						}
+						await returnViaToday(page, chat.id, async () => {
+							const response = await fetch(stack.baseUrl + "/api/chats/" + chat.id + "/dismiss", {
+								method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
+								body: JSON.stringify({ input: { type: "dismiss-problem", problemCallId: problem, reason: "later" } }),
+							});
+							expect(response.status).toBe(200);
+						});
+						await expect(composerInput(page)).toBeVisible();
+						await expect.poll(keys).toHaveLength(0);
+						return;
+					}
+					if (scenario.startsWith("expiry")) {
+						const photo = { name: "photo.png", mimeType: "image/png", buffer: createSolidPng(32, 32, [220, 38, 38, 255]) };
+						const picker = dock.getByTestId("practice-attach-input");
+						// WebKit can lose an in-memory file during request interception. Re-select
+						// the same disk-backed file, as with a native file picker.
+						const reselect = viewport === "VP-MD-PORT";
+						const selection = reselect ? test.info().outputPath(photo.name) : photo;
+						if (typeof selection === "string") fs.writeFileSync(selection, photo.buffer);
+						await picker.setInputFiles(selection);
+						await expect(items).toHaveCount(1);
+						// Keep interception enabled while the chat POST is held.
+						const failExtra = viewport === "VP-DESK-REF" && scenario === "expiry after Today";
+						if (failExtra) {
+							await page.route("**/api/attachments", route => route.fulfill({
+								status: 503, json: { error: "Extra upload failed" },
+							}));
+						}
+						let release;
+						const hold = new Promise(resolve => { release = resolve; });
+						await page.route("**/api/chat", async route => { await hold; await route.continue(); }, { times: 1 });
+						const request = page.waitForRequest("**/api/chat");
+						try {
+							await send.click();
+							await request;
+							if (scenario === "expiry after Today") {
+								await returnViaToday(page, chat.id);
+								await expect(field).toHaveText(text);
+								await expect(items).toHaveCount(1);
+							}
+							await page.evaluate(() => {
+								const key = Object.keys(sessionStorage).find(key => key.includes(":practice:"));
+								const entry = JSON.parse(sessionStorage.getItem(key));
+								entry.saved -= 3600001;
+								sessionStorage.setItem(key, JSON.stringify(entry));
+							});
+							if (failExtra) {
+								await picker.setInputFiles({ ...photo, name: "extra.png" });
+								await expect(dock.getByText("Extra upload failed")).toBeVisible();
+								await expect(items).toHaveCount(1);
+							}
+							if (reselect) {
+								await dock.getByRole("button", { name: "Remove photo.png" }).click();
+								await picker.setInputFiles(selection);
+								await expect(items).toHaveCount(1);
+							}
+						} finally { release(); }
+						expect((await (await request).response()).ok()).toBe(true);
+						await expect(field).toHaveText("");
+						await expect(items).toHaveCount(reselect ? 1 : 0);
+						return;
+					}
 					if (scenario === "files") {
 						await expect(page.locator('[data-plugin-action="drawing-pad/draw"]')).toHaveCount(0);
 						const input = dock.getByTestId("practice-attach-input");

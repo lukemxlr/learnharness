@@ -122,7 +122,7 @@ export interface PluginHost {
 	reservedCodeBlockLanguages?: readonly string[];
 	reservedToolNames?: readonly string[];
 	fetch: typeof fetch;
-	importModule(url: string): Promise<PluginFrontendModule>;
+	importModule(url: string, signal: AbortSignal): Promise<PluginFrontendModule>;
 	pathname(): string;
 	navigate(path: string): void;
 	openSettings?(pluginId: string): void;
@@ -710,7 +710,7 @@ export class PluginFrontendManager {
 			if (manifest.styles && this.host.style) {
 				this.addCleanup(life, this.host.style(pluginAssetUrl(info, manifest.styles), () => this.report(life, new Error("Plugin stylesheet could not be loaded"))));
 			}
-			const frontend = await this.host.importModule(pluginAssetUrl(info, manifest.main!));
+			const frontend = await this.host.importModule(pluginAssetUrl(info, manifest.main!), life.controller.signal);
 			if (!this.current(life)) return;
 			if (typeof frontend.activate !== "function") throw new Error("Plugin frontend must export activate(context)");
 			const cleanup = await frontend.activate(context);

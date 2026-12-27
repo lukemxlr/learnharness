@@ -25,6 +25,7 @@
  * precedent, components/session.ts).
  */
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
+import type { DocumentTarget } from "./document-start";
 import { SERVER_EVENT_TYPES, type ServerEventType, type ServerEvents } from "@/src/core";
 
 /** The minimal source surface the provider consumes — EventSource behind
@@ -104,7 +105,7 @@ export function createNotifyHub() {
 	};
 }
 
-/** Wire one source into a hub — the provider's ENTIRE effect body, factored
+/** Wire one source into a hub — factored
  *  out so the wiring is testable without React. Returns the disconnect. */
 export function wireSource(source: NotifySource, hub: ReturnType<typeof createNotifyHub>): () => void {
 	for (const name of SERVER_EVENT_TYPES) source.onEvent(name, (raw) => hub.dispatch(name, raw));
@@ -114,6 +115,52 @@ export function wireSource(source: NotifySource, hub: ReturnType<typeof createNo
 
 // ── the React glue ──────────────────────────────────────────────────────────
 
+// WebKit can reject a connecting EventSource during document replacement.
+// A slow destination is indistinguishable from cancellation by elapsed time.
+// Resume only on fresh user input in the old page or an actual cache restore.
+export function wireWindowSource(target: DocumentTarget, connect: () => NotifySource, hub: ReturnType<typeof createNotifyHub>) {
+	let disconnect: (() => void) | undefined;
+	let hidden = false;
+	function resume() {
+		if (target.__lhLeaving) {
+			target.__lhLeaving = false;
+			target.dispatchEvent(new Event("lh:document-resumed"));
+		}
+		disconnect ??= wireSource(connect(), hub);
+	}
+	function suspend() {
+		target.__lhLeaving = true;
+		disconnect?.();
+		disconnect = undefined;
+	}
+	function hide() {
+		hidden = true;
+		suspend();
+	}
+	function restore(event: Event) {
+		if (!event.isTrusted || !("persisted" in event && event.persisted)) return;
+		hidden = false;
+		resume();
+	}
+	function interact(event: Event) {
+		if (event.isTrusted && !hidden && target.__lhLeaving) resume();
+	}
+	if (!target.__lhLeaving) resume();
+	target.addEventListener("beforeunload", suspend);
+	target.addEventListener("pagehide", hide);
+	target.addEventListener("pageshow", restore);
+	target.addEventListener("pointerdown", interact, true);
+	target.addEventListener("keydown", interact, true);
+	return () => {
+		target.removeEventListener("beforeunload", suspend);
+		target.removeEventListener("pagehide", hide);
+		target.removeEventListener("pageshow", restore);
+		target.removeEventListener("pointerdown", interact, true);
+		target.removeEventListener("keydown", interact, true);
+		disconnect?.();
+	};
+}
+
 const EventsContext = createContext<ReturnType<typeof createNotifyHub> | null>(null);
 
 /** Transport adapters may also be mounted in isolation with an injected bridge. */
@@ -121,7 +168,7 @@ export function useNotifyHub() { return useContext(EventsContext); }
 
 export function ServerEventsProvider({ children, connect }: { children: ReactNode; connect?: () => NotifySource }) {
 	const hub = useMemo(() => createNotifyHub(), []);
-	useEffect(() => wireSource((connect ?? openEventsChannel)(), hub), [hub, connect]);
+	useEffect(() => wireWindowSource(window, connect ?? openEventsChannel, hub), [hub, connect]);
 	return <EventsContext.Provider value={hub}>{children}</EventsContext.Provider>;
 }
 

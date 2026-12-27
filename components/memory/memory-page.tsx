@@ -644,6 +644,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 			<TopBar>
 				{returnToPath && (
 					<Link
+						prefetch={false}
 						href={returnToPath}
 						aria-label="Back to session"
 						className="inline-flex min-h-11 [@media(pointer:coarse)]:min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
@@ -738,10 +739,10 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 							</div>
 							<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
 								<Button asChild size="sm" className="study-primary min-h-11">
-									<Link href="/chat/new?mode=practice">Practice Problems</Link>
+									<Link prefetch={false} href="/chat/new?mode=practice">Practice Problems</Link>
 								</Button>
 								<Button asChild size="sm" variant="outline" className="min-h-11">
-									<Link href="/exams">Plan an Exam or Goal</Link>
+									<Link prefetch={false} href="/exams">Plan an Exam or Goal</Link>
 								</Button>
 							</div>
 						</div>

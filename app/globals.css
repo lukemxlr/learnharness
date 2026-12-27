@@ -969,6 +969,17 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 		--text-sm: 14.5px;
 	}
 }
+/* Match the hydrated w-72 rail and w-0 -mr-3 toggle slot during boot. */
+html[data-lh-sidebar-open] [data-sidebar-boot] .study-sidebar {
+	/* Override max-lg:hidden before React knows about the Electron bridge. */
+	display: block;
+	width: calc(72 * var(--spacing));
+}
+html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
+	width: 0;
+	margin-right: calc(-3 * var(--spacing));
+}
+
 .study-sidebar > div {
 	background: color-mix(in srgb, var(--card) 65%, var(--background));
 }

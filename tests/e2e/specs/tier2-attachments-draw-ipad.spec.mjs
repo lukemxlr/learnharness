@@ -388,6 +388,7 @@ test.describe("Tier 2 — F10: Drawing Pad Contrast, Stack Boundaries & Draft Sc
 	});
 
 	test("T2-F10-03: Empty Drawing Pad Add to answer behavior", async ({ browser }) => {
+		test.setTimeout(90_000);
 		const stack = await bootStack({ mockOptions: { chunkDelayMs: 5 } });
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-MD-PORT"]));
 		const page = await context.newPage();

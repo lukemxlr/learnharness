@@ -3,59 +3,10 @@ import { bootStack, loginApi, loginBrowser } from "../helpers/e2e-session.mjs";
 import { assertNoHorizontalOverflow, assertTouchTargets } from "../helpers/layout-assertions.mjs";
 import { VIEWPORT_MATRIX, viewportContextOptions } from "../helpers/viewport-matrix.mjs";
 
-// WebKit can report a cancelled fetch as a pageerror even before it reaches
-// Playwright's network layer. Pair it once, in the outgoing document only.
-async function trackExamErrors(page, errors, prefix = () => "") {
-	const marker = "lh-exam-unload:";
-	let start;
-	page.on("pageerror", (error) => errors.push(prefix() + error.message));
-	page.on("console", (event) => {
-		if (event.type() !== "debug" || !event.text().startsWith(marker)) return;
-		const payload = event.text().slice(marker.length);
-		if (payload === "start") {
-			start = errors.length;
-		} else if (start !== undefined) {
-			for (const url of JSON.parse(payload)) {
-				const message = prefix() + "/" + url + " due to access control checks.";
-				const index = errors.indexOf(message, start);
-				if (index >= 0) {
-					console.log("WebKit background GET failed during unload:", url);
-					errors.splice(index, 1);
-				}
-			}
-			start = undefined;
-		}
-	});
-
-	await page.addInitScript((marker) => {
-		if (window !== window.top) return;
-		let leaving = false;
-		const failed = [];
-		window.addEventListener("beforeunload", () => {
-			leaving = true;
-			console.debug(marker + "start");
-		});
-		window.addEventListener("pagehide", () => {
-			console.debug(marker + JSON.stringify(failed));
-			leaving = false;
-			failed.length = 0;
-		});
-		const fetch = window.fetch;
-		window.fetch = function (input, init) {
-			const result = fetch.call(this, input, init);
-			if ((init?.method ?? input?.method ?? "GET") !== "GET") return result;
-			const url = new URL(input?.url ?? input, document.baseURI);
-			const background = /^\/api\/(models|subscriptions|activity|themes|plugins)$/.test(url.pathname);
-			const prefetch = !url.pathname.startsWith("/api/") && url.searchParams.has("_rsc");
-			if (url.origin !== location.origin || !(background || prefetch)) return result;
-			return result.catch((error) => {
-				if (leaving && error instanceof TypeError && error.message === "Load failed") {
-					failed.push(url.host + url.pathname + url.search);
-				}
-				throw error;
-			});
-		};
-	}, marker);
+// Keep browser errors verbatim, including teardown. A concurrent failed
+// request provides diagnostic context but cannot establish causality.
+function trackExamErrors(page, errors, prefix = () => "") {
+	page.on("pageerror", error => errors.push(prefix() + error.message));
 }
 
 test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)", () => {
@@ -67,7 +18,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 		const context = await browser.newContext(viewportContextOptions(VIEWPORT_MATRIX["VP-DESK-REF"]));
 		const page = await context.newPage();
 		const pageErrors = [];
-		page.on("pageerror", (err) => pageErrors.push(err.message));
+		trackExamErrors(page, pageErrors);
 
 		try {
 			await loginBrowser(page, stack.baseUrl);
@@ -103,11 +54,11 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			await page.mouse.click(point.x, point.y);
 			await expect(page).toHaveURL(/\/dashboard$/);
 			await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
-			expect(pageErrors).toEqual([]);
 		} finally {
 			await context.close();
 			await stack.cleanup();
 		}
+		expect(pageErrors).toEqual([]);
 	});
 
 	test("T2-EXAM-02: Exams & Goals workspace, ?tab=practice-exams deep link, Practice Exam KaTeX + reload autosave + Printable A4 Sheet", async ({
@@ -119,7 +70,8 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 		const pageErrors = [];
 
 		try {
-			await trackExamErrors(page, pageErrors);
+			trackExamErrors(page, pageErrors);
+			page.on("requestfailed", req => console.warn(req.method(), new URL(req.url()).pathname, req.failure()?.errorText));
 			const { cookie } = await loginApi(stack.baseUrl);
 			// Create an exam goal via API with a math topic
 			const createGoalRes = await fetch(`${stack.baseUrl}/api/goals`, {
@@ -205,14 +157,12 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			const earlierAnswer = "This draft request is still pending.";
 			const recoveredAnswer = "This newer answer must survive reload.";
 			let earlierDraft;
-			let earlierRequest;
 			let releaseEarlierRequest;
 			const heldRequest = new Promise((resolve) => { releaseEarlierRequest = resolve; });
 			await page.route(draftUrl, async (route) => {
 				const draft = route.request().postDataJSON();
 				if (!earlierDraft && Object.values(draft.answers).some((answer) => answer.text === earlierAnswer)) {
 					earlierDraft = draft;
-					earlierRequest = route.request();
 					await heldRequest;
 					await route.abort().catch(() => {});
 				} else {
@@ -230,7 +180,6 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 				const taskId = simulation.tasks[0].id;
 				expect(cachedDraft.answers[taskId].text).toBe(recoveredAnswer);
 				expect(cachedDraft.elapsedSeconds).toBeGreaterThan(savedDraft.elapsedSeconds);
-				const errorsBeforeReload = pageErrors.length;
 				const [recovery] = await Promise.all([
 					page.waitForResponse((response) => response.url() === draftUrl &&
 						response.request().postDataJSON().answers[taskId]?.text === recoveredAnswer),
@@ -240,12 +189,6 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 				await expect(answerBox).toHaveValue(recoveredAnswer);
 				expect(recovery.status()).toBe(200);
 				expect((await recovery.json()).simulation.elapsedSeconds).toBeGreaterThanOrEqual(cachedDraft.elapsedSeconds);
-				// WebKit can report cancellation of the intercepted old PUT as a page error on reload.
-				if (earlierRequest.failure()?.errorText === "Load request cancelled") {
-					const cancelledDraftError = `/${new URL(draftUrl).host}${new URL(draftUrl).pathname} due to access control checks.`;
-					const index = pageErrors.indexOf(cancelledDraftError, errorsBeforeReload);
-					if (index >= 0) pageErrors.splice(index, 1);
-				}
 				const lateSave = await fetch(draftUrl, {
 					method: "PUT",
 					headers: { "Content-Type": "application/json", Cookie: cookie },
@@ -267,12 +210,11 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			expect(paperRes.status).toBe(200);
 			const paperHtml = await paperRes.text();
 			expect(paperHtml).toContain('class="katex"');
-
-			expect(pageErrors).toEqual([]);
 		} finally {
 			await context.close();
 			await stack.cleanup();
 		}
+		expect(pageErrors).toEqual([]);
 	});
 
 	for (const pace of ["fast", "paced", "menu"]) test("T2-EXAM-03 " + pace + ": Memory, Activity & Exams responsive layout + drawers on iPad Portrait (820x1180) and Split View (507x1180)", async ({
@@ -292,8 +234,7 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 					new URL(req.url()).pathname, req.failure()?.errorText));
 				try {
 					const prefix = () => `${vpKey} ${pace} ${action}: `;
-					if (pace === "fast") await trackExamErrors(page, pageErrors, prefix);
-					else page.on("pageerror", (err) => pageErrors.push(prefix() + err.message));
+					trackExamErrors(page, pageErrors, prefix);
 					await loginBrowser(page, stack.baseUrl);
 					// Keep rapid document loads as a distinct regression test. The
 					// in-app route to Insights goes through Today.

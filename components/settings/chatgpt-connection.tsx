@@ -1,5 +1,6 @@
 "use client";
 
+import { startWhenActive } from "@/components/document-start";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ChatGPTStatus, HeadlessAuthStart } from "@/src/core";
 import { ConnectionDialog, ConnectionFooter, ConnectionRow } from "./connection-controls";
@@ -126,7 +127,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 		const next = publishStatus(value);
 		if (next) reconcile(next);
 	};
-	useEffect(() => {
+	useEffect(() => startWhenActive(() => {
 		mounted.current = true;
 		const refresh = async () => {
 			const request = ++statusSequence.current;
@@ -138,7 +139,7 @@ export function ChatGPTUIProvider({ children }: { children: React.ReactNode }) {
 		void refresh();
 		const off = bridge?.onChange(() => void refresh());
 		return () => { mounted.current = false; generation.current++; loginAttempt.current = null; off?.(); };
-	}, [bridge]);
+	}), [bridge]);
 
 	const managed = dialog?.kind === "manage" ? status.accounts.find((a) => a.id === dialog.accountId) ?? dialog.account : undefined;
 	const managedPresent = !!managed && status.accounts.some((a) => a.id === managed.id);

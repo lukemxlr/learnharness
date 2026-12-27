@@ -223,8 +223,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Today</h1>
 				{!snapshot.isColdStart && (
 					<nav aria-label="Free study" className="ml-auto flex gap-1">
-						<Link href="/chat/new" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><BookOpenIcon className="size-4" />Learn</Link>
-						<Link href="/chat/new?mode=practice" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><DumbbellIcon className="size-4" />Practice</Link>
+						<Link prefetch={false} href="/chat/new" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><BookOpenIcon className="size-4" />Learn</Link>
+						<Link prefetch={false} href="/chat/new?mode=practice" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><DumbbellIcon className="size-4" />Practice</Link>
 					</nav>
 				)}
 			</TopBar>
@@ -328,7 +328,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									{ href: "/chat/new?mode=practice", Icon: DumbbellIcon, title: "Practice", detail: "Try a problem on your own and ask for hints when you need them.", action: "Start practicing" },
 									{ href: "/exams", Icon: GraduationCapIcon, title: "Make a study plan", detail: "Set a goal and turn your materials into a study schedule.", action: "Plan for an exam or goal" },
 								].map(({ href, Icon, title, detail, action }) => (
-									<Link key={href} href={href} className="group flex items-center gap-4 py-5 sm:gap-6 sm:px-3 transition-colors hover:bg-accent/40">
+									<Link prefetch={false} key={href} href={href} className="group flex items-center gap-4 py-5 sm:gap-6 sm:px-3 transition-colors hover:bg-accent/40">
 										<Icon className="size-6 shrink-0 text-[var(--study-ink)]" strokeWidth={1.6} />
 										<span className="flex-1 sm:grid sm:grid-cols-[32%_1fr] sm:items-center sm:gap-3">
 											<span className="block text-xl font-semibold">{title}</span>
@@ -428,7 +428,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											<>
 												<p>No study recommendations are available right now.</p>
 												<Button asChild size="sm" variant="outline">
-													<Link href="/chat/new?mode=practice">Start Practice Problems</Link>
+													<Link prefetch={false} href="/chat/new?mode=practice">Start Practice Problems</Link>
 												</Button>
 											</>
 										)}
@@ -571,6 +571,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											)}
 										</div>
 										<Link
+											prefetch={false}
 											href={`/chat/${latestSession.id}`}
 											aria-label={`Resume ${latestSession.title}`}
 											className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium text-foreground hover:bg-accent"
@@ -592,6 +593,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											<h2 className="text-xl font-semibold text-foreground">Exams &amp; Goals</h2>
 										</div>
 										<Link
+											prefetch={false}
 											href="/exams"
 											className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
 										>
@@ -606,7 +608,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												No active exams or study plans yet.
 											</p>
 											<Button asChild size="sm" variant="outline">
-												<Link href="/exams">Plan for an Exam</Link>
+												<Link prefetch={false} href="/exams">Plan for an Exam</Link>
 											</Button>
 										</div>
 									) : (
@@ -619,6 +621,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
 												return (
 													<Link
+														prefetch={false}
 														key={goal.id}
 														href={`/exams/${goal.id}`}
 														className="block rounded-lg bg-card p-4 transition-colors hover:bg-accent space-y-2.5"
@@ -659,6 +662,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												<h2 className="text-xl font-semibold text-foreground">Recent Activity</h2>
 											</div>
 											<Link
+												prefetch={false}
 												href="/activity"
 												className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
 											>
@@ -693,12 +697,13 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												</div>
 											</div>
 											<Button asChild size="sm" variant={snapshot.flashcards.dueNow > 0 ? "default" : "outline"}>
-												<Link href={snapshot.flashcards.dueNow ? dueFlashcardsHref : "/plugins/flashcards/library"}>{snapshot.flashcards.dueNow ? "Review due" : "Open cards"}</Link>
+												<Link prefetch={false} href={snapshot.flashcards.dueNow ? dueFlashcardsHref : "/plugins/flashcards/library"}>{snapshot.flashcards.dueNow ? "Review due" : "Open cards"}</Link>
 											</Button>
 										</section>
 									)}
 
 									<Link
+										prefetch={false}
 										href="/memory"
 										className="block rounded-2xl border border-border/60 bg-card/80 p-5 transition-colors hover:border-border space-y-3"
 									>
