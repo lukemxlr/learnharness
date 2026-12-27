@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -51,4 +52,11 @@ it("the folder Delete reuses the session dialog's surface with plural wording", 
 	const one = folderDeleteCopy({ sessions: 1, subfolders: 0, notes: 1, parentName: "Top" });
 	assert.match(one.body, /the 1 session inside/);
 	assert.match(one.body, /1 imported notes file inside moves to “Top”\./);
+});
+
+it("the session tree contains the folder rules in its own stacking context", () => {
+	const source = readFileSync("components/sidebar.tsx", "utf8");
+	const rows = source.match(/<div data-testid="session-rows"[^>]*>/)?.[0];
+	assert.ok(rows);
+	assert.match(rows, /className="[^"]*\bisolate\b/);
 });

@@ -1420,7 +1420,8 @@ function SessionsSidebar() {
 				{sessionsExpanded ? (
 				<div data-testid="session-list" className="flex flex-1 flex-col" {...folderDrop.containerProps}>
 					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
-						<div data-testid="session-rows">
+						// Keep z-10 folder rules beneath floating side questions.
+						<div data-testid="session-rows" className="isolate">
 							{creatingFolder?.parentId === null && (
 								<NewFolderRow depth={0} compact={compactSessionList} onDone={() => setCreatingFolder(null)}
 									onCreate={(name) => changeFolders({ action: "create-folder", name, parentId: null })} />
