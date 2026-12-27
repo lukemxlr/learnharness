@@ -873,7 +873,7 @@ export function AgentSection({
 											footer={
 												catalog && catalog.length === 0
 													? "No models — add an AI provider key in AI Providers"
-													: "Used for this study role"
+													: undefined
 											}
 										/>
 									</MenuShell>

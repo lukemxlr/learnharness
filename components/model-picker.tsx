@@ -329,9 +329,7 @@ export function ModelControl({ chatId, onModelChange, coach }: {
 						footer={
 							catalog && catalog.models.length === 0
 								? "Connect a subscription or API key in Settings to choose a model."
-								: chatId
-									? "This session's model"
-									: "Default model for new sessions"
+								: undefined
 						}
 					/>
 				</MenuShell>
@@ -349,7 +347,6 @@ export function ModelControl({ chatId, onModelChange, coach }: {
 						effectiveLevel={effectiveLevel}
 						onPick={(level) => apply(effectiveProvider ?? "", effectiveId ?? "", level as ThinkingLevel)}
 						empty={catalog ? (effectiveId ? `${prettyModel(effectiveId)} has no thinking levels.` : "Pick a model first.") : "Loading…"}
-						footer="Levels this model actually supports"
 					/>
 					{error && <div className="mt-1 text-destructive">{error}</div>}
 				</MenuShell>
