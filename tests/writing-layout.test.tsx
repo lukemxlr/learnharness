@@ -211,7 +211,15 @@ describe("B01 WritingLayout and multi-owner session drawer", () => {
 		assert.equal(sidebarState.isDrawer, false);
 		assert.equal(workspace.style.getPropertyValue("--question-share"), "30%");
 
+		// Return to 1180px so isDrawer is actively true, then verify unmount releases it cleanly.
+		setSize(frame, 1180, 820);
+		setSize(session, 1180, 820);
+		setSize(workspace, 1180, 820);
+		await act(async () => { resize.notify(); });
+		assert.equal(sidebarState.isDrawer, true);
+
 		await act(async () => { root!.render(<Wrapper />); });
+		assert.equal(sidebarState.isDrawer, false, "unmounting WritingLayout releases active drawer claim");
 		assert.equal(workspace.dataset.writingLayout, undefined);
 		assert.equal(workspace.style.getPropertyValue("--question-share"), "");
 		assert.equal(workspace.style.getPropertyValue("--sheet-fraction"), "");
@@ -230,6 +238,23 @@ describe("B01 WritingLayout and multi-owner session drawer", () => {
 
 		await act(async () => { renderTask({ id: "t1", input: { question: "Derive projectile independence" } }); });
 		assert.equal(workspace.dataset.writingLayout, "below");
+
+		// Exercise below-mode Home/End keys and vertical pointer drag (including chromeStyle stacking).
+		const belowDivider = mount.querySelector<HTMLDivElement>('[role="separator"]')!;
+		await act(async () => {
+			belowDivider.dispatchEvent(Object.assign(new dom.window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Home" }));
+		});
+		assert.equal(belowDivider.getAttribute("aria-valuenow"), "30");
+		await act(async () => {
+			belowDivider.dispatchEvent(Object.assign(new dom.window.Event("keydown", { bubbles: true, cancelable: true }), { key: "End" }));
+		});
+		assert.equal(belowDivider.getAttribute("aria-valuenow"), "70");
+		await act(async () => {
+			belowDivider.dispatchEvent(Object.assign(new dom.window.Event("pointerdown", { bubbles: true, cancelable: true }), { isPrimary: true, button: 0, pointerId: 7, clientY: 500 }));
+			belowDivider.dispatchEvent(Object.assign(new dom.window.Event("pointermove", { bubbles: true, cancelable: true }), { pointerId: 7, clientY: 264 }));
+			belowDivider.dispatchEvent(Object.assign(new dom.window.Event("pointerup", { bubbles: true, cancelable: true }), { pointerId: 7 }));
+		});
+		assert.equal(belowDivider.getAttribute("aria-valuenow"), "50");
 
 		const besideBtn = mount.querySelector<HTMLButtonElement>('button[aria-label="Sheet beside"]')!;
 		await act(async () => { besideBtn.click(); });
@@ -256,14 +281,47 @@ describe("B01 WritingLayout and multi-owner session drawer", () => {
 		assert.equal(workspace.dataset.writingLayout, "beside");
 		assert.equal(mount.querySelector('[role="separator"]')!.getAttribute("aria-valuenow"), customShare);
 
-		// Collapsing shows single-line summary and uncollapses automatically on a new task id.
+		// Collapsing shows single-line summary, yields while an inline <aside> panel opens, and uncollapses on a new task id.
 		await act(async () => { mount.querySelector<HTMLButtonElement>('button[aria-label="Collapse question"]')!.click(); });
 		assert.equal(workspace.dataset.writingLayout, "compact");
 		assert.match(mount.querySelector('button[aria-label="Expand question"]')!.textContent ?? "", /Derive projectile independence/);
 
+		// Inserting a direct <aside> (e.g. SessionMemoryPanel) yields compact and beside until removed.
+		const aside = dom.document.createElement("aside") as unknown as HTMLElement;
+		await act(async () => {
+			workspace.appendChild(aside);
+			await Promise.resolve();
+		});
+		assert.equal(workspace.dataset.writingLayout, "below", "opening <aside> yields compact/beside so the panel stays visible");
+		assert.equal(mount.querySelector<HTMLButtonElement>('button[aria-label="Sheet beside"]')!.disabled, true);
+		await act(async () => {
+			aside.remove();
+			await Promise.resolve();
+		});
+		assert.equal(workspace.dataset.writingLayout, "compact", "closing <aside> restores compact mode");
+
 		await act(async () => { renderTask({ id: "t2", input: undefined }); });
 		assert.equal(workspace.dataset.writingLayout, "beside");
 		assert.equal(mount.querySelector('button[aria-label="Collapse question"]')!.textContent, "Session");
+	});
+
+	it("applies chromeStyle z-index to bar and divider so the 44px divider hit target clears the surface frame", async () => {
+		const { frame, session, workspace, mount } = setupDom(true);
+		setSize(frame, 1180, 820);
+		setSize(session, 1180, 820);
+		setSize(workspace, 1180, 820);
+		const Wrapper = createWrapper();
+		root = createRoot(mount);
+
+		await act(async () => {
+			root!.render(
+				<Wrapper>
+					<WritingLayout workspace={workspace} task={{ id: "z1", input: { statement: "Check z-index" } }} chromeStyle={{ zIndex: 101 }} />
+				</Wrapper>,
+			);
+		});
+		assert.equal(mount.querySelector<HTMLElement>(".writing-bar")!.style.zIndex, "101");
+		assert.equal(mount.querySelector<HTMLElement>('[role="separator"]')!.style.zIndex, "101");
 	});
 
 	it("keeps session drawer active while either independent owner still requires it", async () => {

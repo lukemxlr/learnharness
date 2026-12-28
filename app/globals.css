@@ -1102,9 +1102,12 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 [data-drawing-alongside] {
 	container: session-workspace / inline-size;
 	--writing-inset: var(--lh-vv-bottom-inset, 0px);
-	--sheet-height: calc((100% - var(--writing-inset)) * var(--sheet-fraction, .5));
 	--writing-bar: 44px;
 	--writing-gap: 12px;
+	--sheet-height: min(
+		calc((100% - var(--writing-inset)) * var(--sheet-fraction, .5)),
+		max(0px, 100% - var(--writing-bar) - var(--writing-gap) - var(--writing-inset))
+	);
 }
 [data-drawing-alongside] > [data-session-surface-region] { z-index: 51; }
 [data-drawing-alongside] [data-plugin-session-surface][inert] { visibility: hidden; }
@@ -1130,9 +1133,9 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 	margin-right: calc(100% - var(--question-share) + var(--writing-gap));
 }
 [data-writing-layout="beside"] [data-plugin-session-surface-frame] { left: var(--question-share); }
-[data-writing-layout="compact"] > :is([role="log"], aside) { visibility: hidden; }
+[data-writing-layout="compact"] > [role="log"] { visibility: hidden; }
 @media (width < 64rem) {
-	[data-writing-layout] > aside { position: absolute; }
+	[data-writing-layout] > aside { position: absolute; z-index: 52; }
 }
 .writing-bar, .writing-divider {
 	user-select: none;

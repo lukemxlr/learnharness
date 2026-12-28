@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronDown, ChevronUp, Columns2, Rows2 } from "lucide-react";
 import { useSidebar } from "./sidebar";
 
@@ -28,21 +28,23 @@ function measure(workspace: HTMLElement) {
 	const panelWidth = session ? Math.max(0, session.clientWidth - width) : 0;
 	const hasPanel = !!workspace.querySelector(":scope > aside");
 	return {
-		width, height: workspace.clientHeight, panelWidth,
+		width, height: workspace.clientHeight, panelWidth, hasPanel,
 		fits: width >= SIDE_BY_SIDE && !hasPanel,
 		canRequest: !hasPanel && width + reclaimable >= SIDE_BY_SIDE,
 	};
 }
 
 /** The session and plugin own the editors. Only their geometry changes here. */
-export function WritingLayout({ workspace, task }: { workspace: HTMLElement; task: WritingTask }) {
+export function WritingLayout({ workspace, task, chromeStyle }: {
+	workspace: HTMLElement; task: WritingTask; chromeStyle?: CSSProperties;
+}) {
 	const [size, setSize] = useState(() => measure(workspace));
 	const [preferBeside, setPreferBeside] = useState(() => window.matchMedia?.("(orientation: landscape)")?.matches ?? false);
 	const { reportSessionDrawer } = useSidebar();
 	const [widthShare, setWidthShare] = useState(DEFAULT_SHARE);
 	const [heightShare, setHeightShare] = useState(50);
 	const [folded, setFolded] = useState<string | null>(null);
-	const compact = folded === task.id;
+	const compact = folded === task.id && !size.hasPanel;
 	const beside = preferBeside && size.fits;
 	const min = beside ? Math.ceil(100 * (MIN_QUESTION + DIVIDER) / size.width) : 30;
 	const max = beside ? Math.min(65, Math.floor(100 - 100 * MIN_SHEET / size.width)) : 70;
@@ -73,6 +75,7 @@ export function WritingLayout({ workspace, task }: { workspace: HTMLElement; tas
 	}, [workspace, preferBeside, reportSessionDrawer]);
 
 	useLayoutEffect(() => {
+		if (compact) drag.current = null;
 		workspace.dataset.writingLayout = compact ? "compact" : beside ? "beside" : "below";
 		workspace.style.setProperty("--question-share", share + "%");
 		workspace.style.setProperty("--sheet-fraction", String(1 - share / 100));
@@ -85,7 +88,7 @@ export function WritingLayout({ workspace, task }: { workspace: HTMLElement; tas
 
 	const label = summary(task.input);
 	return <>
-		<div className="writing-bar pointer-events-auto absolute inset-x-0 top-0 flex h-11 items-center gap-1 border-b bg-background px-1 text-sm">
+		<div className="writing-bar pointer-events-auto absolute inset-x-0 top-0 flex h-11 items-center gap-1 border-b bg-background px-1 text-sm" style={chromeStyle}>
 			<button type="button" aria-label={compact ? "Expand question" : "Collapse question"}
 				aria-expanded={!compact} title={label} onClick={() => setFolded(compact ? null : task.id)}
 				className="flex h-11 min-w-0 flex-1 items-center gap-2 px-2">
@@ -108,6 +111,7 @@ export function WritingLayout({ workspace, task }: { workspace: HTMLElement; tas
 			aria-valuemin={min} aria-valuemax={max} aria-valuenow={share}
 			aria-valuetext={share + "% question, " + (100 - share) + "% sheet"}
 			className="writing-divider pointer-events-auto absolute flex touch-none items-center justify-center bg-muted"
+			style={chromeStyle}
 			onPointerDown={e => {
 				if (!e.isPrimary || e.button !== 0 || drag.current) return;
 				try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch {}

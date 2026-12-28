@@ -84,6 +84,7 @@ export function SurfaceRegion({ target, children, writingTask }: {
 	target: PluginSurfaceTarget | undefined; children?: ReactNode; writingTask?: WritingTask;
 }) {
 	const controller = useInteractionLayers();
+	const chromeStyle = useSurfaceChromeStyle(target);
 	const [stack, setStack] = useState<HTMLDivElement | null>(null);
 	const [writing, setWriting] = useState<HTMLElement | null>(null);
 	useLayoutEffect(() => {
@@ -145,6 +146,6 @@ export function SurfaceRegion({ target, children, writingTask }: {
 	return <div ref={setStack} data-session-surface-region="" className="pointer-events-none absolute inset-0">
 		{children}
 		<div data-session-surface-mounts="" style={{ display: "contents" }} />
-		{writing && writingTask && <WritingLayout workspace={writing} task={writingTask} />}
+		{writing && writingTask && <WritingLayout workspace={writing} task={writingTask} chromeStyle={chromeStyle} />}
 	</div>;
 }

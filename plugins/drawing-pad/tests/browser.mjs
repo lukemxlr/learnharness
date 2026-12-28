@@ -68,13 +68,16 @@ try {
     .split("/* Drawing Pad workspace */")[1].split("/* End Drawing Pad workspace */")[0];
   await page.setContent(`<style>body{margin:0}aside{position:fixed;inset:0 0 0 auto;z-index:50}
     [data-plugin-session-surface-frame]{position:absolute;inset:0;box-sizing:border-box;z-index:101}
-    ${workspaceCss}</style><main data-drawing-alongside style="position:relative;top:60px;height:calc(100dvh - 60px)">
+    ${workspaceCss}</style><main data-drawing-alongside data-writing-layout="below" style="position:relative;top:60px;height:calc(100dvh - 60px)">
     <button id="floating" style="position:fixed;top:100px;left:100px;z-index:60">Side question</button>
     <aside><button>Unpin</button><button>Close</button></aside>
     <div data-session-surface-region style="position:absolute;inset:0"><div data-plugin-session-surface-frame></div></div></main>`);
-  assert.equal(await page.evaluate(() => document.querySelector("aside").getBoundingClientRect().top),
-    await page.evaluate(() => document.querySelector("[data-plugin-session-surface-frame]").getBoundingClientRect().bottom));
-  group("portrait side question header starts below the sheet and top bar");
+  assert.deepEqual(await page.evaluate(() => {
+    const aside = document.querySelector("aside").getBoundingClientRect();
+    const frame = document.querySelector("[data-plugin-session-surface-frame]").getBoundingClientRect();
+    return { top: Math.round(aside.top), gap: Math.round(frame.top - aside.bottom) };
+  }), { top: 104, gap: 12 });
+  group("portrait side panel sits between the writing bar and the sheet below");
   assert.equal(await page.evaluate(() => {
     const button = document.querySelector("#floating");
     const { left, top } = button.getBoundingClientRect();
