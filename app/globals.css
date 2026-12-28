@@ -1109,8 +1109,17 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 }
 .study-primary:hover { filter: brightness(1.09); }
 .study-focus {
+	container: study-focus / inline-size;
 	background: color-mix(in srgb, var(--study-ink) 7%, var(--card));
 	border-inline-start: 3px solid var(--study-ink);
+}
+.study-focus-motif {
+	display: none;
+}
+@container study-focus (min-width: 44rem) {
+	.study-focus-motif {
+		display: block;
+	}
 }
 .study-start h2 {
 	font-size: clamp(2.25rem, 4vw, 3.75rem);

@@ -747,3 +747,216 @@ test("A01.3: 507/820 px side question + pinned drawing pad preserves draft, sele
 		await stack.cleanup();
 	}
 });
+
+for (const theme of ["default", "ivory"]) {
+	test(`A01.5: Today math motif by explicit subject only, hidden when narrow, and safe across states (${theme})`, async ({ page }) => {
+		test.setTimeout(180_000);
+		const stack = await prepareStack();
+		try {
+			const settingsPath = path.join(stack.ctrl.dataDir, "settings.json");
+			const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+			settings.appearance.theme = theme;
+			fs.writeFileSync(settingsPath, JSON.stringify(settings));
+			await stack.ctrl.start();
+			const { cookie } = await loginApi(stack.baseUrl);
+			const apiJson = async (method, urlPath, body) => {
+				const res = await fetch(`${stack.baseUrl}${urlPath}`, {
+					method,
+					headers: { "Content-Type": "application/json", Cookie: cookie },
+					...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+				});
+				return { status: res.status, body: await res.json().catch(() => null) };
+			};
+			await loginBrowser(page, stack.baseUrl);
+
+			// Track any external image/SVG requests (must be 0)
+			const externalRequests = [];
+			page.on("request", (req) => {
+				const url = req.url();
+				if (!url.startsWith(stack.baseUrl) && !url.startsWith("data:") && !url.startsWith("blob:")) {
+					externalRequests.push(url);
+				}
+			});
+
+			// 1. Seed a Math exam goal so heroRecommendation.subject === "Mathematik"
+			const examDate = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
+			const mathGoalRes = await apiJson("POST", "/api/goals", {
+				kind: "exam",
+				title: "Analysis Klausur",
+				subject: "Mathematik",
+				examDate,
+				topics: ["Grenzwerte und Stetigkeit", "Differenzierbarkeit"],
+			});
+			expect(mathGoalRes.status).toBe(201);
+			const mathGoalId = mathGoalRes.body.goal.id;
+
+			await page.setViewportSize({ width: 1280, height: 900 });
+			await page.goto(`${stack.baseUrl}/`);
+			await expect(page.locator("html")).toHaveClass(theme === "ivory" ? /\blight\b/ : /\bdark\b/);
+
+			const focusCard = page.locator("[data-testid='dashboard-next-actions'] .study-focus");
+			await expect(focusCard).toBeVisible();
+			await expect(focusCard).toContainText("Mathematik");
+			await expect(focusCard).toContainText("Grenzwerte und Stetigkeit");
+
+			const motif = focusCard.getByTestId("hero-subject-motif");
+			await expect(motif).toHaveCount(1);
+			await expect(motif).toBeVisible();
+			await expect(motif).toHaveAttribute("aria-hidden", "true");
+			await expect(motif).toHaveAttribute("data-subject-motif", "math");
+
+			// Verify SVG uses currentColor, has no separate card chrome, and does not overlap text or CTA
+			const motifMetrics = await focusCard.evaluate((card) => {
+				const svg = card.querySelector('[data-testid="hero-subject-motif"]');
+				const textBlock = card.querySelector("h3")?.parentElement;
+				const cta = card.querySelector("button");
+				if (!svg || !textBlock || !cta) return null;
+				const sRect = svg.getBoundingClientRect();
+				const tRect = textBlock.getBoundingClientRect();
+				const cRect = cta.getBoundingClientRect();
+				const cs = getComputedStyle(svg);
+				const overlaps = (a, b) => !(a.right <= b.left + 0.5 || a.left >= b.right - 0.5 || a.bottom <= b.top + 0.5 || a.top >= b.bottom - 0.5);
+				return {
+					tag: svg.tagName.toLowerCase(),
+					stroke: svg.getAttribute("stroke"),
+					bg: cs.backgroundColor,
+					borderWidth: parseFloat(cs.borderTopWidth),
+					width: sRect.width,
+					height: sRect.height,
+					overlapsText: overlaps(sRect, tRect),
+					overlapsCta: overlaps(sRect, cRect),
+				};
+			});
+			expect(motifMetrics).not.toBeNull();
+			expect(motifMetrics.tag).toBe("svg");
+			expect(motifMetrics.stroke).toBe("currentColor");
+			expect(motifMetrics.borderWidth).toBe(0);
+			expect(motifMetrics.width).toBeGreaterThan(24);
+			expect(motifMetrics.height).toBeGreaterThan(24);
+			expect(motifMetrics.overlapsText).toBe(false);
+			expect(motifMetrics.overlapsCta).toBe(false);
+
+			if (process.env.LH_E2E_ARTIFACTS_DIR) {
+				await settle(page);
+				await page.screenshot({ path: path.join(process.env.LH_E2E_ARTIFACTS_DIR, `a01-5-today-math-${theme}-1280.png`) });
+			}
+
+			// 2. Narrow widths (507 and 375 px): motif MUST be hidden and reserve zero space
+			for (const width of [507, 375]) {
+				await page.setViewportSize({ width, height: 900 });
+				await settle(page);
+				await expect(motif).toBeHidden();
+				const startBtn = focusCard.getByRole("button", { name: /Start Now|Continue Learning/i });
+				await expect(startBtn).toBeVisible();
+				const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+				expect(overflow, `no horizontal overflow at ${width}px`).toBeLessThanOrEqual(1);
+			}
+
+			// 3. Start Now -> real session -> return to Today -> "Continue Learning" (resumable) works with motif
+			await page.setViewportSize({ width: 1280, height: 900 });
+			await focusCard.getByRole("button", { name: "Start Now" }).click();
+			await page.waitForURL(/\/chat\/[^/]+$/, { timeout: 15_000 });
+			// No hero motif inside session/practice area
+			await expect(page.getByTestId("hero-subject-motif")).toHaveCount(0);
+
+			await page.goto(`${stack.baseUrl}/`);
+			await expect(focusCard.getByRole("button", { name: "Continue Learning" })).toBeVisible();
+			await expect(focusCard.getByRole("button", { name: "Start fresh" })).toBeVisible();
+			await expect(motif).toBeVisible();
+			await page.setViewportSize({ width: 507, height: 900 });
+			await expect(motif).toBeHidden();
+			await page.setViewportSize({ width: 1280, height: 900 });
+
+			// 4. Practice session must NEVER show any subject illustration
+			await page.goto(`${stack.baseUrl}/chat/chat_synth_prac_01`);
+			await expect(page.getByTestId("hero-subject-motif")).toHaveCount(0);
+
+			// 5. Mixed subject ("Mathematik & Physik") and title-only math with empty subject must render NOTHING
+			await apiJson("DELETE", `/api/goals/${mathGoalId}`);
+			const mixedRes = await apiJson("POST", "/api/goals", {
+				kind: "exam",
+				title: "Mathematik & Physik Grundlagen",
+				subject: "Mathematik & Physik",
+				examDate,
+				topics: ["Vektorrechnung und Mechanik"],
+			});
+			expect(mixedRes.status).toBe(201);
+
+			await page.goto(`${stack.baseUrl}/`);
+			await expect(focusCard).toBeVisible();
+			await expect(focusCard).toContainText("Mathematik & Physik");
+			await expect(focusCard.getByTestId("hero-subject-motif")).toHaveCount(0);
+			await expect(focusCard.getByRole("button", { name: "Start Now" })).toBeVisible();
+
+			if (process.env.LH_E2E_ARTIFACTS_DIR) {
+				await settle(page);
+				await page.screenshot({ path: path.join(process.env.LH_E2E_ARTIFACTS_DIR, `a01-5-today-plain-${theme}-1280.png`) });
+			}
+
+			// Verify title containing "Mathematik" with empty subject renders NOTHING (0 DOM nodes, zero reserved space)
+			await page.route("**/api/dashboard*", async (route) => {
+				const resp = await route.fetch();
+				const json = await resp.json();
+				for (const key of ["10", "25", "45"]) {
+					if (json.recommendationsByBudget?.[key]?.[0]) {
+						json.recommendationsByBudget[key][0].title = "Mathematik: Lineare Algebra";
+						json.recommendationsByBudget[key][0].subject = "";
+					}
+				}
+				await route.fulfill({ response: resp, json });
+			});
+			await focusCard.getByRole("button", { name: "Show another" }).click();
+			await expect(focusCard).toContainText("Mathematik: Lineare Algebra");
+			await expect(focusCard.getByTestId("hero-subject-motif")).toHaveCount(0);
+			await page.unroute("**/api/dashboard*");
+
+			// Zero external requests for the motif
+			expect(externalRequests).toEqual([]);
+		} finally {
+			await stack.cleanup();
+		}
+	});
+}
+
+test("A01.5: empty profile (cold start) and missing tutor setup keep Today clean and functional", async ({ page }) => {
+	test.setTimeout(180_000);
+	const stack = await prepareStack({ seedProfile: false });
+	try {
+		await stack.ctrl.start();
+		const { cookie } = await loginApi(stack.baseUrl);
+		await loginBrowser(page, stack.baseUrl);
+
+		// 1. Cold start: no hero-subject-motif, cold-start view renders cleanly
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.goto(`${stack.baseUrl}/`);
+		await expect(page.getByTestId("dashboard-cold-start")).toBeVisible();
+		await expect(page.getByTestId("hero-subject-motif")).toHaveCount(0);
+
+		// 2. Non-cold-start profile with missing tutor setup (needsAiSetup) + Math goal
+		const examDate = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
+		const goalRes = await fetch(`${stack.baseUrl}/api/goals`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Cookie: cookie },
+			body: JSON.stringify({
+				kind: "exam",
+				title: "Lineare Algebra",
+				subject: "Math",
+				examDate,
+				topics: ["Eigenwerte"],
+			}),
+		});
+		expect(goalRes.status).toBe(201);
+
+		await page.goto(`${stack.baseUrl}/`);
+		await expect(page.getByTestId("dashboard-ai-setup-banner")).toBeVisible();
+		const focusCard = page.locator("[data-testid='dashboard-next-actions'] .study-focus");
+		await expect(focusCard).toBeVisible();
+		const motif = focusCard.getByTestId("hero-subject-motif");
+		await expect(motif).toBeVisible();
+		await page.setViewportSize({ width: 375, height: 900 });
+		await expect(motif).toBeHidden();
+		await expect(page.getByRole("button", { name: "Set up tutor" })).toBeVisible();
+	} finally {
+		await stack.cleanup();
+	}
+});

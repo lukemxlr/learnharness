@@ -39,6 +39,7 @@ import { SetupDialog } from "@/components/setup-dialog";
 import { formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
+import { subjectMotifFor } from "./subject-motif";
 
 const BUDGETS: readonly TimeBudgetMinutes[] = [10, 25, 45];
 
@@ -463,6 +464,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 												</p>
 											</div>
 
+											{subjectMotifFor(heroRecommendation.subject) === "math" && <HeroMathMotif />}
+
 											<div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-stretch">
 												<Button
 													type="button"
@@ -788,6 +791,33 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				onDone={() => setSetupOpen(false)}
 			/>
 		</div>
+	);
+}
+
+/** Subtle geometric line motif for explicit Mathematics recommendations on Today. */
+function HeroMathMotif() {
+	return (
+		<svg
+			viewBox="0 0 120 84"
+			aria-hidden="true"
+			data-testid="hero-subject-motif"
+			data-subject-motif="math"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.25"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			className="study-focus-motif pointer-events-none h-20 w-28 shrink-0 select-none text-[var(--study-ink)]/50"
+		>
+			{/* Coordinate axes */}
+			<path d="M12 68H110M24 10V76" opacity="0.45" />
+			{/* Unit arc & construction geometry */}
+			<circle cx="56" cy="48" r="20" strokeDasharray="2.5 3.5" opacity="0.55" />
+			{/* Smooth curve and tangent line */}
+			<path d="M16 64C34 62 46 50 58 34C70 18 86 16 104 20" strokeWidth="1.5" opacity="0.85" />
+			<path d="M36 58L82 14" opacity="0.6" />
+			<circle cx="58" cy="34" r="2.75" fill="currentColor" />
+		</svg>
 	);
 }
 

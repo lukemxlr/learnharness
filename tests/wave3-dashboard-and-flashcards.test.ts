@@ -134,4 +134,41 @@ describe("Wave 3 — M4 Dashboard, Start Page & Read-Only Flashcards FSRS-6 Brid
 		assert.equal(snap.exams[0]!.readiness.daysRemaining, 10);
 		assert.ok(snap.recommendationsByBudget["25"].length >= 1);
 	});
+
+	it("A01.5: resolves the Today subject motif exclusively from an explicit allowlisted subject", async () => {
+		const { subjectMotifFor } = await import("../components/dashboard/subject-motif.ts");
+
+		// Exact allowlist after trim + lowercase
+		for (const valid of ["Mathematik", "mathematik", "  MATHEMATIK  ", "Mathematics", "mathematics", "Math", " math\t"]) {
+			assert.equal(subjectMotifFor(valid), "math", `expected math motif for ${JSON.stringify(valid)}`);
+		}
+
+		// Empty, missing, mixed, or non-allowlisted subjects must return null
+		for (const invalid of [
+			undefined,
+			null,
+			"",
+			"   ",
+			"General",
+			"Physik",
+			"Physics",
+			"Chemie",
+			"Mathematik & Physik",
+			"Mathematik / Informatik",
+			"Applied Mathematics",
+			"Higher Math",
+			"Algebra",
+			"Analysis",
+		]) {
+			assert.equal(subjectMotifFor(invalid), null, `expected null motif for ${JSON.stringify(invalid)}`);
+		}
+
+		// A title containing "Mathematik" with empty/missing subject must never activate the motif
+		const heroWithMathTitleOnly = {
+			title: "Mathematik: Lineare Algebra",
+			subject: "",
+		};
+		assert.equal(subjectMotifFor(heroWithMathTitleOnly.subject), null);
+		assert.equal(subjectMotifFor(undefined), null);
+	});
 });
