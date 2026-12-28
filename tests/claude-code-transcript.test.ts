@@ -9,7 +9,7 @@ import test from "node:test";
 
 import type { AssistantMessage, Message, SystemMessage, Tool, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 
-import { toClaudeInput, toStreamJsonLine } from "../src/agent/claude-code/transcript.ts";
+import { REPLAY_HEAD, REPLAY_TAIL, toClaudeInput, toStreamJsonLine } from "../src/agent/claude-code/transcript.ts";
 
 const READ_TOOL: Tool = { name: "read", description: "Read a file", parameters: { type: "object", properties: {} } };
 const WRITE_TOOL: Tool = { name: "write", description: "Write a file", parameters: { type: "object", properties: {} } };
@@ -88,12 +88,14 @@ test("history renders user, assistant text, tool call name+JSON args and tool re
 		user("summarise it"),
 	];
 	const expected = [
+		REPLAY_HEAD,
 		"[user]\nopen notes.md",
 		"[assistant]\nReading it.",
-		'[tool call mcp__learnharness__read] {"path":"notes.md"}',
+		'[earlier call to mcp__learnharness__read] {"path":"notes.md"}',
 		"[tool result mcp__learnharness__read]\n# Notes",
 		"[assistant]\nIt has a heading.",
 		"[user]\nsummarise it",
+		REPLAY_TAIL,
 	].join("\n\n");
 	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
 });
@@ -107,10 +109,12 @@ test("error tool results are marked as errors in the replay", () => {
 		user("why?"),
 	];
 	const expected = [
+		REPLAY_HEAD,
 		"[user]\nopen missing.md",
-		'[tool call mcp__learnharness__read] {"path":"missing.md"}',
+		'[earlier call to mcp__learnharness__read] {"path":"missing.md"}',
 		"[tool result mcp__learnharness__read error]\nENOENT",
 		"[user]\nwhy?",
+		REPLAY_TAIL,
 	].join("\n\n");
 	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
 });
@@ -127,11 +131,11 @@ test("images in user and tool-result content become base64 image blocks", () => 
 		user("compare"),
 	];
 	assert.deepEqual(toClaudeInput(messages).userContent, [
-		{ type: "text", text: "[user]\nlook" },
+		{ type: "text", text: `${REPLAY_HEAD}\n\n[user]\nlook` },
 		{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
-		{ type: "text", text: "[tool call mcp__learnharness__screenshot] {}\n\n[tool result mcp__learnharness__screenshot]" },
+		{ type: "text", text: "[earlier call to mcp__learnharness__screenshot] {}\n\n[tool result mcp__learnharness__screenshot]" },
 		{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "BBBB" } },
-		{ type: "text", text: "[user]\ncompare" },
+		{ type: "text", text: `[user]\ncompare\n\n${REPLAY_TAIL}` },
 	]);
 });
 
@@ -142,7 +146,7 @@ test("transcript ending on a tool result renders as history with no trailing use
 		assistant([{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "notes.md" } }]),
 		toolResult("read", [{ type: "text", text: "# Notes" }]),
 	];
-	const expected = ["[user]\nopen notes.md", '[tool call mcp__learnharness__read] {"path":"notes.md"}', "[tool result mcp__learnharness__read]\n# Notes"].join("\n\n");
+	const expected = [REPLAY_HEAD, "[user]\nopen notes.md", '[earlier call to mcp__learnharness__read] {"path":"notes.md"}', "[tool result mcp__learnharness__read]\n# Notes", REPLAY_TAIL].join("\n\n");
 	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
 });
 
@@ -156,11 +160,13 @@ test("a same-name call from a different provider and its result retain their ori
 		toolResult("read", [{ type: "text", text: "B" }]),
 	];
 	const expected = [
+		REPLAY_HEAD,
 		"[user]\ncompare notes",
-		'[tool call read] {"path":"a"}',
+		'[earlier call to read] {"path":"a"}',
 		"[tool result read]\nA",
-		'[tool call mcp__learnharness__read] {"path":"b"}',
+		'[earlier call to mcp__learnharness__read] {"path":"b"}',
 		"[tool result mcp__learnharness__read]\nB",
+		REPLAY_TAIL,
 	].join("\n\n");
 	const canonical = JSON.stringify(messages);
 	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
@@ -180,12 +186,14 @@ test("a replay result gets an MCP label only for a preceding call with the same 
 		toolResult("read", [{ type: "text", text: "Match" }]),
 	];
 	const expected = [
+		REPLAY_HEAD,
 		"[tool result read]\nBefore the call",
-		"[tool call mcp__learnharness__read] {}",
-		"[tool call mcp__learnharness__read] {}",
+		"[earlier call to mcp__learnharness__read] {}",
+		"[earlier call to mcp__learnharness__read] {}",
 		"[tool result write]\nWrong name",
 		"[tool result read]\nNo call",
 		"[tool result mcp__learnharness__read]\nMatch",
+		REPLAY_TAIL,
 	].join("\n\n");
 	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
 });
@@ -204,12 +212,14 @@ test("unknown, already-namespaced and colliding tool labels stay as recorded", (
 		toolResult(prefixed, [{ type: "text", text: "B" }]),
 	];
 	const expected = [
-		"[tool call read] {}",
-		"[tool call unknown_tool] {}",
-		"[tool call mcp__other__weather] {}",
-		`[tool call ${prefixed}] {}`,
+		REPLAY_HEAD,
+		"[earlier call to read] {}",
+		"[earlier call to unknown_tool] {}",
+		"[earlier call to mcp__other__weather] {}",
+		`[earlier call to ${prefixed}] {}`,
 		"[tool result read]\nA",
 		`[tool result ${prefixed}]\nB`,
+		REPLAY_TAIL,
 	].join("\n\n");
 	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
 });
@@ -217,7 +227,7 @@ test("unknown, already-namespaced and colliding tool labels stay as recorded", (
 test("a reused call ID is ambiguous and leaves both calls and the result unchanged", () => {
 	const call = { type: "toolCall" as const, id: "read-1", name: "read", arguments: {} };
 	const messages: Message[] = [system({ toolsAdded: [READ_TOOL] }), assistant([call, { ...call }]), toolResult("read", [])];
-	const expected = "[tool call read] {}\n\n[tool call read] {}\n\n[tool result read]";
+	const expected = [REPLAY_HEAD, "[earlier call to read] {}", "[earlier call to read] {}", "[tool result read]", REPLAY_TAIL].join("\n\n");
 	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: expected }]);
 });
 
@@ -228,7 +238,7 @@ test("a call and result without a usable ID retain their original labels", () =>
 		assistant([{ type: "toolCall", id, name: "read", arguments: {} }]),
 		toolResult("read", [], false, id),
 	];
-	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: "[tool call read] {}\n\n[tool result read]" }]);
+	assert.deepEqual(toClaudeInput(messages).userContent, [{ type: "text", text: [REPLAY_HEAD, "[earlier call to read] {}", "[tool result read]", REPLAY_TAIL].join("\n\n") }]);
 });
 
 test("a previously declared tool no longer exposed by the new child keeps its original name", () => {
@@ -241,10 +251,12 @@ test("a previously declared tool no longer exposed by the new child keeps its or
 		user("next"),
 	];
 	const expected = [
+		REPLAY_HEAD,
 		"[user]\nopen notes.md",
-		'[tool call read] {"path":"notes.md"}',
+		'[earlier call to read] {"path":"notes.md"}',
 		"[tool result read]\n# Notes",
 		"[user]\nnext",
+		REPLAY_TAIL,
 	].join("\n\n");
 	const input = toClaudeInput(messages);
 	assert.deepEqual(input.tools, []);
@@ -268,4 +280,21 @@ test('toStreamJsonLine emits {"type":"user","message":{"role":"user","content":[
 		type: "user",
 		message: { role: "user", content: [{ type: "text", text: "hi" }] },
 	});
+});
+
+test("replayed quizzes are historical records even when their MCP name is available", () => {
+	const messages: Message[] = [
+		system({ toolsAdded: [{ ...READ_TOOL, name: "quiz" }] }),
+		user("quiz me"),
+		assistant([{ type: "toolCall", id: "quiz-1", name: "quiz", arguments: { question: "Q?" } }]),
+		toolResult("quiz", [{ type: "text", text: "answered" }]),
+		user("next"),
+	];
+	const [block] = toClaudeInput(messages).userContent;
+	assert.ok(block?.type === "text");
+	assert.doesNotMatch(block.text, /\[tool call /);
+	assert.match(block.text, /^\[LearnHarness replay:/);
+	assert.ok(block.text.includes('[earlier call to mcp__learnharness__quiz] {"question":"Q?"}'));
+	assert.ok(block.text.includes("[tool result mcp__learnharness__quiz]\nanswered"));
+	assert.match(block.text, /tool-calling interface\.\]$/);
 });

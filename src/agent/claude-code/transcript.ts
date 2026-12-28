@@ -16,6 +16,10 @@ export type ClaudeInput = {
 
 type ReplayPart = string | ImageContent;
 
+// Replays can include unfinished calls. Mark them as history without claiming success.
+export const REPLAY_HEAD = "[LearnHarness replay: earlier tool calls are records from this conversation. Writing a call as text does not run it.]";
+export const REPLAY_TAIL = "[End of replay. Continue as the tutor. To use a tool, call it through the tool-calling interface.]";
+
 function toImageBlock(image: ImageContent): ClaudeContentBlock {
 	return { type: "image", source: { type: "base64", media_type: image.mimeType, data: image.data } };
 }
@@ -74,7 +78,7 @@ function getReplayParts(message: Message, messageIndex: number, names: ReadonlyM
 				if (block.type === "text") return [`[assistant]\n${block.text}`];
 				if (block.type === "toolCall") {
 					const name = names.get(block.id)?.mcp ?? block.name;
-					return [`[tool call ${name}] ${JSON.stringify(block.arguments)}`];
+					return [`[earlier call to ${name}] ${JSON.stringify(block.arguments)}`];
 				}
 				return [];
 			});
@@ -122,7 +126,9 @@ function toUserContent(conversation: Message[], tools: Tool[]): ClaudeContentBlo
 	if (conversation.length === 1 && first?.role === "user") return toUnlabelledBlocks(first.content);
 
 	const names = getReplayToolNames(conversation, tools);
-	return toContentBlocks(conversation.flatMap((message, index) => getReplayParts(message, index, names)));
+	const parts = conversation.flatMap((message, index) => getReplayParts(message, index, names));
+	const hasToolCalls = conversation.some((message) => message.role === "assistant" && message.content.some((block) => block.type === "toolCall"));
+	return toContentBlocks(hasToolCalls ? [REPLAY_HEAD, ...parts, REPLAY_TAIL] : parts);
 }
 
 export function toClaudeInput(messages: Message[]): ClaudeInput {

@@ -40,8 +40,10 @@ const TMP_DATA = mkdtempSync(join(tmpdir(), "lh-claude-code-stream-"));
 process.env.LH_DATA_DIR = TMP_DATA;
 after(() => rmSync(TMP_DATA, { recursive: true, force: true }));
 
+const { isNarrationBlock } = await import("../src/agent/narration-guard.ts");
 const { parseCliLine } = await import("../src/agent/claude-code/cli-events.ts");
 const { ClaudeCodeError } = await import("../src/agent/claude-code/constants.ts");
+const { rejectedSendToUserReason } = await import("../src/agent/claude-code/rejected-output.ts");
 const { LIVE_PROCESS_IDLE_TIMEOUT_MS, liveProcessIdleTimeoutMs } = await import("../src/agent/claude-code/live-processes.ts");
 const { CLAUDE_CODE_MODELS, createClaudeCodeProvider } = await import("../src/agent/claude-code/provider.ts");
 const { authEnvRecord } = await import("../src/core/auth-env.ts");
@@ -77,8 +79,14 @@ type RunCall = {
 
 type ScenarioRun = { events: AssistantMessageEvent[]; calls: RunCall[] };
 
-function readFixtureLines(name: string): string[] {
+function readRawFixtureLines(name: string): string[] {
 	return readFileSync(join(FIXTURES, name), "utf8").split("\n").filter(Boolean);
+}
+
+// The recordings have a different tool set from the synthetic scenarios.
+// Supply the matching init event explicitly when testing bridge discovery.
+function readFixtureLines(name: string): string[] {
+	return readRawFixtureLines(name).filter((line) => JSON.parse(line).subtype !== "init");
 }
 
 function getFlagValue(args: string[], flag: string): string {
@@ -382,6 +390,36 @@ test("thinking deltas map to thinking_*", async (t) => {
 	]);
 });
 
+test("signature deltas land on the thinking block so the narration guard recognizes it", async (t) => {
+	const signature = Buffer.from("\u0008\u0001narration-summary").toString("base64");
+	const split = Math.floor(signature.length / 8) * 4;
+	const { events } = await runScenario(t, [
+		streamEvent({ type: "message_start", message: { usage: {} } }),
+		streamEvent({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Feedback for the learner." } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: signature.slice(0, split) } }),
+		streamEvent({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: signature.slice(split) } }),
+		streamEvent({ type: "content_block_stop", index: 0 }),
+		streamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: {} }),
+		streamEvent({ type: "message_stop" }),
+	]);
+
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	assert.deepEqual(done.message.content, [
+		{ type: "thinking", thinking: "Feedback for the learner.", thinkingSignature: signature },
+	]);
+	const [block] = done.message.content;
+	assert.ok(block);
+	assert.equal(isNarrationBlock(block), true);
+});
+
+test("parseCliLine maps a signature_delta to a signatureDelta event", () => {
+	const line = streamEvent({ type: "content_block_delta", index: 2, delta: { type: "signature_delta", signature: "c2ln" } });
+
+	assert.deepEqual(parseCliLine(line), { type: "signatureDelta", index: 2, signature: "c2ln" });
+});
+
 test("tool scenario ends with toolcall_end (Claude's tool_use id, unprefixed name) and done(toolUse)", async (t) => {
 	const { events } = await runScenario(t, getToolScenario());
 
@@ -457,6 +495,7 @@ test("a harness tool called by its bare name is left to the CLI, and the prefixe
 	const toolMessage = await runTurn(streamFunction, [HI]);
 
 	assert.deepEqual(toolMessage.content, [{ type: "toolCall", id: retry.id, name: "read", arguments: { path: "a" } }]);
+	assert.equal(rejectedSendToUserReason(toolMessage), undefined, "other bare calls do not trigger the output guard");
 	const reply = await runTurn(streamFunction, [HI, toolMessage, toToolResult(retry, "contents of a")]);
 	assert.equal(getText(reply), "contents of a");
 	await assertCleanedUp(getOnlyCall(calls));
@@ -480,6 +519,35 @@ test("a bare harness call beside a prefixed one admits only the prefixed call", 
 	assert.deepEqual(toolMessage.content, [{ type: "toolCall", id: prefixed.id, name: "read", arguments: { path: "a" } }]);
 	const reply = await runTurn(streamFunction, [HI, toolMessage, toToolResult(prefixed, "contents of a")]);
 	assert.equal(getText(reply), "contents of a");
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("bare send_to_user is signaled privately for the admitted response only (#791)", async (t) => {
+	const bare: ToolUse = { id: "toolu_bare_recorded", name: "send_to_user", arguments: { message: "lost" } };
+	const prefixed: ToolUse = { id: "toolu_prefixed_recorded", name: "read", arguments: { path: "a" } };
+	const prefixedMessage = toToolUseMessage([prefixed]);
+	const { runClaude, calls } = createFakeRun(t, [
+		...prefixedMessage.slice(0, -2),
+		...bareToolUse(1, bare),
+		...prefixedMessage.slice(-2),
+		rejectBareCall(bare),
+		callTool(prefixed),
+		REPLY,
+	]);
+	const tools: Tool[] = ["read", "send_to_user"].map((name) => ({ name, description: "Test harness tool", parameters: { type: "object", properties: {} } }));
+	const streamFunction = createClaudeCodeStreamFunction(runClaude);
+	const first = await collectEvents(streamFunction(getModel(), normalizeContext({ messages: [HI], tools }), { sessionId: SESSION_ID }));
+	const done = getLastEvent(first);
+	assert.ok(done.type === "done");
+	assert.equal(rejectedSendToUserReason(done.message), "bare-name");
+	assert.equal(rejectedSendToUserReason(structuredClone(done.message)), undefined);
+	assert.deepEqual(done.message.content, [{ type: "toolCall", ...prefixed }]);
+	assert.doesNotMatch(JSON.stringify(first), /cliRejectedBareCalls|toolu_bare_recorded/);
+	const next = await collectEvents(streamFunction(getModel(), normalizeContext({ messages: [HI, done.message, toToolResult(prefixed, "contents of a")], tools }), { sessionId: SESSION_ID }));
+	const reply = getLastEvent(next);
+	assert.ok(reply.type === "done");
+	assert.equal(rejectedSendToUserReason(reply.message), undefined);
+	assert.doesNotMatch(JSON.stringify(next), /cliRejectedBareCalls/);
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
@@ -590,11 +658,10 @@ test("a bare name from a removed tool is not tolerated when no tools are declare
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
-test("cancellation after a bare-only rejection aborts the wait and cleans up the process", async (t) => {
-	const bare: ToolUse = { id: "toolu_bare_cancelled", name: "read", arguments: {} };
-	const fake = createFakeRun(t, [
-		...toBareToolUseMessage([bare]), rejectBareCall(bare), JSON.stringify({ fake: "checkpoint" }), HOLD,
-	]);
+for (const rejection of ["bare-name", "invalid-json"] as const) test(`cancellation after a ${rejection} rejection aborts the wait and cleans up the process`, async (t) => {
+	const rejected: ToolUse = { id: "toolu_cancelled", name: "read", arguments: {} };
+	const lines = rejection === "bare-name" ? [...toBareToolUseMessage([rejected]), rejectBareCall(rejected)] : toUnparsedToolUseMessage(rejected);
+	const fake = createFakeRun(t, [...lines, JSON.stringify({ fake: "checkpoint" }), HOLD]);
 	const controller = new AbortController();
 	t.after(() => controller.abort());
 	let checkpointSeen = false;
@@ -613,6 +680,114 @@ test("cancellation after a bare-only rejection aborts the wait and cleans up the
 	assert.equal(events.some((event) => event.type === "toolcall_end"), false);
 	await assertCleanedUp(getOnlyCall(fake.calls));
 });
+
+// Inputs the CLI cannot parse. Pi's parser would repair a raw newline in a string.
+const UNPARSED_INPUTS = {
+	"a second argument format inside the JSON": '{"path": \n<parameter name="path">"a"',
+	"a raw newline inside a string": '{"path": "a\nb"}',
+	"whitespace-only input": ' \n ',
+};
+const UNPARSED_INPUT = UNPARSED_INPUTS["a second argument format inside the JSON"];
+
+function rejectUnparsedInput(toolUse: ToolUse): string {
+	const content = `<tool_use_error>InputValidationError: mcp__learnharness__${toolUse.name} was called with input that could not be parsed as JSON.</tool_use_error>`;
+	return JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: toolUse.id, is_error: true, content }] } });
+}
+
+function unparsedToolUse(index: number, toolUse: ToolUse, input = UNPARSED_INPUT): string[] {
+	return [
+		streamEvent({ type: "content_block_start", index, content_block: { type: "tool_use", id: toolUse.id, name: `mcp__learnharness__${toolUse.name}`, input: {} } }),
+		streamEvent({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: input } }),
+		streamEvent({ type: "content_block_stop", index }),
+	];
+}
+
+/** A message whose only call has input the CLI cannot parse. The CLI answers that call itself before the message ends. */
+function toUnparsedToolUseMessage(unparsed: ToolUse, input?: string): string[] {
+	const message = toToolUseMessage([]);
+	return [...message.slice(0, -2), ...unparsedToolUse(0, unparsed, input), rejectUnparsedInput(unparsed), ...message.slice(-2)];
+}
+
+for (const [name, input] of Object.entries(UNPARSED_INPUTS)) test(`a call with ${name} is left to the CLI, and the retried call is admitted`, async (t) => {
+	const unparsed: ToolUse = { id: "toolu_unparsed_only", name: "read", arguments: {} };
+	const retry: ToolUse = { id: "toolu_unparsed_retry", name: "read", arguments: { path: "a" } };
+	const { runClaude, calls } = createFakeRun(t, [
+		...toUnparsedToolUseMessage(unparsed, input),
+		...toToolUseMessage([retry]), callTool(retry), REPLY,
+	]);
+	const stream = createClaudeCodeStreamFunction(runClaude);
+	const message = await runTurn(stream, [HI]);
+	assert.deepEqual(message.content, [{ type: "toolCall", ...retry }]);
+	assert.equal(rejectedSendToUserReason(message), undefined, "other malformed calls do not trigger the output guard");
+	const reply = await runTurn(stream, [HI, message, toToolResult(retry, "contents of a")]);
+	assert.equal(getText(reply), "contents of a");
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("a tool with empty arguments and no input deltas retains its normal lifecycle", async (t) => {
+	const call: ToolUse = { id: "toolu_empty_input", name: "get_weather", arguments: {} };
+	const message = toToolUseMessage([call]);
+	// No input_json_delta is needed for the empty object.
+	message.splice(2, 1);
+	const { events, calls } = await runScenario(t, [...message, callTool(call), HOLD], { sessionId: undefined });
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	assert.deepEqual(done.message.content, [{ type: "toolCall", ...call }]);
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("a call the CLI could not parse after a valid one is rejected once the valid call has its result, and its retry is admitted", async (t) => {
+	const valid: ToolUse = { id: "toolu_valid_mixed", name: "read", arguments: { path: "first" } };
+	const unparsed: ToolUse = { id: "toolu_unparsed_mixed", name: "read", arguments: {} };
+	const retry: ToolUse = { id: "toolu_retry_mixed", name: "read", arguments: { path: "a" } };
+	const validMessage = toToolUseMessage([valid]);
+	const { runClaude, calls } = createFakeRun(t, [
+		...validMessage.slice(0, -2), ...unparsedToolUse(1, unparsed), ...validMessage.slice(-2),
+		// The CLI runs the calls in order: it rejects the second one only after the first has its result.
+		callTool(valid), rejectUnparsedInput(unparsed),
+		...toToolUseMessage([retry]), callTool(retry), REPLY,
+	]);
+	const stream = createClaudeCodeStreamFunction(runClaude);
+	const first = await runTurn(stream, [HI]);
+	assert.deepEqual(first.content, [{ type: "toolCall", ...valid }]);
+	const firstResult = toToolResult(valid, "contents of first");
+	const second = await runTurn(stream, [HI, first, firstResult]);
+	assert.deepEqual(second.content, [{ type: "toolCall", ...retry }]);
+	const reply = await runTurn(stream, [HI, first, firstResult, second, toToolResult(retry, "contents of a")]);
+	assert.equal(getText(reply), "contents of first | contents of a");
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("a call the CLI could not parse may be followed by ordinary text instead of a retry", async (t) => {
+	const unparsed: ToolUse = { id: "toolu_unparsed_then_text", name: "read", arguments: {} };
+	const { events, calls } = await runScenario(t, [
+		...toUnparsedToolUseMessage(unparsed), ...readFixtureLines("text.jsonl"), HOLD,
+	]);
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	assert.equal(done.reason, "stop");
+	assert.equal(getText(done.message), "hello there");
+	assert.equal(events.some((event) => event.type === "toolcall_end"), false);
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+{
+	const unparsed: ToolUse = { id: "toolu_unparsed_before_failure", name: "read", arguments: {} };
+	const retry: ToolUse = { id: "toolu_retry_after_unparsed", name: "read", arguments: { path: "a" } };
+	const failures = [
+		{ name: "an MCP request for the call the CLI rejected", lines: [...toToolUseMessage([retry]), callTool({ ...retry, id: unparsed.id })], error: /does not match its streamed tool intent/ },
+		{ name: "a retry rejected after its message ended", lines: [...toToolUseMessage([retry]), rejectUnparsedInput(retry)], error: /refused.*before MCP admission/ },
+		{ name: "CLI exit before the retry", lines: [exitWith(1, "")], error: /exited with code 1/ },
+	];
+	for (const failure of failures) test(`unparsed-input tolerance still rejects ${failure.name}`, async (t) => {
+		const { events, calls } = await runScenario(t, [
+			...toUnparsedToolUseMessage(unparsed), ...failure.lines, HOLD,
+		]);
+		assert.match(getErrorMessage(events) ?? "", failure.error);
+		assert.equal(events.some((event) => event.type === "toolcall_start" || event.type === "toolcall_end"), false);
+		await assertCleanedUp(getOnlyCall(calls));
+	});
+}
 
 test("usage maps input/output/cacheRead/cacheWrite with zero cost, message_delta overriding message_start", async (t) => {
 	const { events } = await runScenario(t, getToolScenario());
@@ -651,7 +826,7 @@ test('missing binary → error "claude CLI not found"', async () => {
 });
 
 test('signed-out fixture → error "not signed in"', async (t) => {
-	const { events, calls } = await runScenario(t, [...readFixtureLines("signed-out.jsonl"), exitWith(1, "")]);
+	const { events, calls } = await runScenario(t, [...readRawFixtureLines("signed-out.jsonl"), exitWith(1, "")]);
 	assert.equal(getErrorMessage(events), ClaudeCodeError.NotSignedIn);
 	await assertCleanedUp(getOnlyCall(calls));
 });
@@ -701,6 +876,94 @@ test("refusal stop reason → error", async (t) => {
 		streamEvent({ type: "message_stop" }),
 	]);
 	assert.equal(getErrorMessage(events), "The model refused to complete the request");
+});
+
+/** What the CLI streams when a response breaks off and it retries: the open block closed, then a marked message_stop. */
+function abandonedAttempt(blocks: string[], openIndex: number): string[] {
+	return [
+		streamEvent({ type: "message_start", message: { usage: { output_tokens: 8 } } }),
+		...blocks,
+		streamEvent({ type: "content_block_stop", index: openIndex }),
+		JSON.stringify({ type: "stream_event", event: { type: "message_stop" }, abandoned_blocks: { api_message_id: "msg_abandoned", from_block_index: 0 } }),
+		JSON.stringify({ type: "system", subtype: "api_retry", attempt: 1, error: "unknown" }),
+	];
+}
+
+const OPEN_THINKING = streamEvent({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } });
+const NON_STREAMED_ANSWER = JSON.stringify({ type: "assistant", error: null, message: { content: [{ type: "text", text: "non-streamed answer" }] } });
+
+test("an attempt the CLI abandons and retries is replaced by the retried message", async (t) => {
+	const { events, calls } = await runScenario(t, [...abandonedAttempt([OPEN_THINKING], 0), ...readFixtureLines("text.jsonl")]);
+
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done", `turn ended with ${done.type}`);
+	assert.equal(done.reason, "stop");
+	assert.deepEqual(done.message.content, [{ type: "text", text: "hello there" }]);
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("a tool call from an abandoned attempt is never admitted; the retried call is", async (t) => {
+	const stale: ToolUse = { id: "toolu_abandoned", name: "read", arguments: { path: "stale" } };
+	const retried: ToolUse = { id: "toolu_retried", name: "read", arguments: { path: "a" } };
+	const staleBlocks = toToolUseMessage([stale]).slice(1, -3);
+	const { runClaude, calls } = createFakeRun(t, [...abandonedAttempt([...staleBlocks, OPEN_THINKING.replace('"index":0', '"index":1')], 1), ...toToolUseMessage([retried]), callTool(retried), REPLY]);
+	const streamFunction = createClaudeCodeStreamFunction(runClaude);
+
+	const toolMessage = await runTurn(streamFunction, [HI]);
+	assert.deepEqual(toolMessage.content, [{ type: "toolCall", id: retried.id, name: "read", arguments: { path: "a" } }]);
+	const reply = await runTurn(streamFunction, [HI, toolMessage, toToolResult(retried, "contents of a")]);
+	assert.equal(getText(reply), "contents of a");
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+for (const [abandonedReason, priorReason] of [
+	["bare-name", undefined], ["bare-name", "bare-name"], ["invalid-json", undefined], ["bare-name", "invalid-json"],
+] as const) {
+	test(`abandoned response rolls back its ${abandonedReason} output signal (earlier rejection: ${priorReason})`, async (t) => {
+		const rejected: ToolUse = { id: "toolu_abandoned_output", name: "send_to_user", arguments: { message: "lost" } };
+		const prior: ToolUse = { ...rejected, id: "toolu_prior_output" };
+		const prefixed: ToolUse = { id: "toolu_retry_read", name: "read", arguments: { path: "a" } };
+		const invalidOutput = '{"message": "lost"';
+		const priorLines = priorReason === "bare-name" ? [...toBareToolUseMessage([prior]), rejectBareCall(prior)]
+			: priorReason === "invalid-json" ? toUnparsedToolUseMessage(prior, invalidOutput) : [];
+		const abandonedBlocks = abandonedReason === "bare-name" ? bareToolUse(0, rejected) : unparsedToolUse(0, rejected, invalidOutput);
+		const { runClaude, calls } = createFakeRun(t, [
+			...priorLines,
+			...abandonedAttempt([...abandonedBlocks, OPEN_THINKING.replace('"index":0', '"index":1')], 1),
+			...toToolUseMessage([prefixed]), callTool(prefixed), REPLY,
+		]);
+		const tools: Tool[] = ["read", "send_to_user"].map((name) => ({ name, description: "Test harness tool", parameters: { type: "object", properties: {} } }));
+		const stream = createClaudeCodeStreamFunction(runClaude);
+		const first = await collectEvents(stream(getModel(), normalizeContext({ messages: [HI], tools }), { sessionId: SESSION_ID }));
+		const done = getLastEvent(first);
+		assert.ok(done.type === "done");
+		assert.deepEqual(done.message.content, [{ type: "toolCall", ...prefixed }]);
+		assert.equal(rejectedSendToUserReason(done.message), priorReason);
+		const next = await collectEvents(stream(getModel(), normalizeContext({ messages: [HI, done.message, toToolResult(prefixed, "contents of a")], tools }), { sessionId: SESSION_ID }));
+		assert.equal(getLastEvent(next).type, "done");
+		await assertCleanedUp(getOnlyCall(calls));
+	});
+}
+
+test("a non-streamed fallback answer after an abandoned attempt fails the turn instead of hanging", async (t) => {
+	const { events, calls } = await runScenario(t, [
+		...abandonedAttempt([OPEN_THINKING], 0),
+		NON_STREAMED_ANSWER,
+		JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "non-streamed answer" }),
+		HOLD,
+	]);
+
+	assert.equal(getErrorMessage(events), "claude CLI finished without streaming its response");
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("a tool call from a non-streamed fallback answer is never admitted", async (t) => {
+	const readA: ToolUse = { id: "toolu_fallback_a", name: "read", arguments: { path: "a" } };
+	const { events, calls } = await runScenario(t, [...abandonedAttempt([OPEN_THINKING], 0), NON_STREAMED_ANSWER, JSON.stringify({ fake: "start-call", ...JSON.parse(callTool(readA)) }), HOLD]);
+
+	assert.equal(events.some((event) => event.type === "toolcall_end"), false);
+	assert.match(getErrorMessage(events) ?? "", /did not stream/);
+	await assertCleanedUp(getOnlyCall(calls));
 });
 
 test("non-zero exit mid-stream → error naming the exit code, stderr logged not shown, process and temp dirs gone", async (t) => {
@@ -918,13 +1181,97 @@ test("writes one user prompt after local-only control initialization and summary
 	assert(lines.slice(3).every((line) => JSON.parse(line).request.detail === "summary"));
 });
 
-test("parseCliLine ignores non-JSON, system, rate-limit and successful result lines", () => {
+const BRIDGE_UNREACHABLE = /could not reach the LearnHarness tool bridge/;
+
+/** CLI init lines as the real CLI 2.1.322 prints them (issue #571). */
+function initLine(tools: string[], bridgeStatus?: string): string {
+	return JSON.stringify({
+		type: "system",
+		subtype: "init",
+		tools,
+		mcp_servers: bridgeStatus ? [{ name: "learnharness", status: bridgeStatus }] : [],
+	});
+}
+
+test("an init line with no tools and a failed bridge fails the turn before any model text", async (t) => {
+	const { events } = await runScenario(t, [initLine([], "failed"), ...readFixtureLines("text.jsonl"), HOLD]);
+
+	assert.match(getErrorMessage(events) ?? "", BRIDGE_UNREACHABLE);
+	assert.equal(events.some((event) => event.type === "text_delta"), false);
+});
+
+test("a connected bridge that lacks a declared tool fails the turn before any model text", async (t) => {
+	const { events } = await runScenario(t, [initLine(["mcp__learnharness__read"], "connected"), ...readFixtureLines("text.jsonl"), HOLD]);
+
+	assert.match(getErrorMessage(events) ?? "", BRIDGE_UNREACHABLE);
+	assert.equal(events.some((event) => event.type === "text_delta"), false);
+});
+
+test("a healthy init line from the recorded tool turn lets the turn proceed", async (t) => {
+	const recordedInit = readRawFixtureLines("tool.jsonl")[0];
+	assert.ok(recordedInit);
+	assert.ok(recordedInit.includes('"mcp__learnharness__get_weather"'));
+	const weather: ToolUse = { id: "toolu_01JBB4cJsPa585FWb1XrfbNX", name: "get_weather", arguments: { city: "Paris" } };
+	const { runClaude } = createFakeRun(t, [recordedInit, ...toToolUseMessage([weather]), callTool(weather), HOLD]);
+	const tool: Tool = { name: "get_weather", description: "Weather", parameters: { type: "object", properties: {} } };
+	const context = normalizeContext({ systemPrompt: "You are a tutor.", messages: [HI], tools: [tool] });
+	const events = await collectEvents(createClaudeCodeStreamFunction(runClaude)(getModel(), context, { sessionId: SESSION_ID }));
+
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	assert.equal(done.reason, "toolUse");
+	assert.deepEqual(done.message.content, [{ type: "toolCall", ...weather }]);
+});
+
+test("extra tools beyond the declared ones do not fail the turn", async (t) => {
+	const { events } = await runScenario(t, [
+		initLine(["mcp__learnharness__read", "mcp__learnharness__get_weather", "mcp__other__extra"], "connected"),
+		...readFixtureLines("text.jsonl"),
+	]);
+
+	assert.equal(getLastEvent(events).type, "done");
+});
+
+test("a turn that declares no tools proceeds on the recorded empty init line", async (t) => {
+	const { runClaude, calls } = createFakeRun(t, readRawFixtureLines("text.jsonl"));
+	const events = await collectEvents(createClaudeCodeStreamFunction(runClaude)(getModel(), normalizeContext({ messages: [HI], tools: [] })));
+
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	assert.equal(getText(done.message), "hello there");
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("a reported empty bridge cannot start a model response with declared tools", async (t) => {
+	const { events } = await runScenario(t, readRawFixtureLines("text.jsonl"));
+	assert.match(getErrorMessage(events) ?? "", BRIDGE_UNREACHABLE);
+	assert.equal(events.some((event) => event.type === "text_delta"), false);
+});
+
+test("a bridge failure kills the CLI process and removes the temporary turn files", async (t) => {
+	const { events, calls } = await runScenario(t, [initLine([], "failed"), ...readFixtureLines("text.jsonl"), HOLD]);
+
+	assert.match(getErrorMessage(events) ?? "", BRIDGE_UNREACHABLE);
+	await assertCleanedUp(getOnlyCall(calls));
+});
+
+test("parseCliLine ignores non-JSON, incomplete init, rate-limit and successful assistant lines", () => {
 	assert.equal(parseCliLine("not json"), null);
 	assert.equal(parseCliLine("null"), null);
 	assert.equal(parseCliLine('{"type":"system","subtype":"init"}'), null);
+	assert.equal(parseCliLine('{"type":"system","subtype":"init","tools":[]}'), null);
+	assert.equal(parseCliLine('{"type":"system","subtype":"api_retry","attempt":1}'), null);
 	assert.equal(parseCliLine('{"type":"rate_limit_event"}'), null);
-	assert.equal(parseCliLine('{"type":"result","is_error":false,"result":"hello there"}'), null);
 	assert.equal(parseCliLine('{"type":"assistant","error":null,"message":{"content":[{"type":"text","text":"hello there"}]}}'), null);
+});
+
+test("parseCliLine tells an abandoned message_stop and a successful result apart from a normal stop", () => {
+	assert.deepEqual(parseCliLine('{"type":"stream_event","event":{"type":"message_stop"}}'), { type: "messageStop" });
+	assert.deepEqual(
+		parseCliLine('{"type":"stream_event","event":{"type":"message_stop"},"abandoned_blocks":{"api_message_id":"msg_1","from_block_index":0}}'),
+		{ type: "messageAbandoned" },
+	);
+	assert.deepEqual(parseCliLine('{"type":"result","is_error":false,"result":"hello there"}'), { type: "resultSuccess" });
 });
 
 test("trailing toolResults matching a live process continue it: held calls answered, new assistant message streamed, no new spawn", async (t) => {
@@ -1171,7 +1518,7 @@ test("user message after tool results starts fresh with unfinished calls in the 
 	await assertCleanedUp(oldCall);
 
 	const stdin = readFileSync(stdinFile, "utf8");
-	assert.ok(stdin.includes('[tool call mcp__learnharness__read] {\\"path\\":\\"a\\"}'), stdin);
+	assert.ok(stdin.includes('[earlier call to mcp__learnharness__read] {\\"path\\":\\"a\\"}'), stdin);
 	assert.ok(stdin.includes("wait, explain sockets first"), stdin);
 });
 
@@ -1195,6 +1542,7 @@ test("unadmitted tool intent never becomes an executable call", async (t) => {
 });
 
 test("a CLI-rejected malformed call is not exposed for execution", async (t) => {
+	const retry: ToolUse = { id: "toolu_good_json", name: "read", arguments: { path: "a" } };
 	const { runClaude, calls } = createFakeRun(t, [
 		streamEvent({ type: "message_start", message: { usage: {} } }),
 		streamEvent({
@@ -1207,12 +1555,18 @@ test("a CLI-rejected malformed call is not exposed for execution", async (t) => 
 		streamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: {} }),
 		streamEvent({ type: "message_stop" }),
 		JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_bad_json", is_error: true, content: "invalid arguments" }] } }),
-		HOLD,
+		...toToolUseMessage([retry]), callTool(retry), HOLD,
 	]);
+	const controller = new AbortController();
+	t.after(() => controller.abort());
 
-	const events = await collectEvents(createClaudeCodeStreamFunction(runClaude)(getModel(), normalizeContext({ messages: [HI], tools: [READ_TOOL] })));
-	assert.equal(events.some((event) => event.type === "toolcall_end"), false);
-	assert.match(getErrorMessage(events) ?? "", /refused.*before MCP admission/);
+	const context = normalizeContext({ messages: [HI], tools: [READ_TOOL] });
+	const events = await collectEvents(createClaudeCodeStreamFunction(runClaude)(getModel(), context, { sessionId: SESSION_ID, signal: controller.signal }));
+	const done = getLastEvent(events);
+	assert.ok(done.type === "done");
+	// The model's corrected call is the only one that reaches execution.
+	assert.deepEqual(events.filter((event) => event.type === "toolcall_end").map((event) => event.toolCall.id), [retry.id]);
+	controller.abort();
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
@@ -1266,7 +1620,7 @@ test("a tool result arriving after the idle timeout starts fresh with the call a
 	await assertCleanedUp(getOnlyCall(fresh.calls));
 
 	const stdin = readFileSync(stdinFile, "utf8");
-	assert.ok(stdin.includes('[tool call mcp__learnharness__read] {\\"path\\":\\"a\\"}'), stdin);
+	assert.ok(stdin.includes('[earlier call to mcp__learnharness__read] {\\"path\\":\\"a\\"}'), stdin);
 	assert.ok(stdin.includes("[tool result mcp__learnharness__read]"), stdin);
 	assert.ok(stdin.includes("contents of a"), stdin);
 });
