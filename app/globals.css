@@ -996,8 +996,8 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 /* Reading surfaces share a warm ink for orientation and the next action.
    Keep the user’s theme and reading settings in charge of lesson content. */
 
-.study-page, .study-sidebar, .draft-intro {
-	--muted-foreground: color-mix(in srgb, var(--foreground) 70%, var(--background));
+.study-page, .study-sidebar, .draft-intro, [data-session-surface] {
+	--muted-foreground: color-mix(in srgb, var(--foreground) 78%, var(--background));
 }
 @layer components {
 	.study-page, .study-sidebar {
@@ -1022,6 +1022,9 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 .study-sidebar nav a[aria-current="page"] {
 	color: var(--study-ink);
 	background: color-mix(in srgb, var(--study-ink) 11%, transparent);
+}
+.light .study-sidebar nav a[aria-current="page"] {
+	color: color-mix(in srgb, var(--study-ink) 65%, var(--foreground));
 }
 .study-page nav a[aria-current="page"] {
 	color: var(--study-ink);

@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { loginApi, loginBrowser, prepareStack } from "../helpers/e2e-session.mjs";
-import { openDrawingPad } from "../helpers/drawing-pad.mjs";
+import { composerInput, loginApi, loginBrowser, prepareStack, questionInput, tutorRequests } from "../helpers/e2e-session.mjs";
+import { analyzePngPixels, drawingCanvas, drawCanvasStroke, getCanvasSnapshot, openDrawingPad } from "../helpers/drawing-pad.mjs";
 
 async function settle(page) {
 	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -360,6 +360,389 @@ test("A01.2: exam simulation (before & after grading) and expanded visual map ke
 		await page.goto(`${stack.baseUrl}/dashboard`);
 		await expect(page.getByRole("button", { name: "Close sidebar" })).toBeVisible();
 		await expect(page.getByTestId("exit-focus-mode")).toHaveCount(0);
+	} finally {
+		await stack.cleanup();
+	}
+});
+
+async function measureContrast(locator) {
+	return locator.evaluate(el => {
+		const canvas = document.createElement("canvas");
+		canvas.width = 1;
+		canvas.height = 1;
+		const ctx = canvas.getContext("2d");
+		const parseColor = (raw) => {
+			if (!raw || raw === "transparent" || raw === "rgba(0, 0, 0, 0)") return [0, 0, 0, 0];
+			ctx.clearRect(0, 0, 1, 1);
+			ctx.fillStyle = "rgba(0, 0, 0, 0)";
+			ctx.fillStyle = raw;
+			ctx.fillRect(0, 0, 1, 1);
+			const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+			return [r, g, b, a / 255];
+		};
+		const composite = (fg, bg) => {
+			const a = fg[3];
+			return [
+				fg[0] * a + bg[0] * (1 - a),
+				fg[1] * a + bg[1] * (1 - a),
+				fg[2] * a + bg[2] * (1 - a),
+				1,
+			];
+		};
+		const chain = [];
+		for (let node = el; node; node = node.parentElement) {
+			const bg = parseColor(getComputedStyle(node).backgroundColor);
+			if (bg[3] > 0) chain.push(bg);
+		}
+		let bg = [0, 0, 0, 1];
+		for (let i = chain.length - 1; i >= 0; i--) bg = composite(chain[i], bg);
+		const fg = composite(parseColor(getComputedStyle(el).color), bg);
+		const lum = ([r, g, b]) => {
+			const lin = [r, g, b].map(v => {
+				const s = v / 255;
+				return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+			});
+			return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+		};
+		const l1 = lum(fg), l2 = lum(bg);
+		const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+		return {
+			ratio: Math.round(ratio * 100) / 100,
+			fg: `rgb(${Math.round(fg[0])}, ${Math.round(fg[1])}, ${Math.round(fg[2])})`,
+			bg: `rgb(${Math.round(bg[0])}, ${Math.round(bg[1])}, ${Math.round(bg[2])})`,
+		};
+	});
+}
+
+for (const theme of ["default", "ivory"]) {
+	test(`A01.3: contrast, typography, reading width, and long content containment (${theme})`, async ({ page }) => {
+		test.setTimeout(180_000);
+		const stack = await prepareStack();
+		try {
+			const settingsPath = path.join(stack.ctrl.dataDir, "settings.json");
+			const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+			settings.appearance.theme = theme;
+			fs.writeFileSync(settingsPath, JSON.stringify(settings));
+
+			const longChatId = "chat_synth_a01_3_long";
+			const now = "2026-12-28T01:00:00.000Z";
+			fs.writeFileSync(
+				path.join(stack.ctrl.dataDir, "chats", `${longChatId}.json`),
+				JSON.stringify({
+					id: longChatId,
+					title: "Thermodynamik und Reaktionskinetik Geschwindigkeitsgesetz_ohne_Umbruch_1234567890_Langtitel",
+					kind: "teach",
+					createdAt: now,
+					updatedAt: now,
+					version: 2,
+					settings: { model: { provider: "custom", id: "gpt-test-1" }, thinkingLevel: "low" },
+					messages: [
+						{ id: "msg_a013_1", role: "user", content: "Zeige die vollständige Formel und den Code.", timestamp: 1798419600000 },
+						{
+							id: "msg_a013_2",
+							role: "assistant",
+							content: [
+								{
+									type: "text",
+									text: [
+										"Die Reaktionsgeschwindigkeit folgt diesem Zusammenhang:",
+										"",
+										"$$",
+										"\\int_{0}^{\\infty} \\frac{x^{n-1} e^{-x}}{\\Gamma(n)} \\, dx + \\sum_{k=1}^{100} \\frac{\\alpha_k \\beta_k \\gamma_k \\delta_k}{\\sqrt{1 + k^2 + k^4 + k^6 + k^8}} = \\lim_{N \\to \\infty} \\prod_{m=1}^{N} \\left(1 + \\frac{a_m + b_m + c_m}{m^2 + 1}\\right)",
+										"$$",
+										"",
+										"```ts",
+										"const veryLongThermodynamicReactionRateConstantExpressionWithoutBreaks = computeArrheniusFactor(activationEnergyJoulesPerMol, universalGasConstantR, temperatureKelvin) + computeEyringPrefactor(boltzmannConstant, planckConstant);",
+										"```",
+									].join("\n"),
+								},
+							],
+							api: "openai-completions",
+							provider: "custom",
+							model: "gpt-test-1",
+							usage: { input: 50, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 130, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+							stopReason: "stop",
+							timestamp: 1798419610000,
+						},
+					],
+				}),
+			);
+
+			await stack.ctrl.start();
+			const { cookie } = await loginApi(stack.baseUrl);
+			await loginBrowser(page, stack.baseUrl);
+			await page.setViewportSize({ width: 1280, height: 900 });
+
+			// 1. Contrast check on Practice session (with active sidebar and with pinned drawing pad)
+			await page.goto(`${stack.baseUrl}/chat/chat_synth_prac_01`);
+			await expect(page.locator("html")).toHaveClass(theme === "ivory" ? /\blight\b/ : /\bdark\b/);
+			await expect(page.getByRole("button", { name: "Close sidebar" })).toBeVisible();
+
+			const practiceChip = page.locator('[data-testid="phase-chip"][data-phase="practice"]');
+			await expect(practiceChip).toBeVisible();
+			const practiceWithSidebar = await measureContrast(practiceChip);
+			const libraryContrast = await measureContrast(page.getByRole("button", { name: /Library access:/i }));
+			const progressContrast = await measureContrast(page.getByTestId("session-memory-toggle"));
+			const sidebarNavContrast = await measureContrast(page.getByTestId("nav-dashboard"));
+			console.log(`A01.3 contrast (${theme}, sidebar):`, JSON.stringify({
+				practice: practiceWithSidebar,
+				library: libraryContrast,
+				progress: progressContrast,
+				sidebarNav: sidebarNavContrast,
+			}));
+			expect(practiceWithSidebar.ratio, `Practice label contrast (${theme}, sidebar)`).toBeGreaterThanOrEqual(4.5);
+			expect(libraryContrast.ratio, `Library label contrast (${theme})`).toBeGreaterThanOrEqual(4.5);
+			expect(progressContrast.ratio, `Progress label contrast (${theme})`).toBeGreaterThanOrEqual(4.5);
+			expect(sidebarNavContrast.ratio, `Sidebar nav contrast (${theme})`).toBeGreaterThanOrEqual(4.5);
+
+			// Re-measure with pinned Drawing pad open
+			await openDrawingPad(page);
+			await page.getByRole("button", { name: /Pin Drawing pad to right panel/i }).click();
+			await expect(page.locator("[data-right-panel]")).toBeVisible();
+			const practicePinned = await measureContrast(practiceChip);
+			expect(practicePinned.ratio, `Practice label contrast (${theme}, pinned)`).toBeGreaterThanOrEqual(4.5);
+			if (process.env.LH_E2E_ARTIFACTS_DIR) {
+				await settle(page);
+				await page.screenshot({ path: path.join(process.env.LH_E2E_ARTIFACTS_DIR, `a01-3-practice-${theme}-1280.png`) });
+			}
+			await page.getByRole("button", { name: "Hide right panel" }).click();
+
+			// Verify Default dark preserves Gold (--study-ink & .study-primary), and active sidebar nav meets >= 4.5:1 in both themes
+			await page.goto(`${stack.baseUrl}/dashboard`);
+			const activeNavContrast = await measureContrast(page.getByTestId("nav-dashboard"));
+			console.log(`A01.3 active nav contrast (${theme}):`, JSON.stringify(activeNavContrast));
+			expect(activeNavContrast.ratio, `Active sidebar nav contrast (${theme})`).toBeGreaterThanOrEqual(4.5);
+			if (theme === "default") {
+				const studyInk = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--study-ink").trim());
+				expect(studyInk.toLowerCase()).toBe("#e8ba79");
+			}
+
+			// 2. Typography, Full vs --lh-transcript-max, 46rem composer, and long content containment
+			await page.goto(`${stack.baseUrl}/chat/${longChatId}`);
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await settle(page);
+
+			const fonts = await page.evaluate(() => ({
+				title: getComputedStyle(document.querySelector("[data-plugin-chrome-title]")).fontFamily,
+				prose: getComputedStyle(document.querySelector(".lh-prose")).fontFamily,
+				input: getComputedStyle(document.querySelector(".lh-input")).fontFamily,
+			}));
+			expect(fonts.title).toMatch(/lh-cmu|serif/i);
+			expect(fonts.prose).toMatch(/source sans|sans/i);
+			expect(fonts.input).toMatch(/source sans|sans/i);
+
+			// Full width (transcriptMaxWidth: null) vs capped width (transcriptMaxWidth: 46)
+			const fullWidths = await page.evaluate(() => ({
+				col: document.querySelector(".lh-transcript-column").clientWidth,
+				dock: document.querySelector('[data-testid="composer"]').parentElement.clientWidth,
+				main: document.querySelector("[data-session-main]").clientWidth,
+			}));
+			expect(fullWidths.col).toBeGreaterThan(780);
+			expect(fullWidths.dock).toBeLessThanOrEqual(46 * 16 + 2);
+
+			const capRes = await fetch(`${stack.baseUrl}/api/settings/appearance`, {
+				method: "PUT",
+				headers: { "Content-Type": "application/json", Cookie: cookie },
+				body: JSON.stringify({ theme, transcriptMaxWidth: 46 }),
+			});
+			expect(capRes.status).toBe(200);
+			await page.reload();
+			await expect.poll(() =>
+				page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--lh-transcript-max").trim()),
+			).toBe("46rem");
+			await settle(page);
+			const cappedCol = await page.evaluate(() => document.querySelector(".lh-transcript-column").clientWidth);
+			expect(cappedCol).toBeLessThanOrEqual(47 * 16 + 2);
+
+			// Restore Full
+			const fullRes = await fetch(`${stack.baseUrl}/api/settings/appearance`, {
+				method: "PUT",
+				headers: { "Content-Type": "application/json", Cookie: cookie },
+				body: JSON.stringify({ theme }),
+			});
+			expect(fullRes.status).toBe(200);
+			await page.reload();
+			await expect.poll(() =>
+				page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--lh-transcript-max").trim()),
+			).toBe("");
+
+			// Pin Drawing pad and check long KaTeX formula, long code line, and long title at 820px and 507px
+			await openDrawingPad(page);
+			await page.getByRole("button", { name: /Pin Drawing pad to right panel/i }).click();
+			await expect(page.locator("[data-right-panel]")).toBeVisible();
+
+			for (const width of [820, 507]) {
+				await page.setViewportSize({ width, height: 820 });
+				await settle(page);
+				const overflow = await page.evaluate(() => {
+					const main = document.querySelector("[data-session-main]");
+					const mainRect = main.getBoundingClientRect();
+					const composerRect = document.querySelector('[data-testid="composer"]').getBoundingClientRect();
+					const titleRect = document.querySelector("[data-plugin-chrome-title]").getBoundingClientRect();
+					const headerRect = main.querySelector("header").getBoundingClientRect();
+					const katex = document.querySelector(".katex-display") ?? document.querySelector(".katex");
+					const codeScroller = document.querySelector('[data-streamdown="code-block"] pre, [data-streamdown="code-block-body"]');
+					return {
+						docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+						mainOverflow: main.scrollWidth - main.clientWidth,
+						composerOverflow: composerRect.right - mainRect.right,
+						titleOverflow: titleRect.right - headerRect.right,
+						katexDisplay: Boolean(document.querySelector(".katex-display")),
+						katexScrolls: !!katex && katex.scrollWidth > katex.clientWidth,
+						codeScrolls: !!codeScroller && codeScroller.scrollWidth > codeScroller.clientWidth,
+					};
+				});
+				console.log(`A01.3 overflow (${theme}, ${width}px):`, JSON.stringify(overflow));
+				expect(overflow.docOverflow, `doc overflow at ${width}px`).toBeLessThanOrEqual(0);
+				expect(overflow.mainOverflow, `main overflow at ${width}px`).toBeLessThanOrEqual(0);
+				expect(overflow.composerOverflow, `composer overflow at ${width}px`).toBeLessThanOrEqual(1);
+				expect(overflow.titleOverflow, `title overflow at ${width}px`).toBeLessThanOrEqual(1);
+				expect(overflow.katexDisplay, `display math rendered at ${width}px`).toBe(true);
+				expect(overflow.katexScrolls, `KaTeX scrolls horizontally at ${width}px`).toBe(true);
+				expect(overflow.codeScrolls, `Code block scrolls horizontally at ${width}px`).toBe(true);
+				if (width === 820 && process.env.LH_E2E_ARTIFACTS_DIR) {
+					await page.screenshot({ path: path.join(process.env.LH_E2E_ARTIFACTS_DIR, `a01-3-long-${theme}-820.png`) });
+				}
+			}
+		} finally {
+			await stack.cleanup();
+		}
+	});
+}
+
+test("A01.3: 507/820 px side question + pinned drawing pad preserves draft, selection, ink, and separate Send/Next problem", async ({ page }) => {
+	test.setTimeout(180_000);
+	const stack = await prepareStack({ mockOptions: { chunkDelayMs: 5 } });
+	try {
+		const mcChatId = "chat_synth_a01_3_mc";
+		const now = "2026-12-28T01:30:00.000Z";
+		fs.writeFileSync(
+			path.join(stack.ctrl.dataDir, "chats", `${mcChatId}.json`),
+			JSON.stringify({
+				id: mcChatId,
+				title: "A01.3 Side Question & Draft",
+				kind: "teach",
+				createdAt: now,
+				updatedAt: now,
+				version: 2,
+				settings: { model: { provider: "custom", id: "gpt-test-1" }, thinkingLevel: "low" },
+				messages: [
+					{ id: "msg_mc_1", role: "user", content: "Explain projectile motion briefly.", timestamp: 1798421400000 },
+					{
+						id: "msg_mc_2",
+						role: "assistant",
+						content: [
+							{
+								type: "text",
+								text: "In projectile motion near Earth's surface, horizontal velocity stays constant while gravity accelerates the object vertically downward at g.",
+							},
+							{
+								type: "toolCall",
+								id: "call_a013_quiz",
+								name: "quiz",
+								arguments: {
+									type: "predict",
+									question: "What is the vertical acceleration at the highest point of a projectile's trajectory?",
+									options: [
+										{ label: "Zero", value: "zero" },
+										{ label: "g downward", value: "g_downward" },
+										{ label: "g upward", value: "g_upward" },
+									],
+									explanation: "Gravity acts continuously downward with constant acceleration g.",
+									correctAnswer: "g_downward",
+								},
+							},
+						],
+						api: "openai-completions",
+						provider: "custom",
+						model: "gpt-test-1",
+						usage: { input: 50, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 130, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+						stopReason: "toolUse",
+						timestamp: 1798421410000,
+					},
+				],
+			}),
+		);
+
+		await stack.ctrl.start();
+		await loginBrowser(page, stack.baseUrl);
+		await page.setViewportSize({ width: 820, height: 900 });
+
+		// Part A: MC question + thinking draft + pinned Drawing pad + Side question across 820 <-> 507 px
+		await page.goto(`${stack.baseUrl}/chat/${mcChatId}`);
+		await expect(page.getByTestId("question-dock")).toBeVisible({ timeout: 15_000 });
+		await expect(page.getByTestId("side-conversation-button").first()).toBeVisible();
+
+		await page.getByRole("radio").nth(1).click();
+		await expect(page.getByRole("radio").nth(1)).toHaveAttribute("aria-checked", "true");
+		await questionInput(page, "thinking").fill("Zwischenüberlegung für 507 und 820 px");
+
+		// Pin Drawing pad and draw a stroke
+		await openDrawingPad(page);
+		await page.getByRole("button", { name: /Pin Drawing pad to right panel/i }).click();
+		const canvas = drawingCanvas(page);
+		await expect(canvas).toBeVisible();
+		await getCanvasSnapshot(canvas);
+		await drawCanvasStroke(page, canvas, { points: [[0.2, 0.4], [0.75, 0.6]] });
+		const inkBefore = await getCanvasSnapshot(canvas);
+		expect(analyzePngPixels(inkBefore.buffer).strokePixelCount).toBeGreaterThan(0);
+
+		// Open side question, pin it alongside Drawing pad, ask & receive answer, resize 820 -> 507 -> 820
+		await page.getByTestId("side-conversation-button").first().click();
+		await expect(page.getByTestId("side-thread")).toBeVisible();
+		const pinSide = page.getByRole("button", { name: "Dock side conversation" });
+		if (await pinSide.isVisible()) await pinSide.click();
+		await page.getByTestId("side-thread-input").fill("Warum wirkt g auch am Scheitelpunkt?");
+		await page.getByRole("button", { name: "Send side question" }).click();
+		await expect(page.getByTestId("side-helper-message").first()).toBeVisible({ timeout: 15_000 });
+		await expect(page.getByTestId("side-helper-message").first()).not.toHaveText("");
+
+		await page.setViewportSize({ width: 507, height: 900 });
+		await settle(page);
+		await expect(page.getByTestId("side-helper-message").first()).toBeVisible();
+		await expect(page.getByRole("radio").nth(1)).toHaveAttribute("aria-checked", "true");
+		await expect(questionInput(page, "thinking")).toContainText("Zwischenüberlegung für 507 und 820 px");
+
+		await page.setViewportSize({ width: 820, height: 900 });
+		await settle(page);
+		// Return to Drawing pad tab and verify ink preserved alongside MC choice & thinking draft
+		const drawTab = page.locator("[data-right-panel-header]").getByRole("tab", { name: /Drawing pad/i });
+		if (await drawTab.isVisible()) await drawTab.click();
+		await expect(canvas).toBeVisible();
+		await expect.poll(async () => (await getCanvasSnapshot(canvas)).dataUrl === inkBefore.dataUrl).toBe(true);
+		await expect(page.getByRole("radio").nth(1)).toHaveAttribute("aria-checked", "true");
+		await expect(questionInput(page, "thinking")).toContainText("Zwischenüberlegung für 507 und 820 px");
+
+		// Re-select Side question tab and verify attribution & answer persist
+		const sideTab = page.locator("[data-right-panel-header]").getByRole("tab", { name: /Side question/i });
+		if (await sideTab.isVisible()) await sideTab.click();
+		await expect(page.getByTestId("side-learner-message").first()).toContainText("Warum wirkt g auch am Scheitelpunkt?");
+		await expect(page.getByTestId("side-helper-message").first()).toBeVisible();
+
+		// Part B: Practice session at 507 <-> 820 px with pinned Drawing pad — Send vs Next problem stay separate
+		await stack.mock.clearRequests();
+		await page.goto(`${stack.baseUrl}/chat/chat_synth_prac_01`);
+		await page.setViewportSize({ width: 507, height: 900 });
+		await openDrawingPad(page);
+		await page.getByRole("button", { name: /Pin Drawing pad to right panel/i }).click();
+		await expect(page.locator("[data-right-panel]")).toBeVisible();
+
+		const draft = "Rückfrage bei 507 px mit Blatt";
+		await composerInput(page).fill(draft);
+		await page.setViewportSize({ width: 820, height: 900 });
+		await settle(page);
+		await expect(composerInput(page)).toHaveText(draft);
+		await page.setViewportSize({ width: 507, height: 900 });
+		await settle(page);
+		await expect(composerInput(page)).toHaveText(draft);
+
+		await page.getByRole("button", { name: "Send", exact: true }).click();
+		await expect.poll(async () => (await tutorRequests(stack.mock)).length).toBe(1);
+		await page.getByTestId("next-problem-button").click();
+		await expect.poll(async () => (await tutorRequests(stack.mock)).length).toBe(2);
+		const [sentQuestion, nextProblem] = await tutorRequests(stack.mock);
+		expect(sentQuestion.userTexts.at(-1)).toContain(draft);
+		expect(nextProblem.userTexts.at(-1)).toContain("[NEXT PROBLEM]");
 	} finally {
 		await stack.cleanup();
 	}
