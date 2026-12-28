@@ -186,11 +186,18 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
 	const [viewportDrawer, setViewportDrawer] = useState(false);
-	const [drawerOwner, setDrawerOwner] = useState<HTMLElement | null>(null);
+	// A writing sheet and a pinned panel may independently need the drawer.
+	const [drawerOwners, setDrawerOwners] = useState(() => new Set<HTMLElement>());
 	const reportSessionDrawer = useCallback((owner: HTMLElement, needed: boolean) => {
-		setDrawerOwner(current => needed ? owner : current === owner ? null : current);
+		setDrawerOwners(current => {
+			if (current.has(owner) === needed) return current;
+			const next = new Set(current);
+			if (needed) next.add(owner);
+			else next.delete(owner);
+			return next;
+		});
 	}, []);
-	const isDrawer = viewportDrawer || drawerOwner !== null;
+	const isDrawer = viewportDrawer || drawerOwners.size > 0;
 	const [isElectron, setIsElectron] = useState(false);
 	const [focusMode, setFocusMode] = useState(false);
 	const pathname = usePathname();

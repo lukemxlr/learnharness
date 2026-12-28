@@ -2875,7 +2875,10 @@ export function Chat({
 				    INSIDE the session area — absolute inset-0 siblings of the scroller,
 				    so they own the area below the drag bar, right of the sidebar, and
 				    the top bar stays sharp + draggable while a focus is open. */}
-				<SurfaceRegion target={surfaceTarget}>
+				<SurfaceRegion target={surfaceTarget} writingTask={{
+					id: pendingQuestionId ?? practiceId ?? chatId,
+					input: pendingPlugin?.input ?? pending?.input ?? activeProblem?.input,
+				}}>
 				{mermaidFocus !== null && (
 					<MermaidOverlay chart={mermaidFocus} onClose={() => setMermaidFocus(null)} />
 				)}
@@ -3714,7 +3717,7 @@ export function DockOverlay({
 	});
 
 	return (
-		<div className="pointer-events-none absolute inset-x-0" style={{ right: sbInset, bottom: keyboardInset }}>
+		<div data-session-dock="" className="pointer-events-none absolute inset-x-0" style={{ right: sbInset, bottom: keyboardInset }}>
 			<div className={cn("bg-gradient-to-t from-background via-background/85 to-transparent", keyboardInset > 40 ? "h-6" : "h-10")} />
 			<div ref={blockRef} className={cn("relative bg-background pl-[var(--lh-safe-left)] pr-[var(--lh-safe-right)]", keyboardInset > 40 ? "pb-2" : "pb-[max(1.25rem,var(--lh-safe-bottom))]")}>
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>

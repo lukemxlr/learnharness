@@ -1101,43 +1101,88 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 /* Drawing Pad workspace */
 [data-drawing-alongside] {
 	container: session-workspace / inline-size;
-	--sheet-height: max(0px, (100% - var(--lh-vv-bottom-inset, 0px)) / 2);
+	--writing-inset: var(--lh-vv-bottom-inset, 0px);
+	--sheet-height: calc((100% - var(--writing-inset)) * var(--sheet-fraction, .5));
+	--writing-bar: 44px;
+	--writing-gap: 12px;
 }
-/* Keep the dock anchored at the bottom, including above the software keyboard. */
-[data-drawing-alongside] > :is([role="log"], aside) {
-	align-self: flex-end;
-	height: calc(100% - var(--sheet-height));
+[data-drawing-alongside] > [data-session-surface-region] { z-index: 51; }
+[data-drawing-alongside] [data-plugin-session-surface][inert] { visibility: hidden; }
+[data-writing-layout] > :is([role="log"], aside) {
+	align-self: flex-start;
+	margin-top: var(--writing-bar);
+	height: calc(100% - var(--writing-bar));
+}
+[data-writing-layout] [data-plugin-session-surface-frame] {
+	top: var(--writing-bar);
+	bottom: var(--writing-inset);
+}
+[data-writing-layout="below"] > :is([role="log"], aside) {
+	height: calc(100% - var(--writing-bar) - var(--writing-gap) - var(--sheet-height) - var(--writing-inset));
+}
+/* The stacked lesson already ends above the keyboard and the sheet. */
+[data-writing-layout="below"] [data-session-dock] { bottom: 0 !important; }
+[data-writing-layout="below"] [data-plugin-session-surface-frame] {
 	top: auto;
-}
-/* Resolve both panes against the workspace below the session header. */
-@media (width < 64rem) {
-	[data-drawing-alongside] > aside {
-		position: absolute;
-	}
-}
-/* Keep the sheet and its popup host below the floating side question (60). */
-[data-drawing-alongside] > [data-session-surface-region] {
-	z-index: 51;
-}
-[data-drawing-alongside] [data-plugin-session-surface-frame] {
 	height: var(--sheet-height);
-	bottom: auto;
-	border-bottom: 1px solid var(--border);
 }
-[data-drawing-alongside] [data-plugin-session-surface][inert] {
-	visibility: hidden;
+[data-writing-layout="beside"] > [role="log"] {
+	margin-right: calc(100% - var(--question-share) + var(--writing-gap));
 }
-@container session-workspace (min-width: 56rem) {
-	[data-drawing-alongside]:not(:has(> aside)) > [role="log"] {
-		height: 100%;
-		margin-right: 50%;
+[data-writing-layout="beside"] [data-plugin-session-surface-frame] { left: var(--question-share); }
+[data-writing-layout="compact"] > :is([role="log"], aside) { visibility: hidden; }
+@media (width < 64rem) {
+	[data-writing-layout] > aside { position: absolute; }
+}
+.writing-bar, .writing-divider {
+	user-select: none;
+	-webkit-user-select: none;
+}
+.writing-bar button[aria-pressed] {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	height: 44px;
+	min-width: 44px;
+	padding-inline: 10px;
+	border-radius: 10px;
+}
+.writing-bar button[aria-pressed="true"] { background: var(--accent); }
+.writing-bar button:disabled { opacity: .45; }
+.writing-bar button:focus-visible, .writing-divider:focus-visible {
+	outline: 2px solid var(--foreground);
+	outline-offset: -2px;
+}
+@container session-workspace (width < 30rem) {
+	.writing-bar button[aria-pressed] span { display: none; }
+}
+.writing-divider[aria-orientation="vertical"] {
+	top: var(--writing-bar);
+	bottom: var(--writing-inset);
+	left: calc(var(--question-share) - var(--writing-gap));
+	width: var(--writing-gap);
+	cursor: col-resize;
+}
+.writing-divider[aria-orientation="horizontal"] {
+	bottom: calc(var(--sheet-height) + var(--writing-inset));
+	inset-inline: 0;
+	height: var(--writing-gap);
+	cursor: row-resize;
+}
+.writing-divider[aria-orientation="horizontal"] span { width: 44px; height: 4px; }
+.writing-divider[aria-orientation="vertical"] span { height: 44px; width: 4px; }
+.writing-divider::after { content: ""; position: absolute; width: 44px; height: 44px; }
+@media (any-pointer: coarse) {
+	[data-writing-layout] > [role="log"],
+	[data-writing-layout] .drawing-pad-question-drawer {
+		-webkit-user-select: none;
+		user-select: none;
+		-webkit-touch-callout: none;
 	}
-	[data-drawing-alongside]:not(:has(> aside)) [data-plugin-session-surface-frame] {
-		left: 50%;
-		height: auto;
-		bottom: var(--lh-vv-bottom-inset, 0px);
-		border-bottom: 0;
-		border-left: 1px solid var(--border);
+	[data-writing-layout] :is(input, textarea, [contenteditable="true"]) {
+		-webkit-user-select: text;
+		user-select: text;
 	}
 }
 /* End Drawing Pad workspace */

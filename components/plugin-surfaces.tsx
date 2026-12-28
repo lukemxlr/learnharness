@@ -9,6 +9,7 @@ import type { PanelViewKey } from "./right-panel-layout";
 import { restoreRegisteredSidePanels } from "./right-panel-restoration";
 import { restoreRegisteredPageWindows } from "./registered-page-windows";
 import { usePlugins } from "./plugins";
+import { WritingLayout, type WritingTask } from "./writing-layout";
 
 /** A re-entered (even hide-retained) view always receives a fresh target. */
 export function usePageSurfaceBoundary({ active, viewKey, bodyRef, frameRef, panelRef, panelView, panelAvailable = true, readSessionPanel }: {
@@ -79,9 +80,12 @@ export function useSurfaceChromeStyle(target: PluginSurfaceTarget | undefined): 
 /** Geometry and coverage for page views, without a separate stacking context.
  * Frames share the host main pane's isolated paint stratum with pane pickers;
  * global body dialogs remain above it even when a view opens asynchronously. */
-export function SurfaceRegion({ target, children }: { target: PluginSurfaceTarget | undefined; children?: ReactNode }) {
+export function SurfaceRegion({ target, children, writingTask }: {
+	target: PluginSurfaceTarget | undefined; children?: ReactNode; writingTask?: WritingTask;
+}) {
 	const controller = useInteractionLayers();
 	const [stack, setStack] = useState<HTMLDivElement | null>(null);
+	const [writing, setWriting] = useState<HTMLElement | null>(null);
 	useLayoutEffect(() => {
 		const boundary = findSurfaceBoundary(target);
 		if (!boundary || !stack) return;
@@ -101,6 +105,7 @@ export function SurfaceRegion({ target, children }: { target: PluginSurfaceTarge
 			const alongside = boundary.body.hasAttribute("data-session-workspace") &&
 				foreground?.getAttribute("data-plugin-shortcut-owner") === "drawing-pad";
 			boundary.body.toggleAttribute("data-drawing-alongside", alongside);
+			setWriting(alongside ? boundary.body : null);
 			const covered = new Set<HTMLElement>();
 			if (foreground) {
 				if (!alongside) {
@@ -128,6 +133,7 @@ export function SurfaceRegion({ target, children }: { target: PluginSurfaceTarge
 		reconcile();
 		return () => {
 			unsubscribe();
+			setWriting(null);
 			boundary.body.removeEventListener("focusin", remember);
 			if (boundary.stack === stack) {
 				boundary.body.removeAttribute("data-drawing-alongside");
@@ -139,5 +145,6 @@ export function SurfaceRegion({ target, children }: { target: PluginSurfaceTarge
 	return <div ref={setStack} data-session-surface-region="" className="pointer-events-none absolute inset-0">
 		{children}
 		<div data-session-surface-mounts="" style={{ display: "contents" }} />
+		{writing && writingTask && <WritingLayout workspace={writing} task={writingTask} />}
 	</div>;
 }
