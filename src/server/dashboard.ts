@@ -9,7 +9,7 @@ import { recentCardSolutions } from "./flashcard-evidence.ts";
 import { readFlashcardsDueSummary } from "./flashcards-summary.ts";
 import { listGoalsWithReadiness } from "./goals.ts";
 import { getLearnerMemorySnapshot } from "./learner-memory.ts";
-import { stores } from "./stores.ts";
+import { listChats } from "./chats.ts";
 
 export function skippedRecommendationIds(req: Request) {
 	const raw = new URL(req.url).searchParams.get("skip") ?? "";
@@ -35,10 +35,14 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 	const activity = projectActivityEffort({
 		index: getOrBuildActivityIndex(), evidence: memory.evidence, competencies: memory.competencies, rangeDays: 84, now,
 	});
-	const recentSessions = stores.chatStore
-		.listChats()
+	const recentSessions = listChats()
 		.slice(0, 6)
 		.map((c) => ({ ...c, busy: false, compacting: false }));
+	const achievements = competencies.flatMap(({ id, title, subject, state }) => {
+		const { lastIndependentProofAt: at, independentProofCount: proofCount, masteryStatus } = state;
+		if (!at || !proofCount || (masteryStatus !== "consolidated" && masteryStatus !== "provisional_independent")) return [];
+		return [{ id, title, subject, at, proofCount }];
+	}).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 4);
 
 	const activeWatchpoints = watchpoints.length;
 	const consolidated = competencies.filter((c) => c.state.masteryStatus === "consolidated").length;
@@ -62,6 +66,7 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 		heatmap12Weeks: activity.heatmapDays,
 		flashcards,
 		recentSessions,
+		achievements,
 		recommendationsByBudget: recommendations,
 		memorySummary: {
 			totalCompetencies: competencies.length,

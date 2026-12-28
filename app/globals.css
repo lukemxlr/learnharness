@@ -1147,6 +1147,21 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 	font-weight: 600;
 }
 .study-primary:hover { filter: brightness(1.09); }
+.today-content {
+	container: today / inline-size;
+}
+.today-content [role="tab"] {
+	border-bottom-color: transparent;
+}
+.today-content [role="tab"][aria-selected="true"] {
+	border-bottom-color: currentColor;
+	color: color-mix(in srgb, var(--study-ink) 65%, var(--foreground));
+}
+@container today (min-width: 48rem) {
+	.today-grid {
+		grid-template-columns: minmax(0, 1.8fr) minmax(17rem, 1fr);
+	}
+}
 .study-focus {
 	container: study-focus / inline-size;
 	background: color-mix(in srgb, var(--study-ink) 7%, var(--card));
@@ -1155,7 +1170,8 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 .study-focus-motif {
 	display: none;
 }
-@container study-focus (min-width: 44rem) {
+/* Actions are now below the heading, leaving room for the motif beside it. */
+@container study-focus (min-width: 32rem) {
 	.study-focus-motif {
 		display: block;
 	}

@@ -86,12 +86,19 @@ it("uses the supplied clock and the same refresh intent through session launch",
 		adjustments: [],
 	});
 	const now = new Date("2099-02-01T00:00:00Z");
+	assert.deepEqual(getDashboardSnapshot(now).achievements, [{
+		id: node.competencyIds[0], title: node.title, subject: "Physics",
+		at: "2099-01-01T00:00:00Z", proofCount: 1,
+	}]);
 	const action = getDashboardSnapshot(now).recommendationsByBudget["10"].find(a => a.goalId === goal.id);
 	assert.equal(action?.kind, "refresh_check");
 	const mode = getGoalWithReadiness(goal.id, now)!.readiness.nextRecommendedMode;
 	assert.equal(mode, "refresh_check");
 	const { chatId } = launchGoalSession(goal.id, { nodeId: node.id, mode: mode! });
 	assert.equal(stores.chatStore.getChat(chatId)?.learningContext?.sessionIntent, mode);
+	assert.notEqual(launchGoalSession(goal.id, { nodeId: node.id, mode: mode! }).chatId, chatId);
+	updateGoal(goal.id, { status: "archived" });
+	assert.deepEqual(getDashboardSnapshot(now).achievements, []);
 });
 
 it("keeps mixed watchpoints relevant without drilling archived skills or splitting the watchpoint", async () => {

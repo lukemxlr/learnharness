@@ -1,47 +1,60 @@
 "use client";
 
-/**
- * M4 Student-Friendly Dashboard (Default Start Page on `/`).
- *
- * Action-first hierarchy on Desktop AND iPad (Portrait / Landscape / Split View):
- * 1. "What to study next" at the VERY TOP with time-budget selector (10m | 25m | 45m),
- *    ONE highlighted hero recommendation fitting the selected budget, up to 2 quiet
- *    alternatives, plus a compact "Continue where you left off" shortcut when a recent session exists.
- * 2. Calm 2-column Cockpit below: Upcoming Exams & Goals (with clear status legend)
- *    + Recent Activity (12-week heatmap) + Learning Profile summary (+ Flashcards only when cards exist).
- * 3. Clean 3-path Cold Start focused on student goals (no redundant TopBar buttons or dead-end empty graph).
- */
-
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
 	ArrowRightIcon,
-	BookOpenCheckIcon,
 	BookOpenIcon,
-	CalendarDaysIcon,
 	ClockIcon,
 	DumbbellIcon,
 	GraduationCapIcon,
-	LayersIcon,
 	PlayIcon,
 	RotateCcwIcon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
-import { ActivityHeatmapGrid } from "@/components/activity/heatmap-grid";
 import { StatusSegmentBar, StatusSegmentLegend } from "@/components/exams/status-segment-bar";
 import { useModelCatalog } from "@/components/model-catalog";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { savedSlotsConfigured, strongKeyless } from "@/components/setup-cta";
 import { SetupDialog } from "@/components/setup-dialog";
-import { formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
-import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
+import { formatDaysCountdown, todayDateKey } from "@/components/ui/study-format";
+import { type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { subjectMotifFor } from "./subject-motif";
+import { TodayShelf } from "./today-shelf";
 
 const BUDGETS: readonly TimeBudgetMinutes[] = [10, 25, 45];
+
+// The learner's calendar can differ from the server's. Recheck after sleep
+// as well as at midnight, without changing the server-rendered first frame.
+function useLocalDay(refresh: () => void) {
+	const subscribe = useCallback((notify: () => void) => {
+		let day = todayDateKey();
+		let timer: ReturnType<typeof setTimeout>;
+		function check() {
+			clearTimeout(timer);
+			const now = new Date();
+			const next = todayDateKey(now);
+			if (next !== day) {
+				day = next;
+				notify();
+				refresh();
+			}
+			const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+			timer = setTimeout(check, midnight.getTime() - now.getTime());
+		}
+		check();
+		document.addEventListener("visibilitychange", check);
+		return () => {
+			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", check);
+		};
+	}, [refresh]);
+	return useSyncExternalStore(subscribe, todayDateKey, () => "");
+}
 
 export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardSnapshot }) {
 	const router = useRouter();
@@ -210,13 +223,12 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	}
 
 	const topGoals = [...snapshot.exams, ...snapshot.learningGoals].slice(0, 4);
-	const heroRecommendation = visibleRecommendations[0] ?? null;
-	const alternativeRecommendations = visibleRecommendations.slice(1, 3);
-	const latestSession = snapshot.recentSessions[0] ?? null;
-	const showFlashcards =
-		snapshot.flashcards.enabled &&
-		snapshot.flashcards.available &&
-		(snapshot.flashcards.totalCards > 0 || snapshot.flashcards.dueNow > 0);
+	const localDay = useLocalDay(refresh);
+	const latest = snapshot.recentSessions[0];
+	const resume = latest && (latest.pendingQuestion || latest.pendingProblem) &&
+		todayDateKey(new Date(latest.updatedAt)) === localDay ? latest : null;
+	const heroRecommendation = resume ? null : visibleRecommendations[0];
+	const suggestions = resume ? visibleRecommendations : visibleRecommendations.slice(1);
 
 	return (
 		<div className="study-page study-today flex h-dvh flex-col bg-background text-foreground font-sans">
@@ -230,8 +242,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				)}
 			</TopBar>
 
-			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
-				<div className="mx-auto max-w-5xl space-y-6">
+			<main className="flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-6">
+				<div className="today-content mx-auto max-w-6xl space-y-6">
 					{refreshError && (
 						<div
 							role="alert"
@@ -342,15 +354,14 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 							</div>
 						</section>
 					) : (
-						<>
-							{/* ZONE 1 (TOP HERO): What should I study right now? Always above the fold on Desktop & iPad Split View */}
+						<div className="today-grid grid items-start gap-7">
 							<section
 								data-testid="dashboard-next-actions"
-								className="space-y-5"
+								className="min-w-0 space-y-5"
 							>
 								<div className="flex flex-wrap items-center justify-between gap-3">
 									<div className="space-y-0.5">
-										<h2 className="font-title text-2xl tracking-tight text-foreground">What to study next</h2>
+										<h2 className="font-title text-2xl tracking-tight text-foreground">{resume ? "Where you left off" : "What to study next"}</h2>
 										<p className="text-sm text-muted-foreground">
 											How much time do you have?
 										</p>
@@ -415,7 +426,22 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 									</div>
 								)}
 
-								{!heroRecommendation ? (
+								{resume ? (
+									<div className="study-focus space-y-4 rounded-xl p-5 sm:p-6 [overflow-wrap:anywhere]">
+										<p className="text-sm font-medium text-[var(--study-ink)]">
+											{resume.pendingProblem ? "Open problem" : "Unanswered question"} · Today
+										</p>
+										<h3 className="font-title text-2xl leading-snug sm:text-3xl">{resume.title}</h3>
+										<p className="text-foreground/90">
+											{resume.pendingProblem ? "You left a practice problem unfinished." : "Your tutor is waiting for your answer."}
+										</p>
+										<Button asChild className="study-primary min-h-11 gap-2 px-5">
+											<Link href={`/chat/${resume.id}`} prefetch={false} aria-label={`Resume ${resume.title}`}>
+												Resume <ArrowRightIcon className="size-4" />
+											</Link>
+										</Button>
+									</div>
+								) : !heroRecommendation ? (
 									<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5 text-sm text-muted-foreground">
 										{skippedIds.size > 0 ? (
 											<>
@@ -435,9 +461,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										)}
 									</div>
 								) : (
-									<div className="space-y-2.5">
-										{/* #1 Highlighted Hero Recommendation — the single high-contrast primary CTA */}
-										<div className="study-focus flex flex-col justify-between gap-5 rounded-xl p-5 sm:flex-row sm:items-center sm:p-8">
+									<div className="study-focus space-y-5 rounded-xl p-5 sm:p-6 [overflow-wrap:anywhere]">
+										<div className="flex items-center gap-4">
 											<div className="min-w-0 flex-1 space-y-1.5">
 												<div className="flex flex-wrap items-center gap-2 text-xs">
 													<span className="font-mono font-medium text-[var(--study-ink)]">
@@ -465,323 +490,117 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 											</div>
 
 											{subjectMotifFor(heroRecommendation.subject) === "math" && <HeroMathMotif />}
-
-											<div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-stretch">
-												<Button
-													type="button"
-													size="sm"
-													disabled={launchingId === heroRecommendation.id}
-													onClick={() => void startAction(heroRecommendation)}
-													variant={needsAiSetup ? "outline" : "default"}
-													className={cn("flex-1 sm:flex-none min-h-11 px-5 gap-1.5 font-medium", !needsAiSetup && "study-primary")}
-												>
-													<PlayIcon className="size-3.5" />
-													<span>
-														{launchingId === heroRecommendation.id ? "Starting…" : heroRecommendation.resumable ? "Continue Learning" : "Start Now"}
-													</span>
-												</Button>
-												{heroRecommendation.resumable && (
-													<Button
-														type="button"
-														size="sm"
-														variant="outline"
-														disabled={launchingId === heroRecommendation.id}
-														onClick={() => void startAction(heroRecommendation, { fresh: true })}
-														className="min-h-11 px-3 text-xs"
-													>
-														Start fresh
-													</Button>
-												)}
-												<Button
-													type="button"
-													size="sm"
-													variant="ghost"
-													disabled={skipping}
-													onClick={() => handleSkipAction(heroRecommendation.id)}
-													className="min-h-11 text-xs text-muted-foreground hover:text-foreground"
-												>
-													{skipping ? "Loading…" : "Show another"}
-												</Button>
-											</div>
 										</div>
-
-										{/* Quiet Secondary Alternatives (up to 2) — stacked 1-col on <lg so iPad Portrait never truncates titles */}
-										{alternativeRecommendations.length > 0 && (
-											<div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-												{alternativeRecommendations.map((action) => (
-													<div
-														key={action.id}
-														className="flex items-center justify-between gap-3 px-1 py-2"
-													>
-														<div className="min-w-0 flex-1 space-y-0.5">
-															<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-																<span>{action.subject ?? "Alternative"}</span>
-																<span>·</span>
-																<span className="tabular-nums">~{action.estimatedMinutes} min</span>
-																{action.estimatedMinutes > budget && (
-															<span className="text-warning">
-																		· over {budget} min
-																	</span>
-																)}
-															</div>
-															<p className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
-																{action.title}
-															</p>
-														</div>
-														<div className="flex shrink-0 flex-wrap items-center gap-1.5">
-															<Button
-																type="button"
-																size="sm"
-																variant="outline"
-																disabled={launchingId === action.id}
-																onClick={() => void startAction(action)}
-																className="min-h-11 shrink-0 px-3.5 text-xs"
-															>
-																{launchingId === action.id ? "Starting…" : action.resumable ? "Continue" : "Start"}
-															</Button>
-															{action.resumable && (
-																<Button
-																	type="button"
-																	size="sm"
-																	variant="ghost"
-																	disabled={launchingId === action.id}
-																	onClick={() => void startAction(action, { fresh: true })}
-																	className="min-h-11 shrink-0 px-3 text-xs"
-																>
-																	Start fresh
-																</Button>
-															)}
-														</div>
-													</div>
-												))}
-											</div>
-										)}
+										<div className="flex flex-wrap items-center gap-2">
+											<Button
+												type="button"
+												size="sm"
+												disabled={launchingId !== null}
+												onClick={() => void startAction(heroRecommendation)}
+												variant={needsAiSetup ? "outline" : "default"}
+												className={cn("flex-1 sm:flex-none min-h-11 px-5 gap-1.5 font-medium", !needsAiSetup && "study-primary")}
+											>
+												<PlayIcon className="size-3.5" />
+												<span>
+													{launchingId === heroRecommendation.id ? "Starting…" : heroRecommendation.resumable ? "Continue Learning" : "Start Now"}
+												</span>
+											</Button>
+											{heroRecommendation.resumable && (
+												<Button
+													type="button"
+													size="sm"
+													variant="outline"
+													disabled={launchingId !== null}
+													onClick={() => void startAction(heroRecommendation, { fresh: true })}
+													className="min-h-11 px-3 text-xs"
+												>
+													Start fresh
+												</Button>
+											)}
+											<Button
+												type="button"
+												size="sm"
+												variant="ghost"
+												disabled={skipping}
+												onClick={() => handleSkipAction(heroRecommendation.id)}
+												className="min-h-11 text-xs text-muted-foreground hover:text-foreground"
+											>
+												{skipping ? "Loading…" : "Show another"}
+											</Button>
+										</div>
 									</div>
 								)}
+								<TodayShelf snapshot={snapshot} resumeId={resume?.id} budget={budget} suggestions={suggestions}
+									launchingId={launchingId} startAction={startAction}
+									resetSkips={skippedIds.size && !skipping ? handleResetSkips : undefined} />
+							</section>
+							<section className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+								<div className="flex items-center justify-between gap-2">
+									<div className="flex items-center gap-2">
+										<GraduationCapIcon className="size-4 text-muted-foreground" />
+										<h2 className="text-xl font-semibold text-foreground">Study Plans</h2>
+									</div>
+									<Link
+										prefetch={false}
+										href="/exams"
+										className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+									>
+										<span>View all</span>
+										<ArrowRightIcon className="size-3.5" />
+									</Link>
+								</div>
 
-								{/* Compact "Continue where you left off" bar with session date */}
-								{latestSession && (
-									<div className="flex items-center justify-between gap-3 border-t border-border pt-4">
-										<div className="grid min-w-0 gap-1 text-muted-foreground">
-											<span className="text-xs font-medium uppercase tracking-wide">
-												Continue last session:
-											</span>
-											<span className="line-clamp-2 font-semibold text-foreground [overflow-wrap:anywhere]">{latestSession.title}</span>
-											{latestSession.updatedAt && (
-												<span className="text-xs text-muted-foreground">
-													{formatShortDate(latestSession.updatedAt)}
-												</span>
-											)}
-										</div>
-										<Link
-											prefetch={false}
-											href={`/chat/${latestSession.id}`}
-											aria-label={`Resume ${latestSession.title}`}
-											className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium text-foreground hover:bg-accent"
-										>
-											<span>Resume</span>
-											<ArrowRightIcon className="size-3.5" />
-										</Link>
+								{topGoals.length === 0 ? (
+									<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5">
+										<p className="text-sm text-muted-foreground">
+											No active exams or study plans yet.
+										</p>
+										<Button asChild size="sm" variant="outline">
+											<Link prefetch={false} href="/exams">Plan for an Exam</Link>
+										</Button>
+									</div>
+								) : (
+									<div className="space-y-3">
+										<StatusSegmentLegend className="pb-0.5" />
+										{topGoals.map(({ goal, readiness }) => {
+											const coreTotal = readiness.dimensions.independentMastery.total;
+											const totalTopics = goal.nodes.length;
+											const confident = readiness.dimensions.independentMastery.consolidated;
+											const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
+											return (
+												<Link
+													prefetch={false}
+													key={goal.id}
+													href={`/exams/${goal.id}`}
+													className="block space-y-2.5 border-t py-4 transition-colors hover:bg-accent/40"
+												>
+													<div className="flex flex-wrap items-start justify-between gap-2">
+														<div className="min-w-0">
+															<p className="text-base font-semibold text-foreground">
+																{goal.title}
+															</p>
+															<p className="mt-0.5 text-xs text-muted-foreground">
+																{goal.subject}
+																{totalTopics > 0
+																	? ` · ${confident} of ${coreTotal} core topics confident`
+																	: goal.draftPlan && goal.draftPlan.nodes.length > 0
+																		? ` · Draft study plan ready (${goal.draftPlan.nodes.length} topics)`
+																		: " · Study plan not set up yet"}
+																{dueTotal > 0 ? ` · ${dueTotal} ready to review` : ""}
+															</p>
+														</div>
+														<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+															{formatDaysCountdown(readiness.daysRemaining, goal.kind)}
+														</span>
+													</div>
+													<StatusSegmentBar statusCounts={readiness.statusCounts} />
+												</Link>
+											);
+										})}
 									</div>
 								)}
 							</section>
-
-							{/* ZONE 2: Calm 2-Column Cockpit (Exams & Goals + Activity & Profile Snapshot) */}
-							<div className="grid grid-cols-1 gap-7 xl:grid-cols-[1.15fr_1fr]">
-								{/* Exams & Learning Goals */}
-								<section className="border-t pt-3 space-y-4">
-									<div className="flex items-center justify-between gap-2">
-										<div className="flex items-center gap-2">
-											<GraduationCapIcon className="size-4 text-muted-foreground" />
-											<h2 className="text-xl font-semibold text-foreground">Exams &amp; Goals</h2>
-										</div>
-										<Link
-											prefetch={false}
-											href="/exams"
-											className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-										>
-											<span>View all</span>
-											<ArrowRightIcon className="size-3.5" />
-										</Link>
-									</div>
-
-									{topGoals.length === 0 ? (
-										<div className="rounded-xl border border-dashed border-border/80 bg-background/40 p-5 text-center space-y-2.5">
-											<p className="text-sm text-muted-foreground">
-												No active exams or study plans yet.
-											</p>
-											<Button asChild size="sm" variant="outline">
-												<Link prefetch={false} href="/exams">Plan for an Exam</Link>
-											</Button>
-										</div>
-									) : (
-										<div className="space-y-3">
-											<StatusSegmentLegend className="pb-0.5" />
-											{topGoals.map(({ goal, readiness }) => {
-												const coreTotal = readiness.dimensions.independentMastery.total;
-												const totalTopics = goal.nodes.length;
-												const confident = readiness.dimensions.independentMastery.consolidated;
-												const dueTotal = readiness.dueCounts.blindRetest + readiness.dueCounts.refresh;
-												return (
-													<Link
-														prefetch={false}
-														key={goal.id}
-														href={`/exams/${goal.id}`}
-														className="block rounded-lg bg-card p-4 transition-colors hover:bg-accent space-y-2.5"
-													>
-														<div className="flex items-start justify-between gap-2">
-															<div className="min-w-0">
-																<p className="truncate text-sm font-semibold text-foreground">
-																	{goal.title}
-																</p>
-																<p className="mt-0.5 text-xs text-muted-foreground">
-																	{goal.subject}
-																	{totalTopics > 0
-																		? ` · ${confident} of ${coreTotal} core topics confident`
-																		: goal.draftPlan && goal.draftPlan.nodes.length > 0
-																			? ` · Draft study plan ready (${goal.draftPlan.nodes.length} topics)`
-																			: " · Study plan not set up yet"}
-																	{dueTotal > 0 ? ` · ${dueTotal} ready to review` : ""}
-																</p>
-															</div>
-															<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-																{formatDaysCountdown(readiness.daysRemaining, goal.kind)}
-															</span>
-														</div>
-														<StatusSegmentBar statusCounts={readiness.statusCounts} />
-													</Link>
-												);
-											})}
-										</div>
-									)}
-								</section>
-
-								{/* Right Column: Recent Activity + Learning Profile (+ Flashcards only when cards exist) */}
-								<div className="space-y-4">
-									<section className="border-t pt-3 space-y-3">
-										<div className="flex items-center justify-between gap-2">
-											<div className="flex items-center gap-2">
-												<CalendarDaysIcon className="size-4 text-muted-foreground" />
-												<h2 className="text-xl font-semibold text-foreground">Recent Activity</h2>
-											</div>
-											<Link
-												prefetch={false}
-												href="/activity"
-												className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 -mr-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-											>
-												<span>Insights</span>
-												<ArrowRightIcon className="size-3.5" />
-											</Link>
-										</div>
-										<ActivityHeatmapGrid
-											days={snapshot.heatmap12Weeks}
-											rangeLabel="Last 12 weeks"
-											compact
-										/>
-									</section>
-
-									{showFlashcards && (
-										<section
-											data-testid="dashboard-flashcards-card"
-											className="rounded-2xl border border-border/60 bg-card/80 px-5 py-4 flex items-center justify-between gap-3"
-										>
-											<div className="flex items-center gap-3 min-w-0">
-												<LayersIcon className="size-4 shrink-0 text-muted-foreground" />
-												<div className="min-w-0">
-													<p className="text-sm font-semibold text-foreground">
-														{snapshot.flashcards.dueNow > 0
-															? `${snapshot.flashcards.dueNow} flashcard${snapshot.flashcards.dueNow === 1 ? "" : "s"} due`
-															: "Flashcards up to date"}
-													</p>
-													<p className="text-xs text-muted-foreground truncate">
-														{snapshot.flashcards.totalCards} card{snapshot.flashcards.totalCards === 1 ? "" : "s"} across{" "}
-														{snapshot.flashcards.decks.length} deck{snapshot.flashcards.decks.length === 1 ? "" : "s"}
-													</p>
-												</div>
-											</div>
-											<Button asChild size="sm" variant={snapshot.flashcards.dueNow > 0 ? "default" : "outline"}>
-												<Link prefetch={false} href={snapshot.flashcards.dueNow ? dueFlashcardsHref : "/plugins/flashcards/library"}>{snapshot.flashcards.dueNow ? "Review due" : "Open cards"}</Link>
-											</Button>
-										</section>
-									)}
-
-									<Link
-										prefetch={false}
-										href="/memory"
-										className="block rounded-2xl border border-border/60 bg-card/80 p-5 transition-colors hover:border-border space-y-3"
-									>
-										<div className="flex items-center justify-between gap-3">
-											<div className="flex items-center gap-2 min-w-0">
-												<BookOpenCheckIcon className="size-4 shrink-0 text-muted-foreground" />
-												<span className="text-base font-semibold text-foreground">Skills &amp; weak spots</span>
-											</div>
-											<span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
-												<span>Open</span>
-												<ArrowRightIcon className="size-3.5" />
-											</span>
-										</div>
-										<div className="flex flex-wrap gap-2 text-xs">
-											{(snapshot.memorySummary.dueBlindRetests + snapshot.memorySummary.dueRefreshChecks) > 0 && (
-												<span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-foreground">
-													<ClockIcon className="size-3 text-foreground/80" />
-													{snapshot.memorySummary.dueBlindRetests + snapshot.memorySummary.dueRefreshChecks} Ready to Review
-												</span>
-											)}
-											<span
-												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
-												style={{
-													backgroundColor: MASTERY_VISUALS.consolidated.softBg,
-													borderColor: MASTERY_VISUALS.consolidated.softBorder,
-												}}
-											>
-												<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.consolidated.color }} />
-												{snapshot.memorySummary.consolidated} Confident
-											</span>
-											<span
-												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
-												style={{
-													backgroundColor: MASTERY_VISUALS.provisional_independent.softBg,
-													borderColor: MASTERY_VISUALS.provisional_independent.softBorder,
-												}}
-											>
-												<span
-													className="size-2 rounded-full"
-													style={{ backgroundColor: MASTERY_VISUALS.provisional_independent.color }}
-												/>
-												{snapshot.memorySummary.provisional} Getting There
-											</span>
-											{(snapshot.memorySummary.withHints ?? 0) > 0 && (
-												<span
-													className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
-													style={{
-														backgroundColor: MASTERY_VISUALS.with_hints.softBg,
-														borderColor: MASTERY_VISUALS.with_hints.softBorder,
-													}}
-												>
-													<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.with_hints.color }} />
-													{snapshot.memorySummary.withHints} With Hints
-												</span>
-											)}
-											<span
-												className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium text-foreground"
-												style={{
-													backgroundColor: MASTERY_VISUALS.watchpoint.softBg,
-													borderColor: MASTERY_VISUALS.watchpoint.softBorder,
-												}}
-											>
-												<span className="size-2 rounded-full" style={{ backgroundColor: MASTERY_VISUALS.watchpoint.color }} />
-												{snapshot.memorySummary.needsPractice ?? 0} Needs Practice
-											</span>
-											{snapshot.memorySummary.activeWatchpoints > 0 && (
-												<span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/80 px-2.5 py-1 font-medium text-muted-foreground">
-													{snapshot.memorySummary.activeWatchpoints} Open Weak Spot{snapshot.memorySummary.activeWatchpoints === 1 ? "" : "s"}
-												</span>
-											)}
-										</div>
-									</Link>
-								</div>
-							</div>
-						</>
+						</div>
 					)}
 				</div>
 			</main>

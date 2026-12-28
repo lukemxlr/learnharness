@@ -255,7 +255,8 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 							await page.getByTestId(link).tap();
 							await expect(page.getByRole("button", { name: "Close menu" })).toBeHidden();
 						} else if (pace === "menu" && route === "/activity") {
-							await page.getByRole("link", { name: "Insights", exact: true }).tap();
+							await page.getByRole("tab", { name: "Achievements" }).tap();
+							await page.getByRole("link", { name: "View progress", exact: true }).tap();
 						} else if (pace !== "menu") {
 							await page.goto(`${stack.baseUrl}${route}`, { waitUntil: "load" });
 						}

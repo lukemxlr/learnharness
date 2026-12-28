@@ -152,6 +152,8 @@ export interface DashboardSnapshot {
 	heatmap12Weeks: ActivityDayBucket[];
 	flashcards: FlashcardsDueSummary;
 	recentSessions: ChatListItem[];
+	/** Recent independent proofs for active skills. Older snapshots omit these. */
+	achievements?: Array<{ id: string; title: string; subject: string; at: string; proofCount: number }>;
 	recommendationsByBudget: Record<"10" | "25" | "45", RecommendedAction[]>;
 	memorySummary: {
 		totalCompetencies: number;
