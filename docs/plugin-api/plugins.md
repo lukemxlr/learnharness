@@ -2475,10 +2475,15 @@ export type PluginSidePanelContext = (Extract<PluginPageActionContext, {
 }) & {
     readonly surfaceTarget: import("./plugin-ui.ts").PluginSurfaceTarget;
     readonly signal: AbortSignal;
+    readonly revealPassage?: (passage: PluginSelection["selector"] & {
+        readonly sessionId: string;
+        readonly messageId: string;
+        readonly text: string;
+    }) => "highlight" | "message" | "missing";
 };
 ```
 
-**Related types:** [PluginPageActionContext](plugins.md#pluginpageactioncontext), [PluginSurfaceTarget](plugin-ui.md#pluginsurfacetarget).
+**Related types:** [PluginPageActionContext](plugins.md#pluginpageactioncontext), [PluginSelection](plugins.md#pluginselection), [PluginSurfaceTarget](plugin-ui.md#pluginsurfacetarget).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -2486,6 +2491,7 @@ export type PluginSidePanelContext = (Extract<PluginPageActionContext, {
 - [kind](#pluginsidepanelcontext-kind)
 - [surfaceTarget](#pluginsidepanelcontext-surfacetarget)
 - [signal](#pluginsidepanelcontext-signal)
+- [revealPassage](#pluginsidepanelcontext-revealpassage)
 
 ### PluginSidePanelContext surface
 
@@ -2514,6 +2520,25 @@ readonly surfaceTarget: import("./plugin-ui.ts").PluginSurfaceTarget;
 ```ts
 readonly signal: AbortSignal;
 ```
+
+### PluginSidePanelContext revealPassage
+
+Reveal a saved selection in this session only. Returns "message" when the
+quote is ambiguous and "missing" for an unavailable source or expired panel.
+
+```ts
+readonly revealPassage?: (passage: PluginSelection["selector"] & {
+    readonly sessionId: string;
+    readonly messageId: string;
+    readonly text: string;
+}) => "highlight" | "message" | "missing";
+```
+
+| Parameter | Type |
+| --- | --- |
+| `passage` | `PluginSelection["selector"] & {         readonly sessionId: string;         readonly messageId: string;         readonly text: string;     }` |
+
+**Returns:** `"highlight" \| "message" \| "missing"`.
 
 ## PluginSidePanelRegistration
 

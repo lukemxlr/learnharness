@@ -101,7 +101,7 @@ import { pluginSelectionButtons, SelectionToolbar } from "@/components/selection
 import { createCiteAction, type CitationEditTarget } from "@/components/citation-actions";
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
 import { CitationCommentPopover } from "@/components/citation-comment-popover";
-import { revealCitationSource } from "@/components/citation-source";
+import { previewCitationReveal, revealCitationSource } from "@/components/citation-source";
 import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover } from "@/components/side-thread";
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
 import { useRouter } from "next/navigation";
@@ -117,7 +117,7 @@ import { SessionLibraryControl } from "@/components/library/session-library-acce
 import type { SessionLibraryAccess } from "@/src/core";
 import { PluginSessionTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
-import { createPluginSessionActionContext, type PluginPageActionContext, type PluginSessionViewInput } from "@/src/core";
+import { createPluginSessionActionContext, type PluginPageActionContext, type PluginSessionViewInput, type PluginSidePanelContext, type TutorCitation } from "@/src/core";
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
 import type { JobRecord, Phase3, QuestionAnswerData, QuestionFormDraft, TurnUsage, SessionPricing } from "@/src/core";
 import { isSubagentSteer, newestLearnerTurnFrom } from "./transcript-rows";
@@ -350,7 +350,7 @@ export function Chat({
 	const rightPanelRef = useRef<HTMLElement | null>(null);
 	const sessionFindScopeRef = useRef<HTMLDivElement | null>(null);
 	const pathname = usePathname();
-	const panelContextReader = useRef<(() => Extract<PluginPageActionContext, { surface: "session" }> | undefined) | undefined>(undefined);
+	const panelContextReader = useRef<(() => (Extract<PluginPageActionContext, { surface: "session" }> & Pick<PluginSidePanelContext, "revealPassage">) | undefined) | undefined>(undefined);
 	const surfaceTarget = usePageSurfaceBoundary({ active: pathname === `/chat/${encodeURIComponent(chatId)}`, viewKey: chatId, bodyRef: sessionFindScopeRef, frameRef: pageFrameRef, panelRef: rightPanelRef,
 		panelView: ["session", chatId], readSessionPanel: () => panelContextReader.current?.() });
 	const { rows: transcriptRows, reportDemoOpen } = useDemoTranscriptRows(messages, replayDemoIds, surfaceTarget);
@@ -1450,22 +1450,59 @@ export function Chat({
 	const keepReadingPoint = useCallback((restore: () => void) => {
 		setReturnPoint(previous => previous?.chatId === chatId ? previous : { chatId, restore });
 	}, [chatId]);
+	const pendingRevealFrameRef = useRef<number | null>(null);
+	useEffect(() => () => {
+		if (pendingRevealFrameRef.current !== null) {
+			window.cancelAnimationFrame(pendingRevealFrameRef.current);
+			pendingRevealFrameRef.current = null;
+		}
+	}, [chatId]);
+	const openSource = useCallback((citation: TutorCitation) => {
+		if (pendingRevealFrameRef.current !== null) {
+			window.cancelAnimationFrame(pendingRevealFrameRef.current);
+			pendingRevealFrameRef.current = null;
+		}
+		const view = transcriptElementRef.current;
+		const panelEl = rightPanelRef.current;
+		const coveringMain = Boolean(view && citation.chatId === chatId && panelEl?.hasAttribute("data-single-pane") && !panelEl.hidden);
+		if (coveringMain) {
+			const preview = previewCitationReveal(view, citation, chatId);
+			if (preview === "highlight" || preview === "message") {
+				findSurfaceBoundary(surfaceTarget)?.rightPanel?.hide();
+				pendingRevealFrameRef.current = window.requestAnimationFrame(() => {
+					pendingRevealFrameRef.current = null;
+					const liveView = transcriptElementRef.current;
+					if (!liveView || liveView !== view) return;
+					const liveContext = scrollContextRef.current;
+					const restore = readingPoint(liveView);
+					const result = revealCitationSource({
+						transcript: liveView,
+						scroll: liveContext ? { scrollRef: liveContext.scrollRef, stopScroll: liveContext.stopScroll } : null,
+						citation,
+						currentChatId: chatId,
+						navigate: (href) => router.push(href),
+					});
+					if (restore && (result === "highlight" || result === "message")) keepReadingPoint(restore);
+				});
+			}
+			return preview;
+		}
+		const context = scrollContextRef.current;
+		const restore = view && citation.chatId === chatId ? readingPoint(view) : null;
+		const result = revealCitationSource({
+			transcript: view,
+			scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
+			citation,
+			currentChatId: chatId,
+			navigate: (href) => router.push(href),
+		});
+		if (restore && (result === "highlight" || result === "message")) keepReadingPoint(restore);
+		return result;
+	}, [chatId, router, keepReadingPoint, surfaceTarget]);
 	const citationActions = useMemo<CitationActions>(() => ({
 		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
-		openSource: (citation) => {
-			const context = scrollContextRef.current;
-			const view = transcriptElementRef.current;
-			const restore = view && citation.chatId === chatId ? readingPoint(view) : null;
-			const result = revealCitationSource({
-				transcript: transcriptElementRef.current,
-				scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
-				citation,
-				currentChatId: chatId,
-				navigate: (href) => router.push(href),
-			});
-			if (restore && (result === "highlight" || result === "message")) keepReadingPoint(restore);
-		},
-	}), [chatId, router, keepReadingPoint]);
+		openSource,
+	}), [openSource]);
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -2129,7 +2166,17 @@ export function Chat({
 		if (captured) void captured.view; // Detach once at invocation, not after plugin awaits.
 		return captured;
 	};
-	panelContextReader.current = captureActionContext;
+	panelContextReader.current = () => {
+		const session = captureActionContext();
+		if (!session) return;
+		return { ...session, revealPassage({ messageId, text, start, end, prefix, suffix }) {
+			if (!messageId || typeof messageId !== "string" || !text || typeof text !== "string" ||
+				typeof prefix !== "string" || typeof suffix !== "string" || !Number.isSafeInteger(start) ||
+				!Number.isSafeInteger(end) || start < 0 || end <= start) return "missing";
+			const result = openSource({ version: 1, chatId, messageId, text, start, end, prefix, suffix });
+			return result === "navigate" ? "missing" : result;
+		} };
+	};
 
 	usePluginShortcutPage(`/chat/${encodeURIComponent(chatId)}`, captureActionContext);
 

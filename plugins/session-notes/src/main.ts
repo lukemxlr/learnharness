@@ -1,6 +1,7 @@
 import type { PluginFrontendContext, PluginSurfaceTarget, PluginUi, PluginWidgetHandle, PluginButtonProps } from "learnharness-plugin-api";
 import { createDocuments, type DocumentState, type NoteDocument } from "./documents.ts";
 import { mountEditor } from "./editor.ts";
+import { passageMarkdown, type RevealPassage } from "./passage.ts";
 import type { NoteSnapshot, SaveResult } from "./storage.ts";
 
 const sessions = ["teaching", "practice"] as const;
@@ -28,7 +29,7 @@ function draftDialog(ui: PluginUi, note: NoteDocument, draft: string, signal: Ab
   } }, { signal });
 }
 
-function mountNotes(container: HTMLElement, ui: PluginUi, note: NoteDocument, signal: AbortSignal) {
+function mountNotes(container: HTMLElement, ui: PluginUi, note: NoteDocument, signal: AbortSignal, reveal?: RevealPassage) {
   if (signal.aborted) return;
   const doc = container.ownerDocument;
   const root = doc.createElement("div");
@@ -79,7 +80,7 @@ function mountNotes(container: HTMLElement, ui: PluginUi, note: NoteDocument, si
     if (reset !== state.reset) { editor?.dispose(); editor = undefined; reset = state.reset; }
     if (state.text !== null) {
       if (editor) editor.update(state.text);
-      else editor = mountEditor(surface, ui, state.text, signal, text => note.edit(text));
+      else editor = mountEditor(surface, ui, state.text, signal, text => note.edit(text), reveal);
       focusWhenReady();
     }
     const error = state.error;
@@ -157,7 +158,7 @@ export function activate(ctx: PluginFrontendContext): void {
     mount(container, context) {
       if (context.surface !== "session") return;
       const { sessionId, signal, surfaceTarget } = context;
-      const mount = mountNotes(container, ctx.ui, notes(sessionId), signal);
+      const mount = mountNotes(container, ctx.ui, notes(sessionId), signal, context.revealPassage);
       if (!mount) return;
       mounts.set(surfaceTarget, mount);
       return () => {
@@ -180,6 +181,6 @@ export function activate(ctx: PluginFrontendContext): void {
   });
   ctx.placeAction({ id: "open-notes", actionId: "open-notes", location: "top-bar", sessions: [...sessions], iconOnly: true });
   ctx.registerSelectionAction({ id: "add-to-notes", name: "Add to Notes", icon,
-    run: selection => notes(selection.sessionId).append(selection.markdown ?? selection.text),
+    run: selection => notes(selection.sessionId).append(passageMarkdown(selection)),
   });
 }

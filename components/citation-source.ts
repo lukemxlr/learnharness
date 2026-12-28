@@ -75,6 +75,20 @@ function pulse(range: Range, reducedMotion: boolean): void {
 	stopPulse = () => { timers.forEach((timer) => window.clearTimeout(timer)); clear(); stopPulse = null; };
 }
 
+function locateCitationSource(transcript: HTMLElement | null, citation: TutorCitation, currentChatId: string) {
+	const range = transcript && citation.chatId === currentChatId ? resolveCitationRange(transcript, citation.messageId, citation) : null;
+	const message = transcript
+		? (transcript.ownerDocument.getElementById(messageAnchorId(citation.messageId)) ?? sourceElements(transcript, citation.messageId)[0] ?? null)
+		: null;
+	const plan = revealPlan({ citationChatId: citation.chatId, currentChatId, rangeFound: range !== null, messageFound: message !== null });
+	return { range, message, plan };
+}
+
+/** Check whether a citation resolves to a passage, its message, another chat, or nothing — without scrolling. */
+export function previewCitationReveal(transcript: HTMLElement | null, citation: TutorCitation, currentChatId: string): RevealPlan {
+	return locateCitationSource(transcript, citation, currentChatId).plan;
+}
+
 /** Show a citation's words: highlight the quote, else flash its message,
  *  or open the other chat at that message. */
 export function revealCitationSource({ transcript, scroll, citation, currentChatId, navigate }: {
@@ -84,11 +98,7 @@ export function revealCitationSource({ transcript, scroll, citation, currentChat
 	currentChatId: string;
 	navigate: (href: string) => void;
 }): RevealPlan {
-	const range = transcript && citation.chatId === currentChatId ? resolveCitationRange(transcript, citation.messageId, citation) : null;
-	const message = transcript
-		? (transcript.ownerDocument.getElementById(messageAnchorId(citation.messageId)) ?? sourceElements(transcript, citation.messageId)[0] ?? null)
-		: null;
-	const plan = revealPlan({ citationChatId: citation.chatId, currentChatId, rangeFound: range !== null, messageFound: message !== null });
+	const { range, message, plan } = locateCitationSource(transcript, citation, currentChatId);
 	if (plan === "navigate") navigate(citationSourceHref(citation));
 	else if (plan === "highlight" && transcript) {
 		scrollSessionTarget(range!, transcript, scroll);

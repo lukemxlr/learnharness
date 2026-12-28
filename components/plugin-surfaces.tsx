@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
-import type { PluginPageActionContext, PluginSurfaceTarget } from "@/src/core";
+import type { PluginPageActionContext, PluginSidePanelContext, PluginSurfaceTarget } from "@/src/core";
 import { useInteractionLayers } from "./interaction-layers";
 import { findSurfaceBoundary, registerSurfaceBoundary } from "./plugin-surface-targets";
 import { pageSurfaceRank } from "./page-surface-frame";
@@ -20,7 +20,7 @@ export function usePageSurfaceBoundary({ active, viewKey, bodyRef, frameRef, pan
 	panelView?: PanelViewKey;
 	/** Loading/unavailable plugin view shells are not yet restorable views. */
 	panelAvailable?: boolean;
-	readSessionPanel?: () => Extract<PluginPageActionContext, { surface: "session" }> | undefined;
+	readSessionPanel?: () => (Extract<PluginPageActionContext, { surface: "session" }> & Pick<PluginSidePanelContext, "revealPassage">) | undefined;
 }): PluginSurfaceTarget | undefined {
 	const controller = useInteractionLayers();
 	const { manager, uiStore } = usePlugins();
@@ -39,7 +39,14 @@ export function usePageSurfaceBoundary({ active, viewKey, bodyRef, frameRef, pan
 			if (key[0] === "draft") return { ...base, surface: "draft", kind: key[1] };
 			if (key[0] === "plugin-view") return { ...base, surface: "plugin-view", pluginId: key[1], viewId: key[2] };
 			const session = latest.current.readSessionPanel?.();
-			if (session?.surfaceTarget === boundary.target && session.sessionId === key[1]) return { ...base, surface: "session", sessionId: session.sessionId, kind: session.kind, view: session.view };
+			if (session?.surfaceTarget !== boundary.target || session.sessionId !== key[1]) return;
+			const reveal = session.revealPassage;
+			return { ...base, surface: "session", sessionId: session.sessionId, kind: session.kind, view: session.view,
+				revealPassage: reveal && (passage => {
+					if (signal.aborted || boundary.signal.aborted || !findSurfaceBoundary(boundary.target) || passage?.sessionId !== key[1]) return "missing";
+					return reveal(passage);
+				}),
+			};
 		};
 		setCurrent({ viewKey, target: boundary.target });
 		return () => lifetime.abort();

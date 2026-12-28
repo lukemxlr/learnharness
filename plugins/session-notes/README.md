@@ -1,5 +1,9 @@
 # Session Notes
 
+**Show in lesson** opens the original tutor passage saved by **Add to Notes**. Edit the copied explanation freely. The reference keeps the original selection, even after restarting the app. If the selection is ambiguous, the button opens the original message. If the message is missing, your note stays readable. Use **Return to reading point** to resume reading.
+
+The Markdown file stores each reference in a separate `lh-passage:v1` comment containing the original quote, nearby context and session and message IDs. These travel with the raw Markdown when you copy or share it. Removing the comment removes the reference. Existing notes need no conversion.
+
 Enable **Session Notes** in **Settings → Core plugins**, then use **Open Notes** on a saved teaching or practice session to open the Notes tab and start typing. The default shortcut is **⌘⇧N** on macOS and **Ctrl+Shift+N** elsewhere; change it under **Settings → Keyboard** if your browser reserves that shortcut. A newly opened note puts the caret at the end; invoking **Open Notes** again returns to the current selection. **Add to Notes** appends the selected tutor text without opening or focusing the note. It does not send anything to a model.
 
 Notes are a single editable Markdown document. Headings, emphasis, list and quote text, and ordinary code are editable text styled with the host’s typography. Click or move the caret into syntax to see its Markdown markers. Press Tab to indent or Shift+Tab to outdent. Highlighting text uses the browser; copying takes the selected Markdown source. Notes uses the host renderer for tables, diagrams, and math, including `$…$` and `\(…\)` inline and fenced `$$` and standalone `\[…\]` for display math.

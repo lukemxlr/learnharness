@@ -278,9 +278,25 @@ try {
     heading.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   });
   const addAction = '[data-testid="selection-toolbar"] button[aria-label="Add to Notes"]';
+  const savedPassage = async (before, projected) => {
+    const prefix = before + (before.endsWith("\n") ? "\n" : "\n\n") + projected + "\n\n";
+    for (let i = 0; i < 80; i++) {
+      const current = fs.readFileSync(teach, "utf8");
+      if (current.startsWith(prefix)) {
+        const marker = /^<!-- lh-passage:v1:(\S+) -->\n$/.exec(current.slice(prefix.length));
+        assert.ok(marker, "selected Markdown has one separate source reference");
+        const ref = JSON.parse(decodeURIComponent(marker[1]));
+        assert.equal(ref.sessionId, "chat_notes_teach");
+        assert.equal(ref.messageId, "a");
+        assert.ok(ref.text);
+        return current;
+      }
+      await delay(50);
+    }
+    assert.fail("Expected the selected Markdown and its reference to be saved");
+  };
   await (await visible(addAction)).click();
-  const afterRich = `${edited}\n\n${copiedRichPassage}`;
-  await saved(teach, afterRich);
+  const afterRich = await savedPassage(edited, copiedRichPassage);
   const clip = await page.evaluate(async () => {
     const heading = document.querySelector('[data-source-message-id] h2.sr-only');
     const source = heading.closest('[data-source-message-id]');
@@ -295,8 +311,7 @@ try {
   });
   assert.equal(clip, "inset(50%)", "Streamdown's footnote heading is visually clipped");
   await (await visible(addAction)).click();
-  const afterFootnote = `${afterRich}\n\n${footnoteQuote}`;
-  await saved(teach, afterFootnote);
+  const afterFootnote = await savedPassage(afterRich, footnoteQuote);
   let afterReviewedPassages = afterFootnote;
   for (const [startText, endText, expected] of [
     ["Detail start.", "Detail end.", "Detail start.\nVisible summary\nClosed detail text\nDetail end."],
@@ -317,8 +332,7 @@ try {
       start.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     }, { startText, endText });
     await (await visible(addAction)).click();
-    afterReviewedPassages += `\n\n${expected}`;
-    await saved(teach, afterReviewedPassages);
+    afterReviewedPassages = await savedPassage(afterReviewedPassages, expected);
   }
   await page.evaluate(async passage => {
     const para = [...document.querySelectorAll('p')].find(p => p.textContent === passage);
@@ -331,8 +345,7 @@ try {
   const addToNotes = await visible(addAction);
   assert.deepEqual(await addToNotes.evaluate(svgPaths), notebookPen, "Add to Notes uses the same icon");
   await addToNotes.click();
-  const afterSelections = `${afterReviewedPassages}\n\n${passage}`;
-  await saved(teach, afterSelections);
+  const afterSelections = await savedPassage(afterReviewedPassages, passage);
   assert.equal(await page.$(edit), null, "selection action should not open Notes");
 
   const settings = '[data-testid="settings-dialog"]';
@@ -357,8 +370,9 @@ try {
   await pendingRead.continue();
   await visible(edit); await settlePaint();
   assert.equal(await page.$eval(edit, node => document.activeElement === node), true, "Settings' delayed return must not cancel an accepted Open Notes");
-  assert.deepEqual(await page.evaluate(() => [getSelection().isCollapsed, getSelection().focusNode?.textContent, getSelection().focusOffset]),
-    [true, passage, passage.length], "Notes receives the caret at the end after Settings closes");
+  assert.ok(await page.evaluate(() => getSelection().isCollapsed &&
+    document.querySelector(".lh-session-notes .cm-line:last-child").contains(getSelection().focusNode)),
+    "Notes receives the caret on the empty line below the last reference");
   await visible(heading); await lineIncludes(passage);
   await page.$eval(edit, editor => editor.blur());
   const literalLines = escapeCases.flatMap(([literal]) => literal.split("\n"));

@@ -4,6 +4,30 @@ import { Decoration, EditorView, keymap, runScopeHandlers, ViewPlugin, WidgetTyp
 import type { PluginUi } from "learnharness-plugin-api";
 import { codeHighlighting, type CodeSource } from "./highlighting.ts";
 import { projectMarkdown, type CaretText, type RenderSpan } from "./markdown.ts";
+import { readPassage, type RevealPassage } from "./passage.ts";
+
+class PassageWidget extends WidgetType {
+  constructor(private readonly source: string, private readonly reveal?: RevealPassage) { super(); }
+  eq(other: PassageWidget) { return this.source === other.source && this.reveal === other.reveal; }
+  toDOM(view: EditorView) {
+    const doc = view.dom.ownerDocument;
+    const container = doc.createElement("span");
+    container.className = "lh-notes-passage";
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.textContent = "Show in lesson";
+    const feedback = doc.createElement("span");
+    feedback.setAttribute("role", "status");
+    button.onclick = () => {
+      const passage = readPassage(this.source);
+      const result = passage && this.reveal?.(passage);
+      feedback.textContent = result === "highlight" ? "" : result === "message"
+        ? "Showing the original message." : "Source unavailable.";
+    };
+    container.append(button, feedback);
+    return container;
+  }
+}
 
 type MarkdownUi = Pick<PluginUi, "mountMarkdown">;
 type EditorUi = MarkdownUi & Partial<Pick<PluginUi, "registerEditorTabHandler" | "highlightCode">>;
@@ -175,7 +199,7 @@ const blockPointerSelection = EditorView.mouseSelectionStyle.of((view, start) =>
   };
 });
 
-function liveMarkdown(ui: EditorUi, signal: AbortSignal) {
+function liveMarkdown(ui: EditorUi, signal: AbortSignal, revealPassage?: RevealPassage) {
   const delimiter = Decoration.mark({ class: "lh-notes-delimiter" });
   const hidden = Decoration.replace({});
   const textMark: Record<string, Decoration> = {
@@ -212,6 +236,12 @@ function liveMarkdown(ui: EditorUi, signal: AbortSignal) {
     }
     function visit(span: RenderSpan) {
       const { from, to, kind, delimiters } = span;
+      if (kind === "passage") {
+        const range = Decoration.replace({ widget: new PassageWidget(span.source, revealPassage) }).range(from, to);
+        ranges.push(range);
+        atoms.push(range);
+        return;
+      }
       if (kind === "heading" || kind === "list" || kind === "blockquote" || kind === "code") {
         const closing = delimiters?.[1];
         if (kind === "heading" && closing && /^ {0,3}#/.test(span.source)) {
@@ -317,7 +347,7 @@ function syntaxMarks(highlight: PluginUi["highlightCode"], signal: AbortSignal,
   }, { decorations: plugin => plugin.decorations });
 }
 
-export function mountEditor(container: HTMLElement, ui: EditorUi, text: string, signal: AbortSignal, onEdit: (text: string) => void) {
+export function mountEditor(container: HTMLElement, ui: EditorUi, text: string, signal: AbortSignal, onEdit: (text: string) => void, reveal?: RevealPassage) {
   let external = false;
   let blurredSelection: EditorSelection | undefined;
   const registerTab = typeof ui.registerEditorTabHandler === "function" ? ui.registerEditorTabHandler.bind(ui) : undefined;
@@ -346,7 +376,7 @@ export function mountEditor(container: HTMLElement, ui: EditorUi, text: string, 
         }
       });
     } }),
-    liveMarkdown(ui, signal),
+    liveMarkdown(ui, signal, reveal),
     EditorView.updateListener.of(update => {
       if (!update.docChanged) return;
       blurredSelection = undefined;

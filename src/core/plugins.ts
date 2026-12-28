@@ -232,6 +232,11 @@ export type PluginSidePanelContext = (Extract<PluginPageActionContext, { surface
 	{ surface: "home" } | { surface: "draft"; kind: "teaching" | "practice" }) & {
 	readonly surfaceTarget: import("./plugin-ui.ts").PluginSurfaceTarget;
 	readonly signal: AbortSignal;
+	/** Reveal a saved selection in this session only. Returns "message" when the
+	 * quote is ambiguous and "missing" for an unavailable source or expired panel. */
+	readonly revealPassage?: (passage: PluginSelection["selector"] & {
+		readonly sessionId: string; readonly messageId: string; readonly text: string;
+	}) => "highlight" | "message" | "missing";
 };
 /** Register a page-owned window factory, not a separate desktop window. */
 export interface PluginRegisteredPageWindow {

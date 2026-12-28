@@ -3,6 +3,7 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
+import { readPassage } from "./passage.ts";
 
 type MarkdownNode = {
   type: string;
@@ -145,6 +146,9 @@ export function projectMarkdown(text: string) {
     const to = node.position?.end.offset;
     if (from === undefined || to === undefined || from === to) return [];
     const localSource = text.slice(from, to);
+    if (topLevel && node.type === "html" && readPassage(localSource)) {
+      return [{ from, to, source: localSource, kind: "passage", block: false, children: [] }];
+    }
     if (node.type === "text") {
       return entitiesAndEscapes(localSource).flatMap(token => token.value === null || /^\\[()[\]]$/.test(localSource.slice(token.from, token.to)) ? []
         : [{ from: from + token.from, to: from + token.to, source: localSource.slice(token.from, token.to), block: false, children: [] }]);

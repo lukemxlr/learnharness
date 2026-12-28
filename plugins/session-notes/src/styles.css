@@ -28,6 +28,25 @@
   color: var(--muted-foreground);
 }
 .lh-session-notes .lh-notes-token { color: var(--lh-notes-token-light, inherit); }
+.lh-session-notes .lh-notes-passage {
+  font: 0.875rem var(--font-ui);
+  color: var(--muted-foreground);
+  white-space: normal;
+}
+.lh-session-notes .lh-notes-passage button {
+  min-height: 44px;
+  margin-right: .5rem;
+  padding: 0 .75rem;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.lh-session-notes .lh-notes-passage button:hover { background: var(--accent); }
+.lh-session-notes .lh-notes-passage button:focus-visible {
+  outline: 2px solid var(--study-ink, currentColor);
+  outline-offset: 2px;
+}
 .dark .lh-session-notes .lh-notes-token { color: var(--lh-notes-token-dark, inherit); }
 
 .lh-session-notes .lh-notes-block { min-width: 0; white-space: normal; }
