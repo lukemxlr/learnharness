@@ -96,3 +96,27 @@ test("elapsed minutes skip missing hours and combine repeated hours during DST",
 		assert.equal(index.weekdayMinutes.reduce((a, b) => a + b), 12);
 	}
 });
+
+test("mastery counts evidence through each local day end and keeps the current point", () => {
+	for (const date of [new Date(2027, 0, 1), new Date(2026, 2, 30), new Date(2026, 9, 26)]) {
+		const at = date.getTime();
+		const competency = {
+			id: "c", subject: "Math", topic: "Algebra", title: "Algebra", goalIds: [], aliases: [],
+			roadmapNodeIds: [], createdAt: new Date(at - 7 * 86_400_000).toISOString(), updatedAt: date.toISOString(),
+		};
+		for (const delta of [-1, 0, 30 * 60_000]) {
+			const result = projectActivityInsights({
+				index: createEmptyActivityIndex(), now: new Date(at + 36 * 3_600_000), rangeDays: 7,
+				competencies: [competency],
+				evidence: [{
+					id: "e", dedupeKey: "e", sourceKind: "practice", subject: "Math", topic: "Algebra",
+					at: new Date(at + delta).toISOString(), competencyIds: ["c"], promptSummary: "x", adjustments: [],
+					original: { rung: "R0", outcome: "solved", score: 1, missClass: null, verdict: "OK", gradingMethod: "ai_assessment" },
+				}],
+			});
+			assert.deepEqual(result.masterySeries.slice(-3).map(p => p.provisionalCount), [delta < 0 ? 1 : 0, 1, 1]);
+			assert.equal(result.masterySeries.at(-1)?.date, result.heatmapDays.at(-1)?.date);
+			assert.equal(result.masterySeries.at(-1)?.provisionalCount, result.summary.provisionalNow);
+		}
+	}
+});

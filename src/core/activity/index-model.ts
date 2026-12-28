@@ -24,7 +24,6 @@ import { deriveAllCompetencyStates } from "../learner/status.ts";
 
 export const ACTIVITY_CALCULATION_VERSION = 3;
 const IDLE_GAP_MS = 15 * 60 * 1000;
-const DAY_MS = 86_400_000;
 
 /** Format a local calendar date key `YYYY-MM-DD` so heatmap & time-of-day match the learner's timezone. */
 export function toDateKey(input: Date | number | string): string {
@@ -652,10 +651,11 @@ export function projectActivityInsights(params: EffortInput & {
 	);
 	const sampleStepDays = Math.max(1, Math.floor(rangeDays / 12));
 	const masterySeries: ActivityMasteryPoint[] = [];
-	const startDateMs = Date.parse(`${startKey}T00:00:00Z`);
 	for (let offset = 0; offset < rangeDays; offset += sampleStepDays) {
 		const pointDateKey = shiftDateKey(startKey, offset);
-		const pointMs = Math.min(startDateMs + (offset + 1) * DAY_MS - 1, now.getTime());
+		// Use local midnight as the exclusive boundary, even on 23/25-hour days.
+		const nextDay = Date.parse(`${shiftDateKey(pointDateKey, 1)}T00:00:00`);
+		const pointMs = Math.min(nextDay - 1, now.getTime());
 		const pointDate = new Date(pointMs);
 		const pointEvidence = params.evidence.filter((e) => Date.parse(e.at) <= pointDate.getTime());
 		const pointWatchpoints = projectWatchpointsAt(allWatchpoints, pointDate.getTime());
