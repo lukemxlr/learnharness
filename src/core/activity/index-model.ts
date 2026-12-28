@@ -22,6 +22,7 @@ import type { CompetencyRecord, EvidenceEntry, LearnerMemorySettings, Watchpoint
 import { effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
 import { deriveAllCompetencyStates } from "../learner/status.ts";
 
+export const ACTIVITY_CALCULATION_VERSION = 2;
 const IDLE_GAP_MS = 15 * 60 * 1000;
 const DAY_MS = 86_400_000;
 
@@ -63,6 +64,7 @@ export function weekStartMon(dateKey: string): string {
 export function createEmptyActivityIndex(nowIso = new Date().toISOString()): ActivityIndex {
 	return {
 		version: 1,
+		calculationVersion: ACTIVITY_CALCULATION_VERSION,
 		rebuiltAt: nowIso,
 		updatedAt: nowIso,
 		sessionWatermarks: {},
@@ -92,26 +94,36 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 	const subject = chat.learningContext?.subject?.trim() || "General";
 	const events: Array<{ ts: number; kind: "turn" | "practice_attempt" | "practice_solved" }> = [];
 
+	// Pair within the issuing assistant batch. A replay cannot spend the same receipt twice.
+	const pending = new Map<string, { ts: number; kind: "practice_attempt" | "practice_solved" }>();
+	const confirmed = new Set<string>();
 	let userMessageTurns = 0;
 	for (const msg of chat.messages) {
 		const rawTs = (msg as { timestamp?: unknown }).timestamp;
 		const ts = typeof rawTs === "number" && Number.isFinite(rawTs) ? rawTs : Date.parse(chat.updatedAt);
 		if (!Number.isFinite(ts)) continue;
 		if (msg.role === "user") {
+			pending.clear();
 			events.push({ ts, kind: "turn" });
 			userMessageTurns++;
-		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
-			for (const part of msg.content) {
-				if (part && typeof part === "object" && (part as { type?: string }).type === "toolCall") {
-					const call = part as { name?: string; arguments?: Record<string, unknown> };
-					if (call.name === "conclude") {
-						events.push({
-							ts,
-							kind: call.arguments?.outcome === "solved" ? "practice_solved" : "practice_attempt",
-						});
-					}
-				}
+		} else if (msg.role === "assistant") {
+			pending.clear();
+			if (msg.stopReason === "aborted" || msg.stopReason === "error" || !Array.isArray(msg.content)) continue;
+			for (const call of msg.content) {
+				if (call?.type !== "toolCall" || call.name !== "conclude" || call.arguments?.outcome === "dismissed") continue;
+				const kind = call.arguments?.outcome === "solved" ? "practice_solved" : "practice_attempt";
+				if (call.id) pending.set(call.id, { ts, kind });
+				// Legacy transcripts recorded just the outcome, without call IDs or stop reasons.
+				else if (!msg.stopReason) events.push({ ts, kind });
 			}
+		} else if (msg.role === "toolResult") {
+			const event = pending.get(msg.toolCallId);
+			pending.delete(msg.toolCallId);
+			if (!event || msg.isError || msg.toolName !== "conclude" || confirmed.has(msg.toolCallId)) continue;
+			confirmed.add(msg.toolCallId);
+			events.push(event);
+		} else if (msg.role === "custom" && msg.customType === "problem-dismissed") {
+			pending.clear();
 		}
 	}
 

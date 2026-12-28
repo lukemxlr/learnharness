@@ -43,6 +43,8 @@ export interface ActivitySessionWatermark {
 
 export interface ActivityIndex {
 	version: 1;
+	/** Derived totals only. Absent on profiles using the original calculations. */
+	calculationVersion?: number;
 	rebuiltAt: string;
 	updatedAt: string;
 	sessionWatermarks: Record<string, ActivitySessionWatermark>;
