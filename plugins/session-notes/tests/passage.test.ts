@@ -22,7 +22,8 @@ test("edits and another append leave the original text selector and formula inta
 
 test("old Markdown, malformed references and code examples remain ordinary content", () => {
   const marker = passageMarkdown(original).split("\n")[2]!;
-  for (const text of ["old note", "<!-- lh-passage:v1:%xx -->", "<!-- lh-passage:v1:%7B%7D -->", "```\n" + marker + "\n```"]) {
+  const blankText = passageMarkdown({ ...original, text: "   " }).split("\n")[2]!;
+  for (const text of ["old note", "<!-- lh-passage:v1:%xx -->", "<!-- lh-passage:v1:%7B%7D -->", blankText, "```\n" + marker + "\n```"]) {
     assert.equal(projectMarkdown(text).spans.some(span => span.kind === "passage"), false);
   }
 });

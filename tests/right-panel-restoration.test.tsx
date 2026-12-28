@@ -211,3 +211,66 @@ it("old activation cleanup is not a user close; confirmed disable forgets even w
 		assert.equal(f.panel().getSnapshot().entries.length, 0, "re-enable does not reopen forgotten intent");
 	} finally { await f.close(); }
 });
+
+it("session revealPassage stays fenced to its active session and live panel/surface boundary", async () => {
+	const received: string[] = [];
+	const mounted: PluginSidePanelContext[] = [];
+	let reg!: PluginSidePanelRegistration;
+	function SessionPage({ sessionId, active = true }: { sessionId: string; active?: boolean }) {
+		const body = useRef<HTMLDivElement>(null), frame = useRef<HTMLDivElement>(null), region = useRef<HTMLElement>(null);
+		const targetRef = useRef<ReturnType<typeof usePageSurfaceBoundary>>(undefined);
+		const target = usePageSurfaceBoundary({
+			active, viewKey: sessionId, panelView: ["session", sessionId], bodyRef: body, frameRef: frame, panelRef: region,
+			readSessionPanel: () => targetRef.current ? {
+				surface: "session", sessionId, kind: "teaching", surfaceTarget: targetRef.current,
+				view: {
+					sessionId, kind: "teaching", title: "Lesson", messages: [], transcript: [],
+					status: "ready", reconciliation: "ready", busy: false, compacting: false,
+					phase: "probe", contextTokens: null, queuedSteers: [], composer: { text: "" },
+					input: { type: "unavailable", expanded: false, revealed: false },
+				},
+				revealPassage: (passage) => {
+					received.push(`${passage.sessionId}:${passage.messageId}`);
+					return "highlight";
+				},
+			} : undefined,
+		});
+		targetRef.current = target;
+		return <div ref={frame} data-page-frame=""><div><RightPanelRevealButton target={target} /><div ref={body} data-page-main-body=""><SurfaceRegion target={target} /></div></div><RightPanelRegion regionRef={region} /></div>;
+	}
+	const renderTree = (sessionId = "chat_1", hidden = false) => <><React.Activity mode={hidden ? "hidden" : "visible"}><SessionPage sessionId={sessionId} active={!hidden} /></React.Activity><PluginWidgets /></>;
+	const f = await mountPluginChrome({
+		activate(context) {
+			reg = context.registerSidePanel({
+				id: "notes", title: "Notes",
+				mount(_root, ctx) { mounted.push(ctx); },
+			});
+		},
+	}, renderTree("chat_1", false));
+	try {
+		let handle!: ReturnType<PluginSidePanelRegistration["open"]>;
+		await act(async () => { handle = reg.open(); });
+		const first = mounted[0];
+		assert.ok(first && first.surface === "session" && typeof first.revealPassage === "function");
+		const valid = { sessionId: "chat_1", messageId: "m1", text: "v=s/t", start: 0, end: 5, prefix: "", suffix: "" };
+		assert.equal(first.revealPassage(valid), "highlight");
+		assert.deepEqual(received, ["chat_1:m1"]);
+		assert.equal(first.revealPassage({ ...valid, sessionId: "chat_other" }), "missing", "cross-session passage is rejected");
+		assert.deepEqual(received, ["chat_1:m1"]);
+
+		// Panel disposal aborts its signal and fences any retained callback.
+		await act(async () => { handle.dispose(); });
+		assert.equal(first.signal.aborted, true);
+		assert.equal(first.revealPassage(valid), "missing", "disposed panel callback fails closed");
+		assert.deepEqual(received, ["chat_1:m1"]);
+
+		// Hiding the session surface (Activity hidden) aborts the boundary and fences the callback.
+		await act(async () => { reg.open(); });
+		const second = mounted[1];
+		assert.ok(second && second.surface === "session" && typeof second.revealPassage === "function");
+		assert.equal(second.revealPassage(valid), "highlight");
+		await f.render(renderTree("chat_1", true));
+		assert.equal(second.revealPassage(valid), "missing", "deactivated session boundary fails closed");
+		assert.deepEqual(received, ["chat_1:m1", "chat_1:m1"]);
+	} finally { await f.close(); }
+});

@@ -1456,7 +1456,7 @@ export function Chat({
 			window.cancelAnimationFrame(pendingRevealFrameRef.current);
 			pendingRevealFrameRef.current = null;
 		}
-	}, [chatId]);
+	}, [chatId, surfaceTarget]);
 	const openSource = useCallback((citation: TutorCitation) => {
 		if (pendingRevealFrameRef.current !== null) {
 			window.cancelAnimationFrame(pendingRevealFrameRef.current);
@@ -1464,15 +1464,18 @@ export function Chat({
 		}
 		const view = transcriptElementRef.current;
 		const panelEl = rightPanelRef.current;
-		const coveringMain = Boolean(view && citation.chatId === chatId && panelEl?.hasAttribute("data-single-pane") && !panelEl.hidden);
+		const rightPanel = findSurfaceBoundary(surfaceTarget)?.rightPanel;
+		const coveringMain = Boolean(view && rightPanel && citation.chatId === chatId && panelEl?.hasAttribute("data-single-pane") && !panelEl.hidden);
 		if (coveringMain) {
 			const preview = previewCitationReveal(view, citation, chatId);
 			if (preview === "highlight" || preview === "message") {
-				findSurfaceBoundary(surfaceTarget)?.rightPanel?.hide();
+				rightPanel!.hide();
 				pendingRevealFrameRef.current = window.requestAnimationFrame(() => {
 					pendingRevealFrameRef.current = null;
 					const liveView = transcriptElementRef.current;
-					if (!liveView || liveView !== view) return;
+					const livePanel = rightPanelRef.current;
+					if (!liveView || liveView !== view || !findSurfaceBoundary(surfaceTarget)) return;
+					if (livePanel?.hasAttribute("data-single-pane") && !livePanel.hidden) return;
 					const liveContext = scrollContextRef.current;
 					const restore = readingPoint(liveView);
 					const result = revealCitationSource({
@@ -2169,8 +2172,10 @@ export function Chat({
 	panelContextReader.current = () => {
 		const session = captureActionContext();
 		if (!session) return;
-		return { ...session, revealPassage({ messageId, text, start, end, prefix, suffix }) {
-			if (!messageId || typeof messageId !== "string" || !text || typeof text !== "string" ||
+		return { ...session, revealPassage(passage) {
+			if (!passage || typeof passage !== "object") return "missing";
+			const { sessionId, messageId, text, start, end, prefix, suffix } = passage;
+			if (sessionId !== chatId || !messageId || typeof messageId !== "string" || typeof text !== "string" || !text.trim() ||
 				typeof prefix !== "string" || typeof suffix !== "string" || !Number.isSafeInteger(start) ||
 				!Number.isSafeInteger(end) || start < 0 || end <= start) return "missing";
 			const result = openSource({ version: 1, chatId, messageId, text, start, end, prefix, suffix });

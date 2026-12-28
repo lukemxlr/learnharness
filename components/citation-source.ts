@@ -77,8 +77,9 @@ function pulse(range: Range, reducedMotion: boolean): void {
 
 function locateCitationSource(transcript: HTMLElement | null, citation: TutorCitation, currentChatId: string) {
 	const range = transcript && citation.chatId === currentChatId ? resolveCitationRange(transcript, citation.messageId, citation) : null;
+	const anchored = transcript ? transcript.ownerDocument.getElementById(messageAnchorId(citation.messageId)) : null;
 	const message = transcript
-		? (transcript.ownerDocument.getElementById(messageAnchorId(citation.messageId)) ?? sourceElements(transcript, citation.messageId)[0] ?? null)
+		? ((anchored && transcript.contains(anchored) ? anchored : null) ?? sourceElements(transcript, citation.messageId)[0] ?? null)
 		: null;
 	const plan = revealPlan({ citationChatId: citation.chatId, currentChatId, rangeFound: range !== null, messageFound: message !== null });
 	return { range, message, plan };

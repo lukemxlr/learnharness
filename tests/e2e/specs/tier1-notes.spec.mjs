@@ -110,12 +110,19 @@ test("A07: an edited formula passage returns to the original after a server rest
 		await expect(messageTop).toBeInViewport();
 		await expect(editor).toContainText("Showing the original message.");
 
-		// Missing source: stays readable in Notes and reports Source unavailable.
+		// Missing source: stays readable in Notes and reports Source unavailable — including in <480 px single-pane Split View.
 		await page.goto("about:blank");
 		fs.writeFileSync(file, read().replace("%22original%22", "%22missing%22"));
 		await page.goto(url);
 		await expect(editor).toBeVisible();
 		await show.click();
+		await expect(editor).toContainText("Source unavailable");
+		await expect(editor).toContainText("My correction");
+
+		await page.setViewportSize({ width: 375, height: 800 });
+		await expect(show).toBeVisible();
+		await show.click();
+		await expect(show).toBeVisible();
 		await expect(editor).toContainText("Source unavailable");
 		await expect(editor).toContainText("My correction");
 	} finally {

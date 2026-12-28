@@ -21,7 +21,7 @@ export function readPassage(source: string): Passage | null {
     if (!value || typeof value !== "object") return null;
     const { sessionId, messageId, text, start, end, prefix, suffix } = value;
     if (![sessionId, messageId, text, prefix, suffix].every(field => typeof field === "string")
-      || !sessionId || !messageId || !text || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+      || !sessionId || !messageId || !text.trim() || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
       || start < 0 || end <= start) return null;
     return { sessionId, messageId, text, start, end, prefix, suffix };
   } catch { return null; }
