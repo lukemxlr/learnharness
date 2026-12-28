@@ -53,7 +53,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 	const nativeLayout = useRef({ nativeThread, nativeRestored }); nativeLayout.current = { nativeThread, nativeRestored };
 	const attachedNative = useRef<string | undefined>(undefined);
 	const [state, setState] = useState<RightPanelState>();
-	const [geometry, setGeometry] = useState({ width: 352, total: 0, chromeMinimum: 0 });
+	const [geometry, setGeometry] = useState({ width: 352, total: 0, chromeMinimum: 0, singlePane: false });
 	const snapshot = useSyncExternalStore(state?.subscribe ?? subscribeEmpty, state?.getSnapshot ?? empty, empty);
 	const hasNative = native !== undefined && native !== null && native !== false;
 	useLayoutEffect(() => {
@@ -75,13 +75,15 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 			const chromeMinimum = panelChromeMinimum(overlayProbe.current?.getBoundingClientRect().width ?? 0, rem);
 			if (previousTotal && (previousTotal !== total || previousChrome !== chromeMinimum)) state.finishMotion();
 			previousTotal = total; previousChrome = chromeMinimum;
-			const width = panelWidth(desiredWidth(element, state), total, chromeMinimum);
+			const singlePane = !desktop && body.hasAttribute("data-session-surface") && total < 480;
+			const width = singlePane ? total : panelWidth(desiredWidth(element, state), total, chromeMinimum);
 			const minimumFrame = panelMinimumFrame(chromeMinimum);
 			state.setNarrow(desktop && total < minimumFrame, () => {
 				const outside = Math.max(0, window.innerWidth - body.clientWidth);
 				window.lh?.expandWindow(panelExpansionTarget(minimumFrame, outside, sidebarRequested, 18 * rem, SIDEBAR_AUTOCLOSE));
 			});
-			setGeometry(old => old.total === total && old.width === width && old.chromeMinimum === chromeMinimum ? old : { total, width, chromeMinimum });
+			setGeometry(old => old.total === total && old.width === width && old.chromeMinimum === chromeMinimum && old.singlePane === singlePane
+				? old : { total, width, chromeMinimum, singlePane });
 		};
 		measure();
 		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
@@ -93,6 +95,17 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		const offZoom = window.lh?.onZoom?.(measure);
 		return () => { observer?.disconnect(); offZoom?.(); window.removeEventListener("resize", measure); };
 	}, [state, sidebarRequested, snapshot.preferredWidth]);
+	useLayoutEffect(() => {
+		if (!geometry.singlePane || !open || !region.current) return;
+		const panel = region.current;
+		const doc = panel.ownerDocument;
+		// WebKit can still report the newly hidden resize handle as focused.
+		const focused = doc.activeElement;
+		if (focused === doc.body || focused?.closest("[data-session-main]") ||
+			(focused?.parentElement === panel && focused.matches('[role="separator"]'))) {
+			panel.querySelector<HTMLButtonElement>("[data-right-panel-header] button")?.focus({ preventScroll: true });
+		}
+	}, [geometry.singlePane, open, region]);
 	useLayoutEffect(() => {
 		if (!state || !hasNative || !nativeRoot.current) return;
 		const { nativeThread, nativeRestored } = nativeLayout.current;
@@ -124,13 +137,13 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 	const resize = (desired: number, commit = true) => {
 		const root = region.current;
 		const total = root?.parentElement?.clientWidth ?? 0;
-		if (!root || !total) return;
+		if (!root || !total || geometry.singlePane) return;
 		const chromeMinimum = panelChromeMinimum(overlayProbe.current?.getBoundingClientRect().width ?? 0, rootRem(root.ownerDocument));
 		const width = panelWidth(desired, total, chromeMinimum);
 		// A drag against a temporary clamp must not replace the preferred width.
 		if (Math.abs(width - panelWidth(desiredWidth(root, state), total, chromeMinimum)) < 0.5) return;
 		state?.finishMotion(); state?.setPreferredWidth(width, commit);
-		setGeometry({ total, width, chromeMinimum });
+		setGeometry({ total, width, chromeMinimum, singlePane: false });
 	};
 	const drag = useRef<{ pointer: number; x: number; width: number; lifetime: AbortSignal | undefined } | null>(null);
 	const finishDrag = (pointer: number) => {
@@ -143,7 +156,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		{/* Keep the overlay probe in the frame rather than the hidden aside:
 		    its CSS length must remain measurable during auto-suppression. */}
 		<div ref={overlayProbe} data-right-panel-wco-probe="" aria-hidden="true" className="pointer-events-none invisible absolute top-0 left-0 h-0" style={{ width: "var(--lh-wco-right, 0px)" }} />
-		<aside ref={region} id={id} data-right-panel="" aria-label="Right panel" hidden={!open} inert={!open} aria-hidden={!open || undefined}
+		<aside ref={region} id={id} data-right-panel="" data-single-pane={geometry.singlePane || undefined} aria-label="Right panel" hidden={!open} inert={!open} aria-hidden={!open || undefined}
 		className="lh-right-panel lh-no-drag relative flex min-h-0 min-w-0 shrink-0 flex-col items-end bg-background"
 		style={{ "--lh-panel-width": geometry.total ? `${geometry.width}px` : "22rem", maxWidth: "100%" } as React.CSSProperties}>
 		<div data-right-panel-inner="" className="flex h-full min-h-0 shrink-0 flex-col" style={{ width: "calc(var(--lh-panel-width) - 1px)" }}>
@@ -157,7 +170,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 			<div data-right-panel-mounts="" style={{ display: "contents" }} />
 		</div>
 		{/* Last in DOM: the resize hitbox carves out even the native drag band. */}
-		<div role="separator" aria-label="Resize right panel" aria-orientation="vertical" tabIndex={0}
+		<div role="separator" hidden={geometry.singlePane} aria-label="Resize right panel" aria-orientation="vertical" tabIndex={0}
 			aria-valuemin={Math.round(panelWidth(0, geometry.total, geometry.chromeMinimum))} aria-valuemax={Math.round(panelWidth(Infinity, geometry.total, geometry.chromeMinimum))} aria-valuenow={Math.round(geometry.width)}
 			className="lh-no-drag absolute inset-y-0 -left-1 z-20 w-2 touch-none cursor-col-resize hover:bg-primary/25 focus-visible:bg-primary/25 focus-visible:outline-none"
 			onPointerDown={event => {

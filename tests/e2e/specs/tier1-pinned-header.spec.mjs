@@ -13,7 +13,7 @@ async function settle(page) {
 		a.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
 }
 
-async function measure(page, label) {
+async function measure(page, label, checkRenameHint = false) {
 	await settle(page);
 	const state = await page.locator("[data-top-bar-flow]").filter({ has: page.getByTestId("session-memory-toggle") }).evaluate(flow => {
 		const header = flow.closest("header").getBoundingClientRect();
@@ -43,6 +43,19 @@ async function measure(page, label) {
 		await expect(page.getByTestId("plugin-top-bar-menu")).toBeHidden();
 	} else {
 		await expect(draw).toBeVisible();
+	}
+	if (checkRenameHint) {
+		await page.locator("[data-plugin-chrome-title]").hover();
+		const hint = page.getByRole("tooltip", { name: "Rename session (F2)" });
+		await expect(hint).toBeVisible();
+		await settle(page);
+		// Check actual hit testing, including the positioning wrapper, while
+		// the hint is open. Moving the mouse first could dismiss it.
+		expect(await hint.evaluate(el => {
+			const r = el.getBoundingClientRect();
+			const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+			return !!hit && !el.parentElement.contains(hit);
+		})).toBe(true);
 	}
 	await page.getByTestId("session-memory-toggle").click();
 	await page.getByRole("button", { name: "Close Study Progress panel" }).click();
@@ -93,7 +106,7 @@ async function checkPinnedHeader(page, notes) {
 				await page.getByRole("button", { name: "Close menu" }).click();
 			}
 			await expect(trigger).toHaveAttribute("aria-hidden", width >= 1024 ? "true" : "false");
-			await measure(page, width + " restored");
+			await measure(page, width + " restored", !notes && width === 820);
 			if (width === 820) {
 				const divider = page.getByRole("separator", { name: "Resize right panel" });
 				const before = await divider.getAttribute("aria-valuenow");

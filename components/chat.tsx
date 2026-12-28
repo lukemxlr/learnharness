@@ -2138,7 +2138,7 @@ export function Chat({
 		    the transcript reserves its height. data-session-surface scopes the
 		    session's reading rules (no-wrap inline code/math, globals.css). */}
 		<div ref={pageFrameRef} data-session-surface="" data-page-frame="" className="flex h-dvh min-w-0">
-			<div className="flex min-w-0 flex-1 flex-col">
+			<div data-session-main="" className="flex min-w-0 flex-1 flex-col">
 				{/* The top bar is its own block (owner, top-fade round 4): in flow
 				    above the scroller on the plain page background — no gradient. Its
 				    bottom outline (border-b border-border) matches the one that

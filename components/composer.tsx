@@ -197,7 +197,7 @@ export function Composer({
 	return (
 		<form
 			data-testid="composer"
-			className="flex flex-col p-1.5"
+			className="lh-composer flex flex-col p-1.5"
 			onSubmit={(e) => {
 				e.preventDefault();
 				act();
@@ -220,7 +220,7 @@ export function Composer({
 				onRemove={onRemoveAttachment}
 				onDismissError={onDismissUploadError}
 			/>
-			<div className="flex items-end gap-1.5">
+			<div className="lh-composer-row flex items-end gap-1.5">
 			<PathInput
 				ref={editorRef}
 				value={value}

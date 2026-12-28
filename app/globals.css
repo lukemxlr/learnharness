@@ -855,6 +855,37 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 	--lh-vv-bottom-inset: 0px;
 }
 
+/* The passive title hint can overlap the wrapped session controls. Its
+   positioning box must pass clicks through as well as the text itself. */
+[data-radix-popper-content-wrapper]:has(> [data-hint-action="rename-session"]),
+[data-hint-action="rename-session"] {
+	pointer-events: none;
+}
+
+/* Reserve a full line for typing when the wide Next problem action and
+   attachment button would squeeze the editor. Keep the same DOM and focus
+   order when typing changes the action to Send. */
+.lh-composer {
+	container: composer / inline-size;
+}
+@container composer (width < 21rem) {
+	.lh-composer-row {
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.lh-composer-row > [role="textbox"] {
+		flex: 0 0 100%;
+	}
+}
+
+/* Keep both mounted. The existing hide/reveal controls switch panes. */
+[data-session-surface]:has(> [data-single-pane]:not([hidden])) > [data-session-main] {
+	display: none;
+}
+.lh-right-panel[data-single-pane][data-right-panel-motion] {
+	transition: none;
+}
+
 /* A pinned companion can leave just 320px for the session, even on a
    desktop. Let the title and controls wrap inside that column. */
 [data-session-surface]:has(> [data-right-panel]:not([hidden])) > div:has(> header > [data-top-bar-flow]) {
