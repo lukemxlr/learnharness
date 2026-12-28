@@ -6,7 +6,6 @@
  * Calm tabs: Study Plan | Exam Preparation | Study Plan Coach | Sessions | Practice Exams
  * - Archive & Delete moved out of the TopBar into a safe `...` menu so the full exam title
  *   stays crisp and unclipped on iPad Portrait & Split View.
- * - Hybrid Roadmap defaults to Structured List on iPad (<1024px) and Visual Map on Desktop (>=1024px).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,6 +32,8 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { formatDaysCountdown, formatShortDate } from "@/components/ui/study-format";
 import {
 	buildCanonicalCompetencyMap,
+	DUE_STATE_LABELS,
+	MASTERY_STATUS_LABELS,
 	nodeMasteryStatus,
 	randomUuid,
 	type ChatListItem,
@@ -46,7 +47,7 @@ import {
 	type Watchpoint,
 } from "@/src/core";
 import { RoadmapGraph, type RoadmapNodeDisplayMeta } from "./roadmap-graph";
-import { recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
+import { needsReview, recommendedActionForTopic, RoadmapStructure, type TopicLaunchMode } from "./roadmap-structure";
 import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
@@ -170,7 +171,6 @@ export function ExamWorkspace({
 	}, [goalMenuOpen]);
 
 	// Honor deep links (?tab=practice-exams | ?tab=preparation | ?tab=setup | ?tab=sessions | legacy ?tab=mock-exams)
-	// Default iPad (<1280px) to scannable Topic List, Desktop (>=1280px) to Visual Map
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const params = new URLSearchParams(window.location.search);
@@ -179,9 +179,6 @@ export function ExamWorkspace({
 		else if (rawTab === "plan" || rawTab === "preparation" || rawTab === "setup" || rawTab === "sessions") {
 			setTab(rawTab);
 			if (rawTab === "setup") setCoachOpened(true);
-		}
-		if (window.innerWidth >= 1280) {
-			setRoadmapMode("graph");
 		}
 	}, []);
 
@@ -218,6 +215,16 @@ export function ExamWorkspace({
 	useServerEvent("exam-sim-changed", () => void refresh());
 	useServerEvent("chats-changed", () => void refresh());
 	useServerResync(() => void refresh());
+
+	// History navigation can restore an older server snapshot after starting a lesson.
+	useEffect(() => {
+		void refresh();
+		const onPageShow = (event: PageTransitionEvent) => {
+			if (event.persisted) void refresh();
+		};
+		window.addEventListener("pageshow", onPageShow);
+		return () => window.removeEventListener("pageshow", onPageShow);
+	}, [refresh]);
 
 	const canonicalIdMap = useMemo(() => {
 		const map = buildCanonicalCompetencyMap(competencies);
@@ -498,6 +505,16 @@ export function ExamWorkspace({
 			data.resumableTopicIds?.includes(recommendedNodeId),
 		)
 		: { mode: "teach" as TopicLaunchMode, label: "Learn Topic" };
+	const reviewTopics = data.goal.nodes.filter(node => needsReview(metaByNodeId.get(node.id)));
+	const readyForExam = !reviewTopics.some(node => !node.optional) && data.goal.nodes.every(node => metaByNodeId.get(node.id)?.status === "consolidated");
+	const reviewKey = "study-plan:" + data.goal.id + ":review";
+	const restoreReview = useCallback((element: HTMLDetailsElement | null) => {
+		if (!element) return;
+		try {
+			const stored = sessionStorage.getItem(reviewKey);
+			if (stored !== null) element.open = stored === "true";
+		} catch { /* Storage is optional in private windows. */ }
+	}, [reviewKey]);
 	const nextRecommendedMode: TopicLaunchMode = nextRecommendedAction.mode;
 	const nextRecommendedNode = data.readiness.nextRecommendedNodeId
 		? data.goal.nodes.find((n) => n.id === data.readiness.nextRecommendedNodeId)
@@ -771,6 +788,38 @@ export function ExamWorkspace({
 									</div>
 								) : (
 									<>
+										{nextRecommendedNode && (
+											<section aria-label="Next step" className="flex flex-wrap items-center gap-4 rounded-2xl border bg-card p-5">
+												<div className="min-w-0 grow basis-72 space-y-1 [overflow-wrap:anywhere]">
+													<p className="text-xs font-medium text-muted-foreground">Next step{!readyForExam && ` · ~${nextRecommendedNode.estimatedMinutes} min`}</p>
+													<h2 className="text-xl font-semibold">{readyForExam ? "Practice exam" : nextRecommendedNode.title}</h2>
+													<p className="text-sm leading-relaxed text-muted-foreground">{data.readiness.nextRecommendedReason}</p>
+												</div>
+												<Button type="button" className="min-h-11" disabled={launchingNodeId !== null}
+													onClick={() => readyForExam ? selectTab("practice-exams") : void launchSession(nextRecommendedNode.id, nextRecommendedMode)}>
+													<PlayIcon className="size-4" />{readyForExam ? "Open Practice Exams" : nextRecommendedAction.label}
+												</Button>
+											</section>
+										)}
+										{reviewTopics.length > 0 && (
+											<details className="rounded-xl border bg-card px-4" open={reviewTopics.length <= 3}
+												ref={restoreReview}
+												onToggle={event => {
+													try { sessionStorage.setItem(reviewKey, String(event.currentTarget.open)); } catch { /* No persistent storage. */ }
+												}}>
+												<summary className="cursor-pointer py-3 text-sm font-medium">Needs review ({reviewTopics.length})</summary>
+												{reviewTopics.map(node => {
+													const meta = metaByNodeId.get(node.id)!;
+													return (
+														<button type="button" key={node.id} onClick={() => setSelectedNodeId(node.id)}
+															className="flex min-h-11 w-full flex-wrap items-center justify-between gap-2 border-t py-2 text-left text-sm [overflow-wrap:anywhere]">
+															{node.title}
+															<span className="text-muted-foreground">{meta.dueState !== "none" ? DUE_STATE_LABELS[meta.dueState] : MASTERY_STATUS_LABELS[meta.status]} ›</span>
+														</button>
+													);
+												})}
+											</details>
+										)}
 										<div className="flex flex-wrap items-center justify-between gap-3">
 											<div
 												role="group"
@@ -872,18 +921,19 @@ export function ExamWorkspace({
 												metaByNodeId={metaByNodeId}
 												nodes={data.goal.nodes}
 												selectedNodeId={selectedNodeId}
-												recommendedNodeId={data.readiness.nextRecommendedNodeId}
+												recommendedNodeId={readyForExam ? null : recommendedNodeId}
 												onSelectNode={(id) => setSelectedNodeId(id)}
 												expanded={mapExpanded}
 												onToggleExpand={() => setMapExpanded((v) => !v)}
 											/>
 										) : (
 											<RoadmapStructure
+												goalId={data.goal.id}
 												nodes={data.goal.nodes}
 												modules={data.goal.modules}
 												metaByNodeId={metaByNodeId}
 												selectedNodeId={selectedNodeId}
-												recommendedNodeId={data.readiness.nextRecommendedNodeId}
+												recommendedNodeId={readyForExam ? null : recommendedNodeId}
 												launchingNodeId={launchingNodeId}
 												resumableTopicIds={data.resumableTopicIds}
 												onSelectNode={(id) => setSelectedNodeId(id)}
@@ -1115,7 +1165,7 @@ export function ExamWorkspace({
 						allNodes={data.goal.nodes}
 						modules={data.goal.modules}
 						meta={metaByNodeId.get(selectedNode.id)}
-						isRecommended={data.readiness.nextRecommendedNodeId === selectedNode.id}
+						isRecommended={!readyForExam && recommendedNodeId === selectedNode.id}
 						canResume={data.resumableTopicIds?.includes(selectedNode.id)}
 						competencies={competencies}
 						canonicalIdMap={canonicalIdMap}
