@@ -1,7 +1,7 @@
 "use client";
 
 import { FileCode2Icon, FileSpreadsheetIcon, FileTextIcon, Loader2Icon, XIcon } from "lucide-react";
-import { attachmentKindForFile, parseAttachmentRef, type AttachmentRef } from "@/src/core";
+import { attachmentKindForFile, attachmentMimeForFilename, normalizeAttachmentMimeType, parseAttachmentRef, type AttachmentRef } from "@/src/core";
 import { cn } from "@/lib/utils";
 
 export function isSupportedAttachmentFile(file: File): boolean {
@@ -10,20 +10,30 @@ export function isSupportedAttachmentFile(file: File): boolean {
 
 export function extractPastedAttachmentFiles(clipboardData: DataTransfer | null | undefined): File[] {
 	if (!clipboardData) return [];
-	const files: File[] = [];
-	if (clipboardData.files && clipboardData.files.length > 0) {
-		for (const file of Array.from(clipboardData.files)) {
-			if (isSupportedAttachmentFile(file)) files.push(file);
-		}
+	const files = Array.from(clipboardData.files ?? []).filter(isSupportedAttachmentFile);
+	// The two lists can expose the same file through separate wrappers, or one of
+	// them only part of the clipboard. Match one for one, so the same image copied
+	// twice stays twice.
+	const key = (file: File, type: string | null) => JSON.stringify([file.name, file.size, type ?? attachmentMimeForFilename(file.name)]);
+	const unmatched = new Map<string, number[]>();
+	for (const [index, file] of files.entries()) {
+		const signature = key(file, normalizeAttachmentMimeType(file.type));
+		const indices = unmatched.get(signature) ?? [];
+		indices.push(index);
+		unmatched.set(signature, indices);
 	}
-	if (files.length === 0 && clipboardData.items) {
-		for (const item of Array.from(clipboardData.items)) {
-			if (item.kind !== "file") continue;
-			const file = item.getAsFile?.();
-			if (file && (isSupportedAttachmentFile(file) || attachmentKindForFile({ name: file.name, type: item.type }) !== null)) {
-				files.push(file);
-			}
-		}
+	for (const item of Array.from(clipboardData.items ?? [])) {
+		if (item.kind !== "file") continue;
+		const file = item.getAsFile?.();
+		if (!file) continue;
+		const type = normalizeAttachmentMimeType(file.type) ?? normalizeAttachmentMimeType(item.type ?? "");
+		if (!type && !isSupportedAttachmentFile(file)) continue;
+		const match = unmatched.get(key(file, type))?.pop();
+		// Keep the original bytes and order even if only the item supplies a MIME type.
+		const source = match === undefined ? file : files[match]!;
+		const typed = !source.type && type ? new File([source], source.name, { type, lastModified: source.lastModified }) : source;
+		if (match === undefined) files.push(typed);
+		else files[match] = typed;
 	}
 	return files;
 }

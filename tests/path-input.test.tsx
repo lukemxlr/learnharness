@@ -586,6 +586,46 @@ test("Ctrl+V image or PDF paste invokes onPasteFiles without altering text, whil
 	assert.equal(f.value, "hello world");
 });
 
+test("pasting several images keeps all of them when the two clipboard lists differ", async () => {
+	const image = (name: string) => new File(["x"], name, { type: "image/png" });
+	const item = (name: string) => ({ kind: "file", type: "image/png", getAsFile: () => image(name) });
+	const pasted: string[][] = [];
+	const f = await fixture("", false, { onPasteFiles: (files) => { pasted.push(files.map(file => file.name)); } });
+	const paste = (files: string[], items: string[]) => f.event("paste", {
+		clipboardData: { types: ["Files"], files: files.map(image), items: items.map(item), getData: () => "" },
+	});
+	await paste(["a.png"], ["a.png", "b.png"]);
+	await paste(["a.png", "b.png"], ["a.png", "b.png"]);
+	await paste(["a.png", "a.png"], ["a.png", "a.png"]);
+	assert.deepEqual(pasted, [["a.png", "b.png"], ["a.png", "b.png"], ["a.png", "a.png"]]);
+});
+
+test("pasting files with the same name and size keeps distinct types and matches untyped wrappers by extension", async () => {
+	const png = new File(["a"], "clip", { type: "image/png" });
+	const pdf = new File(["b"], "clip", { type: "application/pdf" });
+	const notes = new File(["c"], "notes.txt", { type: "text/plain" });
+	const items = [pdf, new File(["c"], "notes.txt")].map(file => ({ kind: "file", type: file.type, getAsFile: () => file }));
+	const pasted: File[] = [];
+	const f = await fixture("", false, { onPasteFiles: files => { pasted.push(...files); } });
+	await f.event("paste", { clipboardData: { types: ["Files"], files: [png, notes], items, getData: () => "" } });
+	assert.deepEqual(pasted.map(file => file.type), ["image/png", "text/plain", "application/pdf"]);
+});
+
+test("clipboard item types reach matched files and deliberate repeats without changing their bytes or metadata", async () => {
+	const image = new File(["abc"], "clip.png", { lastModified: 123 });
+	const item = { kind: "file", type: "image/png", getAsFile: () => image };
+	const pasted: File[] = [];
+	const f = await fixture("", false, { onPasteFiles: files => { pasted.push(...files); } });
+	await f.event("paste", { clipboardData: { types: ["Files"], files: [image], items: [item, item], getData: () => "" } });
+	assert.equal(pasted.length, 2);
+	for (const file of pasted) {
+		assert.equal(file.type, "image/png");
+		assert.equal(file.name, image.name);
+		assert.equal(file.lastModified, image.lastModified);
+		assert.equal(await file.text(), "abc");
+	}
+});
+
 test("Shift+Delete delegates to cut, preserving full-source clipboard and deleting only once", async () => {
 	const f = await fixture("plain`/next.pdf`");
 	for (const [source, selected] of [["plain`/next.pdf`", "plain"], ["`/course/notes.pdf` `/next.pdf`", "`/course/notes.pdf` "]] as const) {
