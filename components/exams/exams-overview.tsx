@@ -41,6 +41,7 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { formatDaysCountdown, isPastDateKey, todayDateKey } from "@/components/ui/study-format";
 import { topicAction, type GoalKind, type GoalWithReadiness, type MockExamSimulationSummary } from "@/src/core";
 import { StatusSegmentBar, StatusSegmentLegend } from "./status-segment-bar";
+import { FeatureHint } from "@/components/onboarding/onboarding-guide";
 import { cn } from "@/lib/utils";
 
 function subjectPlaceholders(subject: string): { title: string; topics: string } {
@@ -84,22 +85,24 @@ function subjectPlaceholders(subject: string): { title: string; topics: string }
 export function ExamsOverview({
 	initialGoals,
 	initialSimulations,
+	initialCreateKind,
 	initialLibraryRef,
 }: {
 	initialGoals: GoalWithReadiness[];
 	initialSimulations: MockExamSimulationSummary[];
+	initialCreateKind?: GoalKind;
 	initialLibraryRef?: LibraryRef;
 }) {
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
 	const [goals, setGoals] = useState<GoalWithReadiness[]>(initialGoals);
 	const [allSimulations, setSimulations] = useState<MockExamSimulationSummary[]>(initialSimulations);
-	const [createOpen, setCreateOpen] = useState(false);
+	const [createOpen, setCreateOpen] = useState(Boolean(initialCreateKind));
 	const [quickExamOpen, setQuickExamOpen] = useState(Boolean(initialLibraryRef));
 	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>(initialLibraryRef ? [initialLibraryRef] : []);
 	const [sourceAttachments, setSourceAttachments] = useState<AttachmentRef[]>([]);
 	const [uploadingMaterials, setUploadingMaterials] = useState(false);
-	const [kind, setKind] = useState<GoalKind>("exam");
+	const [kind, setKind] = useState<GoalKind>(initialCreateKind ?? "exam");
 	const [title, setTitle] = useState("");
 	const [subject, setSubject] = useState("");
 	const [examDate, setExamDate] = useState("");
@@ -896,6 +899,8 @@ export function ExamsOverview({
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
 				<div className="mx-auto max-w-5xl space-y-6">
+					<FeatureHint id="study-plans" />
+					{quickExamOpen && <FeatureHint id="practice-exams" />}
 					{error && (
 						<div
 							role="alert"

@@ -66,6 +66,7 @@ import { PluginSettingsPage } from "./plugin-settings-page.tsx";
 import { usePlugins } from "@/components/plugins";
 import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
+import { IntroGuideDialog } from "@/components/onboarding/onboarding-guide";
 
 /** Owner (2026-09-20): hints earn their place — mechanics-explaining
  *  prose is out; only the keyboard note stays (storage location is a
@@ -214,6 +215,7 @@ export function SettingsDialogBody({
 	const [serverPlatform, setServerPlatform] = useState<string | null>(null);
 	// MenuShell open-count — drives the content column's scroll lock.
 	const [openMenus, setOpenMenus] = useState(0);
+	const [tourOpen, setTourOpen] = useState(false);
 	const contentRef = useRef<HTMLDivElement | null>(null);
 	// Scroll-lock (fix wave, owner ruling: the scrollbar MAY stay,
 	// scrolling must NOT happen, nothing may move): the content column
@@ -603,6 +605,58 @@ export function SettingsDialogBody({
 											void write("general", { ...record.general, autoUpdate: on })
 										}
 									/>
+									<SettingsRow
+										label="Quick tour"
+										hint="Reopen the short 4-step introduction to LearnHarness anytime."
+										testid="row-quick-tour"
+									>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											data-testid="open-quick-tour"
+											onClick={() => setTourOpen(true)}
+											className="min-h-11 px-3.5"
+										>
+											Open quick tour
+										</Button>
+									</SettingsRow>
+									<SettingsRow
+										label="Feature hints"
+										hint="Show brief contextual tips the first time you open study plans, side questions, or practice exams."
+										testid="row-feature-hints"
+									>
+										<div className="flex flex-wrap items-center gap-2">
+											<SettingsSegmentedControl<"on" | "off">
+												label="Feature hints"
+												testidPrefix="feature-hints"
+												value={(record.general?.featureHints ?? true) ? "on" : "off"}
+												options={[
+													{ value: "on", label: "On" },
+													{ value: "off", label: "Off" },
+												]}
+												onChange={(val) =>
+													void write("general", { ...record.general, featureHints: val === "on" })
+												}
+											/>
+											<Button
+												type="button"
+												variant="ghost"
+												size="sm"
+												data-testid="reset-feature-hints"
+												onClick={() =>
+													void write("general", {
+														...record.general,
+														featureHints: true,
+														dismissedHints: [],
+													})
+												}
+												className="min-h-11 text-xs text-muted-foreground hover:text-foreground"
+											>
+												Reset hints
+											</Button>
+										</div>
+									</SettingsRow>
 									<RemoteServerConnectionRow />
 									<AccountSessionRow />
 									<BackupsAndMigrationSection />
@@ -684,7 +738,19 @@ export function SettingsDialogBody({
 			</div>
 		</div>
 	);
-	return renderFrame ? renderFrame(frame) : frame;
+	return (
+		<>
+			{renderFrame ? renderFrame(frame) : frame}
+			<IntroGuideDialog
+				open={tourOpen}
+				onClose={() => setTourOpen(false)}
+				onComplete={() => {
+					setTourOpen(false);
+					if (record) void write("general", { ...record.general, introDismissed: true });
+				}}
+			/>
+		</>
+	);
 }
 
 function RemoteServerConnectionRow() {

@@ -201,6 +201,9 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 		general: {
 			autoUpdate: record?.general?.autoUpdate ?? FACTORY_SETTINGS.general.autoUpdate,
 			startPage: record?.general?.startPage ?? FACTORY_SETTINGS.general.startPage,
+			introDismissed: record?.general?.introDismissed ?? FACTORY_SETTINGS.general.introDismissed,
+			featureHints: record?.general?.featureHints ?? FACTORY_SETTINGS.general.featureHints,
+			dismissedHints: record?.general?.dismissedHints ?? FACTORY_SETTINGS.general.dismissedHints,
 		},
 		dictation: {
 			language: record?.dictation?.language ?? FACTORY_SETTINGS.dictation.language,

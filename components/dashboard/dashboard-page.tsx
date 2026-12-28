@@ -24,6 +24,7 @@ import { formatDaysCountdown, todayDateKey } from "@/components/ui/study-format"
 import { type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { subjectMotifFor } from "./subject-motif";
+import { ColdStart } from "./cold-start";
 import { TodayShelf } from "./today-shelf";
 
 const BUDGETS: readonly TimeBudgetMinutes[] = [10, 25, 45];
@@ -339,41 +340,11 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 					)}
 
 					{snapshot.isColdStart ? (
-						<section data-testid="dashboard-cold-start" className="study-start mx-auto max-w-4xl">
-							<div className="flex items-center justify-between gap-6 py-8 sm:py-12">
-								<div className="max-w-lg">
-									<h2 className="font-title text-balance tracking-tight">What would you like to study?</h2>
-									{needsAiSetup ? (
-										<div data-testid="dashboard-ai-setup-banner">
-											<p className="my-5 max-w-sm text-lg text-muted-foreground">Connect a subscription or an API key to learn and practice with your tutor.</p>
-											<Button onClick={() => setSetupOpen(true)} className="study-primary min-h-12 gap-3 px-5">
-												Set up tutor <ArrowRightIcon />
-											</Button>
-										</div>
-									) : (
-										<p className="mt-4 text-lg text-muted-foreground">Start with a question or a problem. You can make a plan later.</p>
-									)}
-								</div>
-								<StudyOrbit />
-							</div>
-							<div className="divide-y border-y">
-								{[
-									{ href: "/chat/new", Icon: BookOpenIcon, title: "Learn", detail: "Ask a question and work through an example with your tutor.", action: "Start a lesson" },
-									{ href: "/chat/new?mode=practice", Icon: DumbbellIcon, title: "Practice", detail: "Try a problem on your own and ask for hints when you need them.", action: "Start practicing" },
-									{ href: "/exams", Icon: GraduationCapIcon, title: "Make a study plan", detail: "Set a goal and turn your materials into a study schedule.", action: "Plan for an exam or goal" },
-								].map(({ href, Icon, title, detail, action }) => (
-									<Link prefetch={false} key={href} href={href} className="group flex items-center gap-4 py-5 sm:gap-6 sm:px-3 transition-colors hover:bg-accent/40">
-										<Icon className="size-6 shrink-0 text-[var(--study-ink)]" strokeWidth={1.6} />
-										<span className="flex-1 sm:grid sm:grid-cols-[32%_1fr] sm:items-center sm:gap-3">
-											<span className="block text-xl font-semibold">{title}</span>
-											<span className="text-lg text-muted-foreground">{detail}</span>
-										</span>
-										<span className="sr-only">{action}</span>
-										<ArrowRightIcon className="size-5 transition-transform group-hover:translate-x-1" />
-									</Link>
-								))}
-							</div>
-						</section>
+						<ColdStart
+							needsAiSetup={needsAiSetup}
+							onOpenSetup={() => setSetupOpen(true)}
+							orbit={<StudyOrbit />}
+						/>
 					) : (
 						<div className="today-grid grid items-start gap-7">
 							<section

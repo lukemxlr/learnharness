@@ -88,12 +88,27 @@ describe("Wave 0 — Shared Contracts, Settings & Roles", () => {
 		assert.equal(defaults.learner.examSprintDays, 3);
 		assert.equal(defaults.learner.examSprintRefreshDays, 2);
 
-		const parsedGeneral = parseGeneralSettingsBody({ autoUpdate: false, startPage: "graph" });
+		const parsedGeneral = parseGeneralSettingsBody({
+			autoUpdate: false,
+			startPage: "graph",
+			introDismissed: true,
+			featureHints: false,
+			dismissedHints: ["study-plans", "study-plans", "side-questions"],
+		});
 		assert.ok(parsedGeneral.ok);
-		assert.deepEqual(parsedGeneral.settings, { autoUpdate: false, startPage: "graph" });
+		assert.deepEqual(parsedGeneral.settings, {
+			autoUpdate: false,
+			startPage: "graph",
+			introDismissed: true,
+			featureHints: false,
+			dismissedHints: ["study-plans", "side-questions"],
+		});
 
 		const badGeneral = parseGeneralSettingsBody({ startPage: "invalid" });
 		assert.equal(badGeneral.ok, false);
+		assert.equal(parseGeneralSettingsBody({ introDismissed: "yes" }).ok, false);
+		assert.equal(parseGeneralSettingsBody({ featureHints: 1 }).ok, false);
+		assert.equal(parseGeneralSettingsBody({ dismissedHints: ["bogus"] }).ok, false);
 
 		const parsedLearner = parseLearnerSettingsBody({ consolidationMinGapHours: 36, curatorEnabled: false });
 		assert.ok(parsedLearner.ok);

@@ -1343,33 +1343,19 @@ function SessionsSidebar() {
 				<OverlayScrollArea scrollRef={listRef} data-testid="sidebar-scroll-body" className="flex flex-1 min-h-0 flex-col">
 				<SidebarNavigation pathname={pathname} onNavigate={dismissDrawerForNav} />
 
-				{/* Group 2: Start a New Session (always a clean 2-button row, unaffected by plugins) */}
+				{/* Group 2: Start a New Session (unified entry; Learn/Practice switchable inside the draft) */}
 				<div className="border-t border-border/50 px-3 py-2.5">
-					<div role="group" aria-label="Start a new session" data-testid="sidebar-actions" className="grid grid-cols-2 gap-2">
+					<div role="group" aria-label="Start a new session" data-testid="sidebar-actions">
 						<button
 							type="button"
 							data-testid="new-session"
-							title="Start a guided AI lesson on a new topic"
+							title="Start a new learning or practice session"
 							onClick={() => void newSession()}
-							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-accent"
 						>
-							<PlusIcon className="size-3.5 shrink-0" />
-							<span className="truncate">Learn</span>
-							<span className="sr-only">create a new teaching session</span>
-						</button>
-						<button
-							type="button"
-							data-testid="new-session-practice"
-							title="Solve guided practice problems step-by-step with your AI tutor"
-							onClick={() => {
-								dismissDrawerForNav();
-								router.push("/chat/new?mode=practice");
-							}}
-							className="flex min-h-11 min-w-0 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-accent"
-						>
-							<DumbbellIcon className="size-3.5 shrink-0" />
-							<span className="truncate">Practice</span>
-							<span className="sr-only">create a new practice problem session</span>
+							<PlusIcon className="size-4 shrink-0" aria-hidden="true" />
+							<span className="truncate">New session</span>
+							<span className="sr-only">create a new learning or practice session</span>
 						</button>
 					</div>
 				</div>

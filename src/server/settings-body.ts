@@ -28,7 +28,7 @@ import type {
 	ModelSlot,
 	RoleModelOverride,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, EXTRACTION_CHUNK_TOKENS_FLOOR, FEATURE_HINT_IDS, isFeatureHintId, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM, type FeatureHintId } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -83,7 +83,7 @@ function asRecord(body: unknown): Record<string, unknown> | null {
 	return body as Record<string, unknown>;
 }
 
-/** general: { autoUpdate?: boolean, startPage?: "dashboard" | "graph" } */
+/** general: { autoUpdate?: boolean, startPage?: "dashboard" | "graph", introDismissed?: boolean, featureHints?: boolean, dismissedHints?: FeatureHintId[] } */
 export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<GeneralSettings> {
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
@@ -99,6 +99,34 @@ export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<Gene
 			return { ok: false, error: 'startPage must be "dashboard" or "graph"' };
 		}
 		settings.startPage = raw.startPage;
+	}
+	if (raw.introDismissed !== undefined) {
+		if (typeof raw.introDismissed !== "boolean") {
+			return { ok: false, error: "introDismissed must be a boolean" };
+		}
+		settings.introDismissed = raw.introDismissed;
+	}
+	if (raw.featureHints !== undefined) {
+		if (typeof raw.featureHints !== "boolean") {
+			return { ok: false, error: "featureHints must be a boolean" };
+		}
+		settings.featureHints = raw.featureHints;
+	}
+	if (raw.dismissedHints !== undefined) {
+		if (!Array.isArray(raw.dismissedHints)) {
+			return { ok: false, error: "dismissedHints must be an array of hint ids" };
+		}
+		const valid: FeatureHintId[] = [];
+		for (const item of raw.dismissedHints) {
+			if (!isFeatureHintId(item)) {
+				return {
+					ok: false,
+					error: `dismissedHints entries must be one of: ${FEATURE_HINT_IDS.join(", ")}`,
+				};
+			}
+			if (!valid.includes(item)) valid.push(item);
+		}
+		settings.dismissedHints = valid;
 	}
 	return { ok: true, settings };
 }

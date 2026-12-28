@@ -368,6 +368,19 @@ export const ROLE_SLOT: Readonly<Record<ModelRole, ModelSlotName>> = {
 
 export type StartPagePreference = "dashboard" | "graph";
 
+export const FEATURE_HINT_IDS = [
+	"side-questions",
+	"drawing-pad",
+	"study-plans",
+	"flashcards",
+	"practice-exams",
+] as const;
+export type FeatureHintId = (typeof FEATURE_HINT_IDS)[number];
+
+export function isFeatureHintId(value: unknown): value is FeatureHintId {
+	return typeof value === "string" && (FEATURE_HINT_IDS as readonly string[]).includes(value);
+}
+
 /** General settings — app-level behavior. Version DISPLAY and plans login
  *  live outside the record (package.json / auth.json) by owner decision. */
 export interface GeneralSettings {
@@ -375,6 +388,12 @@ export interface GeneralSettings {
 	autoUpdate?: boolean;
 	/** Home route ("/") landing view: Dashboard (new default) or Knowledge Graph. */
 	startPage?: StartPagePreference;
+	/** Voluntary short intro guide completed or skipped (independent of AI model setup). */
+	introDismissed?: boolean;
+	/** Show contextual first-use feature hints (default ON; recallable/toggleable in Settings). */
+	featureHints?: boolean;
+	/** Individual contextual feature hints already dismissed by the learner. */
+	dismissedHints?: readonly FeatureHintId[];
 }
 
 /** One app-wide dictation preference, shared by every composer. */
@@ -611,7 +630,13 @@ export interface FactorySettings {
 export const FACTORY_SETTINGS: FactorySettings = {
 	version: CURRENT_SETTINGS_VERSION,
 	agent: { workerRequestConcurrency: 8 },
-	general: { autoUpdate: true, startPage: "dashboard" },
+	general: {
+		autoUpdate: true,
+		startPage: "dashboard",
+		introDismissed: false,
+		featureHints: true,
+		dismissedHints: [] as readonly FeatureHintId[],
+	},
 	dictation: { language: "en" },
 	appearance: {
 		theme: "default",
@@ -678,6 +703,17 @@ function sanitizeGeneral(raw: Record<string, unknown>): GeneralSettings {
 	if (autoUpdate !== undefined) out.autoUpdate = autoUpdate;
 	if (raw.startPage === "dashboard" || raw.startPage === "graph") {
 		out.startPage = raw.startPage;
+	}
+	const introDismissed = boolOrDrop(raw.introDismissed);
+	if (introDismissed !== undefined) out.introDismissed = introDismissed;
+	const featureHints = boolOrDrop(raw.featureHints);
+	if (featureHints !== undefined) out.featureHints = featureHints;
+	if (Array.isArray(raw.dismissedHints)) {
+		const valid: FeatureHintId[] = [];
+		for (const item of raw.dismissedHints) {
+			if (isFeatureHintId(item) && !valid.includes(item)) valid.push(item);
+		}
+		out.dismissedHints = valid;
 	}
 	return out;
 }

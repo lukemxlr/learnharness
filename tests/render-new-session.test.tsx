@@ -171,11 +171,15 @@ describe("the practice draft (?mode=practice, 2026-10-04)", () => {
 				onChange={() => {}}
 				onSend={() => {}}
 				mode="practice"
+				onModeChange={() => {}}
 			/>,
 		);
 		assert.match(html, /New practice session/);
 		assert.ok(html.includes("Describe a topic, paste a problem or choose ideas from your knowledge graph."));
 		assert.match(html, /What do you want to practice\?/);
+		assert.ok(html.includes('data-testid="draft-mode-switch"'), "switchable Learn/Practice mode control renders");
+		assert.ok(html.includes('data-testid="draft-mode-practice"'));
+		assert.ok(html.includes('data-testid="draft-mode-teach"'));
 	});
 
 	it("THE PICK BAR (owner round 10): the practice draft carries the same pill above its composer", () => {

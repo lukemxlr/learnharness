@@ -21,7 +21,13 @@ describe("FACTORY_SETTINGS (the compiled factory layer)", () => {
 	it("pins the owner-decided defaults", () => {
 		// v2 (A02): extraction factory flipped off for new profiles.
 		assert.equal(CURRENT_SETTINGS_VERSION, 2);
-		assert.deepEqual(FACTORY_SETTINGS.general, { autoUpdate: true, startPage: "dashboard" });
+		assert.deepEqual(FACTORY_SETTINGS.general, {
+			autoUpdate: true,
+			startPage: "dashboard",
+			introDismissed: false,
+			featureHints: true,
+			dismissedHints: [],
+		});
 		assert.deepEqual(FACTORY_SETTINGS.agent, { workerRequestConcurrency: 8 });
 		// wave 7 collapse: the master switch ONLY + the extraction-UX
 		// redesign's chunk budget (2026-09-24); doubled to 8192 with the
@@ -242,6 +248,27 @@ describe("sanitizeUserSettings", () => {
 		const out = sanitizeUserSettings({ agent: { tools: { quiz: false, demo: true, visual: "x" } } });
 		assert.ok(out);
 		assert.deepEqual(out.agent?.tools, { quiz: false, demo: true });
+	});
+
+	it("A04 general onboarding and feature hint fields sanitize cleanly and drop unknown hint ids", () => {
+		const out = sanitizeUserSettings({
+			version: 2,
+			general: {
+				introDismissed: true,
+				featureHints: false,
+				dismissedHints: ["study-plans", "unknown-hint", "study-plans", "side-questions", 42],
+			},
+		});
+		assert.deepEqual(out?.general, {
+			introDismissed: true,
+			featureHints: false,
+			dismissedHints: ["study-plans", "side-questions"],
+		});
+		const bad = sanitizeUserSettings({
+			version: 2,
+			general: { introDismissed: "yes", featureHints: 0, dismissedHints: "study-plans" },
+		});
+		assert.deepEqual(bad?.general, {});
 	});
 
 	it("BACKGROUND_MODEL_ROLES includes the core override roles and M1-M5 exam-platform roles", () => {
