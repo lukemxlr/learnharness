@@ -2,11 +2,11 @@
 
 /**
  * Shared student-friendly formatting & semantic mastery visuals across M1–M5 surfaces.
- * Uses deterministic UTC calendar math so SSR and client hydration ALWAYS match
- * regardless of server vs. browser locale.
+ * Keep the server snapshot during hydration, then use the device calendar.
  */
 
-import type { MasteryStatus } from "@/src/core";
+import { useSyncExternalStore } from "react";
+import { daysUntilDate, examDayKey, type GoalWithReadiness, type MasteryStatus } from "@/src/core";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
@@ -33,12 +33,37 @@ export function formatDateKey(dateKey: string | undefined | null): string {
 	return `${month} ${day}, ${year}`;
 }
 
-/** Local calendar date key (YYYY-MM-DD) for `<input type="date" min={...}>` and past-date checks. */
-export function todayDateKey(now: Date = new Date()): string {
-	const y = now.getFullYear();
-	const m = String(now.getMonth() + 1).padStart(2, "0");
-	const d = String(now.getDate()).padStart(2, "0");
-	return `${y}-${m}-${d}`;
+export const todayDateKey = examDayKey;
+
+export function examDayHeaders() {
+	return { "x-lh-timezone-offset": String(new Date().getTimezoneOffset()) };
+}
+
+function subscribeDay(notify: () => void) {
+	let timer: ReturnType<typeof setTimeout>;
+	function schedule() {
+		clearTimeout(timer);
+		const now = new Date();
+		const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+		timer = setTimeout(schedule, midnight.getTime() - now.getTime());
+		notify();
+	}
+	schedule();
+	window.addEventListener("focus", schedule);
+	return () => {
+		clearTimeout(timer);
+		window.removeEventListener("focus", schedule);
+	};
+}
+
+export function useDeviceDay() {
+	return useSyncExternalStore(subscribeDay, todayDateKey, () => undefined);
+}
+
+export function examCountdownDays({ goal, readiness }: GoalWithReadiness, day?: string) {
+	return day && goal.kind === "exam" && goal.examDate
+		? daysUntilDate(goal.examDate, day)
+		: readiness.daysRemaining;
 }
 
 /** True when a YYYY-MM-DD date key is strictly before today (today itself is allowed). */

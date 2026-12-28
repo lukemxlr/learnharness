@@ -886,7 +886,7 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 }
 
 /** Compute nearest upcoming exam day count per competency for sprint refresh tightening. */
-export function buildExamDaysByCompetency(now = new Date()): Map<string, number> {
+export function buildExamDaysByCompetency(now: Date | string = new Date()): Map<string, number> {
 	const map = new Map<string, number>();
 	const canonicalMap = buildCanonicalCompetencyMap(stores.learnerStore.listCompetencies());
 	for (const goal of stores.goalsStore.listGoals()) {
@@ -1270,7 +1270,7 @@ export async function repairLegacyLearnerEvidence(options?: {
 	});
 }
 
-export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapshot {
+export function getLearnerMemorySnapshot(now = new Date(), examDay?: string): LearnerMemorySnapshot {
 	const competenciesRaw = stores.learnerStore.listCompetencies();
 	const evidence = stores.learnerStore.readEvidence();
 	const watchpoints = stores.learnerStore.listWatchpoints();
@@ -1301,7 +1301,7 @@ export function getLearnerMemorySnapshot(now = new Date()): LearnerMemorySnapsho
 			});
 	}
 	const settings = effectiveSettings().learner;
-	const examDaysMap = buildExamDaysByCompetency(now);
+	const examDaysMap = buildExamDaysByCompetency(examDay ?? now);
 
 	const activeComps = competenciesRaw.filter((c) => !c.archived && !c.mergedIntoId);
 	const canonicalMap = buildCanonicalCompetencyMap(competenciesRaw);

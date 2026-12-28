@@ -30,7 +30,7 @@ import { Message, MessageContent, MessageResponse } from "@/components/ai-elemen
 import { MaterialCoverageStrip } from "@/components/material-coverage-strip";
 import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { LibraryPicker, libraryRequest, studyPlanFolderPath, toLibraryRef, useKnownLibraryIds } from "@/components/library/library-picker";
-import { formatDateKey } from "@/components/ui/study-format";
+import { examDayHeaders, formatDateKey } from "@/components/ui/study-format";
 import {
 	attachmentKindForFile,
 	type ChatSettings,
@@ -739,7 +739,7 @@ export function ScopeArchitectPanel({
 			if (goal.kind === "exam" && examDateDraft !== (goal.examDate ?? "")) {
 				const dateRes = await fetch(`/api/goals/${encodeURIComponent(goal.id)}`, {
 					method: "PUT",
-					headers: { "content-type": "application/json" },
+					headers: { "content-type": "application/json", ...examDayHeaders() },
 					body: JSON.stringify({ examDate: examDateDraft || null }),
 				});
 				if (!dateRes.ok) {

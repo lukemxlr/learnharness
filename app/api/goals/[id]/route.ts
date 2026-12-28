@@ -1,4 +1,4 @@
-import { deleteGoal, getGoalWithReadiness, updateGoal } from "@/src/server";
+import { deleteGoal, getGoalWithReadiness, requestExamDay, updateGoal } from "@/src/server";
 import type { GoalStatus, RoadmapModule, RoadmapNode, ScopeContract } from "@/src/core";
 import { parseLibraryRefArray } from "@/src/core";
 
@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
 	const { id } = await params;
-	const item = getGoalWithReadiness(id);
+	const item = getGoalWithReadiness(id, new Date(), undefined, requestExamDay(_req));
 	if (!item) return Response.json({ error: "Goal not found" }, { status: 404 });
 	return Response.json(item, { headers: { "Cache-Control": "no-store" } });
 }
@@ -106,6 +106,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	}
 
 	try {
+		const today = requestExamDay(req);
 		const updated = updateGoal(id, {
 			...(typeof body.title === "string" ? { title: body.title } : {}),
 			...(typeof body.subject === "string" ? { subject: body.subject } : {}),
@@ -118,9 +119,9 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 			...(modules !== undefined ? { modules } : {}),
 			...(nodes !== undefined ? { nodes } : {}),
 			...(Array.isArray(body.libraryRefs) ? { libraryRefs: parseLibraryRefArray(body.libraryRefs) } : {}),
-		});
+		}, today);
 		if (!updated) return Response.json({ error: "Goal not found" }, { status: 404 });
-		return Response.json(getGoalWithReadiness(id));
+		return Response.json(getGoalWithReadiness(id, new Date(), undefined, today));
 	} catch (err) {
 		return Response.json({ error: err instanceof Error ? err.message : "Could not update goal" }, { status: 400 });
 	}

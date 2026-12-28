@@ -146,6 +146,8 @@ export interface FlashcardsDueSummary {
 }
 
 export interface DashboardSnapshot {
+	/** Calendar day used to rank exam recommendations, absent on older servers. */
+	examDay?: string;
 	isColdStart: boolean;
 	exams: GoalWithReadiness[];
 	learningGoals: GoalWithReadiness[];

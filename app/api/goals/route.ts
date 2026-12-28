@@ -1,9 +1,9 @@
-import { createGoal, isPastExamDate, listGoalsWithReadiness } from "@/src/server";
+import { createGoal, isPastExamDate, listGoalsWithReadiness, requestExamDay } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-	return Response.json({ goals: listGoalsWithReadiness() }, { headers: { "Cache-Control": "no-store" } });
+export async function GET(req?: Request) {
+	return Response.json({ goals: listGoalsWithReadiness(new Date(), undefined, requestExamDay(req)) }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(req: Request) {
@@ -17,7 +17,8 @@ export async function POST(req: Request) {
 		kind === "exam" && typeof body.examDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.examDate)
 			? body.examDate
 			: undefined;
-	if (examDate && isPastExamDate(examDate)) {
+	const today = requestExamDay(req);
+	if (examDate && isPastExamDate(examDate, today)) {
 		return Response.json({ error: "Exam date cannot be in the past." }, { status: 400 });
 	}
 
@@ -30,6 +31,6 @@ export async function POST(req: Request) {
 		...(Array.isArray(body.topics) ? { topics: body.topics.map(String) } : {}),
 		...(Array.isArray(body.excludedTopics) ? { excludedTopics: body.excludedTopics.map(String) } : {}),
 		...(Array.isArray(body.permittedAids) ? { permittedAids: body.permittedAids.map(String) } : {}),
-	});
+	}, today);
 	return Response.json({ goal }, { status: 201 });
 }

@@ -30,7 +30,7 @@ import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { formatDaysCountdown, formatShortDate } from "@/components/ui/study-format";
+import { examCountdownDays, examDayHeaders, useDeviceDay, formatDaysCountdown, formatShortDate } from "@/components/ui/study-format";
 import {
 	buildCanonicalCompetencyMap,
 	nodeMasteryStatus,
@@ -77,6 +77,7 @@ export function ExamWorkspace({
 	initialSessions: ChatListItem[];
 }) {
 	const router = useRouter();
+	const deviceDay = useDeviceDay();
 	const { setFocusMode } = useSidebar();
 	const [data, setData] = useState<GoalWithReadiness>(initialData);
 	const [competencies, setCompetencies] = useState(initialCompetencies);
@@ -189,7 +190,7 @@ export function ExamWorkspace({
 		const id = ++refreshId.current;
 		try {
 			const [gRes, mRes, sRes, chatsRes] = await Promise.all([
-				fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
+				fetch(`/api/goals/${encodeURIComponent(data.goal.id)}`, { cache: "no-store", headers: examDayHeaders() }),
 				fetch("/api/learner/memory", { cache: "no-store" }),
 				fetch(`/api/exams/simulations?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
 				fetch(`/api/chats?goalId=${encodeURIComponent(data.goal.id)}`, { cache: "no-store" }),
@@ -518,7 +519,7 @@ export function ExamWorkspace({
 				</h1>
 				{data.readiness.daysRemaining !== null && (
 					<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground max-md:hidden">
-						{formatDaysCountdown(data.readiness.daysRemaining)}
+						{formatDaysCountdown(examCountdownDays(data, deviceDay))}
 					</span>
 				)}
 				<div className="flex-1" aria-hidden="true" />
