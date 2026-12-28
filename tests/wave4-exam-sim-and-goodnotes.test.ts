@@ -139,6 +139,36 @@ describe("Wave 4 — M5 Practice Exam Runner, Strict Rubric Guard, PDF Export & 
 		assert.equal(response.status, 409);
 	});
 
+	for (const correct of [true, false]) {
+		it(`preserves the original error category when a ${correct ? "correct" : "wrong"} answer is overridden before commit`, async () => {
+			const { createMockExamSimulation, getRawExamSimulation, overrideExamSimulationTaskScore, commitExamSimulationToMemory } =
+				await import("../src/server/exam-sim.ts");
+			const { buildEvidenceEntriesFromExamSim, recalculateExamGrading } = await import("../src/core/index.ts");
+			const { stores } = await import("../src/server/stores.ts");
+			const { id } = await createMockExamSimulation({ subject: "Math", topics: ["Algebra"], taskCount: 1, templateOnly: true });
+			const sim = getRawExamSimulation(id)!;
+			const task = sim.tasks[0]!;
+			const grading = recalculateExamGrading(sim.tasks, [{
+				taskId: task.id, awardedPoints: correct ? task.maxPoints : 0, maxPoints: task.maxPoints,
+				missClass: correct ? null : "execution", needsReview: false, criteria: [], clarifications: [],
+				summaryFeedback: correct ? "Correct" : "Calculation error",
+				errorSplit: { conceptual: 0, execution: correct ? 0 : task.maxPoints, careless: 0, omitted: 0 },
+			}], { gradedAt: sim.updatedAt, model: "mock", overallFeedback: "Review" });
+			stores.examSimStore.saveSimulation({ ...sim, status: "graded", submittedAt: sim.updatedAt, grading });
+			const before = buildEvidenceEntriesFromExamSim(getRawExamSimulation(id)!, new Map())[0]!.original;
+			assert.equal(before.missClass, correct ? null : "execution");
+			await overrideExamSimulationTaskScore(id, task.id, correct ? 0 : task.maxPoints, "Reviewed");
+			const committed = await commitExamSimulationToMemory(id);
+			const evidence = stores.learnerStore.getEvidence(committed!.evidenceIds[0]!)!;
+			assert.equal(evidence.examTaskId, task.id);
+			assert.deepEqual(evidence.original, before);
+			const adjusted = evidence.adjustments[0]!.newAssessment!;
+			assert.equal(adjusted.outcome, correct ? "incorrect" : "solved");
+			assert.equal(adjusted.score, correct ? 0 : 1);
+			assert.equal(adjusted.missClass, correct ? "structural" : null);
+		});
+	}
+
 	it("carries a renamed Library item through a goal, practice exam, memory, activity, and the dashboard", async () => {
 		const {
 			commitExamSimulationToMemory, createMockExamSimulation, getExamSimulationForClient,
