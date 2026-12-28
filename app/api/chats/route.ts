@@ -52,7 +52,8 @@ export async function POST(req: Request) {
 		graphContext?: unknown;
 		learningContext?: unknown;
 		libraryAccess?: unknown;
-	};
+	} | null;
+	if (body === null) return Response.json({ error: "Invalid JSON body" }, { status: 400 });
 	const title = typeof body.title === "string" ? body.title : "";
 	// Practice sessions (owner, 2026-10-04): kind "practice" marks the
 	// record — the practice agent + its tools from turn 1, no extraction.

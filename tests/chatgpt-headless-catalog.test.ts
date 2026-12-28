@@ -311,7 +311,7 @@ describe("Headless ChatGPT OAuth, reload, and dynamic model catalog (F5)", () =>
 			failModels = true;
 			const refreshRes = await refreshPost(new Request("http://localhost:3000/api/models/refresh", { method: "POST" }));
 			assert.equal(refreshRes.status, 200);
-			assert.equal(modelFetchCount, 2, "POST /api/models/refresh must bypass TTL");
+			assert.equal(modelFetchCount, 3, "POST /api/models/refresh must bypass TTL and retry the 502 exactly once");
 			const refreshBody = await refreshRes.json();
 			assert(refreshBody.models.some((m: any) => m.id === "gpt-5.4-experimental"), "last-known-good model must remain on transient error");
 			assert(refreshBody.catalogErrors?.chatgpt, "catalogErrors.chatgpt should surface non-destructively");
