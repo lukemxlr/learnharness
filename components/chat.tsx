@@ -95,7 +95,8 @@ import { pendingPluginQuestionOf, pluginQuestionCallsOf } from "@/src/core";
 import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/core";
 import type { PluginQuestionDraft } from "./session-core";
 import { SessionFind } from "@/components/session-find";
-import { SessionMessageNavigation } from "@/components/session-navigation";
+import { SessionMessageNavigation, scrollSessionTarget } from "@/components/session-navigation";
+import { lessonSections, readingPoint } from "./lesson-sections";
 import { pluginSelectionButtons, SelectionToolbar } from "@/components/selection-toolbar";
 import { createCiteAction, type CitationEditTarget } from "@/components/citation-actions";
 import { CitationActionsContext, type CitationActions } from "@/components/citation-chip";
@@ -1445,19 +1446,26 @@ export function Chat({
 	const router = useRouter();
 	const transcriptElementRef = useRef<HTMLElement | null>(null);
 	transcriptElementRef.current = transcriptElement;
+	const [returnPoint, setReturnPoint] = useState<{ chatId: string; restore: () => void } | null>(null);
+	const keepReadingPoint = useCallback((restore: () => void) => {
+		setReturnPoint(previous => previous?.chatId === chatId ? previous : { chatId, restore });
+	}, [chatId]);
 	const citationActions = useMemo<CitationActions>(() => ({
 		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
 		openSource: (citation) => {
 			const context = scrollContextRef.current;
-			revealCitationSource({
+			const view = transcriptElementRef.current;
+			const restore = view && citation.chatId === chatId ? readingPoint(view) : null;
+			const result = revealCitationSource({
 				transcript: transcriptElementRef.current,
 				scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
 				citation,
 				currentChatId: chatId,
 				navigate: (href) => router.push(href),
 			});
+			if (restore && (result === "highlight" || result === "message")) keepReadingPoint(restore);
 		},
-	}), [chatId, router]);
+	}), [chatId, router, keepReadingPoint]);
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -1631,7 +1639,7 @@ export function Chat({
 	// (invisible, clickable) button in the bottom-right whenever a question
 	// was pending with no plan yet (owner report, UI round 2026-10-01).
 	const hasPlan = useMemo(() => planExists(messages), [messages]);
-	const { isOpen: planOpen, isRestored: planRestored, open: openPlan, close: closePlan, docked: planDocked, onDockChange: onPlanDockChange } =
+	const { isOpen: planOpen, isRestored: planRestored, open: showPlan, close: closePlan, docked: planDocked, onDockChange: onPlanDockChange } =
 		useSessionPlanOpening(surfaceTarget, hasPlan, !busy && reconciliation === "ready");
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
 	// turn settle — the moment this session's uncovered mass changes.
@@ -1665,6 +1673,20 @@ export function Chat({
 	// The session's live plan (drives the top-bar chip; the marginalia
 	// derives its own from the same transcript).
 	const planTree = useMemo(() => latestTree(messages), [messages]);
+	const lesson = useMemo(() => planTree && planTree.nodes.length > 1 && kind !== "practice"
+		? lessonSections(planTree, messages) : null, [kind, messages, planTree]);
+	const sectionIndex = lesson?.nodes.findIndex(node => node.id === lesson.current) ?? -1;
+	const [outline, setOutline] = useState(false);
+	const openPlan = () => { setOutline(false); showPlan(); };
+	const jumpToSection = (messageId: string) => {
+		const view = transcriptElementRef.current;
+		const target = view?.querySelector<HTMLElement>('[data-lesson-step="' + CSS.escape(messageId) + '"]')
+			?? view?.querySelector<HTMLElement>('[data-source-message-id="' + CSS.escape(messageId) + '"]');
+		if (!view || !target) return;
+		keepReadingPoint(readingPoint(view));
+		if (!planDocked.current) closePlan();
+		scrollSessionTarget(target, view, scrollContextRef.current);
+	};
 
 	// ── Session usage (wave-4 stats bar) ──
 	// The money channel: the record's turns log and read-time server Pi
@@ -2304,7 +2326,25 @@ export function Chat({
 					</div>
 				)}
 
+				{lesson && planTree && (
+					<button type="button" onClick={() => { setOutline(true); showPlan(); }} data-testid="lesson-position"
+						className="flex min-h-11 w-full min-w-0 shrink-0 items-center gap-2 border-b px-4 text-left text-sm hover:bg-accent">
+						<WaypointsIcon className="size-4 shrink-0" aria-hidden />
+						{sectionIndex >= 0 ? <>
+							<span className="shrink-0 text-muted-foreground">Section {sectionIndex + 1} of {planTree.nodes.length}</span>
+							<span className="truncate font-medium">{lesson.nodes[sectionIndex]?.title}</span>
+						</> : <span>Lesson outline · {planTree.nodes.length} sections</span>}
+					</button>
+				)}
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
+				{returnPoint?.chatId === chatId && (
+					<button type="button" className="min-h-11 shrink-0 border-b bg-accent px-4 text-sm"
+						onClick={() => {
+							scrollContextRef.current?.stopScroll();
+							returnPoint.restore();
+							setReturnPoint(null);
+						}}>Return to reading point</button>
+				)}
 				<div ref={sessionFindScopeRef} data-session-workspace="" data-page-main-body="" className="relative flex min-h-0 flex-1">
 				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
 					<SessionMessageNavigation />
@@ -2314,7 +2354,7 @@ export function Chat({
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="New session"
-									description="The teacher will open by probing what you already know."
+									description="Ask a quick question or start a lesson."
 								/>
 							)}
 
@@ -2449,7 +2489,7 @@ export function Chat({
 												})()}
 											</div>
 									) : (
-									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
+									<Message from="assistant" className="max-w-full" data-lesson-row="" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
@@ -2501,6 +2541,7 @@ export function Chat({
 														);
 													case "step-start":
 														return <Fragment key={`step-${pi}`}>
+															{lesson && part.sourceMessageId && <span aria-hidden="true" className="absolute" data-lesson-step={part.sourceMessageId} />}
 															{renderSideEntry(sideEntries.get(m.id)?.get(pi))}
 															{teachBoundary ? <PhaseDivider phase="teach" /> : pi > 0 ? <Separator className="my-3" /> : null}
 														</Fragment>;
@@ -2793,8 +2834,8 @@ export function Chat({
 					/>
 				)}
 				{planOpen && (surfaceTarget
-					? <SessionPlanPopup pageTarget={surfaceTarget} restored={planRestored} messages={messages} onClose={closePlan} onDockChange={onPlanDockChange} />
-					: <PlanPopup messages={messages} onClose={closePlan} />)}
+					? <SessionPlanPopup pageTarget={surfaceTarget} restored={planRestored} messages={messages} sections={lesson ?? undefined} outline={outline} onOutlineChange={setOutline} onSection={jumpToSection} onClose={closePlan} onDockChange={onPlanDockChange} />
+					: <PlanPopup messages={messages} sections={lesson ?? undefined} outline={outline} onOutlineChange={setOutline} onSection={jumpToSection} onClose={closePlan} />)}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover

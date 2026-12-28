@@ -571,7 +571,7 @@ export function PlanBlock({ data, onOpen }: { data: PlanBlockData; onOpen: () =>
 
 /** Minimal structural message slice (same trick as phases.ts). */
 export interface PopupMessage {
-	parts: ReadonlyArray<{ type: string; state?: string; input?: unknown; output?: unknown }>;
+	parts: ReadonlyArray<{ type: string; state?: string; input?: unknown; output?: unknown; sourceMessageId?: string; pluginQuestion?: unknown }>;
 }
 
 /** The latest plan tree in the transcript (latest tool-plan_ output). */
@@ -613,6 +613,10 @@ const POPUP_PAD = GLOW_REACH;
 interface PlanPopupProps {
 	messages: readonly PopupMessage[];
 	onClose: () => void;
+	sections?: ReturnType<typeof import('./lesson-sections').lessonSections>;
+	outline?: boolean;
+	onOutlineChange?: (outline: boolean) => void;
+	onSection?: (messageId: string) => void;
 }
 
 /** A stable portal lets the host move the live React diagram without
@@ -648,7 +652,7 @@ export function SessionPlanPopup({ pageTarget, onDockChange, restored = false, .
 	return mount ? createPortal(<PlanPopup {...props} dock={mount.dock} onDockChange={onDockChange} />, mount.target) : null;
 }
 
-export function PlanPopup({ messages, onClose, dock, onDockChange }: PlanPopupProps & {
+export function PlanPopup({ messages, onClose, dock, onDockChange, sections, onSection, outline, onOutlineChange }: PlanPopupProps & {
 	dock?: DockablePageWidget;
 	onDockChange?(docked: boolean): void;
 }) {
@@ -732,6 +736,7 @@ export function PlanPopup({ messages, onClose, dock, onDockChange }: PlanPopupPr
 		const el = viewportRef.current;
 		if (!frame || !el) return;
 		const onWheel = (e: WheelEvent) => {
+			if (e.target instanceof Node && !el.contains(e.target)) return;
 			e.preventDefault();
 			const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
 			const factor = Math.exp(-dy * 0.0015);
@@ -822,14 +827,44 @@ export function PlanPopup({ messages, onClose, dock, onDockChange }: PlanPopupPr
 	return (
 		<InteractionLayerOwner.Provider value={docked ? null : layer.id}>
 		<PageSurfaceFrame ref={rootRef} data-testid="plan-popup" zIndex={layer.zIndex} docked={docked}
+			background={outline && sections ? "opaque" : "dimmed"}
 			role="region" aria-label="The full plan" tabIndex={dock ? -1 : undefined} className={dock ? "outline-none" : undefined}
 			cornerPin={!docked && dock ? <PageWidgetPin title="Plan" dock={dock} corner /> : undefined}
 			cornerClose={{ onClose, testId: "plan-popup-close", wrap: button => <Hint label="Close" binding="escape" side={dock ? "bottom" : "left"}>{button}</Hint> }}>
+			{sections && tree && (
+				<div className="flex shrink-0 flex-wrap gap-1 border-b py-1 pl-3 pr-24">
+					{["Outline", "Visual map"].map((label, index) => (
+						<button key={label} type="button" aria-pressed={outline === (index === 0)}
+							onClick={() => onOutlineChange?.(index === 0)}
+							className="min-h-11 rounded-lg px-3 text-sm aria-pressed:bg-accent">{label}</button>
+					))}
+				</div>
+			)}
+			{outline && sections && tree && (
+				<ol aria-label="Lesson sections" className="mx-auto min-h-0 w-full max-w-2xl flex-1 overflow-y-auto p-4">
+					{sections.nodes.map((node, index) => {
+						const source = sections.anchors.get(node.id);
+						const status = statusOf(node.id);
+						return (
+							<li key={node.id} className="border-b">
+								<button type="button" disabled={!source} aria-current={status === "current" ? "step" : undefined}
+									className="min-h-11 w-full rounded-lg p-3 text-left hover:bg-accent disabled:text-muted-foreground aria-current:bg-accent"
+									onClick={() => { if (source) onSection?.(source); }}>
+									<span className="block text-xs capitalize">{index + 1} · {status}{!source && status !== "upcoming" ? " · No linked message" : ""}</span>
+									<span className="font-medium [overflow-wrap:anywhere]">{node.title}</span>
+									{node.summary && <span className="mt-1 block text-sm text-muted-foreground">{node.summary}</span>}
+								</button>
+							</li>
+						);
+					})}
+				</ol>
+			)}
 			<div
 				ref={viewportRef}
 				data-plan-viewport=""
 				className={cn(
 					"relative min-h-0 flex-1 touch-none overflow-hidden select-none",
+					outline && sections && "hidden",
 					atFloor ? "cursor-default" : "cursor-grab",
 				)}
 				onPointerDown={startDrag}
