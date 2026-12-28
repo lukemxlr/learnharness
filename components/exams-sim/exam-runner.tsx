@@ -44,7 +44,9 @@ import { useSidebar } from "@/components/sidebar";
 import { Button } from "@/components/ui/button";
 import { uploadAttachmentFile } from "@/components/attachment-staging";
 import {
+	differingExamAnswers,
 	EXAM_ANSWER_INPUT_ACCEPT,
+	type ExamAnswerEdits,
 	isGoodNotesPageConfirmedBlankAll,
 	isGoodNotesPageConfirmedBlankForTask,
 	selectGoodNotesPagesForGrading,
@@ -151,6 +153,14 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 	const pageLeavingRef = useRef(false);
 	const lastPersistedElapsedRef = useRef(initialSimulation.elapsedSeconds || 0);
 	const latestAnswersRef = useRef(sim.answers);
+	// Retain the learner's intent through submit, even after a successful PUT.
+	// Only the delta against the latest confirmation needs writing on autosave.
+	const editsRef = useRef<ExamAnswerEdits>({});
+	const confirmedRef = useRef(initialSimulation.answers);
+	const conflictsRef = useRef<string[]>([]);
+	const [conflict, setConflict] = useState<ExamTaskDraftAnswer>();
+	const conflictId = conflict?.taskId;
+	const cachedDraftRef = useRef<string | null>(null);
 	const latestElapsedRef = useRef(elapsedSeconds);
 	latestElapsedRef.current = elapsedSeconds;
 	const latestStatusRef = useRef(sim.status);
@@ -278,12 +288,15 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 			for (const [tid, strokes] of sketchDraftsByTaskRef.current.entries()) {
 				if (strokes.length > 0) sketchesObj[tid] = strokes;
 			}
-			const answersPayload = latestAnswersRef.current;
 			const hasSketches = Object.keys(sketchesObj).length > 0;
 			const hasUnpersistedTime = latestElapsedRef.current > lastPersistedElapsedRef.current;
 			if (!dirtyRef.current && !hasSketches && !hasUnpersistedTime) {
 				try {
-					window.localStorage.removeItem(localDraftKey);
+					// Another tab or a remounted runner may already own the recovery slot.
+					if (window.localStorage.getItem(localDraftKey) === cachedDraftRef.current) {
+						window.localStorage.removeItem(localDraftKey);
+						cachedDraftRef.current = null;
+					}
 				} catch {
 					// ignore
 				}
@@ -293,16 +306,16 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 				return true;
 			}
 			try {
-				window.localStorage.setItem(
-					localDraftKey,
-					JSON.stringify({
-						savedAt: Date.now(),
-						revision: currentRevision,
-						elapsedSeconds: latestElapsedRef.current,
-						answers: answersPayload,
-						sketches: sketchesObj,
-					}),
-				);
+				const raw = JSON.stringify({
+					savedAt: Date.now(),
+					revision: currentRevision,
+					elapsedSeconds: latestElapsedRef.current,
+					answers: editsRef.current,
+					partialAnswers: true,
+					sketches: sketchesObj,
+				});
+				window.localStorage.setItem(localDraftKey, raw);
+				cachedDraftRef.current = raw;
 				lastCachedRevisionRef.current = Math.max(lastCachedRevisionRef.current, currentRevision);
 				localCacheOkRef.current = true;
 				setLocalCacheOk(true);
@@ -316,6 +329,28 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 		[localDraftKey],
 	);
 
+	const acceptConfirmation = useCallback((server: MockExamSimulation) => {
+		confirmedRef.current = server.answers;
+		const pending = differingExamAnswers(editsRef.current, server.answers);
+		const answers = { ...server.answers };
+		for (const [id, delta] of Object.entries(pending)) {
+			answers[id] = { ...answers[id]!, ...delta };
+		}
+		latestAnswersRef.current = answers;
+		setSim(cur => ({ ...cur, answers, attachmentMeta: { ...cur.attachmentMeta, ...server.attachmentMeta } }));
+		const conflicts = Object.keys(pending);
+		if (!conflicts.length) return true;
+		conflictsRef.current = conflicts;
+		setConflict(server.answers[conflicts[0]!]);
+		setConfirmSubmit(false);
+		setRestoredDraftNotice(null);
+		setSaveError(null);
+		setSaveState("unsaved");
+		dirtyRef.current = true;
+		persistLocalDraft();
+		return false;
+	}, [persistLocalDraft]);
+
 	const flushAutosave = useCallback(
 		async (keepalive = false): Promise<boolean> => {
 			if (latestStatusRef.current === "submitted" || latestStatusRef.current === "graded") return true;
@@ -324,11 +359,11 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 				autosaveTimerRef.current = null;
 			}
 			const runSave = async (): Promise<boolean> => {
-				if (pageLeavingRef.current) return false;
+				if (pageLeavingRef.current || conflictsRef.current.length) return false;
 				// Capture revision, answers, and elapsed time ATOMICALLY together when this save actually starts,
 				// so a queued background/keepalive save can NEVER pair a newer revision number with an older snapshot.
 				const targetRevision = draftRevisionRef.current;
-				const answersToSave = latestAnswersRef.current;
+				const answersToSave = differingExamAnswers(editsRef.current, confirmedRef.current);
 				const elapsedToSave = latestElapsedRef.current;
 				if (!keepalive) setSaveState("saving");
 				try {
@@ -342,10 +377,15 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 						}),
 					});
 					if (res.ok) {
-						savedRevisionRef.current = Math.max(savedRevisionRef.current, targetRevision);
+						const { simulation } = await res.json() as { simulation: MockExamSimulation };
+						if (simulation?.id !== sim.id || !simulation.answers || Object.keys(editsRef.current).some(id => !simulation.answers[id])) {
+							throw new Error("Missing draft confirmation");
+						}
 						lastPersistedElapsedRef.current = elapsedToSave;
 						const exactCurrentSaved = draftRevisionRef.current === targetRevision;
 						if (exactCurrentSaved) {
+							if (!acceptConfirmation(simulation)) return false;
+							savedRevisionRef.current = targetRevision;
 							dirtyRef.current = false;
 							persistLocalDraft(targetRevision);
 							if (!keepalive) {
@@ -353,8 +393,10 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 								setSaveError(null);
 								setExitSaveFailed(false);
 							}
-						} else if (!keepalive) {
-							setSaveState("unsaved");
+						} else {
+							// A later edit (including undo) must be diffed against what actually landed.
+							confirmedRef.current = simulation.answers;
+							if (!keepalive) setSaveState("unsaved");
 						}
 						return true;
 					}
@@ -392,8 +434,29 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 			}
 			return draftRevisionRef.current <= savedRevisionRef.current;
 		},
-		[sim.id, persistLocalDraft],
+		[sim.id, persistLocalDraft, acceptConfirmation],
 	);
+
+	function resolveConflict(id: string, keepLocal: boolean) {
+		const remote = confirmedRef.current[id]!;
+		const edits = { ...editsRef.current };
+		if (keepLocal) {
+			const updatedAt = new Date(Math.max(Date.now(), Date.parse(remote.updatedAt) + 1)).toISOString();
+			edits[id] = { ...edits[id], updatedAt };
+		} else {
+			delete edits[id];
+		}
+		editsRef.current = edits;
+		const answers = { ...latestAnswersRef.current, [id]: { ...remote, ...edits[id] } };
+		latestAnswersRef.current = answers;
+		setSim(cur => ({ ...cur, answers }));
+		conflictsRef.current = conflictsRef.current.filter(taskId => taskId !== id);
+		const next = conflictsRef.current[0];
+		setConflict(next ? confirmedRef.current[next] : undefined);
+		draftRevisionRef.current++;
+		persistLocalDraft();
+		if (!conflictsRef.current.length) void flushAutosave();
+	}
 
 	const scheduleAutosave = useCallback(() => {
 		draftRevisionRef.current += 1;
@@ -471,6 +534,11 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 					updatedAt: new Date(editedAt).toISOString(),
 				},
 			};
+			const changed = differingExamAnswers({ [taskId]: nextAnswers[taskId]! }, { [taskId]: prev });
+			if (!changed[taskId]) return;
+			// Editing during a conflict must not turn a reload into an implicit "keep mine".
+			if (conflictsRef.current.includes(taskId)) changed[taskId].updatedAt = confirmedRef.current[taskId]!.updatedAt;
+			editsRef.current[taskId] = { ...editsRef.current[taskId], ...changed[taskId] };
 			latestAnswersRef.current = nextAnswers;
 			setSim((cur) => ({ ...cur, answers: nextAnswers }));
 			scheduleAutosave();
@@ -597,10 +665,12 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 		try {
 			const raw = window.localStorage.getItem(localDraftKey);
 			if (!raw) return;
+			cachedDraftRef.current = raw;
 			const parsed = JSON.parse(raw) as {
 				savedAt?: number;
 				elapsedSeconds?: number;
-				answers?: Record<string, ExamTaskDraftAnswer>;
+				answers?: ExamAnswerEdits;
+				partialAnswers?: boolean;
 				sketches?: Record<string, SketchStroke[]>;
 			};
 			let restoredAnyAnswer = false;
@@ -611,25 +681,18 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 				for (const [tid, localAns] of Object.entries(parsed.answers)) {
 					if (!localAns || typeof localAns !== "object") continue;
 					const serverAns = initialSimulation.answers[tid];
-					const localAttachmentIds = Array.isArray(localAns.attachmentIds) ? localAns.attachmentIds : [];
+					if (!serverAns) continue;
 					const localMs = Date.parse(localAns.updatedAt ?? "") || (parsed.savedAt ?? 0);
-					const serverMs = serverAns ? Date.parse(serverAns.updatedAt) || serverUpdatedMs : 0;
-					const differs =
-						!serverAns ||
-						localAns.text !== serverAns.text ||
-						localAns.flagged !== serverAns.flagged ||
-						localAttachmentIds.length !== serverAns.attachmentIds.length ||
-						localAttachmentIds.some((id, index) => id !== serverAns.attachmentIds[index]);
-					if (differs && localMs > serverMs) {
-						mergedAnswers[tid] = {
-							taskId: tid,
-							text: typeof localAns.text === "string" ? localAns.text : "",
-							attachmentIds: localAttachmentIds,
-							flagged: Boolean(localAns.flagged),
-							updatedAt: localAns.updatedAt || new Date().toISOString(),
-						};
-						restoredAnyAnswer = true;
-					}
+					const serverMs = Date.parse(serverAns.updatedAt) || serverUpdatedMs;
+					// Legacy snapshots also contain untouched tasks. New caches only
+					// contain edits, including rejected ones older than the server.
+					if (!parsed.partialAnswers && localMs <= serverMs) continue;
+					const delta = differingExamAnswers({ [tid]: localAns }, initialSimulation.answers)[tid];
+					if (!delta) continue;
+					delta.updatedAt = new Date(localMs).toISOString();
+					editsRef.current[tid] = delta;
+					mergedAnswers[tid] = { ...serverAns, ...delta };
+					restoredAnyAnswer = true;
 				}
 			}
 			if (parsed.sketches && typeof parsed.sketches === "object") {
@@ -793,6 +856,7 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 	}
 
 	async function handleSubmitAndGrade() {
+		if (conflictsRef.current.length) return;
 		const isRetry = submitFailed;
 		setSubmitting(true);
 		setError(null);
@@ -810,6 +874,7 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 			if (serverSim?.status !== "submitted") {
 				const savedOk = await flushAutosave();
 				if (!savedOk) {
+					if (conflictsRef.current.length) return;
 					const checked = await syncAlreadyGradedSimulation();
 					if (checked?.status === "graded" && checked.grading) return;
 					setSubmitFailed(true);
@@ -825,11 +890,15 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
-					answers: latestAnswersRef.current,
+					answers: editsRef.current,
 					elapsedSeconds: latestElapsedRef.current,
 				}),
 			});
-			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string };
+			const data = (await res.json().catch(() => ({}))) as { simulation?: MockExamSimulation; error?: string; code?: string };
+			if (res.status === 409 && data.code === "EXAM_ANSWER_CONFLICT" && data.simulation) {
+				acceptConfirmation(data.simulation);
+				return;
+			}
 			if (!res.ok || !data.simulation) {
 				const checked = await syncAlreadyGradedSimulation();
 				if (checked?.status === "graded" && checked.grading) return;
@@ -1022,7 +1091,7 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 							<Button
 								type="button"
 								size="sm"
-								disabled={submitting || hasUploadsInFlight}
+								disabled={submitting || hasUploadsInFlight || !!conflictId}
 								onClick={() => setConfirmSubmit(true)}
 								className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11 gap-1.5 px-3"
 							>
@@ -1066,6 +1135,27 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 			) : (
 			<main className="flex-1 overflow-y-auto px-6 py-5 max-sm:px-3.5">
 				<div className="mx-auto max-w-5xl space-y-5">
+					{conflictId && conflict && (
+						<div role="alert" className="space-y-2 rounded-xl border border-[#f59e0b]/50 bg-[#f59e0b]/10 px-4 py-3 text-sm">
+							<p>Task {sim.tasks.find(t => t.id === conflictId)?.number} changed elsewhere. Choose an answer before submitting.</p>
+							{[sim.answers[conflictId]!, conflict].map((answer, i) => (
+								<div key={i} className="max-h-32 overflow-auto whitespace-pre-wrap break-words">
+									<strong>{i ? "Server" : "This device"}</strong> · {answer.flagged ? "Flagged" : "Unflagged"} · {answer.text || "No text"}
+									{answer.attachmentIds.map(id => (
+										<a key={id} className="ml-2 underline" href={`/api/attachments/${encodeURIComponent(id)}`} target="_blank" rel="noreferrer">
+											{sim.attachmentMeta?.[id]?.filename ?? id}
+										</a>
+									))}
+								</div>
+							))}
+							{!localCacheOk && <p>Device storage is unavailable. Keep this tab open until you save.</p>}
+							<div className="flex flex-wrap gap-2">
+								<Button type="button" variant="outline" onClick={() => resolveConflict(conflictId, true)}>Keep this device’s answer</Button>
+								<Button type="button" variant="outline" onClick={() => resolveConflict(conflictId, false)}>Use server answer</Button>
+							</div>
+						</div>
+					)}
+
 					{saveError && (
 						<div
 							role="alert"
@@ -1178,7 +1268,7 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 						</div>
 					)}
 
-					{timeIsUp && !confirmSubmit && (
+					{timeIsUp && !confirmSubmit && !conflictId && (
 						<div
 							role="status"
 							className="rounded-xl border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
@@ -1234,7 +1324,7 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 									<Button
 										type="button"
 										size="sm"
-										disabled={submitting || hasUploadsInFlight}
+										disabled={submitting || hasUploadsInFlight || !!conflictId}
 										onClick={() => void handleSubmitAndGrade()}
 										className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 									>
@@ -1488,7 +1578,7 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 										setActiveTaskIndex(taskIdx);
 										setInputTab("draw");
 									}}
-									submitting={submitting || hasUploadsInFlight}
+									submitting={submitting || hasUploadsInFlight || !!conflictId}
 								/>
 							</div>
 
@@ -2326,7 +2416,7 @@ export function ExamRunner({ initialSimulation, resumableTopicIds }: { initialSi
 														type="button"
 														size="sm"
 														variant="outline"
-														disabled={submitting || hasUploadsInFlight}
+														disabled={submitting || hasUploadsInFlight || !!conflictId}
 														onClick={() => setConfirmSubmit(true)}
 														className="min-h-10 lg:min-h-9 [@media(pointer:coarse)]:min-h-11"
 													>
