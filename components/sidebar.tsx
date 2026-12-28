@@ -436,12 +436,13 @@ export function SidebarToggle() {
 			</span>
 		);
 	}
+	const collapsed = open && !isDrawer;
 	return (
 		<span
 			key="sidebar-toggle"
 			className={cn(
-				"sidebar-motion lh-no-drag relative flex h-11 shrink-0 items-center justify-center overflow-hidden",
-				open ? "w-0 -mr-3" : isDrawer ? "w-auto mr-0 lh-closed-toggle" : "w-11 mr-0 lh-closed-toggle",
+				"sidebar-motion lh-no-drag relative flex h-11 shrink-0 items-center justify-center",
+				collapsed ? "w-0 -mr-3 overflow-hidden" : isDrawer ? "w-auto mr-0 lh-closed-toggle" : "w-11 mr-0 lh-closed-toggle",
 			)}
 		>
 			<Hint label={isDrawer ? "Open menu" : "Open sidebar"} action="toggle-sidebar">
@@ -450,13 +451,13 @@ export function SidebarToggle() {
 				size={isDrawer ? "sm" : "icon"}
 				data-testid="sidebar-menu-trigger"
 				aria-label={isDrawer ? "Open menu" : "Open sidebar"}
-				aria-hidden={open}
-				tabIndex={open ? -1 : 0}
+				aria-hidden={collapsed}
+				tabIndex={collapsed ? -1 : 0}
 				onClick={toggle}
 				className={cn(
 					"sidebar-motion min-h-11 duration-0 font-sans",
 					isDrawer ? "gap-1.5 px-2.5 text-sm font-medium text-muted-foreground hover:text-foreground" : "size-11",
-					open ? "pointer-events-none opacity-0" : "opacity-100",
+					collapsed ? "pointer-events-none opacity-0" : "opacity-100",
 				)}
 			>
 				<PanelLeftOpenIcon className="size-4 shrink-0" />
@@ -995,13 +996,36 @@ function SessionsSidebar() {
 	const contentRoot = useContext(HostContentRootContext);
 	const drawerNavigatedRef = useRef(false);
 
-	const dismissDrawerToTrigger = useCallback(() => {
+	const focusTrigger = useCallback((el: HTMLElement | null, keyboard: boolean) => {
+		if (!el) return;
+		el.focus({ preventScroll: true });
+		if (!keyboard) return;
+		let nativeVisible = false;
+		try { nativeVisible = el.matches(":focus-visible"); } catch { nativeVisible = false; }
+		if (nativeVisible) return;
+		el.setAttribute("data-lh-focus-visible", "");
+		const clear = () => {
+			el.removeAttribute("data-lh-focus-visible");
+			el.removeEventListener("blur", clear);
+			window.removeEventListener("pointerdown", clear, true);
+		};
+		el.addEventListener("blur", clear, { once: true });
+		window.addEventListener("pointerdown", clear, { once: true, capture: true });
+	}, []);
+
+	const dismissDrawerToTrigger = useCallback((keyboard = false) => {
 		drawerNavigatedRef.current = false;
+		contentRoot?.removeAttribute("inert");
 		closeDrawer();
+		const trigger = document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]');
+		if (trigger && trigger.getAttribute("aria-hidden") !== "true") {
+			focusTrigger(trigger, keyboard);
+			return;
+		}
 		requestAnimationFrame(() => {
-			document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]')?.focus({ preventScroll: true });
+			focusTrigger(document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]'), keyboard);
 		});
-	}, [closeDrawer]);
+	}, [closeDrawer, contentRoot, focusTrigger]);
 
 	const dismissDrawerForNav = useCallback(
 		(targetHref?: string) => {
@@ -1109,7 +1133,7 @@ function SessionsSidebar() {
 			if (e.key !== "Escape") return;
 			if (subActive) return;
 			e.preventDefault();
-			dismissDrawerToTrigger();
+			dismissDrawerToTrigger(true);
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => {
@@ -1289,7 +1313,7 @@ function SessionsSidebar() {
 							variant="ghost"
 							size="sm"
 							aria-label="Close menu"
-							onClick={dismissDrawerToTrigger}
+							onClick={(e) => dismissDrawerToTrigger(e.detail === 0)}
 							className="lh-no-drag min-h-11 gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
 						>
 							<XIcon className="size-4" />
@@ -1814,7 +1838,7 @@ function SessionsSidebar() {
 				<div
 					data-testid="sidebar-backdrop"
 					aria-hidden="true"
-					onClick={dismissDrawerToTrigger}
+					onClick={() => dismissDrawerToTrigger(false)}
 					className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px]"
 				/>
 			)}

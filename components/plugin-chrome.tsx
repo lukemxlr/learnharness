@@ -249,9 +249,9 @@ export function PluginTopBarActions({ context, captureContext, surfaceTarget }: 
 			const widths = Array.from(probes.current!.children).map(child => child.getBoundingClientRect().width);
 			const allWidths = [...widths, ...itemWidths.current];
 			// Long titles may truncate, but never take the only overflow trigger's (or single compact action's) slot.
-			const reserveSlot = itemWidths.current.length === 0 && widths.length === 1 && (widths[0]! <= 52 || (layout.clientWidth >= 421 && widths[0]! <= 76)) ? widths[0]! : 36;
+			const reserveSlot = itemWidths.current.length === 0 && widths.length === 1 && (widths[0]! <= 52 || (layout.clientWidth >= 421 && widths[0]! <= 76)) ? widths[0]! : 44;
 			if (title) available -= Math.min(title.scrollWidth, Math.max(0, available - reserveSlot));
-			setVisible(fitPluginTopBarActions(allWidths, Math.max(reserveSlot, available)));
+			setVisible(fitPluginTopBarActions(allWidths, Math.max(reserveSlot, available), 4, 44));
 		};
 		measure();
 		const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
@@ -293,7 +293,7 @@ export function PluginTopBarActions({ context, captureContext, surfaceTarget }: 
 		{page && items.slice(0, itemCount).map(item => <TopBarMount key={item.key} item={item} page={page} readContext={readContext} />)}
 		{hasOverflow && <Hint label="More plugin actions" side="bottom"><button ref={trigger} type="button" title="More plugin actions" aria-label="More plugin actions"
 			aria-haspopup={mixed ? "dialog" : "menu"} aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}
-			className="flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground [@media(pointer:coarse)]:size-11"><EllipsisIcon className="size-4" /></button></Hint>}
+			className="flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"><EllipsisIcon className="size-4" /></button></Hint>}
 		{menuOpen && mixed && page && <AnchoredPopover anchorRef={trigger} title="More plugin actions" testid="plugin-top-bar-popover"
 			onClose={() => { setMenuOpen(false); return "closed"; }} returnFocus
 			initialFocusSelector="[data-plugin-overflow-actions] button[data-plugin-action]"

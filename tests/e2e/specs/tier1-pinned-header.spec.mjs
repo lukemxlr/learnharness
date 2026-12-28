@@ -210,3 +210,172 @@ async function checkPinnedHeader(page, notes) {
 		await expect(page.getByRole("button", { name: /Pin Drawing pad to right panel/i })).toBeVisible();
 	} finally { await stack.cleanup(); }
 }
+
+async function checkTargets44(page, containerSelector, label) {
+	await settle(page);
+	const report = await page.locator(containerSelector).evaluate((container) => {
+		const cRect = container.getBoundingClientRect();
+		const els = [...container.querySelectorAll("button, a")].filter((el) => {
+			if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("disabled")) return false;
+			if (el.closest("[hidden],[inert],[aria-hidden='true']")) return false;
+			const r = el.getBoundingClientRect();
+			return r.width > 0 && r.height > 0;
+		});
+		const tooSmall = [];
+		const misses = [];
+		const overlaps = [];
+		const rects = els.map((el) => ({
+			el,
+			name: el.getAttribute("aria-label") ?? el.getAttribute("data-testid") ?? el.textContent?.trim() ?? el.tagName,
+			r: el.getBoundingClientRect(),
+		}));
+		for (const { el, name, r } of rects) {
+			if (r.width < 43.5 || r.height < 43.5) {
+				tooSmall.push({ name, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 });
+			}
+			const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+			const pts = [
+				[cx, cy],
+				[cx, r.top + 2],
+				[cx, r.bottom - 2],
+				[r.left + 2, cy],
+				[r.right - 2, cy],
+			];
+			for (const [x, y] of pts) {
+				const hit = document.elementFromPoint(x, y);
+				if (!el.contains(hit)) {
+					misses.push({ name, x: Math.round(x), y: Math.round(y), hit: hit?.tagName + ":" + (hit?.getAttribute?.("aria-label") ?? hit?.className ?? "") });
+					break;
+				}
+			}
+			if (r.left < cRect.left - 1 || r.right > cRect.right + 1 || r.top < cRect.top - 1 || r.bottom > cRect.bottom + 1) {
+				misses.push({ name, clipped: true });
+			}
+		}
+		for (let i = 0; i < rects.length; i++) {
+			for (let j = i + 1; j < rects.length; j++) {
+				const a = rects[i], b = rects[j];
+				if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+				const ix = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+				const iy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+				if (ix > 1 && iy > 1) overlaps.push([a.name, b.name, Math.round(ix), Math.round(iy)]);
+			}
+		}
+		return { count: rects.length, tooSmall, misses, overlaps };
+	});
+	console.log(`A01.4 targets (${label}):`, JSON.stringify(report));
+	expect(report.count, `${label}: visible targets`).toBeGreaterThan(0);
+	expect(report.tooSmall, `${label}: targets >= 44x44`).toEqual([]);
+	expect(report.misses, `${label}: 5-point hit tests`).toEqual([]);
+	expect(report.overlaps, `${label}: non-overlapping targets`).toEqual([]);
+}
+
+test("A01.4: 44x44 non-overlapping targets, multi-tab panel overflow, and visible keyboard focus at 480, 507, and 560 px", async ({ page }) => {
+	test.setTimeout(180_000);
+	const stack = await prepareStack();
+	try {
+		fs.writeFileSync(path.join(stack.ctrl.dataDir, "plugins-state.json"),
+			JSON.stringify({ version: 1, enabled: { "drawing-pad": true, flashcards: true, "session-notes": true } }));
+		await stack.ctrl.start();
+		await loginBrowser(page, stack.baseUrl);
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.goto(`${stack.baseUrl}/chat/chat_synth_newer_01`);
+		await settle(page);
+
+		// Pin 3 tabs: Side question + Drawing pad + Session Notes
+		await page.getByTestId("side-conversation-button").first().click();
+		await expect(page.getByTestId("side-thread")).toBeVisible();
+		const dockSide = page.getByRole("button", { name: "Dock side conversation" });
+		if (await dockSide.isVisible()) await dockSide.click();
+		await expect(page.locator("[data-right-panel]")).toBeVisible();
+
+		await openDrawingPad(page);
+		await page.getByRole("button", { name: /Pin Drawing pad to right panel/i }).click();
+		await expect(page.locator("[data-right-panel-tab-slot]")).toHaveCount(2);
+
+		const notesBtn = page.locator('[data-plugin-action="session-notes/open-notes"]');
+		if (!(await notesBtn.isVisible())) {
+			await page.getByRole("button", { name: "More plugin actions" }).click();
+		}
+		await notesBtn.click();
+		await expect(page.locator("[data-right-panel-tab-slot]")).toHaveCount(3);
+
+		// Check 44x44 targets & 5-point hit-testing at 560, 507, and 480 px
+		for (const width of [560, 507, 480]) {
+			await page.setViewportSize({ width, height: 900 });
+			await settle(page);
+			await checkTargets44(page, "[data-session-main] > header", `session-header-${width}`);
+			await checkTargets44(page, "[data-right-panel-header] > header", `panel-header-${width}`);
+
+			// Switch tab via More menu (or visible tab) without accidental close
+			const moreTabs = page.locator("[data-right-panel-more]");
+			if (await moreTabs.isVisible()) {
+				await moreTabs.click();
+				const menu = page.getByTestId("right-panel-more-menu");
+				await expect(menu).toBeVisible();
+				await menu.getByRole("menuitem").first().click();
+				await expect(menu).toBeHidden();
+			} else {
+				const inactive = page.locator('[data-right-panel-tab][aria-selected="false"]').first();
+				if (await inactive.isVisible()) await inactive.click();
+			}
+			// All 3 tabs must still exist (zero accidental close while switching!)
+			await expect(page.locator("[data-right-panel-tab-slot]")).toHaveCount(3);
+		}
+
+		// Keyboard focus visibility + keyboard navigation (Tab/Shift+Tab in drawer, Arrows/Enter/Escape in panel)
+		const hasVisibleFocusStyle = (locator) => locator.evaluate((el) => {
+			const cs = getComputedStyle(el);
+			const outlineVisible = cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) >= 1.5;
+			const ringVisible = cs.boxShadow !== "none" && cs.boxShadow !== "";
+			return outlineVisible || ringVisible;
+		});
+
+		await page.setViewportSize({ width: 560, height: 900 });
+		await settle(page);
+
+		// 1. Overlay drawer Tab / Shift+Tab + Escape
+		const menuTrigger = page.getByTestId("sidebar-menu-trigger");
+		await menuTrigger.click();
+		await expect(page.getByRole("button", { name: "Close menu" })).toBeFocused();
+		await page.keyboard.press("Tab");
+		const afterTab = page.locator("aside.study-sidebar :focus");
+		await expect(afterTab).toBeVisible();
+		expect(await hasVisibleFocusStyle(afterTab), "visible focus inside drawer after Tab").toBe(true);
+		await page.keyboard.press("Shift+Tab");
+		await expect(page.getByRole("button", { name: "Close menu" })).toBeFocused();
+		await page.keyboard.press("Escape");
+		await expect(menuTrigger).toBeFocused();
+		expect(await hasVisibleFocusStyle(menuTrigger), "visible focus on Menu trigger after Escape").toBe(true);
+
+		// 2. Right panel tab arrows + visible focus
+		const activeTab = page.locator('[data-right-panel-tab][aria-selected="true"]');
+		await activeTab.focus();
+		await page.keyboard.press("ArrowRight");
+		const nextActiveTab = page.locator('[data-right-panel-tab][aria-selected="true"]');
+		await expect(nextActiveTab).toBeFocused();
+		expect(await hasVisibleFocusStyle(nextActiveTab), "visible focus on active right panel tab").toBe(true);
+
+		// 3. Actually trigger Close on one tab, Unpin, Hide, and Show at 480px
+		await page.setViewportSize({ width: 480, height: 900 });
+		await settle(page);
+		if (process.env.LH_E2E_ARTIFACTS_DIR) {
+			await page.screenshot({ path: path.join(process.env.LH_E2E_ARTIFACTS_DIR, "a01-4-multitab-480.png") });
+		}
+		await page.locator('[data-right-panel-tab-slot]:not([hidden]) [data-right-panel-tab-close]').first().click();
+		await expect(page.locator("[data-right-panel-tab-slot]")).toHaveCount(2);
+
+		const hideBtn = page.getByRole("button", { name: "Hide right panel" });
+		await hideBtn.focus();
+		await page.keyboard.press("Enter");
+		const revealBtn = page.getByRole("button", { name: "Show right panel" });
+		await expect(revealBtn).toBeVisible();
+		await expect(revealBtn).toBeFocused();
+		expect(await hasVisibleFocusStyle(revealBtn), "visible focus on Show right panel").toBe(true);
+		const revealBox = await revealBtn.boundingBox();
+		expect(revealBox.width).toBeGreaterThanOrEqual(44);
+		expect(revealBox.height).toBeGreaterThanOrEqual(44);
+		await revealBtn.click();
+		await expect(page.locator("[data-right-panel]")).toBeVisible();
+	} finally { await stack.cleanup(); }
+});

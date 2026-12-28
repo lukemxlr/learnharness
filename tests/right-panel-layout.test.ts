@@ -2,7 +2,37 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPanelLayoutStore, rightPanelLayouts, panelIdentityKey, type PanelIdentity, type PanelIntent, type PanelLayout, type PanelViewKey } from "../components/right-panel-layout.ts";
 import { readViews, writeViews } from "../electron/right-panel-layout-codec.cjs";
-import { needsSessionDrawer } from "../components/right-panel-state.ts";
+import { fitRightPanelTabs, needsSessionDrawer, rightPanelHeaderNeedsWrap } from "../components/right-panel-state.ts";
+
+test("right-panel tab fitting reserves side-by-side 44px select and close on the active tab and wraps only multi-tab narrow headers", () => {
+	// 1 tab at 99px (224px panel single row): fits 44px select + 44px close = 88px
+	const single = fitRightPanelTabs(["a"], "a", 99, 16);
+	assert.deepEqual([...single.visible], ["a"]);
+	assert.deepEqual(single.hidden, []);
+	assert.equal(single.activeMinWidth, 88);
+
+	// 2 tabs at 156px (88 active + 4 gap + 64 inactive): both fit without More
+	const twoFit = fitRightPanelTabs(["a", "b"], "a", 156, 16);
+	assert.deepEqual([...twoFit.visible], ["a", "b"]);
+	assert.deepEqual(twoFit.hidden, []);
+
+	// 2 tabs at 155px: second tab moves into the 44px More menu (88 + 4 + 44 = 136 <= 155)
+	const twoOverflow = fitRightPanelTabs(["a", "b"], "a", 155, 16);
+	assert.deepEqual([...twoOverflow.visible], ["a"]);
+	assert.deepEqual(twoOverflow.hidden, ["b"]);
+
+	// 3 tabs at 215px (352px panel) with 3rd tab active: active tab always stays visible, 2nd overflows
+	const threeWithLastActive = fitRightPanelTabs(["a", "b", "c"], "c", 215, 16);
+	assert.equal(threeWithLastActive.visible.has("c"), true);
+	assert.equal(threeWithLastActive.visible.size, 2);
+	assert.equal(threeWithLastActive.hidden.length, 1);
+
+	// Header multiline wrap: only when single row leaves < 88px (1 tab) or < 136px (2+ tabs)
+	assert.equal(rightPanelHeaderNeedsWrap(327, 2, true, 16, 12), false);
+	assert.equal(rightPanelHeaderNeedsWrap(199, 1, true, 16, 6), false);
+	assert.equal(rightPanelHeaderNeedsWrap(199, 2, true, 16, 6), true);
+	assert.equal(rightPanelHeaderNeedsWrap(199, 2, false, 16, 6), false);
+});
 
 test("session drawer budgets the docked sidebar even when it is currently hidden", () => {
 	for (const [frame, expected] of [[1180, true], [1199, true], [1200, false], [1280, false]] as const) {

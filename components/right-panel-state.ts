@@ -78,10 +78,26 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 	let wantsVisible = false;
 	let narrow = false;
 	let expandWindow: (() => void) | undefined;
-	const focus = (element: HTMLElement | null) => {
+	const markFocusVisible = (element: HTMLElement) => {
+		let nativeVisible = false;
+		try { nativeVisible = element.matches(":focus-visible"); } catch { nativeVisible = false; }
+		if (nativeVisible) return;
+		element.setAttribute("data-lh-focus-visible", "");
+		const win = element.ownerDocument.defaultView;
+		const clear = () => {
+			element.removeAttribute("data-lh-focus-visible");
+			element.removeEventListener("blur", clear);
+			win?.removeEventListener("pointerdown", clear, true);
+		};
+		element.addEventListener("blur", clear, { once: true });
+		win?.addEventListener("pointerdown", clear, { once: true, capture: true });
+	};
+	const focus = (element: HTMLElement | null, preserveVisible = false) => {
 		if (interaction.getTopLayerFor(region) || !interaction.isElementEligible(element)) return false;
 		element!.focus({ preventScroll: true });
-		return region.ownerDocument.activeElement === element;
+		if (region.ownerDocument.activeElement !== element) return false;
+		if (preserveVisible) markFocusVisible(element!);
+		return true;
 	};
 	const finishMotion = () => {
 		if (motionTimer !== undefined) clearTimeout(motionTimer);
@@ -147,17 +163,21 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 	};
 	// Capture ownership BEFORE publishing: a panel listener may dispose a
 	// portaled menu synchronously, and its nested anchors can disappear with it.
-	const captureRetirement = (entry: RightPanelEntry | undefined, { chromeChanges = false, wholeRegion = false, includeReveal = false, includeHeader = false, retireTabsExcept = undefined as string | null | undefined } = {}) => {
+	const captureRetirement = (entry: RightPanelEntry | undefined, { chromeChanges = false, wholeRegion = false, includeReveal = false, includeHeader = false, retireTabsExcept = undefined as string | null | undefined, keyboard = false } = {}) => {
 		const layers = interaction.getSnapshot();
 		const anchoredLayers = anchoredToPanel(layers, entry, wholeRegion, includeHeader);
 		const focused = region.ownerDocument.activeElement;
+		let focusVisible = keyboard;
+		if (!focusVisible && focused instanceof Element) {
+			try { focusVisible = focused.hasAttribute("data-lh-focus-visible") || focused.matches(":focus-visible"); } catch { focusVisible = focused.hasAttribute("data-lh-focus-visible"); }
+		}
 		const focusedSlot = (focused as Element | null)?.closest?.<HTMLElement>("[data-right-panel-tab-slot]")?.dataset.rightPanelTabSlot;
 		const disappearingChrome = chromeChanges && region.contains(focused) && (!!focusedSlot && (retireTabsExcept !== undefined ? focusedSlot !== retireTabsExcept : focusedSlot === entry?.id) ||
 			!!(focused as Element | null)?.closest?.("[data-right-panel-more]") || entry?.id === NATIVE_SIDE_PANEL && !!(focused as Element | null)?.closest?.("[data-right-panel-native-pin]") ||
 			!!entry?.unpin && !!(focused as Element | null)?.closest?.("[data-right-panel-unpin]"));
 		const moveFocus = disappearingChrome || (wholeRegion && region.contains(focused)) || (includeReveal && focused === revealButton && !!revealButton) ||
 			!!entry?.root.contains(focused) || anchoredLayers.some(layer => layer.rootRef.current?.contains(focused));
-		return { layers, anchoredLayers, focused, moveFocus, revision: interaction.getFocusRevision(), lifetime: pageLifetime };
+		return { layers, anchoredLayers, focused, focusVisible, moveFocus, revision: interaction.getFocusRevision(), lifetime: pageLifetime };
 	};
 	const retire = (capture: ReturnType<typeof captureRetirement>, opener: HTMLElement | null = null, restore = true, tabId?: string) => {
 		for (const layer of [...capture.anchoredLayers].reverse()) {
@@ -188,10 +208,10 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 					// in the next React commit. Keep the exact focus authority.
 					completeTabFocus = afterCommit; cancelPendingFocus = cancel; return;
 				}
-				if (focus(tab)) { cancel(); return; }
+				if (focus(tab, capture.focusVisible)) { cancel(); return; }
 			}
 			cancel();
-			if (focus(snapshot.visible ? active?.root ?? opener : snapshot.entries.length ? revealButton : opener) || focus(lastPageOpener)) return;
+			if (focus(snapshot.visible ? active?.root ?? opener : snapshot.entries.length ? revealButton : opener, capture.focusVisible) || focus(lastPageOpener, capture.focusVisible)) return;
 			const body = region.parentElement?.querySelector<HTMLElement>("[data-page-main-body]") ?? region.parentElement;
 			const mainCover = interaction.getTopLayer();
 			if (body && mainCover?.kind === "view" && body.contains(mainCover.rootRef.current)) {
@@ -294,7 +314,7 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 		publish(snapshot.entries, active, wantsVisible);
 		if (retirement) retire(retirement, null, false);
 	};
-	const select = (id: string, focusTab = false, animate = false) => {
+	const select = (id: string, focusTab = false, animate = false, keyboard = false) => {
 		const entry = snapshot.entries.find(item => item.id === id);
 		if (!entry) return;
 		usedEntry = null;
@@ -302,7 +322,7 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 		saveSelection(entry);
 		recent = touch(recent, entryKey(entry));
 		if (snapshot.active === id && (snapshot.visible || narrow)) return;
-		const retirement = captureRetirement(snapshot.entries.find(item => item.id === snapshot.active), { includeReveal: !snapshot.visible, includeHeader: true, chromeChanges: snapshot.active !== id, retireTabsExcept: id });
+		const retirement = captureRetirement(snapshot.entries.find(item => item.id === snapshot.active), { includeReveal: !snapshot.visible, includeHeader: true, chromeChanges: snapshot.active !== id, retireTabsExcept: id, keyboard });
 		publish(snapshot.entries, id, true, animate);
 		retire(retirement, null, true, focusTab ? id : undefined);
 	};
@@ -527,10 +547,10 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 			publish(snapshot.entries, snapshot.active, visible);
 			retire(retirement);
 		},
-		hide() {
+		hide(keyboard = false) {
 			flushWidth(); wantsVisible = false; saveVisibility(false);
 			if (!snapshot.visible) return;
-			const retirement = captureRetirement(snapshot.entries.find(entry => entry.id === snapshot.active), { wholeRegion: true });
+			const retirement = captureRetirement(snapshot.entries.find(entry => entry.id === snapshot.active), { wholeRegion: true, keyboard });
 			publish(snapshot.entries, snapshot.active, false, true);
 			retire(retirement);
 		},
@@ -554,7 +574,7 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 			const index = snapshot.entries.findIndex(entry => entry.id === snapshot.active);
 			const next = snapshot.entries[(index + (backwards ? -1 : 1) + snapshot.entries.length) % snapshot.entries.length]!;
 			const fromTab = (current as HTMLElement)?.hasAttribute("data-right-panel-tab");
-			select(next.id, fromTab);
+			select(next.id, fromTab, false, true);
 		},
 		hasTabFocus() {
 			if (!currentPage() || !snapshot.visible) return false;
@@ -629,18 +649,41 @@ export function panelChromeMinimum(overlay: number, rem: number): number {
 }
 
 /** Original order is stable; the active entry always occupies a visible slot.
- * Use natural tab widths when possible, then shrink/truncate down to a
- * useful minimum before dedicating one fixed slot to the More menu. */
+ * Reserve side-by-side 44px select and 44px close hitboxes (5.5rem total) on
+ * the active tab, and route excess tabs into the 44px More menu (2.75rem). */
 export function fitRightPanelTabs(ids: readonly string[], active: string | null, available: number, rem: number, natural: readonly number[] = []) {
-	const min = 4 * rem, gap = rem / 4, more = 2.25 * rem;
-	const fitsAll = ids.length * min + Math.max(0, ids.length - 1) * gap <= available;
-	const capacity = fitsAll ? ids.length : Math.max(1, Math.floor((available - more) / (min + gap)));
+	const activeMin = 5.5 * rem, inactiveMin = 4 * rem, gap = rem / 4, more = 2.75 * rem;
+	const hasActive = !!active && ids.includes(active);
+	const allMin = ids.length === 0 ? 0 : (hasActive ? activeMin : inactiveMin) + Math.max(0, ids.length - 1) * (inactiveMin + gap);
+	let capacity = ids.length;
+	if (ids.length > 1 && allMin > available) {
+		const primary = hasActive ? activeMin : inactiveMin;
+		const remaining = available - (more + gap) - primary;
+		const extra = Math.max(0, Math.floor(remaining / (inactiveMin + gap)));
+		capacity = Math.min(ids.length, 1 + extra);
+	}
 	const visible = new Set(ids.slice(0, capacity));
-	if (active && ids.includes(active) && !visible.has(active)) { visible.delete(ids[capacity - 1]!); visible.add(active); }
+	if (hasActive && active && !visible.has(active)) { visible.delete(ids[capacity - 1]!); visible.add(active); }
 	const hidden = ids.filter(id => !visible.has(id));
 	const budget = available - (hidden.length ? more + gap : 0) - Math.max(0, visible.size - 1) * gap;
-	const needed = ids.reduce((sum, id, i) => sum + (visible.has(id) ? Math.max(min, Math.min(12 * rem, natural[i] ?? min)) : 0), 0);
-	return { visible, hidden, reserveInactive: needed <= budget, minWidth: Math.max(0, Math.min(min, budget / Math.max(1, visible.size))) };
+	const needed = ids.reduce((sum, id, i) => sum + (visible.has(id) ? Math.max(activeMin, Math.min(13 * rem, natural[i] ?? activeMin)) : 0), 0);
+	const activeCount = hasActive ? 1 : 0;
+	const inactiveCount = Math.max(0, visible.size - activeCount);
+	const activeMinWidth = Math.max(0, Math.min(activeMin, budget));
+	const minWidth = inactiveCount > 0
+		? Math.max(2.75 * rem, Math.min(inactiveMin, (budget - activeCount * activeMinWidth) / inactiveCount))
+		: activeMinWidth;
+	return { visible, hidden, reserveInactive: needed <= budget, minWidth, activeMinWidth };
+}
+
+/** Wrap only the right-panel header onto a second row when a single row cannot
+ * keep every 44x44 control and the active tab (+ More) side by side. */
+export function rightPanelHeaderNeedsWrap(usableWidth: number, tabCount: number, hasPin: boolean, rem: number, gap = 0.75 * rem): boolean {
+	if (tabCount <= 0 || !(usableWidth > 0)) return false;
+	const button = 2.75 * rem;
+	const fixed = button + (hasPin ? button : 0) + (hasPin ? 2 : 1) * gap;
+	const minTabs = tabCount > 1 ? 8.5 * rem : 5.5 * rem;
+	return usableWidth - fixed < minTabs;
 }
 
 /** Always budget the docked w-72 sidebar, even while the menu overlays the

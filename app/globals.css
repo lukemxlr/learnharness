@@ -928,6 +928,21 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 	}
 }
 
+[data-right-panel-header][data-right-panel-multiline] > header {
+	height: auto;
+	flex-wrap: wrap;
+	padding-block: 0.25rem;
+	row-gap: 0.25rem;
+}
+[data-right-panel-header][data-right-panel-multiline] [data-right-panel-tab-strip] {
+	order: 10;
+	flex: 1 0 100%;
+}
+[data-right-panel-header][data-right-panel-multiline] [data-right-panel-native-pin],
+[data-right-panel-header][data-right-panel-multiline] [data-right-panel-unpin] {
+	margin-left: auto;
+}
+
 .lh-topbar-safe {
 	padding-top: var(--lh-safe-top);
 	padding-left: max(0.75rem, var(--lh-safe-left));
@@ -1030,7 +1045,12 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 	color: var(--study-ink);
 	border-color: currentColor;
 }
-.study-sidebar :is(a, button, input):focus-visible {
+.study-sidebar :is(a, button, input):is(:focus-visible, [data-lh-focus-visible]:focus),
+.study-page header :is(a, button):is(:focus-visible, [data-lh-focus-visible]:focus),
+[data-session-surface] header :is(a, button):is(:focus-visible, [data-lh-focus-visible]:focus),
+[data-right-panel-header] :is(a, button):is(:focus-visible, [data-lh-focus-visible]:focus),
+[data-right-panel] [role="separator"]:is(:focus-visible, [data-lh-focus-visible]:focus),
+[data-lh-menu] :is(a, button):is(:focus-visible, [data-lh-focus-visible]:focus) {
 	outline: 2px solid var(--study-ink);
 	outline-offset: -2px;
 }

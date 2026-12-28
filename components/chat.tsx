@@ -2230,7 +2230,7 @@ export function Chat({
 								blurAfterPointerClick(e);
 								openPlan();
 							}}
-							className="lh-no-drag flex min-h-11 lg:min-h-0 [@media(pointer:coarse)]:min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+							className="lh-no-drag flex min-h-11 min-w-11 justify-center shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 px-2.5 py-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:border-border hover:text-foreground"
 						>
 							<WaypointsIcon className="size-3.5 text-primary" aria-hidden />
 							<span className="max-[400px]:sr-only">Plan</span>
