@@ -100,18 +100,8 @@ export function PluginSidebarActions({ children }: { children: ReactNode }) {
 	</div>;
 }
 
-/** Placed sidebar plugin entries rendered inside the primary top navigation list. */
-export function PluginSidebarNavItems({ onRun }: { onRun?: () => void }) {
-	const { snapshot } = usePlugins();
-	const actions = placedPluginActions(snapshot.plugins, SIDEBAR_CONTEXT);
-	if (!actions.length) return null;
-	return (
-		<div data-testid="sidebar-plugin-nav" className="mt-1 flex flex-col gap-0.5 border-t border-border/40 pt-1.5">
-			{actions.map(item => (
-				<ActionButton key={item.key} item={item} context={SIDEBAR_CONTEXT} className={SIDEBAR_NAV_ITEM} onRun={onRun} />
-			))}
-		</div>
-	);
+export function PluginSidebarNavItem({ item, onRun }: { item: PlacedPluginAction; onRun: () => void }) {
+	return <ActionButton item={item} context={SIDEBAR_CONTEXT} className={SIDEBAR_NAV_ITEM} onRun={onRun} />;
 }
 
 export function PluginGraphActions({ folderFilterVisible = false }: { folderFilterVisible?: boolean }) {

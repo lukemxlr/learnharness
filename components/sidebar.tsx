@@ -8,7 +8,7 @@ import { MenuShell } from "@/components/menu-shell";
 import { focusKeyboardVisible } from "@/components/focus-visible";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { BookOpenCheckIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderOpenIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
+import { ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "lucide-react";
 import { ActivitySection } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { LhMark } from "@/components/lh-mark";
@@ -29,8 +29,9 @@ import { useNotifyHub, useServerEvent, useServerResync } from "@/components/serv
 import type { ChatListItem } from "@/src/core";
 import { kbdEventForAction } from "@/src/core";
 import { notifySettingsSaved } from "@/components/settings-signal";
-import { PluginWidgets, usePlugins } from "@/components/plugins";
-import { PluginSidebarNavItems } from "@/components/plugin-chrome";
+import { PluginWidgets } from "@/components/plugins";
+import { SidebarNavigation } from "./sidebar-navigation";
+import { SidebarGoals } from "./sidebar-goals";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, isInteractionElementVisible, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
@@ -466,7 +467,7 @@ export function SidebarToggle() {
 				)}
 			>
 				<PanelLeftOpenIcon className="size-4 shrink-0" />
-				{isDrawer && <span>Menu</span>}
+				{isDrawer && <span className="@max-[40rem]/graph-page:sr-only">Menu</span>}
 			</Button>
 			</Hint>
 		</span>
@@ -699,6 +700,7 @@ function SessionsSidebar() {
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
+	const [showGoals, setShowGoals] = useState(false);
 	const [sessionsExpanded, setSessionsExpanded] = useState(true);
 	useEffect(() => {
 		const stored = window.localStorage?.getItem(KIND_FILTER_KEY);
@@ -711,9 +713,6 @@ function SessionsSidebar() {
 	const pathname = usePathname();
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
-	const { snapshot } = usePlugins();
-	const cardsDisabled = snapshot.plugins.some(({ info }) => info.origin === "core" && info.id === "flashcards" && !info.enabled);
-
 	/* New session (owner, 2026-09-13): NO POST — the button opens the
 	   sessionless draft view; the session is created only when the first
 	   message is sent (and that message becomes its title). Search: a
@@ -957,6 +956,8 @@ function SessionsSidebar() {
 		const onFocusSearch = () => {
 			if (sidebarHiddenByFocus) return;
 			if (interactions.getActiveModal() || interactions.getTopLayer()?.kind === "popup") return;
+			setShowGoals(false);
+			setSessionsExpanded(true);
 			if (!open) toggle();
 			// A clipped (overflow-hidden) input still focuses — the sidebar's
 			// slide-in doesn't gate the keystroke.
@@ -1340,76 +1341,7 @@ function SessionsSidebar() {
 
 				{/* Unified scrollable body between fixed header and fixed Settings footer */}
 				<OverlayScrollArea scrollRef={listRef} data-testid="sidebar-scroll-body" className="flex flex-1 min-h-0 flex-col">
-				{/* Group 1: Learning Workspace (clean single-line nav + activated sidebar plugins) */}
-				<nav aria-label="Learning workspace" className="flex flex-col gap-0.5 px-3 pb-3">
-					{[
-						{
-							href: "/dashboard",
-							testid: "nav-dashboard",
-							label: "Today",
-							tooltip: "Today's study recommendations and active goals",
-							icon: LayoutDashboardIcon,
-							active: pathname === "/dashboard" || pathname === "/",
-						},
-						{
-							href: "/exams",
-							testid: "nav-exams",
-							label: "Study Plans",
-							tooltip: "Study plans, roadmaps, and practice exams",
-							icon: GraduationCapIcon,
-							active: Boolean(pathname?.startsWith("/exams")),
-						},
-						{
-							href: "/library",
-							testid: "nav-study-library",
-							label: "Study Library",
-							tooltip: "Books, folders & study files",
-							icon: FolderOpenIcon,
-							active: pathname === "/library",
-						},
-						{
-							href: "/memory",
-							testid: "nav-learning-profile",
-							label: "Progress",
-							tooltip: "Mastery, weak spots & due reviews",
-							icon: BookOpenCheckIcon,
-							active: pathname === "/memory" || pathname === "/activity",
-						},
-						{
-							href: "/graph",
-							testid: "nav-knowledge-graph",
-							label: "Knowledge Graph",
-							tooltip: "Visual concept map built from your notes and lessons",
-							icon: Share2Icon,
-							active: pathname === "/graph",
-						},
-					].map((item) => (
-						<Link
-							key={item.href}
-							href={item.href}
-							data-testid={item.testid}
-							aria-current={item.active ? "page" : undefined}
-							title={item.tooltip}
-							onClick={() => dismissDrawerForNav(item.href)}
-							className={cn(
-								"flex min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors",
-								item.active
-									? "bg-accent font-semibold text-foreground"
-									: "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-							)}
-						>
-							<item.icon className="size-[18px] shrink-0" />
-							<span className="min-w-0 flex-1 truncate leading-tight">{item.label}</span>
-						</Link>
-					))}
-					{cardsDisabled && (
-						<button type="button" className="flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-							onClick={() => { closeDrawer(); openSettings("core-plugins"); }}>
-							<PlusIcon className="size-4" />Set up Flashcards
-						</button>
-					)}
-					<PluginSidebarNavItems onRun={() => dismissDrawerForNav()} />
-				</nav>
+				<SidebarNavigation pathname={pathname} onNavigate={dismissDrawerForNav} />
 
 				{/* Group 2: Start a New Session (always a clean 2-button row, unaffected by plugins) */}
 				<div className="border-t border-border/50 px-3 py-2.5">
@@ -1442,19 +1374,23 @@ function SessionsSidebar() {
 					</div>
 				</div>
 
-				{/* Group 3: Recent & Saved Sessions (collapsible so workspace nav stays calm) */}
-				<div className="mx-3 mb-2 flex items-center gap-1.5 border-t border-border pt-3">
-					<button
-						type="button"
-						onClick={() => setSessionsExpanded((v) => !v)}
-						aria-expanded={sessionsExpanded}
-						className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-					>
+				<div role="group" aria-label="Sidebar lists" className="mx-3 mb-2 flex shrink-0 gap-1 border-t border-border pt-3">
+					{(["sessions", "goals"] as const).map(list => {
+						const selected = (list === "goals") === showGoals;
+						return <button key={list} type="button" aria-pressed={selected} data-testid={`sidebar-${list}-tab`}
+							onClick={() => { setShowGoals(list === "goals"); setSessionsExpanded(true); }}
+							className={cn("min-h-11 flex-1 rounded-lg text-sm font-medium hover:bg-accent", selected ? "bg-accent text-foreground" : "text-muted-foreground")}>
+							{list === "sessions" ? "Sessions" : "Study Plans"}
+						</button>;
+					})}
+				</div>
+				{showGoals ? <SidebarGoals pathname={pathname} onNavigate={dismissDrawerForNav} /> : <>
+				<div className="mx-3 mb-2 flex items-center gap-1.5">
+					<button type="button" onClick={() => setSessionsExpanded(v => !v)} aria-expanded={sessionsExpanded}
+						aria-label={sessionsExpanded ? "Collapse sessions" : "Expand sessions"}
+						className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-1 text-xs text-muted-foreground hover:bg-accent">
 						<ChevronDownIcon className={cn("size-3.5 transition-transform", !sessionsExpanded && "-rotate-90")} />
-						<span>Sessions</span>
-						{chats && chats.length > 0 && (
-							<span className="font-mono text-[10px] text-muted-foreground/75">({chats.length})</span>
-						)}
+						{chats && chats.length > 0 && <span className="font-mono">{chats.length}</span>}
 					</button>
 					{sessionsExpanded && (
 						<Hint label="Search sessions" action="sessions-search" side="bottom">
@@ -1596,6 +1532,7 @@ function SessionsSidebar() {
 				) : (
 					<div className="flex-1" />
 				)}
+				</>}
 				</OverlayScrollArea>
 
 					{/* Background agents (owner, sidebar round): the section is

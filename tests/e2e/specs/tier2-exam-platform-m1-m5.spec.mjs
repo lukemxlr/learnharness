@@ -27,7 +27,8 @@ test.describe("Tier 2 — M1-M5 Exam Preparation Platform (WebKit / iPad Safari)
 			await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
 
 			// Switch to Knowledge Graph
-			await page.getByTestId("nav-knowledge-graph").click();
+			await page.getByTestId("nav-all-areas").click();
+			await page.getByRole("dialog", { name: "All areas" }).getByRole("link", { name: "Knowledge Graph" }).click();
 			await expect(page).toHaveURL(/\/graph$/);
 
 			// Toggle Start Page to "graph" via Settings API, verify "/" shows Graph AND "/dashboard" stays reachable

@@ -227,7 +227,7 @@ export function Home({
 
 	return (
 		<div ref={frameRef} data-page-frame="" className="flex h-dvh min-w-0">
-			<div className="relative min-w-0 flex-1">
+			<div className="relative min-w-0 flex-1 [container:graph-page/inline-size]">
 			{/* Window-drag strip (merged chrome, owner 2026-09-17): a dedicated
 			    mask element, deliberately FIRST in the DOM. Electron's app-region
 			    mask resolves by DOM order — a no-drag element subtracts only drag
@@ -427,14 +427,14 @@ export function Home({
 				<Link
 					href="/dashboard"
 					data-testid="graph-open-dashboard"
-					className="pointer-events-auto lh-no-drag inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:border-border hover:text-foreground"
+					className="lh-graph-today pointer-events-auto lh-no-drag inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border/80 bg-card/90 px-3 py-1 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-sm transition-colors hover:border-border hover:text-foreground"
 				>
 					<LayoutDashboardIcon className="size-3.5" />
-					<span>Today</span>
+					<span className="@max-[40rem]/graph-page:sr-only">Today</span>
 				</Link>
 				{/* The graph's folder filter portals here (view only; graph
 				    rendering on). Empty when GraphView renders no control. */}
-				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="pointer-events-auto empty:hidden" />
+				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="lh-graph-folder pointer-events-auto empty:hidden" />
 				<RightPanelRevealButton target={surfaceTarget} floating />
 			</header>
 			</div>

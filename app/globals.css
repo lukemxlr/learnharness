@@ -733,14 +733,32 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 .lh-electron .lh-drag:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow][data-top-bar-overflow] {
 	-webkit-app-region: no-drag;
 }
+/* The graph's two floating control groups share one row. Leave room for
+   the menu, Today and the folder filter even with the sidebar closed. */
 .lh-wco-floating {
+	--lh-graph-nav-space: 28rem;
 	right: calc(0.5rem + var(--lh-wco-right, 0px) + var(--lh-panel-reveal-offset, 0px));
-	max-width: max(0px, calc(100% - 5.5rem - var(--lh-wco-right, 0px) - var(--lh-panel-reveal-offset, 0px)));
+	max-width: max(0px, calc(100% - var(--lh-graph-nav-space) - var(--lh-wco-right, 0px) - var(--lh-panel-reveal-offset, 0px)));
+}
+@container graph-page (width < 64rem) {
+	.lh-wco-floating { --lh-graph-nav-space: 17rem; }
+	.lh-graph-folder button[aria-expanded] > span { display: none; }
+}
+@container graph-page (width < 40rem) {
+	.lh-wco-floating { --lh-graph-nav-space: 10.75rem; }
+	.lh-closed-toggle button, .lh-graph-today, .lh-graph-action {
+		width: 2.75rem;
+		padding-inline: 0;
+		justify-content: center;
+	}
+	.lh-wco-floating :has(> .lh-graph-action) {
+		padding-inline: 0;
+	}
 }
 .lh-wco-reveal {
 	margin-right: var(--lh-wco-right, 0px);
 }
-[data-page-frame]:has([data-right-panel-reveal]:not([hidden])) [data-graph-right-chrome] {
+[data-page-frame]:has([data-right-panel-reveal]:not([hidden])) .lh-wco-floating {
 	--lh-panel-reveal-offset: 3rem;
 }
 [data-page-surface-corner-pin] {
