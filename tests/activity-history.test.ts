@@ -54,3 +54,45 @@ test("old transcripts without call IDs retain their practice totals", () => {
 	const legacy = { role: "assistant", timestamp, content: [{ type: "toolCall", name: "conclude", arguments: { outcome: "solved" } }] };
 	assert.equal(solved([legacy, legacy]), 2);
 });
+
+function study(...times: Date[]) {
+	const chat = session(times.map((time, i) => ({ id: String(i), role: "user", timestamp: time.getTime(), content: "Hi" })));
+	const index = rebuildActivityIndex({ chats: [chat] });
+	const incremental = applyChatToActivityIndex(createEmptyActivityIndex(), chat);
+	assert.deepEqual(incremental.days, index.days);
+	assert.deepEqual(incremental.hourMinutes, index.hourMinutes);
+	return index;
+}
+
+test("a burst crossing midnight keeps its turns, hours and one reading allowance", () => {
+	const index = study(new Date(2026, 11, 31, 23, 59), new Date(2027, 0, 1, 0, 9), new Date(2027, 0, 1, 0, 19));
+	const insights = projectActivityInsights({ index, now, rangeDays: 7, competencies: [], evidence: [], subjectFilter: "Math" });
+	assert.deepEqual(insights.heatmapDays.slice(-2).map(d => [d.focusedMinutes, d.turns]), [[1, 1], [21, 2]]);
+	assert.deepEqual([insights.hourMinutes[23], insights.hourMinutes[0]], [1, 21]);
+	assert.equal(insights.summary.totalMinutes, 22);
+	assert.equal(insights.summary.activeDays, 2);
+	assert.equal(insights.summary.sessionsTouched, 1);
+});
+
+test("split the allowance itself and round once per burst, including after idle gaps", () => {
+	const index = study(new Date(2027, 0, 1, 9, 59), new Date(2027, 0, 1, 10, 59, 45), new Date(2027, 0, 1, 11, 1, 30));
+	assert.deepEqual(index.hourMinutes.slice(9, 12), [1, 1, 4]);
+	assert.equal(index.days["2027-01-01"]?.focusedMinutes, 6);
+});
+
+test("elapsed minutes skip missing hours and combine repeated hours during DST", () => {
+	const transitions = [
+		["2026-03-29T00:55Z", "2026-10-25T00:55Z"], // Madrid
+		["2026-03-08T06:55Z", "2026-11-01T05:55Z"], // New York
+	];
+	for (const date of transitions.flat()) {
+		const start = new Date(date);
+		const end = new Date(start.getTime() + 10 * 60_000);
+		const index = study(start, end);
+		const expected = Array<number>(24).fill(0);
+		expected[start.getHours()]! += 5;
+		expected[end.getHours()]! += 7;
+		assert.deepEqual(index.hourMinutes, expected);
+		assert.equal(index.weekdayMinutes.reduce((a, b) => a + b), 12);
+	}
+});

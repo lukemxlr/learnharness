@@ -22,7 +22,7 @@ import type { CompetencyRecord, EvidenceEntry, LearnerMemorySettings, Watchpoint
 import { effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
 import { deriveAllCompetencyStates } from "../learner/status.ts";
 
-export const ACTIVITY_CALCULATION_VERSION = 2;
+export const ACTIVITY_CALCULATION_VERSION = 3;
 const IDLE_GAP_MS = 15 * 60 * 1000;
 const DAY_MS = 86_400_000;
 
@@ -170,11 +170,15 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 			const spanMinutes = Math.max(0, (end - start) / 60_000);
 			// Each active burst gets a realistic 2-minute reading/thinking pad
 			const minutes = Math.max(2, Math.round(spanMinutes + 2));
-			const dateKey = toDateKey(start);
-			const hourKey = String(new Date(start).getHours());
-			const day = ensureDay(dateKey);
-			day.focusedMinutes += minutes;
-			day.hours[hourKey] = (day.hours[hourKey] ?? 0) + minutes;
+			// Round once, then assign each elapsed minute by its midpoint. Walking
+			// real time handles both skipped and repeated local hours on DST days.
+			for (let i = 0; i < minutes; i++) {
+				const midpoint = new Date(start + (i + 0.5) * 60_000);
+				const day = ensureDay(toDateKey(midpoint));
+				const hour = midpoint.getHours();
+				day.focusedMinutes++;
+				day.hours[hour] = (day.hours[hour] ?? 0) + 1;
+			}
 		};
 		for (let i = 1; i < timestamps.length; i++) {
 			const ts = timestamps[i]!;
