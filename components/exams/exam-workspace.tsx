@@ -51,6 +51,7 @@ import { NodeInspector } from "./node-inspector";
 import { ReadinessPanel } from "./readiness-panel";
 import { ScopeArchitectPanel } from "./scope-architect-panel";
 import { ExamMaterialPicker } from "@/components/library/exam-material-picker";
+import { FeatureHint } from "@/components/onboarding/onboarding-guide";
 import type { LibraryRef } from "@/src/core";
 import type { AttachmentRef } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -969,6 +970,7 @@ export function ExamWorkspace({
 						{/* TAB 5: PRACTICE EXAMS */}
 						{tab === "practice-exams" && (
 							<div className="space-y-5">
+								<FeatureHint id="practice-exams" />
 								<div className="rounded-2xl border border-border/60 bg-card/85 p-5 space-y-4">
 									<div className="space-y-1">
 										<h2 className="text-base font-semibold text-foreground">Start a Practice Exam</h2>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
 	BookOpenIcon,
 	CheckCircle2Icon,
@@ -73,76 +73,148 @@ export const FEATURE_HINT_COPY: Readonly<Record<FeatureHintId, { title: string; 
 
 const DEFAULT_GENERAL = resolveSettings(null).general;
 
-export function useOnboardingSettings() {
-	const [loaded, setLoaded] = useState(false);
-	const [rawGeneral, setRawGeneral] = useState<GeneralSettings>({});
-	const rawRef = useRef<GeneralSettings>({});
-	const writeSeq = useRef(0);
+type OnboardingSnapshot = {
+	loaded: boolean;
+	raw: GeneralSettings;
+};
 
-	const load = useCallback(async () => {
-		const seq = writeSeq.current;
+const SERVER_SNAPSHOT: OnboardingSnapshot = { loaded: false, raw: {} };
+let storeSnapshot: OnboardingSnapshot = SERVER_SNAPSHOT;
+const storeListeners = new Set<() => void>();
+let inFlightLoad: Promise<void> | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
+let pendingWrites = 0;
+let selfNotifying = false;
+let settingsSubAttached = false;
+
+function emitStore() {
+	for (const listener of storeListeners) listener();
+}
+
+function setStoreSnapshot(next: OnboardingSnapshot) {
+	storeSnapshot = next;
+	emitStore();
+}
+
+function loadSharedGeneral(force = false): Promise<void> {
+	if (inFlightLoad && !force) return inFlightLoad;
+	const request = (async () => {
 		try {
 			const res = await fetch("/api/settings", { cache: "no-store" });
 			if (!res.ok) return;
 			const data = (await res.json()) as { settings?: UserSettings | null };
-			if (seq !== writeSeq.current) return;
-			const next = data.settings?.general ?? {};
-			rawRef.current = next;
-			setRawGeneral(next);
-			setLoaded(true);
+			// Never overwrite newer optimistic/in-flight writes with an older GET.
+			if (pendingWrites > 0) return;
+			setStoreSnapshot({ loaded: true, raw: data.settings?.general ?? {} });
 		} catch {
 			// Offline/unauthenticated render stays quiet without flashing banners
 		}
-	}, []);
+	})();
+	inFlightLoad = request;
+	void request.finally(() => {
+		if (inFlightLoad === request) inFlightLoad = null;
+	});
+	return request;
+}
 
-	useEffect(() => {
-		void load();
-		return onSettingsSaved((section) => {
-			if (section === "general") void load();
-		});
-	}, [load]);
+function ensureSettingsSubscription() {
+	if (settingsSubAttached || typeof window === "undefined") return;
+	settingsSubAttached = true;
+	onSettingsSaved((section) => {
+		if (section !== "general" || selfNotifying) return;
+		void loadSharedGeneral(true);
+	});
+}
 
-	const patchGeneral = useCallback(async (patch: Partial<GeneralSettings>) => {
-		const seq = ++writeSeq.current;
-		const next: GeneralSettings = { ...rawRef.current, ...patch };
-		rawRef.current = next;
-		setRawGeneral(next);
-		setLoaded(true);
+function subscribeStore(listener: () => void) {
+	ensureSettingsSubscription();
+	storeListeners.add(listener);
+	return () => {
+		storeListeners.delete(listener);
+	};
+}
+
+function getStoreSnapshot(): OnboardingSnapshot {
+	return storeSnapshot;
+}
+
+function patchSharedGeneral(updater: (current: GeneralSettings) => GeneralSettings): Promise<void> {
+	pendingWrites++;
+	const run = async () => {
+		const prev = storeSnapshot;
+		const nextRaw = updater(prev.raw);
+		setStoreSnapshot({ loaded: true, raw: nextRaw });
 		try {
 			const res = await fetch("/api/settings/general", {
 				method: "PUT",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(next),
+				body: JSON.stringify(nextRaw),
 			});
-			if (!res.ok || seq !== writeSeq.current) return;
-			notifySettingsSaved("general");
+			if (!res.ok) {
+				setStoreSnapshot(prev);
+				void loadSharedGeneral(true);
+				return;
+			}
+			const data = (await res.json().catch(() => null)) as { settings?: UserSettings | null } | null;
+			if (data?.settings?.general) {
+				setStoreSnapshot({ loaded: true, raw: data.settings.general });
+			}
+			selfNotifying = true;
+			try {
+				notifySettingsSaved("general");
+			} finally {
+				selfNotifying = false;
+			}
 		} catch {
-			// Best-effort UI preference write
+			setStoreSnapshot(prev);
+			void loadSharedGeneral(true);
+		} finally {
+			pendingWrites = Math.max(0, pendingWrites - 1);
 		}
+	};
+	const chained = writeQueue.then(run, run);
+	writeQueue = chained;
+	return chained;
+}
+
+export function useOnboardingSettings() {
+	const snap = useSyncExternalStore(subscribeStore, getStoreSnapshot, () => SERVER_SNAPSHOT);
+
+	useEffect(() => {
+		if (!storeSnapshot.loaded) void loadSharedGeneral();
 	}, []);
 
 	const resolved = {
-		autoUpdate: rawGeneral.autoUpdate ?? DEFAULT_GENERAL.autoUpdate,
-		startPage: rawGeneral.startPage ?? DEFAULT_GENERAL.startPage,
-		introDismissed: rawGeneral.introDismissed ?? DEFAULT_GENERAL.introDismissed,
-		featureHints: rawGeneral.featureHints ?? DEFAULT_GENERAL.featureHints,
-		dismissedHints: rawGeneral.dismissedHints ?? DEFAULT_GENERAL.dismissedHints,
+		autoUpdate: snap.raw.autoUpdate ?? DEFAULT_GENERAL.autoUpdate,
+		startPage: snap.raw.startPage ?? DEFAULT_GENERAL.startPage,
+		introDismissed: snap.raw.introDismissed ?? DEFAULT_GENERAL.introDismissed,
+		featureHints: snap.raw.featureHints ?? DEFAULT_GENERAL.featureHints,
+		dismissedHints: snap.raw.dismissedHints ?? DEFAULT_GENERAL.dismissedHints,
 	};
 
-	const dismissIntro = useCallback(() => patchGeneral({ introDismissed: true }), [patchGeneral]);
-	const setFeatureHints = useCallback((enabled: boolean) => patchGeneral({ featureHints: enabled }), [patchGeneral]);
-	const dismissHint = useCallback((id: FeatureHintId) => {
-		const current = rawRef.current.dismissedHints ?? [];
-		if (current.includes(id)) return Promise.resolve();
-		return patchGeneral({ dismissedHints: [...current, id] });
-	}, [patchGeneral]);
+	const dismissIntro = useCallback(
+		() => patchSharedGeneral((current) => ({ ...current, introDismissed: true })),
+		[],
+	);
+	const setFeatureHints = useCallback(
+		(enabled: boolean) => patchSharedGeneral((current) => ({ ...current, featureHints: enabled })),
+		[],
+	);
+	const dismissHint = useCallback(
+		(id: FeatureHintId) =>
+			patchSharedGeneral((current) => {
+				const existing = current.dismissedHints ?? [];
+				return existing.includes(id) ? current : { ...current, dismissedHints: [...existing, id] };
+			}),
+		[],
+	);
 	const resetHints = useCallback(
-		() => patchGeneral({ featureHints: true, dismissedHints: [] }),
-		[patchGeneral],
+		() => patchSharedGeneral((current) => ({ ...current, featureHints: true, dismissedHints: [] })),
+		[],
 	);
 
 	return {
-		loaded,
+		loaded: snap.loaded,
 		general: resolved,
 		dismissIntro,
 		setFeatureHints,
@@ -157,16 +229,23 @@ export function IntroGuideDialog({
 	open,
 	onClose,
 	onComplete,
+	returnFocusFallback,
 }: {
 	open: boolean;
 	onClose: () => void;
 	onComplete: () => void;
+	returnFocusFallback?: HTMLElement | null;
 }) {
 	const [step, setStep] = useState(0);
 	const current = INTRO_STEPS[step]!;
 	const Icon = STEP_ICONS[step]!;
 	const isFirst = step === 0;
 	const isLast = step === INTRO_STEPS.length - 1;
+
+	const close = () => {
+		setStep(0);
+		onClose();
+	};
 
 	const finish = () => {
 		setStep(0);
@@ -177,9 +256,10 @@ export function IntroGuideDialog({
 		<HostDialog
 			open={open}
 			onClose={() => {
-				setStep(0);
-				onClose();
+				close();
+				return "closed";
 			}}
+			returnFocusFallback={returnFocusFallback ?? undefined}
 			aria-label="Quick tour of LearnHarness"
 			backdropProps={{
 				className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-[1px] p-4",
@@ -188,7 +268,7 @@ export function IntroGuideDialog({
 			frame={
 				<div
 					data-testid="intro-guide-dialog"
-					className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 text-foreground shadow-2xl font-sans"
+					className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 text-foreground shadow-2xl font-sans"
 				/>
 			}
 		>
@@ -202,7 +282,7 @@ export function IntroGuideDialog({
 					variant="ghost"
 					size="icon"
 					aria-label="Close tour"
-					onClick={finish}
+					onClick={close}
 					className="size-11 -mr-2 -mt-2 text-muted-foreground hover:text-foreground"
 				>
 					<XIcon className="size-4" aria-hidden="true" />

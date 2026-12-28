@@ -97,6 +97,15 @@ test("A04: cold start offers direct entry, three paths, decoupled intro tour, an
 		await expect(composerWrap.getByTestId("cold-start-mode-practice")).toHaveAttribute("aria-pressed", "true");
 		await expect(composerInput(page)).toHaveText("Help me understand integration by parts");
 
+		// Sending while tutor is unconfigured opens SetupDialog without losing draft or creating orphan chats
+		await composerWrap.getByRole("button", { name: "Send", exact: true }).click();
+		await expect(page.getByRole("dialog")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(composerInput(page)).toHaveText("Help me understand integration by parts");
+		const { cookie } = await loginApi(stack.baseUrl);
+		const chatsAfterBlocked = await (await fetch(`${stack.baseUrl}/api/chats`, { headers: { Cookie: cookie } })).json();
+		expect(chatsAfterBlocked.chats ?? []).toHaveLength(0);
+
 		// Three short paths below the composer
 		await expect(coldStart.locator('a[href="/exams?create=exam"]')).toBeVisible();
 		await expect(coldStart.locator('a[href="/exams?create=learning_goal"]')).toBeVisible();
@@ -134,10 +143,12 @@ test("A04: cold start offers direct entry, three paths, decoupled intro tour, an
 		await page.getByTestId("intro-guide-dialog").getByRole("button", { name: "Skip tour" }).click();
 		await expect(page.getByTestId("intro-guide-dialog")).toBeHidden();
 
-		// Contextual feature hint on Study Plans (/exams?create=exam)
-		await page.goto(stack.baseUrl + "/exams?create=exam");
+		// Contextual feature hint on Study Plans (/exams?create=learning_goal preselects learning goal)
+		await page.goto(stack.baseUrl + "/exams?create=learning_goal");
 		const plansHint = page.getByTestId("feature-hint-study-plans");
 		await expect(plansHint).toBeVisible();
+		await expect(page.getByTestId("create-goal-form")).toBeVisible();
+		await expect(page.getByRole("button", { name: "Self-Paced Goal" })).toHaveAttribute("aria-pressed", "true");
 		// Disable feature hints permanently
 		await plansHint.getByRole("button", { name: "Turn off hints" }).click();
 		await expect(plansHint).toBeHidden();
@@ -155,6 +166,17 @@ test("A04: cold start offers direct entry, three paths, decoupled intro tour, an
 		await expect(page.getByTestId("feature-hint-study-plans")).toBeHidden();
 		await page.reload();
 		await expect(page.getByTestId("feature-hint-study-plans")).toHaveCount(0);
+
+		// Practice exams hint appears in Exam Workspace -> Practice Exams tab
+		const goalRes = await fetch(`${stack.baseUrl}/api/goals`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Cookie: cookie },
+			body: JSON.stringify({ kind: "exam", title: "Thermodynamics", subject: "Physics", topics: ["Entropy"] }),
+		});
+		expect(goalRes.status).toBe(201);
+		const { goal } = await goalRes.json();
+		await page.goto(`${stack.baseUrl}/exams/${goal.id}?tab=practice-exams`);
+		await expect(page.getByTestId("feature-hint-practice-exams")).toBeVisible();
 	} finally {
 		await stack.cleanup();
 	}

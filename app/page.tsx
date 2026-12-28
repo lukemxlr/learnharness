@@ -17,5 +17,5 @@ export default async function HomePage() {
 		);
 	}
 	const initialSnapshot = getDashboardSnapshot();
-	return <DashboardPage initialSnapshot={initialSnapshot} />;
+	return <DashboardPage initialSnapshot={initialSnapshot} initialConfigured={slotsConfigured(record?.models)} />;
 }

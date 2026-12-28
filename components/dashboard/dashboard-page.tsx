@@ -57,7 +57,7 @@ function useLocalDay(refresh: () => void) {
 	return useSyncExternalStore(subscribe, todayDateKey, () => "");
 }
 
-export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardSnapshot }) {
+export function DashboardPage({ initialSnapshot, initialConfigured = false }: { initialSnapshot: DashboardSnapshot; initialConfigured?: boolean }) {
 	const router = useRouter();
 	const [snapshot, setSnapshot] = useState<DashboardSnapshot>(initialSnapshot);
 	const [budget, setBudget] = useState<TimeBudgetMinutes>(25);
@@ -341,6 +341,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 
 					{snapshot.isColdStart ? (
 						<ColdStart
+							initialConfigured={initialConfigured}
 							needsAiSetup={needsAiSetup}
 							onOpenSetup={() => setSetupOpen(true)}
 							orbit={<StudyOrbit />}

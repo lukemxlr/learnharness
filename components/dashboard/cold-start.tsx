@@ -16,7 +16,7 @@ import { Composer } from "@/components/composer";
 import { startDraftSession } from "@/components/new-session";
 import { SessionStarter } from "@/components/start-session";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
-import { openModelPicker, selectedModelUnavailable, useModelSetup } from "@/components/setup-cta";
+import { selectedModelUnavailable, useModelSetup } from "@/components/setup-cta";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "@/components/attachment-staging";
 import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
 import { LibraryPicker } from "@/components/library/library-picker";
@@ -25,15 +25,18 @@ import { IntroGuideDialog, useOnboardingSettings } from "@/components/onboarding
 import type { AttachmentRef, LibraryRef } from "@/src/core";
 
 export function ColdStart({
+	initialConfigured,
 	needsAiSetup,
 	onOpenSetup,
 	orbit,
 }: {
+	initialConfigured: boolean;
 	needsAiSetup: boolean;
 	onOpenSetup: () => void;
 	orbit: ReactNode;
 }) {
 	const router = useRouter();
+	const composerInputRef = useRef<HTMLDivElement>(null);
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
 	const [text, setText] = useState("");
 	const textRef = useRef("");
@@ -50,9 +53,10 @@ export function ColdStart({
 	const [startError, setStartError] = useState(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
-	const { catalog, configured, zeroKeys } = useModelSetup(!needsAiSetup);
+	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const { loaded: onboardingLoaded, general: onboardingGeneral, dismissIntro } = useOnboardingSettings();
 	const [tourOpen, setTourOpen] = useState(false);
+	const [tourFallbackEl, setTourFallbackEl] = useState<HTMLElement | null>(null);
 
 	const handleUploadFiles = useCallback(async (files: File[]) => {
 		if (files.length === 0) return;
@@ -97,13 +101,12 @@ export function ColdStart({
 		const draft = textRef.current.trim();
 		const staged = attachmentsRef.current;
 		if ((!draft && staged.length === 0) || startingRef.current || uploadingCount > 0) return;
-		if (!configured || zeroKeys) {
-			onOpenSetup();
-			return;
-		}
 		const strong = catalog?.slots.strong?.model;
-		if (selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
-			openModelPicker();
+		// Gate until catalog is loaded and a usable strong model exists; ColdStart
+		// does not mount ModelPicker, so route every unconfigured/unavailable state
+		// directly to SetupDialog while preserving the typed draft.
+		if (!catalog || !configured || zeroKeys || selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
+			onOpenSetup();
 			return;
 		}
 		startingRef.current = true;
@@ -210,6 +213,7 @@ export function ColdStart({
 						onSend={send}
 						onStop={() => {}}
 						canSend={canSend}
+						inputRef={composerInputRef}
 						attachments={attachments}
 						uploading={uploadingCount > 0}
 						uploadError={uploadError}
@@ -284,7 +288,10 @@ export function ColdStart({
 							type="button"
 							size="sm"
 							variant="outline"
-							onClick={() => setTourOpen(true)}
+							onClick={() => {
+								setTourFallbackEl(composerInputRef.current);
+								setTourOpen(true);
+							}}
 							className="min-h-11 px-3.5"
 						>
 							Take quick tour
@@ -304,6 +311,7 @@ export function ColdStart({
 
 			<IntroGuideDialog
 				open={tourOpen}
+				returnFocusFallback={tourFallbackEl}
 				onClose={() => setTourOpen(false)}
 				onComplete={() => {
 					setTourOpen(false);

@@ -607,15 +607,15 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator(`${areas} [aria-label="Close all areas"]`).click();
 		await page.waitForSelector(`nav ${SIDEBAR_LINK}`, { visible: true });
 		const sidebarLayout = await page.$eval('[data-testid="sidebar-actions"]', node => ({
-			columns: getComputedStyle(node).gridTemplateColumns.split(" ").length,
 			children: node.children.length, scrollable: node.scrollHeight > node.clientHeight,
 			first: node.children[0]?.getAttribute("data-testid"),
 			second: node.children[1]?.getAttribute("data-testid"),
 		}));
-		assert.equal(sidebarLayout.columns, 2); assert.equal(sidebarLayout.children, 2);
+		assert.equal(sidebarLayout.children, 1);
 		assert.equal(sidebarLayout.scrollable, false);
-		assert.deepEqual([sidebarLayout.first, sidebarLayout.second], ["new-session", "new-session-practice"]);
-		evidence.assertions.push("All nine plugin placements are available in All areas. Pinning one leaves the two session starters intact.");
+		assert.equal(sidebarLayout.first, "new-session");
+		assert.equal(sidebarLayout.second, undefined);
+		evidence.assertions.push("All nine plugin placements are available in All areas. Pinning one leaves the unified session starter intact.");
 		await openProof();
 		for (const asset of ["/plugin-loader.js", `${PLUGIN}/assets/main.js`, `${PLUGIN}/assets/assets/helper.js`, `${PLUGIN}/assets/assets/markdown-proof.js`, `${PLUGIN}/assets/assets/question-proof.js`, `${PLUGIN}/assets/assets/session-proof.js`]) {
 			assert.ok(evidence.responses.some(entry => new URL(entry.url).pathname === asset && entry.status === 200), `Browser did not load the actual runtime module asset: ${asset}`);

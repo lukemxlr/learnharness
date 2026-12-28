@@ -226,20 +226,20 @@ export function DraftShell({
 						<div className="h-6 bg-gradient-to-t from-background via-background/85 to-transparent" />
 						<div className="bg-background pb-[max(1rem,var(--lh-safe-bottom))] pl-[var(--lh-safe-left)] pr-[var(--lh-safe-right)]">
 							<div className={DOCK}>
-								<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+								<div className="flex flex-wrap items-center justify-between gap-2">
 									{onModeChange && (
 										<div
 											role="group"
 											aria-label="Session mode"
 											data-testid="draft-mode-switch"
-											className="pointer-events-auto inline-flex items-center gap-1 rounded-xl border border-border/70 bg-card/80 p-1"
+											className="pointer-events-auto mb-2 inline-flex items-center gap-1 rounded-xl border border-border/70 bg-card/80 p-1"
 										>
 											<button
 												type="button"
 												data-testid="draft-mode-teach"
 												aria-pressed={mode === "teach"}
 												onClick={() => onModeChange("teach")}
-												className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${mode === "teach" ? "bg-accent text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+												className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--study-ink)] focus-visible:-outline-offset-2 ${mode === "teach" ? "bg-accent text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
 											>
 												<BookOpenIcon className="size-4 shrink-0" aria-hidden="true" />
 												<span>Learn</span>
@@ -249,7 +249,7 @@ export function DraftShell({
 												data-testid="draft-mode-practice"
 												aria-pressed={mode === "practice"}
 												onClick={() => onModeChange("practice")}
-												className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${mode === "practice" ? "bg-accent text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
+												className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--study-ink)] focus-visible:-outline-offset-2 ${mode === "practice" ? "bg-accent text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
 											>
 												<DumbbellIcon className="size-4 shrink-0" aria-hidden="true" />
 												<span>Practice</span>
@@ -258,7 +258,7 @@ export function DraftShell({
 									)}
 									<div className="min-w-0 flex-1">
 										<ComposerActions
-											picker={(picks.length > 0 || mode === "practice") && (
+											picker={mode === "practice" && (
 												<NodePickerControl count={picks.length} onOpen={onOpenPicker} onClear={onClearPicks} />
 											)}
 											library={libraryControl}

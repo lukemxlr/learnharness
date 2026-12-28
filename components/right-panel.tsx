@@ -11,6 +11,7 @@ import { useInteractionLayers } from "./interaction-layers";
 import { findCurrentSurfaceBoundary, findSurfaceBoundary } from "./plugin-surface-targets";
 import { rootRem } from "./question-layout";
 import { SIDEBAR_AUTOCLOSE, useSidebar } from "./sidebar";
+import { FeatureHint } from "./onboarding/onboarding-guide";
 import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, needsSessionDrawer, panelChromeMinimum, panelExpansionTarget, panelMinimumFrame, panelWidth, rightPanelHeaderNeedsWrap, rightPanelState, type RightPanelState } from "./right-panel-state";
 import { rightPanelLayouts, type PanelIntent } from "./right-panel-layout";
 const INITIAL = { entries: [], active: null, visible: false } as const;
@@ -205,6 +206,9 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 					{active?.unpin && <FloatingPinButton unpin preserveFocus className="size-11 shrink-0 [&_svg:not([class*='size-'])]:size-4" data-right-panel-unpin="" label={active.unpinLabel ?? `Unpin ${active.title}`} title={active.unpinLabel ?? "Unpin"} onClick={active.unpin} />}
 				</TopBar></div>;
 			})()}
+			{open && active && !geometry.singlePane && geometry.width >= 300 && /drawing\s*pad/i.test(active.title) && (
+				<FeatureHint id="drawing-pad" className="mx-3 mt-2 shrink-0" />
+			)}
 			{hasNative && <div ref={nativeRoot} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-right-panel-entry=""><NativePanelChrome.Provider value>{native}</NativePanelChrome.Provider></div>}
 			<div data-right-panel-mounts="" style={{ display: "contents" }} />
 		</div>

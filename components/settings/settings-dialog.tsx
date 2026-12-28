@@ -41,6 +41,7 @@ import {
 	CURRENT_SETTINGS_VERSION,
 	type AppearanceSettings,
 	type CompactionSettings,
+	type GeneralSettings,
 	type GraphSettings,
 	type LearnerMemorySettings,
 	type UserSettings,
@@ -400,6 +401,32 @@ export function SettingsDialogBody({
 		[write, writeOrder],
 	);
 
+	// Serialized field-level patch queue for general settings so rapid clicks
+	// across Start page, Auto-update, Feature hints, and Reset hints never clobber.
+	const generalQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+	const latestGeneralDraftRef = useRef<GeneralSettings>({});
+	useEffect(() => {
+		if (record && record.general) {
+			latestGeneralDraftRef.current = { ...record.general };
+		}
+	}, [record]);
+	const patchGeneral = useCallback(
+		(patch: Partial<GeneralSettings>): Promise<boolean> => {
+			const run = async (): Promise<boolean> => {
+				const base = {
+					...(writeOrder.current.record?.general ?? latestGeneralDraftRef.current),
+				};
+				const merged: GeneralSettings = { ...base, ...patch };
+				latestGeneralDraftRef.current = merged;
+				return write("general", merged);
+			};
+			const chained = generalQueueRef.current.then(run, run);
+			generalQueueRef.current = chained;
+			return chained;
+		},
+		[write, writeOrder],
+	);
+
 	async function deletePromptOverride(path: string, remove: () => Promise<boolean>) {
 		const authority = writeOrder.current;
 		// DELETE only acknowledges a key removal. Don't patch a mirror that
@@ -595,14 +622,14 @@ export function SettingsDialogBody({
 												{ value: "graph", label: "Knowledge Graph" },
 											]}
 											onChange={(startPage) =>
-												void write("general", { ...record.general, startPage })
+												void patchGeneral({ startPage })
 											}
 										/>
 									</SettingsRow>
 									<UpdateSettings
 										autoUpdate={record.general?.autoUpdate ?? true}
 										onAutoUpdateChange={(on) =>
-											void write("general", { ...record.general, autoUpdate: on })
+											void patchGeneral({ autoUpdate: on })
 										}
 									/>
 									<SettingsRow
@@ -623,7 +650,7 @@ export function SettingsDialogBody({
 									</SettingsRow>
 									<SettingsRow
 										label="Feature hints"
-										hint="Show brief contextual tips the first time you open study plans, side questions, or practice exams."
+										hint="Show brief contextual tips the first time you use study plans, side questions, drawing pad, flashcards, or practice exams."
 										testid="row-feature-hints"
 									>
 										<div className="flex flex-wrap items-center gap-2">
@@ -636,7 +663,7 @@ export function SettingsDialogBody({
 													{ value: "off", label: "Off" },
 												]}
 												onChange={(val) =>
-													void write("general", { ...record.general, featureHints: val === "on" })
+													void patchGeneral({ featureHints: val === "on" })
 												}
 											/>
 											<Button
@@ -645,8 +672,7 @@ export function SettingsDialogBody({
 												size="sm"
 												data-testid="reset-feature-hints"
 												onClick={() =>
-													void write("general", {
-														...record.general,
+													void patchGeneral({
 														featureHints: true,
 														dismissedHints: [],
 													})
@@ -746,7 +772,7 @@ export function SettingsDialogBody({
 				onClose={() => setTourOpen(false)}
 				onComplete={() => {
 					setTourOpen(false);
-					if (record) void write("general", { ...record.general, introDismissed: true });
+					if (record && !record.general?.introDismissed) void patchGeneral({ introDismissed: true });
 				}}
 			/>
 		</>

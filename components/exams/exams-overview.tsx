@@ -97,12 +97,18 @@ export function ExamsOverview({
 	const { open: openSettings } = useSettingsDialog();
 	const [goals, setGoals] = useState<GoalWithReadiness[]>(initialGoals);
 	const [allSimulations, setSimulations] = useState<MockExamSimulationSummary[]>(initialSimulations);
-	const [createOpen, setCreateOpen] = useState(Boolean(initialCreateKind));
+	const [createOpen, setCreateOpen] = useState(Boolean(initialCreateKind) && !initialLibraryRef);
 	const [quickExamOpen, setQuickExamOpen] = useState(Boolean(initialLibraryRef));
 	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>(initialLibraryRef ? [initialLibraryRef] : []);
 	const [sourceAttachments, setSourceAttachments] = useState<AttachmentRef[]>([]);
 	const [uploadingMaterials, setUploadingMaterials] = useState(false);
 	const [kind, setKind] = useState<GoalKind>(initialCreateKind ?? "exam");
+	useEffect(() => {
+		if (!initialCreateKind || initialLibraryRef) return;
+		setKind(initialCreateKind);
+		setQuickExamOpen(false);
+		setCreateOpen(true);
+	}, [initialCreateKind, initialLibraryRef]);
 	const [title, setTitle] = useState("");
 	const [subject, setSubject] = useState("");
 	const [examDate, setExamDate] = useState("");
