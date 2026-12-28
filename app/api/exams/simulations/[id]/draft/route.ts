@@ -1,5 +1,5 @@
 import type { ExamTaskDraftAnswer, GoodNotesPageMapping, PdfPageClassification } from "@/src/core";
-import { attachGoodNotesPdfToSimulation, saveExamSimulationDraft } from "@/src/server";
+import { attachGoodNotesPdfToSimulation, ExamSimConflictError, saveExamSimulationDraft } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -135,7 +135,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 		return Response.json({ simulation: updated });
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : "Could not save draft";
-		const status = /replaced/i.test(msg) ? 409 : 400;
+		const status = err instanceof ExamSimConflictError ? 409 : 400;
 		return Response.json({ error: msg }, { status });
 	}
 }
