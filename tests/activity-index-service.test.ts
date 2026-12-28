@@ -111,18 +111,19 @@ test("draft minutes update incrementally, survive retries and disappear on delet
 	assert.deepEqual({ ...rebuildActivityIndexNow(), updatedAt, rebuiltAt }, { ...deleted, updatedAt, rebuiltAt });
 });
 
-test("a draft and its activity change commit together or roll back together", async t => {
+test("a failed Activity update never discards the saved draft and heals on the next minute", async t => {
 	const { createMockExamSimulation, saveExamSimulationDraft } = await import("../src/server/exam-sim.ts");
-	const exam = await createMockExamSimulation({ sourceMode: "prompt", title: "Atomic", subject: "Logic", templateOnly: true });
+	const exam = await createMockExamSimulation({ sourceMode: "prompt", title: "Draft", subject: "Logic", templateOnly: true });
 	const index = getOrBuildActivityIndex();
-	const previous = stores.examSimStore.getSimulation(exam.id);
 	const write = t.mock.method(stores.activityIndexStore, "writeIndex", () => { throw new Error("write failed"); });
-	assert.throws(() => saveExamSimulationDraft(exam.id, { elapsedSeconds: 600 }), /write failed/);
-	write.mock.restore();
-	assert.deepEqual(stores.examSimStore.getSimulation(exam.id), previous);
-	assert.deepEqual(getOrBuildActivityIndex(), index);
+	const warn = t.mock.method(console, "warn", () => {});
 	saveExamSimulationDraft(exam.id, { elapsedSeconds: 600 });
-	assert.equal(getOrBuildActivityIndex().examSimWatermarks[exam.id]?.minutes, 10);
+	assert.equal(warn.mock.callCount(), 1);
+	write.mock.restore();
+	assert.equal(stores.examSimStore.getSimulation(exam.id)?.elapsedSeconds, 600);
+	assert.deepEqual(getOrBuildActivityIndex(), index);
+	saveExamSimulationDraft(exam.id, { elapsedSeconds: 660 });
+	assert.equal(getOrBuildActivityIndex().examSimWatermarks[exam.id]?.minutes, 11);
 });
 
 test("moving draft time to submission replaces the bucket without changing older snapshots", async () => {

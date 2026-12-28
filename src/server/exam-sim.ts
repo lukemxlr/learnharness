@@ -410,13 +410,17 @@ export function saveExamSimulationDraft(
 		updatedAt: now,
 	};
 
-	withAppTransaction(() => {
-		stores.examSimStore.saveSimulation(updated);
-		// Answer edits and sub-minute ticks leave the draft's contribution unchanged.
-		if (computeExamSimActivityMinutes(updated) !== computeExamSimActivityMinutes(sim)) {
+	stores.examSimStore.saveSimulation(updated);
+	// Answer edits and sub-minute ticks leave the draft's contribution unchanged.
+	if (computeExamSimActivityMinutes(updated) !== computeExamSimActivityMinutes(sim)) {
+		// Derived totals must never cost the student an answer. The next change in
+		// minutes, the submission or a rebuild writes the full amount again.
+		try {
 			updateActivityIndexForExamSim(updated);
+		} catch (err) {
+			console.warn("[exam-sim] Could not update Activity for a saved draft:", err);
 		}
-	});
+	}
 	return enrichClientSimulation(updated);
 }
 
