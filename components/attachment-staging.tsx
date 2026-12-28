@@ -10,20 +10,20 @@ export function isSupportedAttachmentFile(file: File): boolean {
 
 export function extractPastedAttachmentFiles(clipboardData: DataTransfer | null | undefined): File[] {
 	if (!clipboardData) return [];
-	const files: File[] = [];
-	if (clipboardData.files && clipboardData.files.length > 0) {
-		for (const file of Array.from(clipboardData.files)) {
-			if (isSupportedAttachmentFile(file)) files.push(file);
-		}
-	}
-	if (files.length === 0 && clipboardData.items) {
-		for (const item of Array.from(clipboardData.items)) {
-			if (item.kind !== "file") continue;
-			const file = item.getAsFile?.();
-			if (file && (isSupportedAttachmentFile(file) || attachmentKindForFile({ name: file.name, type: item.type }) !== null)) {
-				files.push(file);
-			}
-		}
+	const files = Array.from(clipboardData.files ?? []).filter(isSupportedAttachmentFile);
+	// The two lists can expose the same file through separate wrappers, or one of
+	// them only part of the clipboard. Match one for one, so the same image copied
+	// twice stays twice.
+	const key = (file: File) => JSON.stringify([file.name, file.size]);
+	const unmatched = new Map<string, number>();
+	for (const file of files) unmatched.set(key(file), (unmatched.get(key(file)) ?? 0) + 1);
+	for (const item of Array.from(clipboardData.items ?? [])) {
+		if (item.kind !== "file") continue;
+		const file = item.getAsFile?.();
+		if (!file || !(isSupportedAttachmentFile(file) || attachmentKindForFile({ name: file.name, type: item.type }) !== null)) continue;
+		const matches = unmatched.get(key(file)) ?? 0;
+		if (matches > 0) unmatched.set(key(file), matches - 1);
+		else files.push(file);
 	}
 	return files;
 }
