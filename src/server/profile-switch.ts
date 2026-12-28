@@ -32,6 +32,31 @@ function unused(file: string) {
 	if (fs.lstatSync(file, { throwIfNoEntry: false })) throw new Error("Destination already exists. Choose another name.");
 }
 
+export function isValidSessionNoteId(id: string): boolean {
+	return /^[A-Za-z0-9_-]{1,250}$/.test(id) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(id);
+}
+
+function isValidUtf8File(file: string): boolean {
+	const fd = fs.openSync(file, "r");
+	try {
+		const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+		const chunk = Buffer.allocUnsafe(64 * 1024);
+		for (;;) {
+			const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
+			try {
+				// The empty read at EOF flushes any incomplete UTF-8 sequence.
+				decoder.decode(chunk.subarray(0, bytesRead), { stream: bytesRead > 0 });
+			} catch (error) {
+				if (error instanceof TypeError) return false;
+				throw error;
+			}
+			if (bytesRead === 0) return true;
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
 // Only inspect known data files. Never accept a path from the browser, follow
 // a plugin directory link, or import an executable or a credentials file.
 function originalFiles(source: string) {
@@ -87,6 +112,7 @@ function applyOriginal(source: string, files: string[], stage: string, work: str
 		"Original chats take priority. Deleted chats are not brought back. Community plugins are excluded."];
 	const store = createSqliteChatStore(stage);
 	const archivedChats = new Set(store.listChats().map(chat => chat.id));
+	const noteEligibleChats = new Set<string>();
 	const settingsPath = path.join(stage, "settings.json");
 	const prior = fs.existsSync(settingsPath) ? readConfig(settingsPath) : {};
 	const incoming = path.join(work, "incoming");
@@ -97,6 +123,7 @@ function applyOriginal(source: string, files: string[], stage: string, work: str
 		if (file.startsWith("chats/")) {
 			const chat = JSON.parse(fs.readFileSync(src, "utf8"));
 			if (chat.id !== path.basename(file, ".json") || !Array.isArray(chat.messages)) throw new Error("Invalid original chat.");
+			if (chat.kind === undefined || chat.kind === "teach" || chat.kind === "practice") noteEligibleChats.add(chat.id);
 			const old = store.getChat(chat.id);
 			archivedChats.delete(chat.id);
 			// Restore only fork-specific fields. Never replay the old transcript.
@@ -139,8 +166,20 @@ function applyOriginal(source: string, files: string[], stage: string, work: str
 			fs.mkdirSync(path.dirname(dest), { recursive: true });
 			fs.copyFileSync(src, dest);
 			const note = file.startsWith("core-plugin-data/session-notes/");
-			items.push({ kind: note ? "Session Notes" : "Data", id: file, result: note ? "archived" : "usable",
-				reason: note ? "File preserved. No editor in this fork." : undefined });
+			if (note) {
+				const sessionId = path.basename(file, ".md");
+				let reason: string | undefined;
+				if (!forkCoreIds.includes("session-notes")) reason = "File preserved. No editor in this fork.";
+				else if (!file.endsWith(".md")) reason = "File preserved. Not a Markdown note.";
+				else if (!noteEligibleChats.has(sessionId)) reason = "File preserved. No matching chat.";
+				else if (!isValidSessionNoteId(sessionId)) reason = "File preserved. Unsupported session ID.";
+				else if (!isValidUtf8File(src)) reason = "File preserved. Invalid UTF-8 encoding.";
+				items.push(reason
+					? { kind: "Session Notes", id: file, result: "archived", reason }
+					: { kind: "Session Notes", id: file, result: "usable" });
+			} else {
+				items.push({ kind: "Data", id: file, result: "usable" });
+			}
 		}
 	}
 	for (const id of archivedChats) {

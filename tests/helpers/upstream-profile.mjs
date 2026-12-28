@@ -15,10 +15,13 @@ const load = (file) => import(pathToFileURL(path.resolve(file)).href);
 const original = ["original", "stale", "change-original", "check-original", "empty", "exported", "continue", "reopen-notes"].includes(op);
 const teach = "chat_mxykfdd5_ff7740eb";
 const practice = "chat_mxykfddl_9e7655ac";
-const updated = op === "reopen-notes" || op === "returned-card";
+const updated = op === "reopen-notes" || op === "returned-card" || op === "returned-reopen";
+const forkEdited = op === "returned-reopen";
 const practiceText = "## Practice\n\n| A | B |\n|---|---|\n| 1 | 2 |";
 const teachEdit = "## A3 note\n\n```js\nconst angle = 90;\n```";
 const practiceEdit = practiceText + "\n\n**90\u00b0**";
+const teachForkEdit = teachEdit + "\n\nEdited in fork";
+const practiceForkEdit = practiceEdit + "\n\nEdited in fork";
 const first = "msg_mxykfddx_d82e9303";
 const png = "6b1048f8a6d40bac0b2954c18fefa40c4ea7a96120fc2e54b7317c0e43c2bbec";
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -48,7 +51,10 @@ try {
 		assert.deepEqual(graphStore.readNodes().map(n => [n.id, n.provenance]),
 			[["n_a3", [{ chatId: teach, messageId: first }]]]);
 		const noteFile = id => fs.readFileSync(path.join(data, "core-plugin-data/session-notes", id + ".md"));
-		if (updated) {
+		if (forkEdited) {
+			assert.deepEqual(noteFile(teach), Buffer.from(teachForkEdit));
+			assert.deepEqual(noteFile(practice), Buffer.from(practiceForkEdit));
+		} else if (updated) {
 			assert.deepEqual(noteFile(teach), Buffer.from(teachEdit));
 			assert.deepEqual(noteFile(practice), Buffer.from(practiceEdit));
 		} else {
@@ -93,28 +99,30 @@ try {
 			store.renameChat(teach, "Original W1");
 			store.createChat("Original only");
 		}
-		if (original || op.endsWith("-card")) {
+		if (original || op.endsWith("-card") || op === "returned-reopen") {
 			host = await (await load("src/server/plugins.ts")).getPluginHost();
-			if (original) {
+			if (original || op === "returned-card" || op === "returned-reopen") {
 				const read = sessionId => host.call("session-notes", "read-note", { sessionId });
 				const save = (sessionId, text, expected) => host.call("session-notes", "save-note", { sessionId, text, expected });
 				const saved = await read(teach);
-				assert.equal(saved.text, updated ? teachEdit : "## A3 note");
+				assert.equal(saved.text, forkEdited ? teachForkEdit : updated ? teachEdit : "## A3 note");
 				if (op === "original") {
 					assert.equal((await read(practice)).revision, null);
 					assert.equal((await save(practice, practiceText, null)).status, "saved");
 				}
 				const exercise = await read(practice);
-				assert.equal(exercise.text, updated ? practiceEdit : practiceText);
-				if (op === "continue") {
+				assert.equal(exercise.text, forkEdited ? practiceForkEdit : updated ? practiceEdit : practiceText);
+				if (op === "continue" || op === "returned-card") {
+					const nextTeach = op === "continue" ? teachEdit : teachForkEdit;
+					const nextPractice = op === "continue" ? practiceEdit : practiceForkEdit;
 					const writes = await Promise.all([
-						save(teach, teachEdit, saved.revision),
-						save(practice, practiceEdit, exercise.revision),
+						save(teach, nextTeach, saved.revision),
+						save(practice, nextPractice, exercise.revision),
 					]);
 					assert.deepEqual(writes.map(w => w.status), ["saved", "saved"]);
 					assert.equal((await save(teach, "stale", saved.revision)).status, "conflict");
-					assert.equal((await read(teach)).text, teachEdit);
-					assert.equal((await read(practice)).text, practiceEdit);
+					assert.equal((await read(teach)).text, nextTeach);
+					assert.equal((await read(practice)).text, nextPractice);
 				}
 			}
 			const readCard = async () => {
@@ -148,8 +156,8 @@ try {
 		const preview = await switchProfile(req);
 		for (const id of [teach, practice]) {
 			const item = preview.items.find(i => i.id === `core-plugin-data/session-notes/${id}.md`);
-			assert.equal(item?.result, op === "export" ? "usable" : "archived");
-			if (op === "return") assert.match(item.reason, /No editor/);
+			assert.equal(item?.result, "usable");
+			assert.equal(item?.reason, undefined);
 		}
 		destination = (await switchProfile({ ...req, revision: preview.revision })).destination;
 	}

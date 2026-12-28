@@ -128,7 +128,12 @@ test("W2: reject busy profiles, embedded credentials and broken graph references
 
 test("W3: current original messages win, fork-only references and evidence survive a return", async () => {
 	await seeded;
-	const { switchProfile } = await import("../src/server/profile-switch.ts");
+	const { switchProfile, isValidSessionNoteId } = await import("../src/server/profile-switch.ts");
+	assert.equal(isValidSessionNoteId("chat_mxykfdd5_ff7740eb"), true);
+	assert.equal(isValidSessionNoteId("a".repeat(250)), true);
+	for (const badId of ["", "a".repeat(251), "con", "NUL", "com1", "lpt9", "bad.id"]) {
+		assert.equal(isValidSessionNoteId(badId), false, badId);
+	}
 	fs.writeFileSync(path.join(source, "plugins-state.json"), JSON.stringify({ version: 1, enabled: { demo: true } }));
 	const request = { direction: "out", name: "angles" };
 	const preview = await switchProfile(request);
@@ -143,6 +148,22 @@ test("W3: current original messages win, fork-only references and evidence survi
 	const switches = path.join(out.destination, "plugins-state.json");
 	assert.equal(JSON.parse(fs.readFileSync(switches, "utf8")).enabled.demo, undefined);
 	fs.writeFileSync(switches, JSON.stringify({ version: 1, enabled: { foreign: true, "session-notes": true }, catalog: { disabled: {} } }));
+	const notesDir = path.join(out.destination, "core-plugin-data", "session-notes");
+	fs.mkdirSync(notesDir, { recursive: true });
+	let boundaryNote = "# Geometry notes\n\n";
+	// Split a four-byte character after bytes 1, 2 and 3 at successive read boundaries.
+	for (const split of [1, 2, 3]) {
+		const offset = split * 64 * 1024 - split;
+		boundaryNote += "a".repeat(offset - Buffer.byteLength(boundaryNote)) + "😀";
+	}
+	boundaryNote += " 90°";
+	fs.writeFileSync(path.join(notesDir, `${chat.id}.md`), boundaryNote);
+	fs.writeFileSync(path.join(notesDir, `${chat.id}.json`), "{}");
+	fs.writeFileSync(path.join(notesDir, "orphan.md"), "# Orphan note");
+	const badUtf8Chat = { version: 2, id: "chat_bad_utf8", kind: "teach", title: "Bad UTF-8 note", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), messages: [] };
+	fs.writeFileSync(path.join(chats, `${badUtf8Chat.id}.json`), JSON.stringify(badUtf8Chat));
+	const invalidUtf8 = Buffer.from([0xff, 0xfe]);
+	fs.writeFileSync(path.join(notesDir, `${badUtf8Chat.id}.md`), invalidUtf8);
 	const initial = await switchProfile(back);
 	for (const id of ["demo", "foreign", "disabled"]) assert.ok(initial.items.some(i => i.id === id && i.kind === "Missing community plugin"));
 	chat.title = "Original edits";
@@ -155,9 +176,20 @@ test("W3: current original messages win, fork-only references and evidence survi
 	assert.ok(!fs.existsSync(initial.destination));
 	const ready = await switchProfile(back);
 	assert.match(ready.warnings.join(" "), /Groq/);
+	assert.deepEqual(ready.items.find(item => item.id === `core-plugin-data/session-notes/${chat.id}.md`),
+		{ kind: "Session Notes", id: `core-plugin-data/session-notes/${chat.id}.md`, result: "usable" });
+	assert.deepEqual(ready.items.find(item => item.id === `core-plugin-data/session-notes/${chat.id}.json`),
+		{ kind: "Session Notes", id: `core-plugin-data/session-notes/${chat.id}.json`, result: "archived", reason: "File preserved. Not a Markdown note." });
+	assert.deepEqual(ready.items.find(item => item.id === "core-plugin-data/session-notes/orphan.md"),
+		{ kind: "Session Notes", id: "core-plugin-data/session-notes/orphan.md", result: "archived", reason: "File preserved. No matching chat." });
+	assert.deepEqual(ready.items.find(item => item.id === `core-plugin-data/session-notes/${badUtf8Chat.id}.md`),
+		{ kind: "Session Notes", id: `core-plugin-data/session-notes/${badUtf8Chat.id}.md`, result: "archived", reason: "File preserved. Invalid UTF-8 encoding." });
 	const done = await switchProfile({ ...back, revision: ready.revision });
 	assert.ok(bootstrapProfileStorage(done.destination).ok);
 	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(done.destination, "plugins-state.json"), "utf8")).enabled, { "session-notes": true });
+	assert.equal(fs.readFileSync(path.join(done.destination, "core-plugin-data", "session-notes", `${chat.id}.md`), "utf8"), boundaryNote);
+	assert.equal(fs.readFileSync(path.join(done.destination, "core-plugin-data", "session-notes", "orphan.md"), "utf8"), "# Orphan note");
+	assert.deepEqual(fs.readFileSync(path.join(done.destination, "core-plugin-data", "session-notes", `${badUtf8Chat.id}.md`)), invalidUtf8);
 	const imported = createSqliteChatStore(done.destination).getChat(chat.id)!;
 	assert.equal(imported.title, chat.title);
 	assert.equal(imported.messages[1]?.content, "Newer");
@@ -177,6 +209,8 @@ test("W3: current original messages win, fork-only references and evidence survi
 	const next = { ...back, name: "after-delete" };
 	const deleted = await switchProfile(next);
 	assert.ok(deleted.items.some(item => item.id === chat.id && item.result === "archived"));
+	assert.deepEqual(deleted.items.find(item => item.id === `core-plugin-data/session-notes/${chat.id}.md`),
+		{ kind: "Session Notes", id: `core-plugin-data/session-notes/${chat.id}.md`, result: "archived", reason: "File preserved. No matching chat." });
 	const returned = await switchProfile({ ...next, revision: deleted.revision });
 	assert.ok(bootstrapProfileStorage(returned.destination).ok);
 	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(returned.destination, "plugins-state.json"), "utf8")).enabled, {});
@@ -185,6 +219,33 @@ test("W3: current original messages win, fork-only references and evidence survi
 	const { backupId } = JSON.parse(fs.readFileSync(path.join(out.userData, "transfer.json"), "utf8"));
 	fs.appendFileSync(path.join(out.userData, ".backups", backupId + ".tar.gz"), "changed");
 	await assert.rejects(switchProfile({ ...back, name: "invalid" }), /archive is missing or changed/);
+});
+
+test("W3: a note read error aborts import without publishing a profile or leaving staging", async (t) => {
+	const { switchProfile } = await import("../src/server/profile-switch.ts");
+	const previous = process.env.LH_UPSTREAM_PROFILE;
+	const fixture = path.resolve("tests/fixtures/upstream-v0.9.3");
+	const note = path.join(fixture, "core-plugin-data/session-notes/chat_mxykfdd5_ff7740eb.md");
+	process.env.LH_UPSTREAM_PROFILE = fixture;
+	try {
+		const first = { direction: "first", name: "read-error" };
+		const preview = await switchProfile(first);
+		const parent = path.dirname(preview.userData);
+		const before = fs.readdirSync(parent);
+		const failure = Object.assign(new Error("Cannot read session note"), { code: "EIO" });
+		const copy = fs.copyFileSync;
+		t.mock.method(fs, "copyFileSync", (...args: Parameters<typeof copy>) => {
+			copy(...args);
+			// Fail the validation read, after the initial source hash has succeeded.
+			if (args[0] === note) t.mock.method(fs, "readSync", () => { throw failure; }, { times: 1 });
+		});
+		await assert.rejects(switchProfile({ ...first, revision: preview.revision }), error => error === failure);
+		assert.ok(!fs.existsSync(preview.userData));
+		assert.deepEqual(fs.readdirSync(parent), before);
+	} finally {
+		if (previous === undefined) delete process.env.LH_UPSTREAM_PROFILE;
+		else process.env.LH_UPSTREAM_PROFILE = previous;
+	}
 });
 
 test("W3: original-only import reads the configured profile and does not require an archive", async () => {
@@ -197,7 +258,8 @@ test("W3: original-only import reads the configured profile and does not require
 		await assert.rejects(switchProfile({ ...first, source: fixture }), /LH_UPSTREAM_PROFILE/);
 		process.env.LH_UPSTREAM_PROFILE = fixture;
 		const preview = await switchProfile(first);
-		assert.ok(preview.items.some(item => item.kind === "Session Notes"));
+		assert.deepEqual(preview.items.find(item => item.id === "core-plugin-data/session-notes/chat_mxykfdd5_ff7740eb.md"),
+			{ kind: "Session Notes", id: "core-plugin-data/session-notes/chat_mxykfdd5_ff7740eb.md", result: "usable" });
 		assert.match(preview.warnings.join(" "), /No fork archive/);
 		const result = await switchProfile({ ...first, revision: preview.revision });
 		assert.ok(bootstrapProfileStorage(result.destination).ok);

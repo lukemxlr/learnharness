@@ -65,6 +65,9 @@ test("v0.9.3 opens the current export while blind copies show stale or empty his
 	assert.deepEqual(run(profile, "reopen-notes", upstream).chats, continued.chats);
 	const returnedProfile = run(fork, "return").destination;
 	assert.deepEqual(run(returnedProfile, "returned-card").chats, continued.chats);
+	const reopened = run(returnedProfile, "returned-reopen");
+	assert.equal(reopened.migration, "skipped_target_exists");
+	assert.deepEqual(reopened.chats, continued.chats);
 
 	// Keep the blind-copy controls independent of the positive export path.
 	const back = copy("back", fork);

@@ -142,9 +142,12 @@ export async function frontend(host, home) {
 		page.on("pageerror", error => errors.push(String(error)));
 		await page.evaluate(() => { window.process = { env: { NODE_ENV: "production" } }; });
 		await page.addStyleTag({ content: fs.readFileSync(path.join(root, "drawing-pad/styles.css"), "utf8") });
+		await page.addStyleTag({ content: fs.readFileSync(path.join(root, "session-notes/styles.css"), "utf8") });
 		await page.addScriptTag({ content: outputFiles[0].text });
 		await page.evaluate(id => {
 			const ui = window.P1.createPluginUiStore();
+			window.sidePanels = [];
+			window.pageWindows = new Map();
 			window.manager = new window.P1.PluginFrontendManager({
 				navigate() {}, pathname: () => "/chat/" + id,
 				createUi: options => ({
@@ -157,6 +160,43 @@ export async function frontend(host, home) {
 						return { update() {}, dispose() { void cleanup.then(off => off?.()); slot.remove(); } };
 					},
 				}),
+				openRegisteredPageWindow(source, target) {
+					const key = `${source.pluginId}:${source.id}`;
+					const existing = window.pageWindows.get(key);
+					if (existing?.source === source) return existing.handle;
+					existing?.handle.dispose();
+					const slot = document.body.appendChild(document.createElement("section"));
+					slot.dataset.pageWindow = key;
+					slot.style.cssText = "position:fixed;inset:0;height:700px;width:800px";
+					const off = source.mount(slot, signal => ({
+						surface: "session", sessionId: id, kind: "teaching",
+						surfaceTarget: target ?? window.context.surfaceTarget,
+						view: window.context.view, signal,
+					}), err => { throw Error(err); });
+					const handle = { dispose() {
+						if (window.pageWindows.get(key)?.handle === handle) window.pageWindows.delete(key);
+						off(); slot.remove();
+					} };
+					window.pageWindows.set(key, { source, handle });
+					return handle;
+				},
+				closeRegisteredPageWindow(source) {
+					const key = `${source.pluginId}:${source.id}`;
+					const existing = window.pageWindows.get(key);
+					if (existing?.source === source) existing.handle.dispose();
+				},
+				openRegisteredSidePanel(source, target) {
+					const slot = document.body.appendChild(document.createElement("aside"));
+					slot.dataset.sidePanel = `${source.pluginId}:${source.id}`;
+					const off = source.mount(slot, signal => ({
+						surface: "session", sessionId: id, kind: "teaching",
+						surfaceTarget: target ?? window.context.surfaceTarget,
+						view: window.context.view, signal,
+					}), err => { throw Error(err); });
+					const handle = { dispose() { off(); slot.remove(); } };
+					window.sidePanels.push(handle);
+					return handle;
+				},
 				async fetch(url, init) {
 					// Preserve omitted input across the browser JSON bridge.
 					const request = JSON.parse(init.body);
@@ -172,20 +212,23 @@ export async function frontend(host, home) {
 			window.manager.registerShortcutPage("/chat/" + id, () => window.context);
 		}, sessionId);
 		return {
-			async check(enabled, step) {
+			async check(enabled, step, expectedNote) {
 				await page.evaluate(infos => window.manager.reconcile(infos), host.list());
 				await page.waitForFunction(phase => {
 					const plugins = window.manager.getSnapshot().plugins;
 					if (plugins.some(p => p.error)) throw Error(plugins.map(p => p.error).join(", "));
-					return plugins.length === 4 && plugins.every(p => p.phase === phase);
+					return plugins.length === 5 && plugins.every(p => p.phase === phase);
 				}, {}, enabled ? "active" : "disabled");
 				const counts = await page.evaluate(() => {
 					const s = window.manager.getSnapshot();
+					const notes = s.plugins.find(p => p.info.id === "session-notes");
 					return [s.questionRenderers.length, s.problemRenderers.length, s.codeBlocks.length,
-						s.plugins.flatMap(p => p.actions).length, s.plugins.flatMap(p => p.views).length];
+						s.plugins.flatMap(p => p.actions).length, s.plugins.flatMap(p => p.views).length,
+						notes?.placements.filter(p => p.id === "open-notes" && p.location === "top-bar").length ?? 0,
+						notes?.selectionActions?.filter(a => a.action.id === "add-to-notes").length ?? 0];
 				});
-				if (!enabled) return assert.deepEqual(counts, [0, 0, 0, 0, 0]);
-				assert.deepEqual(counts, [1, 1, 1, 5, 1]);
+				if (!enabled) return assert.deepEqual(counts, [0, 0, 0, 0, 0, 0, 0]);
+				assert.deepEqual(counts, [1, 1, 1, 6, 1, 1, 1]);
 				const saved = step === "save" ? { status: "empty" } : { status: "ready", value: savedAnswer().answer };
 				await page.evaluate(async answer => {
 					const mgr = window.manager;
@@ -206,8 +249,14 @@ export async function frontend(host, home) {
 					const library = s.plugins.find(p => p.info.id === "flashcards").views.find(v => v.id === "library");
 					const unmount = mgr.mount("flashcards", library.mount, box("cards"), e => { throw e; });
 					const draw = s.plugins.find(p => p.info.id === "drawing-pad").actions.find(a => a.id === "draw");
+					const openNotes = s.plugins.find(p => p.info.id === "session-notes").actions.find(a => a.id === "open-notes");
 					window.togglePad = () => draw.run(window.context);
-					window.cleanup = () => { editor.dispose(); off?.(); unmount(); controller.abort(); };
+					window.openNotes = () => openNotes.run(window.context);
+					window.cleanup = () => {
+						editor.dispose(); off?.(); unmount(); controller.abort();
+						for (const panel of window.sidePanels.splice(0)) panel.dispose();
+						for (const entry of [...window.pageWindows.values()]) entry.handle.dispose();
+					};
 				}, saved);
 				if (step === "save") {
 					await page.click("#code .cm-content");
@@ -226,6 +275,14 @@ export async function frontend(host, home) {
 				assert.deepEqual(badges, ["Tests passed", "Tests passed"]);
 				assert.equal(await page.$eval("#code .cm-content", el => el.innerText), "1+2+3");
 				assert.equal(await page.$eval("#tikz", el => el.innerText), "P1 fragment");
+				await page.evaluate(() => window.openNotes());
+				await page.waitForFunction(expected => {
+					const editor = document.querySelector(".lh-session-notes .cm-content");
+					const heading = editor?.querySelector('[data-lh-md-heading="2"]');
+					const error = document.querySelector(".lh-session-notes-error");
+					return Boolean(editor && heading && error?.hidden) &&
+						expected.split(/\r?\n/).filter(Boolean).every(line => editor.innerText.includes(line.replace(/^#{1,6}\s+/, "")));
+				}, {}, expectedNote);
 				await page.evaluate(() => window.togglePad());
 				await page.waitForSelector("canvas.drawing-pad-ink");
 				if (step === "save") await drawAndSubmit(page);
@@ -234,6 +291,7 @@ export async function frontend(host, home) {
 				await page.waitForFunction(() => document.querySelector("#cards .fc-state-legend")?.textContent.includes("New 1"));
 				assert.equal(await page.$eval("#cards .fc-error", el => el.textContent), "");
 				await page.evaluate(() => window.cleanup());
+				assert.equal(await page.$(".lh-session-notes"), null);
 			},
 			async close() {
 				try {

@@ -32,7 +32,7 @@ $env:LH_AUTH_FILE = Join-Path (Split-Path -Parent $env:LH_DATA_DIR) "auth.json"
 npm run start
 ```
 
-Melde dich bei Bedarf neu an. Der Wechsel überträgt keine Anbieteranmeldungen. Prüfe insbesondere das Diktat. Die Groq-Auswahl des Originals kann im Fork nicht angewendet werden. Einstellungen aus dem Original liegen zusätzlich als `original-settings.json` neben dem neuen Datenordner, sofern eine Einstellungsdatei vorlag. Session Notes bleiben als Dateien erhalten. Im Fork fehlt der Editor. Community-Plugins und ihre privaten Daten sind ausgeschlossen.
+Melde dich bei Bedarf neu an. Der Wechsel überträgt keine Anbieteranmeldungen. Prüfe insbesondere das Diktat. Die Groq-Auswahl des Originals kann im Fork nicht angewendet werden. Einstellungen aus dem Original liegen zusätzlich als `original-settings.json` neben dem neuen Datenordner, sofern eine Einstellungsdatei vorlag. Session Notes zu übernommenen Lehr- und Übungssitzungen bleiben im Fork nutzbar (verwaiste oder nicht lesbare Dateien bleiben archiviert erhalten). Community-Plugins und ihre privaten Daten sind ausgeschlossen.
 
 ## Bei einer Fehlermeldung
 
