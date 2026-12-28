@@ -568,11 +568,21 @@ for (const check of [false, true]) test(`healthy ${check ? "teach" : "probe"} th
 	assert.equal(f.state.dismissed, 0);
 });
 
-function pasteThinking(files: File[]) {
+function pasteThinking(files: File[], items: Pick<DataTransferItem, "kind" | "type" | "getAsFile">[] = []) {
 	const event = new window.Event("paste", { bubbles: true, cancelable: true });
-	Object.defineProperty(event, "clipboardData", { value: { files, getData: () => "" } });
+	Object.defineProperty(event, "clipboardData", { value: { files, items, getData: () => "" } });
 	document.querySelector<HTMLElement>('[data-testid="thinking-field"] [data-file-path-input]')!.dispatchEvent(event);
 }
+
+test("thinking accepts an extensionless image whose type is only on the clipboard item", async () => {
+	const f = await fixture({ thinking: true });
+	const file = new File(["abc"], "image");
+	await act(async () => pasteThinking([], [{ kind: "file", type: "image/png", getAsFile: () => file }]));
+	await f.commandSubmit();
+	const answer = f.state.sent[0];
+	assert.ok(answer?.type === "plugin-question-answer");
+	assert.deepEqual(answer.images?.thinking, [{ type: "image", data: "YWJj", mimeType: "image/png" }]);
+});
 
 test("thinking images can be removed, survive refusal and retry once on their own channel", async () => {
 	const attempts: ChatInput[] = [];

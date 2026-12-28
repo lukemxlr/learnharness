@@ -611,6 +611,21 @@ test("pasting files with the same name and size keeps distinct types and matches
 	assert.deepEqual(pasted.map(file => file.type), ["image/png", "text/plain", "application/pdf"]);
 });
 
+test("clipboard item types reach matched files and deliberate repeats without changing their bytes or metadata", async () => {
+	const image = new File(["abc"], "clip.png", { lastModified: 123 });
+	const item = { kind: "file", type: "image/png", getAsFile: () => image };
+	const pasted: File[] = [];
+	const f = await fixture("", false, { onPasteFiles: files => { pasted.push(...files); } });
+	await f.event("paste", { clipboardData: { types: ["Files"], files: [image], items: [item, item], getData: () => "" } });
+	assert.equal(pasted.length, 2);
+	for (const file of pasted) {
+		assert.equal(file.type, "image/png");
+		assert.equal(file.name, image.name);
+		assert.equal(file.lastModified, image.lastModified);
+		assert.equal(await file.text(), "abc");
+	}
+});
+
 test("Shift+Delete delegates to cut, preserving full-source clipboard and deleting only once", async () => {
 	const f = await fixture("plain`/next.pdf`");
 	for (const [source, selected] of [["plain`/next.pdf`", "plain"], ["`/course/notes.pdf` `/next.pdf`", "`/course/notes.pdf` "]] as const) {
