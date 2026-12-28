@@ -1,3 +1,5 @@
+"use client";
+
 import { useState } from "react";
 import Link from "next/link";
 import { ArrowRightIcon, BookOpenCheckIcon, CheckIcon, ClockIcon, LayersIcon } from "lucide-react";
@@ -106,16 +108,19 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 								<p className="text-sm text-muted-foreground">{action.reason}</p>
 							</div>
 							<div className="flex flex-wrap gap-1">
-								<Button size="sm" variant="outline" disabled={launchingId !== null} onClick={() => startAction(action)} className="min-h-11">
+								<Button type="button" size="sm" variant="outline" disabled={launchingId !== null}
+									aria-label={`${action.resumable ? "Continue" : "Start"} ${action.title}`}
+									onClick={() => startAction(action)} className="min-h-11">
 									{launchingId === action.id ? "Starting…" : action.resumable ? "Continue" : "Start"}
 								</Button>
-								{action.resumable && <Button size="sm" variant="ghost" disabled={launchingId !== null}
+								{action.resumable && <Button type="button" size="sm" variant="ghost" disabled={launchingId !== null}
+									aria-label={`Start fresh: ${action.title}`}
 									onClick={() => startAction(action, { fresh: true })} className="min-h-11">Start fresh</Button>}
 							</div>
 						</div>
 					))}
 					{!suggestions.length && <p className="py-5 text-sm text-muted-foreground">No other suggestions for {budget} minutes.</p>}
-					{resetSkips && <Button variant="ghost" onClick={resetSkips} className="min-h-11">Show skipped suggestions</Button>}
+					{resetSkips && <div className="py-2"><Button type="button" variant="ghost" onClick={resetSkips} className="min-h-11">Show skipped suggestions</Button></div>}
 				</>}
 				{tab === "Achievements" && <>
 					{achievements.map(item => (
@@ -132,7 +137,7 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 					<Link
 						prefetch={false}
 						href="/memory"
-						className="block border-t py-4 transition-colors hover:bg-accent/40 space-y-3"
+						className="block py-4 transition-colors hover:bg-accent/40 space-y-3"
 					>
 						<div className="flex items-center justify-between gap-3">
 							<div className="flex items-center gap-2 min-w-0">
@@ -203,9 +208,11 @@ export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, 
 							)}
 						</div>
 					</Link>
-					<Link href="/activity" prefetch={false} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium hover:underline">
-						View progress <ArrowRightIcon className="size-4" />
-					</Link>
+					<div className="py-1">
+						<Link href="/activity" prefetch={false} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium hover:underline">
+							View progress <ArrowRightIcon className="size-4" />
+						</Link>
+					</div>
 				</>}
 			</div>
 		</div>

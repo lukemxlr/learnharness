@@ -1020,7 +1020,7 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 		const { ServerEventsProvider } = await import("../components/server-events.tsx");
 		const origFetch = globalThis.fetch;
 		const pending: Array<(r: Response) => void> = [];
-		let notify!: (data: string) => void;
+		const listeners = new Map<string, (data: string) => void>();
 		const flashcards = { available: false, enabled: false, dueNow: 0, overdueCount: 0, totalCards: 0, decks: [] };
 		const snapshot = (goals: GoalWithReadiness[]) => ({
 			isColdStart: false, exams: goals, learningGoals: [], heatmap12Weeks: [], flashcards,
@@ -1029,6 +1029,7 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 				createdAt: "2026-12-01", updatedAt: new Date(2026, 11, 2, 0, 15).toISOString(), messageCount: 3,
 				pendingQuestion: false, pendingProblem: true, busy: false, compacting: false,
 			}],
+			achievements: [{ id: "c1", title: "Titration curves", subject: "Chemistry", at: "2026-12-02", proofCount: 2 }],
 			recommendationsByBudget: buildRecommendationsByBudget({ goals, flashcards, competencies: [], watchpoints: [] }),
 			memorySummary: { totalCompetencies: 0, consolidated: 0, provisional: 0, activeWatchpoints: 0, dueBlindRetests: 0, dueRefreshChecks: 0 },
 		});
@@ -1044,7 +1045,7 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 			await act(async () => root.render(
 				<AppRouterContext.Provider value={router}>
 					<ServerEventsProvider connect={() => ({
-						onEvent(name, cb) { if (name === "learner-memory-changed") notify = cb; },
+						onEvent(name, cb) { listeners.set(name, cb); },
 						onOpen() {}, close() {},
 					})}>
 						<InteractionLayersProvider><DashboardPage initialSnapshot={before} /></InteractionLayersProvider>
@@ -1058,11 +1059,20 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 			assert.match(doc.getElementById(description)?.textContent ?? "", /Open problem.*Dec 2, 2026/);
 			assert.equal(doc.querySelector('nav[aria-label="Free study"] a[href="/chat/new"]')?.textContent, "Learn");
 			assert.equal(doc.querySelector('nav[aria-label="Free study"] a[href="/chat/new?mode=practice"]')?.textContent, "Practice");
+			// Verify proofCount > 1 renders spaced-checks copy in Achievements tab
+			const achTab = doc.getElementById("today-Achievements") as HTMLButtonElement;
+			await act(async () => { achTab.click(); });
+			assert.match(doc.getElementById("today-panel")?.textContent ?? "", /Solved independently on separate checks/);
 			const title = after.recommendationsByBudget["25"][0]!.title;
 			assert.ok(!doc.body.textContent?.includes(title));
-			await act(async () => { notify("{}"); notify("{}"); });
-			assert.equal(pending.length, 3, "mount revalidation plus two notifications");
-			await act(async () => pending[2]!(Response.json(after)));
+			await act(async () => {
+				listeners.get("learner-memory-changed")?.("{}");
+				listeners.get("record-changed")?.("{}");
+				listeners.get("turn-settled")?.("{}");
+			});
+			assert.equal(pending.length, 4, "mount revalidation plus memory, record-changed, and turn-settled notifications");
+			await act(async () => pending[3]!(Response.json(after)));
+			await act(async () => pending[2]!(Response.json(before)));
 			await act(async () => pending[1]!(Response.json(before)));
 			await act(async () => pending[0]!(Response.json(before)));
 			assert.equal(doc.querySelector('[data-testid="dashboard-next-actions"] h3')?.textContent, title);

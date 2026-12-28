@@ -78,6 +78,8 @@ export interface ChatStore {
 	saveLearningContext?(id: string, learningContext: SessionLearningContext): void;
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): StoredChatRecord | null;
+	/** Messages only (skips base64 image snapshots and auxiliary logs) for lightweight status reads. */
+	getChatMessages?(id: string): LhMessage[] | null;
 	/** Local provider resume cache; absent clears it without changing activity. */
 	saveAntigravityResume(id: string, reference?: AntigravityResumeReference): void;
 	/** All sessions, newest activity first (the sidebar's list view). */

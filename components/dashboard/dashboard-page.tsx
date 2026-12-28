@@ -119,6 +119,8 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	useServerEvent("goals-changed", () => void refresh());
 	useServerEvent("activity-index-changed", () => void refresh());
 	useServerEvent("chats-changed", () => void refresh());
+	useServerEvent("record-changed", () => void refresh());
+	useServerEvent("turn-settled", () => void refresh());
 	useServerEvent("exam-sim-changed", () => void refresh());
 	useServerEvent("plugin-message", () => void refresh());
 	useServerResync(() => void refresh());
@@ -237,8 +239,11 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	const topGoals = [...snapshot.exams, ...snapshot.learningGoals].slice(0, 4);
 	const localDay = useLocalDay(refresh);
 	const latest = snapshot.recentSessions[0];
+	const latestDay = latest
+		? (/^\d{4}-\d{2}-\d{2}$/.test(latest.updatedAt) ? latest.updatedAt : todayDateKey(new Date(latest.updatedAt)))
+		: "";
 	const resume = latest && (latest.pendingQuestion || latest.pendingProblem) &&
-		todayDateKey(new Date(latest.updatedAt)) === localDay ? latest : null;
+		latestDay === localDay ? latest : null;
 	const heroRecommendation = resume ? null : visibleRecommendations[0];
 	const suggestions = resume ? visibleRecommendations : visibleRecommendations.slice(1);
 

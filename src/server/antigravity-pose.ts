@@ -9,7 +9,9 @@ import { nativeTurnFailure, rememberTurnFailure, type NativeSettlementFailure } 
 
 const CONTINUATION_UNSYNCHRONIZED = "Antigravity finished, but its native continuation is not synchronized. It cannot be safely resumed.";
 
-function liveNativeFailures(record: StoredChatRecord): readonly NativeSettlementFailure[] {
+type NativePoseChat = Pick<StoredChatRecord, "id" | "messages">;
+
+function liveNativeFailures(record: NativePoseChat): readonly NativeSettlementFailure[] {
 	const failures = nativeTurnFailure(record.id);
 	if (!failures?.length) return [];
 	const pending = nativePoseSources(record.messages);
@@ -25,7 +27,7 @@ export function nativePoseError(record: StoredChatRecord): string | undefined {
 
 /** A deterministic ordinary terminal error per exact saved assistant. Never
  * manufacture a tool result, remove the historical call, or reveal its key. */
-function blockedPoseMessages(record: StoredChatRecord, failures: readonly NativeSettlementFailure[]): LhMessage[] {
+function blockedPoseMessages(record: NativePoseChat, failures: readonly NativeSettlementFailure[]): LhMessage[] {
 	const terminal = failures.flatMap(failure => {
 		const pose = record.messages.find(message => message.id === failure.messageId);
 		if (pose?.role !== "assistant" || pose.provider !== ANTIGRAVITY_PROVIDER || record.messages.some(message => message.id === antigravityPoseErrorId(pose.id))) return [];
@@ -40,7 +42,7 @@ function blockedPoseMessages(record: StoredChatRecord, failures: readonly Native
 
 /** Pure read. A missing, cold or incompatible native hint is not a failed
  * response. Only known live settlement failures supplement durable history. */
-export function projectNativePoseMessages(record: StoredChatRecord, busy = isTurnRunning(record.id)): LhMessage[] {
+export function projectNativePoseMessages(record: NativePoseChat, busy = isTurnRunning(record.id)): LhMessage[] {
 	return busy ? record.messages : blockedPoseMessages(record, liveNativeFailures(record));
 }
 

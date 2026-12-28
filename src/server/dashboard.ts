@@ -36,11 +36,16 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 	const activity = projectActivityEffort({
 		index: getOrBuildActivityIndex(), evidence: memory.evidence, competencies: memory.competencies, rangeDays: 84, now,
 	});
-	// Summary flags omit plugin questions. Only open the six visible records,
-	// then use the same saved question authority as the session dock.
+	// Summary flags omit plugin questions. Read only messages (never base64
+	// image snapshots) for the six visible records, using the same saved
+	// question authority as the session dock.
 	const recentSessions = stores.chatStore.listChats().slice(0, 6).map(summary => {
-		const record = summary.messageCount ? stores.chatStore.getChat(summary.id) : null;
-		const messages = record ? projectNativePoseMessages(record) : [];
+		const rawMessages = summary.messageCount
+			? (stores.chatStore.getChatMessages
+				? stores.chatStore.getChatMessages(summary.id)
+				: stores.chatStore.getChat(summary.id)?.messages ?? null)
+			: null;
+		const messages = rawMessages ? projectNativePoseMessages({ id: summary.id, messages: rawMessages }) : [];
 		return {
 			...summary, busy: false, compacting: false,
 			pendingQuestion: !!(danglingQuestionOf(messages) || pendingPluginQuestionOf(messages)),

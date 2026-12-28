@@ -92,7 +92,7 @@ test("A03: same-day practice returns to the exact draft, next day promotes a rec
 		await resume.click();
 		await expect(dock).toHaveAttribute("data-problem", problem);
 		await expect(field).toHaveText("17 + 3 + 5");
-		await page.clock.setFixedTime(new Date(Date.now() + 86_400_000));
+		await page.clock.setFixedTime(new Date(Date.now() + 26 * 3_600_000));
 		await page.getByTestId("nav-dashboard").click();
 		await expect(hero).toContainText("Up next");
 		await expect(page.getByRole("tabpanel").locator('a[href="/chat/' + chat.id + '"]')).toBeVisible();

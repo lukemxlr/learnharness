@@ -263,6 +263,22 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 		}
 	}
 
+	function getChatMessages(id: string): LhMessage[] | null {
+		if (!SAFE_ID_RE.test(id)) return null;
+		try {
+			return withAppReadTransaction((db) => {
+				const row = db.prepare("SELECT version FROM chats WHERE id = ?").get(id) as { version: number } | undefined;
+				if (!row || row.version > CURRENT_CHAT_VERSION) return null;
+				const msgRow = db.prepare("SELECT messages_json FROM chat_messages WHERE chat_id = ?").get(id) as
+					| { messages_json: string }
+					| undefined;
+				return msgRow ? (JSON.parse(msgRow.messages_json) as LhMessage[]) : [];
+			}, dataDir);
+		} catch {
+			return null;
+		}
+	}
+
 	/**
 	 * Reads ONLY the lightweight `chats` metadata table unless `projectMessages`
 	 * is provided (e.g. live native pose failure projection for the sidebar).
@@ -593,6 +609,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 	return {
 		createChat,
 		getChat,
+		getChatMessages,
 		listChats,
 		saveAntigravityResume,
 		saveMessages,

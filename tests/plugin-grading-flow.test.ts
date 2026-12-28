@@ -90,11 +90,26 @@ async function fixture(t: TestContext, grade: (context: PluginQuestionGradingCon
 		factoryCalls: () => factoryCalls, teacherInput: () => teacherInput, engineModel: () => engineModel };
 }
 
-test("A03: Today offers a saved plugin question only while it can be answered", async t => {
+test("A03: Today offers a saved plugin question only while it can be answered and reads messages without full getChat hydration", async t => {
 	const { getDashboardSnapshot } = await import("../src/server/dashboard.ts");
 	const f = await fixture(t, () => true);
 	const pending = () => getDashboardSnapshot().recentSessions.find(s => s.id === f.chat.id)?.pendingQuestion;
 	assert.equal(pending(), true);
+	// After the activity index is warm, repeated Today refreshes must use
+	// messages-only reads and never trigger full getChat/image-snapshot hydration.
+	const origGetChat = chatStore.getChat;
+	const origGetMessages = chatStore.getChatMessages!;
+	let fullHydrations = 0, messageReads = 0;
+	chatStore.getChat = ((id: string) => { fullHydrations++; return origGetChat(id); }) as typeof chatStore.getChat;
+	chatStore.getChatMessages = ((id: string) => { messageReads++; return origGetMessages(id); }) as typeof origGetMessages;
+	try {
+		assert.equal(pending(), true);
+		assert.equal(fullHydrations, 0, "dashboard snapshot must not trigger full getChat/image-snapshot hydration");
+		assert.ok(messageReads >= 1, "dashboard snapshot must read messages via getChatMessages");
+	} finally {
+		chatStore.getChat = origGetChat;
+		chatStore.getChatMessages = origGetMessages;
+	}
 	const posed = f.saved().messages;
 	await f.settle(await f.post());
 	assert.equal(pending(), false);
