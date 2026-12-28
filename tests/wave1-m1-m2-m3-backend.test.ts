@@ -139,6 +139,23 @@ it("keeps each topic's session when a typed topic list is reordered", async () =
 	assert.equal(launchGoalSession(goal.id, { nodeId: plan.goal.nodes[1]!.id, mode: "teach" }).chatId, algebra.chatId);
 });
 
+it("does not reopen a removed lesson when a typed topic replaces it or is added later", async () => {
+	const { createGoal, launchGoalSession, runGoalArchitect } = await import("../src/server/goals.ts");
+	const goal = createGoal({ kind: "learning_goal", title: "Maths", subject: "Maths", topics: ["Algebra", "Geometry", "Geometry", "Logic"] });
+	const edit = async (...topics: string[]) => (await runGoalArchitect(goal.id, { type: "generate_manual", topics })).goal.nodes;
+	const teach = (nodeId: string) => launchGoalSession(goal.id, { nodeId, mode: "teach" }).chatId;
+	const algebra = teach(goal.nodes[0]!.id);
+	const logic = teach(goal.nodes[3]!.id);
+	const shortened = await edit("Statistics", "Geometry", "Geometry");
+	assert.notEqual(teach(shortened[0]!.id), algebra);
+	assert.deepEqual(shortened.slice(1).map(n => n.id), goal.nodes.slice(1, 3).map(n => n.id));
+	assert.ok(!shortened[0]!.competencyIds.includes(goal.nodes[0]!.competencyIds[0]!));
+	const extended = await edit("Geometry", "Statistics", "Geometry", "Calculus");
+	assert.notEqual(teach(extended[3]!.id), logic);
+	assert.deepEqual(extended.slice(0, 3).map(n => n.id), [goal.nodes[1]!.id, shortened[0]!.id, goal.nodes[2]!.id]);
+	assert.deepEqual(extended.map(n => n.prerequisites), [[], ...extended.slice(0, 3).map(n => [n.id])]);
+});
+
 it("does not recreate a plan deleted during a coach reply", async () => {
 	const { createGoal, deleteGoal, getGoalWithReadiness, runGoalArchitect } = await import("../src/server/goals.ts");
 	const goal = createGoal({ kind: "learning_goal", title: "Coach race", subject: "Physics" });

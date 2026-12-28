@@ -203,6 +203,7 @@ function normalizeTopicKey(title: string): string {
 export function reconcileNodesPreservingProgress(
 	existingNodes: readonly RoadmapNode[],
 	incomingNodes: readonly RoadmapNode[],
+	identity: "stable" | "positional" = "stable",
 ): RoadmapNode[] {
 	if (existingNodes.length === 0) return [...incomingNodes];
 	const byId = new Map(existingNodes.map((n) => [n.id, n]));
@@ -214,25 +215,23 @@ export function reconcileNodesPreservingProgress(
 		claimedExistingIds.add(existing.id);
 	};
 	const sameTitle = (a: RoadmapNode, b: RoadmapNode) => normalizeTopicKey(a.title) === normalizeTopicKey(b.title);
-	// The title identifies a topic before its ID does: IDs can be positional
-	// (`node_1` from a typed list), so after a reorder the same ID names another
-	// topic. A remaining ID match is a renamed topic.
+	// Coach edits preserve IDs across renames. Typed lists regenerate IDs
+	// by position, so only a matching title can identify an existing topic.
 	for (const incoming of incomingNodes) {
 		const existing = byId.get(incoming.id);
-		if (existing && sameTitle(existing, incoming)) claim(incoming, existing);
+		if (existing && (identity === "stable" || sameTitle(existing, incoming))) claim(incoming, existing);
 	}
 	for (const incoming of incomingNodes) {
 		if (matches.has(incoming) || !normalizeTopicKey(incoming.title)) continue;
 		claim(incoming, existingNodes.find((n) => !claimedExistingIds.has(n.id) && sameTitle(n, incoming)));
 	}
-	for (const incoming of incomingNodes) claim(incoming, byId.get(incoming.id));
 
 	const idRemap = new Map<string, string>();
 	const merged = incomingNodes.map((incoming) => {
 		const match = matches.get(incoming);
 		if (!match) {
-			if (!byId.has(incoming.id)) return incoming;
-			// A new topic must not inherit the sessions of the topic that owns this ID.
+			if (identity === "stable") return incoming;
+			// Even vacant positions can have linked chats from a deleted topic.
 			const id = `node_${randomUUID().slice(0, 8)}`;
 			idRemap.set(incoming.id, id);
 			return { ...incoming, id };
@@ -872,7 +871,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				excludedTopics: action.excludedTopics,
 				permittedAids: action.permittedAids,
 			});
-			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
+			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes, "positional");
 			const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 			const updated: LearningGoal = {
 				...fresh,
