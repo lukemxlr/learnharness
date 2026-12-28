@@ -41,6 +41,12 @@ export interface ActivitySessionWatermark {
 	}>;
 }
 
+export type ExamActivityWatermark = {
+	date: string;
+	minutes: number;
+	subject: string;
+} & ({ activityAt: string } | { updatedAt: string }); // Legacy cache entries used the last edit.
+
 export interface ActivityIndex {
 	version: 1;
 	/** Derived totals only. Absent on profiles using the original calculations. */
@@ -48,7 +54,7 @@ export interface ActivityIndex {
 	rebuiltAt: string;
 	updatedAt: string;
 	sessionWatermarks: Record<string, ActivitySessionWatermark>;
-	examSimWatermarks: Record<string, { updatedAt: string; date: string; minutes: number; subject: string }>;
+	examSimWatermarks: Record<string, ExamActivityWatermark>;
 	flashcardsWatermark?: {
 		revision: number;
 		reviewCount: number;

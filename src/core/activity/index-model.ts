@@ -14,6 +14,7 @@ import type {
 	ActivityInsightsPayload,
 	ActivityMasteryPoint,
 	ActivitySessionWatermark,
+	ExamActivityWatermark,
 	WeeklyEffortBucket,
 } from "../contracts/activity.ts";
 import type { ChatRecord } from "../contracts/chat.ts";
@@ -22,7 +23,7 @@ import type { CompetencyRecord, EvidenceEntry, LearnerMemorySettings, Watchpoint
 import { effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
 import { deriveAllCompetencyStates } from "../learner/status.ts";
 
-export const ACTIVITY_CALCULATION_VERSION = 3;
+export const ACTIVITY_CALCULATION_VERSION = 4;
 const IDLE_GAP_MS = 15 * 60 * 1000;
 
 /** Format a local calendar date key `YYYY-MM-DD` so heatmap & time-of-day match the learner's timezone. */
@@ -250,11 +251,8 @@ export function recomputeAggregatesFromWatermarks(index: ActivityIndex, nowIso =
 		const simIds = (bucket.examSimIds ??= []);
 		if (!simIds.includes(simId)) simIds.push(simId);
 		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
-		const simTs = Date.parse(simWm.updatedAt);
-		if (Number.isFinite(simTs)) {
-			const h = new Date(simTs).getHours();
-			if (h >= 0 && h < 24) hourMinutes[h]! += simWm.minutes;
-		}
+		const hour = examActivityHour(simWm);
+		if (Number.isFinite(hour)) hourMinutes[hour]! += simWm.minutes;
 	}
 
 	if (index.flashcardsWatermark?.byDay) {
@@ -318,24 +316,29 @@ export function computeExamSimActivityMinutes(sim: MockExamSimulation): number {
 	return 0;
 }
 
-/** O(1) incremental update for a mock exam simulation (matches rebuildActivityIndex identically). */
+function examActivityHour(entry: ExamActivityWatermark) {
+	return new Date("activityAt" in entry ? entry.activityAt : entry.updatedAt).getHours();
+}
+
+// Exams store elapsed time, not a timeline. Anchor the estimate at submission
+// or, for drafts and older records without a submission, at the stable start.
+function examActivityWatermark(sim: MockExamSimulation): ExamActivityWatermark | null {
+	const minutes = computeExamSimActivityMinutes(sim);
+	if (minutes <= 0) return null;
+	const activityAt = sim.submittedAt ?? sim.startedAt ?? sim.createdAt;
+	return { activityAt, date: toDateKey(activityAt), minutes, subject: sim.subject || "Exam Practice" };
+}
+
+/** Replace a single exam contribution using the same calculation as a full rebuild. */
 export function applyExamSimToActivityIndex(
 	current: ActivityIndex,
 	sim: MockExamSimulation,
 	nowIso = new Date().toISOString(),
 ): ActivityIndex {
-	const mins = computeExamSimActivityMinutes(sim);
+	const entry = examActivityWatermark(sim);
 	const nextWatermarks = { ...current.examSimWatermarks };
-	if (mins > 0) {
-		nextWatermarks[sim.id] = {
-			updatedAt: sim.updatedAt,
-			date: toDateKey(sim.submittedAt ?? sim.updatedAt),
-			minutes: mins,
-			subject: sim.subject || "Exam Practice",
-		};
-	} else {
-		delete nextWatermarks[sim.id];
-	}
+	if (entry) nextWatermarks[sim.id] = entry;
+	else delete nextWatermarks[sim.id];
 	return recomputeAggregatesFromWatermarks({ ...current, examSimWatermarks: nextWatermarks }, nowIso);
 }
 
@@ -363,15 +366,8 @@ export function rebuildActivityIndex(params: {
 		base.sessionWatermarks[chat.id] = extractChatActivityWatermark(chat);
 	}
 	for (const sim of params.examSims ?? []) {
-		const mins = computeExamSimActivityMinutes(sim);
-		if (mins > 0) {
-			base.examSimWatermarks[sim.id] = {
-				updatedAt: sim.updatedAt,
-				date: toDateKey(sim.submittedAt ?? sim.updatedAt),
-				minutes: mins,
-				subject: sim.subject || "Exam Practice",
-			};
-		}
+		const entry = examActivityWatermark(sim);
+		if (entry) base.examSimWatermarks[sim.id] = entry;
 	}
 	if (params.flashcardsWatermark) {
 		base.flashcardsWatermark = params.flashcardsWatermark;
@@ -597,7 +593,7 @@ export function projectActivityEffort(params: EffortInput) {
 		if (simWm.minutes <= 0 || !rangeDateKeys.has(simWm.date)) continue;
 		if (subjectFilter && !sameSubject(simWm.subject)) continue;
 		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
-		const hour = new Date(simWm.updatedAt).getHours();
+		const hour = examActivityHour(simWm);
 		if (Number.isFinite(hour)) hourMinutes[hour]! += simWm.minutes;
 	}
 
