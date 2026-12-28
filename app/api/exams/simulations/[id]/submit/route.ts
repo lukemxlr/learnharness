@@ -1,4 +1,4 @@
-import { ModelsNotConfiguredError, ProviderKeyMissingError } from "@/src/core";
+import { differingExamAnswers, ModelsNotConfiguredError, ProviderKeyMissingError, type ExamAnswerEdits } from "@/src/core";
 import {
 	clarifyExamSimulationTask,
 	ExamSimConflictError,
@@ -64,16 +64,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 			return Response.json({ simulation: updated });
 		}
 
-		if (
-			(body.answers && typeof body.answers === "object") ||
-			typeof body.elapsedSeconds === "number"
-		) {
-			saveExamSimulationDraft(id, {
-				...(body.answers && typeof body.answers === "object"
-					? { answers: body.answers as Record<string, { text?: string; attachmentIds?: string[]; flagged?: boolean }> }
-					: {}),
+		const answers = body.answers && typeof body.answers === "object" ? body.answers as ExamAnswerEdits : undefined;
+		if (answers || typeof body.elapsedSeconds === "number") {
+			const saved = saveExamSimulationDraft(id, {
+				answers,
 				...(typeof body.elapsedSeconds === "number" ? { elapsedSeconds: body.elapsedSeconds } : {}),
 			});
+			if (answers && saved && Object.keys(differingExamAnswers(answers, saved.answers)).length) {
+				return Response.json({
+					code: "EXAM_ANSWER_CONFLICT",
+					error: "Review the answers changed on another device before grading.",
+					simulation: saved,
+				}, { status: 409 });
+			}
 		}
 
 		const graded = await submitAndGradeExamSimulation(id);

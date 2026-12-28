@@ -330,7 +330,7 @@ export function saveExamSimulationDraft(
 	}
 	if (patch.goodNotesPages !== undefined && patch.goodNotesAttachmentId !== undefined) {
 		if (!sim.goodNotesUpload || sim.goodNotesUpload.attachmentId !== patch.goodNotesAttachmentId) {
-			throw new Error("GoodNotes PDF was replaced — reload the latest pages before changing links.");
+			throw new ExamSimConflictError("GoodNotes PDF was replaced — reload the latest pages before changing links.");
 		}
 	}
 

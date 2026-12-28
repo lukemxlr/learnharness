@@ -242,6 +242,15 @@ export function taskHasUnresolvedGoodNotesPages(sim: MockExamSimulation, taskId:
 	return false;
 }
 
+function examAssessmentScore(result: ExamTaskGradeResult, points: number, maxPoints: number) {
+	const ratio = maxPoints > 0 ? points / maxPoints : 0;
+	const outcome: EvidenceOutcome = ratio >= 0.85 ? "solved" : ratio >= 0.4 ? "partial" : "incorrect";
+	const { conceptual, execution, careless } = result.errorSplit;
+	const missClass: MissClass | null = outcome === "solved" ? null : result.missClass ??
+		(conceptual >= execution && conceptual >= careless ? "structural" : careless > execution ? "careless" : "execution");
+	return { outcome, missClass, score: Math.round(ratio * 1000) / 1000 };
+}
+
 /**
  * Converts a graded exam simulation into immutable M1 EvidenceEntry records
  * ONLY when explicitly confirmed by the learner.
@@ -266,38 +275,16 @@ export function buildEvidenceEntriesFromExamSim(
 		}
 
 		const pts = effectiveTaskPoints(res);
-		const ratio = task.maxPoints > 0 ? pts / task.maxPoints : 0;
-		const outcome: EvidenceOutcome =
-			ratio >= 0.85 ? "solved" : ratio >= 0.4 ? "partial" : "incorrect";
-
 		const competencyIds = task.competencyIds.length > 0 ? [...task.competencyIds] : [];
 		const hasManualOverride = typeof res.overridePoints === "number";
-		const missClass: MissClass | null =
-			outcome === "solved"
-				? null
-				: res.missClass ??
-					(res.errorSplit.conceptual >= res.errorSplit.execution &&
-					res.errorSplit.conceptual >= res.errorSplit.careless
-						? "structural"
-						: res.errorSplit.careless > res.errorSplit.execution
-							? "careless"
-							: "execution");
-
 		const topicLabel =
 			competencyIds.length > 0
 				? competencyTitleMap.get(competencyIds[0]!) ?? task.title
 				: task.title;
 
 		const originalAssessment = {
-			outcome:
-				(task.maxPoints > 0 ? res.awardedPoints / task.maxPoints : 0) >= 0.85
-					? ("solved" as const)
-					: (task.maxPoints > 0 ? res.awardedPoints / task.maxPoints : 0) >= 0.4
-						? ("partial" as const)
-						: ("incorrect" as const),
+			...examAssessmentScore(res, res.awardedPoints, task.maxPoints),
 			rung: "R0" as const,
-			missClass,
-			score: task.maxPoints > 0 ? Math.round((res.awardedPoints / task.maxPoints) * 1000) / 1000 : 0,
 			verdict: res.summaryFeedback,
 			gradingMethod: "exam_rubric" as const,
 		};
@@ -329,10 +316,8 @@ export function buildEvidenceEntriesFromExamSim(
 							actor: "learner",
 							isManualOverride: true,
 							newAssessment: {
-								outcome,
+								...examAssessmentScore(res, pts, task.maxPoints),
 								rung: "R0",
-								missClass,
-								score: Math.round(ratio * 1000) / 1000,
 								verdict: `${res.summaryFeedback} (Adjusted to ${pts}/${task.maxPoints} pts)`,
 								gradingMethod: "manual",
 							},

@@ -203,40 +203,44 @@ function normalizeTopicKey(title: string): string {
 export function reconcileNodesPreservingProgress(
 	existingNodes: readonly RoadmapNode[],
 	incomingNodes: readonly RoadmapNode[],
+	identity: "stable" | "positional" = "stable",
 ): RoadmapNode[] {
 	if (existingNodes.length === 0) return [...incomingNodes];
 	const byId = new Map(existingNodes.map((n) => [n.id, n]));
-	const byTitle = new Map<string, RoadmapNode>();
-	for (const node of existingNodes) {
-		const key = normalizeTopicKey(node.title);
-		if (key && !byTitle.has(key)) byTitle.set(key, node);
-	}
 	const claimedExistingIds = new Set<string>();
-	const idRemap = new Map<string, string>();
+	const matches = new Map<RoadmapNode, RoadmapNode>();
+	const claim = (incoming: RoadmapNode, existing: RoadmapNode | undefined) => {
+		if (!existing || matches.has(incoming) || claimedExistingIds.has(existing.id)) return;
+		matches.set(incoming, existing);
+		claimedExistingIds.add(existing.id);
+	};
+	const sameTitle = (a: RoadmapNode, b: RoadmapNode) => normalizeTopicKey(a.title) === normalizeTopicKey(b.title);
+	// Coach edits preserve IDs across renames. Typed lists regenerate IDs
+	// by position, so only a matching title can identify an existing topic.
+	for (const incoming of incomingNodes) {
+		const existing = byId.get(incoming.id);
+		if (existing && (identity === "stable" || sameTitle(existing, incoming))) claim(incoming, existing);
+	}
+	for (const incoming of incomingNodes) {
+		if (matches.has(incoming) || !normalizeTopicKey(incoming.title)) continue;
+		claim(incoming, existingNodes.find((n) => !claimedExistingIds.has(n.id) && sameTitle(n, incoming)));
+	}
 
+	const idRemap = new Map<string, string>();
 	const merged = incomingNodes.map((incoming) => {
-		let match: RoadmapNode | undefined;
-		const idMatch = byId.get(incoming.id);
-		if (idMatch && !claimedExistingIds.has(idMatch.id)) {
-			match = idMatch;
-		} else {
-			const titleMatch = byTitle.get(normalizeTopicKey(incoming.title));
-			if (titleMatch && !claimedExistingIds.has(titleMatch.id)) {
-				match = titleMatch;
-			}
+		const match = matches.get(incoming);
+		if (!match) {
+			if (identity === "stable") return incoming;
+			// Even vacant positions can have linked chats from a deleted topic.
+			const id = `node_${randomUUID().slice(0, 8)}`;
+			idRemap.set(incoming.id, id);
+			return { ...incoming, id };
 		}
-		if (!match) return incoming;
-		claimedExistingIds.add(match.id);
-		if (incoming.id !== match.id) {
-			idRemap.set(incoming.id, match.id);
-		}
-		const mergedCompetencyIds = Array.from(
-			new Set([...match.competencyIds, ...incoming.competencyIds]),
-		);
+		if (incoming.id !== match.id) idRemap.set(incoming.id, match.id);
 		return {
 			...incoming,
 			id: match.id,
-			competencyIds: mergedCompetencyIds,
+			competencyIds: Array.from(new Set([...match.competencyIds, ...incoming.competencyIds])),
 		};
 	});
 
@@ -867,7 +871,7 @@ async function runGoalArchitectAction(goalId: string, action: GoalArchitectActio
 				excludedTopics: action.excludedTopics,
 				permittedAids: action.permittedAids,
 			});
-			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes);
+			const reconciledNodes = reconcileNodesPreservingProgress(fresh.nodes, plan.nodes, "positional");
 			const linkedNodes = linkCompetenciesForNodes(fresh, reconciledNodes);
 			const updated: LearningGoal = {
 				...fresh,
