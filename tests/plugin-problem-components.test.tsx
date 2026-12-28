@@ -200,6 +200,22 @@ test("late renderer publications cannot mutate a revoked generation's draft", as
   assert.deepEqual(f.draft.submission, { status: "ready", value: "initial code" });
 });
 
+test("Cmd+Enter submits from practice thinking but leaves an external field alone", async () => {
+  const f = await fixture();
+  const shortcut = async (target: HTMLElement) => {
+    target.focus();
+    let claimed = false;
+    await act(async () => { capturePluginQuestionKey({ key: "Enter", metaKey: true, target, preventDefault() { claimed = true; } } as unknown as KeyboardEvent); });
+    return claimed;
+  };
+  const outside = document.createElement("textarea");
+  document.body.append(outside);
+  assert.equal(await shortcut(outside), false);
+  assert.equal(f.state.inputs.length, 0);
+  assert.equal(await shortcut(document.querySelector<HTMLElement>('[data-testid="practice-thinking-field"] [data-file-path-input]')!), true);
+  assert.equal(f.state.inputs.length, 1);
+});
+
 test("unhandled editor Escape moves directly to thinking without submitting or discarding", async () => {
   const f = await fixture(); const textarea = document.querySelector("#code-editor") as HTMLElement; textarea.focus(); let claimed = false;
   await act(async () => { capturePluginQuestionKey({ key: "Escape", target: textarea, preventDefault() { claimed = true; } } as unknown as KeyboardEvent); });

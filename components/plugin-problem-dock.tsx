@@ -111,6 +111,7 @@ export function PluginProblemDockContent(props: PluginProblemDockProps & { regis
       const now = current.current;
       return now.ready && now.reconciliation === "ready" && now.expanded && now.available && !!lease.current?.mounted && owner.current === now.registration && ownerKey.current === now.key && isInteractionScopeEligible(root.current, controller);
     },
+    card: target => target instanceof Node && !!root.current?.contains(target),
     contains: target => target instanceof Node && !!editor.current?.contains(target),
     key: key => lease.current?.key(key) ?? "pass",
     submit: () => { void latestSubmit.current(); },

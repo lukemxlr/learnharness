@@ -211,8 +211,10 @@ lives, not necessarily model destruction/reload/restart. No persistent draft for
 
 ## 8. Keyboard, dictation and native UI
 
-Host Enter submits; Shift+Enter edits a newline; reserved Cmd/Ctrl+Enter submits subject
-to readiness/IME. Offer plain Tab, Enter, Shift+Enter and Escape to the active eligible
+Host Enter submits. Shift+Enter edits a newline. Cmd/Ctrl+Enter submits a ready answer
+inside the expanded question card, including the thinking field, unless IME composition
+is active. Outside the card, the focused surface owns the shortcut.
+Offer plain Tab, Enter, Shift+Enter and Escape to the active eligible
 editor first. `handled` claims once; omission/`pass` uses host defaults. Tab uses the
 private host field chain, not browser traversal. Unhandled Escape moves to the next host
 field (or blurs an editor-only chain), claiming that event without also discarding or

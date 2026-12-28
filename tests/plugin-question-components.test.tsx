@@ -240,6 +240,30 @@ async function pressQuestionKey(key: string, extra = {}) {
 	return event;
 }
 
+for (const modifier of ["ctrlKey", "metaKey"] as const) test(`${modifier}+Enter belongs to the whole plugin question card and leaves external fields alone`, async () => {
+	const f = await fixture({ thinking: true });
+	const outside = document.createElement("textarea");
+	document.body.append(outside);
+	outside.focus();
+	const extra = { [modifier]: true };
+	const external = await pressQuestionKey("Enter", extra);
+	assert.equal(f.state.sent.length, 0);
+	assert.equal(external.defaultPrevented, false);
+	assert.equal(pluginQuestionKeySuppressed(external), false);
+
+	const thinking = document.querySelector<HTMLElement>('[data-testid="thinking-field"] [data-file-path-input]')!;
+	thinking.focus();
+	for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+		const composing = await pressQuestionKey("Enter", { ...extra, ...ime });
+		assert.equal(composing.defaultPrevented, false);
+		assert.equal(f.state.sent.length, 0);
+	}
+	const inside = await pressQuestionKey("Enter", extra);
+	assert.equal(inside.defaultPrevented, true);
+	assert.equal(pluginQuestionKeySuppressed(inside), true);
+	assert.equal(f.state.sent.length, 1);
+});
+
 for (const hook of ["absent", "pass"] as const) for (const field of ["thinking", "reading", "none"] as const) test(`${hook} editor Escape moves directly to ${field}, claims that event and preserves the following host Enter`, async () => {
 	const calls: string[] = [];
 	const f = await fixture({ keyboard: true, thinking: field === "thinking", check: field === "reading", ...(hook === "pass" ? { handleKeyDown(key) { calls.push(key); return "pass"; } } : {}) });
@@ -260,7 +284,11 @@ for (const hook of ["absent", "pass"] as const) for (const field of ["thinking",
 	if (field !== "none") Object.defineProperty(next, "isContentEditable", { configurable: true, value: true });
 	await pressQuestionKey("Enter");
 	assert.equal(f.state.sent.length, field === "reading" ? 0 : 1, "the next Enter preserves the existing host field default (reading keeps its newline)");
-	if (field === "reading") { await pressQuestionKey("Enter", { ctrlKey: true }); assert.equal(f.state.sent.length, 1, "the reserved host chord still submits from reading"); }
+	if (field === "reading") {
+		await pressQuestionKey("Enter", { ctrlKey: true });
+		assert.equal(f.state.sent.length, 0, "Thinking while reading is outside the question card");
+		assert.notEqual(document.activeElement, next);
+	}
 	assert.deepEqual(calls, hook === "pass" ? ["Escape"] : []);
 	if (field === "none") {
 		await pressQuestionKey("Tab"); assert.equal(document.activeElement, editor, "Tab re-enters the existing local editor chain");

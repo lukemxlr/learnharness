@@ -166,7 +166,9 @@ callbacks, registration replacements, and cleanup cannot mutate a successor gene
 Keyboard behavior shares the existing plugin-editor ownership/IME/layer guards: handled
 keys stay with the editor; unhandled Enter submits, Shift+Enter is native editing,
 Tab cycles host fields, and unhandled Escape moves directly from editor to thinking.
-The reserved Ctrl/Cmd+Enter chord submits. Escape outside the editor retains native
+Ctrl/Cmd+Enter submits a ready answer inside the expanded problem card, including
+the thinking field. Outside the card, the focused surface owns the shortcut.
+Escape outside the editor retains native
 practice discard-confirmation precedence. The host still owns thinking dictation.
 
 `mountSubmitted` is optional and receives the exact accepted `submission` plus optional
