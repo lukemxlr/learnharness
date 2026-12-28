@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowDownIcon, ArrowUpIcon, BookOpenCheckIcon, FolderOpenIcon, GraduationCapIcon, LayoutDashboardIcon, LayoutGridIcon, PinIcon, PinOffIcon, PlusIcon, Share2Icon, XIcon } from "lucide-react";
 import { HostDialog } from "./host-dialog";
+import { focusKeyboardVisible } from "./focus-visible";
 import { placedPluginActions, PluginSidebarNavItem } from "./plugin-chrome";
 import { usePlugins } from "./plugins";
 import { useSettingsDialog } from "./settings/settings-dialog";
@@ -22,9 +23,34 @@ const today = { id: "today", href: "/dashboard", label: "Today", testid: "nav-da
 const row = "flex min-h-11 min-w-0 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors text-muted-foreground hover:bg-accent/60 hover:text-foreground";
 const control = "inline-flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-accent disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-ring";
 
+function focusControl(element: HTMLElement | null) {
+	if (focusKeyboardVisible(element, true)) element?.scrollIntoView({ block: "nearest" });
+}
+
+// The app suppresses native Tab, and the drawer defers to the active modal.
+function cycleAreas(event: KeyboardEvent<HTMLDivElement>) {
+	if (event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing) return;
+	event.preventDefault();
+	event.stopPropagation();
+	const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, a[href]"));
+	const index = items.findIndex(item => item === document.activeElement);
+	const next = index < 0 ? (event.shiftKey ? items.length - 1 : 0) : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+	focusControl(items[next] ?? null);
+}
+
 export function SidebarNavigation({ pathname, onNavigate }: { pathname: string | null; onNavigate: (href?: string) => void }) {
 	const [pins, setPins] = useState(DEFAULT_PINS);
 	const [editing, setEditing] = useState(false);
+	const frame = useRef<HTMLDivElement>(null);
+	const refocus = useRef<{ id: string; action: string } | null>(null);
+	useLayoutEffect(() => {
+		const pending = refocus.current;
+		refocus.current = null;
+		if (!pending) return;
+		// Pinning moves a row between sections, and a move can disable its own arrow.
+		const row = frame.current?.querySelector(`[data-area="${CSS.escape(pending.id)}"]`);
+		if (row) focusControl(row.querySelector<HTMLElement>(`[data-adjust="${pending.action}"]:enabled`) ?? row.querySelector('[data-adjust="pin"]'));
+	}, [pins]);
 	const { snapshot } = usePlugins();
 	const { open: openSettings } = useSettingsDialog();
 	useEffect(() => {
@@ -74,16 +100,21 @@ export function SidebarNavigation({ pathname, onNavigate }: { pathname: string |
 		const index = shown.indexOf(id);
 		const pinned = index >= 0;
 		const label = (pinned ? "Unpin " : "Pin ") + area.label;
-		return <div key={id} className="flex items-center border-b border-border/50 py-1">
+		function adjust(action: "up" | "down" | "pin", keyboard: boolean) {
+			if (keyboard) refocus.current = { id, action };
+			if (action === "pin") save(pinned ? pins.filter(key => key !== id) : [...pins, id]);
+			else save(movePin(pins, available, id, action === "up" ? -1 : 1));
+		}
+		return <div key={id} data-area={id} className="flex items-center border-b border-border/50 py-1">
 			<div className="min-w-0 flex-1">{area.render(true)}</div>
 			{pinned && <>
 				<button type="button" className={control} disabled={index === 0} aria-label={`Move ${area.label} up`}
-					onClick={() => save(movePin(pins, available, id, -1))}><ArrowUpIcon className="size-4" /></button>
+					data-adjust="up" onClick={e => adjust("up", e.detail === 0)}><ArrowUpIcon className="size-4" /></button>
 				<button type="button" className={control} disabled={index === shown.length - 1} aria-label={`Move ${area.label} down`}
-					onClick={() => save(movePin(pins, available, id, 1))}><ArrowDownIcon className="size-4" /></button>
+					data-adjust="down" onClick={e => adjust("down", e.detail === 0)}><ArrowDownIcon className="size-4" /></button>
 			</>}
 			<button type="button" className={control} title={label} aria-label={label}
-				onClick={() => save(pinned ? pins.filter(key => key !== id) : [...pins, id])}>
+				data-adjust="pin" onClick={e => adjust("pin", e.detail === 0)}>
 				{pinned ? <PinOffIcon className="size-4" /> : <PinIcon className="size-4" />}
 			</button>
 		</div>;
@@ -98,7 +129,7 @@ export function SidebarNavigation({ pathname, onNavigate }: { pathname: string |
 		</nav>
 		<HostDialog open={editing} onClose={() => setEditing(false)} aria-label="All areas"
 			backdropProps={{ className: "fixed inset-0 grid place-items-center bg-black/45 p-2" }}
-			frame={<div className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-2xl border border-border bg-background text-foreground shadow-xl" />}>
+			frame={<div ref={frame} onKeyDown={cycleAreas} className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-2xl border border-border bg-background text-foreground shadow-xl" />}>
 			<div className="flex items-center justify-between px-4 pt-3">
 				<h2 className="font-title text-xl">All areas</h2>
 				<button type="button" className={control} aria-label="Close all areas" onClick={() => setEditing(false)}><XIcon className="size-5" /></button>

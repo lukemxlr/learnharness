@@ -1,9 +1,21 @@
 import { expect, test } from "@playwright/test";
+import fs from "node:fs";
 import path from "node:path";
-import { bootStack, loginApi, loginBrowser } from "../helpers/e2e-session.mjs";
+import { pathToFileURL } from "node:url";
+import { resolveRepoDir } from "../harness/server-controller.mjs";
+import { bootStack, loginApi, loginBrowser, prepareStack } from "../helpers/e2e-session.mjs";
 import { assertElementUnoccluded } from "../helpers/layout-assertions.mjs";
 
 test.setTimeout(120_000);
+
+async function setPlugin(baseUrl, cookie, id, enabled) {
+	const res = await fetch(baseUrl + "/api/plugins/" + id, {
+		method: "PUT",
+		headers: { Cookie: cookie, Origin: baseUrl, "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json" },
+		body: JSON.stringify({ enabled }),
+	});
+	expect(res.ok, id).toBeTruthy();
+}
 
 async function capture(page, name) {
 	if (process.env.LH_E2E_ARTIFACTS_DIR) {
@@ -33,8 +45,21 @@ test("A02: shortcuts survive reload and remain available in the drawer", async (
 		await expect.poll(order).toEqual(["goals", "flashcards", "graph", "progress"]);
 		await page.setViewportSize({ width: 507, height: 820 });
 		await page.getByRole("button", { name: "Open menu" }).click();
-		await areas.click();
+		await areas.press("Enter");
 		await expect(dialog).toBeVisible();
+		await page.keyboard.press("Shift+Tab");
+		await expect(dialog.getByRole("button", { name: "Restore defaults" })).toBeFocused();
+		await page.keyboard.press("Tab");
+		await expect(dialog.getByRole("button", { name: "Close all areas" })).toBeFocused();
+		const unpin = dialog.getByRole("button", { name: "Unpin Knowledge Graph" });
+		await unpin.press("Enter");
+		await expect(dialog.getByRole("button", { name: "Pin Knowledge Graph" })).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(unpin).toBeFocused();
+		await page.keyboard.press("Shift+Tab");
+		await expect(dialog.getByRole("button", { name: "Move Knowledge Graph up" })).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(dialog.getByRole("button", { name: "Move Knowledge Graph up" })).toBeFocused();
 		await capture(page, "a02-areas-507");
 		await dialog.getByRole("button", { name: "Restore defaults" }).click();
 		await dialog.getByRole("link", { name: "Knowledge Graph" }).click();
@@ -47,6 +72,15 @@ test("A02: shortcuts survive reload and remain available in the drawer", async (
 			await page.setViewportSize({ width, height: 820 });
 			await assertElementUnoccluded(page, today);
 			await assertElementUnoccluded(page, search);
+			await search.click();
+			await search.fill("Vector");
+			await expect(search).toHaveValue("Vector");
+			await expect.poll(() => search.evaluate(input => input.clientWidth >= input.scrollWidth)).toBe(true);
+			if (width === 375) await capture(page, "a02-graph-search-375");
+			await search.fill("");
+			await search.blur();
+			await assertElementUnoccluded(page, page.getByTestId("open-chain-table"));
+			await assertElementUnoccluded(page, page.getByTestId("import-notes"));
 			await capture(page, "a02-graph-" + width);
 			await page.getByRole("button", { name: "Open menu" }).click();
 			await expect(areas).toBeVisible();
@@ -115,6 +149,45 @@ test("A02: active goals and history keep the same session through folder moves a
 	} finally { await stack.cleanup(); }
 });
 
+test("A02: new plugin actions start in All areas and only chosen shortcuts return", async ({ page }) => {
+	const fixture = path.join(resolveRepoDir(), "plugins/ui-showcase/tests/surface-fixture.mjs");
+	const { surfaceProofFixture } = await import(pathToFileURL(fixture).href);
+	const stack = await prepareStack();
+	try {
+		const dir = path.join(stack.ctrl.dataDir, "plugins", surfaceProofFixture.id, "dist");
+		fs.mkdirSync(dir, { recursive: true });
+		for (const [file, text] of Object.entries(surfaceProofFixture.files)) {
+			fs.writeFileSync(path.join(dir, file), text, { flag: "wx" });
+		}
+		await stack.ctrl.start();
+		const { cookie } = await loginApi(stack.baseUrl);
+		const toggle = enabled => setPlugin(stack.baseUrl, cookie, surfaceProofFixture.id, enabled);
+		await toggle(true);
+		await loginBrowser(page, stack.baseUrl);
+		// The draft hosts plugin surfaces. Today has no surface boundary.
+		await page.getByTestId("new-session").click();
+		await expect(page).toHaveURL(/\/chat\/new$/);
+		await expect(page.locator("[data-session-surface-region]")).toBeAttached();
+		const shortcuts = page.locator('nav [data-plugin-action^="surface-proof/"]');
+		const dialog = page.getByRole("dialog", { name: "All areas" });
+		await page.getByTestId("nav-all-areas").click();
+		const pin = dialog.getByRole("button", { name: "Pin Surface proof: evidence" });
+		await expect(pin).toBeVisible();
+		await expect(shortcuts).toHaveCount(0);
+		await pin.click();
+		await dialog.locator('[data-plugin-action="surface-proof/open"]').click();
+		await expect(dialog).toBeHidden();
+		await expect(page.locator('[data-surface-proof="surface"]')).toBeVisible();
+		await expect(shortcuts).toHaveCount(1);
+		await toggle(false);
+		await expect(shortcuts).toHaveCount(0);
+		await toggle(true);
+		await expect(shortcuts).toHaveCount(1);
+		await shortcuts.click();
+		await expect(page).toHaveURL(/\/plugins\/surface-proof\/evidence$/);
+	} finally { await stack.cleanup(); }
+});
+
 test("A02: switching Flashcards keeps exactly one shortcut in its chosen position", async ({ page }) => {
 	const stack = await bootStack();
 	try {
@@ -126,17 +199,19 @@ test("A02: switching Flashcards keeps exactly one shortcut in its chosen positio
 		await page.getByRole("button", { name: "Move Flashcards up" }).click();
 		await page.keyboard.press("Escape");
 		for (const enabled of [true, false, true]) {
-			const res = await fetch(stack.baseUrl + "/api/plugins/flashcards", {
-				method: "PUT",
-				headers: { Cookie: cookie, Origin: stack.baseUrl, "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json" },
-				body: JSON.stringify({ enabled }),
-			});
-			expect(res.ok).toBeTruthy();
+			await setPlugin(stack.baseUrl, cookie, "flashcards", enabled);
 			await page.reload();
 			await expect(cards).toHaveCount(1);
 			if (enabled) await expect(cards.locator('[data-plugin-action="flashcards/open-sidebar"]')).toBeVisible();
 			else await expect(cards).toContainText("Set up Flashcards");
 			await expect(page.locator("nav [data-area]").nth(1)).toHaveAttribute("data-area", "flashcards");
 		}
+		await page.getByTestId("nav-all-areas").click();
+		const areas = page.getByRole("dialog", { name: "All areas" });
+		await areas.getByRole("button", { name: "Unpin Flashcards" }).click();
+		await areas.getByRole("button", { name: "Flashcards", exact: true }).click();
+		await expect(areas).toBeHidden();
+		await expect(page).toHaveURL(/\/plugins\/flashcards\/library$/);
+		await expect(cards).toHaveCount(0);
 	} finally { await stack.cleanup(); }
 });

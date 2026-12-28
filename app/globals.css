@@ -755,6 +755,18 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 		padding-inline: 0;
 	}
 }
+/* On narrow screens the magnifier is the tap target. Expand the input
+   over adjacent graph actions while typing, keeping navigation clear. */
+@container graph-page (width < 28rem) {
+	.lh-graph-search { min-width: 2.75rem; padding-inline: 0; }
+	.lh-graph-search input { padding-inline: 0.25rem; }
+	.lh-graph-search input::placeholder { color: transparent; }
+	.lh-graph-search svg { left: 50%; translate: -50% -50%; }
+	.lh-graph-search:has(input:not(:placeholder-shown)) svg,
+	.lh-graph-search:focus-within svg { display: none; }
+	.lh-graph-search:focus-within { z-index: 1; }
+	.lh-graph-search input:focus { width: calc(100% + 9.25rem); }
+}
 .lh-wco-reveal {
 	margin-right: var(--lh-wco-right, 0px);
 }

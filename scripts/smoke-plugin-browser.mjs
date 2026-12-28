@@ -597,18 +597,25 @@ export async function verifyPluginBrowser(url, options = {}) {
 
 		evidence.stage = "UI enable and external ESM activation";
 		await toggle(true);
-		await page.waitForSelector(SIDEBAR_LINK);
+		await closeSettings();
+		await page.locator('[data-testid="nav-all-areas"]').click();
+		const areas = '[role="dialog"][aria-label="All areas"]';
+		await page.waitForSelector(`${areas} ${SIDEBAR_LINK}`, { visible: true });
+		assert.equal(await page.$$eval(`${areas} [data-plugin-action^="native-smoke/"]`, nodes => nodes.length), 9);
+		assert.equal(await page.$$eval(`nav ${SIDEBAR_LINK}`, nodes => nodes.length), 0);
+		await page.locator(`${areas} [data-area="plugin:native-smoke/open-sidebar"] [data-adjust="pin"]`).click();
+		await page.locator(`${areas} [aria-label="Close all areas"]`).click();
+		await page.waitForSelector(`nav ${SIDEBAR_LINK}`, { visible: true });
 		const sidebarLayout = await page.$eval('[data-testid="sidebar-actions"]', node => ({
 			columns: getComputedStyle(node).gridTemplateColumns.split(" ").length,
 			children: node.children.length, scrollable: node.scrollHeight > node.clientHeight,
 			first: node.children[0]?.getAttribute("data-testid"),
 			second: node.children[1]?.getAttribute("data-testid"),
 		}));
-		assert.equal(sidebarLayout.columns, 2); assert.equal(sidebarLayout.children, 11);
-		assert.equal(sidebarLayout.scrollable, true);
+		assert.equal(sidebarLayout.columns, 2); assert.equal(sidebarLayout.children, 2);
+		assert.equal(sidebarLayout.scrollable, false);
 		assert.deepEqual([sidebarLayout.first, sidebarLayout.second], ["new-session", "new-session-practice"]);
-		evidence.assertions.push("Sidebar puts New Lesson and Practice Problems in the first row and scrolls above ten total buttons");
-		await closeSettings();
+		evidence.assertions.push("All nine plugin placements are available in All areas. Pinning one leaves the two session starters intact.");
 		await openProof();
 		for (const asset of ["/plugin-loader.js", `${PLUGIN}/assets/main.js`, `${PLUGIN}/assets/assets/helper.js`, `${PLUGIN}/assets/assets/markdown-proof.js`, `${PLUGIN}/assets/assets/question-proof.js`, `${PLUGIN}/assets/assets/session-proof.js`]) {
 			assert.ok(evidence.responses.some(entry => new URL(entry.url).pathname === asset && entry.status === 200), `Browser did not load the actual runtime module asset: ${asset}`);

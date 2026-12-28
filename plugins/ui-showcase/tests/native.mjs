@@ -31,7 +31,12 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
   }, {}, { id, expected, root });
   const click = id => page.locator(button(id)).click();
   const reset = id => click(`reset-${id}`);
-  const openGallery = async () => { await page.locator('[data-plugin-action="ui-showcase/gallery-sidebar"]').click(); await page.waitForSelector(gallery, { visible: true }); };
+  const runSidebarAction = async key => {
+    await page.locator('[data-testid="nav-all-areas"]').click();
+    await page.locator(`[role="dialog"][aria-label="All areas"] [data-plugin-action="${key}"]`).click();
+    await page.waitForSelector('[role="dialog"][aria-label="All areas"]', { hidden: true });
+  };
+  const openGallery = async () => { await runSidebarAction('ui-showcase/gallery-sidebar'); await page.waitForSelector(gallery, { visible: true }); };
   const openFixtureSession = async (practice = false) => {
     const title = practice ? fixture.practiceTitle : fixture.chatTitle, id = practice ? fixture.practiceChatId : fixture.chatId;
     const rows = '[data-testid="session-row"], [data-testid="session-row-kbd"]';
@@ -793,8 +798,7 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
   evidence.assertions.push('Gallery direct openSurface captures the plugin page body without an opaque target. Background updates and nested menu/dialog/Settings retain identical parent draft DOM; top-only close restores focus. Real navigation aborts the gallery and old controls, and reentry starts fresh. Original explicit Native-target proof above remains intact.');
 
   const proofSurface = '[data-surface-proof="surface"]', proofState = '[data-surface-proof="state"]';
-  const proofAction = id => `[data-plugin-action="surface-proof/${id}"]`;
-  const openProof = async id => { await page.waitForSelector(proofAction(id), { visible: true }); await page.locator(proofAction(id)).click(); };
+  const openProof = id => runSidebarAction(`surface-proof/${id}`);
   const closeProof = async () => {
     await page.locator(`[data-plugin-session-surface-frame]:has(${proofSurface}) button[aria-label="Close"]`).click();
     await page.waitForSelector(proofSurface, { hidden: true });
