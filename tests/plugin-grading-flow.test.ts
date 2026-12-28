@@ -90,6 +90,19 @@ async function fixture(t: TestContext, grade: (context: PluginQuestionGradingCon
 		factoryCalls: () => factoryCalls, teacherInput: () => teacherInput, engineModel: () => engineModel };
 }
 
+test("A03: Today offers a saved plugin question only while it can be answered", async t => {
+	const { getDashboardSnapshot } = await import("../src/server/dashboard.ts");
+	const f = await fixture(t, () => true);
+	const pending = () => getDashboardSnapshot().recentSessions.find(s => s.id === f.chat.id)?.pendingQuestion;
+	assert.equal(pending(), true);
+	const posed = f.saved().messages;
+	await f.settle(await f.post());
+	assert.equal(pending(), false);
+	chatStore.saveMessages(f.chat.id, posed.map(message => message.role === "assistant"
+		? { ...message, lhQuestions: { "0": { protocolVersion: 99 } } } as unknown as LhMessage : message));
+	assert.equal(pending(), false);
+});
+
 for (const result of [false, null] as const) {
 	test(`inline grading saves ${result} before exactly one teacher continuation and exposes attachable busy state`, { timeout: 10000 }, async t => {
 		const started = deferred<void>(), release = deferred<JsonValue>(); let grades = 0;

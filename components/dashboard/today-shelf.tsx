@@ -2,13 +2,14 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowRightIcon, BookOpenCheckIcon, CheckIcon, ClockIcon, LayersIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
+import { formatDateKey, formatShortDate, MASTERY_VISUALS, todayDateKey } from "@/components/ui/study-format";
 import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction } from "@/src/core";
 
 const tabs = ["Continue", "Suggestions", "Achievements"] as const;
 
-export function TodayShelf({ snapshot, resumeId, suggestions, budget, launchingId, startAction, resetSkips }: {
+export function TodayShelf({ snapshot, localDay, resumeId, suggestions, budget, launchingId, startAction, resetSkips }: {
 	snapshot: DashboardSnapshot;
+	localDay: string;
 	resumeId?: string;
 	suggestions: RecommendedAction[];
 	budget: number;
@@ -21,6 +22,11 @@ export function TodayShelf({ snapshot, resumeId, suggestions, budget, launchingI
 	const showFlashcards = snapshot.flashcards.enabled && snapshot.flashcards.available &&
 		(snapshot.flashcards.totalCards > 0 || snapshot.flashcards.dueNow > 0);
 	const achievements = snapshot.achievements ?? [];
+	function displayDate(iso: string) {
+		if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatDateKey(iso);
+		const date = new Date(iso);
+		return localDay && Number.isFinite(date.getTime()) ? formatDateKey(todayDateKey(date)) : formatShortDate(iso);
+	}
 
 	return (
 		<div className="min-w-0 [overflow-wrap:anywhere]">
@@ -72,12 +78,13 @@ export function TodayShelf({ snapshot, resumeId, suggestions, budget, launchingI
 					)}
 					{sessions.map(session => (
 						<Link prefetch={false} key={session.id} href={`/chat/${session.id}`} aria-label={`Resume ${session.title}`}
+							aria-describedby={"today-status-" + session.id}
 							className="flex min-h-11 items-center gap-3 py-3 hover:bg-accent/40">
 							<div className="min-w-0 flex-1">
 								<p className="line-clamp-2 font-medium">{session.title}</p>
-								<p className="text-sm text-muted-foreground">
+								<p id={"today-status-" + session.id} className="text-sm text-muted-foreground">
 									{session.pendingProblem ? "Open problem" : session.pendingQuestion ? "Unanswered question" : session.kind === "practice" ? "Practice" : "Lesson"}
-									{" · "}{formatShortDate(session.updatedAt)}
+									{" · "}{displayDate(session.updatedAt)}
 								</p>
 							</div>
 							<ArrowRightIcon className="size-4 shrink-0" />
@@ -116,7 +123,7 @@ export function TodayShelf({ snapshot, resumeId, suggestions, budget, launchingI
 							<CheckIcon className="mt-1 size-4 shrink-0 text-[var(--study-ink)]" />
 							<div>
 								<p className="font-medium">{item.title}</p>
-								<p className="text-sm text-muted-foreground">{item.subject} · {formatShortDate(item.at)}</p>
+								<p className="text-sm text-muted-foreground">{item.subject} · {displayDate(item.at)}</p>
 								<p className="text-sm">{item.proofCount > 1 ? "Solved independently on separate checks" : "Solved without hints"}</p>
 							</div>
 						</div>

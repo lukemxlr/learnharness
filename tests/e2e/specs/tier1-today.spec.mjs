@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 import { bootStack, composerInput, createChatSession, loginApi, loginBrowser, prepareStack, viewportContextOptions } from "../helpers/e2e-session.mjs";
 
 test.setTimeout(150_000);
+test.use({ timezoneId: "Europe/Berlin" });
 
 async function capture(page, name) {
 	if (process.env.LH_E2E_ARTIFACTS_DIR) {
@@ -17,7 +18,9 @@ test("A03: due cards and verified achievements stay distinct from assisted work"
 		const dir = stack.ctrl.dataDir;
 		const learner = path.join(dir, "learner");
 		fs.mkdirSync(learner, { recursive: true });
-		const at = new Date(Date.now() - 3_600_000).toISOString();
+		const proofTime = new Date(Date.now() - 2 * 86_400_000);
+		proofTime.setUTCHours(23, 15, 0, 0);
+		const at = proofTime.toISOString();
 		const skills = ["Velocity", "Acceleration"].map(title => ({
 			id: "comp_" + title.toLowerCase(), title, topic: title, subject: "Physics",
 			aliases: [], goalIds: [], roadmapNodeIds: [], createdAt: at, updatedAt: at,
@@ -44,6 +47,9 @@ test("A03: due cards and verified achievements stay distinct from assisted work"
 		await expect(panel).toContainText("Velocity");
 		await expect(panel).not.toContainText("Acceleration");
 		await expect(panel).toContainText("Solved without hints");
+		await expect(panel).toContainText(proofTime.toLocaleDateString("en-US", {
+			month: "short", day: "numeric", year: "numeric", timeZone: "Europe/Berlin",
+		}));
 		await capture(page, "a03-achievements");
 		await panel.getByRole("link", { name: "View progress" }).click();
 		await expect(page).toHaveURL(stack.baseUrl + "/activity");
@@ -118,8 +124,14 @@ test("A03: an unanswered lesson is reachable by touch even after a newer session
 		await hero.getByRole("link").tap();
 		await expect(page).toHaveURL(stack.baseUrl + "/chat/" + chat.id);
 		await expect(page.getByRole("radio").first()).toBeVisible();
-		await createChatSession(stack.baseUrl, cookie, { title: "New lesson" });
-		await page.goto(stack.baseUrl + "/dashboard");
+		const newer = await createChatSession(stack.baseUrl, cookie, { title: "New lesson" });
+		await expect.poll(async () => {
+			const response = await fetch(stack.baseUrl + "/api/dashboard", { headers: { Cookie: cookie } });
+			return (await response.json()).recentSessions[0]?.id;
+		}).toBe(newer.id);
+		await page.goBack();
+		await expect(page).toHaveURL(stack.baseUrl + "/dashboard");
+		await expect(page.getByRole("tabpanel").locator('a[href="/chat/' + newer.id + '"]')).toBeVisible();
 		await expect(hero).toContainText("Up next");
 		await page.getByRole("tabpanel").locator('a[href="/chat/' + chat.id + '"]').tap();
 		await expect(page.getByRole("radio").first()).toBeVisible();

@@ -3,13 +3,14 @@
  * read-only Flashcards summary, recent sessions, and budget-filtered recommendations.
  */
 
-import { buildRecommendationSnapshot, projectActivityEffort, type DashboardSnapshot } from "../core/index.ts";
+import { activeProblemOf, buildRecommendationSnapshot, danglingQuestionOf, pendingPluginQuestionOf, projectActivityEffort, type DashboardSnapshot } from "../core/index.ts";
 import { getOrBuildActivityIndex } from "./activity-index.ts";
+import { projectNativePoseMessages } from "./antigravity-pose.ts";
 import { recentCardSolutions } from "./flashcard-evidence.ts";
 import { readFlashcardsDueSummary } from "./flashcards-summary.ts";
 import { listGoalsWithReadiness } from "./goals.ts";
 import { getLearnerMemorySnapshot } from "./learner-memory.ts";
-import { listChats } from "./chats.ts";
+import { stores } from "./stores.ts";
 
 export function skippedRecommendationIds(req: Request) {
 	const raw = new URL(req.url).searchParams.get("skip") ?? "";
@@ -35,9 +36,17 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 	const activity = projectActivityEffort({
 		index: getOrBuildActivityIndex(), evidence: memory.evidence, competencies: memory.competencies, rangeDays: 84, now,
 	});
-	const recentSessions = listChats()
-		.slice(0, 6)
-		.map((c) => ({ ...c, busy: false, compacting: false }));
+	// Summary flags omit plugin questions. Only open the six visible records,
+	// then use the same saved question authority as the session dock.
+	const recentSessions = stores.chatStore.listChats().slice(0, 6).map(summary => {
+		const record = summary.messageCount ? stores.chatStore.getChat(summary.id) : null;
+		const messages = record ? projectNativePoseMessages(record) : [];
+		return {
+			...summary, busy: false, compacting: false,
+			pendingQuestion: !!(danglingQuestionOf(messages) || pendingPluginQuestionOf(messages)),
+			pendingProblem: !!activeProblemOf(messages),
+		};
+	});
 	const achievements = competencies.flatMap(({ id, title, subject, state }) => {
 		const { lastIndependentProofAt: at, independentProofCount: proofCount, masteryStatus } = state;
 		if (!at || !proofCount || (masteryStatus !== "consolidated" && masteryStatus !== "provisional_independent")) return [];

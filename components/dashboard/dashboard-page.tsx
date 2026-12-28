@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -122,6 +122,18 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 	useServerEvent("exam-sim-changed", () => void refresh());
 	useServerEvent("plugin-message", () => void refresh());
 	useServerResync(() => void refresh());
+	// Browser Back can restore a cached page after changes that occurred
+	// while this listener was unmounted and the shared channel stayed open.
+	const mountRefresh = useRef(refresh);
+	useEffect(() => { mountRefresh.current = refresh; }, [refresh]);
+	useEffect(() => {
+		void mountRefresh.current();
+		const onPageShow = (event: PageTransitionEvent) => {
+			if (event.persisted) void mountRefresh.current();
+		};
+		window.addEventListener("pageshow", onPageShow);
+		return () => window.removeEventListener("pageshow", onPageShow);
+	}, []);
 
 	function handleSkipAction(actionId: string) {
 		const nextSkipped = new Set([...skippedIds, actionId]);
@@ -534,7 +546,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 										</div>
 									</div>
 								)}
-								<TodayShelf snapshot={snapshot} resumeId={resume?.id} budget={budget} suggestions={suggestions}
+								<TodayShelf snapshot={snapshot} localDay={localDay} resumeId={resume?.id} budget={budget} suggestions={suggestions}
 									launchingId={launchingId} startAction={startAction}
 									resetSkips={skippedIds.size && !skipping ? handleResetSkips : undefined} />
 							</section>

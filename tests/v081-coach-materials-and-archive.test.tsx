@@ -1026,7 +1026,7 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 			isColdStart: false, exams: goals, learningGoals: [], heatmap12Weeks: [], flashcards,
 			recentSessions: [{
 				id: "recent", title: "Buffer calculations", kind: "practice" as const, phase: "probe" as const,
-				createdAt: "2026-12-01", updatedAt: "2026-12-02", messageCount: 3,
+				createdAt: "2026-12-01", updatedAt: new Date(2026, 11, 2, 0, 15).toISOString(), messageCount: 3,
 				pendingQuestion: false, pendingProblem: true, busy: false, compacting: false,
 			}],
 			recommendationsByBudget: buildRecommendationsByBudget({ goals, flashcards, competencies: [], watchpoints: [] }),
@@ -1053,13 +1053,17 @@ describe("v0.8.1 Archived Exams: view, restore, and zero-data-loss persistence",
 			));
 			const resume = doc.querySelector('a[href="/chat/recent"]');
 			assert.equal(resume?.getAttribute("aria-label"), "Resume Buffer calculations");
+			const description = resume?.getAttribute("aria-describedby");
+			assert.ok(description);
+			assert.match(doc.getElementById(description)?.textContent ?? "", /Open problem.*Dec 2, 2026/);
 			assert.equal(doc.querySelector('nav[aria-label="Free study"] a[href="/chat/new"]')?.textContent, "Learn");
 			assert.equal(doc.querySelector('nav[aria-label="Free study"] a[href="/chat/new?mode=practice"]')?.textContent, "Practice");
 			const title = after.recommendationsByBudget["25"][0]!.title;
 			assert.ok(!doc.body.textContent?.includes(title));
 			await act(async () => { notify("{}"); notify("{}"); });
-			assert.equal(pending.length, 2);
-			await act(async () => pending[1]!(Response.json(after)));
+			assert.equal(pending.length, 3, "mount revalidation plus two notifications");
+			await act(async () => pending[2]!(Response.json(after)));
+			await act(async () => pending[1]!(Response.json(before)));
 			await act(async () => pending[0]!(Response.json(before)));
 			assert.equal(doc.querySelector('[data-testid="dashboard-next-actions"] h3')?.textContent, title);
 			assert.equal(doc.querySelector('[role="dialog"]'), null);
