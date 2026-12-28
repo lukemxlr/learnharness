@@ -2,6 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPanelLayoutStore, rightPanelLayouts, panelIdentityKey, type PanelIdentity, type PanelIntent, type PanelLayout, type PanelViewKey } from "../components/right-panel-layout.ts";
 import { readViews, writeViews } from "../electron/right-panel-layout-codec.cjs";
+import { needsSessionDrawer } from "../components/right-panel-state.ts";
+
+test("session drawer budgets the docked sidebar even when it is currently hidden", () => {
+	for (const [frame, expected] of [[1180, true], [1199, true], [1200, false], [1280, false]] as const) {
+		assert.equal(needsSessionDrawer(frame, 352, 224, 16), expected);
+	}
+	assert.equal(needsSessionDrawer(1280, 432, 224, 16), false);
+	assert.equal(needsSessionDrawer(1280, 448, 224, 16), true);
+	assert.equal(needsSessionDrawer(1350, 396, 252, 18), false);
+	assert.equal(needsSessionDrawer(1349, 396, 252, 18), true);
+	assert.equal(needsSessionDrawer(1200, 240, 368, 16), true);
+});
 
 const KEY = "lh:right-panel-layout", LEGACY_WIDTH = "lh:right-panel-width";
 const HOME = ["home"] as const, TEACHING = ["draft", "teaching"] as const, PRACTICE = ["draft", "practice"] as const;

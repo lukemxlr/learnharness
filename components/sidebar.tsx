@@ -119,6 +119,7 @@ declare global {
 const SidebarContext = createContext<{
 	open: boolean;
 	requestedOpen: boolean;
+	reportSessionDrawer: (owner: HTMLElement, needed: boolean) => void;
 	isDrawer: boolean;
 	isElectron: boolean;
 	focusMode: boolean;
@@ -128,6 +129,7 @@ const SidebarContext = createContext<{
 }>({
 	open: false,
 	requestedOpen: false,
+	reportSessionDrawer: () => {},
 	isDrawer: false,
 	isElectron: false,
 	focusMode: false,
@@ -168,7 +170,12 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const [desktopOpen, setDesktopOpen] = useState(false);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
-	const [isDrawer, setIsDrawer] = useState(false);
+	const [viewportDrawer, setViewportDrawer] = useState(false);
+	const [drawerOwner, setDrawerOwner] = useState<HTMLElement | null>(null);
+	const reportSessionDrawer = useCallback((owner: HTMLElement, needed: boolean) => {
+		setDrawerOwner(current => needed ? owner : current === owner ? null : current);
+	}, []);
+	const isDrawer = viewportDrawer || drawerOwner !== null;
 	const [isElectron, setIsElectron] = useState(false);
 	const [focusMode, setFocusMode] = useState(false);
 	const [motionEnabled, setMotionEnabled] = useState(false);
@@ -194,7 +201,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		setReady(true);
 		setDesktopOpen(requested);
 		setNarrow(narrow);
-		setIsDrawer(drawer);
+		setViewportDrawer(drawer);
 		return () => {
 			off?.();
 		};
@@ -208,10 +215,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			setMotionEnabled(false);
 			const { narrow, drawer: nextDrawer } = readSidebarLayout(window);
 			setNarrow(narrow);
-			setIsDrawer((prev) => {
-				if (nextDrawer && !prev) setDrawerOpen(false);
-				return nextDrawer;
-			});
+			setViewportDrawer(nextDrawer);
 		};
 		window.addEventListener("resize", onResize);
 		const vv = window.visualViewport;
@@ -225,13 +229,9 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		};
 	}, []);
 
-	const effectiveOpen = focusMode
-		? false
-		: isElectron
-			? desktopOpen && !narrow
-			: isDrawer
-				? drawerOpen
-				: desktopOpen;
+	// Do not reopen an old overlay when the panel is shown again.
+	if (!isDrawer && drawerOpen) setDrawerOpen(false);
+	const effectiveOpen = !focusMode && (isDrawer ? drawerOpen : desktopOpen && !narrow);
 
 	// A later automatic layout change must never inherit toggle motion.
 	useEffect(() => {
@@ -248,6 +248,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const toggle = useCallback(() => {
 		if (focusMode) return;
 		setMotionEnabled(true);
+		if (isDrawer) {
+			setDrawerOpen((v) => !v);
+			return;
+		}
 		if (isElectron && typeof window.lh?.expandWindow === "function") {
 			if (narrow && !desktopOpen) {
 				localStorage.setItem(STORAGE_KEY, "0");
@@ -259,10 +263,6 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 				localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
 				return !v;
 			});
-			return;
-		}
-		if (isDrawer) {
-			setDrawerOpen((v) => !v);
 			return;
 		}
 		setDesktopOpen((v) => {
@@ -285,14 +285,15 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	const sidebarContextValue = useMemo(
-		() => ({ open: effectiveOpen, requestedOpen: desktopOpen, isDrawer, isElectron, focusMode, setFocusMode, toggle, closeDrawer }),
-		[effectiveOpen, desktopOpen, isDrawer, isElectron, focusMode, toggle, closeDrawer],
+		() => ({ open: effectiveOpen, requestedOpen: desktopOpen, reportSessionDrawer, isDrawer, isElectron, focusMode, setFocusMode, toggle, closeDrawer }),
+		[effectiveOpen, desktopOpen, reportSessionDrawer, isDrawer, isElectron, focusMode, toggle, closeDrawer],
 	);
 
 	return (
 		<SidebarContext.Provider value={sidebarContextValue}>
 			{/* Transitions only enable after an explicit user toggle — guarantees zero slide-in clipping on initial load or resize */}
 			<div
+				data-sidebar-frame=""
 				data-sidebar-boot={ready ? undefined : ""}
 				className={cn(
 					"flex h-dvh w-full overflow-hidden overscroll-none",

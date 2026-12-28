@@ -643,6 +643,13 @@ export function fitRightPanelTabs(ids: readonly string[], active: string | null,
 	return { visible, hidden, reserveInactive: needed <= budget, minWidth: Math.max(0, Math.min(min, budget / Math.max(1, visible.size))) };
 }
 
+/** Always budget the docked w-72 sidebar, even while the menu overlays the
+ * session. Measuring the current column instead would oscillate on resize. */
+export function needsSessionDrawer(frame: number, desired: number, chromeMinimum: number, rem: number): boolean {
+	const candidate = Math.max(0, frame - 18 * rem);
+	return candidate - panelWidth(desired, candidate, chromeMinimum) < 35 * rem;
+}
+
 export function panelMinimumFrame(chromeMinimum: number): number {
 	return 320 + Math.max(240, chromeMinimum);
 }
