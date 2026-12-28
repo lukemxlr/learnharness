@@ -455,6 +455,7 @@ function GraphSettingsControl({
 			>
 				<button
 				type="button"
+				aria-label="Graph display settings"
 				aria-expanded={open}
 				onClick={() => setOpen((o) => !o)}
 				className={`flex size-11 items-center justify-center rounded-xl border bg-card/85 shadow-lg backdrop-blur transition-colors hover:bg-accent ${
@@ -1624,7 +1625,7 @@ export function GraphView({
 			    the settings/coverage dropdowns (owner report), still hoverable
 			    and clickable on top of them. The row is a stacking context, so
 			    its open dropdowns cover the number; clicks land on the panel. */}
-			<div className="relative z-20 flex min-w-0 max-w-full items-start gap-2 @max-[40rem]/graph-page:gap-1">
+			<div className="lh-graph-tools relative z-20 flex min-w-0 max-w-full items-start gap-2 @max-[40rem]/graph-page:gap-1">
 				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
 				    Import Notes always — the empty graph's entry point; search +
 				    settings only when nodes exist, fading in on their mount. */}

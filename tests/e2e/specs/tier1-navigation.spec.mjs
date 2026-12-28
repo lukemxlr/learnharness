@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { resolveRepoDir } from "../harness/server-controller.mjs";
 import { bootStack, loginApi, loginBrowser, prepareStack } from "../helpers/e2e-session.mjs";
 import { assertElementUnoccluded } from "../helpers/layout-assertions.mjs";
+import { EXTREME_SPLIT_VIEWPORT, viewportContextOptions } from "../helpers/viewport-matrix.mjs";
 
 test.setTimeout(120_000);
 
@@ -91,6 +92,39 @@ test("A02: shortcuts survive reload and remain available in the drawer", async (
 		await today.click();
 		await expect(page).toHaveURL(/\/dashboard$/);
 	} finally { await stack.cleanup(); }
+});
+
+test("A02: the menu and all graph controls fit the 320px split view", async ({ browser }) => {
+	const stack = await bootStack();
+	const context = await browser.newContext(viewportContextOptions(EXTREME_SPLIT_VIEWPORT));
+	try {
+		const page = await context.newPage();
+		await loginBrowser(page, stack.baseUrl);
+		await page.goto(stack.baseUrl + "/graph");
+		const menu = page.getByTestId("sidebar-menu-trigger");
+		const search = page.getByRole("textbox", { name: "Search nodes" });
+		const settings = page.getByRole("button", { name: "Graph display settings" });
+		await expect(search).toBeVisible();
+		let right = 0;
+		for (const item of [menu, page.getByTestId("graph-open-dashboard"), page.getByTestId("graph-folder-filter"),
+			search, page.getByTestId("open-chain-table"), page.getByTestId("import-notes"), settings]) {
+			await assertElementUnoccluded(page, item);
+			const rect = await item.boundingBox();
+			expect(rect.x).toBeGreaterThanOrEqual(right);
+			expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(44);
+			right = rect.x + rect.width;
+		}
+		expect(right).toBeLessThanOrEqual(EXTREME_SPLIT_VIEWPORT.width);
+		await capture(page, "a02-graph-320");
+		await settings.tap();
+		await expect(settings).toHaveAttribute("aria-expanded", "true");
+		await settings.tap();
+		await menu.tap();
+		await expect(page.getByTestId("nav-all-areas")).toBeVisible();
+	} finally {
+		await context.close();
+		await stack.cleanup();
+	}
 });
 
 test("A02: active goals and history keep the same session through folder moves and archive", async ({ page }) => {
