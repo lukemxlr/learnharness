@@ -12,7 +12,7 @@
  * 3. Clean 3-path Cold Start focused on student goals (no redundant TopBar buttons or dead-end empty graph).
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -36,7 +36,7 @@ import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
 import { savedSlotsConfigured, strongKeyless } from "@/components/setup-cta";
 import { SetupDialog } from "@/components/setup-dialog";
-import { formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
+import { examCountdownDays, examDayHeaders, useDeviceDay, formatDaysCountdown, formatShortDate, MASTERY_VISUALS } from "@/components/ui/study-format";
 import { dueFlashcardsHref, type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
 
@@ -44,6 +44,7 @@ const BUDGETS: readonly TimeBudgetMinutes[] = [10, 25, 45];
 
 export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardSnapshot }) {
 	const router = useRouter();
+	const deviceDay = useDeviceDay();
 	const [snapshot, setSnapshot] = useState<DashboardSnapshot>(initialSnapshot);
 	const [budget, setBudget] = useState<TimeBudgetMinutes>(25);
 	const [skippedIds, setSkippedIds] = useState<Set<string>>(() => new Set());
@@ -75,7 +76,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 		setRefreshing(true);
 		setSkipping(!!pending);
 		try {
-			const res = await fetch(skip ? `/api/dashboard?skip=${encodeURIComponent(skip)}` : "/api/dashboard", { cache: "no-store" });
+			const res = await fetch(skip ? `/api/dashboard?skip=${encodeURIComponent(skip)}` : "/api/dashboard", { cache: "no-store", headers: examDayHeaders() });
 			if (!res.ok) throw new Error();
 			const data = await res.json() as DashboardSnapshot;
 			if (id !== requestId.current) return;
@@ -100,6 +101,17 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 			}
 		}
 	}, [skippedIds]);
+
+	// Refresh priorities when SSR used a different day or the device crossed midnight.
+	const checkedDay = useRef(initialSnapshot.examDay);
+	useEffect(() => {
+		if (!deviceDay || checkedDay.current === deviceDay) return;
+		const previousDay = checkedDay.current;
+		checkedDay.current = deviceDay;
+		if (previousDay && snapshot.exams.some(item => item.goal.examDate)) {
+			void refresh();
+		}
+	}, [deviceDay, snapshot.exams, refresh]);
 
 	useServerEvent("learner-memory-changed", () => void refresh());
 	useServerEvent("goals-changed", () => void refresh());
@@ -642,7 +654,7 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 																</p>
 															</div>
 															<span className="shrink-0 rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-																{formatDaysCountdown(readiness.daysRemaining, goal.kind)}
+																{formatDaysCountdown(examCountdownDays({ goal, readiness }, deviceDay), goal.kind)}
 															</span>
 														</div>
 														<StatusSegmentBar statusCounts={readiness.statusCounts} />

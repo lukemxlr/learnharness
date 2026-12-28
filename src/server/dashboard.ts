@@ -3,7 +3,7 @@
  * read-only Flashcards summary, recent sessions, and budget-filtered recommendations.
  */
 
-import { buildRecommendationSnapshot, projectActivityEffort, type DashboardSnapshot } from "../core/index.ts";
+import { buildRecommendationSnapshot, examDayKey, projectActivityEffort, type DashboardSnapshot } from "../core/index.ts";
 import { getOrBuildActivityIndex } from "./activity-index.ts";
 import { recentCardSolutions } from "./flashcard-evidence.ts";
 import { readFlashcardsDueSummary } from "./flashcards-summary.ts";
@@ -16,9 +16,9 @@ export function skippedRecommendationIds(req: Request) {
 	return new Set(raw.split(",").map(id => id.trim()).filter(Boolean));
 }
 
-export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<string>) {
-	const memory = getLearnerMemorySnapshot(now);
-	const goals = listGoalsWithReadiness(now, memory);
+export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<string>, examDay?: string) {
+	const memory = getLearnerMemorySnapshot(now, examDay);
+	const goals = listGoalsWithReadiness(now, memory, examDay);
 	const flashcards = readFlashcardsDueSummary(undefined, now.getTime());
 	const recentlyShown = recentCardSolutions(new Map(Object.entries(memory.canonicalCompetencyIds ?? {})));
 	const active = buildRecommendationSnapshot({ ...memory, goals, flashcards, skippedIds,
@@ -26,8 +26,8 @@ export function getStudyRecommendations(now: Date, skippedIds?: ReadonlySet<stri
 	return { memory, goals, flashcards, ...active };
 }
 
-export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<string>): DashboardSnapshot {
-	const { memory, goals, flashcards, recommendations, competencies, watchpoints } = getStudyRecommendations(now, skippedIds);
+export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<string>, examDay = examDayKey(now)): DashboardSnapshot {
+	const { memory, goals, flashcards, recommendations, competencies, watchpoints } = getStudyRecommendations(now, skippedIds, examDay);
 	const allGoals = goals.filter((g) => g.goal.status === "active");
 	const exams = allGoals.filter((g) => g.goal.kind === "exam");
 	const learningGoals = allGoals.filter((g) => g.goal.kind === "learning_goal");
@@ -56,6 +56,7 @@ export function getDashboardSnapshot(now = new Date(), skippedIds?: ReadonlySet<
 		flashcards.totalCards === 0;
 
 	return {
+		examDay,
 		isColdStart,
 		exams,
 		learningGoals,

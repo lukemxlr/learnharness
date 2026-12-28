@@ -26,7 +26,7 @@ import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { LearnerMemorySnapshot, LearnerObservation, SessionIntent, SessionLearningContext } from "../core/contracts/learner.ts";
 import { withAppTransaction, emitAppDbEvent } from "../store/sqlite/db.ts";
 import { sanitizeRoadmapNodes } from "../core/goals/dag.ts";
-import { computeExamReadiness } from "../core/goals/readiness.ts";
+import { computeExamReadiness, examDayKey } from "../core/goals/readiness.ts";
 import { buildSessionOpeningPrompt } from "../core/language.ts";
 import { buildCanonicalCompetencyMap, deriveAllCompetencyStates } from "../core/learner/status.ts";
 import type { PiEngine, ResolvedModelSpec } from "../agent/models.ts";
@@ -50,7 +50,7 @@ import { inspectPdfBytes } from "./pdf-page-inspector.ts";
 import { resolveConfiguredRoleEngine } from "./role-engine.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 
-function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
+function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot, examDay = examDayKey(now)) {
 	if (memory) {
 		return {
 			stateMap: new Map(memory.competencies.map(c => [c.id, c.state])),
@@ -63,7 +63,7 @@ function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
 	const evidence = stores.learnerStore.readEvidence();
 	const watchpoints = stores.learnerStore.listWatchpoints();
 	const settings = effectiveSettings().learner;
-	const examDays = buildExamDaysByCompetency(now);
+	const examDays = buildExamDaysByCompetency(examDay);
 	return {
 		competencies,
 		canonicalIdMap: buildCanonicalCompetencyMap(competencies),
@@ -77,9 +77,9 @@ function deriveStateMap(now: Date, memory?: LearnerMemorySnapshot) {
 	};
 }
 
-export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness[] {
+export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemorySnapshot, examDay = examDayKey(now)): GoalWithReadiness[] {
 	const goals = stores.goalsStore.listGoals();
-	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
+	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory, examDay);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return goals.map((goal) => ({
 		goal,
@@ -91,15 +91,15 @@ export function listGoalsWithReadiness(now = new Date(), memory?: LearnerMemoryS
 			evidence,
 			examSims,
 			canonicalIdMap,
-			now,
+			now: examDay,
 		}),
 	}));
 }
 
-export function getGoalWithReadiness(id: string, now = new Date(), memory?: LearnerMemorySnapshot): GoalWithReadiness | null {
+export function getGoalWithReadiness(id: string, now = new Date(), memory?: LearnerMemorySnapshot, examDay = examDayKey(now)): GoalWithReadiness | null {
 	const goal = stores.goalsStore.getGoal(id);
 	if (!goal) return null;
-	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory);
+	const { stateMap, canonicalIdMap, watchpoints, evidence } = deriveStateMap(now, memory, examDay);
 	const examSims = stores.examSimStore.listFullSimulations();
 	return {
 		goal,
@@ -111,21 +111,22 @@ export function getGoalWithReadiness(id: string, now = new Date(), memory?: Lear
 			evidence,
 			examSims,
 			canonicalIdMap,
-			now,
+			now: examDay,
 		}),
 	};
 }
 
-function localTodayKey(now: Date = new Date()): string {
-	const y = now.getFullYear();
-	const m = String(now.getMonth() + 1).padStart(2, "0");
-	const d = String(now.getDate()).padStart(2, "0");
-	return `${y}-${m}-${d}`;
+/** Use the requesting device's current UTC offset, never its wall clock.
+ * Older clients and server-only jobs use the host's local calendar. */
+export function requestExamDay(req?: Request, now = new Date()): string {
+	const raw = req?.headers.get("x-lh-timezone-offset");
+	const offset = raw?.trim() ? Number(raw) : NaN;
+	return examDayKey(now, Number.isInteger(offset) && offset >= -840 && offset <= 720 ? offset : undefined);
 }
 
-export function isPastExamDate(dateKey: string | undefined | null, now: Date = new Date()): boolean {
+export function isPastExamDate(dateKey: string | undefined | null, now: Date | string = new Date()): boolean {
 	if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return false;
-	return dateKey < localTodayKey(now);
+	return dateKey < (typeof now === "string" ? now : examDayKey(now));
 }
 
 export function createGoal(input: {
@@ -137,8 +138,8 @@ export function createGoal(input: {
 	topics?: string[];
 	excludedTopics?: string[];
 	permittedAids?: string[];
-}): LearningGoal {
-	if (input.kind === "exam" && input.examDate && isPastExamDate(input.examDate)) {
+}, examDay = examDayKey()): LearningGoal {
+	if (input.kind === "exam" && input.examDate && isPastExamDate(input.examDate, examDay)) {
 		throw new Error("Exam date cannot be in the past.");
 	}
 	const nowIso = new Date().toISOString();
@@ -320,6 +321,7 @@ export function updateGoal(
 		nodes: RoadmapNode[];
 		libraryRefs: LibraryRef[];
 	}>,
+	examDay = examDayKey(),
 ): LearningGoal | null {
 	const existing = stores.goalsStore.getGoal(id);
 	if (!existing) return null;
@@ -339,7 +341,7 @@ export function updateGoal(
 	if (patch.examDate === null) {
 		delete next.examDate;
 	} else if (typeof patch.examDate === "string" && next.kind === "exam") {
-		if (patch.examDate !== existing.examDate && isPastExamDate(patch.examDate)) {
+		if (patch.examDate !== existing.examDate && isPastExamDate(patch.examDate, examDay)) {
 			throw new Error("Exam date cannot be in the past.");
 		}
 		next.examDate = patch.examDate;

@@ -109,7 +109,7 @@ describe("Wave 3 — M4 Dashboard, Start Page & Read-Only Flashcards FSRS-6 Brid
 
 		const now = new Date();
 		const examDate = new Date(
-			Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 10),
+			Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 10),
 		)
 			.toISOString()
 			.slice(0, 10);

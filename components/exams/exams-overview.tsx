@@ -38,7 +38,7 @@ import type { LibraryRef } from "@/src/core";
 import type { AttachmentRef } from "@/src/core";
 import { stashOpeningPrompt } from "@/components/opening-prompt";
 import { useServerEvent, useServerResync } from "@/components/server-events";
-import { formatDaysCountdown, isPastDateKey, todayDateKey } from "@/components/ui/study-format";
+import { examCountdownDays, examDayHeaders, useDeviceDay, formatDaysCountdown, isPastDateKey } from "@/components/ui/study-format";
 import { topicAction, type GoalKind, type GoalWithReadiness, type MockExamSimulationSummary } from "@/src/core";
 import { StatusSegmentBar, StatusSegmentLegend } from "./status-segment-bar";
 import { cn } from "@/lib/utils";
@@ -91,6 +91,7 @@ export function ExamsOverview({
 	initialLibraryRef?: LibraryRef;
 }) {
 	const router = useRouter();
+	const deviceDay = useDeviceDay();
 	const { open: openSettings } = useSettingsDialog();
 	const [goals, setGoals] = useState<GoalWithReadiness[]>(initialGoals);
 	const [allSimulations, setSimulations] = useState<MockExamSimulationSummary[]>(initialSimulations);
@@ -195,7 +196,7 @@ export function ExamsOverview({
 		const id = ++refreshId.current;
 		try {
 			const [gRes, sRes] = await Promise.all([
-				fetch("/api/goals", { cache: "no-store" }),
+				fetch("/api/goals", { cache: "no-store", headers: examDayHeaders() }),
 				fetch("/api/exams/simulations", { cache: "no-store" }),
 			]);
 			if (!gRes.ok || !sRes.ok) return;
@@ -248,7 +249,7 @@ export function ExamsOverview({
 				: [];
 			const res = await fetch("/api/goals", {
 				method: "POST",
-				headers: { "content-type": "application/json" },
+				headers: { "content-type": "application/json", ...examDayHeaders() },
 				body: JSON.stringify({
 					kind,
 					title: title.trim(),
@@ -558,7 +559,7 @@ export function ExamsOverview({
 						</div>
 						<div className="flex shrink-0 items-center gap-1.5">
 							<span className="rounded-full border border-border/70 bg-background/70 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-								{formatDaysCountdown(readiness.daysRemaining, goal.kind)}
+								{formatDaysCountdown(examCountdownDays({ goal, readiness }, deviceDay), goal.kind)}
 							</span>
 							<div className="relative" data-exams-popover>
 								<button
@@ -1232,7 +1233,7 @@ export function ExamsOverview({
 										<span className="font-medium text-muted-foreground">Exam Date (leave blank if unsure)</span>
 										<input
 											type="date"
-											min={todayDateKey()}
+											min={deviceDay}
 											value={examDate}
 											onChange={(e) => setExamDate(e.target.value)}
 											className="min-h-11 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"

@@ -41,12 +41,20 @@ export interface ActivitySessionWatermark {
 	}>;
 }
 
+export type ExamActivityWatermark = {
+	date: string;
+	minutes: number;
+	subject: string;
+} & ({ activityAt: string } | { updatedAt: string }); // Legacy cache entries used the last edit.
+
 export interface ActivityIndex {
 	version: 1;
+	/** Derived totals only. Absent on profiles using the original calculations. */
+	calculationVersion?: number;
 	rebuiltAt: string;
 	updatedAt: string;
 	sessionWatermarks: Record<string, ActivitySessionWatermark>;
-	examSimWatermarks: Record<string, { updatedAt: string; date: string; minutes: number; subject: string }>;
+	examSimWatermarks: Record<string, ExamActivityWatermark>;
 	flashcardsWatermark?: {
 		revision: number;
 		reviewCount: number;
@@ -146,6 +154,8 @@ export interface FlashcardsDueSummary {
 }
 
 export interface DashboardSnapshot {
+	/** Calendar day used to rank exam recommendations, absent on older servers. */
+	examDay?: string;
 	isColdStart: boolean;
 	exams: GoalWithReadiness[];
 	learningGoals: GoalWithReadiness[];

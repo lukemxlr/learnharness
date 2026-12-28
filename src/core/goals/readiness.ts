@@ -14,12 +14,16 @@ import { nodeMasteryStatus, pickNextRoadmapNode } from "./dag.ts";
 
 const DAY_MS = 86_400_000;
 
-export function daysUntilDate(isoDate: string | undefined, now = new Date()): number | null {
+/** UTC is only a scale for subtracting civil dates, including 23/25-hour days. */
+export function examDayKey(now = new Date(), offsetMinutes = now.getTimezoneOffset()): string {
+	return new Date(now.getTime() - offsetMinutes * 60_000).toISOString().slice(0, 10);
+}
+
+export function daysUntilDate(isoDate: string | undefined, now: Date | string = new Date()): number | null {
 	if (!isoDate) return null;
-	const targetMs = Date.parse(`${isoDate}T23:59:59Z`);
-	if (!Number.isFinite(targetMs)) return null;
-	const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-	return Math.floor((targetMs - todayStart) / DAY_MS);
+	const today = typeof now === "string" ? now : examDayKey(now);
+	const days = (Date.parse(`${isoDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS;
+	return Number.isFinite(days) ? days : null;
 }
 
 export function topicDueState(state: ReturnType<typeof nodeMasteryStatus>): DueState {
@@ -51,7 +55,7 @@ export function computeExamReadiness(params: {
 	evidence: readonly EvidenceEntry[];
 	examSims: readonly MockExamSimulation[];
 	canonicalIdMap?: ReadonlyMap<string, string>;
-	now?: Date;
+	now?: Date | string;
 }): ExamReadinessBreakdown {
 	const { goal, stateByCompetencyId, watchpoints, evidence, examSims, canonicalIdMap } = params;
 	const now = params.now ?? new Date();

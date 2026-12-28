@@ -13,6 +13,7 @@ import type { ChatRecord } from "../core/contracts/chat.ts";
 import type { MockExamSimulation } from "../core/contracts/exam-sim.ts";
 import { emitAppDbEvent } from "../store/sqlite/db.ts";
 import {
+	ACTIVITY_CALCULATION_VERSION,
 	applyChatToActivityIndex,
 	applyExamSimToActivityIndex,
 	projectActivityInsights,
@@ -83,7 +84,7 @@ export function rebuildActivityIndexNow(): ActivityIndex {
 
 export function getOrBuildActivityIndex(): ActivityIndex {
 	const existing = stores.activityIndexStore.readIndex();
-	if (!existing) return rebuildActivityIndexNow();
+	if (existing?.calculationVersion !== ACTIVITY_CALCULATION_VERSION) return rebuildActivityIndexNow();
 
 	// A restored store may reuse a revision or have no cards at all.
 	const fcWm = readFlashcardsReviewWatermark();
@@ -98,7 +99,7 @@ export function getOrBuildActivityIndex(): ActivityIndex {
 /** O(1) incremental update called right after a turn settles or a chat updates. */
 export function updateActivityIndexForChat(chat: ChatRecord): ActivityIndex {
 	const current = stores.activityIndexStore.readIndex();
-	if (!current) return rebuildActivityIndexNow();
+	if (current?.calculationVersion !== ACTIVITY_CALCULATION_VERSION) return rebuildActivityIndexNow();
 	const next = applyChatToActivityIndex(current, chat);
 	stores.activityIndexStore.writeIndex(next);
 	emitAppDbEvent("activity-index-changed", {});
@@ -109,6 +110,7 @@ export function updateActivityIndexForChat(chat: ChatRecord): ActivityIndex {
 export function removeChatFromActivityIndexNow(chatId: string): void {
 	const current = stores.activityIndexStore.readIndex();
 	if (!current) return;
+	if (current.calculationVersion !== ACTIVITY_CALCULATION_VERSION) return void rebuildActivityIndexNow();
 	const next = removeChatFromActivityIndex(current, chatId);
 	stores.activityIndexStore.writeIndex(next);
 	emitAppDbEvent("activity-index-changed", {});
@@ -117,7 +119,7 @@ export function removeChatFromActivityIndexNow(chatId: string): void {
 /** Incremental update when a mock exam simulation is saved, submitted, or graded. */
 export function updateActivityIndexForExamSim(sim: MockExamSimulation): ActivityIndex {
 	const current = stores.activityIndexStore.readIndex();
-	if (!current) return rebuildActivityIndexNow();
+	if (current?.calculationVersion !== ACTIVITY_CALCULATION_VERSION) return rebuildActivityIndexNow();
 	const next = applyExamSimToActivityIndex(current, sim);
 	stores.activityIndexStore.writeIndex(next);
 	emitAppDbEvent("activity-index-changed", {});
@@ -128,6 +130,7 @@ export function updateActivityIndexForExamSim(sim: MockExamSimulation): Activity
 export function removeExamSimFromActivityIndexNow(simId: string): void {
 	const current = stores.activityIndexStore.readIndex();
 	if (!current) return;
+	if (current.calculationVersion !== ACTIVITY_CALCULATION_VERSION) return void rebuildActivityIndexNow();
 	const next = removeExamSimFromActivityIndex(current, simId);
 	stores.activityIndexStore.writeIndex(next);
 	emitAppDbEvent("activity-index-changed", {});

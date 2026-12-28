@@ -14,6 +14,7 @@ import type {
 	ActivityInsightsPayload,
 	ActivityMasteryPoint,
 	ActivitySessionWatermark,
+	ExamActivityWatermark,
 	WeeklyEffortBucket,
 } from "../contracts/activity.ts";
 import type { ChatRecord } from "../contracts/chat.ts";
@@ -22,8 +23,8 @@ import type { CompetencyRecord, EvidenceEntry, LearnerMemorySettings, Watchpoint
 import { effectiveAssessmentOf, isEvidenceExcluded } from "../contracts/learner.ts";
 import { deriveAllCompetencyStates } from "../learner/status.ts";
 
+export const ACTIVITY_CALCULATION_VERSION = 4;
 const IDLE_GAP_MS = 15 * 60 * 1000;
-const DAY_MS = 86_400_000;
 
 /** Format a local calendar date key `YYYY-MM-DD` so heatmap & time-of-day match the learner's timezone. */
 export function toDateKey(input: Date | number | string): string {
@@ -63,6 +64,7 @@ export function weekStartMon(dateKey: string): string {
 export function createEmptyActivityIndex(nowIso = new Date().toISOString()): ActivityIndex {
 	return {
 		version: 1,
+		calculationVersion: ACTIVITY_CALCULATION_VERSION,
 		rebuiltAt: nowIso,
 		updatedAt: nowIso,
 		sessionWatermarks: {},
@@ -92,26 +94,36 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 	const subject = chat.learningContext?.subject?.trim() || "General";
 	const events: Array<{ ts: number; kind: "turn" | "practice_attempt" | "practice_solved" }> = [];
 
+	// Pair within the issuing assistant batch. A replay cannot spend the same receipt twice.
+	const pending = new Map<string, { ts: number; kind: "practice_attempt" | "practice_solved" }>();
+	const confirmed = new Set<string>();
 	let userMessageTurns = 0;
 	for (const msg of chat.messages) {
 		const rawTs = (msg as { timestamp?: unknown }).timestamp;
 		const ts = typeof rawTs === "number" && Number.isFinite(rawTs) ? rawTs : Date.parse(chat.updatedAt);
 		if (!Number.isFinite(ts)) continue;
 		if (msg.role === "user") {
+			pending.clear();
 			events.push({ ts, kind: "turn" });
 			userMessageTurns++;
-		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
-			for (const part of msg.content) {
-				if (part && typeof part === "object" && (part as { type?: string }).type === "toolCall") {
-					const call = part as { name?: string; arguments?: Record<string, unknown> };
-					if (call.name === "conclude") {
-						events.push({
-							ts,
-							kind: call.arguments?.outcome === "solved" ? "practice_solved" : "practice_attempt",
-						});
-					}
-				}
+		} else if (msg.role === "assistant") {
+			pending.clear();
+			if (msg.stopReason === "aborted" || msg.stopReason === "error" || !Array.isArray(msg.content)) continue;
+			for (const call of msg.content) {
+				if (call?.type !== "toolCall" || call.name !== "conclude" || call.arguments?.outcome === "dismissed") continue;
+				const kind = call.arguments?.outcome === "solved" ? "practice_solved" : "practice_attempt";
+				if (call.id) pending.set(call.id, { ts, kind });
+				// Legacy transcripts recorded just the outcome, without call IDs or stop reasons.
+				else if (!msg.stopReason) events.push({ ts, kind });
 			}
+		} else if (msg.role === "toolResult") {
+			const event = pending.get(msg.toolCallId);
+			pending.delete(msg.toolCallId);
+			if (!event || msg.isError || msg.toolName !== "conclude" || confirmed.has(msg.toolCallId)) continue;
+			confirmed.add(msg.toolCallId);
+			events.push(event);
+		} else if (msg.role === "custom" && msg.customType === "problem-dismissed") {
+			pending.clear();
 		}
 	}
 
@@ -158,11 +170,15 @@ export function extractChatActivityWatermark(chat: ChatRecord): ActivitySessionW
 			const spanMinutes = Math.max(0, (end - start) / 60_000);
 			// Each active burst gets a realistic 2-minute reading/thinking pad
 			const minutes = Math.max(2, Math.round(spanMinutes + 2));
-			const dateKey = toDateKey(start);
-			const hourKey = String(new Date(start).getHours());
-			const day = ensureDay(dateKey);
-			day.focusedMinutes += minutes;
-			day.hours[hourKey] = (day.hours[hourKey] ?? 0) + minutes;
+			// Round once, then assign each elapsed minute by its midpoint. Walking
+			// real time handles both skipped and repeated local hours on DST days.
+			for (let i = 0; i < minutes; i++) {
+				const midpoint = new Date(start + (i + 0.5) * 60_000);
+				const day = ensureDay(toDateKey(midpoint));
+				const hour = midpoint.getHours();
+				day.focusedMinutes++;
+				day.hours[hour] = (day.hours[hour] ?? 0) + 1;
+			}
 		};
 		for (let i = 1; i < timestamps.length; i++) {
 			const ts = timestamps[i]!;
@@ -228,19 +244,10 @@ export function recomputeAggregatesFromWatermarks(index: ActivityIndex, nowIso =
 
 	for (const [simId, simWm] of Object.entries(index.examSimWatermarks)) {
 		if (simWm.minutes <= 0) continue;
-		const bucket = getDay(simWm.date);
-		bucket.focusedMinutes += simWm.minutes;
-		bucket.examSimMinutes += simWm.minutes;
-		bucket.bySubjectMinutes[simWm.subject] = (bucket.bySubjectMinutes[simWm.subject] ?? 0) + simWm.minutes;
-		const simIds = (bucket.examSimIds ??= []);
-		if (!simIds.includes(simId)) simIds.push(simId);
-		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
-		const simTs = Date.parse(simWm.updatedAt);
-		if (Number.isFinite(simTs)) {
-			const h = new Date(simTs).getHours();
-			if (h >= 0 && h < 24) hourMinutes[h]! += simWm.minutes;
-		}
+		addExamMinutes(getDay(simWm.date), weekdayMinutes, hourMinutes, simId, simWm, simWm.minutes);
 	}
+	// SQLite lists by last edit, while incremental entries arrive in save order.
+	for (const day of Object.values(days)) day.examSimIds?.sort();
 
 	if (index.flashcardsWatermark?.byDay) {
 		for (const [dateKey, count] of Object.entries(index.flashcardsWatermark.byDay)) {
@@ -303,25 +310,62 @@ export function computeExamSimActivityMinutes(sim: MockExamSimulation): number {
 	return 0;
 }
 
-/** O(1) incremental update for a mock exam simulation (matches rebuildActivityIndex identically). */
+function examActivityHour(entry: ExamActivityWatermark) {
+	return new Date("activityAt" in entry ? entry.activityAt : entry.updatedAt).getHours();
+}
+
+// Exams store elapsed time, not a timeline. Anchor the estimate at submission
+// or, for drafts and older records without a submission, at the stable start.
+function examActivityWatermark(sim: MockExamSimulation): ExamActivityWatermark | null {
+	const minutes = computeExamSimActivityMinutes(sim);
+	if (minutes <= 0) return null;
+	const activityAt = sim.submittedAt ?? sim.startedAt ?? sim.createdAt;
+	return { activityAt, date: toDateKey(activityAt), minutes, subject: sim.subject || "Exam Practice" };
+}
+
+function addExamMinutes(
+	day: ActivityDayBucket, weekdays: number[], hours: number[],
+	id: string, entry: ExamActivityWatermark, minutes: number,
+) {
+	day.focusedMinutes += minutes;
+	day.examSimMinutes += minutes;
+	day.bySubjectMinutes[entry.subject] = (day.bySubjectMinutes[entry.subject] ?? 0) + minutes;
+	const ids = (day.examSimIds ??= []);
+	if (!ids.includes(id)) ids.push(id);
+	weekdays[weekdayIndexMon0(entry.date)]! += minutes;
+	const hour = examActivityHour(entry);
+	if (Number.isFinite(hour)) hours[hour]! += minutes;
+}
+
+/** Replace a single exam contribution using the same calculation as a full rebuild. */
 export function applyExamSimToActivityIndex(
 	current: ActivityIndex,
 	sim: MockExamSimulation,
 	nowIso = new Date().toISOString(),
 ): ActivityIndex {
-	const mins = computeExamSimActivityMinutes(sim);
+	const entry = examActivityWatermark(sim);
 	const nextWatermarks = { ...current.examSimWatermarks };
-	if (mins > 0) {
-		nextWatermarks[sim.id] = {
-			updatedAt: sim.updatedAt,
-			date: toDateKey(sim.submittedAt ?? sim.updatedAt),
-			minutes: mins,
-			subject: sim.subject || "Exam Practice",
-		};
-	} else {
-		delete nextWatermarks[sim.id];
+	if (entry) nextWatermarks[sim.id] = entry;
+	else delete nextWatermarks[sim.id];
+	const previous = current.examSimWatermarks[sim.id];
+	if (!entry || (previous && (previous.date !== entry.date || previous.subject !== entry.subject ||
+		examActivityHour(previous) !== examActivityHour(entry)))) {
+		// Submission can move the contribution to a different day or hour.
+		return recomputeAggregatesFromWatermarks({ ...current, examSimWatermarks: nextWatermarks }, nowIso);
 	}
-	return recomputeAggregatesFromWatermarks({ ...current, examSimWatermarks: nextWatermarks }, nowIso);
+
+	// Autosaves only change elapsed minutes. Copy the touched bucket without
+	// walking the session watermarks or mutating the caller's snapshot.
+	const prior = current.days[entry.date] ?? emptyDayBucket(entry.date);
+	const day = { ...prior, bySubjectMinutes: { ...prior.bySubjectMinutes }, examSimIds: [...(prior.examSimIds ?? [])] };
+	const weekdayMinutes: ActivityIndex["weekdayMinutes"] = [...current.weekdayMinutes];
+	const hourMinutes = [...current.hourMinutes];
+	addExamMinutes(day, weekdayMinutes, hourMinutes, sim.id, entry, entry.minutes - (previous?.minutes ?? 0));
+	day.examSimIds.sort();
+	return {
+		...current, updatedAt: nowIso, examSimWatermarks: nextWatermarks,
+		days: { ...current.days, [entry.date]: day }, weekdayMinutes, hourMinutes,
+	};
 }
 
 /** Incremental removal when a practice exam simulation is deleted. */
@@ -348,15 +392,8 @@ export function rebuildActivityIndex(params: {
 		base.sessionWatermarks[chat.id] = extractChatActivityWatermark(chat);
 	}
 	for (const sim of params.examSims ?? []) {
-		const mins = computeExamSimActivityMinutes(sim);
-		if (mins > 0) {
-			base.examSimWatermarks[sim.id] = {
-				updatedAt: sim.updatedAt,
-				date: toDateKey(sim.submittedAt ?? sim.updatedAt),
-				minutes: mins,
-				subject: sim.subject || "Exam Practice",
-			};
-		}
+		const entry = examActivityWatermark(sim);
+		if (entry) base.examSimWatermarks[sim.id] = entry;
 	}
 	if (params.flashcardsWatermark) {
 		base.flashcardsWatermark = params.flashcardsWatermark;
@@ -537,7 +574,7 @@ export function projectActivityEffort(params: EffortInput) {
 					flashcardReviews: reviews,
 					bySubjectMinutes: filteredBySubject,
 					sessionIds: filteredSessionIdsByDay.get(dateKey) ?? [],
-					examSimIds: filteredExamSimIdsByDay.get(dateKey) ?? [],
+					examSimIds: filteredExamSimIdsByDay.get(dateKey)?.sort() ?? [],
 				}
 			: {
 					...raw,
@@ -582,7 +619,7 @@ export function projectActivityEffort(params: EffortInput) {
 		if (simWm.minutes <= 0 || !rangeDateKeys.has(simWm.date)) continue;
 		if (subjectFilter && !sameSubject(simWm.subject)) continue;
 		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
-		const hour = new Date(simWm.updatedAt).getHours();
+		const hour = examActivityHour(simWm);
 		if (Number.isFinite(hour)) hourMinutes[hour]! += simWm.minutes;
 	}
 
@@ -636,10 +673,11 @@ export function projectActivityInsights(params: EffortInput & {
 	);
 	const sampleStepDays = Math.max(1, Math.floor(rangeDays / 12));
 	const masterySeries: ActivityMasteryPoint[] = [];
-	const startDateMs = Date.parse(`${startKey}T00:00:00Z`);
 	for (let offset = 0; offset < rangeDays; offset += sampleStepDays) {
 		const pointDateKey = shiftDateKey(startKey, offset);
-		const pointMs = Math.min(startDateMs + (offset + 1) * DAY_MS - 1, now.getTime());
+		// Use local midnight as the exclusive boundary, even on 23/25-hour days.
+		const nextDay = Date.parse(`${shiftDateKey(pointDateKey, 1)}T00:00:00`);
+		const pointMs = Math.min(nextDay - 1, now.getTime());
 		const pointDate = new Date(pointMs);
 		const pointEvidence = params.evidence.filter((e) => Date.parse(e.at) <= pointDate.getTime());
 		const pointWatchpoints = projectWatchpointsAt(allWatchpoints, pointDate.getTime());

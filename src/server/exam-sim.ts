@@ -10,6 +10,7 @@ import {
 	buildEvidenceEntriesFromExamSim,
 	buildExamFollowUpOpeningPrompt,
 	buildUpdatedExamOverallFeedback,
+	computeExamSimActivityMinutes,
 	effectiveTaskPoints,
 	emit,
 	isExamAnswerAttachmentMime,
@@ -49,6 +50,7 @@ import {
 } from "../agent/subagents/exam-grader.ts";
 import { getHeadless } from "../agent/subagents/headless.ts";
 import type { PiEngine } from "../agent/models.ts";
+import { withAppTransaction } from "../store/sqlite/db.ts";
 import { enqueueSqliteExamSimWork } from "../store/sqlite/exam-sim.ts";
 import { enqueueSqliteLearnerWork } from "../store/sqlite/learner.ts";
 import { removeExamSimFromActivityIndexNow, updateActivityIndexForExamSim } from "./activity-index.ts";
@@ -409,6 +411,16 @@ export function saveExamSimulationDraft(
 	};
 
 	stores.examSimStore.saveSimulation(updated);
+	// Answer edits and sub-minute ticks leave the draft's contribution unchanged.
+	if (computeExamSimActivityMinutes(updated) !== computeExamSimActivityMinutes(sim)) {
+		// Derived totals must never cost the student an answer. The next change in
+		// minutes, the submission or a rebuild writes the full amount again.
+		try {
+			updateActivityIndexForExamSim(updated);
+		} catch (err) {
+			console.warn("[exam-sim] Could not update Activity for a saved draft:", err);
+		}
+	}
 	return enrichClientSimulation(updated);
 }
 
@@ -2508,9 +2520,12 @@ export async function launchExamFollowUpSession(
 
 export function deleteExamSimulation(id: string): boolean {
 	const existing = stores.examSimStore.getSimulation(id);
-	const deleted = stores.examSimStore.deleteSimulation(id);
-	if (deleted) {
+	const deleted = withAppTransaction(() => {
+		if (!stores.examSimStore.deleteSimulation(id)) return false;
 		removeExamSimFromActivityIndexNow(id);
+		return true;
+	});
+	if (deleted) {
 		if (existing?.goalId) {
 			const goal = stores.goalsStore.getGoal(existing.goalId);
 			if (goal && goal.linkedExamSimIds.includes(id)) {
