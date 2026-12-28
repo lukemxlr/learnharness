@@ -206,37 +206,42 @@ export function reconcileNodesPreservingProgress(
 ): RoadmapNode[] {
 	if (existingNodes.length === 0) return [...incomingNodes];
 	const byId = new Map(existingNodes.map((n) => [n.id, n]));
-	const byTitle = new Map<string, RoadmapNode>();
-	for (const node of existingNodes) {
-		const key = normalizeTopicKey(node.title);
-		if (key && !byTitle.has(key)) byTitle.set(key, node);
-	}
 	const claimedExistingIds = new Set<string>();
-	const idRemap = new Map<string, string>();
+	const matches = new Map<RoadmapNode, RoadmapNode>();
+	const claim = (incoming: RoadmapNode, existing: RoadmapNode | undefined) => {
+		if (!existing || matches.has(incoming) || claimedExistingIds.has(existing.id)) return;
+		matches.set(incoming, existing);
+		claimedExistingIds.add(existing.id);
+	};
+	const sameTitle = (a: RoadmapNode, b: RoadmapNode) => normalizeTopicKey(a.title) === normalizeTopicKey(b.title);
+	// The title identifies a topic before its ID does: IDs can be positional
+	// (`node_1` from a typed list), so after a reorder the same ID names another
+	// topic. A remaining ID match is a renamed topic.
+	for (const incoming of incomingNodes) {
+		const existing = byId.get(incoming.id);
+		if (existing && sameTitle(existing, incoming)) claim(incoming, existing);
+	}
+	for (const incoming of incomingNodes) {
+		if (matches.has(incoming) || !normalizeTopicKey(incoming.title)) continue;
+		claim(incoming, existingNodes.find((n) => !claimedExistingIds.has(n.id) && sameTitle(n, incoming)));
+	}
+	for (const incoming of incomingNodes) claim(incoming, byId.get(incoming.id));
 
+	const idRemap = new Map<string, string>();
 	const merged = incomingNodes.map((incoming) => {
-		let match: RoadmapNode | undefined;
-		const idMatch = byId.get(incoming.id);
-		if (idMatch && !claimedExistingIds.has(idMatch.id)) {
-			match = idMatch;
-		} else {
-			const titleMatch = byTitle.get(normalizeTopicKey(incoming.title));
-			if (titleMatch && !claimedExistingIds.has(titleMatch.id)) {
-				match = titleMatch;
-			}
+		const match = matches.get(incoming);
+		if (!match) {
+			if (!byId.has(incoming.id)) return incoming;
+			// A new topic must not inherit the sessions of the topic that owns this ID.
+			const id = `node_${randomUUID().slice(0, 8)}`;
+			idRemap.set(incoming.id, id);
+			return { ...incoming, id };
 		}
-		if (!match) return incoming;
-		claimedExistingIds.add(match.id);
-		if (incoming.id !== match.id) {
-			idRemap.set(incoming.id, match.id);
-		}
-		const mergedCompetencyIds = Array.from(
-			new Set([...match.competencyIds, ...incoming.competencyIds]),
-		);
+		if (incoming.id !== match.id) idRemap.set(incoming.id, match.id);
 		return {
 			...incoming,
 			id: match.id,
-			competencyIds: mergedCompetencyIds,
+			competencyIds: Array.from(new Set([...match.competencyIds, ...incoming.competencyIds])),
 		};
 	});
 

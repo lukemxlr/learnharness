@@ -127,6 +127,18 @@ it("resumes the same topic lesson without replaying its opening prompt", async (
 	assert.notEqual(launchGoalSession(goal.id, { nodeId, mode: "teach" }).chatId, first.chatId);
 });
 
+it("keeps each topic's session when a typed topic list is reordered", async () => {
+	const { createGoal, launchGoalSession, runGoalArchitect } = await import("../src/server/goals.ts");
+	const { stores } = await import("../src/server/stores.ts");
+	const goal = createGoal({ kind: "learning_goal", title: "Maths", subject: "Maths", topics: ["Algebra", "Geometry"] });
+	const algebra = launchGoalSession(goal.id, { nodeId: goal.nodes[0]!.id, mode: "teach" });
+	stores.chatStore.saveMessages(algebra.chatId, [newUserMessage("Solve 2x = 4")]);
+	const plan = await runGoalArchitect(goal.id, { type: "generate_manual", topics: ["Geometry", "Algebra"] });
+	assert.deepEqual(plan.goal.nodes.map(n => n.title), ["Geometry", "Algebra"]);
+	assert.notEqual(launchGoalSession(goal.id, { nodeId: plan.goal.nodes[0]!.id, mode: "teach" }).chatId, algebra.chatId);
+	assert.equal(launchGoalSession(goal.id, { nodeId: plan.goal.nodes[1]!.id, mode: "teach" }).chatId, algebra.chatId);
+});
+
 it("does not recreate a plan deleted during a coach reply", async () => {
 	const { createGoal, deleteGoal, getGoalWithReadiness, runGoalArchitect } = await import("../src/server/goals.ts");
 	const goal = createGoal({ kind: "learning_goal", title: "Coach race", subject: "Physics" });

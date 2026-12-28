@@ -50,4 +50,25 @@ describe("exam date validation and study plan progress preservation", () => {
 		assert.equal(merged[2]?.id, "draft_3");
 		assert.deepEqual(merged[2]?.prerequisites, ["node_old_1", "node_old_2"]);
 	});
+
+	it("follows topics by title when a typed list is reordered, and gives a new topic its own ID", () => {
+		const existing: RoadmapNode[] = [
+			makeNode({ id: "node_1", title: "Algebra", competencyIds: ["comp_algebra"] }),
+			makeNode({ id: "node_2", title: "Geometry", competencyIds: ["comp_geometry"], prerequisites: ["node_1"] }),
+		];
+		const incoming: RoadmapNode[] = [
+			makeNode({ id: "node_1", title: "Statistics" }),
+			makeNode({ id: "node_2", title: "Geometry", prerequisites: ["node_1"] }),
+			makeNode({ id: "node_3", title: "Algebra", prerequisites: ["node_2"] }),
+		];
+		const [statistics, geometry, algebra] = reconcileNodesPreservingProgress(existing, incoming);
+		assert.equal(geometry?.id, "node_2");
+		assert.deepEqual(geometry?.competencyIds, ["comp_geometry"]);
+		assert.equal(algebra?.id, "node_1");
+		assert.deepEqual(algebra?.competencyIds, ["comp_algebra"]);
+		assert.deepEqual(algebra?.prerequisites, ["node_2"]);
+		assert.ok(statistics && !["node_1", "node_2", "node_3"].includes(statistics.id), "a new topic must not own another topic's sessions");
+		assert.deepEqual(statistics.competencyIds, []);
+		assert.deepEqual(geometry?.prerequisites, [statistics.id]);
+	});
 });
