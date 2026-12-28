@@ -912,8 +912,13 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 	}
 }
 @container session-bar (width < 28rem) {
-	[data-top-bar-flow] > :is(a[aria-label], button[aria-label]:not([data-plugin-chrome-title])) > span {
+	[data-top-bar-flow] > :is(a[aria-label], button[aria-label]:not([data-plugin-chrome-title])) > span,
+	[data-top-bar-flow] [data-testid="exit-focus-mode"] > span {
 		display: none;
+	}
+	[data-top-bar-flow] [data-testid="exit-focus-mode"] {
+		width: 2.75rem;
+		padding-inline: 0;
 	}
 }
 @container session-bar (width >= 42rem) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { startWhenActive } from "@/components/document-start";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -32,7 +32,7 @@ import { PluginWidgets, usePlugins } from "@/components/plugins";
 import { PluginSidebarNavItems } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
-import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
+import { InteractionLayersProvider, isInteractionElementVisible, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
 
 /**
@@ -116,6 +116,13 @@ declare global {
 	}
 }
 
+export function sessionFocusPathFor(pathname: string | null): string | null {
+	if (!pathname || !pathname.startsWith("/chat/")) return null;
+	const id = pathname.slice("/chat/".length);
+	if (!id || id === "new" || id.includes("/")) return null;
+	return pathname;
+}
+
 const SidebarContext = createContext<{
 	open: boolean;
 	requestedOpen: boolean;
@@ -124,6 +131,9 @@ const SidebarContext = createContext<{
 	isElectron: boolean;
 	focusMode: boolean;
 	setFocusMode: (active: boolean) => void;
+	sessionFocus: boolean;
+	enterSessionFocus: (chatId: string) => void;
+	exitSessionFocus: () => void;
 	toggle: () => void;
 	closeDrawer: () => void;
 }>({
@@ -134,6 +144,9 @@ const SidebarContext = createContext<{
 	isElectron: false,
 	focusMode: false,
 	setFocusMode: () => {},
+	sessionFocus: false,
+	enterSessionFocus: () => {},
+	exitSessionFocus: () => {},
 	toggle: () => {},
 	closeDrawer: () => {},
 });
@@ -178,6 +191,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const isDrawer = viewportDrawer || drawerOwner !== null;
 	const [isElectron, setIsElectron] = useState(false);
 	const [focusMode, setFocusMode] = useState(false);
+	const pathname = usePathname();
+	const [sessionFocusPath, setSessionFocusPath] = useState<string | null>(null);
+	const [lastPathname, setLastPathname] = useState(pathname);
+	const pendingFocusRef = useRef<{ kind: "enter"; pathname: string } | { kind: "exit"; pathname: string; sessionId: string } | null>(null);
 	const [motionEnabled, setMotionEnabled] = useState(false);
 
 	useEffect(() => {
@@ -229,9 +246,88 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		};
 	}, []);
 
+	if (pathname !== lastPathname) {
+		setLastPathname(pathname);
+		if (sessionFocusPath !== null) setSessionFocusPath(null);
+		if (drawerOpen) setDrawerOpen(false);
+	}
+
+	const activeSessionPath = sessionFocusPathFor(pathname);
+	const sessionFocus = !focusMode && sessionFocusPath !== null && activeSessionPath !== null && sessionFocusPath === activeSessionPath;
+	const sidebarHiddenByFocus = focusMode || sessionFocus;
+
 	// Do not reopen an old overlay when the panel is shown again.
 	if (!isDrawer && drawerOpen) setDrawerOpen(false);
-	const effectiveOpen = !focusMode && (isDrawer ? drawerOpen : desktopOpen && !narrow);
+	const effectiveOpen = !sidebarHiddenByFocus && (isDrawer ? drawerOpen : desktopOpen && !narrow);
+
+	const focusStateRef = useRef({ pathname, sessionFocus, effectiveOpen });
+	useLayoutEffect(() => {
+		focusStateRef.current = { pathname, sessionFocus, effectiveOpen };
+	}, [pathname, sessionFocus, effectiveOpen]);
+
+	const enterSessionFocus = useCallback((chatId: string) => {
+		if (focusMode) return;
+		const targetPath = `/chat/${chatId}`;
+		if (sessionFocusPathFor(pathname) !== targetPath) return;
+		pendingFocusRef.current = { kind: "enter", pathname: targetPath };
+		setMotionEnabled(false);
+		setDrawerOpen(false);
+		setSessionFocusPath(targetPath);
+	}, [focusMode, pathname]);
+
+	const exitSessionFocus = useCallback(() => {
+		if (!sessionFocus || !sessionFocusPath) return;
+		const sessionId = sessionFocusPath.slice("/chat/".length);
+		pendingFocusRef.current = { kind: "exit", pathname: sessionFocusPath, sessionId };
+		setMotionEnabled(false);
+		setSessionFocusPath(null);
+	}, [sessionFocus, sessionFocusPath]);
+
+	useEffect(() => {
+		const pending = pendingFocusRef.current;
+		if (!pending) return;
+		if (pending.pathname !== pathname) {
+			pendingFocusRef.current = null;
+			return;
+		}
+		if (pending.kind === "enter" && !sessionFocus) return;
+		if (pending.kind === "exit" && sessionFocus) return;
+		const schedule = typeof requestAnimationFrame === "function"
+			? requestAnimationFrame
+			: (cb: FrameRequestCallback) => window.setTimeout(() => cb(0), 0);
+		const cancel = typeof cancelAnimationFrame === "function"
+			? cancelAnimationFrame
+			: (id: number) => window.clearTimeout(id);
+		const frame = schedule(() => {
+			if (pendingFocusRef.current === pending) pendingFocusRef.current = null;
+			const current = focusStateRef.current;
+			if (current.pathname !== pending.pathname) return;
+			if (pending.kind === "enter") {
+				if (!current.sessionFocus) return;
+				const exitTrigger = document.querySelector<HTMLElement>('[data-testid="exit-focus-mode"]');
+				if (isInteractionElementVisible(exitTrigger)) exitTrigger.focus({ preventScroll: true });
+				return;
+			}
+			if (current.sessionFocus) return;
+			if (current.effectiveOpen) {
+				const escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+					? CSS.escape(pending.sessionId)
+					: pending.sessionId.replace(/["\\]/g, "\\$&");
+				const activeRow = document.querySelector<HTMLElement>(`aside.study-sidebar button[data-session-id="${escapedId}"]`);
+				if (isInteractionElementVisible(activeRow)) {
+					activeRow.scrollIntoView?.({ block: "nearest" });
+					activeRow.focus({ preventScroll: true });
+					return;
+				}
+				const closeSidebar = document.querySelector<HTMLElement>('aside.study-sidebar button[aria-label="Close sidebar"]');
+				if (isInteractionElementVisible(closeSidebar)) closeSidebar.focus({ preventScroll: true });
+				return;
+			}
+			const menuTrigger = document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]');
+			if (isInteractionElementVisible(menuTrigger)) menuTrigger.focus({ preventScroll: true });
+		});
+		return () => cancel(frame);
+	}, [pathname, sessionFocus, effectiveOpen]);
 
 	// A later automatic layout change must never inherit toggle motion.
 	useEffect(() => {
@@ -246,7 +342,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, []);
 
 	const toggle = useCallback(() => {
-		if (focusMode) return;
+		if (focusMode || sessionFocus) return;
 		setMotionEnabled(true);
 		if (isDrawer) {
 			setDrawerOpen((v) => !v);
@@ -269,7 +365,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
 			return !v;
 		});
-	}, [focusMode, isElectron, narrow, desktopOpen, isDrawer]);
+	}, [focusMode, sessionFocus, isElectron, narrow, desktopOpen, isDrawer]);
 
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
@@ -285,8 +381,8 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	const sidebarContextValue = useMemo(
-		() => ({ open: effectiveOpen, requestedOpen: desktopOpen, reportSessionDrawer, isDrawer, isElectron, focusMode, setFocusMode, toggle, closeDrawer }),
-		[effectiveOpen, desktopOpen, reportSessionDrawer, isDrawer, isElectron, focusMode, toggle, closeDrawer],
+		() => ({ open: effectiveOpen, requestedOpen: desktopOpen, reportSessionDrawer, isDrawer, isElectron, focusMode, setFocusMode, sessionFocus, enterSessionFocus, exitSessionFocus, toggle, closeDrawer }),
+		[effectiveOpen, desktopOpen, reportSessionDrawer, isDrawer, isElectron, focusMode, sessionFocus, enterSessionFocus, exitSessionFocus, toggle, closeDrawer],
 	);
 
 	return (
@@ -297,7 +393,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 				data-sidebar-boot={ready ? undefined : ""}
 				className={cn(
 					"flex h-dvh w-full overflow-hidden overscroll-none",
-					motionEnabled && !focusMode && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform] [&_.sidebar-motion]:duration-200",
+					motionEnabled && !sidebarHiddenByFocus && "[&_.sidebar-motion]:transition-[width,margin,opacity,transform] [&_.sidebar-motion]:duration-200",
 				)}
 			>
 				{children}
@@ -319,10 +415,30 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
  *  The icon fades with the slot and is clipped by it as it collapses —
  *  no popping in either direction. */
 export function SidebarToggle() {
-	const { open, isDrawer, focusMode, toggle } = useSidebar();
+	const { open, isDrawer, focusMode, sessionFocus, exitSessionFocus, toggle } = useSidebar();
 	if (focusMode) return null;
+	if (sessionFocus) {
+		return (
+			<span key="session-focus-exit" className="sidebar-motion lh-no-drag relative flex h-11 w-auto mr-0 shrink-0 items-center justify-center lh-closed-toggle">
+				<Hint label="Exit focus mode" side="bottom">
+					<Button
+						variant="ghost"
+						size="sm"
+						data-testid="exit-focus-mode"
+						aria-label="Exit focus mode"
+						onClick={exitSessionFocus}
+						className="sidebar-motion min-h-11 min-w-11 duration-0 gap-1.5 px-2.5 max-sm:w-11 max-sm:px-0 max-sm:has-[>svg]:px-0 font-sans text-sm font-medium text-muted-foreground hover:text-foreground"
+					>
+						<PanelLeftOpenIcon className="size-4 shrink-0" aria-hidden="true" />
+						<span className="max-sm:sr-only">Exit focus mode</span>
+					</Button>
+				</Hint>
+			</span>
+		);
+	}
 	return (
 		<span
+			key="sidebar-toggle"
 			className={cn(
 				"sidebar-motion lh-no-drag relative flex h-11 shrink-0 items-center justify-center overflow-hidden",
 				open ? "w-0 -mr-3" : isDrawer ? "w-auto mr-0 lh-closed-toggle" : "w-11 mr-0 lh-closed-toggle",
@@ -572,7 +688,8 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, isDrawer, isElectron, focusMode, toggle, closeDrawer } = useSidebar();
+	const { open, isDrawer, isElectron, focusMode, sessionFocus, enterSessionFocus, toggle, closeDrawer } = useSidebar();
+	const sidebarHiddenByFocus = focusMode || sessionFocus;
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -832,6 +949,7 @@ function SessionsSidebar() {
 
 	useEffect(() => {
 		const onFocusSearch = () => {
+			if (sidebarHiddenByFocus) return;
 			if (interactions.getActiveModal() || interactions.getTopLayer()?.kind === "popup") return;
 			if (!open) toggle();
 			// A clipped (overflow-hidden) input still focuses — the sidebar's
@@ -840,7 +958,7 @@ function SessionsSidebar() {
 		};
 		window.addEventListener("lh:kbd-sessions-search", onFocusSearch);
 		return () => window.removeEventListener("lh:kbd-sessions-search", onFocusSearch);
-	}, [open, toggle, interactions]);
+	}, [open, sidebarHiddenByFocus, toggle, interactions]);
 
 	// Keep the kbd-selected row in view.
 	useEffect(() => {
@@ -920,12 +1038,21 @@ function SessionsSidebar() {
 	});
 	drawerSubStateRef.current = { renamingId, ctxChatId, ctxFolderId, renamingFolderId, creatingFolder };
 
+	useEffect(() => {
+		setCtxChatId(null);
+		setMoveFolderOpen(false);
+		setCtxFolderId(null);
+		setRenamingId(null);
+		setRenamingFolderId(null);
+		setCreatingFolder(null);
+	}, [pathname, sidebarHiddenByFocus]);
+
 	// Deterministic inert + focus ordering: ALWAYS clear `inert` BEFORE focusing the close button / drawer
 	// on open transition, and set `inert` when collapsed so Tab focus never wanders into a 0-width sidebar!
 	useEffect(() => {
 		const el = drawerRef.current;
 		if (!el) return;
-		if (!open || focusMode) {
+		if (!open || sidebarHiddenByFocus) {
 			el.setAttribute("inert", "");
 			return;
 		}
@@ -934,7 +1061,7 @@ function SessionsSidebar() {
 			const target = closeBtnRef.current ?? el;
 			target.focus({ preventScroll: true });
 		}
-	}, [isDrawer, open, focusMode]);
+	}, [isDrawer, open, sidebarHiddenByFocus]);
 
 	// Overlay drawer modal accessibility: inert background content, lock scroll, trap Tab focus,
 	// and reliably return focus to the Menu trigger on Escape or dismiss.
@@ -1132,7 +1259,7 @@ function SessionsSidebar() {
 			aria-modal={isDrawer && open ? true : undefined}
 			className={cn(
 				"study-sidebar sidebar-motion font-sans",
-				focusMode
+				sidebarHiddenByFocus
 					? "hidden"
 					: isDrawer
 						? open
@@ -1489,6 +1616,21 @@ function SessionsSidebar() {
 						menuClass="flex w-[min(14.5rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
 					>
 						{/* The management actions first, then the extraction block below the hairline. */}
+						{sessionFocusPathFor(pathname) === `/chat/${ctxChatId}` && !focusMode && (
+							<button
+								type="button"
+								data-testid="ctx-focus-mode"
+								onClick={() => {
+									const chatId = ctxChatId;
+									setCtxChatId(null);
+									setMoveFolderOpen(false);
+									enterSessionFocus(chatId);
+								}}
+								className="flex min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							>
+								Enter focus mode
+							</button>
+						)}
 						<button
 							type="button"
 							data-testid="ctx-rename"
