@@ -1093,6 +1093,7 @@ html[data-lh-sidebar-open] [data-sidebar-boot] .lh-closed-toggle {
 	outline: 2px solid var(--study-ink);
 	outline-offset: -2px;
 }
+[data-plan-list] :is(a, button, input, select, textarea, summary):is(:focus-visible, [data-lh-focus-visible]:focus),
 .study-today :is(a, button, [role="tabpanel"]):focus-visible {
 	outline: 2px solid var(--foreground);
 	outline-offset: 2px;

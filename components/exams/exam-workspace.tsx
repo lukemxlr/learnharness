@@ -10,6 +10,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useOptionalInteractionLayers } from "@/components/interaction-layers";
+import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
+import { focusKeyboardVisible } from "@/components/focus-visible";
 import { useRouter } from "next/navigation";
 import {
 	ArchiveIcon,
@@ -114,7 +117,44 @@ export function ExamWorkspace({
 	const [confirmDeleteSimId, setConfirmDeleteSimId] = useState<string | null>(null);
 	const [mutatingGoal, setMutatingGoal] = useState(false);
 
-	const handleCloseInspector = useCallback(() => setSelectedNodeId(null), []);
+	const planRoot = useRef<HTMLDivElement>(null);
+	const topicOpener = useRef<HTMLElement | null>(null);
+	const layers = useOptionalInteractionLayers();
+	const handleCloseInspector = useCallback(() => {
+		setSelectedNodeId(null);
+		focusKeyboardVisible(topicOpener.current, true);
+		topicOpener.current = null;
+	}, []);
+
+	// Native Tab is suppressed by the host. Keep this traversal local to the list
+	// and let the drawer, menus, dialogs and other workspace tabs own their keys.
+	useEffect(() => {
+		if (tab !== "plan" || roadmapMode !== "structure" || goalMenuOpen) return;
+		const root = planRoot.current;
+		if (!root) return;
+		const onTab = (event: KeyboardEvent) => {
+			if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+			const active = document.activeElement;
+			if (!active || (!root.contains(active) && active !== document.body &&
+				!active.matches('aside.study-sidebar button[aria-label="Close sidebar"]'))) return;
+			const sheet = root.querySelector<HTMLElement>('aside[aria-modal="true"]');
+			const scope = sheet ?? root;
+			if (!isInteractionScopeEligible(scope, layers)) return;
+			const controls = Array.from(scope.querySelectorAll<HTMLElement>(
+				'a[href],button,input,textarea,select,summary,[tabindex]',
+			)).filter(el => el.tabIndex >= 0 && !el.matches(":disabled") &&
+				!el.closest('[inert],[aria-hidden="true"]') && el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+			if (!controls.length) return;
+			const index = controls.findIndex(el => el === active);
+			const next = event.shiftKey ? (index <= 0 ? controls.length - 1 : index - 1) : (index + 1) % controls.length;
+			event.preventDefault();
+			event.stopPropagation();
+			const target = controls[next]!;
+			if (focusKeyboardVisible(target, true)) target.scrollIntoView({ block: "nearest", inline: "nearest" });
+		};
+		document.addEventListener("keydown", onTab);
+		return () => document.removeEventListener("keydown", onTab);
+	}, [tab, roadmapMode, goalMenuOpen, layers]);
 
 	const selectTab = useCallback((nextTab: WorkspaceTab) => {
 		setTab(nextTab);
@@ -521,7 +561,8 @@ export function ExamWorkspace({
 		: null;
 
 	return (
-		<div className="flex h-dvh flex-col bg-background text-foreground font-sans">
+		<div ref={planRoot} data-plan-list={tab === "plan" && roadmapMode === "structure" ? "" : undefined}
+			className="flex h-dvh flex-col bg-background text-foreground font-sans">
 			<TopBar>
 				<Link
 					prefetch={false}
@@ -936,7 +977,12 @@ export function ExamWorkspace({
 												recommendedNodeId={readyForExam ? null : recommendedNodeId}
 												launchingNodeId={launchingNodeId}
 												resumableTopicIds={data.resumableTopicIds}
-												onSelectNode={(id) => setSelectedNodeId(id)}
+												onSelectNode={(id, opener) => {
+													setSelectedNodeId(id);
+													if (!opener || !window.matchMedia("(min-width: 1280px)").matches) return;
+													topicOpener.current = opener;
+													requestAnimationFrame(() => focusKeyboardVisible(planRoot.current?.querySelector<HTMLElement>("aside button") ?? null, true));
+												}}
 												onLaunchNode={(id, mode, opts) => void launchSession(id, mode, opts)}
 											/>
 										)}

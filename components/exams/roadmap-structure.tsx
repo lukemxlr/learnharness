@@ -45,7 +45,7 @@ export function RoadmapStructure({
 	recommendedNodeId?: string | null;
 	launchingNodeId: string | null;
 	resumableTopicIds?: readonly string[];
-	onSelectNode: (nodeId: string) => void;
+	onSelectNode: (nodeId: string, keyboardOpener?: HTMLButtonElement) => void;
 	onLaunchNode: (nodeId: string, mode: TopicLaunchMode, opts?: { fresh?: boolean }) => void;
 }) {
 	const [list, setList] = useState(initialList);
@@ -145,7 +145,7 @@ export function RoadmapStructure({
 			>
 				<button
 					type="button"
-					onClick={() => onSelectNode(node.id)}
+					onClick={event => onSelectNode(node.id, event.detail === 0 ? event.currentTarget : undefined)}
 					className="min-w-0 basis-48 grow [overflow-wrap:anywhere] text-left space-y-1"
 				>
 					<div className="flex flex-wrap items-center gap-2">
