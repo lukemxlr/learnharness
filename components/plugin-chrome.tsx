@@ -11,6 +11,7 @@ import { usePlugins } from "@/components/plugins";
 import { useSidebar } from "@/components/sidebar";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { MenuShell } from "@/components/menu-shell";
+import { focusKeyboardVisible } from "@/components/focus-visible";
 import { Hint } from "@/components/ui/hint";
 
 export interface PlacedPluginAction {
@@ -308,7 +309,7 @@ export function PluginTopBarActions({ context, captureContext, surfaceTarget }: 
 				<span>{item.label}</span><TopBarMount item={item} page={page} readContext={readContext} />
 			</div>)}
 		</AnchoredPopover>}
-		{menuOpen && !mixed && excess.length > 0 && <MenuShell anchorRef={trigger} testid="plugin-top-bar-menu" onClose={(reason) => { setMenuOpen(false); if (reason === "escape") trigger.current?.focus(); return "closed"; }} preferredSide="down" align="right"
+		{menuOpen && !mixed && excess.length > 0 && <MenuShell anchorRef={trigger} testid="plugin-top-bar-menu" onClose={(reason) => { setMenuOpen(false); if (reason === "escape") focusKeyboardVisible(trigger.current, true); return "closed"; }} preferredSide="down" align="right"
 			menuClass="lh-no-drag w-[min(16rem,calc(100vw-1rem))] rounded-xl border border-border bg-popover p-1 shadow-lg">
 			<div role="menu" aria-label="More plugin actions">
 			{excess.map(item => <ActionButton key={item.key} item={item} context={context} captureContext={captureContext} menuItem onRun={() => setMenuOpen(false)}

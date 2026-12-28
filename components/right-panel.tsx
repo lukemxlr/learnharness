@@ -84,7 +84,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 				const outside = Math.max(0, window.innerWidth - body.clientWidth);
 				window.lh?.expandWindow(panelExpansionTarget(minimumFrame, outside, sidebarRequested, 18 * rem, SIDEBAR_AUTOCLOSE));
 			});
-			const headerGap = window.innerWidth < 640 ? 0.375 * rem : 0.75 * rem;
+			const headerGap = window.innerWidth < 40 * rem ? 0.375 * rem : 0.75 * rem;
 			setGeometry(old => old.total === total && old.width === width && old.chromeMinimum === chromeMinimum && old.singlePane === singlePane && old.rem === rem && old.overlay === overlay && old.headerGap === headerGap
 				? old : { total, width, chromeMinimum, singlePane, rem, overlay, headerGap });
 		};
@@ -176,7 +176,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		// A drag against a temporary clamp must not replace the preferred width.
 		if (Math.abs(width - panelWidth(desiredWidth(root, state), total, chromeMinimum)) < 0.5) return;
 		state?.finishMotion(); state?.setPreferredWidth(width, commit);
-		const headerGap = window.innerWidth < 640 ? 0.375 * rem : 0.75 * rem;
+		const headerGap = window.innerWidth < 40 * rem ? 0.375 * rem : 0.75 * rem;
 		setGeometry({ total, width, chromeMinimum, singlePane: false, rem, overlay, headerGap });
 	};
 	const drag = useRef<{ pointer: number; x: number; width: number; lifetime: AbortSignal | undefined } | null>(null);
@@ -211,7 +211,7 @@ export function RightPanelRegion({ regionRef: region, native, nativeThread, nati
 		{/* Last in DOM: the resize hitbox carves out even the native drag band. */}
 		<div role="separator" hidden={geometry.singlePane} aria-label="Resize right panel" aria-orientation="vertical" tabIndex={0}
 			aria-valuemin={Math.round(panelWidth(0, geometry.total, geometry.chromeMinimum))} aria-valuemax={Math.round(panelWidth(Infinity, geometry.total, geometry.chromeMinimum))} aria-valuenow={Math.round(geometry.width)}
-			className="lh-no-drag absolute inset-y-0 -left-1 z-20 w-2 touch-none cursor-col-resize hover:bg-primary/25 focus-visible:bg-primary/25 focus-visible:outline-none"
+			className="lh-no-drag absolute inset-y-0 -left-1 z-20 w-2 touch-none cursor-col-resize hover:bg-primary/25 focus-visible:bg-primary/25"
 			onPointerDown={event => {
 				if (event.button !== 0) return;
 				event.preventDefault(); drag.current = { pointer: event.pointerId, x: event.clientX, width: region.current!.getBoundingClientRect().width, lifetime: state?.getPageLifetime() };

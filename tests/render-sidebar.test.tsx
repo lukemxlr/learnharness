@@ -532,4 +532,84 @@ describe("A01.2 voluntary session focus mode", () => {
 			"exiting focus falls back to Close sidebar when the active session row is not visible",
 		);
 	});
+
+	it("A01.4: overlay drawer steps Tab and Shift+Tab across items even when InteractionLayersProvider suppresses native Tab", async () => {
+		const { dom } = setupDom(560);
+		// linkedom has no layout engine, so offsetParent defaults to null; stub non-null on visible buttons/links inside the drawer
+		Object.defineProperty(dom.window.HTMLElement.prototype, "offsetParent", {
+			configurable: true,
+			get() { return this.hasAttribute("hidden") ? null : dom.document.body; },
+		});
+
+		const chats = [item({ id: "c-active", title: "Active Lesson", kind: "teach" })];
+		globalThis.fetch = async (input) => {
+			const url = String(input);
+			if (url.startsWith("/api/chats")) return Response.json({ chats });
+			if (url.startsWith("/api/plugins")) return Response.json({ plugins: [], directory: "/tmp" });
+			if (url.startsWith("/api/settings")) return Response.json({ settings: { version: 1 } });
+			return Response.json({});
+		};
+		const connect = (): NotifySource => ({ close() {}, onOpen() {}, onEvent() {} });
+		const router = { bfcacheId: "test", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
+
+		function Tree() {
+			return (
+				<InteractionLayersProvider>
+					<AppRouterContext.Provider value={router}>
+						<PathnameContext.Provider value="/chat/c-active">
+							<ServerEventsProvider connect={connect}>
+								<PluginsProvider>
+									<SidebarProvider>
+										<AppShell>
+											<header><SidebarToggle /></header>
+										</AppShell>
+									</SidebarProvider>
+								</PluginsProvider>
+							</ServerEventsProvider>
+						</PathnameContext.Provider>
+					</AppRouterContext.Provider>
+				</InteractionLayersProvider>
+			);
+		}
+
+		root = createRoot(dom.document.getElementById("root")!);
+		await act(async () => { root!.render(<Tree />); });
+		await act(async () => { await Promise.resolve(); });
+
+		const menuTrigger = dom.document.querySelector<HTMLButtonElement>('[data-testid="sidebar-menu-trigger"]')!;
+		await act(async () => { menuTrigger.click(); });
+		const closeMenu = dom.document.querySelector<HTMLButtonElement>('aside.study-sidebar button[aria-label="Close menu"]')!;
+		assert.ok(dom.document.activeElement === closeMenu, "opening overlay drawer focuses Close menu");
+
+		let bubbleTabSeen = 0;
+		const onBubble = (e: KeyboardEvent) => { if (e.key === "Tab") bubbleTabSeen++; };
+		dom.window.addEventListener("keydown", onBubble);
+		const keyEvent = (key: string, shiftKey = false) =>
+			Object.assign(new dom.window.Event("keydown", { bubbles: true, cancelable: true }), {
+				key,
+				shiftKey,
+				ctrlKey: false,
+				metaKey: false,
+				altKey: false,
+				isComposing: false,
+			});
+		try {
+			await act(async () => {
+				closeMenu.dispatchEvent(keyEvent("Tab"));
+			});
+			assert.ok(dom.document.activeElement !== closeMenu, "Tab inside overlay drawer must move focus off Close menu");
+			assert.ok(
+				dom.document.querySelector("aside.study-sidebar")?.contains(dom.document.activeElement),
+				"Tab inside overlay drawer must keep focus inside the drawer",
+			);
+			assert.equal(bubbleTabSeen, 0, "modal drawer Tab must stopPropagation so global Tab shortcuts do not fire");
+
+			await act(async () => {
+				(dom.document.activeElement as HTMLElement).dispatchEvent(keyEvent("Tab", true));
+			});
+			assert.ok(dom.document.activeElement === closeMenu, "Shift+Tab returns focus to Close menu");
+		} finally {
+			dom.window.removeEventListener("keydown", onBubble);
+		}
+	});
 });

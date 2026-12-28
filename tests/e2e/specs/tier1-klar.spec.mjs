@@ -64,6 +64,13 @@ for (const theme of ["default", "ivory"]) {
 			await expect(page.locator("aside.study-sidebar")).toHaveAttribute("inert", "");
 			await expect(exitBtn).toBeVisible();
 			await expect(exitBtn).toBeFocused();
+			if (theme === "ivory") {
+				const focusOutline = await exitBtn.evaluate((el) => {
+					const cs = getComputedStyle(el);
+					return cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) >= 1.5;
+				});
+				expect(focusOutline, "visible focus on Exit focus mode after keyboard Enter").toBe(true);
+			}
 			expect(await savedSidebar()).toBe(initialSaved);
 
 			if (process.env.LH_E2E_ARTIFACTS_DIR) {
@@ -778,14 +785,17 @@ for (const theme of ["default", "ivory"]) {
 				}
 			});
 
-			// 1. Seed a Math exam goal so heroRecommendation.subject === "Mathematik"
+			// 1. Seed a Math exam goal with a long recommendation title so heroRecommendation.subject === "Mathematik"
 			const examDate = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
 			const mathGoalRes = await apiJson("POST", "/api/goals", {
 				kind: "exam",
 				title: "Analysis Klausur",
 				subject: "Mathematik",
 				examDate,
-				topics: ["Grenzwerte und Stetigkeit", "Differenzierbarkeit"],
+				topics: [
+					"Grenzwerte, Stetigkeit und Differentialgleichungen höherer Ordnung",
+					"Differenzierbarkeit",
+				],
 			});
 			expect(mathGoalRes.status).toBe(201);
 			const mathGoalId = mathGoalRes.body.goal.id;
@@ -797,7 +807,7 @@ for (const theme of ["default", "ivory"]) {
 			const focusCard = page.locator("[data-testid='dashboard-next-actions'] .study-focus");
 			await expect(focusCard).toBeVisible();
 			await expect(focusCard).toContainText("Mathematik");
-			await expect(focusCard).toContainText("Grenzwerte und Stetigkeit");
+			await expect(focusCard).toContainText("Grenzwerte, Stetigkeit und Differentialgleichungen höherer Ordnung");
 
 			const motif = focusCard.getByTestId("hero-subject-motif");
 			await expect(motif).toHaveCount(1);

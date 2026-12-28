@@ -1,4 +1,5 @@
 import type { InteractionLayer, InteractionLayersController } from "./interaction-layers";
+import { focusKeyboardVisible } from "./focus-visible";
 import { panelIdentityKey, rightPanelLayouts, type PanelIdentity, type PanelIntent, type PanelLayout, type PanelLayoutStore, type PanelViewKey } from "./right-panel-layout";
 
 export interface RightPanelEntry {
@@ -78,26 +79,9 @@ function createRightPanelState(region: HTMLElement, interaction: InteractionLaye
 	let wantsVisible = false;
 	let narrow = false;
 	let expandWindow: (() => void) | undefined;
-	const markFocusVisible = (element: HTMLElement) => {
-		let nativeVisible = false;
-		try { nativeVisible = element.matches(":focus-visible"); } catch { nativeVisible = false; }
-		if (nativeVisible) return;
-		element.setAttribute("data-lh-focus-visible", "");
-		const win = element.ownerDocument.defaultView;
-		const clear = () => {
-			element.removeAttribute("data-lh-focus-visible");
-			element.removeEventListener("blur", clear);
-			win?.removeEventListener("pointerdown", clear, true);
-		};
-		element.addEventListener("blur", clear, { once: true });
-		win?.addEventListener("pointerdown", clear, { once: true, capture: true });
-	};
 	const focus = (element: HTMLElement | null, preserveVisible = false) => {
 		if (interaction.getTopLayerFor(region) || !interaction.isElementEligible(element)) return false;
-		element!.focus({ preventScroll: true });
-		if (region.ownerDocument.activeElement !== element) return false;
-		if (preserveVisible) markFocusVisible(element!);
-		return true;
+		return focusKeyboardVisible(element, preserveVisible);
 	};
 	const finishMotion = () => {
 		if (motionTimer !== undefined) clearTimeout(motionTimer);

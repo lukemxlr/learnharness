@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EllipsisIcon, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { focusKeyboardVisible } from "./focus-visible";
 import { MenuShell } from "./menu-shell";
 import { useInteractionLayers } from "./interaction-layers";
 import { rootRem } from "./question-layout";
@@ -84,7 +85,7 @@ export function RightPanelTabs({ state, entries, active }: { state: RightPanelSt
 				const selected = active === entry.id, showClose = selected || fit.reserveInactive;
 				return <div key={entry.id} role="presentation" hidden={!fit.visible.has(entry.id)} data-right-panel-tab-slot={entry.id}
 					className={`group relative flex h-11 min-w-0 max-w-52 shrink items-center overflow-hidden rounded-md transition-colors ${selected ? "bg-accent/70 text-foreground hover:bg-accent" : "text-muted-foreground hover:bg-accent hover:text-foreground focus-within:bg-accent focus-within:text-foreground"}`}
-					style={{ minWidth: selected ? fit.activeMinWidth : fit.minWidth }}>
+					style={{ minWidth: showClose ? fit.activeMinWidth : fit.minWidth }}>
 					<button id={`${state.region.id}-tab-${entry.id}`} role="tab" aria-selected={selected} aria-controls={entry.root.id}
 						data-right-panel-tab={entry.id} tabIndex={selected ? 0 : -1} type="button" title={entry.title}
 						className={`flex h-11 min-w-11 flex-1 items-center text-left text-xs ${showClose ? "rounded-l-md pl-2.5 pr-1" : "rounded-md px-2.5"}`}
@@ -104,7 +105,7 @@ export function RightPanelTabs({ state, entries, active }: { state: RightPanelSt
 			<Button ref={more} type="button" size="icon" variant="ghost" className="size-11 shrink-0" data-right-panel-more="" aria-label="More right panel tabs" title="More right panel tabs"
 				aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}><EllipsisIcon className="size-4" aria-hidden="true" /></Button>
 			{menuOpen && <MenuShell anchorRef={more} preferredSide="down" align="right" testid="right-panel-more-menu" menuClass="lh-no-drag w-64 rounded-xl border border-border bg-popover p-1 shadow-lg"
-				onClose={reason => { setMenuOpen(false); if (reason === "escape") more.current?.focus(); return "closed"; }}>
+				onClose={reason => { setMenuOpen(false); if (reason === "escape") focusKeyboardVisible(more.current, true); return "closed"; }}>
 				<div role="menu" aria-label="More right panel tabs">
 					{entries.filter(entry => !fit.visible.has(entry.id)).map(entry => <button key={entry.id} type="button" role="menuitem" title={entry.title}
 						className="flex min-h-11 w-full min-w-0 items-center rounded-md px-2.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

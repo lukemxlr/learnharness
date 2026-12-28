@@ -5,6 +5,7 @@ import { startWhenActive } from "@/components/document-start";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
+import { focusKeyboardVisible } from "@/components/focus-visible";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
 import { BookOpenCheckIcon, ChevronDownIcon, DumbbellIcon, EllipsisIcon, FolderOpenIcon, FolderPlusIcon, GraduationCapIcon, LayoutDashboardIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon, Share2Icon, XIcon } from "lucide-react";
@@ -132,8 +133,8 @@ const SidebarContext = createContext<{
 	focusMode: boolean;
 	setFocusMode: (active: boolean) => void;
 	sessionFocus: boolean;
-	enterSessionFocus: (chatId: string) => void;
-	exitSessionFocus: () => void;
+	enterSessionFocus: (chatId: string, keyboard?: boolean) => void;
+	exitSessionFocus: (keyboard?: boolean) => void;
 	toggle: () => void;
 	closeDrawer: () => void;
 }>({
@@ -194,7 +195,11 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	const pathname = usePathname();
 	const [sessionFocusPath, setSessionFocusPath] = useState<string | null>(null);
 	const [lastPathname, setLastPathname] = useState(pathname);
-	const pendingFocusRef = useRef<{ kind: "enter"; pathname: string } | { kind: "exit"; pathname: string; sessionId: string } | null>(null);
+	const pendingFocusRef = useRef<
+		| { kind: "enter"; pathname: string; keyboard: boolean }
+		| { kind: "exit"; pathname: string; sessionId: string; keyboard: boolean }
+		| null
+	>(null);
 	const [motionEnabled, setMotionEnabled] = useState(false);
 
 	useEffect(() => {
@@ -265,20 +270,20 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		focusStateRef.current = { pathname, sessionFocus, effectiveOpen };
 	}, [pathname, sessionFocus, effectiveOpen]);
 
-	const enterSessionFocus = useCallback((chatId: string) => {
+	const enterSessionFocus = useCallback((chatId: string, keyboard = false) => {
 		if (focusMode) return;
 		const targetPath = `/chat/${chatId}`;
 		if (sessionFocusPathFor(pathname) !== targetPath) return;
-		pendingFocusRef.current = { kind: "enter", pathname: targetPath };
+		pendingFocusRef.current = { kind: "enter", pathname: targetPath, keyboard };
 		setMotionEnabled(false);
 		setDrawerOpen(false);
 		setSessionFocusPath(targetPath);
 	}, [focusMode, pathname]);
 
-	const exitSessionFocus = useCallback(() => {
+	const exitSessionFocus = useCallback((keyboard = false) => {
 		if (!sessionFocus || !sessionFocusPath) return;
 		const sessionId = sessionFocusPath.slice("/chat/".length);
-		pendingFocusRef.current = { kind: "exit", pathname: sessionFocusPath, sessionId };
+		pendingFocusRef.current = { kind: "exit", pathname: sessionFocusPath, sessionId, keyboard };
 		setMotionEnabled(false);
 		setSessionFocusPath(null);
 	}, [sessionFocus, sessionFocusPath]);
@@ -305,7 +310,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			if (pending.kind === "enter") {
 				if (!current.sessionFocus) return;
 				const exitTrigger = document.querySelector<HTMLElement>('[data-testid="exit-focus-mode"]');
-				if (isInteractionElementVisible(exitTrigger)) exitTrigger.focus({ preventScroll: true });
+				if (isInteractionElementVisible(exitTrigger)) focusKeyboardVisible(exitTrigger, pending.keyboard);
 				return;
 			}
 			if (current.sessionFocus) return;
@@ -316,15 +321,15 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 				const activeRow = document.querySelector<HTMLElement>(`aside.study-sidebar button[data-session-id="${escapedId}"]`);
 				if (isInteractionElementVisible(activeRow)) {
 					activeRow.scrollIntoView?.({ block: "nearest" });
-					activeRow.focus({ preventScroll: true });
+					focusKeyboardVisible(activeRow, pending.keyboard);
 					return;
 				}
 				const closeSidebar = document.querySelector<HTMLElement>('aside.study-sidebar button[aria-label="Close sidebar"]');
-				if (isInteractionElementVisible(closeSidebar)) closeSidebar.focus({ preventScroll: true });
+				if (isInteractionElementVisible(closeSidebar)) focusKeyboardVisible(closeSidebar, pending.keyboard);
 				return;
 			}
 			const menuTrigger = document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]');
-			if (isInteractionElementVisible(menuTrigger)) menuTrigger.focus({ preventScroll: true });
+			if (isInteractionElementVisible(menuTrigger)) focusKeyboardVisible(menuTrigger, pending.keyboard);
 		});
 		return () => cancel(frame);
 	}, [pathname, sessionFocus, effectiveOpen]);
@@ -426,7 +431,7 @@ export function SidebarToggle() {
 						size="sm"
 						data-testid="exit-focus-mode"
 						aria-label="Exit focus mode"
-						onClick={exitSessionFocus}
+						onClick={(e) => exitSessionFocus(e.detail === 0)}
 						className="sidebar-motion min-h-11 min-w-11 duration-0 gap-1.5 px-2.5 max-sm:w-11 max-sm:px-0 max-sm:has-[>svg]:px-0 font-sans text-sm font-medium text-muted-foreground hover:text-foreground"
 					>
 						<PanelLeftOpenIcon className="size-4 shrink-0" aria-hidden="true" />
@@ -996,36 +1001,19 @@ function SessionsSidebar() {
 	const contentRoot = useContext(HostContentRootContext);
 	const drawerNavigatedRef = useRef(false);
 
-	const focusTrigger = useCallback((el: HTMLElement | null, keyboard: boolean) => {
-		if (!el) return;
-		el.focus({ preventScroll: true });
-		if (!keyboard) return;
-		let nativeVisible = false;
-		try { nativeVisible = el.matches(":focus-visible"); } catch { nativeVisible = false; }
-		if (nativeVisible) return;
-		el.setAttribute("data-lh-focus-visible", "");
-		const clear = () => {
-			el.removeAttribute("data-lh-focus-visible");
-			el.removeEventListener("blur", clear);
-			window.removeEventListener("pointerdown", clear, true);
-		};
-		el.addEventListener("blur", clear, { once: true });
-		window.addEventListener("pointerdown", clear, { once: true, capture: true });
-	}, []);
-
 	const dismissDrawerToTrigger = useCallback((keyboard = false) => {
 		drawerNavigatedRef.current = false;
 		contentRoot?.removeAttribute("inert");
 		closeDrawer();
 		const trigger = document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]');
 		if (trigger && trigger.getAttribute("aria-hidden") !== "true") {
-			focusTrigger(trigger, keyboard);
+			focusKeyboardVisible(trigger, keyboard);
 			return;
 		}
 		requestAnimationFrame(() => {
-			focusTrigger(document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]'), keyboard);
+			focusKeyboardVisible(document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]'), keyboard);
 		});
-	}, [closeDrawer, contentRoot, focusTrigger]);
+	}, [closeDrawer, contentRoot]);
 
 	const dismissDrawerForNav = useCallback(
 		(targetHref?: string) => {
@@ -1099,46 +1087,52 @@ function SessionsSidebar() {
 		const focusableSelector =
 			'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.defaultPrevented) return;
-			if (interactions.getActiveModal() || interactions.getTopLayer()) return;
+		const isSubActive = () => {
 			const sub = drawerSubStateRef.current;
-			const subActive =
+			return (
 				sub.renamingId !== null ||
 				sub.ctxChatId !== null ||
 				sub.ctxFolderId !== null ||
 				sub.renamingFolderId !== null ||
-				sub.creatingFolder !== null;
+				sub.creatingFolder !== null
+			);
+		};
 
-			if (e.key === "Tab" && drawerEl && !subActive) {
-				const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-					(el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
-				);
-				if (items.length === 0) return;
-				const first = items[0]!;
-				const last = items[items.length - 1]!;
-				const active = document.activeElement as HTMLElement | null;
-				if (e.shiftKey) {
-					if (!active || active === first || !drawerEl.contains(active)) {
-						e.preventDefault();
-						last.focus();
-					}
-				} else if (!active || active === last || !drawerEl.contains(active)) {
-					e.preventDefault();
-					first.focus();
-				}
-				return;
-			}
+		// InteractionLayersProvider suppresses native Tab in the capture phase, so
+		// step focus explicitly inside the open modal drawer and stop propagation
+		// before global bubble shortcuts (e.g. Shift+Tab cycle-thinking) see it.
+		const onDrawerTab = (e: KeyboardEvent) => {
+			if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+			if (!drawerEl || interactions.getActiveModal() || interactions.getTopLayer() || isSubActive()) return;
+			const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+				(el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
+			);
+			if (items.length === 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			e.stopImmediatePropagation();
+			const active = document.activeElement as HTMLElement | null;
+			const index = active ? items.indexOf(active) : -1;
+			const next = index < 0
+				? (e.shiftKey ? items[items.length - 1]! : items[0]!)
+				: items[(index + (e.shiftKey ? -1 : 1) + items.length) % items.length]!;
+			focusKeyboardVisible(next, true);
+		};
 
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.defaultPrevented) return;
+			if (interactions.getActiveModal() || interactions.getTopLayer()) return;
 			if (e.key !== "Escape") return;
-			if (subActive) return;
+			if (isSubActive()) return;
 			e.preventDefault();
 			dismissDrawerToTrigger(true);
 		};
+		window.addEventListener("keydown", onDrawerTab, true);
 		window.addEventListener("keydown", onKeyDown);
 		return () => {
 			document.body.style.overflow = prevOverflow;
 			contentRoot?.removeAttribute("inert");
+			window.removeEventListener("keydown", onDrawerTab, true);
 			window.removeEventListener("keydown", onKeyDown);
 		};
 	}, [isDrawer, open, contentRoot, interactions, dismissDrawerToTrigger]);
@@ -1326,12 +1320,14 @@ function SessionsSidebar() {
 								variant="ghost"
 								size="icon"
 								aria-label="Close sidebar"
-								onClick={() => {
+								onClick={(e) => {
+									const keyboard = e.detail === 0;
 									toggle();
 									requestAnimationFrame(() => {
-										document
-											.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]')
-											?.focus({ preventScroll: true });
+										focusKeyboardVisible(
+											document.querySelector<HTMLElement>('[data-testid="sidebar-menu-trigger"]'),
+											keyboard,
+										);
 									});
 								}}
 								className="lh-no-drag size-11 min-h-11 min-w-11"
@@ -1644,11 +1640,12 @@ function SessionsSidebar() {
 							<button
 								type="button"
 								data-testid="ctx-focus-mode"
-								onClick={() => {
+								onClick={(e) => {
 									const chatId = ctxChatId;
+									const keyboard = e.detail === 0;
 									setCtxChatId(null);
 									setMoveFolderOpen(false);
-									enterSessionFocus(chatId);
+									enterSessionFocus(chatId, keyboard);
 								}}
 								className="flex min-h-11 items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
 							>

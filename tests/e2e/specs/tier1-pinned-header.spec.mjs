@@ -336,17 +336,31 @@ test("A01.4: 44x44 non-overlapping targets, multi-tab panel overflow, and visibl
 
 		// 1. Overlay drawer Tab / Shift+Tab + Escape
 		const menuTrigger = page.getByTestId("sidebar-menu-trigger");
+		const closeMenu = page.getByRole("button", { name: "Close menu" });
 		await menuTrigger.click();
-		await expect(page.getByRole("button", { name: "Close menu" })).toBeFocused();
+		await expect(closeMenu).toBeFocused();
 		await page.keyboard.press("Tab");
 		const afterTab = page.locator("aside.study-sidebar :focus");
 		await expect(afterTab).toBeVisible();
+		await expect(afterTab, "Tab inside overlay drawer must move focus off Close menu").not.toHaveAttribute("aria-label", "Close menu");
 		expect(await hasVisibleFocusStyle(afterTab), "visible focus inside drawer after Tab").toBe(true);
 		await page.keyboard.press("Shift+Tab");
-		await expect(page.getByRole("button", { name: "Close menu" })).toBeFocused();
+		await expect(closeMenu).toBeFocused();
+		expect(await hasVisibleFocusStyle(closeMenu), "visible focus on Close menu after Shift+Tab").toBe(true);
 		await page.keyboard.press("Escape");
 		await expect(menuTrigger).toBeFocused();
 		expect(await hasVisibleFocusStyle(menuTrigger), "visible focus on Menu trigger after Escape").toBe(true);
+
+		// 1b. More right panel tabs Escape returns visible focus to trigger
+		const moreRight = page.locator("[data-right-panel-more]");
+		if (await moreRight.isVisible()) {
+			await moreRight.click();
+			await expect(page.getByTestId("right-panel-more-menu")).toBeVisible();
+			await page.keyboard.press("Escape");
+			await expect(page.getByTestId("right-panel-more-menu")).toBeHidden();
+			await expect(moreRight).toBeFocused();
+			expect(await hasVisibleFocusStyle(moreRight), "visible focus on More right panel tabs after Escape").toBe(true);
+		}
 
 		// 2. Right panel tab arrows + visible focus
 		const activeTab = page.locator('[data-right-panel-tab][aria-selected="true"]');
