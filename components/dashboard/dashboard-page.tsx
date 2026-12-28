@@ -236,8 +236,12 @@ export function DashboardPage({ initialSnapshot }: { initialSnapshot: DashboardS
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Today</h1>
 				{!snapshot.isColdStart && (
 					<nav aria-label="Free study" className="ml-auto flex gap-1">
-						<Link prefetch={false} href="/chat/new" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><BookOpenIcon className="size-4" />Learn</Link>
-						<Link prefetch={false} href="/chat/new?mode=practice" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent"><DumbbellIcon className="size-4" />Practice</Link>
+						<Link prefetch={false} href="/chat/new" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent min-[25rem]:px-3">
+							<BookOpenIcon className="hidden size-4 min-[25rem]:block" />Learn
+						</Link>
+						<Link prefetch={false} href="/chat/new?mode=practice" className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent min-[25rem]:px-3">
+							<DumbbellIcon className="hidden size-4 min-[25rem]:block" />Practice
+						</Link>
 					</nav>
 				)}
 			</TopBar>

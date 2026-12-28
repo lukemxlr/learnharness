@@ -147,7 +147,7 @@ test("A03: Today adapts to available space and keeps alternatives and goals acce
 		});
 		expect(other.status).toBe(201);
 		await loginBrowser(page, stack.baseUrl);
-		const main = page.getByRole("main");
+		const main = page.locator(".study-today > main");
 		const tab = name => main.getByRole("tab", { name, exact: true });
 		const hero = main.locator(".study-focus");
 		const goalLink = main.locator('a[href="/exams/' + goal.id + '"]');
@@ -170,7 +170,13 @@ test("A03: Today adapts to available space and keeps alternatives and goals acce
 			await tab("Suggestions").click();
 			expect(await main.evaluate(el => el.scrollWidth - el.clientWidth), String(width)).toBeLessThanOrEqual(1);
 			await expect(goalLink).toBeVisible();
-			if (width === 507) await capture(page, "a03-split");
+			if (width === 507 || width === 820 || width === 320) await capture(page, "a03-" + width);
+			const heading = page.getByRole("heading", { name: "Today", exact: true });
+			expect(await heading.evaluate(el => el.scrollWidth - el.clientWidth), "Today at " + width).toBeLessThanOrEqual(1);
+			for (const name of ["Learn", "Practice"]) {
+				const link = page.getByRole("navigation", { name: "Free study" }).getByRole("link", { name, exact: true });
+				expect((await link.boundingBox()).width).toBeGreaterThanOrEqual(44);
+			}
 		}
 		await hero.getByRole("button", { name: "Start Now" }).click();
 		await page.waitForURL(/\/chat\/[^/]+$/);
