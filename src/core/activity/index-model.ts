@@ -244,16 +244,10 @@ export function recomputeAggregatesFromWatermarks(index: ActivityIndex, nowIso =
 
 	for (const [simId, simWm] of Object.entries(index.examSimWatermarks)) {
 		if (simWm.minutes <= 0) continue;
-		const bucket = getDay(simWm.date);
-		bucket.focusedMinutes += simWm.minutes;
-		bucket.examSimMinutes += simWm.minutes;
-		bucket.bySubjectMinutes[simWm.subject] = (bucket.bySubjectMinutes[simWm.subject] ?? 0) + simWm.minutes;
-		const simIds = (bucket.examSimIds ??= []);
-		if (!simIds.includes(simId)) simIds.push(simId);
-		weekdayMinutes[weekdayIndexMon0(simWm.date)]! += simWm.minutes;
-		const hour = examActivityHour(simWm);
-		if (Number.isFinite(hour)) hourMinutes[hour]! += simWm.minutes;
+		addExamMinutes(getDay(simWm.date), weekdayMinutes, hourMinutes, simId, simWm, simWm.minutes);
 	}
+	// SQLite lists by last edit, while incremental entries arrive in save order.
+	for (const day of Object.values(days)) day.examSimIds?.sort();
 
 	if (index.flashcardsWatermark?.byDay) {
 		for (const [dateKey, count] of Object.entries(index.flashcardsWatermark.byDay)) {
@@ -329,6 +323,20 @@ function examActivityWatermark(sim: MockExamSimulation): ExamActivityWatermark |
 	return { activityAt, date: toDateKey(activityAt), minutes, subject: sim.subject || "Exam Practice" };
 }
 
+function addExamMinutes(
+	day: ActivityDayBucket, weekdays: number[], hours: number[],
+	id: string, entry: ExamActivityWatermark, minutes: number,
+) {
+	day.focusedMinutes += minutes;
+	day.examSimMinutes += minutes;
+	day.bySubjectMinutes[entry.subject] = (day.bySubjectMinutes[entry.subject] ?? 0) + minutes;
+	const ids = (day.examSimIds ??= []);
+	if (!ids.includes(id)) ids.push(id);
+	weekdays[weekdayIndexMon0(entry.date)]! += minutes;
+	const hour = examActivityHour(entry);
+	if (Number.isFinite(hour)) hours[hour]! += minutes;
+}
+
 /** Replace a single exam contribution using the same calculation as a full rebuild. */
 export function applyExamSimToActivityIndex(
 	current: ActivityIndex,
@@ -339,7 +347,25 @@ export function applyExamSimToActivityIndex(
 	const nextWatermarks = { ...current.examSimWatermarks };
 	if (entry) nextWatermarks[sim.id] = entry;
 	else delete nextWatermarks[sim.id];
-	return recomputeAggregatesFromWatermarks({ ...current, examSimWatermarks: nextWatermarks }, nowIso);
+	const previous = current.examSimWatermarks[sim.id];
+	if (!entry || (previous && (previous.date !== entry.date || previous.subject !== entry.subject ||
+		examActivityHour(previous) !== examActivityHour(entry)))) {
+		// Submission can move the contribution to a different day or hour.
+		return recomputeAggregatesFromWatermarks({ ...current, examSimWatermarks: nextWatermarks }, nowIso);
+	}
+
+	// Autosaves only change elapsed minutes. Copy the touched bucket without
+	// walking the session watermarks or mutating the caller's snapshot.
+	const prior = current.days[entry.date] ?? emptyDayBucket(entry.date);
+	const day = { ...prior, bySubjectMinutes: { ...prior.bySubjectMinutes }, examSimIds: [...(prior.examSimIds ?? [])] };
+	const weekdayMinutes: ActivityIndex["weekdayMinutes"] = [...current.weekdayMinutes];
+	const hourMinutes = [...current.hourMinutes];
+	addExamMinutes(day, weekdayMinutes, hourMinutes, sim.id, entry, entry.minutes - (previous?.minutes ?? 0));
+	day.examSimIds.sort();
+	return {
+		...current, updatedAt: nowIso, examSimWatermarks: nextWatermarks,
+		days: { ...current.days, [entry.date]: day }, weekdayMinutes, hourMinutes,
+	};
 }
 
 /** Incremental removal when a practice exam simulation is deleted. */
@@ -548,7 +574,7 @@ export function projectActivityEffort(params: EffortInput) {
 					flashcardReviews: reviews,
 					bySubjectMinutes: filteredBySubject,
 					sessionIds: filteredSessionIdsByDay.get(dateKey) ?? [],
-					examSimIds: filteredExamSimIdsByDay.get(dateKey) ?? [],
+					examSimIds: filteredExamSimIdsByDay.get(dateKey)?.sort() ?? [],
 				}
 			: {
 					...raw,

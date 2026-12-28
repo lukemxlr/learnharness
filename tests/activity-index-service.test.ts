@@ -78,3 +78,67 @@ test("older exams without a submission use stable start or creation time", async
 		assert.equal(index.hourMinutes[startedAt ? 9 : 8], 10);
 	}
 });
+
+test("draft minutes update incrementally, survive retries and disappear on deletion", async t => {
+	const { createMockExamSimulation, saveExamSimulationDraft, deleteExamSimulation } = await import("../src/server/exam-sim.ts");
+	const { getActivityInsights, rebuildActivityIndexNow } = await import("../src/server/activity-index.ts");
+	const { id } = await createMockExamSimulation({ sourceMode: "prompt", title: "Clock", subject: "Algebra", templateOnly: true });
+	const other = await createMockExamSimulation({ sourceMode: "prompt", title: "Other", subject: "Logic", templateOnly: true });
+	saveExamSimulationDraft(other.id, { elapsedSeconds: 240 });
+	const before = rebuildActivityIndexNow();
+	const scan = t.mock.method(stores.chatStore, "listChats");
+	const exams = t.mock.method(stores.examSimStore, "listFullSimulations");
+	const writes = t.mock.method(stores.activityIndexStore, "writeIndex");
+	saveExamSimulationDraft(id, { elapsedSeconds: 600 });
+	assert.equal(getOrBuildActivityIndex().examSimWatermarks[id]?.minutes, 10);
+	for (const elapsedSeconds of [600, 602, 1, 620]) saveExamSimulationDraft(id, { elapsedSeconds });
+	assert.equal(writes.mock.callCount(), 1);
+	saveExamSimulationDraft(id, { elapsedSeconds: 660 });
+	const current = getOrBuildActivityIndex();
+	assert.equal(current.examSimWatermarks[id]?.minutes, 11);
+	assert.equal(current.rebuiltAt, before.rebuiltAt);
+	assert.equal(scan.mock.callCount(), 0);
+	assert.equal(exams.mock.callCount(), 0);
+	const total = () => getActivityInsights({ subjectFilter: "Algebra" }).summary.totalMinutes;
+	assert.equal(total(), 11);
+	const { updatedAt, rebuiltAt } = current;
+	assert.deepEqual({ ...rebuildActivityIndexNow(), updatedAt, rebuiltAt }, current);
+	assert.equal(total(), 11);
+	assert.ok(deleteExamSimulation(id));
+	assert.equal(total(), 0);
+	const deleted = getOrBuildActivityIndex();
+	assert.equal(deleted.examSimWatermarks[id], undefined);
+	assert.deepEqual({ ...rebuildActivityIndexNow(), updatedAt, rebuiltAt }, { ...deleted, updatedAt, rebuiltAt });
+});
+
+test("a draft and its activity change commit together or roll back together", async t => {
+	const { createMockExamSimulation, saveExamSimulationDraft } = await import("../src/server/exam-sim.ts");
+	const exam = await createMockExamSimulation({ sourceMode: "prompt", title: "Atomic", subject: "Logic", templateOnly: true });
+	const index = getOrBuildActivityIndex();
+	const previous = stores.examSimStore.getSimulation(exam.id);
+	const write = t.mock.method(stores.activityIndexStore, "writeIndex", () => { throw new Error("write failed"); });
+	assert.throws(() => saveExamSimulationDraft(exam.id, { elapsedSeconds: 600 }), /write failed/);
+	write.mock.restore();
+	assert.deepEqual(stores.examSimStore.getSimulation(exam.id), previous);
+	assert.deepEqual(getOrBuildActivityIndex(), index);
+	saveExamSimulationDraft(exam.id, { elapsedSeconds: 600 });
+	assert.equal(getOrBuildActivityIndex().examSimWatermarks[exam.id]?.minutes, 10);
+});
+
+test("moving draft time to submission replaces the bucket without changing older snapshots", async () => {
+	const { createMockExamSimulation } = await import("../src/server/exam-sim.ts");
+	const { applyExamSimToActivityIndex, rebuildActivityIndex } = await import("../src/core/activity/index-model.ts");
+	const exam = await createMockExamSimulation({ sourceMode: "prompt", title: "Test", subject: "Math", templateOnly: true });
+	const startedAt = new Date(2027, 0, 1, 23, 55).toISOString();
+	const draft = { ...exam, startedAt, elapsedSeconds: 240 };
+	const initial = rebuildActivityIndex({ chats: [], examSims: [draft], nowIso: startedAt });
+	const saved = structuredClone(initial);
+	const tick = applyExamSimToActivityIndex(initial, { ...draft, elapsedSeconds: 600 }, startedAt);
+	assert.deepEqual(initial, saved);
+	const submitted = { ...draft, status: "submitted" as const, submittedAt: new Date(2027, 0, 2, 0, 6).toISOString(), elapsedSeconds: 660 };
+	const final = applyExamSimToActivityIndex(tick, submitted, startedAt);
+	assert.deepEqual(final, rebuildActivityIndex({ chats: [], examSims: [submitted], nowIso: startedAt }));
+	assert.equal(tick.hourMinutes[23], 10);
+	assert.equal(final.hourMinutes[23], 0);
+	assert.equal(final.hourMinutes[0], 11);
+});
