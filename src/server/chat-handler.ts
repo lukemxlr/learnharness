@@ -310,7 +310,7 @@ export async function handleChatInput(
 	let record = initialRecord;
 	const practice = record.kind === "practice" ? sessionPractice(record.messages, record.settings?.practice) : undefined;
 	const progress = practice ? practiceProgress(record.messages, practice) : undefined;
-	const activeProblemInput = input.type === "thinking" || input.type === "plugin-problem-submission" || input.type === "practice-help";
+	const activeProblemInput = input.type === "thinking" || input.type === "plugin-problem-submission" || input.type === "practice-help" || input.type === "interim-check";
 	if (practice && progress && !activeProblemInput) {
 		const effectivePractice = { ...practice, source: progress.source, formats: progress.formats };
 		if (needsMaterial(effectivePractice) && !expandSessionLibraryAccessToMaterialSources(syncChatLibraryAccessWithGoal(record)).length)
@@ -321,7 +321,7 @@ export async function handleChatInput(
 	}
 
 	const capturedSession = { createdAt: record.createdAt, kind: record.kind };
-	const freshSubmission = input.type === "practice-help" || input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
+	const freshSubmission = input.type === "practice-help" || input.type === "interim-check" || input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
 	const nativePoseAdmission = (candidate: typeof record) => {
 		if (!freshSubmission) return;
 		return nativePoseError(candidate);
@@ -459,6 +459,12 @@ export async function handleChatInput(
 			case "text": case "thinking":
 				input = { ...input, images: await prepareSubmissionImages(input.images, conversationEngine) };
 				break;
+			case "interim-check": {
+				const prepared = await prepareSubmissionImages(input.images, conversationEngine);
+				if (!prepared?.length) throw new ChatInputError("Interim check requires a sheet image");
+				input = { ...input, images: prepared };
+				break;
+			}
 			case "answer":
 				input = { ...input, answer: { ...input.answer, images: await prepareSubmissionImageChannels(input.answer.images, conversationEngine) } };
 				break;

@@ -29,7 +29,7 @@
  */
 
 import type { QuestionAnswerData } from "./question-core.ts";
-import { support, type Support } from "./practice-progress.ts";
+import { INTERIM_CHECK_LABELS, interimCheckIntents, support, type InterimCheckIntent, type Support } from "./practice-progress.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { parseAttachmentRefArray, type AttachmentRef } from "./contracts/attachments.ts";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
@@ -61,6 +61,7 @@ export type DismissPluginQuestionInput = { type: "dismiss-plugin-question"; ques
 /** One client-originated input event (the POST body's `input`). */
 export type ChatInput =
 	| { type: "practice-help"; problemCallId: string; activity: Support; reply?: string }
+	| { type: "interim-check"; problemCallId: string; occurrence: PluginSubmissionOccurrence; intent: InterimCheckIntent; focusStep?: string; images: ImageContent[] }
 	| PluginQuestionAnswerInput
 	| PluginProblemSubmissionInput
 	| { type: "text"; text: string; images?: ImageContent[]; attachments?: AttachmentRef[] }
@@ -243,6 +244,29 @@ export function parseChatInput(input: unknown): ChatInput {
 			if (i.activity === "Follow-up" && !reply) throw new ChatInputError("Missing practice reply");
 			return { type: "practice-help", problemCallId: i.problemCallId, activity: i.activity as Support, ...(reply ? {reply} : {}) };
 		}
+		case "interim-check": {
+			if (typeof i.problemCallId !== "string" || i.problemCallId.length === 0)
+				throw new ChatInputError("interim-check requires problemCallId");
+			if (typeof i.intent !== "string" || !Object.hasOwn(interimCheckIntents, i.intent))
+				throw new ChatInputError("Invalid interim-check intent");
+			const occurrence = parsePluginQuestionOccurrence(i.occurrence);
+			const images = parseImages(i.images);
+			if (!images || images.length === 0)
+				throw new ChatInputError("Interim check requires the current sheet image");
+			if (i.focusStep !== undefined && typeof i.focusStep !== "string")
+				throw new ChatInputError("focusStep must be a string");
+			const focusStep = typeof i.focusStep === "string" ? i.focusStep.trim() : "";
+			if (focusStep.length > 300)
+				throw new ChatInputError("focusStep must be at most 300 characters");
+			return {
+				type: "interim-check",
+				problemCallId: i.problemCallId,
+				occurrence,
+				intent: i.intent as InterimCheckIntent,
+				...(focusStep ? { focusStep } : {}),
+				images,
+			};
+		}
 		case "plugin-problem-submission": {
 			if (typeof i.problemId !== "string" || !i.problemId) throw new ChatInputError("plugin-problem-submission requires problemId");
 			if (!isPluginQuestionJson(i.submission)) throw new ChatInputError("plugin-problem-submission requires finite JSON submission");
@@ -361,6 +385,28 @@ export function inputAppends(
 				display: true, content: "[Practice help] " + support[input.activity] + " Keep the main problem open. Reply in text." +
 					(input.reply ? "\n" + input.reply : "") }];
 		}
+		case "interim-check": {
+			const active = activeProblemOf(record.messages);
+			if (record.kind !== "practice" || !active || active.toolCallId !== input.problemCallId || active.pluginProblem)
+				throw new ChatInputError("Interim check is only available on an active native practice problem.");
+			const label = INTERIM_CHECK_LABELS[input.intent];
+			const focusLine = input.focusStep ? `\nFocus step: ${input.focusStep}` : "";
+			return [{
+				id: newMessageId(),
+				role: "custom",
+				customType: "practice-action",
+				timestamp: Date.now(),
+				details: {
+					type: "interim-check",
+					intent: input.intent,
+					...(input.focusStep ? { focusStep: input.focusStep } : {}),
+					problemCallId: active.toolCallId,
+					images: input.images.map(img => ({ ...img })),
+				},
+				display: true,
+				content: `[Interim sheet check · ${label}] ${interimCheckIntents[input.intent]} Keep the problem open and do not conclude or grade it. Reply in text.${focusLine}`,
+			}];
+		}
 		case "plugin-problem-submission":
 			throw new ChatInputError("Plugin problem submissions require canonical server validation");
 		case "plugin-question-answer":
@@ -409,10 +455,12 @@ export function inputAppends(
 /** Reusable post-await guard against canonical saved truth. Legacy text-only
  * callers retain their existing ID-based contract; fresh images require binding. */
 export function assertNativeSubmissionTarget(messages: readonly LhMessage[], input: ChatInput): void {
-	if (input.type !== "answer" && input.type !== "thinking") return;
+	if (input.type !== "answer" && input.type !== "thinking" && input.type !== "interim-check") return;
 	const hasImages = input.type === "answer"
 		? Object.values(input.answer.images ?? {}).some(images => images?.length) || !!input.answer.attachments?.length
-		: !!input.images?.length || !!input.attachments?.length;
+		: input.type === "interim-check"
+			? input.images.length > 0
+			: !!input.images?.length || !!input.attachments?.length;
 	if (!input.occurrence) {
 		if (hasImages) throw new ChatInputError("Image-bearing submissions require an exact occurrence");
 		return;

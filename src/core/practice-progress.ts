@@ -1,5 +1,26 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { cleanToolCallIds, practiceProblemForCall, type LhMessage } from "./native-messages.ts";
 import { defaultPractice, levels, type Level, type PracticeConfig } from "./practice-config.ts";
+
+export const interimCheckIntents = {
+	"check-work": "Review the learner's work so far on the full attached sheet. Point out what is right and where any issue begins without revealing the complete solution.",
+	"direction": "Give a brief directional check on the learner's current approach on the full attached sheet without solving the problem.",
+	"hint": "Offer one small, targeted hint based on the learner's current work on the full attached sheet.",
+	"explain-step": "Explain the specific step the learner asked about on the full attached sheet without giving away the remaining solution.",
+} as const;
+export type InterimCheckIntent = keyof typeof interimCheckIntents;
+export const INTERIM_CHECK_LABELS: Record<InterimCheckIntent, string> = {
+	"check-work": "Check my work",
+	"direction": "Right track?",
+	"hint": "Hint",
+	"explain-step": "Explain a step",
+};
+export interface PracticeInterimCheckData {
+	readonly problemCallId: string;
+	readonly intent: InterimCheckIntent;
+	readonly focusStep?: string;
+	readonly images: readonly Readonly<ImageContent>[];
+}
 
 export const support = {
 	"Hint": "Offer just one small hint.",
@@ -16,7 +37,8 @@ export type PracticeAction =
 	| { type: "source"; value: PracticeConfig["source"] }
 	| { type: "rating"; value: "Too easy" | "Too hard" }
 	| { type: "accept" | "keep" | "solution" | "stuck" | "resume" | "extend" | "return" }
-	| { type: "help"; value: Support };
+	| { type: "help"; value: Support }
+	| { type: "interim-check"; intent: InterimCheckIntent; focusStep?: string; images?: readonly Readonly<ImageContent>[] };
 
 export type PracticeEvent = PracticeAction & { problemCallId: string };
 export function practiceEvent(m: LhMessage): PracticeEvent | undefined {
@@ -39,7 +61,7 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 	let statement: string | undefined, replace: string | undefined;
 	let completed = 0, goal = config.count, extended = false;
 	let last: string | undefined, rating: string | undefined, help: Support | undefined;
-	let answered = false, uncertain = false;
+	let answered = false, uncertain = false, interimPending = false;
 	let assisted = false, stuck = false, solution = false, adjustment = "";
 	const parked = new Map<string, { statement?: string; answered: boolean; uncertain: boolean; assisted: boolean; stuck: boolean; solution: boolean }>();
 	const suggest = (step: number, reason: string) => {
@@ -74,10 +96,13 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 					rating = action.value;
 					suggest(rating === "Too easy" ? 1 : -1, "You marked this problem " + rating.toLowerCase() + ".");
 					break;
-				case "help": help = action.value; break;
+				case "help": help = action.value; interimPending = false; break;
+				case "interim-check":
+					if (last && action.problemCallId === last) interimPending = true;
+					break;
 				case "solution": solution = assisted = true; break;
 				case "stuck": stuck = true; break;
-				case "return": help = undefined; break;
+				case "return": help = undefined; interimPending = false; break;
 				case "resume": {
 					const saved = parked.get(action.problemCallId);
 					if (saved) {
@@ -87,14 +112,15 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 						({ answered, uncertain, assisted, stuck, solution } = saved);
 						parked.delete(last);
 						rating = help = undefined;
+						interimPending = false;
 					}
 				}
 			}
 			continue;
 		}
 		if (last && m.role === "custom") {
-			if (m.customType === "practice-thinking" && (m.details as {problemCallId?: string})?.problemCallId === last) answered = true;
-			if (m.customType === "plugin-problem-submission") answered = true;
+			if (m.customType === "practice-thinking" && (m.details as {problemCallId?: string})?.problemCallId === last) { answered = true; interimPending = false; }
+			if (m.customType === "plugin-problem-submission") { answered = true; interimPending = false; }
 			if (m.customType === "side-question" && m.content) uncertain = true;
 		}
 		if (m.role === "custom" && m.customType === "problem-dismissed") {
@@ -103,8 +129,13 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 			proposal = undefined;
 			if (last && reason === "later") parked.set(last, { statement, answered, uncertain, assisted, stuck, solution });
 			last = help = undefined;
+			interimPending = false;
 		}
-		if (m.role !== "assistant" || m.stopReason === "aborted" || m.stopReason === "error") continue;
+		if (m.role !== "assistant") continue;
+		if (m.stopReason === "aborted" || m.stopReason === "error") {
+			interimPending = false;
+			continue;
+		}
 		const closesHere = m.content.some(b => b.type === "toolCall" && clean.has(b.id) && b.name === "conclude");
 		let posesHere = false;
 		for (const [contentIndex, b] of m.content.entries()) {
@@ -116,6 +147,7 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 		for (const [contentIndex, b] of m.content.entries()) {
 			if (b.type === "text" && b.text.trim()) {
 				if (help) assisted = true;
+				else if (interimPending) { assisted = true; interimPending = false; }
 				else if (last && !closesHere && !posesHere) uncertain = true;
 			}
 			if (b.type !== "toolCall" || !clean.has(b.id)) continue;
@@ -128,6 +160,7 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 					if (!rating && known && !uncertain) suggest(solo ? 1 : -1, solo ? "You solved the last problem without hints." : "The last problem needed more support.");
 				}
 				last = help = undefined;
+				interimPending = false;
 				continue;
 			}
 			const pose = practiceProblemForCall(messages, { messageId: m.id, contentIndex, toolCallId: b.id, toolName: b.name });
@@ -137,6 +170,7 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 			replace = proposal = undefined;
 			answered = uncertain = assisted = stuck = solution = false;
 			rating = help = undefined;
+			interimPending = false;
 			const declared = (pose.input as { difficulty?: Level }).difficulty;
 			if (!level && declared && levels.includes(declared)) level = declared;
 		}

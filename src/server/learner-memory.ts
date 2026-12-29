@@ -253,7 +253,7 @@ type Call = Extract<Owner["content"][number], { type: "toolCall" }>;
 type Attempt = {
 	id: string; start: number; statement: string; solution?: string; mode?: string; target?: string[];
 	plugin?: NonNullable<ReturnType<typeof readPluginProblemSnapshot>>;
-	answer?: string; answered?: boolean; hints: string[]; supportRequested?: boolean; supported?: boolean; uncertain?: boolean; revealed?: boolean;
+	answer?: string; answered?: boolean; hints: string[]; supportRequested?: boolean; interimCheckRequested?: boolean; supported?: boolean; uncertain?: boolean; revealed?: boolean;
 };
 
 function evidenceAttempts(chat: ChatRecord) {
@@ -290,7 +290,10 @@ function evidenceAttempts(chat: ChatRecord) {
 				if (next.role === "toolResult") batch.push(next);
 			}
 			const failed = msg.stopReason === "aborted" || msg.stopReason === "error";
-			if (active && failed) active.uncertain = true;
+			if (active && failed) {
+				active.uncertain = true;
+				active.interimCheckRequested = false;
+			}
 			let closing = false;
 			let lastTransition = -1;
 			let pendingPose: Message | undefined;
@@ -339,7 +342,10 @@ function evidenceAttempts(chat: ChatRecord) {
 			if (active && !closing) {
 				for (const block of msg.content) {
 					if (block.type !== "text" || !block.text.trim()) continue;
-					if (active.supportRequested && msg.stopReason !== "error" && msg.stopReason !== "aborted") active.supported = true;
+					if ((active.supportRequested || active.interimCheckRequested) && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+						active.supported = true;
+						active.interimCheckRequested = false;
+					}
 					active.hints.push(block.text.slice(0, 400));
 					if (block.text.trim() === active.solution) active.revealed = true;
 					else active.uncertain = true;
@@ -384,8 +390,9 @@ function evidenceAttempts(chat: ChatRecord) {
 					parked.delete(action.problemCallId);
 				} else if (active) {
 					if (action?.type === "solution") active.revealed = true;
-					if (action?.type === "help") active.supportRequested = true;
-					if (action?.type === "return") active.supportRequested = false;
+					if (action?.type === "help") { active.supportRequested = true; active.interimCheckRequested = false; }
+					if (action?.type === "interim-check" && action.problemCallId === active.id) active.interimCheckRequested = true;
+					if (action?.type === "return") { active.supportRequested = false; active.interimCheckRequested = false; }
 					if (action?.type === "stuck") active.uncertain = true;
 				}
 			} else if (msg.customType === "problem-dismissed") {
@@ -398,6 +405,7 @@ function evidenceAttempts(chat: ChatRecord) {
 			} else if (active && !active.plugin && msg.customType === "practice-thinking") {
 				const draft = msg.details as { problemCallId?: string; text?: string; images?: unknown[]; attachments?: unknown[] };
 				if (draft?.problemCallId === active.id) {
+					active.interimCheckRequested = false;
 					const hasText = typeof draft.text === "string" && draft.text.trim().length > 0;
 					const hasMedia = (Array.isArray(draft.images) && draft.images.length > 0) || (Array.isArray(draft.attachments) && draft.attachments.length > 0);
 					if (hasText || hasMedia) {
@@ -409,6 +417,7 @@ function evidenceAttempts(chat: ChatRecord) {
 				const sub = readPluginProblemSubmission(msg.details);
 				if (sub?.problemId === active.id && sub.pluginId === active.plugin.pluginId &&
 					sub.typeId === active.plugin.typeId && sub.contractVersion === active.plugin.contractVersion) {
+					active.interimCheckRequested = false;
 					active.answer = JSON.stringify(sub.submission);
 					active.answered = true;
 				}

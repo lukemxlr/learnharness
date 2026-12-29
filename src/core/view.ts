@@ -484,9 +484,32 @@ function projectMarker(marker: LhMarkerMessage, out: LhViewMessage[]): void {
 			return;
 		}
 		case "practice-action": {
-			const action = marker.details as { type?: string; value?: string };
+			const action = marker.details as {
+				type?: string;
+				value?: string;
+				problemCallId?: string;
+				intent?: string;
+				focusStep?: string;
+				images?: readonly unknown[];
+			};
 			if (action?.type === "help") out.push({ id: marker.id, role: "user", parts: [textPart(
 				action.value === "Follow-up" ? marker.content.split("\n").slice(1).join("\n") : action.value ?? "Help")] });
+			else if (action?.type === "interim-check" && typeof action.intent === "string") {
+				out.push({
+					id: marker.id,
+					role: "user",
+					parts: [{
+						type: "data-practice-interim-check",
+						id: `pic_${marker.id}`,
+						data: {
+							problemCallId: action.problemCallId ?? "",
+							intent: action.intent,
+							...(action.focusStep ? { focusStep: action.focusStep } : {}),
+							images: Array.isArray(action.images) ? action.images : [],
+						},
+					}],
+				});
+			}
 			return;
 		}
 		case "practice-next": {
