@@ -48,6 +48,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
   const cleanups: (() => void)[] = [];
   const paletteController = new AbortController();
   const pageSessions = new Map<string, string>();
+  const baselineRequested = new WeakSet<SessionSheet>();
   const previewCache = new Map<string, { draftId: number; revision: number; signature: string; imageScale: number; pixelRatio: number; image: Awaited<ReturnType<typeof exportSheet>> }>();
   let hostKey: string | undefined;
   const sheets = new Sheets(
@@ -81,13 +82,12 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     if (context.surface !== "session") throw new Error("Drawing Pad requires a session view.");
     const { sessionId, kind, surfaceTarget: target, signal, view } = context;
     pendingOpens.delete(target);
-    const hadState = sheets.sessions.has(sessionId);
     const state = sheets.session(sessionId, kind);
     const questionKey = questionKeyForInput(view.input);
     const path = ctx.app.pathname();
     const mapped = pageSessions.get(path) === sessionId;
     pageSessions.set(path, sessionId);
-    sheets.observePoses(state, acceptedPoseKeys(view.messages), !hadState, parkedPoseKeys(view.messages));
+    sheets.observePoses(state, acceptedPoseKeys(view.messages), !state.posesInitialized, parkedPoseKeys(view.messages));
 
     let mounted: MountedSheet | undefined;
     const addToAnswer = async () => {
@@ -157,12 +157,11 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
       }
       return;
     }
-    const hadState = sheets.sessions.has(context.sessionId);
     const state = sheets.session(context.sessionId, context.kind);
     const questionKey = questionKeyForInput(context.view.input);
     const wasOpen = open?.session === state && open.questionKey === questionKey;
     pageSessions.set(ctx.app.pathname(), state.id);
-    sheets.observePoses(state, acceptedPoseKeys(context.view.messages), !hadState, parkedPoseKeys(context.view.messages));
+    sheets.observePoses(state, acceptedPoseKeys(context.view.messages), !state.posesInitialized, parkedPoseKeys(context.view.messages));
     if (wasOpen) {
       if (open) close(open);
       return;
@@ -334,13 +333,22 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     return settingsRead;
   }
 
-  async function refreshPoses(state: SessionSheet, signal: AbortSignal): Promise<void> {
+  async function refreshPoses(state: SessionSheet, signal: AbortSignal, baseline = false): Promise<void> {
     const ticket = ++state.readTicket;
     const value = await abortable(ctx.call("get-session-poses", { sessionId: state.id }), signal);
     signal.throwIfAborted();
     if (disposed || sheets.sessions.get(state.id) !== state || ticket !== state.readTicket) return;
     const parked = (value as { parked?: unknown } | null)?.parked;
-    sheets.observePoses(state, parsePoseResponse(value, state.id), false, Array.isArray(parked) ? parked : []);
+    sheets.observePoses(state, parsePoseResponse(value, state.id), baseline || !state.posesInitialized, Array.isArray(parked) ? parked : []);
+  }
+
+  function ensurePracticeBaseline(state: SessionSheet): void {
+    if (state.kind !== "practice" || state.posesInitialized || baselineRequested.has(state)) return;
+    baselineRequested.add(state);
+    queueMicrotask(() => {
+      if (disposed || ctx.signal.aborted || state.posesInitialized || sheets.sessions.get(state.id) !== state) return;
+      void refreshPoses(state, ctx.signal, true).catch(report);
+    });
   }
 
   const report = (error: unknown) => {
@@ -452,14 +460,14 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
           if (target.type === "answer" && target.question.mode !== "text") return false;
           const state = sheets.session(target.sessionId, target.sessionKind);
           const key = questionKeyForSubmissionTarget(target);
-          if (target.type === "thinking") sheets.seedPose(state, key);
+          if (target.type === "thinking") ensurePracticeBaseline(state);
           return sheets.submissionStatus(state, key, target.stagedAttachmentIds)?.included === true;
         },
         describePendingInput(target) {
           if (disposed || ctx.signal.aborted || !isConsciousTarget(target)) return null;
           const state = sheets.session(target.sessionId, target.sessionKind);
           const key = questionKeyForSubmissionTarget(target);
-          if (target.type === "thinking") sheets.seedPose(state, key);
+          if (target.type === "thinking") ensurePracticeBaseline(state);
           const status = sheets.submissionStatus(state, key, target.stagedAttachmentIds);
           if (!status) return null;
           return {
@@ -511,7 +519,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
             return;
           }
           const state = sheets.session(subContext.sessionId, subContext.sessionKind);
-          if (subContext.type === "thinking") sheets.seedPose(state, key);
+          if (subContext.type === "thinking") ensurePracticeBaseline(state);
           flushLiveSheet(subContext.sessionId, key);
           const status = sheets.submissionStatus(state, key, subContext.stagedAttachmentIds);
           if (!status?.included) {

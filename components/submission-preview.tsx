@@ -115,7 +115,7 @@ export function SubmissionPreviewDialog({
 
 	useEffect(() => {
 		if (!open) {
-			setImages(new Map());
+			setImages(prev => prev.size ? new Map() : prev);
 			setError(null);
 			setLoading(false);
 			return;

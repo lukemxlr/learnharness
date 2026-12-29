@@ -993,12 +993,13 @@ export class PluginFrontendManager {
 						...(rawPreviewImage ? {
 							async previewImage(signal: AbortSignal) {
 								if (!owner.isCurrent() || signal.aborted) return null;
+								const combined = AbortSignal.any([owner.signal, signal]);
 								try {
-									const rawImage = await rawPreviewImage(signal);
-									if (!owner.isCurrent() || signal.aborted || rawImage === null || rawImage === undefined) return null;
+									const rawImage = await rawPreviewImage(combined);
+									if (!owner.isCurrent() || combined.aborted || rawImage === null || rawImage === undefined) return null;
 									return preparePluginSubmissionImage(rawImage);
 								} catch (error) {
-									if (owner.isCurrent()) owner.report(error);
+									if (owner.isCurrent() && !combined.aborted) owner.report(error);
 									throw error;
 								}
 							},

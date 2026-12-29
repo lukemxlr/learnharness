@@ -723,12 +723,6 @@ export class Sheets {
     };
   }
 
-  seedPose(state: SessionSheet, questionKey: string): void {
-    if (state.kind !== "practice" || state.posesInitialized || !questionKey) return;
-    state.seenPoses.add(questionKey);
-    state.posesInitialized = true;
-  }
-
   accepted(sessionId: string, questionKey: string, attachmentIds: readonly string[] = []): void {
     const state = this.sessions.get(sessionId);
     if (!state || !attachmentIds.length) return;

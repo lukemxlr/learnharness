@@ -321,15 +321,17 @@ it("B05: preselects drawn sheets, persists opt-out across reload and newer ink, 
   sheets2.undo(s2, sheets2.openDraft(s2, "p1", 1));
   assert.deepEqual(sheets2.submissionStatus(s2, "p1", []), { included: false, status: "Excluded" });
 
-  // I1: Submitting a staged practice snapshot after reload marks the sheet Already sent (no silent duplicate re-send).
+  // I1 + I-New-1: Reloading on a resumed parked problem p1 (when full pose history is [p1, p2] and parked is [])
+  // preserves p1's draft and status across the first baseline pose observation, while a genuinely new pose p3 resets it.
   sheets2.setIncluded(s2, "p1", true);
   sheets2.markStaged(sheets2.capture(s2, "p1")!, "att-reloaded");
   const sheets3 = new Sheets(() => {}, () => {});
   const s3 = sheets3.session("b05", "practice");
-  sheets3.seedPose(s3, "p1");
   sheets3.accepted("b05", "p1", ["att-reloaded"]);
   assert.deepEqual(sheets3.submissionStatus(s3, "p1", []), { included: false, status: "Already sent" });
-  // M2: seedPose allows a genuinely new pose p2 to reset p1's stale draft even if the pad was never opened on p1.
-  assert.equal(sheets3.observePoses(s3, ["p1", "p2"], false), true);
+  assert.equal(sheets3.observePoses(s3, ["p1", "p2"], false, []), false, "first observation after reload treats full [p1, p2] history as baseline");
+  assert.equal(sheets3.openDraft(s3, "p1", 1).strokes.length, 4);
+  assert.deepEqual(sheets3.submissionStatus(s3, "p1", []), { included: false, status: "Already sent" });
+  assert.equal(sheets3.observePoses(s3, ["p1", "p2", "p3"], false, []), true, "genuinely new pose p3 resets unparked p1 draft");
   assert.equal(sheets3.pending(s3), false);
 }));

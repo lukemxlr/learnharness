@@ -86,7 +86,7 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 	const rootRef = useRef<HTMLElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [previewOpen, setPreviewOpen] = useState(false);
-	const [pendingPreviewSubmit, setPendingPreviewSubmit] = useState(false);
+	const [pendingPreviewSubmit, setPendingPreviewSubmit] = useState<string | null>(null);
 	const hasAttachments = attachments.length > 0;
 	const hasAttachmentsRef = useRef(hasAttachments);
 	hasAttachmentsRef.current = hasAttachments;
@@ -155,12 +155,11 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 	};
 	const submitRef = useRef(submit);
 	submitRef.current = submit;
-	useEffect(() => { setPendingPreviewSubmit(false); }, [problemCallId]);
 	useEffect(() => {
-		if (!pendingPreviewSubmit || previewOpen) return;
-		setPendingPreviewSubmit(false);
+		if (pendingPreviewSubmit !== problemCallId || previewOpen) return;
+		setPendingPreviewSubmit(null);
 		submitRef.current();
-	}, [pendingPreviewSubmit, previewOpen]);
+	}, [pendingPreviewSubmit, problemCallId, previewOpen]);
 
 	/* ENTER SUBMITS FROM ANYWHERE (owner round 6, 2026-10-05): dictation
 	 * means the field is often never focused — the window-level Enter
@@ -343,7 +342,7 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 					onClose={() => setPreviewOpen(false)}
 					onSubmit={() => {
 						setPreviewOpen(false);
-						setPendingPreviewSubmit(true);
+						setPendingPreviewSubmit(problemCallId);
 					}}
 					canSubmit={!supportActive && (customInput ? customInput.ready : (thinking.trim().length > 0 || hasPendingInput || hasAttachments))}
 					submitLabel={customInput ? "Submit" : "Submit thinking"}

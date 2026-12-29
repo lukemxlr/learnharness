@@ -369,6 +369,51 @@ it("B05: never enables submit without option on select-mode questions and never 
       { ...ppTarget, messages: [], signal: new AbortController().signal, onAccepted() {} },
     );
     assert.equal(out, undefined, "plugin dock without visible sheet bar must never silently attach ink");
+
+    // I-New-1: Resumed parked practice problem p1 after reload with pose history [p1, p2] and parked=[] must NOT lose p1's draft on baseline sync or pad open, while genuinely new pose p3 clears it.
+    const p1Occ = { messageId: "mp1", contentIndex: 0, toolCallId: "p1", toolName: "problem" };
+    const p2Occ = { messageId: "mp2", contentIndex: 0, toolCallId: "p2", toolName: "problem" };
+    const p3Occ = { messageId: "mp3", contentIndex: 0, toolCallId: "p3", toolName: "problem" };
+    const p1Key = JSON.stringify([p1Occ.messageId, p1Occ.contentIndex, p1Occ.toolCallId, p1Occ.toolName]);
+    const p2Key = JSON.stringify([p2Occ.messageId, p2Occ.contentIndex, p2Occ.toolCallId, p2Occ.toolName]);
+    const p3Key = JSON.stringify([p3Occ.messageId, p3Occ.contentIndex, p3Occ.toolCallId, p3Occ.toolName]);
+    store.set(`lh:drawing-pad:draft:v1:s-resumed:${p1Key}`, JSON.stringify({
+      version: 1,
+      strokes: [{ tool: "pen", color: "auto", width: 2.5, points: [{ x: 0, y: 0, pressure: 0.5 }, { x: 15, y: 15, pressure: 0.5 }] }],
+      redoStack: [],
+      paperTheme: "app",
+      grid: false,
+      pan: { x: 0, y: 0 },
+      zoom: 1,
+      excluded: true,
+      excludedSignature: "old-sig",
+      updatedAt: Date.now(),
+    }));
+    let serverPoses = [p1Key, p2Key];
+    const origCall = f.ctx.call;
+    (f.ctx as unknown as { call: (name: string, value?: unknown) => Promise<unknown> }).call = async (name: string, value?: unknown) => {
+      if (name === "get-session-poses") return { sessionId: "s-resumed", poses: serverPoses, parked: [] };
+      return origCall(name, value);
+    };
+    const p1Target = {
+      type: "thinking" as const,
+      sessionId: "s-resumed",
+      sessionKind: "practice" as const,
+      surfaceTarget: {} as never,
+      channels: ["content"] as const,
+      problem: { occurrence: p1Occ, statement: "Resumed P1" },
+    };
+    assert.equal(obs.describePendingInput?.(p1Target)?.included, false);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    // Baseline pose sync observed [p1, p2] without deleting p1's draft or opt-out.
+    assert.equal(obs.describePendingInput?.(p1Target)?.included, false);
+    assert.ok(store.has(`lh:drawing-pad:draft:v1:s-resumed:${p1Key}`));
+    // Subsequent genuinely new pose p3 clears unparked p1's draft.
+    serverPoses = [p1Key, p2Key, p3Key];
+    for (const fn of f.events) fn({ type: "turn-settled", chatId: "s-resumed" });
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    assert.equal(store.has(`lh:drawing-pad:draft:v1:s-resumed:${p1Key}`), false);
+    assert.equal(obs.describePendingInput?.(p1Target), null);
   } finally {
     off();
     if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);

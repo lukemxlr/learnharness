@@ -537,7 +537,7 @@ function QuestionDockForm({
 	const [confIdx, setConfIdx] = useState<number>(initialDraft?.confidenceIndex ?? DEFAULT_CONFIDENCE_INDEX);
 	const [confTouched, setConfTouched] = useState<boolean>(initialDraft?.confidenceTouched ?? false);
 	const [previewOpen, setPreviewOpen] = useState(false);
-	const [pendingPreviewSubmit, setPendingPreviewSubmit] = useState(false);
+	const [pendingPreviewSubmit, setPendingPreviewSubmit] = useState<QuestionData | null>(null);
 	const selectMode: SelectMode = qd.mode === "multi-select" ? "multi-select" : "single-select";
 
 	// The PRIMARY dictation input (owner, STT round 1): while a question
@@ -618,12 +618,11 @@ function QuestionDockForm({
 	};
 	const submitRef = useRef(submit);
 	submitRef.current = submit;
-	useEffect(() => { setPendingPreviewSubmit(false); }, [qd]);
 	useEffect(() => {
-		if (!pendingPreviewSubmit || previewOpen) return;
-		setPendingPreviewSubmit(false);
+		if (pendingPreviewSubmit !== qd || previewOpen) return;
+		setPendingPreviewSubmit(null);
 		submitRef.current();
-	}, [pendingPreviewSubmit, previewOpen]);
+	}, [pendingPreviewSubmit, qd, previewOpen]);
 	const attachmentsRef = useRef(attachments); attachmentsRef.current = attachments;
 	const captureRequest = (): AnswerRequest => {
 		const { sel, other, confIdx, confTouched } = formValues.current;
@@ -1352,7 +1351,7 @@ function QuestionDockForm({
 						onClose={() => setPreviewOpen(false)}
 						onSubmit={() => {
 							setPreviewOpen(false);
-							setPendingPreviewSubmit(true);
+							setPendingPreviewSubmit(qd);
 						}}
 						canSubmit={canSubmit}
 						submitLabel="Submit answer"
