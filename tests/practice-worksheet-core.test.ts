@@ -418,7 +418,7 @@ describe("B07 multi-problem worksheet core model, gate, batch idempotency, and e
 		assert.equal(openProblemsOf(updated.messages).length, 1, "toggling view mode never spawns an extra problem");
 
 		// Teaching chat rejects worksheet-populate and thinking-batch with 400 in preflight
-		const teachChat = stores.chatStore.createChat("B07 Teach Reject", "teach");
+		const teachChat = stores.chatStore.createChat("B07 Teach Reject");
 		const popTeach = await handleChatRequest(
 			new Request("http://test/api/chat", {
 				method: "POST",

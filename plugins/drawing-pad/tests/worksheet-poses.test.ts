@@ -76,9 +76,9 @@ test("Sheets.observePoses preserves open worksheet drafts across adaptive replac
 
   // Draw on P1 and P2, exclude P2
   const d1 = sheets.openDraft(session, k1!, 1);
-  sheets.commitStroke(session, d1, { tool: "pen", color: "#000000", width: 2, points: [{ x: 1, y: 1 }, { x: 10, y: 10 }] });
+  sheets.commitStroke(session, d1, { tool: "pen", color: "#000000", width: 2, points: [{ x: 1, y: 1, pressure: 0.5 }, { x: 10, y: 10, pressure: 0.5 }] });
   const d2 = sheets.openDraft(session, k2!, 1);
-  sheets.commitStroke(session, d2, { tool: "pen", color: "#000000", width: 2, points: [{ x: 5, y: 5 }, { x: 20, y: 20 }] });
+  sheets.commitStroke(session, d2, { tool: "pen", color: "#000000", width: 2, points: [{ x: 5, y: 5, pressure: 0.5 }, { x: 20, y: 20, pressure: 0.5 }] });
   sheets.setIncluded(session, k2!, false);
 
   // Adaptive replacement replaces untouched P3 with P4 while P1 and P2 stay open

@@ -21,7 +21,8 @@ import { findSurfaceBoundary, registerSurfaceInterimCheck, registerSurfaceStagin
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
 import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
-import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentRef, type InterimCheckIntent, type PluginSubmission, type PluginSubmissionTarget, type PracticeInterimCheckData, type QuestionData } from "@/src/core";
+import { activeProblemOccurrenceOf, buildAnswer, MAX_WORKSHEET_OPEN, openProblemsOf, randomUuid, toClientQuestion, type AttachmentRef, type InterimCheckIntent, type PluginSubmission, type PluginSubmissionTarget, type PracticeInterimCheckData, type PracticeViewMode, type QuestionData, type ThinkingBatchItem } from "@/src/core";
+import { PracticeWorksheetView, WorksheetBatchDialog, WorksheetTaskStrip, type WorksheetBatchEntry, type WorksheetDraftStatus } from "./practice-worksheet";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -375,9 +376,14 @@ export function Chat({
 	// One stable object with `changed` from the start: React's development
 	// server renderer seals useRef objects, so adding `changed` to a ref later
 	// threw "object is not extensible" and every chat page 500ed under next dev.
+	const [worksheetDraftTick, setWorksheetDraftTick] = useState(0);
 	const [inputViewReader] = useState<SessionInputViewReader>(() => ({
 		current: null,
-		changed: () => { if (submissionMounted.current) refreshPluginActions.current?.(); },
+		changed: () => {
+			if (!submissionMounted.current) return;
+			refreshPluginActions.current?.();
+			setWorksheetDraftTick(t => t + 1);
+		},
 	}));
 	const submissionLive = useRef({ nativeMessages, surfaceTarget, ready: true });
 	submissionLive.current = { nativeMessages, surfaceTarget, ready: true };
@@ -551,18 +557,35 @@ export function Chat({
 		return () => window.removeEventListener("lh:kbd-abort-turn", onAbort);
 	}, [controller]);
 	const storedDraft = useMemo(() => draftScope ? composerDraft(draftScope, chatId) : null, [draftScope, chatId]);
-	const activeProblem = activeProblemOf(nativeMessages);
+	const openProblems = useMemo(() => kind === "practice" ? openProblemsOf(nativeMessages) : [], [kind, nativeMessages]);
+	const [focusedProblemId, setFocusedProblemId] = useState<string | undefined>();
+	const resolvedFocusedProblemId = useMemo(() => {
+		if (!openProblems.length) return undefined;
+		if (focusedProblemId && openProblems.some(entry => entry.toolCallId === focusedProblemId)) return focusedProblemId;
+		return openProblems[0]!.toolCallId;
+	}, [openProblems, focusedProblemId]);
+	const focusedProblemIdRef = useRef(resolvedFocusedProblemId);
+	focusedProblemIdRef.current = resolvedFocusedProblemId;
+	const activeProblem = activeProblemOf(nativeMessages, false, resolvedFocusedProblemId);
 	const [supportOpen, setSupportOpen] = useState(false);
-	const progress = useMemo(() => kind === "practice" ? practiceProgress(nativeMessages, practiceConfig) : null,
-		[kind, nativeMessages, practiceConfig]);
-	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
+	const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+	const [batchCheckedById, setBatchCheckedById] = useState<Record<string, boolean>>({});
+	const pendingBatchRef = useRef<{ signature: string; batchId: string } | null>(null);
+	const progress = useMemo(() => kind === "practice" ? practiceProgress(nativeMessages, practiceConfig, resolvedFocusedProblemId) : null,
+		[kind, nativeMessages, practiceConfig, resolvedFocusedProblemId]);
+	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages, resolvedFocusedProblemId);
 	const practiceId = activeProblemOccurrence
 		? pluginQuestionOccurrenceKey(activeProblemOccurrence) : null;
 	const practiceDraft = useMemo(() => practiceId && !activeProblem?.pluginProblem ? storedDraft?.practice(practiceId) : undefined, [practiceId, activeProblem?.pluginProblem, storedDraft]);
 	const decidePractice = useCallback(async (action: import("@/src/core").PracticeAction, value?: string) => {
 		const response = await fetch("/api/chats/" + encodeURIComponent(chatId) + "/practice", {
 			method: "POST", headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ ...action, ...(value ? {value} : {}), after: canonicalMessages.at(-1)?.id }),
+			body: JSON.stringify({
+				...action,
+				...(value ? { value } : {}),
+				...(focusedProblemIdRef.current ? { problemCallId: focusedProblemIdRef.current } : {}),
+				after: canonicalMessages.at(-1)?.id,
+			}),
 		});
 		await readRecord();
 		if (!response.ok) {
@@ -708,18 +731,20 @@ export function Chat({
 
 	const questionTargetKey = pending ? `question:${pending.key}` : null;
 	const practiceTargetKey = practiceId ? `practice:${practiceId}` : null;
-	const canonicalProblem = activeProblemOccurrenceOf(canonicalMessages);
+	const canonicalProblem = activeProblemOccurrenceOf(canonicalMessages, resolvedFocusedProblemId);
 	const canonicalPracticeId = canonicalProblem ? pluginQuestionOccurrenceKey(canonicalProblem) : null;
 	useEffect(() => {
 		// A session can advance while unmounted. Only the confirmed record
 		// retires drafts, never an optimistic dismissal or a blocked pose.
 		if (!canonicalPracticeId && activeProblemOf(canonicalMessages, true)) return;
 		if (kind !== "practice") return;
+		const canonicalOpen = openProblemsOf(canonicalMessages).map(entry => pluginQuestionOccurrenceKey(entry.occurrence));
 		const parked = practiceProgress(canonicalMessages).parked;
-		storedDraft?.retainPractice(canonicalPracticeId, [...parked.keys()].flatMap(id => {
+		const parkedKeys = [...parked.keys()].flatMap(id => {
 			const pose = originalProblem(canonicalMessages, id);
 			return pose ? [pluginQuestionOccurrenceKey(pose.occurrence)] : [];
-		}));
+		});
+		storedDraft?.retainPractice(canonicalPracticeId, [...new Set([...canonicalOpen, ...parkedKeys])]);
 	}, [canonicalMessages, canonicalPracticeId, storedDraft, kind]);
 	const activeDockTargetKey = questionTargetKey ?? practiceTargetKey ?? (!pluginOwnsDock ? "composer" : null);
 	const activeTargetKeyRef = useRef<string | null>(activeDockTargetKey);
@@ -912,12 +937,58 @@ export function Chat({
 			},
 		};
 	}
+	const thinkingTargetForEntry = useCallback((entry: import("@/src/core").ActiveProblemEntry): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
+		if (!surfaceTarget || entry.pluginProblem) return;
+		const occKey = pluginQuestionOccurrenceKey(entry.occurrence);
+		const stagedIds = (stagedByTargetRef.current[`practice:${occKey}`]?.items ?? []).map(item => item.id);
+		return {
+			type: "thinking",
+			sessionId: chatId,
+			sessionKind: kind === "practice" ? "practice" : "teaching",
+			surfaceTarget,
+			stagedAttachmentIds: stagedIds,
+			channels: ["content"],
+			problem: { occurrence: entry.occurrence, statement: (entry.input as { statement: string }).statement },
+		};
+	}, [surfaceTarget, chatId, kind]);
+
+	const collectProtectedProblemIds = useCallback((excludeIds?: ReadonlySet<string>): string[] => {
+		if (kind !== "practice") return [];
+		const currentOpen = openProblemsOf(submissionLive.current.nativeMessages);
+		const protectedIds: string[] = [];
+		for (const entry of currentOpen) {
+			if (excludeIds?.has(entry.toolCallId)) continue;
+			const occKey = pluginQuestionOccurrenceKey(entry.occurrence);
+			const saved = storedDraft?.practice(occKey).read();
+			const staged = stagedByTargetRef.current[`practice:${occKey}`]?.items ?? [];
+			const hasLocalText = Boolean(saved?.text.trim()) || (entry.toolCallId === focusedProblemIdRef.current && Boolean(inputViewReader.current && (() => {
+				const v = inputViewReader.current?.();
+				return v?.type === "thinking" && Boolean(v.draft.thinking.trim());
+			})()));
+			const target = thinkingTargetForEntry(entry);
+			const items = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
+			const hasSheet = items.length > 0;
+			if (hasLocalText || staged.length > 0 || (saved?.attachments.length ?? 0) > 0 || hasSheet) {
+				protectedIds.push(entry.toolCallId);
+			}
+		}
+		return protectedIds;
+	}, [kind, storedDraft, inputViewReader, thinkingTargetForEntry, pluginManager]);
+
 	const submitThinking = (text: string, accepted: () => void) => {
 		if (!practiceTargetKey || !activeProblemOccurrence || activeProblem?.pluginProblem) return;
 		const { staged, accept } = capturePracticeSelection(practiceTargetKey);
 		const revision = practiceDraft?.read().textRevision;
+		const protectedProblemIds = collectProtectedProblemIds(new Set([activeProblemOccurrence.toolCallId]));
 		void send(
-			{ type: "thinking", problemCallId: activeProblemOccurrence.toolCallId, occurrence: activeProblemOccurrence, text, ...(staged.length ? { attachments: staged } : {}) },
+			{
+				type: "thinking",
+				problemCallId: activeProblemOccurrence.toolCallId,
+				occurrence: activeProblemOccurrence,
+				text,
+				...(staged.length ? { attachments: staged } : {}),
+				...(protectedProblemIds.length ? { protectedProblemIds } : {}),
+			},
 			() => { accept(revision); accepted(); },
 		);
 	};
@@ -1032,15 +1103,16 @@ export function Chat({
 			throw new Error("This session is no longer active.");
 		}
 		const live = submissionLive.current;
-		const active = activeProblemOf(live.nativeMessages);
-		const occurrence = activeProblemOccurrenceOf(live.nativeMessages);
+		const targetId = request.occurrence?.toolCallId ?? focusedProblemIdRef.current;
+		const active = activeProblemOf(live.nativeMessages, false, targetId);
+		const occurrence = activeProblemOccurrenceOf(live.nativeMessages, targetId);
 		if (kind !== "practice" || !active || active.pluginProblem || !occurrence) {
 			throw new Error("Interim check is only available on an active practice problem.");
 		}
 		if (request.occurrence && pluginQuestionOccurrenceKey(occurrence) !== pluginQuestionOccurrenceKey(request.occurrence)) {
 			throw new Error("The active problem changed while preparing the sheet. Your draft has been kept.");
 		}
-		if (practiceProgress(live.nativeMessages, practiceConfig).help) {
+		if (practiceProgress(live.nativeMessages, practiceConfig, occurrence.toolCallId).help) {
 			throw new Error("Return to the problem before requesting an interim check.");
 		}
 		if (busyRef.current || compactingRef.current || !live.ready || submissionRunner.occupied) {
@@ -1150,7 +1222,7 @@ export function Chat({
 		});
 	};
 	const thinkingTarget = (): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
-		const occurrence = activeProblemOccurrenceOf(nativeMessages);
+		const occurrence = activeProblemOccurrenceOf(nativeMessages, resolvedFocusedProblemId);
 		if (!surfaceTarget || !activeProblem || activeProblem.pluginProblem || !occurrence) return;
 		const stagedIds = practiceTargetKey ? (stagedByTargetRef.current[practiceTargetKey]?.items ?? []).map(item => item.id) : [];
 		return { type: "thinking", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, stagedAttachmentIds: stagedIds, channels: ["content"], problem: { occurrence, statement: (activeProblem.input as { statement: string }).statement } };
@@ -1167,15 +1239,203 @@ export function Chat({
 			captured = capture();
 			textRevision = practiceDraft?.read().textRevision;
 			return { type: "thinking", content: { text: captured, images: [] } };
-		}, () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
+		}, () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages, target.problem.occurrence.toolCallId)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
 			if (prepared.type !== "thinking") return false;
 			const { staged, accept } = capturePracticeSelection(practiceKey);
 			const stagedIds = staged.map((item) => item.id);
 			if (!prepared.content.text.trim() && !prepared.content.images.length && !staged.length) throw new Error("Thinking text or attachments are required. Your input has been kept.");
+			const protectedProblemIds = collectProtectedProblemIds(new Set([target.problem.occurrence.toolCallId]));
 			attempt.deliver();
-			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}), ...(staged.length ? { attachments: staged } : {}) }, () => { accept(textRevision); clear(captured); attempt.accepted(stagedIds); }, undefined, attempt.refused);
+			return send({
+				type: "thinking",
+				problemCallId: target.problem.occurrence.toolCallId,
+				occurrence: target.problem.occurrence,
+				text: prepared.content.text,
+				...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}),
+				...(staged.length ? { attachments: staged } : {}),
+				...(protectedProblemIds.length ? { protectedProblemIds } : {}),
+			}, () => { accept(textRevision); clear(captured); attempt.accepted(stagedIds); }, undefined, attempt.refused);
 		});
 	};
+
+	const worksheetDraftStatuses = useMemo(() => {
+		void worksheetDraftTick;
+		void pluginSnapshot;
+		const map = new Map<string, WorksheetDraftStatus>();
+		if (kind !== "practice") return map;
+		const liveInput = inputViewReader.current?.();
+		for (const entry of openProblems) {
+			const occKey = pluginQuestionOccurrenceKey(entry.occurrence);
+			const saved = storedDraft?.practice(occKey).read();
+			const liveText = entry.toolCallId === resolvedFocusedProblemId && liveInput?.type === "thinking"
+				? liveInput.draft.thinking
+				: saved?.text ?? "";
+			const staged = stagedByTarget[`practice:${occKey}`]?.items ?? saved?.attachments ?? [];
+			const target = thinkingTargetForEntry(entry);
+			const sheetItems = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
+			const firstSheet = sheetItems[0]?.item;
+			map.set(entry.toolCallId, {
+				hasText: liveText.trim().length > 0,
+				attachmentCount: staged.length,
+				hasSheet: Boolean(firstSheet),
+				sheetIncluded: Boolean(firstSheet?.included),
+				sheetStatus: firstSheet?.status,
+				textPreview: liveText.trim(),
+			});
+		}
+		return map;
+	}, [kind, openProblems, storedDraft, resolvedFocusedProblemId, stagedByTarget, thinkingTargetForEntry, pluginManager, pluginSnapshot, worksheetDraftTick, inputViewReader]);
+
+	const worksheetBatchEntries = useMemo<WorksheetBatchEntry[]>(() => {
+		if (!progress) return [];
+		const out: WorksheetBatchEntry[] = [];
+		for (const item of progress.items) {
+			if ((item.status !== "open" && item.status !== "submitted") || item.pluginProblem) continue;
+			const draft = worksheetDraftStatuses.get(item.problemCallId);
+			if (!draft || (!draft.hasText && draft.attachmentCount === 0 && !draft.hasSheet)) continue;
+			const hasPayload = draft.hasText || draft.attachmentCount > 0 || (draft.hasSheet && draft.sheetIncluded);
+			const checked = batchCheckedById[item.problemCallId] ?? hasPayload;
+			out.push({
+				problemCallId: item.problemCallId,
+				index: item.index,
+				statement: item.statement,
+				textPreview: draft.textPreview,
+				attachmentCount: draft.attachmentCount,
+				hasSheet: draft.hasSheet,
+				sheetIncluded: draft.sheetIncluded,
+				sheetStatus: draft.sheetStatus,
+				checked,
+			});
+		}
+		return out;
+	}, [progress, worksheetDraftStatuses, batchCheckedById]);
+
+	const toggleBatchSheetIncluded = useCallback((problemCallId: string, included: boolean) => {
+		const entry = openProblems.find(e => e.toolCallId === problemCallId);
+		if (!entry) return;
+		const target = thinkingTargetForEntry(entry);
+		const sheetItems = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
+		sheetItems[0]?.item.setIncluded?.(included);
+		setWorksheetDraftTick(t => t + 1);
+	}, [openProblems, thinkingTargetForEntry, pluginManager]);
+
+	const sendWorksheetPopulate = useCallback(() => {
+		if (kind !== "practice" || !progress || busyRef.current || compactingRef.current || submissionRunner.occupied) return;
+		if (zeroKeys) { setSetupOpen(true); return; }
+		if (selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return; }
+		const remaining = Math.min(MAX_WORKSHEET_OPEN, Math.max(0, progress.goal - progress.completed - progress.openCount));
+		if (remaining <= 0) return;
+		void send({ type: "worksheet-populate", count: remaining });
+	}, [kind, progress, submissionRunner, zeroKeys, catalog, selectedModel, send]);
+
+	const sendThinkingBatch = useCallback(async (selectedIds: string[]) => {
+		if (kind !== "practice") throw new Error("Batch submission is only available in practice sessions.");
+		if (interimCheckInFlightRef.current || submissionRunner.occupied) {
+			throw new Error("Another submission or check is already in progress.");
+		}
+		const live = submissionLive.current;
+		if (busyRef.current || compactingRef.current || !live.ready) {
+			throw new Error("Wait for the current response to finish before submitting.");
+		}
+		if (practiceProgress(live.nativeMessages, practiceConfig).help) {
+			throw new Error("Return to the problem before submitting.");
+		}
+		if (zeroKeys) {
+			setSetupOpen(true);
+			throw new Error("Configure a provider key before submitting.");
+		}
+		if (selectedModelUnavailable(catalog, selectedModel)) {
+			openModelPicker();
+			throw new Error("Select an available model before submitting.");
+		}
+		const liveOpen = openProblemsOf(live.nativeMessages);
+		const openById = new Map(liveOpen.map(e => [e.toolCallId, e]));
+		const controller = new AbortController();
+		const batchItems: ThinkingBatchItem[] = [];
+		const cleanups: Array<() => void> = [];
+		interimCheckInFlightRef.current = true;
+		try {
+			for (const id of selectedIds) {
+				const entry = openById.get(id);
+				if (!entry || entry.pluginProblem) {
+					throw new Error("One of the selected problems is no longer open. Refresh and try again.");
+				}
+				const occKey = pluginQuestionOccurrenceKey(entry.occurrence);
+				const practiceKey = `practice:${occKey}`;
+				const slot = storedDraft?.practice(occKey);
+				const saved = slot?.read();
+				const liveInput = id === focusedProblemIdRef.current ? inputViewReader.current?.() : null;
+				const text = (liveInput?.type === "thinking" ? liveInput.draft.thinking : saved?.text ?? "").trim();
+				const staged = [...(stagedByTargetRef.current[practiceKey]?.items ?? saved?.attachments ?? [])];
+				const target = thinkingTargetForEntry(entry);
+				const sheetItems = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
+				const images: import("@earendil-works/pi-ai").ImageContent[] = [];
+				for (const sheetEntry of sheetItems) {
+					if (!sheetEntry.item.included) continue;
+					const preview = sheetEntry.item.previewImage
+						? await sheetEntry.item.previewImage(controller.signal)
+						: sheetEntry.item.captureFullSheet
+							? await sheetEntry.item.captureFullSheet(controller.signal)
+							: null;
+					if (preview) {
+						images.push({ type: "image", mimeType: preview.mimeType, data: preview.data });
+					}
+				}
+				if (!text && !images.length && !staged.length) {
+					throw new Error("Each selected problem needs text, an attachment, or an included drawing sheet.");
+				}
+				batchItems.push({
+					problemCallId: id,
+					occurrence: entry.occurrence,
+					text,
+					...(images.length ? { images } : {}),
+					...(staged.length ? { attachments: staged } : {}),
+				});
+				const stagedIds = staged.map(a => a.id);
+				cleanups.push(() => {
+					if (slot && saved) slot.accept(saved);
+					if (stagedIds.length) clearTargetAttachments(practiceKey, stagedIds);
+				});
+			}
+			if (!submissionMounted.current) throw new Error("This session is no longer active.");
+			const signature = batchItems.map(i => `${i.problemCallId}:${i.text.length}:${i.images?.length ?? 0}:${i.attachments?.length ?? 0}`).join("|");
+			const batchId = pendingBatchRef.current?.signature === signature
+				? pendingBatchRef.current.batchId
+				: `b_${randomUuid().replace(/-/g, "").slice(0, 16)}`;
+			pendingBatchRef.current = { signature, batchId };
+			const protectedProblemIds = collectProtectedProblemIds(new Set(selectedIds));
+			await new Promise<void>((resolve, reject) => {
+				let accepted = false;
+				void send(
+					{
+						type: "thinking-batch",
+						batchId,
+						items: batchItems,
+						...(protectedProblemIds.length ? { protectedProblemIds } : {}),
+					},
+					() => {
+						accepted = true;
+						pendingBatchRef.current = null;
+						for (const fn of cleanups) fn();
+						setWorksheetDraftTick(t => t + 1);
+						resolve();
+					},
+				).then(
+					(ok) => {
+						if (accepted || ok) { resolve(); return; }
+						const serverMsg = getLastSendError();
+						const message = serverMsg && !parseModelsRefusal(serverMsg) && !parseProviderKeyRefusal(serverMsg)
+							? serverMsg
+							: "Could not submit batch. Your drafts have been kept.";
+						reject(new Error(message));
+					},
+					(err) => { if (!accepted) reject(err); },
+				);
+			});
+		} finally {
+			interimCheckInFlightRef.current = false;
+		}
+	}, [kind, submissionRunner, practiceConfig, zeroKeys, catalog, selectedModel, storedDraft, inputViewReader, thinkingTargetForEntry, pluginManager, clearTargetAttachments, collectProtectedProblemIds, send, getLastSendError]);
 	const pluginProblemTarget = (): Extract<PluginSubmissionTarget, { type: "plugin-problem-submission" }> | undefined => {
 		const original = activeProblem?.pluginProblem, occurrence = activeProblemOccurrence;
 		if (!surfaceTarget || !original || !occurrence) return;
@@ -2617,6 +2877,26 @@ export function Chat({
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<ConversationContent className="min-h-full gap-0 p-0">
 						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
+							{kind === "practice" && progress && progress.viewMode === "worksheet" && (
+								<PracticeWorksheetView
+									items={progress.items}
+									focusedId={resolvedFocusedProblemId}
+									draftStatuses={worksheetDraftStatuses}
+									remainingSlots={Math.max(0, Math.min(MAX_WORKSHEET_OPEN - progress.openCount, progress.goal - progress.completed - progress.openCount))}
+									busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied}
+									onSelectProblem={(id) => setFocusedProblemId(id)}
+									onOpenSingle={(id) => {
+										setFocusedProblemId(id);
+										void decidePractice({ type: "view-mode", value: "single" }, "single");
+									}}
+									onPopulateRemaining={sendWorksheetPopulate}
+									onOpenBatchSubmit={() => {
+										setBatchCheckedById({});
+										setBatchDialogOpen(true);
+									}}
+									onResumeParked={(id) => void decidePractice({ type: "resume" }, id)}
+								/>
+							)}
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="New session"
@@ -2984,14 +3264,25 @@ export function Chat({
 					} : undefined}
 					onPreparePluginQuestion={preparePluginQuestion}
 					preparing={submissionRunner.occupied}
-					practiceControls={progress && (activeProblem || nextReady || progress.parked.size > 0) ? (
-						<PracticeControls progress={progress} config={practiceConfig} started={nativeMessages[0]?.timestamp ?? 0}
-							active={activeProblem?.toolCallId} busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied || practiceBucket.uploadingCount > 0}
-							open={supportOpen} onOpen={setSupportOpen} decide={decidePractice} replace={() => { if (nextReady) void send({ type: "next" }); }}
-							ask={(activity, reply, accepted) => {
-								if (activeProblem) void send({type: "practice-help", activity, problemCallId: activeProblem.toolCallId, reply}, accepted);
-							}}
-							dismiss={reason => confirmAbort("problem", reason)} />
+					practiceControls={progress && (activeProblem || nextReady || progress.parked.size > 0 || progress.items.length > 0) ? (
+						<>
+							<PracticeControls progress={progress} config={practiceConfig} started={nativeMessages[0]?.timestamp ?? 0}
+								active={activeProblem?.toolCallId} busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied || practiceBucket.uploadingCount > 0}
+								open={supportOpen} onOpen={setSupportOpen} decide={decidePractice} replace={() => { if (nextReady) void send({ type: "next" }); }}
+								onViewModeChange={(mode: PracticeViewMode) => { void decidePractice({ type: "view-mode", value: mode }, mode); }}
+								ask={(activity, reply, accepted) => {
+									if (activeProblem) void send({type: "practice-help", activity, problemCallId: activeProblem.toolCallId, reply}, accepted);
+								}}
+								dismiss={reason => confirmAbort("problem", reason)} />
+							{progress.viewMode === "single" && (
+								<WorksheetTaskStrip
+									items={progress.items}
+									focusedId={resolvedFocusedProblemId}
+									draftStatuses={worksheetDraftStatuses}
+									onSelect={(id) => setFocusedProblemId(id)}
+								/>
+							)}
+						</>
 					) : null}
 					supportActive={!!progress?.help}
 					showSolution={!!progress?.solution}
@@ -3169,7 +3460,7 @@ export function Chat({
 				    INSIDE the session area — absolute inset-0 siblings of the scroller,
 				    so they own the area below the drag bar, right of the sidebar, and
 				    the top bar stays sharp + draggable while a focus is open. */}
-				<SurfaceRegion target={surfaceTarget} writingTask={{
+				<SurfaceRegion target={surfaceTarget} surfaceContentKey={practiceId ?? undefined} writingTask={{
 					id: pendingQuestionId ?? practiceId ?? chatId,
 					input: pendingPlugin?.input ?? pending?.input ?? activeProblem?.input,
 				}}>
@@ -3202,6 +3493,15 @@ export function Chat({
 				)}
 				</SurfaceRegion>
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
+				<WorksheetBatchDialog
+					open={batchDialogOpen}
+					entries={worksheetBatchEntries}
+					busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied}
+					onClose={() => setBatchDialogOpen(false)}
+					onToggleProblem={(id, checked) => setBatchCheckedById(prev => ({ ...prev, [id]: checked }))}
+					onToggleSheet={toggleBatchSheetIncluded}
+					onConfirm={sendThinkingBatch}
+				/>
 				</div>
 			</div>
 			<RightPanelRegion regionRef={rightPanelRef} onNativeClose={closeSideThread} onNativeFloat={floatSideThread} nativeTarget={surfaceTarget}

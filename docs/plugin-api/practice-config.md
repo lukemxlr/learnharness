@@ -9,6 +9,8 @@
 - [levels](#levels) — supporting declaration
 - [PracticeConfig](#practiceconfig) — supporting declaration
 - [PracticeFormat](#practiceformat) — supporting declaration
+- [PracticeViewMode](#practiceviewmode) — supporting declaration
+- [practiceViewModes](#practiceviewmodes) — supporting declaration
 - [sources](#sources) — supporting declaration
 
 ## formats
@@ -64,10 +66,11 @@ export interface PracticeConfig {
     difficulty: "Adaptive" | Level;
     source: typeof sources[number];
     formats: PracticeFormat[];
+    viewMode?: PracticeViewMode;
 }
 ```
 
-**Related types:** [Level](practice-config.md#level), [PracticeFormat](practice-config.md#practiceformat), [sources](practice-config.md#sources).
+**Related types:** [Level](practice-config.md#level), [PracticeFormat](practice-config.md#practiceformat), [PracticeViewMode](practice-config.md#practiceviewmode), [sources](practice-config.md#sources).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -76,6 +79,7 @@ export interface PracticeConfig {
 - [difficulty](#practiceconfig-difficulty)
 - [source](#practiceconfig-source)
 - [formats](#practiceconfig-formats)
+- [viewMode](#practiceconfig-viewmode)
 
 ### PracticeConfig count
 
@@ -107,6 +111,12 @@ source: typeof sources[number];
 formats: PracticeFormat[];
 ```
 
+### PracticeConfig viewMode
+
+```ts
+viewMode?: PracticeViewMode;
+```
+
 ## PracticeFormat
 
 Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
@@ -116,6 +126,27 @@ export type PracticeFormat = typeof formats[number];
 ```
 
 **Related types:** [formats](practice-config.md#formats).
+
+## PracticeViewMode
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export type PracticeViewMode = typeof practiceViewModes[number];
+```
+
+**Related types:** [practiceViewModes](practice-config.md#practiceviewmodes).
+
+## practiceViewModes
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+declare const practiceViewModes: readonly [
+    "single",
+    "worksheet"
+];
+```
 
 ## sources
 

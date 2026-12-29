@@ -949,7 +949,8 @@ export class SessionModel {
 			if (!active || active.problemId !== input.problemId || !occurrence || !samePluginQuestionOccurrence(occurrence, input.occurrence) ||
 				this.pluginProblemAvailability?.problemId !== active.problemId || this.pluginProblemAvailability.status !== "available") return refused();
 		}
-		if ((input.type === "thinking" || input.type === "interim-check") && activeProblemOf(this.base)?.pluginProblem) return refused();
+		if ((input.type === "thinking" || input.type === "interim-check") && activeProblemOf(this.base, false, input.problemCallId)?.pluginProblem) return refused();
+		if (input.type === "thinking-batch" && input.items.some(item => activeProblemOf(this.base, false, item.problemCallId)?.pluginProblem)) return refused();
 		const subject = input.type === "answer" ? pendingQuestionOf(this.nativeHistory()) : null;
 		// A render-scoped answer must not move to another occurrence sharing
 		// its id. This identity is local only; the server's wire is unchanged.
@@ -957,9 +958,10 @@ export class SessionModel {
 			(subject?.key !== questionKey || subject.toolCallId !== input.toolCallId)) return refused();
 		const expectedKey = questionKey ?? (input.type === "answer" && subject?.toolCallId === input.toolCallId ? subject.key : undefined);
 		const imageBearing = input.type === "text" || input.type === "thinking" ? !!input.images?.length
-			: input.type === "interim-check" ? input.images.length > 0
-				: input.type === "answer" ? Object.values(input.answer.images ?? {}).some(images => images?.length)
-					: (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") && Object.values(input.images ?? {}).some(images => images?.length);
+			: input.type === "thinking-batch" ? input.items.some(item => !!item.images?.length)
+				: input.type === "interim-check" ? input.images.length > 0
+					: input.type === "answer" ? Object.values(input.answer.images ?? {}).some(images => images?.length)
+						: (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") && Object.values(input.images ?? {}).some(images => images?.length);
 		this.retireImagePreview(this.imagePreview?.owner ?? null);
 		this.releaseImagePost(this.imagePostOwner);
 		this.consumeAbort?.abort();
@@ -1008,7 +1010,11 @@ export class SessionModel {
 				// The practice submissions (2026-10-04): the marker lands
 				// optimistically — the card renders from its details the
 				// moment the button fires.
-				optimistic.push({ ...newThinkingMessage(input.problemCallId, input.text, input.images, input.attachments), id: localId() });
+				optimistic.push({ ...newThinkingMessage(input.problemCallId, input.text, input.images, input.attachments, input.protectedProblemIds?.length ? { protectedProblemIds: input.protectedProblemIds } : undefined), id: localId() });
+			} else if (input.type === "thinking-batch") {
+				for (const item of input.items) {
+					optimistic.push({ ...newThinkingMessage(item.problemCallId, item.text, item.images, item.attachments, { batchId: input.batchId, protectedProblemIds: input.protectedProblemIds }), id: localId() });
+				}
 			} else if (input.type === "practice-help") {
 				optimistic.push(...inputAppends({kind:"practice", messages:this.nativeHistory()}, input).map(m => ({...m, id:localId()})));
 			} else if (input.type === "next") {
@@ -1068,7 +1074,7 @@ export class SessionModel {
 				// flow parses them. Retry's 400s are ordinary user-facing
 				// guidance, so show their error text without JSON syntax.
 				let message = (await res.text()) || `The send failed (${res.status}).`;
-				if ((input.type === "retry" || input.type === "retry-question" || input.type === "interim-check") && res.status === 400) {
+				if ((input.type === "retry" || input.type === "retry-question" || input.type === "interim-check" || input.type === "thinking-batch" || input.type === "worksheet-populate") && (res.status === 400 || res.status === 412)) {
 					try {
 						const refusal = JSON.parse(message) as { error?: unknown } | null;
 						if (typeof refusal?.error === "string" && refusal.error.length > 0) message = refusal.error;

@@ -2,18 +2,20 @@
 
 import { useEffect, useState } from "react";
 import { HostDialog } from "./host-dialog";
-import { levels, sources, type PracticeConfig } from "@/src/core";
+import { levels, sources, type PracticeConfig, type PracticeViewMode } from "@/src/core";
 import { type practiceProgress, type PracticeAction, type Support } from "@/src/core";
+import { PracticeViewToggle } from "./practice-worksheet";
 
 const button = "min-h-11 rounded-lg border px-3 text-sm hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background disabled:opacity-50";
 
-export function PracticeControls({ progress: p, config, started, active, busy, open, onOpen, decide, ask, replace, dismiss }: {
+export function PracticeControls({ progress: p, config, started, active, busy, open, onOpen, decide, ask, replace, dismiss, onViewModeChange }: {
 	progress: ReturnType<typeof practiceProgress>; config?: PracticeConfig;
 	started: number; active?: string; busy: boolean; open: boolean; onOpen: (open: boolean) => void;
 	decide: (action: PracticeAction, value?: string) => Promise<void>;
 	ask: (activity: Support, reply?: string, accepted?: () => void) => void;
 	replace: () => void;
 	dismiss: (reason: "later" | "unclear") => void;
+	onViewModeChange?: (mode: PracticeViewMode) => void;
 }) {
 	const [error, setError] = useState("");
 	const [pending, setPending] = useState(false);
@@ -46,14 +48,24 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 	const level = p.difficulty === "Adaptive" && p.level ? "Adaptive · " + p.level : p.difficulty;
 	const options = (["Hint", "Mini lesson", "Approach", "Work together", "Warm-up", "Challenge"] as const);
 	return <div className="border-b px-3 text-sm" data-testid="practice-controls">
-		<div className="flex flex-wrap items-center justify-between gap-x-2">
+		<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
 			<button type="button" className="min-h-11 text-left text-xs font-medium hover:underline" onClick={() => onOpen(true)}>
 				{config && (p.completed + "/" + p.goal + " · ")}{level}{config?.minutes ? " · " + elapsed + "/" + config.minutes + " min" : ""}
 				{p.assisted ? " · Help used" : p.stuck ? " · Support requested" : ""}
 			</button>
-			<button type="button" className="min-h-11 font-medium text-primary hover:underline" onClick={() => onOpen(true)}>
-				{p.proposal ? "Review level" : active ? "Help & options" : p.parked.size ? "Resume parked" : "Options"}
-			</button>
+			<div className="flex items-center gap-2">
+				{onViewModeChange && (
+					<PracticeViewToggle
+						viewMode={p.viewMode}
+						openCount={p.openCount}
+						disabled={blocked}
+						onChange={onViewModeChange}
+					/>
+				)}
+				<button type="button" className="min-h-11 font-medium text-primary hover:underline" onClick={() => onOpen(true)}>
+					{p.proposal ? "Review level" : active ? "Help & options" : p.parked.size ? "Resume parked" : "Options"}
+				</button>
+			</div>
 		</div>
 		{p.replace && !active && <button type="button" className={button} disabled={blocked} onClick={replace}>Get a replacement</button>}
 		{(done || timeUp) && <div className="flex flex-wrap items-center justify-between pb-2" role="status">
