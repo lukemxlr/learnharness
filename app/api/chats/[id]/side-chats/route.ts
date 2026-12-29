@@ -19,6 +19,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
 	const { id } = await ctx.params;
+	if (new URL(_req.url).searchParams.has("imageSupport")) {
+		return Response.json({ supported: await sideChats.imageSupport(id) }, { headers: { "Cache-Control": "no-store" } });
+	}
 	const listed = sideChats.list(id);
 	if (!listed) return Response.json({ error: "Unknown chat" }, { status: 404, headers: { "Cache-Control": "no-store" } });
 	return Response.json(listed, { headers: { "Cache-Control": "no-store" } });

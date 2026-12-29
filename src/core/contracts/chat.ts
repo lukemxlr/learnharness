@@ -142,6 +142,8 @@ export interface SideChatMessage {
 	 * native source and exact-text selector, independent of segment identity.
 	 * Legacy string-only quotes remain readable without a guessed target. */
 	quoteCitations?: string[];
+	/** Bounded PNG snapshot, base64 without a data URL prefix. */
+	image?: string;
 	/** ISO time the message was saved. */
 	at: string;
 	/** assistant only: provider-qualified model ("provider:id"). */

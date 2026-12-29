@@ -2,7 +2,8 @@
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, CornerDownLeft, MessageCircleQuestion, Mic, Square } from "lucide-react";
-import { actionForBinding, collectCitations, eventBinding, isAntigravitySideContinuationUnavailable, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
+import { actionForBinding, collectCitations, serializeCitation, eventBinding, isAntigravitySideContinuationUnavailable, SIDE_QUOTE_MAX_CHARS, SIDE_QUESTION_MAX_CHARS, type TextSelector, type TutorCitation } from "@/src/core";
+import { SessionStarter } from "./start-session";
 import { rmsToMeter, type DictationPhase } from "./dictation";
 import { CitationActionsContext } from "./citation-chip";
 import { MessageResponse } from "./ai-elements/message";
@@ -37,6 +38,10 @@ export function sideThreadPlaceholder(state: SideThreadState): string {
 	return state.pendingPassage ? "Ask about this passage…" : state.messages.length ? "Ask a follow-up…" : "Ask a side question…";
 }
 export interface SideThreadHandlers {
+	segmentText?: string;
+	onReview?: (source: TutorCitation, answer: string) => boolean;
+	onLesson?: (href: string) => void;
+	onRemovePassage?: () => void;
 	dictation?: { phase: DictationPhase; active: boolean; blocked: boolean; error: string | null; levelRef?: { current: number }; toggle: () => void; finish: () => Promise<void> };
 	readDraft?: () => string;
 	draft?: string;
@@ -50,12 +55,12 @@ export interface SideThreadHandlers {
 }
 function Passage({ text, chatId, sourceMessageId, selector, citation: savedCitation }: { text: string; chatId?: string; sourceMessageId?: string; selector?: Omit<TextSelector, "text">; citation?: TutorCitation }) {
 	const actions = useContext(CitationActionsContext);
-	const quote = <blockquote className="line-clamp-3 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">{text}</blockquote>;
+	const quote = <blockquote className="max-h-28 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] border-l-2 border-border pl-2 text-xs italic text-muted-foreground">{text}</blockquote>;
 	if (!actions?.openSource || (!savedCitation && (!chatId || !sourceMessageId))) return quote;
 	const citation: TutorCitation = savedCitation ?? { version: 1, chatId: chatId!, messageId: sourceMessageId!, text,
 		...(selector ?? { start: 0, end: text.length, prefix: "", suffix: "" }) };
 	return <button type="button" data-testid="side-passage-link" aria-label="Show the quoted tutor text" title="Show in the lesson"
-		className="cursor-pointer rounded-sm text-left hover:bg-accent/50" onClick={(event) => actions.openSource!(citation, event.currentTarget)}>{quote}</button>;
+		className="max-w-full cursor-pointer rounded-sm text-left hover:bg-accent/50" onClick={(event) => actions.openSource!(citation, event.currentTarget)}>{quote}</button>;
 }
 
 /** Sample locally: microphone frames must not rerender the chat/composer. */
@@ -73,7 +78,44 @@ function SideInputMeter({ levelRef }: { levelRef?: { current: number } }) {
 
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
-export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart }: {
+function AnswerActions({ state, index, chatId, segmentText, onReview, onLesson }: Pick<SideThreadHandlers, "onReview" | "onLesson" | "segmentText"> & {
+	state: SideThreadState; index: number; chatId: string;
+}) {
+	const [starter] = useState(() => new SessionStarter());
+	const [starting, setStarting] = useState(false);
+	const [error, setError] = useState("");
+	const question = state.messages[index - 1];
+	const link = question?.quoteCitations?.[0];
+	const origin = segmentText || "Lesson step";
+	const text = question?.text || "Side question";
+	const source: TutorCitation = collectCitations(link ?? "")[0]?.citation ?? {
+		version: 1, chatId, messageId: state.segmentId, text: origin, start: 0, end: origin.length, prefix: "", suffix: "",
+	};
+	const answer = state.messages[index]!.text;
+	return <div className="flex flex-wrap gap-3 font-ui text-xs text-muted-foreground">
+		{onReview && <button type="button" className="hover:underline" onClick={() => {
+			if (!onReview(source, answer)) setError("Notes are unavailable. Try again.");
+		}}>Review in Notes</button>}
+		{onLesson && <button type="button" className="hover:underline" disabled={starting} onClick={async event => {
+			const button = event.currentTarget;
+			setStarting(true); setError("");
+			try {
+				const openingText = ["Explore this side question in more depth:", text, answer, serializeCitation(source)].filter(Boolean).join("\n\n");
+				const href = await starter.start({ title: text.slice(0, 100), openingText }, fetch);
+				if (button.isConnected) onLesson(href);
+			} catch { setError("Could not start the linked lesson. Try again."); }
+			finally { setStarting(false); }
+		}}>Start linked lesson</button>}
+		{error && <span role="alert">{error}</span>}
+	</div>;
+}
+
+function Snapshot({ image }: { image: string }) {
+	// eslint-disable-next-line @next/next/no-img-element
+	return <img className="max-h-32 max-w-full object-contain" src={"data:image/png;base64," + image} alt="Side question image" />;
+}
+
+export function SideThreadBody({ state, chatId, segmentText, onReview, onLesson, onRemovePassage, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart }: {
 	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
@@ -98,7 +140,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 		if (scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160) scroll.scrollTop = scroll.scrollHeight;
 	}, [state.messages, state.streamText]);
 	const submit = async () => {
-		if (state.answering || !isInteractionScopeEligible(inputRef.current, controller, "direct")) return;
+		if (state.pendingPassage?.imageSupported === false || state.answering || !isInteractionScopeEligible(inputRef.current, controller, "direct")) return;
 		if (dictation?.active) {
 			try { await dictation.finish(); }
 			catch { return; } // Keep the draft and inline dictation error.
@@ -129,10 +171,13 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				close={onClose} closeLabel="Close side conversation" />}
 			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose">
 				{state.messages.length === 0 && <FeatureHint id="side-questions" />}
-				{state.messages.map((message) => (
+				{state.messages.map((message, index) => (
 					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-xl bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
+						{message.image && <Snapshot image={message.image} />}
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
 						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <MessageResponse>{message.text}</MessageResponse>}
+						{chatId && message.role === "assistant" && message.text.trim() && !message.stopped && !message.pending && message.error === undefined &&
+							<AnswerActions segmentText={segmentText} state={state} index={index} chatId={chatId} onReview={onReview} onLesson={onLesson} />}
 						{message.stopped && <span className="font-ui text-xs text-muted-foreground">Stopped</span>}
 						{message.error && <span role="alert" className="text-xs text-destructive">{isAntigravitySideContinuationUnavailable(message.error)
 							? "This answer could not be linked to a reusable Antigravity session."
@@ -151,7 +196,15 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				{onCurrentStep && <button type="button" data-testid="side-current-step" className="flex items-center gap-1.5 self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={onCurrentStep}>
 					Go to current step <ArrowRight aria-hidden="true" className="size-3.5" />
 				</button>}
-				{state.pendingPassage && <Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} />}
+				{state.pendingPassage && <div className="max-h-[32vh] overflow-auto text-xs">
+					<div className="flex justify-between font-ui">
+						<span>{state.pendingPassage.imageSupported === false ? "This tutor cannot receive images." :
+							state.pendingPassage.image && !state.pendingPassage.imageSupported ? "Image support unknown. Requires a vision model." : "Selected for this question"}</span>
+						{onRemovePassage && <button type="button" disabled={state.answering} onClick={onRemovePassage}>Remove</button>}
+					</div>
+					{state.pendingPassage.image && <Snapshot image={state.pendingPassage.image} />}
+					<Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} />
+				</div>}
 				{dictation?.error && <p role="alert" className="font-ui text-xs text-destructive">{dictation.error}</p>}
 				<div className="flex items-end gap-1.5">
 					<div data-testid="side-composer-surface" className="relative min-w-0 flex-1 rounded-[10px] border bg-card focus-within:border-primary/50">
@@ -173,7 +226,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 					</button></div>}
 					</div>
 					<button type="button" aria-label={state.answering ? "Stop side answer" : "Send side question"}
-						disabled={!state.answering && !question.trim() && !dictation?.active} onClick={state.answering ? onStop : () => void submit()}
+						disabled={!state.answering && (state.pendingPassage?.imageSupported === false || (!question.trim() && !dictation?.active))} onClick={state.answering ? onStop : () => void submit()}
 						className={`flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[10px] transition-colors ${state.answering ? "bg-secondary text-foreground hover:bg-accent" : "bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40"}`}>
 						{state.answering ? <Square aria-hidden="true" className="size-4" /> : <CornerDownLeft aria-hidden="true" className="size-5" />}
 					</button>

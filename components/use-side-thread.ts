@@ -10,7 +10,7 @@ import { useServerEvent, useServerResync } from "./server-events";
 import type { FloatingFrame } from "./floating-window-geometry";
 
 export type SideThreadAnchor = { kind: "range"; range: Range } | { kind: "element"; element: HTMLElement } | { kind: "composer" };
-export interface SidePassage { text: string; sourceMessageId: string; selector?: Omit<TextSelector, "text"> }
+export interface SidePassage { imageSupported?: boolean | null; image?: string; text: string; sourceMessageId: string; selector?: Omit<TextSelector, "text"> }
 export interface SideThreadOpenArgs {
 	anchor: SideThreadAnchor;
 	passage?: SidePassage;
@@ -134,7 +134,7 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		serial.current++;
 		connection.current?.controller.abort(); connection.current = null;
 	}, []);
-	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; requestId: string } | null>(null);
+	const uncertain = useRef<{ segmentId: string; text: string; quote?: string; image?: string; requestId: string } | null>(null);
 	const drafts = useRef(new Map<string, string>());
 	const [, syncExternalDraft] = useState(0);
 	const draftFor = useCallback((threadId: string) => drafts.current.get(threadId) ?? stored?.field("side", threadId).read() ?? "", [stored]);
@@ -306,13 +306,13 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 		const current = stateRef.current;
 		if (!current || (expectedThreadId && expectedThreadId !== current.threadId) || current.answering || (!text.trim() && !retry)) return false;
 		cancelRestore();
-		const passage = current.pendingPassage;
+		const passage = retry ? undefined : current.pendingPassage;
 		const quote = passage ? serializeCitation({ version: 1, chatId, messageId: passage.sourceMessageId, text: passage.text,
 			...(passage.selector ?? { start: 0, end: passage.text.length, prefix: "", suffix: "" }) }) : undefined;
 		const previous = uncertain.current;
-		const requestId = previous?.segmentId === current.segmentId && previous.text === text && previous.quote === quote
+		const requestId = previous?.segmentId === current.segmentId && previous.text === text && previous.quote === quote && previous.image === passage?.image
 			? previous.requestId : `ask_${randomUuid().replaceAll("-", "")}`;
-		uncertain.current = { segmentId: current.segmentId, text, quote, requestId };
+		uncertain.current = { segmentId: current.segmentId, text, quote, image: passage?.image, requestId };
 		detach();
 		const controller = new AbortController(); const token = serial.current;
 		connection.current = { controller, token };
@@ -325,12 +325,12 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 				method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
 				body: JSON.stringify({ ...(existing ? { threadId: current.threadId } : { anchor: {
 					messageId: current.segmentId, partId: `${current.segmentId}-t0`, blockIndex: 0, blockText: "This teaching segment and its question.",
-				} }), text, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}) }),
+				} }), text, image: passage?.image, quotes: passage ? [passage.text] : [], ...(quote ? { quoteCitations: [quote] } : {}), requestId, ...(retry ? { retry: true, threadId: current.threadId } : {}), ...(working ? { working } : {}) }),
 			});
 			if (!response.ok) { await consume(response, current.threadId, current.segmentId, token); return false; }
 			// Accepted and durable before streaming: the UI can clear its draft,
 			// but a detached request must never clear a newer view's passage.
-			if (currentConnection(token)) dispatch({ type: "accepted", threadId: current.threadId });
+			if (!retry && currentConnection(token) && stateRef.current?.pendingPassage === passage) dispatch({ type: "accepted", threadId: current.threadId });
 			void consume(response, current.threadId, current.segmentId, token).catch((error) => {
 				if (currentConnection(token)) {
 					dispatch({ type: "error", threadId: current.threadId, error: String(error.message ?? error) }); void refresh();
@@ -348,7 +348,11 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 	}, [chatId]);
 	const expand = useCallback(() => changeMode("panel"), [changeMode]);
 	const float = useCallback(() => changeMode("popover"), [changeMode]);
-	return { state, getState, threads, open, close, restorePanel, restoreFloating, leave, ask, stop, draftFor, saveDraft, currentSegmentId: sideSegmentId(messages),
+	const removePassage = () => {
+		const current = stateRef.current;
+		if (current && !current.answering) dispatch({ type: "accepted", threadId: current.threadId });
+	};
+	return { state, removePassage, getState, threads, open, close, restorePanel, restoreFloating, leave, ask, stop, draftFor, saveDraft, currentSegmentId: sideSegmentId(messages),
 		expand, float,
 		hasHistory: (sourceMessageId: string) => {
 			const segmentId = sideSegmentId(messages, sourceMessageId);

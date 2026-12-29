@@ -1,5 +1,6 @@
 import type { PluginFrontendContext, PluginSurfaceTarget, PluginUi, PluginWidgetHandle, PluginButtonProps } from "learnharness-plugin-api";
 import { createDocuments, type DocumentState, type NoteDocument } from "./documents.ts";
+import { reviewAnswer } from "./review.ts";
 import { mountEditor } from "./editor.ts";
 import { passageMarkdown, type RevealPassage } from "./passage.ts";
 import type { NoteSnapshot, SaveResult } from "./storage.ts";
@@ -180,6 +181,14 @@ export function activate(ctx: PluginFrontendContext): void {
     },
   });
   ctx.placeAction({ id: "open-notes", actionId: "open-notes", location: "top-bar", sessions: [...sessions], iconOnly: true });
+  ctx.registerSelectionAction({ id: "review-side-answer", name: "Review in Notes", icon,
+    visible: selection => "sideAnswer" in selection && !!selection.sideAnswer,
+    run(selection) {
+      if ("sideAnswer" in selection && typeof selection.sideAnswer === "string") {
+        reviewAnswer(ctx.ui, notes(selection.sessionId), selection, selection.sideAnswer);
+      }
+    },
+  });
   ctx.registerSelectionAction({ id: "add-to-notes", name: "Add to Notes", icon,
     run: selection => notes(selection.sessionId).append(passageMarkdown(selection)),
   });

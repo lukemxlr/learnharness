@@ -36,7 +36,7 @@ export interface CaretText {
 
 // The root typecheck also sees the app's micromark token augmentations. Its
 // module identity can differ from this bundle's isolated extension copies.
-const options: Options = {
+export const options: Options = {
   extensions: [gfm(), math({ singleDollarTextMath: true })] as unknown as Options["extensions"],
   mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
 };

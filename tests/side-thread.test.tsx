@@ -14,6 +14,20 @@ const handlers = { onAsk: async () => true, onStop() {}, onExpand() {}, onFloat(
 const render = (s = state, dictation?: SideThreadHandlers["dictation"], onCurrentStep?: () => void) => parseHTML(`<html><body>${renderToStaticMarkup(<SideThreadBody state={s} dictation={dictation} onCurrentStep={onCurrentStep} {...handlers} />)}</body></html>`).document;
 
 describe("floating/docked raw side conversation", () => {
+	it("shows the image and blocks sending when the selected tutor cannot see it", () => {
+		const pendingPassage = { sourceMessageId: "lesson", text: "Diagram", image: "abc", imageSupported: false };
+		const doc = parseHTML(renderToStaticMarkup(<SideThreadBody state={{ ...state, pendingPassage }} draft="Why?" {...handlers} />)).document;
+		assert.equal(doc.querySelector("img")?.getAttribute("src"), "data:image/png;base64,abc");
+		assert.ok(doc.querySelector('[aria-label="Send side question"]')?.hasAttribute("disabled"));
+		assert.match(doc.toString(), /cannot receive images/);
+	});
+	it("only offers completed explanations and hides review without Notes", () => {
+		const answer = state.messages[1]!;
+		const html = (message: typeof answer) => renderToStaticMarkup(<SideThreadBody chatId="chat" state={{ ...state, messages: [state.messages[0]!, message] }} onLesson={() => {}} {...handlers} />);
+		assert.match(html(answer), /Start linked lesson/);
+		assert.doesNotMatch(html(answer), /Review in Notes/);
+		for (const flag of [{ stopped: true }, { pending: true }, { error: "failed" }]) assert.doesNotMatch(html({ ...answer, ...flag }), /Start linked lesson/);
+	});
 	it("shows raw questions and replies, with no summary, tutor toggle, or delete action", () => {
 		const doc = render();
 		assert.equal(doc.querySelector('[data-testid="side-learner-message"]')!.textContent, "Selected wordsWhy?");

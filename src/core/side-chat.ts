@@ -118,7 +118,7 @@ export function sideEntryPoints(messages: readonly LhMessage[], view: readonly L
 					source = next; visible = false;
 				}
 			}
-			visible ||= (part.type === "text" && !!part.text?.trim()) || !!part.pluginQuestion || !!part.pluginProblem || part.type === "tool-problem" ||
+			visible ||= (part.type === "text" && !!part.text?.trim()) || !!part.pluginQuestion || !!part.pluginProblem || part.type === "tool-problem" || part.type === "tool-visual" || part.type === "tool-show_image" ||
 				(part.type.startsWith("tool-") && (QUESTION_TOOLS as readonly string[]).includes(part.type.slice(5)));
 		}
 		if (source && visible && !source.startsWith("c_")) entries.set(parts.length, source);
@@ -186,6 +186,8 @@ export function sideConversationEntries(record: Pick<ChatRecord, "messages" | "s
 		present.add(id); revisions.set(threadId, revision);
 		const extendsPrevious = previous && message.text.startsWith(previous.text);
 		const text = !previous ? message.text : extendsPrevious ? message.text.slice(previous.text.length) : message.text;
+		const update = { ...message };
+		delete update.image;
 		const label = message.role === "user" ? "Learner" : "Helper";
 		const kind = !previous ? "" : previous.text === message.text ? " (reply status update)" : extendsPrevious ? " (continued reply)" : " (updated wording of the earlier reply)";
 		const quoted = !previous ? (message.quotes ?? []).map((quote) => `Quoted tutor passage:\n${quote}`).join("\n\n") : "";
@@ -198,7 +200,7 @@ export function sideConversationEntries(record: Pick<ChatRecord, "messages" | "s
 			content: `Recorded learner–helper conversation update\nConversation: ${threadId}\n\n${quoted ? `${quoted}\n\n` : ""}${label}${kind}:\n${text}${status}\n\nEnd of recorded learner–helper conversation update.`,
 			// Store only the new suffix in the ledger too, not a growing full
 			// reply copy on every request. Old snapshot entries still decode.
-			details: { threadId, updates: [{ ...message, text, append: extendsPrevious === true }] }, display: false, timestamp: Date.parse(message.at) || 0,
+			details: { threadId, updates: [{ ...update, text, append: extendsPrevious === true }] }, display: false, timestamp: Date.parse(message.at) || 0,
 		};
 	});
 }
@@ -225,6 +227,8 @@ export interface SideAskInput {
 	text: string;
 	quotes: string[];
 	quoteCitations?: string[];
+	/** Bounded PNG snapshot, base64 without a data URL prefix. */
+	image?: string;
 	retry?: boolean;
 	/** Stable across an uncertain POST retry: never generate twice for one ask. */
 	requestId?: string;
@@ -285,7 +289,18 @@ export function parseSideAskInput(raw: unknown): SideAskInput {
 			if (citation.length !== 1 || citation[0]!.source !== value || citation[0]!.citation.text.trim() !== clip(quotes[index]!, SIDE_QUOTE_MAX_CHARS)) throw new SideChatInputError("quote citation is invalid or does not match its passage");
 		}
 	}
-	const references = quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] };
+	const image = body.image;
+	if (image !== undefined) {
+		if (quotes.length !== 1 || typeof image !== "string" || image.length < 44 || image.length > 700_000 || image.length % 4 ||
+			!/^iVBORw0KGgoAAAANSUhEUg[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new SideChatInputError("Invalid or oversized image");
+		const header = atob(image.slice(0, 32));
+		const dimensions = new DataView(Uint8Array.from(header, c => c.charCodeAt(0)).buffer);
+		for (const offset of [16, 20]) {
+			const size = dimensions.getUint32(offset);
+			if (!size || size > 1280) throw new SideChatInputError("Invalid image dimensions");
+		}
+	}
+	const references = { ...(image ? { image } : {}), ...(quoteCitations === undefined ? {} : { quoteCitations: quoteCitations as string[] }) };
 	const threadId = body.threadId;
 	if (threadId !== undefined) {
 		if (typeof threadId !== "string" || !ID_RE.test(threadId)) throw new SideChatInputError("threadId is invalid");
@@ -597,6 +612,7 @@ export function sideChatLessonHandoff(messages: readonly LhMessage[]) {
 /** One text turn for the side model (the agent layer maps these onto
  *  native user/assistant messages). */
 export interface SideModelTurn {
+	image?: string;
 	role: "user" | "assistant";
 	text: string;
 }
@@ -631,7 +647,7 @@ export function sideChatModelTurns(thread: SideChatThread, lessonDocument: strin
 			const parts: string[] = [];
 			if (i === 0) parts.push(sideInitialContext(thread, lessonDocument));
 			parts.push(sideQuestionText(message));
-			turns.push({ role: "user", text: parts.join("\n\n") });
+			turns.push({ role: "user", text: parts.join("\n\n"), ...(message.image ? { image: message.image } : {}) });
 		} else {
 			const notes: string[] = [];
 			if (message.stopped) notes.push("(The learner stopped this answer here.)");

@@ -405,7 +405,7 @@ function setup(opts: { tokensPerSecond?: number } = {}) {
 				return typeof reply === "string" ? fauxAssistantMessage(reply) : reply;
 			},
 		]);
-	return { faux, service, chatId: chat.id, anchor, answer, contexts, refuse: (r: Response | null) => (refusal = r) };
+	return { faux, engine, service, chatId: chat.id, anchor, answer, contexts, refuse: (r: Response | null) => (refusal = r) };
 }
 
 describe("side chat service", () => {
@@ -585,4 +585,31 @@ describe("side chat provider routing", () => {
 		assert.equal(lines.at(-1)!.type, "done");
 		assert.equal(seen, chat.id);
 	});
+});
+
+const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLuoAAAAASUVORK5CYII=";
+
+it("refuses unsupported image input before saving and passes the preview to a vision tutor", async () => {
+	const { service, engine, chatId, anchor, answer, contexts } = setup();
+	const input = parseSideAskInput({ anchor, text: "Why?", quotes: ["Diagram"], image });
+	engine.model = { ...engine.model, input: ["text"] };
+	assert.equal(await service.imageSupport(chatId), false);
+	assert.equal((await service.ask(chatId, input)).status, 400);
+	assert.deepEqual(service.list(chatId)?.threads, []);
+	engine.model = { ...engine.model, input: ["text", "image"] };
+	assert.equal(await service.imageSupport(chatId), true);
+	answer("Look here");
+	await readAll(await service.ask(chatId, input));
+	assert.equal(service.list(chatId)?.threads[0]?.messages[0]?.image, image);
+	assert.ok(JSON.stringify(contexts[0]).includes(image));
+});
+
+it("keeps a bounded PNG with its quoted turn and rejects invalid previews", () => {
+	const body = { threadId: "side_x", text: "Why?", quotes: ["Diagram"], image };
+	const input = parseSideAskInput(body);
+	assert.equal(input.image, image);
+	for (const bad of ["bad", image.repeat(20000), 123]) assert.throws(() => parseSideAskInput({ ...body, image: bad }), SideChatInputError);
+	const question = { ...core.newSideQuestion(input.text, input.quotes), image };
+	const thread: SideChatThread = { id: "side_x", anchor: { messageId: "m", partId: "m-t0", blockIndex: 0, blockText: "b" }, open: true, createdAt: "", messages: [question] };
+	assert.equal(sideChatModelTurns(thread, "")[0]?.image, image);
 });

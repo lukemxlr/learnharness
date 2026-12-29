@@ -837,6 +837,7 @@ export class PluginFrontendManager {
 	 * The registration contributes its own lifetime, not the toolbar's lifetime. */
 	private selectionContext(registration: SelectionActionRegistration, pageSelection: PluginSelection): PluginSelection {
 		return Object.freeze({ text: pageSelection.text,
+			...(pageSelection.sideAnswer ? { sideAnswer: pageSelection.sideAnswer } : {}),
 			source: Object.freeze({ kind: "message" as const, messageId: pageSelection.source.messageId }),
 			selector: Object.freeze({ start: pageSelection.selector.start, end: pageSelection.selector.end, prefix: pageSelection.selector.prefix, suffix: pageSelection.selector.suffix }),
 			sessionId: pageSelection.sessionId, kind: pageSelection.kind, surfaceTarget: pageSelection.surfaceTarget,

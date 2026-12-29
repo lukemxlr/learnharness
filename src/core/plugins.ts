@@ -358,6 +358,8 @@ export interface PluginSidePanelRegistration {
 export type PluginSelectionSource = { readonly kind: "message"; readonly messageId: string };
 /** Detached tutor-text selection. No live DOM or browser range is exposed. */
 export interface PluginSelection {
+	/** Explicitly shared side explanation, only for the requested review action. */
+	readonly sideAnswer?: string;
 	/** The selected passage reconstructed as Markdown for an admitted run.
 	 * Omitted from predicates and when conversion is uncertain; fall back to text.
 	 * Atomic Markdown blocks are the same as in text. Prose links keep only labels.

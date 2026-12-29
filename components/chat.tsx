@@ -40,6 +40,7 @@ import { PathText } from "@/components/file-path-chip";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { BrailleSpinner } from "@/components/braille-spinner";
+import { SideVisualActions } from "./side-visual-actions";
 import { ToolPartRenderer } from "@/components/plugin-renderers";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
@@ -1436,6 +1437,19 @@ export function Chat({
 		return () => window.removeEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 	}, [toggleQuestionThread]);
 	// Advancing the lesson does not close or disable an old conversation.
+	const segment = sideThread.state && nativeMessages.find(message => message.id === sideThread.state?.segmentId);
+	const segmentText = segment?.role === "assistant" ? segment.content.find(block => block.type === "text")?.text.trim().slice(0, 240) : undefined;
+	const notes = pluginSnapshot.plugins.find(plugin => plugin.info.id === "session-notes" && plugin.info.enabled && plugin.phase === "active");
+	const review = notes?.selectionActions?.find(entry => entry.action.id === "review-side-answer");
+	const reviewAnswer = review && pluginManager && surfaceTarget ? (citation: import("@/src/core").TutorCitation, answer: string) => {
+		const boundary = findSurfaceBoundary(surfaceTarget);
+		if (!boundary) return false;
+		const { text, messageId, start, end, prefix, suffix } = citation;
+		return pluginManager.tryRunSelectionAction("session-notes", review, {
+			text, source: { kind: "message", messageId }, selector: { start, end, prefix, suffix },
+			sessionId: chatId, kind: kind === "practice" ? "practice" : "teaching", surfaceTarget, signal: boundary.signal, sideAnswer: answer,
+		}, () => answer);
+	} : undefined;
 	const sideActions = useMemo(() => createSideQuestionActions({ open: openSideThread }), [openSideThread]);
 	const selectionActions = useMemo(() => [
 		citeAction, ...sideActions,
@@ -2579,9 +2593,11 @@ export function Chat({
 														const sourceId = textPartMessageId(part.id);
 														const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
 														return (
-															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
+															<Fragment key={part.id || pi}><div id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
 																<MessageResponse>{part.text}</MessageResponse>
 															</div>
+															{sourceId && part.text?.includes("mermaid") && <SideVisualActions chatId={chatId} source={sourceId} open={openSideThread} />}
+															</Fragment>
 														);
 													}
 													case "reasoning":
@@ -2631,7 +2647,17 @@ export function Chat({
 													default: {
 														// Built-in presentation stays authoritative; plugin renderers
 														// extend only the generic native-tool fallback slot.
-														if (part.type.startsWith("tool-")) return <ToolPartRenderer key={pi} part={part} />;
+														if (part.type.startsWith("tool-")) {
+															if (!["tool-visual", "tool-show_image", "tool-read"].includes(part.type)) return <ToolPartRenderer key={pi} part={part} />;
+															const earlier = m.parts.slice(0, pi);
+															const step = earlier.findLastIndex(item => item.type === "step-start");
+															const source = earlier[step]?.sourceMessageId;
+															const firstVisual = !earlier.slice(step + 1).some(item => ["tool-visual", "tool-show_image", "tool-read"].includes(item.type));
+															return <Fragment key={pi}>
+																<div id={source && firstVisual && !sourceTextParts.has(source) ? messageAnchorId(source) : undefined}><ToolPartRenderer part={part} /></div>
+																{source && <SideVisualActions chatId={chatId} source={source} open={openSideThread} />}
+															</Fragment>;
+														}
 														return null;
 													}
 												}
@@ -2854,7 +2880,7 @@ export function Chat({
 				{sideThread.state?.mode === "popover" && (
 					<SideThreadPopover
 						{...popoverProps}
-						state={sideThread.state}
+						state={sideThread.state} segmentText={segmentText} onRemovePassage={sideThread.removePassage} onReview={reviewAnswer} onLesson={href => router.push(href)}
 						chatId={chatId}
 						draft={sideThread.draftFor(sideThread.state.threadId)}
 						readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
@@ -2916,7 +2942,7 @@ export function Chat({
 				<SideThreadPanel>
 					<SideThreadBody
 						key={sideThread.state.threadId}
-						state={sideThread.state}
+						state={sideThread.state} segmentText={segmentText} onRemovePassage={sideThread.removePassage} onReview={reviewAnswer} onLesson={href => router.push(href)}
 						chatId={chatId}
 						draft={sideThread.draftFor(sideThread.state.threadId)}
 						readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}

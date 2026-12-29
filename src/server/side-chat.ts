@@ -68,6 +68,7 @@ interface SideRun {
 	settled: Promise<void>;
 }
 export interface SideChatService {
+	imageSupport(chatId: string): Promise<boolean | null>;
 	list(chatId: string): { threads: SideChatThread[]; answering: Record<string, string> } | null;
 	projectThreads(record: ChatRecord): SideChatThread[];
 	ask(chatId: string, input: SideAskInput): Promise<Response>;
@@ -289,21 +290,29 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		} else {
 			const question = newSideQuestion(input.text, input.quotes);
 			if (input.quoteCitations?.length) question.quoteCitations = [...input.quoteCitations];
+			if (input.image) question.image = input.image;
 			if (input.requestId) question.id = input.requestId;
 			thread = { ...target, open: true, messages: [...target.messages, question] };
 			modelThread = thread;
 		}
 		const native = engine.model.provider === ANTIGRAVITY_PROVIDER;
+		const supportsImages = !native && engine.model.input?.includes("image");
+		if (!supportsImages && modelThread.messages.at(-1)?.image) {
+			return Response.json({ error: "This side tutor cannot receive images. Choose a vision model or ask a text question instead." }, { status: 400 });
+		}
 		const writeOptions = native ? { nativeSettlement: true } : undefined;
 		const reference = native ? deps.chatStore.getSideAntigravityResume(chatId, thread.id) : undefined;
 		const inputStart = thread.messages.findLastIndex(message => message.role === "user");
 		if (native && inputStart < 0) return Response.json({ error: "No side question to answer" }, { status: 409 });
 		const turns = native ? [] : sideChatModelTurns(modelThread, sideChatLessonDocument(projectNativePoseMessages(record)));
+		if (!supportsImages) for (const turn of turns) {
+			if (turn.image) { delete turn.image; turn.text += "\n[Earlier image unavailable on this model]"; }
+		}
 		const working = input.working?.trim();
 		const workingContext = working ? `Learner's current working (not submitted):\n${working}` : undefined;
 		if (!native && workingContext) turns[turns.length - 1]!.text += `\n\n${workingContext}`;
 		const instructions = deps.instructions();
-		const estimatedTokens = Math.ceil((instructions.length + turns.reduce((sum, turn) => sum + turn.text.length, 0)) / 4);
+		const estimatedTokens = Math.ceil((instructions.length + turns.reduce((sum, turn) => sum + turn.text.length + (turn.image ? 8192 : 0), 0)) / 4);
 		if (engine.model.provider !== ANTIGRAVITY_PROVIDER && engine.model.contextWindow > 0 && estimatedTokens > Math.max(1, engine.model.contextWindow - Math.min(COMPACTION_RESERVE_TOKENS, engine.model.maxTokens))) {
 			return Response.json({ error: "This side conversation and lesson exceed the selected model's context window. Select a model with a larger context window." }, { status: 400 });
 		}
@@ -451,7 +460,14 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 		unsavedSettlementErrors.delete(chatId);
 		for (const [key, run] of runs) if (key.startsWith(`${chatId}\u0000`)) run.controller.abort();
 	}
-	return { list, projectThreads, ask, watch, snapshot, setOpen, stop, stopAll,
+	async function imageSupport(chatId: string) {
+		const record = read(chatId);
+		if (!record) return null;
+		const engine = await deps.engineFor(record);
+		return engine instanceof Response ? null : engine.model.provider !== ANTIGRAVITY_PROVIDER && !!engine.model.input?.includes("image");
+	}
+
+	return { list, imageSupport, projectThreads, ask, watch, snapshot, setOpen, stop, stopAll,
 		settled: (chatId, threadId) => runs.get(runKey(chatId, threadId))?.settled ?? Promise.resolve() };
 }
 

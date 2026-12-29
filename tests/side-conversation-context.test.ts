@@ -132,6 +132,16 @@ describe("append-only raw learner–helper updates", () => {
 });
 
 describe("one explanation/check segment", () => {
+	it("retains a conversation entry for a visual-only step and keeps PNG data out of main history", () => {
+		for (const name of ["show_image", "visual"]) {
+			const step = { ...fauxAssistantMessage([fauxToolCall(name, {}, { id: "figure" })], { stopReason: "toolUse" }), id: "lesson" };
+			assert.deepEqual([...sideEntryPoints([step], projectView([step])).get("lesson")!.values()], ["lesson"]);
+		}
+		const question = { ...live.messages[0]!, image: "PNG-PAYLOAD" };
+		const delivered = entries([], [{ ...live, messages: [question] }]);
+		assert.doesNotMatch(JSON.stringify(delivered), /PNG-PAYLOAD/);
+		assert.equal(question.image, "PNG-PAYLOAD");
+	});
 	it("keeps separate persistent entries when answer results leave multiple teaching steps in one display group", () => {
 		const work: LhMessage = { ...fauxAssistantMessage([fauxToolCall("read", { path: "synthetic.md" }, { id: "read" })], { stopReason: "toolUse" }), id: "work" };
 		const question: LhMessage = { ...fauxAssistantMessage([fauxToolCall("quiz", { question: "First check" }, { id: "check" })], { stopReason: "toolUse" }), id: "question" };
