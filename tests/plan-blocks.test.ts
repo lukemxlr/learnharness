@@ -112,6 +112,16 @@ test("a successful plan_init turn gains ONE full block (all nodes, statuses from
 	assert.equal(data.edges.length, 4);
 });
 
+test("a proposed map produces no historical card and preserves IDs across older map rewrites", async () => {
+	const { storedLesson, historicalSectionIds, proposeLesson } = await import("../src/core/lesson-plan.ts");
+	const messages = [resultOf("old", "plan_init", { ok: true, tree: TREE }), resultOf("later", "plan_init", { ok: true, tree: TREE2 })];
+	const proposal = [assistantWithCall("m2", "plan_init", {}), resultOf("m2", "plan_init", { ok: true, pending: true })];
+	assert.deepEqual(planBlocksFor(messages, proposal, TREE2, [...messages, ...proposal]), []);
+	const legacy = { messages: [...messages, ...proposal] };
+	assert.deepEqual(storedLesson(legacy), TREE2);
+	assert.throws(() => proposeLesson(TREE2, TREE, "Reuse old IDs", 2, historicalSectionIds(legacy)), /historical/);
+});
+
 test("a FAILED plan_init gains nothing", () => {
 	const turn = [
 		assistantWithCall("m1", "plan_init", { tree: TREE }, "oops"),

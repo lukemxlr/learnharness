@@ -19,6 +19,7 @@ import {
 } from "@/components/plan-layout";
 import type { PlanBlockData, PlanNodeStatus, PlanTree, PluginSurfaceTarget } from "@/src/core";
 import { derivedNodeStatus, derivePlanStatuses } from "@/src/core";
+import { LessonEditorHeader, SectionControls, type LessonEditor } from "./lesson-editor";
 import { Hint } from "@/components/ui/hint";
 import { useAppearance } from "@/components/settings/appearance";
 import { InteractionLayerOwner } from "./interaction-layers";
@@ -611,6 +612,7 @@ const POPUP_PAD = GLOW_REACH;
  * through while the focus owns the session area.
  */
 interface PlanPopupProps {
+	editor?: LessonEditor;
 	messages: readonly PopupMessage[];
 	onClose: () => void;
 	sections?: ReturnType<typeof import('./lesson-sections').lessonSections>;
@@ -652,11 +654,12 @@ export function SessionPlanPopup({ pageTarget, onDockChange, restored = false, .
 	return mount ? createPortal(<PlanPopup {...props} dock={mount.dock} onDockChange={onDockChange} />, mount.target) : null;
 }
 
-export function PlanPopup({ messages, onClose, dock, onDockChange, sections, onSection, outline, onOutlineChange }: PlanPopupProps & {
+export function PlanPopup({ editor, messages, onClose, dock, onDockChange, sections, onSection, outline, onOutlineChange }: PlanPopupProps & {
 	dock?: DockablePageWidget;
 	onDockChange?(docked: boolean): void;
 }) {
-	const tree = useMemo(() => latestTree(messages), [messages]);
+	const [editing, setEditing] = useState(false);
+	const tree = useMemo(() => editor?.tree ?? latestTree(messages), [editor?.tree, messages]);
 	const statuses = useMemo(
 		() => (tree ? derivePlanStatuses(tree, messages as Parameters<typeof derivePlanStatuses>[1]) : null),
 		[tree, messages],
@@ -841,10 +844,12 @@ export function PlanPopup({ messages, onClose, dock, onDockChange, sections, onS
 				</div>
 			)}
 			{outline && sections && tree && (
-				<ol aria-label="Lesson sections" className="mx-auto min-h-0 w-full max-w-2xl flex-1 overflow-y-auto p-4">
+				<div className="mx-auto min-h-0 w-full max-w-2xl flex-1 overflow-y-auto p-4">
+					{editor && <LessonEditorHeader editor={editor} editing={editing} toggle={() => setEditing(!editing)} />}
+					<ol aria-label="Lesson sections">
 					{sections.nodes.map((node, index) => {
 						const source = sections.anchors.get(node.id);
-						const status = statusOf(node.id);
+						const status = tree.skipped?.includes(node.id) ? "skipped" : statusOf(node.id);
 						return (
 							<li key={node.id} className="border-b">
 								<button type="button" disabled={!source} aria-current={status === "current" ? "step" : undefined}
@@ -854,10 +859,12 @@ export function PlanPopup({ messages, onClose, dock, onDockChange, sections, onS
 									<span className="font-medium [overflow-wrap:anywhere]">{node.title}</span>
 									{node.summary && <span className="mt-1 block text-sm text-muted-foreground">{node.summary}</span>}
 								</button>
+								{editor && <SectionControls editor={editor} index={index} nodes={sections.nodes} editing={editing} />}
 							</li>
 						);
 					})}
 				</ol>
+				</div>
 			)}
 			<div
 				ref={viewportRef}

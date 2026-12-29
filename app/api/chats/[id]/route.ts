@@ -38,7 +38,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 		// Stats refreshes don't adopt history or need plugin availability.
 		const chat = getChat(id);
 		return chat
-			? Response.json({ turns: chat.turns, pricing: sessionCost(chat) }, { headers: { "Cache-Control": "no-store" } })
+			? Response.json({ tree: chat.tree, turns: chat.turns, pricing: sessionCost(chat) }, { headers: { "Cache-Control": "no-store" } })
 			: Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
 	}
 	await reconcilePluginQuestionCompatibility(stores.chatStore, id);

@@ -5,7 +5,7 @@
  *     version semantics (structure only — progress derives from the
  *     transcript, docs/archive/probe-teach-split.md §3).
  *  2. Tool execute (src/agent/tools/plan.ts): against the REAL chat store —
- *     plan_init happy path, the re-callable rewrite, error results.
+ *     plan_init, pending changes, learner decisions and errors.
  */
 
 import assert from "node:assert/strict";
@@ -136,26 +136,28 @@ describe("plan_init — the author-once mermaid tool (execute against the real s
 		assert.deepEqual(saved, tree);
 	});
 
-	it("RE-CALLABLE: a rewrite replaces the tree wholesale (the mutation tools are gone)", async () => {
+	it("keeps a second map pending until an explicit, current decision", async () => {
 		const chatId = newChat("Plan: rewrite");
 		const tools = planTools({ chatId, chatStore });
-		await exec(tools, "plan_init", {
-			mermaid: "graph TD\n  a[First attempt] --> b[Early shape]\n",
-		});
-
-		const res = await exec(tools, "plan_init", {
-			mermaid: "graph TD\n  truth[The core truth]\n  goal[The sink] --> truth\n",
-		});
-		assert.equal(res.ok, true, "re-init is the sanctioned rewrite path now");
-		assert.deepEqual(
-			res.tree!.nodes.map((n) => n.id),
-			["truth", "goal"],
-		);
-		assert.deepEqual(
-			chatStore.getChat(chatId)!.tree!.nodes.map((n) => n.id),
-			["truth", "goal"],
-			"rewrite persisted",
-		);
+		await exec(tools, "plan_init", { mermaid: "graph TD\n  a[First] --> b[Second]" });
+		const original = chatStore.getChat(chatId)!.tree!;
+		const mermaid = "graph TD\n  a[First] --> c[Practice] --> b[Second]";
+		const changedId = await exec(tools, "plan_init", { mermaid: "graph TD\n  x[First] --> b[Second]", reason: "Reorder", minutes: 0 });
+		assert.equal(changedId.ok, false);
+		assert.equal((await exec(tools, "plan_init", { mermaid })).ok, false);
+		await exec(tools, "plan_init", { mermaid, reason: "Practice the missing step", minutes: 5 });
+		const pending = chatStore.getChat(chatId)!.tree!;
+		assert.deepEqual(pending.nodes, original.nodes);
+		assert.deepEqual(pending.edges, original.edges);
+		assert.equal(pending.proposal?.minutes, 5);
+		const { editLesson } = await import("../src/core/lesson-plan.ts");
+		const rejected = editLesson(pending, { type: "reject", version: pending.version });
+		assert.deepEqual(rejected.nodes, original.nodes);
+		assert.equal(rejected.proposal, undefined);
+		assert.throws(() => editLesson(rejected, { type: "accept", version: pending.version }), /changed/);
+		const accepted = editLesson(pending, { type: "accept", version: pending.version });
+		assert.deepEqual(accepted.nodes.map(node => node.id), ["a", "c", "b"]);
+		assert.equal(accepted.proposal, undefined);
 	});
 
 	it("parse failures collect EVERY problem with line numbers and persist nothing", async () => {
@@ -184,6 +186,24 @@ describe("plan_init — the author-once mermaid tool (execute against the real s
 		assert.equal(res.ok, false);
 		assert.match(res.error!, /cycle/);
 		assert.equal(res.tree, undefined, "no tree echo on failure (context diet, 2026-10-09)");
+	});
+
+	it("proposes a specific completed side answer, keeping learner order and skips", async () => {
+		const { sideLessonProposal, editLesson, lessonBrief } = await import("../src/core/lesson-plan.ts");
+		const existing = { ...tree(["a", "b"]), skipped: ["a"], order: ["b", "a"] };
+		const messages = [
+			{ id: "q", role: "user" as const, text: "Why divide?", at: "" },
+			{ id: "r", role: "assistant" as const, text: "Resolve a unit rate.", at: "" },
+		];
+		assert.throws(() => sideLessonProposal(existing, messages, "missing"));
+		const pending = sideLessonProposal(existing, messages, "r");
+		assert.equal(pending.nodes.length, 2);
+		assert.doesNotMatch(lessonBrief(pending), /Why divide/);
+		const next = editLesson(pending, { type: "accept", version: pending.version });
+		assert.deepEqual(next.order?.slice(0, 2), ["b", "a"]);
+		assert.deepEqual(next.skipped, ["a"]);
+		assert.match(lessonBrief(next), /Why divide/);
+		assert.match(lessonBrief(next), /Resolve a unit rate/);
 	});
 
 	it("only plan_init exists — the seven mutation/tracking tools are gone by design", () => {

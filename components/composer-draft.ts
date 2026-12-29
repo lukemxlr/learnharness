@@ -68,7 +68,7 @@ export function composerDraft(scope: string, chatId: string, storage = currentTa
 				}
 			} catch { /* Tab storage can be blocked. */ }
 		},
-		field(kind: "side" | "answer" | "images", id: string) {
+		field(kind: "side" | "answer" | "images" | "reading", id: string) {
 			return draftSlot(storage, owner, root + ":" + kind + ":" + encodeURIComponent(id), now);
 		},
 	};

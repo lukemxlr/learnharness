@@ -90,6 +90,16 @@ const problemLines = (r?: AgentToolResult<{ tool: string; problems: string[] }>)
 	r?.details.problems ?? [];
 
 describe("teachQuizToolFor: the dynamic plan-nodeId validation (position signal)", () => {
+	it("will not pose a fresh check for a skipped section until resumed", async () => {
+		const chatId = newChat("NodeId: skipped");
+		const plan = { nodes: [{ id: "arith", title: "Arithmetic" }], edges: [], version: 1 };
+		const tool = teachQuizToolFor({ chatId, chatStore });
+		chatStore.saveTree(chatId, { ...plan, skipped: ["arith"] });
+		assert.equal((await boundaryParse(tool, validQuiz)).success, false);
+		chatStore.saveTree(chatId, { ...plan, version: 2, skipped: [] });
+		assert.equal((await boundaryParse(tool, validQuiz)).success, true);
+	});
+
 	it("accepts a nodeId that matches a node of the session's tree", async () => {
 		const chatId = newChat("NodeId: valid");
 		chatStore.saveTree(chatId, {

@@ -86,7 +86,7 @@ export function planBlocksFor(
 		const result = m as ToolResultMessage & { id: string };
 		if (result.toolName !== "plan_init") continue;
 		const ok = (result.details as { ok?: unknown } | undefined)?.ok;
-		if (ok !== true) continue;
+		if (ok !== true || (result.details as { pending?: boolean })?.pending) continue;
 		if (emitted.has(result.toolCallId)) continue;
 		last = { toolCallId: result.toolCallId };
 	}

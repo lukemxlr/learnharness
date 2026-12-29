@@ -1,3 +1,4 @@
+import { lessonOrder } from "./lesson-plan.ts";
 /**
  * COMPACTION (owner round 14, 2026-10-05): the context-fitting mechanic,
  * with a bounded local port of Pi coding-agent 1.4.0 cutoff selection.
@@ -455,8 +456,9 @@ export function planTreeToText(tree: PlanTree | undefined, messages: readonly Lh
 	const statuses = derivePlanStatusesLh(tree, messages);
 	const byId = new Map(tree.nodes.map((n) => [n.id, n]));
 	const lines: string[] = [];
-	for (const node of tree.nodes) {
-		const status = derivedNodeStatus(statuses, node.id);
+	for (const id of lessonOrder(tree)) {
+		const node = byId.get(id)!;
+		const status = tree.skipped?.includes(id) ? "skipped" : derivedNodeStatus(statuses, id);
 		const summary = node.summary ? ` — ${node.summary}` : "";
 		lines.push(`- [${status}] ${node.title} (${node.id})${summary}`);
 	}

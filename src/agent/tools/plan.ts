@@ -4,6 +4,7 @@ import { serverExecute } from "../tool-execute.ts";
 import type { PlanToolResult, PlanTree } from "../../core/contracts.ts";
 import type { ChatStore } from "../../core/ports.ts";
 import { createTree, PlanTreeError } from "../../core/plan-tree.ts";
+import { historicalSectionIds, proposeLesson, storedLesson } from "../../core/lesson-plan.ts";
 import { parseMermaidPlan } from "./mermaid-plan.ts";
 
 /** The binding-id reminder riding plan_init's slim content (owner,
@@ -21,35 +22,10 @@ export interface PlanToolContext {
 	chatStore: ChatStore;
 }
 
-/**
- * The plan tool — AUTHOR-ONCE protocol (2026-09-03 design pass): the teacher
- * WRITES the map and never tracks progress. One tool, plan_init, takes the
- * whole dependency map as a mermaid `graph TD` block:
- *
- *   - call it ONCE right after the probe concludes, to present the map (the
- *     LEARNER'S ACCEPTANCE of the presented plan, not this call, ends
- *     planning — docs/archive/probe-teach-split.md §4)
- *   - statuses (current / visited / upcoming) are DERIVED from the quiz
- *     nodeId tags the teacher fires (contracts.ts derivePlanStatuses) — the
- *     teacher never declares them, and there is no "done" bookkeeping
- *   - re-call it any time the map is wrong: the new block replaces the tree
- *     wholesale. Node slugs are permanent — the map tracks nothing between
- *     rewrites
- *   - checks name the node they assess (quiz nodeId, validated against the
- *     live tree at the call boundary) — that tag is the only thing statuses
- *     derive from
- *
- * The former mutation tools (add/update/remove node/edge, set_current,
- * mark_done) are gone by design: restructuring is a rewrite, tracking is
- * derived. SERVER-SIDE with execute: parse → validate → persist. The
- * result is CONTEXT-SLIM (owner, context diet 2026-10-09): the model
- * WROTE the mermaid one message ago, so content never echoes the tree —
- * it carries the validated nodeIds + the binding-nodeId reminder (the
- * exact moment the ids become load-bearing); `details` keeps the full
- * tree for the record and the plan popup (latestTree reads it — the
- * agent-invisible channel, serializer-verified).
- */
+/** The first map is immediately available. Later maps are proposals only. */
 const planInitInput = Type.Object({
+	reason: Type.Optional(Type.String({ maxLength: 500, description: "Required for changes. Explain why the change helps." })),
+	minutes: Type.Optional(Type.Integer({ description: "Required for changes. Estimated extra minutes (negative for time saved)." })),
 	mermaid: Type.String({
 		minLength: 1,
 		description:
@@ -65,13 +41,13 @@ export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> 
 			name: "plan_init",
 			label: "plan_init",
 			description:
-				"Write or REWRITE this session's plan map — the dependency graph the learner follows live in the plan window. " +
-				"Call once right after the probe concludes, to present the map; re-call whenever the map is wrong (the new block replaces the old tree). " +
+				"Write or propose changes to this session's plan map — the dependency graph the learner follows live in the plan window. " +
+				"Call once right after the probe concludes, to present the map; later calls require reason and minutes. Keep existing ids and titles. Await explicit learner approval before teaching the proposed map. " +
 				"A mermaid graph block (any direction): one node per line (`slug[Short Title]` — slugs are permanent lowercase ids: a-z, 0-9, hyphens/underscores), " +
 				"`-->` edges meaning 'from must be understood before to' (chains fine). 5–15 nodes: a map, not a syllabus — one reasoning step per node, compress. " +
 				"Every check you fire names the node it assesses via `nodeId`; where the lesson stands derives from those tags.",
 			parameters: planInitInput,
-			execute: serverExecute("plan_init", planInitInput, async ({ mermaid }) => {
+			execute: serverExecute("plan_init", planInitInput, async ({ mermaid, reason, minutes }) => {
 				const { chatId, chatStore } = ctx;
 				const record = chatStore.getChat(chatId);
 				if (!record) return { ok: false, error: `Chat not found: ${chatId}` };
@@ -87,6 +63,15 @@ export function planTools(ctx: PlanToolContext): Record<string, AgentTool<any>> 
 					// createTree validates the structure (duplicate ids, missing
 					// edge endpoints, self-loops, cycles → PlanTreeError).
 					const next = createTree(parsed.plan.nodes, parsed.plan.edges);
+					const current = storedLesson(record);
+					if (current) {
+						const pending = proposeLesson(current, next, reason, minutes, historicalSectionIds(record));
+						chatStore.saveTree(chatId, pending);
+						return {
+							text: "Change proposed. The existing map still applies. End the turn and wait for the learner's decision.",
+							details: { ok: true, pending: true },
+						};
+					}
 					chatStore.saveTree(chatId, next);
 					// Context diet: content = the validated nodeIds + the reminder (the
 				// ids just became binding for every quiz/explain call); details =

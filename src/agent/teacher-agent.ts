@@ -22,6 +22,7 @@ import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
+import { lessonBrief, storedLesson } from "../core/lesson-plan.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
@@ -158,6 +159,7 @@ export interface AgentBuildOptions {
 	promptSwitches?: Record<string, boolean>;
 	/** Additive silent-diagnostic Learner Memory context (M1). Never replaces builtin prompt. */
 	memoryBrief?: string;
+	lessonBrief?: string;
 	libraryBrief?: string;
 	/** Session-scoped read-only material tools (read_material_pages, search_study_material) when accessible sources exist. */
 	materialTools?: Record<string, AgentTool<any>>;
@@ -295,6 +297,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	// Never replace the builtin prompt or tools, or mutate an already-running Agent.
 	const promptSections = [
 		builtinPrompt,
+		...(opts.lessonBrief ? [opts.lessonBrief] : []),
 		...(opts.memoryBrief ? [opts.memoryBrief] : []),
 		...(opts.libraryBrief ? [opts.libraryBrief] : []),
 		...(contributions?.instructions ?? []),
@@ -446,8 +449,12 @@ export function createTeacherAgent(
 	opts: AgentBuildOptions = {},
 ) {
 	const tools = opts.tools ?? (ctx ? createTeacherTools(ctx, opts.toolToggles) : bareQuestionTools());
-	return baseAgentOptions("teacher", opts, Object.values(tools), ctx
-		? nodeId => ctx.chatStore.getChat(ctx.chatId)?.tree?.nodes.some(node => node.id === nodeId) ?? false
+	const tree = ctx && storedLesson(ctx.chatStore.getChat(ctx.chatId));
+	return baseAgentOptions("teacher", tree?.nodes.length ? { ...opts, lessonBrief: lessonBrief(tree) } : opts, Object.values(tools), ctx
+		? nodeId => {
+			const live = storedLesson(ctx.chatStore.getChat(ctx.chatId));
+			return !!live && !live.skipped?.includes(nodeId) && live.nodes.some(node => node.id === nodeId);
+		}
 		: undefined);
 }
 

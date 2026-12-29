@@ -4,7 +4,7 @@ import { PATHS } from "../../../config";
 import { notFound } from "next/navigation";
 import { ChatFromSeed } from "@/components/chat";
 import { serializeSessionSeed } from "@/components/session-seed";
-import { slotsConfigured, syncGoalLibraryAccess } from "@/src/core";
+import { storedLesson, slotsConfigured, syncGoalLibraryAccess } from "@/src/core";
 import { USER_AUTH_COOKIE_NAME, compactionInFlight, getChat, isTurnRunning, projectNativePoseMessages, readDispatchJobStatuses, readSettingsRecord, stores, turnFailure } from "@/src/server";
 import { requirePageAuth } from "../../_lib/auth.ts";
 
@@ -50,6 +50,7 @@ export default async function ChatPage({
 	});
 	return (
 		<ChatFromSeed
+			initialTree={storedLesson(chat)}
 			key={draftScope + chat.id}
 			draftScope={draftScope}
 			chatId={chat.id}

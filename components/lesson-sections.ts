@@ -1,6 +1,5 @@
-import { teachingNodeId, type PlanTree } from "@/src/core";
+import { lessonOrder, teachingNodeId, type PlanTree } from "@/src/core";
 import type { PopupMessage } from "./plan-block";
-import { topoFor } from "./plan-layout";
 
 export function lessonSections(tree: PlanTree, messages: readonly PopupMessage[]) {
 	const ids = new Set(tree.nodes.map(node => node.id));
@@ -12,13 +11,13 @@ export function lessonSections(tree: PlanTree, messages: readonly PopupMessage[]
 			if (part.type === "step-start") step = part.sourceMessageId;
 			const node = teachingNodeId(part);
 			if (!node || !ids.has(node)) continue;
-			current = node;
+			current = tree.skipped?.includes(node) ? null : node;
 			const source = part.sourceMessageId ?? step;
 			if (source && !anchors.has(node)) anchors.set(node, source);
 		}
 	}
 	const byId = new Map(tree.nodes.map(node => [node.id, node]));
-	const nodes = topoFor(tree.nodes, tree.edges).order.map(node => byId.get(node.id)!);
+	const nodes = lessonOrder(tree).map(id => byId.get(id)!);
 	return { current, anchors, nodes };
 }
 

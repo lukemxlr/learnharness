@@ -51,6 +51,7 @@ export interface PluginProblemAvailability { problemId: string; status: "availab
 export interface PluginProblemDraft { submission: PluginProblemSubmissionState; thinking: string }
 export interface PluginQuestionAvailability { questionId: string; status: "available" | "unavailable" }
 export interface SessionRecordSnapshot {
+	tree?: import("@/src/core").PlanTree;
 	title?: string;
 	pluginProblemAvailability?: PluginProblemAvailability;
 	messages: LhMessage[];
@@ -61,7 +62,7 @@ export interface SessionRecordSnapshot {
 	turns?: TurnUsage[];
 	pricing?: SessionPricing;
 }
-export type SessionStatsSnapshot = Pick<SessionRecordSnapshot, "turns" | "pricing">;
+export type SessionStatsSnapshot = Pick<SessionRecordSnapshot, "tree" | "turns" | "pricing">;
 
 export interface SessionRecordReadOptions {
 	/** A pre-replay replacement keeps already-visible demo cards mounted. */

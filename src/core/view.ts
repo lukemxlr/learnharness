@@ -133,7 +133,7 @@ function lastSuccessfulPlanInit(parts: LhViewPart[]): number {
 	parts.forEach((p, i) => {
 		if (p.type !== "tool-plan_init") return;
 		const ok = (p.output as { ok?: unknown } | undefined)?.ok;
-		if (ok === true) idx = i;
+		if (ok === true && !(p.output as { pending?: boolean }).pending) idx = i;
 	});
 	return idx;
 }

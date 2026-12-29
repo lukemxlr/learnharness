@@ -40,6 +40,7 @@ export function sideThreadPlaceholder(state: SideThreadState): string {
 export interface SideThreadHandlers {
 	segmentText?: string;
 	onReview?: (source: TutorCitation, answer: string) => boolean;
+	onPlanSection?: (threadId: string, answerId: string) => Promise<boolean>;
 	onLesson?: (href: string) => void;
 	onRemovePassage?: () => void;
 	dictation?: { phase: DictationPhase; active: boolean; blocked: boolean; error: string | null; levelRef?: { current: number }; toggle: () => void; finish: () => Promise<void> };
@@ -78,7 +79,7 @@ function SideInputMeter({ levelRef }: { levelRef?: { current: number } }) {
 
 /** #451's companion body, rendering the durable raw messages supplied by
  * #487's service. There is no sharing toggle, generated note, or deletion. */
-function AnswerActions({ state, index, chatId, segmentText, onReview, onLesson }: Pick<SideThreadHandlers, "onReview" | "onLesson" | "segmentText"> & {
+function AnswerActions({ state, index, chatId, segmentText, onReview, onLesson, onPlanSection }: Pick<SideThreadHandlers, "onReview" | "onLesson" | "segmentText" | "onPlanSection"> & {
 	state: SideThreadState; index: number; chatId: string;
 }) {
 	const [starter] = useState(() => new SessionStarter());
@@ -96,6 +97,9 @@ function AnswerActions({ state, index, chatId, segmentText, onReview, onLesson }
 		{onReview && <button type="button" className="hover:underline" onClick={() => {
 			if (!onReview(source, answer)) setError("Notes are unavailable. Try again.");
 		}}>Review in Notes</button>}
+		{onPlanSection && <button type="button" className="hover:underline" onClick={async () => {
+			if (!await onPlanSection(state.threadId, state.messages[index]!.id)) setError("Could not suggest this section. Check the current plan.");
+		}}>Suggest plan section</button>}
 		{onLesson && <button type="button" className="hover:underline" disabled={starting} onClick={async event => {
 			const button = event.currentTarget;
 			setStarting(true); setError("");
@@ -115,7 +119,7 @@ function Snapshot({ image }: { image: string }) {
 	return <img className="max-h-32 max-w-full object-contain" src={"data:image/png;base64," + image} alt="Side question image" />;
 }
 
-export function SideThreadBody({ state, chatId, segmentText, onReview, onLesson, onRemovePassage, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart }: {
+export function SideThreadBody({ state, chatId, segmentText, onReview, onLesson, onPlanSection, onRemovePassage, draft, readDraft, dictation, onDraftChange, onAsk, onStop, onExpand, onFloat, onClose, onCurrentStep, onDragStart }: {
 	state: SideThreadState; chatId?: string; onDragStart?: (event: React.PointerEvent<HTMLElement>) => void;
 } & SideThreadHandlers) {
 	const controller = useOptionalInteractionLayers();
@@ -177,7 +181,7 @@ export function SideThreadBody({ state, chatId, segmentText, onReview, onLesson,
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
 						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <MessageResponse>{message.text}</MessageResponse>}
 						{chatId && message.role === "assistant" && message.text.trim() && !message.stopped && !message.pending && message.error === undefined &&
-							<AnswerActions segmentText={segmentText} state={state} index={index} chatId={chatId} onReview={onReview} onLesson={onLesson} />}
+							<AnswerActions onPlanSection={onPlanSection} segmentText={segmentText} state={state} index={index} chatId={chatId} onReview={onReview} onLesson={onLesson} />}
 						{message.stopped && <span className="font-ui text-xs text-muted-foreground">Stopped</span>}
 						{message.error && <span role="alert" className="text-xs text-destructive">{isAntigravitySideContinuationUnavailable(message.error)
 							? "This answer could not be linked to a reusable Antigravity session."

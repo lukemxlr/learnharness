@@ -1,3 +1,4 @@
+import { storedLesson } from "../core/lesson-plan.ts";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult, toToolResult } from "./tool-execute.ts";
@@ -352,7 +353,9 @@ export function createProberTools(
  *  shared authoring contract (the old superRefine, verbatim). */
 function nodeIdProblem(ctx: Pick<PlanToolContext, "chatId" | "chatStore">, nodeId: string): string | null {
 	const record = ctx.chatStore.getChat(ctx.chatId);
-	const known = record?.tree?.nodes.map((n) => n.id) ?? [];
+	const plan = storedLesson(record);
+	if (plan?.skipped?.includes(nodeId)) return "The learner skipped this section. Continue with another section.";
+	const known = plan?.nodes.filter(n => !plan.skipped?.includes(n.id)).map((n) => n.id) ?? [];
 	if (!known.includes(nodeId)) {
 		return (
 			`nodeId "${nodeId}" matches no node in this session's plan map. ` +

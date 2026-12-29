@@ -97,6 +97,7 @@ import { pluginQuestionOccurrenceKey, type PluginQuestionSnapshot } from "@/src/
 import type { PluginQuestionDraft } from "./session-core";
 import { SessionFind } from "@/components/session-find";
 import { SessionMessageNavigation, scrollSessionTarget } from "@/components/session-navigation";
+import type { LessonEditor } from "./lesson-editor";
 import { lessonSections, readingPoint } from "./lesson-sections";
 import { pluginSelectionButtons, SelectionToolbar } from "@/components/selection-toolbar";
 import { createCiteAction, type CitationEditTarget } from "@/components/citation-actions";
@@ -292,6 +293,7 @@ export function Chat({
 	draftScope,
 	title,
 	initialMessages,
+	initialTree,
 	initialJobs,
 	initialError,
 	initialPrompt,
@@ -307,6 +309,7 @@ export function Chat({
 	draftScope?: string;
 	title: string;
 	initialMessages: LhMessage[];
+	initialTree?: import("@/src/core").PlanTree;
 	/** Server-read job statuses so finished background agents render settled on first paint (#1511). */
 	initialJobs?: DispatchJobStatus[];
 	/** Memory-only settlement notice supplied on reopening. */
@@ -1597,10 +1600,15 @@ export function Chat({
 	 * when nothing is active; the two never overlap). */
 	useEnterSubmits(sendNext, sessionFindScopeRef);
 
+	const [savedTree, setSavedTree] = useState(initialTree);
+	const adoptTree = useCallback((next?: import("@/src/core").PlanTree) => {
+		if (next) setSavedTree(old => old && old.version >= next.version ? old : next);
+	}, []);
 	const syncFromServer = useCallback(async () => {
 		const record = await readRecord().catch(() => undefined);
 		if (!record) return;
 		if (typeof record.title === "string") setTitleText(record.title);
+		adoptTree(record.tree);
 		if (Array.isArray(record.turns)) setTurns(record.turns);
 		setPricing(record.pricing);
 		if (typeof record.compacting === "boolean") setCompacting(record.compacting);
@@ -1692,7 +1700,7 @@ export function Chat({
 	// element is always truthy; gating on the node alone mounted a phantom
 	// (invisible, clickable) button in the bottom-right whenever a question
 	// was pending with no plan yet (owner report, UI round 2026-10-01).
-	const hasPlan = useMemo(() => planExists(messages), [messages]);
+	const hasPlan = useMemo(() => !!savedTree?.nodes.length || planExists(messages), [messages, savedTree]);
 	const { isOpen: planOpen, isRestored: planRestored, open: showPlan, close: closePlan, docked: planDocked, onDockChange: onPlanDockChange } =
 		useSessionPlanOpening(surfaceTarget, hasPlan, !busy && reconciliation === "ready");
 	// The coverage ring's refresh chain (extraction-UX redesign): bumped at
@@ -1724,14 +1732,74 @@ export function Chat({
 	closePlanRef.current = closePlan;
 	const setupOpenRef = useRef(setupOpen);
 	setupOpenRef.current = setupOpen;
-	// The session's live plan (drives the top-bar chip; the marginalia
-	// derives its own from the same transcript).
-	const planTree = useMemo(() => latestTree(messages), [messages]);
-	const lesson = useMemo(() => planTree && planTree.nodes.length > 1 && kind !== "practice"
-		? lessonSections(planTree, messages) : null, [kind, messages, planTree]);
+	// All live plan views use the same revision. Older sessions can fall back to the transcript.
+	const planTree = useMemo(() => savedTree ?? latestTree(messages), [messages, savedTree]);
+	const lesson = useMemo(() => planTree && (planTree.nodes.length > 1 || savedTree) && kind !== "practice"
+		? lessonSections(planTree, messages) : null, [kind, messages, planTree, savedTree]);
+	// Only remember a position for this exact transcript in the existing tab-scoped draft store.
+	const lessonTail = lesson && nativeMessages.findLast(message => message.role === "assistant")?.id;
+	useEffect(() => {
+		const view = transcriptElement;
+		if (!view || !storedDraft || !lessonTail) return;
+		const slot = storedDraft.field("reading", lessonTail);
+		const save = () => {
+			if (view.scrollHeight - view.clientHeight - view.scrollTop < 32) { slot.discard(); return; }
+			const blocks = Array.from(view.querySelectorAll<HTMLElement>(".lh-source-passage :is(p, pre, li, h1, h2, h3, img, table)"));
+			const top = view.getBoundingClientRect().top;
+			const index = blocks.findIndex(block => block.getBoundingClientRect().bottom > top);
+			if (index >= 0) slot.save(JSON.stringify([index, blocks[index]!.getBoundingClientRect().top - top]));
+		};
+		window.addEventListener("pagehide", save);
+		let frame = 0;
+		const saved = slot.read();
+		if (saved && !window.location.hash) {
+			frame = requestAnimationFrame(() => {
+				frame = requestAnimationFrame(() => {
+					try {
+						const [index, offset] = JSON.parse(saved);
+						const block = view.querySelectorAll<HTMLElement>(".lh-source-passage :is(p, pre, li, h1, h2, h3, img, table)")[index];
+						if (block && Number.isFinite(offset)) {
+							scrollContextRef.current?.stopScroll();
+							view.scrollTop += block.getBoundingClientRect().top - view.getBoundingClientRect().top - offset;
+						}
+					} catch { slot.discard(); }
+				});
+			});
+		}
+		return () => { window.removeEventListener("pagehide", save); cancelAnimationFrame(frame); };
+	}, [lessonTail, storedDraft, transcriptElement]);
 	const sectionIndex = lesson?.nodes.findIndex(node => node.id === lesson.current) ?? -1;
 	const [outline, setOutline] = useState(false);
-	const openPlan = () => { setOutline(false); showPlan(); };
+	const openPlan = () => { setOutline(!!savedTree?.proposal); showPlan(); };
+	const [planSaving, setPlanSaving] = useState(false);
+	const [planError, setPlanError] = useState("");
+	const applyPlan = async (action: import("@/src/core").LessonAction | { type: "side"; threadId: string; answerId: string; version: number }) => {
+		if (planSaving || busy || compacting) return false;
+		setPlanSaving(true);
+		setPlanError("");
+		try {
+			const response = await fetch("/api/chats/" + encodeURIComponent(chatId) + "/lesson-plan", {
+				method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action),
+			});
+			const data = await response.json();
+			adoptTree(data.tree);
+			if (!response.ok) { setPlanError(data.error || "Could not save this change."); return false; }
+			return true;
+		} catch { setPlanError("Could not confirm the change. Reopen the session to check the plan."); return false; }
+		finally { setPlanSaving(false); }
+	};
+	const editor: LessonEditor | undefined = savedTree && lesson ? {
+		tree: savedTree, busy: busy || compacting || planSaving, error: planError, apply: applyPlan,
+	} : undefined;
+	const suggestSection = editor && !editor.busy && !editor.tree.proposal ? async (threadId: string, answerId: string) => {
+		if (!await applyPlan({ type: "side", threadId, answerId, version: editor.tree.version })) return false;
+		if (sideThread.getState()?.threadId === threadId) {
+			if (sideThread.getState()?.mode === "popover") closeSideThread();
+			setOutline(true);
+			showPlan();
+		}
+		return true;
+	} : undefined;
 	const jumpToSection = (messageId: string) => {
 		const view = transcriptElementRef.current;
 		const target = view?.querySelector<HTMLElement>('[data-lesson-step="' + CSS.escape(messageId) + '"]')
@@ -1767,6 +1835,7 @@ export function Chat({
 		try {
 			const stats = await readStats(request.signal);
 			if (!stats || request.signal.aborted) return;
+			adoptTree(stats.tree);
 			if (Array.isArray(stats.turns)) setTurns(stats.turns);
 			setPricing(stats.pricing);
 		} catch {
@@ -2396,6 +2465,7 @@ export function Chat({
 					<button type="button" onClick={() => { setOutline(true); showPlan(); }} data-testid="lesson-position"
 						className="flex min-h-11 w-full min-w-0 shrink-0 items-center gap-2 border-b px-4 text-left text-sm hover:bg-accent">
 						<WaypointsIcon className="size-4 shrink-0" aria-hidden />
+						{planTree.proposal && <span className="shrink-0 font-medium text-primary">Review change</span>}
 						{sectionIndex >= 0 ? <>
 							<span className="shrink-0 text-muted-foreground">Section {sectionIndex + 1} of {planTree.nodes.length}</span>
 							<span className="truncate font-medium">{lesson.nodes[sectionIndex]?.title}</span>
@@ -2781,7 +2851,7 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
+					plan={hasPlan ? <PlanMarginalia current={savedTree} messages={messages} /> : undefined}
 					onOpenPlan={openPlan}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
@@ -2880,7 +2950,7 @@ export function Chat({
 				{sideThread.state?.mode === "popover" && (
 					<SideThreadPopover
 						{...popoverProps}
-						state={sideThread.state} segmentText={segmentText} onRemovePassage={sideThread.removePassage} onReview={reviewAnswer} onLesson={href => router.push(href)}
+						state={sideThread.state} onPlanSection={suggestSection} segmentText={segmentText} onRemovePassage={sideThread.removePassage} onReview={reviewAnswer} onLesson={href => router.push(href)}
 						chatId={chatId}
 						draft={sideThread.draftFor(sideThread.state.threadId)}
 						readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}
@@ -2915,8 +2985,8 @@ export function Chat({
 					/>
 				)}
 				{planOpen && (surfaceTarget
-					? <SessionPlanPopup pageTarget={surfaceTarget} restored={planRestored} messages={messages} sections={lesson ?? undefined} outline={outline} onOutlineChange={setOutline} onSection={jumpToSection} onClose={closePlan} onDockChange={onPlanDockChange} />
-					: <PlanPopup messages={messages} sections={lesson ?? undefined} outline={outline} onOutlineChange={setOutline} onSection={jumpToSection} onClose={closePlan} />)}
+					? <SessionPlanPopup pageTarget={surfaceTarget} restored={planRestored} editor={editor} messages={messages} sections={lesson ?? undefined} outline={outline} onOutlineChange={setOutline} onSection={jumpToSection} onClose={closePlan} onDockChange={onPlanDockChange} />
+					: <PlanPopup editor={editor} messages={messages} sections={lesson ?? undefined} outline={outline} onOutlineChange={setOutline} onSection={jumpToSection} onClose={closePlan} />)}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
@@ -2942,7 +3012,7 @@ export function Chat({
 				<SideThreadPanel>
 					<SideThreadBody
 						key={sideThread.state.threadId}
-						state={sideThread.state} segmentText={segmentText} onRemovePassage={sideThread.removePassage} onReview={reviewAnswer} onLesson={href => router.push(href)}
+						state={sideThread.state} onPlanSection={suggestSection} segmentText={segmentText} onRemovePassage={sideThread.removePassage} onReview={reviewAnswer} onLesson={href => router.push(href)}
 						chatId={chatId}
 						draft={sideThread.draftFor(sideThread.state.threadId)}
 						readDraft={sideThread.draftFor.bind(null, sideThread.state.threadId)}

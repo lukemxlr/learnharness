@@ -26,7 +26,22 @@ export interface PlanEdge {
 	to: string;
 }
 
+export interface LessonProposal {
+	order?: string[];
+	nodes: PlanNode[];
+	edges: PlanEdge[];
+	reason: string;
+	/** Signed change to estimated lesson duration. */
+	minutes: number;
+}
+
 export interface PlanTree {
+	proposal?: LessonProposal;
+	/** Learner sequence is independent of the prerequisite graph and assessment history. */
+	order?: string[];
+	skipped?: string[];
+	/** Retired IDs cannot be reassigned to unrelated evidence. */
+	retired?: string[];
 	nodes: PlanNode[];
 	edges: PlanEdge[];
 	/** Increments on every mutation — lets the UI animate/react to changes. */
@@ -45,7 +60,7 @@ export type PlanNodeStatus = "current" | "visited" | "upcoming";
 // ─── derived statuses: position from CALLS, never from results ─────────────
 //
 // (2026-09-11 pivot — docs/archive/probe-teach-split.md §3.) The teacher AUTHORS the
-// map (plan_init, mermaid — re-callable rewrite) and never tracks progress.
+// map (plan_init and approved revisions) and never tracks progress.
 // The quiz `nodeId` means "this question is ABOUT this node" — a position
 // signal, never a completion signal. Derivation reads CALLS only:
 //   current — the node of the most RECENT tagged quiz call (any state)
@@ -99,7 +114,8 @@ export function derivePlanStatuses(tree: PlanTree, messages: readonly PartsCarri
 			if (runs.at(-1) !== nodeId) runs.push(nodeId);
 		}
 	}
-	const current = runs.at(-1) ?? null;
+	const last = runs.at(-1);
+	const current = last && !tree.skipped?.includes(last) ? last : null;
 	// Visited = been there in an EARLIER stay: everything before the current
 	// run. A revisit (a→b→a) puts a in visited AND current — current wins at
 	// render (derivedNodeStatus), visited records it has been left before.
@@ -107,17 +123,10 @@ export function derivePlanStatuses(tree: PlanTree, messages: readonly PartsCarri
 	return { current, visited };
 }
 
-/**
- * The plan tool result (author-once protocol, 2026-09-03): ONE server-side
- * tool, plan_init (tools/plan.ts) — a mermaid `graph TD` block canonicalized
- * into the structured tree, called once at the probe→teach seam and
- * re-callable to rewrite. The former mutation/tracking tools are gone:
- * statuses derive from check outcomes (derivePlanStatuses above), so the
- * tree carries structure, never progress. The tree panel still derives its
- * display from the LATEST plan tool output in the transcript — plus the
- * derived statuses — with no separate state channel.
- */
+/** The first map is a snapshot in the transcript. A subsequent call can
+ * propose a change. The session record owns the approved map and revision. */
 export interface PlanToolResult {
+	pending?: boolean;
 	ok: boolean;
 	error?: string;
 	/** The saved tree — SUCCESS results only (owner, context diet
@@ -154,7 +163,8 @@ export function derivePlanStatusesLh(tree: PlanTree, messages: readonly LhMessag
 			if (runs.at(-1) !== nodeId) runs.push(nodeId);
 		}
 	}
-	const current = runs.at(-1) ?? null;
+	const last = runs.at(-1);
+	const current = last && !tree.skipped?.includes(last) ? last : null;
 	const visited = new Set(runs.slice(0, -1));
 	return { current, visited };
 }
