@@ -796,6 +796,18 @@ export function Chat({
 		});
 	}, []);
 
+	const replaceStagedAttachmentsWithLive = useCallback((targetKey: string, staleIds: readonly string[], include: (included: boolean) => void) => {
+		const drop = new Set(staleIds);
+		setStagedByTarget((prev) => {
+			const cur = prev[targetKey];
+			if (!cur) return prev;
+			const nextItems = cur.items.filter(item => !drop.has(item.id));
+			if (nextItems.length === cur.items.length) return prev;
+			return { ...prev, [targetKey]: { ...cur, items: nextItems, error: null } };
+		});
+		include(true);
+	}, []);
+
 	const dismissTargetError = useCallback((targetKey: string) => {
 		setStagedByTarget((prev) => {
 			const cur = prev[targetKey];
@@ -1015,7 +1027,9 @@ export function Chat({
 
 	const builtinTarget = (question: QuestionData): Extract<PluginSubmissionTarget, { type: "answer" }> | undefined => {
 		if (!surfaceTarget || !pending) return;
+		const stagedIds = (stagedByTargetRef.current[`question:${pending.key}`]?.items ?? []).map(item => item.id);
 		return { type: "answer", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget,
+			stagedAttachmentIds: stagedIds,
 			channels: ["answer", "thinking", ...(requiresReveal ? ["readingThinking" as const] : [])],
 			question: { ...toClientQuestion(question), occurrence: { messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool }, ...(question.questionType ? { questionType: question.questionType } : {}) },
 		};
@@ -1053,7 +1067,8 @@ export function Chat({
 	const thinkingTarget = (): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
 		const occurrence = activeProblemOccurrenceOf(nativeMessages);
 		if (!surfaceTarget || !activeProblem || activeProblem.pluginProblem || !occurrence) return;
-		return { type: "thinking", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"], problem: { occurrence, statement: (activeProblem.input as { statement: string }).statement } };
+		const stagedIds = practiceTargetKey ? (stagedByTargetRef.current[practiceTargetKey]?.items ?? []).map(item => item.id) : [];
+		return { type: "thinking", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, stagedAttachmentIds: stagedIds, channels: ["content"], problem: { occurrence, statement: (activeProblem.input as { statement: string }).statement } };
 	};
 	const prepareThinking: PrepareThinkingSubmission = (capture, clear) => {
 		const target = thinkingTarget();
@@ -1595,6 +1610,7 @@ export function Chat({
 	const pendingTextInput = !!pendingTextTarget && !!pluginManager?.hasPendingSubmissionInput(pendingTextTarget);
 	const pendingThinkingTarget = thinkingTarget();
 	const pendingThinkingInput = !!pendingThinkingTarget && !!pluginManager?.hasPendingSubmissionInput(pendingThinkingTarget);
+	const practiceSubmissionItems = pendingThinkingTarget ? (pluginManager?.describePendingSubmissionItems(pendingThinkingTarget) ?? []) : [];
 
 	/* THE PRACTICE PAUSE (owner round 16): between problems — practice
 	 * kind, nothing active, nothing in flight, and at least one problem
@@ -2833,8 +2849,12 @@ export function Chat({
 					pending={pending}
 					onPrepareBuiltin={prepareBuiltin}
 					onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
+					onBuiltinSubmissionItems={question => { const target = builtinTarget(question); return target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : []; }}
+					onUseLatestQuestionSheet={questionTargetKey ? (staleIds, include) => replaceStagedAttachmentsWithLive(questionTargetKey, staleIds, include) : undefined}
 					onPrepareThinking={prepareThinking}
 					pendingThinkingInput={pendingThinkingInput}
+					practiceSubmissionItems={practiceSubmissionItems}
+					onUseLatestPracticeSheet={practiceTargetKey ? (staleIds, include) => replaceStagedAttachmentsWithLive(practiceTargetKey, staleIds, include) : undefined}
 					onPreparePluginQuestion={preparePluginQuestion}
 					preparing={submissionRunner.occupied}
 					practiceControls={progress && (activeProblem || nextReady || progress.parked.size > 0) ? (
@@ -2870,7 +2890,21 @@ export function Chat({
 					questionUploading={questionBucket.uploadingCount > 0}
 					questionUploadError={questionBucket.error}
 					onUploadQuestionFiles={questionTargetKey ? (files) => { void uploadFilesForTarget(questionTargetKey, files); } : undefined}
-					onRemoveQuestionAttachment={questionTargetKey ? (id, index) => removeTargetAttachment(questionTargetKey, id, index) : undefined}
+					onRemoveQuestionAttachment={questionTargetKey ? (id, index) => {
+						const remaining = (stagedByTargetRef.current[questionTargetKey]?.items ?? []).filter((item, i) => !(i === index && item.id === id)).map(item => item.id);
+						removeTargetAttachment(questionTargetKey, id, index);
+						if (surfaceTarget && pending) {
+							pluginManager?.notifyStagedAttachmentRemoved({
+								type: "answer",
+								sessionId: chatId,
+								sessionKind: kind === "practice" ? "practice" : "teaching",
+								surfaceTarget,
+								stagedAttachmentIds: remaining,
+								channels: ["answer", "thinking"],
+								question: { id: pending.toolCallId, kind: "explain", question: "", mode: "text", options: [], occurrence: { messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool } },
+							}, id);
+						}
+					} : undefined}
 					onDismissQuestionUploadError={questionTargetKey ? () => dismissTargetError(questionTargetKey) : undefined}
 					practiceDraft={practiceDraft}
 					practiceTargetKey={practiceTargetKey}
@@ -2878,7 +2912,12 @@ export function Chat({
 					practiceUploading={practiceBucket.uploadingCount > 0}
 					practiceUploadError={practiceBucket.error}
 					onUploadPracticeFiles={practiceTargetKey ? (files) => { void uploadFilesForTarget(practiceTargetKey, files); } : undefined}
-					onRemovePracticeAttachment={practiceTargetKey ? (id, index) => removeTargetAttachment(practiceTargetKey, id, index) : undefined}
+					onRemovePracticeAttachment={practiceTargetKey ? (id, index) => {
+						const remaining = (stagedByTargetRef.current[practiceTargetKey]?.items ?? []).filter((item, i) => !(i === index && item.id === id)).map(item => item.id);
+						removeTargetAttachment(practiceTargetKey, id, index);
+						const target = thinkingTarget();
+						if (target) pluginManager?.notifyStagedAttachmentRemoved({ ...target, stagedAttachmentIds: remaining }, id);
+					} : undefined}
 					onDismissPracticeUploadError={practiceTargetKey ? () => dismissTargetError(practiceTargetKey) : undefined}
 					workingRef={workingRef}
 					practice={activeProblem}
@@ -3225,7 +3264,7 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence,
 	pending,
-	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus, practiceControls, supportActive, showSolution, adjustment,
+	onPrepareBuiltin, onBuiltinPendingInput, onBuiltinSubmissionItems, onUseLatestQuestionSheet, onPrepareThinking, pendingThinkingInput, practiceSubmissionItems, onUseLatestPracticeSheet, onPreparePluginQuestion, preparing, preparationStatus, practiceControls, supportActive, showSolution, adjustment,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
 	savedAnswer,
 	initialQuestionDraft,
@@ -3275,8 +3314,12 @@ export function DockOverlay({
 	pending: ReturnType<typeof pendingQuestionOf>;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
 	onBuiltinPendingInput: (question: QuestionData) => boolean;
+	onBuiltinSubmissionItems?: (question: QuestionData) => readonly import("./submission-preview").SubmissionItemEntry[];
+	onUseLatestQuestionSheet?: (staleAttachmentIds: readonly string[], include: (included: boolean) => void) => void;
 	onPrepareThinking: PrepareThinkingSubmission;
 	pendingThinkingInput: boolean;
+	practiceSubmissionItems?: readonly import("./submission-preview").SubmissionItemEntry[];
+	onUseLatestPracticeSheet?: (staleAttachmentIds: readonly string[], include: (included: boolean) => void) => void;
 	onPreparePluginQuestion: PreparePluginQuestionSubmission;
 	preparing: boolean;
 	preparationStatus: React.ReactNode;
@@ -3924,6 +3967,8 @@ export function DockOverlay({
 									onSubmit={onSubmitAnswer}
 									onPrepareSubmission={onPrepareBuiltin}
 									hasPendingInput={onBuiltinPendingInput}
+									submissionItems={onBuiltinSubmissionItems}
+									onUseLatestSheet={onUseLatestQuestionSheet}
 									preparing={preparing}
 									savedAnswer={savedAnswer}
 									initialDraft={initialQuestionDraft}
@@ -3962,6 +4007,8 @@ export function DockOverlay({
 									onSubmit={onSubmitThinking}
 									onPrepareSubmission={onPrepareThinking}
 									hasPendingInput={pendingThinkingInput}
+									submissionItems={practiceSubmissionItems}
+									onUseLatestSheet={onUseLatestPracticeSheet}
 									preparing={preparing}
 									onEscape={dictationCancel}
 									compactionRunning={compactionRunning}

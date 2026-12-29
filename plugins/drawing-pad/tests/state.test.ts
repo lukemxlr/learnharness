@@ -255,3 +255,55 @@ it("a parked sheet survives a new pose without leaking strokes into the new one"
   assert.equal(state.drafts.get("first")?.strokes.length, 1);
   assert.ok(store.has(draftStorageKey("park","first")));
 }));
+
+it("B05: preselects drawn sheets, persists opt-out across reload and newer ink, distinguishes staged snapshots, and keeps practice boards editable after submit", () => withMockStorage(() => {
+  const sheets1 = new Sheets(() => {}, () => {});
+  const s1 = sheets1.session("b05", "practice");
+  assert.equal(sheets1.submissionStatus(s1, "p1"), undefined);
+
+  // Drawing ink makes the sheet visibly preselected.
+  sheets1.commitStroke(s1, sheets1.openDraft(s1, "p1", 1), stroke(10));
+  assert.deepEqual(sheets1.submissionStatus(s1, "p1"), { included: true });
+
+  // Opt-out persists across page reload (peekDraft without opening pad) and stays excluded on newer ink.
+  sheets1.setIncluded(s1, "p1", false);
+  assert.deepEqual(sheets1.submissionStatus(s1, "p1"), { included: false, status: "Excluded" });
+
+  const sheets2 = new Sheets(() => {}, () => {});
+  const s2 = sheets2.session("b05", "practice");
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1"), { included: false, status: "Excluded" });
+  // Opening the pad after reload (when describePendingInput already created the SessionSheet) must treat the first pose read as baseline and preserve persisted strokes + opt-out.
+  assert.equal(sheets2.observePoses(s2, ["p1"], false), false);
+  assert.equal(sheets2.openDraft(s2, "p1", 1).strokes.length, 1);
+
+  sheets2.commitStroke(s2, sheets2.openDraft(s2, "p1", 1), stroke(25));
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1"), { included: false, status: "Excluded · newer ink" });
+
+  // Explicitly re-including clears opt-out.
+  sheets2.setIncluded(s2, "p1", true);
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1"), { included: true });
+
+  // Practice direct submit keeps live board editable, marks current signature already sent, and re-selects on newer ink.
+  const sent = sheets2.capture(s2, "p1")!;
+  sheets2.acceptedSubmitted("b05", "p1", sent);
+  assert.equal(sheets2.openDraft(s2, "p1", 1).strokes.length, 2);
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1"), { included: false, status: "Already sent" });
+
+  sheets2.commitStroke(s2, sheets2.openDraft(s2, "p1", 1), stroke(40));
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1"), { included: true, status: "Updated" });
+
+  // Staged snapshot stays active without duplicate; newer ink marks staleStagedAttachmentIds; removing foreign attachment leaves status unchanged; removing staged drawing excludes sheet.
+  const stagedCap = sheets2.capture(s2, "p1")!;
+  sheets2.markStaged(stagedCap, "att-sheet");
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1", ["att-sheet", "att-photo"]), { included: false, status: "Staged" });
+  sheets2.commitStroke(s2, sheets2.openDraft(s2, "p1", 1), stroke(55));
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1", ["att-sheet", "att-photo"]), {
+    included: false,
+    status: "Staged snapshot · newer ink on sheet",
+    staleStagedAttachmentIds: ["att-sheet"],
+  });
+  sheets2.markStagedRemoved(s2, "p1", "att-photo", ["att-sheet"]);
+  assert.equal(sheets2.submissionStatus(s2, "p1", ["att-sheet"])?.status, "Staged snapshot · newer ink on sheet");
+  sheets2.markStagedRemoved(s2, "p1", "att-sheet", []);
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1", []), { included: false, status: "Excluded" });
+}));

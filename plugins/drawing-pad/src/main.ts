@@ -16,6 +16,7 @@ import { acceptedPoseKeys, parkedPoseKeys, parsePoseResponse } from "./poses.ts"
 import { colorError, imageScaleError, parseSettings, type Settings } from "./settings.ts";
 import { mountSheet, type MountedSheet } from "./sheet.ts";
 import { questionKeyForInput, questionKeyForSubmissionTarget, Sheets, type SessionSheet } from "./state.ts";
+import { appendDrawing } from "./submission.ts";
 import { appPalette } from "./theme.ts";
 
 type SessionAction = Extract<PluginActionContext, { surface: "session" }>;
@@ -47,6 +48,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
   const cleanups: (() => void)[] = [];
   const paletteController = new AbortController();
   const pageSessions = new Map<string, string>();
+  const previewCache = new Map<string, { draftId: number; revision: number; signature: string; image: Awaited<ReturnType<typeof exportSheet>> }>();
   let hostKey: string | undefined;
   const sheets = new Sheets(
     (reason) => {
@@ -56,6 +58,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
         hostKey = key;
         ctx.refreshActions();
       }
+      ctx.refreshSubmissions();
     },
     (state) => {
       if (open?.session === state) close(open);
@@ -421,20 +424,111 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     cleanups.push(ctx.registerAction(handAction));
     cleanups.push(ctx.placeAction({ id: "draw", actionId: "draw", location: "top-bar", sessions: ["teaching", "practice"] }));
 
-    // Observe accepted learner submissions purely to clear the corresponding local draft.
-    // Never silently attach un-staged sheets or mutate submission inputs.
+    // Conscious sheet submission (B05): visibly preselect drawn sheets on
+    // tasks/questions, honor persistent opt-out, avoid duplicating staged
+    // snapshots, and keep Preview byte-identical to Submit.
+    const flushLiveSheet = (sessionId: string, questionKey: string) => {
+      if (open && !open.closed && open.session.id === sessionId && open.questionKey === questionKey) {
+        open.mounted?.flush();
+      }
+      for (const pad of pagePads.values()) {
+        if (!pad.signal.aborted && pad.session.id === sessionId && pad.questionKey === questionKey) {
+          pad.mounted.flush();
+        }
+      }
+    };
+    const previewCacheKey = (sessionId: string, questionKey: string) => `${sessionId}\0${questionKey}`;
     cleanups.push(
       ctx.registerSubmissionInterceptor({
         id: "drawing-draft-cleanup",
         priority: 0,
-        hasPendingInput: () => false,
-        intercept(_input, subContext) {
+        hasPendingInput(target) {
+          if (disposed || ctx.signal.aborted || target.type === "text") return false;
+          const state = sheets.session(target.sessionId, target.sessionKind);
+          const key = questionKeyForSubmissionTarget(target);
+          return sheets.submissionStatus(state, key, target.stagedAttachmentIds)?.included === true;
+        },
+        describePendingInput(target) {
+          if (disposed || ctx.signal.aborted || target.type === "text") return null;
+          const state = sheets.session(target.sessionId, target.sessionKind);
+          const key = questionKeyForSubmissionTarget(target);
+          const status = sheets.submissionStatus(state, key, target.stagedAttachmentIds);
+          if (!status) return null;
+          return {
+            label: "Drawing sheet",
+            included: status.included,
+            ...(status.status ? { status: status.status } : {}),
+            ...(status.staleStagedAttachmentIds ? { staleStagedAttachmentIds: status.staleStagedAttachmentIds } : {}),
+            setIncluded(included: boolean) {
+              if (disposed || ctx.signal.aborted) return;
+              previewCache.delete(previewCacheKey(target.sessionId, key));
+              sheets.setIncluded(state, key, included);
+            },
+            async previewImage(signal: AbortSignal) {
+              if (disposed || ctx.signal.aborted || signal.aborted) return null;
+              flushLiveSheet(target.sessionId, key);
+              const latestStatus = sheets.submissionStatus(state, key, target.stagedAttachmentIds);
+              if (!latestStatus?.included) return null;
+              const captured = sheets.capture(state, key);
+              if (!captured) return null;
+              const png = await exportSheet(captured, signal);
+              if (disposed || ctx.signal.aborted || signal.aborted) return null;
+              previewCache.set(previewCacheKey(target.sessionId, key), {
+                draftId: captured.draft.id,
+                revision: captured.draft.revision,
+                signature: captured.signature,
+                image: png,
+              });
+              return png;
+            },
+          };
+        },
+        onStagedAttachmentRemoved(target, attachmentId) {
+          if (disposed || ctx.signal.aborted) return;
+          const state = sheets.session(target.sessionId, target.sessionKind);
+          const key = questionKeyForSubmissionTarget(target);
+          previewCache.delete(previewCacheKey(target.sessionId, key));
+          sheets.markStagedRemoved(state, key, attachmentId, target.stagedAttachmentIds);
+        },
+        async intercept(input, subContext) {
           const key = questionKeyForSubmissionTarget(subContext);
+          if (subContext.type === "text") {
+            subContext.onAccepted(() => {
+              if (!disposed && !ctx.signal.aborted) {
+                sheets.accepted(subContext.sessionId, key, subContext.acceptedAttachmentIds);
+              }
+            });
+            return;
+          }
+          const state = sheets.session(subContext.sessionId, subContext.sessionKind);
+          flushLiveSheet(subContext.sessionId, key);
+          const status = sheets.submissionStatus(state, key, subContext.stagedAttachmentIds);
+          if (!status?.included) {
+            subContext.onAccepted(() => {
+              if (!disposed && !ctx.signal.aborted) {
+                sheets.accepted(subContext.sessionId, key, subContext.acceptedAttachmentIds);
+              }
+            });
+            return;
+          }
+          const captured = sheets.capture(state, key);
+          if (!captured) return;
+          const cacheKey = previewCacheKey(subContext.sessionId, key);
+          const cached = previewCache.get(cacheKey);
+          previewCache.delete(cacheKey);
+          const png = cached &&
+            cached.draftId === captured.draft.id &&
+            cached.revision === captured.draft.revision &&
+            cached.signature === captured.signature
+            ? cached.image
+            : await exportSheet(captured, subContext.signal);
+          if (disposed || ctx.signal.aborted || subContext.signal.aborted) return;
           subContext.onAccepted(() => {
             if (!disposed && !ctx.signal.aborted) {
-              sheets.accepted(subContext.sessionId, key, subContext.acceptedAttachmentIds);
+              sheets.acceptedSubmitted(subContext.sessionId, key, captured, subContext.acceptedAttachmentIds);
             }
           });
+          return appendDrawing(input, png);
         },
       }),
     );

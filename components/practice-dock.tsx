@@ -13,6 +13,7 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput } from "@/components/path-input";
 import { extractPastedAttachmentFiles, StagedAttachments } from "@/components/attachment-staging";
+import { PreviewTriggerButton, SubmissionPreviewDialog, SubmissionSheetBar, type SubmissionItemEntry } from "@/components/submission-preview";
 import type { PrepareThinkingSubmission } from "./plugin-submission-adapters";
 import { cn } from "@/lib/utils";
 
@@ -76,12 +77,15 @@ export interface PracticeDockProps {
 	onUploadFiles?: (files: File[]) => void;
 	onRemoveAttachment?: (id: string, index: number) => void;
 	onDismissUploadError?: () => void;
+	submissionItems?: readonly SubmissionItemEntry[];
+	onUseLatestSheet?: (staleAttachmentIds: readonly string[], include: (included: boolean) => void) => void;
 }
 
-export function PracticeDock({ showSolution, supportActive, adjustment, practiceDraft, viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError }: PracticeDockProps) {
+export function PracticeDock({ showSolution, supportActive, adjustment, practiceDraft, viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError, submissionItems = [], onUseLatestSheet }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const [previewOpen, setPreviewOpen] = useState(false);
 	const hasAttachments = attachments.length > 0;
 	const hasAttachmentsRef = useRef(hasAttachments);
 	hasAttachmentsRef.current = hasAttachments;
@@ -271,6 +275,11 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 					onDismissError={onDismissUploadError}
 					className="px-2 pt-1 pb-1"
 				/>
+				<SubmissionSheetBar
+					items={submissionItems}
+					disabled={supportActive || compactionRunning || preparing || uploading}
+					onUseLatest={onUseLatestSheet}
+				/>
 				{/* The submit row (owner round 4, 2026-10-05): IDENTICAL to the
 				    question dock's — hint left, the SAME Button (h-9, px-3.5),
 				    one p-1 row. Corner radii concentric: shell 16 − m-1.5 (6) =
@@ -302,16 +311,34 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 					<span aria-hidden className={cn("pl-1 text-xs text-muted-foreground", !compactionRunning && "hidden sm:inline")}>
 						{supportActive ? "Return to the problem to submit" : compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
 					</span>
-					<Button
-						type="button"
-						data-testid="practice-send"
-						disabled={supportActive || (customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput && !hasAttachments)) || compactionRunning || preparing || uploading}
-						onClick={() => submit()}
-						className="ml-auto min-h-11 h-11 rounded-[6px] px-3.5 text-sm font-medium"
-					>
-						{customInput ? "Submit" : "Submit thinking"}
-					</Button>
+					<div className="ml-auto flex items-center gap-1.5">
+						{(submissionItems.length > 0 || hasAttachments) && (
+							<PreviewTriggerButton
+								disabled={supportActive || compactionRunning || preparing || uploading}
+								onClick={() => setPreviewOpen(true)}
+							/>
+						)}
+						<Button
+							type="button"
+							data-testid="practice-send"
+							disabled={supportActive || (customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput && !hasAttachments)) || compactionRunning || preparing || uploading}
+							onClick={() => submit()}
+							className="min-h-11 h-11 rounded-[6px] px-3.5 text-sm font-medium"
+						>
+							{customInput ? "Submit" : "Submit thinking"}
+						</Button>
+					</div>
 				</div>
+				<SubmissionPreviewDialog
+					open={previewOpen}
+					onClose={() => setPreviewOpen(false)}
+					onSubmit={() => submit()}
+					canSubmit={!supportActive && (customInput ? customInput.ready : (thinking.trim().length > 0 || hasPendingInput || hasAttachments))}
+					submitLabel={customInput ? "Submit" : "Submit thinking"}
+					busy={compactionRunning || preparing || uploading}
+					content={{ text: thinking, textLabel: "Your thinking", attachments }}
+					items={submissionItems}
+				/>
 			</div>
 			</div>
 		</div>

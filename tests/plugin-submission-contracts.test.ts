@@ -136,12 +136,16 @@ describe("raw builtin answer validation uses existing grader", () => {
 
 describe("interceptor definition capture and deterministic ordering", () => {
 	it("validates lowercase-hyphen IDs and finite integer priorities", () => {
-		const definition = { id: "drawing-input", intercept() {} };
+		const describePendingInput = () => ({ label: "Drawing sheet", included: true });
+		const onStagedAttachmentRemoved = () => {};
+		const definition = { id: "drawing-input", describePendingInput, onStagedAttachmentRemoved, intercept() {} };
 		const prepared = preparePluginSubmissionInterceptor(definition);
 		assert.equal(prepared.priority, 0);
+		assert.equal(prepared.describePendingInput, describePendingInput);
+		assert.equal(prepared.onStagedAttachmentRemoved, onStagedAttachmentRemoved);
 		assert.ok(Object.isFrozen(prepared));
 		assert.equal(Object.isFrozen(definition), false);
-		for (const extra of [{ id: "Upper" }, { id: "a--b" }, { priority: Infinity }, { priority: 1.5 }, { intercept: null }, { hasPendingInput: true }]) assert.throws(() => preparePluginSubmissionInterceptor({ ...definition, ...extra } as never));
+		for (const extra of [{ id: "Upper" }, { id: "a--b" }, { priority: Infinity }, { priority: 1.5 }, { intercept: null }, { hasPendingInput: true }, { describePendingInput: "nope" }, { onStagedAttachmentRemoved: 42 }]) assert.throws(() => preparePluginSubmissionInterceptor({ ...definition, ...extra } as never));
 	});
 	it("orders higher priority first, then plugin ID and interceptor ID", () => {
 		const entry = (pluginId: string, id: string, priority = 0) => ({ pluginId, definition: preparePluginSubmissionInterceptor({ id, priority, intercept() {} }) });

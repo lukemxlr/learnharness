@@ -2219,6 +2219,7 @@ Detached tutor-text selection. No live DOM or browser range is exposed.
 
 ```ts
 export interface PluginSelection {
+    readonly sideAnswer?: string;
     readonly markdown?: string;
     readonly text: string;
     readonly source: PluginSelectionSource;
@@ -2239,6 +2240,7 @@ export interface PluginSelection {
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
+- [sideAnswer](#pluginselection-sideanswer)
 - [markdown](#pluginselection-markdown)
 - [text](#pluginselection-text)
 - [source](#pluginselection-source)
@@ -2247,6 +2249,14 @@ export interface PluginSelection {
 - [kind](#pluginselection-kind)
 - [surfaceTarget](#pluginselection-surfacetarget)
 - [signal](#pluginselection-signal)
+
+### PluginSelection sideAnswer
+
+Explicitly shared side explanation, only for the requested review action.
+
+```ts
+readonly sideAnswer?: string;
+```
 
 ### PluginSelection markdown
 

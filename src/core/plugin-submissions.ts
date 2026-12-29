@@ -49,6 +49,8 @@ type SubmissionTargetBase = {
 	readonly sessionId: string;
 	readonly sessionKind: "teaching" | "practice";
 	readonly surfaceTarget: PluginSurfaceTarget;
+	/** Frozen IDs of host attachments currently staged on this target, if any. */
+	readonly stagedAttachmentIds?: readonly string[];
 };
 export type PluginSubmissionTarget = SubmissionTargetBase & (
 	| { readonly type: "text"; readonly channels: readonly ["content"] }
@@ -66,10 +68,29 @@ export type PluginSubmissionContext = PluginSubmissionTarget & {
 	/** Live, best-effort acknowledgment notification; not a durable event. */
 	onAccepted(callback: () => void | Promise<void>): void;
 };
+/** Visible submission status, opt-out toggle, and byte-exact preview reported by a plugin interceptor. */
+export interface PluginSubmissionItem {
+	/** Short visible label, e.g. "Drawing sheet". */
+	readonly label: string;
+	/** Whether this item will be included automatically on the next submission. */
+	readonly included: boolean;
+	/** Optional status detail, e.g. "newer ink", "already sent", or "staged snapshot · newer ink on sheet". */
+	readonly status?: string;
+	/** Optional IDs of older staged attachments to remove when the learner switches to the latest live state. */
+	readonly staleStagedAttachmentIds?: readonly string[];
+	/** Toggle inclusion/exclusion without erasing the underlying draft. */
+	setIncluded?(included: boolean): void;
+	/** Capture the exact image bytes that intercept() will submit (null when excluded or not applicable). */
+	previewImage?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
+}
 export interface PluginSubmissionInterceptor {
 	id: string;
 	priority?: number;
 	hasPendingInput?(target: PluginSubmissionTarget): boolean;
+	/** Optional visible summary, opt-out toggle, and preview capture for host submission chrome. */
+	describePendingInput?(target: PluginSubmissionTarget): PluginSubmissionItem | null | undefined;
+	/** Optional notification when the learner removes a staged attachment from the target tray. */
+	onStagedAttachmentRemoved?(target: PluginSubmissionTarget, attachmentId: string): void;
 	intercept(input: PluginSubmission, context: PluginSubmissionContext): PluginSubmission | null | void | Promise<PluginSubmission | null | void>;
 }
 
@@ -226,8 +247,20 @@ export function preparePluginSubmissionInterceptor(definition: PluginSubmissionI
 	const item = object(definition);
 	if (typeof item.id !== "string" || !identifier.test(item.id)) throw new Error("Invalid submission interceptor id");
 	if (item.priority !== undefined && (typeof item.priority !== "number" || !Number.isFinite(item.priority) || !Number.isInteger(item.priority))) throw new Error("Submission interceptor priority must be a finite integer");
-	if (typeof item.intercept !== "function" || (item.hasPendingInput !== undefined && typeof item.hasPendingInput !== "function")) throw new Error("Invalid submission interceptor callbacks");
-	return Object.freeze({ id: definition.id, priority: definition.priority ?? 0, intercept: definition.intercept, ...(definition.hasPendingInput ? { hasPendingInput: definition.hasPendingInput } : {}) });
+	if (
+		typeof item.intercept !== "function" ||
+		(item.hasPendingInput !== undefined && typeof item.hasPendingInput !== "function") ||
+		(item.describePendingInput !== undefined && typeof item.describePendingInput !== "function") ||
+		(item.onStagedAttachmentRemoved !== undefined && typeof item.onStagedAttachmentRemoved !== "function")
+	) throw new Error("Invalid submission interceptor callbacks");
+	return Object.freeze({
+		id: definition.id,
+		priority: definition.priority ?? 0,
+		intercept: definition.intercept,
+		...(definition.hasPendingInput ? { hasPendingInput: definition.hasPendingInput } : {}),
+		...(definition.describePendingInput ? { describePendingInput: definition.describePendingInput } : {}),
+		...(definition.onStagedAttachmentRemoved ? { onStagedAttachmentRemoved: definition.onStagedAttachmentRemoved } : {}),
+	});
 }
 export function comparePluginSubmissionInterceptors(left: { pluginId: string; definition: PluginSubmissionInterceptor }, right: { pluginId: string; definition: PluginSubmissionInterceptor }): number {
 	const priority = (right.definition.priority ?? 0) - (left.definition.priority ?? 0);

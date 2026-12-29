@@ -31,6 +31,17 @@ export interface Draft {
   pixelRatio: number;
   hasInk: boolean;
   reference?: Reference;
+  excluded?: boolean;
+  excludedSignature?: string;
+  submittedSignature?: string;
+  stagedIds?: string[];
+  stagedSignature?: string;
+}
+
+export interface SheetSubmissionState {
+  included: boolean;
+  status?: string;
+  staleStagedAttachmentIds?: string[];
 }
 
 export interface SessionSheet {
@@ -44,6 +55,7 @@ export interface SessionSheet {
   strokeWidth: number;
   stylusOnly: boolean;
   readonly seenPoses: Set<string>;
+  posesInitialized: boolean;
   readTicket: number;
 }
 
@@ -65,6 +77,11 @@ interface PersistedDraft {
   grid: boolean;
   pan: { x: number; y: number };
   zoom?: number;
+  excluded?: boolean;
+  excludedSignature?: string;
+  submittedSignature?: string;
+  stagedIds?: string[];
+  stagedSignature?: string;
   updatedAt: number;
 }
 
@@ -162,6 +179,12 @@ function parsePersistedDraft(raw: string | null): PersistedDraft | undefined {
     if (!pan || typeof pan.x !== "number" || !Number.isFinite(pan.x) || typeof pan.y !== "number" || !Number.isFinite(pan.y)) return undefined;
     const zoom = typeof parsed.zoom === "number" && Number.isFinite(parsed.zoom) ? clampZoom(parsed.zoom) : DEFAULT_ZOOM;
     const updatedAt = typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0;
+    const excluded = typeof parsed.excluded === "boolean" ? parsed.excluded : undefined;
+    const excludedSignature = typeof parsed.excludedSignature === "string" ? parsed.excludedSignature : undefined;
+    const submittedSignature = typeof parsed.submittedSignature === "string" ? parsed.submittedSignature : undefined;
+    const stagedIds = Array.isArray(parsed.stagedIds) && parsed.stagedIds.every(v => typeof v === "string")
+      ? [...parsed.stagedIds] : undefined;
+    const stagedSignature = typeof parsed.stagedSignature === "string" ? parsed.stagedSignature : undefined;
     return {
       version: 1,
       strokes: parsed.strokes,
@@ -170,6 +193,11 @@ function parsePersistedDraft(raw: string | null): PersistedDraft | undefined {
       grid: parsed.grid,
       pan: { x: pan.x, y: pan.y },
       zoom,
+      ...(excluded !== undefined ? { excluded } : {}),
+      ...(excludedSignature !== undefined ? { excludedSignature } : {}),
+      ...(submittedSignature !== undefined ? { submittedSignature } : {}),
+      ...(stagedIds?.length ? { stagedIds } : {}),
+      ...(stagedSignature !== undefined ? { stagedSignature } : {}),
       updatedAt,
     };
   } catch {
@@ -204,6 +232,11 @@ function savePersistedDraft(draft: Draft): void {
       grid: draft.grid,
       pan: draft.pan,
       zoom: draft.zoom,
+      ...(draft.excluded ? { excluded: true } : {}),
+      ...(draft.excludedSignature ? { excludedSignature: draft.excludedSignature } : {}),
+      ...(draft.submittedSignature ? { submittedSignature: draft.submittedSignature } : {}),
+      ...(draft.stagedIds?.length ? { stagedIds: draft.stagedIds } : {}),
+      ...(draft.stagedSignature ? { stagedSignature: draft.stagedSignature } : {}),
       updatedAt: Date.now(),
     };
     storage.setItem(key, JSON.stringify(payload));
@@ -288,12 +321,47 @@ export class Sheets {
         strokeWidth: DEFAULT_STROKE_WIDTH,
         stylusOnly: loadStylusOnlyPreference(),
         seenPoses: new Set(),
+        posesInitialized: false,
         readTicket: 0,
       };
       this.sessions.set(id, state);
     }
     if (state.kind !== kind) throw new Error("Drawing session kind changed.");
     return state;
+  }
+
+  private hydrateDraft(state: SessionSheet, questionKey: string, pixelRatio: number, persisted: PersistedDraft, reference?: Reference): Draft {
+    const strokes = persisted.strokes;
+    const draft: Draft = {
+      id: ++this.nextId,
+      revision: 0,
+      sessionId: state.id,
+      questionKey,
+      strokes,
+      redoStack: persisted.redoStack,
+      paperTheme: persisted.paperTheme,
+      grid: persisted.grid,
+      pan: persisted.pan,
+      zoom: clampZoom(persisted.zoom ?? DEFAULT_ZOOM),
+      pixelRatio,
+      hasInk: visibleStrokes(strokes).length > 0,
+      reference,
+      ...(persisted.excluded ? { excluded: true } : {}),
+      ...(persisted.excludedSignature ? { excludedSignature: persisted.excludedSignature } : {}),
+      ...(persisted.submittedSignature ? { submittedSignature: persisted.submittedSignature } : {}),
+      ...(persisted.stagedIds?.length ? { stagedIds: [...persisted.stagedIds] } : {}),
+      ...(persisted.stagedSignature ? { stagedSignature: persisted.stagedSignature } : {}),
+    };
+    state.drafts.set(questionKey, draft);
+    return draft;
+  }
+
+  peekDraft(state: SessionSheet, questionKey: string): Draft | undefined {
+    const existing = state.drafts.get(questionKey);
+    if (existing) return existing;
+    const persisted = loadPersistedDraft(state.id, questionKey);
+    if (!persisted) return undefined;
+    return this.hydrateDraft(state, questionKey, 1, persisted);
   }
 
   openDraft(state: SessionSheet, questionKey: string, pixelRatio: number, reference?: Reference): Draft {
@@ -305,23 +373,27 @@ export class Sheets {
       return existing;
     }
     const persisted = loadPersistedDraft(state.id, questionKey);
-    const strokes = persisted?.strokes ?? [];
-    const draft: Draft = {
-      id: ++this.nextId,
-      revision: 0,
-      sessionId: state.id,
-      questionKey,
-      strokes,
-      redoStack: persisted?.redoStack ?? [],
-      paperTheme: persisted?.paperTheme ?? "app",
-      grid: persisted?.grid ?? false,
-      pan: persisted?.pan ?? { x: 0, y: 0 },
-      zoom: clampZoom(persisted?.zoom ?? DEFAULT_ZOOM),
-      pixelRatio,
-      hasInk: visibleStrokes(strokes).length > 0,
-      reference,
-    };
-    state.drafts.set(questionKey, draft);
+    const draft = persisted
+      ? this.hydrateDraft(state, questionKey, pixelRatio, persisted, reference)
+      : (() => {
+        const fresh: Draft = {
+          id: ++this.nextId,
+          revision: 0,
+          sessionId: state.id,
+          questionKey,
+          strokes: [],
+          redoStack: [],
+          paperTheme: "app",
+          grid: false,
+          pan: { x: 0, y: 0 },
+          zoom: DEFAULT_ZOOM,
+          pixelRatio,
+          hasInk: false,
+          reference,
+        };
+        state.drafts.set(questionKey, fresh);
+        return fresh;
+      })();
     this.publish("sheet");
     return draft;
   }
@@ -420,6 +492,11 @@ export class Sheets {
       pan: { x: 0, y: 0 },
       zoom: DEFAULT_ZOOM,
       hasInk: false,
+      excluded: false,
+      excludedSignature: undefined,
+      submittedSignature: undefined,
+      stagedIds: undefined,
+      stagedSignature: undefined,
     };
     state.drafts.set(draft.questionKey, next);
     state.staged.delete(draft.questionKey);
@@ -489,13 +566,124 @@ export class Sheets {
     this.publish("tool");
   }
 
-  markStaged({ session, draft }: Capture, attachmentId: string): void {
+  markStaged({ session, draft, signature }: Capture, attachmentId: string): void {
     const current = session.drafts.get(draft.questionKey);
     if (current?.id !== draft.id || current.revision !== draft.revision) return;
     const previous = session.staged.get(draft.questionKey);
     const attachmentIds = previous?.revision === draft.revision ? previous.attachmentIds : new Set<string>();
     attachmentIds.add(attachmentId);
     session.staged.set(draft.questionKey, { attachmentIds, revision: draft.revision });
+    current.excluded = false;
+    current.excludedSignature = undefined;
+    current.stagedIds = [...attachmentIds];
+    current.stagedSignature = signature;
+    savePersistedDraft(current);
+    this.publish("sheet");
+  }
+
+  submissionStatus(state: SessionSheet, questionKey: string, stagedAttachmentIds?: readonly string[]): SheetSubmissionState | undefined {
+    const draft = this.peekDraft(state, questionKey);
+    if (!draft || !draft.hasInk) return undefined;
+    const sig = this.signature(draft);
+    const knownStaged = new Set<string>([
+      ...(draft.stagedIds ?? []),
+      ...(state.staged.get(questionKey)?.attachmentIds ?? []),
+    ]);
+    const activeStaged = stagedAttachmentIds ? stagedAttachmentIds.filter(id => knownStaged.has(id)) : [];
+    if (activeStaged.length > 0) {
+      if (draft.stagedSignature === sig) {
+        return { included: false, status: "Staged" };
+      }
+      return {
+        included: false,
+        status: "Staged snapshot · newer ink on sheet",
+        staleStagedAttachmentIds: activeStaged,
+      };
+    }
+    if (draft.excluded) {
+      const newer = !!draft.excludedSignature && draft.excludedSignature !== sig;
+      return { included: false, status: newer ? "Excluded · newer ink" : "Excluded" };
+    }
+    if (draft.submittedSignature && draft.submittedSignature === sig) {
+      return { included: false, status: "Already sent" };
+    }
+    const updated = !!draft.submittedSignature && draft.submittedSignature !== sig;
+    return { included: true, ...(updated ? { status: "Updated" } : {}) };
+  }
+
+  setIncluded(state: SessionSheet, questionKey: string, included: boolean): void {
+    const draft = this.peekDraft(state, questionKey);
+    if (!draft || !draft.hasInk) return;
+    const sig = this.signature(draft);
+    if (included) {
+      draft.excluded = false;
+      draft.excludedSignature = undefined;
+      if (draft.submittedSignature === sig) draft.submittedSignature = undefined;
+      draft.stagedIds = undefined;
+      draft.stagedSignature = undefined;
+      state.staged.delete(questionKey);
+    } else {
+      draft.excluded = true;
+      draft.excludedSignature = sig;
+    }
+    savePersistedDraft(draft);
+    this.publish("sheet");
+  }
+
+  markStagedRemoved(state: SessionSheet, questionKey: string, attachmentId: string, remainingStagedIds?: readonly string[]): void {
+    const draft = this.peekDraft(state, questionKey);
+    if (!draft) return;
+    const inMemory = state.staged.get(questionKey);
+    const hadInMemory = inMemory?.attachmentIds.has(attachmentId) ?? false;
+    const hadPersisted = draft.stagedIds?.includes(attachmentId) ?? false;
+    if (!hadInMemory && !hadPersisted) return;
+    if (inMemory) {
+      inMemory.attachmentIds.delete(attachmentId);
+      if (inMemory.attachmentIds.size === 0) state.staged.delete(questionKey);
+    }
+    const nextStagedIds = (draft.stagedIds ?? []).filter(id => id !== attachmentId);
+    const stillActive = remainingStagedIds
+      ? nextStagedIds.filter(id => remainingStagedIds.includes(id))
+      : nextStagedIds;
+    const clearStaged = stillActive.length === 0;
+    if (clearStaged) {
+      state.staged.delete(questionKey);
+      draft.stagedIds = undefined;
+      draft.stagedSignature = undefined;
+      if (draft.hasInk) {
+        draft.excluded = true;
+        draft.excludedSignature = this.signature(draft);
+      }
+    } else {
+      draft.stagedIds = nextStagedIds;
+    }
+    savePersistedDraft(draft);
+    this.publish("sheet");
+  }
+
+  acceptedSubmitted(sessionId: string, questionKey: string, captured: Capture, attachmentIds: readonly string[] = []): void {
+    this.accepted(sessionId, questionKey, attachmentIds);
+    const state = this.sessions.get(sessionId);
+    const current = state?.drafts.get(questionKey);
+    if (!state || !current) return;
+    if (state.kind === "practice") {
+      current.submittedSignature = captured.signature;
+      current.excluded = false;
+      current.excludedSignature = undefined;
+      savePersistedDraft(current);
+      this.publish("sheet");
+      return;
+    }
+    if (this.signature(current) === captured.signature) {
+      state.drafts.delete(questionKey);
+      state.staged.delete(questionKey);
+      removePersistedDraft(sessionId, questionKey);
+      this.publish("sheet");
+      return;
+    }
+    current.submittedSignature = captured.signature;
+    savePersistedDraft(current);
+    this.publish("sheet");
   }
 
   pending(state: SessionSheet): boolean {
@@ -544,10 +732,12 @@ export class Sheets {
   /** Only accepted pose identities reset practice sheets. */
   observePoses(state: SessionSheet, poses: readonly string[], baseline = false, parked: readonly string[] = []): boolean {
     if (state.kind !== "practice") return false;
+    const isBaseline = baseline || !state.posesInitialized;
+    state.posesInitialized = true;
     const latest = poses.at(-1);
     const newLatest = latest !== undefined && !state.seenPoses.has(latest);
     for (const pose of poses) state.seenPoses.add(pose);
-    if (!newLatest || baseline) return false;
+    if (!newLatest || isBaseline) return false;
     for (const key of state.drafts.keys()) {
       if (parked.includes(key)) continue;
       removePersistedDraft(state.id, key);

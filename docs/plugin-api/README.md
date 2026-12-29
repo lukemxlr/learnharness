@@ -44,6 +44,7 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 - [plugin-view-context](plugin-view-context.md)
 - [plugin-workers](plugin-workers.md)
 - [plugins](plugins.md)
+- [practice-config](practice-config.md)
 - [question-core](question-core.md)
 - [settings](settings.md)
 - [view](view.md)
@@ -192,6 +193,7 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 | [PluginSubmissionContext](plugin-submissions.md#pluginsubmissioncontext) | `plugin-submissions` |
 | [PluginSubmissionImages](plugin-submissions.md#pluginsubmissionimages) | `plugin-submissions` |
 | [PluginSubmissionInterceptor](plugin-submissions.md#pluginsubmissioninterceptor) | `plugin-submissions` |
+| [PluginSubmissionItem](plugin-submissions.md#pluginsubmissionitem) | `plugin-submissions` |
 | [PluginSubmissionOccurrence](plugin-submissions.md#pluginsubmissionoccurrence) | `plugin-submissions` |
 | [PluginSubmissionTarget](plugin-submissions.md#pluginsubmissiontarget) | `plugin-submissions` |
 | [PluginSurfaceProps](plugin-ui.md#pluginsurfaceprops) | `plugin-ui` |
@@ -288,6 +290,7 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [RolePins](contracts-models.md#rolepins) — `contracts-models`
 - [RolePinValue](contracts-models.md#rolepinvalue) — `contracts-models`
 - [SlotPins](contracts-models.md#slotpins) — `contracts-models`
+- [LessonProposal](contracts-plan.md#lessonproposal) — `contracts-plan`
 - [PlanEdge](contracts-plan.md#planedge) — `contracts-plan`
 - [PlanNode](contracts-plan.md#plannode) — `contracts-plan`
 - [PlanTree](contracts-plan.md#plantree) — `contracts-plan`
@@ -310,6 +313,12 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [ProblemInput](plugin-view-context.md#probleminput) — `plugin-view-context`
 - [QuestionInput](plugin-view-context.md#questioninput) — `plugin-view-context`
 - [Target](plugin-view-context.md#target) — `plugin-view-context`
+- [formats](practice-config.md#formats) — `practice-config`
+- [Level](practice-config.md#level) — `practice-config`
+- [levels](practice-config.md#levels) — `practice-config`
+- [PracticeConfig](practice-config.md#practiceconfig) — `practice-config`
+- [PracticeFormat](practice-config.md#practiceformat) — `practice-config`
+- [sources](practice-config.md#sources) — `practice-config`
 - [ClientQuestion](question-core.md#clientquestion) — `question-core`
 - [QuestionKind](question-core.md#questionkind) — `question-core`
 - [QuestionMode](question-core.md#questionmode) — `question-core`
@@ -331,4 +340,4 @@ These are reachable through public data, event, inheritance or helper-type relat
 
 Standard JavaScript/DOM types (`Promise`, `AbortSignal`, `File`, `HTMLElement`, and utility types) use their standard contracts. Pi model/messages/tools and TypeBox schemas use the exact peer versions declared by the bundled SDK's `package.json`. Supply those peers when typechecking; they are development types, not permission to import private LearnHarness runtime modules.
 
-Coverage: **176 public types**, **93 supporting declarations**, **1237 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
+Coverage: **177 public types**, **100 supporting declarations**, **1263 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.

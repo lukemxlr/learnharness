@@ -4,9 +4,66 @@
 
 [API index](README.md) · [Data access and host boundaries](../plugin-authoring.md#backend-and-data)
 
+- [LessonProposal](#lessonproposal) — supporting declaration
 - [PlanEdge](#planedge) — supporting declaration
 - [PlanNode](#plannode) — supporting declaration
 - [PlanTree](#plantree) — supporting declaration
+
+## LessonProposal
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export interface LessonProposal {
+    order?: string[];
+    nodes: PlanNode[];
+    edges: PlanEdge[];
+    reason: string;
+    minutes: number;
+}
+```
+
+**Related types:** [PlanEdge](contracts-plan.md#planedge), [PlanNode](contracts-plan.md#plannode).
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [order](#lessonproposal-order)
+- [nodes](#lessonproposal-nodes)
+- [edges](#lessonproposal-edges)
+- [reason](#lessonproposal-reason)
+- [minutes](#lessonproposal-minutes)
+
+### LessonProposal order
+
+```ts
+order?: string[];
+```
+
+### LessonProposal nodes
+
+```ts
+nodes: PlanNode[];
+```
+
+### LessonProposal edges
+
+```ts
+edges: PlanEdge[];
+```
+
+### LessonProposal reason
+
+```ts
+reason: string;
+```
+
+### LessonProposal minutes
+
+Signed change to estimated lesson duration.
+
+```ts
+minutes: number;
+```
 
 ## PlanEdge
 
@@ -95,19 +152,55 @@ Supporting declaration used by a public type. This is not an additional runtime 
 
 ```ts
 export interface PlanTree {
+    proposal?: LessonProposal;
+    order?: string[];
+    skipped?: string[];
+    retired?: string[];
     nodes: PlanNode[];
     edges: PlanEdge[];
     version: number;
 }
 ```
 
-**Related types:** [PlanEdge](contracts-plan.md#planedge), [PlanNode](contracts-plan.md#plannode).
+**Related types:** [LessonProposal](contracts-plan.md#lessonproposal), [PlanEdge](contracts-plan.md#planedge), [PlanNode](contracts-plan.md#plannode).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
+- [proposal](#plantree-proposal)
+- [order](#plantree-order)
+- [skipped](#plantree-skipped)
+- [retired](#plantree-retired)
 - [nodes](#plantree-nodes)
 - [edges](#plantree-edges)
 - [version](#plantree-version)
+
+### PlanTree proposal
+
+```ts
+proposal?: LessonProposal;
+```
+
+### PlanTree order
+
+Learner sequence is independent of the prerequisite graph and assessment history.
+
+```ts
+order?: string[];
+```
+
+### PlanTree skipped
+
+```ts
+skipped?: string[];
+```
+
+### PlanTree retired
+
+Retired IDs cannot be reassigned to unrelated evidence.
+
+```ts
+retired?: string[];
+```
 
 ### PlanTree nodes
 

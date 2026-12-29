@@ -944,6 +944,37 @@ export class PluginFrontendManager {
 		}
 		return pending;
 	}
+	describePendingSubmissionItems(target: PluginSubmissionTarget): readonly {
+		readonly pluginId: string;
+		readonly interceptorId: string;
+		readonly item: import("@/src/core").PluginSubmissionItem;
+	}[] {
+		const items: { pluginId: string; interceptorId: string; item: import("@/src/core").PluginSubmissionItem }[] = [];
+		const frozen = copyPluginSubmissionTarget(target);
+		for (const owner of this.captureSubmissionInterceptors()) {
+			if (!owner.interceptor.describePendingInput) continue;
+			try {
+				const described = owner.interceptor.describePendingInput(frozen);
+				if (described && typeof described.label === "string" && typeof described.included === "boolean") {
+					items.push({ pluginId: owner.pluginId, interceptorId: owner.interceptor.id, item: described });
+				}
+				this.submissionPredicateErrors.delete(owner);
+			} catch (error) {
+				if (this.submissionPredicateErrors.get(owner) !== message(error)) {
+					this.submissionPredicateErrors.set(owner, message(error));
+					queueMicrotask(() => { if (owner.isCurrent()) owner.report(error); });
+				}
+			}
+		}
+		return items;
+	}
+	notifyStagedAttachmentRemoved(target: PluginSubmissionTarget, attachmentId: string): void {
+		const frozen = copyPluginSubmissionTarget(target);
+		for (const owner of this.captureSubmissionInterceptors()) {
+			try { owner.interceptor.onStagedAttachmentRemoved?.(frozen, attachmentId); }
+			catch (error) { if (owner.isCurrent()) owner.report(error); }
+		}
+	}
 	/** Restoration waits for successful activation, never guesses from loading or failed registrations. */
 	getRegisteredSidePanel(pluginId: string, id: string): RegisteredSidePanelSource | undefined {
 		const life = this.lives.get(pluginId);

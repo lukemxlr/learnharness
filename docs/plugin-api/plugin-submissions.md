@@ -16,6 +16,7 @@
 - [PluginSubmissionContext](#pluginsubmissioncontext)
 - [PluginSubmissionImages](#pluginsubmissionimages)
 - [PluginSubmissionInterceptor](#pluginsubmissioninterceptor)
+- [PluginSubmissionItem](#pluginsubmissionitem)
 - [PluginSubmissionOccurrence](#pluginsubmissionoccurrence)
 - [PluginSubmissionTarget](#pluginsubmissiontarget)
 - [SubmissionTargetBase](#submissiontargetbase) — supporting declaration
@@ -437,17 +438,21 @@ export interface PluginSubmissionInterceptor {
     id: string;
     priority?: number;
     hasPendingInput?(target: PluginSubmissionTarget): boolean;
+    describePendingInput?(target: PluginSubmissionTarget): PluginSubmissionItem | null | undefined;
+    onStagedAttachmentRemoved?(target: PluginSubmissionTarget, attachmentId: string): void;
     intercept(input: PluginSubmission, context: PluginSubmissionContext): PluginSubmission | null | void | Promise<PluginSubmission | null | void>;
 }
 ```
 
-**Related types:** [PluginSubmission](plugin-submissions.md#pluginsubmission), [PluginSubmissionContext](plugin-submissions.md#pluginsubmissioncontext), [PluginSubmissionTarget](plugin-submissions.md#pluginsubmissiontarget).
+**Related types:** [PluginSubmission](plugin-submissions.md#pluginsubmission), [PluginSubmissionContext](plugin-submissions.md#pluginsubmissioncontext), [PluginSubmissionItem](plugin-submissions.md#pluginsubmissionitem), [PluginSubmissionTarget](plugin-submissions.md#pluginsubmissiontarget).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [id](#pluginsubmissioninterceptor-id)
 - [priority](#pluginsubmissioninterceptor-priority)
 - [hasPendingInput](#pluginsubmissioninterceptor-haspendinginput)
+- [describePendingInput](#pluginsubmissioninterceptor-describependinginput)
+- [onStagedAttachmentRemoved](#pluginsubmissioninterceptor-onstagedattachmentremoved)
 - [intercept](#pluginsubmissioninterceptor-intercept)
 
 ### PluginSubmissionInterceptor id
@@ -474,6 +479,35 @@ hasPendingInput?(target: PluginSubmissionTarget): boolean;
 
 **Returns:** `boolean`.
 
+### PluginSubmissionInterceptor describePendingInput
+
+Optional visible summary, opt-out toggle, and preview capture for host submission chrome.
+
+```ts
+describePendingInput?(target: PluginSubmissionTarget): PluginSubmissionItem | null | undefined;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `target` | `PluginSubmissionTarget` |
+
+**Returns:** `PluginSubmissionItem \| null \| undefined`.
+
+### PluginSubmissionInterceptor onStagedAttachmentRemoved
+
+Optional notification when the learner removes a staged attachment from the target tray.
+
+```ts
+onStagedAttachmentRemoved?(target: PluginSubmissionTarget, attachmentId: string): void;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `target` | `PluginSubmissionTarget` |
+| `attachmentId` | `string` |
+
+**Returns:** `void`.
+
 ### PluginSubmissionInterceptor intercept
 
 ```ts
@@ -486,6 +520,92 @@ intercept(input: PluginSubmission, context: PluginSubmissionContext): PluginSubm
 | `context` | `PluginSubmissionContext` |
 
 **Returns:** `PluginSubmission \| null \| void \| Promise<PluginSubmission \| null \| void>`.
+
+## PluginSubmissionItem
+
+Public SDK type, exported as `PluginSubmissionItem`. Import with `import type`; the SDK has no runtime exports.
+
+Visible submission status, opt-out toggle, and byte-exact preview reported by a plugin interceptor.
+
+```ts
+export interface PluginSubmissionItem {
+    readonly label: string;
+    readonly included: boolean;
+    readonly status?: string;
+    readonly staleStagedAttachmentIds?: readonly string[];
+    setIncluded?(included: boolean): void;
+    previewImage?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [label](#pluginsubmissionitem-label)
+- [included](#pluginsubmissionitem-included)
+- [status](#pluginsubmissionitem-status)
+- [staleStagedAttachmentIds](#pluginsubmissionitem-stalestagedattachmentids)
+- [setIncluded](#pluginsubmissionitem-setincluded)
+- [previewImage](#pluginsubmissionitem-previewimage)
+
+### PluginSubmissionItem label
+
+Short visible label, e.g. "Drawing sheet".
+
+```ts
+readonly label: string;
+```
+
+### PluginSubmissionItem included
+
+Whether this item will be included automatically on the next submission.
+
+```ts
+readonly included: boolean;
+```
+
+### PluginSubmissionItem status
+
+Optional status detail, e.g. "newer ink", "already sent", or "staged snapshot · newer ink on sheet".
+
+```ts
+readonly status?: string;
+```
+
+### PluginSubmissionItem staleStagedAttachmentIds
+
+Optional IDs of older staged attachments to remove when the learner switches to the latest live state.
+
+```ts
+readonly staleStagedAttachmentIds?: readonly string[];
+```
+
+### PluginSubmissionItem setIncluded
+
+Toggle inclusion/exclusion without erasing the underlying draft.
+
+```ts
+setIncluded?(included: boolean): void;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `included` | `boolean` |
+
+**Returns:** `void`.
+
+### PluginSubmissionItem previewImage
+
+Capture the exact image bytes that intercept() will submit (null when excluded or not applicable).
+
+```ts
+previewImage?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `signal` | `AbortSignal` |
+
+**Returns:** `Promise<Readonly<ImageContent> \| null>`.
 
 ## PluginSubmissionOccurrence
 
@@ -654,6 +774,7 @@ type SubmissionTargetBase = {
     readonly sessionId: string;
     readonly sessionKind: "teaching" | "practice";
     readonly surfaceTarget: PluginSurfaceTarget;
+    readonly stagedAttachmentIds?: readonly string[];
 };
 ```
 
@@ -664,6 +785,7 @@ type SubmissionTargetBase = {
 - [sessionId](#submissiontargetbase-sessionid)
 - [sessionKind](#submissiontargetbase-sessionkind)
 - [surfaceTarget](#submissiontargetbase-surfacetarget)
+- [stagedAttachmentIds](#submissiontargetbase-stagedattachmentids)
 
 ### SubmissionTargetBase sessionId
 
@@ -681,4 +803,12 @@ readonly sessionKind: "teaching" | "practice";
 
 ```ts
 readonly surfaceTarget: PluginSurfaceTarget;
+```
+
+### SubmissionTargetBase stagedAttachmentIds
+
+Frozen IDs of host attachments currently staged on this target, if any.
+
+```ts
+readonly stagedAttachmentIds?: readonly string[];
 ```

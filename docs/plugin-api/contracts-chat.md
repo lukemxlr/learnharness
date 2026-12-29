@@ -317,6 +317,7 @@ worker roles use their own model resolution.
 
 ```ts
 export interface ChatSettings {
+    practice?: import("../practice-config.ts").PracticeConfig;
     model?: {
         provider: string;
         id: string;
@@ -327,16 +328,23 @@ export interface ChatSettings {
 }
 ```
 
-**Related types:** [GoalLibrarySyncMeta](contracts-library.md#goallibrarysyncmeta), [SessionLibraryAccess](contracts-library.md#sessionlibraryaccess).
+**Related types:** [GoalLibrarySyncMeta](contracts-library.md#goallibrarysyncmeta), [PracticeConfig](practice-config.md#practiceconfig), [SessionLibraryAccess](contracts-library.md#sessionlibraryaccess).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
+- [practice](#chatsettings-practice)
 - [model](#chatsettings-model)
 - [model.provider](#chatsettings-modelprovider)
 - [model.id](#chatsettings-modelid)
 - [thinkingLevel](#chatsettings-thinkinglevel)
 - [libraryAccess](#chatsettings-libraryaccess)
 - [goalLibrarySync](#chatsettings-goallibrarysync)
+
+### ChatSettings practice
+
+```ts
+practice?: import("../practice-config.ts").PracticeConfig;
+```
 
 ### ChatSettings model
 
@@ -746,6 +754,7 @@ export interface SideChatMessage {
     text: string;
     quotes?: string[];
     quoteCitations?: string[];
+    image?: string;
     at: string;
     model?: string;
     requestId?: string;
@@ -762,6 +771,7 @@ export interface SideChatMessage {
 - [text](#sidechatmessage-text)
 - [quotes](#sidechatmessage-quotes)
 - [quoteCitations](#sidechatmessage-quotecitations)
+- [image](#sidechatmessage-image)
 - [at](#sidechatmessage-at)
 - [model](#sidechatmessage-model)
 - [requestId](#sidechatmessage-requestid)
@@ -805,6 +815,14 @@ Legacy string-only quotes remain readable without a guessed target.
 
 ```ts
 quoteCitations?: string[];
+```
+
+### SideChatMessage image
+
+Bounded PNG snapshot, base64 without a data URL prefix.
+
+```ts
+image?: string;
 ```
 
 ### SideChatMessage at

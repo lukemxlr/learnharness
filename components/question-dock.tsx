@@ -12,6 +12,7 @@ import { isInteractionScopeEligible, isPluginWidgetLocalKey } from "./plugin-inp
 import { isFocusedThinSelectKey } from "./thin-select-keys";
 import { PathInput, pathInputClassName } from "@/components/path-input";
 import { extractPastedAttachmentFiles, StagedAttachments } from "@/components/attachment-staging";
+import { PreviewTriggerButton, SubmissionPreviewDialog, SubmissionSheetBar, type SubmissionItemEntry } from "@/components/submission-preview";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { QuestionPreview } from "@/components/question-preview";
@@ -195,6 +196,8 @@ export interface QuestionDockProps {
 	onSubmit: (output: QuestionAnswerData) => void;
 	onPrepareSubmission?: PrepareBuiltinSubmission;
 	hasPendingInput?: (question: QuestionData) => boolean;
+	submissionItems?: (question: QuestionData) => readonly SubmissionItemEntry[];
+	onUseLatestSheet?: (staleAttachmentIds: readonly string[], include: (included: boolean) => void) => void;
 	preparing?: boolean;
 	/** Restore only this call's unconfirmed submission after recovery. */
 	savedAnswer?: ReturnType<ReturnType<typeof composerDraft>["field"]>;
@@ -245,6 +248,8 @@ export function QuestionDock({
 	onSubmit,
 	onPrepareSubmission,
 	hasPendingInput,
+	submissionItems,
+	onUseLatestSheet,
 	preparing,
 	savedAnswer,
 	initialDraft,
@@ -312,6 +317,8 @@ export function QuestionDock({
 					onSubmit={onSubmit}
 					onPrepareSubmission={onPrepareSubmission}
 					hasPendingInput={hasPendingInput}
+					submissionItems={submissionItems}
+					onUseLatestSheet={onUseLatestSheet}
 					preparing={preparing}
 					savedAnswer={savedAnswer}
 					initialDraft={initialDraft}
@@ -414,6 +421,8 @@ function QuestionDockForm({
 	onSubmit,
 	onPrepareSubmission,
 	hasPendingInput,
+	submissionItems,
+	onUseLatestSheet,
 	preparing,
 	savedAnswer,
 	initialDraft,
@@ -527,6 +536,7 @@ function QuestionDockForm({
 	// between questions, so each question starts fresh at 50.
 	const [confIdx, setConfIdx] = useState<number>(initialDraft?.confidenceIndex ?? DEFAULT_CONFIDENCE_INDEX);
 	const [confTouched, setConfTouched] = useState<boolean>(initialDraft?.confidenceTouched ?? false);
+	const [previewOpen, setPreviewOpen] = useState(false);
 	const selectMode: SelectMode = qd.mode === "multi-select" ? "multi-select" : "single-select";
 
 	// The PRIMARY dictation input (owner, STT round 1): while a question
@@ -562,6 +572,7 @@ function QuestionDockForm({
 	const toggle = (idx: number) => setSel(toggleOption(selectMode, sel, idx));
 
 	const hasAttachments = attachments.length > 0;
+	const activeItems = submissionItems?.(qd) ?? [];
 	const nativeCanSubmit =
 		qd.mode === "text"
 			? text.trim().length > 0 || hasAttachments
@@ -1279,6 +1290,11 @@ function QuestionDockForm({
 						onDismissError={onDismissUploadError}
 						className="px-2 pt-1 pb-1"
 					/>
+					<SubmissionSheetBar
+						items={activeItems}
+						disabled={compactionRunning || preparing || uploading}
+						onUseLatest={onUseLatestSheet}
+					/>
 					<div className="flex items-center justify-between gap-2 p-1">
 						<input
 							ref={fileInputRef}
@@ -1306,14 +1322,43 @@ function QuestionDockForm({
 						<span aria-hidden className={cn("pl-1 text-xs text-muted-foreground", !compactionRunning && "hidden sm:inline")}>
 								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
 						</span>
-						<Button
-							type="submit"
-							disabled={!canSubmit || compactionRunning || preparing || uploading}
-							className="ml-auto min-h-11 h-11 rounded-[6px] px-3.5 text-sm font-medium"
-						>
-							Submit answer
-						</Button>
+						<div className="ml-auto flex items-center gap-1.5">
+							{(activeItems.length > 0 || hasAttachments) && (
+								<PreviewTriggerButton
+									disabled={compactionRunning || preparing || uploading}
+									onClick={() => setPreviewOpen(true)}
+								/>
+							)}
+							<Button
+								type="submit"
+								disabled={!canSubmit || compactionRunning || preparing || uploading}
+								className="min-h-11 h-11 rounded-[6px] px-3.5 text-sm font-medium"
+							>
+								Submit answer
+							</Button>
+						</div>
 					</div>
+					<SubmissionPreviewDialog
+						open={previewOpen}
+						onClose={() => setPreviewOpen(false)}
+						onSubmit={() => submit()}
+						canSubmit={canSubmit}
+						submitLabel="Submit answer"
+						busy={compactionRunning || preparing || uploading}
+						content={{
+							selections: sel.dontKnow
+								? ["I don't know"]
+								: [
+									...[...sel.selected].flatMap(index => qd.options[index] ? [qd.options[index]!.label] : []),
+									...(sel.otherSelected && other.trim() ? [other.trim()] : []),
+								],
+							text: qd.mode === "text" ? text : thinking,
+							textLabel: qd.mode === "text" ? "Your answer" : "Your thinking",
+							...(kind === "quiz" && confTouched && !sel.dontKnow ? { confidence: CONFIDENCE_STOPS[confIdx] } : {}),
+							attachments,
+						}}
+						items={activeItems}
+					/>
 				</div>
 			</form>
 		</div>
