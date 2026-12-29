@@ -307,3 +307,89 @@ it("invalid starts and missing sources create no orphan session",async()=>{
 	}
 	assert.equal(chatStore.listChats().length,before);
 });
+
+it("in-session source switch unblocks revoked materials/mistakes while active submissions still work", async () => {
+	const { POST } = await import("../app/api/chats/[id]/practice/route.ts");
+	const { handleChatInput } = await import("../src/server/chat-handler.ts");
+	const chat = createPracticeChat("Revoked source");
+	chatStore.saveSettings(chat.id, {
+		...chatStore.getChat(chat.id)?.settings,
+		practice: { count: 3, difficulty: "Medium", source: "My materials", formats: ["Material-based"] },
+	});
+	// New turn blocked with 409 when no library access exists.
+	const blocked = await handleChatInput(chat.id, { type: "text", text: "Start" });
+	assert.equal(blocked.status, 409);
+
+	// Switching source to "New" via Practice options clears Material-based and unblocks the session.
+	const switched = await POST(new Request("http://localhost/practice", {
+		method: "POST",
+		body: JSON.stringify({ type: "source", value: "New", after: undefined }),
+	}), { params: Promise.resolve({ id: chat.id }) });
+	assert.equal(switched.status, 200);
+	const { engine } = scripted([
+		() => fauxAssistantMessage([fauxToolCall("problem", { ...POSE, difficulty: "Medium", source: "New", format: "Calculation" }, { id: "p-unblocked" })], { stopReason: "toolUse" }),
+		() => fauxAssistantMessage([fauxText("Good step.")]),
+	]);
+	const factory = practiceFactory(chat.id, engine);
+	await drainTurn(post(chat.id, { type: "text", text: "Start" }), factory);
+	assert.equal(activeProblemOf(chatStore.getChat(chat.id)!.messages)?.toolCallId, "p-unblocked");
+
+	// Even if source is switched back to My materials while p-unblocked is active, thinking submission still succeeds.
+	const back = await POST(new Request("http://localhost/practice", {
+		method: "POST",
+		body: JSON.stringify({ type: "source", value: "My materials", after: chatStore.getChat(chat.id)!.messages.at(-1)?.id }),
+	}), { params: Promise.resolve({ id: chat.id }) });
+	assert.equal(back.status, 200);
+	await drainTurn(post(chat.id, { type: "thinking", problemCallId: "p-unblocked", text: "My step" }), factory);
+	assert.equal(activeProblemOf(chatStore.getChat(chat.id)!.messages)?.toolCallId, "p-unblocked");
+});
+
+it("resuming parked Problem A synthesizes dismissal for Problem B and preserves A's statement; mid-problem nudges block solo step-up", async () => {
+	const { POST } = await import("../app/api/chats/[id]/practice/route.ts");
+	const dismissRoute = await import("../app/api/chats/[id]/dismiss/route.ts");
+	const { practiceProgress } = await import("../src/core/practice-progress.ts");
+	const chat = createPracticeChat("Park and nudge");
+	const cfg = { count: 3, difficulty: "Adaptive" as const, source: "Mixed" as const, formats: [] };
+	chatStore.saveSettings(chat.id, { ...chatStore.getChat(chat.id)?.settings, practice: cfg });
+	const poseA = { ...POSE, statement: "Problem A statement", difficulty: "Medium", source: "Mixed" };
+	const poseB = { ...POSE, statement: "Problem B statement", difficulty: "Medium", source: "Mixed" };
+	const { engine } = scripted([
+		() => fauxAssistantMessage([fauxToolCall("problem", poseA, { id: "call-A" })], { stopReason: "toolUse" }),
+		() => fauxAssistantMessage([fauxToolCall("problem", poseB, { id: "call-B" })], { stopReason: "toolUse" }),
+		() => fauxAssistantMessage([fauxText("Try factoring the first term.")]),
+		() => fauxAssistantMessage([fauxToolCall("conclude", { outcome: "solved", rung: "R0", summary: "Done." }, { id: "c-A" })], { stopReason: "toolUse" }),
+	]);
+	const factory = practiceFactory(chat.id, engine);
+
+	await drainTurn(post(chat.id, { type: "text", text: "go" }), factory);
+	// Park A ("later")
+	await dismissRoute.POST(new Request(`http://test/api/chats/${chat.id}/dismiss`, {
+		method: "POST", headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ input: { type: "dismiss-problem", problemCallId: "call-A", reason: "later" } }),
+	}), { params: Promise.resolve({ id: chat.id }) });
+	// Pose B, then dismiss B ("unclear")
+	await drainTurn(post(chat.id, { type: "text", text: "next" }), factory);
+	await dismissRoute.POST(new Request(`http://test/api/chats/${chat.id}/dismiss`, {
+		method: "POST", headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ input: { type: "dismiss-problem", problemCallId: "call-B", reason: "unclear" } }),
+	}), { params: Promise.resolve({ id: chat.id }) });
+
+	// Resume A: must synthesize conclude(dismissed) for B before A's resume marker, and restore A's statement.
+	const saved = () => chatStore.getChat(chat.id)!.messages;
+	const resumed = await POST(new Request("http://localhost/practice", {
+		method: "POST",
+		body: JSON.stringify({ type: "resume", value: "call-A", after: saved().at(-1)?.id }),
+	}), { params: Promise.resolve({ id: chat.id }) });
+	assert.equal(resumed.status, 200);
+	const synthB = saved().find(m =>
+		m.role === "assistant" && m.content.some(b => b.type === "toolCall" && b.name === "conclude" && b.arguments.outcome === "dismissed" && b.id.includes("call-B")),
+	);
+	assert.ok(synthB, "Problem B dismissal must be synthesized before resuming parked Problem A");
+	assert.equal(activeProblemOf(saved())?.toolCallId, "call-A");
+
+	// Mid-problem plain-text tutor nudge marks attempt non-solo so concluding with R0 does NOT propose stepping up.
+	await drainTurn(post(chat.id, { type: "thinking", problemCallId: "call-A", text: "first try" }), factory);
+	await drainTurn(post(chat.id, { type: "thinking", problemCallId: "call-A", text: "fixed" }), factory);
+	const afterConclude = practiceProgress(saved(), cfg);
+	assert.equal(afterConclude.proposal, undefined, "mid-problem tutor nudge must prevent false 'solved without hints' step-up proposal");
+});

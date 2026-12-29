@@ -200,12 +200,14 @@ export function admitPracticeProblem(gate: PracticeGate, input: { target?: strin
 			return invalidInputResult(toolName, ["Set difficulty to " + level + " and match the problem to that level."]);
 		if (!levels.some(l => l === input.difficulty))
 			return invalidInputResult(toolName, ["Invalid difficulty."]);
-		if (gate.config.source !== "Mixed" && input.source !== gate.config.source)
-			return invalidInputResult(toolName, ["Use source: " + gate.config.source]);
+		if (gate.progress.source !== "Mixed" && input.source !== gate.progress.source)
+			return invalidInputResult(toolName, ["Use source: " + gate.progress.source]);
 		if ((format && input.format !== format) || (input.format && !formats.some(f => f === input.format)))
 			return invalidInputResult(toolName, ["Use format: " + (format ?? formats.join(", "))]);
+		if (toolName !== "problem" && input.format?.endsWith("choice"))
+			return invalidInputResult(toolName, ["Use the native problem tool for choice formats."]);
 		if (input.format?.endsWith("choice") && (!input.choices || input.choices.length < 2 ||
-			input.choices.some(c => !c.trim()) || new Set(input.choices).size !== input.choices.length))
+			input.choices.some(c => !c.trim()) || new Set(input.choices.map(c => c.trim())).size !== input.choices.length))
 			return invalidInputResult(toolName, ["Provide distinct choices."]);
 	}
 	if ((targets?.graphNodes || targets?.competencies) && input.target?.length) {

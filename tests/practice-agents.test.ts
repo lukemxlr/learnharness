@@ -468,3 +468,35 @@ it("configured sessions pause after the last requested problem", async () => {
 	assert.equal((await concludeTool(gate).execute("done", CONCLUDE_INPUT as never)).isError,undefined);
 	assert.equal((await problemTool(gate).execute("extra",{...PROBLEM_INPUT,difficulty:"Medium"} as never)).isError,true);
 });
+
+it("admitPracticeProblem rejects plugin tools claiming native-only choice formats and trimmed duplicate choices", async () => {
+	const { admitPracticeProblem } = await import("../src/agent/tools/practice.ts");
+	const config = { count: 3, difficulty: "Medium", source: "Mixed", formats: ["Single choice"] } as const;
+	const gate = createPracticeGate({ chatId: "c", chatStore: { getChat: () => ({ messages: [], settings: { practice: config } }) } } as never);
+	const base = { statement: PROBLEM_INPUT.statement, target: [...PROBLEM_INPUT.target] };
+	const pluginRefused = admitPracticeProblem(
+		gate,
+		{ ...base, difficulty: "Medium", source: "Mixed", format: "Single choice", choices: ["A", "B"] },
+		undefined,
+		"coding_problem",
+	);
+	assert.equal(pluginRefused?.isError, true, "plugin problem tool must not silently fall back on native-only choice format");
+	assert.equal(gate.problemActive, false);
+
+	const dupRefused = admitPracticeProblem(
+		gate,
+		{ ...base, difficulty: "Medium", source: "Mixed", format: "Single choice", choices: ["A", "A "] },
+		undefined,
+		"problem",
+	);
+	assert.equal(dupRefused?.isError, true, "choices that match after trimming must be rejected");
+	assert.equal(gate.problemActive, false);
+
+	const valid = admitPracticeProblem(
+		gate,
+		{ ...base, difficulty: "Medium", source: "Mixed", format: "Single choice", choices: ["A", "B"] },
+		undefined,
+		"problem",
+	);
+	assert.equal(valid, undefined);
+});

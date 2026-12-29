@@ -565,7 +565,10 @@ export function Chat({
 			body: JSON.stringify({ ...action, ...(value ? {value} : {}), after: canonicalMessages.at(-1)?.id }),
 		});
 		await readRecord();
-		if (!response.ok) throw new Error((await response.json()).error);
+		if (!response.ok) {
+			const err = await response.json().catch(() => null);
+			throw new Error(err?.error ?? "Could not save your choice.");
+		}
 	}, [chatId, canonicalMessages, readRecord]);
 	const confirmAbort = useCallback(
 		(mode: AbortMode, reason?: ProblemSkipReason) => {

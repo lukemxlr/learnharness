@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { HostDialog } from "./host-dialog";
-import { levels, type PracticeConfig } from "@/src/core";
+import { levels, sources, type PracticeConfig } from "@/src/core";
 import { type practiceProgress, type PracticeAction, type Support } from "@/src/core";
 
 const button = "min-h-11 rounded-lg border px-3 text-sm hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background disabled:opacity-50";
@@ -30,6 +30,7 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 	const done = config && p.completed >= p.goal;
 	const blocked = pending || busy;
 	const act = async (action: PracticeAction, value?: string, close = false) => {
+		if (blocked) return;
 		setPending(true);
 		setError("");
 		try {
@@ -72,7 +73,7 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 			<div className="flex items-center justify-between"><h2 className="font-title text-xl">Practice</h2>
 				<button type="button" className="min-h-11 px-2 text-sm" onClick={() => onOpen(false)}>Close</button></div>
 			{error && <p role="alert">{error}</p>}
-			{config && <p className="text-sm text-muted-foreground">{config.source} · {config.formats.join(", ") || "Automatic types"} · {p.completed} of {p.goal} completed</p>}
+			{config && <p className="text-sm text-muted-foreground">{p.source} · {p.formats.join(", ") || "Automatic types"} · {p.completed} of {p.goal} completed</p>}
 			<fieldset disabled={blocked} className="space-y-4">
 				{active && <>
 					<div className="flex flex-wrap gap-2">
@@ -96,6 +97,11 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 						<button type="button" className={button} onClick={() => void act({type:"accept"},p.proposal?.level)}>Change level</button>{" "}
 						<button type="button" className={button} onClick={() => void act({type:"keep"},p.proposal?.level)}>Keep level</button>
 					</div>}
+				</div>
+				<div><h3 className="mb-2 text-sm font-medium">Source for upcoming problems</h3>
+					<div className="flex flex-wrap gap-2">{sources.map(value =>
+						<button key={value} type="button" className={button} aria-pressed={value === p.source}
+							onClick={() => void act({type:"source", value})}>{value}</button>)}</div>
 				</div>
 				{active ? <div className="flex flex-wrap gap-2 border-t pt-3">
 					<button type="button" className={button} onClick={() => { onOpen(false); dismiss("later"); }}>Try later</button>

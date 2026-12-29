@@ -1,5 +1,5 @@
-import { activeProblemOf, emit, newMessageId, originalProblem, type LhMarkerMessage } from "@/src/core";
-import { levels } from "@/src/core";
+import { activeProblemOf, concludedByDismissalPair, emit, newMessageId, originalProblem, pendingProblemDismissalOf, type LhMarkerMessage } from "@/src/core";
+import { levels, sources } from "@/src/core";
 import { practiceProgress, type PracticeAction } from "@/src/core";
 import { compactionInFlight, getChat, isTurnRunning, stores } from "@/src/server";
 
@@ -26,6 +26,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 		case "level":
 			if (value === "Adaptive" || levels.includes(value)) action = { type, value };
 			break;
+		case "source":
+			if (sources.includes(value)) action = { type, value };
+			break;
 		case "accept": case "keep":
 			if (p.proposal && value === p.proposal.level) action = { type };
 			break;
@@ -46,7 +49,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 	if (!action) return Response.json({ error: "This action no longer applies." }, { status: 400 });
 	const marker: LhMarkerMessage = { id: newMessageId(), role: "custom", customType: "practice-action",
 		details: { ...action, problemCallId }, display: false, content, timestamp: Date.now() };
-	stores.chatStore.saveMessages(id, [...messages, marker]);
+	const pendingDismissal = action.type === "resume" ? pendingProblemDismissalOf(messages) : null;
+	const prelude = pendingDismissal && pendingDismissal !== problemCallId
+		? concludedByDismissalPair(pendingDismissal)
+		: [];
+	stores.chatStore.saveMessages(id, [...messages, ...prelude, marker]);
 	emit("record-changed", { chatId: id });
 	return Response.json({ ok: true });
 }
