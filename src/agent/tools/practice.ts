@@ -125,13 +125,10 @@ export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 	const record = ctx.chatStore.getChat(ctx.chatId);
 	const last = record?.messages.at(-1);
 	const progress = record ? practiceProgress(record.messages, record.settings?.practice) : undefined;
-	const lastIsInterimCheck = last?.role === "custom" &&
-		last.customType === "practice-action" &&
-		(last.details as { type?: string } | undefined)?.type === "interim-check";
 	return {
 		config: record ? sessionPractice(record.messages, record.settings?.practice) : undefined,
 		progress,
-		supportOnly: Boolean(progress?.help) || lastIsInterimCheck,
+		supportOnly: Boolean(progress?.help || progress?.interimPending),
 		problemActive: record ? activeProblemOf(record.messages) !== null : false,
 		...(record && last?.role === "custom" && last.customType === "practice-next" ? { retest: pendingRetest(record.messages) } : {}),
 	};

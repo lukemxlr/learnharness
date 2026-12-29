@@ -351,7 +351,7 @@ export function Chat({
 	// (core/view.ts projectView); sends are ONE explicit input event each
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
-	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, replayDemoIds, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, getLastStreamActivityAt, setReattachSettled } =
+	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, replayDemoIds, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, status, evaluating, error, stop, clearError, resumeStream, getLastStreamActivityAt, getLastSendError, setReattachSettled } =
 		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight });
 
 	const controller = useOptionalInteractionLayers();
@@ -882,44 +882,6 @@ export function Chat({
 		});
 	}, [surfaceTarget]);
 
-	const sendPracticeInterimCheck = useCallback(async (request: {
-		intent: InterimCheckIntent;
-		focusStep?: string;
-		image: { mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; data: string };
-	}) => {
-		const live = submissionLive.current;
-		const active = activeProblemOf(live.nativeMessages);
-		const occurrence = activeProblemOccurrenceOf(live.nativeMessages);
-		if (kind !== "practice" || !active || active.pluginProblem || !occurrence) {
-			throw new Error("Interim check is only available on an active practice problem.");
-		}
-		if (busyRef.current || compactingRef.current || !live.ready) {
-			throw new Error("Wait for the current response to finish before requesting an interim check.");
-		}
-		const accepted = await send({
-			type: "interim-check",
-			problemCallId: occurrence.toolCallId,
-			occurrence,
-			intent: request.intent,
-			...(request.focusStep ? { focusStep: request.focusStep } : {}),
-			images: [{ type: "image", mimeType: request.image.mimeType, data: request.image.data }],
-		});
-		if (!accepted) {
-			throw new Error("Could not request interim check. Your draft has been kept.");
-		}
-	}, [kind, send]);
-
-	useEffect(() => {
-		if (!surfaceTarget) return;
-		return registerSurfaceInterimCheck(surfaceTarget, async (req) => {
-			await sendPracticeInterimCheck({
-				intent: req.intent,
-				focusStep: req.focusStep,
-				image: { mimeType: req.image.mimeType, data: req.image.data },
-			});
-		});
-	}, [surfaceTarget, sendPracticeInterimCheck]);
-
 	const questionBucket = questionTargetKey ? (stagedByTarget[questionTargetKey] ?? emptyStagedBucket) : emptyStagedBucket;
 	const practiceBucket = practiceTargetKey ? (stagedByTarget[practiceTargetKey] ?? emptyStagedBucket) : emptyStagedBucket;
 	const composerBucket = stagedByTarget.composer ?? emptyStagedBucket;
@@ -1055,6 +1017,91 @@ export function Chat({
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const recordSelectedModel = useCallback((model: string | undefined) => { submissionModel.observe(model); setSelectedModel(model); }, [submissionModel]);
 	const [setupOpen, setSetupOpen] = useState(false);
+	const interimCheckInFlightRef = useRef(false);
+	const sendPracticeInterimCheck = useCallback(async (request: {
+		intent: InterimCheckIntent;
+		focusStep?: string;
+		occurrence?: import("@/src/core").PluginSubmissionOccurrence;
+		image: { mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; data: string };
+	}, options?: { locked?: boolean }) => {
+		const locked = !!options?.locked;
+		if (!locked && (interimCheckInFlightRef.current || submissionRunner.occupied)) {
+			throw new Error("Another submission or check is already in progress.");
+		}
+		if (!submissionMounted.current) {
+			throw new Error("This session is no longer active.");
+		}
+		const live = submissionLive.current;
+		const active = activeProblemOf(live.nativeMessages);
+		const occurrence = activeProblemOccurrenceOf(live.nativeMessages);
+		if (kind !== "practice" || !active || active.pluginProblem || !occurrence) {
+			throw new Error("Interim check is only available on an active practice problem.");
+		}
+		if (request.occurrence && pluginQuestionOccurrenceKey(occurrence) !== pluginQuestionOccurrenceKey(request.occurrence)) {
+			throw new Error("The active problem changed while preparing the sheet. Your draft has been kept.");
+		}
+		if (practiceProgress(live.nativeMessages, practiceConfig).help) {
+			throw new Error("Return to the problem before requesting an interim check.");
+		}
+		if (busyRef.current || compactingRef.current || !live.ready || submissionRunner.occupied) {
+			throw new Error("Wait for the current response to finish before requesting an interim check.");
+		}
+		if (zeroKeys) {
+			setSetupOpen(true);
+			throw new Error("Configure a provider key before requesting an interim check.");
+		}
+		if (selectedModelUnavailable(catalog, selectedModel)) {
+			openModelPicker();
+			throw new Error("Select an available model before requesting an interim check.");
+		}
+		if (!locked) interimCheckInFlightRef.current = true;
+		try {
+			await new Promise<void>((resolve, reject) => {
+				let accepted = false;
+				void send(
+					{
+						type: "interim-check",
+						problemCallId: occurrence.toolCallId,
+						occurrence,
+						intent: request.intent,
+						...(request.focusStep ? { focusStep: request.focusStep } : {}),
+						images: [{ type: "image", mimeType: request.image.mimeType, data: request.image.data }],
+					},
+					() => {
+						accepted = true;
+						resolve();
+					},
+				).then(
+					(ok) => {
+						if (accepted || ok) { resolve(); return; }
+						const serverMsg = getLastSendError();
+						const message = serverMsg && !parseModelsRefusal(serverMsg) && !parseProviderKeyRefusal(serverMsg)
+							? serverMsg
+							: "Could not request interim check. Your draft has been kept.";
+						reject(new Error(message));
+					},
+					(err) => {
+						if (!accepted) reject(err);
+					},
+				);
+			});
+		} finally {
+			if (!locked) interimCheckInFlightRef.current = false;
+		}
+	}, [kind, practiceConfig, zeroKeys, catalog, selectedModel, openModelPicker, send, getLastSendError, submissionRunner]);
+
+	useEffect(() => {
+		if (!surfaceTarget) return;
+		return registerSurfaceInterimCheck(surfaceTarget, async (req) => {
+			await sendPracticeInterimCheck({
+				intent: req.intent,
+				focusStep: req.focusStep,
+				occurrence: req.occurrence,
+				image: { mimeType: req.image.mimeType, data: req.image.data },
+			});
+		});
+	}, [surfaceTarget, sendPracticeInterimCheck]);
+
 	const openingDraftRef = useRef<string | null>(null);
 	const [openingError, setOpeningError] = useState(false);
 	const openingMountedRef = useRef(false);
@@ -1110,7 +1157,7 @@ export function Chat({
 	};
 	const prepareThinking: PrepareThinkingSubmission = (capture, clear) => {
 		const target = thinkingTarget();
-		if (!target || busyRef.current || compacting) return;
+		if (!target || busyRef.current || compacting || interimCheckInFlightRef.current) return;
 		const practiceKey = practiceTargetKey;
 		if (!practiceKey) return;
 		if ((stagedByTargetRef.current[practiceKey]?.uploadingCount ?? 0) > 0) return;
@@ -2896,18 +2943,44 @@ export function Chat({
 					practiceSubmissionItems={practiceSubmissionItems}
 					onUseLatestPracticeSheet={practiceTargetKey ? (staleIds, include) => replaceStagedAttachmentsWithLive(practiceTargetKey, staleIds, include) : undefined}
 					onRequestPracticeInterimCheck={kind === "practice" && activeProblem && !activeProblem.pluginProblem ? async (intent, focusStep) => {
-						const controller = new AbortController();
+						if (interimCheckInFlightRef.current || submissionRunner.occupied) {
+							throw new Error("Another submission or check is already in progress.");
+						}
+						const liveBefore = submissionLive.current;
+						if (practiceProgress(liveBefore.nativeMessages, practiceConfig).help) {
+							throw new Error("Return to the problem before requesting an interim check.");
+						}
+						if (busyRef.current || compactingRef.current || !liveBefore.ready) {
+							throw new Error("Wait for the current response to finish before requesting an interim check.");
+						}
+						if (zeroKeys) {
+							setSetupOpen(true);
+							throw new Error("Configure a provider key before requesting an interim check.");
+						}
+						if (selectedModelUnavailable(catalog, selectedModel)) {
+							openModelPicker();
+							throw new Error("Select an available model before requesting an interim check.");
+						}
 						const target = thinkingTarget();
+						const expectedOccurrence = target?.problem.occurrence;
 						const entries = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
 						const capture = entries.find(e => typeof e.item.captureFullSheet === "function")?.item.captureFullSheet;
-						if (!capture) throw new Error("No drawing sheet is available to check.");
-						const image = await capture(controller.signal);
-						if (!image) throw new Error("Draw on your sheet first before requesting an interim check.");
-						await sendPracticeInterimCheck({
-							intent,
-							focusStep,
-							image: { mimeType: image.mimeType as "image/png" | "image/jpeg" | "image/webp" | "image/gif", data: image.data },
-						});
+						if (!expectedOccurrence || !capture) throw new Error("No drawing sheet is available to check.");
+						interimCheckInFlightRef.current = true;
+						try {
+							const controller = new AbortController();
+							const image = await capture(controller.signal);
+							if (!submissionMounted.current) throw new Error("This session is no longer active.");
+							if (!image) throw new Error("Draw on your sheet first before requesting an interim check.");
+							await sendPracticeInterimCheck({
+								intent,
+								focusStep,
+								occurrence: expectedOccurrence,
+								image: { mimeType: image.mimeType as "image/png" | "image/jpeg" | "image/webp" | "image/gif", data: image.data },
+							}, { locked: true });
+						} finally {
+							interimCheckInFlightRef.current = false;
+						}
 					} : undefined}
 					onPreparePluginQuestion={preparePluginQuestion}
 					preparing={submissionRunner.occupied}

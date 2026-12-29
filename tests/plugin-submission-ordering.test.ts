@@ -165,6 +165,21 @@ test("requestInterimCheck and captureFullSheet validate inputs, block unsafe MIM
 	off();
 	assert.equal(await items[0]!.item.captureFullSheet!(new AbortController().signal), null);
 
+	// Optional occurrence is validated and forwarded when provided; malformed occurrence rejects.
+	const occ = { messageId: "m1", contentIndex: 0, toolCallId: "prob-1", toolName: "problem" };
+	await context.requestInterimCheck!(target.surfaceTarget, {
+		intent: "direction",
+		occurrence: occ,
+		image: { mimeType: "image/png", data: png },
+	});
+	assert.deepEqual((received.at(-1) as { occurrence?: unknown })?.occurrence, occ);
+
+	await assert.rejects(() => context.requestInterimCheck!(target.surfaceTarget, {
+		intent: "direction",
+		occurrence: { messageId: "", contentIndex: -1, toolCallId: "prob-1", toolName: "problem" } as never,
+		image: { mimeType: "image/png", data: png },
+	}), /occurrence/i);
+
 	// Unloaded plugin cannot invoke requestInterimCheck.
 	manager.reconcile([]);
 	await assert.rejects(() => context.requestInterimCheck!(target.surfaceTarget, {

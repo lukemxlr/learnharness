@@ -107,6 +107,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const interimCheck = view.input.type === "thinking" && typeof ctx.requestInterimCheck === "function"
       ? async (intent: InterimCheckIntent, focusStep?: string) => {
         if (disposed || signal.aborted) return;
+        const expectedOccurrence = view.input.type === "thinking" ? view.input.problem.occurrence : undefined;
         mounted?.flush();
         const captured = sheets.capture(state, questionKey);
         if (!captured) return;
@@ -115,6 +116,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
         await ctx.requestInterimCheck!(target, {
           intent,
           ...(focusStep ? { focusStep } : {}),
+          ...(expectedOccurrence ? { occurrence: expectedOccurrence } : {}),
           image: { mimeType: "image/png", data: png.data, filename: "interim-check.png" },
         });
       }
@@ -209,6 +211,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const interimCheck = context.view.input.type === "thinking" && typeof ctx.requestInterimCheck === "function"
       ? async (intent: InterimCheckIntent, focusStep?: string) => {
         if (pad.closed || pad.controller.signal.aborted) return;
+        const expectedOccurrence = context.view?.input.type === "thinking" ? context.view.input.problem.occurrence : undefined;
         pad.mounted?.flush();
         const captured = sheets.capture(state, questionKey);
         if (!captured) return;
@@ -217,6 +220,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
         await ctx.requestInterimCheck!(context.surfaceTarget, {
           intent,
           ...(focusStep ? { focusStep } : {}),
+          ...(expectedOccurrence ? { occurrence: expectedOccurrence } : {}),
           image: { mimeType: "image/png", data: png.data, filename: "interim-check.png" },
         });
       }

@@ -29,7 +29,7 @@
  */
 
 import type { QuestionAnswerData } from "./question-core.ts";
-import { INTERIM_CHECK_LABELS, interimCheckIntents, support, type InterimCheckIntent, type Support } from "./practice-progress.ts";
+import { INTERIM_CHECK_LABELS, interimCheckIntents, practiceProgress, support, type InterimCheckIntent, type Support } from "./practice-progress.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { parseAttachmentRefArray, type AttachmentRef } from "./contracts/attachments.ts";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
@@ -374,7 +374,7 @@ export function inputAppends(
 	input: ChatInput,
 ): LhMessage[] {
 	assertPluginQuestionInputAllowed(record.messages, input);
-	assertNativeSubmissionTarget(record.messages, input);
+	assertNativeSubmissionTarget(record.messages, input, record.kind);
 	switch (input.type) {
 		case "practice-help": {
 			const active = activeProblemOf(record.messages);
@@ -454,8 +454,20 @@ export function inputAppends(
 
 /** Reusable post-await guard against canonical saved truth. Legacy text-only
  * callers retain their existing ID-based contract; fresh images require binding. */
-export function assertNativeSubmissionTarget(messages: readonly LhMessage[], input: ChatInput): void {
+export function assertNativeSubmissionTarget(messages: readonly LhMessage[], input: ChatInput, kind?: string): void {
 	if (input.type !== "answer" && input.type !== "thinking" && input.type !== "interim-check") return;
+	if (input.type === "interim-check") {
+		if (kind !== undefined && kind !== "practice") {
+			throw new ChatInputError("Interim check is only available on an active native practice problem.");
+		}
+		const activeProblem = activeProblemOf(messages);
+		if (!activeProblem || activeProblem.toolCallId !== input.problemCallId || activeProblem.pluginProblem) {
+			throw new ChatInputError("Interim check is only available on an active native practice problem.");
+		}
+		if (practiceProgress(messages).help) {
+			throw new ChatInputError("Return to the problem before requesting an interim check.");
+		}
+	}
 	const hasImages = input.type === "answer"
 		? Object.values(input.answer.images ?? {}).some(images => images?.length) || !!input.answer.attachments?.length
 		: input.type === "interim-check"

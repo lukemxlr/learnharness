@@ -100,8 +100,8 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 				case "interim-check":
 					if (last && action.problemCallId === last) interimPending = true;
 					break;
-				case "solution": solution = assisted = true; break;
-				case "stuck": stuck = true; break;
+				case "solution": solution = assisted = true; interimPending = false; break;
+				case "stuck": stuck = true; interimPending = false; break;
 				case "return": help = undefined; interimPending = false; break;
 				case "resume": {
 					const saved = parked.get(action.problemCallId);
@@ -118,6 +118,14 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 			}
 			continue;
 		}
+		if (m.role === "user") {
+			interimPending = false;
+			continue;
+		}
+		if (m.role === "custom" && (m.customType === "compaction" || m.customType === "subagent-steer" || m.customType === "subagent-abort")) {
+			interimPending = false;
+			continue;
+		}
 		if (last && m.role === "custom") {
 			if (m.customType === "practice-thinking" && (m.details as {problemCallId?: string})?.problemCallId === last) { answered = true; interimPending = false; }
 			if (m.customType === "plugin-problem-submission") { answered = true; interimPending = false; }
@@ -132,10 +140,11 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 			interimPending = false;
 		}
 		if (m.role !== "assistant") continue;
-		if (m.stopReason === "aborted" || m.stopReason === "error") {
+		if (m.stopReason === "aborted") {
 			interimPending = false;
 			continue;
 		}
+		if (m.stopReason === "error") continue;
 		const closesHere = m.content.some(b => b.type === "toolCall" && clean.has(b.id) && b.name === "conclude");
 		let posesHere = false;
 		for (const [contentIndex, b] of m.content.entries()) {
@@ -147,7 +156,7 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 		for (const [contentIndex, b] of m.content.entries()) {
 			if (b.type === "text" && b.text.trim()) {
 				if (help) assisted = true;
-				else if (interimPending) { assisted = true; interimPending = false; }
+				else if (interimPending) assisted = true;
 				else if (last && !closesHere && !posesHere) uncertain = true;
 			}
 			if (b.type !== "toolCall" || !clean.has(b.id)) continue;
@@ -174,8 +183,9 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 			const declared = (pose.input as { difficulty?: Level }).difficulty;
 			if (!level && declared && levels.includes(declared)) level = declared;
 		}
+		if (m.stopReason !== "toolUse") interimPending = false;
 	}
-	return { replace, level, difficulty, source, formats: selectedFormats, proposal, completed, goal, extended, last, rating, help, assisted, solution, stuck, parked,
+	return { replace, level, difficulty, source, formats: selectedFormats, proposal, completed, goal, extended, last, rating, help, interimPending, assisted, solution, stuck, parked,
 		adjustment: difficulty === "Adaptive" ? adjustment : "",
 		format: selectedFormats.length ? selectedFormats[completed % selectedFormats.length] : undefined };
 }

@@ -167,7 +167,7 @@ export function mountSheet(
     }
   };
   const canUseEditingShortcuts = () => {
-    if (disposed || signal.aborted || staging || isInteracting()) return false;
+    if (disposed || signal.aborted || staging || checking || isInteracting()) return false;
     const focused = document.activeElement;
     return (
       focused instanceof HTMLElement &&
@@ -296,7 +296,7 @@ export function mountSheet(
     "drawing-pad-top-btn drawing-pad-zoom-btn",
     "Reset zoom",
     () => {
-      if (disposed || signal.aborted || staging) return;
+      if (disposed || signal.aborted || staging || checking) return;
       sheets.setCamera(state, currentDraft(), { x: 0, y: 0 }, DEFAULT_ZOOM);
     },
     "100%",
@@ -509,7 +509,7 @@ export function mountSheet(
     const zoomPct = Math.round(draft.zoom * 100);
     zoomBtn.textContent = `${zoomPct}%`;
     const isDefaultCamera = Math.abs(draft.zoom - DEFAULT_ZOOM) < 0.005 && Math.abs(draft.pan.x) < 0.5 && Math.abs(draft.pan.y) < 0.5;
-    zoomBtn.disabled = staging || isDefaultCamera;
+    zoomBtn.disabled = staging || checking || isDefaultCamera;
     for (const key of ["light", "dark", "app"] as const) {
       themeButtons[key].setAttribute("aria-pressed", String(draft.paperTheme === key));
     }
@@ -543,9 +543,9 @@ export function mountSheet(
     const focused = document.activeElement;
     undoBtn.disabled = !canUndo();
     redoBtn.disabled = !canRedo();
-    clearBtn.disabled = staging || busy || (!draft.strokes.length && !draft.redoStack.length && isDefaultCamera);
+    clearBtn.disabled = staging || checking || busy || (!draft.strokes.length && !draft.redoStack.length && isDefaultCamera);
     // Disabling a focused control drops keyboard shortcuts out of the sheet.
-    if (!busy && !staging && [undoBtn, redoBtn, clearBtn].some(button => button === focused && button.disabled)) {
+    if (!busy && !staging && !checking && [undoBtn, redoBtn, clearBtn].some(button => button === focused && button.disabled)) {
       viewport.focus({ preventScroll: true });
     }
 

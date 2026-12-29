@@ -350,6 +350,7 @@ export class SessionModel {
 	private evaluationOwner: AbortController | null = null;
 	/** Request/loop failures are transient; provider failures derive from messages. */
 	private errorValue: { message: string } | null = null;
+	private lastSendErrorValue: string | null = null;
 	/** Dismissing a banner must not authorize an automatic replacement turn. */
 	private automaticContinuationBlocked = false;
 	/** A completed failure from THIS consume, not the previous attempt's record. */
@@ -439,6 +440,10 @@ export class SessionModel {
 
 	get lastStreamActivityAt(): number {
 		return this.lastStreamActivityAtValue;
+	}
+
+	get lastSendError(): string | null {
+		return this.lastSendErrorValue;
 	}
 
 	/** Mutate model state + notify (the hook re-renders). */
@@ -928,6 +933,7 @@ export class SessionModel {
 	 */
 	async send(input: ChatInput, onAccepted?: () => void, questionKey?: string, onDeliverySettled?: () => void): Promise<boolean> {
 		let deliverySettled = false;
+		this.lastSendErrorValue = null;
 		const settleDelivery = () => { if (!deliverySettled) { deliverySettled = true; onDeliverySettled?.(); } };
 		const refused = () => { settleDelivery(); return false; };
 		const recovering = this.statusValue === "error";
@@ -943,7 +949,7 @@ export class SessionModel {
 			if (!active || active.problemId !== input.problemId || !occurrence || !samePluginQuestionOccurrence(occurrence, input.occurrence) ||
 				this.pluginProblemAvailability?.problemId !== active.problemId || this.pluginProblemAvailability.status !== "available") return refused();
 		}
-		if (input.type === "thinking" && activeProblemOf(this.base)?.pluginProblem) return refused();
+		if ((input.type === "thinking" || input.type === "interim-check") && activeProblemOf(this.base)?.pluginProblem) return refused();
 		const subject = input.type === "answer" ? pendingQuestionOf(this.nativeHistory()) : null;
 		// A render-scoped answer must not move to another occurrence sharing
 		// its id. This identity is local only; the server's wire is unchanged.
@@ -951,8 +957,9 @@ export class SessionModel {
 			(subject?.key !== questionKey || subject.toolCallId !== input.toolCallId)) return refused();
 		const expectedKey = questionKey ?? (input.type === "answer" && subject?.toolCallId === input.toolCallId ? subject.key : undefined);
 		const imageBearing = input.type === "text" || input.type === "thinking" ? !!input.images?.length
-			: input.type === "answer" ? Object.values(input.answer.images ?? {}).some(images => images?.length)
-				: (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") && Object.values(input.images ?? {}).some(images => images?.length);
+			: input.type === "interim-check" ? input.images.length > 0
+				: input.type === "answer" ? Object.values(input.answer.images ?? {}).some(images => images?.length)
+					: (input.type === "plugin-question-answer" || input.type === "plugin-problem-submission") && Object.values(input.images ?? {}).some(images => images?.length);
 		this.retireImagePreview(this.imagePreview?.owner ?? null);
 		this.releaseImagePost(this.imagePostOwner);
 		this.consumeAbort?.abort();
@@ -1061,7 +1068,7 @@ export class SessionModel {
 				// flow parses them. Retry's 400s are ordinary user-facing
 				// guidance, so show their error text without JSON syntax.
 				let message = (await res.text()) || `The send failed (${res.status}).`;
-				if ((input.type === "retry" || input.type === "retry-question") && res.status === 400) {
+				if ((input.type === "retry" || input.type === "retry-question" || input.type === "interim-check") && res.status === 400) {
 					try {
 						const refusal = JSON.parse(message) as { error?: unknown } | null;
 						if (typeof refusal?.error === "string" && refusal.error.length > 0) message = refusal.error;
@@ -1092,6 +1099,7 @@ export class SessionModel {
 			return true;
 		} catch (err) {
 			settleDelivery();
+			this.lastSendErrorValue = (err as Error).message;
 			if (imageBearing && !accepted) this.retireImagePreview(controller);
 			const failedOpening = input.type === "text" && onAccepted !== undefined && !accepted;
 			if (failedOpening) {

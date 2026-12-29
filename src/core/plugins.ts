@@ -345,6 +345,8 @@ export interface PluginInterimCheckInput {
 	readonly focusStep?: string;
 	/** Full current sheet PNG (never automatically triggered). */
 	readonly image: PluginStagedImageInput;
+	/** Optional exact problem occurrence captured before async sheet export. */
+	readonly occurrence?: import("./plugin-submissions.ts").PluginSubmissionOccurrence;
 }
 export interface PluginRegisteredSidePanel {
 	/** Stable, plugin-local ID. One opening per exact view; never encode drafts or content. */

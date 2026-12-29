@@ -253,9 +253,10 @@ export function validatePluginInterimCheckInput(value: unknown): {
 		readonly data: string;
 		readonly filename?: string;
 	};
+	readonly occurrence?: PluginSubmissionOccurrence;
 } {
 	const item = object(clonePluginQuestionJson(value));
-	keys(item, ["intent", "focusStep", "image"], ["intent", "image"]);
+	keys(item, ["intent", "focusStep", "image", "occurrence"], ["intent", "image"]);
 	if (typeof item.intent !== "string" || !Object.hasOwn(interimCheckIntents, item.intent)) {
 		throw new Error("Interim check intent must be check-work, direction, hint, or explain-step");
 	}
@@ -267,10 +268,30 @@ export function validatePluginInterimCheckInput(value: unknown): {
 		throw new Error("Interim check focusStep must be at most 300 characters");
 	}
 	const image = validatePluginStagedImageInput(item.image);
+	let occurrence: PluginSubmissionOccurrence | undefined;
+	if (item.occurrence !== undefined) {
+		const occ = object(item.occurrence);
+		keys(occ, ["messageId", "contentIndex", "toolCallId", "toolName"], ["messageId", "contentIndex", "toolCallId", "toolName"]);
+		if (
+			typeof occ.messageId !== "string" || !occ.messageId.trim() ||
+			typeof occ.contentIndex !== "number" || !Number.isInteger(occ.contentIndex) || occ.contentIndex < 0 ||
+			typeof occ.toolCallId !== "string" || !occ.toolCallId.trim() ||
+			typeof occ.toolName !== "string" || !occ.toolName.trim()
+		) {
+			throw new Error("Interim check occurrence must contain valid messageId, contentIndex, toolCallId, and toolName");
+		}
+		occurrence = Object.freeze({
+			messageId: occ.messageId,
+			contentIndex: occ.contentIndex,
+			toolCallId: occ.toolCallId,
+			toolName: occ.toolName,
+		});
+	}
 	return Object.freeze({
 		intent: item.intent as InterimCheckIntent,
 		...(focusStep ? { focusStep } : {}),
 		image,
+		...(occurrence ? { occurrence } : {}),
 	});
 }
 

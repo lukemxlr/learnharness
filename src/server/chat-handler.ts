@@ -338,7 +338,7 @@ export async function handleChatInput(
 	if (automaticTurn && turnRequiresForeground(chatId)) return foregroundRefusalResponse();
 	try {
 		assertPluginQuestionInputAllowed(record.messages, input);
-		if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input);
+		if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input, record.kind);
 		if (input.type === "plugin-problem-submission") requirePluginProblemTarget(record, input);
 		if (input.type === "plugin-question-answer") {
 			const pending = pendingPluginQuestionOf(record.messages);
@@ -593,7 +593,7 @@ export async function handleChatInput(
 				if (submissionImagePolicyKey(checked) !== capturedPolicy || checked.level !== conversationEngine.level) return false;
 			}
 			assertPluginQuestionInputAllowed(record.messages, input);
-			if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input);
+			if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input, record.kind);
 			if (input.type === "plugin-problem-submission") requirePluginProblemTarget(record, input);
 			if (input.type === "plugin-question-answer") {
 				const pending = pendingPluginQuestionOf(record.messages);

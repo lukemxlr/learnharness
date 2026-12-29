@@ -15,6 +15,7 @@ process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
 const {
 	ChatInputError,
 	INTERIM_CHECK_LABELS,
+	activeProblemOf,
 	inputAppends,
 	interimCheckIntents,
 	parseChatInput,
@@ -22,6 +23,7 @@ const {
 	projectView,
 	toLlmMessages,
 } = await import("../src/core/index.ts");
+const { SessionModel } = await import("../components/session-core.ts");
 const { concludeTool, createPracticeGate } = await import("../src/agent/tools/practice.ts");
 const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
 const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
@@ -316,5 +318,260 @@ describe("B06 interim-check core contract, gate, progress, and view", () => {
 		assert.equal(evA!.independence, "assisted", "successful interim check records assisted independence");
 		assert.equal(evA!.original.outcome, "solved_with_hints", "successful interim check downgrades solved to solved_with_hints");
 		assert.equal(evA!.original.rung, "R1", "successful interim check upgrades rung from R0 to R1");
+	});
+
+	it("preserves interimPending and supportOnly across retryable error and toolUse, clears on abort/compaction/terminal stop, and credits help on retry", async () => {
+		const base = posedPracticeMessages("prob-retry", "msg-pose-retry");
+		const occRetry = { messageId: "msg-pose-retry", contentIndex: 0, toolCallId: "prob-retry", toolName: "problem" };
+		const req = inputAppends(
+			{ kind: "practice", messages: base },
+			parseChatInput({ type: "interim-check", problemCallId: "prob-retry", occurrence: occRetry, intent: "check-work", images: [PNG_IMG] }),
+		);
+
+		// 1. Retryable assistant(error) keeps supportOnly=true so Retry cannot conclude the problem.
+		const afterError: LhMessage[] = [...base, ...req, assistantText("msg-err-retry", "", "error")];
+		assert.equal(practiceProgress(afterError).assisted, false);
+		assert.equal(practiceProgress(afterError).interimPending, true);
+		const gateOnRetry = createPracticeGate({
+			chatId: "c-retry",
+			chatStore: { getChat: () => ({ messages: afterError, kind: "practice" }) },
+		});
+		assert.equal(gateOnRetry.supportOnly, true, "retry after failed interim check must still block conclude");
+
+		// 2. Successful retry reply credits assisted=true and unlocks next turn.
+		const afterRetrySuccess: LhMessage[] = [...afterError, assistantText("msg-retry-ok", "Step 1 looks good; check step 2.")];
+		assert.equal(practiceProgress(afterRetrySuccess).assisted, true, "successful retry of interim check must record assisted=true");
+		assert.equal(practiceProgress(afterRetrySuccess).interimPending, false);
+		const gateAfterRetry = createPracticeGate({
+			chatId: "c-retry",
+			chatStore: { getChat: () => ({ messages: afterRetrySuccess, kind: "practice" }) },
+		});
+		assert.equal(gateAfterRetry.supportOnly, false);
+
+		// 3. Learner memory also credits assisted independence when retry succeeds.
+		const nowIso = new Date().toISOString();
+		const compRetry = stores.learnerStore.upsertCompetency({
+			id: "comp_b06_retry",
+			subject: "Math",
+			topic: "Algebra",
+			title: "Retry interim check factoring",
+			aliases: [],
+			goalIds: [],
+			roadmapNodeIds: [],
+			createdAt: nowIso,
+			updatedAt: nowIso,
+		});
+		const baseRetryMem = posedPracticeMessages("prob-retry-mem", "msg-pose-retry-mem");
+		((baseRetryMem[0] as Extract<LhMessage, { role: "assistant" }>).content[0] as { arguments: Record<string, unknown> }).arguments.target = [compRetry.id];
+		const occRetryMem = { messageId: "msg-pose-retry-mem", contentIndex: 0, toolCallId: "prob-retry-mem", toolName: "problem" };
+		const chatRetry = stores.chatStore.createChat("B06 Retry Assisted", "practice");
+		stores.chatStore.saveMessages(chatRetry.id, [
+			...baseRetryMem,
+			...inputAppends({ kind: "practice", messages: baseRetryMem }, parseChatInput({ type: "interim-check", problemCallId: "prob-retry-mem", occurrence: occRetryMem, intent: "check-work", images: [PNG_IMG] })),
+			assistantText("msg-retry-mem-err", "", "error"),
+			assistantText("msg-retry-mem-ok", "Watch the sign in step 2."),
+			...inputAppends({ kind: "practice", messages: baseRetryMem }, parseChatInput({ type: "thinking", problemCallId: "prob-retry-mem", text: "(x-3)(x+3)" })),
+			{
+				id: "msg-conclude-retry-mem",
+				role: "assistant",
+				api: "openai-responses",
+				provider: "openai",
+				model: "gpt-4o",
+				content: [{ type: "toolCall", id: "c-prob-retry-mem", name: "conclude", arguments: { outcome: "solved", verdict: "Correct.", rung: "R0", missClass: null, retest: false } }],
+				usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "toolUse",
+				timestamp: 3000,
+			},
+			{
+				id: "msg-conclude-retry-mem-ack",
+				role: "toolResult",
+				toolCallId: "c-prob-retry-mem",
+				toolName: "conclude",
+				content: [{ type: "text", text: "Concluded." }],
+				isError: false,
+				timestamp: 3001,
+			},
+		]);
+		recordTurnEvidence(stores.chatStore.getChat(chatRetry.id)!);
+		const evRetry = stores.learnerStore.readEvidence().find(e => e.chatId === chatRetry.id);
+		assert.ok(evRetry);
+		assert.equal(evRetry!.independence, "assisted", "successful retry must downgrade independence to assisted");
+
+		// 4. Mid-turn read-only toolUse + toolResult keeps supportOnly=true until terminal stop.
+		const afterToolUse: LhMessage[] = [
+			...base,
+			...req,
+			{
+				id: "msg-tu",
+				role: "assistant",
+				api: "openai-responses",
+				provider: "openai",
+				model: "gpt-4o",
+				content: [
+					{ type: "text", text: "Checking reference..." },
+					{ type: "toolCall", id: "tc-graph-1", name: "read_graph", arguments: {} },
+				],
+				usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "toolUse",
+				timestamp: 2001,
+			},
+			{
+				id: "msg-tr",
+				role: "toolResult",
+				toolCallId: "tc-graph-1",
+				toolName: "read_graph",
+				content: [{ type: "text", text: "Graph info" }],
+				isError: false,
+				timestamp: 2002,
+			},
+		];
+		assert.equal(practiceProgress(afterToolUse).interimPending, true);
+		assert.equal(
+			createPracticeGate({ chatId: "c-tu", chatStore: { getChat: () => ({ messages: afterToolUse, kind: "practice" }) } }).supportOnly,
+			true,
+			"mid-turn continuation after toolResult must keep supportOnly=true",
+		);
+
+		// 5. Aborted turn or empty stop clears interimPending without marking assisted.
+		const afterAbort: LhMessage[] = [...base, ...req, assistantText("msg-ab", "", "aborted")];
+		assert.equal(practiceProgress(afterAbort).interimPending, false);
+		assert.equal(practiceProgress(afterAbort).assisted, false);
+
+		const afterEmptyStop: LhMessage[] = [...base, ...req, assistantText("msg-empty", "", "stop")];
+		assert.equal(practiceProgress(afterEmptyStop).interimPending, false);
+		assert.equal(practiceProgress(afterEmptyStop).assisted, false);
+
+		// 6. Compaction clears interimPending without marking assisted.
+		const afterCompact: LhMessage[] = [
+			...afterError,
+			{ id: "msg-compact", role: "custom", customType: "compaction", content: "Summary", details: {}, display: false, timestamp: 2500 },
+		];
+		assert.equal(practiceProgress(afterCompact).interimPending, false);
+		assert.equal(practiceProgress(afterCompact).assisted, false);
+	});
+
+	it("rejects interim-check in preflight with 400 on active plugin problems and during active B04 help mode", async () => {
+		// 1. Active plugin problem -> 400 in preflight (before any 503/model check or mutation).
+		const pluginChat = stores.chatStore.createChat("B06 Plugin Problem", "practice");
+		const pluginSnapshot = {
+			protocolVersion: 1,
+			pluginId: "coding-questions",
+			typeId: "code",
+			contractVersion: 1,
+			label: "Code editor",
+			problemId: "p-code-1",
+			input: { statement: "Write a function", mode: "composition", modelSolution: "return 1;", payload: { starter: "" } },
+			problemSchema: { type: "object", properties: { starter: { type: "string" } }, required: ["starter"], additionalProperties: false },
+			submissionSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"], additionalProperties: false },
+			requiresSubmissionRefinement: false,
+			requiresProcessing: false,
+		};
+		const pluginMsgs: LhMessage[] = [
+			{
+				id: "msg-pp-1",
+				role: "assistant",
+				api: "openai-responses",
+				provider: "openai",
+				model: "gpt-4o",
+				content: [{ type: "toolCall", id: "tc-pp-1", name: "coding_problem", arguments: { statement: "Write a function", mode: "composition", modelSolution: "return 1;", payload: { starter: "" } } }],
+				usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "toolUse",
+				timestamp: 1000,
+			},
+			{
+				id: "msg-pp-ack",
+				role: "toolResult",
+				toolCallId: "tc-pp-1",
+				toolName: "coding_problem",
+				content: [{ type: "text", text: "Posed" }],
+				details: { pluginProblem: pluginSnapshot },
+				isError: false,
+				timestamp: 1001,
+			},
+		];
+		assert.ok(activeProblemOf(pluginMsgs)?.pluginProblem, "fixture must represent an active plugin problem");
+		stores.chatStore.saveMessages(pluginChat.id, pluginMsgs);
+		const resPlugin = await handleChatRequest(
+			new Request("http://test/api/chat", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					chatId: pluginChat.id,
+					input: {
+						type: "interim-check",
+						problemCallId: "tc-pp-1",
+						occurrence: { messageId: "msg-pp-1", contentIndex: 0, toolCallId: "tc-pp-1", toolName: "coding_problem" },
+						intent: "check-work",
+						images: [PNG_IMG],
+					},
+				}),
+			}),
+		);
+		assert.equal(resPlugin.status, 400, "plugin problem must return 400 in preflight before model checks");
+		assert.equal(stores.chatStore.getChat(pluginChat.id)!.messages.length, 2);
+
+		// 2. Active B04 help mode -> 400 in preflight with zero mutation.
+		const helpChat = stores.chatStore.createChat("B06 Help Active", "practice");
+		const baseHelp = posedPracticeMessages("prob-help", "msg-pose-help");
+		const helpMsgs: LhMessage[] = [
+			...baseHelp,
+			...inputAppends({ kind: "practice", messages: baseHelp }, { type: "practice-help", activity: "Warm-up", problemCallId: "prob-help" }),
+		];
+		stores.chatStore.saveMessages(helpChat.id, helpMsgs);
+		const resHelp = await handleChatRequest(
+			new Request("http://test/api/chat", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					chatId: helpChat.id,
+					input: {
+						type: "interim-check",
+						problemCallId: "prob-help",
+						occurrence: { messageId: "msg-pose-help", contentIndex: 0, toolCallId: "prob-help", toolName: "problem" },
+						intent: "hint",
+						images: [PNG_IMG],
+					},
+				}),
+			}),
+		);
+		assert.equal(resHelp.status, 400, "interim check during active B04 help mode must return 400");
+		assert.equal(stores.chatStore.getChat(helpChat.id)!.messages.length, helpMsgs.length);
+	});
+
+	it("SessionModel unwraps 400 JSON error for interim-check, reconciles read-only as image-bearing, and blocks interim-check on plugin problems", async () => {
+		const base = posedPracticeMessages("prob-sm", "msg-pose-sm");
+		const occSm = { messageId: "msg-pose-sm", contentIndex: 0, toolCallId: "prob-sm", toolName: "problem" };
+		const calls: { url: string; method: string }[] = [];
+		const model = new SessionModel({
+			chatId: "sm-1",
+			initialMessages: base,
+			fetch: async (input, init) => {
+				const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+				const method = init?.method ?? "GET";
+				calls.push({ url, method });
+				if (method === "POST" && url === "/api/chat") {
+					return new Response(JSON.stringify({ error: "Selected model does not support images." }), {
+						status: 400,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				return new Response(JSON.stringify({ messages: base, turnInFlight: false }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			},
+		});
+		const accepted = await model.send({
+			type: "interim-check",
+			problemCallId: "prob-sm",
+			occurrence: occSm,
+			intent: "check-work",
+			images: [PNG_IMG],
+		});
+		assert.equal(accepted, false);
+		assert.equal(model.lastSendError, "Selected model does not support images.");
+		assert.equal(model.getState().error?.message, "Selected model does not support images.");
+		assert.equal(calls.some(c => c.method === "GET" && c.url.includes("/api/chats/sm-1")), true, "image-bearing refusal must trigger read-only record reconciliation");
+		model.stop();
 	});
 });

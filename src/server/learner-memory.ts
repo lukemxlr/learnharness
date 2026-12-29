@@ -292,7 +292,7 @@ function evidenceAttempts(chat: ChatRecord) {
 			const failed = msg.stopReason === "aborted" || msg.stopReason === "error";
 			if (active && failed) {
 				active.uncertain = true;
-				active.interimCheckRequested = false;
+				if (msg.stopReason === "aborted") active.interimCheckRequested = false;
 			}
 			let closing = false;
 			let lastTransition = -1;
@@ -344,11 +344,13 @@ function evidenceAttempts(chat: ChatRecord) {
 					if (block.type !== "text" || !block.text.trim()) continue;
 					if ((active.supportRequested || active.interimCheckRequested) && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
 						active.supported = true;
-						active.interimCheckRequested = false;
 					}
 					active.hints.push(block.text.slice(0, 400));
 					if (block.text.trim() === active.solution) active.revealed = true;
 					else active.uncertain = true;
+				}
+				if (msg.stopReason !== "error" && msg.stopReason !== "aborted" && msg.stopReason !== "toolUse") {
+					active.interimCheckRequested = false;
 				}
 			}
 		} else if (msg.role === "toolResult" && !msg.isError) {
@@ -382,21 +384,27 @@ function evidenceAttempts(chat: ChatRecord) {
 			} else if (!nonPoseTools.has(call.name)) {
 				active = null;
 			}
+		} else if (msg.role === "user") {
+			if (active) active.interimCheckRequested = false;
 		} else if (msg.role === "custom") {
-			if (msg.customType === "practice-action") {
+			if (msg.customType === "compaction" || msg.customType === "subagent-steer" || msg.customType === "subagent-abort") {
+				if (active) active.interimCheckRequested = false;
+			} else if (msg.customType === "practice-action") {
 				const action = msg.details as { type: string; problemCallId: string };
 				if (action?.type === "resume") {
 					active = parked.get(action.problemCallId);
+					if (active) active.interimCheckRequested = false;
 					parked.delete(action.problemCallId);
 				} else if (active) {
-					if (action?.type === "solution") active.revealed = true;
+					if (action?.type === "solution") { active.revealed = true; active.interimCheckRequested = false; }
 					if (action?.type === "help") { active.supportRequested = true; active.interimCheckRequested = false; }
 					if (action?.type === "interim-check" && action.problemCallId === active.id) active.interimCheckRequested = true;
 					if (action?.type === "return") { active.supportRequested = false; active.interimCheckRequested = false; }
-					if (action?.type === "stuck") active.uncertain = true;
+					if (action?.type === "stuck") { active.uncertain = true; active.interimCheckRequested = false; }
 				}
 			} else if (msg.customType === "problem-dismissed") {
 				if (active) {
+					active.interimCheckRequested = false;
 					dismissals.set(msg, active);
 					const detail = msg.details as { reason?: string; problemCallId: string };
 					if (detail.reason === "later") parked.set(detail.problemCallId, active);

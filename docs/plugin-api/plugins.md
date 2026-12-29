@@ -1710,16 +1710,18 @@ export interface PluginInterimCheckInput {
     readonly intent: import("./practice-progress.ts").InterimCheckIntent;
     readonly focusStep?: string;
     readonly image: PluginStagedImageInput;
+    readonly occurrence?: import("./plugin-submissions.ts").PluginSubmissionOccurrence;
 }
 ```
 
-**Related types:** [InterimCheckIntent](practice-progress.md#interimcheckintent), [PluginStagedImageInput](plugins.md#pluginstagedimageinput).
+**Related types:** [InterimCheckIntent](practice-progress.md#interimcheckintent), [PluginStagedImageInput](plugins.md#pluginstagedimageinput), [PluginSubmissionOccurrence](plugin-submissions.md#pluginsubmissionoccurrence).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [intent](#plugininterimcheckinput-intent)
 - [focusStep](#plugininterimcheckinput-focusstep)
 - [image](#plugininterimcheckinput-image)
+- [occurrence](#plugininterimcheckinput-occurrence)
 
 ### PluginInterimCheckInput intent
 
@@ -1743,6 +1745,14 @@ Full current sheet PNG (never automatically triggered).
 
 ```ts
 readonly image: PluginStagedImageInput;
+```
+
+### PluginInterimCheckInput occurrence
+
+Optional exact problem occurrence captured before async sheet export.
+
+```ts
+readonly occurrence?: import("./plugin-submissions.ts").PluginSubmissionOccurrence;
 ```
 
 ## PluginLearningData
