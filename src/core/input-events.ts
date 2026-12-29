@@ -46,6 +46,7 @@ import {
 	newThinkingMessage,
 	newUserMessage,
 	newMessageId,
+	openProblemsOf,
 	questionCallsOf,
 	pluginQuestionCallsOf,
 	pendingProblemDismissalOf,
@@ -58,10 +59,22 @@ export type PluginQuestionAnswerInput = { type: "plugin-question-answer"; questi
 export type PluginProblemSubmissionInput = { type: "plugin-problem-submission"; problemId: string; occurrence: PluginSubmissionOccurrence; submission: JsonValue; thinking?: string; images?: PluginProblemSubmissionImages };
 export type DismissPluginQuestionInput = { type: "dismiss-plugin-question"; questionId?: string; occurrence: PluginQuestionOccurrence };
 
+export const MAX_WORKSHEET_OPEN = 8;
+
+export interface ThinkingBatchItem {
+	problemCallId: string;
+	occurrence: PluginSubmissionOccurrence;
+	text: string;
+	images?: ImageContent[];
+	attachments?: AttachmentRef[];
+}
+
 /** One client-originated input event (the POST body's `input`). */
 export type ChatInput =
 	| { type: "practice-help"; problemCallId: string; activity: Support; reply?: string }
 	| { type: "interim-check"; problemCallId: string; occurrence: PluginSubmissionOccurrence; intent: InterimCheckIntent; focusStep?: string; images: ImageContent[] }
+	| { type: "worksheet-populate"; count?: number }
+	| { type: "thinking-batch"; batchId: string; items: ThinkingBatchItem[]; protectedProblemIds?: string[] }
 	| PluginQuestionAnswerInput
 	| PluginProblemSubmissionInput
 	| { type: "text"; text: string; images?: ImageContent[]; attachments?: AttachmentRef[] }
@@ -75,7 +88,7 @@ export type ChatInput =
 	 *  thinking on the ACTIVE problem — one lane (owner 2026-10-05):
 	 *  whether it claims an answer is read from the text. One
 	 *  problem may carry many submissions; each is its own turn. */
-	| { type: "thinking"; problemCallId: string; text: string; images?: ImageContent[]; attachments?: AttachmentRef[]; occurrence?: PluginSubmissionOccurrence }
+	| { type: "thinking"; problemCallId: string; text: string; images?: ImageContent[]; attachments?: AttachmentRef[]; occurrence?: PluginSubmissionOccurrence; protectedProblemIds?: string[] }
 	/** The practice move-on signal (owner round 16): the learner's
 	 *  explicit go-ahead during the between-problems pause — the Next
 	 *  chip or Enter on an empty composer. Practice sessions only, and
@@ -344,6 +357,7 @@ export function parseChatInput(input: unknown): ChatInput {
 			if (typeof i.text !== "string" || (!i.text.trim() && !images && !attachments)) {
 				throw new ChatInputError("thinking input requires non-empty text, images, or attachments");
 			}
+			const protectedProblemIds = parseProtectedProblemIds(i.protectedProblemIds);
 			return {
 				type: "thinking",
 				problemCallId: i.problemCallId,
@@ -351,7 +365,65 @@ export function parseChatInput(input: unknown): ChatInput {
 				...(images ? { images } : {}),
 				...(attachments ? { attachments } : {}),
 				...(occurrence ? { occurrence } : {}),
+				...(protectedProblemIds ? { protectedProblemIds } : {}),
 			};
+		}
+		case "thinking-batch": {
+			if (typeof i.batchId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(i.batchId.trim())) {
+				throw new ChatInputError("thinking-batch requires a valid batchId");
+			}
+			if (!Array.isArray(i.items) || i.items.length === 0 || i.items.length > 12) {
+				throw new ChatInputError("thinking-batch requires between 1 and 12 problem items");
+			}
+			const seen = new Set<string>();
+			const items: ThinkingBatchItem[] = [];
+			for (const rawItem of i.items) {
+				if (!rawItem || typeof rawItem !== "object") {
+					throw new ChatInputError("Each thinking-batch item must be an object");
+				}
+				const entry = rawItem as Record<string, unknown>;
+				if (typeof entry.problemCallId !== "string" || !entry.problemCallId) {
+					throw new ChatInputError("Each thinking-batch item requires problemCallId");
+				}
+				if (seen.has(entry.problemCallId)) {
+					throw new ChatInputError("Duplicate problemCallId in thinking-batch");
+				}
+				seen.add(entry.problemCallId);
+				const occurrence = parsePluginQuestionOccurrence(entry.occurrence);
+				if (occurrence.toolCallId !== entry.problemCallId) {
+					throw new ChatInputError("thinking-batch item occurrence must match problemCallId");
+				}
+				const images = parseImages(entry.images);
+				const attachments = parseAttachments(entry.attachments);
+				const text = typeof entry.text === "string" ? entry.text : "";
+				if (!text.trim() && !images && !attachments) {
+					throw new ChatInputError("Each thinking-batch item requires text, images, or attachments");
+				}
+				items.push({
+					problemCallId: entry.problemCallId,
+					occurrence,
+					text,
+					...(images ? { images } : {}),
+					...(attachments ? { attachments } : {}),
+				});
+			}
+			const protectedProblemIds = parseProtectedProblemIds(i.protectedProblemIds);
+			return {
+				type: "thinking-batch",
+				batchId: i.batchId.trim(),
+				items,
+				...(protectedProblemIds ? { protectedProblemIds } : {}),
+			};
+		}
+		case "worksheet-populate": {
+			let count: number | undefined;
+			if (i.count !== undefined) {
+				if (typeof i.count !== "number" || !Number.isSafeInteger(i.count) || i.count < 1 || i.count > MAX_WORKSHEET_OPEN) {
+					throw new ChatInputError(`worksheet-populate count must be an integer between 1 and ${MAX_WORKSHEET_OPEN}`);
+				}
+				count = i.count;
+			}
+			return { type: "worksheet-populate", ...(count !== undefined ? { count } : {}) };
 		}
 		case "next":
 			return { type: "next" };
@@ -377,7 +449,7 @@ export function inputAppends(
 	assertNativeSubmissionTarget(record.messages, input, record.kind);
 	switch (input.type) {
 		case "practice-help": {
-			const active = activeProblemOf(record.messages);
+			const active = activeProblemOf(record.messages, false, input.problemCallId);
 			if (record.kind !== "practice" || !active || active.toolCallId !== input.problemCallId)
 				throw new ChatInputError("This practice problem is no longer active.");
 			return [{ id: newMessageId(), role: "custom", customType: "practice-action", timestamp: Date.now(),
@@ -386,7 +458,7 @@ export function inputAppends(
 					(input.reply ? "\n" + input.reply : "") }];
 		}
 		case "interim-check": {
-			const active = activeProblemOf(record.messages);
+			const active = activeProblemOf(record.messages, false, input.problemCallId);
 			if (record.kind !== "practice" || !active || active.toolCallId !== input.problemCallId || active.pluginProblem)
 				throw new ChatInputError("Interim check is only available on an active native practice problem.");
 			const label = INTERIM_CHECK_LABELS[input.intent];
@@ -406,6 +478,45 @@ export function inputAppends(
 				display: true,
 				content: `[Interim sheet check · ${label}] ${interimCheckIntents[input.intent]} Keep the problem open and do not conclude or grade it. Reply in text.${focusLine}`,
 			}];
+		}
+		case "worksheet-populate": {
+			if (record.kind !== "practice") {
+				throw new ChatInputError("Worksheet mode is only available in practice sessions.");
+			}
+			const count = input.count ?? MAX_WORKSHEET_OPEN;
+			return [...dismissalConclusion(record), {
+				id: newMessageId(),
+				role: "custom",
+				customType: "practice-action",
+				timestamp: Date.now(),
+				details: { type: "worksheet-populate", count, problemCallId: "" },
+				display: true,
+				content: `[Worksheet] Pose up to ${count} additional open practice problems using the problem tool so the learner can work through the worksheet in any order. Keep already open problems untouched and do not conclude any problem.`,
+			}];
+		}
+		case "thinking-batch": {
+			if (record.kind !== "practice") {
+				throw new ChatInputError("Batch submission is only available in practice sessions.");
+			}
+			const persisted = batchPersistedProblemIds(record.messages, input.batchId);
+			const open = openProblemsOf(record.messages);
+			const openById = new Map(open.map(entry => [entry.toolCallId, entry]));
+			const toAppend: LhMessage[] = [];
+			for (const item of input.items) {
+				if (persisted.has(item.problemCallId)) continue;
+				const match = openById.get(item.problemCallId);
+				if (!match || match.pluginProblem) {
+					throw new ChatInputError("One or more batch items target no open native practice problem.");
+				}
+				toAppend.push(newThinkingMessage(
+					item.problemCallId,
+					item.text,
+					item.images,
+					item.attachments,
+					{ batchId: input.batchId, protectedProblemIds: input.protectedProblemIds },
+				));
+			}
+			return toAppend.length ? [...dismissalConclusion(record), ...toAppend] : [];
 		}
 		case "plugin-problem-submission":
 			throw new ChatInputError("Plugin problem submissions require canonical server validation");
@@ -429,12 +540,21 @@ export function inputAppends(
 		case "retry-question":
 			return questionRecoveryAppends(record.messages, input);
 		case "thinking": {
-			const active = activeProblemOf(record.messages);
+			const active = activeProblemOf(record.messages, false, input.problemCallId);
 			if (!active || active.toolCallId !== input.problemCallId) {
 				throw new ChatInputError("thinking input targets no active problem");
 			}
 			if (active.pluginProblem) throw new ChatInputError("This problem requires its registered submission editor");
-			return [...dismissalConclusion(record), newThinkingMessage(input.problemCallId, input.text, input.images, input.attachments)];
+			return [
+				...dismissalConclusion(record),
+				newThinkingMessage(
+					input.problemCallId,
+					input.text,
+					input.images,
+					input.attachments,
+					input.protectedProblemIds?.length ? { protectedProblemIds: input.protectedProblemIds } : undefined,
+				),
+			];
 		}
 		case "next": {
 			// Honest 400s, the thinking gate's discipline: the signal is a
@@ -452,19 +572,71 @@ export function inputAppends(
 	}
 }
 
+function parseProtectedProblemIds(raw: unknown): string[] | undefined {
+	if (raw === undefined) return undefined;
+	if (!Array.isArray(raw) || raw.length > 32 || !raw.every(item => typeof item === "string" && item.trim().length > 0)) {
+		throw new ChatInputError("protectedProblemIds must be an array of non-empty strings");
+	}
+	const unique = [...new Set(raw.map(item => item.trim()))];
+	return unique.length ? unique : undefined;
+}
+
+export function batchPersistedProblemIds(messages: readonly LhMessage[], batchId: string): Set<string> {
+	const ids = new Set<string>();
+	for (const m of messages) {
+		if (m.role !== "custom" || m.customType !== "practice-thinking") continue;
+		const details = m.details as { batchId?: unknown; problemCallId?: unknown } | undefined;
+		if (details?.batchId === batchId && typeof details.problemCallId === "string" && details.problemCallId) {
+			ids.add(details.problemCallId);
+		}
+	}
+	return ids;
+}
+
+function sameOccurrence(a: PluginSubmissionOccurrence, b: PluginSubmissionOccurrence): boolean {
+	return a.messageId === b.messageId && a.contentIndex === b.contentIndex && a.toolCallId === b.toolCallId && a.toolName === b.toolName;
+}
+
 /** Reusable post-await guard against canonical saved truth. Legacy text-only
  * callers retain their existing ID-based contract; fresh images require binding. */
 export function assertNativeSubmissionTarget(messages: readonly LhMessage[], input: ChatInput, kind?: string): void {
+	if (input.type === "worksheet-populate") {
+		if (kind !== undefined && kind !== "practice") {
+			throw new ChatInputError("Worksheet mode is only available in practice sessions.");
+		}
+		if (practiceProgress(messages).help) {
+			throw new ChatInputError("Return to the problem before loading more worksheet problems.");
+		}
+		return;
+	}
+	if (input.type === "thinking-batch") {
+		if (kind !== undefined && kind !== "practice") {
+			throw new ChatInputError("Batch submission is only available in practice sessions.");
+		}
+		if (practiceProgress(messages).help) {
+			throw new ChatInputError("Return to the problem before submitting.");
+		}
+		const persisted = batchPersistedProblemIds(messages, input.batchId);
+		const open = openProblemsOf(messages);
+		for (const item of input.items) {
+			if (persisted.has(item.problemCallId)) continue;
+			const match = open.find(entry => entry.toolCallId === item.problemCallId);
+			if (!match || match.pluginProblem || !sameOccurrence(match.occurrence, item.occurrence)) {
+				throw new ChatInputError("Submission target is no longer active. Refresh the session.");
+			}
+		}
+		return;
+	}
 	if (input.type !== "answer" && input.type !== "thinking" && input.type !== "interim-check") return;
 	if (input.type === "interim-check") {
 		if (kind !== undefined && kind !== "practice") {
 			throw new ChatInputError("Interim check is only available on an active native practice problem.");
 		}
-		const activeProblem = activeProblemOf(messages);
+		const activeProblem = activeProblemOf(messages, false, input.problemCallId);
 		if (!activeProblem || activeProblem.toolCallId !== input.problemCallId || activeProblem.pluginProblem) {
 			throw new ChatInputError("Interim check is only available on an active native practice problem.");
 		}
-		if (practiceProgress(messages).help) {
+		if (practiceProgress(messages, undefined, input.problemCallId).help) {
 			throw new ChatInputError("Return to the problem before requesting an interim check.");
 		}
 	}
@@ -484,10 +656,10 @@ export function assertNativeSubmissionTarget(messages: readonly LhMessage[], inp
 			messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool,
 		};
 	} else {
-		const active = activeProblemOccurrenceOf(messages);
+		const active = activeProblemOccurrenceOf(messages, input.problemCallId);
 		if (active?.toolCallId === input.problemCallId) occurrence = active;
 	}
-	if (!occurrence || occurrence.messageId !== input.occurrence.messageId || occurrence.contentIndex !== input.occurrence.contentIndex || occurrence.toolCallId !== input.occurrence.toolCallId || occurrence.toolName !== input.occurrence.toolName) {
+	if (!occurrence || !sameOccurrence(occurrence, input.occurrence)) {
 		throw new ChatInputError("Submission target is no longer active. Refresh the session.");
 	}
 }

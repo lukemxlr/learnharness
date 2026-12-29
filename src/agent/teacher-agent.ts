@@ -338,13 +338,23 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		// Wave C registerLiveAgent-before-runPiTurn design depends on.
 		// undefined preserves normal scheduling (the old boolean false).
 		finishTurn: (turn) => {
+			const keepPopulatingWorksheet =
+				kind === "practice" &&
+				Boolean(practice?.gate.populatingWorksheet) &&
+				(practice?.gate.openProblems?.size ?? 0) < (practice?.gate.maxOpenProblems ?? 1);
+			const nonTerminatingAdaptiveReplace =
+				kind === "practice" &&
+				turn.toolResults.length > 0 &&
+				turn.toolResults.every(result => result.toolName === "problem" && !result.isError && Boolean((result.details as { replacesProblemCallId?: string } | null)?.replacesProblemCallId));
 			if (
-				turn.toolResults.some(
+				!keepPopulatingWorksheet &&
+				!nonTerminatingAdaptiveReplace &&
+				(turn.toolResults.some(
 					(result) =>
 						questionLedger?.isAcknowledgment(result) ||
 						(kind === "practice" && isPluginProblemPoseAcknowledgment(result)),
 				) ||
-				stopper(turn)
+				stopper(turn))
 			) {
 				return { action: "end" };
 			}

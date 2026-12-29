@@ -1,0 +1,464 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, it } from "node:test";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import type { LhMessage } from "../src/core/native-messages.ts";
+
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "lh-b07-worksheet-core-"));
+process.env.LH_DATA_DIR = TEST_ROOT;
+process.env.LH_AUTH_FILE = path.join(TEST_ROOT, "auth.json");
+fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
+process.env.OPENROUTER_API_KEY ??= "test-key-presence-gate";
+
+const {
+	ChatInputError,
+	activeProblemOf,
+	inputAppends,
+	modelSolutionForConclude,
+	openProblemsOf,
+	parseChatInput,
+	parsePracticeConfig,
+	practiceProgress,
+	problemInputForConclude,
+} = await import("../src/core/index.ts");
+const { concludeTool, createPracticeGate, problemTool } = await import("../src/agent/tools/practice.ts");
+const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
+const { closeAllAppDbs } = await import("../src/store/sqlite/db.ts");
+const { releaseAllProfileLocks } = await import("../src/store/sqlite/profile-lock.ts");
+assert.equal(bootstrapProfileStorage(TEST_ROOT).ok, true);
+
+const { handleChatRequest } = await import("../src/server/chat-handler.ts");
+const { recordTurnEvidence } = await import("../src/server/learner-memory.ts");
+const { stores } = await import("../src/server/stores.ts");
+const { POST: practiceRoutePost } = await import("../app/api/chats/[id]/practice/route.ts");
+
+after(() => {
+	closeAllAppDbs();
+	releaseAllProfileLocks();
+	fs.rmSync(TEST_ROOT, { recursive: true, force: true });
+});
+
+const TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+const PNG_IMG: ImageContent = { type: "image", mimeType: "image/png", data: TINY_PNG_B64 };
+
+const USAGE = {
+	input: 10,
+	output: 10,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 20,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+function poseBatch(problems: Array<{ id: string; statement: string; solution: string; target?: string[]; difficulty?: string; replacesProblemCallId?: string }>, msgId = "msg-pose-batch"): LhMessage[] {
+	const assistant: LhMessage = {
+		id: msgId,
+		role: "assistant",
+		api: "openai-responses",
+		provider: "openai",
+		model: "gpt-4o",
+		content: problems.map(p => ({
+			type: "toolCall" as const,
+			id: p.id,
+			name: "problem",
+			arguments: {
+				statement: p.statement,
+				modelSolution: p.solution,
+				mode: "composition",
+				difficulty: p.difficulty ?? "Medium",
+				source: "New",
+				format: "Calculation",
+				...(p.target ? { target: p.target } : {}),
+				...(p.replacesProblemCallId ? { replacesProblemCallId: p.replacesProblemCallId } : {}),
+			},
+		})),
+		usage: USAGE,
+		stopReason: "toolUse",
+		timestamp: 1000,
+	};
+	const acks: LhMessage[] = problems.map((p, idx) => ({
+		id: `${msgId}-ack-${idx}`,
+		role: "toolResult",
+		toolCallId: p.id,
+		toolName: "problem",
+		content: [{ type: "text", text: "Problem posed." }],
+		details: p.replacesProblemCallId ? { replacesProblemCallId: p.replacesProblemCallId } : null,
+		isError: false,
+		timestamp: 1001 + idx,
+	}));
+	return [assistant, ...acks];
+}
+
+function concludeMessage(concludeId: string, problemCallId: string, outcome: "solved" | "solvedWithHints" | "movedOn" | "surrendered", msgId: string): LhMessage[] {
+	return [
+		{
+			id: msgId,
+			role: "assistant",
+			api: "openai-responses",
+			provider: "openai",
+			model: "gpt-4o",
+			content: [
+				{
+					type: "toolCall",
+					id: concludeId,
+					name: "conclude",
+					arguments: {
+						problemCallId,
+						outcome,
+						verdict: `Verdict for ${problemCallId}`,
+						rung: outcome === "solved" ? "R0" : "R1",
+						missClass: null,
+						retest: false,
+					},
+				},
+			],
+			usage: USAGE,
+			stopReason: "toolUse",
+			timestamp: 3000,
+		},
+		{
+			id: `${msgId}-ack`,
+			role: "toolResult",
+			toolCallId: concludeId,
+			toolName: "conclude",
+			content: [{ type: "text", text: "Concluded." }],
+			details: { problemCallId },
+			isError: false,
+			timestamp: 3001,
+		},
+	];
+}
+
+describe("B07 multi-problem worksheet core model, gate, batch idempotency, and evidence", () => {
+	it("parses optional viewMode in PracticeConfig while preserving legacy defaults", () => {
+		const legacy = parsePracticeConfig({ count: 5, difficulty: "Adaptive", source: "Mixed", formats: [] });
+		assert.equal(legacy.viewMode, undefined);
+
+		const ws = parsePracticeConfig({ count: 4, difficulty: "Medium", source: "New", formats: ["Calculation"], viewMode: "worksheet" });
+		assert.equal(ws.viewMode, "worksheet");
+
+		const single = parsePracticeConfig({ count: 3, difficulty: "Adaptive", source: "Mixed", formats: [], viewMode: "single" });
+		assert.equal(single.viewMode, "single");
+
+		assert.throws(() => parsePracticeConfig({ count: 3, difficulty: "Adaptive", source: "Mixed", formats: [], viewMode: "grid" }));
+	});
+
+	it("tracks multiple open worksheet problems in pose order, allows free-order focus and targeted conclude, and rejects ambiguous or double conclude", async () => {
+		const msgs = poseBatch([
+			{ id: "p1", statement: "Solve x + 1 = 3", solution: "x = 2" },
+			{ id: "p2", statement: "Solve 2x = 10", solution: "x = 5" },
+			{ id: "p3", statement: "Solve x^2 = 16 (x > 0)", solution: "x = 4" },
+		]);
+
+		const open = openProblemsOf(msgs);
+		assert.equal(open.length, 3);
+		assert.deepEqual(open.map(o => o.toolCallId), ["p1", "p2", "p3"]);
+
+		// Free order: focus p3 directly
+		assert.equal(activeProblemOf(msgs, false, "p3")?.toolCallId, "p3");
+		assert.equal(activeProblemOf(msgs, false, "p1")?.toolCallId, "p1");
+
+		// Gate requires explicit problemCallId when >1 problem is open
+		const gate = createPracticeGate({
+			chatId: "c-ws",
+			chatStore: { getChat: () => ({ messages: msgs, kind: "practice", settings: { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } } }) },
+		});
+		const ambiguous = await concludeTool(gate).execute("c-ambig", {
+			outcome: "solved",
+			verdict: "Done",
+			rung: "R0",
+			missClass: null,
+			retest: false,
+		});
+		assert.equal(ambiguous.isError, true, "omitting problemCallId with >1 open problem must fail");
+
+		// Conclude p3 out of order
+		const ok3 = await concludeTool(gate).execute("c-p3", {
+			problemCallId: "p3",
+			outcome: "solved",
+			verdict: "Correct x = 4",
+			rung: "R0",
+			missClass: null,
+			retest: false,
+		});
+		assert.notEqual(ok3.isError, true);
+		assert.deepEqual((ok3.details as { problemCallId?: string })?.problemCallId, "p3");
+
+		// Double conclude on p3 must be rejected
+		const dup3 = await concludeTool(gate).execute("c-p3-dup", {
+			problemCallId: "p3",
+			outcome: "solved",
+			verdict: "Again",
+			rung: "R0",
+			missClass: null,
+			retest: false,
+		});
+		assert.equal(dup3.isError, true, "double-concluding p3 must be rejected");
+
+		// Transcript folds resolve p3's exact modelSolution and keep p1, p2 open
+		const afterConclude3 = [...msgs, ...concludeMessage("c-p3", "p3", "solved", "msg-c3")];
+		assert.equal(modelSolutionForConclude(afterConclude3, "c-p3"), "x = 4");
+		assert.equal(problemInputForConclude(afterConclude3, "c-p3")?.statement, "Solve x^2 = 16 (x > 0)");
+		assert.deepEqual(openProblemsOf(afterConclude3).map(o => o.toolCallId), ["p1", "p2"]);
+
+		const prog = practiceProgress(afterConclude3, { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" });
+		assert.equal(prog.completed, 1);
+		assert.equal(prog.openCount, 2);
+		assert.equal(prog.items.find(i => i.problemCallId === "p3")?.status, "concluded");
+		assert.equal(prog.items.find(i => i.problemCallId === "p1")?.status, "open");
+	});
+
+	it("protects started/drafted problems from adaptive replacement while allowing adaptive replacement of untouched open problems", async () => {
+		const base = poseBatch([
+			{ id: "p1", statement: "Problem 1", solution: "1" },
+			{ id: "p2", statement: "Problem 2 (started)", solution: "2" },
+			{ id: "p3", statement: "Problem 3 (untouched)", solution: "3" },
+		]);
+		const occ1 = openProblemsOf(base)[0]!.occurrence;
+		const submitP1 = inputAppends(
+			{ kind: "practice", messages: base },
+			parseChatInput({
+				type: "thinking",
+				problemCallId: "p1",
+				occurrence: occ1,
+				text: "1",
+				protectedProblemIds: ["p2"],
+			}),
+		);
+		const afterSub = [...base, ...submitP1, ...concludeMessage("c-p1", "p1", "solved", "msg-c1")];
+
+		// Adaptive mode gate
+		const adaptiveGate = createPracticeGate({
+			chatId: "c-adapt",
+			chatStore: { getChat: () => ({ messages: afterSub, kind: "practice", settings: { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } } }) },
+		});
+		// Attempting to replace protected p2 must fail
+		const rejectP2 = await problemTool(adaptiveGate).execute("p2-new", {
+			statement: "Replacement for started P2",
+			modelSolution: "2b",
+			mode: "composition",
+			difficulty: "Hard",
+			source: "New",
+			format: "Calculation",
+			replacesProblemCallId: "p2",
+		});
+		assert.equal(rejectP2.isError, true, "protected/started problem must never be adaptively replaced");
+
+		// Replacing untouched p3 succeeds in Adaptive mode
+		const okP3 = await problemTool(adaptiveGate).execute("p3-new", {
+			statement: "Harder Problem 3",
+			modelSolution: "3b",
+			mode: "composition",
+			difficulty: "Hard",
+			source: "New",
+			format: "Calculation",
+			replacesProblemCallId: "p3",
+		});
+		assert.notEqual(okP3.isError, true);
+		assert.equal((okP3.details as { replacesProblemCallId?: string })?.replacesProblemCallId, "p3");
+
+		// Fixed difficulty must reject adaptive replacement
+		const fixedGate = createPracticeGate({
+			chatId: "c-fixed",
+			chatStore: { getChat: () => ({ messages: afterSub, kind: "practice", settings: { practice: { count: 3, difficulty: "Medium", source: "New", formats: ["Calculation"], viewMode: "worksheet" } } }) },
+		});
+		const rejectFixed = await problemTool(fixedGate).execute("p3-fixed", {
+			statement: "Swap under fixed difficulty",
+			modelSolution: "3c",
+			mode: "composition",
+			difficulty: "Medium",
+			source: "New",
+			format: "Calculation",
+			replacesProblemCallId: "p3",
+		});
+		assert.equal(rejectFixed.isError, true, "fixed difficulty must block adaptive replacement of open problems");
+
+		// Record fold marks adapted item cleanly and keeps p2 intact
+		const afterAdapt = [
+			...afterSub,
+			...poseBatch([{ id: "p3-new", statement: "Harder Problem 3", solution: "3b", difficulty: "Hard", replacesProblemCallId: "p3" }], "msg-pose-adapt"),
+		];
+		assert.deepEqual(openProblemsOf(afterAdapt).map(o => o.toolCallId), ["p2", "p3-new"]);
+		const prog = practiceProgress(afterAdapt, { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" });
+		assert.equal(prog.completed, 1, "adaptive replacement must not count as completed");
+		assert.equal(prog.items.some(i => i.problemCallId === "p3"), false, "replaced untouched problem hidden from active list");
+		assert.equal(prog.items.find(i => i.problemCallId === "p3-new")?.adapted, true);
+	});
+
+	it("handles thinking-batch idempotently across partial conclude, disconnect, and duplicate batchId, recording exact-once learner evidence", async () => {
+		const nowIso = new Date().toISOString();
+		const comp = stores.learnerStore.upsertCompetency({
+			id: "comp_b07_batch",
+			subject: "Math",
+			topic: "Algebra",
+			title: "Linear equations worksheet",
+			aliases: [],
+			goalIds: [],
+			roadmapNodeIds: [],
+			createdAt: nowIso,
+			updatedAt: nowIso,
+		});
+		const base = poseBatch([
+			{ id: "bp1", statement: "Solve a + 2 = 5", solution: "a = 3", target: [comp.id] },
+			{ id: "bp2", statement: "Solve b + 4 = 9", solution: "b = 5", target: [comp.id] },
+			{ id: "bp3", statement: "Solve c + 1 = 2", solution: "c = 1", target: [comp.id] },
+		], "msg-pose-b");
+		const [occ1, occ2] = openProblemsOf(base).map(o => o.occurrence);
+		const batchInput = parseChatInput({
+			type: "thinking-batch",
+			batchId: "batch-abc-1",
+			protectedProblemIds: ["bp3"],
+			items: [
+				{ problemCallId: "bp1", occurrence: occ1!, text: "a = 3", images: [PNG_IMG] },
+				{ problemCallId: "bp2", occurrence: occ2!, text: "b = 5" },
+			],
+		});
+
+		const firstAppends = inputAppends({ kind: "practice", messages: base }, batchInput);
+		assert.equal(firstAppends.length, 2);
+
+		// Duplicate POST with the SAME batchId after write-ahead appends 0 duplicate markers
+		const afterWriteAhead = [...base, ...firstAppends];
+		const retryAppends = inputAppends({ kind: "practice", messages: afterWriteAhead }, batchInput);
+		assert.equal(retryAppends.length, 0, "duplicate batchId must not duplicate practice-thinking markers");
+
+		// Simulate partial conclude: bp1 concluded, then stream errored before bp2
+		const afterPartialFailure: LhMessage[] = [
+			...afterWriteAhead,
+			...concludeMessage("c-bp1", "bp1", "solved", "msg-c-bp1"),
+			{
+				id: "msg-err-mid",
+				role: "assistant",
+				api: "openai-responses",
+				provider: "openai",
+				model: "gpt-4o",
+				content: [],
+				usage: USAGE,
+				stopReason: "error",
+				timestamp: 3050,
+			},
+		];
+
+		// Retry gate keeps bp1 blocked from re-conclude, preserves bp3 protection, and allows concluding bp2
+		const retryGate = createPracticeGate({
+			chatId: "c-batch",
+			chatStore: { getChat: () => ({ messages: afterPartialFailure, kind: "practice", settings: { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"], viewMode: "worksheet" } } }) },
+		});
+		const dupBp1 = await concludeTool(retryGate).execute("c-bp1-again", {
+			problemCallId: "bp1",
+			outcome: "solved",
+			verdict: "Duplicate",
+			rung: "R0",
+			missClass: null,
+			retest: false,
+		});
+		assert.equal(dupBp1.isError, true, "already-concluded bp1 must be blocked on retry");
+		const okBp2 = await concludeTool(retryGate).execute("c-bp2", {
+			problemCallId: "bp2",
+			outcome: "solved",
+			verdict: "Correct b = 5",
+			rung: "R0",
+			missClass: null,
+			retest: false,
+		});
+		assert.notEqual(okBp2.isError, true);
+
+		// Evidence attribution records exactly ONE entry per concluded problem even if recordTurnEvidence runs repeatedly
+		const chat = stores.chatStore.createChat("B07 Batch Evidence", "practice");
+		const finalMsgs = [...afterPartialFailure, ...concludeMessage("c-bp2", "bp2", "solved", "msg-c-bp2")];
+		stores.chatStore.saveMessages(chat.id, finalMsgs);
+		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+		recordTurnEvidence(stores.chatStore.getChat(chat.id)!);
+
+		const ev = stores.learnerStore.readEvidence().filter(e => e.chatId === chat.id);
+		assert.equal(ev.length, 2, "expected exactly 1 evidence row per concluded problem (bp1 and bp2)");
+		assert.equal(ev.every(e => e.original.outcome === "solved" && e.original.rung === "R0"), true);
+
+		// Re-sending the exact same already-concluded batchId to /api/chat settles cleanly with 0 new messages
+		const settledRes = await handleChatRequest(
+			new Request("http://test/api/chat", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					chatId: chat.id,
+					input: {
+						type: "thinking-batch",
+						batchId: "batch-abc-1",
+						items: [
+							{ problemCallId: "bp1", occurrence: occ1!, text: "a = 3" },
+							{ problemCallId: "bp2", occurrence: occ2!, text: "b = 5" },
+						],
+					},
+				}),
+			}),
+		);
+		assert.equal(settledRes.status, 200);
+		assert.equal(stores.chatStore.getChat(chat.id)!.messages.length, finalMsgs.length, "already-concluded batchId must append nothing");
+	});
+
+	it("persists silent view-mode toggles via /api/chats/[id]/practice and rejects invalid worksheet-populate/thinking-batch in preflight with 400", async () => {
+		const chat = stores.chatStore.createChat("B07 View Toggle", "practice");
+		const base = poseBatch([{ id: "vp1", statement: "Solve x = 1", solution: "1" }], "msg-pose-v");
+		stores.chatStore.saveMessages(chat.id, base);
+		stores.chatStore.saveSettings(chat.id, { practice: { count: 3, difficulty: "Adaptive", source: "New", formats: ["Calculation"] } });
+
+		const toggleRes = await practiceRoutePost(
+			new Request(`http://test/api/chats/${chat.id}/practice`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ type: "view-mode", value: "worksheet", after: base.at(-1)!.id }),
+			}),
+			{ params: Promise.resolve({ id: chat.id }) },
+		);
+		assert.equal(toggleRes.status, 200);
+		const updated = stores.chatStore.getChat(chat.id)!;
+		assert.equal(practiceProgress(updated.messages, updated.settings?.practice).viewMode, "worksheet");
+		assert.equal(openProblemsOf(updated.messages).length, 1, "toggling view mode never spawns an extra problem");
+
+		// Teaching chat rejects worksheet-populate and thinking-batch with 400 in preflight
+		const teachChat = stores.chatStore.createChat("B07 Teach Reject", "teach");
+		const popTeach = await handleChatRequest(
+			new Request("http://test/api/chat", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ chatId: teachChat.id, input: { type: "worksheet-populate" } }),
+			}),
+		);
+		assert.equal(popTeach.status, 400);
+		assert.equal(stores.chatStore.getChat(teachChat.id)!.messages.length, 0);
+
+		// Active B04 help mode rejects thinking-batch and worksheet-populate with 400
+		const helpChat = stores.chatStore.createChat("B07 Help Reject", "practice");
+		const helpBase = [
+			...base,
+			...inputAppends({ kind: "practice", messages: base }, { type: "practice-help", activity: "Warm-up", problemCallId: "vp1" }),
+		];
+		stores.chatStore.saveMessages(helpChat.id, helpBase);
+		const occV = openProblemsOf(base)[0]!.occurrence;
+		const batchHelp = await handleChatRequest(
+			new Request("http://test/api/chat", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					chatId: helpChat.id,
+					input: { type: "thinking-batch", batchId: "b-help", items: [{ problemCallId: "vp1", occurrence: occV, text: "1" }] },
+				}),
+			}),
+		);
+		assert.equal(batchHelp.status, 400);
+		assert.equal(stores.chatStore.getChat(helpChat.id)!.messages.length, helpBase.length);
+
+		// Malformed thinking-batch (duplicate problemCallIds or empty items) throws ChatInputError
+		assert.throws(() => parseChatInput({ type: "thinking-batch", batchId: "b1", items: [] }), ChatInputError);
+		assert.throws(() => parseChatInput({
+			type: "thinking-batch",
+			batchId: "b2",
+			items: [
+				{ problemCallId: "vp1", occurrence: occV, text: "a" },
+				{ problemCallId: "vp1", occurrence: occV, text: "b" },
+			],
+		}), ChatInputError);
+	});
+});

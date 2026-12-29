@@ -27,7 +27,8 @@ import { findTool } from "./find.ts";
 import { grepTool } from "./grep.ts";
 import { jobTools, type JobToolContext } from "./jobs.ts";
 import { proberGraphTools, type GraphToolContext } from "./graph.ts";
-import { activeProblemOf, pendingRetest } from "../../core/native-messages.ts";
+import { activeProblemOf, openProblemsOf, pendingRetest } from "../../core/native-messages.ts";
+import { MAX_WORKSHEET_OPEN } from "../../core/input-events.ts";
 import type { LhMessage } from "../../core/native-messages.ts";
 import { concludeResult, invalidInputResult, problemResult } from "../tool-execute.ts";
 import { healEncodedArguments, healToolRecord } from "./heal.ts";
@@ -112,6 +113,12 @@ export interface PracticeToolContext {
  *  this closure — the intra-turn truth the record cannot hold yet. */
 export interface PracticeGate {
 	problemActive: boolean;
+	openProblems?: Set<string>;
+	concludedProblems?: Set<string>;
+	protectedProblems?: Set<string>;
+	maxOpenProblems?: number;
+	populatingWorksheet?: boolean;
+	allowAdaptiveReplace?: boolean;
 	config?: PracticeConfig;
 	progress?: ReturnType<typeof practiceProgress>;
 	supportOnly?: boolean;
@@ -119,17 +126,61 @@ export interface PracticeGate {
 	retest?: ReturnType<typeof pendingRetest>;
 }
 
-/** Seed the turn's gate from the record (result-aware activeProblemOf —
- *  only a cleanly-posed problem counts). */
+function gateState(gate: PracticeGate) {
+	if (!gate.openProblems) gate.openProblems = gate.problemActive ? new Set(["__active__"]) : new Set();
+	if (!gate.concludedProblems) gate.concludedProblems = new Set();
+	if (!gate.protectedProblems) gate.protectedProblems = new Set();
+	const maxOpenProblems = gate.maxOpenProblems ?? 1;
+	return {
+		openProblems: gate.openProblems,
+		concludedProblems: gate.concludedProblems,
+		protectedProblems: gate.protectedProblems,
+		maxOpenProblems,
+	};
+}
+
+/** Seed the turn's gate from the record (result-aware openProblemsOf —
+ *  only cleanly-posed problems count). */
 export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 	const record = ctx.chatStore.getChat(ctx.chatId);
 	const last = record?.messages.at(-1);
+	const config = record ? sessionPractice(record.messages, record.settings?.practice) : undefined;
 	const progress = record ? practiceProgress(record.messages, record.settings?.practice) : undefined;
+	const openList = record ? openProblemsOf(record.messages) : [];
+	const openProblems = new Set(openList.map(entry => entry.toolCallId));
+	const concludedProblems = new Set(progress?.concludedProblemIds ?? []);
+	const protectedProblems = new Set(progress?.protectedProblemIds ?? []);
+	const lastAction = last?.role === "custom" && last.customType === "practice-action"
+		? (last.details as { type?: string; count?: number } | undefined)
+		: undefined;
+	const explicitPopulate = lastAction?.type === "worksheet-populate";
+	const initialWorksheetStart = Boolean(
+		progress &&
+		progress.viewMode === "worksheet" &&
+		openProblems.size === 0 &&
+		progress.completed === 0 &&
+		progress.items.length === 0,
+	);
+	const populatingWorksheet = explicitPopulate || initialWorksheetStart;
+	const remainingGoal = progress ? Math.max(1, progress.goal - progress.completed) : 1;
+	const requestedPopulateCount = explicitPopulate && typeof lastAction?.count === "number" && Number.isSafeInteger(lastAction.count) && lastAction.count > 0
+		? Math.min(MAX_WORKSHEET_OPEN, lastAction.count)
+		: MAX_WORKSHEET_OPEN;
+	const maxOpenProblems = populatingWorksheet
+		? Math.min(MAX_WORKSHEET_OPEN, remainingGoal, openProblems.size + requestedPopulateCount)
+		: Math.max(1, openProblems.size);
+	const supportOnly = Boolean(progress?.help || progress?.interimPending);
 	return {
-		config: record ? sessionPractice(record.messages, record.settings?.practice) : undefined,
+		config,
 		progress,
-		supportOnly: Boolean(progress?.help || progress?.interimPending),
-		problemActive: record ? activeProblemOf(record.messages) !== null : false,
+		supportOnly,
+		problemActive: openProblems.size > 0,
+		openProblems,
+		concludedProblems,
+		protectedProblems,
+		maxOpenProblems,
+		populatingWorksheet,
+		allowAdaptiveReplace: Boolean(progress && progress.difficulty === "Adaptive" && !supportOnly),
 		...(record && last?.role === "custom" && last.customType === "practice-next" ? { retest: pendingRetest(record.messages) } : {}),
 	};
 }
@@ -176,11 +227,17 @@ export function problemTool(
 			if (normalized.every((t, i) => t === target[i])) return healed as never;
 			return { ...(healed as Record<string, unknown>), target: normalized } as never;
 		},
-		execute: async (_toolCallId, input) => {
+		execute: async (toolCallId, input) => {
 			const retestTarget = gate.retest?.target;
-			const refused = admitPracticeProblem(gate, input, targets);
+			const refused = admitPracticeProblem(gate, input, targets, "problem", toolCallId);
 			if (refused) return refused;
-			return retestTarget ? { ...problemResult(), details: { retestTarget } } : problemResult();
+			const { openProblems, maxOpenProblems } = gateState(gate);
+			const terminate = !input.replacesProblemCallId && (!gate.populatingWorksheet || openProblems.size >= maxOpenProblems);
+			const base = problemResult(terminate);
+			const details: Record<string, unknown> = {};
+			if (retestTarget) details.retestTarget = retestTarget;
+			if (input.replacesProblemCallId) details.replacesProblemCallId = input.replacesProblemCallId;
+			return Object.keys(details).length ? { ...base, details } : base;
 		},
 	};
 }
@@ -189,20 +246,44 @@ export function problemTool(
  *  A target token is admissible when it resolves in exactly one namespace (or to
  *  the same id in both); unknown or cross-namespace-ambiguous tokens are rejected
  *  so the record never carries a target the evidence pass cannot attribute. */
-export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[]; statement?: string; difficulty?: string; format?: string; source?: string; choices?: string[] }, targets?: PracticeTargetContext, toolName = "problem") {
-	if (gate.problemActive) return invalidInputResult(toolName, ["a problem is already active — call conclude on it before posing the next one"]);
-	if (gate.awaitingNext) return invalidInputResult(toolName, ["Wait for the learner to request the next problem."]);
+export function admitPracticeProblem(
+	gate: PracticeGate,
+	input: { target?: string[]; statement?: string; difficulty?: string; format?: string; source?: string; choices?: string[]; replacesProblemCallId?: string },
+	targets?: PracticeTargetContext,
+	toolName = "problem",
+	toolCallId?: string,
+) {
+	const { openProblems, concludedProblems, protectedProblems, maxOpenProblems } = gateState(gate);
+	const replacesId = typeof input.replacesProblemCallId === "string" && input.replacesProblemCallId.trim()
+		? input.replacesProblemCallId.trim()
+		: undefined;
+	if (replacesId) {
+		if (!openProblems.has(replacesId) || concludedProblems.has(replacesId)) {
+			return invalidInputResult(toolName, [`Cannot replace ${replacesId}: it is not an open worksheet problem.`]);
+		}
+		if (protectedProblems.has(replacesId)) {
+			return invalidInputResult(toolName, ["Cannot adaptively replace a problem the learner has already started."]);
+		}
+		if (!gate.allowAdaptiveReplace) {
+			return invalidInputResult(toolName, ["Adaptive replacement of remaining problems is only allowed in Adaptive difficulty mode."]);
+		}
+	} else {
+		if (openProblems.size >= maxOpenProblems) {
+			return invalidInputResult(toolName, ["a problem is already active — call conclude on it before posing the next one"]);
+		}
+		if (gate.awaitingNext) return invalidInputResult(toolName, ["Wait for the learner to request the next problem."]);
+	}
 	if (gate.progress?.replace && input.statement?.trim() === gate.progress.replace.trim())
 		return invalidInputResult(toolName, ["Replace the unclear problem with a different example."]);
 	if (gate.config && gate.progress) {
 		const { level, format } = gate.progress;
-		if (level && input.difficulty !== level)
+		if (level && !replacesId && input.difficulty !== level)
 			return invalidInputResult(toolName, ["Set difficulty to " + level + " and match the problem to that level."]);
 		if (!levels.some(l => l === input.difficulty))
 			return invalidInputResult(toolName, ["Invalid difficulty."]);
 		if (gate.progress.source !== "Mixed" && input.source !== gate.progress.source)
 			return invalidInputResult(toolName, ["Use source: " + gate.progress.source]);
-		if ((format && input.format !== format) || (input.format && !formats.some(f => f === input.format)))
+		if ((format && !gate.populatingWorksheet && !replacesId && input.format !== format) || (input.format && !formats.some(f => f === input.format)))
 			return invalidInputResult(toolName, ["Use format: " + (format ?? formats.join(", "))]);
 		if (toolName !== "problem" && input.format?.endsWith("choice"))
 			return invalidInputResult(toolName, ["Use the native problem tool for choice formats."]);
@@ -221,7 +302,7 @@ export function admitPracticeProblem(gate: PracticeGate, input: { target?: strin
 		});
 		if (unknown.length) return invalidInputResult(toolName, [`target ${JSON.stringify(unknown)} is not a known competency or proposition — targets must be a competency id from the learner-memory context or a proposition id from the session context (the namespaces are separate); if neither is known, omit target entirely`]);
 	}
-	if (gate.retest) {
+	if (gate.retest && !replacesId) {
 		const expected = normalizeProblemTargets(gate.retest.target, targets).sort();
 		const actual = normalizeProblemTargets(input.target ?? [], targets).sort();
 		if (input.statement?.trim() === gate.retest.statement || JSON.stringify(expected) !== JSON.stringify(actual)) {
@@ -229,13 +310,23 @@ export function admitPracticeProblem(gate: PracticeGate, input: { target?: strin
 		}
 		delete gate.retest;
 	}
-	gate.problemActive = true;
+	if (replacesId) {
+		openProblems.delete(replacesId);
+	}
+	openProblems.add(toolCallId ?? `pose_${openProblems.size + 1}`);
+	gate.problemActive = openProblems.size > 0;
 	return undefined;
 }
 
 // ─── conclude: the end of a problem ──────────────────────────────────────────
 
 export const concludeInputObject = Type.Object({
+	problemCallId: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description: "REQUIRED when multiple worksheet problems are open — the exact toolCallId of the open problem being concluded. Optional when only one problem is active.",
+		}),
+	),
 	outcome: Type.Union(
 		[
 			Type.Literal("solved"),
@@ -284,7 +375,8 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
 			if (gate.supportOnly) return invalidInputResult("conclude", ["Support only. Answer in text. Keep the original open."]);
-			if (!gate.problemActive) {
+			const { openProblems, concludedProblems } = gateState(gate);
+			if (!gate.problemActive || openProblems.size === 0) {
 				return invalidInputResult("conclude", ["no active problem to conclude — pose one first"]);
 			}
 			if (input.outcome === "dismissed") {
@@ -292,10 +384,20 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 					'outcome "dismissed" is reserved for host-synthesized dismissals — use solved, solvedWithHints, movedOn, or surrendered',
 				]);
 			}
-			gate.problemActive = false;
+			const explicitId = typeof input.problemCallId === "string" && input.problemCallId.trim() ? input.problemCallId.trim() : undefined;
+			if (!explicitId && openProblems.size > 1) {
+				return invalidInputResult("conclude", ["multiple problems are open — pass the exact problemCallId to conclude"]);
+			}
+			const targetId = explicitId ?? [...openProblems][0]!;
+			if (concludedProblems.has(targetId) || !openProblems.has(targetId)) {
+				return invalidInputResult("conclude", [`problem ${targetId} is not open or was already concluded`]);
+			}
+			openProblems.delete(targetId);
+			if (targetId !== "__active__") concludedProblems.add(targetId);
+			gate.problemActive = openProblems.size > 0;
 			// A new turn reads the updated count, type rotation and learner's level decision.
-			gate.awaitingNext = !!gate.config;
-			return concludeResult();
+			gate.awaitingNext = !!gate.config && openProblems.size === 0;
+			return targetId === "__active__" ? concludeResult() : concludeResult({ problemCallId: targetId });
 		},
 	};
 }

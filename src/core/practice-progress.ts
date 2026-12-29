@@ -1,6 +1,8 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { cleanToolCallIds, practiceProblemForCall, type LhMessage } from "./native-messages.ts";
-import { defaultPractice, levels, type Level, type PracticeConfig } from "./practice-config.ts";
+import { defaultPractice, levels, type Level, type PracticeConfig, type PracticeViewMode } from "./practice-config.ts";
+import type { PluginProblemSnapshot } from "./plugin-problems.ts";
+import type { PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 
 export const interimCheckIntents = {
 	"check-work": "Review the learner's work so far on the full attached sheet. Point out what is right and where any issue begins without revealing the complete solution.",
@@ -22,6 +24,27 @@ export interface PracticeInterimCheckData {
 	readonly images: readonly Readonly<ImageContent>[];
 }
 
+export type WorksheetItemStatus = "open" | "submitted" | "concluded" | "parked";
+export interface WorksheetItem {
+	readonly problemCallId: string;
+	readonly occurrence: PluginSubmissionOccurrence;
+	readonly index: number;
+	readonly statement: string;
+	readonly difficulty?: Level;
+	readonly format?: string;
+	readonly choices?: readonly string[];
+	readonly status: WorksheetItemStatus;
+	readonly submitted: boolean;
+	readonly assisted: boolean;
+	readonly stuck: boolean;
+	readonly solutionRevealed: boolean;
+	readonly outcome?: string;
+	readonly verdict?: string;
+	readonly rung?: string | null;
+	readonly adapted?: boolean;
+	readonly pluginProblem?: PluginProblemSnapshot;
+}
+
 export const support = {
 	"Hint": "Offer just one small hint.",
 	"Mini lesson": "Teach the missing basics briefly with a different example.",
@@ -36,6 +59,8 @@ export type PracticeAction =
 	| { type: "level"; value: PracticeConfig["difficulty"] }
 	| { type: "source"; value: PracticeConfig["source"] }
 	| { type: "rating"; value: "Too easy" | "Too hard" }
+	| { type: "view-mode"; value: PracticeViewMode }
+	| { type: "worksheet-populate"; count: number }
 	| { type: "accept" | "keep" | "solution" | "stuck" | "resume" | "extend" | "return" }
 	| { type: "help"; value: Support }
 	| { type: "interim-check"; intent: InterimCheckIntent; focusStep?: string; images?: readonly Readonly<ImageContent>[] };
@@ -51,24 +76,84 @@ export function sessionPractice(messages: readonly LhMessage[], config?: Practic
 	return config ?? (messages.some(m => practiceEvent(m)) ? defaultPractice : undefined);
 }
 
-export function practiceProgress(messages: readonly LhMessage[], config: PracticeConfig = defaultPractice) {
+interface InternalProblem {
+	id: string;
+	occurrence: PluginSubmissionOccurrence;
+	statement: string;
+	difficulty?: Level;
+	format?: string;
+	choices?: string[];
+	pluginProblem?: PluginProblemSnapshot;
+	status: "open" | "concluded" | "parked" | "replaced" | "dismissed";
+	answered: boolean;
+	submitted: boolean;
+	uncertain: boolean;
+	interimPending: boolean;
+	assisted: boolean;
+	stuck: boolean;
+	solution: boolean;
+	help?: Support;
+	rating?: string;
+	touched: boolean;
+	adapted?: boolean;
+	outcome?: string;
+	verdict?: string;
+	rung?: string | null;
+}
+
+export function practiceProgress(
+	messages: readonly LhMessage[],
+	config: PracticeConfig = defaultPractice,
+	focusedProblemId?: string,
+) {
 	const clean = cleanToolCallIds(messages);
+	const cleanResultDetails = new Map<string, Record<string, unknown>>();
+	for (const m of messages) {
+		if (m.role === "toolResult" && !m.isError && m.details && typeof m.details === "object") {
+			cleanResultDetails.set(m.toolCallId, m.details as Record<string, unknown>);
+		}
+	}
+
 	let difficulty: PracticeConfig["difficulty"] = config.difficulty;
 	let level: Level | undefined = difficulty === "Adaptive" ? undefined : difficulty;
 	let source: PracticeConfig["source"] = config.source;
 	let selectedFormats = config.formats;
+	let viewMode: PracticeViewMode = config.viewMode ?? "single";
 	let proposal: { level: Level; reason: string } | undefined;
-	let statement: string | undefined, replace: string | undefined;
+	let replace: string | undefined;
 	let completed = 0, goal = config.count, extended = false;
-	let last: string | undefined, rating: string | undefined, help: Support | undefined;
-	let answered = false, uncertain = false, interimPending = false;
-	let assisted = false, stuck = false, solution = false, adjustment = "";
+	let adjustment = "";
+	const problems = new Map<string, InternalProblem>();
+	const itemOrder: string[] = [];
+	const openOrder: string[] = [];
 	const parked = new Map<string, { statement?: string; answered: boolean; uncertain: boolean; assisted: boolean; stuck: boolean; solution: boolean }>();
+	const protectedIds = new Set<string>();
+	const concludedIds: string[] = [];
+
+	const newestOpen = (): InternalProblem | undefined => {
+		for (let i = openOrder.length - 1; i >= 0; i--) {
+			const entry = problems.get(openOrder[i]!);
+			if (entry && entry.status === "open") return entry;
+		}
+		return undefined;
+	};
+	const targetOpen = (problemCallId?: string): InternalProblem | undefined => {
+		if (problemCallId) {
+			const direct = problems.get(problemCallId);
+			if (direct && direct.status === "open") return direct;
+		}
+		return newestOpen();
+	};
+	const removeOpen = (id: string) => {
+		const idx = openOrder.indexOf(id);
+		if (idx >= 0) openOrder.splice(idx, 1);
+	};
 	const suggest = (step: number, reason: string) => {
 		if (difficulty !== "Adaptive" || !level) return;
 		const next = levels[levels.indexOf(level) + step];
 		proposal = next ? { level: next, reason } : undefined;
 	};
+
 	for (const m of messages) {
 		const action = practiceEvent(m);
 		if (action) {
@@ -84,6 +169,12 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 						selectedFormats = selectedFormats.filter(f => f !== "Material-based");
 					}
 					break;
+				case "view-mode":
+					if (action.value === "single" || action.value === "worksheet") viewMode = action.value;
+					break;
+				case "worksheet-populate":
+					viewMode = "worksheet";
+					break;
 				case "accept": case "keep":
 					if (action.type === "accept" && proposal) level = proposal.level;
 					proposal = undefined;
@@ -92,56 +183,125 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 					if (completed >= goal) goal += config.count;
 					extended = true;
 					break;
-				case "rating":
-					rating = action.value;
-					suggest(rating === "Too easy" ? 1 : -1, "You marked this problem " + rating.toLowerCase() + ".");
+				case "rating": {
+					const target = targetOpen(action.problemCallId);
+					if (target) { target.rating = action.value; target.touched = true; }
+					suggest(action.value === "Too easy" ? 1 : -1, "You marked this problem " + action.value.toLowerCase() + ".");
 					break;
-				case "help": help = action.value; interimPending = false; break;
-				case "interim-check":
-					if (last && action.problemCallId === last) interimPending = true;
+				}
+				case "help": {
+					const target = targetOpen(action.problemCallId);
+					if (target) { target.help = action.value; target.interimPending = false; target.touched = true; }
 					break;
-				case "solution": solution = assisted = true; interimPending = false; break;
-				case "stuck": stuck = true; interimPending = false; break;
-				case "return": help = undefined; interimPending = false; break;
+				}
+				case "interim-check": {
+					const target = action.problemCallId ? problems.get(action.problemCallId) : newestOpen();
+					if (target && target.status === "open") { target.interimPending = true; target.touched = true; }
+					break;
+				}
+				case "solution": {
+					const target = targetOpen(action.problemCallId);
+					if (target) { target.solution = target.assisted = true; target.interimPending = false; target.touched = true; }
+					break;
+				}
+				case "stuck": {
+					const target = targetOpen(action.problemCallId);
+					if (target) { target.stuck = true; target.interimPending = false; target.touched = true; }
+					break;
+				}
+				case "return": {
+					const target = targetOpen(action.problemCallId);
+					if (target) { target.help = undefined; target.interimPending = false; }
+					break;
+				}
 				case "resume": {
 					const saved = parked.get(action.problemCallId);
-					if (saved) {
-						last = action.problemCallId;
-						statement = saved.statement;
+					const entry = problems.get(action.problemCallId);
+					if (saved && entry) {
+						entry.status = "open";
+						({ answered: entry.answered, uncertain: entry.uncertain, assisted: entry.assisted, stuck: entry.stuck, solution: entry.solution } = saved);
+						entry.rating = entry.help = undefined;
+						entry.interimPending = false;
+						if (!openOrder.includes(entry.id)) openOrder.push(entry.id);
+						parked.delete(entry.id);
 						replace = proposal = undefined;
-						({ answered, uncertain, assisted, stuck, solution } = saved);
-						parked.delete(last);
-						rating = help = undefined;
-						interimPending = false;
 					}
+					break;
 				}
 			}
 			continue;
 		}
 		if (m.role === "user") {
-			interimPending = false;
+			for (const id of openOrder) {
+				const p = problems.get(id);
+				if (p) p.interimPending = false;
+			}
 			continue;
 		}
 		if (m.role === "custom" && (m.customType === "compaction" || m.customType === "subagent-steer" || m.customType === "subagent-abort")) {
-			interimPending = false;
+			for (const id of openOrder) {
+				const p = problems.get(id);
+				if (p) p.interimPending = false;
+			}
 			continue;
 		}
-		if (last && m.role === "custom") {
-			if (m.customType === "practice-thinking" && (m.details as {problemCallId?: string})?.problemCallId === last) { answered = true; interimPending = false; }
-			if (m.customType === "plugin-problem-submission") { answered = true; interimPending = false; }
-			if (m.customType === "side-question" && m.content) uncertain = true;
-		}
-		if (m.role === "custom" && m.customType === "problem-dismissed") {
-			const reason = (m.details as {reason?: string})?.reason;
-			replace = reason === "unclear" ? statement : undefined;
-			proposal = undefined;
-			if (last && reason === "later") parked.set(last, { statement, answered, uncertain, assisted, stuck, solution });
-			last = help = undefined;
-			interimPending = false;
+		if (m.role === "custom") {
+			if (m.customType === "practice-thinking") {
+				const details = m.details as { problemCallId?: string; protectedProblemIds?: unknown } | undefined;
+				const target = details?.problemCallId ? problems.get(details.problemCallId) : newestOpen();
+				if (target && target.status === "open") {
+					target.answered = true;
+					target.submitted = true;
+					target.touched = true;
+					target.interimPending = false;
+				}
+				if (Array.isArray(details?.protectedProblemIds)) {
+					for (const pid of details.protectedProblemIds) {
+						if (typeof pid === "string" && pid) protectedIds.add(pid);
+					}
+				}
+			}
+			if (m.customType === "plugin-problem-submission") {
+				const target = newestOpen();
+				if (target) { target.answered = true; target.submitted = true; target.touched = true; target.interimPending = false; }
+			}
+			if (m.customType === "side-question" && m.content) {
+				const target = newestOpen();
+				if (target) target.uncertain = true;
+			}
+			if (m.customType === "problem-dismissed") {
+				const details = m.details as { problemCallId?: string; reason?: string } | undefined;
+				const target = targetOpen(details?.problemCallId);
+				const reason = details?.reason;
+				replace = reason === "unclear" ? target?.statement : undefined;
+				proposal = undefined;
+				if (target) {
+					if (reason === "later") {
+						target.status = "parked";
+						parked.set(target.id, {
+							statement: target.statement,
+							answered: target.answered,
+							uncertain: target.uncertain,
+							assisted: target.assisted,
+							stuck: target.stuck,
+							solution: target.solution,
+						});
+					} else {
+						target.status = "dismissed";
+					}
+					target.help = undefined;
+					target.interimPending = false;
+					removeOpen(target.id);
+				}
+			}
+			continue;
 		}
 		if (m.role !== "assistant") continue;
 		if (m.stopReason === "aborted") {
-			interimPending = false;
+			for (const id of openOrder) {
+				const p = problems.get(id);
+				if (p) p.interimPending = false;
+			}
 			continue;
 		}
 		if (m.stopReason === "error") continue;
@@ -155,44 +315,173 @@ export function practiceProgress(messages: readonly LhMessage[], config: Practic
 		}
 		for (const [contentIndex, b] of m.content.entries()) {
 			if (b.type === "text" && b.text.trim()) {
-				if (help) assisted = true;
-				else if (interimPending) assisted = true;
-				else if (last && !closesHere && !posesHere) uncertain = true;
+				const openList = openOrder.map(id => problems.get(id)).filter((p): p is InternalProblem => !!p && p.status === "open");
+				const helped = openList.filter(p => p.help || p.interimPending);
+				if (helped.length > 0) {
+					for (const p of helped) p.assisted = true;
+				} else if (openList.length === 1 && !closesHere && !posesHere) {
+					openList[0]!.uncertain = true;
+				}
 			}
 			if (b.type !== "toolCall" || !clean.has(b.id)) continue;
 			if (b.name === "conclude") {
-				if (last && b.arguments.outcome !== "dismissed") {
-					completed++;
-					const solo = answered && !uncertain && !assisted && !stuck && b.arguments.outcome === "solved" && (!b.arguments.rung || b.arguments.rung === "R0");
-					const known = answered || stuck || assisted;
-					adjustment = !known ? "" : solo ? "Try a less familiar example" : "Reinforce the previous skill";
-					if (!rating && known && !uncertain) suggest(solo ? 1 : -1, solo ? "You solved the last problem without hints." : "The last problem needed more support.");
+				const ackDetails = cleanResultDetails.get(b.id);
+				const argTarget = typeof (b.arguments as { problemCallId?: unknown })?.problemCallId === "string"
+					? (b.arguments as { problemCallId: string }).problemCallId
+					: undefined;
+				const ackTarget = typeof ackDetails?.problemCallId === "string" ? ackDetails.problemCallId : undefined;
+				const target = targetOpen(argTarget || ackTarget);
+				if (target) {
+					if (b.arguments.outcome !== "dismissed") {
+						completed++;
+						concludedIds.push(target.id);
+						target.status = "concluded";
+						target.outcome = typeof b.arguments.outcome === "string" ? b.arguments.outcome : undefined;
+						target.verdict = typeof b.arguments.verdict === "string" ? b.arguments.verdict : undefined;
+						target.rung = typeof b.arguments.rung === "string" || b.arguments.rung === null ? (b.arguments.rung as string | null) : undefined;
+						const solo = target.answered && !target.uncertain && !target.assisted && !target.stuck &&
+							b.arguments.outcome === "solved" && (!b.arguments.rung || b.arguments.rung === "R0");
+						const known = target.answered || target.stuck || target.assisted;
+						adjustment = !known ? "" : solo ? "Try a less familiar example" : "Reinforce the previous skill";
+						if (!target.rating && known && !target.uncertain) {
+							suggest(solo ? 1 : -1, solo ? "You solved the last problem without hints." : "The last problem needed more support.");
+						}
+					} else {
+						target.status = "dismissed";
+					}
+					target.help = undefined;
+					target.interimPending = false;
+					removeOpen(target.id);
 				}
-				last = help = undefined;
-				interimPending = false;
 				continue;
 			}
-			const pose = practiceProblemForCall(messages, { messageId: m.id, contentIndex, toolCallId: b.id, toolName: b.name });
+			const occurrence: PluginSubmissionOccurrence = { messageId: m.id, contentIndex, toolCallId: b.id, toolName: b.name };
+			const pose = practiceProblemForCall(messages, occurrence);
 			if (!pose) continue;
-			last = b.id;
-			statement = (pose.input as { statement: string }).statement;
+			const input = pose.input as { statement: string; difficulty?: Level; format?: string; choices?: string[]; replacesProblemCallId?: string };
+			const ackDetails = cleanResultDetails.get(b.id);
+			const replacesId = (typeof ackDetails?.replacesProblemCallId === "string" ? ackDetails.replacesProblemCallId : undefined)
+				?? (typeof input.replacesProblemCallId === "string" ? input.replacesProblemCallId : undefined);
+			const entry: InternalProblem = {
+				id: b.id,
+				occurrence,
+				statement: input.statement,
+				difficulty: input.difficulty && levels.includes(input.difficulty) ? input.difficulty : undefined,
+				format: typeof input.format === "string" ? input.format : undefined,
+				choices: Array.isArray(input.choices) ? input.choices.map(String) : undefined,
+				pluginProblem: pose.pluginProblem,
+				status: "open",
+				answered: false,
+				submitted: false,
+				uncertain: false,
+				interimPending: false,
+				assisted: false,
+				stuck: false,
+				solution: false,
+				touched: false,
+				...(replacesId ? { adapted: true } : {}),
+			};
+			problems.set(b.id, entry);
+			if (replacesId && problems.has(replacesId)) {
+				const old = problems.get(replacesId)!;
+				old.status = "replaced";
+				const orderIdx = itemOrder.indexOf(replacesId);
+				if (orderIdx >= 0) itemOrder.splice(orderIdx, 1, b.id);
+				else itemOrder.push(b.id);
+				const openIdx = openOrder.indexOf(replacesId);
+				if (openIdx >= 0) openOrder.splice(openIdx, 1, b.id);
+				else openOrder.push(b.id);
+			} else {
+				itemOrder.push(b.id);
+				openOrder.push(b.id);
+			}
 			replace = proposal = undefined;
-			answered = uncertain = assisted = stuck = solution = false;
-			rating = help = undefined;
-			interimPending = false;
-			const declared = (pose.input as { difficulty?: Level }).difficulty;
-			if (!level && declared && levels.includes(declared)) level = declared;
+			if (!level && entry.difficulty) level = entry.difficulty;
 		}
-		if (m.stopReason !== "toolUse") interimPending = false;
+		if (m.stopReason !== "toolUse") {
+			for (const id of openOrder) {
+				const p = problems.get(id);
+				if (p) p.interimPending = false;
+			}
+		}
 	}
-	return { replace, level, difficulty, source, formats: selectedFormats, proposal, completed, goal, extended, last, rating, help, interimPending, assisted, solution, stuck, parked,
+
+	const active = (focusedProblemId && openOrder.includes(focusedProblemId) ? problems.get(focusedProblemId) : undefined) ?? newestOpen();
+	const items: WorksheetItem[] = [];
+	for (const id of itemOrder) {
+		const p = problems.get(id);
+		if (!p || p.status === "replaced" || p.status === "dismissed") continue;
+		const status: WorksheetItemStatus = p.status === "open"
+			? (p.submitted ? "submitted" : "open")
+			: p.status === "parked"
+				? "parked"
+				: "concluded";
+		items.push({
+			problemCallId: p.id,
+			occurrence: p.occurrence,
+			index: items.length + 1,
+			statement: p.statement,
+			...(p.difficulty ? { difficulty: p.difficulty } : {}),
+			...(p.format ? { format: p.format } : {}),
+			...(p.choices ? { choices: p.choices } : {}),
+			status,
+			submitted: p.submitted,
+			assisted: p.assisted,
+			stuck: p.stuck,
+			solutionRevealed: p.solution,
+			...(p.outcome ? { outcome: p.outcome } : {}),
+			...(p.verdict ? { verdict: p.verdict } : {}),
+			...(p.rung !== undefined ? { rung: p.rung } : {}),
+			...(p.adapted ? { adapted: true } : {}),
+			...(p.pluginProblem ? { pluginProblem: p.pluginProblem } : {}),
+		});
+	}
+	const openIds = [...openOrder];
+	const submittedOpenIds = openIds.filter(id => problems.get(id)?.submitted);
+	const touchedProblemIds = [...problems.values()].filter(p => p.touched || p.status === "concluded").map(p => p.id);
+	const allProtectedIds = [...new Set([...touchedProblemIds, ...protectedIds])];
+
+	return {
+		replace,
+		level,
+		difficulty,
+		source,
+		formats: selectedFormats,
+		viewMode,
+		proposal,
+		completed,
+		goal,
+		extended,
+		last: active?.id,
+		rating: active?.rating,
+		help: active?.help,
+		interimPending: active?.interimPending ?? openIds.some(id => problems.get(id)?.interimPending),
+		assisted: active?.assisted ?? false,
+		solution: active?.solution ?? false,
+		stuck: active?.stuck ?? false,
+		parked,
+		items,
+		openIds,
+		openCount: openIds.length,
+		submittedOpenIds,
+		touchedProblemIds,
+		protectedProblemIds: allProtectedIds,
+		concludedProblemIds: concludedIds,
 		adjustment: difficulty === "Adaptive" ? adjustment : "",
-		format: selectedFormats.length ? selectedFormats[completed % selectedFormats.length] : undefined };
+		format: selectedFormats.length ? selectedFormats[completed % selectedFormats.length] : undefined,
+	};
 }
 
 export function practiceBrief(config: PracticeConfig, messages: readonly LhMessage[]) {
 	const p = practiceProgress(messages, config);
-	const activeConfig: PracticeConfig = { ...config, difficulty: p.difficulty, source: p.source, formats: p.formats };
+	const activeConfig: PracticeConfig = { ...config, difficulty: p.difficulty, source: p.source, formats: p.formats, viewMode: p.viewMode };
+	const worksheetLines = p.viewMode === "worksheet" || p.openCount > 1
+		? [
+			"Worksheet mode: multiple open problems may coexist (free order, individual or batch submission).",
+			"When >1 problem is open, ALWAYS pass explicit problemCallId on conclude, and conclude ONLY problems the learner actually submitted.",
+			"Never replace or alter a problem the learner has already started (protected or touched). In Adaptive mode you may adaptively replace ONLY untouched remaining open problems via replacesProblemCallId.",
+		]
+		: [];
 	return [
 		"Practice preferences: " + JSON.stringify(activeConfig),
 		p.replace ? "The last problem was unclear. Provide a different replacement." : "",
@@ -203,5 +492,6 @@ export function practiceBrief(config: PracticeConfig, messages: readonly LhMessa
 		"My materials: use selected problems verbatim. Similar: create analogous problems. Follow the selected material's methods and notation. Repeat mistakes: target active difficulties. Cite the source when used.",
 		"Put all options, labels or numbered blanks in statement. For choice formats also provide choices as plain labels. Evaluate each selected option, gap, pairing, position, calculation step or sketch against the committed modelSolution.",
 		"During a support activity respond only in text. Never conclude or replace the original problem until the learner returns and submits their own work.",
-	].join("\n");
+		...worksheetLines,
+	].filter(Boolean).join("\n");
 }

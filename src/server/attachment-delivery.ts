@@ -577,6 +577,8 @@ function attachmentsOfInput(input: TurnInput): AttachmentRef[] {
 		case "text":
 		case "thinking":
 			return input.attachments ?? [];
+		case "thinking-batch":
+			return input.items.flatMap((item) => item.attachments ?? []);
 		case "answer":
 			return input.answer.attachments ?? [];
 		case "steers":

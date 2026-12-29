@@ -278,8 +278,29 @@ function evidenceAttempts(chat: ChatRecord) {
 		}
 	}
 
-	// undefined = no attempt, null = unresolved activation. Only a fresh valid pose restores attribution.
-	let active: Attempt | null | undefined;
+	// Track open attempts by problemCallId (supporting both single-problem and multi-problem worksheets)
+	// while keeping legacy single-active attribution intact.
+	const openAttempts = new Map<string, Attempt>();
+	const openOrder: string[] = [];
+	const concludedProblemIds = new Set<string>();
+	let unresolvedActivation = false;
+	const newestOpen = (): Attempt | null | undefined => {
+		if (unresolvedActivation) return null;
+		for (let idx = openOrder.length - 1; idx >= 0; idx--) {
+			const hit = openAttempts.get(openOrder[idx]!);
+			if (hit) return hit;
+		}
+		return undefined;
+	};
+	const targetOpen = (problemCallId?: string): Attempt | null | undefined => {
+		if (problemCallId && openAttempts.has(problemCallId)) return openAttempts.get(problemCallId)!;
+		return newestOpen();
+	};
+	const removeOpen = (id: string) => {
+		openAttempts.delete(id);
+		const idx = openOrder.indexOf(id);
+		if (idx >= 0) openOrder.splice(idx, 1);
+	};
 	const { messages } = chat;
 	for (const [i, msg] of messages.entries()) {
 		if (msg.role === "assistant") {
@@ -290,13 +311,15 @@ function evidenceAttempts(chat: ChatRecord) {
 				if (next.role === "toolResult") batch.push(next);
 			}
 			const failed = msg.stopReason === "aborted" || msg.stopReason === "error";
-			if (active && failed) {
-				active.uncertain = true;
-				if (msg.stopReason === "aborted") active.interimCheckRequested = false;
+			if (failed) {
+				const leakedText = msg.content.some(b => b.type === "text" && b.text.trim().length > 0);
+				for (const att of openAttempts.values()) {
+					if (leakedText || msg.stopReason === "aborted") att.uncertain = true;
+					if (msg.stopReason === "aborted") att.interimCheckRequested = false;
+				}
 			}
 			let closing = false;
 			let lastTransition = -1;
-			let pendingPose: Message | undefined;
 			for (const [contentIndex, call] of msg.content.entries()) {
 				if (call.type !== "toolCall") continue;
 				const matches = batch.filter(r => r.toolCallId === call.id);
@@ -304,8 +327,7 @@ function evidenceAttempts(chat: ChatRecord) {
 				const pose = !nonPoseTools.has(call.name);
 				if (!result || matches.length !== 1 || result.toolName !== call.name || !call.id ||
 					ownerIds.get(msg.id) !== 1 || msg.content.filter(b => b.type === "toolCall" && b.id === call.id).length !== 1) {
-					if (pose && !closing) active = null;
-					if (pose && pendingPose) events.delete(pendingPose);
+					if (pose && !closing) unresolvedActivation = true;
 					continue;
 				}
 				if (result.isError || failed) continue;
@@ -328,106 +350,145 @@ function evidenceAttempts(chat: ChatRecord) {
 				// Sequential practice calls take effect at their ACKs, in call order.
 				if (pose || call.name === "conclude") {
 					const index = batch.indexOf(result);
-					if (index < lastTransition || (pose && pendingPose)) {
-						if (pendingPose) events.delete(pendingPose);
+					if (index < lastTransition) {
 						if (pose) continue;
-						active = null;
+						unresolvedActivation = true;
 					}
-					pendingPose = pose ? result : undefined;
 					lastTransition = index;
 					if (call.name === "conclude") closing = true;
 				}
 				events.set(result, { owner: msg, call });
 			}
-			if (active && !closing) {
+			if (!closing && openAttempts.size > 0) {
 				for (const block of msg.content) {
 					if (block.type !== "text" || !block.text.trim()) continue;
-					if ((active.supportRequested || active.interimCheckRequested) && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
-						active.supported = true;
+					const targets = [...openAttempts.values()].filter(att => att.supportRequested || att.interimCheckRequested);
+					const affected = targets.length > 0 ? targets : (openAttempts.size === 1 ? [...openAttempts.values()] : []);
+					for (const att of affected) {
+						if ((att.supportRequested || att.interimCheckRequested) && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+							att.supported = true;
+						}
+						att.hints.push(block.text.slice(0, 400));
+						if (block.text.trim() === att.solution) att.revealed = true;
+						else att.uncertain = true;
 					}
-					active.hints.push(block.text.slice(0, 400));
-					if (block.text.trim() === active.solution) active.revealed = true;
-					else active.uncertain = true;
 				}
 				if (msg.stopReason !== "error" && msg.stopReason !== "aborted" && msg.stopReason !== "toolUse") {
-					active.interimCheckRequested = false;
+					for (const att of openAttempts.values()) att.interimCheckRequested = false;
 				}
 			}
 		} else if (msg.role === "toolResult" && !msg.isError) {
 			const event = events.get(msg);
-			const saved = msg.details as { pluginProblem?: unknown; kind?: string } | undefined;
+			const saved = msg.details as { pluginProblem?: unknown; kind?: string; problemCallId?: string; replacesProblemCallId?: string } | undefined;
 			const hasSnapshot = saved && typeof saved === "object" && "pluginProblem" in saved;
 			if (!event) {
 				// A late or orphaned ACK can invalidate an attempt, never activate one.
-				if (hasSnapshot || msg.toolName === "conclude" || !nonPoseTools.has(msg.toolName)) active = null;
+				if (hasSnapshot || msg.toolName === "conclude" || !nonPoseTools.has(msg.toolName)) {
+					unresolvedActivation = true;
+				}
 				continue;
 			}
 			const { call, owner } = event;
 			if (event.question) continue;
 			if (call.name === "conclude") {
-				event.problem = hasSnapshot ? null : active;
-				active = undefined;
+				const argTarget = typeof (call.arguments as { problemCallId?: unknown })?.problemCallId === "string"
+					? (call.arguments as { problemCallId: string }).problemCallId
+					: undefined;
+				const ackTarget = typeof saved?.problemCallId === "string" ? saved.problemCallId : undefined;
+				const explicitTarget = argTarget || ackTarget;
+				if (explicitTarget && concludedProblemIds.has(explicitTarget)) {
+					// Duplicate conclude for an already-concluded problem: drop from events so it never double-counts.
+					events.delete(msg);
+					continue;
+				}
+				const target = targetOpen(explicitTarget);
+				event.problem = hasSnapshot ? null : target;
+				if (target) {
+					if ((call.arguments as { outcome?: string })?.outcome !== "dismissed") {
+						concludedProblemIds.add(target.id);
+					}
+					removeOpen(target.id);
+				}
+				if (openOrder.length === 0) unresolvedActivation = false;
 			} else if (hasSnapshot || call.name === "problem") {
 				const plugin = readPluginProblemSnapshot(saved?.pluginProblem);
 				const input = plugin?.input ?? call.arguments;
 				if ((hasSnapshot && !plugin) || typeof input.statement !== "string" || !input.statement.trim()) {
-					active = null;
+					unresolvedActivation = true;
 					continue;
 				}
-				active = {
+				const replacesId = (typeof saved?.replacesProblemCallId === "string" ? saved.replacesProblemCallId : undefined)
+					?? (typeof (input as { replacesProblemCallId?: unknown }).replacesProblemCallId === "string"
+						? (input as { replacesProblemCallId: string }).replacesProblemCallId
+						: undefined);
+				if (replacesId) removeOpen(replacesId);
+				const attempt: Attempt = {
 					id: plugin?.problemId ?? call.id, plugin: plugin ?? undefined, start: owner.timestamp,
 					statement: input.statement.trim(), hints: [],
 					solution: typeof input.modelSolution === "string" ? input.modelSolution.trim() : undefined,
 					mode: typeof input.mode === "string" ? input.mode : undefined,
 					target: Array.isArray(input.target) ? input.target.map(String) : undefined,
 				};
+				unresolvedActivation = false;
+				openAttempts.set(attempt.id, attempt);
+				if (!openOrder.includes(attempt.id)) openOrder.push(attempt.id);
 			} else if (!nonPoseTools.has(call.name)) {
-				active = null;
+				unresolvedActivation = true;
 			}
 		} else if (msg.role === "user") {
-			if (active) active.interimCheckRequested = false;
+			for (const att of openAttempts.values()) att.interimCheckRequested = false;
 		} else if (msg.role === "custom") {
 			if (msg.customType === "compaction" || msg.customType === "subagent-steer" || msg.customType === "subagent-abort") {
-				if (active) active.interimCheckRequested = false;
+				for (const att of openAttempts.values()) att.interimCheckRequested = false;
 			} else if (msg.customType === "practice-action") {
-				const action = msg.details as { type: string; problemCallId: string };
-				if (action?.type === "resume") {
-					active = parked.get(action.problemCallId);
-					if (active) active.interimCheckRequested = false;
+				const action = msg.details as { type: string; problemCallId?: string };
+				if (action?.type === "resume" && action.problemCallId) {
+					const resumed = parked.get(action.problemCallId);
+					if (resumed) {
+						resumed.interimCheckRequested = false;
+						openAttempts.set(resumed.id, resumed);
+						if (!openOrder.includes(resumed.id)) openOrder.push(resumed.id);
+					}
 					parked.delete(action.problemCallId);
-				} else if (active) {
-					if (action?.type === "solution") { active.revealed = true; active.interimCheckRequested = false; }
-					if (action?.type === "help") { active.supportRequested = true; active.interimCheckRequested = false; }
-					if (action?.type === "interim-check" && action.problemCallId === active.id) active.interimCheckRequested = true;
-					if (action?.type === "return") { active.supportRequested = false; active.interimCheckRequested = false; }
-					if (action?.type === "stuck") { active.uncertain = true; active.interimCheckRequested = false; }
+				} else {
+					const target = targetOpen(action?.problemCallId);
+					if (target) {
+						if (action?.type === "solution") { target.revealed = true; target.interimCheckRequested = false; }
+						if (action?.type === "help") { target.supportRequested = true; target.interimCheckRequested = false; }
+						if (action?.type === "interim-check" && (!action.problemCallId || action.problemCallId === target.id)) target.interimCheckRequested = true;
+						if (action?.type === "return") { target.supportRequested = false; target.interimCheckRequested = false; }
+						if (action?.type === "stuck") { target.uncertain = true; target.interimCheckRequested = false; }
+					}
 				}
 			} else if (msg.customType === "problem-dismissed") {
-				if (active) {
-					active.interimCheckRequested = false;
-					dismissals.set(msg, active);
-					const detail = msg.details as { reason?: string; problemCallId: string };
-					if (detail.reason === "later") parked.set(detail.problemCallId, active);
+				const detail = msg.details as { reason?: string; problemCallId?: string };
+				const target = targetOpen(detail?.problemCallId);
+				if (target) {
+					target.interimCheckRequested = false;
+					dismissals.set(msg, target);
+					if (detail?.reason === "later") parked.set(detail.problemCallId ?? target.id, target);
+					removeOpen(target.id);
 				}
-				active = undefined;
-			} else if (active && !active.plugin && msg.customType === "practice-thinking") {
+			} else if (msg.customType === "practice-thinking") {
 				const draft = msg.details as { problemCallId?: string; text?: string; images?: unknown[]; attachments?: unknown[] };
-				if (draft?.problemCallId === active.id) {
-					active.interimCheckRequested = false;
+				const target = draft?.problemCallId ? openAttempts.get(draft.problemCallId) : newestOpen();
+				if (target && !target.plugin && (!draft?.problemCallId || draft.problemCallId === target.id)) {
+					target.interimCheckRequested = false;
 					const hasText = typeof draft.text === "string" && draft.text.trim().length > 0;
 					const hasMedia = (Array.isArray(draft.images) && draft.images.length > 0) || (Array.isArray(draft.attachments) && draft.attachments.length > 0);
 					if (hasText || hasMedia) {
-						active.answer = hasText ? draft.text : undefined;
-						active.answered = true;
+						target.answer = hasText ? draft.text : undefined;
+						target.answered = true;
 					}
 				}
-			} else if (active?.plugin && msg.customType === "plugin-problem-submission") {
+			} else if (msg.customType === "plugin-problem-submission") {
 				const sub = readPluginProblemSubmission(msg.details);
-				if (sub?.problemId === active.id && sub.pluginId === active.plugin.pluginId &&
-					sub.typeId === active.plugin.typeId && sub.contractVersion === active.plugin.contractVersion) {
-					active.interimCheckRequested = false;
-					active.answer = JSON.stringify(sub.submission);
-					active.answered = true;
+				const target = sub ? openAttempts.get(sub.problemId) : newestOpen();
+				if (target?.plugin && sub && sub.problemId === target.id && sub.pluginId === target.plugin.pluginId &&
+					sub.typeId === target.plugin.typeId && sub.contractVersion === target.plugin.contractVersion) {
+					target.interimCheckRequested = false;
+					target.answer = JSON.stringify(sub.submission);
+					target.answered = true;
 				}
 			}
 		}

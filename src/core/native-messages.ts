@@ -395,18 +395,22 @@ export function newThinkingMessage(
 	text: string,
 	images?: readonly ImageContent[],
 	attachments?: readonly AttachmentRef[],
+	meta?: { batchId?: string; protectedProblemIds?: readonly string[] },
 ): LhMarkerMessage {
+	const header = meta?.batchId ? `${THINKING_LABEL} (${problemCallId})` : THINKING_LABEL;
 	return {
 		id: newMessageId(),
 		role: "custom",
 		customType: "practice-thinking",
-		content: `${THINKING_LABEL}:\n${text}`,
+		content: `${header}:\n${text}`,
 		display: true,
 		details: {
 			problemCallId,
 			text,
 			...(images?.length ? { images: images.map(image => ({ ...image })) } : {}),
 			...(attachments?.length ? { attachments: attachments.map(a => ({ ...a })) } : {}),
+			...(meta?.batchId ? { batchId: meta.batchId } : {}),
+			...(meta?.protectedProblemIds?.length ? { protectedProblemIds: [...new Set(meta.protectedProblemIds)] } : {}),
 		},
 		timestamp: Date.now(),
 	};
@@ -597,6 +601,25 @@ export function problemInputForConclude(
 			),
 	);
 	if (mi < 0) return undefined;
+	const concludeMessage = messages[mi] as AssistantMessage;
+	const concludeBlock = concludeMessage.content.find(
+		(b): b is Extract<AssistantMessage["content"][number], { type: "toolCall" }> =>
+			b.type === "toolCall" && b.id === concludeCallId,
+	);
+	const explicitArgTarget = typeof (concludeBlock?.arguments as { problemCallId?: unknown } | undefined)?.problemCallId === "string"
+		? (concludeBlock!.arguments as { problemCallId: string }).problemCallId
+		: undefined;
+	const ackResult = messages.slice(mi + 1).find(
+		(m): m is LhMessage & ToolResultMessage =>
+			m.role === "toolResult" && !m.isError && m.toolCallId === concludeCallId,
+	);
+	const explicitResultTarget = typeof (ackResult?.details as { problemCallId?: unknown } | undefined)?.problemCallId === "string"
+		? (ackResult!.details as { problemCallId: string }).problemCallId
+		: undefined;
+	const explicitTarget = explicitArgTarget || explicitResultTarget;
+	if (explicitTarget) {
+		return originalProblem(messages.slice(0, mi), explicitTarget)?.input as ReturnType<typeof problemInputForConclude>;
+	}
 	const concludeMessageIndex = mi;
 	const clean = cleanToolCallIds(messages);
 	for (; mi >= 0; mi--) {
@@ -641,51 +664,138 @@ export function originalProblem(messages: readonly LhMessage[], id: string) {
 	}
 }
 
-export function activeProblemOf(
+export interface ActiveProblemEntry {
+	occurrence: PluginSubmissionOccurrence;
+	toolCallId: string;
+	input: unknown;
+	pluginProblem?: PluginProblemSnapshot;
+	replacesProblemCallId?: string;
+}
+
+/** All currently open (unconcluded, unreplaced, undismissed) practice problems in pose order. */
+export function openProblemsOf(
 	messages: readonly LhMessage[],
-	/** Spoiler protection still considers an unresolved blocked pose private. */
 	includeBlocked = false,
-): { toolCallId: string; input: unknown; pluginProblem?: PluginProblemSnapshot } | null {
-	const active = activeProblemCallOf(messages, includeBlocked);
-	return active ? { toolCallId: active.occurrence.toolCallId, input: active.input, ...(active.pluginProblem ? { pluginProblem: active.pluginProblem } : {}) } : null;
-}
-
-/** Exact source of the same clean activation selected by activeProblemOf. */
-export function activeProblemOccurrenceOf(messages: readonly LhMessage[]): PluginSubmissionOccurrence | null {
-	return activeProblemCallOf(messages)?.occurrence ?? null;
-}
-
-function activeProblemCallOf(messages: readonly LhMessage[], includeBlocked = false): { occurrence: PluginSubmissionOccurrence; input: unknown; pluginProblem?: PluginProblemSnapshot } | null {
-	// HONEST ACTIVATION (owner ruling, 2026-10-05 — the BKT incident):
-	// calls count only through their RESULTS — a problem activates on its
-	// clean ack, a conclude frees on its clean ack; errored and dangling
-	// calls are skipped ("either it goes through or it doesn't").
-	const cleanCallIds = cleanToolCallIds(messages);
-	for (let mi = messages.length - 1; mi >= 0; mi--) {
+): ActiveProblemEntry[] {
+	const cleanResults = new Map<string, ToolResultMessage>();
+	for (const m of messages) {
+		if ((m as { role?: string }).role !== "toolResult") continue;
+		const result = m as ToolResultMessage;
+		if (!result.isError) cleanResults.set(result.toolCallId, result);
+	}
+	const open: ActiveProblemEntry[] = [];
+	const parked = new Map<string, ActiveProblemEntry>();
+	for (let mi = 0; mi < messages.length; mi++) {
 		const m = messages[mi]!;
 		const role = (m as { role?: string }).role;
 		if (role === "custom") {
 			const marker = m as LhMarkerMessage;
 			const resumed = resumedId(marker);
-			if (resumed) return originalProblem(messages.slice(0, mi), resumed) ?? null;
-			if (marker.customType === "problem-dismissed") return null;
-			continue;
-		}
-		if (role === "assistant") {
-			const assistant = m as AssistantMessage & { id: string };
-			if (assistant.stopReason === "error" || assistant.stopReason === "aborted" || !Array.isArray(assistant.content)) continue;
-			for (let bi = assistant.content.length - 1; bi >= 0; bi--) {
-				const block = assistant.content[bi]!;
-				if (block?.type !== "toolCall" || !cleanCallIds.has(block.id)) continue;
-				if (block.name === PRACTICE_CONCLUDE_TOOL) return null;
-				const occurrence = { messageId: m.id, contentIndex: bi, toolCallId: block.id, toolName: block.name };
-				const problem = practiceProblemForCall(messages, occurrence);
-				if (problem) return !includeBlocked && nativePoseBlocked(m, messages.slice(mi + 1)) ? null : { occurrence, ...problem };
+			if (resumed) {
+				const saved = parked.get(resumed);
+				parked.delete(resumed);
+				const entry = saved ?? (() => {
+					const orig = originalProblem(messages.slice(0, mi), resumed);
+					return orig ? { occurrence: orig.occurrence, toolCallId: orig.occurrence.toolCallId, input: orig.input, ...(orig.pluginProblem ? { pluginProblem: orig.pluginProblem } : {}) } : undefined;
+				})();
+				if (entry && !open.some(item => item.toolCallId === entry.toolCallId)) {
+					open.push(entry);
+				}
+				continue;
+			}
+			if (marker.customType === "problem-dismissed") {
+				const detail = marker.details as { problemCallId?: string; reason?: string } | undefined;
+				const targetId = detail?.problemCallId ?? open.at(-1)?.toolCallId;
+				if (targetId) {
+					const idx = open.findIndex(item => item.toolCallId === targetId);
+					if (idx >= 0) {
+						const [removed] = open.splice(idx, 1);
+						if (removed && detail?.reason === "later") parked.set(targetId, removed);
+					}
+				}
 			}
 			continue;
 		}
+		if (role !== "assistant") continue;
+		const assistant = m as AssistantMessage & { id: string };
+		if (assistant.stopReason === "error" || assistant.stopReason === "aborted" || !Array.isArray(assistant.content)) continue;
+		for (let bi = 0; bi < assistant.content.length; bi++) {
+			const block = assistant.content[bi]!;
+			if (block?.type !== "toolCall") continue;
+			const ack = cleanResults.get(block.id);
+			if (!ack) continue;
+			if (block.name === PRACTICE_CONCLUDE_TOOL) {
+				const argTarget = typeof (block.arguments as { problemCallId?: unknown } | undefined)?.problemCallId === "string"
+					? (block.arguments as { problemCallId: string }).problemCallId
+					: undefined;
+				const ackTarget = typeof (ack.details as { problemCallId?: unknown } | undefined)?.problemCallId === "string"
+					? (ack.details as { problemCallId: string }).problemCallId
+					: undefined;
+				const targetId = argTarget || ackTarget || open.at(-1)?.toolCallId;
+				if (targetId) {
+					const idx = open.findIndex(item => item.toolCallId === targetId);
+					if (idx >= 0) open.splice(idx, 1);
+					if ((block.arguments as { outcome?: string } | undefined)?.outcome === "dismissed") {
+						// Synthesized dismissal pair should not wipe an explicitly parked "later" problem.
+					} else {
+						parked.delete(targetId);
+					}
+				}
+				continue;
+			}
+			const occurrence: PluginSubmissionOccurrence = { messageId: m.id, contentIndex: bi, toolCallId: block.id, toolName: block.name };
+			const problem = practiceProblemForCall(messages, occurrence);
+			if (!problem) continue;
+			if (!includeBlocked && nativePoseBlocked(m, messages.slice(mi + 1))) continue;
+			const replacesId =
+				(typeof (ack.details as { replacesProblemCallId?: unknown } | undefined)?.replacesProblemCallId === "string"
+					? (ack.details as { replacesProblemCallId: string }).replacesProblemCallId
+					: undefined) ??
+				(typeof (block.arguments as { replacesProblemCallId?: unknown } | undefined)?.replacesProblemCallId === "string"
+					? (block.arguments as { replacesProblemCallId: string }).replacesProblemCallId
+					: undefined);
+			const entry: ActiveProblemEntry = {
+				occurrence,
+				toolCallId: block.id,
+				input: problem.input,
+				...(problem.pluginProblem ? { pluginProblem: problem.pluginProblem } : {}),
+				...(replacesId ? { replacesProblemCallId: replacesId } : {}),
+			};
+			if (replacesId) {
+				const replaceIdx = open.findIndex(item => item.toolCallId === replacesId);
+				if (replaceIdx >= 0) open.splice(replaceIdx, 1, entry);
+				else open.push(entry);
+			} else if (!open.some(item => item.toolCallId === entry.toolCallId)) {
+				open.push(entry);
+			}
+		}
 	}
-	return null;
+	return open;
+}
+
+export function activeProblemOf(
+	messages: readonly LhMessage[],
+	/** Spoiler protection still considers an unresolved blocked pose private. */
+	includeBlocked = false,
+	preferredCallId?: string,
+): { toolCallId: string; input: unknown; pluginProblem?: PluginProblemSnapshot } | null {
+	const active = activeProblemCallOf(messages, includeBlocked, preferredCallId);
+	return active ? { toolCallId: active.occurrence.toolCallId, input: active.input, ...(active.pluginProblem ? { pluginProblem: active.pluginProblem } : {}) } : null;
+}
+
+/** Exact source of the same clean activation selected by activeProblemOf. */
+export function activeProblemOccurrenceOf(messages: readonly LhMessage[], preferredCallId?: string): PluginSubmissionOccurrence | null {
+	return activeProblemCallOf(messages, false, preferredCallId)?.occurrence ?? null;
+}
+
+function activeProblemCallOf(messages: readonly LhMessage[], includeBlocked = false, preferredCallId?: string): ActiveProblemEntry | null {
+	const open = openProblemsOf(messages, includeBlocked);
+	if (!open.length) return null;
+	if (preferredCallId) {
+		const match = open.find(item => item.toolCallId === preferredCallId);
+		if (match) return match;
+	}
+	return open.at(-1) ?? null;
 }
 
 /** Is a problem-dismissal marker waiting for its conclude synthesis? The

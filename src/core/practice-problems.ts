@@ -28,4 +28,11 @@ export const practiceProblemInputSchema = Type.Object({
 	modelSolution: Type.String({
 		description: "REQUIRED — the full solution, moves in order, committed BEFORE the learner sees the problem. This IS the reveal — conclude shows it verbatim; never re-author it.",
 	}),
+	replacesProblemCallId: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"OPTIONAL (worksheet adaptive replacement only) — the toolCallId of an untouched, open worksheet problem to replace in Adaptive mode. Never pass an ID of a problem the learner has started or submitted.",
+		}),
+	),
 });

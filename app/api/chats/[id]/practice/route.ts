@@ -1,4 +1,4 @@
-import { activeProblemOf, concludedByDismissalPair, emit, newMessageId, originalProblem, pendingProblemDismissalOf, type LhMarkerMessage } from "@/src/core";
+import { activeProblemOf, concludedByDismissalPair, emit, newMessageId, originalProblem, pendingProblemDismissalOf, practiceViewModes, type LhMarkerMessage } from "@/src/core";
 import { levels, sources } from "@/src/core";
 import { practiceProgress, type PracticeAction } from "@/src/core";
 import { compactionInFlight, getChat, isTurnRunning, stores } from "@/src/server";
@@ -13,13 +13,20 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 	if (isTurnRunning(id) || compactionInFlight(id) || data?.after !== messages.at(-1)?.id) {
 		return Response.json({ error: "The session changed. Check the latest problem and try again." }, { status: 409 });
 	}
-	const p = practiceProgress(messages, record.settings?.practice);
-	const current = activeProblemOf(messages);
+	const preferredId = typeof data?.problemCallId === "string" && data.problemCallId ? data.problemCallId : undefined;
+	const p = practiceProgress(messages, record.settings?.practice, preferredId);
+	const current = activeProblemOf(messages, false, preferredId);
 	const { type, value } = data ?? {};
 	let action: PracticeAction | undefined;
 	let problemCallId = current?.toolCallId ?? "";
 	let content = "";
 	switch (type) {
+		case "view-mode":
+			if (typeof value === "string" && (practiceViewModes as readonly string[]).includes(value)) {
+				action = { type, value: value as "single" | "worksheet" };
+				problemCallId = "";
+			}
+			break;
 		case "rating":
 			if (current && (value === "Too easy" || value === "Too hard")) action = { type, value };
 			break;
@@ -33,12 +40,13 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 			if (p.proposal && value === p.proposal.level) action = { type };
 			break;
 		case "resume": {
-			if (current || !p.parked.has(value)) break;
-			const pose = originalProblem(messages, value);
-			if (!pose) break;
-			problemCallId = value;
-			content = "[Resume the original problem, now active again] " + String((pose.input as { statement: string }).statement);
-			action = { type };
+			if (p.parked.has(value) && (!current || p.viewMode === "worksheet")) {
+				const pose = originalProblem(messages, value);
+				if (!pose) break;
+				problemCallId = value;
+				content = "[Resume the original problem, now active again] " + String((pose.input as { statement: string }).statement);
+				action = { type };
+			}
 			break;
 		}
 		case "extend": action = { type }; break;

@@ -237,25 +237,27 @@ export function questionResult(): AgentToolResult<null> {
  *  only QUESTION_TOOLS placeholders), because the learner's submissions
  *  arrive as MESSAGES, never as this call's result. terminate: true ends
  *  the turn at the pose; the commitment rides the call's arguments. */
-export function problemResult(): AgentToolResult<null> {
+export function problemResult(terminate = true): AgentToolResult<null> {
 	return {
 		content: [
 			{
 				type: "text",
-				text: "Problem posed — the turn ends here; the learner's thinking traces and answer commits arrive as labeled messages.",
+				text: terminate
+					? "Problem posed — the turn ends here; the learner's thinking traces and answer commits arrive as labeled messages."
+					: "Problem posed.",
 			},
 		],
 		details: null,
-		terminate: true,
+		terminate,
 	};
 }
 
 /** The conclude ack: NOT terminate — the turn continues so the same reply
  *  can reveal + pose the next problem. Text single-sourced in contracts
  *  (CONCLUDE_ACK_TEXT — shared with the dismissal-synthesized pair). */
-export function concludeResult(): AgentToolResult<null> {
+export function concludeResult(details: Record<string, unknown> | null = null): AgentToolResult<Record<string, unknown> | null> {
 	return {
 		content: [{ type: "text", text: CONCLUDE_ACK_TEXT }],
-		details: null,
+		details,
 	};
 }

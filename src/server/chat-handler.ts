@@ -81,7 +81,7 @@ import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedCon
 import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
-import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
+import { asAgentMessages, needsContinuation, openProblemsOf, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
 import { attachmentsOfMessage, clearLiveTurnAttachments, hydrateMessagesSync, readChatAttachment, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
 import {
 	buildTutorMemoryBriefForChat,
@@ -95,6 +95,7 @@ import {
 	ChatInputError,
 	assertPluginQuestionInputAllowed,
 	assertNativeSubmissionTarget,
+	batchPersistedProblemIds,
 	failedResponseAtEnd,
 	inputAppends,
 	parseChatInput,
@@ -310,7 +311,7 @@ export async function handleChatInput(
 	let record = initialRecord;
 	const practice = record.kind === "practice" ? sessionPractice(record.messages, record.settings?.practice) : undefined;
 	const progress = practice ? practiceProgress(record.messages, practice) : undefined;
-	const activeProblemInput = input.type === "thinking" || input.type === "plugin-problem-submission" || input.type === "practice-help" || input.type === "interim-check";
+	const activeProblemInput = input.type === "thinking" || input.type === "thinking-batch" || input.type === "plugin-problem-submission" || input.type === "practice-help" || input.type === "interim-check";
 	if (practice && progress && !activeProblemInput) {
 		const effectivePractice = { ...practice, source: progress.source, formats: progress.formats };
 		if (needsMaterial(effectivePractice) && !expandSessionLibraryAccessToMaterialSources(syncChatLibraryAccessWithGoal(record)).length)
@@ -321,7 +322,7 @@ export async function handleChatInput(
 	}
 
 	const capturedSession = { createdAt: record.createdAt, kind: record.kind };
-	const freshSubmission = input.type === "practice-help" || input.type === "interim-check" || input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
+	const freshSubmission = input.type === "practice-help" || input.type === "interim-check" || input.type === "worksheet-populate" || input.type === "text" || input.type === "thinking" || input.type === "thinking-batch" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
 	const nativePoseAdmission = (candidate: typeof record) => {
 		if (!freshSubmission) return;
 		return nativePoseError(candidate);
@@ -338,7 +339,7 @@ export async function handleChatInput(
 	if (automaticTurn && turnRequiresForeground(chatId)) return foregroundRefusalResponse();
 	try {
 		assertPluginQuestionInputAllowed(record.messages, input);
-		if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input, record.kind);
+		if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input, record.kind ?? "teach");
 		if (input.type === "plugin-problem-submission") requirePluginProblemTarget(record, input);
 		if (input.type === "plugin-question-answer") {
 			const pending = pendingPluginQuestionOf(record.messages);
@@ -349,6 +350,15 @@ export async function handleChatInput(
 	catch (err) {
 		if (err instanceof ChatInputError) return Response.json({ error: err.message }, { status: 400 });
 		throw err;
+	}
+	if (input.type === "thinking-batch") {
+		const persisted = batchPersistedProblemIds(record.messages, input.batchId);
+		if (input.items.every((item) => persisted.has(item.problemCallId))) {
+			const openIds = new Set(openProblemsOf(record.messages).map((entry) => entry.toolCallId));
+			if (input.items.every((item) => !openIds.has(item.problemCallId))) {
+				return settledTurnResponse();
+			}
+		}
 	}
 	if ((input.type === "plugin-question-answer" || input.type === "plugin-problem-submission" || input.type === "continue") && isTurnRunning(chatId))
 		return Response.json({ error: "A turn is already running for this session" }, { status: 409 });
@@ -459,6 +469,17 @@ export async function handleChatInput(
 			case "text": case "thinking":
 				input = { ...input, images: await prepareSubmissionImages(input.images, conversationEngine) };
 				break;
+			case "thinking-batch": {
+				const preparedItems = [];
+				for (const item of input.items) {
+					preparedItems.push({
+						...item,
+						images: await prepareSubmissionImages(item.images, conversationEngine),
+					});
+				}
+				input = { ...input, items: preparedItems };
+				break;
+			}
 			case "interim-check": {
 				const prepared = await prepareSubmissionImages(input.images, conversationEngine);
 				if (!prepared?.length) throw new ChatInputError("Interim check requires a sheet image");
@@ -593,7 +614,7 @@ export async function handleChatInput(
 				if (submissionImagePolicyKey(checked) !== capturedPolicy || checked.level !== conversationEngine.level) return false;
 			}
 			assertPluginQuestionInputAllowed(record.messages, input);
-			if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input, record.kind);
+			if (input.type !== "steers") assertNativeSubmissionTarget(record.messages, input, record.kind ?? "teach");
 			if (input.type === "plugin-problem-submission") requirePluginProblemTarget(record, input);
 			if (input.type === "plugin-question-answer") {
 				const pending = pendingPluginQuestionOf(record.messages);
