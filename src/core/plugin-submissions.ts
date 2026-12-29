@@ -5,6 +5,7 @@ import type { PluginQuestionOccurrence, PluginQuestionSnapshot } from "./plugin-
 import type { PluginProblemSnapshot } from "./plugin-problems.ts";
 import type { AnswerRequest, ClientQuestion, QuestionData, QuizQuestionType } from "./question-core.ts";
 import { clonePluginQuestionJson } from "./plugin-questions.ts";
+import { interimCheckIntents, type InterimCheckIntent } from "./practice-progress.ts";
 import type { PluginSurfaceTarget } from "./plugin-ui.ts";
 
 type Immutable<T> = T extends (...args: never[]) => unknown ? T : T extends object ? { readonly [K in keyof T]: Immutable<T[K]> } : T;
@@ -82,6 +83,8 @@ export interface PluginSubmissionItem {
 	setIncluded?(included: boolean): void;
 	/** Capture the exact image bytes that intercept() will submit (null when excluded or not applicable). */
 	previewImage?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
+	/** Capture the full current sheet image for an explicit on-demand interim check even when excluded from final submission. */
+	captureFullSheet?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
 }
 export interface PluginSubmissionInterceptor {
 	id: string;
@@ -239,6 +242,35 @@ export function validatePluginStagedImageInput(value: unknown): {
 		mimeType: prepared.mimeType as "image/png" | "image/jpeg" | "image/webp" | "image/gif",
 		data: prepared.data,
 		...(typeof item.filename === "string" ? { filename: item.filename.trim() } : {}),
+	});
+}
+
+export function validatePluginInterimCheckInput(value: unknown): {
+	readonly intent: InterimCheckIntent;
+	readonly focusStep?: string;
+	readonly image: {
+		readonly mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+		readonly data: string;
+		readonly filename?: string;
+	};
+} {
+	const item = object(clonePluginQuestionJson(value));
+	keys(item, ["intent", "focusStep", "image"], ["intent", "image"]);
+	if (typeof item.intent !== "string" || !Object.hasOwn(interimCheckIntents, item.intent)) {
+		throw new Error("Interim check intent must be check-work, direction, hint, or explain-step");
+	}
+	if (item.focusStep !== undefined && typeof item.focusStep !== "string") {
+		throw new Error("Interim check focusStep must be a string");
+	}
+	const focusStep = typeof item.focusStep === "string" ? item.focusStep.trim() : "";
+	if (focusStep.length > 300) {
+		throw new Error("Interim check focusStep must be at most 300 characters");
+	}
+	const image = validatePluginStagedImageInput(item.image);
+	return Object.freeze({
+		intent: item.intent as InterimCheckIntent,
+		...(focusStep ? { focusStep } : {}),
+		image,
 	});
 }
 

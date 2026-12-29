@@ -109,3 +109,67 @@ test("describePendingSubmissionItems and notifyStagedAttachmentRemoved enforce b
 	assert.equal(await described[0]!.item.previewImage!(new AbortController().signal), null);
 	manager.dispose();
 });
+
+test("requestInterimCheck and captureFullSheet validate inputs, block unsafe MIME types, and fence unloaded plugins", async () => {
+	const received: unknown[] = [];
+	const contexts = new Map<string, PluginFrontendContext>();
+	const manager = new PluginFrontendManager({
+		fetch: async () => Response.json({}),
+		pathname: () => "/",
+		navigate() {},
+		importModule: async () => ({ activate(context) { contexts.set(context.manifest.id, context); } }),
+		async requestInterimCheck(_target, req) { received.push(req); },
+	});
+	manager.reconcile([info("alpha")]);
+	await tick();
+	const context = contexts.get("alpha")!;
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+
+	// Valid request passes frozen validated payload to host.
+	await context.requestInterimCheck!(target.surfaceTarget, {
+		intent: "explain-step",
+		focusStep: "  Step 2  ",
+		image: { mimeType: "image/png", data: png, filename: "interim-check.png" },
+	});
+	assert.equal(received.length, 1);
+	assert.deepEqual(received[0], {
+		intent: "explain-step",
+		focusStep: "Step 2",
+		image: { mimeType: "image/png", data: png, filename: "interim-check.png" },
+	});
+
+	// Invalid intent or unsafe MIME rejected before reaching host.
+	await assert.rejects(() => context.requestInterimCheck!(target.surfaceTarget, {
+		intent: "auto-live" as never,
+		image: { mimeType: "image/png", data: png },
+	}));
+	await assert.rejects(() => context.requestInterimCheck!(target.surfaceTarget, {
+		intent: "hint",
+		image: { mimeType: "image/svg+xml" as never, data: "PHN2Zz4=" },
+	}));
+
+	// captureFullSheet validates image MIME and aborts when plugin unregisters.
+	const off = context.registerSubmissionInterceptor({
+		id: "sheet-full",
+		describePendingInput() {
+			return {
+				label: "Drawing sheet",
+				included: false,
+				async captureFullSheet() { return { type: "image", mimeType: "image/png", data: png }; },
+			};
+		},
+		intercept() {},
+	});
+	const items = manager.describePendingSubmissionItems(target);
+	assert.equal((await items[0]!.item.captureFullSheet!(new AbortController().signal))?.data, png);
+	off();
+	assert.equal(await items[0]!.item.captureFullSheet!(new AbortController().signal), null);
+
+	// Unloaded plugin cannot invoke requestInterimCheck.
+	manager.reconcile([]);
+	await assert.rejects(() => context.requestInterimCheck!(target.surfaceTarget, {
+		intent: "check-work",
+		image: { mimeType: "image/png", data: png },
+	}), /no longer active/i);
+	manager.dispose();
+});

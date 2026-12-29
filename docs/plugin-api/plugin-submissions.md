@@ -535,6 +535,7 @@ export interface PluginSubmissionItem {
     readonly staleStagedAttachmentIds?: readonly string[];
     setIncluded?(included: boolean): void;
     previewImage?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
+    captureFullSheet?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
 }
 ```
 
@@ -546,6 +547,7 @@ export interface PluginSubmissionItem {
 - [staleStagedAttachmentIds](#pluginsubmissionitem-stalestagedattachmentids)
 - [setIncluded](#pluginsubmissionitem-setincluded)
 - [previewImage](#pluginsubmissionitem-previewimage)
+- [captureFullSheet](#pluginsubmissionitem-capturefullsheet)
 
 ### PluginSubmissionItem label
 
@@ -599,6 +601,20 @@ Capture the exact image bytes that intercept() will submit (null when excluded o
 
 ```ts
 previewImage?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `signal` | `AbortSignal` |
+
+**Returns:** `Promise<Readonly<ImageContent> \| null>`.
+
+### PluginSubmissionItem captureFullSheet
+
+Capture the full current sheet image for an explicit on-demand interim check even when excluded from final submission.
+
+```ts
+captureFullSheet?(signal: AbortSignal): Promise<Readonly<ImageContent> | null>;
 ```
 
 | Parameter | Type |

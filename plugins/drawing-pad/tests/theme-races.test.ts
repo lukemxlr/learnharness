@@ -530,3 +530,76 @@ it("enforces Option A palm rejection (Stylus-only auto-lock, pen wins over resti
     mounted.dispose();
   }),
 );
+
+it("B06: Check work button is strictly manual, only appears when supplied, sends intent+focusStep without clearing draft, and keeps draft on error", () =>
+  withFakeDom(async ({ rootEl, markdownCalls }) => {
+    const sheets = new Sheets(() => {}, () => {});
+    const state = sheets.session("b06-sheet", "practice");
+    const calls: { intent: string; focusStep?: string }[] = [];
+    let shouldFail = false;
+
+    // Without onInterimCheck (e.g. non-practice or exam), no Check work button renders.
+    const noCheck = mountSheet(rootEl as unknown as HTMLElement, fakeCtx(markdownCalls), sheets, state, "p1",
+      { type: "text" } as PluginSessionViewInput, new AbortController().signal, async () => {});
+    assert.equal(rootEl.querySelector('[data-testid="drawing-pad-check-btn"]'), null);
+    noCheck.dispose();
+    rootEl.children = [];
+
+    const mounted = mountSheet(
+      rootEl as unknown as HTMLElement,
+      fakeCtx(markdownCalls),
+      sheets,
+      state,
+      "p1",
+      { type: "thinking", problem: { occurrence: { messageId: "m1", contentIndex: 0, toolCallId: "p1", toolName: "problem" }, statement: "Solve x + 2 = 5" } } as unknown as PluginSessionViewInput,
+      new AbortController().signal,
+      async () => {},
+      async (intent, focusStep) => {
+        if (shouldFail) throw new Error("Vision model required.");
+        calls.push({ intent, ...(focusStep ? { focusStep } : {}) });
+      },
+    );
+
+    const checkBtn = rootEl.querySelector('[data-testid="drawing-pad-check-btn"]')!;
+    assert.ok(checkBtn, "Check work button renders on active practice sheet");
+    assert.equal(checkBtn.disabled, true, "disabled while sheet is blank");
+
+    // Drawing strokes must NEVER trigger an automatic interim check.
+    const canvas = rootEl.querySelector("canvas.drawing-pad-ink")!;
+    strokeOn(canvas, "pen");
+    assert.equal(calls.length, 0, "no automatic live check on stroke");
+    assert.equal(checkBtn.disabled, false);
+
+    // Opening and cancelling sends nothing.
+    checkBtn.click();
+    const panel = rootEl.querySelector('[data-testid="drawing-pad-check-panel"]')!;
+    assert.equal(panel.hidden, false);
+    rootEl.querySelector('[data-testid="drawing-pad-check-cancel"]')!.click();
+    assert.equal(panel.hidden, true);
+    assert.equal(calls.length, 0);
+
+    // Selecting "Explain a step" + entering focusStep + clicking Send triggers exactly one check and preserves strokes & opt-out.
+    sheets.setIncluded(state, "p1", false);
+    checkBtn.click();
+    rootEl.querySelector('[data-interim-intent="explain-step"]')!.click();
+    const focusInput = rootEl.querySelector('[data-testid="drawing-pad-check-focus"]')!;
+    focusInput.value = "  Step 2  ";
+    rootEl.querySelector('[data-testid="drawing-pad-check-send"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(calls, [{ intent: "explain-step", focusStep: "Step 2" }]);
+    assert.equal(state.drafts.get("p1")!.strokes.length, 1, "strokes preserved");
+    assert.equal(state.drafts.get("p1")!.excluded, true, "opt-out state preserved");
+
+    // Error shows inline error banner and preserves strokes.
+    shouldFail = true;
+    checkBtn.click();
+    rootEl.querySelector('[data-testid="drawing-pad-check-send"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const err = rootEl.querySelector(".drawing-pad-error")!;
+    assert.equal(err.hidden, false);
+    assert.match(err.textContent ?? "", /Vision model required/);
+    assert.equal(state.drafts.get("p1")!.strokes.length, 1);
+
+    mounted.dispose();
+  }),
+);

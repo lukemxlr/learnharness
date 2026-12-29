@@ -20,6 +20,15 @@ const PINCH_CANCEL_STROKE_MS = 350;
 const PINCH_CANCEL_STROKE_PX = 30;
 const POST_PEN_TOUCH_COOLDOWN_MS = 600;
 
+export type InterimCheckIntent = "check-work" | "direction" | "hint" | "explain-step";
+
+const INTERIM_INTENT_OPTIONS: readonly { id: InterimCheckIntent; label: string }[] = [
+  { id: "check-work", label: "Check my work" },
+  { id: "direction", label: "Right track?" },
+  { id: "hint", label: "Hint" },
+  { id: "explain-step", label: "Explain a step" },
+];
+
 export interface MountedSheet {
   flush(): void;
   refresh(): void;
@@ -54,6 +63,7 @@ export function mountSheet(
   input: PluginSessionViewInput,
   signal: AbortSignal,
   onAddToAnswer: () => Promise<void>,
+  onInterimCheck?: (intent: InterimCheckIntent, focusStep?: string) => Promise<void>,
 ): MountedSheet {
   const root = document.createElement("div");
   root.className = "drawing-pad-root";
@@ -68,6 +78,9 @@ export function mountSheet(
 
   let disposed = false;
   let staging = false;
+  let checking = false;
+  let checkPanelOpen = false;
+  let selectedCheckIntent: InterimCheckIntent = "check-work";
   let questionExpanded = false;
   let inlineError: string | undefined;
   let active: Stroke | undefined;
@@ -134,12 +147,12 @@ export function mountSheet(
     }
   };
 
-  const canUndo = () => !disposed && !signal.aborted && !staging && !isInteracting() && (currentDraft().strokes.length > 0 || !!currentDraft().beforeClear);
-  const canRedo = () => !disposed && !signal.aborted && !staging && !isInteracting() && (currentDraft().redoStack.length > 0 || !!currentDraft().afterClear);
+  const canUndo = () => !disposed && !signal.aborted && !staging && !checking && !isInteracting() && (currentDraft().strokes.length > 0 || !!currentDraft().beforeClear);
+  const canRedo = () => !disposed && !signal.aborted && !staging && !checking && !isInteracting() && (currentDraft().redoStack.length > 0 || !!currentDraft().afterClear);
   const undoHistory = () => { if (canUndo()) sheets.undo(state, currentDraft()); };
   const redoHistory = () => { if (canRedo()) sheets.redo(state, currentDraft()); };
   const clearCanvas = () => {
-    if (disposed || signal.aborted || staging || isInteracting()) return;
+    if (disposed || signal.aborted || staging || checking || isInteracting()) return;
     inlineError = undefined;
     sheets.clear(state, currentDraft());
   };
@@ -308,7 +321,7 @@ export function mountSheet(
     "drawing-pad-submit-btn",
     "Add to answer",
     () => {
-      if (disposed || signal.aborted || staging || !currentDraft().hasInk) return;
+      if (disposed || signal.aborted || staging || checking || !currentDraft().hasInk) return;
       staging = true;
       inlineError = undefined;
       render();
@@ -328,7 +341,101 @@ export function mountSheet(
     "Add to answer",
   );
 
-  topbarRight.append(themeGroup, addBtn);
+  // Manual on-demand interim check (B06): strictly user-triggered, active practice only.
+  let checkBtn: HTMLButtonElement | undefined;
+  let checkPanel: HTMLDivElement | undefined;
+  let checkIntentButtons: { id: InterimCheckIntent; btn: HTMLButtonElement }[] = [];
+  let checkFocusInput: HTMLInputElement | undefined;
+  let checkSendBtn: HTMLButtonElement | undefined;
+  let checkCancelBtn: HTMLButtonElement | undefined;
+  if (onInterimCheck) {
+    checkBtn = makeButton(
+      "drawing-pad-top-btn drawing-pad-check-btn",
+      "Check work",
+      () => {
+        if (disposed || signal.aborted || staging || checking || !currentDraft().hasInk) return;
+        checkPanelOpen = !checkPanelOpen;
+        inlineError = undefined;
+        render();
+        if (checkPanelOpen) checkFocusInput?.focus();
+      },
+      "Check work",
+    );
+    checkBtn.setAttribute("data-testid", "drawing-pad-check-btn");
+    checkBtn.setAttribute("aria-expanded", "false");
+
+    checkPanel = document.createElement("div");
+    checkPanel.className = "drawing-pad-check-panel";
+    checkPanel.setAttribute("data-testid", "drawing-pad-check-panel");
+    checkPanel.setAttribute("role", "region");
+    checkPanel.setAttribute("aria-label", "Interim sheet check");
+    checkPanel.hidden = true;
+
+    const intentRow = document.createElement("div");
+    intentRow.className = "drawing-pad-check-intents";
+    intentRow.setAttribute("role", "group");
+    intentRow.setAttribute("aria-label", "Check type");
+    checkIntentButtons = INTERIM_INTENT_OPTIONS.map(opt => {
+      const btn = makeButton("drawing-pad-check-intent", opt.label, () => {
+        selectedCheckIntent = opt.id;
+        render();
+      }, opt.label);
+      btn.setAttribute("data-interim-intent", opt.id);
+      btn.setAttribute("aria-pressed", String(opt.id === selectedCheckIntent));
+      intentRow.append(btn);
+      return { id: opt.id, btn };
+    });
+
+    checkFocusInput = document.createElement("input");
+    checkFocusInput.type = "text";
+    checkFocusInput.maxLength = 300;
+    checkFocusInput.className = "drawing-pad-check-focus";
+    checkFocusInput.setAttribute("data-testid", "drawing-pad-check-focus");
+    checkFocusInput.placeholder = "Which step or focus? (optional)";
+    checkFocusInput.setAttribute("aria-label", "Which step or focus? (optional)");
+
+    const checkNote = document.createElement("p");
+    checkNote.className = "drawing-pad-check-note";
+    checkNote.textContent = "Sends your full current sheet. Recorded as help. Your problem and draft stay open.";
+
+    const checkActions = document.createElement("div");
+    checkActions.className = "drawing-pad-check-actions";
+    checkCancelBtn = makeButton("drawing-pad-top-btn", "Cancel", () => {
+      if (checking) return;
+      checkPanelOpen = false;
+      render();
+    }, "Cancel");
+    checkCancelBtn.setAttribute("data-testid", "drawing-pad-check-cancel");
+    checkSendBtn = makeButton("drawing-pad-submit-btn", "Send for check", () => {
+      if (disposed || signal.aborted || staging || checking || !currentDraft().hasInk) return;
+      const focusStep = checkFocusInput?.value.trim() || undefined;
+      checking = true;
+      inlineError = undefined;
+      render();
+      void onInterimCheck(selectedCheckIntent, focusStep)
+        .then(() => {
+          if (disposed || signal.aborted) return;
+          checkPanelOpen = false;
+          if (checkFocusInput) checkFocusInput.value = "";
+        })
+        .catch((error: unknown) => {
+          if (disposed || signal.aborted) return;
+          inlineError = error instanceof Error && error.message
+            ? error.message
+            : "Could not request interim check. Your draft has been kept.";
+        })
+        .finally(() => {
+          if (disposed) return;
+          checking = false;
+          render();
+        });
+    }, "Send for check");
+    checkSendBtn.setAttribute("data-testid", "drawing-pad-check-send");
+    checkActions.append(checkCancelBtn, checkSendBtn);
+    checkPanel.append(intentRow, checkFocusInput, checkNote, checkActions);
+  }
+
+  topbarRight.append(themeGroup, ...(checkBtn ? [checkBtn] : []), addBtn);
   topbar.append(topbarLeft, topbarRight);
 
   // Inline staging error banner
@@ -378,8 +485,8 @@ export function mountSheet(
   main.className = "drawing-pad-main";
   main.append(questionDrawer, viewport);
 
-  // Order in DOM: pillWrap -> topbar -> errorBanner -> main (questionDrawer + viewport)
-  root.append(pillWrap, topbar, errorBanner, main);
+  // Order in DOM: pillWrap -> topbar -> checkPanel? -> errorBanner -> main (questionDrawer + viewport)
+  root.append(pillWrap, topbar, ...(checkPanel ? [checkPanel] : []), errorBanner, main);
   container.append(root);
 
   const renderChrome = () => {
@@ -407,9 +514,26 @@ export function mountSheet(
       themeButtons[key].setAttribute("aria-pressed", String(draft.paperTheme === key));
     }
 
-    addBtn.disabled = staging || !draft.hasInk;
+    addBtn.disabled = staging || checking || !draft.hasInk;
     if (staging) addBtn.setAttribute("aria-busy", "true");
     else addBtn.removeAttribute("aria-busy");
+
+    if (checkBtn && checkPanel) {
+      if (!draft.hasInk && checkPanelOpen && !checking) checkPanelOpen = false;
+      checkBtn.disabled = staging || checking || !draft.hasInk;
+      checkBtn.setAttribute("aria-expanded", String(checkPanelOpen));
+      checkPanel.hidden = !checkPanelOpen;
+      for (const item of checkIntentButtons) {
+        item.btn.setAttribute("aria-pressed", String(item.id === selectedCheckIntent));
+        item.btn.disabled = checking;
+      }
+      if (checkFocusInput) checkFocusInput.disabled = checking;
+      if (checkCancelBtn) checkCancelBtn.disabled = checking;
+      if (checkSendBtn) {
+        checkSendBtn.disabled = staging || checking || !draft.hasInk;
+        checkSendBtn.textContent = checking ? "Checking…" : "Send for check";
+      }
+    }
 
     errorBanner.hidden = !inlineError;
     errorBanner.textContent = inlineError ?? "";

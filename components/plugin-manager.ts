@@ -2,12 +2,12 @@ import type {
 	PluginAction, PluginCleanup, PluginFrontendContext, PluginFrontendModule, PluginInfo,
 	PluginNotification, PluginView, ServerEvent, PluginCodeBlockRenderer, PluginToolRenderer,
 	PluginActionContext, PluginActionPlacement, PluginSettingsRegistration, PluginPageActionContext, PluginActionShortcut,
-	PluginStagedImageInput, PluginSurfaceTarget, PluginSelection, PluginSelectionAction,
+	PluginStagedImageInput, PluginInterimCheckInput, PluginSurfaceTarget, PluginSelection, PluginSelectionAction,
 	PluginRegisteredSidePanel, PluginSidePanelContext, PluginSidePanelRegistration,
 	PluginRegisteredPageWindow, PluginPageWindowRegistration, PluginTopBarItem, PluginTopBarMountContext,
 } from "@/src/core";
 
-import { preparePluginShortcut, copyPluginSubmissionTarget, preparePluginSubmissionImage, preparePluginSubmissionInterceptor, validatePluginStagedImageInput, type PluginSubmissionInterceptor, type PluginSubmissionItem, type PluginSubmissionTarget } from "../src/core/index.ts";
+import { preparePluginShortcut, copyPluginSubmissionTarget, preparePluginSubmissionImage, preparePluginSubmissionInterceptor, validatePluginInterimCheckInput, validatePluginStagedImageInput, type PluginSubmissionInterceptor, type PluginSubmissionItem, type PluginSubmissionTarget } from "../src/core/index.ts";
 import { orderSubmissionInterceptors, type SubmissionInterceptorRegistration } from "./plugin-submission-runner.ts";
 import { bindPluginContentScope } from "./plugin-content-scope";
 
@@ -134,6 +134,7 @@ export interface PluginHost {
 	prunePageWindowIntents?(keep: (pluginId: string, windowId: string) => boolean): void;
 	style?(url: string, onError: () => void): PluginCleanup;
 	stageSubmissionImage?(target: PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (attachmentId: string) => void): Promise<void>;
+	requestInterimCheck?(target: PluginSurfaceTarget, request: ReturnType<typeof validatePluginInterimCheckInput>): Promise<void>;
 }
 
 export function pluginViewPath(pluginId: string, viewId: string): string {
@@ -617,6 +618,12 @@ export class PluginFrontendManager {
 				if (!thisManager.host.stageSubmissionImage) throw new Error("Attachment staging is unavailable");
 				await thisManager.host.stageSubmissionImage(target, validated, id => { if (this.current(life)) onStaged?.(id); });
 			},
+			requestInterimCheck: async (target, request: PluginInterimCheckInput) => {
+				if (!this.current(life)) throw new Error("Plugin is no longer active");
+				const validated = validatePluginInterimCheckInput(request);
+				if (!thisManager.host.requestInterimCheck) throw new Error("Interim check is unavailable here.");
+				await thisManager.host.requestInterimCheck(target, validated);
+			},
 			registerSubmissionInterceptor: (definition: PluginSubmissionInterceptor) => {
 				if (!this.current(life)) return () => {};
 				const validated = preparePluginSubmissionInterceptor(definition);
@@ -976,8 +983,23 @@ export class PluginFrontendManager {
 					}
 					if (described.setIncluded !== undefined && typeof described.setIncluded !== "function") throw new Error("Submission item setIncluded must be a function");
 					if (described.previewImage !== undefined && typeof described.previewImage !== "function") throw new Error("Submission item previewImage must be a function");
+					if (described.captureFullSheet !== undefined && typeof described.captureFullSheet !== "function") throw new Error("Submission item captureFullSheet must be a function");
 					const rawSetIncluded = described.setIncluded;
 					const rawPreviewImage = described.previewImage;
+					const rawCaptureFullSheet = described.captureFullSheet;
+					const wrapImageCapture = (fn: (signal: AbortSignal) => Promise<Readonly<import("@earendil-works/pi-ai").ImageContent> | null>) =>
+						async (signal: AbortSignal) => {
+							if (!owner.isCurrent() || signal.aborted) return null;
+							const combined = AbortSignal.any([owner.signal, signal]);
+							try {
+								const rawImage = await fn(combined);
+								if (!owner.isCurrent() || combined.aborted || rawImage === null || rawImage === undefined) return null;
+								return preparePluginSubmissionImage(rawImage);
+							} catch (error) {
+								if (owner.isCurrent() && !combined.aborted) owner.report(error);
+								throw error;
+							}
+						};
 					const sanitized: PluginSubmissionItem = Object.freeze({
 						label: described.label.trim(),
 						included: described.included,
@@ -990,20 +1012,8 @@ export class PluginFrontendManager {
 								catch (error) { if (owner.isCurrent()) owner.report(error); }
 							},
 						} : {}),
-						...(rawPreviewImage ? {
-							async previewImage(signal: AbortSignal) {
-								if (!owner.isCurrent() || signal.aborted) return null;
-								const combined = AbortSignal.any([owner.signal, signal]);
-								try {
-									const rawImage = await rawPreviewImage(combined);
-									if (!owner.isCurrent() || combined.aborted || rawImage === null || rawImage === undefined) return null;
-									return preparePluginSubmissionImage(rawImage);
-								} catch (error) {
-									if (owner.isCurrent() && !combined.aborted) owner.report(error);
-									throw error;
-								}
-							},
-						} : {}),
+						...(rawPreviewImage ? { previewImage: wrapImageCapture(rawPreviewImage) } : {}),
+						...(rawCaptureFullSheet ? { captureFullSheet: wrapImageCapture(rawCaptureFullSheet) } : {}),
 					});
 					items.push(Object.freeze({ pluginId: owner.pluginId, interceptorId: owner.interceptor.id, item: sanitized }));
 				}

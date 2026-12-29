@@ -337,6 +337,15 @@ export interface PluginStagedImageInput {
 	/** Optional display filename for the staged attachment preview. */
 	readonly filename?: string;
 }
+/** On-demand interim sheet check request triggered explicitly by the learner from a drawing surface. */
+export interface PluginInterimCheckInput {
+	/** Learner-selected interim feedback intent. */
+	readonly intent: import("./practice-progress.ts").InterimCheckIntent;
+	/** Optional short step or focus reference provided by the learner. */
+	readonly focusStep?: string;
+	/** Full current sheet PNG (never automatically triggered). */
+	readonly image: PluginStagedImageInput;
+}
 export interface PluginRegisteredSidePanel {
 	/** Stable, plugin-local ID. One opening per exact view; never encode drafts or content. */
 	id: string;
@@ -459,6 +468,8 @@ export interface PluginFrontendContext {
 	refreshSubmissions(): void;
 	/** Stage an image into the active submission target's attachment preview tray without sending. The optional callback receives the host attachment ID after staging. */
 	stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (attachmentId: string) => void): Promise<void>;
+	/** Explicitly request a manual on-demand interim check of the full current sheet on an active practice problem (keeps the problem open and drafts editable). */
+	requestInterimCheck?(target: import("./plugin-ui.ts").PluginSurfaceTarget, request: PluginInterimCheckInput): Promise<void>;
 	/** Register a lazy settings-body mount; returns unregister. Only one settings
 	 * registration is allowed per activation. Mount signal scopes its child UI. */
 	registerSettings(mount: PluginView["mount"]): () => void;

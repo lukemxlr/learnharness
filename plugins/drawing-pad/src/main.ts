@@ -14,7 +14,7 @@ import { exportSheet } from "./capture.ts";
 import { PEN } from "./icons.ts";
 import { acceptedPoseKeys, parkedPoseKeys, parsePoseResponse } from "./poses.ts";
 import { colorError, imageScaleError, parseSettings, type Settings } from "./settings.ts";
-import { mountSheet, type MountedSheet } from "./sheet.ts";
+import { mountSheet, type InterimCheckIntent, type MountedSheet } from "./sheet.ts";
 import { questionKeyForInput, questionKeyForSubmissionTarget, Sheets, type SessionSheet } from "./state.ts";
 import { appendDrawing } from "./submission.ts";
 import { appPalette } from "./theme.ts";
@@ -104,6 +104,21 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
       }, id => sheets.markStaged(captured, id));
       if (!signal.aborted && !disposed) closeOpening(target);
     };
+    const interimCheck = view.input.type === "thinking" && typeof ctx.requestInterimCheck === "function"
+      ? async (intent: InterimCheckIntent, focusStep?: string) => {
+        if (disposed || signal.aborted) return;
+        mounted?.flush();
+        const captured = sheets.capture(state, questionKey);
+        if (!captured) return;
+        const png = await exportSheet(captured, signal);
+        if (disposed || signal.aborted) return;
+        await ctx.requestInterimCheck!(target, {
+          intent,
+          ...(focusStep ? { focusStep } : {}),
+          image: { mimeType: "image/png", data: png.data, filename: "interim-check.png" },
+        });
+      }
+      : undefined;
 
     mounted = mountSheet(
       container,
@@ -114,6 +129,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
       view.input,
       signal,
       addToAnswer,
+      interimCheck,
     );
     if (signal.aborted || disposed) {
       mounted.dispose();
@@ -190,6 +206,21 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
       }, id => sheets.markStaged(captured, id));
       if (!pad.closed) close(pad);
     };
+    const interimCheck = context.view.input.type === "thinking" && typeof ctx.requestInterimCheck === "function"
+      ? async (intent: InterimCheckIntent, focusStep?: string) => {
+        if (pad.closed || pad.controller.signal.aborted) return;
+        pad.mounted?.flush();
+        const captured = sheets.capture(state, questionKey);
+        if (!captured) return;
+        const png = await exportSheet(captured, pad.controller.signal);
+        if (pad.closed || pad.controller.signal.aborted) return;
+        await ctx.requestInterimCheck!(context.surfaceTarget, {
+          intent,
+          ...(focusStep ? { focusStep } : {}),
+          image: { mimeType: "image/png", data: png.data, filename: "interim-check.png" },
+        });
+      }
+      : undefined;
 
     try {
       pad.handle = ctx.ui.openSurface(
@@ -208,6 +239,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
               context.view.input,
               signal,
               addToAnswer,
+              interimCheck,
             );
             pad.mounted = mounted;
             return () => {
@@ -497,6 +529,15 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
                 pixelRatio: captured.draft.pixelRatio,
                 image: png,
               });
+              return png;
+            },
+            async captureFullSheet(signal: AbortSignal) {
+              if (disposed || ctx.signal.aborted || signal.aborted) return null;
+              flushLiveSheet(target.sessionId, key);
+              const captured = sheets.capture(state, key);
+              if (!captured) return null;
+              const png = await exportSheet(captured, signal);
+              if (disposed || ctx.signal.aborted || signal.aborted) return null;
               return png;
             },
           };

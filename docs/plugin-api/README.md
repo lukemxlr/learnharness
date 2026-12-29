@@ -45,6 +45,7 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 - [plugin-workers](plugin-workers.md)
 - [plugins](plugins.md)
 - [practice-config](practice-config.md)
+- [practice-progress](practice-progress.md)
 - [question-core](question-core.md)
 - [settings](settings.md)
 - [view](view.md)
@@ -117,6 +118,7 @@ The SDK is **type-only**. Call the contexts supplied by LearnHarness, not runtim
 | [PluginInfo](plugins.md#plugininfo) | `plugins` |
 | [PluginInputProps](plugin-ui.md#plugininputprops) | `plugin-ui` |
 | [PluginInstructions](plugins.md#plugininstructions) | `plugins` |
+| [PluginInterimCheckInput](plugins.md#plugininterimcheckinput) | `plugins` |
 | [PluginKnowledgePickerProps](plugin-ui.md#pluginknowledgepickerprops) | `plugin-ui` |
 | [PluginLearningData](plugins.md#pluginlearningdata) | `plugins` |
 | [PluginManifest](plugins.md#pluginmanifest) | `plugins` |
@@ -319,6 +321,8 @@ These are reachable through public data, event, inheritance or helper-type relat
 - [PracticeConfig](practice-config.md#practiceconfig) — `practice-config`
 - [PracticeFormat](practice-config.md#practiceformat) — `practice-config`
 - [sources](practice-config.md#sources) — `practice-config`
+- [InterimCheckIntent](practice-progress.md#interimcheckintent) — `practice-progress`
+- [interimCheckIntents](practice-progress.md#interimcheckintents) — `practice-progress`
 - [ClientQuestion](question-core.md#clientquestion) — `question-core`
 - [QuestionKind](question-core.md#questionkind) — `question-core`
 - [QuestionMode](question-core.md#questionmode) — `question-core`
@@ -340,4 +344,4 @@ These are reachable through public data, event, inheritance or helper-type relat
 
 Standard JavaScript/DOM types (`Promise`, `AbortSignal`, `File`, `HTMLElement`, and utility types) use their standard contracts. Pi model/messages/tools and TypeBox schemas use the exact peer versions declared by the bundled SDK's `package.json`. Supply those peers when typechecking; they are development types, not permission to import private LearnHarness runtime modules.
 
-Coverage: **177 public types**, **100 supporting declarations**, **1263 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.
+Coverage: **178 public types**, **102 supporting declarations**, **1268 declared member signatures/variants**. Generation contains no build timestamps or absolute source paths.

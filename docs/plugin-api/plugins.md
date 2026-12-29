@@ -21,6 +21,7 @@
 - [PluginInferenceRequest](#plugininferencerequest)
 - [PluginInfo](#plugininfo)
 - [PluginInstructions](#plugininstructions)
+- [PluginInterimCheckInput](#plugininterimcheckinput)
 - [PluginLearningData](#pluginlearningdata)
 - [PluginManifest](#pluginmanifest)
 - [PluginNotification](#pluginnotification)
@@ -779,6 +780,7 @@ export interface PluginFrontendContext {
     registerSubmissionInterceptor(definition: PluginSubmissionInterceptor): () => void;
     refreshSubmissions(): void;
     stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image: PluginStagedImageInput, onStaged?: (attachmentId: string) => void): Promise<void>;
+    requestInterimCheck?(target: import("./plugin-ui.ts").PluginSurfaceTarget, request: PluginInterimCheckInput): Promise<void>;
     registerSettings(mount: PluginView["mount"]): () => void;
     registerSettings(schema: import("./plugin-ui.ts").PluginSettingsSchema): import("./plugin-ui.ts").PluginWidgetHandle<import("./plugin-ui.ts").PluginSettingsSchema>;
     registerSettings(settings: PluginSettingsRegistration): (() => void) | import("./plugin-ui.ts").PluginWidgetHandle<import("./plugin-ui.ts").PluginSettingsSchema>;
@@ -810,7 +812,7 @@ export interface PluginFrontendContext {
 }
 ```
 
-**Related types:** [PluginAction](plugins.md#pluginaction), [PluginActionPlacement](plugins.md#pluginactionplacement), [PluginCleanup](plugins.md#plugincleanup), [PluginCodeBlockRenderer](plugins.md#plugincodeblockrenderer), [PluginManifest](plugins.md#pluginmanifest), [PluginNotification](plugins.md#pluginnotification), [PluginPageWindowRegistration](plugins.md#pluginpagewindowregistration), [PluginProblemRenderer](plugin-problems.md#pluginproblemrenderer), [PluginQuestionRenderer](plugin-questions.md#pluginquestionrenderer), [PluginRegisteredPageWindow](plugins.md#pluginregisteredpagewindow), [PluginRegisteredSidePanel](plugins.md#pluginregisteredsidepanel), [PluginSelectionAction](plugins.md#pluginselectionaction), [PluginSettingsRegistration](plugins.md#pluginsettingsregistration), [PluginSettingsSchema](plugin-ui.md#pluginsettingsschema), [PluginSidePanelRegistration](plugins.md#pluginsidepanelregistration), [PluginStagedImageInput](plugins.md#pluginstagedimageinput), [PluginSubmissionInterceptor](plugin-submissions.md#pluginsubmissioninterceptor), [PluginSurfaceTarget](plugin-ui.md#pluginsurfacetarget), [PluginToolRenderer](plugins.md#plugintoolrenderer), [PluginTopBarItem](plugins.md#plugintopbaritem), [PluginUi](plugin-ui.md#pluginui), [PluginView](plugins.md#pluginview), [PluginWidgetHandle](plugin-ui.md#pluginwidgethandle), [ServerEvent](events.md#serverevent).
+**Related types:** [PluginAction](plugins.md#pluginaction), [PluginActionPlacement](plugins.md#pluginactionplacement), [PluginCleanup](plugins.md#plugincleanup), [PluginCodeBlockRenderer](plugins.md#plugincodeblockrenderer), [PluginInterimCheckInput](plugins.md#plugininterimcheckinput), [PluginManifest](plugins.md#pluginmanifest), [PluginNotification](plugins.md#pluginnotification), [PluginPageWindowRegistration](plugins.md#pluginpagewindowregistration), [PluginProblemRenderer](plugin-problems.md#pluginproblemrenderer), [PluginQuestionRenderer](plugin-questions.md#pluginquestionrenderer), [PluginRegisteredPageWindow](plugins.md#pluginregisteredpagewindow), [PluginRegisteredSidePanel](plugins.md#pluginregisteredsidepanel), [PluginSelectionAction](plugins.md#pluginselectionaction), [PluginSettingsRegistration](plugins.md#pluginsettingsregistration), [PluginSettingsSchema](plugin-ui.md#pluginsettingsschema), [PluginSidePanelRegistration](plugins.md#pluginsidepanelregistration), [PluginStagedImageInput](plugins.md#pluginstagedimageinput), [PluginSubmissionInterceptor](plugin-submissions.md#pluginsubmissioninterceptor), [PluginSurfaceTarget](plugin-ui.md#pluginsurfacetarget), [PluginToolRenderer](plugins.md#plugintoolrenderer), [PluginTopBarItem](plugins.md#plugintopbaritem), [PluginUi](plugin-ui.md#pluginui), [PluginView](plugins.md#pluginview), [PluginWidgetHandle](plugin-ui.md#pluginwidgethandle), [ServerEvent](events.md#serverevent).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -828,6 +830,7 @@ export interface PluginFrontendContext {
 - [registerSubmissionInterceptor](#pluginfrontendcontext-registersubmissioninterceptor)
 - [refreshSubmissions](#pluginfrontendcontext-refreshsubmissions)
 - [stageSubmissionImage](#pluginfrontendcontext-stagesubmissionimage)
+- [requestInterimCheck](#pluginfrontendcontext-requestinterimcheck)
 - [registerSettings](#pluginfrontendcontext-registersettings) — 3 signatures/variants
 - [ui](#pluginfrontendcontext-ui)
 - [registerCodeBlock](#pluginfrontendcontext-registercodeblock)
@@ -1025,6 +1028,21 @@ stageSubmissionImage(target: import("./plugin-ui.ts").PluginSurfaceTarget, image
 | `target` | `import("./plugin-ui.ts").PluginSurfaceTarget` |
 | `image` | `PluginStagedImageInput` |
 | `onStaged?` | `(attachmentId: string) => void` |
+
+**Returns:** `Promise<void>`.
+
+### PluginFrontendContext requestInterimCheck
+
+Explicitly request a manual on-demand interim check of the full current sheet on an active practice problem (keeps the problem open and drafts editable).
+
+```ts
+requestInterimCheck?(target: import("./plugin-ui.ts").PluginSurfaceTarget, request: PluginInterimCheckInput): Promise<void>;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `target` | `import("./plugin-ui.ts").PluginSurfaceTarget` |
+| `request` | `PluginInterimCheckInput` |
 
 **Returns:** `Promise<void>`.
 
@@ -1679,6 +1697,52 @@ agents: PluginAgentKind[];
 
 ```ts
 text: string;
+```
+
+## PluginInterimCheckInput
+
+Public SDK type, exported as `PluginInterimCheckInput`. Import with `import type`; the SDK has no runtime exports.
+
+On-demand interim sheet check request triggered explicitly by the learner from a drawing surface.
+
+```ts
+export interface PluginInterimCheckInput {
+    readonly intent: import("./practice-progress.ts").InterimCheckIntent;
+    readonly focusStep?: string;
+    readonly image: PluginStagedImageInput;
+}
+```
+
+**Related types:** [InterimCheckIntent](practice-progress.md#interimcheckintent), [PluginStagedImageInput](plugins.md#pluginstagedimageinput).
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [intent](#plugininterimcheckinput-intent)
+- [focusStep](#plugininterimcheckinput-focusstep)
+- [image](#plugininterimcheckinput-image)
+
+### PluginInterimCheckInput intent
+
+Learner-selected interim feedback intent.
+
+```ts
+readonly intent: import("./practice-progress.ts").InterimCheckIntent;
+```
+
+### PluginInterimCheckInput focusStep
+
+Optional short step or focus reference provided by the learner.
+
+```ts
+readonly focusStep?: string;
+```
+
+### PluginInterimCheckInput image
+
+Full current sheet PNG (never automatically triggered).
+
+```ts
+readonly image: PluginStagedImageInput;
 ```
 
 ## PluginLearningData

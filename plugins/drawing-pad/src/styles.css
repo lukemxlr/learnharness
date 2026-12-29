@@ -516,3 +516,62 @@
 .drawing-pad-reference * {
   content-visibility: visible !important;
 }
+
+.drawing-pad-check-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card, #ffffff);
+  color: var(--card-foreground, #111827);
+  font-size: 13px;
+}
+
+.drawing-pad-check-intents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.drawing-pad-check-intent {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.drawing-pad-check-intent[aria-pressed="true"] {
+  background: var(--primary, #111827);
+  color: var(--primary-foreground, #ffffff);
+  border-color: transparent;
+}
+
+.drawing-pad-check-focus {
+  min-height: 44px;
+  width: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background, #ffffff);
+  color: inherit;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.drawing-pad-check-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground, #64748b);
+}
+
+.drawing-pad-check-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
