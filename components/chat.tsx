@@ -107,6 +107,9 @@ import { previewCitationReveal, revealCitationSource } from "@/components/citati
 import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadPopover } from "@/components/side-thread";
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
 import { useRouter } from "next/navigation";
+import { PracticeControls } from "./practice-controls";
+import { practiceProgress } from "@/src/core";
+import { originalProblem } from "@/src/core";
 import { PracticeDock } from "@/components/practice-dock";
 import { PluginProblemDock, type PluginProblemDockProps } from "./plugin-problem-dock";
 import { practiceProblemForCall } from "@/src/core";
@@ -300,6 +303,7 @@ export function Chat({
 	initiallyInFlight,
 	initiallyCompacting = false,
 	initialConfigured = false,
+	practiceConfig,
 	initialLibraryAccess,
 	initialAmbiguousLibraryIds,
 	studyPlanTopic,
@@ -331,6 +335,7 @@ export function Chat({
 	 *  it (BYOK, owner 2026-09-22). The server gate stays the truth; this
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
+	practiceConfig?: import("@/src/core").PracticeConfig;
 	initialLibraryAccess?: SessionLibraryAccess;
 	initialAmbiguousLibraryIds?: string[];
 	studyPlanTopic?: { goalId: string; id: string; title: string };
@@ -547,10 +552,21 @@ export function Chat({
 	}, [controller]);
 	const storedDraft = useMemo(() => draftScope ? composerDraft(draftScope, chatId) : null, [draftScope, chatId]);
 	const activeProblem = activeProblemOf(nativeMessages);
+	const [supportOpen, setSupportOpen] = useState(false);
+	const progress = useMemo(() => kind === "practice" ? practiceProgress(nativeMessages, practiceConfig) : null,
+		[kind, nativeMessages, practiceConfig]);
 	const activeProblemOccurrence = activeProblemOccurrenceOf(nativeMessages);
 	const practiceId = activeProblemOccurrence
 		? pluginQuestionOccurrenceKey(activeProblemOccurrence) : null;
 	const practiceDraft = useMemo(() => practiceId && !activeProblem?.pluginProblem ? storedDraft?.practice(practiceId) : undefined, [practiceId, activeProblem?.pluginProblem, storedDraft]);
+	const decidePractice = useCallback(async (action: import("@/src/core").PracticeAction, value?: string) => {
+		const response = await fetch("/api/chats/" + encodeURIComponent(chatId) + "/practice", {
+			method: "POST", headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ ...action, ...(value ? {value} : {}), after: canonicalMessages.at(-1)?.id }),
+		});
+		await readRecord();
+		if (!response.ok) throw new Error((await response.json()).error);
+	}, [chatId, canonicalMessages, readRecord]);
 	const confirmAbort = useCallback(
 		(mode: AbortMode, reason?: ProblemSkipReason) => {
 			const pluginQuestion = pluginAbortTarget.current;
@@ -590,11 +606,16 @@ export function Chat({
 			// discard also kills the running turn (same park + settle law).
 			const problem = activeProblemRef.current;
 			if (problem) {
-				void dismissProblem(problem.toolCallId, reason, practiceDraft?.discard);
+				if (reason === "stuck") {
+					setSupportOpen(true);
+					void decidePractice({type:"stuck"}).catch(() => {});
+					return;
+				}
+				void dismissProblem(problem.toolCallId, reason, reason === "later" ? undefined : practiceDraft?.discard);
 				if (busyRef.current) abortInFlightTurn();
 			}
 		},
-		[abortInFlightTurn, dismissQuestion, dismissProblem, closeAbortAsk, practiceDraft],
+		[abortInFlightTurn, dismissQuestion, dismissProblem, closeAbortAsk, practiceDraft, decidePractice],
 	);
 	// Mount continuation: if the stored transcript ends with a fulfilled tool
 	// (a job result landed while no client was open), resume the lesson — the
@@ -690,8 +711,13 @@ export function Chat({
 		// A session can advance while unmounted. Only the confirmed record
 		// retires drafts, never an optimistic dismissal or a blocked pose.
 		if (!canonicalPracticeId && activeProblemOf(canonicalMessages, true)) return;
-		storedDraft?.retainPractice(canonicalPracticeId);
-	}, [canonicalMessages, canonicalPracticeId, storedDraft]);
+		if (kind !== "practice") return;
+		const parked = practiceProgress(canonicalMessages).parked;
+		storedDraft?.retainPractice(canonicalPracticeId, [...parked.keys()].flatMap(id => {
+			const pose = originalProblem(canonicalMessages, id);
+			return pose ? [pluginQuestionOccurrenceKey(pose.occurrence)] : [];
+		}));
+	}, [canonicalMessages, canonicalPracticeId, storedDraft, kind]);
 	const activeDockTargetKey = questionTargetKey ?? practiceTargetKey ?? (!pluginOwnsDock ? "composer" : null);
 	const activeTargetKeyRef = useRef<string | null>(activeDockTargetKey);
 	activeTargetKeyRef.current = activeDockTargetKey;
@@ -1789,7 +1815,7 @@ export function Chat({
 		finally { setPlanSaving(false); }
 	};
 	const editor: LessonEditor | undefined = savedTree && lesson ? {
-		tree: savedTree, busy: busy || compacting || planSaving, error: planError, apply: applyPlan,
+		chatId, tree: savedTree, busy: busy || compacting || planSaving, error: planError, apply: applyPlan,
 	} : undefined;
 	const suggestSection = editor && !editor.busy && !editor.tree.proposal ? async (threadId: string, answerId: string) => {
 		if (!await applyPlan({ type: "side", threadId, answerId, version: editor.tree.version })) return false;
@@ -2808,6 +2834,18 @@ export function Chat({
 					pendingThinkingInput={pendingThinkingInput}
 					onPreparePluginQuestion={preparePluginQuestion}
 					preparing={submissionRunner.occupied}
+					practiceControls={progress && (activeProblem || nextReady || progress.parked.size > 0) ? (
+						<PracticeControls progress={progress} config={practiceConfig} started={nativeMessages[0]?.timestamp ?? 0}
+							active={activeProblem?.toolCallId} busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied || practiceBucket.uploadingCount > 0}
+							open={supportOpen} onOpen={setSupportOpen} decide={decidePractice} replace={() => { if (nextReady) void send({ type: "next" }); }}
+							ask={(activity, reply, accepted) => {
+								if (activeProblem) void send({type: "practice-help", activity, problemCallId: activeProblem.toolCallId, reply}, accepted);
+							}}
+							dismiss={reason => confirmAbort("problem", reason)} />
+					) : null}
+					supportActive={!!progress?.help}
+					showSolution={!!progress?.solution}
+					adjustment={progress?.adjustment}
 					preparationStatus={<>
 						{preparationError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{preparationError}</p>}
 					</>}
@@ -3184,7 +3222,7 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence,
 	pending,
-	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
+	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus, practiceControls, supportActive, showSolution, adjustment,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
 	savedAnswer,
 	initialQuestionDraft,
@@ -3239,6 +3277,10 @@ export function DockOverlay({
 	onPreparePluginQuestion: PreparePluginQuestionSubmission;
 	preparing: boolean;
 	preparationStatus: React.ReactNode;
+	practiceControls?: React.ReactNode;
+	supportActive?: boolean;
+	showSolution?: boolean;
+	adjustment?: string;
 	pluginQuestion?: PluginQuestionSnapshot;
 	pluginDraft?: PluginQuestionDraft;
 	pluginAvailable: boolean;
@@ -3851,6 +3893,7 @@ export function DockOverlay({
 					)}
 					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 						{preparationStatus}
+						{(!practice || expanded) && practiceControls}
 						{/* Include descendant margins (notably practice thinking's
 						    bottom margin) in the natural content measurement. */}
 						<div
@@ -3896,10 +3939,14 @@ export function DockOverlay({
 									onLayout={setQuestionLayout}
 								/>
 							) : pluginPractice ? (
-								<PluginProblemDock {...pluginPractice} widthPreference={widthPreference} viewReader={customViewReader} expanded={expanded} onExpand={() => { setExpanded(true); void suppressFoldDuringReveal(); }} />
+								<PluginProblemDock {...pluginPractice} supportActive={supportActive} ready={pluginPractice.ready && !supportActive}
+									showSolution={showSolution} adjustment={adjustment} widthPreference={widthPreference} viewReader={customViewReader} expanded={expanded} onExpand={() => { setExpanded(true); void suppressFoldDuringReveal(); }} />
 							) : practice ? (
 								<PracticeDock
 									key={practiceTargetKey}
+									showSolution={showSolution}
+									adjustment={adjustment}
+									supportActive={supportActive}
 									practiceDraft={practiceDraft}
 									viewReader={practiceViewReader}
 									problemCallId={practice.toolCallId}

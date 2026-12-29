@@ -309,3 +309,8 @@ describe("the graph channel gates (the wave's seam honoring)", () => {
 		assert.deepEqual(off.agent.graphTools, { enabled: false });
 	});
 });
+it("practice defaults survive settings reload without copying library permissions", () => {
+	const defaults = { count: 4, minutes: 15, difficulty: "Hard", source: "New", formats: ["Calculation"] };
+	const stored = sanitizeUserSettings({version: 1, general: {practiceDefaults: {...defaults, allowedIds: ["private"]}}});
+	assert.deepEqual(stored?.general?.practiceDefaults, defaults);
+});

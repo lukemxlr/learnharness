@@ -48,6 +48,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 	const settings = clampChatLevel(
 		{
 			...parsed.settings,
+			...(existingSettings?.practice ? { practice: existingSettings.practice } : {}),
 			...(libraryAccess ? { libraryAccess } : {}),
 			...(goalLibrarySync ? { goalLibrarySync } : {}),
 		},

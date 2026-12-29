@@ -12,7 +12,7 @@ import type {
 import { abortable } from "./abort.ts";
 import { exportSheet } from "./capture.ts";
 import { PEN } from "./icons.ts";
-import { acceptedPoseKeys, parsePoseResponse } from "./poses.ts";
+import { acceptedPoseKeys, parkedPoseKeys, parsePoseResponse } from "./poses.ts";
 import { colorError, imageScaleError, parseSettings, type Settings } from "./settings.ts";
 import { mountSheet, type MountedSheet } from "./sheet.ts";
 import { questionKeyForInput, questionKeyForSubmissionTarget, Sheets, type SessionSheet } from "./state.ts";
@@ -84,7 +84,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const path = ctx.app.pathname();
     const mapped = pageSessions.get(path) === sessionId;
     pageSessions.set(path, sessionId);
-    sheets.observePoses(state, acceptedPoseKeys(view.messages), !hadState);
+    sheets.observePoses(state, acceptedPoseKeys(view.messages), !hadState, parkedPoseKeys(view.messages));
 
     let mounted: MountedSheet | undefined;
     const addToAnswer = async () => {
@@ -159,7 +159,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const questionKey = questionKeyForInput(context.view.input);
     const wasOpen = open?.session === state && open.questionKey === questionKey;
     pageSessions.set(ctx.app.pathname(), state.id);
-    sheets.observePoses(state, acceptedPoseKeys(context.view.messages), !hadState);
+    sheets.observePoses(state, acceptedPoseKeys(context.view.messages), !hadState, parkedPoseKeys(context.view.messages));
     if (wasOpen) {
       if (open) close(open);
       return;
@@ -335,7 +335,8 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const value = await abortable(ctx.call("get-session-poses", { sessionId: state.id }), signal);
     signal.throwIfAborted();
     if (disposed || sheets.sessions.get(state.id) !== state || ticket !== state.readTicket) return;
-    sheets.observePoses(state, parsePoseResponse(value, state.id));
+    const parked = (value as { parked?: unknown } | null)?.parked;
+    sheets.observePoses(state, parsePoseResponse(value, state.id), false, Array.isArray(parked) ? parked : []);
   }
 
   const report = (error: unknown) => {

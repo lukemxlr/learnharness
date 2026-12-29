@@ -3,6 +3,7 @@ import type { SessionLibraryAccess } from "@/src/core";
 import { clearOpeningPrompt, OPENING_PROMPT_FAILURE, stashOpeningPrompt } from "./opening-prompt";
 
 interface SessionCreation {
+	practice?: import("@/src/core").PracticeConfig;
 	title: string;
 	kind?: "practice";
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };
@@ -31,7 +32,10 @@ export class SessionStarter {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(createPayload),
 			});
-			if (!res.ok) throw new Error(OPENING_PROMPT_FAILURE);
+			if (!res.ok) {
+				const detail = body.practice && res.status === 400 ? (await res.json().catch(() => null))?.error : null;
+				throw new Error(typeof detail === "string" ? detail : OPENING_PROMPT_FAILURE);
+			}
 			const result = await res.json() as { id?: unknown };
 			if (typeof result.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(result.id)) throw new Error(OPENING_PROMPT_FAILURE);
 			this.created = { identity, id: result.id };

@@ -1,3 +1,4 @@
+import { defaultPractice } from "../core/practice-config.ts";
 /**
  * M3 Exams, Free Learning Goals, Study Plan Architect & Direct Session Launch Service (Zone-4 server layer).
  */
@@ -1224,10 +1225,16 @@ export function launchGoalSession(
 			};
 		}
 
+		const preferences = stores.settingsStore.readSettings();
+		const defaults = preferences?.general?.practiceDefaults ?? defaultPractice;
+		const hasMaterial = options.mode === "practice" && allowedIds.length > 0 && expandLibraryRefsToMaterialSources(goal.libraryRefs).length > 0;
 		const chat = stores.chatStore.createChat(title, kind, learningContext, true);
-		const strong = stores.settingsStore.readSettings()?.models?.strong;
+		const strong = preferences?.models?.strong;
 		stores.chatStore.saveSettings(chat.id, {
 			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
+			...(options.mode === "practice" ? { practice: { ...defaults,
+				formats: hasMaterial ? defaults.formats : defaults.formats.filter(f => f !== "Material-based"),
+				source: hasMaterial ? "Similar" as const : "Mixed" as const } } : {}),
 			libraryAccess: { mode: "selected", allowedIds },
 			goalLibrarySync: { syncedIds: allowedIds },
 		});

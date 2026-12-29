@@ -35,7 +35,6 @@ import {
 	type AgentSettings,
 	type BackgroundModelRole,
 	type FactorySettings,
-	type GeneralSettings,
 	type DictationSettings,
 	type CompactionSettings,
 	type CustomModel,
@@ -73,7 +72,7 @@ export type EffectiveAppearance = FactorySettings["appearance"];
 
 /** The concrete view: every knob resolved, no absent fields. */
 export interface EffectiveSettings {
-	general: Required<GeneralSettings>;
+	general: FactorySettings["general"];
 	dictation: Required<DictationSettings>;
 	agent: {
 		workerRequestConcurrency: number;
@@ -199,6 +198,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 	}
 	return {
 		general: {
+			...(record?.general?.practiceDefaults ? { practiceDefaults: record.general.practiceDefaults } : {}),
 			autoUpdate: record?.general?.autoUpdate ?? FACTORY_SETTINGS.general.autoUpdate,
 			startPage: record?.general?.startPage ?? FACTORY_SETTINGS.general.startPage,
 			introDismissed: record?.general?.introDismissed ?? FACTORY_SETTINGS.general.introDismissed,

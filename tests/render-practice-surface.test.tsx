@@ -271,3 +271,13 @@ describe("GraphContextCard", () => {
 		assert.equal((view[0]!.parts[0] as { type: string }).type, "data-graph-context");
 	});
 });
+
+it("shows only the chosen answer controls, and reveals a solution on request", () => {
+	for (const [format,kind] of [["Single choice","radio"],["Multiple choice","checkbox"]]) {
+		const dock = (showSolution=false) => renderToStaticMarkup(<PracticeDock problemCallId="q" expanded showSolution={showSolution}
+			input={{statement:"Choose",format,choices:["Alpha","Beta"],modelSolution:"Secret answer"}} onExpand={()=>{}} onSubmit={()=>{}}/>);
+		assert.ok(dock().includes('type="'+kind+'"'));
+		assert.doesNotMatch(dock(),/Secret answer/);
+		assert.match(dock(true),/Secret answer/);
+	}
+});

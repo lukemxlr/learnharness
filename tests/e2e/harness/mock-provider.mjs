@@ -224,11 +224,20 @@ function toolSchemaProps(toolDef) {
 function buildDeterministicAction(body, images, latestTurnText) {
 	const latestText = latestTurnText || "";
 
+	if (latestText.includes("[NEXT PROBLEM]") && JSON.stringify(body).includes("[B04_REPLACE]") && findToolSchema(body.tools, "problem")) {
+		return { kind: "tool_call", name: "problem", arguments: {statement:"Calculate 10 + 3.", mode:"recall",
+			difficulty:"Medium", source:"New", format:"Calculation", modelSolution:"10 + 3 = 13."} };
+	}
+	if (latestText.includes("[B04_PRACTICE]") && findToolSchema(body.tools, "problem")) {
+		return { kind: "tool_call", name: "problem", arguments: {statement:"Calculate 12 + 8.", mode:"recall",
+			difficulty:"Medium", source:"New", format:"Calculation", modelSolution:"12 + 8 = 20."} };
+	}
+	if (latestText.includes("[Practice help]")) return {kind:"text", chunks:["Practice detour: try 2 + 8."]};
 	if (latestText.includes("[TRIGGER_PRACTICE_DRAFT]") && findToolSchema(body.tools, "problem")) {
 		return {
 			kind: "tool_call",
 			name: "problem",
-			arguments: { statement: "Berechne 17 + 8.", mode: "recall", modelSolution: "17 + 8 = 25." },
+			arguments: { statement: "Berechne 17 + 8.", difficulty: "Medium", mode: "recall", modelSolution: "17 + 8 = 25." },
 		};
 	}
 

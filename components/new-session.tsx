@@ -6,6 +6,7 @@ import { BookOpenIcon, DumbbellIcon } from "lucide-react";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { RightPanelRegion, RightPanelRevealButton } from "./right-panel";
 import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
+import { PracticeSetup, usePracticeSetup } from "@/components/practice-setup";
 import { Composer } from "@/components/composer";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
 import { useFieldCycle } from "@/components/field-cycle";
@@ -58,6 +59,7 @@ export async function startDraftSession(
 	settingsIdentity?: string,
 	attachments?: readonly AttachmentRef[],
 	libraryRefs?: readonly LibraryRef[],
+	practice?: import("@/src/core").PracticeConfig,
 ): Promise<string | null> {
 	const t = text.trim();
 	const hasAttachments = Boolean(attachments && attachments.length > 0);
@@ -73,7 +75,7 @@ export async function startDraftSession(
 			...(t ? {} : { openingText: "" }),
 			...(hasAttachments ? { attachments } : {}),
 			...(libraryRefs?.length ? { libraryAccess: { mode: "selected", allowedIds: libraryRefs.map((ref) => ref.id) } } : {}),
-			...(mode === "practice" ? { kind: "practice" as const } : {}),
+			...(mode === "practice" ? { kind: "practice" as const, ...(practice ? { practice } : {}) } : {}),
 			...(mode === "practice" && picks && picks.length > 0 ? { graphContext: { propositions: picks } } : {}),
 		},
 		fetchLike,
@@ -92,6 +94,7 @@ export function DraftShell({
 	onChange,
 	onSend,
 	startError = false,
+	practiceSetup,
 	setupCta,
 	mode = "teach",
 	onModeChange,
@@ -111,7 +114,8 @@ export function DraftShell({
 	text: string;
 	onChange: (v: string) => void;
 	onSend: () => void;
-	startError?: boolean;
+	startError?: boolean | string;
+	practiceSetup?: ReactNode;
 	/** The practice draft (owner, 2026-10-04): ?mode=practice — the
 	 *  created session carries kind:"practice" and the copy changes
 	 *  (the practice agent opens; no probing). */
@@ -266,7 +270,7 @@ export function DraftShell({
 										/>
 									</div>
 								</div>
-								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{typeof startError === "string" ? startError : OPENING_PROMPT_FAILURE}</p>}
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
 									<Composer
 										busy={busy}
@@ -291,6 +295,7 @@ export function DraftShell({
 										placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
 									/>
 								</div>
+								{mode === "practice" && (practiceSetup ?? <PracticeSetup />)}
 								<StatsBar
 									dictationSlot={<DictationBar dictation={dictation} />}
 									turns={[]}
@@ -318,19 +323,19 @@ export function DraftShell({
 	);
 }
 
-export function NewSession({ initialConfigured, mode: initialMode = "teach", initialLibraryRef }: { initialConfigured: boolean; mode?: "teach" | "practice"; initialLibraryRef?: LibraryRef }) {
+export function NewSession({ initialConfigured, mode: initialMode = "teach", initialLibraryRef, initialTopic = "" }: { initialTopic?: string; initialConfigured: boolean; mode?: "teach" | "practice"; initialLibraryRef?: LibraryRef }) {
 	const router = useRouter();
 	const [mode, setMode] = useState<"teach" | "practice">(initialMode);
 	useEffect(() => {
 		setMode(initialMode);
 	}, [initialMode]);
 	const [libraryRefs, setLibraryRefs] = useState<LibraryRef[]>(initialLibraryRef ? [initialLibraryRef] : []);
-	const [text, setText] = useState("");
+	const [text, setText] = useState(initialTopic);
 	/* The draft MIRROR ("nothing gets lost" round, 2026-10-01): the shell's
 	 * finish-first send calls THIS send after the dictation flush — which
 	 * landed via setState and may not have re-rendered yet. The send reads
 	 * the mirror; every write keeps it current. */
-	const textRef = useRef("");
+	const textRef = useRef(initialTopic);
 	const applyText = (v: string) => {
 		textRef.current = v;
 		setText(v);
@@ -338,7 +343,8 @@ export function NewSession({ initialConfigured, mode: initialMode = "teach", ini
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
-	const [startError, setStartError] = useState(false);
+	const setup = usePracticeSetup();
+	const [startError, setStartError] = useState<string | false>(false);
 	const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
 	const attachmentsRef = useRef<AttachmentRef[]>([]);
 	const [uploadingCount, setUploadingCount] = useState(0);
@@ -449,23 +455,25 @@ export function NewSession({ initialConfigured, mode: initialMode = "teach", ini
 			JSON.stringify(catalog?.slots.strong),
 			staged.length > 0 ? staged : undefined,
 			libraryRefs,
+			mode === "practice" ? setup.value : undefined,
 		)
 			.then((target) => {
 				if (target) router.push(target);
 				else { startingRef.current = false; setBusy(false); }
 			})
-			.catch(() => {
+			.catch((error) => {
 				startingRef.current = false;
 				setBusy(false);
-				setStartError(true);
+				setStartError(error instanceof Error ? error.message : OPENING_PROMPT_FAILURE);
 			});
-	}, [router, configured, zeroKeys, catalog, mode, uploadingCount, libraryRefs]);
+	}, [router, configured, zeroKeys, catalog, mode, uploadingCount, setup.value, libraryRefs]);
 
 	return (
 		<>
 			<DraftShell
 				busy={busy}
 				startError={startError}
+				practiceSetup={<PracticeSetup setup={setup} />}
 				text={text}
 				onChange={applyText}
 				onSend={send}

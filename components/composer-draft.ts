@@ -58,13 +58,13 @@ export function composerDraft(scope: string, chatId: string, storage = currentTa
 		practice(id: string) {
 			return practiceSlot(storage, owner, practicePrefix + encodeURIComponent(id), now);
 		},
-		retainPractice(active: string | null) {
+		retainPractice(active: string | null, parked: readonly string[] = []) {
 			if (!storage) return;
-			const keep = active === null ? null : practicePrefix + encodeURIComponent(active);
+			const keep = new Set([...parked, ...(active ? [active] : [])].map(id => practicePrefix + encodeURIComponent(id)));
 			try {
 				for (let i = storage.length - 1; i >= 0; i--) {
 					const key = storage.key(i);
-					if (key?.startsWith(practicePrefix) && key !== keep) storage.removeItem(key);
+					if (key?.startsWith(practicePrefix) && !keep.has(key)) storage.removeItem(key);
 				}
 			} catch { /* Tab storage can be blocked. */ }
 		},

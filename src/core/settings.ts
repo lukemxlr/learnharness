@@ -34,6 +34,7 @@ import { AUTH_PROVIDER_KEYS } from "./auth-keys.ts";
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
 import { ANTIGRAVITY_PROVIDER } from "./contracts/antigravity.ts";
 import type { ModelRole } from "../../config.ts";
+import { parsePracticeConfig, type PracticeConfig } from "./practice-config.ts";
 import type { ChatSettings } from "./contracts/chat.ts";
 import type { LearnerMemorySettings } from "./contracts/learner.ts";
 import { isSearchEngineId, type SearchEngineId } from "./search.ts";
@@ -384,6 +385,7 @@ export function isFeatureHintId(value: unknown): value is FeatureHintId {
 /** General settings — app-level behavior. Version DISPLAY and plans login
  *  live outside the record (package.json / auth.json) by owner decision. */
 export interface GeneralSettings {
+	practiceDefaults?: PracticeConfig;
 	/** Automatic startup/24h update checks (default ON). Manual checks bypass this. */
 	autoUpdate?: boolean;
 	/** Home route ("/") landing view: Dashboard (new default) or Knowledge Graph. */
@@ -602,7 +604,7 @@ export interface UserSettings {
 export interface FactorySettings {
 	version: number;
 	agent: Required<Pick<AgentSettings, "workerRequestConcurrency">>;
-	general: Required<GeneralSettings>;
+	general: Required<Omit<GeneralSettings, "practiceDefaults">> & Pick<GeneralSettings, "practiceDefaults">;
 	dictation: Required<DictationSettings>;
 	appearance: {
 		theme: string;
@@ -699,6 +701,9 @@ const boolOrDrop = (value: unknown): boolean | undefined =>
 
 function sanitizeGeneral(raw: Record<string, unknown>): GeneralSettings {
 	const out: GeneralSettings = {};
+	if (raw.practiceDefaults !== undefined) {
+		try { out.practiceDefaults = parsePracticeConfig(raw.practiceDefaults); } catch { /* Ignore damaged preferences. */ }
+	}
 	const autoUpdate = boolOrDrop(raw.autoUpdate);
 	if (autoUpdate !== undefined) out.autoUpdate = autoUpdate;
 	if (raw.startPage === "dashboard" || raw.startPage === "graph") {

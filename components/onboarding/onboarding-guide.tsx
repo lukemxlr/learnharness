@@ -138,7 +138,7 @@ function getStoreSnapshot(): OnboardingSnapshot {
 	return storeSnapshot;
 }
 
-function patchSharedGeneral(updater: (current: GeneralSettings) => GeneralSettings): Promise<void> {
+export function patchSharedGeneral(updater: (current: GeneralSettings) => GeneralSettings): Promise<void> {
 	pendingWrites++;
 	const run = async () => {
 		const prev = storeSnapshot;
@@ -185,6 +185,7 @@ export function useOnboardingSettings() {
 	}, []);
 
 	const resolved = {
+		practiceDefaults: snap.raw.practiceDefaults,
 		autoUpdate: snap.raw.autoUpdate ?? DEFAULT_GENERAL.autoUpdate,
 		startPage: snap.raw.startPage ?? DEFAULT_GENERAL.startPage,
 		introDismissed: snap.raw.introDismissed ?? DEFAULT_GENERAL.introDismissed,

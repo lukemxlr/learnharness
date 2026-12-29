@@ -1,7 +1,12 @@
 /** The native common practice pose fields, shared unchanged by plugin poses. */
+import { formats, levels, sources } from "./practice-config.ts";
 import { Type } from "typebox";
 
 export const practiceProblemInputSchema = Type.Object({
+	difficulty: Type.Optional(Type.String({ enum: [...levels] })),
+	format: Type.Optional(Type.String({ enum: [...formats] })),
+	source: Type.Optional(Type.String({ enum: [...sources] })),
+	choices: Type.Optional(Type.Array(Type.String(), { minItems: 2, maxItems: 20 })),
 	statement: Type.String({
 		description:
 			"REQUIRED — the problem as the learner sees it (markdown + LaTeX). Must be self-contained and " +

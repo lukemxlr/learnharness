@@ -29,6 +29,7 @@
  */
 
 import type { QuestionAnswerData } from "./question-core.ts";
+import { support, type Support } from "./practice-progress.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { parseAttachmentRefArray, type AttachmentRef } from "./contracts/attachments.ts";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
@@ -59,6 +60,7 @@ export type DismissPluginQuestionInput = { type: "dismiss-plugin-question"; ques
 
 /** One client-originated input event (the POST body's `input`). */
 export type ChatInput =
+	| { type: "practice-help"; problemCallId: string; activity: Support; reply?: string }
 	| PluginQuestionAnswerInput
 	| PluginProblemSubmissionInput
 	| { type: "text"; text: string; images?: ImageContent[]; attachments?: AttachmentRef[] }
@@ -234,6 +236,13 @@ export function parseChatInput(input: unknown): ChatInput {
 	if (typeof input !== "object" || input === null) throw new ChatInputError("input must be an object");
 	const i = input as Record<string, unknown>;
 	switch (i.type) {
+		case "practice-help": {
+			if (typeof i.activity !== "string" || !Object.hasOwn(support, i.activity) || typeof i.problemCallId !== "string")
+				throw new ChatInputError("Invalid practice activity");
+			const reply = typeof i.reply === "string" ? i.reply.trim() : "";
+			if (i.activity === "Follow-up" && !reply) throw new ChatInputError("Missing practice reply");
+			return { type: "practice-help", problemCallId: i.problemCallId, activity: i.activity as Support, ...(reply ? {reply} : {}) };
+		}
 		case "plugin-problem-submission": {
 			if (typeof i.problemId !== "string" || !i.problemId) throw new ChatInputError("plugin-problem-submission requires problemId");
 			if (!isPluginQuestionJson(i.submission)) throw new ChatInputError("plugin-problem-submission requires finite JSON submission");
@@ -343,6 +352,15 @@ export function inputAppends(
 	assertPluginQuestionInputAllowed(record.messages, input);
 	assertNativeSubmissionTarget(record.messages, input);
 	switch (input.type) {
+		case "practice-help": {
+			const active = activeProblemOf(record.messages);
+			if (record.kind !== "practice" || !active || active.toolCallId !== input.problemCallId)
+				throw new ChatInputError("This practice problem is no longer active.");
+			return [{ id: newMessageId(), role: "custom", customType: "practice-action", timestamp: Date.now(),
+				details: { type: "help", value: input.activity, problemCallId: active.toolCallId },
+				display: true, content: "[Practice help] " + support[input.activity] + " Keep the main problem open. Reply in text." +
+					(input.reply ? "\n" + input.reply : "") }];
+		}
 		case "plugin-problem-submission":
 			throw new ChatInputError("Plugin problem submissions require canonical server validation");
 		case "plugin-question-answer":

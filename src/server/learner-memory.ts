@@ -253,10 +253,11 @@ type Call = Extract<Owner["content"][number], { type: "toolCall" }>;
 type Attempt = {
 	id: string; start: number; statement: string; solution?: string; mode?: string; target?: string[];
 	plugin?: NonNullable<ReturnType<typeof readPluginProblemSnapshot>>;
-	answer?: string; answered?: boolean; hints: string[]; uncertain?: boolean; revealed?: boolean;
+	answer?: string; answered?: boolean; hints: string[]; supportRequested?: boolean; supported?: boolean; uncertain?: boolean; revealed?: boolean;
 };
 
 function evidenceAttempts(chat: ChatRecord) {
+	const parked = new Map<string, Attempt>();
 	const events = new Map<Message, {
 		owner: Owner; call: Call; problem?: Attempt | null;
 		question?: { input: PluginQuestionInput; answer: string; grading: PluginQuestionAnswer["grading"]; diagnostic: boolean };
@@ -338,6 +339,7 @@ function evidenceAttempts(chat: ChatRecord) {
 			if (active && !closing) {
 				for (const block of msg.content) {
 					if (block.type !== "text" || !block.text.trim()) continue;
+					if (active.supportRequested && msg.stopReason !== "error" && msg.stopReason !== "aborted") active.supported = true;
 					active.hints.push(block.text.slice(0, 400));
 					if (block.text.trim() === active.solution) active.revealed = true;
 					else active.uncertain = true;
@@ -375,8 +377,23 @@ function evidenceAttempts(chat: ChatRecord) {
 				active = null;
 			}
 		} else if (msg.role === "custom") {
-			if (msg.customType === "problem-dismissed") {
-				if (active) dismissals.set(msg, active);
+			if (msg.customType === "practice-action") {
+				const action = msg.details as { type: string; problemCallId: string };
+				if (action?.type === "resume") {
+					active = parked.get(action.problemCallId);
+					parked.delete(action.problemCallId);
+				} else if (active) {
+					if (action?.type === "solution") active.revealed = true;
+					if (action?.type === "help") active.supportRequested = true;
+					if (action?.type === "return") active.supportRequested = false;
+					if (action?.type === "stuck") active.uncertain = true;
+				}
+			} else if (msg.customType === "problem-dismissed") {
+				if (active) {
+					dismissals.set(msg, active);
+					const detail = msg.details as { reason?: string; problemCallId: string };
+					if (detail.reason === "later") parked.set(detail.problemCallId, active);
+				}
 				active = undefined;
 			} else if (active && !active.plugin && msg.customType === "practice-thinking") {
 				const draft = msg.details as { problemCallId?: string; text?: string; images?: unknown[]; attachments?: unknown[] };
@@ -556,6 +573,10 @@ export function recordTurnEvidence(chat: ChatRecord): { recordedCount: number; r
 				const dedupeKey = `chat:${chat.id}:conclude:${call.id}`;
 
 				const exchanges = latestProblem && sideMessagesDuring(chat, latestProblem.start, owner.timestamp);
+				if (latestProblem?.supported && (!rung || rung === "R0")) {
+					if (outcome === "solved") outcome = "solved_with_hints";
+					rung = "R1";
+				}
 				if (latestProblem?.revealed || (latestProblem?.solution && exchanges?.some(side => side.role === "assistant" && side.text?.trim() === latestProblem?.solution))) {
 					if (outcome === "solved") outcome = "solved_with_hints";
 					rung = "R5";
@@ -2053,7 +2074,9 @@ export function buildTutorMemoryBriefForChat(chat: ChatRecord): string | null {
 		competencies: snapshot.competencies,
 		watchpoints: snapshot.watchpoints,
 		observations: snapshot.observations,
-		learningContext: chat.learningContext,
+		learningContext: chat.settings?.practice?.source === "Repeat mistakes" && !chat.learningContext?.memoryDisabled
+			? { ...chat.learningContext, hiddenWatchpointIds: snapshot.watchpoints.filter(w => w.status === "active").map(w => w.id).slice(0, 8) }
+			: chat.learningContext,
 		sessionTitle: chat.title,
 		goal: linkedGoal,
 	});

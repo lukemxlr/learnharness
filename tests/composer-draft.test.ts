@@ -212,6 +212,8 @@ test("reopening a session retires obsolete Practice slots without touching other
 	open().practice(previous).saveText("old");
 	open().practice(current).saveText("new");
 	other.practice(previous).saveText("other");
+	open().retainPractice(current, [previous]);
+	assert.equal(open().practice(previous).read().text, "old");
 	open().retainPractice(current);
 	assert.equal(open().practice(previous).read().text, "");
 	assert.equal(open().practice(current).read().text, "new");

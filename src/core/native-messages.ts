@@ -84,6 +84,7 @@ export interface LhMarkerMessage {
 		| "practice-thinking"
 		| "plugin-problem-submission"
 		| "practice-next"
+		| "practice-action"
 		| "problem-dismissed"
 		| "compaction"
 		| "side-question"
@@ -430,6 +431,11 @@ export function pendingRetest(messages: readonly LhMessage[]) {
 	const pending = new Map<string, { statement: string; target: string[]; stuck?: boolean }>();
 	let pose: { statement: string; target: string[] } | undefined;
 	for (const msg of messages) {
+		const resumed = resumedId(msg);
+		if (resumed) {
+			const original = originalProblem(messages, resumed)?.input as { statement: string; target?: string[] } | undefined;
+			if (original) pose = { statement: original.statement.trim(), target: [...(original.target ?? [])].sort() };
+		}
 		if (msg.role === "custom" && msg.customType === "problem-dismissed") {
 			if (pose && (msg.details as { reason?: string }).reason === "stuck") pending.set(JSON.stringify(pose.target), { ...pose, stuck: true });
 			pose = undefined;
@@ -542,7 +548,7 @@ export function concludedByDismissalPair(
  *  subject is the call, not a dangling result). */
 /** The ids of tool calls whose results are CLEAN (not errored) — the only
  *  calls that ever happened, per the honest-activation ruling. */
-function cleanToolCallIds(messages: readonly LhMessage[]): Set<string> {
+export function cleanToolCallIds(messages: readonly LhMessage[]): Set<string> {
 	const ids = new Set<string>();
 	for (const m of messages) {
 		if ((m as { role?: string }).role !== "toolResult") continue;
@@ -595,6 +601,8 @@ export function problemInputForConclude(
 	const clean = cleanToolCallIds(messages);
 	for (; mi >= 0; mi--) {
 		const m = messages[mi]!;
+		const resumed = resumedId(m);
+		if (resumed) return originalProblem(messages.slice(0, mi), resumed)?.input as ReturnType<typeof problemInputForConclude>;
 		if ((m as { role?: string }).role !== "assistant") continue;
 		const assistant = m as AssistantMessage;
 		const lastIndex = mi === concludeMessageIndex
@@ -611,6 +619,26 @@ export function problemInputForConclude(
 		}
 	}
 	return undefined;
+}
+
+function resumedId(m: LhMessage) {
+	if (m.role !== "custom" || m.customType !== "practice-action") return;
+	const action = m.details as { type?: string; problemCallId?: string };
+	if (action?.type === "resume") return action.problemCallId;
+}
+
+export function originalProblem(messages: readonly LhMessage[], id: string) {
+	const clean = cleanToolCallIds(messages);
+	if (!clean.has(id)) return;
+	for (const m of messages) {
+		if (m.role !== "assistant" || m.stopReason === "aborted" || m.stopReason === "error") continue;
+		for (const [contentIndex, b] of m.content.entries()) {
+			if (b.type !== "toolCall" || b.id !== id) continue;
+			const occurrence = { messageId: m.id, contentIndex, toolCallId: id, toolName: b.name };
+			const pose = practiceProblemForCall(messages, occurrence);
+			if (pose) return { occurrence, ...pose };
+		}
+	}
 }
 
 export function activeProblemOf(
@@ -638,6 +666,8 @@ function activeProblemCallOf(messages: readonly LhMessage[], includeBlocked = fa
 		const role = (m as { role?: string }).role;
 		if (role === "custom") {
 			const marker = m as LhMarkerMessage;
+			const resumed = resumedId(marker);
+			if (resumed) return originalProblem(messages.slice(0, mi), resumed) ?? null;
 			if (marker.customType === "problem-dismissed") return null;
 			continue;
 		}
@@ -669,6 +699,7 @@ export function pendingProblemDismissalOf(messages: readonly LhMessage[]): strin
 		const role = (m as { role?: string }).role;
 		if (role === "custom") {
 			const marker = m as LhMarkerMessage;
+			if (resumedId(marker)) return null;
 			if (marker.customType === "problem-dismissed") {
 				return (marker.details as { problemCallId?: unknown }).problemCallId as string;
 			}
@@ -777,7 +808,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			// synthesized conclude pair carries the model's face).
 			// Empty side markers carry no model-facing exchange.
 			if (marker.customType === "plan-block" || marker.customType === "problem-dismissed") continue;
-			if (marker.customType === "side-question" && !marker.content) continue;
+			if ((marker.customType === "side-question" || marker.customType === "practice-action") && !marker.content) continue;
 			// The head supersedes every compaction marker, not only its own
 			// stored position. Without a resolved head, preserve the existing
 			// full-history fallback, including the summary text.
@@ -1091,7 +1122,7 @@ export function nativeInputCause(message: AgentMessage, history: readonly AgentM
 	if (message.role === "custom") {
 		if (["probe-handoff", "subagent-steer", "subagent-abort"].includes(message.customType)) return "automatic";
 		if (["practice-thinking", "plugin-problem-submission", "practice-next"].includes(message.customType)) return "learner";
-		return ["graph-context", "plan-block", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType) ? "neutral" : "unrecognizable";
+		return ["graph-context", "plan-block", "practice-action", "problem-dismissed", "compaction", "side-question", "side-question-told"].includes(message.customType) ? "neutral" : "unrecognizable";
 	}
 	if (message.role === "toolResult") {
 		const pluginAnswer = readPluginQuestionAnswer(message.details);

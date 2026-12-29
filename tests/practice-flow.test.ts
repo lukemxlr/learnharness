@@ -268,3 +268,42 @@ describe("practice flow (scripted model)", () => {
 		assert.ok(lastSaw(calls, "dismissed"), "the model saw the dismissed outcome");
 	});
 });
+
+it("real practice route rejects stale approvals and persists a manual level beyond a hint", async () => {
+	const { POST } = await import("../app/api/chats/[id]/practice/route.ts");
+	const chat = createPracticeChat("Levels");
+	chatStore.saveSettings(chat.id,{...chatStore.getChat(chat.id)?.settings,practice:{ count:5, difficulty:"Adaptive",source:"Mixed",formats:[] }});
+	const {engine,calls} = scripted([
+		() => fauxAssistantMessage([fauxToolCall("problem", {...POSE,difficulty:"Medium"}, {id:"level-pose"})],{stopReason:"toolUse"}),
+		() => fauxAssistantMessage([fauxText("Think of a generating element.")]),
+	]);
+	const factory = practiceFactory(chat.id,engine);
+	await drainTurn(post(chat.id,{type:"text",text:"groups"}),factory);
+	const saved = () => chatStore.getChat(chat.id)!.messages;
+	const action = (type:string,value?:string,after = saved().at(-1)?.id) => POST(new Request("http://localhost/practice",{
+		method:"POST",body:JSON.stringify({type,value,after})}),{params:Promise.resolve({id:chat.id})});
+	assert.equal((await action("rating","Too hard")).status,200);
+	const proposal = saved().at(-1)!.id;
+	assert.equal((await action("level","Hard")).status,200);
+	assert.equal((await action("accept","Easy",proposal)).status,409);
+	assert.equal((await action("accept","Easy")).status,400);
+	await drainTurn(post(chat.id,{type:"practice-help",activity:"Hint",problemCallId:"level-pose"}),factory);
+	assert.ok(lastSaw(calls,"[Practice help]"));
+	assert.equal(activeProblemOf(saved())?.toolCallId,"level-pose");
+	assert.equal((await action("return")).status,200);
+	const {practiceProgress} = await import("../src/core/practice-progress.ts");
+	assert.equal(practiceProgress(saved()).level,"Hard");
+	assert.equal(practiceProgress(saved()).assisted,true);
+});
+
+it("invalid starts and missing sources create no orphan session",async()=>{
+	const { POST } = await import("../app/api/chats/route.ts");
+	const before = chatStore.listChats().length;
+	for (const change of [{ count:0 },{ source:"Similar" },{source:"My materials"},{source:"Repeat mistakes"}]) {
+		const response = await POST(new Request("http://localhost/api/chats",{method:"POST",
+			body:JSON.stringify({kind:"practice",title:"test",practice:{count:5,difficulty:"Medium",formats:[],source:"New",...change},
+				learningContext:{memoryDisabled:true}})}));
+		assert.equal(response.status,400);
+	}
+	assert.equal(chatStore.listChats().length,before);
+});

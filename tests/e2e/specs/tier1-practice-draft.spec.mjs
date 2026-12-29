@@ -101,7 +101,7 @@ for (const viewport of ["VP-DESK-REF", "VP-MD-PORT"]) {
 							expect(response.status).toBe(200);
 						});
 						await expect(composerInput(page)).toBeVisible();
-						await expect.poll(keys).toHaveLength(0);
+						await expect.poll(keys).toHaveLength(1); // B04 keeps a parked attempt.
 						return;
 					}
 					if (scenario.startsWith("expiry")) {
@@ -198,7 +198,7 @@ for (const viewport of ["VP-DESK-REF", "VP-MD-PORT"]) {
 						const dismissed = page.waitForResponse(r => r.url().endsWith("/dismiss"));
 						await page.getByRole("button", { name: "Try later" }).click();
 						expect((await dismissed).ok()).toBe(true);
-						await expect.poll(practiceKeys).toHaveLength(0);
+						await expect.poll(practiceKeys).toHaveLength(1); // B04 keeps a parked attempt.
 						await composerInput(page).fill("[TRIGGER_PRACTICE_DRAFT]");
 						await page.getByRole("button", { name: "Send", exact: true }).click();
 						await expect(dock).toBeVisible();

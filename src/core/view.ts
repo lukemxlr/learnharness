@@ -483,6 +483,12 @@ function projectMarker(marker: LhMarkerMessage, out: LhViewMessage[]): void {
 			});
 			return;
 		}
+		case "practice-action": {
+			const action = marker.details as { type?: string; value?: string };
+			if (action?.type === "help") out.push({ id: marker.id, role: "user", parts: [textPart(
+				action.value === "Follow-up" ? marker.content.split("\n").slice(1).join("\n") : action.value ?? "Help")] });
+			return;
+		}
 		case "practice-next": {
 			// The learner's explicit move-on signal (owner round 16): a compact
 			// centered system line — the mono-caps chrome register, not prose.

@@ -45,3 +45,18 @@ test("server-read availability gates practice sends, and active draft identity s
   assert.equal(await model.send(input), false); assert.equal(posts, 1); assert.equal(model.pluginProblemDraft(snapshot), draft);
   assert.equal(draft.thinking, "trace"); assert.deepEqual(draft.submission, { status: "ready", value: "draft code" });
 });
+
+test("parking retains the editor and reasoning until the plugin problem is discarded", async () => {
+  const { newProblemDismissedMarker } = await import("../src/core/index.ts");
+  const history = [...messages, newProblemDismissedMarker("call","later")];
+  const model = new SessionModel({ chatId: "chat", initialMessages: messages,
+    fetch: async () => Response.json({ messages: history }) });
+  const draft = model.pluginProblemDraft(snapshot);
+  draft.thinking = "trace";
+  await model.reconcile();
+  assert.equal(model.pluginProblemDraft(snapshot),draft);
+  history.push({id:"resume",role:"custom",customType:"practice-action",timestamp:2,display:false,content:"",
+    details:{type:"resume",problemCallId:"call"}},newProblemDismissedMarker("call","unclear"));
+  await model.reconcile();
+  assert.equal(model.pluginProblemDraft(snapshot).thinking,"");
+});

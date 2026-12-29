@@ -426,3 +426,77 @@ describe("projectView renders the move-on signal", () => {
 		);
 	});
 });
+
+it("resuming a parked problem restores its identity and original solution after another problem", () => {
+	const messages: LhMessage[] = [...problemPose("first","first solution"),newProblemDismissedMarker("first","later"),
+		...concludedByDismissalPair("first"),...problemPose("second","other solution"),...concludeCall("movedOn"),
+		{id:"resume",role:"custom",customType:"practice-action",timestamp:5,display:false,content:"",details:{problemCallId:"first",type:"resume"}}];
+	assert.equal(activeProblemOf(messages)?.toolCallId,"first");
+	assert.equal(modelSolutionForConclude([...messages,...concludeCall("solved")],"call_conclude_solved"),"first solution");
+});
+
+import { practiceProgress } from "../src/core/practice-progress.ts";
+import { defaultPractice, formats } from "../src/core/practice-config.ts";
+import { concludeTool, createPracticeGate } from "../src/agent/tools/practice.ts";
+
+it("help is a separate turn, cannot conclude, and does not send the answer", async () => {
+	const messages = problemPose();
+	const [help] = inputAppends({kind:"practice",messages},parseChatInput({type:"practice-help",activity:"Mini lesson",problemCallId:"call_p1",attachments:["private"]}));
+	assert.ok(help && help.role === "custom");
+	assert.doesNotMatch(JSON.stringify(help),/private/);
+	messages.push(help);
+	const gate = createPracticeGate({chatId:"p",chatStore:{getChat:()=>({messages})}});
+	assert.equal((await concludeTool(gate).execute("end",{outcome:"solved"} as never)).isError,true);
+	assert.equal(practiceProgress(messages).assisted,false);
+	assert.throws(()=>inputAppends({kind:"practice",messages},parseChatInput({type:"practice-help",activity:"Mini lesson",problemCallId:"old"})));
+});
+
+it("adaptive level awaits consent, follows manual choices and preserves the active question", () => {
+	const messages = problemPose();
+	const pose = messages[0]!;
+	if (pose.role === "assistant" && pose.content[0]?.type === "toolCall") pose.content[0].arguments.difficulty="Medium";
+	const event = (type:string,value?:string) => messages.push({id:type,role:"custom",customType:"practice-action",timestamp:5,display:false,content:"",details:{problemCallId:"call_p1",type,value}});
+	event("rating","Too hard");
+	assert.equal(practiceProgress(messages).level,"Medium");
+	assert.equal(practiceProgress(messages).proposal?.level,"Easy");
+	event("keep");
+	assert.equal(practiceProgress(messages).proposal,undefined);
+	assert.equal(practiceProgress(messages).level,"Medium");
+	event("rating","Too easy");
+	event("accept");
+	assert.equal(practiceProgress(messages).level,"Hard");
+	event("level","Easy");
+	event("rating","Too easy");
+	assert.equal(practiceProgress(messages).proposal,undefined);
+	assert.equal(practiceProgress(messages).level,"Easy");
+	assert.equal(activeProblemOf(messages)?.toolCallId,"call_p1");
+});
+
+it("all eleven formats can be selected and rotate after completed problems", () => {
+	assert.equal(formats.length,11);
+	for (const f of formats) {
+		const config = {...defaultPractice,formats:[f, "Calculation" as const]};
+		assert.equal(practiceProgress([],config).format,f);
+		assert.equal(practiceProgress([...problemPose(),...concludeCall("solved")],config).format,"Calculation");
+	}
+});
+
+it("an unsupported claim of independent success never recommends a harder task", () => {
+	const messages = problemPose();
+	const pose = messages[0]!;
+	if (pose.role === "assistant" && pose.content[0]?.type === "toolCall") pose.content[0].arguments.difficulty="Medium";
+	assert.equal(practiceProgress([...messages,...concludeCall("solved")]).proposal,undefined);
+});
+
+it("unclear requires a fresh replacement and clears the old level suggestion", () => {
+	const messages = problemPose();
+	const pose = messages[0]!;
+	if (pose.role !== "assistant" || pose.content[0]?.type !== "toolCall") return assert.fail();
+	pose.content[0].arguments.difficulty="Medium";
+	messages.push({id:"rating",role:"custom",customType:"practice-action",timestamp:5,display:false,content:"",
+		details:{problemCallId:"call_p1",type:"rating",value:"Too easy"}}, newProblemDismissedMarker("call_p1","unclear"));
+	const p = practiceProgress(messages);
+	assert.equal(p.replace,pose.content[0].arguments.statement);
+	assert.equal(p.proposal,undefined);
+	assert.equal(p.completed,0);
+});

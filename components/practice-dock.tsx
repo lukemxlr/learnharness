@@ -42,7 +42,10 @@ export interface PracticeDockProps {
 	problemCallId: string;
 	/** The pose's arguments — only the statement is the learner's (the
 	 *  mode badge would edge toward announcing the target; dropped). */
-	input: { statement: string };
+	input: { statement: string; format?: string; choices?: string[]; difficulty?: string; modelSolution?: string };
+	showSolution?: boolean;
+	supportActive?: boolean;
+	adjustment?: string;
 	/** Collapse state, owned by the DockOverlay. */
 	expanded: boolean;
 	onExpand: () => void;
@@ -75,7 +78,7 @@ export interface PracticeDockProps {
 	onDismissUploadError?: () => void;
 }
 
-export function PracticeDock({ practiceDraft, viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError }: PracticeDockProps) {
+export function PracticeDock({ showSolution, supportActive, adjustment, practiceDraft, viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -126,7 +129,7 @@ export function PracticeDock({ practiceDraft, viewReader, problemCallId, input, 
 
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, thinking]);
 	const submit = () => {
-		if (compactionRunning || preparing || uploading) return;
+		if (supportActive || compactionRunning || preparing || uploading) return;
 		const prepare = customInput?.prepare ?? onPrepareSubmission;
 		if (prepare) {
 			if (customInput ? !customInput.ready : (!thinkingRef.current.trim() && !hasPendingInput && !hasAttachmentsRef.current)) return;
@@ -191,10 +194,32 @@ export function PracticeDock({ practiceDraft, viewReader, problemCallId, input, 
 			    markdown + LaTeX rendered, capped by the measured column
 			    (--dock-max-h; the old fixed 40vh cut long problems short). */}
 			<div data-dock-scroll-area="" className="max-h-[var(--dock-max-h,40vh)] overflow-y-auto px-4 pt-3 pb-2">
-				<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Problem</div>
+				<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Problem{input.format && " · " + input.format}{input.difficulty && " · " + input.difficulty}</div>
+				{adjustment && <p className="mb-1 text-xs text-muted-foreground">Adaptive · {adjustment}</p>}
 				<div className="lh-prose text-[15px]">
 					<ToolContentResponse>{input.statement}</ToolContentResponse>
+					{showSolution && input.modelSolution && <section className="mt-3 border-t pt-2"><strong>Worked solution</strong>
+						<ToolContentResponse>{input.modelSolution}</ToolContentResponse></section>}
 				</div>
+				{!customInput && input.format?.endsWith("choice") && Array.isArray(input.choices) && input.choices.map((choice, index) => {
+					const label = (index + 1) + ". " + choice;
+					const lines = thinking.split("\n").filter(Boolean);
+					const single = input.format === "Single choice";
+					return <label key={index} className="flex min-h-11 items-center gap-2 text-sm">
+						<input type={single ? "radio" : "checkbox"} name={problemCallId} checked={lines.includes(label)}
+							onChange={e => {
+								const rest = lines.filter(line => single ? !input.choices?.some((v,i) => line === (i+1) + ". " + v) : line !== label);
+								const value = (e.target.checked ? [...rest,label] : rest).join("\n");
+								thinkingRef.current = value; editRevision.current++;
+								setThinking(value);
+							}} />{choice}</label>;
+				})}
+				{input.format && <p className="text-xs text-muted-foreground">{({
+					"Fill gaps": "Number each gap and enter its answer below.", Matching: "Enter the pairs, e.g. 1–B, 2–A.",
+					Ordering: "List the items in order, e.g. B → C → A.", Sketch: "Attach a sketch or use the drawing pad.",
+					"Error analysis": "Identify the mistake and explain your correction.", Calculation: "Include your working and units.",
+					"Material-based": "Refer to the relevant passage in your answer.", Transfer: "Explain how the idea applies here.",
+				} as Record<string,string>)[input.format]}</p>}
 			</div>
 
 			{customInput?.editor}
@@ -275,12 +300,12 @@ export function PracticeDock({ practiceDraft, viewReader, problemCallId, input, 
 						<ImagePlusIcon className="size-4" />
 					</button>
 					<span aria-hidden className={cn("pl-1 text-xs text-muted-foreground", !compactionRunning && "hidden sm:inline")}>
-						{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
+						{supportActive ? "Return to the problem to submit" : compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
 					</span>
 					<Button
 						type="button"
 						data-testid="practice-send"
-						disabled={(customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput && !hasAttachments)) || compactionRunning || preparing || uploading}
+						disabled={supportActive || (customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput && !hasAttachments)) || compactionRunning || preparing || uploading}
 						onClick={() => submit()}
 						className="ml-auto min-h-11 h-11 rounded-[6px] px-3.5 text-sm font-medium"
 					>

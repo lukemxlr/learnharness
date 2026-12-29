@@ -12,6 +12,7 @@ import {
 	GraduationCapIcon,
 	TargetIcon,
 } from "lucide-react";
+import { PracticeSetup, usePracticeSetup } from "@/components/practice-setup";
 import { Composer } from "@/components/composer";
 import { startDraftSession } from "@/components/new-session";
 import { SessionStarter } from "@/components/start-session";
@@ -50,7 +51,8 @@ export function ColdStart({
 	const [uploadingCount, setUploadingCount] = useState(0);
 	const [uploadError, setUploadError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const [startError, setStartError] = useState(false);
+	const setup = usePracticeSetup();
+	const [startError, setStartError] = useState<string | false>(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
@@ -121,6 +123,7 @@ export function ColdStart({
 			JSON.stringify(catalog?.slots.strong),
 			staged.length > 0 ? staged : undefined,
 			libraryRefs,
+			mode === "practice" ? setup.value : undefined,
 		)
 			.then((target) => {
 				if (target) router.push(target);
@@ -129,12 +132,12 @@ export function ColdStart({
 					setBusy(false);
 				}
 			})
-			.catch(() => {
+			.catch((error) => {
 				startingRef.current = false;
 				setBusy(false);
-				setStartError(true);
+				setStartError(error instanceof Error ? error.message : OPENING_PROMPT_FAILURE);
 			});
-	}, [router, configured, zeroKeys, catalog, mode, uploadingCount, libraryRefs, onOpenSetup]);
+	}, [router, configured, zeroKeys, catalog, mode, uploadingCount, setup.value, libraryRefs, onOpenSetup]);
 
 	const canSend = uploadingCount === 0 && (text.trim().length > 0 || attachments.length > 0);
 
@@ -198,7 +201,7 @@ export function ColdStart({
 
 				{startError && (
 					<p role="alert" className="text-sm text-destructive">
-						{OPENING_PROMPT_FAILURE}
+						{startError}
 					</p>
 				)}
 
@@ -227,6 +230,7 @@ export function ColdStart({
 						}
 					/>
 				</div>
+				{mode === "practice" && <PracticeSetup setup={setup} />}
 			</div>
 
 			{/* Three short paths below the composer */}

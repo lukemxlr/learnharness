@@ -1,3 +1,4 @@
+import { parsePracticeConfig } from "../core/practice-config.ts";
 /**
  * The shared settings-PUT body parsers — one seam per settings surface.
  * Extracted verbatim from the per-chat route (default-settings wave,
@@ -88,6 +89,10 @@ export function parseGeneralSettingsBody(body: unknown): SettingsBodyResult<Gene
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const settings: GeneralSettings = {};
+	if (raw.practiceDefaults !== undefined) {
+		try { settings.practiceDefaults = parsePracticeConfig(raw.practiceDefaults); }
+		catch { return { ok: false, error: "Invalid practice defaults." }; }
+	}
 	if (raw.autoUpdate !== undefined) {
 		if (typeof raw.autoUpdate !== "boolean") {
 			return { ok: false, error: "autoUpdate must be a boolean" };

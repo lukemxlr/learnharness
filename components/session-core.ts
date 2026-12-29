@@ -18,13 +18,14 @@ import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import {
 	needsContinuation,
-	activeProblemOf,
+	activeProblemOf, originalProblem, practiceProgress,
 	activeProblemOccurrenceOf,
 	pendingQuestionOf,
 	failedResponseAtEnd,
 	measuredContextTokens,
 	newAnswerResult,
 	newNextMessage,
+	inputAppends,
 	newProblemDismissedMarker,
 	newThinkingMessage,
 	newUserMessage,
@@ -1001,6 +1002,8 @@ export class SessionModel {
 				// optimistically — the card renders from its details the
 				// moment the button fires.
 				optimistic.push({ ...newThinkingMessage(input.problemCallId, input.text, input.images, input.attachments), id: localId() });
+			} else if (input.type === "practice-help") {
+				optimistic.push(...inputAppends({kind:"practice", messages:this.nativeHistory()}, input).map(m => ({...m, id:localId()})));
 			} else if (input.type === "next") {
 				// The move-on signal (owner round 16): the NEXT PROBLEM line
 				// renders the instant the chip/Enter fires.
@@ -1304,8 +1307,11 @@ export class SessionModel {
 			this.base = record;
 			this.pluginQuestionAvailability = availability;
 			this.pluginProblemAvailability = problemAvailability;
-			const problemId = activeProblemOf(record)?.pluginProblem?.problemId;
-			for (const key of this.pluginProblemDrafts.keys()) if (key !== problemId) this.pluginProblemDrafts.delete(key);
+			if (this.pluginProblemDrafts.size) {
+				const keep = new Set([activeProblemOf(record)?.pluginProblem?.problemId]);
+				for (const id of practiceProgress(record).parked.keys()) keep.add(originalProblem(record, id)?.pluginProblem?.problemId);
+				for (const key of this.pluginProblemDrafts.keys()) if (!keep.has(key)) this.pluginProblemDrafts.delete(key);
+			}
 			if (turnError !== undefined) {
 				this.errorValue = { message: turnError };
 				this.automaticContinuationBlocked = true;

@@ -67,6 +67,7 @@ export const CURRENT_CHAT_VERSION = 2;
  * when composing a turn, not midway through an active request. Background
  * worker roles use their own model resolution. */
 export interface ChatSettings {
+	practice?: import("../practice-config.ts").PracticeConfig;
 	/** Explicit provider-qualified model coordinates from the host catalog. */
 	model?: { provider: string; id: string };
 	/** pi thinking level — must be in the chosen model's supported list

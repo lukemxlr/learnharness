@@ -361,15 +361,16 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.match(teacher, /primary data/);
 		// the no-double-plan rule (owner-reported: plan drawn twice)
 		assert.match(teacher, /Never draw the plan again in your prose/);
-		// plan rewriting is normal, not exceptional (continuous adaptation)
-		assert.match(teacher, /Rewriting is a normal, common event/);
+		// B03: adaptations require learner approval.
+		assert.match(teacher, /every further .plan_init. is a proposal/);
+		assert.match(teacher, /Until approval the existing sequence applies/);
 		// planning is the natural verification moment
 		assert.match(teacher, /planning is the natural moment for verification/);
 		// no size ceilings, and the detour keeps the pace (owner round, 2026-10-07)
 		assert.ok(!teacher.includes("Typically 5–15 nodes"), "the node-count cap is dead");
 		assert.match(teacher, /No size ceiling/);
-		assert.match(teacher, /never rush the repair/);
-		assert.match(teacher, /one and only pace/);
+		assert.match(teacher, /diagnose and repair before building anything on top/);
+		assert.match(teacher, /Return to the goal after a detour/);
 		assert.match(teacher, /nothing to rush/, "the goal reiteration composes");
 	});
 
@@ -433,4 +434,37 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 		assert.ok(allSegmentPaths().includes("practice/00-base.md"));
 		assert.ok(allSegmentPaths().includes("practice/10-doctrine.md"));
 	});
+});
+
+it("configured practice refuses a wrong level, source or format without consuming the slot", async () => {
+	const config = { count: 3, difficulty: "Easy", source: "New", formats: ["Calculation"] };
+	const gate = createPracticeGate({chatId: "c", chatStore: {getChat: () => ({messages: [], settings: {practice: config}})}} as never);
+	const pose = (fields: object) => problemTool(gate).execute("p", {...PROBLEM_INPUT, ...fields} as never);
+	const valid = {difficulty:"Easy", source:"New", format:"Calculation"};
+	for (const change of [{ difficulty: "Hard" }, {source:"Similar"}, {format:"Transfer"}, {format:undefined}]) {
+		assert.equal((await pose({...valid,...change})).isError, true);
+	}
+	assert.equal((await pose(valid)).isError, undefined);
+});
+
+it("a manual setting stays binding in older sessions without start options",async()=>{
+	const decision: LhMessage = {id:"level",role:"custom",customType:"practice-action",timestamp:1,display:false,content:"",
+		details:{type:"level",value:"Easy",problemCallId:""}};
+	const tool = problemTool(createPracticeGate(ctxOf([decision])));
+	assert.equal((await tool.execute("wrong",{...PROBLEM_INPUT,difficulty:"Hard"} as never)).isError,true);
+	assert.equal((await tool.execute("ok",{...PROBLEM_INPUT,difficulty:"Easy"} as never)).isError,undefined);
+});
+
+it("an adaptive start needs an explicit initial level", async () => {
+	const gate = createPracticeGate({chatId: "c", chatStore: {getChat: () => ({messages: [], settings: {practice: {
+		count:5, difficulty:"Adaptive", formats:[], source:"Mixed"
+	}}})}} as never);
+	assert.equal((await problemTool(gate).execute("missing",PROBLEM_INPUT as never)).isError,true);
+});
+
+it("configured sessions pause after the last requested problem", async () => {
+	const gate = createPracticeGate({chatId: "c", chatStore: {getChat: () => ({messages: activeProblemRecord(),
+		settings: {practice: {count:1, difficulty:"Medium", formats:[], source:"Mixed"}}})}} as never);
+	assert.equal((await concludeTool(gate).execute("done", CONCLUDE_INPUT as never)).isError,undefined);
+	assert.equal((await problemTool(gate).execute("extra",{...PROBLEM_INPUT,difficulty:"Medium"} as never)).isError,true);
 });

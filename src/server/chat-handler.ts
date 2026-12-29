@@ -11,6 +11,8 @@ import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectio
 import { nativeSubscriptionError } from "../agent/subscription-stream.ts";
 import { chatGPTStreamError } from "../agent/chatgpt-stream.ts";
 import { SubscriptionRequestCycle, type SubscriptionDispatchLifecycle } from "../agent/subscription-request-cycle.ts";
+import { practiceBrief, sessionPractice } from "../core/practice-progress.ts";
+import { needsMaterial } from "../core/practice-config.ts";
 import { reconstructRequestCause } from "../core/native-messages.ts";
 import { createJobRunner } from "../agent/subagents/runner.ts";
 import { createExtractionPipeline } from "../agent/subagents/extraction.ts";
@@ -306,9 +308,16 @@ export async function handleChatInput(
 		return Response.json({ error: "Unknown chat" }, { status: 404 });
 	}
 	let record = initialRecord;
+	const practice = record.kind === "practice" ? sessionPractice(record.messages, record.settings?.practice) : undefined;
+	if (practice && needsMaterial(practice) && !expandSessionLibraryAccessToMaterialSources(syncChatLibraryAccessWithGoal(record)).length)
+		return Response.json({ error: "Practice materials unavailable. Restore library access before continuing." }, { status: 409 });
+
+	if (practice?.source === "Repeat mistakes" && input.type !== "thinking" && input.type !== "practice-help" &&
+		(record.learningContext?.memoryDisabled || !stores.learnerStore.listWatchpoints().some(w => w.status === "active")))
+		return Response.json({ error: "No active mistakes remain for this practice session." }, { status: 409 });
 
 	const capturedSession = { createdAt: record.createdAt, kind: record.kind };
-	const freshSubmission = input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
+	const freshSubmission = input.type === "practice-help" || input.type === "text" || input.type === "thinking" || input.type === "answer" || input.type === "plugin-question-answer" || input.type === "plugin-problem-submission";
 	const nativePoseAdmission = (candidate: typeof record) => {
 		if (!freshSubmission) return;
 		return nativePoseError(candidate);
@@ -958,11 +967,12 @@ export async function handleChatInput(
 		// a linked goal's Study Plan & Exam Scope (excludedTopics, permittedAids,
 		// exam date, language) still rides as neutral scope constraints.
 		...(() => {
+			const preferences = practice ? practiceBrief(practice, merged) : "";
 			try {
 				const brief = buildTutorMemoryBriefForChat(record);
-				return brief ? { memoryBrief: brief } : {};
+				return { memoryBrief: [brief, preferences].filter(Boolean).join("\n\n") || undefined };
 			} catch {
-				return {};
+				return { memoryBrief: preferences || undefined };
 			}
 		})(),
 	};

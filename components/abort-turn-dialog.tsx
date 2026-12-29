@@ -41,7 +41,7 @@ const COPY: Record<AbortMode, { title: string; line: string; action: string }> =
 	},
 	problem: {
 		title: "Skip this problem?",
-		line: "The problem is dropped — no solution is revealed.",
+		line: "Keep your work for later, ask for help, or discard an unclear problem.",
 		action: "Unclear or faulty",
 	},
 };

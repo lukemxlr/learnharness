@@ -1,10 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { lessonOrder, type LessonAction, type PlanTree } from "@/src/core";
 
 export type LessonEditor = {
 	tree: PlanTree;
+	chatId?: string;
 	busy: boolean;
 	error: string;
 	apply: (action: LessonAction) => Promise<boolean>;
@@ -76,6 +78,8 @@ export function SectionControls({ editor, index, nodes, editing }: {
 		{missing.length > 0 && !skipped && <p className="px-3 pb-2 text-sm text-muted-foreground" role="status">
 			Builds on {missing.join(", ")}. Review first or continue in this order.
 		</p>}
+		{!editing && editor.chatId && <Link className="mx-3 inline-flex min-h-11 items-center text-sm text-primary hover:underline"
+			href={{ pathname: "/chat/new", query: {mode:"practice", lesson:editor.chatId, section:id} }}>Practice this section</Link>}
 		{editing && <div className="flex flex-wrap gap-2 px-3 pb-3">
 			<button className={button} type="button" aria-label={"Move " + title + " up"} disabled={busy || index === 0}
 				onClick={() => void apply({ type: "up", id, version: tree.version })}>↑ Up</button>

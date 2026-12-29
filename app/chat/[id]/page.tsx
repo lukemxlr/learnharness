@@ -58,6 +58,7 @@ export default async function ChatPage({
 			studyPlanTopic={goal ? { goalId: goal.id, id: topic?.id ?? "", title: topic?.title ?? goal.title } : undefined}
 			kind={chat.kind ?? "teach"}
 			seedJson={seedJson}
+			practiceConfig={chat.settings?.practice}
 			initialLibraryAccess={effectiveLibraryAccess}
 			initialAmbiguousLibraryIds={ambiguousLibraryIds}
 			initialError={turnFailure(chat.id)}

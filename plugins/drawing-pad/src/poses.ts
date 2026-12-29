@@ -45,3 +45,17 @@ export function parsePoseResponse(value: unknown, sessionId: string): string[] {
     throw new Error("Could not confirm the current practice problem. Your drawing has been kept.");
   return input.poses as string[];
 }
+
+/** Keep only explicitly parked attempts when another problem opens. */
+export function parkedPoseKeys(messages: History): string[] {
+  const parked = new Set<string>();
+  for (const raw of messages) {
+    const m = object(raw);
+    if (m?.role !== "custom") continue;
+    const d = object(m.details);
+    if (typeof d?.problemCallId !== "string") continue;
+    if (m.customType === "problem-dismissed" && d.reason === "later") parked.add(d.problemCallId);
+    if (m.customType === "practice-action" && d.type === "resume") parked.delete(d.problemCallId);
+  }
+  return parked.size ? acceptedPoseKeys(messages).filter(key => parked.has(JSON.parse(key)[2])) : [];
+}

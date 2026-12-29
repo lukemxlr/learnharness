@@ -469,3 +469,23 @@ it("updates Today after a voluntary drill with help and a fresh independent chec
 	assert.equal(isIndependentUnassistedProof(fresh), true);
 	assert.equal(due(), 0);
 });
+
+it("a revealed solution survives parking and a contradictory independent conclusion", () => {
+	const action = (type: string) => ({id:type,role:"custom",customType:"practice-action",details:{type,problemCallId:"orig"},content:"",display:false,timestamp:time+1} as LhMessage);
+	const [entry] = capture([call("orig","problem",{statement:"Balance H2",modelSolution:"two"}), action("solution"),
+		{...action("pause"),customType:"problem-dismissed",details:{problemCallId:"orig",reason:"later"}} as LhMessage,action("resume"),
+		{...action("answer"),customType:"practice-thinking",details:{problemCallId:"orig",text:"two"}} as LhMessage,call("finish","conclude",solved,100)]);
+	assert.equal(entry?.independence,"assisted");
+	assert.equal(entry?.original.rung,"R5");
+	assert.equal(entry?.promptSummary,"Balance H2");
+});
+
+it("actually delivered warm-up help excludes self-sufficient credit after return", () => {
+	const activity = (type: string) => ({id:type,role:"custom",customType:"practice-action",details:{type,problemCallId:"basic",value:"Warm-up"},content:"",display:false,timestamp:time+1} as LhMessage);
+	const [entry] = capture([call("basic","problem",{statement:"How many moles?",modelSolution:"two"}),activity("help"),
+		{id:"tutor",role:"assistant",stopReason:"stop",timestamp:time+2,content:[{type:"text",text:"First try one mole."}]} as LhMessage,
+		activity("return"),{...activity("work"),customType:"practice-thinking",details:{problemCallId:"basic",text:"two"}} as LhMessage,
+		call("evaluate","conclude",solved,100)]);
+	assert.equal(entry?.independence,"assisted");
+	assert.equal(entry?.original.rung,"R1");
+});

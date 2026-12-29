@@ -542,17 +542,18 @@ export class Sheets {
   }
 
   /** Only accepted pose identities reset practice sheets. */
-  observePoses(state: SessionSheet, poses: readonly string[], baseline = false): boolean {
+  observePoses(state: SessionSheet, poses: readonly string[], baseline = false, parked: readonly string[] = []): boolean {
     if (state.kind !== "practice") return false;
     const latest = poses.at(-1);
     const newLatest = latest !== undefined && !state.seenPoses.has(latest);
     for (const pose of poses) state.seenPoses.add(pose);
     if (!newLatest || baseline) return false;
     for (const key of state.drafts.keys()) {
+      if (parked.includes(key)) continue;
       removePersistedDraft(state.id, key);
+      state.drafts.delete(key);
+      state.staged.delete(key);
     }
-    state.drafts.clear();
-    state.staged.clear();
     state.tool = "pen";
     this.newProblem(state);
     this.publish("sheet");

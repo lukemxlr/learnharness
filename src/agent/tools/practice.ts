@@ -15,6 +15,8 @@
  */
 
 import { Type, type Static } from "typebox";
+import { formats, levels, type PracticeConfig } from "../../core/practice-config.ts";
+import { practiceProgress, sessionPractice } from "../../core/practice-progress.ts";
 import { practiceProblemInputSchema } from "../../core/practice-problems.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { resolveTargetId } from "../../core/chains.ts";
@@ -85,7 +87,7 @@ export function normalizeProblemTargets(
 /** The record-reading context the gates need (the plan-tools idiom). */
 export interface PracticeToolContext {
 	chatId: string;
-	chatStore: { getChat(id: string): { messages: LhMessage[]; kind?: string } | null };
+	chatStore: { getChat(id: string): { messages: LhMessage[]; kind?: string; settings?: { practice?: PracticeConfig } } | null };
 	/** See PracticeTargetContext: graph propositions + active competencies, each
 	 *  validated read-fresh per pose. Absent (tests) = no validation. */
 	graphNodes?: PracticeTargetContext["graphNodes"];
@@ -110,6 +112,10 @@ export interface PracticeToolContext {
  *  this closure — the intra-turn truth the record cannot hold yet. */
 export interface PracticeGate {
 	problemActive: boolean;
+	config?: PracticeConfig;
+	progress?: ReturnType<typeof practiceProgress>;
+	supportOnly?: boolean;
+	awaitingNext?: boolean;
 	retest?: ReturnType<typeof pendingRetest>;
 }
 
@@ -118,7 +124,11 @@ export interface PracticeGate {
 export function createPracticeGate(ctx: PracticeToolContext): PracticeGate {
 	const record = ctx.chatStore.getChat(ctx.chatId);
 	const last = record?.messages.at(-1);
+	const progress = record ? practiceProgress(record.messages, record.settings?.practice) : undefined;
 	return {
+		config: record ? sessionPractice(record.messages, record.settings?.practice) : undefined,
+		progress,
+		supportOnly: Boolean(progress?.help),
 		problemActive: record ? activeProblemOf(record.messages) !== null : false,
 		...(record && last?.role === "custom" && last.customType === "practice-next" ? { retest: pendingRetest(record.messages) } : {}),
 	};
@@ -179,8 +189,25 @@ export function problemTool(
  *  A target token is admissible when it resolves in exactly one namespace (or to
  *  the same id in both); unknown or cross-namespace-ambiguous tokens are rejected
  *  so the record never carries a target the evidence pass cannot attribute. */
-export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[]; statement?: string }, targets?: PracticeTargetContext, toolName = "problem") {
+export function admitPracticeProblem(gate: PracticeGate, input: { target?: string[]; statement?: string; difficulty?: string; format?: string; source?: string; choices?: string[] }, targets?: PracticeTargetContext, toolName = "problem") {
 	if (gate.problemActive) return invalidInputResult(toolName, ["a problem is already active — call conclude on it before posing the next one"]);
+	if (gate.awaitingNext) return invalidInputResult(toolName, ["Wait for the learner to request the next problem."]);
+	if (gate.progress?.replace && input.statement?.trim() === gate.progress.replace.trim())
+		return invalidInputResult(toolName, ["Replace the unclear problem with a different example."]);
+	if (gate.config && gate.progress) {
+		const { level, format } = gate.progress;
+		if (level && input.difficulty !== level)
+			return invalidInputResult(toolName, ["Set difficulty to " + level + " and match the problem to that level."]);
+		if (!levels.some(l => l === input.difficulty))
+			return invalidInputResult(toolName, ["Invalid difficulty."]);
+		if (gate.config.source !== "Mixed" && input.source !== gate.config.source)
+			return invalidInputResult(toolName, ["Use source: " + gate.config.source]);
+		if ((format && input.format !== format) || (input.format && !formats.some(f => f === input.format)))
+			return invalidInputResult(toolName, ["Use format: " + (format ?? formats.join(", "))]);
+		if (input.format?.endsWith("choice") && (!input.choices || input.choices.length < 2 ||
+			input.choices.some(c => !c.trim()) || new Set(input.choices).size !== input.choices.length))
+			return invalidInputResult(toolName, ["Provide distinct choices."]);
+	}
 	if ((targets?.graphNodes || targets?.competencies) && input.target?.length) {
 		const nodes = targets.graphNodes?.() ?? [];
 		const comps = targets.competencies?.() ?? [];
@@ -254,6 +281,7 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 		prepareArguments: (args: unknown) => healEncodedArguments(args, concludeInputObject) as never,
 		executionMode: "sequential",
 		execute: async (_toolCallId, input) => {
+			if (gate.supportOnly) return invalidInputResult("conclude", ["Support only. Answer in text. Keep the original open."]);
 			if (!gate.problemActive) {
 				return invalidInputResult("conclude", ["no active problem to conclude — pose one first"]);
 			}
@@ -263,6 +291,8 @@ export function concludeTool(gate: PracticeGate): AgentTool<typeof concludeInput
 				]);
 			}
 			gate.problemActive = false;
+			// A new turn reads the updated count, type rotation and learner's level decision.
+			gate.awaitingNext = !!gate.config;
 			return concludeResult();
 		},
 	};

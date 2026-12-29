@@ -242,3 +242,16 @@ it("persists camera zoom, stylus-only preference, and recovers legacy v1 drafts 
   assert.equal(s2.drafts.get("q1")!.zoom, 1);
   assert.deepEqual(s2.drafts.get("q1")!.pan, { x: 0, y: 0 });
 }));
+
+it("a parked sheet survives a new pose without leaking strokes into the new one", () => withMockStorage(store => {
+  const sheets = new Sheets(() => {}, () => {});
+  const state = sheets.session("park", "practice");
+  sheets.observePoses(state, ["first"], true);
+  sheets.openDraft(state, "first", 1);
+  sheets.commitStroke(state, state.drafts.get("first")!, stroke(10));
+  sheets.observePoses(state, ["first", "second"], false, ["first"]);
+  sheets.openDraft(state, "second", 1);
+  assert.equal(state.drafts.get("second")!.strokes.length, 0);
+  assert.equal(state.drafts.get("first")?.strokes.length, 1);
+  assert.ok(store.has(draftStorageKey("park","first")));
+}));

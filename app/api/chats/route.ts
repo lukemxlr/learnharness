@@ -1,3 +1,5 @@
+import { defaultPractice, needsMaterial, parsePracticeConfig } from "@/src/core";
+import { expandSessionLibraryAccessToMaterialSources } from "@/src/server";
 import { chainsForSelection, formatChainLine } from "@/src/core";
 import { newGraphContextMessage, normalizeSessionLibraryAccess, type GraphContextPick } from "@/src/core";
 import { compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
@@ -47,6 +49,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
 	const body = (await req.json().catch(() => ({}))) as {
+		practice?: unknown;
 		title?: unknown;
 		kind?: unknown;
 		graphContext?: unknown;
@@ -86,6 +89,22 @@ export async function POST(req: Request) {
 			}
 		: undefined;
 	try {
+	const libraryAccess = normalizeSessionLibraryAccess(body.libraryAccess);
+	const preferences = readSettingsRecord();
+	let practice;
+	if (kind && (body.practice !== undefined || !learningContext?.sessionIntent || learningContext.sessionIntent === "practice")) {
+		try {
+			practice = parsePracticeConfig(body.practice === undefined ? preferences?.general?.practiceDefaults ?? defaultPractice : body.practice);
+		} catch (error) {
+			return Response.json({ error: (error as Error).message }, { status: 400 });
+		}
+		if (needsMaterial(practice) && (!libraryAccess || !expandSessionLibraryAccessToMaterialSources(libraryAccess).length)) {
+			return Response.json({ error: "Select available library materials or change your practice options." }, { status: 400 });
+		}
+		if (practice.source === "Repeat mistakes" && (learningContext?.memoryDisabled || !stores.learnerStore.listWatchpoints().some(w => w.status === "active"))) {
+			return Response.json({ error: "No active mistakes available. Choose another source." }, { status: 400 });
+		}
+	}
 	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, learningContext, true);
 	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
 	// thinking level from birth — stamped verbatim from the STRONG slot,
@@ -94,10 +113,10 @@ export async function POST(req: Request) {
 	// (PUT /api/chats/:id/settings). No strong slot configured (fresh BYOK
 	// boot) → no stamp; the turn gate's 503 models_not_configured envelope
 	// refuses honestly until the setup flow fills the slot.
-	const strong = readSettingsRecord()?.models?.strong;
-	const libraryAccess = normalizeSessionLibraryAccess(body.libraryAccess);
-	if (strong?.model || libraryAccess) {
+	const strong = preferences?.models?.strong;
+	if (strong?.model || libraryAccess || practice) {
 		stores.chatStore.saveSettings(chat.id, {
+			...(practice ? { practice } : {}),
 			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
 			...(libraryAccess ? { libraryAccess } : {}),
 		});
