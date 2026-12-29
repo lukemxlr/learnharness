@@ -12,7 +12,7 @@ import type {
 import { abortable } from "./abort.ts";
 import { exportSheet } from "./capture.ts";
 import { PEN } from "./icons.ts";
-import { acceptedPoseKeys, parkedPoseKeys, parsePoseResponse } from "./poses.ts";
+import { acceptedPoseKeys, parsePoseResponse, retainedPoseKeys } from "./poses.ts";
 import { colorError, imageScaleError, parseSettings, type Settings } from "./settings.ts";
 import { mountSheet, type InterimCheckIntent, type MountedSheet } from "./sheet.ts";
 import { questionKeyForInput, questionKeyForSubmissionTarget, Sheets, type SessionSheet } from "./state.ts";
@@ -87,7 +87,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const path = ctx.app.pathname();
     const mapped = pageSessions.get(path) === sessionId;
     pageSessions.set(path, sessionId);
-    sheets.observePoses(state, acceptedPoseKeys(view.messages), !state.posesInitialized, parkedPoseKeys(view.messages));
+    sheets.observePoses(state, acceptedPoseKeys(view.messages), !state.posesInitialized, retainedPoseKeys(view.messages));
 
     let mounted: MountedSheet | undefined;
     const addToAnswer = async () => {
@@ -179,7 +179,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const questionKey = questionKeyForInput(context.view.input);
     const wasOpen = open?.session === state && open.questionKey === questionKey;
     pageSessions.set(ctx.app.pathname(), state.id);
-    sheets.observePoses(state, acceptedPoseKeys(context.view.messages), !state.posesInitialized, parkedPoseKeys(context.view.messages));
+    sheets.observePoses(state, acceptedPoseKeys(context.view.messages), !state.posesInitialized, retainedPoseKeys(context.view.messages));
     if (wasOpen) {
       if (open) close(open);
       return;

@@ -7,7 +7,7 @@ import { findSurfaceBoundary, registerSurfaceBoundary } from "./plugin-surface-t
 import { pageSurfaceRank } from "./page-surface-frame";
 import type { PanelViewKey } from "./right-panel-layout";
 import { restoreRegisteredSidePanels } from "./right-panel-restoration";
-import { restoreRegisteredPageWindows } from "./registered-page-windows";
+import { refreshRegisteredSurfaceWindows, restoreRegisteredPageWindows } from "./registered-page-windows";
 import { usePlugins } from "./plugins";
 import { WritingLayout, type WritingTask } from "./writing-layout";
 
@@ -80,13 +80,20 @@ export function useSurfaceChromeStyle(target: PluginSurfaceTarget | undefined): 
 /** Geometry and coverage for page views, without a separate stacking context.
  * Frames share the host main pane's isolated paint stratum with pane pickers;
  * global body dialogs remain above it even when a view opens asynchronously. */
-export function SurfaceRegion({ target, children, writingTask }: {
-	target: PluginSurfaceTarget | undefined; children?: ReactNode; writingTask?: WritingTask;
+export function SurfaceRegion({ target, children, writingTask, surfaceContentKey }: {
+	target: PluginSurfaceTarget | undefined; children?: ReactNode; writingTask?: WritingTask; surfaceContentKey?: string;
 }) {
 	const controller = useInteractionLayers();
 	const chromeStyle = useSurfaceChromeStyle(target);
 	const [stack, setStack] = useState<HTMLDivElement | null>(null);
 	const [writing, setWriting] = useState<HTMLElement | null>(null);
+	const prevContentKey = useRef<string | undefined>(surfaceContentKey);
+	useLayoutEffect(() => {
+		if (prevContentKey.current === surfaceContentKey) return;
+		prevContentKey.current = surfaceContentKey;
+		const boundary = findSurfaceBoundary(target);
+		if (boundary) refreshRegisteredSurfaceWindows(boundary);
+	}, [target, surfaceContentKey]);
 	useLayoutEffect(() => {
 		const boundary = findSurfaceBoundary(target);
 		if (!boundary || !stack) return;

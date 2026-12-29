@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { DEFAULT_SETTINGS, parseColorChange, parseImageScaleChange, parseSettings, type Settings } from "./settings.ts";
-import { acceptedPoseKeys, parkedPoseKeys } from "./poses.ts";
+import { acceptedPoseKeys, parkedPoseKeys, retainedPoseKeys } from "./poses.ts";
 
 /** The backend stores preferences only. Editable drawings never leave window memory. */
 export function activate(ctx: PluginBackendContext): () => void {
@@ -25,7 +25,9 @@ export function activate(ctx: PluginBackendContext): () => void {
       !("sessionId" in input) || typeof input.sessionId !== "string" || !/^[A-Za-z0-9_-]+$/.test(input.sessionId))
       throw new Error("Expected a valid sessionId.");
     const record = ctx.learning.getSession(input.sessionId);
-    const parked = record?.kind === "practice" ? parkedPoseKeys(record.messages) : [];
+    const explicitlyParked = record?.kind === "practice" ? parkedPoseKeys(record.messages) : [];
+    const retained = record?.kind === "practice" ? retainedPoseKeys(record.messages) : [];
+    const parked = retained.length > 1 || explicitlyParked.length > 0 ? retained : [];
     return { sessionId: input.sessionId, ...(parked.length ? { parked } : {}), poses: record?.kind === "practice" ? acceptedPoseKeys(record.messages) : [] };
   });
   const persist = (change: Partial<Pick<Settings, "darkInkColor" | "lightInkColor" | "imageScale">>) => {

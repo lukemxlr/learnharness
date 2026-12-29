@@ -9,6 +9,7 @@ import { panelIdentityKey, rightPanelLayouts, type PanelIntent } from "./right-p
 interface Opening {
 	readonly source: RegisteredPageWindowSource;
 	failed: boolean;
+	remount(): void;
 	dispose(): void;
 }
 const pages = new WeakMap<SurfaceBoundary, Map<string, Opening>>();
@@ -44,6 +45,12 @@ function openWindow(ui: PluginUiStore, boundary: SurfaceBoundary, source: Regist
 	};
 	const opening: Opening = {
 		source, failed: false,
+		remount() {
+			if (!current() || opening.failed || !handle) return;
+			handle.dispose();
+			handle = undefined;
+			start();
+		},
 		dispose() {
 			if (!current()) return;
 			// Leave the generation registered while observers see the deletion.
@@ -114,6 +121,19 @@ export function closeRegisteredPageWindow(source: RegisteredPageWindowSource, ta
 	if (!boundary?.stack?.isConnected) return;
 	const opening = pages.get(boundary)?.get(panelIdentityKey(windowId(source)));
 	if (opening?.source === source) opening.dispose();
+}
+
+/** Remount open surface-presentation page windows (e.g. Drawing Pad) so their
+ * mounted view switches to a newly focused worksheet problem without altering
+ * layout intents, WritingLayout split state, or side panels like Session Notes. */
+export function refreshRegisteredSurfaceWindows(boundary: SurfaceBoundary): void {
+	const openings = pages.get(boundary);
+	if (!openings) return;
+	for (const opening of [...openings.values()]) {
+		if (opening.source.presentation === "surface" && !opening.failed) {
+			opening.remount();
+		}
+	}
 }
 
 export function restoreRegisteredPageWindows(boundary: SurfaceBoundary, manager: PluginFrontendManager, ui: PluginUiStore): () => void {
