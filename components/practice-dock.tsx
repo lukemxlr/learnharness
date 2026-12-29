@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { PracticeDraftSlot } from "./composer-draft";
 import type { ViewReaderRef } from "./session-view-readers";
 import { ChevronRightIcon, ImagePlusIcon } from "lucide-react";
@@ -86,6 +86,7 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 	const rootRef = useRef<HTMLElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [previewOpen, setPreviewOpen] = useState(false);
+	const [pendingPreviewSubmit, setPendingPreviewSubmit] = useState(false);
 	const hasAttachments = attachments.length > 0;
 	const hasAttachmentsRef = useRef(hasAttachments);
 	hasAttachmentsRef.current = hasAttachments;
@@ -152,6 +153,14 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 			setNativeThinking("");
 		});
 	};
+	const submitRef = useRef(submit);
+	submitRef.current = submit;
+	useEffect(() => { setPendingPreviewSubmit(false); }, [problemCallId]);
+	useEffect(() => {
+		if (!pendingPreviewSubmit || previewOpen) return;
+		setPendingPreviewSubmit(false);
+		submitRef.current();
+	}, [pendingPreviewSubmit, previewOpen]);
 
 	/* ENTER SUBMITS FROM ANYWHERE (owner round 6, 2026-10-05): dictation
 	 * means the field is often never focused — the window-level Enter
@@ -332,7 +341,10 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 				<SubmissionPreviewDialog
 					open={previewOpen}
 					onClose={() => setPreviewOpen(false)}
-					onSubmit={() => submit()}
+					onSubmit={() => {
+						setPreviewOpen(false);
+						setPendingPreviewSubmit(true);
+					}}
 					canSubmit={!supportActive && (customInput ? customInput.ready : (thinking.trim().length > 0 || hasPendingInput || hasAttachments))}
 					submitLabel={customInput ? "Submit" : "Submit thinking"}
 					busy={compactionRunning || preparing || uploading}

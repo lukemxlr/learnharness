@@ -302,3 +302,76 @@ it("registers a dockable surface page window when host supports registerPageWind
   }
   assert.equal(disposedWindow, 1);
 });
+
+it("B05: never enables submit without option on select-mode questions and never silently attaches on plugin docks", async () => {
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return store.size; },
+      key: (i: number) => [...store.keys()][i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); },
+    },
+  });
+  const f = fixture();
+  const off = await activate(f.ctx);
+  try {
+    const obs = f.interceptors[0]!;
+    const occ = { messageId: "m1", contentIndex: 0, toolCallId: "q-mc", toolName: "quiz" };
+    const key = JSON.stringify([occ.messageId, occ.contentIndex, occ.toolCallId, occ.toolName]);
+    store.set(`lh:drawing-pad:draft:v1:s-b05:${key}`, JSON.stringify({
+      version: 1,
+      strokes: [{ tool: "pen", color: "auto", width: 2.5, points: [{ x: 0, y: 0, pressure: 0.5 }, { x: 20, y: 20, pressure: 0.5 }] }],
+      redoStack: [],
+      paperTheme: "app",
+      grid: false,
+      pan: { x: 0, y: 0 },
+      zoom: 1,
+      updatedAt: Date.now(),
+    }));
+    const mcTarget = {
+      type: "answer" as const,
+      sessionId: "s-b05",
+      sessionKind: "teaching" as const,
+      surfaceTarget: {} as never,
+      channels: ["answer", "thinking"] as const,
+      question: {
+        id: "q-mc",
+        kind: "quiz" as const,
+        question: "Pick one",
+        mode: "single-select" as const,
+        options: [{ value: "a", label: "A" }],
+        occurrence: occ,
+      },
+    };
+    assert.equal(obs.hasPendingInput?.(mcTarget), false, "select-mode question still requires an option choice");
+    assert.equal(obs.describePendingInput?.(mcTarget)?.included, true, "sheet remains visibly preselected and excludable");
+
+    const pluginProbOcc = { messageId: "m2", contentIndex: 0, toolCallId: "pp-1", toolName: "plugin_problem" };
+    const ppKey = JSON.stringify([pluginProbOcc.messageId, pluginProbOcc.contentIndex, pluginProbOcc.toolCallId, pluginProbOcc.toolName]);
+    store.set(`lh:drawing-pad:draft:v1:s-b05:${ppKey}`, store.get(`lh:drawing-pad:draft:v1:s-b05:${key}`)!);
+    const ppTarget = {
+      type: "plugin-problem-submission" as const,
+      sessionId: "s-b05",
+      sessionKind: "practice" as const,
+      surfaceTarget: {} as never,
+      channels: ["submission", "thinking"] as const,
+      problem: { problemId: "pp-1", occurrence: pluginProbOcc, pluginId: "coding", typeId: "code", contractVersion: 1, label: "Code", statement: "Solve" },
+    };
+    assert.equal(obs.hasPendingInput?.(ppTarget), false);
+    assert.equal(obs.describePendingInput?.(ppTarget), null);
+    const out = await obs.intercept(
+      { type: "plugin-problem-submission", submission: "code", submissionImages: [], thinking: { text: "", images: [] } },
+      { ...ppTarget, messages: [], signal: new AbortController().signal, onAccepted() {} },
+    );
+    assert.equal(out, undefined, "plugin dock without visible sheet bar must never silently attach ink");
+  } finally {
+    off();
+    if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});

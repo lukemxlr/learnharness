@@ -54,3 +54,58 @@ test("an attempt captures registrations once; new hooks join only the next attem
 	await next.prepare({ type: "text", content: { text: "two", images: [] } }, []); assert.equal(called, 101);
 	manager.reconcile([info("zulu")]); assert.equal(next.signal.aborted, true); assert.equal(runner.occupied, false); manager.dispose();
 });
+
+test("describePendingSubmissionItems and notifyStagedAttachmentRemoved enforce binding, error isolation, image validation, and owner fencing", async () => {
+	const { manager, contexts } = fixture(); await tick(); const context = contexts.get("alpha")!;
+	let removedId = "", toggled = false, notifications = 0;
+	manager.subscribe(() => { notifications++; });
+	const off = context.registerSubmissionInterceptor({
+		id: "sheet",
+		hasPendingInput() { throw new Error("pending boom"); },
+		describePendingInput(value) {
+			assert.equal(this.id, "sheet");
+			assert.ok(Object.isFrozen(value));
+			return {
+				label: "Drawing sheet",
+				included: true,
+				staleStagedAttachmentIds: ["att-1"],
+				setIncluded(v) { toggled = v; },
+				async previewImage() { return { type: "image", mimeType: "image/svg+xml" as never, data: "PHN2Zz4=" }; },
+			};
+		},
+		onStagedAttachmentRemoved(value, id) {
+			assert.equal(this.id, "sheet");
+			assert.ok(Object.isFrozen(value));
+			removedId = id;
+		},
+		intercept() {},
+	});
+	// Interleaved hasPendingSubmissionInput + describePendingSubmissionItems must not reset error deduplication.
+	assert.equal(manager.hasPendingSubmissionInput(target), false);
+	const described = manager.describePendingSubmissionItems(target);
+	assert.equal(described.length, 1);
+	assert.ok(Object.isFrozen(described[0]!.item));
+	await tick();
+	const countAfterFirst = notifications;
+	assert.equal(manager.hasPendingSubmissionInput(target), false);
+	manager.describePendingSubmissionItems(target);
+	await tick();
+	assert.equal(notifications, countAfterFirst, "separate error tracking prevents render loop");
+
+	// previewImage rejects unsafe MIME types (e.g. image/svg+xml).
+	await assert.rejects(() => described[0]!.item.previewImage!(new AbortController().signal), /PNG, JPEG, WebP or GIF/);
+
+	// notifyStagedAttachmentRemoved preserves `this` binding.
+	manager.notifyStagedAttachmentRemoved(target, "att-1");
+	assert.equal(removedId, "att-1");
+
+	// setIncluded works while active, and becomes inert after unregister.
+	described[0]!.item.setIncluded!(true);
+	assert.equal(toggled, true);
+	toggled = false;
+	off();
+	described[0]!.item.setIncluded!(true);
+	assert.equal(toggled, false);
+	assert.equal(await described[0]!.item.previewImage!(new AbortController().signal), null);
+	manager.dispose();
+});

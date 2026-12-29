@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { PracticeDock } from "../components/practice-dock.tsx";
+import { QuestionDock } from "../components/question-dock.tsx";
 import type { SubmissionItemEntry } from "../components/submission-preview.tsx";
 import { installModalDom } from "./modal-dom.ts";
 
@@ -192,5 +193,57 @@ describe("B05 conscious sheet submission bar and preview", () => {
 		await act(async () => { btn.click(); });
 		assert.deepEqual(switched, ["att-old"]);
 		assert.equal(reIncluded, true);
+	});
+
+	it("defers QuestionDock preview submit until HostDialog closes so isCurrent() stays eligible and avoids re-capturing on unrelated renders", async () => {
+		const { dom, mount } = setupDom();
+		root = createRoot(mount);
+		const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+		let previewCalls = 0;
+		let preparedCurrent: boolean | null = null;
+		const makeItems = (): SubmissionItemEntry[] => [{
+			pluginId: "drawing-pad",
+			interceptorId: "drawing-draft-cleanup",
+			item: {
+				label: "Drawing sheet",
+				included: true,
+				previewImage: async () => {
+					previewCalls++;
+					return { type: "image", mimeType: "image/png", data: pngBase64 };
+				},
+			},
+		}];
+		const renderQuestion = () =>
+			root!.render(
+				<InteractionLayersProvider>
+					<QuestionDock
+						toolName="ask_user_question"
+						toolCallId="q-preview-1"
+						input={{ question: "Explain Euler's identity." }}
+						expanded
+						onExpand={() => {}}
+						onSubmit={() => {}}
+						onPrepareSubmission={({ isCurrent }) => { preparedCurrent = isCurrent(); }}
+						hasPendingInput={() => true}
+						submissionItems={() => makeItems()}
+					/>
+				</InteractionLayersProvider>,
+			);
+
+		await act(async () => { renderQuestion(); });
+		await act(async () => { mount.querySelector<HTMLButtonElement>('[data-testid="submission-preview-button"]')!.click(); });
+		await act(async () => { await Promise.resolve(); });
+		assert.equal(previewCalls, 1);
+
+		// Unrelated parent re-render with fresh array identity must not re-capture preview.
+		await act(async () => { renderQuestion(); });
+		await act(async () => { await Promise.resolve(); });
+		assert.equal(previewCalls, 1, "preview dialog does not abort/re-capture on unrelated parent renders");
+
+		// Clicking Submit inside Preview must wait until HostDialog unmounts so QuestionDock's isCurrent() is true.
+		await act(async () => { dom.document.querySelector<HTMLButtonElement>('[data-testid="preview-submit"]')!.click(); });
+		await act(async () => { await Promise.resolve(); });
+		assert.equal(dom.document.querySelector('[data-testid="submission-preview-dialog"]'), null);
+		assert.equal(preparedCurrent, true, "QuestionDock isCurrent() must be true after Preview HostDialog closes");
 	});
 });

@@ -117,9 +117,11 @@ it("retains excluded and newer practice work until that exact drawing is acknowl
   sheets.markStaged(sheets.capture(state, "q")!, "removed-copy");
   sheets.accepted("practice", "q", ["old"]);
   assert.ok(store.has(key));
+  // B05: accepting a staged practice snapshot keeps the live board editable and marks it Already sent.
   sheets.accepted("practice", "q", ["other", "latest"]);
-  assert.equal(store.has(key), false);
-  assert.equal(sheets.openDraft(state, "q", 1).strokes.length, 0);
+  assert.equal(store.has(key), true);
+  assert.equal(sheets.openDraft(state, "q", 1).strokes.length, 2);
+  assert.deepEqual(sheets.submissionStatus(state, "q", []), { included: false, status: "Already sent" });
 }));
 
 it("clears the open teaching draft by accepted attachment after a turn change", () => withMockStorage(store => {
@@ -306,4 +308,28 @@ it("B05: preselects drawn sheets, persists opt-out across reload and newer ink, 
   assert.equal(sheets2.submissionStatus(s2, "p1", ["att-sheet"])?.status, "Staged snapshot · newer ink on sheet");
   sheets2.markStagedRemoved(s2, "p1", "att-sheet", []);
   assert.deepEqual(sheets2.submissionStatus(s2, "p1", []), { included: false, status: "Excluded" });
+
+  // M4: Changing app ink theme does not spuriously flip Excluded to "Excluded · newer ink", while render signature still updates.
+  const renderBefore = sheets2.signature(sheets2.openDraft(s2, "p1", 1));
+  sheets2.setAppInkColors("#112233", "#445566");
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1", []), { included: false, status: "Excluded" });
+  assert.notEqual(sheets2.signature(sheets2.openDraft(s2, "p1", 1)), renderBefore);
+
+  // M3: Clear -> Undo restores excluded status rather than silently re-including the sheet.
+  sheets2.clear(s2, sheets2.openDraft(s2, "p1", 1));
+  assert.equal(sheets2.submissionStatus(s2, "p1", []), undefined);
+  sheets2.undo(s2, sheets2.openDraft(s2, "p1", 1));
+  assert.deepEqual(sheets2.submissionStatus(s2, "p1", []), { included: false, status: "Excluded" });
+
+  // I1: Submitting a staged practice snapshot after reload marks the sheet Already sent (no silent duplicate re-send).
+  sheets2.setIncluded(s2, "p1", true);
+  sheets2.markStaged(sheets2.capture(s2, "p1")!, "att-reloaded");
+  const sheets3 = new Sheets(() => {}, () => {});
+  const s3 = sheets3.session("b05", "practice");
+  sheets3.seedPose(s3, "p1");
+  sheets3.accepted("b05", "p1", ["att-reloaded"]);
+  assert.deepEqual(sheets3.submissionStatus(s3, "p1", []), { included: false, status: "Already sent" });
+  // M2: seedPose allows a genuinely new pose p2 to reset p1's stale draft even if the pad was never opened on p1.
+  assert.equal(sheets3.observePoses(s3, ["p1", "p2"], false), true);
+  assert.equal(sheets3.pending(s3), false);
 }));

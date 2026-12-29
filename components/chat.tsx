@@ -2890,20 +2890,11 @@ export function Chat({
 					questionUploading={questionBucket.uploadingCount > 0}
 					questionUploadError={questionBucket.error}
 					onUploadQuestionFiles={questionTargetKey ? (files) => { void uploadFilesForTarget(questionTargetKey, files); } : undefined}
-					onRemoveQuestionAttachment={questionTargetKey ? (id, index) => {
+					onRemoveQuestionAttachment={questionTargetKey ? (id, index, question) => {
 						const remaining = (stagedByTargetRef.current[questionTargetKey]?.items ?? []).filter((item, i) => !(i === index && item.id === id)).map(item => item.id);
 						removeTargetAttachment(questionTargetKey, id, index);
-						if (surfaceTarget && pending) {
-							pluginManager?.notifyStagedAttachmentRemoved({
-								type: "answer",
-								sessionId: chatId,
-								sessionKind: kind === "practice" ? "practice" : "teaching",
-								surfaceTarget,
-								stagedAttachmentIds: remaining,
-								channels: ["answer", "thinking"],
-								question: { id: pending.toolCallId, kind: "explain", question: "", mode: "text", options: [], occurrence: { messageId: pending.messageId, contentIndex: pending.contentIndex, toolCallId: pending.toolCallId, toolName: pending.tool } },
-							}, id);
-						}
+						const target = question ? builtinTarget(question) : undefined;
+						if (target) pluginManager?.notifyStagedAttachmentRemoved({ ...target, stagedAttachmentIds: remaining }, id);
 					} : undefined}
 					onDismissQuestionUploadError={questionTargetKey ? () => dismissTargetError(questionTargetKey) : undefined}
 					practiceDraft={practiceDraft}
@@ -3344,7 +3335,7 @@ export function DockOverlay({
 	questionUploading?: boolean;
 	questionUploadError?: string | null;
 	onUploadQuestionFiles?: (files: File[]) => void;
-	onRemoveQuestionAttachment?: (id: string, index: number) => void;
+	onRemoveQuestionAttachment?: (id: string, index: number, question?: QuestionData) => void;
 	onDismissQuestionUploadError?: () => void;
 	practiceDraft?: PracticeDraftSlot;
 	practiceTargetKey?: string | null;

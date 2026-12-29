@@ -48,7 +48,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
   const cleanups: (() => void)[] = [];
   const paletteController = new AbortController();
   const pageSessions = new Map<string, string>();
-  const previewCache = new Map<string, { draftId: number; revision: number; signature: string; image: Awaited<ReturnType<typeof exportSheet>> }>();
+  const previewCache = new Map<string, { draftId: number; revision: number; signature: string; imageScale: number; pixelRatio: number; image: Awaited<ReturnType<typeof exportSheet>> }>();
   let hostKey: string | undefined;
   const sheets = new Sheets(
     (reason) => {
@@ -319,6 +319,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     const next = parseSettings(value);
     if (current && next.revision <= current.revision) return;
     current = next;
+    previewCache.clear();
     sheets.setImageScale(next.imageScale);
     sheets.setAppInkColors(next.darkInkColor, next.lightInkColor);
     if (settings) settings.update({ rows: rows(next) });
@@ -354,6 +355,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
     for (const cleanup of cleanups.splice(0)) cleanup();
     settings?.dispose();
     sheets.dispose();
+    previewCache.clear();
     pagePads.clear();
     pageSessions.clear();
   };
@@ -438,20 +440,26 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
       }
     };
     const previewCacheKey = (sessionId: string, questionKey: string) => `${sessionId}\0${questionKey}`;
+    // Only docks that expose visible sheet status, opt-out, and preview participate in B05 auto-inclusion.
+    const isConsciousTarget = (target: { type: string }) => target.type === "thinking" || target.type === "answer";
     cleanups.push(
       ctx.registerSubmissionInterceptor({
         id: "drawing-draft-cleanup",
         priority: 0,
         hasPendingInput(target) {
-          if (disposed || ctx.signal.aborted || target.type === "text") return false;
+          if (disposed || ctx.signal.aborted || !isConsciousTarget(target)) return false;
+          // Select-mode questions still require a chosen option, Other, or "I don't know".
+          if (target.type === "answer" && target.question.mode !== "text") return false;
           const state = sheets.session(target.sessionId, target.sessionKind);
           const key = questionKeyForSubmissionTarget(target);
+          if (target.type === "thinking") sheets.seedPose(state, key);
           return sheets.submissionStatus(state, key, target.stagedAttachmentIds)?.included === true;
         },
         describePendingInput(target) {
-          if (disposed || ctx.signal.aborted || target.type === "text") return null;
+          if (disposed || ctx.signal.aborted || !isConsciousTarget(target)) return null;
           const state = sheets.session(target.sessionId, target.sessionKind);
           const key = questionKeyForSubmissionTarget(target);
+          if (target.type === "thinking") sheets.seedPose(state, key);
           const status = sheets.submissionStatus(state, key, target.stagedAttachmentIds);
           if (!status) return null;
           return {
@@ -477,6 +485,8 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
                 draftId: captured.draft.id,
                 revision: captured.draft.revision,
                 signature: captured.signature,
+                imageScale: captured.imageScale,
+                pixelRatio: captured.draft.pixelRatio,
                 image: png,
               });
               return png;
@@ -492,7 +502,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
         },
         async intercept(input, subContext) {
           const key = questionKeyForSubmissionTarget(subContext);
-          if (subContext.type === "text") {
+          if (!isConsciousTarget(subContext)) {
             subContext.onAccepted(() => {
               if (!disposed && !ctx.signal.aborted) {
                 sheets.accepted(subContext.sessionId, key, subContext.acceptedAttachmentIds);
@@ -501,6 +511,7 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
             return;
           }
           const state = sheets.session(subContext.sessionId, subContext.sessionKind);
+          if (subContext.type === "thinking") sheets.seedPose(state, key);
           flushLiveSheet(subContext.sessionId, key);
           const status = sheets.submissionStatus(state, key, subContext.stagedAttachmentIds);
           if (!status?.included) {
@@ -519,7 +530,9 @@ export async function activate(ctx: PluginFrontendContext): Promise<() => void> 
           const png = cached &&
             cached.draftId === captured.draft.id &&
             cached.revision === captured.draft.revision &&
-            cached.signature === captured.signature
+            cached.signature === captured.signature &&
+            cached.imageScale === captured.imageScale &&
+            cached.pixelRatio === captured.draft.pixelRatio
             ? cached.image
             : await exportSheet(captured, subContext.signal);
           if (disposed || ctx.signal.aborted || subContext.signal.aborted) return;

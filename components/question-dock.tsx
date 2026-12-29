@@ -229,7 +229,7 @@ export interface QuestionDockProps {
 	uploading?: boolean;
 	uploadError?: string | null;
 	onUploadFiles?: (files: File[]) => void;
-	onRemoveAttachment?: (id: string, index: number) => void;
+	onRemoveAttachment?: (id: string, index: number, question?: QuestionData) => void;
 	onDismissUploadError?: () => void;
 	/** Adaptive layout (Appearance → Adapt question layout); null/absent = off. */
 	layoutRequest?: QuestionLayoutRequest | null;
@@ -537,6 +537,7 @@ function QuestionDockForm({
 	const [confIdx, setConfIdx] = useState<number>(initialDraft?.confidenceIndex ?? DEFAULT_CONFIDENCE_INDEX);
 	const [confTouched, setConfTouched] = useState<boolean>(initialDraft?.confidenceTouched ?? false);
 	const [previewOpen, setPreviewOpen] = useState(false);
+	const [pendingPreviewSubmit, setPendingPreviewSubmit] = useState(false);
 	const selectMode: SelectMode = qd.mode === "multi-select" ? "multi-select" : "single-select";
 
 	// The PRIMARY dictation input (owner, STT round 1): while a question
@@ -615,6 +616,14 @@ function QuestionDockForm({
 		}
 		void finishDictation().then(doSubmit);
 	};
+	const submitRef = useRef(submit);
+	submitRef.current = submit;
+	useEffect(() => { setPendingPreviewSubmit(false); }, [qd]);
+	useEffect(() => {
+		if (!pendingPreviewSubmit || previewOpen) return;
+		setPendingPreviewSubmit(false);
+		submitRef.current();
+	}, [pendingPreviewSubmit, previewOpen]);
 	const attachmentsRef = useRef(attachments); attachmentsRef.current = attachments;
 	const captureRequest = (): AnswerRequest => {
 		const { sel, other, confIdx, confTouched } = formValues.current;
@@ -1286,7 +1295,7 @@ function QuestionDockForm({
 						attachments={attachments}
 						uploadingCount={uploading ? 1 : 0}
 						error={uploadError}
-						onRemove={onRemoveAttachment}
+						onRemove={onRemoveAttachment ? (id, index) => onRemoveAttachment(id, index, qd) : undefined}
 						onDismissError={onDismissUploadError}
 						className="px-2 pt-1 pb-1"
 					/>
@@ -1341,7 +1350,10 @@ function QuestionDockForm({
 					<SubmissionPreviewDialog
 						open={previewOpen}
 						onClose={() => setPreviewOpen(false)}
-						onSubmit={() => submit()}
+						onSubmit={() => {
+							setPreviewOpen(false);
+							setPendingPreviewSubmit(true);
+						}}
 						canSubmit={canSubmit}
 						submitLabel="Submit answer"
 						busy={compactionRunning || preparing || uploading}

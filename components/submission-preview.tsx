@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { EyeIcon, FileCode2Icon, FileSpreadsheetIcon, FileTextIcon, Loader2Icon, PenLineIcon } from "lucide-react";
 import type { AttachmentRef, PluginSubmissionItem } from "@/src/core";
@@ -106,11 +106,22 @@ export function SubmissionPreviewDialog({
 	const [loading, setLoading] = useState(false);
 	const [images, setImages] = useState<ReadonlyMap<string, Readonly<ImageContent> | null>>(() => new Map());
 	const [error, setError] = useState<string | null>(null);
+	const itemsRef = useRef(items);
+	itemsRef.current = items;
+	const previewKey = items
+		.filter(entry => entry.item.included && typeof entry.item.previewImage === "function")
+		.map(entry => `${entry.pluginId}\0${entry.interceptorId}\0${entry.item.status ?? ""}`)
+		.join("\n");
 
 	useEffect(() => {
-		if (!open) return;
+		if (!open) {
+			setImages(new Map());
+			setError(null);
+			setLoading(false);
+			return;
+		}
 		const controller = new AbortController();
-		const included = items.filter(entry => entry.item.included && typeof entry.item.previewImage === "function");
+		const included = itemsRef.current.filter(entry => entry.item.included && typeof entry.item.previewImage === "function");
 		if (included.length === 0) {
 			setImages(new Map());
 			setError(null);
@@ -139,7 +150,7 @@ export function SubmissionPreviewDialog({
 			}
 		})();
 		return () => controller.abort();
-	}, [open, items]);
+	}, [open, previewKey]);
 
 	return (
 		<HostDialog

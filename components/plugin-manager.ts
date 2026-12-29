@@ -7,7 +7,7 @@ import type {
 	PluginRegisteredPageWindow, PluginPageWindowRegistration, PluginTopBarItem, PluginTopBarMountContext,
 } from "@/src/core";
 
-import { preparePluginShortcut, copyPluginSubmissionTarget, preparePluginSubmissionInterceptor, validatePluginStagedImageInput, type PluginSubmissionInterceptor, type PluginSubmissionTarget } from "../src/core/index.ts";
+import { preparePluginShortcut, copyPluginSubmissionTarget, preparePluginSubmissionImage, preparePluginSubmissionInterceptor, validatePluginStagedImageInput, type PluginSubmissionInterceptor, type PluginSubmissionItem, type PluginSubmissionTarget } from "../src/core/index.ts";
 import { orderSubmissionInterceptors, type SubmissionInterceptorRegistration } from "./plugin-submission-runner.ts";
 import { bindPluginContentScope } from "./plugin-content-scope";
 
@@ -201,6 +201,7 @@ export class PluginFrontendManager {
 	private cleanupErrors = new Map<string, string>();
 	private rendererMounts = new WeakMap<object, Set<() => void>>();
 	private submissionPredicateErrors = new WeakMap<object, string>();
+	private submissionDescribeErrors = new WeakMap<object, string>();
 	private hostId?: string;
 	private requestGeneration = 0;
 	private mutations = 0;
@@ -619,7 +620,13 @@ export class PluginFrontendManager {
 			registerSubmissionInterceptor: (definition: PluginSubmissionInterceptor) => {
 				if (!this.current(life)) return () => {};
 				const validated = preparePluginSubmissionInterceptor(definition);
-				const interceptor = Object.freeze({ ...validated, intercept: definition.intercept.bind(definition), ...(definition.hasPendingInput ? { hasPendingInput: definition.hasPendingInput.bind(definition) } : {}) });
+				const interceptor = Object.freeze({
+					...validated,
+					intercept: definition.intercept.bind(definition),
+					...(definition.hasPendingInput ? { hasPendingInput: definition.hasPendingInput.bind(definition) } : {}),
+					...(definition.describePendingInput ? { describePendingInput: definition.describePendingInput.bind(definition) } : {}),
+					...(definition.onStagedAttachmentRemoved ? { onStagedAttachmentRemoved: definition.onStagedAttachmentRemoved.bind(definition) } : {}),
+				});
 				if (life.submissionInterceptors.has(interceptor.id)) throw new Error(`Duplicate submission interceptor: ${interceptor.id}`);
 				const controller = new AbortController();
 				const abort = () => controller.abort();
@@ -947,21 +954,62 @@ export class PluginFrontendManager {
 	describePendingSubmissionItems(target: PluginSubmissionTarget): readonly {
 		readonly pluginId: string;
 		readonly interceptorId: string;
-		readonly item: import("@/src/core").PluginSubmissionItem;
+		readonly item: PluginSubmissionItem;
 	}[] {
-		const items: { pluginId: string; interceptorId: string; item: import("@/src/core").PluginSubmissionItem }[] = [];
+		const items: { readonly pluginId: string; readonly interceptorId: string; readonly item: PluginSubmissionItem }[] = [];
 		const frozen = copyPluginSubmissionTarget(target);
 		for (const owner of this.captureSubmissionInterceptors()) {
 			if (!owner.interceptor.describePendingInput) continue;
 			try {
 				const described = owner.interceptor.describePendingInput(frozen);
-				if (described && typeof described.label === "string" && typeof described.included === "boolean") {
-					items.push({ pluginId: owner.pluginId, interceptorId: owner.interceptor.id, item: described });
+				if (described !== null && described !== undefined) {
+					if (typeof described !== "object" || Array.isArray(described)) throw new Error("Submission item must be an object");
+					if (typeof described.label !== "string" || !described.label.trim()) throw new Error("Submission item label must be a nonblank string");
+					if (typeof described.included !== "boolean") throw new Error("Submission item included must be boolean");
+					if (described.status !== undefined && typeof described.status !== "string") throw new Error("Submission item status must be a string");
+					let staleStagedAttachmentIds: readonly string[] | undefined;
+					if (described.staleStagedAttachmentIds !== undefined) {
+						if (!Array.isArray(described.staleStagedAttachmentIds) || described.staleStagedAttachmentIds.some(id => typeof id !== "string" || !id.trim())) {
+							throw new Error("Submission item staleStagedAttachmentIds must be an array of nonblank strings");
+						}
+						staleStagedAttachmentIds = Object.freeze([...described.staleStagedAttachmentIds]);
+					}
+					if (described.setIncluded !== undefined && typeof described.setIncluded !== "function") throw new Error("Submission item setIncluded must be a function");
+					if (described.previewImage !== undefined && typeof described.previewImage !== "function") throw new Error("Submission item previewImage must be a function");
+					const rawSetIncluded = described.setIncluded;
+					const rawPreviewImage = described.previewImage;
+					const sanitized: PluginSubmissionItem = Object.freeze({
+						label: described.label.trim(),
+						included: described.included,
+						...(described.status !== undefined && described.status.trim() ? { status: described.status.trim() } : {}),
+						...(staleStagedAttachmentIds?.length ? { staleStagedAttachmentIds } : {}),
+						...(rawSetIncluded ? {
+							setIncluded(included: boolean) {
+								if (!owner.isCurrent()) return;
+								try { rawSetIncluded(included); }
+								catch (error) { if (owner.isCurrent()) owner.report(error); }
+							},
+						} : {}),
+						...(rawPreviewImage ? {
+							async previewImage(signal: AbortSignal) {
+								if (!owner.isCurrent() || signal.aborted) return null;
+								try {
+									const rawImage = await rawPreviewImage(signal);
+									if (!owner.isCurrent() || signal.aborted || rawImage === null || rawImage === undefined) return null;
+									return preparePluginSubmissionImage(rawImage);
+								} catch (error) {
+									if (owner.isCurrent()) owner.report(error);
+									throw error;
+								}
+							},
+						} : {}),
+					});
+					items.push(Object.freeze({ pluginId: owner.pluginId, interceptorId: owner.interceptor.id, item: sanitized }));
 				}
-				this.submissionPredicateErrors.delete(owner);
+				this.submissionDescribeErrors.delete(owner);
 			} catch (error) {
-				if (this.submissionPredicateErrors.get(owner) !== message(error)) {
-					this.submissionPredicateErrors.set(owner, message(error));
+				if (this.submissionDescribeErrors.get(owner) !== message(error)) {
+					this.submissionDescribeErrors.set(owner, message(error));
 					queueMicrotask(() => { if (owner.isCurrent()) owner.report(error); });
 				}
 			}
@@ -971,6 +1019,7 @@ export class PluginFrontendManager {
 	notifyStagedAttachmentRemoved(target: PluginSubmissionTarget, attachmentId: string): void {
 		const frozen = copyPluginSubmissionTarget(target);
 		for (const owner of this.captureSubmissionInterceptors()) {
+			if (!owner.isCurrent()) continue;
 			try { owner.interceptor.onStagedAttachmentRemoved?.(frozen, attachmentId); }
 			catch (error) { if (owner.isCurrent()) owner.report(error); }
 		}

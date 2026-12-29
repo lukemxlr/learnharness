@@ -174,6 +174,15 @@ test("B05: opt-out survives Today navigation, newer ink, and send failure; Use l
 		const latestJson = latestRes.request().postDataJSON();
 		expect(latestJson.input.images).toHaveLength(1);
 		expect(latestJson.input.attachments ?? []).toHaveLength(0);
+
+		// Stage a snapshot and remove it from the tray -> sheet flips to Excluded (not auto-included).
+		const canvas5 = await openDrawingPad(page);
+		await drawCanvasStroke(page, canvas5, { points: [[0.2, 0.25], [0.8, 0.25]] });
+		await page.getByRole("button", { name: "Add to answer" }).click();
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(1);
+		await dock.getByRole("button", { name: /Remove drawing\.png/i }).click();
+		await expect(dock.getByTestId("staged-attachment-item")).toHaveCount(0);
+		await expect(bar).toContainText(/Drawing sheet.*Excluded/i);
 	} finally {
 		await stack.cleanup();
 	}
@@ -201,11 +210,19 @@ test.describe("Touch & disabled plugin", () => {
 			await expect(question.getByTestId("submission-sheet-bar")).toContainText(/Drawing sheet.*Included/i);
 			const submitBtn = question.getByRole("button", { name: "Submit answer" });
 			await expect(submitBtn).toBeEnabled();
+			// Preview -> Submit inside QuestionDock (verifies HostDialog unmount before isCurrent check + byte-exact PNG).
+			await question.getByTestId("submission-preview-button").tap();
+			const qPreviewImg = page.getByTestId("preview-sheet-image");
+			await expect(qPreviewImg).toBeVisible();
+			const qPreviewSrc = await qPreviewImg.getAttribute("src");
+			expect(qPreviewSrc).toMatch(/^data:image\/png;base64,/);
 			const post = page.waitForResponse(r => r.url().endsWith("/api/chat") && r.request().method() === "POST");
-			await submitBtn.tap();
+			await page.getByTestId("preview-submit").tap();
 			const res = await post;
 			expect(res.ok()).toBe(true);
-			expect(res.request().postDataJSON().input.answer.images.answer).toHaveLength(1);
+			const answerImages = res.request().postDataJSON().input.answer.images.answer;
+			expect(answerImages).toHaveLength(1);
+			expect(`data:${answerImages[0].mimeType};base64,${answerImages[0].data}`).toBe(qPreviewSrc);
 		} finally {
 			await stack.cleanup();
 		}
