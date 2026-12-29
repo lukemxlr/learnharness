@@ -559,6 +559,7 @@ export function Chat({
 	const storedDraft = useMemo(() => draftScope ? composerDraft(draftScope, chatId) : null, [draftScope, chatId]);
 	const openProblems = useMemo(() => kind === "practice" ? openProblemsOf(nativeMessages) : [], [kind, nativeMessages]);
 	const [focusedProblemId, setFocusedProblemId] = useState<string | undefined>();
+	const [practiceExpandSignal, setPracticeExpandSignal] = useState(0);
 	const resolvedFocusedProblemId = useMemo(() => {
 		if (!openProblems.length) return undefined;
 		if (focusedProblemId && openProblems.some(entry => entry.toolCallId === focusedProblemId)) return focusedProblemId;
@@ -2884,9 +2885,13 @@ export function Chat({
 									draftStatuses={worksheetDraftStatuses}
 									remainingSlots={Math.max(0, Math.min(MAX_WORKSHEET_OPEN - progress.openCount, progress.goal - progress.completed - progress.openCount))}
 									busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied}
-									onSelectProblem={(id) => setFocusedProblemId(id)}
+									onSelectProblem={(id) => {
+										setFocusedProblemId(id);
+										setPracticeExpandSignal((n) => n + 1);
+									}}
 									onOpenSingle={(id) => {
 										setFocusedProblemId(id);
+										setPracticeExpandSignal((n) => n + 1);
 										void decidePractice({ type: "view-mode", value: "single" }, "single");
 									}}
 									onPopulateRemaining={sendWorksheetPopulate}
@@ -3279,7 +3284,10 @@ export function Chat({
 									items={progress.items}
 									focusedId={resolvedFocusedProblemId}
 									draftStatuses={worksheetDraftStatuses}
-									onSelect={(id) => setFocusedProblemId(id)}
+									onSelect={(id) => {
+										setFocusedProblemId(id);
+										setPracticeExpandSignal((n) => n + 1);
+									}}
 								/>
 							)}
 						</>
@@ -3330,6 +3338,7 @@ export function Chat({
 					onDismissPracticeUploadError={practiceTargetKey ? () => dismissTargetError(practiceTargetKey) : undefined}
 					workingRef={workingRef}
 					practice={activeProblem}
+					practiceExpandSignal={practiceExpandSignal}
 					pluginPractice={activeProblem?.pluginProblem && activeProblemOccurrence ? {
 						snapshot: activeProblem.pluginProblem, occurrence: activeProblemOccurrence, chatId, draft: pluginProblemDraft(activeProblem.pluginProblem),
 						available: pluginProblemAvailability?.problemId === activeProblem.pluginProblem.problemId && pluginProblemAvailability.status === "available",
@@ -3702,7 +3711,7 @@ export function DockOverlay({
 	onRemovePracticeAttachment,
 	onDismissPracticeUploadError,
 	workingRef,
-	practice, pluginPractice,
+	practice, pluginPractice, practiceExpandSignal,
 	compactionRunning,
 	onSubmitThinking,
 	requiresReveal,
@@ -3783,6 +3792,7 @@ export function DockOverlay({
 	 *  question (the composer is replaced); null in teaching sessions. */
 	practice: { toolCallId: string; input: unknown } | null;
 	pluginPractice?: Omit<PluginProblemDockProps, "expanded" | "onExpand">;
+	practiceExpandSignal?: number;
 	/** (commit, text) — the practice dock's two submit lanes. */
 	onSubmitThinking: (text: string, accepted: () => void) => void;
 	/** Teach-phase pending question: arrives collapsed behind the reveal button (W5). */
@@ -4209,6 +4219,20 @@ export function DockOverlay({
 	};
 	const expandAndRevealRef = useRef(expandAndReveal);
 	expandAndRevealRef.current = expandAndReveal;
+	const prevPracticeExpandSignalRef = useRef(practiceExpandSignal ?? 0);
+	useEffect(() => {
+		const current = practiceExpandSignal ?? 0;
+		if (current === prevPracticeExpandSignalRef.current) return;
+		prevPracticeExpandSignalRef.current = current;
+		if (!practice) return;
+		setExpanded(true);
+		geometryAtRef.current = Date.now();
+		expandIntentRef.current = true;
+		clearTimeout(intentTimerRef.current);
+		intentTimerRef.current = setTimeout(() => {
+			expandIntentRef.current = false;
+		}, 800);
+	}, [practiceExpandSignal, practice]);
 	// ENTER OPENS THE WAITING CHECK (owner, keyboard round 2026-10-06):
 	// while a question waits with the dock CLOSED — behind its reveal
 	// invitation or collapsed by scroll — Enter is never dead. Any live

@@ -342,10 +342,14 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 				kind === "practice" &&
 				Boolean(practice?.gate.populatingWorksheet) &&
 				(practice?.gate.openProblems?.size ?? 0) < (practice?.gate.maxOpenProblems ?? 1);
+			const cleanProblemResults = kind === "practice"
+				? turn.toolResults.filter(result => result.toolName === PRACTICE_PROBLEM_TOOL && !result.isError)
+				: [];
 			const nonTerminatingAdaptiveReplace =
 				kind === "practice" &&
-				turn.toolResults.length > 0 &&
-				turn.toolResults.every(result => result.toolName === "problem" && !result.isError && Boolean((result.details as { replacesProblemCallId?: string } | null)?.replacesProblemCallId));
+				cleanProblemResults.length > 0 &&
+				!turn.toolResults.some(result => (QUESTION_TOOLS as readonly string[]).includes(result.toolName)) &&
+				cleanProblemResults.every(result => Boolean((result.details as { replacesProblemCallId?: string } | null)?.replacesProblemCallId));
 			if (
 				!keepPopulatingWorksheet &&
 				!nonTerminatingAdaptiveReplace &&

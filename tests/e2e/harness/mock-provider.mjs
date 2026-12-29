@@ -553,7 +553,21 @@ export async function startMockProvider(options = {}) {
 					}
 				}
 
-				const action = buildDeterministicAction(body, images, extractLatestTurnText(body));
+				const latestTurnText = extractLatestTurnText(body);
+				const custom = typeof options.customAction === "function"
+					? await options.customAction(body, images, latestTurnText, entry)
+					: null;
+				if (custom && custom.kind === "fault") {
+					return sendJson(custom.status || 500, custom.body || {
+						error: { message: `Mock custom fault (${custom.status || 500})` },
+					});
+				}
+				const action = custom || buildDeterministicAction(body, images, latestTurnText);
+				const toolCalls = action.kind === "tool_calls"
+					? action.calls
+					: action.kind === "tool_call"
+						? [{ id: action.id, name: action.name, arguments: action.arguments }]
+						: null;
 				const modelId = entry.model || "gpt-test-1";
 				const completionId = `chatcmpl_mock_${entry.seq}`;
 				const created = Math.floor(Date.now() / 1000);
@@ -561,18 +575,18 @@ export async function startMockProvider(options = {}) {
 				if (pathname === "/v1/chat/completions") {
 					if (!body.stream) {
 						const message =
-							action.kind === "tool_call"
+							toolCalls
 								? {
 									role: "assistant",
 									content: null,
-									tool_calls: [{
-										id: `call_mock_${entry.seq}`,
+									tool_calls: toolCalls.map((call, idx) => ({
+										id: call.id || (toolCalls.length === 1 ? `call_mock_${entry.seq}` : `call_mock_${entry.seq}_${idx}`),
 										type: "function",
 										function: {
-											name: action.name,
-											arguments: JSON.stringify(action.arguments),
+											name: call.name,
+											arguments: JSON.stringify(call.arguments),
 										},
-									}],
+									})),
 								}
 								: { role: "assistant", content: action.chunks.join("") };
 
@@ -584,7 +598,7 @@ export async function startMockProvider(options = {}) {
 							choices: [{
 								index: 0,
 								message,
-								finish_reason: action.kind === "tool_call" ? "tool_calls" : "stop",
+								finish_reason: toolCalls ? "tool_calls" : "stop",
 							}],
 							usage: { prompt_tokens: 42, completion_tokens: 24, total_tokens: 66 },
 						});
@@ -600,11 +614,12 @@ export async function startMockProvider(options = {}) {
 					req.on("close", () => { closed = true; });
 					res.on("close", () => { closed = true; });
 
-					if (action.kind === "tool_call") {
-						const argStr = JSON.stringify(action.arguments);
-						const callId = `call_mock_${entry.seq}`;
-						const frames = [
-							{
+					if (toolCalls) {
+						const frames = [];
+						toolCalls.forEach((call, idx) => {
+							const argStr = JSON.stringify(call.arguments);
+							const callId = call.id || (toolCalls.length === 1 ? `call_mock_${entry.seq}` : `call_mock_${entry.seq}_${idx}`);
+							frames.push({
 								id: completionId,
 								object: "chat.completion.chunk",
 								created,
@@ -612,18 +627,18 @@ export async function startMockProvider(options = {}) {
 								choices: [{
 									index: 0,
 									delta: {
-										role: "assistant",
+										...(idx === 0 ? { role: "assistant" } : {}),
 										tool_calls: [{
-											index: 0,
+											index: idx,
 											id: callId,
 											type: "function",
-											function: { name: action.name, arguments: "" },
+											function: { name: call.name, arguments: "" },
 										}],
 									},
 									finish_reason: null,
 								}],
-							},
-							{
+							});
+							frames.push({
 								id: completionId,
 								object: "chat.completion.chunk",
 								created,
@@ -632,22 +647,22 @@ export async function startMockProvider(options = {}) {
 									index: 0,
 									delta: {
 										tool_calls: [{
-											index: 0,
+											index: idx,
 											function: { arguments: argStr },
 										}],
 									},
 									finish_reason: null,
 								}],
-							},
-							{
-								id: completionId,
-								object: "chat.completion.chunk",
-								created,
-								model: modelId,
-								choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
-								usage: { prompt_tokens: 42, completion_tokens: 24, total_tokens: 66 },
-							},
-						];
+							});
+						});
+						frames.push({
+							id: completionId,
+							object: "chat.completion.chunk",
+							created,
+							model: modelId,
+							choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+							usage: { prompt_tokens: 42, completion_tokens: 24, total_tokens: 66 },
+						});
 						for (const frame of frames) {
 							if (closed || res.destroyed || res.writableEnded) return;
 							res.write(`data: ${JSON.stringify(frame)}\n\n`);
@@ -699,14 +714,14 @@ export async function startMockProvider(options = {}) {
 				const responseId = `resp_mock_${entry.seq}`;
 				const itemId = `msg_mock_${entry.seq}`;
 				if (!body.stream) {
-					const output = action.kind === "tool_call"
-						? [{
-							id: `fc_mock_${entry.seq}`,
+					const output = toolCalls
+						? toolCalls.map((call, idx) => ({
+							id: `fc_mock_${entry.seq}_${idx}`,
 							type: "function_call",
-							call_id: `call_mock_${entry.seq}`,
-							name: action.name,
-							arguments: JSON.stringify(action.arguments),
-						}]
+							call_id: call.id || (toolCalls.length === 1 ? `call_mock_${entry.seq}` : `call_mock_${entry.seq}_${idx}`),
+							name: call.name,
+							arguments: JSON.stringify(call.arguments),
+						}))
 						: [{
 							id: itemId,
 							type: "message",
@@ -742,22 +757,26 @@ export async function startMockProvider(options = {}) {
 					response: { id: responseId, object: "response", status: "in_progress", model: modelId, output: [] },
 				});
 
-				if (action.kind === "tool_call") {
-					const argStr = JSON.stringify(action.arguments);
-					const fcItem = {
-						id: `fc_mock_${entry.seq}`,
-						type: "function_call",
-						call_id: `call_mock_${entry.seq}`,
-						name: action.name,
-						arguments: argStr,
-						status: "completed",
-					};
-					writeEvent("response.output_item.added", { type: "response.output_item.added", output_index: 0, item: { ...fcItem, arguments: "" } });
-					writeEvent("response.function_call_arguments.delta", { type: "response.function_call_arguments.delta", item_id: fcItem.id, output_index: 0, delta: argStr });
-					writeEvent("response.output_item.done", { type: "response.output_item.done", output_index: 0, item: fcItem });
+				if (toolCalls) {
+					const fcItems = [];
+					toolCalls.forEach((call, idx) => {
+						const argStr = JSON.stringify(call.arguments);
+						const fcItem = {
+							id: `fc_mock_${entry.seq}_${idx}`,
+							type: "function_call",
+							call_id: call.id || (toolCalls.length === 1 ? `call_mock_${entry.seq}` : `call_mock_${entry.seq}_${idx}`),
+							name: call.name,
+							arguments: argStr,
+							status: "completed",
+						};
+						fcItems.push(fcItem);
+						writeEvent("response.output_item.added", { type: "response.output_item.added", output_index: idx, item: { ...fcItem, arguments: "" } });
+						writeEvent("response.function_call_arguments.delta", { type: "response.function_call_arguments.delta", item_id: fcItem.id, output_index: idx, delta: argStr });
+						writeEvent("response.output_item.done", { type: "response.output_item.done", output_index: idx, item: fcItem });
+					});
 					writeEvent("response.completed", {
 						type: "response.completed",
-						response: { id: responseId, object: "response", status: "completed", model: modelId, output: [fcItem] },
+						response: { id: responseId, object: "response", status: "completed", model: modelId, output: fcItems },
 					});
 					if (!closed && !res.destroyed && !res.writableEnded) res.end();
 					return;
