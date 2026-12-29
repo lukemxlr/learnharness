@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { EyeIcon, FileCode2Icon, FileSpreadsheetIcon, FileTextIcon, Loader2Icon, PenLineIcon } from "lucide-react";
-import type { AttachmentRef, PluginSubmissionItem } from "@/src/core";
+import { INTERIM_CHECK_LABELS, type AttachmentRef, type InterimCheckIntent, type PluginSubmissionItem } from "@/src/core";
 import { HostDialog } from "./host-dialog";
 import { Button } from "./ui/button";
 
@@ -17,10 +17,12 @@ export function SubmissionSheetBar({
 	items,
 	disabled = false,
 	onUseLatest,
+	onInterimCheck,
 }: {
 	items: readonly SubmissionItemEntry[];
 	disabled?: boolean;
 	onUseLatest?: (staleAttachmentIds: readonly string[], include: (included: boolean) => void) => void;
+	onInterimCheck?: () => void;
 }) {
 	if (items.length === 0) return null;
 	return (
@@ -34,6 +36,7 @@ export function SubmissionSheetBar({
 					? `Included${item.status ? ` · ${item.status}` : ""}`
 					: item.status ?? "Excluded";
 				const hasStale = !!item.staleStagedAttachmentIds?.length && !!onUseLatest && !!item.setIncluded;
+				const canCheck = !!onInterimCheck && typeof item.captureFullSheet === "function";
 				return (
 					<div key={key} className="flex flex-wrap items-center justify-between gap-2">
 						<span
@@ -45,6 +48,17 @@ export function SubmissionSheetBar({
 							<span className="text-muted-foreground">· {statusText}</span>
 						</span>
 						<div className="flex flex-wrap items-center gap-1">
+							{canCheck && (
+								<button
+									type="button"
+									disabled={disabled}
+									data-testid="submission-interim-check"
+									onClick={() => onInterimCheck!()}
+									className="min-h-11 rounded-md border border-border px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+								>
+									Check sheet
+								</button>
+							)}
 							{hasStale ? (
 								<button
 									type="button"
@@ -313,5 +327,133 @@ export function PreviewTriggerButton({
 			<EyeIcon className="mr-1.5 size-3.5" aria-hidden />
 			Preview
 		</Button>
+	);
+}
+
+const INTERIM_INTENTS: readonly InterimCheckIntent[] = ["check-work", "direction", "hint", "explain-step"];
+
+export function InterimCheckDialog({
+	open,
+	onClose,
+	onSubmit,
+	busy = false,
+}: {
+	open: boolean;
+	onClose: () => void;
+	onSubmit: (intent: InterimCheckIntent, focusStep?: string) => Promise<void>;
+	busy?: boolean;
+}) {
+	const [intent, setIntent] = useState<InterimCheckIntent>("check-work");
+	const [focusStep, setFocusStep] = useState("");
+	const focusInputRef = useRef<HTMLInputElement>(null);
+	const [submitting, setSubmitting] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!open) {
+			setError(null);
+			setSubmitting(false);
+		}
+	}, [open]);
+
+	const handleSend = async () => {
+		if (submitting || busy) return;
+		setSubmitting(true);
+		setError(null);
+		try {
+			const trimmed = (focusInputRef.current?.value ?? focusStep).trim();
+			await onSubmit(intent, trimmed || undefined);
+			setFocusStep("");
+			if (focusInputRef.current) focusInputRef.current.value = "";
+			onClose();
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Could not request interim check. Your draft has been kept.");
+		} finally {
+			setSubmitting(false);
+		}
+	};
+
+	return (
+		<HostDialog
+			open={open}
+			aria-label="Interim sheet check"
+			onClose={() => {
+				if (submitting) return;
+				onClose();
+				return "closed";
+			}}
+			backdropProps={{ className: "fixed inset-0 flex items-center justify-center bg-background/80 p-3" }}
+			frame={<div data-testid="interim-check-dialog" className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-auto rounded-2xl border bg-card p-5 text-card-foreground shadow-xl" />}
+		>
+			<div className="flex items-center justify-between gap-2">
+				<h2 className="font-title text-lg font-medium">Check your current sheet</h2>
+				<button
+					type="button"
+					disabled={submitting}
+					className="min-h-11 px-2 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
+					onClick={onClose}
+				>
+					Close
+				</button>
+			</div>
+
+			{error && (
+				<p role="alert" data-testid="interim-check-error" className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+					{error}
+				</p>
+			)}
+
+			<div className="space-y-3 text-sm">
+				<div role="group" aria-label="Check type" className="flex flex-wrap gap-2">
+					{INTERIM_INTENTS.map(id => (
+						<button
+							key={id}
+							type="button"
+							data-interim-intent={id}
+							aria-pressed={intent === id}
+							disabled={submitting || busy}
+							onClick={() => setIntent(id)}
+							className="min-h-11 rounded-lg border px-3 text-xs font-medium transition-colors hover:bg-accent aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-50"
+						>
+							{INTERIM_CHECK_LABELS[id]}
+						</button>
+					))}
+				</div>
+
+				<label className="block space-y-1">
+					<span className="text-xs font-medium text-muted-foreground">Which step or focus? (optional)</span>
+					<input
+						ref={focusInputRef}
+						type="text"
+						maxLength={300}
+						data-testid="interim-check-focus"
+						disabled={submitting || busy}
+						value={focusStep}
+						onChange={e => setFocusStep(e.target.value)}
+						placeholder="e.g. Step 2: factoring the denominator"
+						className="min-h-11 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary/60 disabled:opacity-50"
+					/>
+				</label>
+
+				<p className="text-xs text-muted-foreground">
+					Sends your full current sheet. Recorded as help. Your problem and draft stay open.
+				</p>
+			</div>
+
+			<div className="flex items-center justify-end gap-2 border-t border-border/60 pt-3">
+				<Button type="button" variant="outline" className="min-h-11" disabled={submitting} onClick={onClose}>
+					Cancel
+				</Button>
+				<Button
+					type="button"
+					data-testid="interim-check-send"
+					className="min-h-11"
+					disabled={submitting || busy}
+					onClick={() => { void handleSend(); }}
+				>
+					{submitting ? "Checking…" : "Send for check"}
+				</Button>
+			</div>
+		</HostDialog>
 	);
 }

@@ -263,6 +263,9 @@ describe("B06 interim-check core contract, gate, progress, and view", () => {
 			subject: "Math",
 			topic: "Algebra",
 			title: "Factoring quadratics",
+			aliases: [],
+			goalIds: [],
+			roadmapNodeIds: [],
 			createdAt: nowIso,
 			updatedAt: nowIso,
 		});

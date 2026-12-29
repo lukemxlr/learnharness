@@ -6,6 +6,7 @@ import { afterEach, describe, it } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
+import { InterimCheckCard } from "../components/practice-cards.tsx";
 import { PracticeDock } from "../components/practice-dock.tsx";
 import { QuestionDock } from "../components/question-dock.tsx";
 import type { SubmissionItemEntry } from "../components/submission-preview.tsx";
@@ -245,5 +246,96 @@ describe("B05 conscious sheet submission bar and preview", () => {
 		await act(async () => { await Promise.resolve(); });
 		assert.equal(dom.document.querySelector('[data-testid="submission-preview-dialog"]'), null);
 		assert.equal(preparedCurrent, true, "QuestionDock isCurrent() must be true after Preview HostDialog closes");
+	});
+
+	it("B06: PracticeDock Check sheet opens InterimCheckDialog (even when excluded), cancels cleanly, submits intent+focusStep without calling onSubmit, and InterimCheckCard renders immutable snapshot", async () => {
+		const { dom, mount } = setupDom();
+		root = createRoot(mount);
+		const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+		let submitted = 0;
+		const checks: { intent: string; focusStep?: string }[] = [];
+		const items: SubmissionItemEntry[] = [{
+			pluginId: "drawing-pad",
+			interceptorId: "drawing-draft-cleanup",
+			item: {
+				label: "Drawing sheet",
+				included: false,
+				status: "Excluded",
+				setIncluded: () => {},
+				captureFullSheet: async () => ({ type: "image", mimeType: "image/png", data: pngBase64 }),
+			},
+		}];
+
+		await act(async () => {
+			root!.render(
+				<InteractionLayersProvider>
+					<PracticeDock
+						problemCallId="p-b06"
+						input={{ statement: "Solve 2x + 1 = 9." }}
+						expanded
+						onExpand={() => {}}
+						onSubmit={() => { submitted++; }}
+						onPrepareSubmission={() => { submitted++; }}
+						submissionItems={items}
+						onRequestInterimCheck={async (intent, focusStep) => { checks.push({ intent, ...(focusStep ? { focusStep } : {}) }); }}
+					/>
+				</InteractionLayersProvider>,
+			);
+		});
+
+		const checkTrigger = mount.querySelector<HTMLButtonElement>('[data-testid="submission-interim-check"]')!;
+		assert.ok(checkTrigger, "Check sheet button renders even when sheet is Excluded");
+
+		// Open and cancel -> sends nothing.
+		await act(async () => { checkTrigger.click(); });
+		const dialog = dom.document.querySelector('[data-testid="interim-check-dialog"]')!;
+		assert.ok(dialog);
+		await act(async () => {
+			[...dialog.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click();
+		});
+		assert.equal(dom.document.querySelector('[data-testid="interim-check-dialog"]'), null);
+		assert.equal(checks.length, 0);
+		assert.equal(submitted, 0);
+
+		// Open, select "Right track?", fill focus step, click Send -> invokes onRequestInterimCheck only.
+		await act(async () => { checkTrigger.click(); });
+		const dialog2 = dom.document.querySelector('[data-testid="interim-check-dialog"]')!;
+		await act(async () => {
+			dialog2.querySelector<HTMLButtonElement>('[data-interim-intent="direction"]')!.click();
+		});
+		const input = dialog2.querySelector<HTMLInputElement>('[data-testid="interim-check-focus"]')!;
+		await act(async () => {
+			input.focus();
+			const nativeSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+			if (nativeSetter) nativeSetter.call(input, "Step 2");
+			else input.value = "Step 2";
+			input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+			input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+		});
+		await act(async () => {
+			dialog2.querySelector<HTMLButtonElement>('[data-testid="interim-check-send"]')!.click();
+		});
+		await act(async () => { await Promise.resolve(); });
+		assert.deepEqual(checks, [{ intent: "direction", focusStep: "Step 2" }]);
+		assert.equal(submitted, 0, "interim check never invokes final submit");
+
+		// InterimCheckCard renders label, focus step, and immutable sheet thumbnail.
+		await act(async () => {
+			root!.render(
+				<InterimCheckCard
+					data={{
+						problemCallId: "p-b06",
+						intent: "explain-step",
+						focusStep: "Line 3",
+						images: [{ type: "image", mimeType: "image/png", data: pngBase64 }],
+					}}
+				/>,
+			);
+		});
+		const card = mount.querySelector('[data-testid="interim-check-card"]')!;
+		assert.ok(card);
+		assert.match(card.textContent ?? "", /Explain a step/i);
+		assert.match(card.textContent ?? "", /Line 3/);
+		assert.equal(card.querySelector("img")?.getAttribute("src"), `data:image/png;base64,${pngBase64}`);
 	});
 });

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import type { PracticeDraftSlot } from "./composer-draft";
 import type { ViewReaderRef } from "./session-view-readers";
 import { ChevronRightIcon, ImagePlusIcon } from "lucide-react";
-import { ATTACHMENT_INPUT_ACCEPT, type AttachmentRef } from "@/src/core";
+import { ATTACHMENT_INPUT_ACCEPT, type AttachmentRef, type InterimCheckIntent } from "@/src/core";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { joinDictation, useDictationTarget } from "@/components/dictation";
@@ -13,7 +13,7 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput } from "@/components/path-input";
 import { extractPastedAttachmentFiles, StagedAttachments } from "@/components/attachment-staging";
-import { PreviewTriggerButton, SubmissionPreviewDialog, SubmissionSheetBar, type SubmissionItemEntry } from "@/components/submission-preview";
+import { InterimCheckDialog, PreviewTriggerButton, SubmissionPreviewDialog, SubmissionSheetBar, type SubmissionItemEntry } from "@/components/submission-preview";
 import type { PrepareThinkingSubmission } from "./plugin-submission-adapters";
 import { cn } from "@/lib/utils";
 
@@ -79,13 +79,15 @@ export interface PracticeDockProps {
 	onDismissUploadError?: () => void;
 	submissionItems?: readonly SubmissionItemEntry[];
 	onUseLatestSheet?: (staleAttachmentIds: readonly string[], include: (included: boolean) => void) => void;
+	onRequestInterimCheck?: (intent: InterimCheckIntent, focusStep?: string) => Promise<void>;
 }
 
-export function PracticeDock({ showSolution, supportActive, adjustment, practiceDraft, viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError, submissionItems = [], onUseLatestSheet }: PracticeDockProps) {
+export function PracticeDock({ showSolution, supportActive, adjustment, practiceDraft, viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false, attachments = [], uploading = false, uploadError = null, onUploadFiles, onRemoveAttachment, onDismissUploadError, submissionItems = [], onUseLatestSheet, onRequestInterimCheck }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const rootRef = useRef<HTMLElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [previewOpen, setPreviewOpen] = useState(false);
+	const [interimOpen, setInterimOpen] = useState(false);
 	const [pendingPreviewSubmit, setPendingPreviewSubmit] = useState<string | null>(null);
 	const hasAttachments = attachments.length > 0;
 	const hasAttachmentsRef = useRef(hasAttachments);
@@ -287,6 +289,7 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 					items={submissionItems}
 					disabled={supportActive || compactionRunning || preparing || uploading}
 					onUseLatest={onUseLatestSheet}
+					onInterimCheck={!customInput && onRequestInterimCheck ? () => setInterimOpen(true) : undefined}
 				/>
 				{/* The submit row (owner round 4, 2026-10-05): IDENTICAL to the
 				    question dock's — hint left, the SAME Button (h-9, px-3.5),
@@ -350,6 +353,14 @@ export function PracticeDock({ showSolution, supportActive, adjustment, practice
 					content={{ text: thinking, textLabel: "Your thinking", attachments }}
 					items={submissionItems}
 				/>
+				{!customInput && onRequestInterimCheck && (
+					<InterimCheckDialog
+						open={interimOpen}
+						onClose={() => setInterimOpen(false)}
+						onSubmit={onRequestInterimCheck}
+						busy={supportActive || compactionRunning || preparing || uploading}
+					/>
+				)}
 			</div>
 			</div>
 		</div>

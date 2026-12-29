@@ -1,4 +1,4 @@
-import type { PluginSidePanelContext, PluginStagedImageInput, PluginSurfaceTarget } from "@/src/core";
+import type { PluginInterimCheckInput, PluginSidePanelContext, PluginStagedImageInput, PluginSurfaceTarget } from "@/src/core";
 import type { PanelViewKey } from "./right-panel-layout";
 import type { InteractionLayersController } from "./interaction-layers";
 import { rightPanelState, type RightPanelState } from "./right-panel-state";
@@ -20,6 +20,7 @@ export interface SurfaceBoundary {
 const boundaries = new WeakMap<PluginSurfaceTarget, SurfaceBoundary>();
 const currentPages = new WeakMap<Document, SurfaceBoundary>();
 const stagingHandlers = new WeakMap<PluginSurfaceTarget, (image: PluginStagedImageInput) => Promise<string | void>>();
+const interimCheckHandlers = new WeakMap<PluginSurfaceTarget, (request: PluginInterimCheckInput) => Promise<void>>();
 
 export function registerSurfaceBoundary(body: HTMLElement, signal: AbortSignal, controller: InteractionLayersController, frame: HTMLElement = body, panel?: HTMLElement | null, panelView?: PanelViewKey): SurfaceBoundary {
 	const target = Object.freeze({}) as PluginSurfaceTarget;
@@ -79,4 +80,22 @@ export async function stageOnSurface(target: PluginSurfaceTarget, image: PluginS
 	if (!handler) throw new Error("No active submission surface is available for staging.");
 	const id = await handler(image);
 	if (id) onStaged?.(id);
+}
+
+export function registerSurfaceInterimCheck(
+	target: PluginSurfaceTarget | undefined,
+	handler: (request: PluginInterimCheckInput) => Promise<void>,
+): () => void {
+	if (!target) return () => {};
+	interimCheckHandlers.set(target, handler);
+	return () => {
+		if (interimCheckHandlers.get(target) === handler) interimCheckHandlers.delete(target);
+	};
+}
+
+export async function requestInterimCheckOnSurface(target: PluginSurfaceTarget, request: PluginInterimCheckInput): Promise<void> {
+	const boundary = findSurfaceBoundary(target);
+	const handler = boundary ? interimCheckHandlers.get(target) : undefined;
+	if (!handler) throw new Error("Interim check is only available on an active practice problem.");
+	await handler(request);
 }

@@ -2,7 +2,7 @@
 
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { RUNG_LABELS, type ArtifactPartProps, type AttachmentRef, type PracticeRung } from "@/src/core";
+import { INTERIM_CHECK_LABELS, RUNG_LABELS, type ArtifactPartProps, type AttachmentRef, type PracticeInterimCheckData, type PracticeRung } from "@/src/core";
 
 /**
  * The practice transcript cards (practice sessions, owner design
@@ -306,4 +306,18 @@ export function ThinkingCard({ data }: { data: PracticeThinkingData }) {
 	// deliberately unread (one lane now). A TRANSCRIPT row (owner round,
 	// 2026-10-07): full-width band + rail, arriving expanded.
 	return <ThinkingBlock testId="thinking-card" label="YOUR THINKING" text={data.text} images={data.images} attachments={data.attachments} defaultOpen />;
+}
+
+export function InterimCheckCard({ data }: { data: PracticeInterimCheckData }) {
+	const intentLabel = INTERIM_CHECK_LABELS[data.intent] ?? "Interim check";
+	const text = data.focusStep ? `Focus: ${data.focusStep}` : "Requested check on full current sheet";
+	return (
+		<ThinkingBlock
+			testId="interim-check-card"
+			label={`INTERIM CHECK · ${intentLabel.toUpperCase()}`}
+			text={text}
+			images={data.images}
+			defaultOpen
+		/>
+	);
 }

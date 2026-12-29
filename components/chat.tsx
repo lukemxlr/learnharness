@@ -17,11 +17,11 @@ import { NATIVE_SIDE_PANEL, NATIVE_SIDE_PANEL_IDENTITY, rightPanelOrigin } from 
 import { useDemoTranscriptRows, useRestoredDemoPanels } from "./demo-transcript";
 import { useNativeFloatingSideThread } from "./native-floating-side-thread";
 import { useSessionPlanOpening } from "./session-plan-opening";
-import { findSurfaceBoundary, registerSurfaceStaging } from "./plugin-surface-targets";
+import { findSurfaceBoundary, registerSurfaceInterimCheck, registerSurfaceStaging } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { formatAttachmentUploadError, uploadAttachmentFile } from "./attachment-staging";
 import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone";
-import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentRef, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
+import { activeProblemOccurrenceOf, buildAnswer, toClientQuestion, type AttachmentRef, type InterimCheckIntent, type PluginSubmission, type PluginSubmissionTarget, type PracticeInterimCheckData, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
 import { visibleQueuedSteers } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
@@ -115,7 +115,7 @@ import { PluginProblemDock, type PluginProblemDockProps } from "./plugin-problem
 import { practiceProblemForCall } from "@/src/core";
 import { PluginProblemSubmitted } from "./plugin-problem-submitted";
 import { readPluginProblemSubmission, pluginProblemById } from "@/src/core";
-import { ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
+import { InterimCheckCard, ThinkingCard, ProblemCard, type PracticeThinkingData } from "@/components/practice-cards";
 import { GraphContextCard, type GraphContextData } from "@/components/graph-context-card";
 import { TopBar } from "@/components/top-bar";
 import { SessionLibraryControl } from "@/components/library/session-library-access";
@@ -881,6 +881,44 @@ export function Chat({
 			return ref.id;
 		});
 	}, [surfaceTarget]);
+
+	const sendPracticeInterimCheck = useCallback(async (request: {
+		intent: InterimCheckIntent;
+		focusStep?: string;
+		image: { mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; data: string };
+	}) => {
+		const live = submissionLive.current;
+		const active = activeProblemOf(live.nativeMessages);
+		const occurrence = activeProblemOccurrenceOf(live.nativeMessages);
+		if (kind !== "practice" || !active || active.pluginProblem || !occurrence) {
+			throw new Error("Interim check is only available on an active practice problem.");
+		}
+		if (busyRef.current || compactingRef.current || !live.ready) {
+			throw new Error("Wait for the current response to finish before requesting an interim check.");
+		}
+		const accepted = await send({
+			type: "interim-check",
+			problemCallId: occurrence.toolCallId,
+			occurrence,
+			intent: request.intent,
+			...(request.focusStep ? { focusStep: request.focusStep } : {}),
+			images: [{ type: "image", mimeType: request.image.mimeType, data: request.image.data }],
+		});
+		if (!accepted) {
+			throw new Error("Could not request interim check. Your draft has been kept.");
+		}
+	}, [kind, send]);
+
+	useEffect(() => {
+		if (!surfaceTarget) return;
+		return registerSurfaceInterimCheck(surfaceTarget, async (req) => {
+			await sendPracticeInterimCheck({
+				intent: req.intent,
+				focusStep: req.focusStep,
+				image: { mimeType: req.image.mimeType, data: req.image.data },
+			});
+		});
+	}, [surfaceTarget, sendPracticeInterimCheck]);
 
 	const questionBucket = questionTargetKey ? (stagedByTarget[questionTargetKey] ?? emptyStagedBucket) : emptyStagedBucket;
 	const practiceBucket = practiceTargetKey ? (stagedByTarget[practiceTargetKey] ?? emptyStagedBucket) : emptyStagedBucket;
@@ -2582,6 +2620,8 @@ export function Chat({
 											}
 											case "data-practice-thinking":
 												return <ThinkingCard key={pi} data={part.data as PracticeThinkingData} />;
+											case "data-practice-interim-check":
+												return <InterimCheckCard key={pi} data={part.data as PracticeInterimCheckData} />;
 											case "data-practice-next":
 												// The learner's move-on signal (owner round 16): a compact
 												// centered mono-caps line — chrome, the dismissal register.
@@ -2855,6 +2895,20 @@ export function Chat({
 					pendingThinkingInput={pendingThinkingInput}
 					practiceSubmissionItems={practiceSubmissionItems}
 					onUseLatestPracticeSheet={practiceTargetKey ? (staleIds, include) => replaceStagedAttachmentsWithLive(practiceTargetKey, staleIds, include) : undefined}
+					onRequestPracticeInterimCheck={kind === "practice" && activeProblem && !activeProblem.pluginProblem ? async (intent, focusStep) => {
+						const controller = new AbortController();
+						const target = thinkingTarget();
+						const entries = target ? (pluginManager?.describePendingSubmissionItems(target) ?? []) : [];
+						const capture = entries.find(e => typeof e.item.captureFullSheet === "function")?.item.captureFullSheet;
+						if (!capture) throw new Error("No drawing sheet is available to check.");
+						const image = await capture(controller.signal);
+						if (!image) throw new Error("Draw on your sheet first before requesting an interim check.");
+						await sendPracticeInterimCheck({
+							intent,
+							focusStep,
+							image: { mimeType: image.mimeType as "image/png" | "image/jpeg" | "image/webp" | "image/gif", data: image.data },
+						});
+					} : undefined}
 					onPreparePluginQuestion={preparePluginQuestion}
 					preparing={submissionRunner.occupied}
 					practiceControls={progress && (activeProblem || nextReady || progress.parked.size > 0) ? (
@@ -3255,7 +3309,7 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence,
 	pending,
-	onPrepareBuiltin, onBuiltinPendingInput, onBuiltinSubmissionItems, onUseLatestQuestionSheet, onPrepareThinking, pendingThinkingInput, practiceSubmissionItems, onUseLatestPracticeSheet, onPreparePluginQuestion, preparing, preparationStatus, practiceControls, supportActive, showSolution, adjustment,
+	onPrepareBuiltin, onBuiltinPendingInput, onBuiltinSubmissionItems, onUseLatestQuestionSheet, onPrepareThinking, pendingThinkingInput, practiceSubmissionItems, onUseLatestPracticeSheet, onRequestPracticeInterimCheck, onPreparePluginQuestion, preparing, preparationStatus, practiceControls, supportActive, showSolution, adjustment,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
 	savedAnswer,
 	initialQuestionDraft,
@@ -3311,6 +3365,7 @@ export function DockOverlay({
 	pendingThinkingInput: boolean;
 	practiceSubmissionItems?: readonly import("./submission-preview").SubmissionItemEntry[];
 	onUseLatestPracticeSheet?: (staleAttachmentIds: readonly string[], include: (included: boolean) => void) => void;
+	onRequestPracticeInterimCheck?: (intent: InterimCheckIntent, focusStep?: string) => Promise<void>;
 	onPreparePluginQuestion: PreparePluginQuestionSubmission;
 	preparing: boolean;
 	preparationStatus: React.ReactNode;
@@ -4000,6 +4055,7 @@ export function DockOverlay({
 									hasPendingInput={pendingThinkingInput}
 									submissionItems={practiceSubmissionItems}
 									onUseLatestSheet={onUseLatestPracticeSheet}
+									onRequestInterimCheck={onRequestPracticeInterimCheck}
 									preparing={preparing}
 									onEscape={dictationCancel}
 									compactionRunning={compactionRunning}

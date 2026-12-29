@@ -8,7 +8,7 @@ import { useNotifyHub } from "@/components/server-events";
 import { PluginFrontendManager, type PluginHost, type PluginMount, type PluginSnapshot } from "@/components/plugin-manager";
 import { createPluginUiStore, PluginUiHost } from "@/components/plugin-ui-host";
 import { BUILTIN_MERMAID_LANGUAGE, reservedToolRendererNames } from "@/components/plugin-renderers";
-import { stageOnSurface } from "@/components/plugin-surface-targets";
+import { requestInterimCheckOnSurface, stageOnSurface } from "@/components/plugin-surface-targets";
 import { rightPanelLayouts } from "./right-panel-layout";
 import { openRegisteredSidePanel } from "./right-panel-restoration";
 import { closeRegisteredPageWindow, openRegisteredPageWindow } from "./registered-page-windows";
@@ -123,6 +123,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
 				pathname: () => window.location.pathname, navigate: path => routerRef.current.push(path),
 				openSettings: pluginId => window.dispatchEvent(new CustomEvent("lh:open-plugin-settings", { detail: pluginId })),
 				stageSubmissionImage: stageOnSurface,
+				requestInterimCheck: requestInterimCheckOnSurface,
 				style: (url, onError) => startWhenActive(() => {
 					const link = document.createElement("link");
 					link.rel = "stylesheet"; link.href = url; link.onerror = onError;
