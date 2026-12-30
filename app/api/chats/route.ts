@@ -1,8 +1,6 @@
-import { defaultPractice, needsMaterial, parsePracticeConfig } from "@/src/core";
-import { expandSessionLibraryAccessToMaterialSources } from "@/src/server";
 import { chainsForSelection, formatChainLine } from "@/src/core";
-import { newGraphContextMessage, normalizeSessionLibraryAccess, type GraphContextPick } from "@/src/core";
-import { compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
+import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
+import { compactionInFlight, createConfiguredChat, SessionOptionsError, isTurnRunning, listChats, stores } from "@/src/server";
 import type { ChatListItem, SessionIntent, SessionLearningContext } from "@/src/core";
 
 /** The session picker's list: record-derived summaries (phase, pending
@@ -13,6 +11,7 @@ import type { ChatListItem, SessionIntent, SessionLearningContext } from "@/src/
  *  (a running spinner per row would double-signal them), so busy means
  *  exactly "a teach turn is in flight". */
 function profileLifecycleErrorResponse(error: unknown): Response | null {
+	if (error instanceof SessionOptionsError) return Response.json({ error: error.message }, { status: 400 });
 	if (error && typeof error === "object" && "status" in error) {
 		const status = (error as { status?: unknown }).status;
 		if (status === 409 || status === 503) {
@@ -89,38 +88,7 @@ export async function POST(req: Request) {
 			}
 		: undefined;
 	try {
-	const libraryAccess = normalizeSessionLibraryAccess(body.libraryAccess);
-	const preferences = readSettingsRecord();
-	let practice;
-	if (kind && (body.practice !== undefined || !learningContext?.sessionIntent || learningContext.sessionIntent === "practice")) {
-		try {
-			practice = parsePracticeConfig(body.practice === undefined ? preferences?.general?.practiceDefaults ?? defaultPractice : body.practice);
-		} catch (error) {
-			return Response.json({ error: (error as Error).message }, { status: 400 });
-		}
-		if (needsMaterial(practice) && (!libraryAccess || !expandSessionLibraryAccessToMaterialSources(libraryAccess).length)) {
-			return Response.json({ error: "Select available library materials or change your practice options." }, { status: 400 });
-		}
-		if (practice.source === "Repeat mistakes" && (learningContext?.memoryDisabled || !stores.learnerStore.listWatchpoints().some(w => w.status === "active"))) {
-			return Response.json({ error: "No active mistakes available. Choose another source." }, { status: 400 });
-		}
-	}
-	const chat = createChat(titleFromPrompt(title || "Untitled session"), kind, learningContext, true);
-	// PER-SESSION MODELS (owner, 2026-09-28): a session owns its model +
-	// thinking level from birth — stamped verbatim from the STRONG slot,
-	// the new-session default. From here the strong slot never reaches
-	// this session again: in-session picks write the session's own record
-	// (PUT /api/chats/:id/settings). No strong slot configured (fresh BYOK
-	// boot) → no stamp; the turn gate's 503 models_not_configured envelope
-	// refuses honestly until the setup flow fills the slot.
-	const strong = preferences?.models?.strong;
-	if (strong?.model || libraryAccess || practice) {
-		stores.chatStore.saveSettings(chat.id, {
-			...(practice ? { practice } : {}),
-			...(strong?.model ? { model: { provider: strong.model.provider, id: strong.model.id }, thinkingLevel: strong.thinkingLevel } : {}),
-			...(libraryAccess ? { libraryAccess } : {}),
-		});
-	}
+	const chat = createConfiguredChat(title, kind, learningContext, body.practice, body.libraryAccess);
 	// The session's map context (owner, 2026-10-04): the picked
 	// propositions ride the CREATION — message[0] is a graph-context
 	// marker (a separate custom message BEFORE the learner's first user
