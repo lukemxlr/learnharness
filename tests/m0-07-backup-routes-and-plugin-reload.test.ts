@@ -304,8 +304,13 @@ describe("M0-07-T4 full API parity", () => {
 		const listResponse = await backupRoutes.GET();
 		const list = (await listResponse.json()) as {
 			current: { chats: number; jobs: number; coreBytes?: number };
+			privacy: { dataDir: string; backupDir: string; sharing: boolean };
 			backups: Array<{ id: string }>;
 		};
+		assert.equal(listResponse.headers.get("cache-control"), "no-store");
+		assert.equal(path.resolve(list.privacy.dataDir), path.resolve(DATA_DIR));
+		assert.equal(list.privacy.backupDir, path.resolve(DATA_DIR, ".backups"));
+		assert.equal(list.privacy.sharing, false);
 		const expected = dbCounts(DATA_DIR);
 		assert.equal(list.current.chats, expected.chats);
 		assert.equal(list.current.jobs, expected.jobs);

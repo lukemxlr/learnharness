@@ -5,6 +5,7 @@ import {
 	getBackupHttpStatus,
 	inspectDataDirCountsV2,
 	listBackupSnapshotsV2,
+	privacySummary,
 } from "@/src/server";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ export async function GET() {
 	try {
 		const current = inspectDataDirCountsV2();
 		const backups = listBackupSnapshotsV2();
-		return NextResponse.json({ current, backups });
+		return NextResponse.json({ current, backups, privacy: privacySummary() }, { headers: { "Cache-Control": "no-store" } });
 	} catch (err) {
 		return NextResponse.json(
 			{ error: err instanceof Error ? err.message : "Could not list backups." },

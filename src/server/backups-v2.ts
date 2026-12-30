@@ -13,6 +13,9 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { StringDecoder } from "node:string_decoder";
+import { readPersonalProfile } from "../store/sqlite/personal-profile.ts";
+import { resolveRoleSpec } from "../core/settings-resolution.ts";
+import { stores } from "./stores.ts";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import { collectAttachmentIdsFromValue, readAttachmentMeta, resolveAttachmentFile } from "./attachments.ts";
@@ -1749,6 +1752,22 @@ export async function createBackupSnapshotV2Async(options: {
 		},
 		resolved,
 	);
+}
+
+/** Metadata only. Never copy profile text or tutor requests into the inventory. */
+export function privacySummary() {
+	const tutor = resolveRoleSpec("teacher", stores.settingsStore.readSettings());
+	return withAppReadTransaction(db => {
+		const rules = readRules(db);
+		return {
+			dataDir: PATHS.data,
+			backupDir: backupsDirFor(PATHS.data),
+			tutor: tutor ? tutor.provider + " / " + tutor.id : null,
+			sharing: rules.share,
+			exclusions: rules.excluded.length,
+			profileUpdatedAt: readPersonalProfile(db).updatedAt ?? null,
+		};
+	});
 }
 
 /** Count SQLite + file-based domains of the live profile in one consistent read snapshot. */

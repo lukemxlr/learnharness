@@ -14,6 +14,12 @@ import {
 import { parseGeneralSettingsBody } from "../src/server/settings-body.ts";
 
 describe("C01 settings catalog & natural-language search", () => {
+	it("C04 finds the privacy controls in German and English", () => {
+		const catalog = buildSettingsCatalog({ enabledPluginIds: [] });
+		for (const query of ["Datenschutz", "privacy", "Speicherort"]) {
+			assert.equal(searchSettingsCatalog(catalog, query)[0]?.entry.id, "general.privacy");
+		}
+	});
 	it("exposes unique target ids covering all built-in sections and core plugins", () => {
 		const ids = new Set<string>();
 		const sections = new Set<string>();

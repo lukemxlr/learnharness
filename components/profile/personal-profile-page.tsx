@@ -295,7 +295,7 @@ export function PersonalProfilePage({
 						<div className="space-y-0.5">
 							<p className="text-sm font-medium text-foreground">Delete learning profile</p>
 							<p className="text-xs text-muted-foreground">
-								Removes all voluntary background, goals, subjects, and preference entries. Your verified Progress, chats, and study library stay untouched.
+								Removes voluntary entries, profile versions and suggestion decisions. Sharing turns off. Progress, study notes, chats, sent request records, library files and existing backups remain.
 							</p>
 						</div>
 						{confirmDeleteAll ? (

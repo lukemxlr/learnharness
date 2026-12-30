@@ -651,6 +651,16 @@ export const SETTINGS_CATALOG: readonly SettingsTargetEntry[] = [
 		defaultSummary: "On",
 	},
 	{
+		id: "general.privacy",
+		section: "general",
+		sectionLabel: "General",
+		label: "Privacy & data",
+		description: "Review storage, AI sharing, permissions, export and deletion.",
+		domTarget: "row-privacy",
+		keywords: ["privacy", "private", "sharing", "permissions", "delete", "storage", "datenschutz", "privat", "freigaben", "speicherort", "löschen"],
+		questions: ["Where is my data stored?", "Was erhält der Tutor?", "Wo sind meine Daten gespeichert?"],
+	},
+	{
 		id: "general.backups",
 		section: "general",
 		sectionLabel: "General",

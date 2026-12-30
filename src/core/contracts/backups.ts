@@ -37,6 +37,14 @@ export interface BackupSnapshotMeta {
 }
 
 export interface BackupListResponse {
+	privacy?: {
+		dataDir: string;
+		backupDir: string;
+		tutor: string | null;
+		sharing: boolean;
+		exclusions: number;
+		profileUpdatedAt: string | null;
+	};
 	current: BackupCounts;
 	backups: BackupSnapshotMeta[];
 }

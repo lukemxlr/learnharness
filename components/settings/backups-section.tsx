@@ -60,6 +60,7 @@ export function BackupsAndMigrationSection() {
 
 	// Snapshot restore confirmation
 	const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
+	const [deleting, setDeleting] = useState<string | null>(null);
 
 	// Local-to-server 1-click migration (only in Electron remote mode)
 	const [localProfile, setLocalProfile] = useState<LocalMigrationSummary | null>(null);
@@ -152,6 +153,7 @@ export function BackupsAndMigrationSection() {
 			const res = await fetch(`/api/backups/${encodeURIComponent(id)}`, { method: "DELETE" });
 			if (!res.ok) throw new Error("Could not delete backup.");
 			if (confirmRestoreId === id) setConfirmRestoreId(null);
+			setDeleting(null);
 			await loadBackups();
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Could not delete backup.");
@@ -269,6 +271,28 @@ export function BackupsAndMigrationSection() {
 
 	return (
 		<>
+			<SettingsRow label="Privacy & data" testid="row-privacy" settingId="general.privacy"
+				hint="Storage and sharing for this server profile">
+				<div className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
+					{data?.privacy && <>
+						<p>Profile folder <code>{data.privacy.dataDir}</code><br/>
+							{formatCounts(data.current)} · {formatBytes((data.current.coreBytes ?? 0) + (data.current.libraryBytes ?? 0))}</p>
+						<p>{data.backups.length} backups in <code>{data.privacy.backupDir}</code>
+							{data.backups[0] && <> · Latest {formatTimestamp(data.backups[0].createdAt)}</>}</p>
+						<p>Default tutor · {data.privacy.tutor ?? "Not configured"}<br/>
+							Profile sharing {data.privacy.sharing ? "on" : "off"} · {data.privacy.exclusions} permanent exclusions
+							{data.privacy.profileUpdatedAt && <> · Profile edited {formatTimestamp(data.privacy.profileUpdatedAt)}</>}</p>
+					</>}
+					<p>AI providers receive your messages and relevant context. Check sent profile fields in Study Progress for each chat. Review document access in the session library. Plugins may store data separately.</p>
+					<div className="flex flex-wrap gap-x-4 underline">
+						<a className="py-3" href="/profile">Sharing &amp; profile deletion</a>
+						<a className="py-3" href="/settings?section=keys">AI providers</a>
+						<a className="py-3" href="/settings?section=core-plugins">Core plugins</a>
+						<a className="py-3" href="/settings?section=plugins">Community plugins</a>
+					</div>
+					<p>Export with Backup &amp; download below. Backups can contain messages, profile versions and tutor request records. Deleting local data cannot recall provider copies or earlier exports.</p>
+				</div>
+			</SettingsRow>
 			<ProfileSwitch disabled={!!busy} />
 			{localProfile?.hasData && (
 				<SettingsRow
@@ -481,7 +505,7 @@ export function BackupsAndMigrationSection() {
 									{formatCounts(snap.counts)} · {formatBytes(snap.sizeBytes)}{snap.includesLibrary === false ? " · Library excluded" : ""}
 								</div>
 							</div>
-							<div className="flex items-center gap-1.5">
+							<div className="flex flex-wrap items-center gap-1.5">
 								<a
 									href={`/api/backups/${encodeURIComponent(snap.id)}`}
 									download={`learnharness-${snap.id}.tar.gz`}
@@ -532,12 +556,18 @@ export function BackupsAndMigrationSection() {
 									size="xs"
 									variant="outline"
 									aria-label={`Delete backup ${snap.id}`}
+									aria-expanded={deleting === snap.id}
 									disabled={busy !== null}
 									className="min-h-9 px-2 text-muted-foreground hover:text-destructive"
-									onClick={() => void handleDeleteSnapshot(snap.id)}
+									onClick={() => setDeleting(snap.id)}
 								>
 									<Trash2Icon className="size-3.5" aria-hidden />
 								</Button>
+								{deleting === snap.id && <div className="max-w-56 text-xs">
+									<p>Permanently delete this server backup? Current data and downloaded copies stay unchanged.</p>
+									<Button type="button" variant="outline" disabled={!!busy} onClick={() => setDeleting(null)}>Cancel</Button>
+									<Button type="button" variant="destructive" disabled={!!busy} onClick={() => void handleDeleteSnapshot(snap.id)}>Delete permanently</Button>
+								</div>}
 							</div>
 						</div>
 					))}
