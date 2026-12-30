@@ -592,8 +592,9 @@ export function practiceProblemForCall(messages: readonly LhMessage[], occurrenc
 export function modelSolutionForConclude(
 	messages: readonly LhMessage[],
 	concludeCallId: string,
+	resolvedProblemId?: string,
 ): string | undefined {
-	const input = problemInputForConclude(messages, concludeCallId);
+	const input = problemInputForConclude(messages, concludeCallId, resolvedProblemId);
 	return typeof input?.modelSolution === "string" ? input.modelSolution : undefined;
 }
 
@@ -606,6 +607,7 @@ export function modelSolutionForConclude(
 export function problemInputForConclude(
 	messages: readonly LhMessage[],
 	concludeCallId: string,
+	resolvedProblemId?: string,
 ): { statement?: unknown; mode?: unknown; target?: unknown; modelSolution?: unknown } | undefined {
 	let mi = messages.findIndex(
 		(m) =>
@@ -630,7 +632,9 @@ export function problemInputForConclude(
 	const explicitResultTarget = typeof (ackResult?.details as { problemCallId?: unknown } | undefined)?.problemCallId === "string"
 		? (ackResult!.details as { problemCallId: string }).problemCallId
 		: undefined;
-	const explicitTarget = explicitArgTarget || explicitResultTarget;
+	// Reports replay the open set, so even legacy conclusions can identify the
+	// sole remaining task when the most recent pose has since been parked.
+	const explicitTarget = explicitArgTarget || explicitResultTarget || resolvedProblemId;
 	if (explicitTarget) {
 		return originalProblem(messages.slice(0, mi), explicitTarget)?.input as ReturnType<typeof problemInputForConclude>;
 	}

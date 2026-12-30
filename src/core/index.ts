@@ -132,3 +132,4 @@ export * from "./exams-sim/markdown-math.ts";
 export * from "./exams-sim/paper-html.ts";
 export * from "./practice-config.ts";
 export * from "./practice-progress.ts";
+export * from "./practice-report.ts";

@@ -105,8 +105,18 @@ export function practiceProgress(
 	messages: readonly LhMessage[],
 	config: PracticeConfig = defaultPractice,
 	focusedProblemId?: string,
+	observe?: (problemId: string, message: LhMessage, event: "answer" | "help" | "reply" | "close", callId?: string) => void,
 ) {
 	const clean = cleanToolCallIds(messages);
+	const observedAnswers = new Set<string>();
+	function observeAnswer(id: string, message: Extract<LhMessage, {role:"custom"}>) {
+		if (!observe) return;
+		const batch = (message.details as {batchId?:string} | undefined)?.batchId;
+		const key = JSON.stringify([id, batch ? "batch" : "message", batch || message.id]);
+		if (observedAnswers.has(key)) return;
+		observedAnswers.add(key);
+		observe(id, message, "answer");
+	}
 	const cleanResultDetails = new Map<string, Record<string, unknown>>();
 	for (const m of messages) {
 		if (m.role === "toolResult" && !m.isError && m.details && typeof m.details === "object") {
@@ -191,11 +201,13 @@ export function practiceProgress(
 				}
 				case "help": {
 					const target = targetOpen(action.problemCallId);
+					if (target) observe?.(target.id, m, "help");
 					if (target) { target.help = action.value; target.interimPending = false; target.touched = true; }
 					break;
 				}
 				case "interim-check": {
 					const target = action.problemCallId ? problems.get(action.problemCallId) : newestOpen();
+					if (target?.status === "open") observe?.(target.id, m, "help");
 					if (target && target.status === "open") { target.interimPending = true; target.touched = true; }
 					break;
 				}
@@ -250,6 +262,7 @@ export function practiceProgress(
 				const details = m.details as { problemCallId?: string; protectedProblemIds?: unknown } | undefined;
 				const target = details?.problemCallId ? problems.get(details.problemCallId) : newestOpen();
 				if (target && target.status === "open") {
+					if (!target.pluginProblem && (details?.problemCallId || openOrder.length === 1)) observeAnswer(target.id, m);
 					target.answered = true;
 					target.submitted = true;
 					target.touched = true;
@@ -267,6 +280,9 @@ export function practiceProgress(
 					? openOrder.map(id => problems.get(id)).find(p => p?.status === "open" && p.pluginProblem?.problemId === submitted.problemId)
 					: undefined;
 				const target = matched ?? (submitted ? undefined : newestOpen());
+				if (matched && submitted && matched.pluginProblem?.pluginId === submitted.pluginId &&
+					matched.pluginProblem.typeId === submitted.typeId && matched.pluginProblem.contractVersion === submitted.contractVersion)
+					observeAnswer(matched.id, m);
 				if (target) { target.answered = true; target.submitted = true; target.touched = true; target.interimPending = false; }
 			}
 			if (m.customType === "side-question" && m.content) {
@@ -322,6 +338,7 @@ export function practiceProgress(
 				const openList = openOrder.map(id => problems.get(id)).filter((p): p is InternalProblem => !!p && p.status === "open");
 				const helped = openList.filter(p => p.help || p.interimPending);
 				if (helped.length > 0) {
+					if (helped.length === 1) observe?.(helped[0]!.id, m, "reply");
 					for (const p of helped) p.assisted = true;
 				} else if (openList.length === 1 && !closesHere && !posesHere) {
 					openList[0]!.uncertain = true;
@@ -337,6 +354,8 @@ export function practiceProgress(
 				const target = targetOpen(argTarget || ackTarget);
 				if (target) {
 					if (b.arguments.outcome !== "dismissed") {
+						if ((argTarget || ackTarget || openOrder.length === 1) && !(argTarget && ackTarget && argTarget !== ackTarget))
+							observe?.(target.id, m, "close", b.id);
 						completed++;
 						concludedIds.push(target.id);
 						target.status = "concluded";
@@ -481,7 +500,11 @@ export function practiceProgress(
 }
 
 export function practiceBrief(config: PracticeConfig, messages: readonly LhMessage[]) {
-	const p = practiceProgress(messages, config);
+	const answers = new Map<string, string[]>();
+	const p = practiceProgress(messages, config, undefined, (id, m, event) => {
+		if (event === "answer") answers.set(id, [...(answers.get(id) ?? []), m.id]);
+	});
+	const revisions = [...answers].filter(([id, ids]) => p.openIds.includes(id) && ids.length > 1);
 	const activeConfig: PracticeConfig = { ...config, difficulty: p.difficulty, source: p.source, formats: p.formats, viewMode: p.viewMode };
 	const worksheetLines = p.viewMode === "worksheet" || p.openCount > 1
 		? [
@@ -493,6 +516,7 @@ export function practiceBrief(config: PracticeConfig, messages: readonly LhMessa
 		: [];
 	return [
 		"Practice preferences: " + JSON.stringify(activeConfig),
+		revisions.length ? "Submitted message IDs in order by problemCallId: " + JSON.stringify(Object.fromEntries(revisions)) : "",
 		p.replace ? "The last problem was unclear. Provide a different replacement." : "",
 		"Completed " + p.completed + " of " + p.goal + ". Budget is optional, never end automatically. Wait for explicit Next after conclusion.",
 		"On problem calls set difficulty=" + (p.level ?? "choose Easy, Medium or Hard based on topic and prior learning") +

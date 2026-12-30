@@ -333,6 +333,9 @@ export const concludeInputObject = Type.Object({
 			description: "REQUIRED when multiple worksheet problems are open — the exact toolCallId of the open problem being concluded. Optional when only one problem is active.",
 		}),
 	),
+	correctedFromMessageId: Type.Optional(Type.String({
+		description: "Only when a later submission solves a previously incorrect answer to this same problem, identify that earlier incorrect submission by its message ID from the practice brief. Never infer correction from help or a second submission alone.",
+	})),
 	outcome: Type.Union(
 		[
 			Type.Literal("solved"),

@@ -1,6 +1,4 @@
-import { PracticeReportError, readPracticeReport } from "@/src/server/practice-report";
-import { renderPracticeReportHtml } from "@/src/server/practice-report-pdf";
-import { renderHtmlToPdfBuffer } from "@/src/server/print-pdf";
+import { PracticeReportError, readPracticeReport, renderPracticeReportHtml, renderHtmlToPdfBuffer } from "@/src/server";
 
 const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 
