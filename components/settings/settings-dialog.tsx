@@ -1000,6 +1000,9 @@ export function SettingsDialogBody({
 											write("learner", next)
 										}
 										onLearnerPatch={patchLearner}
+										onOpenProfile={() => {
+											onClose();
+										}}
 									/>
 								</SettingsSection>
 							)}

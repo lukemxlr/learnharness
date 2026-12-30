@@ -1,6 +1,6 @@
 import { DashboardPage } from "@/components/dashboard/dashboard-page";
 import { Home } from "@/components/home";
-import { getDashboardSnapshot, readSettingsRecord } from "@/src/server";
+import { getDashboardSnapshot, getPersonalProfile, readSettingsRecord } from "@/src/server";
 import { resolveSettings, slotsConfigured } from "@/src/core";
 import { requirePageAuth } from "./_lib/auth.ts";
 
@@ -17,5 +17,12 @@ export default async function HomePage() {
 		);
 	}
 	const initialSnapshot = getDashboardSnapshot();
-	return <DashboardPage initialSnapshot={initialSnapshot} initialConfigured={slotsConfigured(record?.models)} />;
+	const initialProfile = getPersonalProfile();
+	return (
+		<DashboardPage
+			initialSnapshot={initialSnapshot}
+			initialConfigured={slotsConfigured(record?.models)}
+			initialProfile={initialProfile}
+		/>
+	);
 }

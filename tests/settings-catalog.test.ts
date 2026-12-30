@@ -63,6 +63,8 @@ describe("C01 settings catalog & natural-language search", () => {
 			["Stiftfarbe im dunklen Modus", "plugin.drawing-pad.darkInkColor"],
 			["System Prompts anpassen", "agent.prompts", "agent-advanced-system"],
 			["Wissensgraph Extraktion ausschalten", "graph.enabled"],
+			["Wo bearbeite ich mein Lernprofil?", "study.personal-profile"],
+			["Zielnote und Fächer eintragen", "study.personal-profile"],
 		];
 		for (const [query, expectedId, expectedReveal] of cases) {
 			const hits = searchSettingsCatalog(catalog, query);

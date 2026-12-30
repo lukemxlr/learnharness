@@ -38,6 +38,8 @@ import type {
 	Watchpoint,
 } from "../core/contracts/learner.ts";
 import type { LibraryCatalog } from "../core/contracts/library.ts";
+import { parsePersonalProfileBody, PERSONAL_PROFILE_VERSION } from "../core/learner/personal-profile.ts";
+import { PERSONAL_PROFILE_KV_KEY } from "../store/sqlite/personal-profile.ts";
 import {
 	canonicalBundlePathKey,
 	canonicalJsonString,
@@ -1009,11 +1011,37 @@ function validateExamSimulationJsonColumns(db: DatabaseSync, dbPath: string, pro
 	}
 }
 
+const STRICT_ISO_UTC_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;
+
+function isStrictIsoUtcTimestamp(value: unknown): value is string {
+	if (typeof value !== "string") return false;
+	const match = STRICT_ISO_UTC_RE.exec(value);
+	if (!match) return false;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const hour = Number(match[4]);
+	const minute = Number(match[5]);
+	const second = Number(match[6]);
+	const ms = match[7] ? Number(match[7].padEnd(3, "0")) : 0;
+	const parsed = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms));
+	return (
+		!Number.isNaN(parsed.getTime()) &&
+		parsed.getUTCFullYear() === year &&
+		parsed.getUTCMonth() === month - 1 &&
+		parsed.getUTCDate() === day &&
+		parsed.getUTCHours() === hour &&
+		parsed.getUTCMinutes() === minute &&
+		parsed.getUTCSeconds() === second &&
+		parsed.getUTCMilliseconds() === ms
+	);
+}
+
 const PRACTICE_REVIEW_KEY_PREFIX = "practice_review:";
 const PRACTICE_REVIEW_KEY_END = "practice_review;";
 
 function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
-	const stmt = db.prepare("SELECT key, payload_json FROM kv_state");
+	const stmt = db.prepare("SELECT key, updated_at, payload_json FROM kv_state");
 	for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
 		const key = String(row.key);
 		const location = `kv_state[${key}]`;
@@ -1032,6 +1060,23 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 		} else if (key.startsWith(PRACTICE_REVIEW_KEY_PREFIX)) {
 			storedString(payload, "note", dbPath, location);
 			storedStringArrayField(payload, "markedKeys", dbPath, location);
+		} else if (key === PERSONAL_PROFILE_KV_KEY) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at)) {
+				stagedSemanticFailure(dbPath, location, "kv_state.updated_at must be a valid ISO-8601 UTC timestamp");
+			}
+			if (payload.version !== PERSONAL_PROFILE_VERSION) {
+				stagedSemanticFailure(dbPath, location, `personal_profile.version must be ${PERSONAL_PROFILE_VERSION}`);
+			}
+			const parsed = parsePersonalProfileBody(payload);
+			if (!parsed.ok) {
+				stagedSemanticFailure(dbPath, location, parsed.error);
+			}
+			if (!isStrictIsoUtcTimestamp(payload.updatedAt)) {
+				stagedSemanticFailure(dbPath, location, "personal_profile.updatedAt must be a valid ISO-8601 UTC timestamp");
+			}
+			if (payload.updatedAt !== row.updated_at) {
+				stagedSemanticFailure(dbPath, location, "personal_profile.updatedAt disagrees with kv_state.updated_at");
+			}
 		}
 	}
 }
@@ -2827,6 +2872,31 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 				const existing = selectTargetKvUpdatedAt.get(row.key) as { updated_at: string } | undefined;
 				if (!existing || parseTimestampMs(row.updated_at) > parseTimestampMs(existing.updated_at)) {
 					upsertKvState.run(row.key, row.updated_at, row.payload_json);
+				}
+			}
+			const incPersonalProfile = incomingDb
+				.prepare("SELECT updated_at, payload_json FROM kv_state WHERE key = ?")
+				.get(PERSONAL_PROFILE_KV_KEY) as { updated_at: string; payload_json: string } | undefined;
+			if (incPersonalProfile) {
+				const parsedIncProfile = parsePersonalProfileBody(JSON.parse(incPersonalProfile.payload_json));
+				if (parsedIncProfile.ok && isStrictIsoUtcTimestamp(incPersonalProfile.updated_at)) {
+					const exPersonalProfile = selectTargetKvUpdatedAt.get(PERSONAL_PROFILE_KV_KEY) as
+						| { updated_at: string }
+						| undefined;
+					if (
+						!exPersonalProfile ||
+						parseTimestampMs(incPersonalProfile.updated_at) > parseTimestampMs(exPersonalProfile.updated_at)
+					) {
+						const normalizedPayload = {
+							...parsedIncProfile.profile,
+							updatedAt: incPersonalProfile.updated_at,
+						};
+						upsertKvState.run(
+							PERSONAL_PROFILE_KV_KEY,
+							incPersonalProfile.updated_at,
+							JSON.stringify(normalizedPayload),
+						);
+					}
 				}
 			}
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.

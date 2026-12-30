@@ -76,6 +76,7 @@ export * from "./attachment-delivery.ts";
 export * from "./pdf-page-inspector.ts";
 export * from "./role-engine.ts";
 export * from "./learner-memory.ts";
+export * from "./personal-profile.ts";
 export * from "./activity-index.ts";
 export * from "./goals.ts";
 export * from "./flashcards-summary.ts";

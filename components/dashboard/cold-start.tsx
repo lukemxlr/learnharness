@@ -11,6 +11,7 @@ import {
 	FolderOpenIcon,
 	GraduationCapIcon,
 	TargetIcon,
+	UserRoundIcon,
 } from "lucide-react";
 import { PracticeSetup, usePracticeSetup } from "@/components/practice-setup";
 import { Composer } from "@/components/composer";
@@ -23,15 +24,25 @@ import { registerBrowserFileDropHandler } from "@/components/file-path-drop-zone
 import { LibraryPicker } from "@/components/library/library-picker";
 import { Button } from "@/components/ui/button";
 import { IntroGuideDialog, useOnboardingSettings } from "@/components/onboarding/onboarding-guide";
-import type { AttachmentRef, LibraryRef } from "@/src/core";
+import { PersonalProfileWizardDialog } from "@/components/profile/personal-profile-editor";
+import { skipPersonalProfileClient, usePersonalProfile } from "@/components/profile/profile-store";
+import {
+	isPersonalProfileEmpty,
+	summarizePersonalProfile,
+	type AttachmentRef,
+	type LibraryRef,
+	type PersonalLearningProfile,
+} from "@/src/core";
 
 export function ColdStart({
 	initialConfigured,
+	initialProfile,
 	needsAiSetup,
 	onOpenSetup,
 	orbit,
 }: {
 	initialConfigured: boolean;
+	initialProfile?: PersonalLearningProfile;
 	needsAiSetup: boolean;
 	onOpenSetup: () => void;
 	orbit: ReactNode;
@@ -59,6 +70,11 @@ export function ColdStart({
 	const { loaded: onboardingLoaded, general: onboardingGeneral, dismissIntro } = useOnboardingSettings();
 	const [tourOpen, setTourOpen] = useState(false);
 	const [tourFallbackEl, setTourFallbackEl] = useState<HTMLElement | null>(null);
+	const { loaded: profileLoaded, profile } = usePersonalProfile(initialProfile);
+	const [profileWizardOpen, setProfileWizardOpen] = useState(false);
+	const [profileFallbackEl, setProfileFallbackEl] = useState<HTMLElement | null>(null);
+	const [profileSkipBusy, setProfileSkipBusy] = useState(false);
+	const [profileSkipError, setProfileSkipError] = useState<string | null>(null);
 
 	const handleUploadFiles = useCallback(async (files: File[]) => {
 		if (files.length === 0) return;
@@ -313,6 +329,99 @@ export function ColdStart({
 				</div>
 			)}
 
+			{/* Voluntary personal learning profile entry — strictly decoupled from model setup */}
+			{profileLoaded && (
+				isPersonalProfileEmpty(profile) && !profile.onboardingSkipped ? (
+					<div
+						data-testid="cold-start-profile-banner"
+						className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/60 px-4 py-3 text-sm"
+					>
+						<div className="flex items-center gap-2.5 min-w-0">
+							<UserRoundIcon className="size-4 shrink-0 text-[var(--study-ink)]" aria-hidden="true" />
+							<span className="text-foreground/90">
+								Want to add a voluntary learning profile? Share your background, goals, subjects, or preferences in 3 optional steps.
+							</span>
+						</div>
+						<div className="flex shrink-0 items-center gap-2">
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								data-testid="cold-start-profile-open"
+								onClick={() => {
+									setProfileFallbackEl(composerInputRef.current);
+									setProfileWizardOpen(true);
+								}}
+								className="min-h-11 px-3.5"
+							>
+								Set up profile
+							</Button>
+							<Button
+								type="button"
+								size="sm"
+								variant="ghost"
+								disabled={profileSkipBusy}
+								data-testid="cold-start-profile-skip"
+								onClick={() => {
+									setProfileSkipBusy(true);
+									setProfileSkipError(null);
+									void skipPersonalProfileClient().then((res) => {
+										setProfileSkipBusy(false);
+										if (!res.ok) setProfileSkipError(res.error);
+									});
+								}}
+								className="min-h-11 text-muted-foreground hover:text-foreground"
+							>
+								{profileSkipBusy ? "Skipping…" : "Skip"}
+							</Button>
+						</div>
+						{profileSkipError && (
+							<p role="alert" className="w-full text-xs text-error">
+								{profileSkipError}
+							</p>
+						)}
+					</div>
+				) : !isPersonalProfileEmpty(profile) ? (
+					<div
+						data-testid="cold-start-profile-summary"
+						className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/60 px-4 py-3 text-sm"
+					>
+						<div className="flex items-center gap-2.5 min-w-0">
+							<UserRoundIcon className="size-4 shrink-0 text-[var(--study-ink)]" aria-hidden="true" />
+							<div className="min-w-0">
+								<span className="block text-xs font-medium text-muted-foreground">Learning Profile</span>
+								<span className="block truncate text-foreground/90" data-testid="cold-start-profile-summary-text">
+									{summarizePersonalProfile(profile)}
+								</span>
+							</div>
+						</div>
+						<Button asChild size="sm" variant="outline" className="min-h-11 px-3.5">
+							<Link prefetch={false} href="/profile" data-testid="cold-start-profile-edit">
+								Edit profile
+							</Link>
+						</Button>
+					</div>
+				) : (
+					<div
+						data-testid="cold-start-profile-skipped"
+						className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground"
+					>
+						<span>Learning profile skipped — completely optional, you can add it anytime.</span>
+						<button
+							type="button"
+							data-testid="cold-start-profile-reopen"
+							onClick={() => {
+								setProfileFallbackEl(composerInputRef.current);
+								setProfileWizardOpen(true);
+							}}
+							className="min-h-11 px-2 text-foreground underline underline-offset-2 hover:text-foreground/80"
+						>
+							Set up profile
+						</button>
+					</div>
+				)
+			)}
+
 			<IntroGuideDialog
 				open={tourOpen}
 				returnFocusFallback={tourFallbackEl}
@@ -321,6 +430,12 @@ export function ColdStart({
 					setTourOpen(false);
 					void dismissIntro();
 				}}
+			/>
+
+			<PersonalProfileWizardDialog
+				open={profileWizardOpen}
+				returnFocusFallback={profileFallbackEl}
+				onClose={() => setProfileWizardOpen(false)}
 			/>
 		</section>
 	);

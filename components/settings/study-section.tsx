@@ -11,14 +11,17 @@
  */
 
 import { useEffect, useState } from "react";
-import { CheckCircle2Icon, ChevronDownIcon } from "lucide-react";
+import Link from "next/link";
+import { ArrowRightIcon, CheckCircle2Icon, ChevronDownIcon } from "lucide-react";
 import {
 	FACTORY_SETTINGS,
 	resolveSettings,
+	summarizePersonalProfile,
 	type DefaultExamTimerVisibility,
 	type DefaultPaperStyle,
 	type LearnerMemorySettings,
 } from "@/src/core";
+import { usePersonalProfile } from "@/components/profile/profile-store";
 import { CommitInput, SettingsGroup, SettingsRow, SettingsSegmentedControl } from "./controls.tsx";
 import { useSettingsDiscovery } from "./discovery-context.tsx";
 import { cn } from "@/lib/utils";
@@ -82,14 +85,17 @@ export function StudySection({
 	learner,
 	onLearnerChange,
 	onLearnerPatch,
+	onOpenProfile,
 }: {
 	learner: LearnerMemorySettings | undefined;
 	onLearnerChange: (next: LearnerMemorySettings) => boolean | Promise<boolean>;
 	onLearnerPatch?: (patch: Partial<LearnerMemorySettings>) => boolean | Promise<boolean>;
+	onOpenProfile?: () => void;
 }) {
 	const resolved = resolveSettings(learner === undefined ? null : { version: 1, learner }).learner;
 	const effectiveExamRefreshDays = Math.min(resolved.consolidatedRefreshDays, resolved.examSprintRefreshDays);
 	const discovery = useSettingsDiscovery();
+	const { loaded: profileLoaded, profile } = usePersonalProfile();
 	const activePreset = detectPreset(resolved);
 	const [customOpen, setCustomOpen] = useState(activePreset === "custom");
 	const [intervalError, setIntervalError] = useState<string | null>(null);
@@ -108,6 +114,34 @@ export function StudySection({
 
 	return (
 		<div className="space-y-6 font-sans" data-testid="study-settings-section">
+			<SettingsGroup label="Personal Learning Profile" testid="group-study-personal-profile">
+				<SettingsRow
+					label="Learning Profile"
+					hint="Voluntary background, learning goals, subjects, target grades, and study preferences. Separate from verified mastery."
+					testid="row-personal-profile"
+					settingId="study.personal-profile"
+				>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span
+							data-testid="settings-personal-profile-summary"
+							className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+						>
+							{profileLoaded ? summarizePersonalProfile(profile) : "Loading…"}
+						</span>
+						<Link
+							prefetch={false}
+							href="/profile"
+							data-testid="settings-open-personal-profile"
+							onClick={() => onOpenProfile?.()}
+							className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+						>
+							<span>Open Learning Profile</span>
+							<ArrowRightIcon className="size-3.5" aria-hidden="true" />
+						</Link>
+					</div>
+				</SettingsRow>
+			</SettingsGroup>
+
 			<SettingsGroup label="Review Schedule" testid="group-study-reviews">
 				<p className="text-xs text-muted-foreground leading-relaxed">
 					After your first unassisted solve on a topic, LearnHarness schedules a second check to confirm it stuck, then periodic refreshers (tightening automatically within {resolved.examSprintDays} days of an exam).

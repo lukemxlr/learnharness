@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowDownIcon, ArrowUpIcon, BookOpenCheckIcon, FolderOpenIcon, GraduationCapIcon, LayoutDashboardIcon, LayoutGridIcon, PinIcon, PinOffIcon, PlusIcon, Share2Icon, XIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, BookOpenCheckIcon, FolderOpenIcon, GraduationCapIcon, LayoutDashboardIcon, LayoutGridIcon, PinIcon, PinOffIcon, PlusIcon, Share2Icon, UserRoundIcon, XIcon } from "lucide-react";
 import { HostDialog } from "./host-dialog";
 import { focusKeyboardVisible } from "./focus-visible";
 import { placedPluginActions, PluginSidebarNavItem } from "./plugin-chrome";
@@ -17,6 +17,7 @@ const destinations = [
 	{ id: "goals", href: "/exams", label: "Study Plans", testid: "nav-exams", icon: GraduationCapIcon, title: "Study plans, roadmaps, and practice exams" },
 	{ id: "library", href: "/library", label: "Study Library", testid: "nav-study-library", icon: FolderOpenIcon, title: "Books, folders & study files" },
 	{ id: "progress", href: "/memory", label: "Progress", testid: "nav-learning-profile", icon: BookOpenCheckIcon, title: "Mastery, weak spots & due reviews" },
+	{ id: "profile", href: "/profile", label: "Learning Profile", testid: "nav-personal-profile", icon: UserRoundIcon, title: "Voluntary background, goals, subjects & study preferences" },
 	{ id: "graph", href: "/graph", label: "Knowledge Graph", testid: "nav-knowledge-graph", icon: Share2Icon, title: "Visual concept map built from your notes and lessons" },
 ];
 const today = { id: "today", href: "/dashboard", label: "Today", testid: "nav-dashboard", icon: LayoutDashboardIcon, title: "Today's study recommendations and active goals" };

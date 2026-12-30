@@ -76,6 +76,29 @@ export const MAX_RECENT_SETTINGS = 12;
 export const SETTINGS_CATALOG: readonly SettingsTargetEntry[] = [
 	// ─── Study & Reviews ───────────────────────────────────────────────────────
 	{
+		id: "study.personal-profile",
+		section: "study",
+		sectionLabel: "Study & Reviews",
+		label: "Personal Learning Profile",
+		description: "Voluntary background, learning goals, subjects, target grades, and study preferences.",
+		domTarget: "row-personal-profile",
+		keywords: [
+			"profile", "personal", "background", "school", "university", "goals", "subjects", "target", "grade",
+			"preferences", "explanation", "depth", "terminology", "hints", "address", "daily", "study", "time",
+			"lernprofil", "profil", "hintergrund", "schule", "studium", "lernziele", "faecher", "zielnote",
+			"praeferenzen", "erklaerungstiefe", "fachsprache", "hinweisstil", "anrede", "tagesziel", "lernzeit",
+		],
+		questions: [
+			"Wo bearbeite ich mein Lernprofil?",
+			"Zielnote und Fächer eintragen",
+			"Erklärungstiefe und Präferenzen festlegen",
+			"Where do I edit my personal learning profile?",
+			"Set target grade and study preferences",
+		],
+		defaultSummary: "Optional",
+		popular: true,
+	},
+	{
 		id: "study.review-pace",
 		section: "study",
 		sectionLabel: "Study & Reviews",

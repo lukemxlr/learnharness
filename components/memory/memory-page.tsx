@@ -31,6 +31,7 @@ import {
 	SlidersHorizontalIcon,
 	SparklesIcon,
 	Trash2Icon,
+	UserRoundIcon,
 } from "lucide-react";
 import { TopBar } from "@/components/top-bar";
 import { Button } from "@/components/ui/button";
@@ -656,6 +657,12 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 				<h1 className="font-title text-2xl sm:text-3xl tracking-tight truncate">Progress</h1>
 				<div className="flex-1" aria-hidden="true" />
 				<div className="relative flex shrink-0 items-center gap-1.5" data-memory-menu>
+					<Button asChild variant="outline" size="sm" className="min-h-11 gap-1.5">
+						<Link prefetch={false} href="/profile" data-testid="memory-open-personal-profile">
+							<UserRoundIcon className="size-3.5" aria-hidden="true" />
+							<span>Learning Profile</span>
+						</Link>
+					</Button>
 					<Button
 						type="button"
 						variant="outline"

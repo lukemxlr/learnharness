@@ -1,5 +1,5 @@
 export const DEFAULT_PINS = ["goals", "library", "flashcards", "progress"];
-const builtins = new Set([...DEFAULT_PINS, "graph"]);
+const builtins = new Set([...DEFAULT_PINS, "graph", "profile"]);
 
 // Persist identities only. A missing plugin may return later, so never
 // overwrite its preference just because its placement is absent today.

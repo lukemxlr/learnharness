@@ -21,7 +21,7 @@ import { useServerEvent, useServerResync } from "@/components/server-events";
 import { savedSlotsConfigured, strongKeyless } from "@/components/setup-cta";
 import { SetupDialog } from "@/components/setup-dialog";
 import { formatDaysCountdown, todayDateKey } from "@/components/ui/study-format";
-import { type DashboardSnapshot, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
+import { type DashboardSnapshot, type PersonalLearningProfile, type RecommendedAction, type TimeBudgetMinutes } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { subjectMotifFor } from "./subject-motif";
 import { ColdStart } from "./cold-start";
@@ -57,7 +57,15 @@ function useLocalDay(refresh: () => void) {
 	return useSyncExternalStore(subscribe, todayDateKey, () => "");
 }
 
-export function DashboardPage({ initialSnapshot, initialConfigured = false }: { initialSnapshot: DashboardSnapshot; initialConfigured?: boolean }) {
+export function DashboardPage({
+	initialSnapshot,
+	initialConfigured = false,
+	initialProfile,
+}: {
+	initialSnapshot: DashboardSnapshot;
+	initialConfigured?: boolean;
+	initialProfile?: PersonalLearningProfile;
+}) {
 	const router = useRouter();
 	const [snapshot, setSnapshot] = useState<DashboardSnapshot>(initialSnapshot);
 	const [budget, setBudget] = useState<TimeBudgetMinutes>(25);
@@ -342,6 +350,7 @@ export function DashboardPage({ initialSnapshot, initialConfigured = false }: { 
 					{snapshot.isColdStart ? (
 						<ColdStart
 							initialConfigured={initialConfigured}
+							initialProfile={initialProfile}
 							needsAiSetup={needsAiSetup}
 							onOpenSetup={() => setSetupOpen(true)}
 							orbit={<StudyOrbit />}
