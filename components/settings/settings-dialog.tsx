@@ -47,6 +47,7 @@ import {
 	recordRecentSettings,
 	searchSettingsCatalog,
 	toggleFavoriteSetting,
+	type AgentSettings,
 	type AppearanceSettings,
 	type CompactionSettings,
 	type DynamicPluginSettingsSource,
@@ -663,6 +664,45 @@ export function SettingsDialogBody({
 		[write, writeOrder],
 	);
 
+	// Serialized updater queue for agent settings lifted to SettingsDialog so
+	// switching tabs away from AI & Tools and back before a slow PUT settles
+	// never composes a follow-up edit from stale props or restores revoked rules.
+	const agentQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+	const agentQueuePendingRef = useRef(0);
+	const latestAgentDraftRef = useRef<AgentSettings | undefined>(undefined);
+	useEffect(() => {
+		if (agentQueuePendingRef.current === 0 && record) {
+			latestAgentDraftRef.current = record.agent;
+		}
+	}, [record]);
+	const updateAgent = useCallback(
+		(
+			updater: (prev: AgentSettings | undefined) => AgentSettings,
+			confirms?: (stored: AgentSettings) => boolean,
+		): Promise<boolean> => {
+			agentQueuePendingRef.current += 1;
+			const run = async (): Promise<boolean> => {
+				try {
+					const base = writeOrder.current.record?.agent ?? latestAgentDraftRef.current;
+					const next = updater(base);
+					const ok = await write(
+						"agent",
+						next,
+						confirms && ((stored) => confirms(stored.agent ?? {})),
+					);
+					if (ok) latestAgentDraftRef.current = writeOrder.current.record?.agent ?? next;
+					return ok;
+				} finally {
+					agentQueuePendingRef.current -= 1;
+				}
+			};
+			const chained = agentQueueRef.current.then(run, run);
+			agentQueueRef.current = chained;
+			return chained;
+		},
+		[write, writeOrder],
+	);
+
 	async function deletePromptOverride(path: string, remove: () => Promise<boolean>) {
 		const authority = writeOrder.current;
 		// DELETE only acknowledges a key removal. Don't patch a mirror that
@@ -1140,6 +1180,7 @@ export function SettingsDialogBody({
 										onSectionChange={(next, confirms) =>
 											write("agent", next, confirms && (stored => confirms(stored.agent ?? {})))
 										}
+										onAgentUpdate={updateAgent}
 										onDeletePromptOverride={deletePromptOverride}
 										onCompactionChange={(next: CompactionSettings) =>
 											write("compaction", next)

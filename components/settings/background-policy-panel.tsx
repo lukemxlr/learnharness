@@ -363,6 +363,12 @@ export function BackgroundPolicyPanel({
 								</p>
 							)}
 
+							{usage.backgroundHistory.truncated && (
+								<p className="text-[11px] text-muted-foreground" data-testid="usage-history-window-note">
+									Task &amp; model breakdowns include all saved chats plus the most recent {usage.backgroundHistory.includedEntries} background calls (older background runs beyond the {usage.backgroundHistory.maxEntries}-entry window still count in Today&apos;s durable totals).
+								</p>
+							)}
+
 							{usage.byTask.length > 0 && (
 								<div className="space-y-1" data-testid="usage-by-task">
 									<div className="font-medium text-foreground">By task</div>

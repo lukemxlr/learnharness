@@ -36,7 +36,7 @@ import {
 } from "../core/background-policy.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
-import { subscriptionLabels, sumSteps } from "../core/prices.ts";
+import { subscriptionLabels } from "../core/prices.ts";
 import {
 	ModelsNotConfiguredError,
 	ProviderKeyMissingError,
@@ -49,11 +49,13 @@ import { resolveRoleSpec } from "../core/settings-resolution.ts";
 import { withAppReadTransaction, withAppTransaction } from "../store/sqlite/db.ts";
 import {
 	appendBackgroundUsageEntry,
+	MAX_BACKGROUND_USAGE_LEDGER_ENTRIES,
 	readBackgroundUsageState,
+	type BackgroundEntryBillingDelta,
 	type StoredBackgroundUsageState,
 } from "../store/sqlite/background-usage.ts";
 import { providerKeyPresent } from "./keys.ts";
-import { callCost, turnCost } from "./pricing.ts";
+import { callCost } from "./pricing.ts";
 import { effectiveSettings, stores } from "./stores.ts";
 import { VisionCapabilityRequiredError } from "./role-engine-errors.ts";
 
@@ -62,6 +64,7 @@ export type BackgroundPolicyBlockCode =
 	| "provider_blocked"
 	| "call_limit"
 	| "budget_limit"
+	| "ledger_unavailable"
 	| "subscription_background_disallowed"
 	| "no_allowed_model";
 
@@ -122,12 +125,187 @@ function adjustPendingForDay(day: string, delta: number): void {
 	else map.set(day, next);
 }
 
+// Process-wide in-flight priced API call counter & per-day FIFO budget mutex so two concurrent
+// priced API requests can never both pass dailyApiBudgetUsd before the first commits its realized USD spend.
+const PENDING_PRICED_KEY = Symbol.for("lh.background-policy.pendingPriced.v1");
+function pendingPricedReservations(): Map<string, number> {
+	const g = globalThis as typeof globalThis & { [PENDING_PRICED_KEY]?: Map<string, number> };
+	return (g[PENDING_PRICED_KEY] ??= new Map());
+}
+function pendingPricedCountForDay(day: string): number {
+	return pendingPricedReservations().get(day) ?? 0;
+}
+function adjustPendingPricedForDay(day: string, delta: number): void {
+	const map = pendingPricedReservations();
+	const next = Math.max(0, (map.get(day) ?? 0) + delta);
+	if (next === 0) map.delete(day);
+	else map.set(day, next);
+}
+
+interface BudgetLockWaiter {
+	resolve: (release: () => void) => void;
+	reject: (err: Error) => void;
+	cancelled: boolean;
+}
+interface BudgetDayLock {
+	held: boolean;
+	waiters: BudgetLockWaiter[];
+}
+const PRICED_LOCK_KEY = Symbol.for("lh.background-policy.pricedBudgetLock.v1");
+function pricedBudgetLocks(): Map<string, BudgetDayLock> {
+	const g = globalThis as typeof globalThis & { [PRICED_LOCK_KEY]?: Map<string, BudgetDayLock> };
+	return (g[PRICED_LOCK_KEY] ??= new Map());
+}
+function acquirePricedBudgetTurn(day: string, signal?: AbortSignal): Promise<() => void> {
+	if (signal?.aborted) {
+		return Promise.reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+	}
+	const locks = pricedBudgetLocks();
+	let lock = locks.get(day);
+	if (!lock) {
+		lock = { held: false, waiters: [] };
+		locks.set(day, lock);
+	}
+	const makeRelease = (targetLock: BudgetDayLock) => {
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			while (targetLock.waiters.length > 0) {
+				const next = targetLock.waiters.shift()!;
+				if (next.cancelled) continue;
+				next.resolve(makeRelease(targetLock));
+				return;
+			}
+			targetLock.held = false;
+			if (locks.get(day) === targetLock && targetLock.waiters.length === 0) {
+				locks.delete(day);
+			}
+		};
+	};
+	if (!lock.held) {
+		lock.held = true;
+		return Promise.resolve(makeRelease(lock));
+	}
+	return new Promise<() => void>((resolve, reject) => {
+		const waiter: BudgetLockWaiter = {
+			resolve: (rel) => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve(rel);
+			},
+			reject: (err) => {
+				signal?.removeEventListener("abort", onAbort);
+				reject(err);
+			},
+			cancelled: false,
+		};
+		const onAbort = () => {
+			waiter.cancelled = true;
+			waiter.reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		lock!.waiters.push(waiter);
+	});
+}
+
+// In-memory durable fallback for admitted calls whose SQLite commit failed transiently:
+// keeps quota enforcement fail-closed for the day instead of silently losing an admitted call.
+interface UnflushedDayDelta {
+	calls: number;
+	knownApiUsd: number;
+	unpricedCalls: number;
+	subscriptionCalls: number;
+	cliCalls: number;
+	subscriptionProviders: Set<string>;
+	cliProviders: Set<string>;
+}
+const UNFLUSHED_KEY = Symbol.for("lh.background-policy.unflushedDeltas.v1");
+function unflushedDeltas(): Map<string, UnflushedDayDelta> {
+	const g = globalThis as typeof globalThis & { [UNFLUSHED_KEY]?: Map<string, UnflushedDayDelta> };
+	return (g[UNFLUSHED_KEY] ??= new Map());
+}
+function recordUnflushedDelta(day: string, delta: BackgroundEntryBillingDelta): void {
+	const map = unflushedDeltas();
+	let cur = map.get(day);
+	if (!cur) {
+		cur = {
+			calls: 0,
+			knownApiUsd: 0,
+			unpricedCalls: 0,
+			subscriptionCalls: 0,
+			cliCalls: 0,
+			subscriptionProviders: new Set(),
+			cliProviders: new Set(),
+		};
+		map.set(day, cur);
+	}
+	cur.calls += 1;
+	if (delta.billing === "api" && delta.knownApiUsd > 0) {
+		cur.knownApiUsd = Math.round((cur.knownApiUsd + delta.knownApiUsd) * 1e8) / 1e8;
+	} else if (delta.billing === "subscription") {
+		cur.subscriptionCalls += 1;
+		for (const label of delta.providerLabels ?? []) cur.subscriptionProviders.add(label);
+	} else if (delta.billing === "cli") {
+		cur.cliCalls += 1;
+		for (const label of delta.providerLabels ?? []) cur.cliProviders.add(label);
+	} else {
+		cur.unpricedCalls += 1;
+	}
+}
+function applyUnflushedDelta(usage: TodayBackgroundUsage): TodayBackgroundUsage {
+	const extra = unflushedDeltas().get(usage.day);
+	if (!extra) return usage;
+	return {
+		...usage,
+		calls: usage.calls + extra.calls,
+		knownApiUsd: Math.round((usage.knownApiUsd + extra.knownApiUsd) * 1e8) / 1e8,
+		unpricedCalls: usage.unpricedCalls + extra.unpricedCalls,
+		subscriptionCalls: usage.subscriptionCalls + extra.subscriptionCalls,
+		subscriptionProviders: [...new Set([...usage.subscriptionProviders, ...extra.subscriptionProviders])],
+		cliCalls: usage.cliCalls + extra.cliCalls,
+		cliProviders: [...new Set([...usage.cliProviders, ...extra.cliProviders])],
+	};
+}
+
 function readUsageStateSafe(): StoredBackgroundUsageState {
 	try {
 		return withAppReadTransaction((db) => readBackgroundUsageState(db));
 	} catch {
 		return { version: 1, entries: [], daily: {} };
 	}
+}
+
+function readUsageStateStrict(role: string): StoredBackgroundUsageState {
+	try {
+		return withAppReadTransaction((db) => readBackgroundUsageState(db));
+	} catch {
+		throw new BackgroundPolicyBlockedError(
+			"ledger_unavailable",
+			role,
+			"Could not read the background usage ledger to verify daily limits; blocking background dispatch.",
+		);
+	}
+}
+
+export function summarizeBackgroundUsageEntry(
+	entry: Pick<
+		BackgroundUsageLedgerEntry,
+		"model" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens"
+	>,
+): BackgroundEntryBillingDelta {
+	const price = entryPrice(entry);
+	const billing = classifyModelBilling(entry.model, price !== null);
+	const providerLabels =
+		billing === "subscription"
+			? subscriptionLabels([entry.model])
+			: billing === "cli"
+				? [cliLabelFor(entry.model)]
+				: undefined;
+	return {
+		knownApiUsd: billing === "api" && price !== null ? price : 0,
+		billing,
+		providerLabels,
+	};
 }
 
 function entryPrice(
@@ -163,33 +341,19 @@ export function recordBackgroundUsage(
 		at,
 		day: localCalendarDay(new Date(at)),
 	};
-	const price = entryPrice(full);
-	const billing = classifyModelBilling(full.model, price !== null);
-	const providerLabels =
-		billing === "subscription"
-			? subscriptionLabels([full.model])
-			: billing === "cli"
-				? [cliLabelFor(full.model)]
-				: undefined;
+	const delta = summarizeBackgroundUsageEntry(full);
 	try {
-		withAppTransaction((db) =>
-			appendBackgroundUsageEntry(db, full, {
-				knownApiUsd: billing === "api" && price !== null ? price : 0,
-				billing,
-				providerLabels,
-			}),
-		);
+		withAppTransaction((db) => appendBackgroundUsageEntry(db, full, delta));
 	} catch {
-		// Never break an active background run if an unbootstrapped unit test lacks a DB.
+		// Retain admitted call & USD spend in-memory so transient SQLite write errors never open a quota hole.
+		recordUnflushedDelta(full.day, delta);
 	}
 }
 
-export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroundUsage {
-	const day = localCalendarDay(now);
-	const state = readUsageStateSafe();
+function foldTodayFromState(state: StoredBackgroundUsageState, day: string): TodayBackgroundUsage {
 	const durable = state.daily[day];
 	if (durable) {
-		return {
+		return applyUnflushedDelta({
 			day,
 			calls: durable.calls,
 			knownApiUsd: durable.knownApiUsd,
@@ -198,7 +362,7 @@ export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroun
 			subscriptionProviders: [...(durable.subscriptionProviders ?? [])],
 			cliCalls: durable.cliCalls,
 			cliProviders: [...(durable.cliProviders ?? [])],
-		};
+		});
 	}
 
 	// Legacy fallback when daily counter map is absent (e.g. pre-daily backup entries).
@@ -228,7 +392,7 @@ export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroun
 		}
 	}
 
-	return {
+	return applyUnflushedDelta({
 		day,
 		calls,
 		knownApiUsd,
@@ -237,7 +401,17 @@ export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroun
 		subscriptionProviders: [...subscriptionProviders],
 		cliCalls,
 		cliProviders: [...cliProviders],
-	};
+	});
+}
+
+export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroundUsage {
+	const day = localCalendarDay(now);
+	return foldTodayFromState(readUsageStateSafe(), day);
+}
+
+function readTodayBackgroundUsageStrict(role: string, now: Date = new Date()): TodayBackgroundUsage {
+	const day = localCalendarDay(now);
+	return foldTodayFromState(readUsageStateStrict(role), day);
 }
 
 function legacyFlagsFromSettings(record: UserSettings | null) {
@@ -336,8 +510,12 @@ export function assertBackgroundDispatchAllowed(
 			`${spec.provider}:${spec.id}`,
 		);
 	}
-	if (category && policy) {
-		const today = readTodayBackgroundUsage();
+	const hasActiveLimit =
+		policy?.dailyCallLimit !== undefined && policy.dailyCallLimit !== null
+			? true
+			: policy?.dailyApiBudgetUsd !== undefined && policy.dailyApiBudgetUsd !== null;
+	if (category && policy && hasActiveLimit) {
+		const today = readTodayBackgroundUsageStrict(role);
 		const effectiveCalls = today.calls + pendingCountForDay(today.day);
 		const verdict = evaluateBackgroundLimits(
 			{ calls: effectiveCalls, knownApiUsd: today.knownApiUsd },
@@ -350,7 +528,8 @@ export function assertBackgroundDispatchAllowed(
 	}
 }
 
-/** Atomically validate and reserve 1 daily call slot synchronously before network dispatch. */
+/** Atomically validate and reserve 1 daily call slot (plus priced-API exclusivity when
+ *  a daily API USD budget is configured) synchronously before network dispatch. */
 function reserveBackgroundDispatch(
 	role: GuardedRoleId,
 	spec: ResolvedModelSpec,
@@ -360,22 +539,38 @@ function reserveBackgroundDispatch(
 	release: () => void;
 } {
 	assertBackgroundDispatchAllowed(role, spec, options);
+	const record = stores.settingsStore.readSettings();
+	const policy = record?.agent?.backgroundPolicy;
+	const budgetActive = policy?.dailyApiBudgetUsd !== undefined && policy.dailyApiBudgetUsd !== null;
+	const isPriced = budgetActive && candidateCountsTowardApiUsd(spec.provider, spec.id);
 	const day = localCalendarDay();
+	if (isPriced && pendingPricedCountForDay(day) > 0) {
+		throw new BackgroundPolicyBlockedError(
+			"budget_limit",
+			role,
+			"Another priced background API call is already in flight against the daily API USD budget.",
+			spec.provider,
+		);
+	}
 	adjustPendingForDay(day, 1);
+	if (isPriced) adjustPendingPricedForDay(day, 1);
 	let settled = false;
 	const release = () => {
 		if (settled) return;
 		settled = true;
 		adjustPendingForDay(day, -1);
+		if (isPriced) adjustPendingPricedForDay(day, -1);
 	};
 	const commit = (entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day">) => {
 		if (settled) return;
 		settled = true;
-		// Record durably BEFORE releasing in-flight reservation so concurrent checks never see a dip.
+		// Record durably (or into unflushed fallback) BEFORE releasing in-flight reservations
+		// so concurrent checks never observe a dip.
 		try {
 			recordBackgroundUsage(entry);
 		} finally {
 			adjustPendingForDay(day, -1);
+			if (isPriced) adjustPendingPricedForDay(day, -1);
 		}
 	};
 	return { commit, release };
@@ -454,7 +649,10 @@ export function resolveBackgroundCandidateSpecs(
 	const seen = new Set<string>();
 	const candidates: ResolvedModelSpec[] = [];
 	let firstError: Error | null = null;
-	const today = category && policy ? readTodayBackgroundUsage() : null;
+	const hasActiveLimit =
+		(policy?.dailyCallLimit !== undefined && policy.dailyCallLimit !== null) ||
+		(policy?.dailyApiBudgetUsd !== undefined && policy.dailyApiBudgetUsd !== null);
+	const today = category && policy && hasActiveLimit ? readTodayBackgroundUsageStrict(role) : null;
 	const effectiveCalls = today ? today.calls + pendingCountForDay(today.day) : 0;
 
 	for (const { spec, isFallback } of rawList) {
@@ -620,153 +818,180 @@ export function createGuardedBackgroundEngine(
 					out.end(msg);
 					return;
 				}
-				let reservation: ReturnType<typeof reserveBackgroundDispatch>;
+				const livePolicy = stores.settingsStore.readSettings()?.agent?.backgroundPolicy;
+				const needsPricedBudgetTurn =
+					category !== null &&
+					livePolicy?.dailyApiBudgetUsd !== undefined &&
+					livePolicy.dailyApiBudgetUsd !== null &&
+					candidateCountsTowardApiUsd(candidate.provider, candidate.id);
+				let releasePricedTurn: (() => void) | undefined;
+				if (needsPricedBudgetTurn) {
+					try {
+						releasePricedTurn = await acquirePricedBudgetTurn(localCalendarDay(), signal);
+					} catch (err) {
+						const msg = makeErrorMessage(initialEngine.model, err, Boolean(signal?.aborted));
+						out.push({ type: "error", reason: msg.stopReason === "aborted" ? "aborted" : "error", error: msg });
+						out.end(msg);
+						return;
+					}
+				}
 				try {
-					reservation = reserveBackgroundDispatch(role, candidate, {
-						automatic,
-						background,
-						requireVision,
-					});
-				} catch (err) {
-					if (
-						err instanceof BackgroundPolicyBlockedError &&
-						(err.code === "task_disabled" || err.code === "call_limit")
-					) {
-						const msg = makeErrorMessage(initialEngine.model, err, false);
+					if (signal?.aborted) {
+						const msg = makeErrorMessage(initialEngine.model, new Error("Aborted"), true);
+						out.push({ type: "error", reason: "aborted", error: msg });
+						out.end(msg);
+						return;
+					}
+					let reservation: ReturnType<typeof reserveBackgroundDispatch>;
+					try {
+						reservation = reserveBackgroundDispatch(role, candidate, {
+							automatic,
+							background,
+							requireVision,
+						});
+					} catch (err) {
+						if (
+							err instanceof BackgroundPolicyBlockedError &&
+							(err.code === "task_disabled" || err.code === "call_limit" || err.code === "ledger_unavailable")
+						) {
+							const msg = makeErrorMessage(initialEngine.model, err, false);
+							out.push({ type: "error", reason: "error", error: msg });
+							out.end(msg);
+							return;
+						}
+						lastFailure = makeErrorMessage(initialEngine.model, err, false);
+						continue;
+					}
+
+					let candidateEngine: PiEngine;
+					try {
+						candidateEngine = buildEngineForCandidate(candidate, slot, background, options.createEngine);
+					} catch (err) {
+						reservation.release();
+						lastFailure = makeErrorMessage(initialEngine.model, err, false);
+						continue;
+					}
+
+					const bufferedEvents: AssistantMessageEvent[] = [];
+					let streamedToCaller = false;
+					let terminalMessage: AssistantMessage | undefined;
+					let terminalFailed = false;
+					let terminalAborted = false;
+					let invokedTransport = false;
+
+					try {
+						invokedTransport = true;
+						const subStream = candidateEngine.streamFn(candidateEngine.model, context, streamOptions);
+						for await (const event of subStream) {
+							if (event.type === "error") {
+								terminalFailed = true;
+								terminalAborted = event.reason === "aborted" || event.error.stopReason === "aborted";
+								terminalMessage = event.error;
+								break;
+							}
+							if (event.type === "done") {
+								terminalMessage = {
+									...event.message,
+									provider: candidateEngine.model.provider,
+									model: candidateEngine.model.id,
+								};
+								if (event.message.stopReason === "error" || event.message.stopReason === "aborted") {
+									terminalFailed = true;
+									terminalAborted = event.message.stopReason === "aborted";
+									break;
+								}
+								if (!streamedToCaller) {
+									for (const ev of bufferedEvents) out.push(ev);
+									streamedToCaller = true;
+								}
+								const actualKey = `${candidateEngine.model.provider}:${candidateEngine.model.id}`;
+								if (category && usageWasAdmitted(terminalMessage.usage)) {
+									reservation.commit({
+										role,
+										category,
+										model: actualKey,
+										automatic,
+										outcome: "ok",
+										...(actualKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
+										inputTokens: terminalMessage.usage.input,
+										outputTokens: terminalMessage.usage.output,
+										cacheReadTokens: terminalMessage.usage.cacheRead,
+										cacheWriteTokens: terminalMessage.usage.cacheWrite,
+										...(terminalMessage.usage.cacheWrite1h !== undefined
+											? { cacheWrite1hTokens: terminalMessage.usage.cacheWrite1h }
+											: {}),
+									});
+								} else {
+									reservation.release();
+								}
+								out.push({ ...event, message: terminalMessage });
+								out.end(terminalMessage);
+								return;
+							}
+							if (event.type === "text_delta" || event.type === "toolcall_start" || event.type === "thinking_delta") {
+								if (!streamedToCaller) {
+									for (const ev of bufferedEvents) out.push(ev);
+									bufferedEvents.length = 0;
+									streamedToCaller = true;
+								}
+								out.push(event);
+							} else if (streamedToCaller) {
+								out.push(event);
+							} else {
+								bufferedEvents.push(event);
+							}
+						}
+					} catch (err) {
+						terminalFailed = true;
+						terminalAborted = Boolean(signal?.aborted) || (err instanceof Error && err.name === "AbortError");
+						terminalMessage = makeErrorMessage(candidateEngine.model, err, terminalAborted);
+					}
+
+					// Account admitted failure/abort attempts so failed primary + fallback accurately counts 2 calls.
+					const admittedAttempt =
+						invokedTransport && (!terminalMessage || usageWasAdmitted(terminalMessage.usage));
+					if (category && admittedAttempt) {
+						const actualKey = `${candidateEngine.model.provider}:${candidateEngine.model.id}`;
+						reservation.commit({
+							role,
+							category,
+							model: actualKey,
+							automatic,
+							outcome: terminalAborted ? "aborted" : "error",
+							...(actualKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
+							...(terminalMessage
+								? {
+										inputTokens: terminalMessage.usage.input,
+										outputTokens: terminalMessage.usage.output,
+										cacheReadTokens: terminalMessage.usage.cacheRead,
+										cacheWriteTokens: terminalMessage.usage.cacheWrite,
+										...(terminalMessage.usage.cacheWrite1h !== undefined
+											? { cacheWrite1hTokens: terminalMessage.usage.cacheWrite1h }
+											: {}),
+									}
+								: {}),
+						});
+					} else {
+						reservation.release();
+					}
+
+					if (terminalAborted || signal?.aborted) {
+						const msg = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Aborted"), true);
+						out.push({ type: "error", reason: "aborted", error: msg });
+						out.end(msg);
+						return;
+					}
+					if (streamedToCaller) {
+						const msg = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Provider stream interrupted"), false);
 						out.push({ type: "error", reason: "error", error: msg });
 						out.end(msg);
 						return;
 					}
-					lastFailure = makeErrorMessage(initialEngine.model, err, false);
-					continue;
+					lastFailure = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Provider returned no response"), false);
+					if (!terminalFailed) break;
+				} finally {
+					releasePricedTurn?.();
 				}
-
-				let candidateEngine: PiEngine;
-				try {
-					candidateEngine = buildEngineForCandidate(candidate, slot, background, options.createEngine);
-				} catch (err) {
-					reservation.release();
-					lastFailure = makeErrorMessage(initialEngine.model, err, false);
-					continue;
-				}
-
-				const bufferedEvents: AssistantMessageEvent[] = [];
-				let streamedToCaller = false;
-				let terminalMessage: AssistantMessage | undefined;
-				let terminalFailed = false;
-				let terminalAborted = false;
-				let invokedTransport = false;
-
-				try {
-					invokedTransport = true;
-					const subStream = candidateEngine.streamFn(candidateEngine.model, context, streamOptions);
-					for await (const event of subStream) {
-						if (event.type === "error") {
-							terminalFailed = true;
-							terminalAborted = event.reason === "aborted" || event.error.stopReason === "aborted";
-							terminalMessage = event.error;
-							break;
-						}
-						if (event.type === "done") {
-							terminalMessage = {
-								...event.message,
-								provider: candidateEngine.model.provider,
-								model: candidateEngine.model.id,
-							};
-							if (event.message.stopReason === "error" || event.message.stopReason === "aborted") {
-								terminalFailed = true;
-								terminalAborted = event.message.stopReason === "aborted";
-								break;
-							}
-							if (!streamedToCaller) {
-								for (const ev of bufferedEvents) out.push(ev);
-								streamedToCaller = true;
-							}
-							const actualKey = `${candidateEngine.model.provider}:${candidateEngine.model.id}`;
-							if (category && usageWasAdmitted(terminalMessage.usage)) {
-								reservation.commit({
-									role,
-									category,
-									model: actualKey,
-									automatic,
-									outcome: "ok",
-									...(actualKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
-									inputTokens: terminalMessage.usage.input,
-									outputTokens: terminalMessage.usage.output,
-									cacheReadTokens: terminalMessage.usage.cacheRead,
-									cacheWriteTokens: terminalMessage.usage.cacheWrite,
-									...(terminalMessage.usage.cacheWrite1h !== undefined
-										? { cacheWrite1hTokens: terminalMessage.usage.cacheWrite1h }
-										: {}),
-								});
-							} else {
-								reservation.release();
-							}
-							out.push({ ...event, message: terminalMessage });
-							out.end(terminalMessage);
-							return;
-						}
-						if (event.type === "text_delta" || event.type === "toolcall_start" || event.type === "thinking_delta") {
-							if (!streamedToCaller) {
-								for (const ev of bufferedEvents) out.push(ev);
-								bufferedEvents.length = 0;
-								streamedToCaller = true;
-							}
-							out.push(event);
-						} else if (streamedToCaller) {
-							out.push(event);
-						} else {
-							bufferedEvents.push(event);
-						}
-					}
-				} catch (err) {
-					terminalFailed = true;
-					terminalAborted = Boolean(signal?.aborted) || (err instanceof Error && err.name === "AbortError");
-					terminalMessage = makeErrorMessage(candidateEngine.model, err, terminalAborted);
-				}
-
-				// Account admitted failure/abort attempts so failed primary + fallback accurately counts 2 calls.
-				const admittedAttempt =
-					invokedTransport && (!terminalMessage || usageWasAdmitted(terminalMessage.usage));
-				if (category && admittedAttempt) {
-					const actualKey = `${candidateEngine.model.provider}:${candidateEngine.model.id}`;
-					reservation.commit({
-						role,
-						category,
-						model: actualKey,
-						automatic,
-						outcome: terminalAborted ? "aborted" : "error",
-						...(actualKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
-						...(terminalMessage
-							? {
-									inputTokens: terminalMessage.usage.input,
-									outputTokens: terminalMessage.usage.output,
-									cacheReadTokens: terminalMessage.usage.cacheRead,
-									cacheWriteTokens: terminalMessage.usage.cacheWrite,
-									...(terminalMessage.usage.cacheWrite1h !== undefined
-										? { cacheWrite1hTokens: terminalMessage.usage.cacheWrite1h }
-										: {}),
-								}
-							: {}),
-					});
-				} else {
-					reservation.release();
-				}
-
-				if (terminalAborted || signal?.aborted) {
-					const msg = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Aborted"), true);
-					out.push({ type: "error", reason: "aborted", error: msg });
-					out.end(msg);
-					return;
-				}
-				if (streamedToCaller) {
-					const msg = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Provider stream interrupted"), false);
-					out.push({ type: "error", reason: "error", error: msg });
-					out.end(msg);
-					return;
-				}
-				lastFailure = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Provider returned no response"), false);
-				if (!terminalFailed) break;
 			}
 
 			const finalError = lastFailure ?? makeErrorMessage(initialEngine.model, new Error("All candidate models failed"), false);
@@ -803,7 +1028,7 @@ export function createGuardedBackgroundEngine(
 
 	if (category) {
 		Object.defineProperty(guardedStreamFn, WORKER_RECORD_USAGE_KEY, {
-			value: (usage: Usage, actualModel?: string) => {
+			value: (usage: Usage, actualModel?: string, outcome: "ok" | "error" | "aborted" = "ok") => {
 				if (!usageWasAdmitted(usage)) return;
 				const modelKey = actualModel ?? `${initialEngine.model.provider}:${initialEngine.model.id}`;
 				recordBackgroundUsage({
@@ -811,7 +1036,7 @@ export function createGuardedBackgroundEngine(
 					category,
 					model: modelKey,
 					automatic,
-					outcome: "ok",
+					outcome,
 					...(modelKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
 					inputTokens: usage.input,
 					outputTokens: usage.output,
@@ -1051,25 +1276,31 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 		modelMap.set(modelId, mRow);
 	}
 
-	// 1. Saved conversation turns
+	// 1. Saved conversation turns (count each individual model step, not 1 per multi-step turn)
 	try {
 		for (const meta of stores.chatStore.listChats()) {
 			const chat = stores.chatStore.getChat(meta.id);
 			if (!chat?.turns?.length) continue;
 			for (const turn of chat.turns) {
-				const summed = sumSteps(turn.steps);
-				foldCall("conversation", turn.model, summed, turnCost(turn));
+				for (const step of turn.steps) {
+					const stepModel = step.model ?? turn.model;
+					foldCall("conversation", stepModel, step, callCost(step, stepModel));
+				}
 			}
 		}
 	} catch {
 		// Ignore store read error on unbootstrapped profiles.
 	}
 
-	// 2. Background usage ledger (C05 authoritative per-call ledger)
-	const ledger = readUsageStateSafe().entries;
+	// 2. Background usage ledger (C05 recent-entry window; durable daily counts live in state.daily)
+	const usageState = readUsageStateSafe();
+	const ledger = usageState.entries;
 	for (const entry of ledger) {
 		foldCall(entry.category, entry.model, entry);
 	}
+	const durableRecordedCalls = Object.values(usageState.daily).reduce((sum, d) => sum + d.calls, 0);
+	const backgroundHistoryTruncated =
+		ledger.length >= MAX_BACKGROUND_USAGE_LEDGER_ENTRIES || durableRecordedCalls > ledger.length;
 
 	const byTask: TaskUsageRow[] = [...taskMap.values()]
 		.sort((a, b) => b.calls - a.calls)
@@ -1144,6 +1375,11 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 		byTask,
 		byModel,
 		recentRuns,
+		backgroundHistory: {
+			includedEntries: ledger.length,
+			maxEntries: MAX_BACKGROUND_USAGE_LEDGER_ENTRIES,
+			truncated: backgroundHistoryTruncated,
+		},
 	};
 }
 

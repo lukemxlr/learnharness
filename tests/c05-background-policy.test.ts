@@ -26,6 +26,7 @@ const {
 	BACKGROUND_USAGE_KV_KEY,
 	isValidBackgroundUsagePayload,
 	mergeBackgroundUsageLedgers,
+	mergeBackgroundUsageStates,
 	readBackgroundUsageLedger,
 } = await import("../src/store/sqlite/background-usage.ts");
 const {
@@ -37,14 +38,18 @@ const {
 	readTodayBackgroundUsage,
 	recordBackgroundUsage,
 	specSupportsVision,
+	summarizeBackgroundUsageEntry,
 } = await import("../src/server/background-policy.ts");
 const { VisionCapabilityRequiredError } = await import("../src/server/role-engine.ts");
 const {
 	configureWorkerRequestAdmission,
+	createNativeAcpPolicyHooks,
 	createWorkerRequestScope,
 	refreshWorkerRequestAdmission,
 } = await import("../src/agent/worker-request-admission.ts");
 const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
+const { runPdfReaderAgent } = await import("../src/agent/subagents/pdf-reader.ts");
+const { runVisualMaker } = await import("../src/agent/subagents/visual-maker.ts");
 const { createExtractionPipeline } = await import("../src/agent/subagents/extraction.ts");
 const { setAntigravityModels } = await import("../src/agent/antigravity/catalog.ts");
 const { ANTIGRAVITY_MINIMUM_VERSION } = await import("../src/core/contracts/antigravity.ts");
@@ -88,6 +93,10 @@ function clearLedger() {
 	withAppTransaction((db) => {
 		db.prepare("DELETE FROM kv_state WHERE key = ?").run(BACKGROUND_USAGE_KV_KEY);
 	});
+	const unflushed = (globalThis as Record<symbol, Map<string, unknown> | undefined>)[
+		Symbol.for("lh.background-policy.unflushedDeltas.v1")
+	];
+	unflushed?.clear();
 }
 
 function fakeModel(provider: string, id: string, image = false): Model<Api> {
@@ -809,5 +818,379 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		let usage2 = accumulateJobUsage(undefined, "chatgpt:gpt-5", { inputTokens: 5000, outputTokens: 2000 });
 		usage2 = accumulateJobUsage(usage2, "anthropic:claude-sonnet-4-5", { inputTokens: 1000, outputTokens: 500 });
 		assert.equal(jobCost({ usage: usage2 }, pricer), 0.02);
+	});
+
+	it("P1 re-review: native PDF and visual ACP workers honor queued revocation and never invoke binary", async () => {
+		const fakeBinDir = path.join(TEST_ROOT, "fake-agy-bin-2");
+		fs.mkdirSync(fakeBinDir, { recursive: true });
+		const fakeBin = path.join(fakeBinDir, process.platform === "win32" ? "agy.exe" : "agy");
+		fs.writeFileSync(fakeBin, "", { mode: 0o755 });
+		const dummyPdf = path.join(TEST_ROOT, "dummy.pdf");
+		// Minimal syntactically valid 1-page PDF that passes pdfjs probeReadable()
+		const objs = [
+			"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+			"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+			"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n",
+		];
+		let pdfBuf = "%PDF-1.4\n";
+		const offsets = [0];
+		for (const o of objs) {
+			offsets.push(Buffer.byteLength(pdfBuf, "utf8"));
+			pdfBuf += o;
+		}
+		const xrefPos = Buffer.byteLength(pdfBuf, "utf8");
+		pdfBuf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+		for (let i = 1; i < offsets.length; i++) {
+			pdfBuf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+		}
+		pdfBuf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+		fs.writeFileSync(dummyPdf, pdfBuf, "utf8");
+		const prevPath = process.env.PATH;
+		const agStateKey = Symbol.for("lh.antigravity.catalog-state");
+		const prevAgState = (globalThis as Record<symbol, unknown>)[agStateKey];
+		process.env.PATH = `${fakeBinDir}${path.delimiter}${prevPath ?? ""}`;
+		setAntigravityModels([{ id: "gemini-3-flash", name: "Gemini 3 Flash", reasoning: false, image: true } as never]);
+		(globalThis as Record<symbol, unknown>)[agStateKey] = {
+			binary: fakeBin,
+			status: {
+				state: "meets-minimum",
+				minimumVersion: ANTIGRAVITY_MINIMUM_VERSION,
+				version: ANTIGRAVITY_MINIMUM_VERSION,
+			},
+			checkedAt: Date.now(),
+		};
+
+		try {
+			configureWorkerRequestAdmission(() => 1);
+			let releaseBlocker!: () => void;
+			const blockerStarted = new Promise<void>((resolve) => {
+				const blockerScope = createWorkerRequestScope((model) => {
+					resolve();
+					const s = new AssistantMessageEventStream();
+					new Promise<void>((r) => {
+						releaseBlocker = r;
+					}).then(() => {
+						const msg = okMessage(model, "done");
+						s.push({ type: "done", reason: "stop", message: msg });
+						s.end(msg);
+					});
+					return s;
+				});
+				void blockerScope.streamFn(fakeModel("openai", "gpt-4o-mini"), normalizeContext({ messages: [] }), {}).result();
+			});
+			await blockerStarted;
+
+			const current = stores.settingsStore.readSettings()!;
+			stores.settingsStore.writeSettings({
+				...current,
+				antigravity: { enabled: true },
+				agent: { ...current.agent, backgroundPolicy: { allowedProviders: ["antigravity", "openai"] } },
+			});
+			const makeAgEngine = (role: "pdfReader" | "visualMaker") =>
+				createGuardedBackgroundEngine(role, {
+					automatic: true,
+					background: true,
+					model: { provider: "antigravity", id: "gemini-3-flash" },
+					createEngine: (spec) => ({
+						model: fakeModel(spec.provider, spec.id, true),
+						level: "off",
+						streamFn: () => {
+							throw new Error("Pi stream must not run for native ACP");
+						},
+					}),
+				});
+
+			let pdfAcpCalls = 0;
+			const pdfPromise = runPdfReaderAgent(
+				{ path: dummyPdf, question: "Summarize page 1" },
+				{
+					engine: makeAgEngine("pdfReader"),
+					runAcp: (async () => {
+						pdfAcpCalls += 1;
+						throw new Error("pdf ACP must not run after revocation");
+					}) as never,
+				},
+			);
+
+			let visualAcpCalls = 0;
+			const visualPromise = runVisualMaker(
+				{ brief: "Draw a triangle" },
+				{
+					engine: makeAgEngine("visualMaker"),
+					runAcp: (async () => {
+						visualAcpCalls += 1;
+						throw new Error("visual ACP must not run after revocation");
+					}) as never,
+				},
+			);
+
+			// Revoke Antigravity while BOTH native PDF and visual workers are waiting in the FIFO queue
+			stores.settingsStore.writeSettings({
+				...current,
+				antigravity: { enabled: true },
+				agent: { ...current.agent, backgroundPolicy: { allowedProviders: ["openai"] } },
+			});
+			refreshWorkerRequestAdmission();
+			releaseBlocker();
+
+			const [pdfResult, visualResult] = await Promise.all([pdfPromise, visualPromise]);
+			assert.match(pdfResult.brief, /not allowed/i, "queued native PDF ACP worker must be blocked by policy");
+			assert.match(visualResult.notes ?? "", /not allowed/i, "queued native visual ACP worker must be blocked by policy");
+			assert.equal(pdfAcpCalls, 0, "revoked queued native PDF ACP worker must never invoke binary");
+			assert.equal(visualAcpCalls, 0, "revoked queued native visual ACP worker must never invoke binary");
+		} finally {
+			process.env.PATH = prevPath;
+			setAntigravityModels([]);
+			if (prevAgState === undefined) delete (globalThis as Record<symbol, unknown>)[agStateKey];
+			else (globalThis as Record<symbol, unknown>)[agStateKey] = prevAgState;
+		}
+	});
+
+	it("P1 re-review: native ACP hooks account for usage-free completions, post-dispatch aborts, and terminal errors after pool release", async () => {
+		const fakeBinDir = path.join(TEST_ROOT, "fake-agy-bin-3");
+		fs.mkdirSync(fakeBinDir, { recursive: true });
+		const fakeBin = path.join(fakeBinDir, process.platform === "win32" ? "agy.exe" : "agy");
+		fs.writeFileSync(fakeBin, "", { mode: 0o755 });
+		const prevPath = process.env.PATH;
+		const agStateKey = Symbol.for("lh.antigravity.catalog-state");
+		const prevAgState = (globalThis as Record<symbol, unknown>)[agStateKey];
+		process.env.PATH = `${fakeBinDir}${path.delimiter}${prevPath ?? ""}`;
+		setAntigravityModels([{ id: "gemini-3-flash", name: "Gemini 3 Flash", reasoning: false, image: false } as never]);
+		(globalThis as Record<symbol, unknown>)[agStateKey] = {
+			binary: fakeBin,
+			status: {
+				state: "meets-minimum",
+				minimumVersion: ANTIGRAVITY_MINIMUM_VERSION,
+				version: ANTIGRAVITY_MINIMUM_VERSION,
+			},
+			checkedAt: Date.now(),
+		};
+
+		try {
+			const current = stores.settingsStore.readSettings()!;
+			stores.settingsStore.writeSettings({
+				...current,
+				antigravity: { enabled: true },
+				agent: { ...current.agent, backgroundPolicy: { allowedProviders: ["antigravity"] } },
+			});
+			const agModel = fakeModel("antigravity", "gemini-3-flash");
+			const guardedAg = createGuardedBackgroundEngine("researcher", {
+				automatic: true,
+				background: true,
+				model: { provider: "antigravity", id: "gemini-3-flash" },
+				createEngine: () => ({
+					model: agModel,
+					level: "off",
+					streamFn: () => {
+						throw new Error("unused");
+					},
+				}),
+			});
+			const hooks = createNativeAcpPolicyHooks(guardedAg);
+
+			// 1. Usage-free completion: pool permit released BEFORE terminal message_end (acp-agent.ts:1084)
+			const ac1 = new AbortController();
+			const rel1 = await hooks.acquireRequest(ac1.signal);
+			hooks.onPromptDispatched();
+			rel1();
+			hooks.onAssistantMessageEnd(okMessage(agModel, "usage-free answer", 0, 0));
+			assert.equal(readTodayBackgroundUsage().calls, 1);
+
+			// 2. Post-dispatch abort: pool permit released on abort BEFORE flushAssistant("aborted")
+			const ac2 = new AbortController();
+			const rel2 = await hooks.acquireRequest(ac2.signal);
+			hooks.onPromptDispatched();
+			rel2();
+			hooks.onAssistantMessageEnd({ ...okMessage(agModel, "", 0, 0), stopReason: "aborted" });
+			assert.equal(readTodayBackgroundUsage().calls, 2);
+
+			// 3. Reported usage must NOT prematurely commit "ok" before terminal error outcome is known
+			const ac3 = new AbortController();
+			const rel3 = await hooks.acquireRequest(ac3.signal);
+			hooks.onPromptDispatched();
+			hooks.onUsage(okMessage(agModel, "partial", 120, 40).usage, "antigravity:gemini-3-flash");
+			assert.equal(readTodayBackgroundUsage().calls, 2, "must wait for terminal outcome before committing");
+			rel3();
+			hooks.onAssistantMessageEnd({ ...okMessage(agModel, "", 120, 40), stopReason: "error", errorMessage: "unsynchronized" });
+			assert.equal(readTodayBackgroundUsage().calls, 3);
+
+			const ledger = withAppTransaction((db) => readBackgroundUsageLedger(db));
+			assert.deepEqual(
+				ledger.map((e) => e.outcome),
+				["ok", "aborted", "error"],
+			);
+		} finally {
+			process.env.PATH = prevPath;
+			setAntigravityModels([]);
+			if (prevAgState === undefined) delete (globalThis as Record<symbol, unknown>)[agStateKey];
+			else (globalThis as Record<symbol, unknown>)[agStateKey] = prevAgState;
+		}
+	});
+
+	it("P1 re-review: serializes concurrent priced API background requests against dailyApiBudgetUsd", async () => {
+		configureWorkerRequestAdmission(() => 2);
+		const current = stores.settingsStore.readSettings()!;
+		// Budget of $0.0005; each call with 5000 input + 2000 output tokens on gpt-4o-mini costs > $0.0015
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: { ...current.agent, backgroundPolicy: { dailyApiBudgetUsd: 0.0005 } },
+		});
+
+		let releaseFirst!: () => void;
+		let firstStartedResolve!: () => void;
+		const firstStarted = new Promise<void>((r) => {
+			firstStartedResolve = r;
+		});
+		let providerCalls = 0;
+		const makePricedEngine = () =>
+			createGuardedBackgroundEngine("researcher", {
+				automatic: true,
+				background: true,
+				createEngine: (spec) => {
+					const m = fakeModel(spec.provider, spec.id);
+					return {
+						model: m,
+						level: "off",
+						streamFn: () => {
+							providerCalls += 1;
+							firstStartedResolve();
+							const s = new AssistantMessageEventStream();
+							new Promise<void>((r) => {
+								releaseFirst = r;
+							}).then(() => {
+								const msg = okMessage(m, "expensive response", 5000, 2000);
+								s.push({ type: "done", reason: "stop", message: msg });
+								s.end(msg);
+							});
+							return s;
+						},
+					};
+				},
+			});
+
+		const e1 = makePricedEngine();
+		const e2 = makePricedEngine();
+		const p1 = e1.streamFn(e1.model, normalizeContext({ messages: [] }), {}).result();
+		await firstStarted;
+		const p2 = e2.streamFn(e2.model, normalizeContext({ messages: [] }), {}).result();
+		releaseFirst();
+		const [r1, r2] = await Promise.all([p1, p2]);
+		assert.equal(providerCalls, 1, "concurrent priced request must wait for first spend commit and be blocked by budget");
+		assert.equal(r1.stopReason, "stop");
+		assert.equal(r2.stopReason, "error");
+		assert.match(r2.errorMessage ?? "", /budget/i);
+	});
+
+	it("P1 re-review: fails closed on SQLite ledger read errors and retains admitted calls across transient write errors", () => {
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: { ...current.agent, backgroundPolicy: { dailyCallLimit: 5 } },
+		});
+
+		// Temporarily hide kv_state so both read and write hit real SQLite failures
+		withAppTransaction((db) => {
+			db.exec("ALTER TABLE kv_state RENAME TO kv_state_hidden_c05");
+		});
+		try {
+			assert.throws(
+				() => createGuardedBackgroundEngine("researcher", { automatic: true }),
+				(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
+				"quota enforcement must fail closed when usage ledger cannot be read",
+			);
+
+			// Admitted write during transient SQLite outage must NOT vanish from daily limits
+			recordBackgroundUsage({
+				role: "researcher",
+				category: "research",
+				model: "openai:gpt-4o-mini",
+				automatic: true,
+				inputTokens: 1000,
+				outputTokens: 500,
+			});
+		} finally {
+			withAppTransaction((db) => {
+				db.exec("ALTER TABLE kv_state_hidden_c05 RENAME TO kv_state");
+			});
+		}
+
+		const today = readTodayBackgroundUsage();
+		assert.equal(today.calls, 1, "admitted call during transient SQLite write error must stay counted");
+		assert.ok(today.knownApiUsd > 0, "admitted API spend during transient write error must stay counted");
+	});
+
+	it("P2 re-review: merges disjoint same-day backup ledgers without undercounting and remains idempotent", () => {
+		const day = "2026-12-30";
+		const mkEntry = (id: string) => ({
+			id,
+			at: `${day}T10:00:00.000Z`,
+			day,
+			role: "researcher",
+			category: "research" as const,
+			model: "openai:gpt-4o-mini",
+			automatic: true,
+			inputTokens: 1000,
+			outputTokens: 500,
+		});
+		const localEntries = Array.from({ length: 60 }, (_, i) => mkEntry(`local-${i}`));
+		const incomingEntries = Array.from({ length: 40 }, (_, i) => mkEntry(`inc-${i}`));
+		const unitUsd = summarizeBackgroundUsageEntry(localEntries[0]!).knownApiUsd;
+
+		const localState = {
+			entries: localEntries,
+			daily: {
+				[day]: {
+					calls: 60,
+					knownApiUsd: Math.round(unitUsd * 60 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+				},
+			},
+		};
+		const incomingState = {
+			entries: incomingEntries,
+			daily: {
+				[day]: {
+					calls: 40,
+					knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+				},
+			},
+		};
+
+		const merged = mergeBackgroundUsageStates(localState, incomingState, summarizeBackgroundUsageEntry);
+		assert.equal(merged.entries.length, 100);
+		assert.equal(merged.daily[day]?.calls, 100, "disjoint 60 + 40 same-day calls must merge to 100");
+		assert.equal(merged.daily[day]?.knownApiUsd, Math.round(unitUsd * 100 * 1e8) / 1e8);
+
+		// Re-merging identical incoming state must remain idempotent (still 100, never 140)
+		const mergedAgain = mergeBackgroundUsageStates(merged, incomingState, summarizeBackgroundUsageEntry);
+		assert.equal(mergedAgain.daily[day]?.calls, 100);
+	});
+
+	it("P2 re-review: usage overview counts individual conversation steps and discloses truncated background history", () => {
+		const created = stores.chatStore.createChat("Multi-step turn");
+		stores.chatStore.appendTurnUsage(created.id, {
+			id: "turn-1",
+			messageId: "msg-1",
+			at: new Date().toISOString(),
+			model: "openai:gpt-4o-mini",
+			steps: [
+				{ inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+				{ inputTokens: 200, outputTokens: 80, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+				{ inputTokens: 150, outputTokens: 60, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+			],
+		});
+		try {
+			const overview = buildModelUsageOverview();
+			const conv = overview.byTask.find((t) => t.category === "conversation");
+			assert.equal(conv?.calls, 3, "a 3-step conversation turn must count as 3 model calls");
+			assert.equal(overview.backgroundHistory.truncated, false);
+		} finally {
+			stores.chatStore.deleteChat(created.id);
+		}
 	});
 });

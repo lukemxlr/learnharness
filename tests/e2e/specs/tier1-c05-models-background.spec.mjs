@@ -41,14 +41,26 @@ test("C05: background task toggles, allowed providers, daily limits, favorites a
 		await expect(dialog.getByTestId("role-add-fallback-pdfReader")).toBeVisible();
 		await expect(dialog.getByTestId("role-add-fallback-sideQuestion")).toHaveCount(0);
 
-		// Rapidly block custom provider AND commit daily limits back-to-back without waiting between clicks
+		// Rapidly block custom provider while delaying its PUT, navigate away to General and back
+		// before acknowledgement, then commit daily limits — verifies SettingsDialog-scoped agent queue!
+		let delayedOnce = false;
+		await page.route("**/api/settings/agent", async (route) => {
+			if (route.request().method() === "PUT" && !delayedOnce) {
+				delayedOnce = true;
+				await new Promise((r) => setTimeout(r, 400));
+			}
+			await route.continue();
+		});
 		await customChip.click();
+		await dialog.getByTestId("settings-nav-general").click();
+		await dialog.getByTestId("settings-nav-agent").click();
 		const callsInput = dialog.getByTestId("input-bg-daily-calls");
 		await callsInput.fill("12");
 		await callsInput.blur();
 		const budgetInput = dialog.getByTestId("input-bg-daily-budget");
 		await budgetInput.fill("2.5");
 		await budgetInput.blur();
+		await page.unroute("**/api/settings/agent");
 
 		// 4. Star a favorite model in Main Tutor slot dropdown (MenuShell portals to document.body)
 		await dialog.getByTestId("slot-model-strong").click();

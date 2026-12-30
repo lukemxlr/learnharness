@@ -10,7 +10,7 @@ import { ANTIGRAVITY_PROVIDER } from "../antigravity/constants.ts";
 import { closeLiveAcpSession, commitLiveAcpSession, type RunAcpBinary } from "../antigravity/acp-agent.ts";
 import { providerEventObserver, type ProviderEventObserver } from "../provider-events.ts";
 import { backgroundCaptureStream, createBackgroundCapture, type BackgroundCapture } from "../background-capture.ts";
-import { acquireNativeWorkerRequest, createWorkerRequestScope } from "../worker-request-admission.ts";
+import { createNativeAcpPolicyHooks, createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { VisualResult } from "../../core/contracts.ts";
 import type { LearnerImage } from "../tools/learner-image.ts";
 import type { PdfFigureImage, PdfFigureSource } from "../tools/pdf-figure.ts";
@@ -383,6 +383,9 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 				},
 			}));
 			let turns = 0;
+			const acpHooks = createNativeAcpPolicyHooks(engine, {
+				onUsage: opts.onUsage,
+			});
 			const agent = createAppAgent({
 				identity: APP_IDENTITY,
 				sessionId,
@@ -405,20 +408,23 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 				},
 			}, {
 				chatId: acpSessionKey,
-				acquireRequest: acquireNativeWorkerRequest,
-				onUsage: (usage, actualModel) => opts.onUsage?.(usage, actualModel),
+				acquireRequest: acpHooks.acquireRequest,
+				onPromptDispatched: acpHooks.onPromptDispatched,
+				onUsage: acpHooks.onUsage,
 				runAcp: opts.runAcp,
 			});
 			const onAbort = () => agent.abort();
 			opts.abortSignal?.addEventListener("abort", onAbort, { once: true });
 			let errorMessage: string | undefined;
 			let aborted = false;
+			let runFailed = false;
 			agent.subscribe((event: AgentEvent) => {
 				if (event.type !== "message_end") return;
 				const role = (event.message as { role?: string }).role;
 				if (role === "assistant") {
 					const m = event.message as AssistantMessage;
 					capture?.reply(m);
+					acpHooks.onAssistantMessageEnd(m);
 					if (m.stopReason === "aborted") aborted = true;
 					else if (m.stopReason === "error") errorMessage = m.errorMessage ?? "the model call failed";
 				} else if (role === "toolResult") {
@@ -477,7 +483,11 @@ export async function runVisualMaker(input: VisualMakerInput, opts: VisualMakerO
 					return { svg: "", notes: `FAILED: iteration limit (${maxIterations ?? 4}) reached without a verified SVG.` };
 				}
 				return finish(currentSvg, finalText, learnerImage);
+			} catch (err) {
+				runFailed = true;
+				throw err;
 			} finally {
+				acpHooks.finish(aborted || opts.abortSignal?.aborted ? "aborted" : runFailed || errorMessage ? "error" : "ok");
 				opts.abortSignal?.removeEventListener("abort", onAbort);
 				await closeLiveAcpSession(acpSessionKey);
 			}

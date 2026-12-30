@@ -1,6 +1,6 @@
-import type { AssistantMessage, AssistantMessageEvent, StreamFunction } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, StreamFunction, Usage } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
-import { markUnadmittedUsage } from "./subscription-request-cycle.ts";
+import { markUnadmittedUsage, usageWasAdmitted } from "./subscription-request-cycle.ts";
 
 const POOL_KEY = Symbol.for("lh.worker-request-admission.pool.v1");
 const WRAPPED_KEY = Symbol.for("lh.worker-request-admission.wrapped.v1");
@@ -442,4 +442,157 @@ export function createWorkerRequestScope(
 	const scope = new AbortController();
 	const owner = signal ? AbortSignal.any([signal, scope.signal]) : scope.signal;
 	return { streamFn: workerRequestStream(streamFn, owner, beforeAdmit), close: () => scope.abort() };
+}
+
+export interface NativeAcpReservation {
+	release: () => void;
+	commit: (outcome: "ok" | "error" | "aborted", usage?: Usage, actualModel?: string) => void;
+}
+
+export interface NativeAcpPolicyHooks {
+	acquireRequest: (signal: AbortSignal) => Promise<() => void>;
+	onPromptDispatched: () => void;
+	onUsage: (usage: Usage, actualModel?: string) => void;
+	onAssistantMessageEnd: (message: AssistantMessage) => void;
+	finish: (fallbackOutcome?: "ok" | "error" | "aborted") => void;
+}
+
+/** Shared C05 admission, atomic reservation, and terminal-outcome accounting
+ *  hooks for ALL native Antigravity ACP background workers (runSubagent,
+ *  pdf-reader, visual-maker). Keeps the reservation alive across pool-permit
+ *  release until terminal message_end or final cleanup so admitted aborts and
+ *  usage-free responses never escape accounting and usage is never prematurely
+ *  committed as "ok" before terminal outcome is confirmed. */
+export function createNativeAcpPolicyHooks(
+	engine: { model: { provider: string; id: string }; streamFn: StreamFunction },
+	opts: {
+		bypassWorkerRequestAdmission?: boolean;
+		beforeRequest?: () => void | Promise<void>;
+		onUsage?: (usage: Usage, actualModel?: string) => void;
+	} = {},
+): NativeAcpPolicyHooks {
+	const attachedBeforeAdmit = (
+		engine.streamFn as StreamFunction & { [WORKER_BEFORE_ADMIT_KEY]?: () => void }
+	)[WORKER_BEFORE_ADMIT_KEY];
+	const attachedRecordUsage = (
+		engine.streamFn as StreamFunction & {
+			[WORKER_RECORD_USAGE_KEY]?: (
+				usage: Usage,
+				actualModel?: string,
+				outcome?: "ok" | "error" | "aborted",
+			) => void;
+		}
+	)[WORKER_RECORD_USAGE_KEY];
+	const attachedReserveNative = (
+		engine.streamFn as StreamFunction & {
+			[WORKER_RESERVE_NATIVE_KEY]?: () => NativeAcpReservation;
+		}
+	)[WORKER_RESERVE_NATIVE_KEY];
+
+	const checkBeforeAdmit = () => {
+		attachedBeforeAdmit?.();
+		return opts.beforeRequest?.();
+	};
+
+	const fallbackModelKey = `${engine.model.provider}:${engine.model.id}`;
+	let pendingReservation: NativeAcpReservation | undefined;
+	let dispatchedThisPermit = false;
+	let lastReportedUsage: Usage | undefined;
+	let lastReportedModel: string | undefined;
+
+	return {
+		acquireRequest: async (signal: AbortSignal) => {
+			// Settle any lingering reservation from a prior step that finished without message_end
+			if (pendingReservation) {
+				const stale = pendingReservation;
+				const wasDispatched = dispatchedThisPermit;
+				const staleUsage = lastReportedUsage;
+				const staleModel = lastReportedModel;
+				pendingReservation = undefined;
+				dispatchedThisPermit = false;
+				lastReportedUsage = undefined;
+				lastReportedModel = undefined;
+				if (wasDispatched || (staleUsage && usageWasAdmitted(staleUsage))) {
+					stale.commit("ok", staleUsage, staleModel ?? fallbackModelKey);
+				} else {
+					stale.release();
+				}
+			}
+			const releasePool = opts.bypassWorkerRequestAdmission
+				? undefined
+				: await acquireNativeWorkerRequest(signal, checkBeforeAdmit);
+			let reservation: NativeAcpReservation | undefined;
+			try {
+				if (opts.bypassWorkerRequestAdmission) await checkBeforeAdmit();
+				reservation = attachedReserveNative?.();
+			} catch (err) {
+				releasePool?.();
+				throw err;
+			}
+			pendingReservation = reservation;
+			dispatchedThisPermit = false;
+			lastReportedUsage = undefined;
+			lastReportedModel = undefined;
+			let poolReleased = false;
+			return () => {
+				if (poolReleased) return;
+				poolReleased = true;
+				// Release ONLY the concurrency pool permit here; reservation settlement
+				// happens deterministically in onAssistantMessageEnd / finish().
+				releasePool?.();
+			};
+		},
+		onPromptDispatched: () => {
+			dispatchedThisPermit = true;
+		},
+		onUsage: (usage: Usage, actualModel?: string) => {
+			lastReportedUsage = usage;
+			lastReportedModel = actualModel ?? fallbackModelKey;
+			opts.onUsage?.(usage, lastReportedModel);
+		},
+		onAssistantMessageEnd: (message: AssistantMessage) => {
+			const res = pendingReservation;
+			const wasDispatched = dispatchedThisPermit;
+			const reported = lastReportedUsage;
+			const reportedModel = lastReportedModel;
+			pendingReservation = undefined;
+			dispatchedThisPermit = false;
+			lastReportedUsage = undefined;
+			lastReportedModel = undefined;
+
+			const actualModel = reportedModel ?? `${message.provider}:${message.model}`;
+			const admitted =
+				wasDispatched ||
+				usageWasAdmitted(message.usage) ||
+				(reported !== undefined && usageWasAdmitted(reported));
+			const outcome: "ok" | "error" | "aborted" =
+				message.stopReason === "aborted"
+					? "aborted"
+					: message.stopReason === "error"
+						? "error"
+						: "ok";
+			if (res) {
+				if (!admitted) res.release();
+				else res.commit(outcome, reported ?? message.usage, actualModel);
+			} else if (admitted) {
+				attachedRecordUsage?.(reported ?? message.usage, actualModel, outcome);
+			}
+		},
+		finish: (fallbackOutcome: "ok" | "error" | "aborted" = "error") => {
+			const res = pendingReservation;
+			const wasDispatched = dispatchedThisPermit;
+			const reported = lastReportedUsage;
+			const reportedModel = lastReportedModel;
+			pendingReservation = undefined;
+			dispatchedThisPermit = false;
+			lastReportedUsage = undefined;
+			lastReportedModel = undefined;
+			if (!res) return;
+			if (wasDispatched || (reported !== undefined && usageWasAdmitted(reported))) {
+				res.commit(fallbackOutcome, reported, reportedModel ?? fallbackModelKey);
+			} else {
+				res.release();
+			}
+		},
+	};
 }

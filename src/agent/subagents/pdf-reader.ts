@@ -11,7 +11,7 @@ import { ANTIGRAVITY_PROVIDER } from "../antigravity/constants.ts";
 import { closeLiveAcpSession, commitLiveAcpSession, type RunAcpBinary } from "../antigravity/acp-agent.ts";
 import { providerEventObserver, type ProviderEventObserver } from "../provider-events.ts";
 import { backgroundCaptureStream, createBackgroundCapture, type BackgroundCapture } from "../background-capture.ts";
-import { acquireNativeWorkerRequest, createWorkerRequestScope } from "../worker-request-admission.ts";
+import { createNativeAcpPolicyHooks, createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { PdfResult, PdfToolInput } from "../../core/contracts.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
 import { pdfExtract, pdfInfo, pdfProbe, pdfSearch, type PdfSearchHit } from "./pdf-ops.ts";
@@ -310,6 +310,9 @@ export async function runPdfReaderAgent(
 				},
 			}));
 			let turns = 0;
+			const acpHooks = createNativeAcpPolicyHooks(engine, {
+				onUsage: opts.onUsage,
+			});
 			const agent = createAppAgent({
 				identity: APP_IDENTITY,
 				sessionId,
@@ -332,20 +335,23 @@ export async function runPdfReaderAgent(
 				},
 			}, {
 				chatId: acpSessionKey,
-				acquireRequest: acquireNativeWorkerRequest,
-				onUsage: (usage, actualModel) => opts.onUsage?.(usage, actualModel),
+				acquireRequest: acpHooks.acquireRequest,
+				onPromptDispatched: acpHooks.onPromptDispatched,
+				onUsage: acpHooks.onUsage,
 				runAcp: opts.runAcp,
 			});
 			const onAbort = () => agent.abort();
 			opts.abortSignal?.addEventListener("abort", onAbort, { once: true });
 			let errorMessage: string | undefined;
 			let aborted = false;
+			let runFailed = false;
 			agent.subscribe((event: AgentEvent) => {
 				if (event.type !== "message_end") return;
 				const role = (event.message as { role?: string }).role;
 				if (role === "assistant") {
 					const m = event.message as AssistantMessage;
 					capture?.reply(m);
+					acpHooks.onAssistantMessageEnd(m);
 					if (m.stopReason === "aborted") aborted = true;
 					else if (m.stopReason === "error") errorMessage = m.errorMessage ?? "the model call failed";
 				} else if (role === "toolResult") {
@@ -391,7 +397,11 @@ export async function runPdfReaderAgent(
 					pagesRead: [...read].sort((a, b) => a - b),
 					pagesConsulted: [...consulted].sort((a, b) => a - b),
 				};
+			} catch (err) {
+				runFailed = true;
+				throw err;
 			} finally {
+				acpHooks.finish(aborted || opts.abortSignal?.aborted ? "aborted" : runFailed || errorMessage ? "error" : "ok");
 				opts.abortSignal?.removeEventListener("abort", onAbort);
 				await closeLiveAcpSession(acpSessionKey);
 			}

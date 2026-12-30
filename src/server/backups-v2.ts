@@ -50,6 +50,7 @@ import {
 	readBackgroundUsageState,
 	writeBackgroundUsageState,
 } from "../store/sqlite/background-usage.ts";
+import { summarizeBackgroundUsageEntry } from "./background-policy.ts";
 import { isContextKey, validContextData, readRules, writeContext, RECEIPTS, RULES } from "../store/sqlite/tutor-context.ts";
 import {
 	canonicalBundlePathKey,
@@ -2964,7 +2965,11 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 			}
 			const incBgState = readBackgroundUsageState(incomingDb);
 			if (incBgState.entries.length > 0 || Object.keys(incBgState.daily).length > 0) {
-				const mergedState = mergeBackgroundUsageStates(readBackgroundUsageState(targetDb), incBgState);
+				const mergedState = mergeBackgroundUsageStates(
+					readBackgroundUsageState(targetDb),
+					incBgState,
+					summarizeBackgroundUsageEntry,
+				);
 				writeBackgroundUsageState(targetDb, mergedState);
 			}
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.

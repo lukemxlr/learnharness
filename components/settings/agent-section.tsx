@@ -424,6 +424,7 @@ export function AgentSection({
 	compaction,
 	learner,
 	onSectionChange,
+	onAgentUpdate,
 	onDeletePromptOverride,
 	onModelsChange,
 	onCompactionChange,
@@ -446,6 +447,11 @@ export function AgentSection({
 	learner?: LearnerMemorySettings | undefined;
 	/** Writes the composed WHOLE agent section (replace-PUT discipline). */
 	onSectionChange: (next: AgentSettings, confirms?: (stored: AgentSettings) => boolean) => boolean | Promise<boolean>;
+	/** Optional dialog-scoped serialized updater surviving tab unmount/remount. */
+	onAgentUpdate?: (
+		updater: (prev: AgentSettings | undefined) => AgentSettings,
+		confirms?: (stored: AgentSettings) => boolean,
+	) => Promise<boolean>;
 	/** Order the override DELETE against Settings' full-record acknowledgements. */
 	onDeletePromptOverride?: (path: string, remove: () => Promise<boolean>) => Promise<PromptDeleteOutcome>;
 	/** Writes the composed models section (slots — replace-PUT discipline). */
@@ -487,6 +493,7 @@ export function AgentSection({
 			updater: (prev: AgentSettings | undefined) => AgentSettings,
 			confirms?: (stored: AgentSettings) => boolean,
 		): Promise<boolean> => {
+			if (onAgentUpdate) return onAgentUpdate(updater, confirms);
 			agentQueuePendingRef.current += 1;
 			const run = async (): Promise<boolean> => {
 				try {
@@ -503,7 +510,7 @@ export function AgentSection({
 			agentQueueRef.current = chained;
 			return chained;
 		},
-		[onSectionChange],
+		[onAgentUpdate, onSectionChange],
 	);
 	const [openSegment, setOpenSegment] = useState<{ info: SegmentInfo; mode: "view" | "edit"; row: HTMLElement } | null>(null);
 	const [switchPending, setSwitchPending] = useState(false);

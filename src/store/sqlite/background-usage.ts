@@ -279,33 +279,138 @@ export function mergeBackgroundUsageLedgers(
 		.slice(-MAX_BACKGROUND_USAGE_LEDGER_ENTRIES);
 }
 
+export interface BackgroundEntryBillingDelta {
+	knownApiUsd: number;
+	billing: "api" | "subscription" | "cli" | "local_or_unpriced";
+	providerLabels?: readonly string[];
+}
+
+function emptyDailyCounter(): DailyBackgroundCounter {
+	return {
+		calls: 0,
+		knownApiUsd: 0,
+		unpricedCalls: 0,
+		subscriptionCalls: 0,
+		cliCalls: 0,
+	};
+}
+
+function sumEntriesDelta(
+	entries: readonly BackgroundUsageLedgerEntry[],
+	summarizeEntry?: (entry: BackgroundUsageLedgerEntry) => BackgroundEntryBillingDelta,
+): DailyBackgroundCounter {
+	const out = emptyDailyCounter();
+	const subProviders = new Set<string>();
+	const cliProviders = new Set<string>();
+	for (const entry of entries) {
+		out.calls += 1;
+		const delta = summarizeEntry?.(entry);
+		if (!delta) {
+			out.unpricedCalls += 1;
+			continue;
+		}
+		if (delta.billing === "api" && delta.knownApiUsd > 0) {
+			out.knownApiUsd = Math.round((out.knownApiUsd + delta.knownApiUsd) * 1e8) / 1e8;
+		} else if (delta.billing === "subscription") {
+			out.subscriptionCalls += 1;
+			for (const label of delta.providerLabels ?? []) subProviders.add(label);
+		} else if (delta.billing === "cli") {
+			out.cliCalls += 1;
+			for (const label of delta.providerLabels ?? []) cliProviders.add(label);
+		} else {
+			out.unpricedCalls += 1;
+		}
+	}
+	if (subProviders.size) out.subscriptionProviders = [...subProviders];
+	if (cliProviders.size) out.cliProviders = [...cliProviders];
+	return out;
+}
+
 export function mergeBackgroundUsageStates(
 	local: Pick<StoredBackgroundUsageState, "entries" | "daily">,
 	incoming: Pick<StoredBackgroundUsageState, "entries" | "daily">,
+	summarizeEntry?: (entry: BackgroundUsageLedgerEntry) => BackgroundEntryBillingDelta,
 ): StoredBackgroundUsageState {
 	const entries = mergeBackgroundUsageLedgers(local.entries, incoming.entries);
+	const localByDay = new Map<string, BackgroundUsageLedgerEntry[]>();
+	const incomingByDay = new Map<string, BackgroundUsageLedgerEntry[]>();
+	for (const entry of local.entries) {
+		const list = localByDay.get(entry.day) ?? [];
+		list.push(entry);
+		localByDay.set(entry.day, list);
+	}
+	for (const entry of incoming.entries) {
+		const list = incomingByDay.get(entry.day) ?? [];
+		list.push(entry);
+		incomingByDay.set(entry.day, list);
+	}
+
 	const daily: Record<string, DailyBackgroundCounter> = {};
-	const allDays = new Set([...Object.keys(local.daily), ...Object.keys(incoming.daily)]);
+	const allDays = new Set([
+		...Object.keys(local.daily),
+		...Object.keys(incoming.daily),
+		...localByDay.keys(),
+		...incomingByDay.keys(),
+	]);
+
 	for (const day of allDays) {
-		const a = local.daily[day];
-		const b = incoming.daily[day];
+		const localEntries = localByDay.get(day) ?? [];
+		const incomingEntries = incomingByDay.get(day) ?? [];
+		const localIds = new Set(localEntries.map((e) => e.id));
+		const incomingIds = new Set(incomingEntries.map((e) => e.id));
+
+		const a = local.daily[day] ?? (localEntries.length ? sumEntriesDelta(localEntries, summarizeEntry) : undefined);
+		const b = incoming.daily[day] ?? (incomingEntries.length ? sumEntriesDelta(incomingEntries, summarizeEntry) : undefined);
+
 		if (!a && b) {
 			daily[day] = { ...b };
-		} else if (a && !b) {
-			daily[day] = { ...a };
-		} else if (a && b) {
-			const subProviders = [...new Set([...(a.subscriptionProviders ?? []), ...(b.subscriptionProviders ?? [])])];
-			const cliProviders = [...new Set([...(a.cliProviders ?? []), ...(b.cliProviders ?? [])])];
-			daily[day] = {
-				calls: Math.max(a.calls, b.calls),
-				knownApiUsd: Math.max(a.knownApiUsd, b.knownApiUsd),
-				unpricedCalls: Math.max(a.unpricedCalls, b.unpricedCalls),
-				subscriptionCalls: Math.max(a.subscriptionCalls, b.subscriptionCalls),
-				cliCalls: Math.max(a.cliCalls, b.cliCalls),
-				...(subProviders.length ? { subscriptionProviders: subProviders } : {}),
-				...(cliProviders.length ? { cliProviders: cliProviders } : {}),
-			};
+			continue;
 		}
+		if (a && !b) {
+			daily[day] = { ...a };
+			continue;
+		}
+		if (!a || !b) continue;
+
+		const uniqueIncoming = sumEntriesDelta(
+			incomingEntries.filter((e) => !localIds.has(e.id)),
+			summarizeEntry,
+		);
+		const uniqueLocal = sumEntriesDelta(
+			localEntries.filter((e) => !incomingIds.has(e.id)),
+			summarizeEntry,
+		);
+		const subProviders = [
+			...new Set([
+				...(a.subscriptionProviders ?? []),
+				...(b.subscriptionProviders ?? []),
+				...(uniqueIncoming.subscriptionProviders ?? []),
+				...(uniqueLocal.subscriptionProviders ?? []),
+			]),
+		];
+		const cliProviders = [
+			...new Set([
+				...(a.cliProviders ?? []),
+				...(b.cliProviders ?? []),
+				...(uniqueIncoming.cliProviders ?? []),
+				...(uniqueLocal.cliProviders ?? []),
+			]),
+		];
+		daily[day] = {
+			calls: Math.max(a.calls + uniqueIncoming.calls, b.calls + uniqueLocal.calls),
+			knownApiUsd:
+				Math.round(
+					Math.max(a.knownApiUsd + uniqueIncoming.knownApiUsd, b.knownApiUsd + uniqueLocal.knownApiUsd) * 1e8,
+				) / 1e8,
+			unpricedCalls: Math.max(a.unpricedCalls + uniqueIncoming.unpricedCalls, b.unpricedCalls + uniqueLocal.unpricedCalls),
+			subscriptionCalls: Math.max(
+				a.subscriptionCalls + uniqueIncoming.subscriptionCalls,
+				b.subscriptionCalls + uniqueLocal.subscriptionCalls,
+			),
+			cliCalls: Math.max(a.cliCalls + uniqueIncoming.cliCalls, b.cliCalls + uniqueLocal.cliCalls),
+			...(subProviders.length ? { subscriptionProviders: subProviders } : {}),
+			...(cliProviders.length ? { cliProviders: cliProviders } : {}),
+		};
 	}
 	return { version: 1, entries, daily: pruneDailyCounters(daily) };
 }

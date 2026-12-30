@@ -187,6 +187,11 @@ export interface ModelUsageOverviewResponse {
 	byTask: TaskUsageRow[];
 	byModel: ModelUsageRow[];
 	recentRuns: RecentBackgroundRunRow[];
+	backgroundHistory: {
+		includedEntries: number;
+		maxEntries: number;
+		truncated: boolean;
+	};
 }
 
 export const BACKGROUND_TASK_META: Record<
