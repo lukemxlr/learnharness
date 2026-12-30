@@ -260,6 +260,7 @@ export function DraftShell({
 											</button>
 										</div>
 									)}
+									<a className="pointer-events-auto mb-2 inline-flex min-h-11 items-center rounded-xl border px-3 text-sm hover:bg-accent" href="/private">Private text</a>
 									<div className="min-w-0 flex-1">
 										<ComposerActions
 											picker={mode === "practice" && (

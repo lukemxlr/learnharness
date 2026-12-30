@@ -285,6 +285,7 @@ export function BackupsAndMigrationSection() {
 					</>}
 					<p>AI providers receive your messages and relevant context. Check sent profile fields in Study Progress for each chat. Review document access in the session library. Plugins may store data separately.</p>
 					<div className="flex flex-wrap gap-x-4 underline">
+						<a className="py-3" href="/private">Start private text session</a>
 						<a className="py-3" href="/profile">Sharing &amp; profile deletion</a>
 						<a className="py-3" href="/settings?section=keys">AI providers</a>
 						<a className="py-3" href="/settings?section=core-plugins">Core plugins</a>

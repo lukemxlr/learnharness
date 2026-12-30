@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
+import { headers } from "next/headers";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import { sidebarBootScript } from "@/components/sidebar-boot";
@@ -50,7 +51,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
 	const authState = await getServerAuthState();
-	const shellActive = !authState.authRequired || authState.authenticated;
+	const shellActive = (!authState.authRequired || authState.authenticated) && (await headers()).get("x-lh-private-page") !== "1";
 	const defaultTheme = resolveTheme(undefined);
 	const { appearance, theme, vars } = shellActive
 		? readThemeBoot()

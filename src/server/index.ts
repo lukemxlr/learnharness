@@ -102,5 +102,7 @@ export {
 	resolveLibraryEntryById, stageLibraryTransferFile, uploadToLibrary, withPinnedLibraryTransfer,
 } from "./library.ts";
 export * from "./version-check.ts";
+export { readBoundedJson } from "./custom-provider-body.ts";
+export { privateTutorModel, privateTutorReply } from "./private-tutor.ts";
 export { switchProfile } from "./profile-switch.ts";
 export { isHttpsRequest, effectiveRequestHost, effectiveRequestProto } from "./desktop-access.ts";

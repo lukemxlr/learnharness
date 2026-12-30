@@ -62,6 +62,18 @@ export function proxy(request: NextRequest) {
 		return response;
 	}
 
+	if (pathname === "/private" || pathname === "/private/") {
+		const headers = new Headers(request.headers);
+		headers.set("x-lh-private-page", "1");
+		const response = NextResponse.next({ request: { headers } });
+		response.headers.set("Cache-Control", "private, no-store");
+		return response;
+	}
+	if (request.headers.has("x-lh-private-page")) {
+		const headers = new Headers(request.headers);
+		headers.delete("x-lh-private-page");
+		return NextResponse.next({ request: { headers } });
+	}
 	return NextResponse.next();
 }
 
