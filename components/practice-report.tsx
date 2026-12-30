@@ -70,7 +70,7 @@ interface PracticeReportDialogProps {
 	chatId: string;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	onResume: (key: string) => Promise<void>;
+	onResume: (key: string, lastMessageId?: string) => Promise<void>;
 }
 
 export function PracticeReportDialog(props: PracticeReportDialogProps) {
@@ -221,7 +221,7 @@ function OpenReport({ chatId, onOpenChange, onResume, navigate }: PracticeReport
 							{item.canPractice && <button className={button} disabled={pending} data-testid="report-practice"
 								onClick={() => followUp(item.key, "practice")}>Practice this skill</button>}
 							{item.status !== "concluded" && <button className={button} disabled={pending} data-testid="report-resume"
-								onClick={() => canLeave() && void run(async () => { await onResume(item.key); onOpenChange(false); })}>
+								onClick={() => canLeave() && void run(async () => { await onResume(item.key, view.lastMessageId); onOpenChange(false); })}>
 								{item.status === "parked" ? "Resume parked problem" : "Resume problem"}
 							</button>}
 						</div>

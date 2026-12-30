@@ -108,7 +108,7 @@ function snapshot(db: DatabaseSync, id: string, compareId?: string) {
 	const review = readPracticeReview(db, id);
 	function view(): PracticeReportView {
 		const revision = content.copy().update(canonicalJsonString(review)).digest("hex");
-		return { report, review, revision, ...(comparison ? { comparison } : {}) };
+		return { report, review, revision, lastMessageId: current.messages.at(-1)?.id, ...(comparison ? { comparison } : {}) };
 	}
 	return { review, report, view };
 }

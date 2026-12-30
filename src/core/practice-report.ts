@@ -66,6 +66,7 @@ export interface PracticeReport extends PracticeReportSummary {
 	next: { action: "resume" | "retry" | "practice"; key: string; minutes: number } | null;
 }
 export interface PracticeReportView {
+	lastMessageId?: string;
 	report: PracticeReport;
 	revision: string;
 	review: { note: string; markedKeys: string[] };

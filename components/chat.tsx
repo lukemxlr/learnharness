@@ -580,14 +580,14 @@ export function Chat({
 	const practiceId = activeProblemOccurrence
 		? pluginQuestionOccurrenceKey(activeProblemOccurrence) : null;
 	const practiceDraft = useMemo(() => practiceId && !activeProblem?.pluginProblem ? storedDraft?.practice(practiceId) : undefined, [practiceId, activeProblem?.pluginProblem, storedDraft]);
-	const decidePractice = useCallback(async (action: import("@/src/core").PracticeAction, value?: string) => {
+	const decidePractice = useCallback(async (action: import("@/src/core").PracticeAction, value?: string, after = canonicalMessages.at(-1)?.id) => {
 		const response = await fetch("/api/chats/" + encodeURIComponent(chatId) + "/practice", {
 			method: "POST", headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({
 				...action,
 				...(value ? { value } : {}),
 				...(focusedProblemIdRef.current ? { problemCallId: focusedProblemIdRef.current } : {}),
-				after: canonicalMessages.at(-1)?.id,
+				after,
 			}),
 		});
 		await readRecord();
@@ -3569,13 +3569,13 @@ export function Chat({
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				<PracticeReportDialog chatId={chatId} open={reviewOpen} onOpenChange={setReviewOpen}
 					navigate={href => router.push(href)}
-					onResume={async key => {
+					onResume={async (key, lastMessageId) => {
 						if (busy || compacting || reconciliation !== "ready" || submissionRunner.occupied || practiceBucket.uploadingCount > 0) {
 							throw new Error("Wait for the current operation to finish before resuming.");
 						}
 						const item = progress?.items.find(i => pluginQuestionOccurrenceKey(i.occurrence) === key);
 						if (!item || item.status === "concluded") throw new Error("This problem is no longer open.");
-						if (item.status === "parked") await decidePractice({ type: "resume" }, item.problemCallId);
+						if (item.status === "parked") await decidePractice({ type: "resume" }, item.problemCallId, lastMessageId);
 						setFocusedProblemId(item.problemCallId);
 						setPracticeExpandSignal(n => n + 1);
 					}} />

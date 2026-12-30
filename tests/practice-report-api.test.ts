@@ -91,6 +91,7 @@ test("private notes and marks survive reopening, stay out of chat outputs and di
 	const { id } = chatStore.createChat("Review", "practice");
 	chatStore.saveMessages(id, [...pose(), newThinkingMessage("p", "2")]);
 	const initial = await request(id);
+	assert.equal(initial.lastMessageId, chatStore.getChat(id)!.messages.at(-1)!.id);
 	assert.doesNotMatch(JSON.stringify(initial), /hidden answer/);
 	const key = initial.report.items[0].key;
 	const { revision } = initial;
