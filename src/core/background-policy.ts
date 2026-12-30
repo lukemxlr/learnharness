@@ -112,6 +112,8 @@ export interface DailyBackgroundCounter {
 	cliCalls: number;
 	subscriptionProviders?: string[];
 	cliProviders?: string[];
+	/** Entry IDs evicted past the 500-entry display window for idempotent backup merges. */
+	evictedIds?: string[];
 }
 
 export type ModelBillingKind = "api" | "subscription" | "cli" | "local_or_unpriced";

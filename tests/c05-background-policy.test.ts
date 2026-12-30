@@ -1019,6 +1019,22 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 				ledger.map((e) => e.outcome),
 				["ok", "aborted", "error"],
 			);
+
+			// 4. ToolUse followed by abort during tool execution (no second prompt dispatched) must NOT double-count!
+			const ac4 = new AbortController();
+			const rel4 = await hooks.acquireRequest(ac4.signal);
+			hooks.onPromptDispatched();
+			rel4();
+			hooks.onAssistantMessageEnd({ ...okMessage(agModel, "", 50, 20), stopReason: "toolUse" });
+			assert.equal(readTodayBackgroundUsage().calls, 4);
+			// Subsequent abort during local tool execution emits assistant termination without a second dispatch
+			hooks.onAssistantMessageEnd({ ...okMessage(agModel, "", 0, 0), stopReason: "aborted" });
+			assert.equal(readTodayBackgroundUsage().calls, 4, "abort during tool execution must not double-count");
+			const ledgerAfterToolAbort = withAppTransaction((db) => readBackgroundUsageLedger(db));
+			assert.deepEqual(
+				ledgerAfterToolAbort.map((e) => e.outcome),
+				["ok", "aborted", "error", "ok"],
+			);
 		} finally {
 			process.env.PATH = prevPath;
 			setAntigravityModels([]);
@@ -1117,6 +1133,28 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		const today = readTodayBackgroundUsage();
 		assert.equal(today.calls, 1, "admitted call during transient SQLite write error must stay counted");
 		assert.ok(today.knownApiUsd > 0, "admitted API spend during transient write error must stay counted");
+
+		// Malformed JSON stored in kv_state['background_usage_ledger'] must also fail closed under active limits!
+		withAppTransaction((db) => {
+			db.prepare(
+				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
+			).run(BACKGROUND_USAGE_KV_KEY, new Date().toISOString(), "{not valid json!!!");
+		});
+		assert.throws(
+			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
+			"corrupt persisted usage JSON must fail closed instead of returning empty usage",
+		);
+		withAppTransaction((db) => {
+			db.prepare(
+				"INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json",
+			).run(BACKGROUND_USAGE_KV_KEY, new Date().toISOString(), JSON.stringify({ version: 1, entries: [{ bad: true }] }));
+		});
+		assert.throws(
+			() => createGuardedBackgroundEngine("researcher", { automatic: true }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "ledger_unavailable",
+			"schema-invalid persisted usage payload must fail closed",
+		);
 	});
 
 	it("P2 re-review: merges disjoint same-day backup ledgers without undercounting and remains idempotent", () => {
@@ -1169,6 +1207,52 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		// Re-merging identical incoming state must remain idempotent (still 100, never 140)
 		const mergedAgain = mergeBackgroundUsageStates(merged, incomingState, summarizeBackgroundUsageEntry);
 		assert.equal(mergedAgain.daily[day]?.calls, 100);
+
+		// Post-truncation idempotency: importing 40 older same-day entries into 500 newer entries repeatedly
+		// must stay 540 -> 540 -> 540 (never 540 -> 580 -> 620)
+		const olderEntries = Array.from({ length: 40 }, (_, i) => ({
+			...mkEntry(`old-${i}`),
+			at: `${day}T08:${String(i).padStart(2, "0")}:00.000Z`,
+		}));
+		const newerEntries = Array.from({ length: 500 }, (_, i) => ({
+			...mkEntry(`new-${i}`),
+			at: `${day}T12:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+		}));
+		const base500 = {
+			entries: newerEntries,
+			daily: {
+				[day]: {
+					calls: 500,
+					knownApiUsd: Math.round(unitUsd * 500 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+				},
+			},
+		};
+		const oldBackup40 = {
+			entries: olderEntries,
+			daily: {
+				[day]: {
+					calls: 40,
+					knownApiUsd: Math.round(unitUsd * 40 * 1e8) / 1e8,
+					unpricedCalls: 0,
+					subscriptionCalls: 0,
+					cliCalls: 0,
+				},
+			},
+		};
+		const import1 = mergeBackgroundUsageStates(base500, oldBackup40, summarizeBackgroundUsageEntry);
+		assert.equal(import1.entries.length, 500);
+		assert.equal(import1.daily[day]?.calls, 540);
+		assert.equal(isValidBackgroundUsagePayload(import1), true, "evictedIds must pass strict V2 backup validation");
+
+		const import2 = mergeBackgroundUsageStates(import1, oldBackup40, summarizeBackgroundUsageEntry);
+		assert.equal(import2.daily[day]?.calls, 540, "second import of truncated older backup must remain 540");
+		assert.equal(import2.daily[day]?.knownApiUsd, import1.daily[day]?.knownApiUsd);
+
+		const import3 = mergeBackgroundUsageStates(import2, oldBackup40, summarizeBackgroundUsageEntry);
+		assert.equal(import3.daily[day]?.calls, 540, "third import of truncated older backup must remain 540");
 	});
 
 	it("P2 re-review: usage overview counts individual conversation steps and discloses truncated background history", () => {

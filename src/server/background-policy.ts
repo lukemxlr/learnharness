@@ -51,6 +51,7 @@ import {
 	appendBackgroundUsageEntry,
 	MAX_BACKGROUND_USAGE_LEDGER_ENTRIES,
 	readBackgroundUsageState,
+	readBackgroundUsageStateStrict,
 	type BackgroundEntryBillingDelta,
 	type StoredBackgroundUsageState,
 } from "../store/sqlite/background-usage.ts";
@@ -277,7 +278,7 @@ function readUsageStateSafe(): StoredBackgroundUsageState {
 
 function readUsageStateStrict(role: string): StoredBackgroundUsageState {
 	try {
-		return withAppReadTransaction((db) => readBackgroundUsageState(db));
+		return withAppReadTransaction((db) => readBackgroundUsageStateStrict(db));
 	} catch {
 		throw new BackgroundPolicyBlockedError(
 			"ledger_unavailable",

@@ -496,7 +496,7 @@ export function createNativeAcpPolicyHooks(
 
 	const fallbackModelKey = `${engine.model.provider}:${engine.model.id}`;
 	let pendingReservation: NativeAcpReservation | undefined;
-	let dispatchedThisPermit = false;
+	let unaccountedDispatches = 0;
 	let lastReportedUsage: Usage | undefined;
 	let lastReportedModel: string | undefined;
 
@@ -505,11 +505,11 @@ export function createNativeAcpPolicyHooks(
 			// Settle any lingering reservation from a prior step that finished without message_end
 			if (pendingReservation) {
 				const stale = pendingReservation;
-				const wasDispatched = dispatchedThisPermit;
+				const wasDispatched = unaccountedDispatches > 0;
 				const staleUsage = lastReportedUsage;
 				const staleModel = lastReportedModel;
 				pendingReservation = undefined;
-				dispatchedThisPermit = false;
+				unaccountedDispatches = Math.max(0, unaccountedDispatches - (wasDispatched ? 1 : 0));
 				lastReportedUsage = undefined;
 				lastReportedModel = undefined;
 				if (wasDispatched || (staleUsage && usageWasAdmitted(staleUsage))) {
@@ -530,7 +530,7 @@ export function createNativeAcpPolicyHooks(
 				throw err;
 			}
 			pendingReservation = reservation;
-			dispatchedThisPermit = false;
+			unaccountedDispatches = 0;
 			lastReportedUsage = undefined;
 			lastReportedModel = undefined;
 			let poolReleased = false;
@@ -543,7 +543,7 @@ export function createNativeAcpPolicyHooks(
 			};
 		},
 		onPromptDispatched: () => {
-			dispatchedThisPermit = true;
+			unaccountedDispatches += 1;
 		},
 		onUsage: (usage: Usage, actualModel?: string) => {
 			lastReportedUsage = usage;
@@ -552,19 +552,14 @@ export function createNativeAcpPolicyHooks(
 		},
 		onAssistantMessageEnd: (message: AssistantMessage) => {
 			const res = pendingReservation;
-			const wasDispatched = dispatchedThisPermit;
+			const hasUnaccountedDispatch = unaccountedDispatches > 0;
 			const reported = lastReportedUsage;
 			const reportedModel = lastReportedModel;
 			pendingReservation = undefined;
-			dispatchedThisPermit = false;
 			lastReportedUsage = undefined;
 			lastReportedModel = undefined;
 
 			const actualModel = reportedModel ?? `${message.provider}:${message.model}`;
-			const admitted =
-				wasDispatched ||
-				usageWasAdmitted(message.usage) ||
-				(reported !== undefined && usageWasAdmitted(reported));
 			const outcome: "ok" | "error" | "aborted" =
 				message.stopReason === "aborted"
 					? "aborted"
@@ -572,23 +567,32 @@ export function createNativeAcpPolicyHooks(
 						? "error"
 						: "ok";
 			if (res) {
+				const admitted =
+					hasUnaccountedDispatch ||
+					usageWasAdmitted(message.usage) ||
+					(reported !== undefined && usageWasAdmitted(reported));
+				if (hasUnaccountedDispatch) unaccountedDispatches -= 1;
 				if (!admitted) res.release();
 				else res.commit(outcome, reported ?? message.usage, actualModel);
-			} else if (admitted) {
+			} else if (hasUnaccountedDispatch) {
+				// Only record a reservation-less message_end when a genuine new wire dispatch
+				// (e.g. a steered prompt) occurred since the previous settlement — never double-count
+				// a post-toolUse abort termination for an already-settled dispatch.
+				unaccountedDispatches -= 1;
 				attachedRecordUsage?.(reported ?? message.usage, actualModel, outcome);
 			}
 		},
 		finish: (fallbackOutcome: "ok" | "error" | "aborted" = "error") => {
 			const res = pendingReservation;
-			const wasDispatched = dispatchedThisPermit;
+			const hasUnaccountedDispatch = unaccountedDispatches > 0;
 			const reported = lastReportedUsage;
 			const reportedModel = lastReportedModel;
 			pendingReservation = undefined;
-			dispatchedThisPermit = false;
+			unaccountedDispatches = 0;
 			lastReportedUsage = undefined;
 			lastReportedModel = undefined;
 			if (!res) return;
-			if (wasDispatched || (reported !== undefined && usageWasAdmitted(reported))) {
+			if (hasUnaccountedDispatch || (reported !== undefined && usageWasAdmitted(reported))) {
 				res.commit(fallbackOutcome, reported, reportedModel ?? fallbackModelKey);
 			} else {
 				res.release();

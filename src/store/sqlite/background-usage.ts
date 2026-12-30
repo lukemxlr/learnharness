@@ -50,6 +50,7 @@ const DAILY_KEYS = new Set([
 	"cliCalls",
 	"subscriptionProviders",
 	"cliProviders",
+	"evictedIds",
 ]);
 
 function isFiniteNonNegative(value: unknown): value is number {
@@ -116,6 +117,7 @@ function isStrictDailyCounter(raw: unknown): raw is DailyBackgroundCounter {
 	}
 	if (r.subscriptionProviders !== undefined && !isStringArray(r.subscriptionProviders)) return false;
 	if (r.cliProviders !== undefined && !isStringArray(r.cliProviders)) return false;
+	if (r.evictedIds !== undefined && !isStringArray(r.evictedIds)) return false;
 	return true;
 }
 
@@ -153,6 +155,49 @@ function pruneDailyCounters(
 	return out;
 }
 
+function cloneDailyCounter(counter: DailyBackgroundCounter): DailyBackgroundCounter {
+	return {
+		...counter,
+		...(counter.subscriptionProviders ? { subscriptionProviders: [...counter.subscriptionProviders] } : {}),
+		...(counter.cliProviders ? { cliProviders: [...counter.cliProviders] } : {}),
+		...(counter.evictedIds ? { evictedIds: [...counter.evictedIds] } : {}),
+	};
+}
+
+/** Strict reader for quota enforcement: returns empty state ONLY when the ledger row is
+ *  genuinely absent; throws on malformed JSON or invalid persisted payload so active quotas fail closed. */
+export function readBackgroundUsageStateStrict(db: DatabaseSync): StoredBackgroundUsageState {
+	const row = db
+		.prepare("SELECT payload_json FROM kv_state WHERE key = ?")
+		.get(BACKGROUND_USAGE_KV_KEY) as { payload_json?: unknown } | undefined;
+	if (!row) {
+		return { version: 1, entries: [], daily: {} };
+	}
+	if (typeof row.payload_json !== "string") {
+		throw new Error("Corrupt background usage ledger payload: non-string JSON");
+	}
+	const parsed = JSON.parse(row.payload_json) as unknown;
+	if (!isValidBackgroundUsagePayload(parsed)) {
+		throw new Error("Corrupt background usage ledger payload: schema validation failed");
+	}
+	const valid = parsed as {
+		version: 1;
+		entries: BackgroundUsageLedgerEntry[];
+		daily?: Record<string, DailyBackgroundCounter>;
+	};
+	const daily: Record<string, DailyBackgroundCounter> = {};
+	if (valid.daily) {
+		for (const [day, counter] of Object.entries(valid.daily)) {
+			daily[day] = cloneDailyCounter(counter);
+		}
+	}
+	return {
+		version: 1,
+		entries: valid.entries.map((item) => ({ ...item })).slice(-MAX_BACKGROUND_USAGE_LEDGER_ENTRIES),
+		daily: pruneDailyCounters(daily),
+	};
+}
+
 export function readBackgroundUsageState(db: DatabaseSync): StoredBackgroundUsageState {
 	const row = db
 		.prepare("SELECT payload_json FROM kv_state WHERE key = ?")
@@ -172,11 +217,7 @@ export function readBackgroundUsageState(db: DatabaseSync): StoredBackgroundUsag
 		if (parsed?.daily && typeof parsed.daily === "object" && !Array.isArray(parsed.daily)) {
 			for (const [day, counter] of Object.entries(parsed.daily as Record<string, unknown>)) {
 				if (/^\d{4}-\d{2}-\d{2}$/.test(day) && isStrictDailyCounter(counter)) {
-					daily[day] = {
-						...counter,
-						...(counter.subscriptionProviders ? { subscriptionProviders: [...counter.subscriptionProviders] } : {}),
-						...(counter.cliProviders ? { cliProviders: [...counter.cliProviders] } : {}),
-					};
+					daily[day] = cloneDailyCounter(counter);
 				}
 			}
 		}
@@ -226,10 +267,18 @@ export function appendBackgroundUsageEntry(
 		providerLabels?: readonly string[];
 	},
 ): void {
-	const state = readBackgroundUsageState(db);
-	const alreadyRecorded = state.entries.some((e) => e.id === entry.id);
-	const nextEntries = [...state.entries.filter((e) => e.id !== entry.id), entry];
-	const nextDaily = { ...state.daily };
+	const state = readBackgroundUsageStateStrict(db);
+	const alreadyRecorded =
+		state.entries.some((e) => e.id === entry.id) ||
+		Boolean(state.daily[entry.day]?.evictedIds?.includes(entry.id));
+	const combinedEntries = [...state.entries.filter((e) => e.id !== entry.id), entry];
+	const overflowCount = Math.max(0, combinedEntries.length - MAX_BACKGROUND_USAGE_LEDGER_ENTRIES);
+	const evictedEntries = overflowCount > 0 ? combinedEntries.slice(0, overflowCount) : [];
+	const nextEntries = overflowCount > 0 ? combinedEntries.slice(overflowCount) : combinedEntries;
+	const nextDaily: Record<string, DailyBackgroundCounter> = {};
+	for (const [day, counter] of Object.entries(state.daily)) {
+		nextDaily[day] = cloneDailyCounter(counter);
+	}
 	if (!alreadyRecorded && dailyDelta) {
 		const prev = nextDaily[entry.day] ?? {
 			calls: 0,
@@ -260,7 +309,17 @@ export function appendBackgroundUsageEntry(
 		} else if (prev.cliProviders?.length) {
 			updated.cliProviders = [...prev.cliProviders];
 		}
+		if (prev.evictedIds?.length) {
+			updated.evictedIds = [...prev.evictedIds];
+		}
 		nextDaily[entry.day] = updated;
+	}
+	for (const evicted of evictedEntries) {
+		const counter = nextDaily[evicted.day];
+		if (!counter) continue;
+		const existing = new Set(counter.evictedIds ?? []);
+		existing.add(evicted.id);
+		counter.evictedIds = [...existing];
 	}
 	writeBackgroundUsageState(db, { entries: nextEntries, daily: nextDaily });
 }
@@ -331,7 +390,26 @@ export function mergeBackgroundUsageStates(
 	incoming: Pick<StoredBackgroundUsageState, "entries" | "daily">,
 	summarizeEntry?: (entry: BackgroundUsageLedgerEntry) => BackgroundEntryBillingDelta,
 ): StoredBackgroundUsageState {
-	const entries = mergeBackgroundUsageLedgers(local.entries, incoming.entries);
+	const allById = new Map<string, BackgroundUsageLedgerEntry>();
+	for (const entry of local.entries) allById.set(entry.id, entry);
+	for (const entry of incoming.entries) {
+		if (!allById.has(entry.id)) allById.set(entry.id, entry);
+	}
+	const sortedAll = [...allById.values()].sort(
+		(a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id),
+	);
+	const overflow = Math.max(0, sortedAll.length - MAX_BACKGROUND_USAGE_LEDGER_ENTRIES);
+	const newlyEvicted = overflow > 0 ? sortedAll.slice(0, overflow) : [];
+	const entries = overflow > 0 ? sortedAll.slice(overflow) : sortedAll;
+	const retainedIds = new Set(entries.map((e) => e.id));
+
+	const evictedByDay = new Map<string, Set<string>>();
+	for (const evicted of newlyEvicted) {
+		const set = evictedByDay.get(evicted.day) ?? new Set<string>();
+		set.add(evicted.id);
+		evictedByDay.set(evicted.day, set);
+	}
+
 	const localByDay = new Map<string, BackgroundUsageLedgerEntry[]>();
 	const incomingByDay = new Map<string, BackgroundUsageLedgerEntry[]>();
 	for (const entry of local.entries) {
@@ -356,28 +434,43 @@ export function mergeBackgroundUsageStates(
 	for (const day of allDays) {
 		const localEntries = localByDay.get(day) ?? [];
 		const incomingEntries = incomingByDay.get(day) ?? [];
-		const localIds = new Set(localEntries.map((e) => e.id));
-		const incomingIds = new Set(incomingEntries.map((e) => e.id));
-
 		const a = local.daily[day] ?? (localEntries.length ? sumEntriesDelta(localEntries, summarizeEntry) : undefined);
 		const b = incoming.daily[day] ?? (incomingEntries.length ? sumEntriesDelta(incomingEntries, summarizeEntry) : undefined);
 
+		const mergedEvictedSet = new Set<string>([
+			...(a?.evictedIds ?? []),
+			...(b?.evictedIds ?? []),
+			...(evictedByDay.get(day) ?? []),
+		]);
+		// Keep evictedIds disjoint from retained entries so the set only holds genuinely truncated IDs.
+		for (const id of retainedIds) mergedEvictedSet.delete(id);
+		const mergedEvictedIds = mergedEvictedSet.size > 0 ? [...mergedEvictedSet] : undefined;
+
 		if (!a && b) {
-			daily[day] = { ...b };
+			daily[day] = { ...cloneDailyCounter(b), ...(mergedEvictedIds ? { evictedIds: mergedEvictedIds } : {}) };
 			continue;
 		}
 		if (a && !b) {
-			daily[day] = { ...a };
+			daily[day] = { ...cloneDailyCounter(a), ...(mergedEvictedIds ? { evictedIds: mergedEvictedIds } : {}) };
 			continue;
 		}
 		if (!a || !b) continue;
 
+		const localKnownIds = new Set<string>([
+			...localEntries.map((e) => e.id),
+			...(a.evictedIds ?? []),
+		]);
+		const incomingKnownIds = new Set<string>([
+			...incomingEntries.map((e) => e.id),
+			...(b.evictedIds ?? []),
+		]);
+
 		const uniqueIncoming = sumEntriesDelta(
-			incomingEntries.filter((e) => !localIds.has(e.id)),
+			incomingEntries.filter((e) => !localKnownIds.has(e.id)),
 			summarizeEntry,
 		);
 		const uniqueLocal = sumEntriesDelta(
-			localEntries.filter((e) => !incomingIds.has(e.id)),
+			localEntries.filter((e) => !incomingKnownIds.has(e.id)),
 			summarizeEntry,
 		);
 		const subProviders = [
@@ -410,6 +503,7 @@ export function mergeBackgroundUsageStates(
 			cliCalls: Math.max(a.cliCalls + uniqueIncoming.cliCalls, b.cliCalls + uniqueLocal.cliCalls),
 			...(subProviders.length ? { subscriptionProviders: subProviders } : {}),
 			...(cliProviders.length ? { cliProviders: cliProviders } : {}),
+			...(mergedEvictedIds ? { evictedIds: mergedEvictedIds } : {}),
 		};
 	}
 	return { version: 1, entries, daily: pruneDailyCounters(daily) };
