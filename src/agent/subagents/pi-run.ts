@@ -6,7 +6,13 @@ import { ANTIGRAVITY_PROVIDER } from "../antigravity/constants.ts";
 import { closeLiveAcpSession, type RunAcpBinary } from "../antigravity/acp-agent.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "../models.ts";
 import { usageWasAdmitted } from "../subscription-request-cycle.ts";
-import { acquireNativeWorkerRequest, createWorkerRequestScope } from "../worker-request-admission.ts";
+import {
+	acquireNativeWorkerRequest,
+	createWorkerRequestScope,
+	WORKER_BEFORE_ADMIT_KEY,
+	WORKER_RECORD_USAGE_KEY,
+	WORKER_RESERVE_NATIVE_KEY,
+} from "../worker-request-admission.ts";
 import { providerEventObserver } from "../provider-events.ts";
 import { backgroundCaptureStream, createBackgroundCapture } from "../background-capture.ts";
 import type { ModelRole } from "../../../config.ts";
@@ -87,9 +93,73 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 	// Captures have a core-role identity. Explicit plugin engines have no such
 	// role; do not misattribute them or invent a new capture product surface.
 	const capture = opts.role ? createBackgroundCapture({ role: opts.role, runId: sessionId, sourceId: opts.chatId }) : undefined;
+	type NativeReservation = {
+		release: () => void;
+		commit: (outcome: "ok" | "error" | "aborted", usage?: Usage, actualModel?: string) => void;
+	};
 	const nativeAcp = engine.model.provider === ANTIGRAVITY_PROVIDER;
+	const attachedBeforeAdmit = (engine.streamFn as typeof engine.streamFn & { [WORKER_BEFORE_ADMIT_KEY]?: () => void })[
+		WORKER_BEFORE_ADMIT_KEY
+	];
+	const attachedRecordUsage = (
+		engine.streamFn as typeof engine.streamFn & {
+			[WORKER_RECORD_USAGE_KEY]?: (usage: Usage, actualModel?: string) => void;
+		}
+	)[WORKER_RECORD_USAGE_KEY];
+	const attachedReserveNative = (
+		engine.streamFn as typeof engine.streamFn & {
+			[WORKER_RESERVE_NATIVE_KEY]?: () => NativeReservation;
+		}
+	)[WORKER_RESERVE_NATIVE_KEY];
 	const requests = opts.bypassWorkerRequestAdmission || nativeAcp ? undefined : createWorkerRequestScope(engine.streamFn, opts.abortSignal, opts.beforeRequest);
 	const acpSessionKey = nativeAcp ? `subagent:${sessionId}` : undefined;
+	const acpBeforeAdmit = nativeAcp
+		? () => {
+				attachedBeforeAdmit?.();
+				return opts.beforeRequest?.();
+			}
+		: opts.beforeRequest;
+	let activeNativeReservation: NativeReservation | undefined;
+	const acpAcquireRequest = nativeAcp
+		? async (signal: AbortSignal) => {
+				const releasePool = opts.bypassWorkerRequestAdmission
+					? undefined
+					: await acquireNativeWorkerRequest(signal, acpBeforeAdmit);
+				let reservation: NativeReservation | undefined;
+				try {
+					if (opts.bypassWorkerRequestAdmission) await acpBeforeAdmit?.();
+					reservation = attachedReserveNative?.();
+				} catch (err) {
+					releasePool?.();
+					throw err;
+				}
+				activeNativeReservation = reservation;
+				let released = false;
+				return () => {
+					if (released) return;
+					released = true;
+					if (reservation && activeNativeReservation === reservation) {
+						reservation.release();
+						activeNativeReservation = undefined;
+					}
+					releasePool?.();
+				};
+			}
+		: undefined;
+	const acpOnUsage = nativeAcp
+		? (usage: Usage) => {
+				const modelKey = `${engine.model.provider}:${engine.model.id}`;
+				if (activeNativeReservation) {
+					const res = activeNativeReservation;
+					activeNativeReservation = undefined;
+					if (usageWasAdmitted(usage)) res.commit("ok", usage, modelKey);
+					else res.release();
+				} else {
+					attachedRecordUsage?.(usage, modelKey);
+				}
+				opts.onUsage?.(usage, modelKey);
+			}
+		: opts.onUsage;
 	const agent = createAppAgent({
 		identity: APP_IDENTITY,
 		// One unsaved conversation per invocation, stable through every turn.
@@ -117,10 +187,8 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 		},
 	}, {
 		chatId: acpSessionKey,
-		acquireRequest: opts.bypassWorkerRequestAdmission
-			? undefined
-			: (signal) => acquireNativeWorkerRequest(signal, opts.beforeRequest),
-		onUsage: opts.onUsage,
+		acquireRequest: acpAcquireRequest,
+		onUsage: acpOnUsage,
 		runAcp: opts.runAcp,
 	});
 
@@ -141,6 +209,16 @@ export async function runSubagent(tools: AgentTool<any, any>[], opts: SubagentRu
 					if ((event.message as { role?: string }).role === "assistant") {
 						const m = event.message as AssistantMessage;
 						capture?.reply(m);
+						if (nativeAcp && activeNativeReservation) {
+							const res = activeNativeReservation;
+							activeNativeReservation = undefined;
+							if (!usageWasAdmitted(m.usage)) {
+								res.release();
+							} else {
+								const outcome = m.stopReason === "aborted" ? "aborted" : m.stopReason === "error" ? "error" : "ok";
+								res.commit(outcome, m.usage, `${m.provider}:${m.model}`);
+							}
+						}
 						if (m.stopReason === "aborted") {
 							// The call was cancelled — no completed step, no billed
 							// usage (the abort path asserts zero steps).

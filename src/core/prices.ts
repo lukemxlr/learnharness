@@ -92,10 +92,22 @@ export function sessionCost(record: Pick<ChatRecord, "turns">, price: CallPricer
 
 export function jobCost(job: Pick<JobRecord, "usage">, price: CallPricer): number | null {
 	const usage = job.usage;
-	if (!usage || isSubscriptionModel(usage.model)) return null;
+	if (!usage) return null;
 	if (usage.calls && usage.calls.length === usage.steps) {
-		return turnCost({ model: usage.model, steps: usage.calls }, price);
+		if (usage.calls.length === 0) return null;
+		let total = 0;
+		let pricedSteps = 0;
+		for (const step of usage.calls) {
+			const stepModel = step.model ?? usage.model;
+			if (isSubscriptionModel(stepModel)) continue;
+			const cost = price(step, stepModel);
+			if (cost === null) return null;
+			total += cost;
+			pricedSteps += 1;
+		}
+		return pricedSteps > 0 ? total : null;
 	}
+	if (isSubscriptionModel(usage.model)) return null;
 	// An old one-call job is fully reconstructible from its total. For a
 	// multi-call job, the server resolver decides whether aggregate pricing
 	// is safe for this model (tiered models need the lost per-call sizes).

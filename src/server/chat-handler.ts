@@ -65,7 +65,12 @@ import {
 	resolveRoleSpec,
 } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, ModelsNotConfiguredError, providerKeyMissing as providerKeyMissingEnvelope, ROLE_SLOT, type ModelSlotName, type ProviderKeyMissing } from "../core/settings.ts";
-import { createGuardedBackgroundEngine, isAutomaticBackgroundRoleAllowed } from "./background-policy.ts";
+import {
+	createGuardedBackgroundEngine,
+	createGuardedSessionMaintenanceEngine,
+	isAutomaticBackgroundRoleAllowed,
+	isSessionMaintenanceAllowed,
+} from "./background-policy.ts";
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
@@ -219,9 +224,10 @@ export const extraction = createExtractionPipeline({
 	// chain flows through as undefined and the pipeline refuses the run
 	// with the typed ModelsNotConfiguredError. Direct test values still win.
 	// Manual extraction stays permitted even when automatic extraction is off,
-	// while still enforcing C05 provider allowlist, fallbacks, and daily limits.
-	engineFor: (role) =>
-		resolveEngine(role, false),
+	// while automatic session extraction passes { automatic: true } so queued runs
+	// honor auto-task revocation and provider/limit policy before dispatch.
+	engineFor: (role, opts) =>
+		resolveEngine(role, opts?.automatic ?? false),
 	// Key-presence gate (provider-key interlude, 2026-09-25): same check
 	// the job runner gets — a stage engine whose provider key is gone
 	// refuses BEFORE any batch runs (the typed throw), never mid-run.
@@ -1218,12 +1224,14 @@ export async function handleChatInput(
 					}, writeOptions);
 				}
 				const completedReply = stamped.findLast((message) => message.role === "assistant");
+				const metadataSpec = { ...conversation, thinkingLevel: "off" as const };
 				if (process.env.NODE_ENV !== "test" && !isAborted && completedReply &&
 					completedReply.stopReason !== "error" && completedReply.stopReason !== "aborted" &&
-					connectionBackgroundAllowed(conversation.provider)) {
+					connectionBackgroundAllowed(conversation.provider) &&
+					isSessionMaintenanceAllowed(metadataSpec)) {
 					const settled = stores.chatStore.getChat(chatId);
 					if (settled) void inferSessionMetadata(stores.chatStore, settled,
-						() => piEngineForSpec({ ...conversation, thinkingLevel: "off" }, true, undefined, retentionForSlot("strong")),
+						() => createGuardedSessionMaintenanceEngine("sessionMetadata", metadataSpec),
 						{ id: `metadata:${turnUsageId}`, messageId: completedReply.id },
 					).catch((error: unknown) => {
 						console.warn(`[chat ${chatId}] session metadata unavailable:`, error instanceof Error ? error.name : "Unknown error");
@@ -1301,16 +1309,16 @@ export async function handleChatInput(
 					kickCompaction(() => {
 						const fresh = effectiveSettings();
 						const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, fresh.models.strong);
-						if (!spec || spec.provider === ANTIGRAVITY_PROVIDER || !connectionBackgroundAllowed(spec.provider)) return null;
+						if (!spec || spec.provider === ANTIGRAVITY_PROVIDER || !connectionBackgroundAllowed(spec.provider) || !isSessionMaintenanceAllowed(spec)) return null;
 						let kickEngine: PiEngine;
-						try { kickEngine = piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); } catch { return null; }
+						try { kickEngine = createGuardedSessionMaintenanceEngine("idleCompaction", spec); } catch { return null; }
 						const kickModelId = `${kickEngine.model.provider}:${kickEngine.model.id}`;
 						const freshRecord = stores.chatStore.getChat(chatId);
 						if (!freshRecord) return null;
 						return {
 							chatStore: stores.chatStore,
 							engine: kickEngine,
-							canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(spec.provider),
+							canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(spec.provider) && isSessionMaintenanceAllowed(spec),
 							modelId: kickModelId,
 							kind: freshRecord.kind === "practice" ? "practice" : hasProbeDone(freshRecord.messages) ? "teach" : "probe",
 							includeReasoning: fresh.compaction.includeReasoning,

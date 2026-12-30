@@ -14,15 +14,20 @@ test("C05: background task toggles, allowed providers, daily limits, favorites a
 		await dialog.getByTestId("settings-search-input").fill("Ersatzmodelle");
 		await dialog.getByTestId("settings-result-agent.allowed-providers").locator("button").first().click();
 
-		// 1. Toggle automatic extraction off
+		// 1. Toggle automatic extraction & session maintenance off (and confirm dead examTools toggle is absent)
 		const bgTasks = dialog.getByTestId("row-background-tasks");
 		await expect(bgTasks).toBeVisible();
+		await expect(bgTasks.getByTestId("toggle-bg-task-examtools")).toHaveCount(0);
 		const extractionToggle = bgTasks.getByTestId("toggle-bg-task-extraction");
 		await expect(extractionToggle).toHaveAttribute("aria-checked", "true");
 		await extractionToggle.click();
 		await expect(extractionToggle).toHaveAttribute("aria-checked", "false");
+		const maintToggle = bgTasks.getByTestId("toggle-bg-task-sessionmaintenance");
+		await expect(maintToggle).toHaveAttribute("aria-checked", "true");
+		await maintToggle.click();
+		await expect(maintToggle).toHaveAttribute("aria-checked", "false");
 
-		// 2. Enable provider allowlist restriction and toggle custom provider
+		// 2. Enable provider allowlist restriction and immediately toggle custom off + configure daily limits (concurrent write safety)
 		const providersRow = dialog.getByTestId("row-allowed-providers");
 		await expect(providersRow).toBeVisible();
 		const restrictToggle = providersRow.getByTestId("toggle-restrict-background-providers");
@@ -31,7 +36,13 @@ test("C05: background task toggles, allowed providers, daily limits, favorites a
 		const customChip = providersRow.getByTestId("allowed-provider-custom");
 		await expect(customChip).toHaveAttribute("aria-checked", "true");
 
-		// 3. Set daily call limit and daily API USD budget
+		// Verify role fallback controls: pdfReader has + Fallback, sideQuestion does NOT
+		await dialog.getByTestId("role-models-toggle").click();
+		await expect(dialog.getByTestId("role-add-fallback-pdfReader")).toBeVisible();
+		await expect(dialog.getByTestId("role-add-fallback-sideQuestion")).toHaveCount(0);
+
+		// Rapidly block custom provider AND commit daily limits back-to-back without waiting between clicks
+		await customChip.click();
 		const callsInput = dialog.getByTestId("input-bg-daily-calls");
 		await callsInput.fill("12");
 		await callsInput.blur();
@@ -62,7 +73,9 @@ test("C05: background task toggles, allowed providers, daily limits, favorites a
 		await reloaded.getByTestId("settings-search-input").fill("Tageslimit");
 		await reloaded.getByTestId("settings-result-agent.daily-limits").locator("button").first().click();
 		await expect(reloaded.getByTestId("toggle-bg-task-extraction")).toHaveAttribute("aria-checked", "false");
+		await expect(reloaded.getByTestId("toggle-bg-task-sessionmaintenance")).toHaveAttribute("aria-checked", "false");
 		await expect(reloaded.getByTestId("toggle-restrict-background-providers")).toHaveAttribute("aria-checked", "true");
+		await expect(reloaded.getByTestId("allowed-provider-custom")).toHaveAttribute("aria-checked", "false");
 		await expect(reloaded.getByTestId("input-bg-daily-calls")).toHaveValue("12");
 		await expect(reloaded.getByTestId("input-bg-daily-budget")).toHaveValue("2.5");
 
@@ -70,6 +83,8 @@ test("C05: background task toggles, allowed providers, daily limits, favorites a
 		expect(settingsRes.ok()).toBe(true);
 		const settingsJson = await settingsRes.json();
 		expect(settingsJson.settings.models.favorites.length).toBeGreaterThanOrEqual(1);
+		expect(settingsJson.settings.agent.backgroundPolicy.allowedProviders).not.toContain("custom");
+		expect(settingsJson.settings.agent.backgroundPolicy.autoTasks.sessionMaintenance).toBe(false);
 		expect(settingsJson.settings.agent.backgroundPolicy.dailyCallLimit).toBe(12);
 		expect(settingsJson.settings.agent.backgroundPolicy.dailyApiBudgetUsd).toBe(2.5);
 	} finally {

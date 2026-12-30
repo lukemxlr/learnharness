@@ -332,7 +332,7 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 		settings.fileAccess = parsed.settings;
 	}
 	if (raw.backgroundPolicy !== undefined) {
-		const parsed = parseBackgroundPolicy(raw.backgroundPolicy, BACKGROUND_MODEL_ROLES);
+		const parsed = parseBackgroundPolicy(raw.backgroundPolicy);
 		if (!parsed.ok) return { ok: false, error: parsed.error };
 		if (Object.keys(parsed.policy).length) settings.backgroundPolicy = parsed.policy;
 	}

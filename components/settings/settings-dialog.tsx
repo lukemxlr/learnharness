@@ -537,65 +537,76 @@ export function SettingsDialogBody({
 		return () => { alive = false; };
 	}, [writeOrder, reloadNonce]);
 
+	// Per-section write queue so back-to-back PUTs to the same section
+	// (e.g. blocking a provider and editing a role fallback) always reach
+	// and commit on the server in strict click order.
+	const sectionQueuesRef = useRef<Partial<Record<string, Promise<boolean>>>>({});
+
 	/** ONE writer for the whole dialog: PUT the whole section, keep the
 	 *  record mirror in sync, surface route errors inline (a 400 is a
 	 *  schema mistake caught by the validation surface). */
 	const write = useCallback(
-		async (
+		(
 			section: "general" | "agent" | "models" | "appearance" | "graph" | "compaction" | "learner",
 			body: object,
 			confirms?: (stored: UserSettings) => boolean,
 		): Promise<boolean> => {
 			const authority = writeOrder.current;
-			while (authority.promptDeletion) await authority.promptDeletion;
-			const previousRecord = authority.record;
-			const ticket = ++authority.issued;
 			authority.pendingWrites++;
-			setError(null);
-			try {
-				const res = await fetch(`/api/settings/${section}`, {
-					method: "PUT",
-					headers: { "content-type": "application/json", "x-lh-track-recent": "1" },
-					body: JSON.stringify(body),
-				});
-				if (!res.ok) {
-					const detail = (await res.json().catch(() => ({}))) as {
-						error?: string;
-					};
-					if (ticket === writeOrder.current.issued) setError(`${section}: ${detail.error ?? res.status}`);
-					return false;
-				}
-				// Only the acknowledged record is canonical: never substitute the
-				// request body, including when normalization leaves the old value.
-				const reply = (await res.json().catch(() => null)) as { settings?: UserSettings; fileAccessError?: string } | null;
-				const stored = reply?.settings;
-				if (!stored || typeof stored !== "object" || Array.isArray(stored) ||
-					typeof stored.version !== "number" || !Number.isInteger(stored.version) || stored.version < CURRENT_SETTINGS_VERSION ||
-					!stored[section] || typeof stored[section] !== "object" || Array.isArray(stored[section])) {
-					if (ticket === writeOrder.current.issued) setError(`${section}: Could not confirm saved settings. Your input has been kept.`);
-					return false;
-				}
-				if (ticket >= writeOrder.current.acknowledged) {
-					writeOrder.current.acknowledged = ticket;
-					writeOrder.current.record = stored;
-					writeOrder.current.fileAccessError = reply?.fileAccessError ?? null;
-					for (const apply of writeOrder.current.listeners) apply(stored, writeOrder.current.fileAccessError);
-					// Every accepted response is a full canonical record, including
-					// appearance saved by an earlier, still-pending section request.
-					onAppearanceChange(stored.appearance);
-					const changedIds = diffChangedSettingIds(previousRecord, stored);
-					if (changedIds.length > 0 && !stored.general?.recentSettings?.some((item) => changedIds.includes(item.id))) {
-						setLocalRecentOverlay((prev) => recordRecentSettings(prev, changedIds));
+			const run = async (): Promise<boolean> => {
+				try {
+					while (authority.promptDeletion) await authority.promptDeletion;
+					const previousRecord = authority.record;
+					const ticket = ++authority.issued;
+					setError(null);
+					const res = await fetch(`/api/settings/${section}`, {
+						method: "PUT",
+						headers: { "content-type": "application/json", "x-lh-track-recent": "1" },
+						body: JSON.stringify(body),
+					});
+					if (!res.ok) {
+						const detail = (await res.json().catch(() => ({}))) as {
+							error?: string;
+						};
+						if (ticket === writeOrder.current.issued) setError(`${section}: ${detail.error ?? res.status}`);
+						return false;
 					}
+					// Only the acknowledged record is canonical: never substitute the
+					// request body, including when normalization leaves the old value.
+					const reply = (await res.json().catch(() => null)) as { settings?: UserSettings; fileAccessError?: string } | null;
+					const stored = reply?.settings;
+					if (!stored || typeof stored !== "object" || Array.isArray(stored) ||
+						typeof stored.version !== "number" || !Number.isInteger(stored.version) || stored.version < CURRENT_SETTINGS_VERSION ||
+						!stored[section] || typeof stored[section] !== "object" || Array.isArray(stored[section])) {
+						if (ticket === writeOrder.current.issued) setError(`${section}: Could not confirm saved settings. Your input has been kept.`);
+						return false;
+					}
+					if (ticket >= writeOrder.current.acknowledged) {
+						writeOrder.current.acknowledged = ticket;
+						writeOrder.current.record = stored;
+						writeOrder.current.fileAccessError = reply?.fileAccessError ?? null;
+						for (const apply of writeOrder.current.listeners) apply(stored, writeOrder.current.fileAccessError);
+						// Every accepted response is a full canonical record, including
+						// appearance saved by an earlier, still-pending section request.
+						onAppearanceChange(stored.appearance);
+						const changedIds = diffChangedSettingIds(previousRecord, stored);
+						if (changedIds.length > 0 && !stored.general?.recentSettings?.some((item) => changedIds.includes(item.id))) {
+							setLocalRecentOverlay((prev) => recordRecentSettings(prev, changedIds));
+						}
+					}
+					notifySettingsSaved(section);
+					return confirms?.(stored) ?? true;
+				} catch (error) {
+					setError(`${section}: ${error instanceof Error ? error.message : String(error)}`);
+					return false;
+				} finally {
+					authority.pendingWrites--;
 				}
-				notifySettingsSaved(section);
-				return confirms?.(stored) ?? true;
-			} catch (error) {
-				if (ticket === writeOrder.current.issued) setError(`${section}: ${error instanceof Error ? error.message : String(error)}`);
-				return false;
-			} finally {
-				authority.pendingWrites--;
-			}
+			};
+			const previous = sectionQueuesRef.current[section] ?? Promise.resolve(true);
+			const chained = previous.then(run, run);
+			sectionQueuesRef.current[section] = chained;
+			return chained;
 		},
 		[onAppearanceChange, writeOrder],
 	);

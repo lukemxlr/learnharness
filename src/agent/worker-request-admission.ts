@@ -8,6 +8,10 @@ const WRAPPED_KEY = Symbol.for("lh.worker-request-admission.wrapped.v1");
  *  Re-evaluated both while queued (on settings change) and right after permit grant,
  *  before any provider request is dispatched. */
 export const WORKER_BEFORE_ADMIT_KEY = Symbol.for("lh.worker-request-admission.beforeAdmit.v1");
+/** Optional native usage recorder hook attached to policy-managed engines for ACP runs (C05). */
+export const WORKER_RECORD_USAGE_KEY = Symbol.for("lh.worker-request-admission.recordUsage.v1");
+/** Optional atomic reservation hook attached to policy-managed engines for native ACP runs (C05). */
+export const WORKER_RESERVE_NATIVE_KEY = Symbol.for("lh.worker-request-admission.reserveNative.v1");
 const DEFAULT_LIMIT = 8;
 type Waiter = {
 	state: "queued" | "active" | "cancelled";

@@ -2,23 +2,75 @@ import type { DatabaseSync } from "node:sqlite";
 import {
 	isBackgroundTaskCategory,
 	type BackgroundUsageLedgerEntry,
+	type DailyBackgroundCounter,
 } from "../../core/background-policy.ts";
 
 export const BACKGROUND_USAGE_KV_KEY = "background_usage_ledger";
 export const MAX_BACKGROUND_USAGE_LEDGER_ENTRIES = 500;
+export const MAX_BACKGROUND_USAGE_DAILY_KEYS = 35;
 
-interface StoredLedgerPayload {
+export interface StoredBackgroundUsageState {
 	version: 1;
 	entries: BackgroundUsageLedgerEntry[];
+	daily: Record<string, DailyBackgroundCounter>;
 }
 
-function finiteNonNegative(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+const ENTRY_KEYS = new Set([
+	"id",
+	"at",
+	"day",
+	"role",
+	"category",
+	"model",
+	"automatic",
+	"fallbackFrom",
+	"outcome",
+	"inputTokens",
+	"outputTokens",
+	"cacheReadTokens",
+	"cacheWriteTokens",
+	"cacheWrite1hTokens",
+	"reasoningTokens",
+]);
+
+const OPTIONAL_TOKEN_FIELDS = [
+	"inputTokens",
+	"outputTokens",
+	"cacheReadTokens",
+	"cacheWriteTokens",
+	"cacheWrite1hTokens",
+	"reasoningTokens",
+] as const;
+
+const DAILY_KEYS = new Set([
+	"calls",
+	"knownApiUsd",
+	"unpricedCalls",
+	"subscriptionCalls",
+	"cliCalls",
+	"subscriptionProviders",
+	"cliProviders",
+]);
+
+function isFiniteNonNegative(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-export function sanitizeBackgroundUsageEntry(raw: unknown): BackgroundUsageLedgerEntry | null {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+function isNonNegativeSafeInt(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isStringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((item) => typeof item === "string" && item.trim().length > 0);
+}
+
+/** Strict validator for backup staging: rejects malformed optional token fields or daily counters. */
+export function isStrictBackgroundUsageEntry(raw: unknown): raw is BackgroundUsageLedgerEntry {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
 	const r = raw as Record<string, unknown>;
+	for (const key of Object.keys(r)) {
+		if (!ENTRY_KEYS.has(key)) return false;
+	}
 	if (
 		typeof r.id !== "string" ||
 		!r.id.trim() ||
@@ -33,80 +85,184 @@ export function sanitizeBackgroundUsageEntry(raw: unknown): BackgroundUsageLedge
 		!r.model.trim() ||
 		typeof r.automatic !== "boolean"
 	) {
-		return null;
+		return false;
 	}
-	const entry: BackgroundUsageLedgerEntry = {
-		id: r.id.trim(),
-		at: r.at,
-		day: r.day,
-		role: r.role.trim(),
-		category: r.category,
-		model: r.model.trim(),
-		automatic: r.automatic,
-	};
-	if (typeof r.fallbackFrom === "string" && r.fallbackFrom.trim()) {
-		entry.fallbackFrom = r.fallbackFrom.trim();
+	if (r.fallbackFrom !== undefined && (typeof r.fallbackFrom !== "string" || !r.fallbackFrom.trim())) {
+		return false;
 	}
-	const inputTokens = finiteNonNegative(r.inputTokens);
-	const outputTokens = finiteNonNegative(r.outputTokens);
-	const cacheReadTokens = finiteNonNegative(r.cacheReadTokens);
-	const cacheWriteTokens = finiteNonNegative(r.cacheWriteTokens);
-	const cacheWrite1hTokens = finiteNonNegative(r.cacheWrite1hTokens);
-	const reasoningTokens = finiteNonNegative(r.reasoningTokens);
-	if (inputTokens !== undefined) entry.inputTokens = inputTokens;
-	if (outputTokens !== undefined) entry.outputTokens = outputTokens;
-	if (cacheReadTokens !== undefined) entry.cacheReadTokens = cacheReadTokens;
-	if (cacheWriteTokens !== undefined) entry.cacheWriteTokens = cacheWriteTokens;
-	if (cacheWrite1hTokens !== undefined) entry.cacheWrite1hTokens = cacheWrite1hTokens;
-	if (reasoningTokens !== undefined) entry.reasoningTokens = reasoningTokens;
-	return entry;
+	if (r.outcome !== undefined && r.outcome !== "ok" && r.outcome !== "error" && r.outcome !== "aborted") {
+		return false;
+	}
+	for (const field of OPTIONAL_TOKEN_FIELDS) {
+		if (r[field] !== undefined && !isFiniteNonNegative(r[field])) return false;
+	}
+	return true;
+}
+
+function isStrictDailyCounter(raw: unknown): raw is DailyBackgroundCounter {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+	const r = raw as Record<string, unknown>;
+	for (const key of Object.keys(r)) {
+		if (!DAILY_KEYS.has(key)) return false;
+	}
+	if (
+		!isNonNegativeSafeInt(r.calls) ||
+		!isFiniteNonNegative(r.knownApiUsd) ||
+		!isNonNegativeSafeInt(r.unpricedCalls) ||
+		!isNonNegativeSafeInt(r.subscriptionCalls) ||
+		!isNonNegativeSafeInt(r.cliCalls)
+	) {
+		return false;
+	}
+	if (r.subscriptionProviders !== undefined && !isStringArray(r.subscriptionProviders)) return false;
+	if (r.cliProviders !== undefined && !isStringArray(r.cliProviders)) return false;
+	return true;
 }
 
 export function isValidBackgroundUsagePayload(raw: unknown): boolean {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
 	const r = raw as Record<string, unknown>;
+	for (const key of Object.keys(r)) {
+		if (key !== "version" && key !== "entries" && key !== "daily") return false;
+	}
 	if (r.version !== 1 || !Array.isArray(r.entries)) return false;
-	return r.entries.every((item) => sanitizeBackgroundUsageEntry(item) !== null);
+	if (!r.entries.every((item) => isStrictBackgroundUsageEntry(item))) return false;
+	if (r.daily !== undefined) {
+		if (!r.daily || typeof r.daily !== "object" || Array.isArray(r.daily)) return false;
+		for (const [day, counter] of Object.entries(r.daily as Record<string, unknown>)) {
+			if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !isStrictDailyCounter(counter)) return false;
+		}
+	}
+	return true;
 }
 
-export function readBackgroundUsageLedger(db: DatabaseSync): BackgroundUsageLedgerEntry[] {
+export function sanitizeBackgroundUsageEntry(raw: unknown): BackgroundUsageLedgerEntry | null {
+	return isStrictBackgroundUsageEntry(raw) ? { ...raw } : null;
+}
+
+function pruneDailyCounters(
+	daily: Record<string, DailyBackgroundCounter>,
+): Record<string, DailyBackgroundCounter> {
+	const days = Object.keys(daily).sort();
+	const kept = days.slice(-MAX_BACKGROUND_USAGE_DAILY_KEYS);
+	const out: Record<string, DailyBackgroundCounter> = {};
+	for (const day of kept) {
+		const c = daily[day];
+		if (c) out[day] = c;
+	}
+	return out;
+}
+
+export function readBackgroundUsageState(db: DatabaseSync): StoredBackgroundUsageState {
 	const row = db
 		.prepare("SELECT payload_json FROM kv_state WHERE key = ?")
 		.get(BACKGROUND_USAGE_KV_KEY) as { payload_json?: string } | undefined;
-	if (!row || typeof row.payload_json !== "string") return [];
+	if (!row || typeof row.payload_json !== "string") {
+		return { version: 1, entries: [], daily: {} };
+	}
 	try {
-		const parsed = JSON.parse(row.payload_json) as { version?: unknown; entries?: unknown };
-		if (!Array.isArray(parsed?.entries)) return [];
-		const out: BackgroundUsageLedgerEntry[] = [];
-		for (const item of parsed.entries) {
-			const clean = sanitizeBackgroundUsageEntry(item);
-			if (clean) out.push(clean);
+		const parsed = JSON.parse(row.payload_json) as { version?: unknown; entries?: unknown; daily?: unknown };
+		const entries: BackgroundUsageLedgerEntry[] = [];
+		if (Array.isArray(parsed?.entries)) {
+			for (const item of parsed.entries) {
+				if (isStrictBackgroundUsageEntry(item)) entries.push({ ...item });
+			}
 		}
-		return out.slice(-MAX_BACKGROUND_USAGE_LEDGER_ENTRIES);
+		const daily: Record<string, DailyBackgroundCounter> = {};
+		if (parsed?.daily && typeof parsed.daily === "object" && !Array.isArray(parsed.daily)) {
+			for (const [day, counter] of Object.entries(parsed.daily as Record<string, unknown>)) {
+				if (/^\d{4}-\d{2}-\d{2}$/.test(day) && isStrictDailyCounter(counter)) {
+					daily[day] = {
+						...counter,
+						...(counter.subscriptionProviders ? { subscriptionProviders: [...counter.subscriptionProviders] } : {}),
+						...(counter.cliProviders ? { cliProviders: [...counter.cliProviders] } : {}),
+					};
+				}
+			}
+		}
+		return {
+			version: 1,
+			entries: entries.slice(-MAX_BACKGROUND_USAGE_LEDGER_ENTRIES),
+			daily: pruneDailyCounters(daily),
+		};
 	} catch {
-		return [];
+		return { version: 1, entries: [], daily: {} };
 	}
 }
 
-export function writeBackgroundUsageLedger(
+export function readBackgroundUsageLedger(db: DatabaseSync): BackgroundUsageLedgerEntry[] {
+	return readBackgroundUsageState(db).entries;
+}
+
+export function writeBackgroundUsageState(
 	db: DatabaseSync,
-	entries: readonly BackgroundUsageLedgerEntry[],
+	state: Pick<StoredBackgroundUsageState, "entries" | "daily">,
 ): void {
-	const trimmed = entries.slice(-MAX_BACKGROUND_USAGE_LEDGER_ENTRIES);
-	const payload: StoredLedgerPayload = { version: 1, entries: trimmed };
+	const payload: StoredBackgroundUsageState = {
+		version: 1,
+		entries: state.entries.slice(-MAX_BACKGROUND_USAGE_LEDGER_ENTRIES),
+		daily: pruneDailyCounters(state.daily),
+	};
 	db.prepare(
 		`INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
 	).run(BACKGROUND_USAGE_KV_KEY, new Date().toISOString(), JSON.stringify(payload));
 }
 
+export function writeBackgroundUsageLedger(
+	db: DatabaseSync,
+	entries: readonly BackgroundUsageLedgerEntry[],
+): void {
+	const current = readBackgroundUsageState(db);
+	writeBackgroundUsageState(db, { entries: [...entries], daily: current.daily });
+}
+
 export function appendBackgroundUsageEntry(
 	db: DatabaseSync,
 	entry: BackgroundUsageLedgerEntry,
+	dailyDelta?: {
+		knownApiUsd: number;
+		billing: "api" | "subscription" | "cli" | "local_or_unpriced";
+		providerLabels?: readonly string[];
+	},
 ): void {
-	const existing = readBackgroundUsageLedger(db);
-	const next = [...existing.filter((e) => e.id !== entry.id), entry];
-	writeBackgroundUsageLedger(db, next);
+	const state = readBackgroundUsageState(db);
+	const alreadyRecorded = state.entries.some((e) => e.id === entry.id);
+	const nextEntries = [...state.entries.filter((e) => e.id !== entry.id), entry];
+	const nextDaily = { ...state.daily };
+	if (!alreadyRecorded && dailyDelta) {
+		const prev = nextDaily[entry.day] ?? {
+			calls: 0,
+			knownApiUsd: 0,
+			unpricedCalls: 0,
+			subscriptionCalls: 0,
+			cliCalls: 0,
+		};
+		const updated: DailyBackgroundCounter = {
+			calls: prev.calls + 1,
+			knownApiUsd:
+				dailyDelta.billing === "api" && dailyDelta.knownApiUsd > 0
+					? Math.round((prev.knownApiUsd + dailyDelta.knownApiUsd) * 1e8) / 1e8
+					: prev.knownApiUsd,
+			unpricedCalls: prev.unpricedCalls + (dailyDelta.billing === "local_or_unpriced" ? 1 : 0),
+			subscriptionCalls: prev.subscriptionCalls + (dailyDelta.billing === "subscription" ? 1 : 0),
+			cliCalls: prev.cliCalls + (dailyDelta.billing === "cli" ? 1 : 0),
+		};
+		if (dailyDelta.billing === "subscription") {
+			const labels = [...new Set([...(prev.subscriptionProviders ?? []), ...(dailyDelta.providerLabels ?? [])])];
+			if (labels.length) updated.subscriptionProviders = labels;
+		} else if (prev.subscriptionProviders?.length) {
+			updated.subscriptionProviders = [...prev.subscriptionProviders];
+		}
+		if (dailyDelta.billing === "cli") {
+			const labels = [...new Set([...(prev.cliProviders ?? []), ...(dailyDelta.providerLabels ?? [])])];
+			if (labels.length) updated.cliProviders = labels;
+		} else if (prev.cliProviders?.length) {
+			updated.cliProviders = [...prev.cliProviders];
+		}
+		nextDaily[entry.day] = updated;
+	}
+	writeBackgroundUsageState(db, { entries: nextEntries, daily: nextDaily });
 }
 
 export function mergeBackgroundUsageLedgers(
@@ -121,4 +277,35 @@ export function mergeBackgroundUsageLedgers(
 	return [...byId.values()]
 		.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id))
 		.slice(-MAX_BACKGROUND_USAGE_LEDGER_ENTRIES);
+}
+
+export function mergeBackgroundUsageStates(
+	local: Pick<StoredBackgroundUsageState, "entries" | "daily">,
+	incoming: Pick<StoredBackgroundUsageState, "entries" | "daily">,
+): StoredBackgroundUsageState {
+	const entries = mergeBackgroundUsageLedgers(local.entries, incoming.entries);
+	const daily: Record<string, DailyBackgroundCounter> = {};
+	const allDays = new Set([...Object.keys(local.daily), ...Object.keys(incoming.daily)]);
+	for (const day of allDays) {
+		const a = local.daily[day];
+		const b = incoming.daily[day];
+		if (!a && b) {
+			daily[day] = { ...b };
+		} else if (a && !b) {
+			daily[day] = { ...a };
+		} else if (a && b) {
+			const subProviders = [...new Set([...(a.subscriptionProviders ?? []), ...(b.subscriptionProviders ?? [])])];
+			const cliProviders = [...new Set([...(a.cliProviders ?? []), ...(b.cliProviders ?? [])])];
+			daily[day] = {
+				calls: Math.max(a.calls, b.calls),
+				knownApiUsd: Math.max(a.knownApiUsd, b.knownApiUsd),
+				unpricedCalls: Math.max(a.unpricedCalls, b.unpricedCalls),
+				subscriptionCalls: Math.max(a.subscriptionCalls, b.subscriptionCalls),
+				cliCalls: Math.max(a.cliCalls, b.cliCalls),
+				...(subProviders.length ? { subscriptionProviders: subProviders } : {}),
+				...(cliProviders.length ? { cliProviders: cliProviders } : {}),
+			};
+		}
+	}
+	return { version: 1, entries, daily: pruneDailyCounters(daily) };
 }

@@ -46,9 +46,9 @@ import { PERSONAL_PROFILE_KV_KEY } from "../store/sqlite/personal-profile.ts";
 import {
 	BACKGROUND_USAGE_KV_KEY,
 	isValidBackgroundUsagePayload,
-	mergeBackgroundUsageLedgers,
-	readBackgroundUsageLedger,
-	writeBackgroundUsageLedger,
+	mergeBackgroundUsageStates,
+	readBackgroundUsageState,
+	writeBackgroundUsageState,
 } from "../store/sqlite/background-usage.ts";
 import { isContextKey, validContextData, readRules, writeContext, RECEIPTS, RULES } from "../store/sqlite/tutor-context.ts";
 import {
@@ -2962,10 +2962,10 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					excluded: [...new Set([...local.excluded, ...incoming.excluded])],
 				});
 			}
-			const incBgUsage = readBackgroundUsageLedger(incomingDb);
-			if (incBgUsage.length > 0) {
-				const mergedUsage = mergeBackgroundUsageLedgers(readBackgroundUsageLedger(targetDb), incBgUsage);
-				writeBackgroundUsageLedger(targetDb, mergedUsage);
+			const incBgState = readBackgroundUsageState(incomingDb);
+			if (incBgState.entries.length > 0 || Object.keys(incBgState.daily).length > 0) {
+				const mergedState = mergeBackgroundUsageStates(readBackgroundUsageState(targetDb), incBgState);
+				writeBackgroundUsageState(targetDb, mergedState);
 			}
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.
 			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();

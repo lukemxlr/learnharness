@@ -887,6 +887,7 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 					throw error;
 				}
 			};
+			await acquire();
 			try {
 				live = await openSession(resumeBlocks ? resumeRef : undefined);
 			} catch (error) {

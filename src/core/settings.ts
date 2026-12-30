@@ -949,7 +949,7 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
 		const parsed = parseFileAccessSettings(raw.fileAccess);
 		out.fileAccess = parsed.ok ? parsed.settings : { restricted: true, folders: [] };
 	}
-	const backgroundPolicy = sanitizeBackgroundPolicy(raw.backgroundPolicy, BACKGROUND_MODEL_ROLES);
+	const backgroundPolicy = sanitizeBackgroundPolicy(raw.backgroundPolicy);
 	if (backgroundPolicy) out.backgroundPolicy = backgroundPolicy;
 	return out;
 }

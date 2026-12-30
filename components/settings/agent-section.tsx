@@ -63,8 +63,10 @@ import { PromptSegmentDialog, type PromptDeleteOutcome, type PromptSaveOutcome }
 import { PromptSegmentRow, promptSegmentName } from "./prompt-segment-row";
 import type React from "react";
 import {
+	ANTIGRAVITY_PROVIDER,
 	BACKGROUND_MODEL_ROLES,
 	COMPACTION_THRESHOLD_FLOOR,
+	CONFIGURABLE_FALLBACK_ROLES,
 	MAX_FAVORITE_MODELS,
 	MAX_ROLE_FALLBACKS,
 	MODEL_SLOTS,
@@ -75,6 +77,7 @@ import {
 	type AgentSettings,
 	type BackgroundModelRole,
 	type CompactionSettings,
+	type ConfigurableFallbackRole,
 	type GraphSettings,
 	type LearnerMemorySettings,
 	type ModelCatalogEntry,
@@ -468,8 +471,40 @@ export function AgentSection({
 	const [prompts, setPrompts] = useState<PromptView | null>(null);
 	const [promptListStatus, setPromptListStatus] = useState<"loading" | "ready" | "failed">("loading");
 	const promptRead = useRef<AbortController | null>(null);
+	const agentQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+	const agentQueuePendingRef = useRef(0);
 	const latestAgent = useRef(agent);
-	latestAgent.current = agent;
+	useEffect(() => {
+		if (agentQueuePendingRef.current === 0) {
+			latestAgent.current = agent;
+		}
+	}, [agent]);
+	/** Serialized whole-section agent updater shared by role controls, tool
+	 *  switches, prompt toggles, and BackgroundPolicyPanel so concurrent clicks
+	 *  never compose from stale props or silently restore revoked restrictions. */
+	const updateAgent = useCallback(
+		(
+			updater: (prev: AgentSettings | undefined) => AgentSettings,
+			confirms?: (stored: AgentSettings) => boolean,
+		): Promise<boolean> => {
+			agentQueuePendingRef.current += 1;
+			const run = async (): Promise<boolean> => {
+				try {
+					const base = latestAgent.current;
+					const next = updater(base);
+					const ok = await onSectionChange(next, confirms);
+					if (ok) latestAgent.current = next;
+					return ok;
+				} finally {
+					agentQueuePendingRef.current -= 1;
+				}
+			};
+			const chained = agentQueueRef.current.then(run, run);
+			agentQueueRef.current = chained;
+			return chained;
+		},
+		[onSectionChange],
+	);
 	const [openSegment, setOpenSegment] = useState<{ info: SegmentInfo; mode: "view" | "edit"; row: HTMLElement } | null>(null);
 	const [switchPending, setSwitchPending] = useState(false);
 	const switchingPrompt = useRef(false);
@@ -477,7 +512,7 @@ export function AgentSection({
 	/** One open dropdown for the whole section: which slot (or the search
 	 *  row), which kind. */
 	const [openMenu, setOpenMenu] = useState<{
-		target: ModelSlotName | BackgroundModelRole | "search";
+		target: ModelSlotName | BackgroundModelRole | ConfigurableFallbackRole | "search";
 		kind: "model" | "thinking" | "engine" | "cache" | "slot" | "fallback";
 	} | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
@@ -597,7 +632,7 @@ export function AgentSection({
 		setSwitchError(null);
 		let saved = false;
 		try {
-			saved = await onSectionChange(composePromptSwitch(latestAgent.current, path, on), stored => (stored.prompts?.[path] === true) === on);
+			saved = await updateAgent((prev) => composePromptSwitch(prev, path, on), stored => (stored.prompts?.[path] === true) === on);
 		} catch {
 			// A rejected write is handled below just like a negative acknowledgement.
 		} finally {
@@ -631,7 +666,7 @@ export function AgentSection({
 		try {
 			// A mirrored ON is not proof: the route can clear it (e.g. on
 			// deletion). Require the switch in the actual write acknowledgement.
-			const saved = await onSectionChange(composePromptSwitch(latestAgent.current, path, true), stored => stored.prompts?.[path] === true);
+			const saved = await updateAgent((prev) => composePromptSwitch(prev, path, true), stored => stored.prompts?.[path] === true);
 			return saved ? "saved" : "activation-failed";
 		} catch {
 			return "activation-failed";
@@ -702,14 +737,14 @@ export function AgentSection({
 							reset={{
 								active: (agent?.graphTools?.enabled ?? true) !== true,
 								defaultLabel: "On",
-								onReset: () => { void onSectionChange(composeGraphTools(agent, true)); },
+								onReset: () => { void updateAgent((prev) => composeGraphTools(prev, true)); },
 							}}
 						>
 							<Toggle
 								checked={agent?.graphTools?.enabled ?? true}
 								disabled={!graphOn}
 								label="graph tools"
-								onChange={(on) => onSectionChange(composeGraphTools(agent, on))}
+								onChange={(on) => updateAgent((prev) => composeGraphTools(prev, on))}
 							/>
 						</SettingsRow>
 					);
@@ -725,12 +760,12 @@ export function AgentSection({
 							reset={{
 								active: free,
 								defaultLabel: "Multiple choice",
-								onReset: () => { void onSectionChange(composeQuizMechanics(agent, "choice")); },
+								onReset: () => { void updateAgent((prev) => composeQuizMechanics(prev, "choice")); },
 							}}
 						>
 							<SettingsSegmentedControl label="Quizzing mechanics" testidPrefix="quiz-mechanics"
 								options={[{ value: "choice", label: "Multiple choice" }, { value: "free", label: "Explain in your own words" }]}
-								value={free ? "free" : "choice"} onChange={(next) => onSectionChange(composeQuizMechanics(agent, next))} />
+								value={free ? "free" : "choice"} onChange={(next) => updateAgent((prev) => composeQuizMechanics(prev, next))} />
 						</SettingsRow>
 					);
 				})()}
@@ -770,7 +805,7 @@ export function AgentSection({
 								disabled={researchNeedsKey}
 								muted={researchNeedsKey}
 								label={`tool ${id}`}
-								onChange={(on) => onSectionChange(composeTool(agent, id, on))}
+								onChange={(on) => updateAgent((prev) => composeTool(prev, id, on))}
 							/>
 						</SettingsRow>
 					);
@@ -809,12 +844,12 @@ export function AgentSection({
 										menuClass="flex w-[min(11rem,calc(100vw-1rem))] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 									>
 										{engineOption("auto", "Automatic", engine === null, null, () => {
-											onSectionChange(composeSearchEngine(agent, null));
+											void updateAgent((prev) => composeSearchEngine(prev, null));
 											setOpenMenu(null);
 										})}
 										{SEARCH_ENGINES.map(({ id, label }) =>
 											engineOption(id, label, engine === id, engineKeys[id] ?? false, () => {
-												onSectionChange(composeSearchEngine(agent, id));
+												void updateAgent((prev) => composeSearchEngine(prev, id));
 												setOpenMenu(null);
 											}),
 										)}
@@ -981,7 +1016,9 @@ export function AgentSection({
 								const chosen = coord ? catalog?.find((m) => m.id === coord.id && m.provider === coord.provider) : undefined;
 								const levels = chosen ? chosen.supportedLevels : THINKING_LEVELS;
 								const roleMenu = openMenu?.target === role ? openMenu.kind : null;
-								const fallbacks = agent?.backgroundPolicy?.fallbacks?.[role] ?? [];
+								const canConfigureFallback = (CONFIGURABLE_FALLBACK_ROLES as readonly string[]).includes(role);
+								const fallbacks = canConfigureFallback ? (agent?.backgroundPolicy?.fallbacks?.[role] ?? []) : [];
+								const fallbackCatalog = catalog ? catalog.filter((m) => m.provider !== ANTIGRAVITY_PROVIDER) : undefined;
 								const meta = ROLE_META[role];
 								const modeLabel = explicitModel
 									? prettyModel(explicitModel.id)
@@ -1028,7 +1065,7 @@ export function AgentSection({
 													onClick={() => setOpenMenu(roleMenu === "thinking" ? null : { target: role, kind: "thinking" })}
 													widthClass="w-20"
 												/>
-												{fallbacks.length < MAX_ROLE_FALLBACKS && (
+												{canConfigureFallback && fallbacks.length < MAX_ROLE_FALLBACKS && (
 													<button
 														type="button"
 														data-testid={`role-add-fallback-${role}`}
@@ -1043,7 +1080,7 @@ export function AgentSection({
 														type="button"
 														data-testid={`role-reset-${role}`}
 														onClick={() => {
-															void onSectionChange(composeRoleOverride(agent, role, null));
+															void updateAgent((prev) => composeRoleOverride(prev, role, null));
 															setOpenMenu(null);
 														}}
 														className="rounded-sm px-1.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1052,7 +1089,7 @@ export function AgentSection({
 													</button>
 												)}
 											</span>
-											{fallbacks.length > 0 && (
+											{canConfigureFallback && fallbacks.length > 0 && (
 												<div className="flex flex-wrap justify-end gap-1" data-testid={`role-fallbacks-${role}`}>
 													{fallbacks.map((fb, idx) => (
 														<span
@@ -1064,15 +1101,15 @@ export function AgentSection({
 																type="button"
 																aria-label={`Remove fallback ${fb.provider} ${fb.id}`}
 																onClick={() => {
-																	void onSectionChange(
-																		composeBackgroundPolicy(agent, (prev) => {
-																			const nextFallbacks = { ...(prev.fallbacks ?? {}) };
+																	void updateAgent((prev) =>
+																		composeBackgroundPolicy(prev, (bp) => {
+																			const nextFallbacks = { ...(bp.fallbacks ?? {}) };
 																			const remaining = (nextFallbacks[role] ?? []).filter(
 																				(entry) => !(entry.provider === fb.provider && entry.id === fb.id),
 																			);
 																			if (remaining.length) nextFallbacks[role] = remaining;
 																			else delete nextFallbacks[role];
-																			return { ...prev, fallbacks: nextFallbacks };
+																			return { ...bp, fallbacks: nextFallbacks };
 																		}),
 																	);
 																}}
@@ -1095,7 +1132,7 @@ export function AgentSection({
 													<button
 														type="button"
 														onClick={() => {
-															void onSectionChange(composeRoleOverride(agent, role, override?.thinkingLevel ? { thinkingLevel: override.thinkingLevel } : null));
+															void updateAgent((prev) => composeRoleOverride(prev, role, prev?.models?.[role]?.thinkingLevel ? { thinkingLevel: prev.models[role]!.thinkingLevel } : null));
 															setOpenMenu(null);
 														}}
 														className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left hover:bg-muted"
@@ -1108,9 +1145,9 @@ export function AgentSection({
 															key={slotName}
 															type="button"
 															onClick={() => {
-																void onSectionChange(composeRoleOverride(agent, role, {
+																void updateAgent((prev) => composeRoleOverride(prev, role, {
 																	slot: slotName,
-																	...(override?.thinkingLevel ? { thinkingLevel: override.thinkingLevel } : {}),
+																	...(prev?.models?.[role]?.thinkingLevel ? { thinkingLevel: prev.models[role]!.thinkingLevel } : {}),
 																}));
 																setOpenMenu(null);
 															}}
@@ -1139,7 +1176,7 @@ export function AgentSection({
 														onToggleFavorite={(entry) => onModelsChange(composeFavoriteModelToggle(models, entry))}
 														onPick={(entry) => {
 															const nextLevel = populateLevel(override?.thinkingLevel, entry.supportedLevels);
-															void onSectionChange(composeRoleOverride(agent, role, {
+															void updateAgent((prev) => composeRoleOverride(prev, role, {
 																model: { provider: entry.provider, id: entry.id },
 																...(nextLevel ? { thinkingLevel: nextLevel as ThinkingLevel } : {}),
 															}));
@@ -1149,7 +1186,7 @@ export function AgentSection({
 													/>
 												</MenuShell>
 											)}
-											{roleMenu === "fallback" && (
+											{canConfigureFallback && roleMenu === "fallback" && (
 												<MenuShell
 													preferredSide="down"
 													anchorTestid={`role-add-fallback-${role}`}
@@ -1158,32 +1195,32 @@ export function AgentSection({
 													menuClass="flex w-[min(22rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 												>
 													<ModelMenuList
-														models={catalog ?? undefined}
+														models={fallbackCatalog}
 														effectiveId=""
 														effectiveProvider=""
 														vision={Boolean(meta.vision)}
 														favorites={models?.favorites}
 														onToggleFavorite={(entry) => onModelsChange(composeFavoriteModelToggle(models, entry))}
 														onPick={(entry) => {
-															void onSectionChange(
-																composeBackgroundPolicy(agent, (prev) => {
-																	const existing = prev.fallbacks?.[role] ?? [];
+															void updateAgent((prev) =>
+																composeBackgroundPolicy(prev, (bp) => {
+																	const existing = bp.fallbacks?.[role] ?? [];
 																	if (existing.some((f) => f.provider === entry.provider && f.id === entry.id)) {
-																		return prev;
+																		return bp;
 																	}
 																	const nextList = [
 																		...existing,
 																		{ provider: entry.provider, id: entry.id },
 																	].slice(0, MAX_ROLE_FALLBACKS);
 																	return {
-																		...prev,
-																		fallbacks: { ...(prev.fallbacks ?? {}), [role]: nextList },
+																		...bp,
+																		fallbacks: { ...(bp.fallbacks ?? {}), [role]: nextList },
 																	};
 																}),
 															);
 															setOpenMenu(null);
 														}}
-														footer="Only allowed providers can run as fallbacks"
+														footer="Only allowed non-CLI providers can run as fallbacks"
 													/>
 												</MenuShell>
 											)}
@@ -1199,9 +1236,9 @@ export function AgentSection({
 														levels={levels.map(String)}
 														effectiveLevel={override?.thinkingLevel}
 														onPick={(level) => {
-															void onSectionChange(composeRoleOverride(agent, role, {
-																...(override?.slot ? { slot: override.slot } : {}),
-																...(override?.model ? { model: override.model } : {}),
+															void updateAgent((prev) => composeRoleOverride(prev, role, {
+																...(prev?.models?.[role]?.slot ? { slot: prev.models[role]!.slot } : {}),
+																...(prev?.models?.[role]?.model ? { model: prev.models[role]!.model } : {}),
 																thinkingLevel: level as ThinkingLevel,
 															}));
 															setOpenMenu(null);
@@ -1213,6 +1250,107 @@ export function AgentSection({
 									</SettingsRow>
 								);
 							})}
+							{(() => {
+								const pdfFallbacks = agent?.backgroundPolicy?.fallbacks?.pdfReader ?? [];
+								const pdfMenu = openMenu?.target === "pdfReader" ? openMenu.kind : null;
+								const fallbackCatalog = catalog ? catalog.filter((m) => m.provider !== ANTIGRAVITY_PROVIDER) : undefined;
+								return (
+									<SettingsRow
+										label="PDF & Document Reader"
+										hint="Uses the PDF & Diagrams slot (Vision). Configure ordered vision-capable fallback models below."
+										testid="role-row-pdfReader"
+									>
+										<div
+											ref={pdfMenu ? menuAnchorRef : undefined}
+											className="relative flex flex-col items-end gap-1.5"
+										>
+											<span className="flex flex-wrap items-center justify-end gap-1.5">
+												<span className="text-xs text-muted-foreground">Primary: {SLOT_META.vision.label}</span>
+												{pdfFallbacks.length < MAX_ROLE_FALLBACKS && (
+													<button
+														type="button"
+														data-testid="role-add-fallback-pdfReader"
+														onClick={() => setOpenMenu(pdfMenu === "fallback" ? null : { target: "pdfReader", kind: "fallback" })}
+														className="min-h-8 rounded-md border border-border/70 px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+													>
+														+ Fallback
+													</button>
+												)}
+											</span>
+											{pdfFallbacks.length > 0 && (
+												<div className="flex flex-wrap justify-end gap-1" data-testid="role-fallbacks-pdfReader">
+													{pdfFallbacks.map((fb, idx) => (
+														<span
+															key={`${fb.provider}:${fb.id}`}
+															className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground"
+														>
+															<span>#{idx + 1} {fb.provider}/{prettyModel(fb.id)}</span>
+															<button
+																type="button"
+																aria-label={`Remove fallback ${fb.provider} ${fb.id}`}
+																onClick={() => {
+																	void updateAgent((prev) =>
+																		composeBackgroundPolicy(prev, (bp) => {
+																			const nextFallbacks = { ...(bp.fallbacks ?? {}) };
+																			const remaining = (nextFallbacks.pdfReader ?? []).filter(
+																				(entry) => !(entry.provider === fb.provider && entry.id === fb.id),
+																			);
+																			if (remaining.length) nextFallbacks.pdfReader = remaining;
+																			else delete nextFallbacks.pdfReader;
+																			return { ...bp, fallbacks: nextFallbacks };
+																		}),
+																	);
+																}}
+																className="ml-0.5 text-muted-foreground hover:text-destructive"
+															>
+																×
+															</button>
+														</span>
+													))}
+												</div>
+											)}
+											{pdfMenu === "fallback" && (
+												<MenuShell
+													preferredSide="down"
+													anchorTestid="role-add-fallback-pdfReader"
+													testid="role-fallback-menu-pdfReader"
+													onClose={() => { setOpenMenu(null); return "closed"; }}
+													menuClass="flex w-[min(22rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+												>
+													<ModelMenuList
+														models={fallbackCatalog}
+														effectiveId=""
+														effectiveProvider=""
+														vision={true}
+														favorites={models?.favorites}
+														onToggleFavorite={(entry) => onModelsChange(composeFavoriteModelToggle(models, entry))}
+														onPick={(entry) => {
+															void updateAgent((prev) =>
+																composeBackgroundPolicy(prev, (bp) => {
+																	const existing = bp.fallbacks?.pdfReader ?? [];
+																	if (existing.some((f) => f.provider === entry.provider && f.id === entry.id)) {
+																		return bp;
+																	}
+																	const nextList = [
+																		...existing,
+																		{ provider: entry.provider, id: entry.id },
+																	].slice(0, MAX_ROLE_FALLBACKS);
+																	return {
+																		...bp,
+																		fallbacks: { ...(bp.fallbacks ?? {}), pdfReader: nextList },
+																	};
+																}),
+															);
+															setOpenMenu(null);
+														}}
+														footer="Only allowed vision-capable models can run as PDF fallbacks"
+													/>
+												</MenuShell>
+											)}
+										</div>
+									</SettingsRow>
+								);
+							})()}
 						</div>
 					)}
 				</div>
@@ -1246,8 +1384,10 @@ export function AgentSection({
 								active: agent?.workerRequestConcurrency !== undefined && resolvedAgent.workerRequestConcurrency !== 8,
 								defaultLabel: "8",
 								onReset: () => {
-									const next = composeWorkerRequestConcurrency(agent, "");
-									if (next.ok) void onSectionChange(next.settings);
+									void updateAgent((prev) => {
+										const next = composeWorkerRequestConcurrency(prev, "");
+										return next.ok ? next.settings : (prev ?? {});
+									});
 								},
 							}}
 						>
@@ -1270,9 +1410,13 @@ export function AgentSection({
 									ariaLabel="Concurrent worker requests"
 									testid="input-worker-request-concurrency"
 									onCommit={(value) => {
-										const next = composeWorkerRequestConcurrency(agent, value);
-										setWorkerConcurrencyError(next.ok ? null : next.error);
-										return next.ok ? onSectionChange(next.settings) : false;
+										const probe = composeWorkerRequestConcurrency(latestAgent.current, value);
+										setWorkerConcurrencyError(probe.ok ? null : probe.error);
+										if (!probe.ok) return false;
+										return updateAgent((prev) => {
+											const next = composeWorkerRequestConcurrency(prev, value);
+											return next.ok ? next.settings : (prev ?? {});
+										});
 									}}
 								/>
 								{workerConcurrencyError && <p role="alert" className="text-xs text-error">{workerConcurrencyError}</p>}
@@ -1286,6 +1430,7 @@ export function AgentSection({
 				agent={agent}
 				providers={body?.providers ?? []}
 				onSectionChange={onSectionChange}
+				onAgentUpdate={updateAgent}
 			/>
 
 			{/* Collapsed Developer & Power-User Controls (File Access, Token Compaction & System Prompts) */}
@@ -1298,7 +1443,6 @@ export function AgentSection({
 					{(() => {
 						const folders = agent?.fileAccess?.folders ?? [];
 						const restricted = Boolean(fileAccessError) || agent?.fileAccess?.restricted === true;
-						const effectiveAgent = fileAccessError ? { ...agent, fileAccess: { restricted: true, folders } } : agent;
 						const isLocalDesktop =
 							typeof window !== "undefined" &&
 							Boolean(window.lh?.getPathForFile) &&
@@ -1331,7 +1475,16 @@ export function AgentSection({
 								setFolderError(`This server runs on Windows — enter a Windows path such as C:\\notes instead of "${next}".`);
 								return;
 							}
-							if (!folders.includes(next)) onSectionChange(composeAddFolder(effectiveAgent, next));
+							if (!folders.includes(next)) {
+								void updateAgent((prev) =>
+									composeAddFolder(
+										fileAccessError
+											? { ...prev, fileAccess: { restricted: true, folders: prev?.fileAccess?.folders ?? [] } }
+											: prev,
+										next,
+									),
+								);
+							}
 							setFolderInput("");
 							setFolderError(null);
 						};
@@ -1351,7 +1504,20 @@ export function AgentSection({
 								>
 									<div className="flex items-center gap-2 text-xs">
 										<span>Restrict to listed folders</span>
-										<Toggle checked={restricted} label="Restrict to listed folders" onChange={(on) => onSectionChange(composeFileRestriction(effectiveAgent, on))} />
+										<Toggle
+											checked={restricted}
+											label="Restrict to listed folders"
+											onChange={(on) =>
+												updateAgent((prev) =>
+													composeFileRestriction(
+														fileAccessError
+															? { ...prev, fileAccess: { restricted: true, folders: prev?.fileAccess?.folders ?? [] } }
+															: prev,
+														on,
+													),
+												)
+											}
+										/>
 									</div>
 								</SettingsRow>
 								{fileAccessError && <p role="alert" data-testid="file-access-config-error" className="text-xs text-error">{fileAccessError}</p>}
@@ -1367,7 +1533,16 @@ export function AgentSection({
 									<div key={folder} data-testid="file-access-folder" className="flex items-center justify-between gap-4 text-xs">
 										<span title={folder} className="min-w-0 truncate font-ui text-muted-foreground">{folder}</span>
 										<button type="button" aria-label={`Remove ${folder}`} data-testid="file-access-remove"
-											onClick={() => onSectionChange(composeRemoveFolder(effectiveAgent, folder))}
+											onClick={() =>
+												updateAgent((prev) =>
+													composeRemoveFolder(
+														fileAccessError
+															? { ...prev, fileAccess: { restricted: true, folders: prev?.fileAccess?.folders ?? [] } }
+															: prev,
+														folder,
+													),
+												)
+											}
 											className="rounded-sm px-1.5 text-muted-foreground hover:text-foreground">Remove</button>
 									</div>
 								))}

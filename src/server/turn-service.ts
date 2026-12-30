@@ -119,7 +119,7 @@ export function triggerExtraction(
 		if (!record) return;
 		const covered = coverageOf(record.messages, deps.graphStore.readCoverage(), chatId);
 		if (covered.uncoveredTokens < chunkTokens) return;
-		void extraction.runExtraction(chatId).catch((err) => {
+		void extraction.runExtraction(chatId, { automatic: true }).catch((err) => {
 			// BYOK (owner, 2026-09-22) + key presence (provider-key interlude,
 			// 2026-09-25): an unconfigured OR keyless write channel SKIPS (the
 			// coverage ledger keeps the messages uncovered — the next trigger
@@ -130,6 +130,10 @@ export function triggerExtraction(
 			}
 			if (err instanceof ProviderKeyMissingError) {
 				console.info(`[chat ${chatId}] extraction skipped — ${err.envelope.error} (provider: ${err.envelope.provider})`);
+				return;
+			}
+			if (err instanceof Error && err.name === "BackgroundPolicyBlockedError") {
+				console.info(`[chat ${chatId}] extraction skipped — ${err.message}`);
 				return;
 			}
 			console.error(`[chat ${chatId}] extraction pipeline failed:`, err);

@@ -42,6 +42,7 @@ import {
 	readSettingsRecord,
 	refreshWorkerRequestAdmission,
 	themeStore,
+	validateAgentSettings,
 	validateChatSettings,
 	validateModelsSettings,
 	writeSettingsRecord,
@@ -104,13 +105,12 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 		}
 	}
 	if (section === "agent") {
-		// Orphan-heal (contract fix, interlude 2026-09-26): an ON switch
-		// whose override file is gone (or whose segment left the source
-		// tree) is healed to OFF (key dropped) inside this write — never a
-		// 400. The old 400 trapped users: the record's own orphaned ON was
-		// mirrored back by every write while the disabled toggle couldn't
-		// reach the OFF escape hatch. An ON with a real file stays valid.
 		const agent = parsed.settings as AgentSettings;
+		const agentVerdict = validateAgentSettings(agent, record.agent);
+		if (!agentVerdict.ok) {
+			return Response.json({ error: agentVerdict.error, supported: agentVerdict.supported }, { status: 400 });
+		}
+		// Orphan-heal (contract fix, interlude 2026-09-26): an ON switch
 		const segments = new Set(allSegmentPaths());
 		const orphans: string[] = [];
 		for (const [path, on] of Object.entries(agent.prompts ?? {})) {

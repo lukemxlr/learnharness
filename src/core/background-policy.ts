@@ -10,17 +10,43 @@ import { ANTIGRAVITY_PROVIDER } from "./contracts/antigravity.ts";
 import { CLAUDE_CODE_PROVIDER } from "./contracts/claude-code.ts";
 import { isSubscriptionModel } from "./prices.ts";
 
-export const BACKGROUND_TASK_CATEGORIES = [
+/** Categories with real automatic background execution paths controlled by `autoTasks`. */
+export const AUTO_BACKGROUND_TASK_CATEGORIES = [
 	"extraction",
 	"memoryCurator",
 	"research",
 	"demo",
 	"visual",
 	"pdf",
+	"sessionMaintenance",
+] as const;
+
+export type AutoBackgroundTaskCategory = (typeof AUTO_BACKGROUND_TASK_CATEGORIES)[number];
+
+/** All task categories tracked in usage accounting (includes manual study/exam assistants). */
+export const BACKGROUND_TASK_CATEGORIES = [
+	...AUTO_BACKGROUND_TASK_CATEGORIES,
 	"examTools",
 ] as const;
 
 export type BackgroundTaskCategory = (typeof BACKGROUND_TASK_CATEGORIES)[number];
+
+/** Roles executed through the C05 fallback dispatcher (includes pdfReader; excludes foreground sideQuestion). */
+export const CONFIGURABLE_FALLBACK_ROLES = [
+	"researcher",
+	"demoBuilder",
+	"visualMaker",
+	"pdfReader",
+	"extractor",
+	"auditor",
+	"memoryCurator",
+	"memoryReevaluator",
+	"scopeArchitect",
+	"examGenerator",
+	"examGrader",
+] as const;
+
+export type ConfigurableFallbackRole = (typeof CONFIGURABLE_FALLBACK_ROLES)[number];
 
 export const MAX_FAVORITE_MODELS = 24;
 export const MAX_ROLE_FALLBACKS = 3;
@@ -50,8 +76,8 @@ export interface BackgroundPolicySettings {
 	 *  Undefined = all connected providers allowed; empty array = no provider allowed. */
 	allowedProviders?: readonly string[];
 	/** Per-category automatic execution switches. Absent key = enabled. */
-	autoTasks?: Partial<Record<BackgroundTaskCategory, boolean>>;
-	/** Max background model calls per local calendar day (counts API + subscription + CLI). */
+	autoTasks?: Partial<Record<AutoBackgroundTaskCategory, boolean>>;
+	/** Max background model calls per local calendar day (counts API + subscription + CLI, including admitted failures). */
 	dailyCallLimit?: number | null;
 	/** Max known API USD spend for background tasks per local calendar day.
 	 *  Subscription, CLI, and unpriced/local calls never count against USD spend. */
@@ -69,12 +95,23 @@ export interface BackgroundUsageLedgerEntry {
 	model: string;
 	automatic: boolean;
 	fallbackFrom?: string;
+	outcome?: "ok" | "error" | "aborted";
 	inputTokens?: number;
 	outputTokens?: number;
 	cacheReadTokens?: number;
 	cacheWriteTokens?: number;
 	cacheWrite1hTokens?: number;
 	reasoningTokens?: number;
+}
+
+export interface DailyBackgroundCounter {
+	calls: number;
+	knownApiUsd: number;
+	unpricedCalls: number;
+	subscriptionCalls: number;
+	cliCalls: number;
+	subscriptionProviders?: string[];
+	cliProviders?: string[];
 }
 
 export type ModelBillingKind = "api" | "subscription" | "cli" | "local_or_unpriced";
@@ -116,6 +153,7 @@ export interface RecentBackgroundRunRow {
 	category: BackgroundTaskCategory;
 	model: string;
 	fallbackFrom?: string;
+	outcome?: "ok" | "error" | "aborted";
 	automatic: boolean;
 	billing: ModelBillingKind;
 	knownApiUsd: number | null;
@@ -179,9 +217,13 @@ export const BACKGROUND_TASK_META: Record<
 		label: "PDF & document reading",
 		description: "Inspect uploaded PDFs and slides via background document readers",
 	},
+	sessionMaintenance: {
+		label: "Session titles & idle compaction",
+		description: "Automatically infer session titles/topics and summarize long chats while idle",
+	},
 	examTools: {
 		label: "Study plans & exam assistants",
-		description: "Run study-plan architect, practice-exam generator, grader, and re-checker",
+		description: "Manual study-plan architect, practice-exam generator, grader, and re-checker runs",
 	},
 };
 
@@ -211,6 +253,9 @@ export function roleToBackgroundTaskCategory(role: ModelRole | string): Backgrou
 			return "visual";
 		case "pdfReader":
 			return "pdf";
+		case "sessionMetadata":
+		case "idleCompaction":
+			return "sessionMaintenance";
 		case "memoryReevaluator":
 		case "scopeArchitect":
 		case "examGenerator":
@@ -219,6 +264,10 @@ export function roleToBackgroundTaskCategory(role: ModelRole | string): Backgrou
 		default:
 			return null;
 	}
+}
+
+export function isAutoBackgroundTaskCategory(value: unknown): value is AutoBackgroundTaskCategory {
+	return typeof value === "string" && (AUTO_BACKGROUND_TASK_CATEGORIES as readonly string[]).includes(value);
 }
 
 export function isBackgroundTaskCategory(value: unknown): value is BackgroundTaskCategory {
@@ -244,7 +293,7 @@ export function isBackgroundTaskAutoEnabled(
 ): boolean {
 	const category = roleToBackgroundTaskCategory(role);
 	if (!category) return true;
-	if (policy?.autoTasks?.[category] === false) return false;
+	if (isAutoBackgroundTaskCategory(category) && policy?.autoTasks?.[category] === false) return false;
 	if (category === "extraction" && legacy?.graphEnabled === false) return false;
 	if (category === "memoryCurator" && legacy?.curatorEnabled === false) return false;
 	if (
@@ -364,7 +413,7 @@ export function parseFavoriteModels(
 /** Lenient read-side sanitizer for agent.backgroundPolicy. */
 export function sanitizeBackgroundPolicy(
 	raw: unknown,
-	knownRoles: readonly string[],
+	knownRoles: readonly string[] = CONFIGURABLE_FALLBACK_ROLES,
 ): BackgroundPolicySettings | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const r = raw as Record<string, unknown>;
@@ -385,9 +434,9 @@ export function sanitizeBackgroundPolicy(
 	}
 
 	if (r.autoTasks && typeof r.autoTasks === "object" && !Array.isArray(r.autoTasks)) {
-		const tasks: Partial<Record<BackgroundTaskCategory, boolean>> = {};
+		const tasks: Partial<Record<AutoBackgroundTaskCategory, boolean>> = {};
 		for (const [k, v] of Object.entries(r.autoTasks as Record<string, unknown>)) {
-			if (isBackgroundTaskCategory(k) && typeof v === "boolean") tasks[k] = v;
+			if (isAutoBackgroundTaskCategory(k) && typeof v === "boolean") tasks[k] = v;
 		}
 		if (Object.keys(tasks).length) out.autoTasks = tasks;
 	}
@@ -449,7 +498,7 @@ export function sanitizeBackgroundPolicy(
 /** Strict write-side parser for agent.backgroundPolicy. */
 export function parseBackgroundPolicy(
 	raw: unknown,
-	knownRoles: readonly string[],
+	knownRoles: readonly string[] = CONFIGURABLE_FALLBACK_ROLES,
 ): { ok: true; policy: BackgroundPolicySettings } | { ok: false; error: string } {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		return { ok: false, error: "backgroundPolicy must be an object" };
@@ -489,12 +538,12 @@ export function parseBackgroundPolicy(
 		if (!r.autoTasks || typeof r.autoTasks !== "object" || Array.isArray(r.autoTasks)) {
 			return { ok: false, error: "backgroundPolicy.autoTasks must be an object" };
 		}
-		const tasks: Partial<Record<BackgroundTaskCategory, boolean>> = {};
+		const tasks: Partial<Record<AutoBackgroundTaskCategory, boolean>> = {};
 		for (const [k, v] of Object.entries(r.autoTasks as Record<string, unknown>)) {
-			if (!isBackgroundTaskCategory(k)) {
+			if (!isAutoBackgroundTaskCategory(k)) {
 				return {
 					ok: false,
-					error: `unknown backgroundPolicy.autoTasks key "${k}" (supported: ${BACKGROUND_TASK_CATEGORIES.join(", ")})`,
+					error: `unknown backgroundPolicy.autoTasks key "${k}" (supported: ${AUTO_BACKGROUND_TASK_CATEGORIES.join(", ")})`,
 				};
 			}
 			if (typeof v !== "boolean") {

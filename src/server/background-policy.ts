@@ -1,23 +1,21 @@
 /**
  * C05 · Server-side background task policy enforcement, ordered fallback dispatch,
- * queue-revocation revalidation, and honest usage/cost overview aggregation.
- *
- * Single source of truth for:
- *  - Per-task automatic execution switches (composed with legacy toggles)
- *  - Provider allowlist enforcement (blocked providers NEVER run or act as fallback)
- *  - Local/custom and built-in capability checks (e.g. Vision)
- *  - Daily call & known-API-USD limits (subscriptions & CLI count against calls only)
- *  - Actual model attribution & fallback tracking in SQLite kv_state
+ * atomic daily call/budget reservation, queue-revocation revalidation, native ACP
+ * accounting hooks, session-maintenance gating, and honest usage/cost aggregation.
  */
 
 import { randomUUID } from "node:crypto";
-import type { AssistantMessage, AssistantMessageEvent, StreamFunction } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, StreamFunction, Usage } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { ModelRole } from "../../config.ts";
 import { piEngineForSpec, type PiEngine, type ResolvedModelSpec } from "../agent/models.ts";
-import { WORKER_BEFORE_ADMIT_KEY } from "../agent/worker-request-admission.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed } from "../agent/subscription-connections.ts";
 import { usageWasAdmitted } from "../agent/subscription-request-cycle.ts";
+import {
+	WORKER_BEFORE_ADMIT_KEY,
+	WORKER_RECORD_USAGE_KEY,
+	WORKER_RESERVE_NATIVE_KEY,
+} from "../agent/worker-request-admission.ts";
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import {
 	BACKGROUND_TASK_META,
@@ -51,7 +49,8 @@ import { resolveRoleSpec } from "../core/settings-resolution.ts";
 import { withAppReadTransaction, withAppTransaction } from "../store/sqlite/db.ts";
 import {
 	appendBackgroundUsageEntry,
-	readBackgroundUsageLedger,
+	readBackgroundUsageState,
+	type StoredBackgroundUsageState,
 } from "../store/sqlite/background-usage.ts";
 import { providerKeyPresent } from "./keys.ts";
 import { callCost, turnCost } from "./pricing.ts";
@@ -68,10 +67,10 @@ export type BackgroundPolicyBlockCode =
 
 export class BackgroundPolicyBlockedError extends Error {
 	readonly code: BackgroundPolicyBlockCode;
-	readonly role: ModelRole;
+	readonly role: string;
 	readonly provider?: string;
 
-	constructor(code: BackgroundPolicyBlockCode, role: ModelRole, message: string, provider?: string) {
+	constructor(code: BackgroundPolicyBlockCode, role: string, message: string, provider?: string) {
 		super(message);
 		this.name = "BackgroundPolicyBlockedError";
 		this.code = code;
@@ -80,12 +79,15 @@ export class BackgroundPolicyBlockedError extends Error {
 	}
 }
 
+export type GuardedRoleId = ModelRole | "sessionMetadata" | "idleCompaction";
+
 export interface BackgroundDispatchOptions {
 	/** Automatic background execution (true) vs explicit user-triggered run (false). Default true. */
 	automatic?: boolean;
 	/** Background subscription consent flag passed to Pi engines. Default true. */
 	background?: boolean;
-	/** Require declared image/vision input capability on the selected model (and any fallback). */
+	/** Require declared image/vision input capability on the selected model (and any fallback).
+	 *  Defaults to true for visualMaker and pdfReader. */
 	requireVision?: boolean;
 	/** Optional explicit primary model override. */
 	model?: ResolvedModelSpec;
@@ -104,30 +106,36 @@ export interface TodayBackgroundUsage {
 	cliProviders: string[];
 }
 
-function readLedgerSafe(): BackgroundUsageLedgerEntry[] {
+// Process-wide in-flight daily call reservations so concurrent dispatches cannot race past dailyCallLimit.
+const PENDING_KEY = Symbol.for("lh.background-policy.pendingReservations.v1");
+function pendingReservations(): Map<string, number> {
+	const g = globalThis as typeof globalThis & { [PENDING_KEY]?: Map<string, number> };
+	return (g[PENDING_KEY] ??= new Map());
+}
+function pendingCountForDay(day: string): number {
+	return pendingReservations().get(day) ?? 0;
+}
+function adjustPendingForDay(day: string, delta: number): void {
+	const map = pendingReservations();
+	const next = Math.max(0, (map.get(day) ?? 0) + delta);
+	if (next === 0) map.delete(day);
+	else map.set(day, next);
+}
+
+function readUsageStateSafe(): StoredBackgroundUsageState {
 	try {
-		return withAppReadTransaction((db) => readBackgroundUsageLedger(db));
+		return withAppReadTransaction((db) => readBackgroundUsageState(db));
 	} catch {
-		return [];
+		return { version: 1, entries: [], daily: {} };
 	}
 }
 
-export function recordBackgroundUsage(entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day"> & { at?: string }): void {
-	const at = entry.at ?? new Date().toISOString();
-	const full: BackgroundUsageLedgerEntry = {
-		...entry,
-		id: randomUUID(),
-		at,
-		day: localCalendarDay(new Date(at)),
-	};
-	try {
-		withAppTransaction((db) => appendBackgroundUsageEntry(db, full));
-	} catch {
-		// Never break an active background run if an unbootstrapped unit test lacks a DB.
-	}
-}
-
-function entryPrice(entry: Pick<BackgroundUsageLedgerEntry, "model" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens">): number | null {
+function entryPrice(
+	entry: Pick<
+		BackgroundUsageLedgerEntry,
+		"model" | "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens"
+	>,
+): number | null {
 	return callCost(
 		{
 			inputTokens: entry.inputTokens,
@@ -140,9 +148,61 @@ function entryPrice(entry: Pick<BackgroundUsageLedgerEntry, "model" | "inputToke
 	);
 }
 
+function cliLabelFor(modelId: string): string {
+	const provider = modelId.includes(":") ? modelId.slice(0, modelId.indexOf(":")) : modelId;
+	return provider === CLAUDE_CODE_PROVIDER ? "Claude Code" : "Antigravity";
+}
+
+export function recordBackgroundUsage(
+	entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day"> & { at?: string },
+): void {
+	const at = entry.at ?? new Date().toISOString();
+	const full: BackgroundUsageLedgerEntry = {
+		...entry,
+		id: randomUUID(),
+		at,
+		day: localCalendarDay(new Date(at)),
+	};
+	const price = entryPrice(full);
+	const billing = classifyModelBilling(full.model, price !== null);
+	const providerLabels =
+		billing === "subscription"
+			? subscriptionLabels([full.model])
+			: billing === "cli"
+				? [cliLabelFor(full.model)]
+				: undefined;
+	try {
+		withAppTransaction((db) =>
+			appendBackgroundUsageEntry(db, full, {
+				knownApiUsd: billing === "api" && price !== null ? price : 0,
+				billing,
+				providerLabels,
+			}),
+		);
+	} catch {
+		// Never break an active background run if an unbootstrapped unit test lacks a DB.
+	}
+}
+
 export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroundUsage {
 	const day = localCalendarDay(now);
-	const entries = readLedgerSafe().filter((e) => e.day === day);
+	const state = readUsageStateSafe();
+	const durable = state.daily[day];
+	if (durable) {
+		return {
+			day,
+			calls: durable.calls,
+			knownApiUsd: durable.knownApiUsd,
+			unpricedCalls: durable.unpricedCalls,
+			subscriptionCalls: durable.subscriptionCalls,
+			subscriptionProviders: [...(durable.subscriptionProviders ?? [])],
+			cliCalls: durable.cliCalls,
+			cliProviders: [...(durable.cliProviders ?? [])],
+		};
+	}
+
+	// Legacy fallback when daily counter map is absent (e.g. pre-daily backup entries).
+	const entries = state.entries.filter((e) => e.day === day);
 	let calls = 0;
 	let knownApiUsd = 0;
 	let unpricedCalls = 0;
@@ -162,8 +222,7 @@ export function readTodayBackgroundUsage(now: Date = new Date()): TodayBackgroun
 			for (const label of subscriptionLabels([entry.model])) subscriptionProviders.add(label);
 		} else if (billing === "cli") {
 			cliCalls += 1;
-			const provider = entry.model.slice(0, entry.model.indexOf(":"));
-			cliProviders.add(provider === CLAUDE_CODE_PROVIDER ? "Claude Code" : "Antigravity");
+			cliProviders.add(cliLabelFor(entry.model));
 		} else {
 			unpricedCalls += 1;
 		}
@@ -217,20 +276,29 @@ export function specSupportsVision(
 
 function candidateCountsTowardApiUsd(provider: string, modelId: string): boolean {
 	const fullId = `${provider}:${modelId}`;
-	// Probe with 1 input / 1 output token to determine whether Pi has a known API price.
 	const known = callCost({ inputTokens: 1, outputTokens: 1 }, fullId) !== null;
 	return classifyModelBilling(fullId, known) === "api";
 }
 
-/** Re-validate policy, task toggle, provider allowlist, credentials, and daily limits
- *  at the exact moment of admission / dispatch / retry / fallback. */
+function slotForRole(role: GuardedRoleId, record: UserSettings | null): ModelSlotName {
+	if (role === "sessionMetadata" || role === "idleCompaction") return "strong";
+	return record?.agent?.models?.[role as BackgroundModelRole]?.slot ?? ROLE_SLOT[role];
+}
+
+function defaultRequireVision(role: GuardedRoleId, explicit: boolean | undefined): boolean {
+	return explicit ?? (role === "visualMaker" || role === "pdfReader");
+}
+
+/** Re-validate policy, task toggle, provider allowlist, credentials, capabilities, and daily limits
+ *  (including in-flight pending reservations) at the exact moment of admission / dispatch / retry / fallback. */
 export function assertBackgroundDispatchAllowed(
-	role: ModelRole,
+	role: GuardedRoleId,
 	spec: ResolvedModelSpec,
 	options: { automatic?: boolean; background?: boolean; requireVision?: boolean } = {},
 ): void {
 	const automatic = options.automatic ?? true;
 	const background = options.background ?? true;
+	const requireVision = defaultRequireVision(role, options.requireVision);
 	const record = stores.settingsStore.readSettings();
 	const policy = record?.agent?.backgroundPolicy;
 	const category = roleToBackgroundTaskCategory(role);
@@ -252,8 +320,7 @@ export function assertBackgroundDispatchAllowed(
 		);
 	}
 	if (!providerKeyPresent(spec.provider)) {
-		const slot = record?.agent?.models?.[role as BackgroundModelRole]?.slot ?? ROLE_SLOT[role];
-		throw new ProviderKeyMissingError(spec.provider, [slot]);
+		throw new ProviderKeyMissingError(spec.provider, [slotForRole(role, record)]);
 	}
 	if (background && !subscriptionBackgroundAllowed(spec.provider)) {
 		throw new BackgroundPolicyBlockedError(
@@ -263,13 +330,17 @@ export function assertBackgroundDispatchAllowed(
 			spec.provider,
 		);
 	}
-	if (options.requireVision && !specSupportsVision(spec, record)) {
-		throw new VisionCapabilityRequiredError(role, `${spec.provider}:${spec.id}`);
+	if (requireVision && !specSupportsVision(spec, record)) {
+		throw new VisionCapabilityRequiredError(
+			(role === "sessionMetadata" || role === "idleCompaction" ? "teacher" : role) as ModelRole,
+			`${spec.provider}:${spec.id}`,
+		);
 	}
 	if (category && policy) {
 		const today = readTodayBackgroundUsage();
+		const effectiveCalls = today.calls + pendingCountForDay(today.day);
 		const verdict = evaluateBackgroundLimits(
-			today,
+			{ calls: effectiveCalls, knownApiUsd: today.knownApiUsd },
 			policy,
 			candidateCountsTowardApiUsd(spec.provider, spec.id),
 		);
@@ -277,6 +348,37 @@ export function assertBackgroundDispatchAllowed(
 			throw new BackgroundPolicyBlockedError(verdict.reason, role, verdict.message, spec.provider);
 		}
 	}
+}
+
+/** Atomically validate and reserve 1 daily call slot synchronously before network dispatch. */
+function reserveBackgroundDispatch(
+	role: GuardedRoleId,
+	spec: ResolvedModelSpec,
+	options: { automatic?: boolean; background?: boolean; requireVision?: boolean },
+): {
+	commit: (entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day">) => void;
+	release: () => void;
+} {
+	assertBackgroundDispatchAllowed(role, spec, options);
+	const day = localCalendarDay();
+	adjustPendingForDay(day, 1);
+	let settled = false;
+	const release = () => {
+		if (settled) return;
+		settled = true;
+		adjustPendingForDay(day, -1);
+	};
+	const commit = (entry: Omit<BackgroundUsageLedgerEntry, "id" | "at" | "day">) => {
+		if (settled) return;
+		settled = true;
+		// Record durably BEFORE releasing in-flight reservation so concurrent checks never see a dip.
+		try {
+			recordBackgroundUsage(entry);
+		} finally {
+			adjustPendingForDay(day, -1);
+		}
+	};
+	return { commit, release };
 }
 
 function buildEngineForCandidate(
@@ -295,28 +397,36 @@ function buildEngineForCandidate(
 }
 
 /** Resolve ordered [primary, ...fallbacks] for a background role, returning only
- *  candidates allowed by provider policy, availability, and capability rules. */
+ *  candidates that are allowed by provider policy, available, catalog-valid, and capable. */
 export function resolveBackgroundCandidateSpecs(
-	role: ModelRole,
-	options: Pick<BackgroundDispatchOptions, "automatic" | "background" | "requireVision" | "model"> = {},
+	role: GuardedRoleId,
+	options: BackgroundDispatchOptions = {},
 ): {
 	slot: ModelSlotName;
-	primary: ResolvedModelSpec;
+	primary: ResolvedModelSpec | undefined;
 	candidates: ResolvedModelSpec[];
 	firstError: Error | null;
 } {
 	const record = stores.settingsStore.readSettings();
-	const override = record?.agent?.models?.[role as BackgroundModelRole];
-	const slot: ModelSlotName = override?.slot ?? ROLE_SLOT[role];
-	const primary = options.model ?? resolveRoleSpec(role, record);
-	if (!primary) {
-		throw new ModelsNotConfiguredError([slot]);
-	}
+	const slot = slotForRole(role, record);
+	const primary =
+		options.model ??
+		(role === "sessionMetadata" || role === "idleCompaction"
+			? undefined
+			: resolveRoleSpec(role, record));
 
 	const policy = record?.agent?.backgroundPolicy;
 	const automatic = options.automatic ?? true;
 	const background = options.background ?? true;
+	const requireVision = defaultRequireVision(role, options.requireVision);
 	const category = roleToBackgroundTaskCategory(role);
+
+	const fallbackEntries: readonly BackgroundFallbackEntry[] =
+		role === "sessionMetadata" || role === "idleCompaction" ? [] : (policy?.fallbacks?.[role] ?? []);
+
+	if (!primary && fallbackEntries.length === 0) {
+		throw new ModelsNotConfiguredError([slot]);
+	}
 
 	// Check task toggle first so disabled automatic tasks fail immediately without trying fallbacks.
 	if (category && automatic && !isBackgroundTaskAutoEnabled(role, policy, legacyFlagsFromSettings(record))) {
@@ -324,29 +434,44 @@ export function resolveBackgroundCandidateSpecs(
 			"task_disabled",
 			role,
 			`Automatic background execution for "${BACKGROUND_TASK_META[category].label}" is disabled in Settings → AI & Tutor.`,
-			primary.provider,
+			primary?.provider,
 		);
 	}
 
-	const fallbackEntries: readonly BackgroundFallbackEntry[] = policy?.fallbacks?.[role] ?? [];
-	const rawList: ResolvedModelSpec[] = [
-		primary,
-		...fallbackEntries.map((f) => ({
-			provider: f.provider,
-			id: f.id,
-			thinkingLevel: f.thinkingLevel ?? primary.thinkingLevel,
-		})),
-	];
+	const rawList: Array<{ spec: ResolvedModelSpec; isFallback: boolean }> = [];
+	if (primary) rawList.push({ spec: primary, isFallback: false });
+	for (const f of fallbackEntries) {
+		rawList.push({
+			spec: {
+				provider: f.provider,
+				id: f.id,
+				thinkingLevel: f.thinkingLevel ?? primary?.thinkingLevel,
+			},
+			isFallback: true,
+		});
+	}
 
 	const seen = new Set<string>();
 	const candidates: ResolvedModelSpec[] = [];
 	let firstError: Error | null = null;
+	const today = category && policy ? readTodayBackgroundUsage() : null;
+	const effectiveCalls = today ? today.calls + pendingCountForDay(today.day) : 0;
 
-	for (const spec of rawList) {
+	for (const { spec, isFallback } of rawList) {
 		const key = `${spec.provider}:${spec.id}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
 
+		// Antigravity ACP is a separate managed transport that cannot be swapped in mid-Pi-stream.
+		if (isFallback && spec.provider === ANTIGRAVITY_PROVIDER) {
+			firstError ??= new BackgroundPolicyBlockedError(
+				"provider_blocked",
+				role,
+				`External CLI provider "${ANTIGRAVITY_PROVIDER}" cannot run as a Pi fallback model.`,
+				spec.provider,
+			);
+			continue;
+		}
 		if (category && !isProviderAllowedForBackground(spec.provider, policy)) {
 			firstError ??= new BackgroundPolicyBlockedError(
 				"provider_blocked",
@@ -369,14 +494,25 @@ export function resolveBackgroundCandidateSpecs(
 			);
 			continue;
 		}
-		if (options.requireVision && !specSupportsVision(spec, record)) {
-			firstError ??= new VisionCapabilityRequiredError(role, key);
+		// Verify model actually exists in the provider catalog / engine factory before admitting
+		// so an unavailable or deleted primary model cleanly falls through to valid fallbacks.
+		let builtEngine: PiEngine;
+		try {
+			builtEngine = buildEngineForCandidate(spec, slot, background, options.createEngine);
+		} catch (err) {
+			firstError ??= err instanceof Error ? err : new Error(String(err));
 			continue;
 		}
-		if (category && policy) {
-			const today = readTodayBackgroundUsage();
+		if (requireVision && !specSupportsVision(spec, record, builtEngine)) {
+			firstError ??= new VisionCapabilityRequiredError(
+				(role === "sessionMetadata" || role === "idleCompaction" ? "teacher" : role) as ModelRole,
+				key,
+			);
+			continue;
+		}
+		if (category && policy && today) {
 			const verdict = evaluateBackgroundLimits(
-				today,
+				{ calls: effectiveCalls, knownApiUsd: today.knownApiUsd },
 				policy,
 				candidateCountsTowardApiUsd(spec.provider, spec.id),
 			);
@@ -417,17 +553,22 @@ function makeErrorMessage(model: PiEngine["model"], error: unknown, aborted: boo
 }
 
 /** Build a policy-guarded PiEngine for a background role with:
- *  - Pre-dispatch revalidation (honors revocation/provider-block/limits on every turn & retry)
- *  - Ordered fallback across allowed, capable, available models on provider errors
- *  - Automatic SQLite usage ledger recording with actual executed model & fallback provenance
+ *  - Pre-dispatch revalidation + atomic daily call reservation
+ *  - Ordered fallback across allowed, catalog-valid, capable models on provider errors
+ *  - Durable accounting of ALL admitted calls (including admitted failures & native ACP runs)
+ *  - Actual executed model & fallback provenance recorded in SQLite
  */
 export function createGuardedBackgroundEngine(
-	role: ModelRole,
+	role: GuardedRoleId,
 	options: BackgroundDispatchOptions = {},
 ): PiEngine {
 	const automatic = options.automatic ?? true;
 	const background = options.background ?? true;
-	const { slot, primary, candidates, firstError } = resolveBackgroundCandidateSpecs(role, options);
+	const requireVision = defaultRequireVision(role, options.requireVision);
+	const { slot, primary, candidates, firstError } = resolveBackgroundCandidateSpecs(role, {
+		...options,
+		requireVision,
+	});
 	if (candidates.length === 0) {
 		throw (
 			firstError ??
@@ -442,7 +583,7 @@ export function createGuardedBackgroundEngine(
 	const firstSpec = candidates[0]!;
 	const initialEngine = buildEngineForCandidate(firstSpec, slot, background, options.createEngine);
 	const category = roleToBackgroundTaskCategory(role);
-	const primaryKey = `${primary.provider}:${primary.id}`;
+	const primaryKey = primary ? `${primary.provider}:${primary.id}` : `${firstSpec.provider}:${firstSpec.id}`;
 
 	const guardedStreamFn: StreamFunction = (_requestedModel, context, streamOptions) => {
 		const out = new AssistantMessageEventStream();
@@ -450,7 +591,7 @@ export function createGuardedBackgroundEngine(
 			const signal = streamOptions?.signal;
 			let activeCandidates: ResolvedModelSpec[];
 			try {
-				const resolved = resolveBackgroundCandidateSpecs(role, options);
+				const resolved = resolveBackgroundCandidateSpecs(role, { ...options, requireVision });
 				if (resolved.candidates.length === 0) {
 					throw (
 						resolved.firstError ??
@@ -479,14 +620,14 @@ export function createGuardedBackgroundEngine(
 					out.end(msg);
 					return;
 				}
+				let reservation: ReturnType<typeof reserveBackgroundDispatch>;
 				try {
-					assertBackgroundDispatchAllowed(role, candidate, {
+					reservation = reserveBackgroundDispatch(role, candidate, {
 						automatic,
 						background,
-						requireVision: options.requireVision,
+						requireVision,
 					});
 				} catch (err) {
-					// Task disabled or global limit hit: stop immediately without trying other candidates.
 					if (
 						err instanceof BackgroundPolicyBlockedError &&
 						(err.code === "task_disabled" || err.code === "call_limit")
@@ -504,6 +645,7 @@ export function createGuardedBackgroundEngine(
 				try {
 					candidateEngine = buildEngineForCandidate(candidate, slot, background, options.createEngine);
 				} catch (err) {
+					reservation.release();
 					lastFailure = makeErrorMessage(initialEngine.model, err, false);
 					continue;
 				}
@@ -513,8 +655,10 @@ export function createGuardedBackgroundEngine(
 				let terminalMessage: AssistantMessage | undefined;
 				let terminalFailed = false;
 				let terminalAborted = false;
+				let invokedTransport = false;
 
 				try {
+					invokedTransport = true;
 					const subStream = candidateEngine.streamFn(candidateEngine.model, context, streamOptions);
 					for await (const event of subStream) {
 						if (event.type === "error") {
@@ -538,15 +682,14 @@ export function createGuardedBackgroundEngine(
 								for (const ev of bufferedEvents) out.push(ev);
 								streamedToCaller = true;
 							}
-							out.push({ ...event, message: terminalMessage });
-							out.end(terminalMessage);
+							const actualKey = `${candidateEngine.model.provider}:${candidateEngine.model.id}`;
 							if (category && usageWasAdmitted(terminalMessage.usage)) {
-								const actualKey = `${candidateEngine.model.provider}:${candidateEngine.model.id}`;
-								recordBackgroundUsage({
+								reservation.commit({
 									role,
 									category,
 									model: actualKey,
 									automatic,
+									outcome: "ok",
 									...(actualKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
 									inputTokens: terminalMessage.usage.input,
 									outputTokens: terminalMessage.usage.output,
@@ -556,11 +699,13 @@ export function createGuardedBackgroundEngine(
 										? { cacheWrite1hTokens: terminalMessage.usage.cacheWrite1h }
 										: {}),
 								});
+							} else {
+								reservation.release();
 							}
+							out.push({ ...event, message: terminalMessage });
+							out.end(terminalMessage);
 							return;
 						}
-						// Hold non-terminal events until we know this candidate didn't immediately fail,
-						// OR once real content starts flowing, forward cleanly.
 						if (event.type === "text_delta" || event.type === "toolcall_start" || event.type === "thinking_delta") {
 							if (!streamedToCaller) {
 								for (const ev of bufferedEvents) out.push(ev);
@@ -580,13 +725,40 @@ export function createGuardedBackgroundEngine(
 					terminalMessage = makeErrorMessage(candidateEngine.model, err, terminalAborted);
 				}
 
+				// Account admitted failure/abort attempts so failed primary + fallback accurately counts 2 calls.
+				const admittedAttempt =
+					invokedTransport && (!terminalMessage || usageWasAdmitted(terminalMessage.usage));
+				if (category && admittedAttempt) {
+					const actualKey = `${candidateEngine.model.provider}:${candidateEngine.model.id}`;
+					reservation.commit({
+						role,
+						category,
+						model: actualKey,
+						automatic,
+						outcome: terminalAborted ? "aborted" : "error",
+						...(actualKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
+						...(terminalMessage
+							? {
+									inputTokens: terminalMessage.usage.input,
+									outputTokens: terminalMessage.usage.output,
+									cacheReadTokens: terminalMessage.usage.cacheRead,
+									cacheWriteTokens: terminalMessage.usage.cacheWrite,
+									...(terminalMessage.usage.cacheWrite1h !== undefined
+										? { cacheWrite1hTokens: terminalMessage.usage.cacheWrite1h }
+										: {}),
+								}
+							: {}),
+					});
+				} else {
+					reservation.release();
+				}
+
 				if (terminalAborted || signal?.aborted) {
 					const msg = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Aborted"), true);
 					out.push({ type: "error", reason: "aborted", error: msg });
 					out.end(msg);
 					return;
 				}
-				// If partial content was already streamed to caller, we cannot cleanly replay onto a fallback.
 				if (streamedToCaller) {
 					const msg = terminalMessage ?? makeErrorMessage(candidateEngine.model, new Error("Provider stream interrupted"), false);
 					out.push({ type: "error", reason: "error", error: msg });
@@ -606,7 +778,16 @@ export function createGuardedBackgroundEngine(
 
 	Object.defineProperty(guardedStreamFn, WORKER_BEFORE_ADMIT_KEY, {
 		value: () => {
-			const resolved = resolveBackgroundCandidateSpecs(role, options);
+			if (initialEngine.model.provider === ANTIGRAVITY_PROVIDER) {
+				// Native ACP runs directly against initialEngine.model without mid-stream fallback.
+				assertBackgroundDispatchAllowed(
+					role,
+					{ provider: initialEngine.model.provider, id: initialEngine.model.id },
+					{ automatic, background, requireVision },
+				);
+				return;
+			}
+			const resolved = resolveBackgroundCandidateSpecs(role, { ...options, requireVision });
 			if (resolved.candidates.length === 0) {
 				throw (
 					resolved.firstError ??
@@ -620,6 +801,68 @@ export function createGuardedBackgroundEngine(
 		},
 	});
 
+	if (category) {
+		Object.defineProperty(guardedStreamFn, WORKER_RECORD_USAGE_KEY, {
+			value: (usage: Usage, actualModel?: string) => {
+				if (!usageWasAdmitted(usage)) return;
+				const modelKey = actualModel ?? `${initialEngine.model.provider}:${initialEngine.model.id}`;
+				recordBackgroundUsage({
+					role,
+					category,
+					model: modelKey,
+					automatic,
+					outcome: "ok",
+					...(modelKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
+					inputTokens: usage.input,
+					outputTokens: usage.output,
+					cacheReadTokens: usage.cacheRead,
+					cacheWriteTokens: usage.cacheWrite,
+					...(usage.cacheWrite1h !== undefined ? { cacheWrite1hTokens: usage.cacheWrite1h } : {}),
+				});
+			},
+		});
+	}
+
+	Object.defineProperty(guardedStreamFn, WORKER_RESERVE_NATIVE_KEY, {
+		value: () => {
+			const spec = { provider: initialEngine.model.provider, id: initialEngine.model.id };
+			const reservation = reserveBackgroundDispatch(role, spec, {
+				automatic,
+				background,
+				requireVision,
+			});
+			return {
+				release: () => reservation.release(),
+				commit: (outcome: "ok" | "error" | "aborted", usage?: Usage, actualModel?: string) => {
+					const modelKey = actualModel ?? `${spec.provider}:${spec.id}`;
+					if (!category) {
+						reservation.release();
+						return;
+					}
+					reservation.commit({
+						role,
+						category,
+						model: modelKey,
+						automatic,
+						outcome,
+						...(modelKey !== primaryKey ? { fallbackFrom: primaryKey } : {}),
+						...(usage
+							? {
+									inputTokens: usage.input,
+									outputTokens: usage.output,
+									cacheReadTokens: usage.cacheRead,
+									cacheWriteTokens: usage.cacheWrite,
+									...(usage.cacheWrite1h !== undefined
+										? { cacheWrite1hTokens: usage.cacheWrite1h }
+										: {}),
+								}
+							: {}),
+					});
+				},
+			};
+		},
+	});
+
 	return {
 		model: initialEngine.model,
 		level: initialEngine.level,
@@ -628,7 +871,7 @@ export function createGuardedBackgroundEngine(
 }
 
 /** Check if an automatic background role is currently eligible to start (used by lazy schedulers). */
-export function isAutomaticBackgroundRoleAllowed(role: ModelRole): boolean {
+export function isAutomaticBackgroundRoleAllowed(role: GuardedRoleId): boolean {
 	try {
 		const resolved = resolveBackgroundCandidateSpecs(role, { automatic: true, background: true });
 		return resolved.candidates.length > 0;
@@ -637,8 +880,36 @@ export function isAutomaticBackgroundRoleAllowed(role: ModelRole): boolean {
 	}
 }
 
+/** Gate for automatic session maintenance (metadata titling & idle compaction). */
+export function isSessionMaintenanceAllowed(spec: ResolvedModelSpec): boolean {
+	try {
+		assertBackgroundDispatchAllowed("sessionMetadata", spec, {
+			automatic: true,
+			background: true,
+			requireVision: false,
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function createGuardedSessionMaintenanceEngine(
+	kind: "sessionMetadata" | "idleCompaction",
+	spec: ResolvedModelSpec,
+	options: Pick<BackgroundDispatchOptions, "createEngine"> = {},
+): PiEngine {
+	return createGuardedBackgroundEngine(kind, {
+		automatic: true,
+		background: true,
+		requireVision: false,
+		model: spec,
+		createEngine: options.createEngine,
+	});
+}
+
 /** Check whether a role can still proceed immediately before a queued worker acquires its permit. */
-export function assertQueuedBackgroundRoleAllowed(role: ModelRole, modelProvider: string, modelId: string): void {
+export function assertQueuedBackgroundRoleAllowed(role: GuardedRoleId, modelProvider: string, modelId: string): void {
 	const category = roleToBackgroundTaskCategory(role);
 	if (!category) return;
 	assertBackgroundDispatchAllowed(role, { provider: modelProvider, id: modelId }, {
@@ -723,8 +994,7 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 			for (const label of subscriptionLabels([modelId])) totalSubProviders.add(label);
 		} else if (billing === "cli") {
 			totalCliCalls += 1;
-			const provider = modelId.slice(0, modelId.indexOf(":"));
-			totalCliProviders.add(provider === CLAUDE_CODE_PROVIDER ? "Claude Code" : "Antigravity");
+			totalCliProviders.add(cliLabelFor(modelId));
 		} else {
 			totalUnpricedCalls += 1;
 		}
@@ -796,7 +1066,7 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 	}
 
 	// 2. Background usage ledger (C05 authoritative per-call ledger)
-	const ledger = readLedgerSafe();
+	const ledger = readUsageStateSafe().entries;
 	for (const entry of ledger) {
 		foldCall(entry.category, entry.model, entry);
 	}
@@ -841,6 +1111,7 @@ export function buildModelUsageOverview(now: Date = new Date()): ModelUsageOverv
 				category: entry.category,
 				model: entry.model,
 				...(entry.fallbackFrom ? { fallbackFrom: entry.fallbackFrom } : {}),
+				...(entry.outcome ? { outcome: entry.outcome } : {}),
 				automatic: entry.automatic,
 				billing,
 				knownApiUsd: billing === "api" && price !== null ? price : null,

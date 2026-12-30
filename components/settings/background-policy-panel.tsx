@@ -3,13 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import {
-	BACKGROUND_TASK_CATEGORIES,
+	AUTO_BACKGROUND_TASK_CATEGORIES,
 	BACKGROUND_TASK_META,
 	MAX_BACKGROUND_DAILY_BUDGET_USD,
 	MAX_BACKGROUND_DAILY_CALLS,
 	type AgentSettings,
+	type AutoBackgroundTaskCategory,
 	type BackgroundPolicySettings,
-	type BackgroundTaskCategory,
 	type CatalogProvider,
 	type ModelUsageOverviewResponse,
 } from "@/src/core";
@@ -53,15 +53,21 @@ export function BackgroundPolicyPanel({
 	agent,
 	providers,
 	onSectionChange,
+	onAgentUpdate,
 }: {
 	agent: AgentSettings | undefined;
 	providers: readonly CatalogProvider[];
 	onSectionChange: (next: AgentSettings) => boolean | Promise<boolean>;
+	onAgentUpdate?: (updater: (prev: AgentSettings | undefined) => AgentSettings) => Promise<boolean>;
 }) {
 	const policy = agent?.backgroundPolicy;
+	const localQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+	const localPendingRef = useRef(0);
 	const latestAgent = useRef(agent);
 	useEffect(() => {
-		latestAgent.current = agent;
+		if (localPendingRef.current === 0) {
+			latestAgent.current = agent;
+		}
 	}, [agent]);
 	const [callLimitError, setCallLimitError] = useState<string | null>(null);
 	const [budgetError, setBudgetError] = useState<string | null>(null);
@@ -70,15 +76,27 @@ export function BackgroundPolicyPanel({
 	const [usageError, setUsageError] = useState<string | null>(null);
 
 	const updatePolicy = useCallback(
-		async (updater: (prev: BackgroundPolicySettings) => BackgroundPolicySettings): Promise<boolean> => {
-			const prevSnapshot = latestAgent.current;
-			const next = composeBackgroundPolicy(prevSnapshot, updater);
-			latestAgent.current = next;
-			const ok = await onSectionChange(next);
-			if (!ok && latestAgent.current === next) latestAgent.current = prevSnapshot;
-			return ok;
+		(updater: (prev: BackgroundPolicySettings) => BackgroundPolicySettings): Promise<boolean> => {
+			if (onAgentUpdate) {
+				return onAgentUpdate((prev) => composeBackgroundPolicy(prev, updater));
+			}
+			localPendingRef.current += 1;
+			const run = async (): Promise<boolean> => {
+				try {
+					const base = latestAgent.current;
+					const next = composeBackgroundPolicy(base, updater);
+					const ok = await onSectionChange(next);
+					if (ok) latestAgent.current = next;
+					return ok;
+				} finally {
+					localPendingRef.current -= 1;
+				}
+			};
+			const chained = localQueueRef.current.then(run, run);
+			localQueueRef.current = chained;
+			return chained;
 		},
-		[onSectionChange],
+		[onAgentUpdate, onSectionChange],
 	);
 
 	const loadUsage = useCallback(async () => {
@@ -104,7 +122,7 @@ export function BackgroundPolicyPanel({
 	const restrictProviders = policy?.allowedProviders !== undefined;
 	const allowedSet = new Set(policy?.allowedProviders ?? connectedProviders.map((p) => p.id));
 
-	function toggleAutoTask(category: BackgroundTaskCategory, enabled: boolean) {
+	function toggleAutoTask(category: AutoBackgroundTaskCategory, enabled: boolean) {
 		void updatePolicy((prev) => {
 			const nextTasks = { ...(prev.autoTasks ?? {}) };
 			if (enabled) delete nextTasks[category];
@@ -142,7 +160,7 @@ export function BackgroundPolicyPanel({
 				settingId="agent.background-tasks"
 			>
 				<div className="flex w-full flex-col gap-2">
-					{BACKGROUND_TASK_CATEGORIES.map((category) => {
+					{AUTO_BACKGROUND_TASK_CATEGORIES.map((category) => {
 						const enabled = policy?.autoTasks?.[category] !== false;
 						return (
 							<div

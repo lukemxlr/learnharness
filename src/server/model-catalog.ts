@@ -126,6 +126,7 @@ import {
 	BACKGROUND_MODEL_ROLES,
 	MODEL_SLOTS,
 	customProviderUsable,
+	type AgentSettings,
 	type BackgroundModelRole,
 	type ModelSlotName,
 	type ModelsSettings,
@@ -367,6 +368,33 @@ export function validateModelsSettings(settings: ModelsSettings, stored?: Models
 		if (slot.model && previous && slot.model.provider === previous.provider && slot.model.id === previous.id) continue;
 		const verdict = validateSlotSpec(name, slot);
 		if (!verdict.ok) return verdict;
+	}
+	return { ok: true };
+}
+
+/** Validate newly added fallback coordinates in agent.backgroundPolicy.fallbacks
+ *  against the live catalog; unchanged previously saved entries survive disconnect. */
+export function validateAgentSettings(settings: AgentSettings, stored?: AgentSettings): SettingsValidation {
+	const fallbacks = settings.backgroundPolicy?.fallbacks;
+	if (!fallbacks) return { ok: true };
+	const providers = connectionProviderIds();
+	for (const [role, entries] of Object.entries(fallbacks)) {
+		if (!entries) continue;
+		const prevSet = new Set(
+			(stored?.backgroundPolicy?.fallbacks?.[role] ?? []).map((f) => `${f.provider}:${f.id}`),
+		);
+		for (const entry of entries) {
+			if (prevSet.has(`${entry.provider}:${entry.id}`)) continue;
+			if (entry.provider === ANTIGRAVITY_PROVIDER) {
+				return { ok: false, error: `External CLI provider "${ANTIGRAVITY_PROVIDER}" cannot be configured as a fallback model` };
+			}
+			if (!providers.includes(entry.provider)) {
+				return { ok: false, error: `Unknown fallback provider "${entry.provider}" for ${role}` };
+			}
+			if (!connectionModel(entry.provider, entry.id)) {
+				return { ok: false, error: `No model "${entry.id}" in the ${entry.provider} catalog for ${role} fallback` };
+			}
+		}
 	}
 	return { ok: true };
 }

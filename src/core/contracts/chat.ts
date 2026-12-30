@@ -188,6 +188,8 @@ export interface CallUsage {
 	cacheWrite1hTokens?: number;
 	/** The reasoning portion of the output tokens. */
 	reasoningTokens: number | undefined;
+	/** Optional provider:model stamp for multi-step jobs that switch models on fallback (C05). */
+	model?: string;
 }
 
 /** Usage for one native conversation-handler invocation, including user and

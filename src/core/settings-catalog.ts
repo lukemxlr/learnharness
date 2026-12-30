@@ -513,7 +513,9 @@ export const SETTINGS_CATALOG: readonly SettingsTargetEntry[] = [
 		domTarget: "row-background-tasks",
 		keywords: [
 			"background", "tasks", "auto", "automatic", "extraction", "curator", "research", "demo", "visual", "pdf",
+			"session", "maintenance", "title", "titles", "compaction",
 			"hintergrund", "hintergrundaufgaben", "automatisch", "aufgaben", "kurator", "extraktion",
+			"titel", "komprimierung", "wartung",
 		],
 		questions: [
 			"Welche KI-Hintergrundaufgaben dürfen automatisch laufen?",

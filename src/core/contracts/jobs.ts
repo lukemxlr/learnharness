@@ -136,6 +136,7 @@ export function accumulateJobUsage(
 		cacheWriteTokens: step.inputTokenDetails?.cacheWriteTokens,
 		cacheWrite1hTokens: step.inputTokenDetails?.cacheWrite1hTokens,
 		reasoningTokens: step.outputTokenDetails?.reasoningTokens,
+		model,
 	};
 	return {
 		model,

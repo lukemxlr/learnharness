@@ -32,6 +32,9 @@ const {
 	BackgroundPolicyBlockedError,
 	buildModelUsageOverview,
 	createGuardedBackgroundEngine,
+	createGuardedSessionMaintenanceEngine,
+	isSessionMaintenanceAllowed,
+	readTodayBackgroundUsage,
 	recordBackgroundUsage,
 	specSupportsVision,
 } = await import("../src/server/background-policy.ts");
@@ -41,6 +44,12 @@ const {
 	createWorkerRequestScope,
 	refreshWorkerRequestAdmission,
 } = await import("../src/agent/worker-request-admission.ts");
+const { runSubagent } = await import("../src/agent/subagents/pi-run.ts");
+const { createExtractionPipeline } = await import("../src/agent/subagents/extraction.ts");
+const { setAntigravityModels } = await import("../src/agent/antigravity/catalog.ts");
+const { ANTIGRAVITY_MINIMUM_VERSION } = await import("../src/core/contracts/antigravity.ts");
+const { accumulateJobUsage } = await import("../src/core/contracts/jobs.ts");
+const { jobCost } = await import("../src/core/prices.ts");
 const { buildSettingsCatalog, searchSettingsCatalog } = await import("../src/core/settings-catalog.ts");
 const { parseAgentSettingsBody, parseModelsSettingsBody } = await import("../src/server/settings-body.ts");
 const { GET: usageGet } = await import("../app/api/models/usage/route.ts");
@@ -318,9 +327,13 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.equal(attempted.some((id) => id.startsWith("anthropic:")), false, "blocked provider must NEVER run");
 
 		const ledger = withAppTransaction((db) => readBackgroundUsageLedger(db));
-		assert.equal(ledger.length, 1);
-		assert.equal(ledger[0]?.model, "custom:local-text");
-		assert.equal(ledger[0]?.fallbackFrom, "openai:gpt-4o-mini");
+		assert.equal(ledger.length, 2, "admitted primary failure + successful fallback both count");
+		assert.equal(ledger[0]?.model, "openai:gpt-4o-mini");
+		assert.equal(ledger[0]?.outcome, "error");
+		assert.equal(ledger[1]?.model, "custom:local-text");
+		assert.equal(ledger[1]?.fallbackFrom, "openai:gpt-4o-mini");
+		assert.equal(ledger[1]?.outcome, "ok");
+		assert.equal(readTodayBackgroundUsage().calls, 2);
 
 		// When ALL configured candidates belong to blocked providers, fail closed with BackgroundPolicyBlockedError.
 		stores.settingsStore.writeSettings({
@@ -457,10 +470,344 @@ describe("C05 · models, background tasks, fallbacks, limits & usage", () => {
 		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [a, b] }), true);
 		assert.equal(isValidBackgroundUsagePayload({ version: 2, entries: [a] }), false);
 		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ id: "" }] }), false);
+		// P3-11: malformed optional usage fields & invalid daily counters must fail validation
+		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ ...a, inputTokens: -5 }] }), false);
+		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ ...a, outputTokens: "100" }] }), false);
+		assert.equal(isValidBackgroundUsagePayload({ version: 1, entries: [{ ...a, extraKey: 1 }] }), false);
+		assert.equal(
+			isValidBackgroundUsagePayload({
+				version: 1,
+				entries: [a],
+				daily: { "2026-12-30": { calls: -1, knownApiUsd: 0, unpricedCalls: 0, subscriptionCalls: 0, cliCalls: 0 } },
+			}),
+			false,
+		);
 		const merged = mergeBackgroundUsageLedgers([a], [a, b]);
 		assert.deepEqual(
 			merged.map((e) => e.id),
 			["e1", "e2"],
 		);
+	});
+
+	it("P1-1: revokes queued automatic extraction and records automatic=true in the ledger", async () => {
+		let receivedAutomatic: boolean | undefined;
+		const pipeline = createExtractionPipeline({
+			chatStore: {
+				getChat: () => ({ id: "chat-auto-1", messages: [] }) as never,
+			} as never,
+			graphStore: {
+				readGraph: () => ({ nodes: [], edges: [] }) as never,
+			} as never,
+			engineFor: (role, opts) => {
+				receivedAutomatic = opts?.automatic;
+				return createGuardedBackgroundEngine(role, {
+					automatic: opts?.automatic ?? false,
+					background: true,
+				});
+			},
+		});
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: { ...current.agent, backgroundPolicy: { autoTasks: { extraction: false } } },
+		});
+		await assert.rejects(
+			() => pipeline.runExtraction("chat-auto-1", { automatic: true }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "task_disabled",
+		);
+		assert.equal(receivedAutomatic, true, "automatic flag must propagate into extraction engine resolution");
+	});
+
+	it("P1-2: enforces C05 policy and usage accounting on native Antigravity ACP subagents and rejects antigravity fallbacks", async () => {
+		const badFallbackRes = await settingsPut(
+			new Request("http://127.0.0.1:3000/api/settings/agent", {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					backgroundPolicy: {
+						fallbacks: {
+							researcher: [{ provider: "antigravity", id: "gemini-3-flash" }],
+						},
+					},
+				}),
+			}),
+			{ params: Promise.resolve({ section: "agent" }) },
+		);
+		assert.equal(badFallbackRes.status, 400, "antigravity fallback must be rejected");
+
+		// Seed isolated fake Antigravity binary & catalog state so real providerKeyPresent("antigravity") is active.
+		const fakeBinDir = path.join(TEST_ROOT, "fake-agy-bin");
+		fs.mkdirSync(fakeBinDir, { recursive: true });
+		const fakeBin = path.join(fakeBinDir, process.platform === "win32" ? "agy.exe" : "agy");
+		fs.writeFileSync(fakeBin, "", { mode: 0o755 });
+		const prevPath = process.env.PATH;
+		const agStateKey = Symbol.for("lh.antigravity.catalog-state");
+		const prevAgState = (globalThis as Record<symbol, unknown>)[agStateKey];
+		process.env.PATH = `${fakeBinDir}${path.delimiter}${prevPath ?? ""}`;
+		setAntigravityModels([{ id: "gemini-3-flash", name: "Gemini 3 Flash", reasoning: false, image: false } as never]);
+		(globalThis as Record<symbol, unknown>)[agStateKey] = {
+			binary: fakeBin,
+			status: {
+				state: "meets-minimum",
+				minimumVersion: ANTIGRAVITY_MINIMUM_VERSION,
+				version: ANTIGRAVITY_MINIMUM_VERSION,
+			},
+			checkedAt: Date.now(),
+		};
+
+		try {
+			configureWorkerRequestAdmission(() => 1);
+			let releaseBlocker!: () => void;
+			const blockerStarted = new Promise<void>((resolve) => {
+				const blockerScope = createWorkerRequestScope((model) => {
+					resolve();
+					const s = new AssistantMessageEventStream();
+					new Promise<void>((r) => {
+						releaseBlocker = r;
+					}).then(() => {
+						const msg = okMessage(model, "done");
+						s.push({ type: "done", reason: "stop", message: msg });
+						s.end(msg);
+					});
+					return s;
+				});
+				void blockerScope.streamFn(fakeModel("openai", "gpt-4o-mini"), normalizeContext({ messages: [] }), {}).result();
+			});
+			await blockerStarted;
+
+			const current = stores.settingsStore.readSettings()!;
+			stores.settingsStore.writeSettings({
+				...current,
+				antigravity: { enabled: true },
+				agent: { ...current.agent, backgroundPolicy: { allowedProviders: ["antigravity", "openai"] } },
+			});
+			const agSpec = { provider: "antigravity", id: "gemini-3-flash" };
+			const guardedAg = createGuardedBackgroundEngine("researcher", {
+				automatic: true,
+				background: true,
+				model: agSpec,
+				createEngine: (spec) => ({
+					model: fakeModel(spec.provider, spec.id),
+					level: "off",
+					streamFn: () => {
+						throw new Error("Pi stream must not be used for native ACP");
+					},
+				}),
+			});
+
+			let acpInvocations = 0;
+			const runPromise = runSubagent([], {
+				role: "researcher",
+				engine: guardedAg,
+				systemPrompt: "test",
+				prompt: "hello",
+				runAcp: (async () => {
+					acpInvocations += 1;
+					throw new Error("should not invoke ACP after revocation");
+				}) as never,
+			});
+
+			// Block antigravity while waiting in FIFO queue!
+			stores.settingsStore.writeSettings({
+				...current,
+				antigravity: { enabled: true },
+				agent: { ...current.agent, backgroundPolicy: { allowedProviders: ["openai"] } },
+			});
+			refreshWorkerRequestAdmission();
+			releaseBlocker();
+
+			await assert.rejects(() => runPromise);
+			assert.equal(acpInvocations, 0, "revoked queued native ACP worker must never invoke binary");
+		} finally {
+			process.env.PATH = prevPath;
+			setAntigravityModels([]);
+			if (prevAgState === undefined) delete (globalThis as Record<symbol, unknown>)[agStateKey];
+			else (globalThis as Record<symbol, unknown>)[agStateKey] = prevAgState;
+		}
+	});
+
+	it("P1-3: enforces dailyCallLimit=1 atomically under concurrency=2 and persists durable daily counts past 500 entries", async () => {
+		configureWorkerRequestAdmission(() => 2);
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: { ...current.agent, backgroundPolicy: { dailyCallLimit: 1 } },
+		});
+
+		let releaseFirst!: () => void;
+		let firstStartedResolve!: () => void;
+		const firstStarted = new Promise<void>((r) => {
+			firstStartedResolve = r;
+		});
+		let providerCalls = 0;
+		const makeEngine = () =>
+			createGuardedBackgroundEngine("researcher", {
+				automatic: true,
+				background: true,
+				createEngine: (spec) => {
+					const m = fakeModel(spec.provider, spec.id);
+					return {
+						model: m,
+						level: "off",
+						streamFn: () => {
+							providerCalls += 1;
+							firstStartedResolve();
+							const s = new AssistantMessageEventStream();
+							new Promise<void>((r) => {
+								releaseFirst = r;
+							}).then(() => {
+								const msg = okMessage(m, "ok");
+								s.push({ type: "done", reason: "stop", message: msg });
+								s.end(msg);
+							});
+							return s;
+						},
+					};
+				},
+			});
+
+		const e1 = makeEngine();
+		const e2 = makeEngine();
+		const p1 = e1.streamFn(e1.model, normalizeContext({ messages: [] }), {}).result();
+		await firstStarted;
+		const p2 = e2.streamFn(e2.model, normalizeContext({ messages: [] }), {}).result();
+		releaseFirst();
+		const [r1, r2] = await Promise.all([p1, p2]);
+		assert.equal(providerCalls, 1, "atomic dailyCallLimit=1 must allow only one concurrent dispatch");
+		assert.equal(r1.stopReason, "stop");
+		assert.equal(r2.stopReason, "error");
+		assert.match(r2.errorMessage ?? "", /limit/i);
+
+		// Durable daily counter exceeds 500-entry ring buffer cleanly
+		clearLedger();
+		for (let i = 0; i < 505; i += 1) {
+			recordBackgroundUsage({
+				role: "researcher",
+				category: "research",
+				model: "custom:local-text",
+				automatic: true,
+			});
+		}
+		const ledger = withAppTransaction((db) => readBackgroundUsageLedger(db));
+		assert.equal(ledger.length, 500);
+		assert.equal(readTodayBackgroundUsage().calls, 505);
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: { ...current.agent, backgroundPolicy: { dailyCallLimit: 505 } },
+		});
+		assert.throws(
+			() => createGuardedBackgroundEngine("researcher", { automatic: true, model: { provider: "custom", id: "local-text" } }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "call_limit",
+		);
+	});
+
+	it("P1-4 & P2-10: gates automatic session metadata and idle compaction via sessionMaintenance and rejects dead examTools auto toggle", () => {
+		const badExamToggle = parseAgentSettingsBody({ backgroundPolicy: { autoTasks: { examTools: false } } });
+		assert.equal(badExamToggle.ok, false, "dead examTools auto toggle must be rejected");
+		const goodMaintToggle = parseAgentSettingsBody({ backgroundPolicy: { autoTasks: { sessionMaintenance: false } } });
+		assert.equal(goodMaintToggle.ok, true);
+
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: { ...current.agent, backgroundPolicy: { allowedProviders: [] } },
+		});
+		assert.equal(isSessionMaintenanceAllowed({ provider: "openai", id: "gpt-4o-mini" }), false);
+		assert.throws(
+			() => createGuardedSessionMaintenanceEngine("sessionMetadata", { provider: "openai", id: "gpt-4o-mini" }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "provider_blocked",
+		);
+		assert.throws(
+			() => createGuardedSessionMaintenanceEngine("idleCompaction", { provider: "openai", id: "gpt-4o-mini" }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "provider_blocked",
+		);
+
+		stores.settingsStore.writeSettings({
+			...current,
+			agent: { ...current.agent, backgroundPolicy: { autoTasks: { sessionMaintenance: false } } },
+		});
+		assert.equal(isSessionMaintenanceAllowed({ provider: "openai", id: "gpt-4o-mini" }), false);
+		assert.throws(
+			() => createGuardedSessionMaintenanceEngine("sessionMetadata", { provider: "openai", id: "gpt-4o-mini" }),
+			(err: unknown) => err instanceof BackgroundPolicyBlockedError && err.code === "task_disabled",
+		);
+	});
+
+	it("P2-5, P2-6, P2-7: enforces default vision on visualMaker/pdfReader, accepts pdfReader fallbacks, rejects sideQuestion fallbacks, and falls back past unavailable/empty primaries", async () => {
+		// P2-5: visualMaker & pdfReader require vision by default even when requireVision is omitted
+		setupProviders(false);
+		assert.throws(
+			() => createGuardedBackgroundEngine("visualMaker", { automatic: true, model: { provider: "custom", id: "local-vision" } }),
+			(err: unknown) => err instanceof VisionCapabilityRequiredError,
+		);
+		assert.throws(
+			() => createGuardedBackgroundEngine("pdfReader", { automatic: true, model: { provider: "custom", id: "local-vision" } }),
+			(err: unknown) => err instanceof VisionCapabilityRequiredError,
+		);
+
+		// P2-6: pdfReader fallback accepted, sideQuestion fallback rejected
+		assert.equal(
+			parseAgentSettingsBody({
+				backgroundPolicy: { fallbacks: { pdfReader: [{ provider: "openai", id: "gpt-4o-mini" }] } },
+			}).ok,
+			true,
+		);
+		assert.equal(
+			parseAgentSettingsBody({
+				backgroundPolicy: { fallbacks: { sideQuestion: [{ provider: "openai", id: "gpt-4o-mini" }] } },
+			}).ok,
+			false,
+		);
+
+		// P2-7: unavailable primary model & empty primary slot still fall back to valid allowed fallback
+		const current = stores.settingsStore.readSettings()!;
+		stores.settingsStore.writeSettings({
+			...current,
+			models: {
+				strong: { model: { provider: "openai", id: "gpt-4o-mini" } },
+				cheap: { model: { provider: "openai", id: "does-not-exist-model-xyz" } },
+			},
+			agent: {
+				...current.agent,
+				backgroundPolicy: {
+					fallbacks: { researcher: [{ provider: "custom", id: "local-text" }] },
+				},
+			},
+		});
+		const recoveredFromBadPrimary = createGuardedBackgroundEngine("researcher", { automatic: true });
+		assert.equal(recoveredFromBadPrimary.model.provider, "custom");
+		assert.equal(recoveredFromBadPrimary.model.id, "local-text");
+
+		// Empty primary slot also recovers via fallback
+		stores.settingsStore.writeSettings({
+			...current,
+			models: {},
+			agent: {
+				...current.agent,
+				backgroundPolicy: {
+					fallbacks: { researcher: [{ provider: "custom", id: "local-text" }] },
+				},
+			},
+		});
+		const recoveredFromEmptySlot = createGuardedBackgroundEngine("researcher", { automatic: true });
+		assert.equal(recoveredFromEmptySlot.model.provider, "custom");
+		assert.equal(recoveredFromEmptySlot.model.id, "local-text");
+	});
+
+	it("P2-9: attributes mixed-model job costs per step across API and subscription fallbacks", () => {
+		const pricer = (step: { inputTokens?: number; outputTokens?: number }, model: string): number | null => {
+			if (model === "openai:gpt-4o-mini") return ((step.inputTokens ?? 0) * 0.001 + (step.outputTokens ?? 0) * 0.002) / 1000;
+			if (model === "anthropic:claude-sonnet-4-5") return ((step.inputTokens ?? 0) * 0.01 + (step.outputTokens ?? 0) * 0.02) / 1000;
+			return null;
+		};
+		// Step 1 on priced API, Step 2 falls back to subscription -> step 1 API cost preserved, step 2 subscription is $0 (not mispriced)
+		let usage = accumulateJobUsage(undefined, "openai:gpt-4o-mini", { inputTokens: 1000, outputTokens: 500 });
+		usage = accumulateJobUsage(usage, "chatgpt:gpt-5", { inputTokens: 2000, outputTokens: 1000 });
+		assert.equal(jobCost({ usage }, pricer), 0.002);
+
+		// Step 1 on subscription, Step 2 falls back to priced API -> step 1 subscription stays $0, step 2 priced honestly
+		let usage2 = accumulateJobUsage(undefined, "chatgpt:gpt-5", { inputTokens: 5000, outputTokens: 2000 });
+		usage2 = accumulateJobUsage(usage2, "anthropic:claude-sonnet-4-5", { inputTokens: 1000, outputTokens: 500 });
+		assert.equal(jobCost({ usage: usage2 }, pricer), 0.02);
 	});
 });
