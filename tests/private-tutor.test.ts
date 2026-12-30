@@ -20,6 +20,7 @@ const { POST: privateTutorPost } = await import("../app/api/private-tutor/route.
 const { bootstrapProfileStorage } = await import("../src/server/profile-bootstrap.ts");
 const { persistCustomAuth } = await import("../src/server/custom-provider-auth.ts");
 const { syncCustomProvider } = await import("../src/server/custom-provider.ts");
+const { piModels } = await import("../src/agent/models.ts");
 const { stores } = await import("../src/server/stores.ts");
 const { saveKey } = await import("../src/server/keys.ts");
 const { closeAppDb } = await import("../src/store/sqlite/db.ts");
@@ -343,6 +344,63 @@ describe("C04 private text tutor unit checks", () => {
 		} finally {
 			stores.settingsStore.readSettings = origReadSettings;
 			upstream.server.close();
+		}
+	});
+
+	it("blocks Anthropic private dispatch when ANTHROPIC_LOG enables verbose SDK request logging", async () => {
+		const marker = "AnthropicDebugLogProbeC04x419";
+		const anthropicModel = piModels().getModels("anthropic")[0];
+		assert.ok(anthropicModel, "expected at least one built-in Anthropic model");
+		const saved = saveKey("ANTHROPIC_API_KEY", "sk-ant-test-private-tutor-123456");
+		assert.equal(saved.ok, true);
+		stores.settingsStore.writeSettings({
+			version: 2,
+			models: { strong: { model: { provider: "anthropic", id: anthropicModel.id } } },
+		});
+
+		const prevLog = process.env.ANTHROPIC_LOG;
+		const captured: string[] = [];
+		const origConsole = {
+			debug: console.debug,
+			info: console.info,
+			log: console.log,
+			warn: console.warn,
+			error: console.error,
+		};
+		const record = (...args: unknown[]) => {
+			captured.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+		};
+		delete process.env.ANTHROPIC_LOG;
+		assert.deepEqual(privateTutorModel(), { provider: "anthropic", id: anthropicModel.id, endpoint: undefined });
+
+		process.env.ANTHROPIC_LOG = "debug";
+		console.debug = record;
+		console.info = record;
+		console.log = record;
+		console.warn = record;
+		console.error = record;
+		try {
+			assert.equal(privateTutorModel(), null);
+			const res = await privateTutorPost(
+				new Request("http://127.0.0.1:3000/api/private-tutor", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ provider: "anthropic", id: anthropicModel.id, messages: [marker] }),
+				}),
+			);
+			assert.equal(res.status, 409);
+			const bodyText = await res.text();
+			assert.equal(bodyText.includes(marker), false);
+			assert.equal(captured.join("\n").includes(marker), false, "Anthropic SDK debug logs must never receive private text");
+			assert.equal(captured.length, 0);
+		} finally {
+			if (prevLog === undefined) delete process.env.ANTHROPIC_LOG;
+			else process.env.ANTHROPIC_LOG = prevLog;
+			console.debug = origConsole.debug;
+			console.info = origConsole.info;
+			console.log = origConsole.log;
+			console.warn = origConsole.warn;
+			console.error = origConsole.error;
 		}
 	});
 

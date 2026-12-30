@@ -13,6 +13,19 @@ import { stores } from "./stores.ts";
 const DESTINATION_CHANGED_ERROR =
 	"Tutor unavailable or changed. End this session and check your model settings.";
 
+function anthropicVerboseLoggingEnabled(): boolean {
+	const level = process.env.ANTHROPIC_LOG?.trim().toLowerCase();
+	return level ? !["off", "error", "warn"].includes(level) : false;
+}
+
+function usesAnthropicSdk(spec: { provider: string; id: string }): boolean {
+	try {
+		return piEngineForSpec(spec, false, undefined, () => "none").model.api === "anthropic-messages";
+	} catch {
+		return spec.provider === "anthropic";
+	}
+}
+
 // No chat, agent loop, plugin registry, background capture, usage ledger or transcript store.
 function destination() {
 	const settings = stores.settingsStore.readSettings();
@@ -23,6 +36,7 @@ function destination() {
 		!providerKeyPresent(spec.provider)
 	)
 		return null;
+	if (anthropicVerboseLoggingEnabled() && usesAnthropicSdk(spec)) return null;
 	const endpoint = spec.provider === CUSTOM_PROVIDER.id ? settings?.customProvider?.baseUrl : undefined;
 	return { ...spec, endpoint };
 }
@@ -102,6 +116,8 @@ export async function privateTutorReply(body: unknown, signal: AbortSignal) {
 		return { status: 409, error: DESTINATION_CHANGED_ERROR };
 	let destinationChanged = false;
 	const engine = piEngineForSpec(spec, false, undefined, () => "none");
+	if (engine.model.api === "anthropic-messages" && anthropicVerboseLoggingEnabled())
+		return { status: 409, error: DESTINATION_CHANGED_ERROR };
 	const stream = engine.streamFn(
 		engine.model,
 		normalizeContext({
