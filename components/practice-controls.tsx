@@ -8,7 +8,8 @@ import { PracticeViewToggle } from "./practice-worksheet";
 
 const button = "min-h-11 rounded-lg border px-3 text-sm hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background disabled:opacity-50";
 
-export function PracticeControls({ progress: p, config, started, active, busy, open, onOpen, decide, ask, replace, dismiss, onViewModeChange }: {
+export function PracticeControls({ progress: p, config, started, active, busy, open, onOpen, onReview, decide, ask, replace, dismiss, onViewModeChange }: {
+	onReview: () => void;
 	progress: ReturnType<typeof practiceProgress>; config?: PracticeConfig;
 	started: number; active?: string; busy: boolean; open: boolean; onOpen: (open: boolean) => void;
 	decide: (action: PracticeAction, value?: string) => Promise<void>;
@@ -53,7 +54,8 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 				{config && (p.completed + "/" + p.goal + " · ")}{level}{config?.minutes ? " · " + elapsed + "/" + config.minutes + " min" : ""}
 				{p.assisted ? " · Help used" : p.stuck ? " · Support requested" : ""}
 			</button>
-			<div className="flex items-center gap-2">
+			<div className="flex flex-wrap items-center gap-2">
+				{p.items.length > 0 && <button type="button" className={button} data-testid="practice-review" onClick={onReview}>Review session</button>}
 				{onViewModeChange && (
 					<PracticeViewToggle
 						viewMode={p.viewMode}
@@ -71,6 +73,7 @@ export function PracticeControls({ progress: p, config, started, active, busy, o
 		{(done || timeUp) && <div className="flex flex-wrap items-center justify-between pb-2" role="status">
 			{done ? "Target reached" : "Time budget reached"}. Stop here or continue.
 			<button type="button" className={button} disabled={blocked} onClick={() => void act({ type: "extend" })}>Continue practice</button>
+			{p.items.length > 0 && <button type="button" className={button} data-testid="practice-review-goal" onClick={onReview}>Review session</button>}
 		</div>}
 		{p.help && active && <div className="flex flex-wrap items-center gap-2 pb-2">
 			<input aria-label="Activity reply" placeholder="Reply to this activity" className="min-h-11 min-w-0 flex-1 rounded-lg border px-2"

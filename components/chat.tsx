@@ -109,6 +109,7 @@ import { createSideQuestionActions, SideThreadBody, SideThreadPanel, SideThreadP
 import { useSideThread, type SideThreadOpenArgs } from "@/components/use-side-thread";
 import { useRouter } from "next/navigation";
 import { PracticeControls } from "./practice-controls";
+import { PracticeReportDialog } from "./practice-report";
 import { practiceProgress } from "@/src/core";
 import { originalProblem } from "@/src/core";
 import { PracticeDock } from "@/components/practice-dock";
@@ -569,6 +570,7 @@ export function Chat({
 	focusedProblemIdRef.current = resolvedFocusedProblemId;
 	const activeProblem = activeProblemOf(nativeMessages, false, resolvedFocusedProblemId);
 	const [supportOpen, setSupportOpen] = useState(false);
+	const [reviewOpen, setReviewOpen] = useState(false);
 	const [batchDialogOpen, setBatchDialogOpen] = useState(false);
 	const [batchCheckedById, setBatchCheckedById] = useState<Record<string, boolean>>({});
 	const pendingBatchRef = useRef<{ signature: string; batchId: string } | null>(null);
@@ -3334,6 +3336,7 @@ export function Chat({
 					practiceControls={progress && (activeProblem || nextReady || progress.parked.size > 0 || progress.items.length > 0) ? (
 						<>
 							<PracticeControls progress={progress} config={practiceConfig} started={nativeMessages[0]?.timestamp ?? 0}
+								onReview={() => setReviewOpen(true)}
 								active={activeProblem?.toolCallId} busy={busy || compacting || reconciliation !== "ready" || submissionRunner.occupied || practiceBucket.uploadingCount > 0}
 								open={supportOpen} onOpen={setSupportOpen} decide={decidePractice} replace={() => { if (nextReady) void send({ type: "next" }); }}
 								onViewModeChange={(mode: PracticeViewMode) => { void decidePractice({ type: "view-mode", value: mode }, mode); }}
@@ -3564,6 +3567,18 @@ export function Chat({
 				)}
 				</SurfaceRegion>
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
+				<PracticeReportDialog chatId={chatId} open={reviewOpen} onOpenChange={setReviewOpen}
+					navigate={href => router.push(href)}
+					onResume={async key => {
+						if (busy || compacting || reconciliation !== "ready" || submissionRunner.occupied || practiceBucket.uploadingCount > 0) {
+							throw new Error("Wait for the current operation to finish before resuming.");
+						}
+						const item = progress?.items.find(i => pluginQuestionOccurrenceKey(i.occurrence) === key);
+						if (!item || item.status === "concluded") throw new Error("This problem is no longer open.");
+						if (item.status === "parked") await decidePractice({ type: "resume" }, item.problemCallId);
+						setFocusedProblemId(item.problemCallId);
+						setPracticeExpandSignal(n => n + 1);
+					}} />
 				<WorksheetBatchDialog
 					open={batchDialogOpen}
 					entries={worksheetBatchEntries}
