@@ -193,3 +193,67 @@ test("retrying a batch does not advertise an extra revision to the tutor", () =>
 	const next = newThinkingMessage("a", "12");
 	assert.ok(practiceBrief(defaultPractice, [...history, next]).includes(JSON.stringify([sent.id, next.id])));
 });
+
+test("plugin submissions follow the committed UUID, not the newest task or the tool call ID", () => {
+	const input = { statement: "Code", mode: "composition", modelSolution: "secret-code", payload: {} };
+	const [owner, receipt] = call("code", "code_problem", input);
+	const snapshot = {
+		protocolVersion: 1,
+		problemId: "uuid",
+		pluginId: "fixture",
+		typeId: "code",
+		label: "Code",
+		contractVersion: 1,
+		input,
+		problemSchema: { type: "object" },
+		submissionSchema: { type: "string" },
+		requiresProcessing: false,
+		requiresSubmissionRefinement: false,
+	};
+	const submit = (problemId: string): LhMessage => ({
+		role: "custom",
+		id: "submission" + problemId,
+		customType: "plugin-problem-submission",
+		timestamp: 120,
+		content: "",
+		display: true,
+		details: {
+			kind: "plugin-problem-submission",
+			problemId,
+			pluginId: "fixture",
+			typeId: "code",
+			contractVersion: 1,
+			submission: "x = 2",
+			thinking: "trace",
+			submittedAt: new Date(120).toISOString(),
+		},
+	});
+	const r = report([
+		owner!,
+		{ ...receipt, details: { pluginProblem: snapshot } } as LhMessage,
+		...pose("native"),
+		submit("code"),
+		submit("uuid"),
+		...end("code"),
+	]);
+	assert.deepEqual(
+		r.items.map((i) => i.answers.map((a) => a.text)),
+		[["x = 2\ntrace"], []],
+	);
+	assert.equal(r.items[0]?.solution, "secret-code");
+	assert.ok(!JSON.stringify(r).includes("problemSchema"));
+});
+
+test("unknown time and absent solutions stay unknown, ties choose the latest miss", () => {
+	const noSolution = call("a", "problem", { statement: "a", mode: "recall" });
+	const r = report([
+		...noSolution,
+		...pose("b"),
+		...end("a", { outcome: "movedOn", missClass: "cue" }),
+		...end("b", { outcome: "movedOn", missClass: "execution" }).map((m) => ({ ...m, timestamp: 200 })),
+	]);
+	assert.equal(r.items[0]?.solution, undefined);
+	assert.equal(r.priorityKey, r.items[1]?.key);
+	assert.equal(r.spanMs, 99);
+	assert.equal(report(noSolution).spanMs, null);
+});

@@ -217,7 +217,7 @@ export function buildPracticeReport(chat: ChatRecord, evidence: readonly Evidenc
 			problemCallId: p.problemCallId,
 			index: items.length + 1,
 			statement: p.statement,
-			choices: p.choices,
+			choices: p.choices?.slice(),
 			status: p.status,
 			group,
 			answers,
