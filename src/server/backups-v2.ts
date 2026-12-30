@@ -40,6 +40,7 @@ import type {
 import type { LibraryCatalog } from "../core/contracts/library.ts";
 import { parsePersonalProfileBody, PERSONAL_PROFILE_VERSION } from "../core/learner/personal-profile.ts";
 import { PERSONAL_PROFILE_KV_KEY } from "../store/sqlite/personal-profile.ts";
+import { isContextKey, validContextData, readRules, writeContext, RECEIPTS, RULES } from "../store/sqlite/tutor-context.ts";
 import {
 	canonicalBundlePathKey,
 	canonicalJsonString,
@@ -1046,7 +1047,11 @@ function validateKvStateJsonColumns(db: DatabaseSync, dbPath: string): void {
 		const key = String(row.key);
 		const location = `kv_state[${key}]`;
 		const payload = asStoredObject(parseStoredJson(row.payload_json, dbPath, location), dbPath, location);
-		if (key === "curator_state") {
+		if (isContextKey(key)) {
+			if (!isStrictIsoUtcTimestamp(row.updated_at) || !validContextData(key,payload)) {
+				stagedSemanticFailure(dbPath,location,"Invalid tutor context data");
+			}
+		} else if (key === "curator_state") {
 			for (const field of [
 				"lastRunAt",
 				"lastContentFingerprint",
@@ -2874,6 +2879,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 					upsertKvState.run(row.key, row.updated_at, row.payload_json);
 				}
 			}
+			let importedProfile = false;
 			const incPersonalProfile = incomingDb
 				.prepare("SELECT updated_at, payload_json FROM kv_state WHERE key = ?")
 				.get(PERSONAL_PROFILE_KV_KEY) as { updated_at: string; payload_json: string } | undefined;
@@ -2887,6 +2893,7 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						!exPersonalProfile ||
 						parseTimestampMs(incPersonalProfile.updated_at) > parseTimestampMs(exPersonalProfile.updated_at)
 					) {
+						importedProfile = true;
 						const normalizedPayload = {
 							...parsedIncProfile.profile,
 							updatedAt: incPersonalProfile.updated_at,
@@ -2898,6 +2905,32 @@ function mergeSqliteDatabasesInStaging(mergedDbPath: string, incomingDbPath: str
 						);
 					}
 				}
+			}
+			for (const row of incomingDb.prepare("SELECT key,updated_at,payload_json FROM kv_state").iterate()) {
+				const key = String(row.key);
+				if (!isContextKey(key)) continue;
+				if (key.startsWith(RECEIPTS) && !selectTargetChatVersion.get(key.slice(RECEIPTS.length))) continue;
+				if (key === RULES) {
+					if (selectTargetKvUpdatedAt.get(key)) continue;
+					const rules = readRules(incomingDb);
+					writeContext(targetDb, RULES, { ...rules, share: false });
+					continue;
+				}
+				type Entry = { id: string; at: string };
+				const local = targetDb.prepare("SELECT payload_json FROM kv_state WHERE key=?").get(key);
+				const entries: Entry[] = local ? JSON.parse(String(local.payload_json)).entries : [];
+				const known = new Set(entries.map(entry => entry.id));
+				const incoming: Entry[] = JSON.parse(String(row.payload_json)).entries;
+				const combined = entries.concat(incoming.filter(entry => !known.has(entry.id)));
+				writeContext(targetDb, key, combined.sort((a,b) => b.at.localeCompare(a.at)));
+			}
+			if (importedProfile) {
+				const local = readRules(targetDb);
+				const incoming = readRules(incomingDb);
+				writeContext(targetDb, RULES, {
+					...local, share: false, expiry: incoming.expiry,
+					excluded: [...new Set([...local.excluded, ...incoming.excluded])],
+				});
 			}
 			// Always invalidate rebuildable activity_index after merge so /activity reflects merged data cleanly.
 			targetDb.prepare("DELETE FROM kv_state WHERE key = 'activity_index'").run();

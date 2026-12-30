@@ -212,7 +212,7 @@ describe("C02 personal learning profile UI", () => {
 
 		// Separation notes are visible on the page
 		assert.ok(byTest("profile-mastery-separation-note").textContent?.includes("never create or change your verified mastery"));
-		assert.ok(byTest("profile-tutor-privacy-note").textContent?.includes("does not receive these preferences automatically yet"));
+		assert.ok(byTest("profile-tutor-privacy-note").textContent?.includes("Sharing is off by default"));
 
 		// Fill background, goal, subject with target grade, and preferences
 		await act(async () => {

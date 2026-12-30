@@ -66,6 +66,7 @@ function formatPanelAttemptSummary(outcome: EvidenceOutcome, rung: PracticeRung 
 }
 
 export interface TutorMemoryBriefInput {
+	onField?: (key: string, label: string, value: string) => void;
 	competencies: ReadonlyArray<CompetencyRecord & { state: CompetencyDerivedState }>;
 	watchpoints: readonly Watchpoint[];
 	observations: readonly LearnerObservation[];
@@ -125,8 +126,9 @@ export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | nu
 		? []
 		: input.observations
 				.filter((o) => {
-					if (o.status !== "confirmed") return false;
+					if (o.status !== "confirmed" || !o.userConfirmed || (o.expiresAt && Date.parse(o.expiresAt) <= (input.now?.getTime() ?? Date.now()))) return false;
 					if (o.scope === "general") return true;
+					if (o.topic && o.topic.toLowerCase() !== topicLower) return false;
 					if (subjectLower && o.subject?.toLowerCase() === subjectLower) return true;
 					if (o.competencyIds.some((id) => relevantCompIdSet.has(id) || targetCompIds.has(id))) return true;
 					return false;
@@ -255,6 +257,7 @@ export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | nu
 					// that drops the graph-context marker from the model-facing history.
 					`- [${c.id}] ${c.title} (${c.subject} / ${c.topic}): ${MASTERY_STATUS_LABELS[c.state.masteryStatus]}${due} [unassisted checks: ${c.state.independentProofCount}]`,
 				);
+				input.onField?.("history.competency."+c.id, "Topic status", lines.at(-1)!);
 			}
 			lines.push(
 				"Practice problem targets: when a problem exercises one of these competencies, pass its [id] in the problem tool's target field. Competency ids and knowledge-map proposition ids are separate namespaces — never substitute one for the other.",
@@ -265,6 +268,7 @@ export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | nu
 			lines.push("\nOpen areas to check silently (DO NOT announce before conclusion):");
 			for (const w of activeWatchpoints) {
 				lines.push(`- ${w.title} (${w.missClass}): ${w.pattern}`);
+				input.onField?.("history.watchpoint."+w.id, "Area to check", lines.at(-1)!);
 			}
 		}
 
@@ -272,6 +276,7 @@ export function buildTutorMemoryBrief(input: TutorMemoryBriefInput): string | nu
 			lines.push("\nConfirmed learning notes:");
 			for (const o of confirmedObs) {
 				lines.push(`- [${o.kind}] ${o.statement}`);
+				input.onField?.("history.observation."+o.id, "Study note", lines.at(-1)!);
 			}
 		}
 	}

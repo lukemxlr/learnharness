@@ -1,4 +1,5 @@
 "use client";
+import { ProfileContext } from "./tutor-context";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -216,6 +217,7 @@ export function PersonalProfilePage({
 
 			<main className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">
 				<div className="mx-auto max-w-3xl space-y-6 pb-12">
+					<ProfileContext profile={profile} dirty={dirty || busy} />
 					<div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/80 bg-card/60 px-4 py-3.5">
 						<div className="space-y-0.5 min-w-0">
 							<p className="text-sm font-medium text-foreground">Voluntary personal profile</p>

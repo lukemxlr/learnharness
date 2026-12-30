@@ -1,6 +1,7 @@
 import {
 	clearPersonalProfile,
 	getPersonalProfile,
+	tutorContextActive,
 	PersonalProfileError,
 	savePersonalProfile,
 	setPersonalProfileOnboardingSkipped,
@@ -12,7 +13,7 @@ const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
 export async function GET() {
 	return Response.json(
-		{ profile: getPersonalProfile(), tutorContextActive: false },
+		{ profile: getPersonalProfile(), tutorContextActive: tutorContextActive() },
 		{ headers: NO_STORE_HEADERS },
 	);
 }
@@ -24,7 +25,7 @@ export async function PUT(req: Request) {
 	}
 	try {
 		const profile = savePersonalProfile(body);
-		return Response.json({ profile, tutorContextActive: false }, { headers: NO_STORE_HEADERS });
+		return Response.json({ profile, tutorContextActive: tutorContextActive() }, { headers: NO_STORE_HEADERS });
 	} catch (err) {
 		if (err instanceof PersonalProfileError) {
 			return Response.json({ error: err.message }, { status: err.status, headers: NO_STORE_HEADERS });
@@ -42,7 +43,7 @@ export async function PATCH(req: Request) {
 		);
 	}
 	const profile = setPersonalProfileOnboardingSkipped(body.onboardingSkipped);
-	return Response.json({ profile, tutorContextActive: false }, { headers: NO_STORE_HEADERS });
+	return Response.json({ profile, tutorContextActive: tutorContextActive() }, { headers: NO_STORE_HEADERS });
 }
 
 export async function DELETE(req: Request) {
@@ -51,7 +52,7 @@ export async function DELETE(req: Request) {
 	try {
 		const result = clearPersonalProfile(section);
 		return Response.json(
-			{ profile: result.profile, deleted: result.deleted, tutorContextActive: false },
+			{ profile: result.profile, deleted: result.deleted, tutorContextActive: tutorContextActive() },
 			{ headers: NO_STORE_HEADERS },
 		);
 	} catch (err) {

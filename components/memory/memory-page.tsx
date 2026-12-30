@@ -1682,6 +1682,7 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 									<>
 									<p className="text-sm text-muted-foreground">
 										Helpful learning patterns noticed across your sessions. Confirm notes you want your tutor to keep remembering.
+										{" "}<Link href="/profile#suggestions" className="underline">Review suggestions and preferences</Link>
 									</p>
 									{visibleObservations.length === 0 ? (
 										<div className="rounded-xl border border-border/60 bg-card/85 p-6 text-center space-y-2">
@@ -1697,14 +1698,14 @@ export function MemoryPage({ initialSnapshot }: { initialSnapshot: LearnerMemory
 													<div className="space-y-1 flex-1 min-w-0">
 														<p className="text-xs font-medium text-muted-foreground">
 															{obs.subject ?? "General"}
-															{obs.status === "confirmed" ? " · Confirmed" : " · Suggested"}
+															{obs.status === "confirmed" && obs.userConfirmed ? " · Confirmed" : " · Suggested"}
 															{" · Updated "}
 															<time dateTime={obs.updatedAt}>{formatShortDate(obs.updatedAt)}</time>
 														</p>
 														<p className="text-sm text-foreground leading-relaxed">{obs.statement}</p>
 													</div>
 													<div className="flex items-center gap-2">
-														{obs.status !== "confirmed" && (
+														{(!obs.userConfirmed || obs.status !== "confirmed") && (
 															<Button
 																type="button"
 																size="xs"

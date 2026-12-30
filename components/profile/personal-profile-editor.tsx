@@ -785,7 +785,7 @@ export function PreferencesStep({
 			>
 				<InfoIcon className="mt-0.5 size-4 shrink-0 text-[var(--study-ink)]" aria-hidden="true" />
 				<span>
-					Stored locally in your profile. Your tutor does not receive these preferences automatically yet — transparent preview and per-session sharing controls come next.
+					Sharing is off by default. Choose Tutor access in your profile to share preferences. You can exclude individual fields for each session.
 				</span>
 			</div>
 

@@ -125,6 +125,7 @@ export * from "./learner/brief.ts";
 export * from "./learner/accuracy.ts";
 export * from "./learner/recommendations.ts";
 export * from "./learner/personal-profile.ts";
+export * from "./learner/tutor-context.ts";
 export * from "./language.ts";
 export * from "./activity/index-model.ts";
 export * from "./goals/dag.ts";

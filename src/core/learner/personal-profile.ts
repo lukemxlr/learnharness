@@ -2,7 +2,7 @@
  * C02 Voluntary Personal Learning Profile (Zone-3 pure, browser-safe).
  *
  * Strictly separated from verified mastery (`competencies`, `evidence`, `watchpoints`)
- * and deliberately NOT injected into tutor prompts yet (tutor integration arrives in C03).
+ * and shared with a tutor only through the explicit context policy.
  */
 
 export const PERSONAL_PROFILE_VERSION = 1 as const;

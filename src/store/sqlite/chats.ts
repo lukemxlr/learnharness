@@ -524,6 +524,7 @@ export function createSqliteChatStore(dataDir?: string): ChatStore {
 			deleteKvKey(db, `${AGY_RESUME_PREFIX}${id}`);
 			deleteKvKey(db, `${AGY_SIDE_RESUME_PREFIX}${id}`);
 			deleteKvKey(db, `practice_review:${id}`);
+			deleteKvKey(db, `tutor_requests:${id}`);
 			return Number(result.changes) > 0;
 		}, dataDir);
 

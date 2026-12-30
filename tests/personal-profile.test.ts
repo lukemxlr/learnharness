@@ -240,6 +240,8 @@ describe("C02 API, mastery/tutor isolation, and V2 backup merge", () => {
 	});
 
 	it("preserves personal_profile across V2 backup export and merge restore", async () => {
+		const { changeTutorContext, profileOverview } = await import("../src/server/tutor-context.ts");
+		changeTutorContext({ action: "share", enabled: true });
 		const saved = savePersonalProfile({
 			background: { kind: "self_study", focusAreas: "Linear Algebra" },
 			goals: ["long_term_mastery"],
@@ -253,7 +255,9 @@ describe("C02 API, mastery/tutor isolation, and V2 backup merge", () => {
 		await DELETE(new Request("http://localhost/api/learner/profile", { method: "DELETE" }));
 		assert.equal(isPersonalProfileEmpty(getPersonalProfile()), true);
 
+		changeTutorContext({ action: "share", enabled: true });
 		const restored = await restoreBackupSnapshotV2Async({ id: backup.id, dataDir, mode: "merge" });
+		assert.equal(profileOverview().rules.share, false);
 		assert.equal(restored.dryRun, false);
 		const afterMerge = getPersonalProfile();
 		assert.equal(afterMerge.background.kind, "self_study");
@@ -269,7 +273,9 @@ describe("C02 API, mastery/tutor isolation, and V2 backup merge", () => {
 			subjects: [{ id: "sub_la", name: "Linear Algebra", targetGrade: "1.0" }],
 			preferences: { dailyGoalMinutes: 55 },
 		});
+		changeTutorContext({ action: "share", enabled: true });
 		const reMerged = await restoreBackupSnapshotV2Async({ id: backup.id, dataDir, mode: "merge" });
+		assert.equal(profileOverview().rules.share, true);
 		assert.equal(reMerged.dryRun, false);
 		const afterReMerge = getPersonalProfile();
 		assert.equal(afterReMerge.background.kind, "university");

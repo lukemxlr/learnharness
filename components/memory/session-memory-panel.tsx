@@ -14,6 +14,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { TutorContextPanel } from "@/components/profile/tutor-context";
 import {
 	ArrowRightIcon,
 	BookOpenCheckIcon,
@@ -78,6 +79,7 @@ export function SessionMemoryPanel({
 	const [togglingMemory, setTogglingMemory] = useState(false);
 	const [pendingEntryId, setPendingEntryId] = useState<string | null>(null);
 	const [showExcluded, setShowExcluded] = useState(false);
+	const [showContext, setShowContext] = useState(false);
 	const [lastExcluded, setLastExcluded] = useState<{ id: string; topic: string } | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<{ message: string; retry: () => void } | null>(null);
@@ -827,17 +829,12 @@ export function SessionMemoryPanel({
 						</details>
 					)}
 
-					{/* 5. Collapsible Tutor Memory Explanation */}
-					<details className="group rounded-xl border border-border/50 bg-card/45 px-3 py-1.5">
+					<details className="group rounded-xl border border-border/50 bg-card/45 px-3 py-1.5" onToggle={e=>setShowContext(e.currentTarget.open)}>
 						<summary className="flex min-h-9 [@media(pointer:coarse)]:min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-							<span>What your tutor remembers</span>
+							<span>What does the tutor receive?</span>
 							<ChevronDownIcon className="size-3.5 shrink-0 transition-transform group-open:rotate-180" />
 						</summary>
-						<ul className="mt-1.5 pb-1.5 space-y-1 text-xs text-muted-foreground leading-relaxed">
-							{(panel?.activeTutorContextSummary ?? ["No prior notes attached to this session yet."]).map((line, idx) => (
-								<li key={idx}>• {line}</li>
-							))}
-						</ul>
+						{showContext && <TutorContextPanel key={chatId+String(spoilerProtected)} chatId={chatId} hidden={spoilerProtected} />}
 					</details>
 				</div>
 

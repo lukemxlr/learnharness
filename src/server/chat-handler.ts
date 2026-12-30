@@ -84,12 +84,13 @@ import { emit } from "../core/events.ts";
 import { asAgentMessages, needsContinuation, pendingProblemDismissalOf, toLlmMessages, type LhMessage } from "../core/native-messages.ts";
 import { attachmentsOfMessage, clearLiveTurnAttachments, hydrateMessagesSync, readChatAttachment, resolveTurnAttachments, setLiveTurnAttachments } from "./attachment-delivery.ts";
 import {
-	buildTutorMemoryBriefForChat,
+	prepareTutorContext,
 	cancelPendingLazyMemoryCurator,
 	recordTurnEvidence,
 	scheduleLazyMemoryCurator,
 } from "./learner-memory.ts";
 import { updateActivityIndexForChat } from "./activity-index.ts";
+import { recordTutorRequest } from "./tutor-context.ts";
 import { QUESTION_TOOLS } from "../core/pending.ts";
 import {
 	ChatInputError,
@@ -447,13 +448,19 @@ export async function handleChatInput(
 	// because compaction appends the marker.
 	const callPurpose = { background: input.type === "steers" || (input.type === "continue" && reconstructRequestCause(record.messages) !== "foreground") };
 	let requestCycle: SubscriptionRequestCycle | undefined;
+	let pendingReceipt: (()=>void) | undefined;
+	const dispatched = () => {
+		const save = pendingReceipt;
+		pendingReceipt = undefined;
+		save?.();
+	};
 	const tentativeSideIds = new Set<string>();
 	const admittedSideIds = new Set<string>();
 	let preparedSideIds = new Set<string>();
 	const admitSideContext = () => { for (const id of preparedSideIds) admittedSideIds.add(id); };
 	const lifecycle: SubscriptionDispatchLifecycle = {
 		captured: (scope) => requestCycle?.captured(scope),
-		beforeDispatch: (scope) => { requestCycle?.beforeDispatch(scope); admitSideContext(); },
+		beforeDispatch: (scope) => { requestCycle?.beforeDispatch(scope); admitSideContext(); dispatched(); },
 		noDispatch: (kind) => requestCycle?.noDispatch(kind),
 	};
 	let conversationEngine: PiEngine;
@@ -920,7 +927,9 @@ export async function handleChatInput(
 		return agentMessages.slice(0, boundary).filter(message => (message as { role: string }).role !== "system").length;
 	};
 	const requiredBatch = nativeAcp ? nativeAnswerBatch(record.messages, input, appends) : undefined;
+	const tutorContext = prepareTutorContext(stores.chatStore.getChat(chatId) ?? record);
 	const agentOpts: AgentBuildOptions = {
+		...(!nativeAcp && !requestCycle ? { onTutorResponse: dispatched } : {}),
 		libraryBrief: buildSessionLibraryPromptBrief(libraryAccess, undefined, {
 			preReconciledCatalog: reconciledLibrary,
 			materialToolsRegistered: Boolean(materialTools),
@@ -942,6 +951,7 @@ export async function handleChatInput(
 				},
 			},
 			onNativePromptDispatched: (messages) => {
+				dispatched();
 				nativePromptAdmitted = true;
 				nativeInputs?.notePrompt(messages);
 				for (const message of messages) {
@@ -967,6 +977,15 @@ export async function handleChatInput(
 				throw pendingSideBudgetError;
 			}
 			if (!requestCycle && !nativeAcp) admitSideContext(); // BYOK has no subscription admission gate
+			// A tool loop can outlive a permission change. Never reuse revoked fields.
+			if (tutorContext.fields.length) {
+				const latest = stores.chatStore.getChat(chatId);
+				const allowed = latest ? prepareTutorContext(latest).fields : [];
+				if (tutorContext.fields.some(field => !allowed.some(f=>f.key===field.key && f.value===field.value && f.label===field.label))) {
+					throw new Error("Tutor context changed. Retry with the updated settings.");
+				}
+			}
+			pendingReceipt = () => recordTutorRequest(chatId,tutorContext.fields);
 		},
 		contextUpdates: (messages) => {
 			pendingSideBudgetError = undefined;
@@ -1003,19 +1022,7 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
-		// M1 Silent-diagnostic Learner Memory context. buildTutorMemoryBriefForChat
-		// handles memoryDisabled itself: learner history stays suppressed while
-		// a linked goal's Study Plan & Exam Scope (excludedTopics, permittedAids,
-		// exam date, language) still rides as neutral scope constraints.
-		...(() => {
-			const preferences = practice ? practiceBrief(practice, merged) : "";
-			try {
-				const brief = buildTutorMemoryBriefForChat(record);
-				return { memoryBrief: [brief, preferences].filter(Boolean).join("\n\n") || undefined };
-			} catch {
-				return { memoryBrief: preferences || undefined };
-			}
-		})(),
+		memoryBrief: [tutorContext.brief, practice ? practiceBrief(practice, merged) : ""].filter(Boolean).join("\n\n") || undefined,
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher

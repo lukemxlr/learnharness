@@ -7,6 +7,11 @@ import {
 	type PersonalProfileSection,
 } from "../core/learner/personal-profile.ts";
 import { withAppReadTransaction, withAppTransaction } from "../store/sqlite/db.ts";
+import { readRules } from "../store/sqlite/tutor-context.ts";
+
+export function tutorContextActive() {
+	return withAppReadTransaction(db=>readRules(db).share);
+}
 import {
 	deletePersonalProfile,
 	readPersonalProfile,

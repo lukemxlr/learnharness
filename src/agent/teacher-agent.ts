@@ -159,6 +159,7 @@ export interface AgentBuildOptions {
 	promptSwitches?: Record<string, boolean>;
 	/** Additive silent-diagnostic Learner Memory context (M1). Never replaces builtin prompt. */
 	memoryBrief?: string;
+	onTutorResponse?: () => void;
 	lessonBrief?: string;
 	libraryBrief?: string;
 	/** Session-scoped read-only material tools (read_material_pages, search_study_material) when accessible sources exist. */
@@ -320,7 +321,13 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			messages: opts.messages ?? [],
 		},
 		streamFn: engine.streamFn,
-		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
+		...(opts.onTutorResponse ? {
+			onResponse: () => opts.onTutorResponse?.(),
+			onProviderStreamEvent: async (raw, model) => {
+				opts.onTutorResponse?.();
+				await providerEvents?.(raw,model);
+			},
+		} : providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// Both policies share the SDK hook: preserve delivered-prose tracking
 		// and exact plugin occurrence binding rather than overwriting either.
 		...(questionLedger || narrationHooks ? {

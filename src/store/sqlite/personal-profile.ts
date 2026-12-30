@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { HISTORY, PROPOSALS, RULES, rememberProfile } from "./tutor-context.ts";
 import {
 	createEmptyPersonalProfile,
 	sanitizePersonalProfile,
@@ -26,8 +27,9 @@ export function readPersonalProfile(db: DatabaseSync): PersonalLearningProfile {
 	}
 }
 
-export function writePersonalProfile(db: DatabaseSync, profile: PersonalLearningProfile): PersonalLearningProfile {
-	const updatedAt = new Date().toISOString();
+export function writePersonalProfile(db: DatabaseSync, profile: PersonalLearningProfile, reason = "Profile edit"): PersonalLearningProfile {
+	const before = readPersonalProfile(db);
+	const updatedAt = new Date(Math.max(Date.now(), Date.parse(before.updatedAt ?? "") + 1 || 0)).toISOString();
 	const stored: PersonalLearningProfile = {
 		...profile,
 		updatedAt,
@@ -36,9 +38,11 @@ export function writePersonalProfile(db: DatabaseSync, profile: PersonalLearning
 		`INSERT INTO kv_state (key, updated_at, payload_json) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET updated_at = excluded.updated_at, payload_json = excluded.payload_json`,
 	).run(PERSONAL_PROFILE_KV_KEY, updatedAt, JSON.stringify(stored));
+	rememberProfile(db,before,stored,reason);
 	return stored;
 }
 
 export function deletePersonalProfile(db: DatabaseSync): void {
+	db.prepare("DELETE FROM kv_state WHERE key IN (?,?,?)").run(HISTORY,PROPOSALS,RULES);
 	db.prepare("DELETE FROM kv_state WHERE key = ?").run(PERSONAL_PROFILE_KV_KEY);
 }
