@@ -80,7 +80,7 @@ export async function createPracticeFollowUp(id: string, input: unknown) {
 				(item.competencyIds.length === 1 ? " Or choose Practice this skill." : ""));
 		}
 		const { replacesProblemCallId: _, ...args } = original.input;
-		const chat = createConfiguredChat("Retry problem", "practice", source.learningContext,
+		const chat = createConfiguredChat("Retry problem", "practice", { ...source.learningContext, sessionIntent: "practice" },
 			config, access);
 		let pluginProblem: PluginProblemSnapshot | undefined;
 		if (saved && resolution?.status === "available") {

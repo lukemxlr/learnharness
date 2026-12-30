@@ -48,8 +48,12 @@ export function practiceReportClient(chatId: string) {
 			if (!blob.type.startsWith("application/pdf")) throw new Error("Unexpected export format.");
 			return blob;
 		},
-		async load(compareId?: string): Promise<PracticeReportView> {
-			return (await request(report + (compareId ? "?compareId=" + encodeURIComponent(compareId) : ""))).json();
+		async load(compareId?: string, draftBase?: string): Promise<PracticeReportView> {
+			const view: PracticeReportView = await (await request(report + (compareId ? "?compareId=" + encodeURIComponent(compareId) : ""))).json();
+			if (draftBase !== undefined && view.review.note !== draftBase) {
+				throw new Error("Your saved note changed in another tab. Reload to review it alongside your draft.");
+			}
+			return view;
 		},
 		async choices(): Promise<PracticeComparisonOption[]> {
 			return (await (await request(report + "?choices=1")).json()).choices;

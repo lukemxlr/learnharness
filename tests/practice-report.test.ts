@@ -257,3 +257,10 @@ test("unknown time and absent solutions stay unknown, ties choose the latest mis
 	assert.equal(r.spanMs, 99);
 	assert.equal(report(noSolution).spanMs, null);
 });
+
+test("a recommendation never directs the learner to an ambiguous skill", () => {
+	const entry = proof("a");
+	entry.competencyIds = ["skill1", "skill2"];
+	const r = report([...pose("a"), newThinkingMessage("a", "12"), ...end("a")], [entry]);
+	assert.equal(r.next, null);
+});

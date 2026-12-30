@@ -252,7 +252,7 @@ export function buildPracticeReport(chat: ChatRecord, evidence: readonly Evidenc
 	ranked.sort((a, b) => score(b) - score(a) || b.at - a.at);
 	const priorityKey = ranked[0]?.item.key ?? null;
 	const open = items.find((i) => i.group === "open");
-	const practice = items.find((i) => i.competencyIds.length && i.group !== "excluded");
+	const practice = items.find((i) => i.competencyIds.length === 1 && i.group !== "excluded");
 	const times = chat.messages
 		.filter((m) =>
 			m.role === "toolResult"

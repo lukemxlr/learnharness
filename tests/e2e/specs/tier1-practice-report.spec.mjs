@@ -290,7 +290,11 @@ test("B08: private notes and bookmarks persist without Session Notes, reject sta
 			await other.goto(page.url());
 			const stale = await review(other);
 			await saveNote(page, dialog, note + "updated");
-			await saveNote(other, stale, "Local second tab", 409);
+			await stale.getByTestId("report-note").fill("Local second tab");
+			await button(stale, "Compare").click();
+			await stale.getByTestId("report-choices").selectOption("chat_prior");
+			await expect(stale.getByRole("alert")).toContainText("note changed");
+			await change(other, button(stale, "Save note"), 409);
 			await expect(stale.getByTestId("report-note")).toHaveValue("Local second tab");
 			await expect(stale.getByTestId("report-reload")).toBeVisible();
 			expect((await read(page)).review.note).toBe(note + "updated");
@@ -309,7 +313,7 @@ test("B08: private notes and bookmarks persist without Session Notes, reject sta
 		await change(page, button(await expand(dialog), "Remove from saved"));
 		await expect(dialog.getByTestId("report-saved")).toHaveCount(0);
 		expect((await read(page)).review).toEqual({ note: "", markedKeys: [] });
-	}, { disabled: ["session-notes"], action: single });
+	}, { disabled: ["session-notes"], action: single, seed: dir => seedChat(dir, "chat_prior", 1, [problem(1)]) });
 });
 
 function seedDisabledPlugin(dir) {

@@ -147,3 +147,10 @@ test("retry preserves plugin conflict detail and sends only identifiers", async 
 	});
 	await assert.rejects(practiceReportClient("here").followUp({ revision: "v" }, "k", "retry"), /plugin is unavailable/);
 });
+
+test("comparison must not adopt a newer saved note over the basis of an unsaved edit", async t => {
+	const client = practiceReportClient("here");
+	t.mock.method(globalThis, "fetch", async () => Response.json({ revision: "new", review: { note: "other tab" } }));
+	await assert.rejects(client.load("older", "original"), /note changed/);
+	assert.equal((await client.load("older", "other tab")).revision, "new");
+});

@@ -188,7 +188,7 @@ function OpenReport({ chatId, onOpenChange, onResume, navigate }: PracticeReport
 				: choices.length ? <select aria-label="Compare with an earlier session" data-testid="report-choices" className={button + " w-full bg-card"}
 					disabled={pending} value={compareId ?? ""} onChange={event => {
 						const id = event.target.value;
-						void run(async () => setView(await client.load(id)));
+						void run(async () => setView(await client.load(id, dirty ? view.review.note : undefined)));
 					}}>
 					<option value="">Choose an earlier session</option>
 					{choices.map(c => <option key={c.chatId} value={c.chatId}>{date(c.createdAt)} · {c.title} · {c.difficulty || "Unknown difficulty"}</option>)}
@@ -233,6 +233,7 @@ function OpenReport({ chatId, onOpenChange, onResume, navigate }: PracticeReport
 					<textarea data-testid="report-note" disabled={pending} value={note} onChange={e => setDraft(e.target.value)}
 						className="mt-1 block min-h-24 w-full rounded-lg border bg-background p-3 font-normal" />
 				</label>
+				{dirty && view.review.note && <p className="whitespace-pre-wrap text-muted-foreground">Saved note · {view.review.note}</p>}
 				<p className="text-muted-foreground">Private to this session. Not shared with the tutor.</p>
 				<div className="flex flex-wrap gap-2">
 					<button className={button} disabled={pending || !dirty} data-testid="report-save" onClick={() => save({ note })}>Save note</button>

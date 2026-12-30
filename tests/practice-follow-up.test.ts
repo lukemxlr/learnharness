@@ -26,7 +26,7 @@ const { readPracticeReport } = await import("../src/server/practice-report.ts");
 const native = { statement: "Which is even?", mode: "discrimination", format: "Single choice",
 	choices: ["3", "4"], modelSolution: "SECRET: 4" };
 function source(input: JsonObject = native, name = "problem", details: JsonValue = null) {
-	const { id } = chatStore.createChat("Original", "practice", { subject: "Math", memoryDisabled: true });
+	const { id } = chatStore.createChat("Original", "practice", { subject: "Math", memoryDisabled: true, sessionIntent: "blind_retest" });
 	const messages: LhMessage[] = [
 		{ ...fauxAssistantMessage([fauxToolCall(name, input, { id: "old" })], { stopReason: "toolUse" }), id: "pose" },
 		{ role: "toolResult", id: "ack", toolCallId: "old", toolName: name, timestamp: Date.now(), isError: false, content: [], details },
@@ -54,6 +54,8 @@ test("retry starts one independent choice problem with a clean answer and preser
 	assert.notEqual(result.id, id);
 	const chat = chatStore.getChat(result.id)!;
 	assert.equal(chat.kind, "practice");
+	assert.equal(chat.learningContext?.sessionIntent, "practice");
+	assert.equal(chat.learningContext?.memoryDisabled, true);
 	assert.equal(chat.settings?.practice?.viewMode, "single");
 	assert.equal(chat.messages.length, 2);
 	const open = openProblemsOf(chat.messages);
